@@ -226,6 +226,7 @@ export type ChatArmSteerResult = {
 
 /** The server's view of a conversation's generation, read before reattaching. */
 export type ChatStreamStatus = {
+  terminalOutcome?: Agents.TerminalOutcome;
   generationProtocolVersion?: number;
   active: boolean;
   streamId?: string;

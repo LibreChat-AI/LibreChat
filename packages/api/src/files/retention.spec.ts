@@ -191,7 +191,20 @@ describe('retention helpers', () => {
     );
 
     expect(result).toEqual({ expiredAt: expirationDate });
-    expect(dependencies.getConvo).not.toHaveBeenCalled();
+    expect(dependencies.getConvo).toHaveBeenCalledWith('user-1', 'convo-1');
+  });
+
+  it('uses the stored parent deadline for new files and shares under ephemeral retention', async () => {
+    const deadline = new Date(Date.now() + 60000);
+    dependencies.getConvo.mockResolvedValue({ isTemporary: true, expiredAt: deadline });
+    const req = request({
+      config: { interfaceConfig: { retentionMode: RetentionMode.EPHEMERAL } },
+    });
+    expect(await getRetentionExpiry(req, dependencies)).toEqual({ expiredAt: deadline });
+    expect(await getSharedLinkExpiration({ req, conversationId: 'convo-1' }, dependencies)).toEqual(
+      deadline,
+    );
+    expect(dependencies.createExpirationDate).not.toHaveBeenCalled();
   });
 
   it('returns a fresh expiry when the conversation has an active expiration', async () => {

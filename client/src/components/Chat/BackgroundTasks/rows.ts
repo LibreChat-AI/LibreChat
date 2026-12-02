@@ -27,6 +27,7 @@ export type TaskRow = {
   toolCallId?: string;
   stepId?: string;
   threadId?: string;
+  foreground?: { partIndex: number; position: number; stepId?: string };
   eventOrigin?: boolean;
   /** Who a subagent row runs as, for a surface that names and draws the agent. */
   agentId?: string;
@@ -197,6 +198,7 @@ const rank = (row: TaskRow): number => {
 export function buildTaskRows({
   tools,
   subagents,
+  foreground = [],
   stoppingThreads,
   now,
   describe,
@@ -206,6 +208,7 @@ export function buildTaskRows({
   args: ReadonlyMap<string, ToolCallArgs>;
   tools: readonly BackgroundTaskSummary[];
   subagents: readonly ParentSubagentSummary[];
+  foreground?: readonly TaskRow[];
   stoppingThreads: ReadonlySet<string>;
   now: number;
 }): TaskRow[] {
@@ -216,6 +219,7 @@ export function buildTaskRows({
     const row = subagentRow(child, stoppingThreads);
     rows.push(row);
   }
+  rows.push(...foreground);
   return rows
     .filter(
       (row) =>

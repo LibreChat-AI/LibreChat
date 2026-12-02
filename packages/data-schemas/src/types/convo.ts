@@ -269,6 +269,8 @@ export interface ISubagentThreadReservation {
 
 // @ts-ignore
 export interface IConversation extends Document {
+  messageHistoryRevision?: string;
+  messageDeletionInProgress?: string;
   conversationId: string;
   title?: string;
   titleSetByUser?: boolean;
@@ -373,6 +375,9 @@ export interface IConversation extends Document {
   /** Files of this conversation that later turns leave out: not sent to the model again and
    *  not handed to its tools. Bounded by `MAX_EXCLUDED_FILES`. */
   excludedFiles?: string[];
+  retentionAligned?: boolean;
+  retentionDeadline?: Date;
+  retentionTags?: string[];
   expiredAt?: Date;
   createdAt?: Date;
   updatedAt?: Date;

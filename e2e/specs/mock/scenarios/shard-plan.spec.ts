@@ -122,9 +122,7 @@ function resolved(dir: string, cached?: string): string {
  * shard step that run before Playwright lists the suite.
  */
 function shardTimings(dir: string, handed: string): string {
-  const step = mockWorkflow().jobs.e2e_shards.steps.find(
-    (entry) => entry.if === "matrix.suite == 'full'",
-  );
+  const step = mockWorkflow().jobs.e2e_shards.steps.find((entry) => entry.id === 'suite');
   const [handOff] = (step?.run ?? 'exit 1').split('PLAYWRIGHT_JSON_OUTPUT_FILE');
   return bash(dir, `${handOff}\nprintf '%s' "$TIMINGS"`, { E2E_SHARD_TIMINGS: handed });
 }

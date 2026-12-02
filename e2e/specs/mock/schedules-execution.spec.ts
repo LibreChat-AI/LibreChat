@@ -2,6 +2,7 @@ import { expect, test } from '@playwright/test';
 import type { Page } from '@playwright/test';
 import { getAccessToken, requestJson, replyPrompt, replyText } from './helpers';
 import { withMongo } from './db';
+import { openAutomations } from './automations.helpers';
 
 const uniqueName = (prefix: string) => `${prefix} ${Date.now()}-${Math.floor(Math.random() * 1e4)}`;
 
@@ -52,17 +53,6 @@ async function createSchedule(
 async function readSchedule(page: Page, token: string, id: string): Promise<Schedule | undefined> {
   const list = await requestJson<ScheduleList>(page, { path: '/api/schedules', token });
   return list.schedules.find((s) => s.id === id);
-}
-
-async function openSchedulesPanel(page: Page) {
-  const navButton = page.getByRole('button', { name: 'Scheduled chats' });
-  await expect(navButton).toBeVisible();
-  if ((await navButton.getAttribute('aria-pressed')) !== 'true') {
-    await navButton.click();
-  }
-  const panel = page.getByRole('region', { name: 'Scheduled chats' });
-  await expect(panel).toBeVisible({ timeout: 15000 });
-  return panel;
 }
 
 const scheduleBody = (agentId: string, over: Record<string, unknown> = {}) => ({
@@ -262,7 +252,7 @@ test.describe('scheduled chat execution', () => {
       scheduleBody(agent.id, { name, cadence: { frequency: 'weekly', hour: 8, minute: 0 } }),
     );
 
-    await openSchedulesPanel(page);
+    await openAutomations(page);
     const persisted = page.getByTestId('schedule-card').filter({ hasText: name });
     await expect(persisted).toContainText(/Runs weekly/i, { timeout: 15000 });
 
@@ -290,7 +280,7 @@ test.describe('scheduled chat execution', () => {
     expect((await saved).ok()).toBeTruthy();
 
     await page.reload();
-    await openSchedulesPanel(page);
+    await openAutomations(page);
     const edited = page.getByTestId('schedule-card').filter({ hasText: renamed });
     await expect(edited).toBeVisible({ timeout: 15000 });
     await expect(edited).toContainText(/Runs on cron 0 9 \* \* \*/i);

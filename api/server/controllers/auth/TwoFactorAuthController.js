@@ -1,3 +1,4 @@
+const { getAppConfig } = require('~/server/services/Config');
 const { createEnrollmentControllers, clearCloudFrontCookies } = require('@librechat/api');
 const {
   verifyTOTP,
@@ -17,6 +18,7 @@ const {
 } = require('~/models');
 
 module.exports = createEnrollmentControllers({
+  getAppConfig,
   getUserById,
   getTOTPSecret,
   verifyTOTP,

@@ -4,6 +4,7 @@ const request = require('supertest');
 const mockLogViolation = jest.fn();
 
 jest.mock('@librechat/api', () => ({
+  ...jest.requireActual('../../../../packages/api/src/middleware/resourceLimiters.ts'),
   limiterCache: jest.fn(() => undefined),
   removePorts: (req) => req.ip,
 }));

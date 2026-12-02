@@ -1623,6 +1623,43 @@ describe('ResumeAgentController (POST /agents/chat/resume)', () => {
     });
   });
 
+  describe('a resume the run host refuses', () => {
+    it("ends the job with the code the client has words for when its subscription's host refused it", async () => {
+      const { RunRefusal } = jest.requireActual('@librechat/api');
+      mockGenerationJobManager.getJob.mockResolvedValue(makeToolApprovalJob());
+      mockInitializeClient.mockRejectedValue(new RunRefusal('binding_mismatch', AGENT_ID));
+
+      const res = await post(approveBody());
+      expect(res.status).toBe(200);
+      await settled;
+
+      // What the approver's pane is sent and the job keeps: the typed code alone. Not the
+      // refusal's message, whose code is the run record's, and not the grant failure's MCP status.
+      expect(mockGenerationJobManager.completeJob).toHaveBeenCalledWith(
+        CONVO_ID,
+        JSON.stringify({ type: 'subscription_run_refused' }),
+        1000,
+      );
+      const [, stored] = mockGenerationJobManager.completeJob.mock.calls.at(-1);
+      expect(stored).not.toMatch(/binding_mismatch|mcp_/);
+    });
+
+    it('ends the job with the failure in its own words for any other error', async () => {
+      mockGenerationJobManager.getJob.mockResolvedValue(makeToolApprovalJob());
+      mockInitializeClient.mockRejectedValue(new Error('resume reconstruction failed'));
+
+      const res = await post(approveBody());
+      expect(res.status).toBe(200);
+      await settled;
+
+      expect(mockGenerationJobManager.completeJob).toHaveBeenCalledWith(
+        CONVO_ID,
+        'resume reconstruction failed',
+        1000,
+      );
+    });
+  });
+
   describe('temporal context restore', () => {
     it('restores the paused turn start from the durable job before initializeClient', async () => {
       mockGenerationJobManager.getJob.mockResolvedValue(makeToolApprovalJob({ createdAt: 1234 }));
@@ -2717,6 +2754,10 @@ describe('ResumeAgentController (POST /agents/chat/resume)', () => {
   });
 
   describe('project context resume fencing', () => {
+    beforeEach(() => {
+      mockGetRoleByName.mockResolvedValue({ name: 'USER', permissions: {} });
+    });
+
     const projectConversation = {
       conversationId: CONVO_ID,
       chatProjectId: 'project-1',
@@ -3844,6 +3885,8 @@ describe('ResumeAgentController (POST /agents/chat/resume)', () => {
           retentionMode: 'ephemeral',
           temporaryChatRetention: 1,
         };
+        const deadline = new Date('2030-01-01T00:00:00.000Z');
+        mockStampForcedRetention.mockResolvedValueOnce(deadline);
         mockGenerationJobManager.getJob.mockResolvedValue(
           makeToolApprovalJob({ metadata: { isTemporary: false } }),
         );
@@ -3866,14 +3909,14 @@ describe('ResumeAgentController (POST /agents/chat/resume)', () => {
         expect(mockInitializeClient.mock.calls[0][0].req.body.isTemporary).toBe(true);
         expect(mockGenerationJobManager.updateMetadata).toHaveBeenCalledWith(
           CONVO_ID,
-          { isTemporary: true },
+          { isTemporary: true, retentionExpiresAt: deadline.toISOString() },
           1000,
         );
         expect(mockGenerationJobManager.updateMetadata.mock.invocationCallOrder[0]).toBeLessThan(
           mockInitializeClient.mock.invocationCallOrder[0],
         );
         expect(mockSaveMessage).toHaveBeenCalledWith(
-          expect.objectContaining({ isTemporary: true }),
+          expect.objectContaining({ isTemporary: true, expiredAt: deadline }),
           expect.anything(),
           expect.anything(),
         );
@@ -3884,7 +3927,7 @@ describe('ResumeAgentController (POST /agents/chat/resume)', () => {
         expect(mockSaveMessage.mock.calls[0][1].messageId).toEqual(expect.any(String));
         expect(mockStampForcedRetention.mock.calls[0][1]).toEqual({
           conversationId: CONVO_ID,
-          messageIds: [],
+          messageIds: [USER_MSG_ID, RESPONSE_MSG_ID],
         });
         expect(mockStampForcedRetention.mock.invocationCallOrder[0]).toBeLessThan(
           mockInitializeClient.mock.invocationCallOrder[0],
@@ -3921,7 +3964,7 @@ describe('ResumeAgentController (POST /agents/chat/resume)', () => {
       expect(mockSaveMessage).not.toHaveBeenCalled();
       expect(mockStampForcedRetention).toHaveBeenCalledWith(
         { userId: USER_ID, interfaceConfig: requestConfigOverrides.interfaceConfig },
-        { conversationId: CONVO_ID, messageIds: [] },
+        { conversationId: CONVO_ID, messageIds: [USER_MSG_ID, RESPONSE_MSG_ID] },
       );
     });
 
@@ -4694,6 +4737,13 @@ describe('ResumeAgentController (POST /agents/chat/resume)', () => {
               userSubmittedMessageFieldPaths: [{ path: expectedPath, field: expectedField }],
             }
           : { userSubmittedPaths: [expectedPath] };
+        const call = mockSaveMessage.mock.calls[0][1].content[0].tool_call;
+        expect(call.approval).toMatchObject({ actionId: ACTION_ID, decision: resolution.decision });
+        if (resolution.decision === 'reject') {
+          expect(call.approval.reason).toBe(resolution.reason);
+        } else {
+          expect(call.approval).not.toHaveProperty('reason');
+        }
         expectProvenanceClaimed(expectedProvenance);
         expect(mockSaveMessage).toHaveBeenCalledWith(
           expect.anything(),

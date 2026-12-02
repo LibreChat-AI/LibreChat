@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import {
   OptionTypes,
+  PrincipalType,
   PermissionTypes,
   SearchProviders,
   AgentCapabilities,
@@ -67,6 +68,28 @@ const baseConfig = {
 } as unknown as AppConfig;
 
 describe('mergeConfigOverrides', () => {
+  it.each([{ engines: [' google ', ' bing'] }, { engines: ' google, bing ' }])(
+    'normalizes explicit SearXNG engines in stored layers @scenario:stored-layers-serve-normalized-explicit-values (%j)',
+    ({ engines }) => {
+      const layer = fakeConfig({ webSearch: { searxngSearchOptions: { engines } } }, 1);
+      expect(resolveRawConfig({}, [layer]).webSearch).toEqual({
+        searxngSearchOptions: { engines: 'google,bing' },
+      });
+    },
+  );
+
+  it('serves normalized partial overrides and inherits omitted settings @scenario:stored-layers-serve-normalized-explicit-values', () => {
+    const schedules = { use: true, maxPerUser: 4 };
+    const base = {
+      config: { interface: { schedules } },
+      interfaceConfig: { schedules },
+    } as AppConfig;
+    const layer = fakeConfig({ interface: { schedules: { projectId: ' project ' } } }, 1);
+    const merged = mergeConfigOverrides(base, [layer]);
+    expect(merged.interfaceConfig?.schedules).toEqual({ ...schedules, projectId: 'project' });
+    expect(layer.overrides).toEqual({ interface: { schedules: { projectId: ' project ' } } });
+  });
+
   it('returns base config when configs array is empty', () => {
     expect(mergeConfigOverrides(baseConfig, [])).toBe(baseConfig);
   });
@@ -4634,6 +4657,35 @@ describe('deployment-only paths in the merge', () => {
     }
     node[keys[keys.length - 1]] = value;
   }
+
+  it.each([undefined, false, true])(
+    'keeps deployment tracking policy %p against Base and user overrides',
+    (enabled) => {
+      const telemetry = enabled === undefined ? {} : { productTracking: { enabled } };
+      const base = { ...baseConfig, config: { telemetry }, telemetry };
+      const merged = mergeConfigOverrides(base, [
+        fakeConfig(
+          { telemetry: { productTracking: { enabled: true } } },
+          0,
+          undefined,
+          BASE_CONFIG_PRINCIPAL_ID,
+        ),
+        {
+          ...fakeConfig(
+            { telemetry: { productTracking: { enabled: false } } },
+            10,
+            ['telemetry'],
+            'editor',
+          ),
+          principalType: PrincipalType.USER,
+        },
+      ]);
+      expect(merged.config.telemetry?.productTracking).toEqual(telemetry.productTracking);
+      expect(at(merged as unknown as Record<string, unknown>, 'telemetry.productTracking')).toEqual(
+        telemetry.productTracking,
+      );
+    },
+  );
 
   it('keeps librechat.yaml’s value at every deployment-only path, whatever a layer stores', () => {
     const base: Record<string, unknown> = { config: {} };

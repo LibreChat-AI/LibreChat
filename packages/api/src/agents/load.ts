@@ -22,6 +22,7 @@ import type { ParsedServerConfig } from '~/mcp/types';
 import {
   resolveEphemeralTools,
   resolveEphemeralMCPServers,
+  publishEphemeralMCPServers,
   synthesizeToggleToolOptions,
 } from '~/agents/toggles';
 import { requiresEphemeralUserConnection, validateMCPServerConfig } from '~/mcp/utils';
@@ -108,7 +109,7 @@ export async function loadEphemeralAgent(
    *  or hidden server's `serverInstructions` and omit a spec-pinned server's. */
   const sortedMcpServers = orderNames(req.config, mcpServers);
   if (requestAgent != null && Array.isArray(requestAgent.mcp)) {
-    requestAgent.mcp = sortedMcpServers;
+    publishEphemeralMCPServers(requestAgent, sortedMcpServers);
   }
   /** Spec flags are defaults an explicit request toggle overrides. Same
    *  downstream gating as persisted agents still applies: `createRun` only

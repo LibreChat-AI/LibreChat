@@ -10,7 +10,7 @@ import {
   disabledInkClasses,
   usePortalContainer,
 } from '@librechat/client';
-import type { TMessage, TMessageContentParts } from 'librechat-data-provider';
+import type { TMessage, StoredContentPart } from 'librechat-data-provider';
 import type { TranslationKeys } from '@librechat/client';
 import { parseWakeupMessage } from '../../core/parts/wakeup';
 import { useMessagesHost } from '../../react/messages/host';
@@ -34,7 +34,7 @@ function isTerminusId(id: string): boolean {
   return id === MESSAGES_END_ID || id === MESSAGES_START_ID;
 }
 
-export function extractPreviewFromContent(content?: TMessageContentParts[]): string {
+export function extractPreviewFromContent(content?: StoredContentPart[]): string {
   if (!content) {
     return '';
   }

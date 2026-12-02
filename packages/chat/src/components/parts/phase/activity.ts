@@ -5,12 +5,7 @@ import {
   readableReasoning,
   resolveDisplayToolCall,
 } from 'librechat-data-provider';
-import type {
-  Agents,
-  TAttachment,
-  PartMetadata,
-  TMessageContentParts,
-} from 'librechat-data-provider';
+import type { Agents, TAttachment, PartMetadata, StoredContentPart } from 'librechat-data-provider';
 import type { TOptions } from 'i18next';
 import type { SpanOutcome, SpanSummary } from '../../../core/parts/outcome';
 import type { ToolFriendlyNameKey } from '../../../core/parts/toolLabels';
@@ -77,7 +72,7 @@ type LiveActivityKey =
 
 type Localize = (phraseKey: LiveActivityKey, options?: TOptions) => string;
 
-type LiveToolCall = Agents.ToolCall & { subagent_content?: TMessageContentParts[] } & Pick<
+type LiveToolCall = Agents.ToolCall & { subagent_content?: StoredContentPart[] } & Pick<
     PartMetadata,
     'runStepStatus' | 'runStepClosedAt' | 'backgrounded'
   > & { progress?: number };
@@ -87,7 +82,7 @@ type LiveToolCall = Agents.ToolCall & { subagent_content?: TMessageContentParts[
  * legacy Assistants variants (code interpreter, retrieval, function) carry no
  * top-level `args`; a span made only of those is left unfolded.
  */
-export const getStandardToolCall = (part: TMessageContentParts): LiveToolCall | undefined => {
+export const getStandardToolCall = (part: StoredContentPart): LiveToolCall | undefined => {
   if (part.type !== ContentTypes.TOOL_CALL) {
     return undefined;
   }
@@ -103,7 +98,7 @@ export const getStandardToolCall = (part: TMessageContentParts): LiveToolCall | 
  * sign-in, or an open question. A live fold must never hold one of these — the
  * span renders unfolded until it clears.
  */
-export function needsReader(part: TMessageContentParts | undefined): boolean {
+export function needsReader(part: StoredContentPart | undefined): boolean {
   if (part == null) {
     return false;
   }
@@ -132,7 +127,7 @@ export function needsReader(part: TMessageContentParts | undefined): boolean {
 type ToolLine = { text: string; generic: boolean };
 
 function toolCallLine(
-  part: TMessageContentParts,
+  part: StoredContentPart,
   toolCall: LiveToolCall,
   localize: Localize,
   serverNames: readonly string[],
@@ -299,7 +294,7 @@ function lastReasoningSentence(reasoning: string): string | undefined {
  * atom, not from the outer tool-call part, so a folded header could not follow
  * it. The span stays unfolded until the subagent settles.
  */
-function isLiveSubagent(part: TMessageContentParts): boolean {
+function isLiveSubagent(part: StoredContentPart): boolean {
   const toolCall = getStandardToolCall(part);
   return (
     toolCall?.name === Constants.SUBAGENT &&
@@ -310,7 +305,7 @@ function isLiveSubagent(part: TMessageContentParts): boolean {
 }
 
 /** True when a live fold cannot stand for this part right now. */
-export function blocksLiveFold(part: TMessageContentParts | undefined): boolean {
+export function blocksLiveFold(part: StoredContentPart | undefined): boolean {
   if (part == null) {
     return false;
   }
@@ -329,7 +324,7 @@ const LIVE_ICON_WINDOW = 24;
  * Tool names for a span's icon stack, oldest first, read from a fixed window
  * behind the tail so the cost does not grow with the run.
  */
-export function getSpanIconNames(parts: ReadonlyArray<TMessageContentParts | undefined>): string[] {
+export function getSpanIconNames(parts: ReadonlyArray<StoredContentPart | undefined>): string[] {
   const icons = new Set<string>();
   const floor = Math.max(0, parts.length - LIVE_ICON_WINDOW);
   for (let position = parts.length - 1; position >= floor; position -= 1) {
@@ -354,7 +349,7 @@ export function getSpanIconNames(parts: ReadonlyArray<TMessageContentParts | und
 /** A call still running whose line is only the generic one: no intent, no
  *  verdict, no background state. */
 function isAwaitingStartup(
-  part: TMessageContentParts,
+  part: StoredContentPart,
   toolCall: LiveToolCall,
   span: SpanSummary,
 ): boolean {
@@ -372,7 +367,7 @@ function isAwaitingStartup(
 }
 
 function newestLine(
-  parts: ReadonlyArray<TMessageContentParts | undefined>,
+  parts: ReadonlyArray<StoredContentPart | undefined>,
   localize: Localize,
   serverNames: readonly string[],
   span: SpanSummary,
@@ -479,7 +474,7 @@ function newestLine(
  * part and icons only inspect a fixed tail window.
  */
 export function getLiveActivity(
-  parts: ReadonlyArray<TMessageContentParts | undefined>,
+  parts: ReadonlyArray<StoredContentPart | undefined>,
   localize: Localize,
   serverNames: readonly string[],
   attachmentsById?: Record<string, TAttachment[] | undefined>,
@@ -515,7 +510,7 @@ export type FailedLine = {
  * failure is readable without unfolding; the count of the rest rides beside it.
  */
 export function getFailedLines(
-  parts: ReadonlyArray<TMessageContentParts | undefined>,
+  parts: ReadonlyArray<StoredContentPart | undefined>,
   localize: Localize,
   serverNames: readonly string[],
   attachmentsById?: Record<string, TAttachment[] | undefined>,

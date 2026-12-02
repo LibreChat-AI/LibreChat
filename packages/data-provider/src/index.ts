@@ -22,6 +22,7 @@ export * from './parts';
 export * from './reasoning';
 export * from './toolTiming';
 export * from './toolDispatch';
+export * from './tracking';
 /* artifacts  */
 export * from './artifacts';
 /* schema helpers  */
@@ -72,6 +73,7 @@ export * from './types/subagents';
 export * from './types/background';
 export * from './types/pullRequest';
 export * from './types/eventTypes';
+export * from './events/fields';
 export * from './types/queuedTurns';
 /* access permissions */
 export * from './accessPermissions';
@@ -124,9 +126,12 @@ export * from './types/channelFeedback';
 export * from './types/channelRuns';
 export * from './types/connections';
 export * from './types/subscriptions';
+export * from './types/watches';
 
 export * from './subagentGraphs';
 
 export * from './codeSetup';
 
 export * from './agents/references';
+
+export * from './compactionHistory';

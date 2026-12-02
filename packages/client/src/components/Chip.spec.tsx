@@ -13,6 +13,15 @@ describe('Chip', () => {
     );
   });
 
+  it('renders an outline tone that stands apart from a surface-secondary card', () => {
+    render(<Chip tone="outline">Step</Chip>);
+
+    const chip = screen.getByText('Step').parentElement;
+    expect(chip).toHaveClass('border-border-medium', 'bg-surface-primary', 'text-text-primary');
+    // Not the card's own background, which made the chip vanish into it in dark mode.
+    expect(chip).not.toHaveClass('bg-surface-secondary');
+  });
+
   it('renders semantic tone classes', () => {
     render(<Chip tone="info">Search result</Chip>);
 

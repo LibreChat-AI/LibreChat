@@ -6,6 +6,7 @@ import {
   buildTree,
   mergeMessageFile,
   findMessageById,
+  endedWithoutSummary,
   isCompactedLeaf,
   isFileAttachment,
   isFileContentPart,
@@ -269,6 +270,13 @@ describe('isUserInitiatedCompaction', () => {
     type: ContentTypes.SUMMARY,
     content: [{ type: ContentTypes.TEXT, text: 'checkpoint' }],
     ...overrides,
+  });
+
+  it('does not classify inline compaction as a standalone turn or reply failure', () => {
+    const part = summary({ initiatedBy: 'user', inline: true });
+    expect(isUserInitiatedCompaction({ content: [part] })).toBe(false);
+    expect(isCompactedLeaf({ content: [part] })).toBe(false);
+    expect(endedWithoutSummary([{ ...part, failed: true }])).toBe(false);
   });
 
   it('is true for the summary a Compact action produced', () => {

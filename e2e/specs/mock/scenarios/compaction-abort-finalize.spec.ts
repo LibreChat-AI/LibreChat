@@ -75,6 +75,33 @@ test.describe('compaction abort finalize', () => {
     expect(response.ok()).toBeTruthy();
   });
 
+  test('a live compaction restores its existing user leaf @scenario:compaction-resume-anchor', async ({
+    page,
+    request,
+  }) => {
+    const { conversationId, leafText } = await startCompactionOnUserLeaf(
+      page,
+      request,
+      'resume-anchor',
+    );
+    try {
+      const status = page.waitForResponse(
+        (response) =>
+          new URL(response.url()).pathname === `/api/agents/chat/status/${conversationId}` &&
+          response.ok(),
+      );
+      await page.reload();
+      const { active, resumeState } = await (await status).json();
+      expect(active).toBe(true);
+      expect(resumeState.userMessage).not.toHaveProperty('parentMessageId');
+      await expect(messagesView(page).getByText(leafText, { exact: true })).toBeVisible();
+      await page.getByTestId('stop-generation-button').click();
+      await expect(page.getByTestId('stop-generation-button')).toBeHidden();
+    } finally {
+      await cleanup(conversationId);
+    }
+  });
+
   /* The stopped compaction's anchor is the persisted leaf itself: the abort
      writes a settled response under it and leaves the leaf exactly as it was. */
   test('a stopped compaction settles under its anchor and survives a reload @scenario:stopped-compaction-settles-under-its-anchor', async ({

@@ -47,9 +47,10 @@ export const SystemCapabilities = {
    */
   READ_AUDIT_LOG: 'read:audit_log',
   /**
-   * Dead letters of the agent trigger queue. A delivery carries its owner's identity,
-   * so requeueing one runs an agent as that user: reading the queue and acting on it
-   * are granted separately.
+   * Setting agent events up: the provider installs connected to a tenant, and the dead letters
+   * of the agent trigger queue. Connecting or removing an install decides which accounts can
+   * start runs, and a delivery carries its owner's identity, so requeueing one runs an agent
+   * as that user: reading and acting are granted separately.
    */
   READ_EVENTS: 'read:events',
   MANAGE_EVENTS: 'manage:events',
@@ -194,6 +195,7 @@ export const ResourceCapabilityMap: Record<ResourceType, SystemCapability> = {
   [ResourceType.SKILL]: SystemCapabilities.MANAGE_SKILLS,
   [ResourceType.SHARED_LINK]: SystemCapabilities.MANAGE_SHARED_LINKS,
   [ResourceType.SLACK_BOT]: SystemCapabilities.MANAGE_AGENTS,
+  [ResourceType.EVENT_CONNECTION]: SystemCapabilities.MANAGE_EVENTS,
 };
 
 /**

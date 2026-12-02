@@ -101,6 +101,11 @@ export function toQueuedTurnReceipt(
     ...(turn.expectedPredecessorCreatedAt != null && {
       expectedPredecessorCreatedAt: turn.expectedPredecessorCreatedAt,
     }),
+    ...(turn.terminalReceipt?.outcome === 'admitted' && {
+      generationCreatedAt: turn.terminalReceipt.generationCreatedAt,
+      userMessageId: turn.terminalReceipt.userMessageId,
+      responseMessageId: turn.terminalReceipt.responseMessageId,
+    }),
     ...(turn.terminalReceipt?.outcome === 'admitted' &&
       turn.terminalReceipt.effectivePredecessorCreatedAt != null && {
         effectivePredecessorCreatedAt: turn.terminalReceipt.effectivePredecessorCreatedAt,

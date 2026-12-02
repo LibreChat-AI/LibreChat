@@ -87,6 +87,7 @@ async function abortMessage(req, res) {
   const savedMessage = await db.saveMessage(
     {
       userId: req?.user?.id,
+      messageHistoryRevision: jobData?.messageHistoryRevision,
       isTemporary: req?.resolvedConversation?.isTemporary ?? req?.body?.isTemporary,
       expiredAt: req?.resolvedConversation?.expiredAt,
       interfaceConfig: req?.config?.interfaceConfig,

@@ -762,7 +762,7 @@ describe('useDrivenContract', () => {
       });
     });
 
-    it('names no run that is over, that the server has not named, that reruns a turn, or that was stopped', async () => {
+    it('retains a detached regeneration and retires finished or stopped turns', async () => {
       /** Over: its end was said, so there is nothing left to read later. */
       const over = watch();
       const ended = setup({ runs: over.runs });
@@ -795,7 +795,9 @@ describe('useDrivenContract', () => {
       act(() => rerun.streams[0].push(created(user, 'response-1b')));
       await settle();
       rerun.unmount();
-      expect(again.onDetached).not.toHaveBeenCalled();
+      expect(again.onDetached).toHaveBeenCalledWith(
+        expect.objectContaining({ isRegenerate: true, userMessageId: 'user-1' }),
+      );
 
       /** Stopped: said so when asked, and what is queued behind it is the reader's to send. */
       const halted = watch();
@@ -819,7 +821,7 @@ describe('useDrivenContract', () => {
       await quiet.ready();
       await settle();
       expect(idle.onIdle).toHaveBeenCalledTimes(1);
-      expect(idle.onIdle).toHaveBeenCalledWith([user, reply('response-1', 'Hi')]);
+      expect(idle.onIdle).toHaveBeenCalledWith([user, reply('response-1', 'Hi')], undefined);
 
       const busy = watch();
       const harness = createTransport();
