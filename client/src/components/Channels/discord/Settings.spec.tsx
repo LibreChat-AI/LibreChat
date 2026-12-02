@@ -12,6 +12,8 @@ jest.mock('librechat-data-provider', () => {
     dataService: {
       ...actual.dataService,
       getDiscordGuilds: jest.fn(),
+      getDiscordCommands: jest.fn(),
+      registerDiscordCommands: jest.fn(),
       getDiscordApplications: jest.fn(),
       configureDiscordApplication: jest.fn(),
     },
@@ -123,4 +125,28 @@ it('refreshes a stale configuration and requires an explicit retry at the new re
       expect.objectContaining({ expectedRevision: 'current', botToken: 'second' }),
     ),
   );
+});
+
+it('refreshes the application revision before retrying registration', async () => {
+  jest.spyOn(dataService, 'getDiscordCommands').mockResolvedValue({ state: 'missing' });
+  const write = jest
+    .spyOn(dataService, 'registerDiscordCommands')
+    .mockRejectedValueOnce({ isAxiosError: true, response: { status: 409 } })
+    .mockResolvedValue({ state: 'registered' });
+  jest
+    .spyOn(dataService, 'getDiscordApplications')
+    .mockResolvedValueOnce({ applications: [app], setup: { oauthCallbackUrl: '/callback' } })
+    .mockResolvedValue({
+      applications: [{ ...app, revision: 'current' }],
+      setup: { oauthCallbackUrl: '/callback' },
+    });
+  page();
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole('button', { name: 'com_ui_discord_commands' }));
+  await user.click(await screen.findByRole('button', { name: 'com_ui_discord_register' }));
+  await waitFor(() =>
+    expect(dataService.getDiscordCommands).toHaveBeenCalledWith(app.applicationId, 'current'),
+  );
+  await user.click(screen.getByRole('button', { name: 'com_ui_discord_register' }));
+  expect(write).toHaveBeenLastCalledWith(app.applicationId, 'current');
 });
