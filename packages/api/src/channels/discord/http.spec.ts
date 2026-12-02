@@ -561,12 +561,12 @@ describe.each(['standalone', 'replica set'])('Discord install HTTP on %s', (topo
     const write = () => authorize(path).send({ revision });
     const read = () =>
       request(app).get(path).set('Authorization', 'Bearer admin').query({ revision });
-    const item = (name: 'link' | 'status', id: string) => ({
+    const item = (name: Parameters<typeof desired>[0], id: string) => ({
       ...desired(name),
       id,
       application_id: applicationId,
     });
-    let remote = [item('link', '201'), item('status', '202')];
+    let remote = [item('link', '201'), item('status', '202'), item('ask', '204')];
     let lose = false;
     let nextId = 300;
     const writes: string[] = [];
@@ -651,7 +651,7 @@ describe.each(['standalone', 'replica set'])('Discord install HTTP on %s', (topo
     }
     await read().expect(200);
     expect((await kept())?.state).toBe('active');
-    remote = [item('status', '202')];
+    remote = [item('status', '202'), item('ask', '204')];
     const sweep = jest
       .spyOn(db.models.DiscordConsent.collection, 'updateMany')
       .mockImplementationOnce(async () => {
@@ -698,12 +698,13 @@ describe.each(['standalone', 'replica set'])('Discord install HTTP on %s', (topo
       description: 'Earlier manifest',
     };
     const status = { ...desired('status'), id: '602', application_id: applicationId };
-    let entries = [link, { ...status, description: 'Unrelated command' }];
+    const ask = { ...desired('ask'), id: '603', application_id: applicationId };
+    let entries = [link, { ...status, description: 'Unrelated command' }, ask];
     const changes: string[] = [];
     providerFetch.mockImplementation(async (url, init) => {
       if (!init.method || init.method === 'GET') return Response.json(entries);
       changes.push(String(init.method) + ' ' + new URL(url).pathname);
-      entries = [{ ...link, ...desired('link') }, status];
+      entries = [{ ...link, ...desired('link') }, status, ask];
       return Response.json(entries[0]);
     });
     const denied = await write().expect(200);
@@ -728,7 +729,7 @@ describe.each(['standalone', 'replica set'])('Discord install HTTP on %s', (topo
       });
       expect(saved).toBe(true);
     });
-    entries = [link, status];
+    entries = [link, status, ask];
     expect((await write().expect(200)).body).toMatchObject({ state: 'registered' });
     expect(changes).toEqual(['PATCH /api/v10/applications/' + applicationId + '/commands/601']);
   });

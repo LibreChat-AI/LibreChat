@@ -71,6 +71,7 @@ export function createDiscordControl(deps: {
     value: DiscordInteraction,
     security: DiscordApplicationAuthority,
     bodyHash: string,
+    publicCheckDeadline: number,
   ) => Promise<DiscordAdmission>;
   flushed: (
     applicationId: string,
@@ -231,6 +232,7 @@ export function createDiscordControl(deps: {
           },
           security,
           createHash('sha256').update(raw).digest('hex'),
+          now + Math.floor(settings.interactionTimeoutMs * 0.6),
         );
         const state = typeof result === 'object' ? result.state : result;
         if (state !== 'accepted' && state !== 'duplicate') {

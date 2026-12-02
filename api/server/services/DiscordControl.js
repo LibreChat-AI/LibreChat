@@ -72,6 +72,7 @@ module.exports = {
     effects: createDiscordEffectStorage.bind(null, mongoose),
     generation: {
       dispatch: dispatchAgentTrigger,
+      resume: GenerationJobManager.getResumeState.bind(GenerationJobManager),
       job: GenerationJobManager.getJob.bind(GenerationJobManager),
       stop: GenerationJobManager.abortJob.bind(GenerationJobManager),
       message: db.getMessage,

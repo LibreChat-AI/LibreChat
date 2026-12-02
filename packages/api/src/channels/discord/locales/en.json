@@ -1,5 +1,6 @@
 {
   "askUnconfigured": "Ask a LibreChat administrator to configure the public LibreChat address, then run /ask again.",
+  "rejectedAnswer": "The agent could not start this answer.",
   "emptyAnswer": "The agent finished without a text answer.",
   "stoppedAnswer": "The agent stopped before completing the answer.",
   "accessChanged": "This answer could not be delivered because access changed.",

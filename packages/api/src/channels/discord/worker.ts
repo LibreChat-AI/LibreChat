@@ -4,10 +4,12 @@ import type { createDiscordEffectStorage, DiscordEffectClaim } from '@librechat/
 import type { DiscordPrivateReply, createDiscordWebhookClient } from './webhook';
 import type { createDiscordAskGeneration } from './generation';
 import type { AdmittedInteraction } from './commands';
+import { AgentTriggerExecutionError } from '~/agents/triggers/host';
 import { discordAskReceipt } from './generation';
 import { discordWebOrigin } from './commands';
 import copy from './locales/en.json';
 
+const ownerSchema = z.object({ userId: z.string().min(1), revision: z.uuid() });
 const captured: z.ZodType<AdmittedInteraction> = z.object({
   applicationId: channelSnowflakeSchema,
   eventId: channelSnowflakeSchema,
@@ -19,7 +21,7 @@ const captured: z.ZodType<AdmittedInteraction> = z.object({
   commandId: channelSnowflakeSchema.optional(),
   attachmentLimit: z.number().int().nonnegative().optional(),
   ask: z.object({ prompt: z.string().min(1).max(6000), public: z.boolean() }).optional(),
-  askOwner: z.object({ userId: z.string().min(1), revision: z.uuid() }).optional(),
+  askOwner: ownerSchema.optional(),
   reference: z
     .string()
     .regex(/^[A-Za-z0-9_-]{43}$/)
@@ -100,6 +102,7 @@ export function createDiscordCommandWorker(deps: {
         event = captured.parse(JSON.parse(await deps.decrypt(job.encryptedPayload)));
         if (job.stage === 'reply') {
           const saved = JSON.parse(await deps.decrypt(job.encryptedReply ?? ''));
+          if (saved.askOwner) event.askOwner = ownerSchema.parse(saved.askOwner);
           if (event.command === 'ask' && saved.generation)
             receipt = discordAskReceipt.parse(saved.generation);
           else {
@@ -116,15 +119,45 @@ export function createDiscordCommandWorker(deps: {
         return true;
       }
       try {
-        if (!revokePublic && event.command === 'ask' && event.askOwner && deps.ask) {
+        const confirmOrDeliver = async (reply?: DiscordPrivateReply) => {
+          const timeout = await deps.timeoutMs();
+          const remaining = job.leaseUntil.getTime() - now();
+          if (remaining < 1) return false;
+          const outcome = await deps.webhook({
+            applicationId: job.applicationId,
+            token: event.token,
+            expiresAt: job.expiresAt,
+            attempts: job.attempts,
+            timeoutMs: Math.min(timeout, remaining),
+            reply,
+            ...(revokePublic && { revokePublic }),
+            ackDeadline: job.ackDeadline,
+          });
+          if (outcome.state === 'discard') {
+            await discard();
+            return false;
+          }
+          if (outcome.state === 'retry') {
+            await deps.effects.defer(job, outcome.at, outcome.consumedAckRetry);
+            return false;
+          }
+          return true;
+        };
+        if (!revokePublic && event.command === 'ask' && deps.ask) {
           const { generation, authorize, canUse, key, webBase } = deps.ask;
           const access = await authorize(event);
-          const owner = event.askOwner;
-          if (!access || owner.userId !== access.userId || owner.revision !== access.revision) {
-            if (receipt && !(await canUse(owner.userId, receipt.agentId)))
+          const owner = event.askOwner ?? access;
+          if (
+            !owner ||
+            !access ||
+            owner.userId !== access.userId ||
+            owner.revision !== access.revision
+          ) {
+            if (receipt && owner && !(await canUse(owner.userId, receipt.agentId)))
               await generation.stop(receipt, owner.userId);
             revokePublic = event.ask?.public === true;
-            prepared = { content: copy.accessChanged };
+            const unlinked = event.bindingRevision ? copy.askLink : copy.unbound;
+            prepared = { content: owner ? copy.accessChanged : unlinked };
             if (job.stage === 'processing') {
               await deps.effects.prepare(
                 job,
@@ -139,10 +172,28 @@ export function createDiscordCommandWorker(deps: {
               return true;
             }
           } else if (!receipt && !prepared) {
-            const started = await generation.start(event, access.agentId, key());
+            if (!(await confirmOrDeliver())) return true;
+            let result;
+            try {
+              result = {
+                generation: await generation.start(
+                  { ...event, askOwner: owner },
+                  access.agentId,
+                  key(),
+                ),
+              };
+            } catch (error) {
+              if (
+                !(error instanceof AgentTriggerExecutionError) ||
+                error.certainty !== 'definite' ||
+                error.retryable
+              )
+                throw error;
+              result = { content: copy.rejectedAnswer };
+            }
             await deps.effects.prepare(
               job,
-              await deps.encrypt(JSON.stringify({ generation: started })),
+              await deps.encrypt(JSON.stringify({ ...result, askOwner: owner })),
             );
             return true;
           } else if (receipt) {
@@ -169,27 +220,7 @@ export function createDiscordCommandWorker(deps: {
           }
         }
         if (prepared || event.command === 'confirm') {
-          const timeout = await deps.timeoutMs();
-          const remaining = job.leaseUntil.getTime() - now();
-          if (remaining < 1) return true;
-          const outcome = await deps.webhook({
-            applicationId: job.applicationId,
-            token: event.token,
-            expiresAt: job.expiresAt,
-            attempts: job.attempts,
-            timeoutMs: Math.min(timeout, remaining),
-            reply: prepared,
-            ...(revokePublic && { revokePublic }),
-            ackDeadline: job.ackDeadline,
-          });
-          if (outcome.state === 'discard') {
-            await discard();
-            return true;
-          }
-          if (outcome.state === 'retry') {
-            await deps.effects.defer(job, outcome.at, outcome.consumedAckRetry);
-            return true;
-          }
+          if (!(await confirmOrDeliver(prepared))) return true;
           if (prepared) {
             await deps.effects.finish(job);
             return true;
