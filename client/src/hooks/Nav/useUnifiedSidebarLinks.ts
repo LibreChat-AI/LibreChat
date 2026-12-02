@@ -11,9 +11,9 @@ import { useGetEndpointsQuery, useGetStartupConfig, useInsightsAccessQuery } fro
 import { sidebarPresentationAtom, resolveSidebarPresentation } from '~/store/sidebarPresentation';
 import ConversationsSection from '~/components/UnifiedSidebar/ConversationsSection';
 import { leaveGuardAtom } from '~/components/Workspace/Page/guard';
+import { toPanelLinks, toWorkspaceLinks } from './workspaceLinks';
 import useSideNavLinks from '~/hooks/Nav/useSideNavLinks';
 import { lazyWithRecovery } from '~/lib/assets/lazy';
-import { toPanelLinks, toWorkspaceLinks } from './workspaceLinks';
 import { getRoutePanelLinks } from './routePanels';
 import { useAuthContext } from '~/hooks';
 import store from '~/store';
