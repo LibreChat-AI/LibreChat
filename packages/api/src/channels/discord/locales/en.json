@@ -1,4 +1,9 @@
 {
+  "askUnconfigured": "Ask a LibreChat administrator to configure the public LibreChat address, then run /ask again.",
+  "emptyAnswer": "The agent finished without a text answer.",
+  "stoppedAnswer": "The agent stopped before completing the answer.",
+  "accessChanged": "This answer could not be delivered because access changed.",
+  "askLink": "Run /link in this channel before asking the agent.",
   "unconfigured": "Ask a LibreChat administrator to configure the public LibreChat address, then run /link again.",
   "verification": "Verification code",
   "unbound": "This channel isn't connected to an agent.",

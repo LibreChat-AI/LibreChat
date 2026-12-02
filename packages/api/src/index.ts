@@ -175,6 +175,8 @@ export * from './channels/discord/client';
 export * from './channels/discord/runtime';
 export * from './channels/discord/ingress';
 export * from './channels/discord/execution';
+export { applyDiscordAskMemoryPolicy } from './channels/discord/ask';
+export { createDiscordAskOwner } from './channels/discord/commandAuthority';
 export * from './channels/discord/browser';
 export * from './channels/discord/personal';
 export * from './channels/workspaces';

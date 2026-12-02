@@ -2,7 +2,11 @@ import { z } from 'zod';
 import { channelSnowflakeSchema } from 'librechat-data-provider';
 import type { createDiscordEffectStorage, DiscordEffectClaim } from '@librechat/data-schemas';
 import type { DiscordPrivateReply, createDiscordWebhookClient } from './webhook';
+import type { createDiscordAskGeneration } from './generation';
 import type { AdmittedInteraction } from './commands';
+import { discordAskReceipt } from './generation';
+import { discordWebOrigin } from './commands';
+import copy from './locales/en.json';
 
 const captured: z.ZodType<AdmittedInteraction> = z.object({
   applicationId: channelSnowflakeSchema,
@@ -11,8 +15,11 @@ const captured: z.ZodType<AdmittedInteraction> = z.object({
   channelId: channelSnowflakeSchema,
   actorId: channelSnowflakeSchema,
   token: z.string().min(1).max(2048),
-  command: z.enum(['link', 'status', 'confirm']),
+  command: z.enum(['link', 'status', 'confirm', 'ask']),
   commandId: channelSnowflakeSchema.optional(),
+  attachmentLimit: z.number().int().nonnegative().optional(),
+  ask: z.object({ prompt: z.string().min(1).max(6000), public: z.boolean() }).optional(),
+  askOwner: z.object({ userId: z.string().min(1), revision: z.uuid() }).optional(),
   reference: z
     .string()
     .regex(/^[A-Za-z0-9_-]{43}$/)
@@ -25,6 +32,7 @@ const captured: z.ZodType<AdmittedInteraction> = z.object({
 });
 const reply: z.ZodType<DiscordPrivateReply> = z.object({
   content: z.string().min(1).max(2000),
+  attachment: z.string().optional(),
   components: z
     .array(
       z.object({
@@ -53,6 +61,16 @@ export function createDiscordCommandWorker(deps: {
   decrypt: (value: string) => Promise<string>;
   scoped: <T>(tenantId: string | undefined, work: () => Promise<T>) => Promise<T>;
   timeoutMs: () => Promise<number>;
+  ask?: {
+    generation: ReturnType<typeof createDiscordAskGeneration>;
+    authorize: (
+      event: AdmittedInteraction,
+    ) => Promise<{ agentId: string; userId: string; revision: string } | null>;
+    canUse: (userId: string, agentId: string) => Promise<boolean>;
+    timing: () => Promise<{ workerPollMs: number; requestTimeoutMs: number }>;
+    key: () => Buffer;
+    webBase: string;
+  };
   dropped: () => void;
   now?: () => number;
 }) {
@@ -75,11 +93,20 @@ export function createDiscordCommandWorker(deps: {
         if (await deps.effects.discard(job)) deps.dropped();
       };
       let event: AdmittedInteraction;
+      let revokePublic = false;
+      let receipt: z.infer<typeof discordAskReceipt> | undefined;
       let prepared: DiscordPrivateReply | undefined;
       try {
         event = captured.parse(JSON.parse(await deps.decrypt(job.encryptedPayload)));
-        if (job.stage === 'reply')
-          prepared = reply.parse(JSON.parse(await deps.decrypt(job.encryptedReply ?? '')));
+        if (job.stage === 'reply') {
+          const saved = JSON.parse(await deps.decrypt(job.encryptedReply ?? ''));
+          if (event.command === 'ask' && saved.generation)
+            receipt = discordAskReceipt.parse(saved.generation);
+          else {
+            prepared = reply.parse(saved);
+            revokePublic = event.command === 'ask' && saved.revokePublic === true;
+          }
+        }
       } catch {
         await discard();
         return true;
@@ -89,6 +116,58 @@ export function createDiscordCommandWorker(deps: {
         return true;
       }
       try {
+        if (!revokePublic && event.command === 'ask' && event.askOwner && deps.ask) {
+          const { generation, authorize, canUse, key, webBase } = deps.ask;
+          const access = await authorize(event);
+          const owner = event.askOwner;
+          if (!access || owner.userId !== access.userId || owner.revision !== access.revision) {
+            if (receipt && !(await canUse(owner.userId, receipt.agentId)))
+              await generation.stop(receipt, owner.userId);
+            revokePublic = event.ask?.public === true;
+            prepared = { content: copy.accessChanged };
+            if (job.stage === 'processing') {
+              await deps.effects.prepare(
+                job,
+                await deps.encrypt(JSON.stringify({ ...prepared, revokePublic })),
+              );
+              return true;
+            }
+          } else if (!discordWebOrigin(webBase)) {
+            prepared = { content: copy.askUnconfigured };
+            if (job.stage === 'processing') {
+              await deps.effects.prepare(job, await deps.encrypt(JSON.stringify(prepared)));
+              return true;
+            }
+          } else if (!receipt && !prepared) {
+            const started = await generation.start(event, access.agentId, key());
+            await deps.effects.prepare(
+              job,
+              await deps.encrypt(JSON.stringify({ generation: started })),
+            );
+            return true;
+          } else if (receipt) {
+            const at = now();
+            const timing = await deps.ask.timing();
+            const cutoffAt = job.expiresAt.getTime() - timing.requestTimeoutMs - 3000;
+            const answer = await generation.answer(
+              receipt,
+              owner.userId,
+              webBase,
+              at >= cutoffAt,
+              event.attachmentLimit,
+            );
+            if (!answer) {
+              await deps.effects.defer(
+                job,
+                new Date(Math.min(at + timing.workerPollMs, cutoffAt)),
+                false,
+                false,
+              );
+              return true;
+            }
+            prepared = answer;
+          }
+        }
         if (prepared || event.command === 'confirm') {
           const timeout = await deps.timeoutMs();
           const remaining = job.leaseUntil.getTime() - now();
@@ -100,6 +179,7 @@ export function createDiscordCommandWorker(deps: {
             attempts: job.attempts,
             timeoutMs: Math.min(timeout, remaining),
             reply: prepared,
+            ...(revokePublic && { revokePublic }),
             ackDeadline: job.ackDeadline,
           });
           if (outcome.state === 'discard') {

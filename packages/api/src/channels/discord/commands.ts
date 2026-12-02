@@ -9,6 +9,7 @@ import type { DiscordInteraction } from './control';
 import copy from './locales/en.json';
 
 export interface AdmittedInteraction extends DiscordInteraction {
+  askOwner?: { userId: string; revision: string };
   installationId: string;
   applicationRevision: string;
   installationRevision: string;
@@ -51,7 +52,7 @@ export function discordConsentLabel(label: string): string {
     .replace(/@/g, '@\u200b')
     .replace(/</g, '\\<');
 }
-function consentOrigin(base: string): URL | null {
+export function discordWebOrigin(base: string): URL | null {
   try {
     const url = new URL(base);
     if (url.username || url.password || url.search || url.hash) return null;
@@ -78,6 +79,9 @@ export function createDiscordCommandService(deps: {
     fence: DiscordEffectClaim,
   ): Promise<DiscordPrivateReply> => {
     const { command } = event;
+    if (command === 'ask') {
+      return { content: event.bindingRevision ? copy.askLink : copy.unbound };
+    }
     const authority = await deps.current(event);
     if (!authority) {
       const unavailable = { confirm: copy.expired, link: copy.unboundLink, status: copy.unbound };
@@ -123,7 +127,7 @@ export function createDiscordCommandService(deps: {
         ],
       };
     }
-    const url = consentOrigin(deps.webBase);
+    const url = discordWebOrigin(deps.webBase);
     if (!url) return { content: copy.unconfigured };
     const token = discordConsentReference(
       deps.key,

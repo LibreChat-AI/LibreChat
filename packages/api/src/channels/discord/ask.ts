@@ -1,21 +1,57 @@
 import { createHmac } from 'node:crypto';
-import type { AdmittedInteraction } from './commands';
+import type { RunTrigger } from '~/agents/authority/trigger';
 
-type AskOrigin = Pick<AdmittedInteraction, 'applicationId' | 'eventId'>;
+export interface DiscordTriggerRequest {
+  _isAgentTrigger?: boolean;
+  body?: { agentTrigger?: { event?: { type?: string; source?: { type?: string } } } };
+}
+export function isDiscordAsk(req: DiscordTriggerRequest): boolean {
+  const event = req.body?.agentTrigger?.event;
+  return (
+    req._isAgentTrigger === true &&
+    event?.type === 'discord.ask' &&
+    event.source?.type === 'discord'
+  );
+}
+export function discordAskTitle(prompt: string): string {
+  const words = prompt.trim().split(/\s+/u).slice(0, 8).join(' ');
+  return 'Discord: ' + Array.from(words).slice(0, 64).join('');
+}
+/** Apply the standard user memory opt-out only to this authenticated trigger request. */
+export function applyDiscordAskMemoryPolicy(
+  req: {
+    _isAgentTrigger?: boolean;
+    body?: { agentTrigger?: { event?: { type?: string; source?: { type?: string } } } };
+    user?: { personalization?: { memories?: boolean } };
+  },
+  restored?: RunTrigger,
+): void {
+  const admitted = isDiscordAsk(req);
+  const resumed =
+    restored?.delivery?.event.type === 'discord.ask' ||
+    restored?.origin?.delivery?.event.type === 'discord.ask';
+  if ((!admitted && !resumed) || !req.user) return;
+  req.user = { ...req.user, personalization: { ...req.user.personalization, memories: false } };
+}
+
+type AskOrigin = { applicationId: string; eventId: string };
 
 /** The chat controller scopes clientRequestId to the owner when it admits a new conversation. */
-export function discordAskTurn(key: Buffer, event: AskOrigin, prompt: string) {
+export function discordAskTurn(
+  key: Buffer,
+  event: AskOrigin,
+  prompt: string,
+): { clientRequestId: string; conversationId: 'new'; title: string; text: string } {
   const request = createHmac('sha256', key)
     .update('discord-ask\0')
     .update(event.applicationId)
     .update('\0')
     .update(event.eventId)
     .digest('hex');
-  const words = prompt.trim().split(/\s+/u).slice(0, 8).join(' ');
   return {
     clientRequestId: request,
     conversationId: 'new' as const,
-    title: 'Discord: ' + Array.from(words).slice(0, 64).join(''),
+    title: discordAskTitle(prompt),
     text: prompt,
   };
 }
@@ -57,14 +93,29 @@ export function parseDiscordAskOptions(
 export function discordAskAnswer(
   answer: string,
   continuation: URL,
-  cutoff: boolean,
+  cutoff: boolean | 'input' | 'artifact',
+  attachmentLimit: number = 1024 * 1024,
 ): { content: string; attachment?: string } {
+  if (cutoff === 'input') {
+    const content = 'Needs your input in LibreChat: <' + continuation.href + '>';
+    if (content.length > 2000)
+      throw new RangeError('Discord continuation URL exceeds the message limit');
+    return { content };
+  }
   const escaped = answer.replace(/@/g, '@\u200b');
-  const footer = cutoff ? '\n\n' + '[Continue in LibreChat](<' + continuation.href + '>)' : '';
+  const tooLarge = escaped.length > 2000 && Buffer.byteLength(escaped) > attachmentLimit;
+  let note = '';
+  if (cutoff === 'artifact') note = 'The answer includes a file or image: ';
+  else if (cutoff) note = 'Continuing in LibreChat: ';
+  else if (tooLarge) note = 'Full answer in LibreChat: ';
+  const footer = note ? (escaped ? '\n\n' : '') + note + '<' + continuation.href + '>' : '';
   const budget = 2000 - footer.length;
   if (budget <= 1) throw new RangeError('Discord continuation URL exceeds the message limit');
   if (escaped.length <= budget) return { content: escaped + footer };
   let end = budget - 1;
   if (/[\uD800-\uDBFF]/.test(escaped[end - 1])) end--;
-  return { content: escaped.slice(0, end) + '…' + footer, attachment: escaped };
+  return {
+    content: escaped.slice(0, end) + '…' + footer,
+    ...(Buffer.byteLength(escaped) <= attachmentLimit && { attachment: escaped }),
+  };
 }

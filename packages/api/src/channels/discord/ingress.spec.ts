@@ -24,6 +24,7 @@ import { createDiscordPersonalLinks } from './personal';
 import { createDiscordBrowserConsent } from './browser';
 import { createDiscordIngressRuntime } from './ingress';
 import { acceptsChannelServiceToken } from '../service';
+import { manifestVersion } from './manifest';
 
 jest.mock('@librechat/data-schemas', () => {
   process.env.CREDS_KEY ??= 'ab'.repeat(32);
@@ -46,6 +47,7 @@ describe.each(['standalone', 'replica set'])('signed Discord ingress on %s', (to
   let mongo: MongoMemoryReplSet | MongoMemoryServer;
   let enabled = true;
   let delayReads = false;
+  const askOwner = jest.fn();
   const revision = randomUUID();
   const registrationGeneration = randomUUID();
   const event = (type: number, eventTime = Date.now()) => ({
@@ -110,12 +112,13 @@ describe.each(['standalone', 'replica set'])('signed Discord ingress on %s', (to
           generation: registrationGeneration,
           token: randomUUID(),
           revision,
-          version: 1,
+          version: manifestVersion,
           status: { state: 'registered' },
           intents: {},
           owned: {
             link: { id: '431', definition: 'test' },
             status: { id: '432', definition: 'test' },
+            ask: { id: '433', definition: 'test' },
           },
         },
       });
@@ -131,6 +134,7 @@ describe.each(['standalone', 'replica set'])('signed Discord ingress on %s', (to
       if (!installed.ok) throw new Error(installed.code);
     });
     const runtime = createDiscordIngressRuntime({
+      askOwner,
       readSettings: async () => discordChannelConfigSchema.parse({ enabled }),
       serviceToken: () => discord,
       slackToken: () => slack,
@@ -481,6 +485,50 @@ describe.each(['standalone', 'replica set'])('signed Discord ingress on %s', (to
       }
     },
   );
+
+  it('signs the chosen ask visibility and replays the original ACK after authority changes', async () => {
+    await tenantStorage.run({ tenantId }, async () => {
+      const guild = await createDiscordGuildStorage(db).read(applicationId, '456');
+      if (!guild) throw new Error('Missing fixture installation');
+      const grant = await createDiscordBindingStorage(db).assign({
+        applicationId,
+        guildId: '456',
+        installationId: guild.installationId,
+        externalChannelId: '685',
+        agentId: 'ask-agent',
+        actorId: String(actor),
+        operationId: randomUUID(),
+        installationRevision: guild.revision,
+        applicationRevision: revision,
+      });
+      if (!grant.ok) throw new Error(grant.code);
+    });
+    const start = Date.now() - 4000;
+    const ask = (offset: number, visible: boolean) =>
+      envelope({
+        ...event(2, start + offset),
+        channel_id: '685',
+        data: {
+          name: 'ask',
+          type: 1,
+          id: '433',
+          options: [
+            { type: 3, name: 'prompt', value: 'Example' },
+            { type: 5, name: 'public', value: visible },
+          ],
+        },
+      });
+    const original = ask(0, true);
+    await submit({ ...original, signature: '00'.repeat(64) }).expect(401);
+    askOwner.mockResolvedValue({ userId: String(actor), revision: randomUUID() });
+    await submit(original).expect(200, { type: 5, data: { flags: 0 } });
+    await submit(ask(1, false)).expect(200, { type: 5, data: { flags: 64 } });
+    askOwner.mockResolvedValue(null);
+    await submit(original).expect(200, { type: 5, data: { flags: 0 } });
+    await submit(ask(2, true)).expect(200, { type: 5, data: { flags: 64 } });
+    expect(await db.models.DiscordInbox.collection.countDocuments({})).toBe(3);
+    await db.models.DiscordInbox.collection.deleteMany({});
+  });
 
   it('persists only verified guild interactions before an ephemeral acknowledgement and converges on replay', async () => {
     const command = event(2, Date.now() + 1000);

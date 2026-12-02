@@ -5,7 +5,9 @@ const {
   createDiscordPersonalLinks,
   createDiscordProviderFactory,
   createDiscordAgentAccess,
+  createDiscordAskOwner,
   createDiscordExecutionRuntime,
+  GenerationJobManager,
   createProxyAwareFetch,
   createDiscordManagementSettingsReader,
 } = require('@librechat/api');
@@ -25,6 +27,7 @@ const {
 const { getAppConfig } = require('~/server/services/Config');
 
 const db = require('~/models');
+const { dispatchAgentTrigger } = require('./Agents/triggers');
 const readSettings = createDiscordManagementSettingsReader({ readAppConfig: getAppConfig });
 const common = {
   admission: createDiscordAdmissionLookup(mongoose),
@@ -58,6 +61,7 @@ module.exports = {
   }),
   ...createDiscordIngressRuntime({
     ...common,
+    askOwner: createDiscordAskOwner({ ...common, bindings, consent, canUse: access }),
     readSettings,
     markFlushed: createDiscordAckMarker(mongoose),
     inbox: createDiscordInboxStorage.bind(null, mongoose),
@@ -66,6 +70,12 @@ module.exports = {
     ...common,
     readAppConfig: getAppConfig,
     effects: createDiscordEffectStorage.bind(null, mongoose),
+    generation: {
+      dispatch: dispatchAgentTrigger,
+      job: GenerationJobManager.getJob.bind(GenerationJobManager),
+      stop: GenerationJobManager.abortJob.bind(GenerationJobManager),
+      message: db.getMessage,
+    },
     consent,
     bindings,
     pause: createDiscordWebhookPause(mongoose),

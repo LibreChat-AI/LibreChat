@@ -5,6 +5,7 @@ import type {
   createDiscordInboxStorage,
 } from '@librechat/data-schemas';
 import type { DiscordChannelConfig } from 'librechat-data-provider';
+import type { AdmittedInteraction, DiscordConsentAuthority } from './commands';
 import { encryptCredential } from '~/crypto/credentials';
 import { createDiscordControl } from './control';
 import { manifestVersion } from './manifest';
@@ -21,6 +22,10 @@ export function createDiscordIngressRuntime(deps: {
   ) => ReturnType<typeof createDiscordInboxStorage>;
   markFlushed: (applicationId: string, eventId: string) => Promise<void>;
   credentialKey: () => string | undefined;
+  askOwner?: (
+    event: AdmittedInteraction,
+    admitted: DiscordConsentAuthority | null,
+  ) => Promise<AdmittedInteraction['askOwner'] | null>;
 }): ReturnType<typeof createDiscordControl> {
   let inbox: ReturnType<typeof createDiscordInboxStorage> | undefined;
   return createDiscordControl({
@@ -58,6 +63,29 @@ export function createDiscordIngressRuntime(deps: {
             async () => (await deps.readSettings()).inbox,
           );
         }
+        const captured = { ...event, applicationRevision: security.revision, ...admission };
+        let askOwner: AdmittedInteraction['askOwner'] | null;
+        if (
+          event.command === 'ask' &&
+          admission.askAgentId &&
+          admission.bindingRevision &&
+          admission.registrationGeneration
+        ) {
+          askOwner = await deps.askOwner?.(captured, {
+            agentId: admission.askAgentId,
+            destination: {
+              applicationId: event.applicationId,
+              guildId: event.guildId,
+              channelId: event.channelId,
+              actorId: event.actorId,
+              installationId: admission.installationId,
+              applicationOwner: admission.applicationOwner,
+              installationOwner: admission.installationOwner,
+              bindingRevision: admission.bindingRevision,
+              registrationGeneration: admission.registrationGeneration,
+            },
+          });
+        }
         const result = await inbox.submit(
           {
             applicationId: event.applicationId,
@@ -68,18 +96,18 @@ export function createDiscordIngressRuntime(deps: {
             bodyHash,
             confirmation: event.command === 'confirm',
             awaitFlush: true,
+            publicReply: Boolean(askOwner && event.ask?.public),
             expiresAt,
             encryptedPayload: await encryptCredential(
-              JSON.stringify({
-                ...event,
-                applicationRevision: security.revision,
-                ...admission,
-              }),
+              JSON.stringify({ ...captured, ...(askOwner ? { askOwner } : {}) }),
             ),
           },
           now,
         );
-        if (result.ok) return result.duplicate ? 'duplicate' : 'accepted';
+        if (result.ok) {
+          const state = result.duplicate ? 'duplicate' : 'accepted';
+          return result.publicReply ? ({ state, publicReply: true } as const) : state;
+        }
         if (result.code === 'capacity') return 'capacity';
         return result.code === 'busy' ? 'unavailable' : 'conflict';
       }),

@@ -35,8 +35,24 @@ describe.each(['standalone', 'replica set'])(
       if (value.command === 'confirm') linked = true;
       return { content: linked ? 'Linked' : 'Not linked' };
     });
+    const owner = { userId: 'owner', revision: randomUUID(), agentId: 'agent' };
+    const receipt = {
+      conversationId: randomUUID(),
+      streamId: 'stream',
+      generationCreatedAt: 4,
+      agentId: 'agent',
+    };
+    const ask = {
+      generation: { start: jest.fn(), answer: jest.fn(), stop: jest.fn() },
+      authorize: jest.fn(),
+      canUse: jest.fn(),
+      key: () => Buffer.alloc(32, 1),
+      webBase: 'https://chat.test',
+      timing: async () => ({ workerPollMs: 1000, requestTimeoutMs: 2000 }),
+    };
     const work = createDiscordCommandWorker({
       effects,
+      ask,
       execute,
       dropped,
       encrypt: encryptCredential,
@@ -62,11 +78,17 @@ describe.each(['standalone', 'replica set'])(
     };
     const submit = async (
       eventId: string,
-      command: 'status' | 'confirm',
+      command: 'status' | 'confirm' | 'ask',
       now = new Date(),
       ttl = 60000,
     ) => {
-      const event = { ...shape, command, eventId, token: 'private-' + eventId };
+      const event = {
+        ...shape,
+        command,
+        eventId,
+        token: 'private-' + eventId,
+        ...(command === 'ask' && { ask: { prompt: 'question', public: true }, askOwner: owner }),
+      };
       const payload = await encryptCredential(JSON.stringify(event));
       return scoped(() =>
         inbox.submit(
@@ -80,6 +102,7 @@ describe.each(['standalone', 'replica set'])(
             eventId,
             confirmation: command === 'confirm',
             awaitFlush: true,
+            publicReply: command === 'ask',
             bodyHash: 'ab'.repeat(32),
             encryptedPayload: payload,
             expiresAt: new Date(+now + ttl),
@@ -105,6 +128,40 @@ describe.each(['standalone', 'replica set'])(
     afterAll(async () => {
       await db.disconnect();
       await mongo?.stop();
+    });
+
+    it.each(['consent', 'binding', 'agent access'])(
+      'withdraws a public deferred response after %s changes',
+      async (reason) => {
+        ask.generation.start.mockResolvedValue(receipt);
+        ask.generation.stop.mockClear();
+        ask.authorize.mockResolvedValueOnce(owner).mockResolvedValue(null);
+        ask.canUse.mockResolvedValue(reason !== 'agent access');
+        await submit('35', 'ask');
+        await scoped(() => mark(applicationId, '35'));
+        expect(await work()).toBe(true);
+        request
+          .mockResolvedValueOnce(new Response(null, { status: 204 }))
+          .mockResolvedValueOnce(Response.json({ id: '55' }));
+        expect(await work()).toBe(true);
+        expect(request.mock.calls.map(([, init]) => init?.method)).toEqual(['DELETE', 'POST']);
+        expect(JSON.parse(String(request.mock.calls[1][1]?.body))).toMatchObject({ flags: 64 });
+        expect(ask.generation.stop).toHaveBeenCalledTimes(reason === 'agent access' ? 1 : 0);
+        expect(ask.generation.answer).not.toHaveBeenCalled();
+      },
+    );
+
+    it('does not count normal generation polls as failed webhook deliveries', async () => {
+      ask.generation.start.mockResolvedValue(receipt);
+      ask.generation.answer.mockResolvedValue(null);
+      ask.authorize.mockResolvedValue(owner);
+      await submit('36', 'ask');
+      await scoped(() => mark(applicationId, '36'));
+      await work();
+      await work();
+      const saved = await db.models.DiscordInbox.collection.findOne({ eventId: '36' });
+      expect(saved?.availableAt).toBeInstanceOf(Date);
+      expect(saved?.attempts ?? 0).toBe(0);
     });
 
     it('lets a later status observe a confirmed effect while its private delivery backs off', async () => {
