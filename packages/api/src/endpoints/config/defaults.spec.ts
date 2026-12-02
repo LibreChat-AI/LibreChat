@@ -88,6 +88,23 @@ describe('scoped default model discovery', () => {
     });
   });
 
+  it('forwards strictDiscovery to Google model discovery and propagates failures', async () => {
+    const deps = loaders();
+    const failure = new Error('gemini unavailable');
+    deps.getGoogleModels.mockRejectedValue(failure);
+    const configured = Object.assign({}, config, {
+      endpoints: { google: { fetch: true } },
+    });
+    await expect(
+      loadDefaultEndpointModels(req, configured, 'google', { strictDiscovery: true }, deps),
+    ).rejects.toBe(failure);
+    expect(deps.getGoogleModels).toHaveBeenCalledWith({
+      configuredModels: undefined,
+      fetch: true,
+      strictDiscovery: true,
+    });
+  });
+
   it('never falls through to OpenAI discovery for Azure Assistants', async () => {
     const deps = loaders();
     await loadDefaultEndpointModels(req, config, 'azureAssistants', undefined, deps);

@@ -654,7 +654,8 @@ export async function getAnthropicModels(
 const GOOGLE_OPENAI_BASE_URL = 'https://generativelanguage.googleapis.com/v1beta/openai';
 /** Versioned Gemini IDs; aliases such as `gemini-flash-latest` miss the version-based request rules. */
 const GOOGLE_CHAT_MODEL = /^gemini-\d/;
-const GOOGLE_NON_CHAT_MODEL = /-(?:tts|image|live|audio|transcribe|translate|computer-use)(?:-|$)/;
+const GOOGLE_NON_CHAT_MODEL =
+  /-(?:embedding|tts|image|live|audio|transcribe|translate|computer-use)(?:-|$)/i;
 
 /**
  * Gets Google models from config, environment, or defaults. With `fetch`, Gemini API models the
@@ -668,7 +669,7 @@ export async function getGoogleModels(
     configuredModels?: string[];
     /** Discover models from the Gemini API when a server `GOOGLE_KEY` is set. */
     fetch?: boolean;
-  } = {},
+  } & CatalogDiscoveryOptions = {},
 ): Promise<string[]> {
   if (opts.configuredModels) {
     return opts.configuredModels;
@@ -679,7 +680,12 @@ export async function getGoogleModels(
   }
 
   const apiKey = process.env.GOOGLE_KEY?.trim();
-  if (!opts.fetch || !apiKey || isUserProvided(apiKey) || process.env.GOOGLE_REVERSE_PROXY) {
+  if (
+    !opts.fetch ||
+    !apiKey ||
+    isUserProvided(apiKey) ||
+    process.env.GOOGLE_REVERSE_PROXY?.trim()
+  ) {
     return models;
   }
 
@@ -688,8 +694,10 @@ export async function getGoogleModels(
     baseURL: GOOGLE_OPENAI_BASE_URL,
     name: EModelEndpoint.google,
     createTokenConfig: false,
+    ...(opts.strictDiscovery ? { strictDiscovery: true } : {}),
   });
   const chat = listed
+    .filter((id): id is string => typeof id === 'string')
     .map((id) => id.replace(/^models\//, ''))
     .filter((id) => GOOGLE_CHAT_MODEL.test(id) && !GOOGLE_NON_CHAT_MODEL.test(id));
   return [...new Set([...models, ...chat])];

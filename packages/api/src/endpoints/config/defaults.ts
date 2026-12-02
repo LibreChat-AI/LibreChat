@@ -97,6 +97,7 @@ export async function loadDefaultEndpointModels(
       loaders.getGoogleModels({
         configuredModels: configuredModelList(appConfig, EModelEndpoint.google),
         fetch: appConfig.endpoints?.google?.fetch,
+        ...strict,
       }),
     [EModelEndpoint.bedrock]: () => loaders.getBedrockModels(),
   };

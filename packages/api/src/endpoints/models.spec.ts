@@ -1495,8 +1495,83 @@ describe('getGoogleModels', () => {
   });
 
   it('returns default models when no listed model can chat', async () => {
-    mockedAxios.get.mockResolvedValueOnce(listing('gemini-embedding-2', 'gemma-4-31b-it'));
+    mockedAxios.get.mockResolvedValueOnce(
+      listing(
+        'gemini-embedding-2',
+        'gemini-2.5-embedding',
+        'gemini-2.5-flash-TTS',
+        'gemma-4-31b-it',
+      ),
+    );
     await expect(getGoogleModels({ fetch: true })).resolves.toEqual(defaults);
+  });
+
+  it('ignores non-string entries in malformed listings without losing default models', async () => {
+    mockedAxios.get.mockResolvedValueOnce({
+      data: { data: [{ id: null }, {}, { id: 'models/gemini-4-xenon' }] },
+    });
+    await expect(getGoogleModels({ fetch: true })).resolves.toEqual([
+      ...defaults,
+      'gemini-4-xenon',
+    ]);
+  });
+
+  it('treats whitespace-only GOOGLE_REVERSE_PROXY as unset', async () => {
+    process.env.GOOGLE_REVERSE_PROXY = '   ';
+    mockedAxios.get.mockResolvedValueOnce(listing('gemini-4-xenon'));
+    await expect(getGoogleModels({ fetch: true })).resolves.toEqual([
+      ...defaults,
+      'gemini-4-xenon',
+    ]);
+  });
+
+  it('propagates discovery outages under strictDiscovery and preserves saved Google models', async () => {
+    const config: AppConfig = {
+      config: {},
+      fileStrategy: FileSources.local,
+      imageOutputType: 'png',
+      endpoints: { google: { fetch: true } },
+      modelSpecs: {
+        list: [
+          {
+            name: 'google-spec',
+            preset: { endpoint: EModelEndpoint.google, model: 'gemini-2.5-flash' },
+          },
+        ],
+      },
+    };
+    const getAppConfig = async () => config;
+    const modelService = createModelsService({
+      getAppConfig,
+      loadDefaultModels: async () => ({}),
+      loadConfigModels: async () => ({}),
+      defaultEndpointsConfig: {},
+      loadAsyncEndpoints: async () => ({}),
+    });
+    const resolve = createSavedSpecTargetResolver({
+      getAppConfig,
+      getEndpointsConfig: async () => ({ [EModelEndpoint.google]: { order: 0 } }),
+      getEndpointModelsConfig: modelService.getEndpointModelsConfig,
+    });
+    const stored = {
+      endpoint: 'retired-endpoint',
+      spec: 'google-spec',
+      model: 'gemini-4-xenon',
+    };
+    const outage = new Error('Gemini timed out');
+
+    mockedAxios.get.mockRejectedValueOnce(outage);
+    await expect(resolve({ config, user: { id: 'owner' } } as ServerRequest, stored)).rejects.toBe(
+      outage,
+    );
+
+    mockedAxios.get.mockResolvedValueOnce(listing('gemini-4-xenon'));
+    await expect(
+      resolve({ config, user: { id: 'owner' } } as ServerRequest, stored),
+    ).resolves.toMatchObject({
+      endpoint: EModelEndpoint.google,
+      model: 'gemini-4-xenon',
+    });
   });
 });
 
