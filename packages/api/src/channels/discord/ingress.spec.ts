@@ -17,6 +17,9 @@ import {
   createDiscordConsentStorage,
   createDiscordBindingStorage,
 } from '@librechat/data-schemas';
+import { createDiscordCommandService } from './commands';
+import { encryptCredential } from '~/crypto/credentials';
+import { createDiscordPersonalLinks } from './personal';
 import { createDiscordBrowserConsent } from './browser';
 import { createDiscordIngressRuntime } from './ingress';
 import { acceptsChannelServiceToken } from '../service';
@@ -95,7 +98,7 @@ describe.each(['standalone', 'replica set'])('signed Discord ingress on %s', (to
         credentials: {
           botUserId: '22',
           publicKey,
-          encryptedBotToken: 'encrypted',
+          encryptedBotToken: await encryptCredential('test-bot-token'),
           encryptedClientSecret: 'encrypted',
         },
       });
@@ -226,6 +229,165 @@ describe.each(['standalone', 'replica set'])('signed Discord ingress on %s', (to
         operationId: randomUUID(),
       });
       expect(await browser(account, token)).toEqual(denied);
+    }));
+
+  it('lists only visible destination names and makes /status unlinked after revision-fenced self-revoke', () =>
+    tenantStorage.run({ tenantId }, async () => {
+      const guildId = '456',
+        channelId = '655',
+        actorId = '764',
+        userId = String(actor);
+      const guilds = createDiscordGuildStorage(db);
+      const guild = await guilds.read(applicationId, guildId);
+      if (!guild) throw new Error('test guild unavailable');
+      const bindings = createDiscordBindingStorage(db);
+      const consent = createDiscordConsentStorage(db);
+      const key = {
+        applicationId,
+        guildId,
+        installationId: guild.installationId,
+        externalChannelId: channelId,
+      };
+      const bound = await bindings.assign({
+        ...key,
+        agentId: 'agent',
+        actorId: userId,
+        operationId: randomUUID(),
+        applicationRevision: revision,
+        installationRevision: guild.revision,
+      });
+      if (!bound.ok) throw new Error(bound.code);
+      const destination = {
+        applicationId,
+        guildId,
+        channelId,
+        actorId,
+        installationId: guild.installationId,
+        bindingRevision: bound.revision,
+        registrationGeneration,
+        applicationOwner: userId,
+        installationOwner: userId,
+      };
+      const issued = await consent.issue(
+        destination,
+        { eventId: '951', leaseUntil: new Date(Date.now() + 60000) },
+        {
+          linkId: randomUUID(),
+          ticketHash: createHash('sha256').update('personal-ticket').digest('hex'),
+          expiresAt: new Date(Date.now() + 60000),
+        },
+      );
+      if (!issued) throw new Error('expected issued consent');
+      const referenceHash = createHash('sha256').update('confirmation').digest('hex');
+      const accepted = await consent.accept(
+        {
+          ticketHash: issued.ticketHash,
+          revision: issued.revision,
+          userId,
+          label: 'Owner',
+          confirmationHash: referenceHash,
+        },
+        async () => true,
+      );
+      if (!accepted) throw new Error('expected accepted consent');
+      const fence = {
+        applicationId,
+        eventId: '952',
+        leaseId: randomUUID(),
+        leaseUntil: new Date(Date.now() + 60000),
+        expiresAt: new Date(Date.now() + 60000),
+        encryptedPayload: 'fixture',
+        attempts: 0,
+        stage: 'processing' as const,
+      };
+      await consent.confirm(destination, fence, {
+        referenceHash,
+        revision: accepted.revision,
+        expiresAt: fence.expiresAt,
+      });
+      const status = createDiscordCommandService({
+        consent,
+        current: async () => ({ destination, agentId: 'agent' }),
+        canUse: async () => true,
+        settings: async () => ({ ticketLifetimeMs: 60000, linkLifetimeMs: 60000 }),
+        key: Buffer.alloc(32),
+        webBase: 'https://chat.example',
+      });
+      const command = {
+        ...destination,
+        command: 'status' as const,
+        token: 'fixture',
+        applicationRevision: revision,
+        installationRevision: guild.revision,
+        eventId: '953',
+      };
+      expect((await status(command, fence)).content).toBe(
+        'Your LibreChat account is linked to this channel.',
+      );
+      const payloads: Record<string, unknown> = {
+        '/applications/@me': {
+          id: applicationId,
+          name: 'Bot',
+          bot: { id: '22', bot: true },
+          verify_key: publicKey,
+          bot_require_code_grant: true,
+        },
+        '/users/@me': { id: '22', bot: true },
+        ['/channels/' + channelId]: { id: channelId, guild_id: guildId, type: 0, name: 'support' },
+        ['/channels/' + channelId + '/permissions/member/' + actorId]: { permissions: '1024' },
+      };
+      const applications = createDiscordApplicationStorage(db);
+      const personal = createDiscordPersonalLinks({
+        bindings,
+        consent,
+        guilds,
+        applications,
+        canUse: async () => true,
+        readSettings: async () => discordChannelConfigSchema.parse({ enabled: true }),
+        fetch: async (url) =>
+          Response.json(payloads[new URL(url).pathname.replace('/api/v10', '')] ?? {}),
+      });
+      const visible = (await personal.list(userId)).find(
+        (x) => x.linkId === 'discord.' + issued.linkId,
+      );
+      expect(visible).toMatchObject({
+        state: 'active',
+        destination: { guild: 'Guild', channel: 'support' },
+      });
+      if (!visible) throw new Error('missing personal row');
+      expect(await personal.list(String(new mongoose.Types.ObjectId()))).toEqual([]);
+      const credentials = await applications.credentials(applicationId);
+      if (!credentials) throw new Error('test application unavailable');
+      const broken = jest
+        .spyOn(applications, 'credentials')
+        .mockResolvedValue({ ...credentials, encryptedBotToken: 'v3:invalid' });
+      try {
+        expect(await personal.list(userId)).toEqual(
+          expect.arrayContaining([
+            {
+              provider: 'discord',
+              linkId: visible.linkId,
+              revision: visible.revision,
+              state: 'unavailable',
+            },
+          ]),
+        );
+      } finally {
+        broken.mockRestore();
+      }
+      payloads['/channels/' + channelId + '/permissions/member/' + actorId] = { permissions: '0' };
+      const hidden = (await personal.list(userId)).find((x) => x.linkId === visible.linkId);
+      expect(hidden).toEqual({
+        provider: 'discord',
+        state: 'unavailable',
+        linkId: visible.linkId,
+        revision: visible.revision,
+      });
+      expect((await personal.revoke(userId, visible.linkId, issued.revision)).ok).toBe(false);
+      expect((await personal.revoke(userId, visible.linkId, visible.revision)).ok).toBe(true);
+      expect((await status(command, fence)).content).toBe(
+        "This channel is connected. Your LibreChat account isn't linked.",
+      );
     }));
 
   it('authenticates the dedicated provider before signed ping or command admission', async () => {

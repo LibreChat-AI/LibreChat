@@ -14,6 +14,7 @@ import type { createDiscordManagementSettingsReader } from './runtime';
 import type { DiscordProviderClient } from './client';
 import { decryptCredential } from '~/crypto/credentials';
 import { createDiscordProviderClient } from './client';
+import { mapWithConcurrency } from '~/utils/promise';
 import { getOAuthCallbackUrl } from '~/oauth/url';
 import { DISCORD_CALLBACK_PATH } from './http';
 
@@ -42,28 +43,43 @@ export function createDiscordPersonalLinks(deps: {
     );
     return current && (await deps.canUse(userId, current.agentId));
   }
+  function summary(row: Row): DiscordPersonalLink {
+    let state: DiscordPersonalLink['state'] = 'unavailable';
+    if (row.state === 'revoked') state = 'revoked';
+    else if (row.expiresAt.getTime() <= Date.now()) state = 'expired';
+    return { provider: 'discord', linkId: 'discord.' + row.linkId, revision: row.revision, state };
+  }
+  async function credentials(applicationId: string) {
+    const app = await deps.applications.credentials(applicationId);
+    if (!app) return null;
+    return {
+      application: {
+        applicationId: app.applicationId,
+        botUserId: app.botUserId,
+        publicKey: app.publicKey,
+        name: app.name ?? '',
+      },
+      revision: app.revision,
+      botToken: await decryptCredential(app.encryptedBotToken),
+    };
+  }
   async function project(
     userId: string,
     row: Row,
-    provider: DiscordProviderClient | null,
+    provider: DiscordProviderClient,
+    load: typeof credentials,
   ): Promise<DiscordPersonalLink> {
-    const link: DiscordPersonalLink = {
-      provider: 'discord',
-      linkId: 'discord.' + row.linkId,
-      revision: row.revision,
-      state: 'unavailable',
-    };
-    if (row.state === 'revoked') return { ...link, state: 'revoked' };
-    if (row.expiresAt.getTime() <= Date.now()) return { ...link, state: 'expired' };
-    if (!provider || !(await grant(userId, row))) return link;
-    const app = await deps.applications.credentials(row.applicationId);
+    const link = summary(row);
+    if (link.state !== 'unavailable') return link;
+    if (!(await grant(userId, row))) return link;
+    const app = await load(row.applicationId);
     if (!app) return link;
     const verified = await provider.inspectChannel({
-      application: { ...app, name: app.name ?? '' },
+      application: app.application,
       guildId: row.guildId,
       channelId: row.channelId,
       memberId: row.actorId,
-      botToken: await decryptCredential(app.encryptedBotToken),
+      botToken: app.botToken,
     });
     if (!verified.ok || !verified.value.name) return link;
     const [guild, current, allowed, settings] = await Promise.all([
@@ -103,9 +119,34 @@ export function createDiscordPersonalLinks(deps: {
             },
           })
         : null;
-      const links: DiscordPersonalLink[] = [];
-      for (const row of rows) links.push(await project(userId, row, provider));
-      return links;
+      if (!provider) return rows.map(summary);
+      const links = new Map<string, DiscordPersonalLink>();
+      const applications = new Map<string, ReturnType<typeof credentials>>();
+      const load = (id: string) => {
+        let pending = applications.get(id);
+        if (!pending) {
+          pending = credentials(id);
+          applications.set(id, pending);
+        }
+        return pending;
+      };
+      // Bound provider fan-out per Settings request. Credentials are shared only within this read.
+      await mapWithConcurrency(rows, 2, async (row) => {
+        try {
+          links.set(row.linkId, await project(userId, row, provider, load));
+        } catch {
+          // A failed destination lookup hides its names but keeps its owner's revoke action.
+          links.set(row.linkId, summary(row));
+        }
+      });
+      // Erasure or self-revocation may complete while Discord is answering permission checks.
+      const current = await deps.consent.personal(userId);
+      return current.map((row) => {
+        const previous = links.get(row.linkId);
+        return previous?.revision === row.revision && row.expiresAt.getTime() > Date.now()
+          ? previous
+          : summary(row);
+      });
     },
     async revoke(
       userId: string,
