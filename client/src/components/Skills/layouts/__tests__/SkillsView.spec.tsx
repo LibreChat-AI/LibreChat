@@ -1,8 +1,6 @@
 import React from 'react';
-import { Provider, createStore } from 'jotai';
 import { render, screen } from '@testing-library/react';
 import { createMemoryRouter, RouterProvider, useLocation } from 'react-router-dom';
-import { sidebarPresentationAtom } from '~/store/sidebarPresentation';
 import SkillsView from '../SkillsView';
 
 const mockUseHasAccess = jest.fn((..._args: unknown[]) => true);
@@ -25,25 +23,19 @@ jest.mock('~/hooks', () => ({
   }),
 }));
 
-jest.mock('~/data-provider', () => ({
-  useGetStartupConfig: () => ({ data: undefined }),
-}));
-
 function Where() {
   const location = useLocation();
   return <output data-testid="where">{`${location.pathname}${location.search}`}</output>;
 }
 
 function mount(path: string, route: string, presentation: 'workspace' | 'panel' = 'panel') {
-  const store = createStore();
-  store.set(sidebarPresentationAtom, presentation);
   const router = createMemoryRouter(
     [
       {
         path: route,
         element: (
           <>
-            <SkillsView />
+            <SkillsView workspace={presentation === 'workspace'} />
             <Where />
           </>
         ),
@@ -52,11 +44,7 @@ function mount(path: string, route: string, presentation: 'workspace' | 'panel' 
     ],
     { initialEntries: [path] },
   );
-  return render(
-    <Provider store={store}>
-      <RouterProvider router={router} />
-    </Provider>,
-  );
+  return render(<RouterProvider router={router} />);
 }
 
 describe('SkillsView', () => {

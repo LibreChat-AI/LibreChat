@@ -23,7 +23,6 @@ jest.mock('~/hooks', () => ({
 
 jest.mock('~/data-provider', () => ({
   useGetRole: () => mockRoleQuery,
-  useGetStartupConfig: () => ({ data: undefined }),
 }));
 
 function NewChat() {
@@ -31,12 +30,13 @@ function NewChat() {
   return <div data-testid="new-chat">{location.search}</div>;
 }
 
-function renderAt(path: string) {
+function renderAt(path: string, workspace = false) {
   return render(
     <MemoryRouter initialEntries={[path]}>
       <Routes>
-        <Route path="/prompts/:promptId" element={<InlinePromptsView />} />
+        <Route path="/prompts/:promptId" element={<InlinePromptsView workspace={workspace} />} />
         <Route path="/c/new" element={<NewChat />} />
+        <Route path="/workspace/prompts" element={<NewChat />} />
       </Routes>
     </MemoryRouter>,
   );
@@ -102,5 +102,12 @@ describe('InlinePromptsView', () => {
     renderAt('/prompts/group-1');
 
     expect(screen.getByTestId('new-chat')).toBeInTheDocument();
+  });
+
+  it('hands the link to the workspace section when the host says pages are on', () => {
+    mockUseHasAccess.mockReturnValue(true);
+    mockRoles = { USER: {} };
+    renderAt('/prompts/group-1', true);
+    expect(screen.getByTestId('new-chat')).toHaveTextContent('prompt=group-1');
   });
 });

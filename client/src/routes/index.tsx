@@ -31,12 +31,12 @@ const AuthLayout = () => (
 );
 
 const loadInlinePromptsView = () =>
-  importWithRecovery(() => import('~/components/Prompts/layouts/InlinePromptsView')).then((m) => ({
+  importWithRecovery(() => import('./Prompts')).then((m) => ({
     Component: m.default,
   }));
 
 const loadSkillsView = () =>
-  importWithRecovery(() => import('~/components/Skills/layouts/SkillsView')).then((m) => ({
+  importWithRecovery(() => import('./Skills')).then((m) => ({
     Component: m.default,
   }));
 

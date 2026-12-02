@@ -1,25 +1,20 @@
-import { useAtomValue } from 'jotai';
 import { Spinner } from '@librechat/client';
 import { PermissionTypes, Permissions } from 'librechat-data-provider';
 import { Navigate, useParams, useLocation, useSearchParams } from 'react-router-dom';
-import { sidebarPresentationAtom, resolveSidebarPresentation } from '~/store/sidebarPresentation';
 import { NEW_SKILL, skillHref, skillsListHref } from '~/components/Skills/utils/links';
 import { useHasAccess, useAuthContext, useLocalize } from '~/hooks';
-import { useGetStartupConfig } from '~/data-provider';
 
 /**
  * The skill routes: `/skills/:skillId`, `/skills/new` and the old `/skills/:skillId/edit`.
  * They are deep links. Beside the sidebar they open the skill in the editor dialog over a new
- * chat, and on a workspace page inside the Skills section instead.
+ * chat, and on a workspace page inside the Skills section instead. The host says which.
  */
-export default function SkillsView() {
+export default function SkillsView({ workspace }: { workspace: boolean }) {
   const { skillId } = useParams();
   const location = useLocation();
   const [params] = useSearchParams();
   const localize = useLocalize();
   const { user, roles } = useAuthContext();
-  const preference = useAtomValue(sidebarPresentationAtom);
-  const { data: config } = useGetStartupConfig();
 
   const hasAccess = useHasAccess({
     permissionType: PermissionTypes.SKILLS,
@@ -49,9 +44,7 @@ export default function SkillsView() {
     return <Navigate to="/skills" replace />;
   }
 
-  if (
-    resolveSidebarPresentation(preference, config?.interface?.sidebarPresentation) === 'workspace'
-  ) {
+  if (workspace) {
     const target =
       isCreate || skillId
         ? skillHref(true, isCreate ? NEW_SKILL : skillId!, params.get('file'))
