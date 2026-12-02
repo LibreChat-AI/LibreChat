@@ -13,6 +13,7 @@ import {
   sendMessageAndWaitForCompletion,
 } from '../specs/mock/helpers';
 import { unroute } from '../specs/mock/fixtures';
+import { openAgentBuilder } from '../specs/mock/agents.helpers';
 
 interface Pairing {
   environment: { id: string };
@@ -308,7 +309,12 @@ test('native BYOM saves, persists, isolates workers, and fails closed', async ({
   async function readDecision(conversationId: string) {
     return requestJson<{
       codeEnvironmentMode?: string;
-      codeWorkspaces?: Array<{ environmentId: string; workspaceId: string; agentIds?: string[] }>;
+      codeWorkspaces?: Array<{
+        environmentId: string;
+        workspaceId: string;
+        agentIds?: string[];
+        additionalWorkspaceIds?: string[];
+      }>;
     }>(page, { path: `/api/convos/${conversationId}`, token });
   }
 
@@ -376,6 +382,56 @@ test('native BYOM saves, persists, isolates workers, and fails closed', async ({
         workspaces.getByRole('button', { name: 'Detach fixture/shared (librechat)' }),
       ).toHaveCount(0);
       expect(await turn('read')).toContain('native-original');
+      const existingChat = new URL(page.url()).pathname.slice(3);
+      await page.goto(`/c/new?agent_id=${encodeURIComponent(coding.id)}`);
+      const builder = await openAgentBuilder(page, { navigate: false });
+      await builder.getByRole('combobox', { name: 'Agent', exact: true }).click();
+      await page.getByRole('option', { name: 'Lia', exact: true }).click();
+      await expect(builder.getByLabel('Agent name')).toHaveValue('Lia');
+      const code = builder
+        .getByText('Run Code', { exact: true })
+        .first()
+        .locator('xpath=ancestor::div[contains(@class,"group")][1]');
+      await code.hover();
+      await code.getByRole('button', { name: 'Configure' }).click();
+      const dialog = page.getByRole('dialog');
+      await expect(dialog.getByTestId('code-workspace-default')).toContainText(
+        'fixture/shared (primary)',
+      );
+      await dialog.getByRole('checkbox', { name: 'fixture/shared (librechat)' }).check();
+      await page.keyboard.press('Escape');
+      await expect(dialog).toBeHidden();
+      const saved = page.waitForResponse(
+        (response) =>
+          response.request().method() === 'PATCH' &&
+          new URL(response.url()).pathname === `/api/agents/${coding.id}`,
+      );
+      await builder.getByRole('button', { name: 'Save', exact: true }).click();
+      const response = await saved;
+      expect(response.ok(), await response.text()).toBe(true);
+
+      await page.goto(`/c/new?agent_id=${encodeURIComponent(coding.id)}`);
+      selectedApprovalMode = 'ask';
+      await selectApprovalMode('Ask before changes');
+      await page.getByTestId('code-workspace').click();
+      await expect(page.getByText('Also attached: fixture/shared (librechat)')).toBeVisible();
+      await page.keyboard.press('Escape');
+      expect(await turn('read')).toContain('native-original');
+      const newChat = new URL(page.url()).pathname.slice(3);
+      expect((await readDecision(newChat)).codeWorkspaces).toEqual([
+        {
+          environmentId: a.environmentId,
+          workspaceId: 'primary',
+          additionalWorkspaceIds: ['librechat'],
+        },
+      ]);
+      await expect(
+        (await openSession()).getByRole('button', { name: 'Detach fixture/shared (librechat)' }),
+      ).toBeVisible();
+      expect((await readDecision(existingChat)).codeWorkspaces).toEqual([
+        { environmentId: a.environmentId, workspaceId: 'primary' },
+      ]);
+      await page.goto(`/c/${existingChat}`);
       await page.setViewportSize({ width: 390, height: 844 });
       const mobile = await openSession();
       const sheet = page.getByRole('dialog', { name: 'Session' });
