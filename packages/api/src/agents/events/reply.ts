@@ -4,7 +4,9 @@ import type { Connection, Subscription, SubscriptionAction } from 'librechat-dat
 import type { Env, ReplyResult, ReplyTarget, Source } from './provider';
 import type { EventsConfigSource } from './settings';
 import type { Providers } from './providers';
+import { parseItemKey as parseLinearItem } from './linear/item';
 import { getSafeErrorMetadata } from '~/utils/errors';
+import { isId, parseItemKey } from './item';
 import { eventSettings } from './settings';
 import { bounded } from './post';
 
@@ -29,6 +31,32 @@ export function replyTarget(detail: unknown): ReplyTarget | null {
     item: key,
     ...(typeof thread === 'string' && /^\d{1,20}$/.test(thread) && { thread }),
   };
+}
+
+/** Model guidance for the recorded destination. No provider-supplied text becomes instructions. */
+export function replyInstructions(
+  target: ReplyTarget,
+  connection: Pick<Connection, 'provider' | 'kind'>,
+): string | undefined {
+  let destination: string;
+  if (connection.provider === 'github' && connection.kind !== 'github_token') {
+    if (parseItemKey(target.item) == null) return;
+    if (target.thread != null && !isId(Number(target.thread))) return;
+    destination =
+      target.thread == null
+        ? 'a comment on the GitHub pull request that triggered this run'
+        : 'a reply in the GitHub pull request review thread that triggered this run';
+  } else if (connection.provider === 'linear') {
+    const item = parseLinearItem(target.item);
+    if (item == null) return;
+    destination =
+      item.kind === 'session'
+        ? 'a response in the Linear agent session that triggered this run'
+        : 'a comment on the Linear issue that triggered this run';
+  } else {
+    return;
+  }
+  return `LibreChat will post your final answer as ${destination}. Write the answer for that audience. You do not need to post it yourself or ask someone else to relay it.`;
 }
 
 type Part = { type?: unknown; text?: unknown };
