@@ -5,6 +5,7 @@ import type { ConsentRecord } from '~/models/discord/consent';
 import { createApplicationModel } from '~/models/discord/application';
 import { createConsentModel } from '~/models/discord/consent';
 import { createChannelIndexGate } from '../channelIndexes';
+import { finishDiscordConfirmation } from './confirmation';
 import { active, tenant } from './authority';
 
 const destination = z.strictObject({
@@ -271,48 +272,65 @@ export function createDiscordConsentStorage(db: typeof import('mongoose')) {
         .lean();
       if (!row?.userId || !(await active(db, row.userId, tenant()))) return null;
       if (row.state === 'active' && row.confirmedBy === fence.eventId) return row;
-      const registered = await createApplicationModel(db)
-        .exists({
-          ...scope(),
-          _id: current.applicationId,
-          registrationChange: { $exists: false },
-          pendingUntil: { $exists: false },
-          'registration.status.state': 'registered',
-          $expr: {
-            $and: [
-              { $eq: ['$registration.revision', '$revision'] },
-              {
-                $eq: [
-                  { $ifNull: ['$registration.generation', '$registration.token'] },
-                  current.registrationGeneration,
-                ],
-              },
-            ],
-          },
-        })
-        .read('primary');
-      if (!registered) return null;
-      const expiresAt = z.date().parse(input.expiresAt);
-      return model
-        .findOneAndUpdate(
-          {
-            ...current,
-            userId: row.userId,
-            confirmationHash: referenceHash,
-            state: 'accepted',
-            revision: z.uuid().parse(input.revision),
-            $expr: { $and: [lease(fence), live, { $gt: [expiresAt, '$$NOW'] }] },
-          },
-          {
-            $set: {
-              state: 'active',
-              confirmedBy: fence.eventId,
-              revision: randomUUID(),
-              expiresAt,
+      if (row.state !== 'accepted' || row.revision !== z.uuid().parse(input.revision)) return null;
+      const applications = createApplicationModel(db);
+      const partition = { ...scope(), _id: current.applicationId };
+      const receipt = {
+        token: randomUUID(),
+        linkId: row.linkId,
+        generation: current.registrationGeneration,
+        revision: row.revision,
+        eventId: fence.eventId,
+        leaseUntil: fence.leaseUntil,
+        expiresAt: z.date().parse(input.expiresAt),
+      };
+      const filter = {
+        ...partition,
+        registrationChange: { $exists: false },
+        pendingUntil: { $exists: false },
+        'registration.status.state': 'registered',
+        $expr: {
+          $and: [
+            lease(fence),
+            { $eq: ['$registration.revision', '$revision'] },
+            {
+              $eq: [
+                { $ifNull: ['$registration.generation', '$registration.token'] },
+                current.registrationGeneration,
+              ],
             },
-          },
-          { returnDocument: 'after', writeConcern: majority },
-        )
+          ],
+        },
+      };
+      for (;;) {
+        const admitted = await applications.updateOne(
+          { ...filter, confirmation: { $exists: false } },
+          { $set: { confirmation: receipt } },
+          { writeConcern: majority },
+        );
+        if (admitted.modifiedCount) {
+          await finishDiscordConfirmation(db, partition, receipt);
+          break;
+        }
+        const previous = await applications
+          .findOne(filter)
+          .select('+confirmation')
+          .read('primary')
+          .lean();
+        if (!previous) return null;
+        if (previous.confirmation)
+          await finishDiscordConfirmation(db, partition, previous.confirmation);
+      }
+      return model
+        .findOne({
+          ...current,
+          linkId: row.linkId,
+          userId: row.userId,
+          state: 'active',
+          confirmedBy: fence.eventId,
+          $expr: live,
+        })
+        .read('primary')
         .lean();
     },
     async revoke(userId: string, linkId: string, revision: string): Promise<boolean> {
