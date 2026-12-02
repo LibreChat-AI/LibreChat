@@ -119,6 +119,27 @@ describe('EventOrigin', () => {
     }
   });
 
+  it('does not label a mixed batch with the root pull request', () => {
+    const message = row('github.pull_request.closed', URL);
+    const trigger = message.trigger!;
+    render(
+      <EventOrigin
+        message={{
+          ...message,
+          trigger: {
+            ...trigger,
+            detail: {
+              ...trigger.detail!,
+              more: [{ ...trigger.event, actor: 'mona', repo: 'acme/widgets', number: 18 }],
+            },
+          },
+        }}
+      />,
+    );
+    expect(screen.getAllByText('2 events across multiple items')).toHaveLength(2);
+    expect(screen.queryByRole('link', { name: 'Open acme/widgets#17 on GitHub' })).toBeNull();
+  });
+
   it('shows a turn with an empty list of other events as the one event it is', () => {
     const message = row('github.issue_comment.created', URL);
     render(

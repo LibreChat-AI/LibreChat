@@ -5,6 +5,7 @@ import {
   refusedPlaceholders,
   SUBSCRIPTION_SHAPES,
   subscriptionShape,
+  supportsGroupWindow,
   placeholders,
   subscriptionCreateSchema,
   subscriptionUpdateSchema,
@@ -330,6 +331,18 @@ function fits(shaped: Shaped, connection: Connection): void {
     throw new Refusal('subscription_placeholder');
 }
 
+/** Validates the effective settings, including fields a partial edit left untouched. */
+function fitsWindow({ window, group, after }: Shaped, connection: Connection): void {
+  if (window?.scope !== 'group') return;
+  if (
+    subscriptionShape(connection).groupWindow !== true ||
+    !supportsGroupWindow(group?.by) ||
+    after?.some((action) => action.kind === 'reply') === true
+  ) {
+    throw new Refusal('subscription_invalid');
+  }
+}
+
 /**
  * Conditions a subscription may hold: at most the deployment's number of rules, each on a field
  * at least one of the events it listens for carries. A rule on a field some of its events do
@@ -557,6 +570,7 @@ export function createSubscriptionHandlers(deps: SubscriptionHandlersDeps): Subs
       const actors =
         input.actors ?? preferred(target, deps.actors?.(req.user) ?? DEFAULT_SUBSCRIPTION_ACTORS);
       const group = input.group ?? grouping(target);
+      fitsWindow({ ...input, group }, target);
       const subscription = await deps.subscriptions.create(req.user.id, {
         ...input,
         actors,
@@ -577,10 +591,13 @@ export function createSubscriptionHandlers(deps: SubscriptionHandlersDeps): Subs
       // either can still stop it.
       const stopping =
         patch.enabled === false && Object.keys(patch).every((key) => key === 'enabled');
+      const windowEdit =
+        patch.window !== undefined || patch.group !== undefined || patch.after !== undefined;
       if (shapes(patch) || !stopping) {
         const target = await connection(current.connection, req.user);
         if (patch.events) events(patch.events, target);
         fits(patch, target);
+        if (windowEdit) fitsWindow({ ...current, ...patch }, target);
         // The conditions are held to the events they will apply to: an edit of either is
         // checked against the other as it will stand.
         const when = patch.when === undefined ? current.when : patch.when;
@@ -597,7 +614,8 @@ export function createSubscriptionHandlers(deps: SubscriptionHandlersDeps): Subs
         current.id,
         req.user.id,
         patch,
-        expectedRevision,
+        // Grouping and replies can be edited separately; hold validation to the same revision.
+        expectedRevision ?? (windowEdit ? current.revision : undefined),
       );
       if (!written.ok)
         throw new Refusal(

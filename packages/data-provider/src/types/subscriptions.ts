@@ -130,6 +130,8 @@ export interface SubscriptionShape {
   actors: SubscriptionActors[];
   bots: boolean;
   window: boolean;
+  /** The server supports gathering across the items in one conversation group. */
+  groupWindow?: boolean;
   watch: boolean;
   /**
    * Whether a subscription may hold conditions (`when`). Absent from a server that does not
@@ -157,6 +159,7 @@ export const SUBSCRIPTION_SHAPES: Readonly<Record<ConnectionProvider, Subscripti
     actors: [...subscriptionActors],
     bots: true,
     window: true,
+    groupWindow: true,
     watch: true,
     conditions: true,
     reply: true,
@@ -243,9 +246,17 @@ export type SubscriptionGroup = z.infer<typeof subscriptionGroupSchema>;
 
 /** How long deliveries about one item are gathered into a single turn. */
 export const subscriptionWindowSchema = z
-  .object({ ms: z.number().int().min(0).max(SUBSCRIPTION_WINDOW_MAX_MS) })
-  .strict();
+  .object({
+    ms: z.number().int().min(0).max(SUBSCRIPTION_WINDOW_MAX_MS),
+    scope: z.literal('group').optional(),
+  })
+  .strict()
+  .refine(({ ms, scope }) => scope !== 'group' || ms > 0);
 export type SubscriptionWindow = z.infer<typeof subscriptionWindowSchema>;
+
+export function supportsGroupWindow(by?: SubscriptionGroupBy): boolean {
+  return by === 'single' || by === 'repository';
+}
 
 /**
  * What happens once a run has ended, in order. `reply` posts the run's answer back where the

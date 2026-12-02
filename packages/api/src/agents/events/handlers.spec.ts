@@ -182,6 +182,24 @@ describe('creating a subscription', () => {
     expect(linear.body.group).toEqual({ by: 'item' });
   });
 
+  it('accepts opt-in group windows only with a broader grouping and no reply', async () => {
+    const connection = await bind();
+    const window = { ms: 5000, scope: 'group' };
+    expect((await create(connection, { window })).status).toBe(400);
+    expect(
+      (await create(connection, { window, group: { by: 'single' }, after: [{ kind: 'reply' }] }))
+        .status,
+    ).toBe(400);
+    const made = await create(connection, { window, group: { by: 'repository' } });
+    expect(made.status).toBe(201);
+    expect(made.body.window).toEqual(window);
+    const patch = (edit: object) => request(app).patch(`/subscriptions/${made.body.id}`).send(edit);
+    expect((await patch({ group: { by: 'item' } })).status).toBe(400);
+    expect((await patch({ after: [{ kind: 'reply' }] })).status).toBe(400);
+    expect((await patch({ window: null, after: [{ kind: 'reply' }] })).status).toBe(200);
+    expect((await patch({ window })).status).toBe(400);
+  });
+
   it('lets an owner change or clear the grouping, and refuses one the provider has no key for', async () => {
     const created = await create(await bind());
     const id = created.body.id as string;

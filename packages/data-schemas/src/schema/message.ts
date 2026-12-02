@@ -238,13 +238,17 @@ const messageSchema: Schema<IMessage> = new Schema(
             sha: String,
             branch: String,
             labels: { type: [String], default: undefined },
-            /** The other events a turn answers at once, each about the same pull request. */
+            /** Members about another item carry its identity; others inherit the root's. */
             more: {
               type: [
                 {
                   _id: false,
                   type: { type: String, required: true },
                   occurredAt: { type: Date, required: true },
+                  repo: String,
+                  number: Number,
+                  kind: { type: String, enum: ['issue'] },
+                  item: String,
                   actor: { type: String, required: true },
                   bot: Boolean,
                   url: String,
