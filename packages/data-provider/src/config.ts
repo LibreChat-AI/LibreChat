@@ -3309,11 +3309,18 @@ const ttsLocalaiSchema = z.object({
   backend: z.string(),
 });
 
+/** Default number of chunked read-aloud requests kept in flight concurrently. */
+export const DEFAULT_TTS_PREFETCH_CHUNKS = 4;
+/** Hard upper bound on concurrent chunked read-aloud requests. */
+export const MAX_TTS_PREFETCH_CHUNKS = 32;
+
 const ttsSchema = z.object({
   allowedAddresses: allowedAddressesSchema,
   /** Longest text one request may synthesize; each 1,000 characters is a separate paid call. */
   maxInputChars: z.number().int().positive().optional(),
   cacheMaxEntries: z.number().int().nonnegative().safe().optional(),
+  /** Concurrent chunk requests kept in flight during chunked read aloud; 1 keeps them serial. */
+  prefetchChunks: z.number().int().min(1).max(MAX_TTS_PREFETCH_CHUNKS).optional(),
   openai: ttsOpenaiSchema.optional(),
   azureOpenAI: ttsAzureOpenAISchema.optional(),
   elevenlabs: ttsElevenLabsSchema.optional(),

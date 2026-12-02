@@ -1,15 +1,14 @@
 const axios = require('axios');
-const { logger } = require('@librechat/data-schemas');
 const {
   genAzureEndpoint,
   logAxiosError,
   applyAxiosProxyConfig,
   resolveConfigSecret,
   applySSRFSafeAgentIfDirect,
-  pipeSegment,
   abortOnClose,
   pipeToResponse,
   streamSpeech,
+  streamSpeechChunks,
   capSpeechInput,
   createSpeechBudget,
 } = require('@librechat/api');
@@ -325,7 +324,8 @@ class TTSService {
       const ttsSchema = appConfig?.speech?.tts?.[provider];
       const allowedAddresses = appConfig?.speech?.tts?.allowedAddresses;
       const voice = await this.getVoice(ttsSchema, requestVoice);
-      const nextBudget = createSpeechBudget(appConfig, abortOnClose(res));
+      const signal = abortOnClose(res);
+      const nextBudget = createSpeechBudget(appConfig, signal);
 
       if (text.length < 4096) {
         const response = await this.ttsRequest(
@@ -343,51 +343,21 @@ class TTSService {
 
       const textChunks = splitTextIntoChunks(text, 1000);
 
-      /** Chunks synthesized ahead of the one being written, so playback does not wait between them. */
-      const SPEECH_PREFETCH_CHUNKS = 4;
-      const requestChunk = ({ text: input }) => {
-        const request = this.ttsRequest(
-          provider,
-          ttsSchema,
-          { voice, input, stream: true },
-          allowedAddresses,
-          nextBudget(),
-        );
-        request.catch(() => {}); // surfaces when this chunk's turn comes
-        return request;
-      };
-      const pending = textChunks.slice(0, SPEECH_PREFETCH_CHUNKS).map(requestChunk);
-
-      for (const [index, chunk] of textChunks.entries()) {
-        try {
-          const ahead = textChunks[index + SPEECH_PREFETCH_CHUNKS];
-          if (ahead) {
-            pending.push(requestChunk(ahead));
-          }
-          const response = await pending[index];
-
-          logger.debug(`[textToSpeech] user: ${req?.user?.id} | writing audio stream`);
-          await pipeSegment(response.data, res, { end: chunk.isFinished });
-
-          if (chunk.isFinished) {
-            break;
-          }
-        } catch (innerError) {
-          logAxiosError({
-            message: `[TTS] Error processing manual update for chunk: ${chunk?.text?.substring(0, 50)}...`,
-            error: innerError,
-          });
-          if (!res.headersSent) {
-            return res.status(500).end();
-          }
-          res.destroy();
-          return;
-        }
-      }
-
-      if (!res.headersSent) {
-        res.end();
-      }
+      await streamSpeechChunks({
+        res,
+        signal,
+        chunks: textChunks,
+        userId: req?.user?.id,
+        prefetchChunks: appConfig?.speech?.tts?.prefetchChunks,
+        synthesize: (chunkText, chunkSignal) =>
+          this.ttsRequest(
+            provider,
+            ttsSchema,
+            { voice, input: chunkText, stream: true },
+            allowedAddresses,
+            nextBudget(chunkSignal),
+          ).then((response) => response.data),
+      });
     } catch (error) {
       logAxiosError({ message: '[TTS] Error creating the audio stream:', error });
       if (!res.headersSent) {

@@ -1995,6 +1995,19 @@ describe('speech.tts.cacheMaxEntries', () => {
   });
 });
 
+describe('speech.tts.prefetchChunks', () => {
+  it.each([1, 4, 32])('preserves a prefetch concurrency of %i', (prefetchChunks) => {
+    const config = configSchema.parse({ version: '1.0', speech: { tts: { prefetchChunks } } });
+    expect(config.speech?.tts?.prefetchChunks).toBe(prefetchChunks);
+  });
+
+  it.each([0, -1, 1.5, 33])('rejects an invalid prefetch concurrency of %s', (prefetchChunks) => {
+    expect(
+      configSchema.safeParse({ version: '1.0', speech: { tts: { prefetchChunks } } }).success,
+    ).toBe(false);
+  });
+});
+
 describe('speechTab schema', () => {
   it.each(['browser', 'external', 'openai', 'azureOpenAI'])(
     'accepts the speech-to-text engine "%s"',
