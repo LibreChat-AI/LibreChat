@@ -56,6 +56,14 @@ type ApiErrorData = {
   agent_ids?: unknown;
 };
 
+const getNonEmptyString = (value: unknown): string | undefined => {
+  if (typeof value !== 'string') {
+    return undefined;
+  }
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : undefined;
+};
+
 /**
  * Safely extracts the `response.data` payload from an error, regardless of
  * the HTTP client used, so callers never need to import axios.
@@ -69,7 +77,7 @@ const getApiErrorData = (error: unknown): ApiErrorData | undefined => {
     return undefined;
   }
   const { data } = response as { data: unknown };
-  if (data == null || typeof data !== 'object') {
+  if (data == null || typeof data !== 'object' || Array.isArray(data)) {
     return undefined;
   }
   return data as ApiErrorData;
@@ -77,16 +85,26 @@ const getApiErrorData = (error: unknown): ApiErrorData | undefined => {
 
 /**
  * Returns the server's error message from a failed API response, preferring
- * `response.data.error` over `response.data.message`; falls back to the
+ * `response.data.message` (which carries the human-readable detail when paired
+ * with a status title or machine code in `response.data.error`) over
+ * `response.data.error` or `response.data.error.message`; falls back to the
  * provided message when the server sent no usable string.
  */
 export const getApiErrorMessage = (error: unknown, fallback: string): string => {
   const data = getApiErrorData(error);
-  if (typeof data?.error === 'string' && data.error.trim()) {
-    return data.error;
+  const message = getNonEmptyString(data?.message);
+  if (message != null) {
+    return message;
   }
-  if (typeof data?.message === 'string' && data.message.trim()) {
-    return data.message;
+  const directError = getNonEmptyString(data?.error);
+  if (directError != null) {
+    return directError;
+  }
+  if (data?.error != null && typeof data.error === 'object' && 'message' in data.error) {
+    const nestedMessage = getNonEmptyString((data.error as { message?: unknown }).message);
+    if (nestedMessage != null) {
+      return nestedMessage;
+    }
   }
   return fallback;
 };
@@ -97,8 +115,16 @@ export const getApiErrorMessage = (error: unknown, fallback: string): string => 
  */
 export const getApiErrorAgentIds = (error: unknown): string[] | undefined => {
   const ids = getApiErrorData(error)?.agent_ids;
-  if (Array.isArray(ids) && ids.length > 0 && ids.every((id) => typeof id === 'string')) {
-    return ids;
+  if (!Array.isArray(ids) || ids.length === 0) {
+    return undefined;
   }
-  return undefined;
+  const cleaned: string[] = [];
+  for (const id of ids) {
+    const trimmed = getNonEmptyString(id);
+    if (trimmed == null) {
+      return undefined;
+    }
+    cleaned.push(trimmed);
+  }
+  return cleaned;
 };
