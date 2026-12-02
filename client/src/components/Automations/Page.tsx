@@ -515,7 +515,7 @@ export default function AutomationsBody() {
       <Tabs
         value={tab}
         onValueChange={(value) => setParams(value === 'automations' ? {} : { tab: value })}
-        className="flex min-h-0 flex-1 flex-col"
+        className="flex flex-1 flex-col"
       >
         <header className="border-border-light bg-surface-primary-alt sticky top-0 z-10 border-b">
           <div className="flex min-h-14 w-full flex-wrap items-center gap-3 px-4 py-2.5 md:flex-nowrap md:px-6">
