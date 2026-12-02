@@ -717,3 +717,43 @@ it('parses a real-shaped Discord v10 global command listing containing nullable 
     options: [],
   });
 });
+
+it('checks the linked member’s resolved channel permissions before returning a name', async () => {
+  const memberId = '104';
+  const channelId = '105';
+  const botRole = '106';
+  const memberRole = '107';
+  const input = { application: expected, guildId, channelId, botToken, memberId };
+  payloads[`/channels/${channelId}`] = {
+    id: channelId,
+    guild_id: guildId,
+    type: 0,
+    name: 'private',
+    permission_overwrites: [
+      { id: guildId, type: 0, allow: '0', deny: '1024' },
+      { id: botRole, type: 0, allow: '1024', deny: '0' },
+      { id: memberRole, type: 0, allow: '1024', deny: '0' },
+    ],
+  };
+  payloads[`/guilds/${guildId}`] = {
+    id: guildId,
+    name: 'Guild',
+    owner_id: '108',
+    roles: [
+      { id: guildId, permissions: '1024' },
+      { id: botRole, permissions: '0' },
+      { id: memberRole, permissions: '0' },
+    ],
+  };
+  payloads[`/guilds/${guildId}/members/${botUserId}`] = { roles: [botRole] };
+  payloads[`/guilds/${guildId}/members/${memberId}`] = { roles: [] };
+  expect(await client.inspectChannel(input)).toMatchObject({
+    ok: false,
+    error: { code: 'missing_permissions' },
+  });
+  payloads[`/guilds/${guildId}/members/${memberId}`] = { roles: [memberRole] };
+  expect(await client.inspectChannel(input)).toMatchObject({
+    ok: true,
+    value: { name: 'private' },
+  });
+});
