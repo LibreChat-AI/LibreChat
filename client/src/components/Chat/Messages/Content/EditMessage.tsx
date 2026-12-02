@@ -371,7 +371,7 @@ export function EditorSurface({
         className={cn(
           'message-editor-text max-h-[65vh] min-h-24 w-full resize-y whitespace-pre-wrap',
           'border-border-medium bg-surface-tertiary-alt rounded-lg border break-words',
-          'text-text-primary py-theme-field-y px-3 text-start',
+          'text-text-primary px-3 py-2 text-start',
           'disabled:opacity-50 md:max-h-[75vh]',
         )}
         aria-label={localize('com_ui_message_input')}
