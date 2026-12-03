@@ -3,6 +3,7 @@ import { Provider, useSetAtom } from 'jotai';
 import { MemoryRouter } from 'react-router-dom';
 import { RecoilRoot, useSetRecoilState } from 'recoil';
 import { act, renderHook } from '@testing-library/react';
+import { hydrateSubmissionMessages } from '@librechat/chat';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { submissionByIndex, useEventHandlers } from '@librechat/chat/react';
 import { Constants, EModelEndpoint, QueryKeys, LocalStorageKeys } from 'librechat-data-provider';
@@ -20,8 +21,8 @@ import {
   getActiveComposerDraftId,
 } from '~/utils/drafts';
 import { setFileSearchChoice, getFileSearchChoice, clearFileSearchChoices } from '~/utils/choices';
+import { adoptDraftApproval, pickDraftApproval, mergeDraftApproval } from '~/utils/draftApproval';
 import { beginFileSearchUpload, completeFileSearchUpload } from '~/hooks/Files/search';
-import { pickDraftApproval, mergeDraftApproval } from '~/utils/draftApproval';
 import useCodeWorkspace from '~/hooks/Agents/useCodeWorkspace';
 import { StreamHostTestProvider } from 'test/streamHost';
 import store from '~/store';
@@ -438,6 +439,58 @@ describe('draft approval recovery', () => {
       codeApprovalMode: 'acceptEdits',
     });
   });
+
+  it.each([
+    ['same reply', 'ask', 'response-1', 'fullAccess'],
+    ['newer mode', 'acceptEdits', 'response-1', 'acceptEdits'],
+    ['newer reply', 'ask', 'response-2', 'ask'],
+  ] as const)(
+    'reconciles %s against the original saved final frame',
+    (_, mode, reply, expected) => {
+      const messages: TMessage[] = [];
+      const { result, submission, queryClient } = setup(initialConversation, false, messages);
+      submission.conversation = {
+        ...submission.conversation,
+        conversationId: undefined,
+        codeApprovalMode: 'ask',
+      };
+      const id = 'saved-chat';
+      const saved = {
+        ...initialConversation,
+        conversationId: id,
+        codeApprovalMode: 'ask' as const,
+        lastResponseAt: '2026-11-21T12:01:00Z',
+        lastResponseMessageId: submission.initialResponse.messageId,
+      };
+      pickDraftApproval(queryClient, submission, 'fullAccess');
+      const response = { ...submission.initialResponse, conversationId: id };
+      const hydrated: EventSubmission = {
+        ...hydrateSubmissionMessages(submission, id),
+        initialResponse: response,
+      };
+      adoptDraftApproval(queryClient, submission, id, hydrated);
+      messages.push(hydrated.userMessage, response);
+      act(() => result.current.setConversation({ ...saved, codeApprovalMode: 'fullAccess' }));
+      act(() =>
+        result.current.finalHandler(
+          {
+            conversation: saved,
+            requestMessage: hydrated.userMessage,
+            responseMessage: { ...response, text: 'Finished reply' },
+          },
+          hydrated,
+        ),
+      );
+      expect(result.current.conversation?.codeApprovalMode).toBe('fullAccess');
+
+      const record = { ...saved, codeApprovalMode: mode, lastResponseMessageId: reply };
+      expect(mergeDraftApproval(queryClient, record)).toEqual({
+        ...record,
+        codeApprovalMode: expected,
+      });
+      queryClient.clear();
+    },
+  );
 
   it('does not recover a departed run into another chat', async () => {
     const { result, submission, queryClient, newConversation } = setup();

@@ -69,6 +69,14 @@ export type DraftServices = {
     submission: EventSubmission,
     conversationId: string,
   ) => CodeApprovalMode | false | undefined;
+  /** Captures the saved approval baseline before the final frame is merged with local state. */
+  settleApproval?: (
+    submission: EventSubmission,
+    conversation: Pick<
+      TConversation,
+      'conversationId' | 'codeApprovalMode' | 'lastResponseMessageId'
+    >,
+  ) => void;
   /** Stores (or clears, when empty) the composer text for a draft id. */
   save: (draft: { id: string; value?: string }) => void;
   /** The draft id a pane uses for a conversation, the pane's new-chat id when it has none. */

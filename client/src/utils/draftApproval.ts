@@ -71,6 +71,26 @@ export function recoverDraftApproval(
   return adoptDraftApproval(client, submission, id);
 }
 
+/** A final frame can establish the launch's saved baseline, but cannot replace it. */
+export function settleDraftApproval(
+  client: QueryClient,
+  submission: TSubmission,
+  record: Pick<TConversation, 'conversationId' | 'codeApprovalMode' | 'lastResponseMessageId'>,
+): void {
+  const { conversationId: id, codeApprovalMode: mode, lastResponseMessageId: response } = record;
+  if (id == null || response == null) return;
+  const pick = launches.get(submission.conversation);
+  if (
+    pick?.id !== id ||
+    pick.mode == null ||
+    pick.baseline?.response !== undefined ||
+    assigned.get(client)?.get(id) !== pick
+  ) {
+    return;
+  }
+  pick.baseline = { mode, response };
+}
+
 /** A saved-chat selection supersedes a draft pick without changing normal saved-chat writes. */
 export function updateAssignedApproval(
   client: QueryClient,
