@@ -78,7 +78,7 @@ function headersFingerprint(headers: Record<string, string> | undefined): string
   return crypto.createHash('sha256').update(JSON.stringify(ordered)).digest('hex').slice(0, 16);
 }
 
-function excludeModels(list: string[], models?: TEndpoint['models']): string[] {
+export function excludeModels(list: string[], models?: TEndpoint['models']): string[] {
   if (!models?.fetch || !models.exclude?.length) {
     return list;
   }
