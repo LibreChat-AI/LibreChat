@@ -12,8 +12,12 @@ import { TrackingProvider, useProductTracking } from '../TrackingContext';
 import { AuthContext } from '~/hooks/AuthContext';
 
 let mockEnabled = true;
+/** False models the auth mutations' `removeQueries()`, which leaves no startup config. */
+let mockLoaded = true;
 jest.mock('~/data-provider', () => ({
-  useGetStartupConfig: () => ({ data: { productTracking: { enabled: mockEnabled } } }),
+  useGetStartupConfig: () => ({
+    data: mockLoaded ? { productTracking: { enabled: mockEnabled } } : undefined,
+  }),
 }));
 
 /** Records each delivered event as `(fact, context, event)`, and each lifecycle call in `log`. */
@@ -282,6 +286,73 @@ it('discards without a final checkpoint when tracking is turned off', async () =
     expect((await sentHeaders('/api/convos'))?.has(SESSION_HEADER)).toBe(false);
   } finally {
     mockEnabled = true;
+  }
+});
+
+it('flushes as a session end when sign-out removes the startup config before the user', async () => {
+  const track = jest.fn();
+  const log: string[] = [];
+  const view = render(
+    <SignedIn user={userOne}>
+      <TrackingProvider sink={sinkFor(track, log)}>
+        <span />
+      </TrackingProvider>
+    </SignedIn>,
+  );
+  await act(async () => {});
+  const sessionId = (await sentHeaders('/api/convos'))?.get(SESSION_HEADER);
+  try {
+    mockLoaded = false;
+    view.rerender(
+      <SignedIn user={userOne}>
+        <TrackingProvider sink={sinkFor(track, log)}>
+          <span />
+        </TrackingProvider>
+      </SignedIn>,
+    );
+    await act(async () => {});
+    expect(log).toEqual(['deliver:librechat.session.activity', 'flush:session']);
+    expect(track.mock.calls[0][2]).toMatchObject({
+      identity: { userId: 'user-1' },
+      fact: { sessionId },
+    });
+    view.rerender(
+      <SignedIn>
+        <TrackingProvider sink={sinkFor(track, log)}>
+          <span />
+        </TrackingProvider>
+      </SignedIn>,
+    );
+    await act(async () => {});
+    expect(log).toHaveLength(2);
+    expect((await sentHeaders('/api/convos'))?.has(SESSION_HEADER)).toBe(false);
+  } finally {
+    mockLoaded = true;
+  }
+});
+
+it.each([
+  ['loaded', true],
+  ['not loaded', false],
+])('discards when the host turns tracking off and the startup config is %s', async (_, loaded) => {
+  const log: string[] = [];
+  const view = render(
+    <TrackingProvider sink={sinkFor(jest.fn(), log)}>
+      <span />
+    </TrackingProvider>,
+  );
+  await act(async () => {});
+  try {
+    mockLoaded = loaded;
+    view.rerender(
+      <TrackingProvider sink={sinkFor(jest.fn(), log)} enabled={false}>
+        <span />
+      </TrackingProvider>,
+    );
+    await act(async () => {});
+    expect(log).toEqual(['discard']);
+  } finally {
+    mockLoaded = true;
   }
 });
 
