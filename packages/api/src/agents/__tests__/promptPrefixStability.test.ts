@@ -19,11 +19,12 @@
  *
  * With Anthropic and OpenRouter prompt caching the SDK moves a non-empty
  * `additional_instructions` into a message before the newest user message,
- * and that position shifts every turn. `createRun` merges the conversation-
- * stable part into `instructions` instead, so the history comparison is strict.
- * The SDK drops the own breakpoint of the conversation block (the conversation
- * date) once the history takes the others (a request keeps four), so system
- * prompts are compared without cache markers.
+ * and that position shifts every turn. `createRun` passes the conversation-
+ * stable part as `conversation_instructions` instead, a system block right
+ * after the instructions that never moves, so the history comparison is
+ * strict. The SDK drops that block's own breakpoint once a moved part adds one
+ * after it, and on Bedrock once the history takes a second cache point (the
+ * request keeps four), so system prompts are compared without cache markers too.
  * Per-turn parts (memory and RAG context, contributed as `turn` parts) stay in
  * `additional_instructions` and is moved on purpose; merging it would change
  * the system prompt every turn and uncache the whole history.
@@ -495,8 +496,9 @@ const MOVES_TAIL = PROVIDERS.filter(
     name.includes('openrouter with') ||
     name.includes('Anthropic protocol'),
 );
-/** Bedrock merges like the providers that move the tail; where the per-turn part then goes
- *  depends on the SDK release (agents#613 moves it behind the history), so no test pins it. */
+/** Bedrock gets the conversation block like the providers that move the tail; where the
+ *  per-turn part then goes depends on the SDK release (agents#781 moves it behind the history),
+ *  so no test pins it. */
 const MERGES_ONLY = PROVIDERS.filter(({ provider }) => provider === Providers.BEDROCK);
 
 async function playConversation(providerCase: ProviderCase, variant: AgentVariant) {

@@ -51,7 +51,7 @@ describe('prepareTurnContext', () => {
       messages,
       opts,
       conversationId: 'c1',
-      shared: Promise.resolve([undefined]),
+      memories: Promise.resolve(undefined),
       db: { getConvoContextAnchor: jest.fn().mockResolvedValue(ANCHOR) },
       ...extra,
     });
@@ -137,7 +137,7 @@ describe('prepareTurnContext memory', () => {
       req: request({ config: ON }),
       agent: primary,
       messages: history(),
-      shared: Promise.resolve([memories]),
+      memories: Promise.resolve(memories),
       conversationId: 'c1',
       db: { getConvoContextAnchor: jest.fn().mockResolvedValue(null) },
     });
@@ -158,7 +158,7 @@ describe('prepareTurnContext memory', () => {
       agent: primary,
       agents: [handoff],
       messages: history(),
-      shared: Promise.resolve([undefined]),
+      memories: Promise.resolve(undefined),
       db: { getConvoContextAnchor: jest.fn().mockResolvedValue(ANCHOR) },
     });
     const live = { rag: 'Passage', memory: 'Memory', agentFiles: 'Files' };
