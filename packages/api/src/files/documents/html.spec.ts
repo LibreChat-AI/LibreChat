@@ -12,7 +12,9 @@ import {
   sanitizeOfficeHtml,
   wordDocToHtml,
 } from './html';
+import { buildEmf } from './__tests__/emf.helper';
 import { ZipBombError } from './zipSafety';
+import * as metafiles from './metafiles';
 
 const fixturesDir = __dirname;
 const readFixture = (name: string): Buffer => fs.readFileSync(path.join(fixturesDir, name));
@@ -425,6 +427,71 @@ describe('Office HTML producers', () => {
       zip.file('docProps/core.xml', '<core/>');
       return zip.generateAsync({ type: 'nodebuffer' });
     };
+
+    describe('EMF/WMF metafile swap', () => {
+      const withEmf = async (): Promise<Buffer> => {
+        const zip = await JSZip.loadAsync(await buildPptx([{ title: 'T' }]));
+        zip.file('ppt/media/image1.emf', buildEmf());
+        return zip.generateAsync({ type: 'nodebuffer' });
+      };
+
+      afterEach(() => jest.restoreAllMocks());
+
+      test('embeds converted SVGs for pptx metafiles', async () => {
+        const html = await pptxToHtml(await withEmf());
+        expect(html).toContain('id="lc-metafiles"');
+        expect(html).toContain(metafiles.metafileKey(buildEmf().toString('base64')));
+        expect(html).toContain('swapMetafiles');
+      });
+
+      test('escapes < in the JSON block so </script> cannot break out', async () => {
+        const html = await _internal.pptxToHtmlViaCdn(await buildPptx([{ title: 'X' }]), '', {
+          k: 'data:x</script><b>',
+        });
+        const block = html.split('id="lc-metafiles"')[1].split('</script>')[0];
+        expect(block).toContain('\\u003c/script>');
+        expect(block).not.toContain('</script>');
+        expect(html).toContain('\\u003c/script>');
+      });
+
+      test('omits the block and skips metafile extraction when there are no metafiles', async () => {
+        const extractSpy = jest.spyOn(metafiles, 'extractPptxMetafileSvgs');
+        const html = await pptxToHtml(await buildPptx([{ title: 'T' }]));
+        expect(html).not.toContain('id="lc-metafiles"');
+        expect(extractSpy).not.toHaveBeenCalled();
+      });
+
+      test('drops the map, keeping the CDN doc, when it would exceed the output cap', async () => {
+        const huge = { k: 'a'.repeat(_internal.OFFICE_HTML_OUTPUT_CAP) };
+        jest.spyOn(metafiles, 'extractPptxMetafileSvgs').mockResolvedValue(huge);
+        const html = await pptxToHtml(await withEmf());
+        expect(html).toContain('cdn.jsdelivr.net/npm/pptx-preview@');
+        expect(html).not.toContain('id="lc-metafiles"');
+      });
+
+      test('forwards injected converter and configured metafile limits', async () => {
+        const toSvg = jest.fn(async () => '<svg><circle/></svg>');
+        const pptx = await withEmf();
+        const html = await pptxToHtml(pptx, {
+          metafileConverter: { toSvg },
+          metafileLimits: { maxCanvasDimension: 512, maxRecords: 250 },
+        });
+        expect(toSvg).toHaveBeenCalledWith(expect.any(ArrayBuffer), {
+          idPrefix: 'lc-mf0-',
+          maxRecords: 250,
+          maxCanvasDimension: 512,
+          timeoutMs: expect.any(Number),
+        });
+        expect(html).toContain('id="lc-metafiles"');
+
+        const disabledHtml = await pptxToHtml(pptx, {
+          metafileConverter: { toSvg },
+          metafileLimits: { maxEntries: 0 },
+        });
+        expect(disabledHtml).not.toContain('id="lc-metafiles"');
+        expect(toSvg).toHaveBeenCalledTimes(1);
+      });
+    });
 
     test('routes a small pptx (≤ cap) through the CDN-rendered path', async () => {
       const pptx = await buildPptx([{ title: 'Hello', body: ['First slide'] }]);

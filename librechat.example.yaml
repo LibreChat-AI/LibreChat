@@ -1829,6 +1829,17 @@ endpoints:
 #     # Bound parallel storage deletes after a failed archive import (default: 8).
 #     # Set to 1 for serial cleanup on storage backends that require it.
 #     importCleanupConcurrency: 8
+#   # Bounds for server-side EMF/WMF-to-SVG conversion in PowerPoint previews.
+#   # Set maxEntries: 0 to disable metafile conversion.
+#   pptxMetafile:
+#     maxEntries: 64
+#     maxEntryBytes: 524288
+#     maxTotalBytes: 8388608
+#     maxRecords: 10000
+#     maxCanvasDimension: 2048
+#     maxSvgBytes: 262144
+#     maxTotalSvgBytes: 393216
+#     maxConvertMs: 1000
 #   # Store best-effort text for inferred tool-routed message attachments. On each turn,
 #   # deliver it only if no available tool can read the type. Off by default; also configurable
 #   # under endpoints.default or a provider/custom endpoint name. Explicit destinations stand.

@@ -3,6 +3,7 @@ import * as path from 'path';
 import * as fs from 'fs/promises';
 import { randomUUID } from 'crypto';
 import { logger } from '@librechat/data-schemas';
+import type { OfficeHtmlOptions } from '~/files/documents/html';
 import type { CodeArtifactCategory } from './classify';
 import { bufferToOfficeHtml, officeHtmlBucket } from '~/files/documents/html';
 import { createConcurrencyLimiter, withTimeout } from '~/utils/promise';
@@ -258,11 +259,14 @@ const renderOfficeHtml = async (
   buffer: Buffer,
   name: string,
   mimeType: string,
+  options?: OfficeHtmlOptions,
 ): Promise<string | null> => {
   try {
     const html = await officeHtmlLimit(() =>
       withTimeout(
-        bufferToOfficeHtml(buffer, name, mimeType),
+        options
+          ? bufferToOfficeHtml(buffer, name, mimeType, options)
+          : bufferToOfficeHtml(buffer, name, mimeType),
         OFFICE_HTML_TIMEOUT_MS,
         `bufferToOfficeHtml exceeded ${OFFICE_HTML_TIMEOUT_MS}ms`,
       ),
@@ -303,6 +307,7 @@ export async function extractCodeArtifactText(
   name: string,
   mimeType: string,
   category: CodeArtifactCategory,
+  options?: OfficeHtmlOptions,
 ): Promise<string | null> {
   if (buffer.length > MAX_TEXT_EXTRACT_BYTES) {
     return null;
@@ -329,7 +334,7 @@ export async function extractCodeArtifactText(
      * text gate keep the artifact off the panel and fall back to the
      * regular download UI, matching what PPTX already does. */
     if (hasOfficeHtmlPath(name, mimeType)) {
-      const html = await renderOfficeHtml(buffer, name, mimeType);
+      const html = await renderOfficeHtml(buffer, name, mimeType, options);
       return html;
     }
     if (category === 'other') {
@@ -375,6 +380,7 @@ export async function extractCodeArtifactInspectionText(
   name: string,
   mimeType: string,
   category: CodeArtifactCategory,
+  options?: OfficeHtmlOptions,
 ): Promise<CodeArtifactInspectionText> {
   const incomplete = (text: string | null = null): CodeArtifactInspectionText => ({
     text,
@@ -407,7 +413,7 @@ export async function extractCodeArtifactInspectionText(
           // Compatibility mode can still inspect the available preview below.
         }
       }
-      return incomplete(await renderOfficeHtml(buffer, name, mimeType));
+      return incomplete(await renderOfficeHtml(buffer, name, mimeType, options));
     }
     if (category === 'utf8-text') {
       return bounded(extractCodeArtifactRawText(buffer, category));

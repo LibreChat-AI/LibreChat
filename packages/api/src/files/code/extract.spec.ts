@@ -48,14 +48,17 @@ jest.mock('~/files/documents/crud', () => ({
  * whether to call the dispatcher at all. We pass through to the real
  * implementation so the gate routes the same files in tests as in prod. */
 const mockOfficeHtml = jest.fn(
-  async (_buffer: Buffer, _name: string, _mime: string) => null as string | null,
+  async (_buffer: Buffer, _name: string, _mime: string, _options?: unknown) =>
+    null as string | null,
 );
 jest.mock('~/files/documents/html', () => {
   const actual =
     jest.requireActual<typeof import('~/files/documents/html')>('~/files/documents/html');
   return {
-    bufferToOfficeHtml: (buffer: Buffer, name: string, mime: string) =>
-      mockOfficeHtml(buffer, name, mime),
+    bufferToOfficeHtml: (buffer: Buffer, name: string, mime: string, options?: unknown) =>
+      options === undefined
+        ? mockOfficeHtml(buffer, name, mime)
+        : mockOfficeHtml(buffer, name, mime, options),
     officeHtmlBucket: actual.officeHtmlBucket,
   };
 });
@@ -554,6 +557,26 @@ describe('extractCodeArtifactInspectionText', () => {
   beforeEach(() => {
     mockOfficeHtml.mockReset();
     parseDocumentCalls.length = 0;
+  });
+
+  it('forwards officeHtmlOptions from extractCodeArtifactText to bufferToOfficeHtml', async () => {
+    mockOfficeHtml.mockResolvedValueOnce('<html>pptx</html>');
+    const buffer = Buffer.from('PK');
+    const options = { metafileLimits: { maxConvertMs: 2500 } };
+    const html = await extractCodeArtifactText(
+      buffer,
+      'deck.pptx',
+      'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+      'presentation',
+      options,
+    );
+    expect(html).toBe('<html>pptx</html>');
+    expect(mockOfficeHtml).toHaveBeenCalledWith(
+      buffer,
+      'deck.pptx',
+      'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+      options,
+    );
   });
 
   it('returns complete plain text beyond the persisted preview cache limit', async () => {

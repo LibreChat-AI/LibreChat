@@ -1,7 +1,16 @@
 import yauzl from 'yauzl';
 import { excelMimeTypes, megabyte } from 'librechat-data-provider';
+import type { TPptxMetafileConfig } from 'librechat-data-provider';
+import type { MetafileConverter } from './metafiles';
+import { METAFILE_KEY_JS, extractPptxMetafileSvgs, isPptxMetafileEntry } from './metafiles';
 import { tryLibreOfficePreview } from './libreoffice';
 import { assertSafeZipSize } from './zipSafety';
+import { emfMetafileConverter } from './emf';
+
+export interface OfficeHtmlOptions {
+  metafileConverter?: MetafileConverter;
+  metafileLimits?: TPptxMetafileConfig;
+}
 
 /**
  * Maximum decompressed size we'll accept from a single PPTX entry. Mirrors the
@@ -1059,7 +1068,17 @@ const MAX_PPTX_CDN_BINARY_BYTES = 350 * 1024;
  * iframe via `transform: scale(...)`. The slides scroll vertically
  * once the renderer paints them.
  */
-function buildPptxCdnDocument(base64: string, slideListFallbackBody: string): string {
+function buildPptxCdnDocument(
+  base64: string,
+  slideListFallbackBody: string,
+  metafileSvgs: Record<string, string> = {},
+): string {
+  /* Server-converted EMF/WMF → SVG map. `<` is escaped so a value can
+   * never close the script element. */
+  const metafileBlock =
+    Object.keys(metafileSvgs).length > 0
+      ? `<script id="lc-metafiles" type="application/json">${JSON.stringify(metafileSvgs).replace(/</g, '\\u003c')}</script>\n`
+      : '';
   /* PPTX-specific CSP relaxations vs DOCX:
    *   - `worker-src blob:` — pptx-preview's bundled echarts dep spins up
    *     Web Workers via blob: URLs for chart rendering. Without this,
@@ -1172,7 +1191,7 @@ ${PPTX_SLIDE_LIST_CSS}
   </details>
 </div>
 <script id="lc-doc-data" type="application/octet-stream;base64">${base64}</script>
-<script>
+${metafileBlock}<script>
 (function () {
   var settled = false;
   var rendered = false;
@@ -1183,6 +1202,7 @@ ${PPTX_SLIDE_LIST_CSS}
       safetyTimer = null;
     }
   }
+  var metafileKey = ${METAFILE_KEY_JS};
   function showFallback(reason) {
     if (settled) { return; }
     settled = true;
@@ -1383,16 +1403,41 @@ ${PPTX_SLIDE_LIST_CSS}
       return false;
     }
 
+    function swapMetafiles() {
+      try {
+        var el = document.getElementById('lc-metafiles');
+        if (!el) { return; }
+        var m = JSON.parse(el.textContent || '{}');
+        container
+          .querySelectorAll(
+            'img[src^="data:image/x-emf;"],img[src^="data:image/x-wmf;"],img[src^="data:image/*;"]',
+          )
+          .forEach(function (i) {
+            var src = i.getAttribute('src') || '';
+            var comma = src.indexOf(',');
+            if (comma < 0) { return; }
+            var key = metafileKey(src.slice(comma + 1));
+            if (Object.prototype.hasOwnProperty.call(m, key) && m[key]) {
+              i.src = m[key];
+            }
+          });
+      } catch (e) {}
+    }
+
     function finalize() {
       /* previewer.preview() and the safety-net timer both call this. If
        * we already rendered via the timer, wrap any slides appended
        * before the promise resolved without duplicating observers or
        * letting a fallback state resurrect the render container. */
       if (settled) {
-        if (rendered) { wrapSlides(); }
+        if (rendered) {
+          wrapSlides();
+          swapMetafiles();
+        }
         return;
       }
       wrapSlides();
+      swapMetafiles();
       if (!hasRenderedContent()) {
         showFallback('renderer-empty-slide-list');
         return;
@@ -1456,8 +1501,12 @@ async function renderPptxSlidesBodyForBuffer(buffer: Buffer): Promise<string> {
   return renderPptxSlidesBody(slides);
 }
 
-async function pptxToHtmlViaCdn(buffer: Buffer, slideListFallbackBody: string): Promise<string> {
-  return buildPptxCdnDocument(buffer.toString('base64'), slideListFallbackBody);
+async function pptxToHtmlViaCdn(
+  buffer: Buffer,
+  slideListFallbackBody: string,
+  metafileSvgs: Record<string, string> = {},
+): Promise<string> {
+  return buildPptxCdnDocument(buffer.toString('base64'), slideListFallbackBody, metafileSvgs);
 }
 
 /**
@@ -1479,8 +1528,16 @@ async function pptxToHtmlViaCdn(buffer: Buffer, slideListFallbackBody: string): 
  * Pre-flights through `assertSafeZipSize` so a zip-bomb PPTX is
  * rejected before either renderer touches it.
  */
-export async function pptxToHtml(buffer: Buffer): Promise<string> {
-  await assertSafeZipSize(buffer, { name: 'pptx' });
+export async function pptxToHtml(buffer: Buffer, options: OfficeHtmlOptions = {}): Promise<string> {
+  let hasMetafiles = false;
+  await assertSafeZipSize(buffer, {
+    name: 'pptx',
+    onEntry: (name) => {
+      if (isPptxMetafileEntry(name)) {
+        hasMetafiles = true;
+      }
+    },
+  });
   /* Opt-in LibreOffice path: PDF rendering of slides preserves layout,
    * fonts, charts, and embedded objects far better than the slide-list
    * fallback or even pptx-preview's canvas approach. Falls through on
@@ -1499,12 +1556,23 @@ export async function pptxToHtml(buffer: Buffer): Promise<string> {
    * the empty-render case and reveals this slide-list fallback so the
    * user always gets readable content. Manual e2e on PR #12934. */
   const slideListBody = await renderPptxSlidesBodyForBuffer(buffer);
-  const cdnDoc = await pptxToHtmlViaCdn(buffer, slideListBody);
+  const converter = options.metafileConverter ?? emfMetafileConverter;
+  const metafileSvgs =
+    hasMetafiles && options.metafileLimits?.maxEntries !== 0
+      ? await extractPptxMetafileSvgs(buffer, { converter, limits: options.metafileLimits })
+      : {};
+  const cdnDoc = await pptxToHtmlViaCdn(buffer, slideListBody, metafileSvgs);
   /* Combined size budget: if base64 binary + slide-list fallback +
    * wrapper would exceed the cache cap, drop CDN entirely and ship
    * the slide-list standalone. Same pattern as the DOCX dispatcher's
    * size budget. */
   if (Buffer.byteLength(cdnDoc, 'utf-8') > OFFICE_HTML_OUTPUT_CAP) {
+    if (Object.keys(metafileSvgs).length > 0) {
+      const plainDoc = await pptxToHtmlViaCdn(buffer, slideListBody);
+      if (Buffer.byteLength(plainDoc, 'utf-8') <= OFFICE_HTML_OUTPUT_CAP) {
+        return plainDoc;
+      }
+    }
     return pptxToSlideListHtmlInternal(buffer);
   }
   return cdnDoc;
@@ -1679,6 +1747,7 @@ export async function bufferToOfficeHtml(
   buffer: Buffer,
   name: string,
   mimeType: string,
+  options?: OfficeHtmlOptions,
 ): Promise<string | null> {
   const bucket = officeHtmlBucket(name, mimeType);
   switch (bucket) {
@@ -1689,7 +1758,7 @@ export async function bufferToOfficeHtml(
     case 'spreadsheet':
       return excelSheetToHtml(buffer);
     case 'presentation':
-      return pptxToHtml(buffer);
+      return pptxToHtml(buffer, options);
     default:
       return null;
   }
