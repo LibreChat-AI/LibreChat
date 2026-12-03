@@ -1,4 +1,4 @@
-import { megabyte, fileConfig as defaultFileConfig } from 'librechat-data-provider';
+import { megabyte, EToolResources, fileConfig as defaultFileConfig } from 'librechat-data-provider';
 import type { EndpointFileConfig, FileConfig } from 'librechat-data-provider';
 import type { ExtendedFile } from '~/common';
 import { validateFiles, validateFileSizes, partitionUploads } from '../files';
@@ -439,6 +439,145 @@ describe('partitionUploads', () => {
     const { keptIndices, skipped } = partitionUploads({ files, fileList, endpointFileConfig });
 
     expect(keptIndices).toEqual([0, 1]);
+    expect(skipped).toEqual([]);
+  });
+
+  it('skips an unsupported file and keeps supported ones picked alongside it', () => {
+    const fileList = [
+      makeSizedFile('photo.png', 'image/png', 1024),
+      makeSizedFile('notes.txt', 'text/plain', 1024),
+      makeSizedFile('setup.exe', 'application/x-msdownload', 1024),
+    ];
+
+    const { keptIndices, skipped } = partitionUploads({ files, fileList, endpointFileConfig });
+
+    expect(keptIndices).toEqual([0, 1]);
+    expect(skipped).toEqual([{ index: 2, file: fileList[2], reason: 'unsupportedType' }]);
+  });
+
+  it('skips every file when none of them has a supported type', () => {
+    const fileList = [
+      makeSizedFile('one.exe', 'application/x-msdownload', 1024),
+      makeSizedFile('two.exe', 'application/x-msdownload', 1024),
+    ];
+
+    const { keptIndices, skipped } = partitionUploads({ files, fileList, endpointFileConfig });
+
+    expect(keptIndices).toEqual([]);
+    expect(skipped.map(({ reason }) => reason)).toEqual(['unsupportedType', 'unsupportedType']);
+  });
+
+  it('reports repeated unsupported files as unsupported rather than duplicates', () => {
+    const fileList = [
+      makeSizedFile('setup.exe', 'application/x-msdownload', 1024),
+      makeSizedFile('setup.exe', 'application/x-msdownload', 1024),
+      makeSizedFile('notes.txt', 'text/plain', 1024),
+    ];
+
+    const { keptIndices, skipped } = partitionUploads({ files, fileList, endpointFileConfig });
+
+    expect(keptIndices).toEqual([2]);
+    expect(skipped.map(({ index, reason }) => ({ index, reason }))).toEqual([
+      { index: 0, reason: 'unsupportedType' },
+      { index: 1, reason: 'unsupportedType' },
+    ]);
+  });
+
+  it('keeps a file whose type is inferred from its extension without mutating the list', () => {
+    const original = makeSizedFile('archive.zip', '', 1024);
+    const fileList = [original];
+
+    const { keptIndices, skipped } = partitionUploads({ files, fileList, endpointFileConfig });
+
+    expect(keptIndices).toEqual([0]);
+    expect(skipped).toEqual([]);
+    expect(fileList[0]).toBe(original);
+  });
+
+  it('matches an existing duplicate when the incoming file relies on inferred MIME type', () => {
+    files = new Map([
+      [
+        'f1',
+        makeExtendedFile({
+          file_id: 'f1',
+          filename: 'notes.txt',
+          size: 1024,
+          type: 'text/plain',
+        }),
+      ],
+    ]);
+    const fileList = [
+      makeSizedFile('notes.txt', '', 1024),
+      makeSizedFile('other.txt', 'text/plain', 2048),
+    ];
+
+    const { keptIndices, skipped } = partitionUploads({ files, fileList, endpointFileConfig });
+
+    expect(keptIndices).toEqual([1]);
+    expect(skipped).toEqual([{ index: 0, file: fileList[0], reason: 'duplicate' }]);
+  });
+
+  it('skips a file whose type cannot be determined without dropping the rest', () => {
+    const fileList = [
+      makeSizedFile('mystery', '', 1024),
+      makeSizedFile('notes.txt', 'text/plain', 1024),
+    ];
+
+    const { keptIndices, skipped } = partitionUploads({ files, fileList, endpointFileConfig });
+
+    expect(keptIndices).toEqual([1]);
+    expect(skipped).toEqual([{ index: 0, file: fileList[0], reason: 'unsupportedType' }]);
+  });
+
+  it('uses the default allowlist when endpoint supportedMimeTypes is omitted', () => {
+    endpointFileConfig = makeEndpointConfig({ supportedMimeTypes: undefined });
+    const fileList = [
+      makeSizedFile('notes.txt', 'text/plain', 1024),
+      makeSizedFile('setup.exe', 'application/x-msdownload', 1024),
+    ];
+
+    const { keptIndices, skipped } = partitionUploads({ files, fileList, endpointFileConfig });
+
+    expect(keptIndices).toEqual([0]);
+    expect(skipped).toEqual([{ index: 1, file: fileList[1], reason: 'unsupportedType' }]);
+  });
+
+  it('checks context tool resources against the configured text, OCR, and STT lists', () => {
+    endpointFileConfig = makeEndpointConfig({ supportedMimeTypes: [/^image\/(jpeg|png)$/] });
+    const fileConfig: FileConfig = {
+      endpoints: {},
+      ocr: { supportedMimeTypes: [/^application\/pdf$/] },
+    };
+    const fileList = [
+      makeSizedFile('doc.pdf', 'application/pdf', 1024),
+      makeSizedFile('setup.exe', 'application/x-msdownload', 1024),
+    ];
+
+    const { keptIndices, skipped } = partitionUploads({
+      files,
+      fileList,
+      endpointFileConfig,
+      fileConfig,
+      toolResource: EToolResources.context,
+    });
+
+    expect(keptIndices).toEqual([0]);
+    expect(skipped).toEqual([{ index: 1, file: fileList[1], reason: 'unsupportedType' }]);
+  });
+
+  it('falls back to defaultFileConfig for context tool resources when fileConfig is null', () => {
+    endpointFileConfig = makeEndpointConfig({ supportedMimeTypes: [/^image\/(jpeg|png)$/] });
+    const fileList = [makeSizedFile('pasted-text.txt', 'text/plain', 1024)];
+
+    const { keptIndices, skipped } = partitionUploads({
+      files,
+      fileList,
+      endpointFileConfig,
+      fileConfig: null,
+      toolResource: EToolResources.context,
+    });
+
+    expect(keptIndices).toEqual([0]);
     expect(skipped).toEqual([]);
   });
 });

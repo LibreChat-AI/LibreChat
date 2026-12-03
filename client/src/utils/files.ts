@@ -177,21 +177,23 @@ const getFileSizeLimit = ({ fileSizeLimit }: EndpointFileConfig): number | null 
   fileSizeLimit != null && fileSizeLimit > 0 ? fileSizeLimit : null;
 
 /** The allowlist a file's MIME type is checked against: the endpoint's list, or the text/OCR/STT
- * routes when the upload targets a specific tool resource. */
+ * routes when the upload targets the context tool resource. Falls back to `defaultFileConfig` when
+ * the server config has not loaded yet, matching `getEndpointFileConfig`. */
 const getMimeTypesToCheck = ({
   supportedMimeTypes,
   fileConfig,
   toolResource,
 }: {
-  supportedMimeTypes: RegexLike[];
+  supportedMimeTypes?: RegexLike[];
   fileConfig: FileConfig | null;
   toolResource?: string;
-}): RegexLike[] => {
+}): RegexLike[] | undefined => {
   if (toolResource === EToolResources.context) {
+    const config = fileConfig ?? defaultFileConfig;
     return [
-      ...(fileConfig?.text?.supportedMimeTypes || []),
-      ...(fileConfig?.ocr?.supportedMimeTypes || []),
-      ...(fileConfig?.stt?.supportedMimeTypes || []),
+      ...(config.text?.supportedMimeTypes || []),
+      ...(config.ocr?.supportedMimeTypes || []),
+      ...(config.stt?.supportedMimeTypes || []),
     ];
   }
   return supportedMimeTypes;
@@ -304,18 +306,18 @@ export const partitionUploads = ({
 
   for (let i = 0; i < fileList.length; i++) {
     const file = fileList[i];
-    const signature = getFileSignature(file.name, file.size, file.type);
-    if (signatures.has(signature)) {
-      skipped.push({ index: i, file, reason: 'duplicate' });
-      continue;
-    }
-    signatures.add(signature);
-
     const fileType = inferMimeType(file.name, file.type);
     if (!fileType || !checkType(fileType, mimeTypesToCheck)) {
       skipped.push({ index: i, file, reason: 'unsupportedType' });
       continue;
     }
+
+    const signature = getFileSignature(file.name, file.size, fileType);
+    if (signatures.has(signature)) {
+      skipped.push({ index: i, file, reason: 'duplicate' });
+      continue;
+    }
+    signatures.add(signature);
 
     if (fileSizeLimit != null && file.size >= fileSizeLimit) {
       skipped.push({ index: i, file, reason: 'fileSize' });
@@ -396,6 +398,16 @@ export const validateFiles = ({
     return false;
   }
 
+  /* Unified mode routes by MIME type but does not widen what may be uploaded: the
+   * endpoint allowlist is the same ceiling the server enforces in `filterFile`, so
+   * accepting extraction-capable types beyond it only turns a preflight message into
+   * a failed request. */
+  const mimeTypesToCheck = getMimeTypesToCheck({
+    supportedMimeTypes,
+    fileConfig,
+    toolResource,
+  });
+
   for (let i = 0; i < fileList.length; i++) {
     let originalFile = fileList[i];
     const fileType = inferMimeType(originalFile.name, originalFile.type);
@@ -412,16 +424,6 @@ export const validateFiles = ({
       originalFile = newFile;
       fileList[i] = newFile;
     }
-
-    /* Unified mode routes by MIME type but does not widen what may be uploaded: the
-     * endpoint allowlist is the same ceiling the server enforces in `filterFile`, so
-     * accepting extraction-capable types beyond it only turns a preflight message into
-     * a failed request. */
-    const mimeTypesToCheck = getMimeTypesToCheck({
-      supportedMimeTypes,
-      fileConfig,
-      toolResource,
-    });
 
     if (!checkType(originalFile.type, mimeTypesToCheck)) {
       setError(`Unsupported file type: ${originalFile.type}`);

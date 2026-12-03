@@ -8,11 +8,12 @@ import {
   megabyte,
   QueryKeys,
   Constants,
-  EToolResources,
   FileSources,
+  inferMimeType,
+  EToolResources,
   mergeFileConfig,
-  isAssistantsEndpoint,
   isEphemeralAgentId,
+  isAssistantsEndpoint,
   getEndpointFileConfig,
   defaultAssistantsVersion,
 } from 'librechat-data-provider';
@@ -777,10 +778,11 @@ const useFileHandlingCore = (params: UseFileHandling | undefined, fileState: Fil
       return withoutSource;
     })();
 
-    /** Drop duplicates one by one rather than rejecting everything picked alongside them, and hand
-     * the survivors to `validateFiles`. Sizes wait for the partition below, once processing has
-     * settled each file's final bytes, which is also where the file count is finally applied: a
-     * file still headed for the discard pile must not spend a `fileLimit` slot. */
+    /** Drop duplicates and unsupported types one by one rather than rejecting everything picked
+     * alongside them, and hand the survivors to `validateFiles`. Sizes wait for the partition
+     * below, once processing has settled each file's final bytes, which is also where the file
+     * count is finally applied: a file still headed for the discard pile must not spend a
+     * `fileLimit` slot. */
     const selection = partitionUploads({
       files: filesForValidation,
       fileList,
@@ -1052,19 +1054,30 @@ const useFileHandlingCore = (params: UseFileHandling | undefined, fileState: Fil
       if (!batchIsValid) {
         /** Nothing is left to upload, so this is the pre-existing all-or-nothing rejection and it
          * keeps reporting itself that way instead of as per-file skip notices. */
-        if (acceptedUploads.length === 0) {
+        if (acceptedUploads.length === 0 && processedFileList.length > 0) {
           const noDuplicates = validateFileDuplicates({
             files: filesForValidation,
             fileList: processedFileList,
             setError,
           });
           if (noDuplicates) {
-            validateFileSizes({
+            const sizesValid = validateFileSizes({
               files: filesForValidation,
               fileList: processedFileList,
               setError,
               endpointFileConfig,
             });
+            if (sizesValid) {
+              const unsupported = batch.skipped.find(({ reason }) => reason === 'unsupportedType');
+              if (unsupported) {
+                const fileType = inferMimeType(unsupported.file.name, unsupported.file.type);
+                setError(
+                  fileType
+                    ? `Unsupported file type: ${fileType}`
+                    : `Unable to determine file type for: ${unsupported.file.name}`,
+                );
+              }
+            }
           }
         }
         discardProcessedUploads();
