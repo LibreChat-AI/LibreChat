@@ -163,6 +163,8 @@ const {
   createAgentMemoryCallback,
   assertAgentAttachmentLimits,
   collectTurnHistoricalIds,
+  splitCarriedAttachments,
+  withoutFilesIn,
   assertAgentAttachmentTopology,
   collectHistoricalAttachmentIds,
   admitSteerAttachmentHistory,
@@ -528,8 +530,10 @@ class AgentClient extends BaseClient {
     const currentAttachments = this.options.attachments ? await this.options.attachments : [];
     const compatibleHistoricalAttachments =
       this.getModelBoundAttachmentsForEndpoint(historicalAttachments);
-    const compatibleCurrentAttachments =
-      this.getModelBoundAttachmentsForEndpoint(currentAttachments);
+    const compatibleCurrentAttachments = withoutFilesIn(
+      this.getModelBoundAttachmentsForEndpoint(currentAttachments),
+      compatibleHistoricalAttachments,
+    );
     this.turnSteerAttachmentHistory = undefined;
     this.turnHistoricalAttachmentIds = collectTurnHistoricalIds({
       historical: historicalAttachments,
@@ -2447,6 +2451,16 @@ class AgentClient extends BaseClient {
     const requestAttachments = requestAttachmentsSource ? await requestAttachmentsSource : [];
     const modelBoundRequestAttachments =
       this.getModelBoundAttachmentsForEndpoint(requestAttachments);
+    const {
+      turn: turnAttachments,
+      turnModelBound: turnModelBoundAttachments,
+      carried: carriedAttachments,
+    } = splitCarriedAttachments({
+      attachments: requestAttachments,
+      modelBound: modelBoundRequestAttachments,
+      messageFiles: this.message_file_map,
+      latestMessageId: orderedMessages[orderedMessages.length - 1]?.messageId,
+    });
     const retainedHistoricalFileContexts =
       this.options.resendFiles === false
         ? orderedMessages
@@ -2462,7 +2476,7 @@ class AgentClient extends BaseClient {
     const sharedAttachmentFiles = [
       ...Object.values(this.message_file_map ?? {}).flat(),
       ...(this.modelBoundHistoricalSteerFiles ?? []),
-      ...modelBoundRequestAttachments,
+      ...turnModelBoundAttachments,
     ];
     const sharedRunAttachmentIds = collectFileIds(sharedAttachmentFiles);
     this.options.agentContextAttachmentsByAgentId = resolveScopedTurnAttachments({
@@ -2530,8 +2544,8 @@ class AgentClient extends BaseClient {
 
     if (requestAttachmentsSource) {
       const attachments = this.getProcessableAttachmentsForEndpoint(
-        requestAttachments,
-        modelBoundRequestAttachments,
+        turnAttachments,
+        turnModelBoundAttachments,
       );
       const latestMessage = orderedMessages[orderedMessages.length - 1];
       this.modelBoundCurrentFiles = [...modelBoundRequestAttachments];
@@ -2558,11 +2572,11 @@ class AgentClient extends BaseClient {
       }
 
       const [, files] = await Promise.all([
-        this.addFileContextToMessage(latestMessage, modelBoundRequestAttachments),
+        this.addFileContextToMessage(latestMessage, turnModelBoundAttachments),
         this.processAttachments(latestMessage, attachments),
       ]);
 
-      this.options.attachments = files;
+      this.options.attachments = files.concat(carriedAttachments);
     } else {
       agentScopedContextPromise = startAgentScopedContext();
     }
