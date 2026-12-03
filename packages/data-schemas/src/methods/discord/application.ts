@@ -53,11 +53,13 @@ export function createDiscordApplicationStorage(db: typeof import('mongoose')) {
   async function active(userId: string, tenantId?: string) {
     if (!db.isValidObjectId(userId)) return false;
     const [user, closed] = await Promise.all([
-      createUserModel(db).exists({
-        _id: userId,
-        tenantId: tenantId ?? { $in: [null, ''] },
-        agentTriggerDeletionStartedAt: { $exists: false },
-      }),
+      createUserModel(db)
+        .exists({
+          _id: userId,
+          tenantId: tenantId ?? { $in: [null, ''] },
+          agentTriggerDeletionStartedAt: { $exists: false },
+        })
+        .read('primary'),
       isResponseScopeClosed(db, { userId, tenantId }, ''),
     ]);
     return user != null && !closed;
@@ -116,10 +118,12 @@ export function createDiscordApplicationStorage(db: typeof import('mongoose')) {
         const current = await applications
           .findOne({ ...partition, revision: expectedRevision, pendingUntil: { $exists: false } })
           .select('createdBy')
+          .read('primary')
           .lean();
         if (!current) {
           const prior = await applications
             .findOne({ ...partition, revision, pendingUntil: { $exists: false } })
+            .read('primary')
             .lean();
           return prior && (await active(prior.createdBy, tenantId))
             ? { ok: true, application: metadata(prior) }
@@ -167,7 +171,10 @@ export function createDiscordApplicationStorage(db: typeof import('mongoose')) {
         });
       } catch (error) {
         if (!(error instanceof db.mongo.MongoServerError && error.code === 11000)) throw error;
-        const prior = await applications.findOne({ ...partition, createdBy: actorId }).lean();
+        const prior = await applications
+          .findOne({ ...partition, createdBy: actorId })
+          .read('primary')
+          .lean();
         if (!prior) return { ok: false, code: 'changed' };
         if (!prior.pendingUntil)
           return prior.revision === revision
@@ -206,6 +213,7 @@ export function createDiscordApplicationStorage(db: typeof import('mongoose')) {
         published ??
         (await applications
           .findOne({ ...partition, revision, createdBy: actorId, pendingUntil: { $exists: false } })
+          .read('primary')
           .lean());
       if (current) return { ok: true, application: metadata(current) };
       return {

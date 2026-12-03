@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { MongoMemoryServer, MongoMemoryReplSet } from 'mongodb-memory-server';
 import { createApplicationModel } from '~/models/discord/application';
 import { eraseChannelPersistenceForUser } from '../channelErasure';
+import { createResponseScopeModel } from '~/models/responseScope';
 import { createDiscordApplicationStorage } from './application';
 import { tenantStorage } from '~/config/tenantContext';
 import { closeResponseScopes } from '../responseScope';
@@ -222,6 +223,30 @@ describe.each(['standalone', 'replica set'])(
           ok: false,
           code: 'owner_unavailable',
         });
+      }));
+
+    it('forces primary reads for owner and response-scope admission checks', () =>
+      tenant(async () => {
+        const input = request();
+        const userFind = jest.spyOn(db.models.User.collection, 'findOne');
+        const scopeFind = jest.spyOn(createResponseScopeModel(db).collection, 'findOne');
+        try {
+          await expect(storage.configure(input)).resolves.toMatchObject({ ok: true });
+          await expect(storage.read(input.applicationId)).resolves.toMatchObject({
+            applicationId: input.applicationId,
+          });
+          expect(userFind).toHaveBeenCalled();
+          expect(scopeFind).toHaveBeenCalled();
+          for (const [, options] of userFind.mock.calls) {
+            expect(options?.readPreference).toMatchObject({ mode: 'primary' });
+          }
+          for (const [, options] of scopeFind.mock.calls) {
+            expect(options?.readPreference).toMatchObject({ mode: 'primary' });
+          }
+        } finally {
+          userFind.mockRestore();
+          scopeFind.mockRestore();
+        }
       }));
   },
 );
