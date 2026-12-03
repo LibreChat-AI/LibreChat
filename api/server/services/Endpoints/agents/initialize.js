@@ -490,6 +490,8 @@ const initializeClientWithProvider = async ({
   };
   /** @type {Map<string, import('@librechat/api').EndpointTokenConfig | undefined>} */
   const endpointTokenConfigByAgentId = new Map();
+  /** @type {Map<string, string | undefined>} */
+  const agentEndpointById = new Map();
 
   const invokedSkillIdentities = new Map();
   const toolExecuteOptions = {
@@ -1547,6 +1549,7 @@ const initializeClientWithProvider = async ({
       toolContext,
     });
     endpointTokenConfigByAgentId.set(agentId, config.endpointTokenConfig);
+    agentEndpointById.set(agentId, config.endpoint);
     /** A routed execution keeps its own tool context, so provision against exactly that one. */
     const ownToolContexts = new Map([[agentId, toolContext]]);
     await primeAttachments([config], {
@@ -2017,6 +2020,7 @@ const initializeClientWithProvider = async ({
    *  @type {Map<string, import('@librechat/api').EndpointTokenConfig | undefined>} */
   for (const [agentId, ctx] of agentToolContexts) {
     endpointTokenConfigByAgentId.set(agentId, ctx?.endpointTokenConfig);
+    agentEndpointById.set(agentId, ctx?.endpoint);
   }
   /** Price emitted usage per producing agent too, so the streamed/persisted
    *  `metadata.usage.cost` matches the per-agent balance transaction. */
@@ -2025,6 +2029,10 @@ const initializeClientWithProvider = async ({
       agentId: usage?.agentId,
       byAgentId: endpointTokenConfigByAgentId,
       fallback: usageCost.endpointTokenConfig,
+      usageType: usage?.usage_type,
+      appConfig,
+      agentEndpointById,
+      primaryEndpoint: primaryConfig.endpoint,
     });
 
   const eventTaskId = req._agentEventTaskId;
@@ -2169,6 +2177,7 @@ const initializeClientWithProvider = async ({
      *  agents + subagents); falls back to the primary config when an agent
      *  isn't present or has no configured rates. */
     endpointTokenConfigByAgentId,
+    agentEndpointById,
     /** Capture sinks the handlers fill during the run; `sendCompletion` reads
      *  them to persist the breakdown + usage rollup on the response message. */
     contextUsageSink,

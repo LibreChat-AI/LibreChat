@@ -182,6 +182,7 @@ export type {
 /* Tier 3 — Complex (heavier injection) */
 import {
   createTxMethods,
+  getEndpointTokenConfigEntry,
   type TxMethods,
   type TxDeps,
   tokenValues,
@@ -293,7 +294,14 @@ export {
   createMCPAuthorityDatabaseSourceRevision,
   digestMCPAuthorityValue,
 };
-export { tokenValues, cacheTokenValues, premiumTokenValues, defaultRate, createTxMethods };
+export {
+  tokenValues,
+  cacheTokenValues,
+  premiumTokenValues,
+  defaultRate,
+  createTxMethods,
+  getEndpointTokenConfigEntry,
+};
 export { permissionBitSupersets, PERM_BITS_WRITE_ATTEMPTS };
 export { CLIENT_MESSAGE_SELECT, SUBAGENT_TRANSCRIPT_SOURCE_BYTE_LIMIT };
 export {

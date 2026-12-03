@@ -4131,3 +4131,26 @@ describe('two-factor credential lifetimes', () => {
     }
   });
 });
+
+describe('custom endpoint freeOfCharge schema', () => {
+  const baseEndpoint = {
+    name: 'LocalOllama',
+    apiKey: 'ollama',
+    baseURL: 'http://localhost:11434/v1',
+    models: { default: ['llama3'] },
+  };
+
+  it('accepts freeOfCharge when true, false, or omitted', () => {
+    expect(endpointSchema.parse({ ...baseEndpoint, freeOfCharge: true }).freeOfCharge).toBe(true);
+    expect(endpointSchema.parse({ ...baseEndpoint, freeOfCharge: false }).freeOfCharge).toBe(false);
+    expect(endpointSchema.parse(baseEndpoint).freeOfCharge).toBeUndefined();
+  });
+
+  it('rejects non-boolean freeOfCharge values', () => {
+    for (const invalid of ['true', 1, null]) {
+      expect(endpointSchema.safeParse({ ...baseEndpoint, freeOfCharge: invalid }).success).toBe(
+        false,
+      );
+    }
+  });
+});

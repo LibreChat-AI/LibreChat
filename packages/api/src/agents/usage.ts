@@ -1,6 +1,7 @@
 import { logger } from '@librechat/data-schemas';
 import {
   ContentTypes,
+  normalizeEndpointName,
   inputTokensIncludesCache,
   reconcileContextUsageFromEvent,
 } from 'librechat-data-provider';
@@ -13,6 +14,7 @@ import type {
   TMessageContentParts,
 } from 'librechat-data-provider';
 import type { SubagentUsageEvent as AgentsSubagentUsageEvent } from '@librechat/agents';
+import type { AppConfig } from '@librechat/data-schemas';
 import type {
   StructuredTokenUsage,
   BulkWriteDeps,
@@ -28,8 +30,10 @@ import {
   bulkWriteTransactions,
   prepareTokenSpend,
 } from './transactions';
+import { toBillingTokenConfig, toFreeTokenConfig } from '~/endpoints/custom/initialize';
 import { collectDetachedSubagentUsage } from './subagentTaskContext';
 import Tokenizer, { type EncodingName } from '~/utils/tokenizer';
+import { getCustomEndpointConfig } from '~/app/config';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { countRetainedToolTokens } from './client';
 
@@ -747,22 +751,67 @@ export function buildAbortedResponseMetadata(
 /**
  * Resolves the endpoint token config for a usage item by its producing agent.
  * Multi-endpoint graphs tag each call with `agentId`; that agent's resolved
- * config is authoritative — including `undefined`, which means "no configured
+ * config is authoritative, including `undefined`, which means "no configured
  * rates, use built-in pricing" (e.g. a non-custom agent in a custom-primary
  * graph). Only an untagged or unknown agent falls back to `fallback` (the
  * primary config), so single-endpoint graphs are unchanged. `byAgentId` must
  * hold an entry for every known agent (value may be `undefined`) so `has`
  * distinguishes "known, no rates" from "unknown".
+ *
+ * When `usageType === 'summarization'` and `appConfig.summarization.provider`
+ * targets a different endpoint than the producing agent, resolves that
+ * summarization provider's own token config instead of inheriting the agent's
+ * (so a `freeOfCharge: true` agent with a paid summarization provider bills
+ * summarization at the summarization provider's rates, and vice versa).
  */
 export function resolveAgentTokenConfig({
   agentId,
   byAgentId,
   fallback,
+  usageType,
+  appConfig,
+  agentEndpointById,
+  primaryEndpoint,
 }: {
   agentId?: string | null;
   byAgentId?: Map<string, EndpointTokenConfig | undefined>;
   fallback?: EndpointTokenConfig;
+  usageType?: string | null;
+  appConfig?: AppConfig;
+  agentEndpointById?: Map<string, string | undefined>;
+  primaryEndpoint?: string;
 }): EndpointTokenConfig | undefined {
+  const summarizationProvider = appConfig?.summarization?.provider;
+  if (
+    usageType === 'summarization' &&
+    typeof summarizationProvider === 'string' &&
+    summarizationProvider.trim() !== ''
+  ) {
+    const agentEndpoint =
+      agentId != null && agentEndpointById?.has(agentId)
+        ? agentEndpointById.get(agentId)
+        : primaryEndpoint;
+    const isSameEndpoint =
+      typeof agentEndpoint === 'string' &&
+      normalizeEndpointName(summarizationProvider) === normalizeEndpointName(agentEndpoint);
+    if (!isSameEndpoint) {
+      const customConfig = getCustomEndpointConfig({
+        endpoint: summarizationProvider,
+        appConfig,
+      });
+      if (!customConfig) {
+        return undefined;
+      }
+      const staticConfig =
+        customConfig.tokenConfig != null
+          ? toBillingTokenConfig(customConfig.tokenConfig as Record<string, Record<string, number>>)
+          : undefined;
+      if (customConfig.freeOfCharge === true) {
+        return toFreeTokenConfig(staticConfig);
+      }
+      return staticConfig;
+    }
+  }
   if (agentId != null && byAgentId?.has(agentId)) {
     return byAgentId.get(agentId);
   }

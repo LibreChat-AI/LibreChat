@@ -2653,6 +2653,124 @@ describe('resolveAgentTokenConfig', () => {
   it('returns the fallback when there is no per-agent map (single-endpoint graphs)', () => {
     expect(resolveAgentTokenConfig({ agentId: 'primary', fallback: primary })).toBe(primary);
   });
+
+  it('uses built-in pricing when summarization runs on a different built-in provider than a free agent', () => {
+    const freePrimary = { '*': { prompt: 0, completion: 0 } };
+    const byAgentId = new Map([['primary', freePrimary]]);
+    const agentEndpointById = new Map([['primary', 'LocalOllama']]);
+    const appConfig = {
+      summarization: { provider: 'openAI', model: 'gpt-4o-mini' },
+      endpoints: {
+        custom: [{ name: 'LocalOllama', freeOfCharge: true }],
+      },
+    } as unknown as Parameters<typeof resolveAgentTokenConfig>[0]['appConfig'];
+
+    expect(
+      resolveAgentTokenConfig({
+        agentId: 'primary',
+        byAgentId,
+        fallback: freePrimary,
+        usageType: 'summarization',
+        appConfig,
+        agentEndpointById,
+        primaryEndpoint: 'LocalOllama',
+      }),
+    ).toBeUndefined();
+
+    expect(
+      resolveAgentTokenConfig({
+        agentId: 'primary',
+        byAgentId,
+        fallback: freePrimary,
+        usageType: 'message',
+        appConfig,
+        agentEndpointById,
+        primaryEndpoint: 'LocalOllama',
+      }),
+    ).toBe(freePrimary);
+  });
+
+  it('keeps the agent config for self-summarization on the same free endpoint', () => {
+    const freePrimary = { '*': { prompt: 0, completion: 0 } };
+    const byAgentId = new Map([['primary', freePrimary]]);
+    const agentEndpointById = new Map([['primary', 'LocalOllama']]);
+
+    expect(
+      resolveAgentTokenConfig({
+        agentId: 'primary',
+        byAgentId,
+        fallback: freePrimary,
+        usageType: 'summarization',
+        appConfig: {
+          summarization: { provider: 'LocalOllama', model: 'llama3-small' },
+          endpoints: { custom: [{ name: 'LocalOllama', freeOfCharge: true }] },
+        } as unknown as Parameters<typeof resolveAgentTokenConfig>[0]['appConfig'],
+        agentEndpointById,
+        primaryEndpoint: 'LocalOllama',
+      }),
+    ).toBe(freePrimary);
+
+    expect(
+      resolveAgentTokenConfig({
+        agentId: 'primary',
+        byAgentId,
+        fallback: freePrimary,
+        usageType: 'summarization',
+        appConfig: {
+          summarization: { model: 'llama3-small' },
+          endpoints: { custom: [{ name: 'LocalOllama', freeOfCharge: true }] },
+        } as unknown as Parameters<typeof resolveAgentTokenConfig>[0]['appConfig'],
+        agentEndpointById,
+        primaryEndpoint: 'LocalOllama',
+      }),
+    ).toBe(freePrimary);
+  });
+
+  it('resolves a free or custom summarization provider for a paid primary agent', () => {
+    const byAgentId = new Map<string, typeof primary | undefined>([['primary', undefined]]);
+    const agentEndpointById = new Map([['primary', 'openAI']]);
+
+    const freeSummaryConfig = resolveAgentTokenConfig({
+      agentId: 'primary',
+      byAgentId,
+      fallback: undefined,
+      usageType: 'summarization',
+      appConfig: {
+        summarization: { provider: 'LocalOllama', model: 'llama3-small' },
+        endpoints: { custom: [{ name: 'LocalOllama', freeOfCharge: true }] },
+      } as unknown as Parameters<typeof resolveAgentTokenConfig>[0]['appConfig'],
+      agentEndpointById,
+      primaryEndpoint: 'openAI',
+    });
+    expect(freeSummaryConfig?.['*']).toMatchObject({ prompt: 0, completion: 0, write: 0, read: 0 });
+
+    const paidSummaryConfig = resolveAgentTokenConfig({
+      agentId: 'primary',
+      byAgentId,
+      fallback: undefined,
+      usageType: 'summarization',
+      appConfig: {
+        summarization: { provider: 'PaidProxy', model: 'fast-model' },
+        endpoints: {
+          custom: [
+            {
+              name: 'PaidProxy',
+              tokenConfig: {
+                'fast-model': { prompt: 1, completion: 2, context: 32000, cacheRead: 0.2 },
+              },
+            },
+          ],
+        },
+      } as unknown as Parameters<typeof resolveAgentTokenConfig>[0]['appConfig'],
+      agentEndpointById,
+      primaryEndpoint: 'openAI',
+    });
+    expect(paidSummaryConfig?.['fast-model']).toMatchObject({
+      prompt: 1,
+      completion: 2,
+      read: 0.2,
+    });
+  });
 });
 
 describe('createDetachedSubagentUsageRecorder', () => {

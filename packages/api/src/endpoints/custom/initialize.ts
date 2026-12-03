@@ -68,6 +68,40 @@ export function getTokenConfigKey(
   return tenantScope ? getScopedTokenConfigKey('tenant', [tenantScope, endpoint]) : endpoint;
 }
 
+const FREE_TOKEN_RATES = {
+  prompt: 0,
+  completion: 0,
+  write: 0,
+  read: 0,
+  write1h: 0,
+  write12h: 0,
+  cacheWrite: 0,
+  cacheRead: 0,
+  cacheWrite1h: 0,
+} as const;
+
+/**
+ * Builds an {@link EndpointTokenConfig} with zero billing and advertised rates
+ * for every model while preserving per-model `context` limits from a static
+ * `tokenConfig` or fetched cache without mutating `base`. The wildcard entry
+ * omits `context` so unlisted models continue to resolve built-in limits.
+ */
+export function toFreeTokenConfig(base?: EndpointTokenConfig): EndpointTokenConfig {
+  const result: EndpointTokenConfig = {};
+  if (base != null) {
+    for (const [model, config] of Object.entries(base)) {
+      if (model === '*') {
+        continue;
+      }
+      if (config?.context != null) {
+        result[model] = { ...FREE_TOKEN_RATES, context: config.context };
+      }
+    }
+  }
+  result['*'] = { ...FREE_TOKEN_RATES };
+  return result;
+}
+
 /**
  * Maps an admin-facing static `tokenConfig` to the billing shape: the UI uses
  * `cacheWrite`/`cacheWrite1h`/`cacheRead`, but `getCacheMultiplier` indexes
@@ -75,7 +109,7 @@ export function getTokenConfigKey(
  * Adds those keys (preserving the originals) so cache tokens bill at the
  * configured rate instead of the prompt-rate fallback.
  */
-function toBillingTokenConfig(
+export function toBillingTokenConfig(
   tokenConfig: Record<string, Record<string, number>>,
 ): EndpointTokenConfig {
   const result: EndpointTokenConfig = {};
@@ -284,11 +318,7 @@ export async function initializeCustom(
   const hasTokenConfig = endpointConfig.tokenConfig != null;
   const tokenKey = getTokenConfigKey(endpointConfig, endpoint, userId, tenantId);
 
-  if (endpointConfig.freeOfCharge === true) {
-    /** Free-of-charge endpoint: zero prompt/completion rates for all models.
-     *  Omit 'context' so per-model max-token limits still resolve normally. */
-    endpointTokenConfig = { '*': { prompt: 0, completion: 0 } };
-  } else if (hasTokenConfig) {
+  if (hasTokenConfig) {
     /** A static override is authoritative — use it for the agent's billing
      *  and balance checks, not just the advertised UI token config. Mirror
      *  the admin-facing `cacheWrite`/`cacheRead` keys onto the `write`/`read`
@@ -331,6 +361,10 @@ export async function initializeCustom(
       // above when these headers will be forwarded.
     });
     endpointTokenConfig = (await cache.get(tokenKey)) as EndpointTokenConfig | undefined;
+  }
+
+  if (endpointConfig.freeOfCharge === true) {
+    endpointTokenConfig = toFreeTokenConfig(endpointTokenConfig);
   }
 
   const customOptions = buildCustomOptions(

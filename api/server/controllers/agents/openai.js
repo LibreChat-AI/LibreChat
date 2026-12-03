@@ -747,14 +747,20 @@ const executeOpenAIChatCompletion = async (envelope, { req, res }) => {
       primaryConfig.edges = discoveredEdges;
       const runAgents = [primaryConfig, ...handoffAgentConfigs.values()];
       const endpointTokenConfigByAgentId = new Map();
+      const agentEndpointById = new Map();
       for (const [agentId, context] of agentToolContexts) {
         endpointTokenConfigByAgentId.set(agentId, context.endpointTokenConfig);
+        agentEndpointById.set(agentId, context.endpoint);
       }
       const resolveEndpointTokenConfig = (usage) =>
         resolveAgentTokenConfig({
           agentId: usage?.agentId,
           byAgentId: endpointTokenConfigByAgentId,
           fallback: primaryConfig.endpointTokenConfig,
+          usageType: usage?.usage_type,
+          appConfig,
+          agentEndpointById,
+          primaryEndpoint: primaryConfig.endpoint,
         });
       const modelBoundAgentsById = new Map();
       const pendingModelBoundAgents = [...runAgents];
