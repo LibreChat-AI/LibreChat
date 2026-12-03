@@ -83,6 +83,29 @@ describe('Document Parser', () => {
     });
   });
 
+  test.each([
+    'application/vnd.ms-excel.sheet.macroEnabled.12',
+    'application/vnd.ms-excel.sheet.macroenabled.12',
+  ])('parseDocument() parses text from xlsm with %s', async (mimetype) => {
+    const zip = await JSZip.loadAsync(
+      await fs.promises.readFile(path.join(__dirname, 'sample.xlsx')),
+    );
+    const contentTypes = await zip.file('[Content_Types].xml')!.async('string');
+    zip.file(
+      '[Content_Types].xml',
+      contentTypes.replace(
+        'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml',
+        'application/vnd.ms-excel.sheet.macroEnabled.main+xml',
+      ),
+    );
+    zip.file('xl/vbaProject.bin', Buffer.from('vba-project-placeholder'));
+    const xlsmBuffer = await zip.generateAsync({ type: 'nodebuffer' });
+
+    const text = await parseUpload('macros.xlsm', mimetype, xlsmBuffer);
+
+    expect(text).toBe('Sheet One:\nData,on,first,sheet\nSecond Sheet:\nData,On\nSecond,Sheet\n');
+  });
+
   test('parseDocument() parses text from xls', async () => {
     const file = {
       originalname: 'sample.xls',

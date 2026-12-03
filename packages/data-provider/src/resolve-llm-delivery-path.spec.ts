@@ -8,6 +8,7 @@ import type { EndpointFileConfig } from './types/files';
 import type { TEndpoint } from './config';
 import {
   hasTurnFileConsumer,
+  hasTextExtractionPath,
   isNativelyReadableText,
   hasToolResourceProvisioning,
   hasToolResourceDestination,
@@ -732,6 +733,19 @@ describe('canToolResourceConsume', () => {
         'application/vnd.openxmlformats-officedocument.presentationml.template',
       ),
     ).toBe(true);
+  });
+
+  it('accepts a macro-enabled workbook for code execution, file search, and text extraction', () => {
+    const canonical = 'application/vnd.ms-excel.sheet.macroEnabled.12';
+    const lowercase = 'application/vnd.ms-excel.sheet.macroenabled.12';
+    expect(hasTextExtractionPath(canonical)).toBe(true);
+    expect(hasTextExtractionPath(lowercase)).toBe(true);
+    expect(resolveDefaultLLMDeliveryPath(canonical)).toBe('text');
+    expect(resolveDefaultLLMDeliveryPath(canonical, undefined, undefined, 'bedrock')).toBe('text');
+    expect(canToolResourceConsume('execute_code', canonical)).toBe(true);
+    expect(canToolResourceConsume('execute_code', lowercase)).toBe(true);
+    expect(canToolResourceConsume('file_search', canonical)).toBe(true);
+    expect(canToolResourceConsume('file_search', lowercase)).toBe(true);
   });
 
   it('still accepts csv for file search, which the retrieval set omits', () => {

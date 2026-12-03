@@ -45,6 +45,7 @@ describe('classifyCodeArtifact', () => {
     it.each([
       ['report.docx', 'application/octet-stream'],
       ['data.xlsx', 'application/octet-stream'],
+      ['macros.xlsm', 'application/octet-stream'],
       ['legacy.xls', 'application/octet-stream'],
       ['sheet.ods', 'application/octet-stream'],
       ['notes.odt', 'application/octet-stream'],
@@ -69,6 +70,15 @@ describe('classifyCodeArtifact', () => {
           'unknown',
           'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
         ),
+      ).toBe('document');
+    });
+
+    it('classifies xlsm mime in canonical and lowercase form', () => {
+      expect(
+        classifyCodeArtifact('unknown', 'application/vnd.ms-excel.sheet.macroEnabled.12'),
+      ).toBe('document');
+      expect(
+        classifyCodeArtifact('unknown', 'application/vnd.ms-excel.sheet.macroenabled.12'),
       ).toBe('document');
     });
 
