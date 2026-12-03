@@ -549,6 +549,69 @@ export const SKILL_SYNC_MIN_INTERVAL_MINUTES = 5;
 export const SKILL_SYNC_MAX_INTERVAL_MINUTES = Math.floor(2147483647 / 60_000);
 export const SKILL_SYNC_DEFAULT_DISCOVERY_DEPTH = 2;
 export const SKILL_SYNC_MAX_DISCOVERY_DEPTH = 10;
+export const DEFAULT_GITHUB_SKILL_SYNC_API_URL = 'https://api.github.com';
+
+const SKILL_SYNC_API_URL_MAX_LENGTH = 2048;
+
+function hasInvalidUrlCharacter(value: string): boolean {
+  for (const char of value) {
+    const code = char.charCodeAt(0);
+    if (code <= 32 || code === 127 || char === '\\') {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Validates and normalizes a GitHub skill sync API base URL. Enforces `https://`
+ * with no embedded credentials, query string, or fragment, and strips trailing
+ * slashes so endpoint paths can be appended cleanly.
+ */
+export function normalizeSkillSyncGitHubApiUrl(value: string): string | null {
+  const trimmed = value.trim();
+  if (
+    !trimmed ||
+    trimmed.length > SKILL_SYNC_API_URL_MAX_LENGTH ||
+    !/^https:\/\//i.test(trimmed) ||
+    hasInvalidUrlCharacter(trimmed) ||
+    trimmed.includes('?') ||
+    trimmed.includes('#')
+  ) {
+    return null;
+  }
+  const authority = trimmed.slice('https://'.length).split('/', 1)[0];
+  if (!authority || authority.includes('@')) {
+    return null;
+  }
+  try {
+    const url = new URL(trimmed);
+    if (
+      url.protocol !== 'https:' ||
+      !url.hostname ||
+      url.origin === 'null' ||
+      url.username ||
+      url.password ||
+      url.search.length > 0 ||
+      url.hash.length > 0
+    ) {
+      return null;
+    }
+    const normalizedPath = url.pathname.replace(/\/+$/, '');
+    return `${url.origin}${normalizedPath}`;
+  } catch {
+    return null;
+  }
+}
+
+const skillSyncGitHubApiUrlSchema = z
+  .string()
+  .trim()
+  .max(SKILL_SYNC_API_URL_MAX_LENGTH)
+  .refine((value) => normalizeSkillSyncGitHubApiUrl(value) !== null, {
+    message: 'must be an https:// base URL without credentials, query parameters, or fragments',
+  })
+  .transform((value) => normalizeSkillSyncGitHubApiUrl(value) as string);
 
 const skillSyncGitHubOwnerSchema = z
   .string()
@@ -698,6 +761,7 @@ const agentEventReferenceSchema = z
 export const skillSyncGitHubSourceSchema = z
   .object({
     id: skillSyncIdentifierSchema,
+    apiUrl: skillSyncGitHubApiUrlSchema.optional(),
     owner: skillSyncGitHubOwnerSchema,
     repo: skillSyncGitHubRepoSchema,
     ref: skillSyncGitHubRefSchema.default('main'),

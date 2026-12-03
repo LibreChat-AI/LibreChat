@@ -1695,6 +1695,85 @@ describe('configSchema skillSync', () => {
       expect(result.success).toBe(false);
     }
   });
+
+  it('accepts and normalizes an optional apiUrl on a GitHub skill sync source', () => {
+    const cases: Array<[string, string]> = [
+      ['https://github.example.com/api/v3', 'https://github.example.com/api/v3'],
+      ['  https://github.example.com/api/v3/  ', 'https://github.example.com/api/v3'],
+      ['https://github.example.com/api/v3///', 'https://github.example.com/api/v3'],
+      ['https://api.github.com/', 'https://api.github.com'],
+      ['https://api.acme.ghe.com', 'https://api.acme.ghe.com'],
+      ['https://github.example.com:8443/api/v3/', 'https://github.example.com:8443/api/v3'],
+    ];
+
+    for (const [input, expected] of cases) {
+      const result = configSchema.safeParse({
+        version: '1.3.11',
+        skillSync: {
+          github: {
+            enabled: true,
+            sources: [
+              {
+                id: 'librechat-skills',
+                owner: 'LibreChat',
+                repo: 'skills',
+                paths: ['skills'],
+                credentialKey: 'github-skills-prod',
+                apiUrl: input,
+              },
+            ],
+          },
+        },
+      });
+      expect(result.success).toBe(true);
+      expect(result.data?.skillSync?.github?.sources[0]?.apiUrl).toBe(expected);
+    }
+  });
+
+  it('rejects invalid or unsafe apiUrl values on a GitHub skill sync source', () => {
+    const invalidUrls = [
+      '',
+      '   ',
+      'not-a-url',
+      'https://',
+      'https:github.example.com/api/v3',
+      'http://github.example.com/api/v3',
+      'ftp://github.example.com/api/v3',
+      'file:///etc/passwd',
+      'javascript:alert(1)',
+      'https://user:pass@github.example.com/api/v3',
+      'https://user@github.example.com/api/v3',
+      'https://@github.example.com/api/v3',
+      'https://github.example.com/api/v3?foo=bar',
+      'https://github.example.com/api/v3?',
+      'https://github.example.com/api/v3#frag',
+      'https://github.example.com/api/v3#',
+      'https://github.example.com/api\\v3',
+      'https://github.example.com/api/\nv3',
+    ];
+
+    for (const apiUrl of invalidUrls) {
+      const result = configSchema.safeParse({
+        version: '1.3.11',
+        skillSync: {
+          github: {
+            enabled: true,
+            sources: [
+              {
+                id: 'librechat-skills',
+                owner: 'LibreChat',
+                repo: 'skills',
+                paths: ['skills'],
+                credentialKey: 'github-skills-prod',
+                apiUrl,
+              },
+            ],
+          },
+        },
+      });
+      expect(result.success).toBe(false);
+    }
+  });
 });
 
 describe('codeHighlightThrottleMs', () => {
