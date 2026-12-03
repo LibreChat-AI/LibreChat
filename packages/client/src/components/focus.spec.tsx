@@ -1,7 +1,7 @@
 import React from 'react';
 import '@testing-library/jest-dom';
 import userEvent from '@testing-library/user-event';
-import { render, screen } from '@testing-library/react';
+import { render, screen, waitFor } from '@testing-library/react';
 import { Table, TableBody, TableCell, TableRow } from './Table';
 import { Tabs, TabsList, TabsTrigger } from './Tabs';
 import { InputCombobox } from './InputCombobox';
@@ -70,7 +70,7 @@ describe('shared control keyboard focus', () => {
 
     await user.tab();
     expect(combobox).toHaveFocus();
-    expect(ringHost).toHaveClass('ring-2', 'ring-focus-control');
+    await waitFor(() => expect(ringHost).toHaveClass('ring-2', 'ring-focus-control'));
     expect(ringHost).not.toHaveClass('ring-ring-primary');
 
     await user.tab();
