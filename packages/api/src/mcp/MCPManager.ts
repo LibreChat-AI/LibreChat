@@ -69,6 +69,7 @@ import { mcpOptionsContainGraphTokenPlaceholder, preProcessGraphTokens } from '~
 import { resolveDirectOpenIDBearerConfig, usesDirectOpenIDBearerRecovery } from './openid';
 import { createLazyOboUpstreamTokenProvider, awaitOboOperation } from '~/mcp/oauth/obo';
 import { MCPAppOperationBudget, getMCPAppOperationLimits } from './apps/budget';
+import { hasEmptyStringArg, omitEmptyOptionalToolArgs } from './arguments';
 import { formatToolContent, selectResolvedAppResource } from './parsers';
 import { MCPServersInitializer } from './registry/MCPServersInitializer';
 import { OboTokenResolutionError, resolveOboToken } from '~/mcp/oauth';
@@ -187,6 +188,7 @@ export class MCPManager extends UserConnectionManager {
 
   private readonly appHiddenToolCache = new Map<string, Set<string>>();
   private readonly knownToolNamesCache = new Map<string, Set<string>>();
+  private readonly toolInputSchemaCache = new Map<string, Map<string, Record<string, unknown>>>();
   /**
    * Stamp of the connection each cache entry was built from, to detect reconnects (createdAt) and
    * live tools/list_changed notifications (toolListVersion) that createdAt alone would miss.
@@ -1545,6 +1547,7 @@ Please follow these instructions when using tools from the respective MCP server
           this.resourceUriCache.delete(key);
           this.appHiddenToolCache.delete(key);
           this.knownToolNamesCache.delete(key);
+          this.toolInputSchemaCache.delete(key);
           this.toolCacheConnStamp.delete(key);
         }
       }
@@ -1552,6 +1555,7 @@ Please follow these instructions when using tools from the respective MCP server
       this.resourceUriCache.clear();
       this.appHiddenToolCache.clear();
       this.knownToolNamesCache.clear();
+      this.toolInputSchemaCache.clear();
       this.toolCacheConnStamp.clear();
     }
   }
@@ -1602,6 +1606,7 @@ Please follow these instructions when using tools from the respective MCP server
     serverMap: Map<string, { uri: string }>;
     appHidden: Set<string>;
     knownNames: Set<string>;
+    toolSchemas: Map<string, Record<string, unknown>>;
     complete: boolean;
     connectionStamp: string;
   }> {
@@ -1610,8 +1615,12 @@ Please follow these instructions when using tools from the respective MCP server
     const serverMap = new Map<string, { uri: string }>();
     const appHidden = new Set<string>();
     const knownNames = new Set<string>();
+    const toolSchemas = new Map<string, Record<string, unknown>>();
     for (const tool of tools) {
       knownNames.add(tool.name);
+      if (tool.inputSchema && typeof tool.inputSchema === 'object') {
+        toolSchemas.set(tool.name, tool.inputSchema as Record<string, unknown>);
+      }
       if (isToolHiddenFromApp(tool)) {
         appHidden.add(tool.name);
       }
@@ -1626,7 +1635,7 @@ Please follow these instructions when using tools from the respective MCP server
         logger.warn(`[MCP] Ignoring invalid UI resource metadata on tool "${tool.name}":`, error);
       }
     }
-    return { serverMap, appHidden, knownNames, complete, connectionStamp };
+    return { serverMap, appHidden, knownNames, toolSchemas, complete, connectionStamp };
   }
 
   private async populateToolCaches(
@@ -1634,7 +1643,7 @@ Please follow these instructions when using tools from the respective MCP server
     cacheKey: string,
     signal?: AbortSignal,
   ): Promise<void> {
-    const { serverMap, appHidden, knownNames, complete, connectionStamp } =
+    const { serverMap, appHidden, knownNames, toolSchemas, complete, connectionStamp } =
       await this.buildToolCaches(connection, signal);
     // These caches validate app tool calls and associate tools with their declared UI resource, so
     // a page missing from a partial `tools/list` is a false denial rather than a missing feature. An incomplete
@@ -1649,7 +1658,36 @@ Please follow these instructions when using tools from the respective MCP server
     this.resourceUriCache.set(cacheKey, serverMap);
     this.appHiddenToolCache.set(cacheKey, appHidden);
     this.knownToolNamesCache.set(cacheKey, knownNames);
+    this.toolInputSchemaCache.set(cacheKey, toolSchemas);
     this.toolCacheConnStamp.set(cacheKey, connectionStamp);
+  }
+
+  private async getToolInputSchema(
+    connection: MCPConnection,
+    serverName: string,
+    toolName: string,
+    userId?: string,
+    requestScoped = false,
+    signal?: AbortSignal,
+  ): Promise<Record<string, unknown> | undefined> {
+    if (requestScoped) {
+      const { toolSchemas, complete, connectionStamp } = await this.buildToolCaches(
+        connection,
+        signal,
+      );
+      if (!complete || connectionStamp !== this.connStamp(connection)) {
+        return undefined;
+      }
+      return toolSchemas.get(toolName);
+    }
+    const cacheKey = this.cacheScope(serverName, connection, userId);
+    if (!this.isToolCacheFresh(cacheKey, connection)) {
+      await this.populateToolCaches(connection, cacheKey, signal);
+    }
+    if (!this.isToolCacheFresh(cacheKey, connection)) {
+      return undefined;
+    }
+    return this.toolInputSchemaCache.get(cacheKey)?.get(toolName);
   }
 
   private async getResourceMeta(
@@ -2182,6 +2220,19 @@ Please follow these instructions when using tools from the respective MCP server
           }
         }
 
+        let effectiveArguments = toolArguments;
+        if (declaredConfig.omitEmptyOptionalArgs === true && hasEmptyStringArg(toolArguments)) {
+          const inputSchema = await this.getToolInputSchema(
+            connection,
+            serverName,
+            toolName,
+            userId,
+            ephemeralConnection,
+            options?.signal,
+          );
+          effectiveArguments = omitEmptyOptionalToolArgs(toolArguments, inputSchema);
+        }
+
         const requestTool = async () => {
           if (isScheduledMCPBearer(requestScopedConnections) && directBearerRecovery) {
             if (!scheduledBearerInvocation)
@@ -2224,7 +2275,7 @@ Please follow these instructions when using tools from the respective MCP server
                   method: 'tools/call',
                   params: {
                     name: toolName,
-                    arguments: toolArguments,
+                    arguments: effectiveArguments,
                   },
                 },
                 CallToolResultSchema,
@@ -2482,7 +2533,7 @@ Please follow these instructions when using tools from the respective MCP server
                   resourceUri: resourceMeta?.uri,
                   resolvedAppResource,
                   serverBinding,
-                  toolArgs: toolArguments,
+                  toolArgs: effectiveArguments,
                   mcpApps: admittedMCPApps,
                   imageInputMimeTypes,
                 }

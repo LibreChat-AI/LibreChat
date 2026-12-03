@@ -144,6 +144,7 @@ const ADMIN_CONFIGURABLE_FIELDS = [
   'startup',
   'chatMenu',
   'toolFilter',
+  'omitEmptyOptionalArgs',
   'serverInstructions',
   'customUserVars',
   'timeout',
