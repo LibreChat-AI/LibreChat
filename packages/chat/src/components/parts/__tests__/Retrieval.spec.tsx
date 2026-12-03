@@ -186,4 +186,49 @@ describe('RetrievalCall', () => {
     expect(screen.getByRole('button', { name: 'Searched your files' })).toBeDisabled();
     expect(screen.queryByText(EXCERPT)).not.toBeInTheDocument();
   });
+
+  it('uses the document icon rather than the code icon for OOXML word files', () => {
+    const docxAttachments = [
+      {
+        type: 'file_search',
+        toolCallId: 'tool-2',
+        file_search: {
+          sources: [
+            {
+              fileId: 'file-2',
+              fileName: 'proposal.docx',
+              relevance: 0.88,
+              content: EXCERPT,
+              metadata: {
+                fileType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+                storageType: 'local',
+              },
+            },
+            {
+              fileId: 'file-3',
+              fileName: 'feed.xml',
+              relevance: 0.75,
+              content: EXCERPT,
+              metadata: {
+                fileType: 'application/atom+xml',
+                storageType: 'local',
+              },
+            },
+          ],
+        },
+      },
+    ] as unknown as TAttachment[];
+
+    renderRetrieval({
+      props: { output: undefined, attachments: docxAttachments },
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Searched your files' }));
+
+    const docxRow = screen.getByRole('button', { name: 'Preview: proposal.docx' }).parentElement;
+    const xmlRow = screen.getByRole('button', { name: 'Preview: feed.xml' }).parentElement;
+    expect(docxRow?.querySelector('svg.lucide-file-text')).toBeInTheDocument();
+    expect(docxRow?.querySelector('svg.lucide-file-code')).toBeNull();
+    expect(xmlRow?.querySelector('svg.lucide-file-code')).toBeInTheDocument();
+  });
 });
