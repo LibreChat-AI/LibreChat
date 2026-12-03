@@ -1,9 +1,14 @@
 import { useEffect } from 'react';
+import { Alert } from '@librechat/client';
 import { Navigate, useLocation, useSearchParams } from 'react-router-dom';
 import { useOpenEventConnections } from '~/components/Events/state';
+import OpenSidebar from '~/components/Chat/Menus/OpenSidebar';
+import useDrawerViewport from '~/hooks/Nav/useDrawerViewport';
 import Schedule from '~/components/Automations/Schedule';
 import Activity from '~/components/Automations/Activity';
+import { useGetStartupConfig } from '~/data-provider';
 import Event from '~/components/Automations/Event';
+import { useLocalize } from '~/hooks';
 
 function rewriteLegacyActivityParams(params: URLSearchParams, scopeEveryone: boolean) {
   const next = new URLSearchParams(params);
@@ -27,6 +32,24 @@ function rewriteLegacyActivityParams(params: URLSearchParams, scopeEveryone: boo
  * (`?tab=connections` opens Settings > Account > Connected accounts).
  */
 export default function Automations() {
+  const { data: config } = useGetStartupConfig();
+  const localize = useLocalize();
+  const mobile = useDrawerViewport();
+  if (config?.automationsUnavailable === 'clustered') {
+    return (
+      <main className="bg-surface-primary-alt text-text-primary flex h-full flex-col gap-4 p-4 md:p-6">
+        <header className="flex items-center gap-3">
+          {mobile && <OpenSidebar className="size-9 shrink-0" />}
+          <h1 className="text-base font-semibold">{localize('com_ui_automations')}</h1>
+        </header>
+        <Alert variant="warning">{localize('com_ui_automations_unavailable_clustered')}</Alert>
+      </main>
+    );
+  }
+  return <AvailableAutomations />;
+}
+
+function AvailableAutomations() {
   const [params, setParams] = useSearchParams();
   const openEventConnections = useOpenEventConnections();
   const schedule = params.get('schedule');

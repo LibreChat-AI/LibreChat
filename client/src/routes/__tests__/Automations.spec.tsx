@@ -5,6 +5,17 @@ import { eventConnectionsDialogAtom } from '~/components/Events/state';
 import { settingsOpenAtom } from '~/components/Nav/Settings';
 import Automations, { EventsRedirect } from '../Automations';
 
+let mockClustered = false;
+
+jest.mock('~/data-provider', () => ({
+  useGetStartupConfig: () => ({
+    data: { automationsUnavailable: mockClustered ? 'clustered' : undefined },
+  }),
+}));
+jest.mock('~/hooks', () => ({ useLocalize: () => (key: string) => key }));
+jest.mock('~/hooks/Nav/useDrawerViewport', () => () => false);
+jest.mock('~/components/Chat/Menus/OpenSidebar', () => () => null);
+
 jest.mock('~/components/Automations/Activity', () => ({
   __esModule: true,
   default: () => <div data-testid="activity-view" />,
@@ -44,6 +55,27 @@ function renderRoute(initial: string) {
 }
 
 describe('Automations route and redirects', () => {
+  beforeEach(() => {
+    mockClustered = false;
+  });
+
+  it.each([
+    '/automations',
+    '/automations?schedule=new',
+    '/automations?subscription=new',
+    '/events?tab=connections',
+  ])(
+    'shows the clustered notice without opening Activity, an editor, or Settings for %s',
+    (url) => {
+      mockClustered = true;
+      const { store } = renderRoute(url);
+      expect(screen.getByText('com_ui_automations_unavailable_clustered')).toBeInTheDocument();
+      expect(screen.queryByTestId('activity-view')).not.toBeInTheDocument();
+      expect(screen.queryByTestId('schedule-view')).not.toBeInTheDocument();
+      expect(screen.queryByTestId('event-view')).not.toBeInTheDocument();
+      expect(store.get(settingsOpenAtom)).toBe(false);
+    },
+  );
   it('renders Activity on /automations by default', () => {
     renderRoute('/automations');
     expect(screen.getByTestId('activity-view')).toBeInTheDocument();
