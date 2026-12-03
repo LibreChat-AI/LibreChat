@@ -299,6 +299,45 @@ describe('omitEmptyOptionalToolArgs', () => {
         $recursiveRef: '#',
       }),
     ).toBe(input);
+
+    const nestedIdSchema = {
+      type: 'object',
+      $id: 'https://example.com/root.json',
+      $defs: {
+        Base: { required: ['id'] },
+        Scoped: {
+          $id: 'https://example.com/scoped.json',
+          $defs: {
+            Base: { required: ['scope'] },
+          },
+          $ref: '#/$defs/Base',
+        },
+      },
+      properties: {
+        id: { type: 'string' },
+        scope: { type: 'string' },
+        cursor: { type: 'string' },
+      },
+      allOf: [{ $ref: '#/$defs/Scoped' }],
+    };
+    const scopedInput = { id: 'x', scope: '', cursor: '' };
+    expect(omitEmptyOptionalToolArgs(scopedInput, nestedIdSchema)).toBe(scopedInput);
+
+    const rootIdOnlySchema = {
+      type: 'object',
+      $id: 'https://example.com/root.json',
+      $defs: {
+        Base: { required: ['id'] },
+      },
+      properties: {
+        id: { type: 'string' },
+        cursor: { type: 'string' },
+      },
+      allOf: [{ $ref: '#/$defs/Base' }],
+    };
+    expect(omitEmptyOptionalToolArgs({ id: '', cursor: '' }, rootIdOnlySchema)).toEqual({
+      id: '',
+    });
   });
 
   it('fails closed on object-level const and enum constraints at root or inside compositions', () => {

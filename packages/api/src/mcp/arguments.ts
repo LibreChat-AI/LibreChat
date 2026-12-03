@@ -2,6 +2,11 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return value != null && typeof value === 'object' && !Array.isArray(value);
 }
 
+/** Whether a subschema declares its own resource boundary (`$id` or Draft-04 `id`). */
+function isNestedResource(node: Record<string, unknown>, root: Record<string, unknown>): boolean {
+  return node !== root && (typeof node.$id === 'string' || typeof node.id === 'string');
+}
+
 /** Fast check for whether top-level tool arguments contain any empty-string value. */
 export function hasEmptyStringArg(args: unknown): args is Record<string, unknown> {
   if (!isPlainRecord(args)) {
@@ -12,7 +17,8 @@ export function hasEmptyStringArg(args: unknown): args is Record<string, unknown
 
 /**
  * Resolves a local RFC 6901 JSON Pointer (`#` or `#/...`) against `root` using
- * own-property lookups only. Non-local URIs and dangling pointers return `undefined`.
+ * own-property lookups only. Non-local URIs, malformed percent-encoding, dangling
+ * pointers, and paths crossing a nested `$id`/`id` resource boundary return `undefined`.
  */
 function resolveLocalPointer(root: Record<string, unknown>, pointer: string): unknown {
   if (pointer === '#') {
@@ -21,8 +27,13 @@ function resolveLocalPointer(root: Record<string, unknown>, pointer: string): un
   if (!pointer.startsWith('#/')) {
     return undefined;
   }
-  const segments = pointer
-    .slice(2)
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(pointer.slice(2));
+  } catch {
+    return undefined;
+  }
+  const segments = decoded
     .split('/')
     .map((segment) => segment.replace(/~1/g, '/').replace(/~0/g, '~'));
 
@@ -37,17 +48,20 @@ function resolveLocalPointer(root: Record<string, unknown>, pointer: string): un
         return undefined;
       }
       current = current[index];
-      continue;
-    }
-    if (!isPlainRecord(current) || !Object.prototype.hasOwnProperty.call(current, segment)) {
+    } else if (isPlainRecord(current) && Object.prototype.hasOwnProperty.call(current, segment)) {
+      current = current[segment];
+    } else {
       return undefined;
     }
-    current = current[segment];
+
+    if (isPlainRecord(current) && isNestedResource(current, root)) {
+      return undefined;
+    }
   }
   return current;
 }
 
-/** Whether a property's schema explicitly permits an empty string via `const` or `enum` (or has an opaque ref). */
+/** Whether a property's schema explicitly permits or targets an empty string (or has an opaque ref/constraint). */
 function allowsEmptyString(
   schema: unknown,
   root: Record<string, unknown>,
@@ -62,8 +76,13 @@ function allowsEmptyString(
   visited.add(schema);
 
   if (
+    isNestedResource(schema, root) ||
     ('$dynamicRef' in schema && schema.$dynamicRef !== undefined) ||
-    ('$recursiveRef' in schema && schema.$recursiveRef !== undefined)
+    ('$recursiveRef' in schema && schema.$recursiveRef !== undefined) ||
+    ('not' in schema && schema.not !== undefined) ||
+    ('if' in schema && schema.if !== undefined) ||
+    ('then' in schema && schema.then !== undefined) ||
+    ('else' in schema && schema.else !== undefined)
   ) {
     return true;
   }
@@ -77,7 +96,7 @@ function allowsEmptyString(
     }
   }
 
-  if (schema.const === '') {
+  if (schema.const === '' || schema.maxLength === 0) {
     return true;
   }
   if (Array.isArray(schema.enum) && schema.enum.includes('')) {
@@ -115,9 +134,11 @@ function addStringEntries(entries: unknown, target: Set<string>): boolean {
  * so local `$ref` targets and sibling keywords are evaluated as a conjunction.
  *
  * Returns `false` (fail closed) whenever optionality cannot be established safely
- * (e.g. external/dangling `$ref`, `$dynamicRef`/`$recursiveRef`, object-level `const`
- * or `enum`, `not`, `minProperties > 0`, boolean `false` subschema, or malformed
- * constraints).
+ * (e.g. nested `$id`/`id` resource boundaries, external/dangling `$ref`,
+ * `$dynamicRef`/`$recursiveRef`, object-level `const` or `enum`, `not`,
+ * `minProperties > 0`, count/key constraints inside `oneOf`/`if`, empty-string
+ * `patternProperties`/`additionalProperties`, boolean `false` subschemas, or
+ * malformed constraints).
  */
 function collectProtectedKeys(
   node: unknown,
@@ -140,6 +161,7 @@ function collectProtectedKeys(
   visited.add(node);
 
   if (
+    isNestedResource(node, root) ||
     ('$dynamicRef' in node && node.$dynamicRef !== undefined) ||
     ('$recursiveRef' in node && node.$recursiveRef !== undefined)
   ) {
