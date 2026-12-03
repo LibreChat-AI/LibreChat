@@ -32,6 +32,8 @@ import {
   MAX_MCP_APP_PERSISTED_BYTES,
   resolveMCPAppRateLimits,
   resolveMCPAppsPolicy,
+  DEFAULT_MODEL_FETCH_TIMEOUT_MS,
+  MAX_MODEL_FETCH_TIMEOUT_MS,
   endpointSchema,
   azureEndpointSchema,
   isTwoFactorPolicyProvider,
@@ -293,6 +295,37 @@ describe('tenant-scoped custom endpoints', () => {
         endpoints: { custom: [{ ...endpoint, tenantId }] },
       }).success,
     ).toBe(false);
+  });
+
+  describe('custom endpoint model fetch timeout', () => {
+    it.each([1, DEFAULT_MODEL_FETCH_TIMEOUT_MS, 15_000, MAX_MODEL_FETCH_TIMEOUT_MS])(
+      'accepts valid models.fetchTimeoutMs value %j',
+      (fetchTimeoutMs) => {
+        const custom = {
+          ...endpoint,
+          models: { default: ['test-model'], fetch: true, fetchTimeoutMs },
+        };
+        expect(endpointSchema.parse(custom).models.fetchTimeoutMs).toBe(fetchTimeoutMs);
+        expect(
+          configSchema.parse({ version: '1.2.1', endpoints: { custom: [custom] } }).endpoints
+            ?.custom?.[0].models?.fetchTimeoutMs,
+        ).toBe(fetchTimeoutMs);
+      },
+    );
+
+    it.each([-1, 0, 1.5, MAX_MODEL_FETCH_TIMEOUT_MS + 1, Infinity, '15000'])(
+      'rejects invalid models.fetchTimeoutMs value %j',
+      (fetchTimeoutMs) => {
+        const custom = {
+          ...endpoint,
+          models: { default: ['test-model'], fetch: true, fetchTimeoutMs },
+        };
+        expect(endpointSchema.safeParse(custom).success).toBe(false);
+        expect(
+          configSchema.safeParse({ version: '1.2.1', endpoints: { custom: [custom] } }).success,
+        ).toBe(false);
+      },
+    );
   });
 });
 
