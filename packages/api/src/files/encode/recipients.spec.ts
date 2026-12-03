@@ -280,10 +280,10 @@ describe('documents in a history that agents on different providers read', () =>
     const type = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
     const content = Buffer.from('PK\u0003\u0004 word document');
     const file = createFile(type, 'brief.docx', content.length);
-    const message = await encode(gemini, [claude], file, content);
+    const message = await encode(bedrock, [claude], file, content);
 
-    expect(await send(gemini, message)).toContainEqual({
-      inlineData: { mimeType: type, data: content.toString('base64') },
+    expect(await send(bedrock, message)).toContainEqual({
+      document: expect.objectContaining({ name: 'brief_docx', format: 'docx' }),
     });
     expect(await send(claude, message)).toEqual([
       { type: 'text', text: 'Summarize the attachment' },
