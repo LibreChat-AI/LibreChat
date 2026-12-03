@@ -1,4 +1,5 @@
 import { Providers } from '@librechat/agents';
+import { logger } from '@librechat/data-schemas';
 import { mbToBytes } from 'librechat-data-provider';
 import {
   validatePdf,
@@ -6,6 +7,7 @@ import {
   validateAudio,
   validateBedrockDocument,
   getBedrockDocumentLimit,
+  getAnthropicPdfPageLimit,
 } from './validation';
 
 const mockGetDocument = jest.fn();
@@ -227,6 +229,20 @@ describe('PDF Validation with fileConfig.endpoints.*.fileSizeLimit', () => {
       expect(result.isValid).toBe(true);
     });
 
+    it('should accept up to 600 pages on a Vertex-formatted 1M-context model ID', async () => {
+      expect(getAnthropicPdfPageLimit('claude-opus-5-5@20260901')).toBe(600);
+      parsesWithPages(600);
+      const result = await validatePdf(
+        pdfBuffer,
+        pdfBuffer.length,
+        provider,
+        undefined,
+        'claude-opus-5-5@20260901',
+      );
+
+      expect(result.isValid).toBe(true);
+    });
+
     it('should reject more than 600 pages on a 1M-context model', async () => {
       parsesWithPages(601);
       const result = await validatePdf(
@@ -241,28 +257,80 @@ describe('PDF Validation with fileConfig.endpoints.*.fileSizeLimit', () => {
       expect(result.error).toBe("PDF has 601 pages, exceeding Anthropic's 600-page limit");
     });
 
-    it('should parse each PDF only once across repeated validations', async () => {
-      parsesWithPages(101);
+    it('should parse each PDF only once across repeated validations and model switches', async () => {
+      parsesWithPages(150);
 
-      const first = await validatePdf(pdfBuffer, pdfBuffer.length, provider);
-      const second = await validatePdf(pdfBuffer, pdfBuffer.length, provider);
+      const allowed = await validatePdf(
+        pdfBuffer,
+        pdfBuffer.length,
+        provider,
+        undefined,
+        'claude-opus-5-5',
+      );
+      const rejected = await validatePdf(
+        pdfBuffer,
+        pdfBuffer.length,
+        provider,
+        undefined,
+        'claude-haiku-4-5',
+      );
 
-      expect(first).toEqual(second);
-      expect(second.isValid).toBe(false);
+      expect(allowed.isValid).toBe(true);
+      expect(rejected.isValid).toBe(false);
+      expect(rejected.error).toBe("PDF has 150 pages, exceeding Anthropic's 100-page limit");
       expect(mockGetDocument).toHaveBeenCalledTimes(1);
     });
 
-    it('should leave the page limit to the provider when the PDF cannot be parsed', async () => {
-      const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+    it('should deduplicate concurrent page counts for the same PDF bytes', async () => {
+      let resolveDoc!: (value: { numPages: number }) => void;
+      const destroy = jest.fn().mockResolvedValue(undefined);
       mockGetDocument.mockReturnValue({
-        promise: Promise.reject(new Error('Invalid PDF structure.')),
-        destroy: jest.fn().mockResolvedValue(undefined),
+        promise: new Promise<{ numPages: number }>((resolve) => {
+          resolveDoc = resolve;
+        }),
+        destroy,
+      });
+
+      const first = validatePdf(
+        pdfBuffer,
+        pdfBuffer.length,
+        provider,
+        undefined,
+        'claude-opus-5-5',
+      );
+      const second = validatePdf(
+        pdfBuffer,
+        pdfBuffer.length,
+        provider,
+        undefined,
+        'claude-haiku-4-5',
+      );
+
+      resolveDoc({ numPages: 150 });
+      const [allowed, rejected] = await Promise.all([first, second]);
+
+      expect(allowed.isValid).toBe(true);
+      expect(rejected.isValid).toBe(false);
+      expect(mockGetDocument).toHaveBeenCalledTimes(1);
+      expect(destroy).toHaveBeenCalledTimes(1);
+    });
+
+    it('should leave the page limit to the provider when the PDF cannot be parsed', async () => {
+      const warn = jest.spyOn(logger, 'warn').mockImplementation(() => logger);
+      const destroy = jest.fn().mockResolvedValue(undefined);
+      mockGetDocument.mockReturnValue({
+        promise: Promise.reject(new Error('Invalid PDF structure containing sensitive text')),
+        destroy,
       });
 
       const result = await validatePdf(pdfBuffer, pdfBuffer.length, provider);
 
       expect(result.isValid).toBe(true);
-      expect(warn).toHaveBeenCalled();
+      expect(destroy).toHaveBeenCalledTimes(1);
+      expect(warn).toHaveBeenCalledWith(
+        'Could not count PDF pages, leaving the page limit to the provider:',
+        { type: 'Error' },
+      );
       warn.mockRestore();
     });
   });

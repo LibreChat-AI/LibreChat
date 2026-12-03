@@ -1,8 +1,10 @@
 import { createHash } from 'node:crypto';
 import { Providers } from '@librechat/agents';
+import { logger } from '@librechat/data-schemas';
 import { mbToBytes, EModelEndpoint, isOpenAILikeProvider } from 'librechat-data-provider';
 import type { PDFDocumentLoadingTask } from 'pdfjs-dist/types/src/display/api';
 import { runGuardedEncode } from '~/files/encode/memoryGuard';
+import { getSafeErrorMetadata } from '~/utils/errors';
 import { getModelMaxTokens } from '~/utils/tokens';
 
 export interface ValidationResult {
@@ -76,12 +78,25 @@ export function getAnthropicPdfPageLimit(model?: string): number {
 
 const PDF_PAGE_COUNT_CACHE_MAX = 256;
 const pdfPageCountCache = new Map<string, number | null>();
+const inFlightPdfPageCounts = new Map<string, Promise<number | null>>();
+
+function cachePdfPageCount(key: string, count: number | null): void {
+  pdfPageCountCache.delete(key);
+  if (pdfPageCountCache.size >= PDF_PAGE_COUNT_CACHE_MAX) {
+    const oldest = pdfPageCountCache.keys().next().value;
+    if (oldest !== undefined) {
+      pdfPageCountCache.delete(oldest);
+    }
+  }
+  pdfPageCountCache.set(key, count);
+}
 
 /**
  * Counts a PDF's pages by parsing it, so pages superseded by incremental
  * updates are not counted twice. History attachments are re-validated on every
- * turn, so counts are cached (LRU, keyed by content digest) and parsing runs
- * under the shared encode limiter.
+ * turn, so counts are cached (LRU, keyed by content digest), concurrent
+ * requests for the same content share one parse, and parsing runs under the
+ * shared encode limiter.
  * @returns The page count, or `null` if the PDF cannot be parsed.
  */
 export async function countPdfPages(pdfBuffer: Buffer): Promise<number | null> {
@@ -93,15 +108,23 @@ export async function countPdfPages(pdfBuffer: Buffer): Promise<number | null> {
     return cached;
   }
 
-  const count = await runGuardedEncode(pdfBuffer.length, () => parsePdfPageCount(pdfBuffer));
-  if (pdfPageCountCache.size >= PDF_PAGE_COUNT_CACHE_MAX) {
-    const oldest = pdfPageCountCache.keys().next().value;
-    if (oldest !== undefined) {
-      pdfPageCountCache.delete(oldest);
-    }
+  const existing = inFlightPdfPageCounts.get(key);
+  if (existing) {
+    return existing;
   }
-  pdfPageCountCache.set(key, count);
-  return count;
+
+  const pending = (async () => {
+    try {
+      const count = await runGuardedEncode(pdfBuffer.length, () => parsePdfPageCount(pdfBuffer));
+      cachePdfPageCount(key, count);
+      return count;
+    } finally {
+      inFlightPdfPageCounts.delete(key);
+    }
+  })();
+
+  inFlightPdfPageCounts.set(key, pending);
+  return pending;
 }
 
 async function parsePdfPageCount(pdfBuffer: Buffer): Promise<number | null> {
@@ -113,11 +136,16 @@ async function parsePdfPageCount(pdfBuffer: Buffer): Promise<number | null> {
       isEvalSupported: false,
       disableFontFace: true,
       useSystemFonts: false,
+      useWasm: false,
       verbosity: 0,
     });
-    return (await loadingTask.promise).numPages;
+    const { numPages } = await loadingTask.promise;
+    return Number.isInteger(numPages) && numPages >= 0 ? numPages : null;
   } catch (error) {
-    console.warn('Could not count PDF pages, leaving the page limit to the provider:', error);
+    logger.warn(
+      'Could not count PDF pages, leaving the page limit to the provider:',
+      getSafeErrorMetadata(error),
+    );
     return null;
   } finally {
     await loadingTask?.destroy().catch(() => undefined);
@@ -165,11 +193,10 @@ async function validateAnthropicPdf(
       };
     }
 
-    const pdfContent = pdfBuffer.toString('binary');
     if (
-      pdfContent.includes('/Encrypt ') ||
-      pdfContent.includes('/U (') ||
-      pdfContent.includes('/O (')
+      pdfBuffer.includes('/Encrypt ') ||
+      pdfBuffer.includes('/U (') ||
+      pdfBuffer.includes('/O (')
     ) {
       return {
         isValid: false,

@@ -17,6 +17,18 @@ import { encodeAndFormatDocuments } from './document';
 import { encodeAndFormatAudios } from './audio';
 import { encodeAndFormatVideos } from './video';
 
+const mockGetDocument = jest.fn();
+jest.mock('pdfjs-dist/legacy/build/pdf.mjs', () => ({ getDocument: mockGetDocument }), {
+  virtual: true,
+});
+
+beforeEach(() => {
+  mockGetDocument.mockReset().mockReturnValue({
+    promise: Promise.resolve({ numPages: 1 }),
+    destroy: jest.fn().mockResolvedValue(undefined),
+  });
+});
+
 /** An agent reading the conversation, with the parameters its initialization resolved. */
 interface Agent {
   provider: Providers;
@@ -266,13 +278,34 @@ describe('documents in a history that agents on different providers read', () =>
   });
 
   it("refuses a PDF that another agent's provider would reject, with that provider's reason", async () => {
-    const pages = '1 0 obj << /Type /Page >> endobj\n'.repeat(101);
-    const content = Buffer.from(`%PDF-1.4\n${pages}%%EOF\n`);
+    mockGetDocument.mockReturnValue({
+      promise: Promise.resolve({ numPages: 101 }),
+      destroy: jest.fn().mockResolvedValue(undefined),
+    });
+    const content = Buffer.from('%PDF-1.4\n% 101-page scan\n%%EOF\n');
     const file = createFile('application/pdf', 'scans.pdf', content.length);
 
     await expect(encode(gpt, [], file, content)).resolves.toBeDefined();
     await expect(encode(gpt, [claude], file, content)).rejects.toThrow(
-      "PDF validation failed: PDF has approximately 101 pages, exceeding Anthropic's 100-page limit",
+      "PDF validation failed: PDF has 101 pages, exceeding Anthropic's 100-page limit",
+    );
+  });
+
+  it("refuses a PDF over a 200k Anthropic reader's limit when the primary is a 1M Anthropic model", async () => {
+    const opus1m: Agent = {
+      provider: Providers.ANTHROPIC,
+      model_parameters: { model: 'claude-opus-5-5' },
+    };
+    mockGetDocument.mockReturnValue({
+      promise: Promise.resolve({ numPages: 150 }),
+      destroy: jest.fn().mockResolvedValue(undefined),
+    });
+    const content = Buffer.from('%PDF-1.4\n% 150-page report\n%%EOF\n');
+    const file = createFile('application/pdf', 'report.pdf', content.length);
+
+    await expect(encode(opus1m, [], file, content)).resolves.toBeDefined();
+    await expect(encode(opus1m, [claude], file, content)).rejects.toThrow(
+      "PDF validation failed: PDF has 150 pages, exceeding Anthropic's 100-page limit",
     );
   });
 
