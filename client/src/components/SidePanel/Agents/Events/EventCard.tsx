@@ -1,5 +1,4 @@
 import { useRef, useState, useMemo } from 'react';
-import { Link } from 'react-router-dom';
 import * as Ariakit from '@ariakit/react';
 import { useTranslation } from 'react-i18next';
 import { Ellipsis, FlaskConical, History, Pencil, ShieldCheck, Trash } from 'lucide-react';
@@ -29,6 +28,7 @@ import {
   runLabels,
 } from './labels';
 import { useEventGrant, useEventRuns, useEventSubscriptionMutations } from '~/data-provider/Events';
+import GuardedLink from '~/components/Workspace/Page/GuardedLink';
 import { getMessageTimestamp, rowActionClasses } from '~/utils';
 import { ConnectionLabel } from '~/components/Events/Provider';
 import { useClockFormat, useLocalize } from '~/hooks';
@@ -330,14 +330,14 @@ function LastRun({ id }: { id: string }) {
     <div data-testid="event-last-run" className={line}>
       <p className="flex items-baseline gap-1.5">
         {conversation ? (
-          <Link
+          <GuardedLink
             to={`/c/${encodeURIComponent(conversation)}`}
             title={status}
             aria-label={`${status}: ${localize('com_ui_events_run_open')}`}
             className="text-text-primary focus-visible:ring-text-primary min-w-0 flex-1 truncate rounded-sm font-medium hover:underline focus-visible:ring-2 focus-visible:outline-hidden"
           >
             {status}
-          </Link>
+          </GuardedLink>
         ) : (
           <span className="text-text-primary min-w-0 flex-1 truncate font-medium" title={status}>
             {status}

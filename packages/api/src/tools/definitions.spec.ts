@@ -1807,6 +1807,72 @@ describe('definitions.ts', () => {
         const editDefs = result.toolDefinitions.filter((d) => d.name === 'image_edit_oai');
         expect(editDefs).toHaveLength(1);
       });
+
+      it('should include a toolkit child selected on its own', async () => {
+        /** `image_edit_oai` is not a manifest plugin/toolkit key, so the runtime
+         *  predicate reports it as not built-in. Recognition must come from the
+         *  toolkit parent mapping; otherwise the definition is dropped and the
+         *  model writes the call as plain text instead of invoking the tool. */
+        mockIsBuiltInTool.mockImplementation((name) => name === 'image_gen_oai');
+
+        const params: LoadToolDefinitionsParams = {
+          userId: 'user-123',
+          agentId: 'agent-123',
+          tools: ['image_edit_oai'],
+        };
+
+        const deps: LoadToolDefinitionsDeps = {
+          getOrFetchMCPServerTools: mockGetOrFetchMCPServerTools,
+          isBuiltInTool: mockIsBuiltInTool,
+        };
+
+        const result = await loadToolDefinitions(params, deps);
+
+        const editDef = result.toolDefinitions.find((d) => d.name === 'image_edit_oai');
+        expect(editDef).toBeDefined();
+        expect(editDef?.parameters).toBeDefined();
+        expect(result.toolRegistry.has('image_edit_oai')).toBe(true);
+      });
+
+      it('should respect isBuiltInTool when the parent toolkit is not built-in', async () => {
+        mockIsBuiltInTool.mockReturnValue(false);
+
+        const result = await loadToolDefinitions(
+          {
+            userId: 'user-123',
+            agentId: 'agent-123',
+            tools: ['image_edit_oai'],
+          },
+          {
+            getOrFetchMCPServerTools: mockGetOrFetchMCPServerTools,
+            isBuiltInTool: mockIsBuiltInTool,
+          },
+        );
+
+        expect(result.toolDefinitions).toHaveLength(0);
+        expect(result.toolRegistry.has('image_edit_oai')).toBe(false);
+      });
+
+      it('should not duplicate image_edit_oai when both toolkit and child are selected', async () => {
+        mockIsBuiltInTool.mockImplementation((name) => name === 'image_gen_oai');
+
+        const result = await loadToolDefinitions(
+          {
+            userId: 'user-123',
+            agentId: 'agent-123',
+            tools: ['image_gen_oai', 'image_edit_oai'],
+          },
+          {
+            getOrFetchMCPServerTools: mockGetOrFetchMCPServerTools,
+            isBuiltInTool: mockIsBuiltInTool,
+          },
+        );
+
+        const editDefs = result.toolDefinitions.filter((d) => d.name === 'image_edit_oai');
+        const genDefs = result.toolDefinitions.filter((d) => d.name === 'image_gen_oai');
+        expect(editDefs).toHaveLength(1);
+        expect(genDefs).toHaveLength(1);
+      });
     });
 
     describe('toolkit mapping invariants', () => {

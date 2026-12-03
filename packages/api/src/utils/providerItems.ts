@@ -17,3 +17,30 @@ export function attachProviderItems<
   });
   return { ...message, content: attached };
 }
+
+type HistoryRow = {
+  addedConvo?: unknown;
+  content?: unknown;
+  providerItems?: Record<string, unknown> | null;
+};
+
+/**
+ * Per-row mapping of the history branch walk (`getMessagesForConversation`): a row of an added
+ * conversation goes through the multi-agent mapper, then stored provider items go back on their
+ * tool calls, in the same walk.
+ */
+export function createHistoryRowMapping<T>(mapAgents: (message: T) => T): {
+  mapCondition: (message: T) => boolean;
+  mapMethod: (message: T) => T;
+} {
+  return {
+    mapCondition: (message) => {
+      const row = message as HistoryRow;
+      return row.addedConvo === true || row.providerItems != null;
+    },
+    mapMethod: (message) =>
+      attachProviderItems(
+        ((message as HistoryRow).addedConvo === true ? mapAgents(message) : message) as HistoryRow,
+      ) as T,
+  };
+}

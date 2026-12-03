@@ -12,6 +12,19 @@ describe('splitProviderItems', () => {
     expect(splitProviderItems([null])).toBeUndefined();
   });
 
+  it('copies no content that carries no items', () => {
+    const content = [
+      { type: 'text', text: 'a' },
+      { type: 'tool_call', tool_call: { id: 'call_1' } },
+    ];
+    const map = jest.spyOn(Array.prototype, 'map');
+    const split = splitProviderItems(content);
+    const copies = map.mock.calls.length;
+    map.mockRestore();
+    expect(split).toBeUndefined();
+    expect(copies).toBe(0);
+  });
+
   it('drops items of a tool call without an id instead of keeping them in the content', () => {
     const split = splitProviderItems([{ type: 'tool_call', tool_call: { providerItems: items } }]);
     expect(split).toEqual({ content: [{ type: 'tool_call', tool_call: {} }], providerItems: {} });

@@ -209,6 +209,7 @@ export const DEPLOYMENT_ONLY_CONFIG_PATHS: Readonly<Record<string, DeploymentOnl
   'fileConfig.skills.deletionCleanupConcurrency': 'operator',
   'registration.openidDiscovery': 'startup',
   'registration.oauthStateTtlMs': 'startup',
+  'registration.samlPendingRequests': 'startup',
   'endpoints.agents.subagentActivity': 'startup',
   'endpoints.agents.eventDriven': 'startup',
   'endpoints.agents.events': 'operator',
@@ -1184,8 +1185,8 @@ const remoteApiAuthSchema = z.object({
 
 /**
  * Which of the key owner's MCP servers a run started with an API key may use.
- * `owner`, the default: every server the owner can use. `delegated`: only the servers and
- * tools the owner approved for that key and that agent; anything else is refused.
+ * `owner`: every server the owner can use. `delegated`: only the servers and tools the owner
+ * approved for that key and agent. Declaring resources selects delegated mode unless overridden.
  */
 const remoteApiIntegrationsSchema = z.object({
   mode: z.enum(['owner', 'delegated']).optional(),
@@ -1878,6 +1879,12 @@ export type CodeWorkerEnrollmentPolicy = NonNullable<
 
 /** Agents whose S3 avatar refresh is remembered for one user; see `avatarRefresh`. */
 export const DEFAULT_AVATAR_REFRESH_COVERAGE_LIMIT = 1000;
+/** S3-backed avatars one agent list response signs at most; see `avatarRefresh.maxAgents`. */
+export const DEFAULT_AVATAR_REFRESH_MAX_AGENTS = 1000;
+/** Avatars signed and persisted at the same time; see `avatarRefresh.batchSize`. */
+export const DEFAULT_AVATAR_REFRESH_BATCH_SIZE = 20;
+/** Thirty minutes, in milliseconds, that a checked avatar stays covered; see `avatarRefresh.coverageTtlMs`. */
+export const DEFAULT_AVATAR_REFRESH_COVERAGE_TTL_MS = 1_800_000;
 
 export const DEFAULT_MAX_PROVIDER_ERROR_CHARS = 2000;
 export const DEFAULT_AGENT_MODEL_RESPONSE_BODY_TIMEOUT_MS = 900_000;
@@ -2091,6 +2098,11 @@ export const agentsEndpointSchema = baseEndpointSchema
       /** Graph steps an agent run may take; a run with fewer than 1 cannot take a step. */
       recursionLimit: z.number().int().min(1).optional(),
       disableBuilder: z.boolean().optional().default(false),
+      /** `stableContext` keeps the prompt prefix stable across turns for provider prompt caching:
+       * prompt time is anchored to the conversation start, a later date is announced in history. */
+      promptCache: z.object({ stableContext: z.boolean().optional().default(false) }).optional(),
+      /** Prefixes every user message in the prompt with the time it was sent, to the second. */
+      promptMessageTimestamps: z.boolean().optional().default(false),
       /** Optional workspace guidance acquisition budget, separate from command execution. */
       repositoryInstructions: z
         .object({
@@ -2204,6 +2216,37 @@ export const agentsEndpointSchema = baseEndpointSchema
       /** S3 avatar re-signing for agent list responses. */
       avatarRefresh: z
         .object({
+          /** Most S3-backed avatars one list response signs and saves; the rest keep their
+           *  stored URL until a later response reaches them. Raised when `coverageLimit`
+           *  could not remember the rest of the page, so every avatar is still reached. A
+           *  page never lists more than 1000 agents, so only a lower value changes anything. */
+          maxAgents: z
+            .number()
+            .int()
+            .min(1)
+            .max(1_000)
+            .optional()
+            .default(DEFAULT_AVATAR_REFRESH_MAX_AGENTS),
+          /** Avatars signed and saved at the same time. The saves share the database
+           *  connection pool, so lower it when refreshes crowd out the rest of the app. */
+          batchSize: z
+            .number()
+            .int()
+            .min(1)
+            .max(1_000)
+            .optional()
+            .default(DEFAULT_AVATAR_REFRESH_BATCH_SIZE),
+          /** How long an agent counts as refreshed for one user before it is checked again.
+           *  A URL that would expire within twice this window is signed again when it is
+           *  checked, so keep `S3_URL_EXPIRY_SECONDS` longer than the window. At most seven
+           *  days, the longest an S3 signed URL can last. */
+          coverageTtlMs: z
+            .number()
+            .int()
+            .min(1)
+            .max(604_800_000)
+            .optional()
+            .default(DEFAULT_AVATAR_REFRESH_COVERAGE_TTL_MS),
           /** Per-agent refresh deadlines remembered for one user across pages. Once this
            *  many are held the oldest are dropped, and a dropped agent is signed and
            *  persisted again when a later page shows it, so deployments whose readers
@@ -2501,6 +2544,9 @@ export const agentsEndpointSchema = baseEndpointSchema
               /** Longest copy of a review's or a comment's text kept from a delivery, in
                *  characters. The turn links to the full text. Default 2000. */
               excerpt: z.number().int().min(16).max(65_536).optional(),
+              /** Linear session context and prompts. Defaults to the configured excerpt limit,
+               * or 8192 characters when neither is set. */
+              linearSessionPrompt: z.number().int().min(16).max(65_536).optional(),
               /** Most pull requests one finished check suite becomes events for. Default 10. */
               fanout: z.number().int().min(1).max(100).optional(),
             })
@@ -3404,7 +3450,7 @@ export const outboundTimeoutsSchema = z.object({
   toolsMs: outboundTimeoutMs,
   /** Each text-to-speech or speech-to-text provider request. */
   speechMs: outboundTimeoutMs,
-  /** Each Stable Diffusion image generation request. */
+  /** Each Stable Diffusion, `image_gen_oai`, or `image_edit_oai` request. */
   imageGenerationMs: outboundTimeoutMs,
 });
 
@@ -3797,6 +3843,11 @@ export const isForcedTemporaryRetention = (mode?: RetentionMode | null): boolean
 export const interfaceSchema = z
   .object({
     theme: deploymentThemeSchema.optional(),
+    /** Enforces desktop navigation labels when set. Omit to let users choose in their browser. */
+    sidebarLabels: z.boolean().optional(),
+    /** Opens navigation sections in the main canvas instead of beside a conversation. */
+    sidebarPresentation: z.enum(['panel', 'workspace']).optional(),
+    playground: z.boolean().default(false),
     privacyPolicy: z
       .object({
         externalUrl: linkUrlSchema.optional(),
@@ -4140,6 +4191,7 @@ export const interfaceSchema = z
       .default(DEFAULT_HISTORY_CACHE_MAX_BYTES),
   })
   .prefault({
+    playground: false,
     modelSelect: true,
     runningChatRename: true,
     codeHighlightThrottleMs: DEFAULT_CODE_HIGHLIGHT_THROTTLE_MS,
@@ -5183,6 +5235,24 @@ export const langfuseConfigSchema = z.object({
       maxPages: z.number().int().min(1).max(1000).optional(),
     })
     .optional(),
+  /**
+   * Content privacy policy for exported traces, applied before trace data
+   * leaves the server. `metricsOnly` replaces message, tool, and media
+   * content with a redaction marker while keeping trace structure, timing,
+   * model, token usage, cost, and error status. The default `full` mode
+   * exports content unchanged.
+   *
+   * Fails closed: when the tracing runtime cannot enforce the policy, trace
+   * export is disabled for the run instead of sending unmasked content.
+   */
+  privacy: z
+    .object({
+      mode: z.enum(['full', 'metricsOnly']).optional(),
+      /** Replacement text used for suppressed content. Blank after
+       * trimming is rejected so a configured marker always exists. */
+      redactionText: z.string().trim().min(1).max(128).optional(),
+    })
+    .optional(),
 });
 
 export type LangfuseConfig = z.infer<typeof langfuseConfigSchema>;
@@ -5626,6 +5696,8 @@ export const configSchema = z.object({
   fileTrashRetentionDays: z.number().int().min(1).max(3650).default(30),
   /** Maximum rows an explicitly limited GET /files request may return. */
   fileListLimit: z.number().int().positive().default(100),
+  /** Maximum query length accepted by GET /files and GET /files/trash `search` parameters. */
+  fileSearchMaxLength: z.number().int().positive().default(500),
   fileStrategy: fileStorageSchema.default(FileSources.local),
   fileStrategies: fileStrategiesSchema,
   cloudfront: cloudfrontConfigSchema,
@@ -5633,6 +5705,13 @@ export const configSchema = z.object({
     .object({
       allowedDomains: z.array(z.string()).optional(),
       allowedAddresses: allowedAddressesSchema,
+      /** Decoded response bytes accepted from an Action. Defaults to 8 MiB. */
+      maxResponseBytes: z
+        .number()
+        .int()
+        .positive()
+        .max(64 * 1024 * 1024)
+        .optional(),
     })
     .optional(),
   registration: z
@@ -5641,6 +5720,8 @@ export const configSchema = z.object({
       allowedDomains: z.array(z.string()).optional(),
       /** Milliseconds a started social login may take to reach its callback; defaults to `DEFAULT_OAUTH_STATE_TTL_MS`. */
       oauthStateTtlMs: z.number().int().min(60_000).max(3_600_000).optional(),
+      /** Per-process pending SAML requests when Redis is disabled. */
+      samlPendingRequests: z.number().int().min(1).max(100_000).optional(),
       /** OpenID discovery retries; an unset field falls back to its `OPENID_DISCOVERY_RETRY_*` env var, then the schema default. */
       openidDiscovery: partialWithoutDefaults(openIdDiscoverySchema).optional(),
     })
@@ -5685,6 +5766,8 @@ export const configSchema = z.object({
   violationLog: violationLogSchema.optional(),
   messages: z
     .object({
+      /** Maximum operations visited per playground recovery batch. */
+      playgroundRepairBatchSize: z.number().int().min(1).max(1000).optional(),
       /** Largest `pageSize` accepted by `GET /api/messages`. Defaults to 1000. */
       maxPageSize: z.number().int().min(1).max(10000).optional(),
     })
@@ -6243,6 +6326,7 @@ export enum CacheKeys {
   /**
    * Key for SAML session.
    */
+  SAML_REQUEST = 'SAML_REQUEST',
   SAML_SESSION = 'SAML_SESSION',
   /**
    * Key for admin panel OAuth exchange codes (one-time-use, short TTL).

@@ -1087,4 +1087,21 @@ describe('withoutServerRecords', () => {
       langfuseSampled: false,
     });
   });
+
+  it('drops provider items, the field and those on tool call parts', () => {
+    const toolCall = { id: 'call_1', name: 'lookup', args: '{}' };
+    const items = { origin: 'digest', items: [{ id: 'rs_1', encrypted_content: 'opaque' }] };
+    const posted = {
+      messageId: 'posted',
+      content: [{ type: 'tool_call', tool_call: { ...toolCall, providerItems: items } }],
+      providerItems: { call_1: items },
+    };
+
+    expect(withoutServerRecords(posted)).toEqual({
+      messageId: 'posted',
+      content: [{ type: 'tool_call', tool_call: toolCall }],
+      langfuseSampled: false,
+    });
+    expect(posted.content[0].tool_call.providerItems).toBe(items);
+  });
 });

@@ -1,5 +1,16 @@
 type ToolCallPart = { tool_call?: Record<string, unknown> } | null;
 
+const PROVIDER_ITEMS_PATH = 'providerItems.';
+
+/** Drops the provider items a caller put on a message update, as the field or as paths into it. */
+export function deleteProviderItemsFields(update: Record<string, unknown>): void {
+  for (const key of Object.keys(update)) {
+    if (key === 'providerItems' || key.startsWith(PROVIDER_ITEMS_PATH)) {
+      delete update[key];
+    }
+  }
+}
+
 /** Keeps a message document far below the MongoDB size limit; over it no items are kept, so every later turn restores the rounds the same way. */
 export const MAX_PROVIDER_ITEMS_CHARS = 2_000_000;
 
@@ -19,20 +30,20 @@ export function splitProviderItems(
     return undefined;
   }
   const providerItems: Record<string, unknown> = {};
-  let found = false;
-  const stripped = content.map((part: ToolCallPart) => {
+  let stripped: unknown[] | undefined;
+  content.forEach((part: ToolCallPart, index) => {
     const toolCall = part?.tool_call;
     if (toolCall == null || toolCall.providerItems == null) {
-      return part;
+      return;
     }
-    found = true;
     const { providerItems: items, ...rest } = toolCall;
     if (typeof rest.id === 'string' && rest.id !== '') {
       providerItems[rest.id] = items;
     }
-    return { ...part, tool_call: rest };
+    stripped ??= [...content];
+    stripped[index] = { ...part, tool_call: rest };
   });
-  if (!found) {
+  if (stripped == null) {
     return undefined;
   }
   return {

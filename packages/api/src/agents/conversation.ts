@@ -81,7 +81,9 @@ interface ResolveConversationAnchorOptions<TConversation extends ConversationAnc
   onLoadError?: (error: Error) => void;
 }
 
-function toValidISOString(value: Date | string | number | null | undefined): string | undefined {
+export function toValidISOString(
+  value: Date | string | number | null | undefined,
+): string | undefined {
   if (value == null) {
     return;
   }

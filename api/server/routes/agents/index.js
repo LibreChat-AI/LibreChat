@@ -30,7 +30,7 @@ const {
   generationRetryLimiter,
   startSseKeepalive,
   omitProviderItemsFromEvent,
-  stripProviderItems,
+  toClientResumeState,
 } = require('@librechat/api');
 const { createSseStreamTelemetry } = require('@librechat/api/telemetry');
 const { logger } = require('@librechat/data-schemas');
@@ -584,7 +584,7 @@ router.get('/chat/status/:conversationId', chatConfigMiddleware, async (req, res
     }
   }
 
-  const aggregatedContent = stripProviderItems(resumeState?.aggregatedContent ?? []);
+  const clientResumeState = toClientResumeState(resumeState);
   res.json({
     active: isActive,
     terminalOutcome: GenerationJobManager.getJobTerminalOutcome(job),
@@ -592,11 +592,11 @@ router.get('/chat/status/:conversationId', chatConfigMiddleware, async (req, res
     ...(unrecoveredSteers && { unrecoveredSteers }),
     streamId: conversationId,
     status: job.status,
-    aggregatedContent,
+    aggregatedContent: clientResumeState?.aggregatedContent ?? [],
     createdAt: job.createdAt,
     elapsedMs: getGenerationElapsedMs(job),
     isTemporary: isTemporaryGeneration(req, job.metadata),
-    resumeState: resumeState && { ...resumeState, aggregatedContent },
+    resumeState: clientResumeState,
     // Surface the live pending approval so a client rebuilding from /chat/status
     // (reload / cross-replica) has the action id + payload to render and submit
     // the prompt, not just the knowledge that the stream is paused. Client-safe

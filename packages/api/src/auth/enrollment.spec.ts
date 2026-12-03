@@ -5,10 +5,11 @@ import { MongoMemoryServer } from 'mongodb-memory-server';
 import { createMethods, createModels } from '@librechat/data-schemas';
 import type { ISession } from '@librechat/data-schemas';
 import type { Request, Response } from 'express';
+import type { StoredTwoFactorAccount, TwoFactorEnrollmentRequest } from './twoFactor';
 import type { EnrollmentControllerDependencies } from './enrollment';
-import type { StoredTwoFactorAccount } from './twoFactor';
 import {
   TWO_FACTOR_TOKEN_PURPOSE,
+  createBlockRetiredSetupToken,
   generateTwoFactorLoginChallengeToken,
   generateTwoFactorSetupToken,
   requireTwoFactorSetupToken,
@@ -17,7 +18,7 @@ import {
   requireTwoFactorSetupFinalizationToken,
   verifyTwoFactorSetupAcknowledgementToken,
 } from './twoFactor';
-import { createEnrollmentControllers } from './enrollment';
+import { createEnrollmentControllers, createFinishTwoFactorSetup } from './enrollment';
 
 const JWT_SECRET = 'enrollment-spec-jwt-secret';
 const ENV_KEYS = ['JWT_SECRET', 'JWT_REFRESH_SECRET', 'ENFORCE_TWO_FACTOR_AUTHENTICATION'] as const;
@@ -171,7 +172,7 @@ describe('cancel2FASetup', () => {
     });
   });
 
-  it('writes only against the secret it observed, so a re-stage that lands first survives', async () => {
+  it('discards a re-stage that lands before the cancellation write', async () => {
     const { deps, controllers } = createHarness();
     const userId = await seedUser();
     const read = methods.getUserById;
@@ -185,8 +186,8 @@ describe('cancel2FASetup', () => {
 
     expect(res.status).toHaveBeenCalledWith(200);
     expect(await readUser(userId)).toMatchObject({
-      pendingTotpSecret: 'restaged-secret',
-      twoFactorAcknowledgementNonceHash: 'ack-hash',
+      pendingTotpSecret: null,
+      twoFactorAcknowledgementNonceHash: null,
     });
   });
 
@@ -219,7 +220,7 @@ describe('cancel2FASetup', () => {
     });
   });
 
-  it('skips the write when nothing is staged but still ends the session', async () => {
+  it('retires the setup token before a secret is staged and ends the session', async () => {
     const { deps, controllers } = createHarness();
     const userId = await seedUser({
       pendingTotpSecret: undefined,
@@ -233,7 +234,7 @@ describe('cancel2FASetup', () => {
     const res = await cancel(controllers, { userId, refreshToken });
 
     expect(res.status).toHaveBeenCalledWith(200);
-    expect(write).not.toHaveBeenCalled();
+    expect(write).toHaveBeenCalledTimes(1);
     expect(await sessionIds()).toEqual([]);
   });
 
@@ -456,10 +457,64 @@ describe('cancel2FASetup', () => {
         authorized = true;
       });
       if (authorized) {
-        await controllers.cancel2FASetup(req as unknown as CancelCall, res);
+        authorized = false;
+        const check = createBlockRetiredSetupToken({ getUserById: methods.getUserById });
+        await check(req, res, () => {
+          authorized = true;
+        });
       }
+      if (authorized) await controllers.cancel2FASetup(req as unknown as CancelCall, res);
       return res;
     };
+
+    it('rejects replay after cancellation and fences a setup write already admitted', async () => {
+      const { deps, controllers } = createHarness();
+      const userId = await seedUser();
+      const token = mintSetupToken(userId, 60);
+      const check = createBlockRetiredSetupToken({ getUserById: deps.getUserById });
+      const admit = async (tempToken: string) => {
+        const req = { body: { tempToken } } as TwoFactorEnrollmentRequest;
+        const res = createResponse();
+        const next = jest.fn();
+        requireTwoFactorSetupToken(req, res, next);
+        if (next.mock.calls.length) await check(req, res, next);
+        return { req, res, next };
+      };
+      const inFlight = await admit(token);
+      expect(inFlight.next).toHaveBeenCalledTimes(2);
+      const { refreshToken } = await seedSession(userId);
+      await runPipeline(controllers, token, refreshToken);
+      expect((await admit(token)).res.status).toHaveBeenCalledWith(401);
+
+      const finish = createFinishTwoFactorSetup(deps);
+      const stale = createResponse();
+      const input = {
+        userId,
+        encryptedSecret: 'new-secret',
+        backupCodes: [],
+        plainCodes: [],
+        otpauthUrl: () => 'otpauth://example',
+      };
+      await finish(inFlight.req, stale, input);
+      expect(stale.status).toHaveBeenCalledWith(401);
+      expect(await readUser(userId)).toMatchObject({ pendingTotpSecret: null });
+
+      const account = await methods.getUserById(userId, '+twoFactorSetupCancelledAt');
+      const now = jest
+        .spyOn(Date, 'now')
+        .mockReturnValueOnce(account!.twoFactorSetupCancelledAt!.getTime() + 1);
+      const freshToken = generateTwoFactorSetupToken(userId, JWT_SECRET);
+      now.mockRestore();
+      const fresh = await admit(freshToken);
+      expect(fresh.next).toHaveBeenCalledTimes(2);
+      await finish(fresh.req, fresh.res, input);
+      expect(fresh.res.status).toHaveBeenCalledWith(200);
+      expect(await readUser(userId)).toMatchObject({ pendingTotpSecret: 'new-secret' });
+
+      const repeat = await runPipeline(controllers, token, refreshToken);
+      expect(repeat.status).toHaveBeenCalledWith(200);
+      expect(await readUser(userId)).toMatchObject({ pendingTotpSecret: 'new-secret' });
+    });
 
     it('discards the staged enrollment for a live token', async () => {
       const { controllers } = createHarness();

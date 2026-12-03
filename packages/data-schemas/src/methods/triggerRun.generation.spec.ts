@@ -113,23 +113,29 @@ describe('a write held to the generation a run was put on record with', () => {
 
 describe('moving a paused subscription run back among the started ones', () => {
   it('resumes the paused run of the generation named, and one that never left started', async () => {
-    await reserve('r1');
+    const reply = { item: 'github:pr:7001#42', thread: '3200' };
+    await reserve('r1', { reply });
     await runs.pause(ref('r1'), { generation: own });
-    expect(await runs.resume(ref('r1'), own)).toBe(true);
+    expect(await runs.resume(ref('r1'), own)).toEqual({ reply });
     expect(await status('r1')).toBe('started');
     // A resume whose pause never reached the row finds the run still started.
-    expect(await runs.resume(ref('r1'), own)).toBe(true);
+    expect(await runs.resume(ref('r1'), own)).toEqual({ reply });
+  });
+
+  it('resumes a run that has no reply destination', async () => {
+    await reserve('plain');
+    expect(await runs.resume(ref('plain'), own)).toEqual({});
   });
 
   it('refuses a run that ended, another generation, and a delivery with no run', async () => {
     await reserve('r2');
     await runs.pause(ref('r2'), { generation: own });
-    expect(await runs.resume(ref('r2'), later)).toBe(false);
+    expect(await runs.resume(ref('r2'), later)).toBeNull();
     expect(await status('r2')).toBe('requires_action');
     await runs.finish(ref('r2'), { status: 'interrupted' });
-    expect(await runs.resume(ref('r2'), own)).toBe(false);
+    expect(await runs.resume(ref('r2'), own)).toBeNull();
     expect(await status('r2')).toBe('interrupted');
-    expect(await runs.resume(ref('none'), own)).toBe(false);
+    expect(await runs.resume(ref('none'), own)).toBeNull();
   });
 
   it("refuses a schedule's run, which is moved by its claim", async () => {
@@ -139,7 +145,7 @@ describe('moving a paused subscription run back among the started ones', () => {
     } as const;
     await runs.reserve(schedule, { user: owner, firedAt: at, jobCreatedAt: created });
     await runs.pause(schedule, {});
-    expect(await runs.resume(schedule, { jobCreatedAt: created })).toBe(false);
+    expect(await runs.resume(schedule, { jobCreatedAt: created })).toBeNull();
     expect((await runs.get(schedule, ['status']))?.status).toBe('requires_action');
   });
 });

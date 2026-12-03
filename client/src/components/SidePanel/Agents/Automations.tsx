@@ -1,12 +1,12 @@
 import { useId } from 'react';
-import { Link } from 'react-router-dom';
-import { Info, LayoutList } from 'lucide-react';
+import { Info } from 'lucide-react';
 import { InfoHoverCard } from '@librechat/client';
 import { useChatProjectNames } from '~/components/SidePanel/Schedules/useScheduleProjects';
 import ScheduleCard from '~/components/SidePanel/Schedules/ScheduleCard';
 import useRunSync from '~/components/SidePanel/Schedules/useRunSync';
 import Create from '~/components/Automations/Create';
 import { useSchedulesQuery } from '~/data-provider';
+import Open from '~/components/Automations/Open';
 import { useLocalize } from '~/hooks';
 import Events from './Events/Events';
 
@@ -64,14 +64,7 @@ export default function Automations({
           </InfoHoverCard>
         </div>
         <div className="flex items-center gap-1">
-          <Link
-            to="/automations"
-            aria-label={localize('com_ui_automations_open')}
-            title={localize('com_ui_automations_open')}
-            className="text-text-secondary hover:text-text-primary focus-visible:ring-text-primary inline-flex size-7 items-center justify-center rounded-md focus-visible:ring-2 focus-visible:outline-hidden"
-          >
-            <LayoutList className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
-          </Link>
+          <Open />
           {/* Keyed by the agent, so a dialog opened for one agent never stays open on the next. */}
           {agentId != null && <Create key={agentId} agents={[]} agent={agentId} compact={true} />}
         </div>

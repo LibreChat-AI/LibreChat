@@ -101,6 +101,8 @@ export function eventSettings(
   return {
     limits: {
       excerpt: config.limits?.excerpt ?? LIMITS.excerpt,
+      linearSessionPrompt:
+        config.limits?.linearSessionPrompt ?? config.limits?.excerpt ?? LIMITS.linearSessionPrompt,
       fanout: config.limits?.fanout ?? LIMITS.fanout,
     },
     maxBodyBytes: config.maxBodyBytes ?? MAX_BODY_BYTES,

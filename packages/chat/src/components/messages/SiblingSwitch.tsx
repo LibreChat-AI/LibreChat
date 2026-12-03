@@ -1,6 +1,8 @@
+import { useContext } from 'react';
 import { ChevronLeft, ChevronRight } from 'lucide-react';
 import { cn, Button, useLocalize } from '@librechat/client';
 import type { ReactElement } from 'react';
+import { PlaygroundEditingContext } from '../../react/messages/host';
 
 type TSiblingSwitchProps = {
   siblingIdx?: number;
@@ -16,6 +18,7 @@ export default function SiblingSwitch({
   className,
 }: TSiblingSwitchProps): ReactElement | null {
   const localize = useLocalize();
+  const editing = useContext(PlaygroundEditingContext);
 
   if (siblingIdx === undefined) {
     return null;
@@ -42,9 +45,9 @@ export default function SiblingSwitch({
       <Button
         variant="message-action"
         onClick={previous}
-        disabled={siblingIdx == 0}
+        disabled={editing || siblingIdx == 0}
         aria-label={localize('com_ui_previous_sibling')}
-        aria-disabled={siblingIdx == 0}
+        aria-disabled={editing || siblingIdx == 0}
       >
         <ChevronLeft size="19" className="rtl:-scale-x-100" aria-hidden="true" />
       </Button>
@@ -61,9 +64,9 @@ export default function SiblingSwitch({
       <Button
         variant="message-action"
         onClick={next}
-        disabled={siblingIdx == siblingCount - 1}
+        disabled={editing || siblingIdx == siblingCount - 1}
         aria-label={localize('com_ui_next_sibling')}
-        aria-disabled={siblingIdx == siblingCount - 1}
+        aria-disabled={editing || siblingIdx == siblingCount - 1}
       >
         <ChevronRight size="19" className="rtl:-scale-x-100" aria-hidden="true" />
       </Button>

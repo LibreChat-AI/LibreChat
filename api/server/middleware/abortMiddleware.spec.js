@@ -33,7 +33,7 @@ jest.mock('@librechat/api', () => ({
   hasPersistableAbortContent: jest.requireActual('@librechat/api').hasPersistableAbortContent,
   announceReply: jest.requireActual('@librechat/api').announceReply,
   abortOwnedGeneration: jest.requireActual('@librechat/api').abortOwnedGeneration,
-  stripProviderItems: jest.requireActual('@librechat/api').stripProviderItems,
+  omitProviderItemsFromEvent: jest.requireActual('@librechat/api').omitProviderItemsFromEvent,
   countTokens: jest.fn().mockResolvedValue(100),
   isEnabled: jest.fn().mockReturnValue(false),
   sendEvent: jest.fn(),

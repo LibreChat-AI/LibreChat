@@ -179,14 +179,18 @@ export function createMCPServerMethods(
       return baseName;
     }
 
-    // Extract numbers from existing names
-    const numbers = Array.from(existingNames).map((serverName) => {
-      const match = serverName.match(/-(\d+)$/);
-      return match ? parseInt(match[1], 10) : 1;
-    });
+    let highest = 1;
+    for (const name of existingNames) {
+      if (name === baseName) continue;
+      const suffix = Number(name.slice(baseName.length + 1));
+      if (Number.isSafeInteger(suffix)) highest = Math.max(highest, suffix);
+    }
 
-    const maxNumber = Math.max(...numbers);
-    return `${baseName}-${maxNumber + 1}`;
+    // Legacy names may contain suffixes beyond safe integer precision. Keep allocation in
+    // the safe range and check the exact reserved names, including tenantless tombstones.
+    let suffix = highest === Number.MAX_SAFE_INTEGER ? 2 : highest + 1;
+    while (existingNames.has(`${baseName}-${suffix}`)) suffix++;
+    return `${baseName}-${suffix}`;
   }
 
   /**

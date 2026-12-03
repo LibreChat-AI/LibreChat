@@ -166,8 +166,8 @@ test.describe('prompt row permissions', () => {
       await page.getByRole('button', { name: 'Create Prompt' }).click();
       const dialog = page.getByRole('dialog');
       await expect(dialog).toBeVisible();
-      await dialog.getByRole('textbox', { name: 'Prompt Name' }).fill(name);
-      await dialog.getByRole('textbox', { name: 'Prompt text input field' }).fill('Say hello.');
+      await dialog.getByRole('textbox', { name: 'Name', exact: true }).fill(name);
+      await dialog.getByRole('textbox', { name: 'Text', exact: true }).fill('Say hello.');
       const [created] = await Promise.all([
         page.waitForResponse(
           (response) =>
@@ -176,14 +176,15 @@ test.describe('prompt row permissions', () => {
             response.ok(),
           { timeout: 30000 },
         ),
-        dialog.getByRole('button', { name: 'Create Prompt' }).click(),
+        dialog.getByRole('button', { name: 'Create', exact: true }).click(),
       ]);
       const body = (await created.json()) as CreatedGroup;
       ids.push(body.group?._id ?? '');
-      await expect(page).toHaveURL(/\/prompts\//);
+      await expect(page).toHaveURL(/[?&]promptId=/);
 
       /** Same session, no reload: the batch map must already include the new group */
-      await page.goBack();
+      await page.keyboard.press('Escape');
+      await expect(page.getByRole('dialog')).toBeHidden();
       await openPanel(page, 'prompts', 'Prompts');
       await filterPanel(page, name);
       await expect(async () => {

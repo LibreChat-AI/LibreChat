@@ -94,7 +94,7 @@ test("an open fork menu holds an earlier reply's actions visible after the point
 
   await row.hover();
   await fork.click();
-  await expect(page.getByRole('menuitem', { name: 'Open Fork Menu' })).toBeVisible();
+  await expect(page.getByRole('menuitem', { name: 'Fork', exact: true })).toBeVisible();
   await page.mouse.move(0, 0);
   /** The open menu lights its trigger and keeps every action in the row opaque. */
   await expect.poll(() => paintedOpacity(copy)).toBe(1);

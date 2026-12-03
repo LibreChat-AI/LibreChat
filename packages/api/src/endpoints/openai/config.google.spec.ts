@@ -277,6 +277,41 @@ describe('getOpenAIConfig - Google Compatibility', () => {
         // Verify topK is not in modelKwargs either
         expect(result.llmConfig.modelKwargs?.topK).toBeUndefined();
       });
+
+      it('should keep maxOutputTokens capped when addParams exceeds the model limit', () => {
+        const apiKey = JSON.stringify({ GOOGLE_API_KEY: 'test-google-key' });
+        const result = getOpenAIConfig(
+          apiKey,
+          {
+            modelOptions: { model: 'gemini-2.5-pro' },
+            customParams: { defaultParamsEndpoint: 'google' },
+            addParams: { maxOutputTokens: 128000 },
+            reverseProxyUrl: 'https://generativelanguage.googleapis.com/v1beta/openai',
+          },
+          'Gemini (Custom)',
+        );
+
+        expect(result.llmConfig.modelKwargs).toMatchObject({
+          maxOutputTokens: 65535,
+        });
+      });
+
+      it('should cap explicit modelOptions maxOutputTokens on a Google custom endpoint', () => {
+        const apiKey = JSON.stringify({ GOOGLE_API_KEY: 'test-google-key' });
+        const result = getOpenAIConfig(
+          apiKey,
+          {
+            modelOptions: { model: 'gemini-2.5-flash-image', maxOutputTokens: 65535 },
+            customParams: { defaultParamsEndpoint: 'google' },
+            reverseProxyUrl: 'https://generativelanguage.googleapis.com/v1beta/openai',
+          },
+          'Gemini (Custom)',
+        );
+
+        expect(result.llmConfig.modelKwargs).toMatchObject({
+          maxOutputTokens: 32768,
+        });
+      });
     });
 
     describe('URL Context Support via addParams', () => {

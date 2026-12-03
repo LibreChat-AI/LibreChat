@@ -55,9 +55,6 @@ export default function Tokens() {
       className="flex flex-col gap-2"
       data-testid="event-token-connect"
     >
-      <h3 className="text-text-secondary text-2xs font-medium tracking-wide uppercase">
-        {localize('com_ui_events_token_title')}
-      </h3>
       <p className="text-text-secondary text-xs">{localize('com_ui_events_token_hint')}</p>
       <form
         className="flex flex-col gap-2"

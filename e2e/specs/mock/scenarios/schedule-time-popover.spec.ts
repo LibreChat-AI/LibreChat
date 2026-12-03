@@ -1,15 +1,19 @@
 import { expect, test } from '@playwright/test';
 import type { Locator, Page } from '@playwright/test';
-import { openAutomations, startSchedule } from '../automations.helpers';
+import { getAccessToken, requestJson, uniqueName } from '../helpers';
+import { openAutomations, startSchedule, startAgentSchedule } from '../automations.helpers';
+import { cleanupAgent } from '../agents.helpers';
+import type { AgentSummary } from '../agents.helpers';
 
 /**
- * The schedule dialog centers itself with the `translate` property, which makes it the containing
+ * The schedule dialog (in the agent builder) centers itself with the `translate` property, which makes it the containing
  * block of the `position: fixed` picker popovers rendered inside it. A popover placed as if it were
  * relative to the viewport lands the dialog's own offset away from the field that opened it, so each
  * scenario measures the popover against that field.
  */
 
-async function openScheduleDialog(page: Page): Promise<Locator> {
+/** The schedule's page, where Automations starts one. */
+async function openSchedulePage(page: Page): Promise<Locator> {
   await openAutomations(page);
   return startSchedule(page);
 }
@@ -55,9 +59,9 @@ test.describe('schedule time pickers', () => {
   test('the Weekly time popover opens against its field @scenario:schedule-time-popover-beside-field', async ({
     page,
   }) => {
-    const dialog = await openScheduleDialog(page);
-    await dialog.getByRole('radio', { name: 'Weekly', exact: true }).click();
-    const field = dialog.getByRole('button', { name: /^Time\b/ });
+    const form = await openSchedulePage(page);
+    await form.getByRole('radio', { name: 'Weekly', exact: true }).click();
+    const field = form.getByRole('button', { name: /^Time\b/ });
     await field.click();
     await expectBesideField(field, popoverOf(page, 'Hour'));
   });
@@ -65,9 +69,9 @@ test.describe('schedule time pickers', () => {
   test('the Hourly minute popover opens against its field @scenario:schedule-minute-popover-beside-field', async ({
     page,
   }) => {
-    const dialog = await openScheduleDialog(page);
-    await dialog.getByRole('radio', { name: 'Hourly', exact: true }).click();
-    const field = dialog.getByRole('button', { name: /^Minutes past the hour/ });
+    const form = await openSchedulePage(page);
+    await form.getByRole('radio', { name: 'Hourly', exact: true }).click();
+    const field = form.getByRole('button', { name: /^Minutes past the hour/ });
     await field.click();
     await expectBesideField(field, popoverOf(page, 'Minute'));
   });
@@ -77,12 +81,28 @@ test.describe('schedule time pickers', () => {
   }) => {
     /** A viewport shorter than the form, so the field sits below the fold of the dialog. */
     await page.setViewportSize({ width: page.viewportSize()?.width ?? 1280, height: 480 });
-    const dialog = await openScheduleDialog(page);
-    await dialog.getByRole('radio', { name: 'Weekly', exact: true }).click();
-    const field = dialog.getByRole('button', { name: /^Time\b/ });
-    await field.scrollIntoViewIfNeeded();
-    await expect.poll(() => dialog.evaluate((element) => element.scrollTop)).toBeGreaterThan(0);
-    await field.click();
-    await expectBesideField(field, popoverOf(page, 'Hour'));
+    await page.goto('/c/new');
+    const token = await getAccessToken(page);
+    const agent = await requestJson<AgentSummary>(page, {
+      path: '/api/agents',
+      token,
+      method: 'POST',
+      body: {
+        name: uniqueName('Popover agent'),
+        provider: 'Mock Provider A',
+        model: 'mock-model-a',
+      },
+    });
+    try {
+      const dialog = await startAgentSchedule(page, agent.name ?? '');
+      await dialog.getByRole('radio', { name: 'Weekly', exact: true }).click();
+      const field = dialog.getByRole('button', { name: /^Time\b/ });
+      await field.scrollIntoViewIfNeeded();
+      await expect.poll(() => dialog.evaluate((element) => element.scrollTop)).toBeGreaterThan(0);
+      await field.click();
+      await expectBesideField(field, popoverOf(page, 'Hour'));
+    } finally {
+      await cleanupAgent(page, agent.id);
+    }
   });
 });

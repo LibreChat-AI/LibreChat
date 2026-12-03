@@ -16,6 +16,7 @@ jest.mock('~/files/validation', () => ({
   validatePdf: jest.fn(),
   validateBedrockDocument: jest.fn(),
   getBedrockDocumentLimit: jest.requireActual('~/files/validation').getBedrockDocumentLimit,
+  getAnthropicPdfPageLimit: jest.requireActual('~/files/validation').getAnthropicPdfPageLimit,
 }));
 
 /** Mock the utils module */
@@ -2012,6 +2013,26 @@ describe('encodeAndFormatDocuments - agents sharing a history', () => {
     );
 
     expect(mockedValidatePdf).toHaveBeenCalledTimes(1);
+  });
+
+  it("checks an Anthropic reader whose model has a different page limit than the primary's", async () => {
+    const haiku = 'claude-haiku-4-5';
+    mockedValidatePdf.mockImplementation(async (_buffer, _size, _provider, _limit, model) =>
+      model === haiku ? { isValid: false, error: 'over 100 pages' } : { isValid: true },
+    );
+
+    await expect(
+      encodeAndFormatDocuments(
+        req,
+        [pdf],
+        {
+          provider: Providers.ANTHROPIC,
+          model: 'claude-opus-5-5',
+          recipients: [{ provider: Providers.ANTHROPIC, model_parameters: { model: haiku } }],
+        },
+        jest.fn(),
+      ),
+    ).rejects.toThrow('PDF validation failed: over 100 pages');
   });
 
   it('does not count subagents, which never read the history, or agents without a provider', async () => {

@@ -165,7 +165,7 @@ const prepareCodeOutputForInspection = async ({
   bridgeWorkerId,
   executionRouteKey,
 }) => {
-  const { fileSizeLimit } = getCodeOutputFileSettings(req);
+  const { endpointFileConfig, fileSizeLimit } = getCodeOutputFileSettings(req);
   const transportLimit =
     Number.isFinite(maxBytes) && maxBytes >= 0 ? Math.min(maxBytes, fileSizeLimit) : fileSizeLimit;
   const buffer = await downloadCodeOutputBuffer({
@@ -183,6 +183,7 @@ const prepareCodeOutputForInspection = async ({
     name,
     session_id,
     buffer,
+    maxCount: endpointFileConfig.fileLimit,
     codeApiBaseUrl,
     executionProfile,
     executionRouteKey,
