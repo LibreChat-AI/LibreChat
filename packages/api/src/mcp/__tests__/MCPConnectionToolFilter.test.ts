@@ -1,5 +1,6 @@
 import type { MCPOptions } from 'librechat-data-provider';
 import { MCPConnection } from '~/mcp/connection';
+import { mcpConfig } from '~/mcp/mcpConfig';
 
 jest.mock('@librechat/data-schemas', () => ({
   logger: {
@@ -52,6 +53,12 @@ function createConnection(toolFilter?: MCPOptions['toolFilter']): MCPConnection 
 describe('MCPConnection.fetchTools toolFilter', () => {
   const toolNames = (tools: Array<{ name: string }>) => tools.map((t) => t.name).sort();
 
+  beforeEach(() => {
+    mcpConfig.TOOLS_LIST_MAX_PAGES = 50;
+    mcpConfig.TOOLS_LIST_MAX_TOOLS = 1000;
+    mcpConfig.TOOLS_LIST_MAX_BYTES = 5 * 1024 * 1024;
+  });
+
   it('returns all tools when no filter is configured', async () => {
     const conn = createConnection();
     const tools = await conn.fetchTools();
@@ -76,5 +83,29 @@ describe('MCPConnection.fetchTools toolFilter', () => {
     });
     const tools = await conn.fetchTools();
     expect(toolNames(tools)).toEqual(['createJiraIssue', 'searchJira']);
+  });
+
+  it('filters across paginated tools/list without letting excluded tools exhaust TOOLS_LIST_MAX_TOOLS', async () => {
+    mcpConfig.TOOLS_LIST_MAX_TOOLS = 2;
+    const conn = createConnection({ include: ['searchConfluence', 'searchJira'] });
+    conn.client.listTools = jest
+      .fn()
+      .mockResolvedValueOnce({
+        tools: [
+          { name: 'createJiraIssue', description: '', inputSchema: { type: 'object' } },
+          { name: 'lookupJiraAccountId', description: '', inputSchema: { type: 'object' } },
+          { name: 'searchJira', description: '', inputSchema: { type: 'object' } },
+        ],
+        nextCursor: 'page-2',
+      })
+      .mockResolvedValueOnce({
+        tools: [{ name: 'searchConfluence', description: '', inputSchema: { type: 'object' } }],
+      });
+
+    const snapshot = await conn.fetchOrderedToolsSnapshot();
+
+    expect(snapshot.complete).toBe(true);
+    expect(toolNames(snapshot.tools)).toEqual(['searchConfluence', 'searchJira']);
+    expect(conn.client.listTools).toHaveBeenCalledTimes(2);
   });
 });

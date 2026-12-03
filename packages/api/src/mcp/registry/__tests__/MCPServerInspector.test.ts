@@ -784,6 +784,41 @@ describe('MCPServerInspector', () => {
         expect(Object.keys(noFilter)).toHaveLength(4);
         expect(Object.keys(emptyFilter)).toHaveLength(4);
       });
+
+      it('uses connection.toolFilter when no explicit filter parameter is supplied', async () => {
+        const filteredConnection = {
+          ...mockConnection,
+          toolFilter: { include: ['searchConfluence'] },
+        } as unknown as MCPConnection;
+
+        const { tools: result } = await MCPServerInspector.getToolCatalog(
+          'atlassian',
+          filteredConnection,
+        );
+
+        expect(Object.keys(result)).toEqual(['searchConfluence_mcp_atlassian']);
+      });
+
+      it('applies toolFilter before server-name prefix stripping', async () => {
+        mockConnection.fetchOrderedToolsSnapshot = jest.fn().mockResolvedValue({
+          complete: true,
+          tools: [
+            { name: 'search', description: 'Unprefixed', inputSchema: { type: 'object' } },
+            { name: 'atlassian_search', description: 'Prefixed', inputSchema: { type: 'object' } },
+          ],
+        });
+
+        const { tools: result } = await MCPServerInspector.getToolCatalog(
+          'atlassian',
+          mockConnection,
+          undefined,
+          undefined,
+          { exclude: ['search'] },
+        );
+
+        expect(Object.keys(result)).toEqual(['search_mcp_atlassian']);
+        expect(result.search_mcp_atlassian.serverToolName).toBe('atlassian_search');
+      });
     });
   });
 });

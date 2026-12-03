@@ -884,6 +884,7 @@ describe('MCP_USER_INPUT_FIELDS', () => {
     expect(MCP_USER_INPUT_FIELDS.has('oauth_headers')).toBe(false);
     expect(MCP_USER_INPUT_FIELDS.has('oauthPrompt')).toBe(false);
     expect(MCP_USER_INPUT_FIELDS.has('oauthToolCatalog')).toBe(false);
+    expect(MCP_USER_INPUT_FIELDS.has('toolFilter')).toBe(false);
 
     // Stdio is intentionally excluded from MCPServerUserInputSchema (security
     // posture), so its transport-only fields should not be in the set either.
@@ -1024,5 +1025,24 @@ describe('toolFilter', () => {
     if (!result.success) {
       expect(result.error.issues[0].message).toBe('Invalid regular expression pattern');
     }
+  });
+
+  it('rejects empty exact tool names and empty regex patterns', () => {
+    expect(withFilter({ include: [''] }).success).toBe(false);
+    expect(withFilter({ exclude: [{ regex: '' }] }).success).toBe(false);
+  });
+
+  it('rejects unknown keys on toolFilter and regex pattern objects', () => {
+    expect(withFilter({ includes: ['search'] }).success).toBe(false);
+    expect(withFilter({ include: [{ regex: '.*Jira.*', extra: true }] }).success).toBe(false);
+  });
+
+  it('is omitted from the user-managed server schema', () => {
+    const parsed = MCPServerUserInputSchema.parse({
+      type: 'streamable-http',
+      url: 'https://mcp-server.com/http',
+      toolFilter: { include: ['search'] },
+    });
+    expect(parsed).not.toHaveProperty('toolFilter');
   });
 });

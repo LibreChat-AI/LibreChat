@@ -29,6 +29,7 @@ import {
   createDeadlineAbortSignal,
   canUseAppConnection,
   isOAuthServer,
+  isToolAllowed,
   isUserSourced,
   requiresEphemeralUserConnection,
   requiresOAuthMachinery,
@@ -621,17 +622,27 @@ export class MCPManager extends UserConnectionManager {
 
   /** Checks out a connection together with the exact target used to create or reuse it. */
   private async checkoutConnection(
-    args: Parameters<MCPManager['getConnection']>[0],
+    args: Parameters<MCPManager['getConnection']>[0] & { toolName?: string },
   ): Promise<{ connection: MCPConnection; connectionTarget: t.MCPConnectionTarget }> {
-    const connectionTarget = await this.resolveCheckoutTarget(args);
+    const { toolName, ...connectionArgs } = args;
+    const connectionTarget = await this.resolveCheckoutTarget(connectionArgs);
     if (!connectionTarget) {
       throw new McpError(
         ErrorCode.InvalidRequest,
-        `No connection found for server ${args.serverName}`,
+        `No connection found for server ${connectionArgs.serverName}`,
+      );
+    }
+    if (toolName != null && !isToolAllowed(toolName, connectionTarget.serverConfig.toolFilter)) {
+      const logPrefix = connectionArgs.user?.id
+        ? `[MCP][User: ${connectionArgs.user.id}][${connectionArgs.serverName}]`
+        : `[MCP][${connectionArgs.serverName}]`;
+      throw new McpError(
+        ErrorCode.InvalidRequest,
+        `${logPrefix} Tool "${toolName}" is not allowed on server "${connectionArgs.serverName}".`,
       );
     }
     const connection = await this.getConnection({
-      ...args,
+      ...connectionArgs,
       serverConfig: undefined,
       connectionTarget,
     });
@@ -1659,6 +1670,7 @@ Please follow these instructions when using tools from the respective MCP server
         while (true) {
           ({ connection, connectionTarget: checkedOutTarget } = await this.checkoutConnection({
             serverName,
+            toolName,
             user,
             flowManager,
             tokenMethods,
@@ -1731,6 +1743,15 @@ Please follow these instructions when using tools from the respective MCP server
           throw new McpError(
             ErrorCode.InvalidRequest,
             `${logPrefix} Configuration for server "${serverName}" not found.`,
+          );
+        }
+        if (
+          !isToolAllowed(toolName, declaredConfig.toolFilter) ||
+          !isToolAllowed(toolName, connection.toolFilter)
+        ) {
+          throw new McpError(
+            ErrorCode.InvalidRequest,
+            `${logPrefix} Tool "${toolName}" is not allowed on server "${serverName}".`,
           );
         }
         const isDbSourced = isUserSourced(rawConfig);
@@ -2750,6 +2771,15 @@ Please follow these instructions when using tools from the respective MCP server
     const userId = context.user.id;
     const logPrefix = `[MCP][User: ${userId}][${serverName}]`;
     return this.runAppOperation({ serverName, ...context }, async (connection, options) => {
+      if (
+        !isToolAllowed(toolName, connection.toolFilter) ||
+        !isToolAllowed(toolName, context.connectionTarget.serverConfig.toolFilter)
+      ) {
+        throw new McpError(
+          ErrorCode.InvalidRequest,
+          `${logPrefix} Tool "${toolName}" is not available on server "${serverName}".`,
+        );
+      }
       const cacheKey = this.cacheScope(serverName, connection, userId);
       if (!this.isToolCacheFresh(cacheKey, connection)) {
         await this.populateToolCaches(connection, cacheKey, options.signal);

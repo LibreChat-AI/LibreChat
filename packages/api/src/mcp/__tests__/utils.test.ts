@@ -9,6 +9,7 @@ import {
   redactServerSecrets,
   requiresUserScopedConnection,
   canUseAppConnection,
+  canDeferOAuthSignIn,
   canBackfillSharedServerInstructions,
   isInvalidClientMessage,
   isClientRejectionMessage,
@@ -1716,5 +1717,33 @@ describe('isToolAllowed', () => {
     const filter = { include: [{ regex: '[' }] };
     expect(() => isToolAllowed('search', filter)).not.toThrow();
     expect(isToolAllowed('search', filter)).toBe(false);
+  });
+
+  it('fails closed when an exclude pattern has an invalid regex', () => {
+    const filter = { exclude: [{ regex: '[' }] };
+    expect(() => isToolAllowed('search', filter)).not.toThrow();
+    expect(isToolAllowed('search', filter)).toBe(false);
+  });
+
+  it('does not allow OAuth deferral when toolFilter excludes every declared catalog tool', () => {
+    const baseConfig: ParsedServerConfig = {
+      type: 'streamable-http',
+      url: 'https://mcp.example.com/mcp',
+      oauthPrompt: 'on_use',
+      oauthToolCatalog: [{ name: 'read_sheet' }, { name: 'delete_sheet' }],
+    };
+
+    expect(
+      canDeferOAuthSignIn({
+        ...baseConfig,
+        toolFilter: { exclude: ['read_sheet', 'delete_sheet'] },
+      }),
+    ).toBe(false);
+    expect(
+      canDeferOAuthSignIn({
+        ...baseConfig,
+        toolFilter: { include: ['read_sheet'] },
+      }),
+    ).toBe(true);
   });
 });

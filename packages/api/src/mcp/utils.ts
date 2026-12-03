@@ -681,7 +681,8 @@ export function canUseAppConnection(config: UserScopedConnectionConfig): boolean
 export function canDeferOAuthSignIn(config: ParsedServerConfig): boolean {
   return (
     config.oauthPrompt === 'on_use' &&
-    (config.oauthToolCatalog?.length ?? 0) > 0 &&
+    (config.oauthToolCatalog?.some((tool) => isToolAllowed(tool.name, config.toolFilter)) ??
+      false) &&
     !isUserSourced(config) &&
     config.obo == null &&
     !hasCustomUserVars(config) &&
@@ -993,11 +994,14 @@ export function generateServerNameFromTitle(title: string): string {
   return slug || 'mcp-server'; // Fallback if empty
 }
 
+const MAX_TOOL_FILTER_REGEX_CACHE_SIZE = 1000;
+
 /**
  * Caches compiled tool-filter regexes so repeated checks (every tool against
  * every pattern, on each `fetchTools`/`getToolCatalog` call) do not recompile.
- * Patterns originate from admin config, so the set is bounded. A `null` entry
- * marks a pattern that failed to compile; it is logged once and never retried.
+ * Patterns originate from admin config and the cache is capped to avoid unbounded
+ * growth across config reloads. A `null` entry marks a pattern that failed to
+ * compile; it is logged once and fails closed.
  */
 const compiledToolFilterRegexes = new Map<string, RegExp | null>();
 
@@ -1012,20 +1016,33 @@ function getToolFilterRegex(pattern: string): RegExp | null {
   } catch {
     regex = null;
     logger.warn(
-      `[MCP] Ignoring invalid toolFilter regex pattern "${pattern}"; it will not match any tool.`,
+      `[MCP] Invalid toolFilter regex pattern "${pattern}"; failing closed for this pattern.`,
     );
+  }
+  if (compiledToolFilterRegexes.size >= MAX_TOOL_FILTER_REGEX_CACHE_SIZE) {
+    const oldestKey = compiledToolFilterRegexes.keys().next().value;
+    if (oldestKey !== undefined) {
+      compiledToolFilterRegexes.delete(oldestKey);
+    }
   }
   compiledToolFilterRegexes.set(pattern, regex);
   return regex;
 }
 
 /** Tests a single tool name against one filter pattern (exact match or regex). */
-function matchesToolPattern(toolName: string, pattern: ToolFilterPattern): boolean {
+function matchesToolPattern(
+  toolName: string,
+  pattern: ToolFilterPattern,
+  matchOnInvalidRegex: boolean,
+): boolean {
   if (typeof pattern === 'string') {
     return toolName === pattern;
   }
   const regex = getToolFilterRegex(pattern.regex);
-  return regex != null && regex.test(toolName);
+  if (regex == null) {
+    return matchOnInvalidRegex;
+  }
+  return regex.test(toolName);
 }
 
 /**
@@ -1033,16 +1050,21 @@ function matchesToolPattern(toolName: string, pattern: ToolFilterPattern): boole
  * `include` (allowlist) is applied first: when present and non-empty, the tool
  * must match at least one entry. `exclude` (blocklist) is applied after: a tool
  * matching any entry is rejected. An absent or empty filter allows every tool.
+ * Invalid regexes fail closed in both lists (never match `include`, always match `exclude`).
  */
 export function isToolAllowed(toolName: string, filter?: ToolFilter): boolean {
   if (!filter) {
     return true;
   }
   const { include, exclude } = filter;
-  if (include && include.length > 0 && !include.some((p) => matchesToolPattern(toolName, p))) {
+  if (
+    include &&
+    include.length > 0 &&
+    !include.some((p) => matchesToolPattern(toolName, p, false))
+  ) {
     return false;
   }
-  if (exclude && exclude.length > 0 && exclude.some((p) => matchesToolPattern(toolName, p))) {
+  if (exclude && exclude.length > 0 && exclude.some((p) => matchesToolPattern(toolName, p, true))) {
     return false;
   }
   return true;

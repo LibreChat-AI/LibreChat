@@ -197,6 +197,28 @@ describe('MCP tools-changed dispatch', () => {
     });
   });
 
+  it('changes publication generation when toolFilter is added or updated', () => {
+    const unfiltered: ParsedServerConfig = {
+      type: 'streamable-http',
+      url: 'https://mcp.example.com/mcp',
+    };
+    const filtered: ParsedServerConfig = {
+      ...unfiltered,
+      toolFilter: { include: ['search'] },
+    };
+    const updatedFilter: ParsedServerConfig = {
+      ...unfiltered,
+      toolFilter: { include: ['search'], exclude: ['delete'] },
+    };
+
+    expect(getMCPAppToolsPublicationGeneration(unfiltered)).not.toBe(
+      getMCPAppToolsPublicationGeneration(filtered),
+    );
+    expect(getMCPAppToolsPublicationGeneration(filtered)).not.toBe(
+      getMCPAppToolsPublicationGeneration(updatedFilter),
+    );
+  });
+
   it('passes a complete server snapshot and user scope to the handler', async () => {
     const handler = jest.fn();
     const event = { ...createEvent(), userId: 'user-1' };

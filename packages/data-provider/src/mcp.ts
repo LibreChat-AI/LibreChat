@@ -252,10 +252,14 @@ const isValidRegex = (value: string): boolean => {
  * parse time so misconfigurations surface immediately on config load.
  */
 export const ToolFilterPatternSchema = z.union([
-  z.string(),
-  z.object({
-    regex: z.string().refine(isValidRegex, { message: 'Invalid regular expression pattern' }),
-  }),
+  z.string().min(1),
+  z
+    .object({
+      regex: z.string().min(1).refine(isValidRegex, {
+        message: 'Invalid regular expression pattern',
+      }),
+    })
+    .strict(),
 ]);
 
 /**
@@ -263,12 +267,14 @@ export const ToolFilterPatternSchema = z.union([
  * `include` is applied first (allowlist), then `exclude` (blocklist).
  * An absent or empty filter exposes every tool (backward compatible).
  */
-export const ToolFilterSchema = z.object({
-  /** Allowlist: only tools matching at least one entry are kept. */
-  include: z.array(ToolFilterPatternSchema).optional(),
-  /** Blocklist: tools matching any entry are removed (after `include`). */
-  exclude: z.array(ToolFilterPatternSchema).optional(),
-});
+export const ToolFilterSchema = z
+  .object({
+    /** Allowlist: only tools matching at least one entry are kept. */
+    include: z.array(ToolFilterPatternSchema).optional(),
+    /** Blocklist: tools matching any entry are removed (after `include`). */
+    exclude: z.array(ToolFilterPatternSchema).optional(),
+  })
+  .strict();
 
 export type ToolFilterPattern = z.infer<typeof ToolFilterPatternSchema>;
 export type ToolFilter = z.infer<typeof ToolFilterSchema>;

@@ -579,6 +579,28 @@ describe('createMCPToolCacheService', () => {
       expect(result?.[prefixedKey]?.serverToolName).toBeUndefined();
     });
 
+    it('applies serverConfig.toolFilter before prefix stripping and caching', async () => {
+      const deps = createMockDeps({
+        getServerConfig: jest.fn().mockResolvedValue({
+          ...cacheableConfig,
+          toolFilter: { exclude: ['search'] },
+        }),
+      });
+      const tools: MCPToolInput[] = [
+        { name: 'search', description: 'Excluded' },
+        { name: 'acme_search', description: 'Allowed' },
+      ];
+      const result = await createMCPToolCacheService(deps).updateMCPServerTools({
+        userId: 'u1',
+        serverName: 'acme',
+        tools,
+      });
+
+      const strippedKey = toolName('search', 'acme');
+      expect(Object.keys(result ?? {})).toEqual([strippedKey]);
+      expect(result?.[strippedKey]?.serverToolName).toBe('acme_search');
+    });
+
     it('builds request-scoped tools without caching them', async () => {
       const deps = createMockDeps({
         getServerConfig: jest.fn().mockResolvedValue(requestScopedConfig),
