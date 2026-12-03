@@ -26,6 +26,7 @@ export function Tile({
   badge,
   meta,
   actions,
+  actionsGutter = 'pe-24',
   to,
   onClick,
 }: {
@@ -44,6 +45,8 @@ export function Tile({
    *  keeps clear of them). A tile that holds controls is not itself a target, so give it
    *  neither `to` nor `onClick`. */
   actions?: ReactNode;
+  /** Padding that keeps the footer text clear of `actions`, sized to how many there are. */
+  actionsGutter?: string;
   to?: string;
   onClick?: () => void;
 }) {
@@ -71,7 +74,12 @@ export function Tile({
           {description}
         </span>
         {meta != null && (
-          <span className={cn('text-text-tertiary mt-1 block text-xs', actions != null && 'pe-32')}>
+          <span
+            className={cn(
+              'text-text-tertiary mt-1 block text-xs',
+              actions != null && actionsGutter,
+            )}
+          >
             {meta}
           </span>
         )}

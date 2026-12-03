@@ -22,10 +22,10 @@ export default function MemoryTile({
       title={memory.key || localize('com_ui_memory')}
       description={memory.value}
       meta={
-        <span className="flex min-w-0 items-center gap-2">
+        <span className="flex min-w-0 flex-wrap items-center gap-x-2">
           {memory.agentId != null && (
             <span
-              className="min-w-0 shrink overflow-hidden"
+              className="max-w-full min-w-0 overflow-hidden"
               title={localize('com_ui_memory_agent_badge')}
             >
               <Chip tone="neutral">
@@ -36,6 +36,7 @@ export default function MemoryTile({
           <span className="shrink-0">{formatDate(memory.updated_at)}</span>
         </span>
       }
+      actionsGutter="pe-16"
       actions={hasUpdateAccess ? <MemoryCardActions memory={memory} pinned={true} /> : undefined}
     />
   );
