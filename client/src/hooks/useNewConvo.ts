@@ -190,16 +190,13 @@ const useNewConvo = (index = 0, { routed = true }: { routed?: boolean } = {}) =>
           'chatProjectId',
         );
         const explicitChatProjectId = conversation.chatProjectId;
+        const pinnedDefault =
+          !preset && buildDefaultConversation && !hasModelSelection(conversation)
+            ? getPinnedNewChatPreset(defaultPreset, startupConfig)
+            : undefined;
         const activePreset =
-          // use default preset only when it's defined,
-          // preset is not provided,
-          // endpoint matches or is null (to allow endpoint change),
-          // and buildDefaultConversation is true
-          defaultPreset &&
-          !preset &&
-          (defaultPreset.endpoint === endpoint || !endpoint) &&
-          buildDefaultConversation
-            ? defaultPreset
+          pinnedDefault && (pinnedDefault.endpoint === endpoint || !endpoint)
+            ? pinnedDefault
             : preset;
 
         const disableParams =
@@ -353,7 +350,16 @@ const useNewConvo = (index = 0, { routed = true }: { routed?: boolean } = {}) =>
         }
         navigate(path, { replace: true });
       },
-    [index, routed, endpointsConfig, defaultPreset, queryClient, hasAgentAccess, searchParams],
+    [
+      index,
+      routed,
+      endpointsConfig,
+      defaultPreset,
+      startupConfig,
+      queryClient,
+      hasAgentAccess,
+      searchParams,
+    ],
   );
 
   const newConversation = useCallback(

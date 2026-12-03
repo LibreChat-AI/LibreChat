@@ -125,6 +125,8 @@ jest.mock('~/utils', () => ({
     mockSelectionTests ? jest.requireActual('~/utils/localStorage').getLocalStorageItems() : {},
   getDefaultModelSpec: (...args) =>
     mockSelectionTests ? jest.requireActual('~/utils/endpoints').getDefaultModelSpec(...args) : {},
+  getPinnedNewChatPreset: (...args) =>
+    jest.requireActual('~/utils/endpoints').getPinnedNewChatPreset(...args),
   getDefaultEndpoint: (...args) =>
     mockSelectionTests
       ? jest.requireActual('~/utils/getDefaultEndpoint').default(...args)
@@ -2232,6 +2234,89 @@ describe('remembered New Chat identity', () => {
       });
       expect(selected.spec).toBeFalsy();
       expect(selected.model).toBe('explicit-model');
+    });
+  });
+
+  describe('pinned preset on new chat', () => {
+    const pinned = {
+      presetId: 'pinned-1',
+      title: 'Pinned',
+      defaultPreset: true,
+      endpoint: EModelEndpoint.openAI,
+      model: 'gpt-large',
+      spec: 'large-chat',
+    } as TPreset;
+
+    beforeEach(() => {
+      mockDefaultPreset = pinned;
+      mockStartup = {
+        interface: { modelSelect: true, presets: true },
+        modelSpecs: {
+          prioritize: true,
+          list: [
+            {
+              name: 'fast-chat',
+              label: 'Fast Chat',
+              default: true,
+              preset: { endpoint: EModelEndpoint.openAI, model: 'gpt-fast' },
+            },
+            {
+              name: 'large-chat',
+              label: 'Large Chat',
+              preset: { endpoint: EModelEndpoint.openAI, model: 'gpt-large' },
+            },
+          ],
+        },
+      } as Partial<TStartupConfig>;
+    });
+
+    it('starts a bare new chat from the pinned preset before a prioritized default spec', async () => {
+      const selected = await open();
+      expect(selected.spec).toBe('large-chat');
+      expect(selected.model).toBe('gpt-large');
+      expect(selected.disableParams).toBe(true);
+    });
+
+    it('keeps an explicit preset over the pin', async () => {
+      const selected = await open(0, {
+        preset: { endpoint: EModelEndpoint.openAI, model: 'gpt-fast', spec: 'fast-chat' },
+      });
+      expect(selected.spec).toBe('fast-chat');
+      expect(selected.model).toBe('gpt-fast');
+    });
+
+    it('keeps a template that names a model on the same endpoint over the pin', async () => {
+      mockStartup = {
+        ...mockStartup,
+        modelSpecs: { ...mockStartup.modelSpecs, prioritize: false },
+      } as Partial<TStartupConfig>;
+      const selected = await open(0, {
+        template: { endpoint: EModelEndpoint.openAI, model: 'explicit-model' },
+      });
+      expect(selected.spec).toBeFalsy();
+      expect(selected.model).toBe('explicit-model');
+    });
+
+    it('does not apply a spec-less pin when specs are enforced without a default spec', async () => {
+      mockDefaultPreset = { ...pinned, spec: null };
+      mockStartup = {
+        interface: { modelSelect: true, presets: true },
+        modelSpecs: {
+          enforce: true,
+          prioritize: false,
+          list: [
+            {
+              name: 'large-chat',
+              label: 'Large Chat',
+              preset: { endpoint: EModelEndpoint.openAI, model: 'gpt-large' },
+            },
+          ],
+        },
+      } as Partial<TStartupConfig>;
+
+      const selected = await open();
+      expect(selected.model).not.toBe('gpt-large');
+      expect(selected.disableParams).not.toBe(true);
     });
   });
 });
