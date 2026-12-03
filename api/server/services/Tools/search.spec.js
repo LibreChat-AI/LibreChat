@@ -1,28 +1,21 @@
-const mockEmitChunk = jest.fn();
-
 jest.mock('nanoid', () => ({
   nanoid: jest.fn(() => 'search-attachment'),
 }));
 
-jest.mock('@librechat/api', () => ({
-  writeStreaming: (res, chunk) => {
-    if (res.headersSent !== true || res.writableEnded === true || res.destroyed === true) {
-      return false;
-    }
-    res.write(chunk);
-    return true;
-  },
-  GenerationJobManager: {
-    emitChunk: (...args) => mockEmitChunk(...args),
-  },
-}));
-
 const { IncomingMessage, ServerResponse } = require('http');
+const { GenerationJobManager } = require('@librechat/api');
 const { createOnSearchResults } = require('./search');
 
 describe('createOnSearchResults', () => {
+  let mockEmitChunk;
+
   beforeEach(() => {
     jest.clearAllMocks();
+    mockEmitChunk = jest.spyOn(GenerationJobManager, 'emitChunk').mockImplementation(() => {});
+  });
+
+  afterEach(() => {
+    mockEmitChunk.mockRestore();
   });
 
   it('fences resumable search attachments to the owning generation', () => {

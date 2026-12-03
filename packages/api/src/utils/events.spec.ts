@@ -47,8 +47,20 @@ describe('writeStreaming', () => {
     expect(res.write).not.toHaveBeenCalled();
   });
 
+  it('skips a response without headersSent', () => {
+    const res = makeRes();
+    expect(writeStreaming(res, 'x')).toBe(false);
+    expect(res.write).not.toHaveBeenCalled();
+  });
+
   it('skips an ended response', () => {
     const res = makeRes({ headersSent: true, writableEnded: true });
+    expect(writeStreaming(res, 'x')).toBe(false);
+    expect(res.write).not.toHaveBeenCalled();
+  });
+
+  it('skips a destroyed response', () => {
+    const res = makeRes({ headersSent: true, destroyed: true });
     expect(writeStreaming(res, 'x')).toBe(false);
     expect(res.write).not.toHaveBeenCalled();
   });
