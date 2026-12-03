@@ -1,9 +1,17 @@
+import FormData from 'form-data';
 import { Agent, request } from 'undici';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import type { Dispatcher } from 'undici';
 import type { DispatcherTimeoutOptions } from '~/utils/proxy';
-import { oaiToolkit, getImageData, IMAGE_SIZE_PATTERN, getImageGenClientOptions } from './oai';
+import {
+  oaiToolkit,
+  getImageData,
+  IMAGE_SIZE_PATTERN,
+  appendImageEditOptions,
+  getImageGenClientOptions,
+  resolveImageOutputFormat,
+} from './oai';
 import { DEFAULT_OUTBOUND_TIMEOUTS_MS } from '~/utils/timeouts';
 
 const sizeSchemas = [
@@ -184,4 +192,110 @@ describe('getImageGenClientOptions', () => {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
   });
+});
+
+describe('OpenAI image toolkit background schema', () => {
+  const backgroundSchemas = [
+    ['image_gen_oai', oaiToolkit.image_gen_oai.schema.properties?.background],
+    ['image_edit_oai', oaiToolkit.image_edit_oai.schema.properties?.background],
+  ] as const;
+
+  it.each(backgroundSchemas)('%s exposes the supported background modes', (_name, background) => {
+    expect(background?.enum).toEqual(['transparent', 'opaque', 'auto']);
+  });
+});
+
+describe('resolveImageOutputFormat', () => {
+  it.each([
+    ['png', 'png'],
+    ['webp', 'webp'],
+    ['PNG', 'png'],
+    ['WEBP', 'webp'],
+  ])('preserves %s as %s for transparent backgrounds', (outputFormat, expected) => {
+    const onFallback = jest.fn();
+    expect(resolveImageOutputFormat('transparent', outputFormat, onFallback)).toBe(expected);
+    expect(onFallback).not.toHaveBeenCalled();
+  });
+
+  it.each(['jpeg', 'JPEG'])(
+    'defaults transparent backgrounds to PNG and notifies fallback for %j',
+    (outputFormat) => {
+      const onFallback = jest.fn();
+      expect(resolveImageOutputFormat('transparent', outputFormat, onFallback)).toBe('png');
+      expect(onFallback).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it.each(['', undefined, null])(
+    'defaults missing output format %j to PNG without triggering fallback',
+    (outputFormat) => {
+      const onFallback = jest.fn();
+      expect(resolveImageOutputFormat('transparent', outputFormat, onFallback)).toBe('png');
+      expect(onFallback).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(['auto', 'opaque', undefined, null])(
+    'preserves the configured output format for %j backgrounds',
+    (background) => {
+      const onFallback = jest.fn();
+      expect(resolveImageOutputFormat(background, 'jpeg', onFallback)).toBe('jpeg');
+      expect(onFallback).not.toHaveBeenCalled();
+    },
+  );
+});
+
+describe('appendImageEditOptions', () => {
+  it('sends a transparent background with a compatible output format', () => {
+    const formData = new FormData();
+
+    const outputFormat = appendImageEditOptions(formData, {
+      background: 'transparent',
+      configuredOutputFormat: 'jpeg',
+    });
+
+    const body = formData.getBuffer().toString('utf8');
+    expect(outputFormat).toBe('png');
+    expect(body).toMatch(/name="background"[\s\S]*?transparent/);
+    expect(body).toMatch(/name="output_format"[\s\S]*?png/);
+    expect(body).toMatch(/name="quality"[\s\S]*?auto/);
+    expect(body).toMatch(/name="size"[\s\S]*?auto/);
+  });
+
+  it('sends an opaque background and custom quality and size with configured format', () => {
+    const formData = new FormData();
+
+    const outputFormat = appendImageEditOptions(formData, {
+      background: 'opaque',
+      configuredOutputFormat: 'jpeg',
+      quality: 'high',
+      size: '1536x1024',
+    });
+
+    const body = formData.getBuffer().toString('utf8');
+    expect(outputFormat).toBe('jpeg');
+    expect(body).toMatch(/name="background"[\s\S]*?opaque/);
+    expect(body).toMatch(/name="output_format"[\s\S]*?jpeg/);
+    expect(body).toMatch(/name="quality"[\s\S]*?high/);
+    expect(body).toMatch(/name="size"[\s\S]*?1536x1024/);
+  });
+
+  it.each([undefined, null, '', '   ', 'auto', 'AUTO'])(
+    'omits background for %j and preserves the configured output format',
+    (background) => {
+      const formData = new FormData();
+
+      const outputFormat = appendImageEditOptions(formData, {
+        background,
+        configuredOutputFormat: 'webp',
+      });
+
+      const body = formData.getBuffer().toString('utf8');
+      expect(outputFormat).toBe('webp');
+      expect(body).not.toContain('name="background"');
+      expect(body).toMatch(/name="output_format"[\s\S]*?webp/);
+      expect(body).toMatch(/name="quality"[\s\S]*?auto/);
+      expect(body).toMatch(/name="size"[\s\S]*?auto/);
+    },
+  );
 });
