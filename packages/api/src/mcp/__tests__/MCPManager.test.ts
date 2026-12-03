@@ -935,6 +935,95 @@ describe('MCPManager', () => {
     });
   });
 
+  describe('callTool - toolFilter enforcement', () => {
+    const mockUser = { id: 'filter-user' } as IUser;
+    const mockFlowManager = {} as Parameters<MCPManager['callTool']>[0]['flowManager'];
+
+    beforeEach(() => {
+      (graphUtils.preProcessGraphTokens as jest.Mock).mockImplementation(
+        async (options) => options,
+      );
+    });
+
+    it('rejects a filtered-out tool before opening a connection', async () => {
+      const manager = new MCPManager();
+      const getConnection = jest.spyOn(manager, 'getConnection');
+      const filteredConfig: t.SSEOptions = {
+        type: 'sse',
+        url: 'https://api.example.com',
+        toolFilter: { include: ['allowed_tool'], exclude: ['blocked_tool'] },
+      };
+
+      await expect(
+        manager.callTool({
+          user: mockUser,
+          serverName,
+          serverConfig: filteredConfig,
+          toolName: 'blocked_tool',
+          provider: 'openai',
+          flowManager: mockFlowManager,
+        }),
+      ).rejects.toThrow(/Tool "blocked_tool" is not allowed on server/);
+
+      expect(getConnection).not.toHaveBeenCalled();
+    });
+
+    it('rejects a filtered-out tool resolved from the registry before connecting', async () => {
+      const manager = new MCPManager();
+      const getConnection = jest.spyOn(manager, 'getConnection');
+      const filteredConfig: t.ParsedServerConfig = {
+        type: 'sse',
+        url: 'https://api.example.com',
+        toolFilter: { exclude: [{ regex: '^delete_' }] },
+      };
+      (mockRegistryInstance.getServerConfig as jest.Mock).mockResolvedValue(filteredConfig);
+
+      await expect(
+        manager.callTool({
+          user: mockUser,
+          serverName,
+          toolName: 'delete_issue',
+          provider: 'openai',
+          flowManager: mockFlowManager,
+        }),
+      ).rejects.toThrow(/Tool "delete_issue" is not allowed on server/);
+
+      expect(getConnection).not.toHaveBeenCalled();
+    });
+
+    it('allows a tool permitted by toolFilter to execute', async () => {
+      const manager = new MCPManager();
+      const request = jest.fn().mockResolvedValue({
+        content: [{ type: 'text', text: 'ok' }],
+        isError: false,
+      });
+      const mockConn = {
+        capabilityProfile: STANDARD_MCP_CAPABILITY_PROFILE,
+        toolFilter: { include: [{ regex: '^read_' }] },
+        isConnected: jest.fn().mockResolvedValue(true),
+        setRequestHeaders: jest.fn(),
+        timeout: 30000,
+        client: { request },
+      } as unknown as MCPConnection;
+      jest.spyOn(manager, 'getConnection').mockResolvedValue(mockConn);
+
+      await manager.callTool({
+        user: mockUser,
+        serverName,
+        serverConfig: {
+          type: 'sse',
+          url: 'https://api.example.com',
+          toolFilter: { include: [{ regex: '^read_' }] },
+        },
+        toolName: 'read_issue',
+        provider: 'openai',
+        flowManager: mockFlowManager,
+      });
+
+      expect(request).toHaveBeenCalledTimes(1);
+    });
+  });
+
   describe('callTool - scheduled authority boundary', () => {
     async function setupScheduled(
       stage: 'invoke' | 'resume' = 'invoke',
@@ -5371,6 +5460,32 @@ describe('MCPManager', () => {
         ListResourcesResultSchema,
         expect.any(Object),
       );
+    });
+
+    it('rejects appToolCall for tools disallowed by server toolFilter', async () => {
+      const request = jest.fn().mockResolvedValue({ content: [] });
+      const filteredConfig: t.ParsedServerConfig = {
+        source: 'yaml',
+        type: 'sse',
+        url: 'https://example.com/mcp',
+        toolFilter: { include: ['allowed_app_tool'] },
+      };
+      const appConnection = {
+        ...connection(request),
+        toolFilter: filteredConfig.toolFilter,
+      } as unknown as MCPConnection;
+      const manager = await createAppManager(newMCPServersConfig());
+      jest.spyOn(manager, 'getConnection').mockResolvedValue(appConnection);
+
+      await expect(
+        manager.appToolCall({
+          ...context('srv', filteredConfig),
+          toolName: 'blocked_app_tool',
+          toolArguments: {},
+        }),
+      ).rejects.toThrow(/Tool "blocked_app_tool" is not available on server "srv"/);
+
+      expect(request).not.toHaveBeenCalled();
     });
 
     it('uses the shared OAuth recovery owner and retries an App operation once', async () => {
