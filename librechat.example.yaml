@@ -1609,7 +1609,7 @@ endpoints:
       # model's entry, then the endpoint.
       vision: false
       titleConvo: true
-      titleModel: 'openai/gpt-oss-120b'
+      titleModel: 'openai/gpt-oss-20b'
       modelDisplayLabel: 'groq'
 
     # Mistral AI Example

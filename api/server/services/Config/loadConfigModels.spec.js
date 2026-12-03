@@ -45,7 +45,7 @@ const exampleConfig = {
         apiKey: 'user_provided',
         baseURL: 'https://api.groq.com/openai/v1/',
         models: {
-          default: ['openai/gpt-oss-120b'],
+          default: ['openai/gpt-oss-120b', 'openai/gpt-oss-20b'],
           fetch: false,
         },
       },
