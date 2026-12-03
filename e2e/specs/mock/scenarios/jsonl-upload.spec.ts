@@ -96,7 +96,9 @@ test('jsonl and ndjson files with empty browser MIME type upload as text/plain @
         });
       }
 
-      await expect(page.getByText(name, { exact: true })).toBeVisible();
+      await expect(
+        page.getByTestId('composer-tray').getByText(name, { exact: true }),
+      ).toBeVisible();
     }
 
     /** Also verify a browser-reported JSON Lines MIME alias normalizes cleanly in the composer. */
@@ -122,7 +124,9 @@ test('jsonl and ndjson files with empty browser MIME type upload as text/plain @
         ...(typeof aliasBody.source === 'string' ? { source: aliasBody.source } : {}),
       });
     }
-    await expect(page.getByText(aliasName, { exact: true })).toBeVisible();
+    await expect(
+      page.getByTestId('composer-tray').getByText(aliasName, { exact: true }),
+    ).toBeVisible();
 
     await expect(page.getByText(/Unable to determine file type|Unsupported file type/)).toHaveCount(
       0,
