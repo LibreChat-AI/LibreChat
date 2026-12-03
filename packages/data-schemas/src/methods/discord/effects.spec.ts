@@ -179,4 +179,69 @@ describe.each(['standalone', 'replica set'])('ordered Discord effects on %s', (t
         expect(row).not.toHaveProperty(field);
       expect(await effects.claim(applicationId)).toBeNull();
     }));
+
+  it('does not expire a prepared reply on database time when an ingress host clock is ahead', () =>
+    tenant(async () => {
+      await submit('1');
+      const claimed = await effects.claim(applicationId);
+      if (!claimed) throw new Error('Expected initial claim');
+      expect(await effects.prepare(claimed, payload)).toBe(true);
+      const model = createDiscordInboxModel(db);
+      await model.collection.updateOne(
+        { eventId: '1' },
+        { $set: { expiresAt: new Date(Date.now() + 30_000) } },
+      );
+
+      // Ingress host clock is 1 minute ahead of MongoDB, past event 1's expiresAt on the host clock.
+      const skewedHostNow = new Date(Date.now() + 60_000);
+      await expect(
+        inbox.submit(
+          {
+            applicationId,
+            eventId: '2',
+            actorId: '999',
+            channelId: '789',
+            guildId: '321',
+            bodyHash: 'ab'.repeat(32),
+            encryptedPayload: payload,
+            expiresAt: new Date(skewedHostNow.getTime() + 60_000),
+          },
+          skewedHostNow,
+        ),
+      ).resolves.toEqual({ ok: true, duplicate: false });
+
+      const preserved = await model.collection.findOne({ eventId: '1' });
+      expect(preserved?.state).toBe('reply');
+      expect(preserved?.encryptedReply).toBe(payload);
+
+      const delivered = await effects.claim(applicationId);
+      expect(delivered).toMatchObject({ eventId: '1', stage: 'reply', encryptedReply: payload });
+
+      // Once MongoDB's own clock passes expiresAt, admission cleanup expires the prepared reply.
+      await model.collection.updateOne(
+        { eventId: '1' },
+        { $set: { expiresAt: new Date(Date.now() - 1000) } },
+      );
+      const now = new Date();
+      await expect(
+        inbox.submit(
+          {
+            applicationId,
+            eventId: '3',
+            actorId: '998',
+            channelId: '789',
+            guildId: '321',
+            bodyHash: 'ab'.repeat(32),
+            encryptedPayload: payload,
+            expiresAt: new Date(now.getTime() + 60_000),
+          },
+          now,
+        ),
+      ).resolves.toEqual({ ok: true, duplicate: false });
+
+      const expired = await model.collection.findOne({ eventId: '1' });
+      expect(expired?.state).toBe('expired');
+      expect(expired).not.toHaveProperty('encryptedReply');
+      expect(expired).not.toHaveProperty('applicationSlot');
+    }));
 });
