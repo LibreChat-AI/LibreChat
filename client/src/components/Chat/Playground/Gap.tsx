@@ -1,4 +1,4 @@
-import { useRef, useMemo, useLayoutEffect } from 'react';
+import { useRef, useMemo, useState, useLayoutEffect } from 'react';
 import { v4 as uuid } from 'uuid';
 import { Plus } from 'lucide-react';
 import { atom, useAtomValue, useSetAtom, useStore } from 'jotai';
@@ -28,6 +28,8 @@ export default function Gap({
   selection?: Insert['selection'];
 }) {
   const setSession = useSetAtom(playgroundSession);
+  /** Keyboard focus reveals the control; a `:has()` variant here compiles to an unbounded rule. */
+  const [keyboard, setKeyboard] = useState(false);
   const store = useStore();
   const ownSession = useMemo(
     () =>
@@ -145,23 +147,28 @@ export default function Gap({
   };
   const shown = 'opacity-100';
   return (
-    <div className="group/gap w-full">
+    <div
+      className="group/gap w-full"
+      onFocusCapture={(event) => setKeyboard(event.target.matches(':focus-visible'))}
+      onBlurCapture={() => setKeyboard(false)}
+    >
       <div className="relative flex h-7 items-center justify-center">
         <div
           aria-hidden="true"
           className={cn(
             'bg-border-light absolute inset-x-0 top-1/2 h-px opacity-0',
             'transition-opacity duration-150 motion-reduce:transition-none',
-            'group-hover/gap:opacity-100 group-has-[:focus-visible]/gap:opacity-100',
-            '[@media(hover:none)]:opacity-0',
+            'group-hover/gap:opacity-100',
+            keyboard && shown,
+            !keyboard && '[@media(hover:none)]:opacity-0',
           )}
         />
         <div
           className={cn(
             'relative opacity-0 transition-opacity duration-150 motion-reduce:transition-none',
-            'group-hover/gap:opacity-100 group-has-[:focus-visible]/gap:opacity-100',
-            '[@media(hover:none)]:opacity-70',
-            editor && shown,
+            'group-hover/gap:opacity-100',
+            !keyboard && '[@media(hover:none)]:opacity-70',
+            (editor || keyboard) && shown,
           )}
         >
           <TooltipAnchor
