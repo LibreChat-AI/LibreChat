@@ -6,6 +6,7 @@ import {
   Button,
   Dropdown,
   FilterInput,
+  useMediaQuery,
   TooltipAnchor,
   OGDialogTrigger,
   useToastContext,
@@ -34,6 +35,9 @@ const PARTITION_PERSONAL = 'personal';
 export default function MemoryPanel() {
   const localize = useLocalize();
   const workspace = useWorkspace();
+  const phone = useMediaQuery('(max-width: 639px)');
+  /** On a page the header bar holds it, except on a phone where the bar has no room. */
+  const inBar = workspace && !phone;
   const headingId = useId();
   const { user } = useAuthContext();
   const { data: userData } = useGetUserQuery();
@@ -167,17 +171,17 @@ export default function MemoryPanel() {
   ) : null;
 
   /** Only when agent-scoped memories exist. A page puts it in the header bar, between the
-   *  title and the toggle; the sidebar keeps it under the search. */
+   *  title and the toggle; the sidebar and a phone keep it under the search. */
   const partition = partitionOptions ? (
     <Dropdown
       value={activePartition}
       onChange={setPartitionFilter}
       options={partitionOptions}
-      className={workspace ? 'min-w-0 shrink' : 'w-full'}
-      triggerClassName={workspace ? 'w-28 sm:w-44' : 'w-full'}
-      sizeClasses={workspace ? 'w-44' : undefined}
-      variant={workspace ? 'compact' : undefined}
-      shape={workspace ? 'default' : undefined}
+      className={inBar ? 'shrink-0' : 'w-full'}
+      triggerClassName={inBar ? 'w-44' : 'w-full'}
+      sizeClasses={inBar ? 'w-44' : undefined}
+      variant={inBar ? 'compact' : undefined}
+      shape={inBar ? 'default' : undefined}
       ariaLabel={localize('com_ui_memories_partition_filter')}
       testId="memory-partition-filter"
     />
@@ -220,7 +224,7 @@ export default function MemoryPanel() {
         admin={
           workspace ? (
             <>
-              {partition}
+              {inBar && partition}
               {toggle}
               {user?.role === SystemRoles.ADMIN && <AdminSettings iconOnly />}
             </>
@@ -251,7 +255,7 @@ export default function MemoryPanel() {
           />
         }
       >
-        {workspace ? null : partition}
+        {inBar ? null : partition}
       </PanelHeader>
 
       {/* Only the list scrolls */}
