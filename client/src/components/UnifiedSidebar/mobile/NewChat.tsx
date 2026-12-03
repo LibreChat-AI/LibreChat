@@ -1,7 +1,10 @@
 import { memo, useCallback } from 'react';
+import { useAtomValue } from 'jotai';
 import { SquarePen } from 'lucide-react';
 import { Button, TooltipAnchor } from '@librechat/client';
+import { leaveGuardAtom } from '~/components/Workspace/Page/guard';
 import { useShortcutAriaKey } from '~/hooks/useKeyboardShortcuts';
+import SidebarIcon from '~/components/UnifiedSidebar/icons/Icon';
 import { useActivePanel, DEFAULT_PANEL } from '~/Providers';
 import useNewChat from '~/hooks/Conversations/useNewChat';
 import { useLocalize } from '~/hooks';
@@ -24,6 +27,7 @@ function NewChat({
   const localize = useLocalize();
   const { setActive } = useActivePanel();
   const { startNewChat } = useNewChat();
+  const guard = useAtomValue(leaveGuardAtom);
 
   /**
    * Close first, reset second, the inverse of `useNewChat`'s own click
@@ -40,14 +44,21 @@ function NewChat({
         return;
       }
       event.preventDefault();
-      onNewChat(() => {
-        if (switchToHistory) {
-          setActive(DEFAULT_PANEL);
-        }
-        startNewChat();
-      });
+      const go = () =>
+        onNewChat(() => {
+          if (switchToHistory) {
+            setActive(DEFAULT_PANEL);
+          }
+          startNewChat();
+        });
+      /* An editor with unsaved edits asks first; a new chat would drop them. */
+      if (guard) {
+        guard(go);
+        return;
+      }
+      go();
     },
-    [onNewChat, switchToHistory, setActive, startNewChat],
+    [guard, onNewChat, switchToHistory, setActive, startNewChat],
   );
 
   /** The shortcut fires globally; assistive tech needs it discoverable here too. */
@@ -66,7 +77,9 @@ function NewChat({
             aria-keyshortcuts={newChatAriaKey}
             onClick={handleNewChatClick}
           >
-            <SquarePen className="text-text-primary size-5" aria-hidden="true" />
+            <span className="text-text-primary flex" aria-hidden="true">
+              <SidebarIcon icon={SquarePen} className="size-5" />
+            </span>
           </a>
         </Button>
       }

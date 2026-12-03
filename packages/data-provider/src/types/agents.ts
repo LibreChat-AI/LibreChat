@@ -30,6 +30,14 @@ export {
 export type { StatefulCodeEnvironment } from '../stateful-code';
 
 export namespace Agents {
+  export interface TerminalOutcome {
+    createdAt: number;
+    status: 'complete' | 'aborted' | 'error';
+    userMessageId: string;
+    responseMessageId: string;
+    clientRequestId?: string;
+  }
+
   export type MessageType = 'human' | 'ai' | 'generic' | 'system' | 'function' | 'tool' | 'remove';
 
   export type ImageDetail = 'auto' | 'low' | 'high';
@@ -140,6 +148,8 @@ export namespace Agents {
     argsTruncated?: true;
     /** Length of the full serialized `args`, present with `argsTruncated`. */
     argsLength?: number;
+    /** Preserves the requested execution mode if a subagent's argument preview omits it. */
+    subagentBackgroundRequested?: true;
     /** The server left out `subagent_content`; the full value loads on demand. */
     subagentContentOmitted?: true;
     /** Number of top-level parts in the omitted `subagent_content`. */
@@ -1186,6 +1196,8 @@ export type Agent = {
   code_environment_ids?: string[];
   /** Default attached workspace for new chats; empty means no agent default. */
   code_workspace_id?: string;
+  /** Additional roots on the default workspace’s machine, preselected for new chats. */
+  code_additional_workspace_ids?: string[];
   repositoryInstructions?: 'prefer' | 'defer' | 'off';
   /** Non-secret Git authorship injected into this agent's sandboxed commands. */
   git_identity?: AgentGitIdentity | null;
@@ -1255,6 +1267,7 @@ export type AgentCreateParams = {
   | 'code_environment_id'
   | 'code_environment_ids'
   | 'code_workspace_id'
+  | 'code_additional_workspace_ids'
   | 'repositoryInstructions'
   | 'artifacts'
   | 'recursion_limit'
@@ -1297,6 +1310,7 @@ export type AgentUpdateParams = {
   | 'code_environment_ids'
   | 'git_identity'
   | 'code_workspace_id'
+  | 'code_additional_workspace_ids'
   | 'repositoryInstructions'
   | 'artifacts'
   | 'recursion_limit'

@@ -33,6 +33,7 @@ import type { BalanceUpdateFields } from '../types/balance';
 import type { GetAppConfigOptions } from '../app/service';
 import {
   resolveScheduleProjectId,
+  DEFAULT_RUN_HISTORY_PAGE,
   DEFAULT_SCHEDULE_LIMITS,
   SCHEDULE_FILE_HOLD,
   hasResumeHandoffInFlight,
@@ -546,6 +547,9 @@ export function createScheduleLimitsResolver(
       ...(config.mcpConsent && {
         mcpConsent: {
           enabled: config.mcpConsent.enabled === true,
+          ...(config.mcpConsent.resources && {
+            declaredServers: Object.keys(config.mcpConsent.resources),
+          }),
           maxLifetimeHours: config.mcpConsent.maxLifetimeHours ?? DEFAULT_RUN_GRANT_LIFETIME_HOURS,
           ...(config.mcpConsent.requireAfter != null && {
             requireAfterMs: Date.parse(config.mcpConsent.requireAfter),
@@ -565,8 +569,18 @@ export function createScheduleLimitsResolver(
         config.mcpPreflightTimeoutMs ?? DEFAULT_SCHEDULE_LIMITS.mcpPreflightTimeoutMs,
       requireProject: config.requireProject === true || projectId != null,
       ...(projectId != null && { projectId }),
+      history: runHistoryPage(config.history),
     };
   };
+}
+
+/** The history page sizes a deployment set, with the default never above the maximum. */
+export function runHistoryPage(
+  configured: { pageSize?: number; maxPageSize?: number } | undefined,
+): { pageSize: number; maxPageSize: number } {
+  const maxPageSize = configured?.maxPageSize ?? DEFAULT_RUN_HISTORY_PAGE.maxPageSize;
+  const pageSize = Math.min(configured?.pageSize ?? DEFAULT_RUN_HISTORY_PAGE.pageSize, maxPageSize);
+  return { pageSize, maxPageSize };
 }
 
 export function createSchedulesService(

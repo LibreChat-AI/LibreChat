@@ -1,6 +1,6 @@
 import { getActivityLabelPart, getActivityLabelText } from '@librechat/chat';
 import { ContentTypes, ToolCallTypes, stripOpaqueReasoning } from 'librechat-data-provider';
-import type { TMessage, TMessageContentParts } from 'librechat-data-provider';
+import type { StoredContentPart, TMessage, TMessageContentParts } from 'librechat-data-provider';
 import type { LocalizeFunction } from '~/common';
 
 export type ExportFormat = 'text' | 'md';
@@ -19,7 +19,7 @@ type ExportSummaryContentPart = Omit<SummaryContentPart, 'content'> & {
 };
 
 export type ExportableContentPart =
-  | Exclude<TMessageContentParts, SummaryContentPart>
+  | Exclude<StoredContentPart, SummaryContentPart>
   | ExportSummaryContentPart
   | TextDeltaContentPart;
 

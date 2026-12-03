@@ -113,6 +113,22 @@ it('blocks provisioning throughout primary I/O and until metadata finalizes', as
   expect(upload).not.toHaveBeenCalled();
 });
 
+it('claims a deletion with the content and retention snapshot the file was read with', async () => {
+  const { storage } = setup();
+  const updatedAt = new Date('2026-10-20T00:00:00Z');
+  const expiredAt = new Date('2026-10-21T00:00:00Z');
+  await withFileDeletion({
+    file: { ...file, updatedAt, expiredAt },
+    userId: 'caller',
+    storage,
+    operation: async (removed) => removed(),
+  });
+  expect(storage.acquireFileDeletion).toHaveBeenCalledTimes(1);
+  expect(storage.acquireFileDeletion).toHaveBeenCalledWith(
+    expect.objectContaining({ ...scope, updatedAt, expiredAt }),
+  );
+});
+
 it('denies deletion immediately during an active upload without waiting for it', async () => {
   const { storage } = setup();
   const entered = barrier();

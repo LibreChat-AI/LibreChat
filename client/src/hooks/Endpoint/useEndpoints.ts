@@ -66,6 +66,7 @@ export const useEndpoints = ({
   assistantsMap,
   endpointsConfig,
   startupConfig,
+  only,
 }: {
   agents?: Agent[] | null;
   agentsQuery?: Pick<
@@ -75,8 +76,11 @@ export const useEndpoints = ({
   assistantsMap?: TAssistantsMap;
   endpointsConfig: TEndpointsConfig;
   startupConfig: TStartupConfig | undefined;
+  /** A host that stores its own endpoint, such as the agent builder, lists exactly these: what
+   *  the chat's model menu hides (`modelSelect`, `addedEndpoints`) does not limit it. */
+  only?: readonly string[];
 }) => {
-  const modelsQuery = useModelCatalog();
+  const modelsQuery = useModelCatalog(undefined, only ? { endpoints: only } : undefined);
   const assistantsQuery = useListAssistantsQuery(EModelEndpoint.assistants, undefined, {
     enabled: false,
   });
@@ -107,6 +111,9 @@ export const useEndpoints = ({
   );
 
   const filteredEndpoints = useMemo(() => {
+    if (only) {
+      return endpoints.filter((ep) => only.includes(ep));
+    }
     if (!interfaceConfig.modelSelect) {
       return [];
     }
@@ -122,7 +129,7 @@ export const useEndpoints = ({
     }
 
     return result;
-  }, [endpoints, hasAgentAccess, includedEndpoints, interfaceConfig.modelSelect]);
+  }, [endpoints, hasAgentAccess, includedEndpoints, interfaceConfig.modelSelect, only]);
 
   const endpointRequiresUserKey = useCallback(
     (ep: string) => {

@@ -1,6 +1,6 @@
 import { memo } from 'react';
 import { Part as ChatPart, partRenderers } from '@librechat/chat/components';
-import type { TMessageContentParts, TAttachment } from 'librechat-data-provider';
+import type { StoredContentPart, TAttachment } from 'librechat-data-provider';
 import type { PartRenderers } from '@librechat/chat/components';
 /** Registers the key dialog and recovery actions an error part draws through the host. */
 import '~/components/Messages/Content/Error/register';
@@ -20,7 +20,7 @@ setAppApprovalHooks({
 export const renderers: PartRenderers = partRenderers();
 
 type PartProps = {
-  part?: TMessageContentParts;
+  part?: StoredContentPart;
   isLast?: boolean;
   isSubmitting: boolean;
   showCursor: boolean;

@@ -1440,3 +1440,113 @@ describe('nullable numeric request controls', () => {
     expect(request).not.toHaveProperty('max_output_tokens');
   });
 });
+
+describe('Responses event handlers MCP identity capture', () => {
+  const agentToolContexts = new Map([
+    [
+      'primary',
+      {
+        toolRegistry: {
+          get: (name: string) =>
+            name === 'gitlab-get_mcp_server_version_mcp_bar'
+              ? { mcpRawServerName: 'bar' }
+              : undefined,
+        },
+      },
+    ],
+    [
+      'handoff',
+      {
+        mcpAvailableTools: {
+          'Connector: Company': {
+            query_mcp_Connector__Company: { function: {} },
+          },
+        },
+      },
+    ],
+  ]);
+
+  it('records live per-agent MCP identities on tracker without stamping client tools', () => {
+    const res = { write: jest.fn(), end: jest.fn() } as unknown as ServerResponse;
+    const tracker = createResponseTracker();
+    const context = createResponseContext({ model: 'agent-1', input: 'hi' });
+    const { handlers } = createResponsesEventHandlers({
+      res,
+      context,
+      tracker,
+      clientToolNames: new Set(['client_mcp_bar']),
+      agentToolContexts,
+      defaultAgentId: 'primary',
+    });
+
+    handlers.on_run_step.handle(
+      'on_run_step',
+      {
+        id: 'step_1',
+        stepDetails: {
+          type: 'tool_calls',
+          tool_calls: [
+            { id: 'call_1', name: 'gitlab-get_mcp_server_version_mcp_bar' },
+            { id: 'call_client', name: 'client_mcp_bar' },
+          ],
+        },
+      },
+      undefined,
+    );
+    handlers.on_run_step.handle(
+      'on_run_step',
+      {
+        id: 'step_2',
+        stepDetails: {
+          type: 'tool_calls',
+          tool_calls: [{ id: 'call_2', name: 'query_mcp_Connector__Company' }],
+        },
+      },
+      { agent_id: 'handoff' },
+    );
+
+    expect(tracker.mcpServerNames.get('call_1')).toBe('bar');
+    expect(tracker.mcpServerNames.get('call_2')).toBe('Connector__Company');
+    expect(tracker.mcpServerNames.has('call_client')).toBe(false);
+    expect(tracker.items[0]).not.toHaveProperty('mcpServerName');
+  });
+
+  it('records live per-agent MCP identities on aggregator without stamping client tools', () => {
+    const aggregator = createResponseAggregator();
+    const handlers = createAggregatorEventHandlers(aggregator, {
+      agentToolContexts,
+      defaultAgentId: 'primary',
+      clientToolNames: new Set(['client_mcp_bar']),
+    });
+
+    handlers.on_run_step.handle(
+      'on_run_step',
+      {
+        id: 'step_1',
+        stepDetails: {
+          type: 'tool_calls',
+          tool_calls: [
+            { id: 'call_1', name: 'gitlab-get_mcp_server_version_mcp_bar', args: '{}' },
+            { id: 'call_client', name: 'client_mcp_bar', args: '{}' },
+          ],
+        },
+      },
+      { agent_id: 'primary' },
+    );
+    handlers.on_run_step.handle(
+      'on_run_step',
+      {
+        id: 'step_2',
+        stepDetails: {
+          type: 'tool_calls',
+          tool_calls: [{ id: 'call_2', name: 'query_mcp_Connector__Company', args: '{}' }],
+        },
+      },
+      { agent_id: 'handoff' },
+    );
+
+    expect(aggregator.mcpServerNames.get('call_1')).toBe('bar');
+    expect(aggregator.mcpServerNames.get('call_2')).toBe('Connector__Company');
+    expect(aggregator.mcpServerNames.has('call_client')).toBe(false);
+  });
+});

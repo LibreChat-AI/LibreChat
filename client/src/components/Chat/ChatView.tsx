@@ -27,6 +27,7 @@ import ConversationStarters from './Input/ConversationStarters';
 import ProjectBadge from '~/components/Projects/ProjectBadge';
 import { OwnerTextProvider } from './Messages/PrivateText';
 import { TargetContext } from '~/Providers/TargetContext';
+import PlaygroundHost from './Playground/Host';
 import useTarget from '~/hooks/Chat/target';
 import { useAddedResponse } from '~/hooks';
 import Presentation from './Presentation';
@@ -34,6 +35,7 @@ import WelcomeBackdrop from './Backdrop';
 import ChatForm from './Input/ChatForm';
 import { TraceSurface } from './Trace';
 import Lia from '~/components/Lia';
+import Watching from './Watching';
 import AskHost from './AskHost';
 import Landing from './Landing';
 import Header from './Header';
@@ -135,6 +137,7 @@ function ChatViewScreen({
       renderComposer={({ isLanding, footerBelow, project: composerProject, placeholder }) => (
         /* Typing a first message is the cue that the list is next. */
         <div className="contents" onFocusCapture={warmMessages}>
+          {!isLanding && <Watching conversationId={conversationId} isSubmitting={isSubmitting} />}
           <ChatForm
             index={index}
             routePending={routePending}
@@ -172,6 +175,12 @@ function ChatViewPane({
   const modularChat = useRecoilValue(store.modularChat);
   const speechSettingsInitialized = useRecoilValue(store.speechSettingsInitialized);
   const centerFormOnLanding = useRecoilValue(store.centerFormOnLanding);
+  const speechToText = useRecoilValue(store.speechToText);
+  const textToSpeech = useRecoilValue(store.textToSpeech);
+  const automaticPlayback = useRecoilValue(store.automaticPlayback);
+  const maximizeChatSpace = useRecoilValue(store.maximizeChatSpace);
+  const slashCommand = useRecoilValue(store.slashCommand);
+  const atCommand = useRecoilValue(store.atCommand);
   const pendingAction = useAtomValue(
     pendingApprovalActionFamily(conversationId ?? Constants.NEW_CONVO),
   );
@@ -199,8 +208,30 @@ function ChatViewPane({
     defaultValues: { text: '' },
   });
   const composerPreferences = useMemo(
-    () => ({ enterToSend, autoSendText, speechSettingsInitialized, modularChat }),
-    [enterToSend, autoSendText, speechSettingsInitialized, modularChat],
+    () => ({
+      enterToSend,
+      autoSendText,
+      speechSettingsInitialized,
+      modularChat,
+      speechToText,
+      textToSpeech,
+      automaticPlayback,
+      maximizeChatSpace,
+      slashCommand,
+      atCommand,
+    }),
+    [
+      enterToSend,
+      autoSendText,
+      speechSettingsInitialized,
+      modularChat,
+      speechToText,
+      textToSpeech,
+      automaticPlayback,
+      maximizeChatSpace,
+      slashCommand,
+      atCommand,
+    ],
   );
 
   const fileMap = useFileMapContext();
@@ -295,7 +326,9 @@ function ChatView(props: ChatViewProps) {
 
   return (
     <ChatSessionProvider index={index} conversationId={conversationId} historyReady={historyReady}>
-      <ChatViewPane {...props} conversationId={conversationId} />
+      <PlaygroundHost conversationId={conversationId}>
+        <ChatViewPane {...props} conversationId={conversationId} />
+      </PlaygroundHost>
     </ChatSessionProvider>
   );
 }

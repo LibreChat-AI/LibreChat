@@ -18,6 +18,10 @@ import {
   MAX_CODE_HIGHLIGHT_THROTTLE_MS,
   normalizeCodeHighlightThrottleMs,
   DEFAULT_CODE_HIGHLIGHT_THROTTLE_MS,
+  DEFAULT_AVATAR_REFRESH_COVERAGE_TTL_MS,
+  DEFAULT_AVATAR_REFRESH_COVERAGE_LIMIT,
+  DEFAULT_AVATAR_REFRESH_BATCH_SIZE,
+  DEFAULT_AVATAR_REFRESH_MAX_AGENTS,
   SKILL_SYNC_MAX_INTERVAL_MINUTES,
   summarizationTriggerSchema,
   summarizationConfigSchema,
@@ -532,6 +536,14 @@ describe('endpointSchema addParams validation', () => {
 });
 
 describe('agentsEndpointSchema', () => {
+  it('parses the stable prompt context setting, off by default', () => {
+    expect(agentsEndpointSchema.parse({ promptCache: {} }).promptCache?.stableContext).toBe(false);
+    expect(
+      agentsEndpointSchema.parse({ promptCache: { stableContext: true } }).promptCache
+        ?.stableContext,
+    ).toBe(true);
+  });
+
   it('defaults and bounds Code API upload recovery controls', () => {
     expect(agentsEndpointSchema.parse({}).codeApiUploadConcurrency).toBe(3);
     expect(
@@ -545,6 +557,97 @@ describe('agentsEndpointSchema', () => {
     ).toBe(60_000);
     expect(agentsEndpointSchema.safeParse({ codeApiMaxRetryWaitMs: -1 }).success).toBe(false);
     expect(agentsEndpointSchema.safeParse({ codeApiMaxRetryWaitMs: 300_001 }).success).toBe(false);
+  });
+
+  describe('avatarRefresh', () => {
+    const parse = (avatarRefresh: unknown) => agentsEndpointSchema.safeParse({ avatarRefresh });
+
+    it('leaves a deployment that sets nothing on the limits the refresh always ran under', () => {
+      expect(agentsEndpointSchema.parse({}).avatarRefresh).toBeUndefined();
+      expect(agentsEndpointSchema.parse({ avatarRefresh: {} }).avatarRefresh).toEqual({
+        maxAgents: DEFAULT_AVATAR_REFRESH_MAX_AGENTS,
+        batchSize: DEFAULT_AVATAR_REFRESH_BATCH_SIZE,
+        coverageTtlMs: DEFAULT_AVATAR_REFRESH_COVERAGE_TTL_MS,
+        coverageLimit: DEFAULT_AVATAR_REFRESH_COVERAGE_LIMIT,
+      });
+      expect(DEFAULT_AVATAR_REFRESH_MAX_AGENTS).toBe(1000);
+      expect(DEFAULT_AVATAR_REFRESH_BATCH_SIZE).toBe(20);
+      expect(DEFAULT_AVATAR_REFRESH_COVERAGE_TTL_MS).toBe(30 * 60 * 1000);
+      expect(DEFAULT_AVATAR_REFRESH_COVERAGE_LIMIT).toBe(1000);
+    });
+
+    it('accepts custom values and fills the keys left out with their defaults', () => {
+      expect(
+        parse({ maxAgents: 50, batchSize: 5, coverageTtlMs: 3_600_000, coverageLimit: 200 }).data
+          ?.avatarRefresh,
+      ).toEqual({ maxAgents: 50, batchSize: 5, coverageTtlMs: 3_600_000, coverageLimit: 200 });
+      expect(parse({ batchSize: 5 }).data?.avatarRefresh).toEqual({
+        maxAgents: DEFAULT_AVATAR_REFRESH_MAX_AGENTS,
+        batchSize: 5,
+        coverageTtlMs: DEFAULT_AVATAR_REFRESH_COVERAGE_TTL_MS,
+        coverageLimit: DEFAULT_AVATAR_REFRESH_COVERAGE_LIMIT,
+      });
+    });
+
+    it.each([
+      ['maxAgents', 1],
+      ['maxAgents', 1_000],
+      ['batchSize', 1],
+      ['batchSize', 1_000],
+      ['coverageTtlMs', 1],
+      ['coverageTtlMs', 604_800_000],
+    ])('accepts %s at its bound of %s', (field, value) => {
+      expect(parse({ [field]: value }).success).toBe(true);
+    });
+
+    it.each([
+      ['maxAgents', 0],
+      ['maxAgents', -1],
+      ['maxAgents', 1.5],
+      ['maxAgents', 1_001],
+      ['batchSize', 0],
+      ['batchSize', -20],
+      ['batchSize', 2.5],
+      ['batchSize', 1_001],
+      ['coverageTtlMs', 0],
+      ['coverageTtlMs', -1],
+      ['coverageTtlMs', 1_500.5],
+      ['coverageTtlMs', 604_800_001],
+      ['coverageTtlMs', '30m'],
+      ['maxAgents', '1000'],
+      ['batchSize', null],
+      ['coverageTtlMs', Number.NaN],
+    ])('rejects %s of %p', (field, value) => {
+      expect(parse({ [field]: value }).success).toBe(false);
+    });
+
+    it('rejects an invalid limit through the whole configuration', () => {
+      const parseConfig = (avatarRefresh: unknown) =>
+        configSchema.safeParse({ version: '1.3.18', endpoints: { agents: { avatarRefresh } } });
+
+      expect(parseConfig({ maxAgents: 10, batchSize: 2, coverageTtlMs: 60_000 }).success).toBe(
+        true,
+      );
+      expect(parseConfig({ batchSize: 0 }).success).toBe(false);
+    });
+
+    it('documents the same defaults in librechat.example.yaml', () => {
+      const example = readFileSync(join(__dirname, '../../../librechat.example.yaml'), 'utf8');
+      const start = example.indexOf('avatarRefresh:');
+      expect(start).toBeGreaterThan(-1);
+      const documented = example.slice(start);
+      const defaults = agentsEndpointSchema.parse({ avatarRefresh: {} }).avatarRefresh ?? {};
+
+      expect(Object.keys(defaults).sort()).toEqual([
+        'batchSize',
+        'coverageLimit',
+        'coverageTtlMs',
+        'maxAgents',
+      ]);
+      for (const [key, value] of Object.entries(defaults)) {
+        expect(documented).toMatch(new RegExp(`^\\s*#\\s+${key}: ${value}$`, 'm'));
+      }
+    });
   });
 
   it('accepts a non-empty stateful code environment allowlist', () => {
@@ -1225,6 +1328,48 @@ describe('configSchema fileStrategy', () => {
   });
 });
 
+describe('file trash cleanup and write limits', () => {
+  it('defaults to a 24-hour abandoned-claim lease and four concurrent writes', () => {
+    expect(configSchema.parse({ version: '1.3.7' })).toMatchObject({
+      fileTrashPurgeLeaseHours: 24,
+      fileTrashWriteConcurrency: 4,
+    });
+  });
+  it('loads independent cleanup and write limits', () => {
+    const options = { fileTrashPurgeLeaseHours: 12, fileTrashWriteConcurrency: 2 };
+    expect(configSchema.parse({ version: '1.3.7', ...options })).toMatchObject(options);
+  });
+  it.each([
+    { fileTrashPurgeLeaseHours: 25 },
+    { fileTrashPurgeLeaseHours: 0 },
+    { fileTrashWriteConcurrency: 0 },
+    { fileTrashWriteConcurrency: 1.5 },
+  ])('rejects invalid limits %p', (options) => {
+    expect(configSchema.safeParse({ version: '1.3.7', ...options }).success).toBe(false);
+  });
+});
+
+describe('configSchema fileTrashPurgeIntervalHours', () => {
+  it.each([
+    [undefined, 24],
+    [1, 1],
+    [12, 12],
+    [24, 24],
+  ])('loads %p as %p hours', (fileTrashPurgeIntervalHours, expected) => {
+    expect(
+      configSchema.parse({ version: '1.3.7', fileTrashPurgeIntervalHours })
+        .fileTrashPurgeIntervalHours,
+    ).toBe(expected);
+  });
+  it.each([0, 1.5, 25])(
+    'rejects %p hours with the invalid field name',
+    (fileTrashPurgeIntervalHours) => {
+      const result = configSchema.safeParse({ version: '1.3.7', fileTrashPurgeIntervalHours });
+      expect(result.error?.issues[0].path).toEqual(['fileTrashPurgeIntervalHours']);
+    },
+  );
+});
+
 describe('configSchema fileListLimit', () => {
   it('defaults fileListLimit to 100 for existing configurations', () => {
     const result = configSchema.parse({ version: '1.3.7' });
@@ -1241,6 +1386,25 @@ describe('configSchema fileListLimit', () => {
 
   it.each([0, -1, 1.5])('rejects invalid fileListLimit %p', (fileListLimit) => {
     expect(configSchema.safeParse({ version: '1.3.7', fileListLimit }).success).toBe(false);
+  });
+});
+
+describe('configSchema fileSearchMaxLength', () => {
+  it('defaults fileSearchMaxLength to 500 for existing configurations', () => {
+    const result = configSchema.parse({ version: '1.3.7' });
+    expect(result.fileSearchMaxLength).toBe(500);
+  });
+
+  it('accepts a positive integer override', () => {
+    const result = configSchema.safeParse({ version: '1.3.7', fileSearchMaxLength: 1000 });
+    expect(result.success).toBe(true);
+    if (result.success) {
+      expect(result.data.fileSearchMaxLength).toBe(1000);
+    }
+  });
+
+  it.each([0, -1, 1.5])('rejects invalid fileSearchMaxLength %p', (fileSearchMaxLength) => {
+    expect(configSchema.safeParse({ version: '1.3.7', fileSearchMaxLength }).success).toBe(false);
   });
 });
 
@@ -2062,6 +2226,61 @@ describe('configSchema langfuse', () => {
     });
 
     expect(result.success).toBe(false);
+  });
+
+  it('accepts Langfuse privacy controls', () => {
+    const result = configSchema.safeParse({
+      version: '1.3.7',
+      langfuse: {
+        privacy: {
+          mode: 'metricsOnly',
+          redactionText: '[CONTENT REDACTED]',
+        },
+      },
+    });
+
+    expect(result.success).toBe(true);
+  });
+
+  it('rejects unknown Langfuse privacy modes and blank redaction text', () => {
+    const unknownMode = configSchema.safeParse({
+      version: '1.3.7',
+      langfuse: {
+        privacy: { mode: 'redacted' },
+      },
+    });
+
+    const blankRedactionText = configSchema.safeParse({
+      version: '1.3.7',
+      langfuse: {
+        privacy: { mode: 'metricsOnly', redactionText: '' },
+      },
+    });
+
+    const whitespaceRedactionText = configSchema.safeParse({
+      version: '1.3.7',
+      langfuse: {
+        privacy: { mode: 'metricsOnly', redactionText: '   ' },
+      },
+    });
+
+    expect(unknownMode.success).toBe(false);
+    expect(blankRedactionText.success).toBe(false);
+    expect(whitespaceRedactionText.success).toBe(false);
+  });
+
+  it('trims Langfuse privacy redaction text before storing it', () => {
+    const result = configSchema.safeParse({
+      version: '1.3.7',
+      langfuse: {
+        privacy: { mode: 'metricsOnly', redactionText: ' [private] ' },
+      },
+    });
+
+    expect(result.success).toBe(true);
+    if (result.success) {
+      expect(result.data.langfuse?.privacy?.redactionText).toBe('[private]');
+    }
   });
 });
 

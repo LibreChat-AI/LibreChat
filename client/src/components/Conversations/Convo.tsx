@@ -1,6 +1,7 @@
 import React, { memo, useId, useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import { useDrag } from 'react-dnd';
 import { Link2 } from 'lucide-react';
+import { useAtomValue } from 'jotai';
 import { useRecoilValue } from 'recoil';
 import { useParams } from 'react-router-dom';
 import { Spinner, useToastContext, useMediaQuery } from '@librechat/client';
@@ -17,9 +18,11 @@ import {
   useUpdateConversationMutation,
 } from '~/data-provider';
 import { cn, logger, setDocumentTitle, isConversationUnseen, hasRealTitle } from '~/utils';
+import { useNavigateToConvo, useLocalize, useShiftKey, useProjectsAccess } from '~/hooks';
 import { isCodeConversation } from '~/components/Chat/PullRequest/code';
 import PullRequestRowMark from '~/components/Chat/PullRequest/RowMark';
-import { useNavigateToConvo, useLocalize, useShiftKey } from '~/hooks';
+import { useWorkspace } from '~/components/Workspace/presentation';
+import { leaveGuardAtom } from '~/components/Workspace/Page/guard';
 import ConversationEndpointIcon from './ConversationEndpointIcon';
 import useDrawerViewport from '~/hooks/Nav/useDrawerViewport';
 import { focusableInRow, resolveRowBeside } from './focus';
@@ -62,6 +65,8 @@ function Conversation({
   showProjectBadge = false,
 }: ConversationProps) {
   const params = useParams();
+  const workspace = useWorkspace();
+  const guard = useAtomValue(leaveGuardAtom);
   const localize = useLocalize();
   const { showToast } = useToastContext();
   const { navigateToConvo } = useNavigateToConvo();
@@ -88,7 +93,9 @@ function Conversation({
        told apart from an ordinary chat and keeps asking, as before. */
     (conversation.codeDecisionListed !== true || isCodeConversation(conversation)) &&
     !isGenerating;
-  const projectBadgeProjectId = showProjectBadge ? conversation.chatProjectId : undefined;
+  const { canUse: canUseProjects } = useProjectsAccess();
+  const projectBadgeProjectId =
+    showProjectBadge && canUseProjects ? conversation.chatProjectId : undefined;
   const isUnseen = isConversationUnseen(conversation);
   const { conversationId, title = '' } = conversation;
   const canRename =
@@ -291,11 +298,18 @@ function Conversation({
      * conversation-switch commit in the tap's task, stalling the drawer's
      * first frame — the exact delay the animated toggle exists to avoid. */
     toggleNav(() => {
-      setDocumentTitle(title);
-
-      navigateToConvo(conversation, {
-        currentConvoId,
-      });
+      const go = () => {
+        setDocumentTitle(title);
+        navigateToConvo(conversation, {
+          currentConvoId,
+        });
+      };
+      /* A page with unsaved edits, such as a schedule beside this list, asks before it is left. */
+      if (guard) {
+        guard(go);
+      } else {
+        go();
+      }
     });
   };
 
@@ -344,9 +358,47 @@ function Conversation({
     }
   }
 
+  /* A page tile holds its actions' width at rest and fades them in, so revealing them
+   * never moves the text beside them. */
+  if (workspace) {
+    const shiftWide = !isPopoverActive && isActiveConvo && isShiftHeld && !isGenerating;
+    if (shiftWide) {
+      actionWidthClassName = 'w-[3.75rem]';
+    } else {
+      actionWidthClassName = isSmallScreen ? 'w-9' : 'w-7';
+    }
+    if (!isGenerating && !isPopoverActive && !isActiveConvo && !isSmallScreen) {
+      actionVisibilityClassName =
+        'pointer-events-none opacity-0 group-focus-within:pointer-events-auto group-focus-within:opacity-100 group-hover:pointer-events-auto group-hover:opacity-100';
+    } else {
+      actionVisibilityClassName = 'pointer-events-auto opacity-100';
+    }
+  }
+
   const actionContent = !renaming ? (
     <ConvoActions {...convoOptionsProps} hasInteracted={hasInteracted} />
   ) : null;
+
+  const pullRequest = showPullRequest ? (
+    <PullRequestRowMark
+      conversationId={conversationId ?? ''}
+      labelId={pullRequestLabelId}
+      onDescribed={setPullRequestDescribed}
+      rowRef={containerRef}
+      selected={isActiveConvo || isPopoverActive}
+    />
+  ) : null;
+
+  const leading = (
+    <span
+      className={cn('flex shrink-0 items-center', !workspace && projectBadgeProjectId && 'ps-2')}
+    >
+      {projectBadgeProjectId && (
+        <ProjectBadge projectId={projectBadgeProjectId} labelId={projectLabelId} />
+      )}
+      {workspace && pullRequest}
+    </span>
+  );
 
   return (
     <div
@@ -354,9 +406,13 @@ function Conversation({
       data-conversation-id={conversationId}
       className={cn(
         'group focus-visible:ring-text-primary relative flex h-12 w-full items-center rounded-lg outline-hidden focus-visible:ring-2 focus-visible:outline-hidden focus-visible:ring-inset md:h-9',
-        isActiveConvo || isPopoverActive
-          ? 'bg-surface-nav-selected before:bg-text-primary before:absolute before:inset-s-0 before:top-1 before:bottom-1 before:w-0.5 before:rounded-full'
-          : 'hover:bg-surface-nav-hover',
+        workspace && 'border-border-light h-auto rounded-2xl border md:h-auto',
+        workspace &&
+          (isActiveConvo || isPopoverActive ? 'bg-surface-hover' : 'hover:bg-surface-hover'),
+        !workspace &&
+          (isActiveConvo || isPopoverActive
+            ? 'bg-surface-nav-selected before:bg-text-primary before:absolute before:inset-s-0 before:top-1 before:bottom-1 before:w-0.5 before:rounded-full'
+            : 'hover:bg-surface-nav-hover'),
       )}
       onPointerEnter={(event) => {
         if (event.pointerType === 'mouse') {
@@ -392,25 +448,7 @@ function Conversation({
       style={{ cursor: renaming ? 'default' : 'pointer' }}
       data-testid="convo-item"
     >
-      <span
-        className={cn(
-          'flex shrink-0 items-center',
-          (projectBadgeProjectId || (showPullRequest && pullRequestDescribed)) && 'ps-2',
-        )}
-      >
-        {projectBadgeProjectId && (
-          <ProjectBadge projectId={projectBadgeProjectId} labelId={projectLabelId} />
-        )}
-        {showPullRequest && (
-          <PullRequestRowMark
-            conversationId={conversationId ?? ''}
-            labelId={pullRequestLabelId}
-            onDescribed={setPullRequestDescribed}
-            rowRef={containerRef}
-            selected={isActiveConvo || isPopoverActive}
-          />
-        )}
-      </span>
+      {!workspace && leading}
       {renaming ? (
         <RenameForm
           titleInput={titleInput}
@@ -428,6 +466,17 @@ function Conversation({
           isUnseen={isUnseen}
           isGenerating={isGenerating}
           title={title}
+          meta={
+            workspace ? (
+              <time dateTime={conversation.updatedAt}>
+                {new Date(conversation.updatedAt).toLocaleDateString(undefined, {
+                  month: 'short',
+                  day: 'numeric',
+                })}
+              </time>
+            ) : undefined
+          }
+          tile={workspace}
           onRename={handleRename}
           isSmallScreen={isSmallScreen}
           localize={localize}
@@ -445,7 +494,14 @@ function Conversation({
               and menu. The ring is 2.125rem around the 1.25rem icon: offset by half the
               difference. Both are rem so the ring follows the icon box at any UI scale. */}
           {(showIcon || isGenerating || isUnseen) && (
-            <span className="relative flex size-5 shrink-0 items-center justify-center">
+            <span
+              className={cn(
+                'relative flex shrink-0 items-center justify-center',
+                workspace && showIcon
+                  ? 'bg-surface-tertiary text-text-secondary size-10 rounded-xl'
+                  : 'size-5',
+              )}
+            >
               {showIcon && (
                 <ConversationEndpointIcon
                   conversation={conversation}
@@ -458,7 +514,12 @@ function Conversation({
                   size={34}
                   strokeWidth={1.9}
                   bgOpacity={0.14}
-                  className="pointer-events-none absolute -inset-s-[0.4375rem] -top-[0.4375rem] size-[2.125rem]"
+                  className={cn(
+                    'pointer-events-none absolute size-[2.125rem]',
+                    workspace && showIcon
+                      ? 'inset-0 m-auto'
+                      : '-inset-s-[0.4375rem] -top-[0.4375rem]',
+                  )}
                 />
               )}
               {isUnseen && !isGenerating && (
@@ -468,9 +529,11 @@ function Conversation({
                   className={cn(
                     'bg-status-info pointer-events-none absolute size-2 rounded-full ring-2',
                     showIcon ? '-inset-e-0.5 -bottom-0.5' : 'inset-0 m-auto',
-                    isActiveConvo || isPopoverActive
-                      ? 'ring-surface-nav-selected'
-                      : 'ring-surface-sidebar group-hover:ring-surface-nav-hover',
+                    workspace && 'ring-surface-primary',
+                    !workspace &&
+                      (isActiveConvo || isPopoverActive
+                        ? 'ring-surface-nav-selected'
+                        : 'ring-surface-sidebar group-hover:ring-surface-nav-hover'),
                   )}
                 />
               )}
@@ -478,6 +541,7 @@ function Conversation({
           )}
         </ConvoLink>
       )}
+      {workspace && leading}
       {isSharedBadgeVisible && (
         <Link2 className="icon-sm text-text-secondary me-1 shrink-0" aria-hidden="true" />
       )}
@@ -492,6 +556,7 @@ function Conversation({
           }}
         />
       )}
+      {!workspace && <span className="flex shrink-0 items-center">{pullRequest}</span>}
       <div
         className={cn(
           'me-1 flex shrink-0 origin-left items-center justify-center rtl:origin-right',

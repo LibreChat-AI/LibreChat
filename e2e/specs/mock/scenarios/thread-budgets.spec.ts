@@ -37,8 +37,12 @@ const BUDGETS = {
   read: 30_050,
   /** Rows the thread adds in one frame as it mounts. */
   step: 32,
-  /** Listeners on `document` and `window` once every row has been read: 131. */
-  listeners: 138,
+  /**
+   * Listeners on `document` and `window` once every row has been read: 144. The icon motion
+   * controller delegates every icon's hover, focus and press through 11 of them, installed once
+   * for the page, so a row's icons add none.
+   */
+  listeners: 145,
   /** Component renders in one streamed frame of a reply: 59. */
   frame: 62,
   /** Of those, the renders outside every row: 31. */

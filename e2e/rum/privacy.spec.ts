@@ -144,6 +144,39 @@ for (const mode of ['proxy', 'direct'] as const) {
           credential: true,
         },
         {
+          // Binding an event connection: an OAuth authorization code and a signed install state.
+          path: '/api/agents/events/setup/connections',
+          method: 'POST',
+          requestBody: JSON.stringify({ installation: '4400', state: secret, code: secret }),
+          responseBody: JSON.stringify({ id: 'conn_1', account: { name: secret } }),
+          credential: true,
+        },
+        {
+          path: '/api/agents/events/setup/connections/install',
+          method: 'POST',
+          requestBody: undefined,
+          responseBody: JSON.stringify({
+            url: `https://github.com/apps/example/installations/new?state=${secret}`,
+            authorize: `https://github.com/login/oauth/authorize?state=${secret}`,
+          }),
+          credential: true,
+        },
+        {
+          // Adding a webhook source answers with its signing secret, the one time it is shown.
+          path: '/api/agents/events/setup/sources',
+          method: 'POST',
+          requestBody: JSON.stringify({ name: 'Billing alerts' }),
+          responseBody: JSON.stringify({ source: { id: 'conn_1' }, secret }),
+          credential: true,
+        },
+        {
+          path: '/api/agents/events/setup/sources/conn_1/rotate',
+          method: 'POST',
+          requestBody: undefined,
+          responseBody: JSON.stringify({ source: { id: 'conn_1' }, secret }),
+          credential: true,
+        },
+        {
           path: '/api/agents/chat',
           method: 'POST',
           requestBody: JSON.stringify({ text: 'normal-chat-request' }),
@@ -409,6 +442,51 @@ for (const mode of ['proxy', 'direct'] as const) {
       expect(body.includes('auth-screen-must-not-be-recorded')).toBe(false);
     }
   });
+
+  for (const base of ['', '/librechat']) {
+    test(`${mode}: an event connection callback keeps its code and state out of every export at ${base || '/'}`, async ({
+      page,
+    }) => {
+      const secret = `fake-authorization-code-${Date.now()}`;
+      const { traces, replays } = await fixture(page, secret, base);
+      // What a provider returns to: the code and the signed state ride in the query.
+      await page.goto(
+        `http://librechat.test${base}/events/connect/github?code=${secret}&installation_id=4400&setup_action=install&state=${secret}.${secret}.${secret}`,
+      );
+      await page.addScriptTag({ content: sdkBundle });
+      await page.evaluate(
+        ({ mode, base }) => {
+          window.RumPrivacyHarness.default.init({
+            apiKey: 'synthetic-test-key',
+            service: 'rum-privacy-test',
+            url:
+              mode === 'proxy' ? `http://librechat.test${base}/api/rum` : 'http://collector.test',
+            disableReplay: false,
+            advancedNetworkCapture: true,
+            consoleCapture: false,
+            maskAllInputs: true,
+            maskAllText: true,
+          });
+          window.RumPrivacyHarness.default.addAction('event-callback-privacy-marker');
+        },
+        { mode, base },
+      );
+      await expect
+        .poll(() => traces.some((body) => body.includes('event-callback-privacy-marker')), {
+          timeout: 20_000,
+        })
+        .toBe(true);
+      await expect.poll(() => replays.length, { timeout: 20_000 }).toBeGreaterThan(0);
+      expect(
+        [...traces, ...replays].some((body) =>
+          body.includes(`http://librechat.test${base}/events/connect/github`),
+        ),
+      ).toBe(true);
+      for (const body of [...traces, ...replays]) {
+        expect(body.includes(secret)).toBe(false);
+      }
+    });
+  }
 
   test(`${mode}: a fresh two-factor URL never starts the actual recorder`, async ({ page }) => {
     const secret = `fake-login-challenge-${Date.now()}`;

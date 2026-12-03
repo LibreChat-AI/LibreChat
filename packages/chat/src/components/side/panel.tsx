@@ -4,7 +4,7 @@ import { useAtom, useStore, useSetAtom } from 'jotai';
 import { cn, Button, Composer, useLocalize, useFocusTrap } from '@librechat/client';
 import type { KeyboardEvent as ReactKeyboardEvent, ReactElement, ReactNode } from 'react';
 import type { ComposerStopProps, ComposerKeyVerdict } from '@librechat/client';
-import type { TMessage } from 'librechat-data-provider';
+import type { Agents, TMessage } from 'librechat-data-provider';
 import type { FollowedGeneration, FollowedRunEnd } from '../../react/follow';
 import type { ChatContract } from '../../react/chat/contract';
 import type { DetachedRun, SubmittedTurn } from '../../core';
@@ -410,10 +410,10 @@ export default function SideChatPanel({
     [conversationId, store],
   );
   const noteIdle = useCallback(
-    (messages: TMessage[]) => {
+    (messages: TMessage[], terminal?: Agents.TerminalOutcome) => {
       const detached = store.get(detachedRunByConvoId(conversationId));
       if (detached != null) {
-        parkDetachedRunEnd(store, conversationId, detached, messages);
+        parkDetachedRunEnd(store, conversationId, detached, messages, terminal);
       }
     },
     [conversationId, store],

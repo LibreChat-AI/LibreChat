@@ -20,10 +20,6 @@ jest.mock('../InstructionsPromptFields', () => {
   };
 });
 
-jest.mock('../RestrictedInstructionsPrompt', () => () => (
-  <div data-testid="restricted-instructions-prompt" />
-));
-
 function InstructionsHarness({
   instructionsSource = 'inline',
   instructionsPrompt = null,
@@ -105,10 +101,9 @@ describe('Agent Instructions', () => {
     );
 
     expect(screen.getByTestId('instructions-prompt-fields')).toBeInTheDocument();
-    expect(screen.queryByTestId('restricted-instructions-prompt')).not.toBeInTheDocument();
   });
 
-  it('shows the Prompt picker alongside the restricted note, with the toggle enabled, for a restricted link', () => {
+  it('shows the Prompt fields, which hold the restricted note, with the toggle enabled, for a restricted link', () => {
     render(
       <InstructionsHarness
         instructionsSource="prompt"
@@ -116,7 +111,6 @@ describe('Agent Instructions', () => {
       />,
     );
 
-    expect(screen.getByTestId('restricted-instructions-prompt')).toBeInTheDocument();
     expect(screen.getByTestId('instructions-prompt-fields')).toBeInTheDocument();
     expect(
       screen.getByRole('radio', { name: 'com_agents_instructions_source_inline' }),
@@ -137,7 +131,6 @@ describe('Agent Instructions', () => {
     fireEvent.click(screen.getByRole('radio', { name: 'com_agents_instructions_source_inline' }));
 
     expect(screen.queryByTestId('instructions-prompt-fields')).not.toBeInTheDocument();
-    expect(screen.queryByTestId('restricted-instructions-prompt')).not.toBeInTheDocument();
     expect(screen.getByTestId('instructions-inline-panel')).not.toHaveClass('hidden');
   });
 

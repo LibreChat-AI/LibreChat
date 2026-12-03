@@ -65,6 +65,8 @@ export class AgentTriggerDeliveryDeferredError extends Error {
 export type AgentTriggerDeliveryStatus =
   | 'staging'
   | 'capability_staging'
+  /** A join-only delivery being published: staging, kept apart from older publishers. */
+  | 'joining'
   | 'batched'
   | 'pending'
   | 'capability_pending'

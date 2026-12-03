@@ -1,5 +1,6 @@
 import { defineConfig, devices } from '@playwright/test';
 import { execFileSync } from 'child_process';
+import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import { getLocalE2EEnv, getE2EBaseURL } from './setup/env';
@@ -47,6 +48,28 @@ const gitHostServerPath = path.resolve(rootPath, 'e2e/setup/fake-git-host-server
 const GIT_HOST_PORT = process.env.E2E_GIT_HOST_PORT || '8793';
 const gitHostKeyPath = path.resolve(rootPath, 'e2e/.generated/git-host.key');
 const gitHostCertPath = path.resolve(rootPath, 'e2e/.generated/git-host.crt');
+/**
+ * The GitHub App of the agent events scenarios, which the fake git host also plays. Events stay
+ * off in the lane's config: those scenarios turn them on for themselves and off again
+ * (`setRuntimeEvents` in `specs/mock/events.helpers.ts`), and the config they write may only
+ * name environment variables, so the app's throwaway credentials are in every run's
+ * environment. Each worker evaluates this file again and inherits the main process's values, so
+ * the key and the secrets are made once a run.
+ */
+const eventsAppEnv = {
+  E2E_EVENTS_APP_ID: '1',
+  E2E_EVENTS_APP_KEY:
+    process.env.E2E_EVENTS_APP_KEY ??
+    crypto
+      .generateKeyPairSync('rsa', { modulusLength: 2048 })
+      .privateKey.export({ type: 'pkcs8', format: 'pem' })
+      .toString(),
+  E2E_EVENTS_WEBHOOK_SECRET:
+    process.env.E2E_EVENTS_WEBHOOK_SECRET ?? crypto.randomBytes(32).toString('hex'),
+  E2E_EVENTS_CLIENT_ID: 'e2e-events-client',
+  E2E_EVENTS_CLIENT_SECRET:
+    process.env.E2E_EVENTS_CLIENT_SECRET ?? crypto.randomBytes(32).toString('hex'),
+};
 const fakeModelHookPath = path.resolve(rootPath, 'e2e/setup/fake-model.js');
 /** Model-fixture record mode: the run hook taps the REAL provider stream into a
  *  replayable fixture instead of overriding the model (e2e/setup/model-replay.js). */
@@ -227,7 +250,13 @@ const baseEnv = {
   FLUX_API_BASE_URL: `http://127.0.0.1:${FLUX_PORT}`,
   /** Enables the native Google provider for agents. The run hook replaces the model, so the
    *  key never reaches Google; it only lets attachments take the Google encoding path. */
-  GOOGLE_KEY: 'e2e-mock-google-key',
+  ...(process.env.E2E_GOOGLE_VERTEX === 'true'
+    ? {
+        GOOGLE_SERVICE_KEY_FILE: JSON.stringify({ project_id: 'e2e-neon' }),
+        GOOGLE_LOC: 'eu',
+        GOOGLE_KEY: '',
+      }
+    : { GOOGLE_KEY: 'e2e-mock-google-key' }),
   ...(process.env.E2E_CODE_BRIDGE_ADMIN_TOKEN
     ? { E2E_CODE_BRIDGE_ADMIN_TOKEN: process.env.E2E_CODE_BRIDGE_ADMIN_TOKEN }
     : {}),
@@ -241,6 +270,7 @@ const baseEnv = {
   /** Resolved into the `e2e-memory` MCP server's env reference. */
   E2E_MCP_DEPLOYMENT: 'e2e-deployment',
   NODE_EXTRA_CA_CERTS: gitHostCertPath,
+  ...eventsAppEnv,
   ...vanillaOverrides,
 };
 
@@ -391,6 +421,16 @@ function writeRuntimeMockConfig() {
     .replace('# __E2E_MCP_APPS_SETTING__', mcpAppsConfig.setting)
     .replace('# __E2E_MCP_APPS_ALLOWED_DOMAIN__', mcpAppsConfig.allowedDomain)
     .replace('# __E2E_MCP_APPS_SERVER__', mcpAppsConfig.server)
+    .replace(
+      '# __E2E_MCP_ALLOWED_ADDRESSES__',
+      [
+        ...(enableDynamicMcp ? ['127.0.0.1:8766'] : []),
+        ...(enableMcpApps ? [`127.0.0.1:${MCP_APP_PORT}`] : []),
+        ...(process.env.E2E_MCP_CONNECTION_STATUS === 'true' ? ['127.0.0.1:28769'] : []),
+      ]
+        .map((address) => `- ${address}`)
+        .join('\n    '),
+    )
     .replace('# __E2E_MCP_APP_RATE_LIMITS__', mcpAppsRateLimits);
   const codeBridgeURL = process.env.E2E_CODE_BRIDGE_URL;
   const codeBridgePairing = process.env.E2E_CODE_BRIDGE_ADMIN_TOKEN

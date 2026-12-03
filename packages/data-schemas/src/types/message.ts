@@ -31,10 +31,7 @@ export type SubagentTriggerProjection = {
 
 type MessageTriggerEvent = { type: string; occurredAt: Date };
 
-/** What an outside event was about. See `tTriggerDetailSchema` for each field. */
-export type MessageTriggerDetail = {
-  repo: string;
-  number: number;
+type MessageTriggerFields = {
   actor: string;
   bot?: boolean;
   url?: string;
@@ -46,12 +43,25 @@ export type MessageTriggerDetail = {
   labels?: string[];
 };
 
+/** What an outside event was about. See `tTriggerDetailSchema` for each field. */
+export type MessageTriggerDetail = MessageTriggerFields & {
+  repo?: string;
+  number?: number;
+  kind?: 'issue';
+  item?: string;
+  more?: Array<MessageTriggerEvent & MessageTriggerFields>;
+};
+
+/** What a sender posted, for an event about no item. See `tTriggerNoticeSchema`. */
+export type MessageTriggerNotice = { kind?: string; text?: string; bytes?: number };
+
 /** What started a turn no person sent. See `tMessageTriggerSchema` for the form a client reads. */
 export type MessageTrigger = {
   event: MessageTriggerEvent;
   subject?: { kind: string; id: string };
   origin?: { event: MessageTriggerEvent };
   detail?: MessageTriggerDetail;
+  notice?: MessageTriggerNotice;
 };
 
 /** Server-private durable receipt for one parent-to-child control invocation. */
@@ -87,6 +97,8 @@ export interface IMessage extends Document {
   sender?: string;
   text?: string;
   summary?: string;
+  /** Owner-history projection only. */
+  hasCheckpointSummary?: boolean;
   /** Authenticated ciphertext, available only through the owner-view read. */
   privateText?: string;
   privacyRevision?: string;
@@ -95,11 +107,18 @@ export interface IMessage extends Document {
   /** True when the complete stored row came from outside the model. */
   isUserSubmitted?: boolean;
   /** JSON pointers to caller-authored fields in an otherwise mixed model response. */
+  artifactRevisions?: Record<string, number>;
   userSubmittedPaths?: string[];
   /** Exact HITL message fields stored at caller-authored paths in a mixed response. */
   userSubmittedMessageFieldPaths?: UserSubmittedMessageFieldPath[];
   isTemporary?: boolean;
   unfinished?: boolean;
+  playgroundEdge?: string;
+  playgroundSequence?: number;
+  playgroundTurn?: string;
+  playgroundOrigin?: boolean;
+  checkpointReservation?: { token: string; scope: string; until: Date };
+  snapshotOwner?: { streamId: string; createdAt: number; version: number };
   error?: boolean;
   finish_reason?: string;
   feedback?: {

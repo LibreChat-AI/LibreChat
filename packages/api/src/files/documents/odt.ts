@@ -7,13 +7,6 @@ import { MAX_COLSPAN, MAX_DEPTH, createTable, addRow, count, toCsv, width } from
  */
 const MAX_COPIED = 1_000_000;
 
-/**
- * Table structure tags; LibreOffice writes a table inside a shape's text box under `loext:`.
- * Comments, CDATA sections and processing instructions are matched only so that a tag written
- * inside one is left as text.
- */
-const TAG =
-  /<!--[\s\S]*?-->|<!\[CDATA\[[\s\S]*?\]\]>|<\?[\s\S]*?\?>|<(\/?)(?:table|loext):([\w-]+)([^>]*?)(\/?)>/g;
 const REPEATED = /table:number-columns-repeated=["'](\d+)/;
 
 /** The text of the document body, or of one table cell, read so far. */
@@ -40,24 +33,34 @@ const scope = (depth: number, attributes = '', covered = false): Scope => ({
   covered,
 });
 
-/**
- * Ends paragraphs, headings and line breaks with a newline, turns tab and spacing elements into a
- * tab and a space, strips every other tag but keeps its text, and decodes the five standard XML
- * entities.
- */
-const inline = (xml: string): string =>
-  xml
-    .replace(/<\/text:p>/g, '\n')
-    .replace(/<\/text:h>/g, '\n')
-    .replace(/<text:line-break\/>/g, '\n')
-    .replace(/<text:tab\/>/g, '\t')
-    .replace(/<text:s[^>]*\/>/g, ' ')
-    .replace(/<[^>]+>/g, '')
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
-    .replace(/&amp;/g, '&')
-    .replace(/&quot;/g, '"')
-    .replace(/&apos;/g, "'");
+const entities: Record<string, string> = {
+  '&lt;': '<',
+  '&gt;': '>',
+  '&amp;': '&',
+  '&quot;': '"',
+  '&apos;': "'",
+};
+
+/** Find the tag end without mistaking a quoted > for the end of the tag. */
+function tagEnd(xml: string, start: number): number {
+  let quote = '';
+  for (let i = start; i < xml.length; i++) {
+    const c = xml[i];
+    if (c === '<') {
+      return -1;
+    }
+    if (quote !== '') {
+      if (c === quote) {
+        quote = '';
+      }
+    } else if (c === '"' || c === "'") {
+      quote = c;
+    } else if (c === '>') {
+      return i;
+    }
+  }
+  return -1;
+}
 
 /** Collapses spaces and tabs, drops them at line ends and keeps at most one blank line. */
 const normalize = (text: string): string =>
@@ -81,11 +84,6 @@ const normalize = (text: string): string =>
  * repeated is read once, as LibreOffice Writer reads it.
  */
 export function contentToText(xml: string): string {
-  const body = xml.match(/<office:body[^>]*>([\s\S]*?)<\/office:body>/)?.[1];
-  if (body == null) {
-    return '';
-  }
-
   const root = scope(0);
   const scopes: Scope[] = [root];
   const tables: Array<Table<Scope>> = [];
@@ -97,11 +95,11 @@ export function contentToText(xml: string): string {
   const inCell = (): boolean =>
     scopes.length > 1 && scopes[scopes.length - 1].depth === tables.length;
 
-  const append = (xml: string): void => {
+  const append = (text: string): void => {
     const current = scopes[scopes.length - 1];
     // Between a table's rows and cells there is only layout whitespace or a title, not content.
-    if (xml !== '' && current.depth === tables.length) {
-      current.text += inline(xml);
+    if (text !== '' && current.depth === tables.length) {
+      current.text += text;
     }
   };
 
@@ -190,26 +188,93 @@ export function contentToText(xml: string): string {
     }
   };
 
-  let last = 0;
-  for (const match of body.matchAll(TAG)) {
-    const [tag, closing, name, attributes, empty] = match;
-    if (name === undefined) {
+  let body = false;
+  let cursor = 0;
+  while (cursor < xml.length) {
+    const start = xml.indexOf('<', cursor);
+    if (start === -1) {
+      break;
+    }
+    if (body && cursor < start) {
+      append(
+        xml
+          .slice(cursor, start)
+          .replace(/&(?:lt|gt|amp|quot|apos);/g, (entity) => entities[entity]),
+      );
+    }
+
+    // Opaque constructs have one forward search each. An unclosed construct ends
+    // extraction, so its contents never get scanned again as markup.
+    let end = '';
+    let content = start;
+    if (xml.startsWith('<!--', start)) {
+      end = '-->';
+      content += 4;
+    } else if (xml.startsWith('<![CDATA[', start)) {
+      end = ']]>';
+      content += 9;
+    } else if (xml.startsWith('<?', start)) {
+      end = '?>';
+      content += 2;
+    }
+    if (end !== '') {
+      const stop = xml.indexOf(end, content);
+      if (stop === -1) {
+        return '';
+      }
+      if (body && end === ']]>') {
+        append(xml.slice(content, stop));
+      }
+      cursor = stop + end.length;
       continue;
     }
-    append(body.slice(last, match.index));
-    last = match.index + tag.length;
-    if (closing) {
-      close(name);
-    } else {
-      open(name, attributes);
-      if (empty) {
-        close(name);
+
+    const stop = tagEnd(xml, start + 1);
+    if (stop === -1) {
+      return '';
+    }
+    cursor = stop + 1;
+    const closing = xml[start + 1] === '/';
+    const empty = xml[stop - 1] === '/';
+    const first = start + (closing ? 2 : 1);
+    let last = first;
+    while (last < stop && xml[last] !== '/' && xml.charCodeAt(last) > 32) {
+      last++;
+    }
+    const name = xml.slice(first, last);
+    if (name === 'office:body') {
+      if (body && closing) {
+        while (tables.length > 0) {
+          endTable();
+        }
+        return normalize(root.text);
       }
+      if (!closing && !empty) {
+        body = true;
+      }
+      continue;
+    }
+    if (!body) {
+      continue;
+    }
+    if (name.startsWith('table:') || name.startsWith('loext:')) {
+      const local = name.slice(6);
+      if (closing) {
+        close(local);
+      } else {
+        open(local, last < stop ? xml.slice(last, stop) : '');
+        if (empty) {
+          close(local);
+        }
+      }
+    } else if (
+      (closing && (name === 'text:p' || name === 'text:h')) ||
+      (empty && name === 'text:line-break')
+    ) {
+      append('\n');
+    } else if (empty && (name === 'text:tab' || name === 'text:s')) {
+      append(name === 'text:tab' ? '\t' : ' ');
     }
   }
-  append(body.slice(last));
-  while (tables.length > 0) {
-    endTable();
-  }
-  return normalize(root.text);
+  return '';
 }

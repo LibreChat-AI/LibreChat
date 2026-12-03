@@ -720,7 +720,7 @@ describe('persistent Project context', () => {
   it('reuses one canonical reference across Projects and conversations without copying or deleting it', async () => {
     const first = await methods.createChatProject(owner, { name: 'First' });
     const second = await methods.createChatProject(owner, { name: 'Second' });
-    const deadline = new Date(Date.now() + 86_400_000);
+    const deadline = new Date(Date.now() + 3 * 86_400_000);
     const original = await createReference('shared-reference', {
       expiresAt: new Date(Date.now() + 3_600_000),
       expiredAt: deadline,
@@ -742,7 +742,12 @@ describe('persistent Project context', () => {
     const canonical = await File.findOne({ file_id: original.file_id }).lean();
     expect(canonical?._id.toString()).toBe(original._id.toString());
     expect(canonical?.filepath).toBe(original.filepath);
-    expect(canonical?.expiredAt).toEqual(deadline);
+    // The Project keeps the reference for as long as it lives, so the deadline waits in the mark.
+    expect(canonical?.expiredAt ?? null).toBeNull();
+    expect(
+      (await File.findOne({ file_id: original.file_id }).select('+retentionHold').lean())
+        ?.retentionHold,
+    ).toEqual(deadline);
     expect(canonical).not.toHaveProperty('temp_file_id');
     expect(canonical).not.toHaveProperty('expiresAt');
     expect(await File.countDocuments({})).toBe(1);
@@ -1002,5 +1007,245 @@ describe('persistent Project context', () => {
     expect(loserFile?.expiredAt).toEqual(
       loser === 'last-a' ? firstRetentionExpiry : secondRetentionExpiry,
     );
+  });
+});
+
+describe('projects.maxProjectsPerUser', () => {
+  const user = 'capped-user';
+
+  /* Without automatic indexing (MONGO_AUTO_INDEX=false) the slot index does not exist until a
+   * capped create builds it, so the cap must still hold from the first create on. */
+  beforeAll(async () => {
+    await ChatProject.collection.dropIndex('user_1_tenantId_1_slot_1').catch(() => undefined);
+  });
+
+  it('refuses the project past the cap and keeps the ones under it', async () => {
+    const limits = { maxProjectsPerUser: 2 };
+    await methods.createChatProject(user, { name: 'One' }, limits);
+    await methods.createChatProject(user, { name: 'Two' }, limits);
+
+    await expect(methods.createChatProject(user, { name: 'Three' }, limits)).rejects.toThrow(
+      'Project limit reached',
+    );
+    expect(await ChatProject.countDocuments({ user })).toBe(2);
+  });
+
+  it('lets concurrent creates fill the cap and no further', async () => {
+    const limits = { maxProjectsPerUser: 3 };
+    const results = await Promise.allSettled(
+      Array.from({ length: 8 }, (_, index) =>
+        methods.createChatProject(user, { name: `Racer ${index}` }, limits),
+      ),
+    );
+
+    expect(results.filter((result) => result.status === 'fulfilled')).toHaveLength(3);
+    const refused = results.filter(
+      (result): result is PromiseRejectedResult => result.status === 'rejected',
+    );
+    expect(refused).toHaveLength(5);
+    for (const result of refused) {
+      expect((result.reason as Error).message).toBe('Project limit reached');
+    }
+    expect(await ChatProject.countDocuments({ user })).toBe(3);
+  });
+
+  it('counts projects created before the cap was set', async () => {
+    await methods.createChatProject(user, { name: 'Legacy A' });
+    await methods.createChatProject(user, { name: 'Legacy B' });
+
+    await expect(
+      methods.createChatProject(user, { name: 'New' }, { maxProjectsPerUser: 2 }),
+    ).rejects.toThrow('Project limit reached');
+    const created = await methods.createChatProject(
+      user,
+      { name: 'Under a higher cap' },
+      { maxProjectsPerUser: 3 },
+    );
+    expect(created.slot).toBe(0);
+  });
+
+  it('frees a place when a project is deleted', async () => {
+    const limits = { maxProjectsPerUser: 1 };
+    const first = await methods.createChatProject(user, { name: 'Only' }, limits);
+    await methods.deleteChatProject(user, first._id!.toString());
+
+    const second = await methods.createChatProject(user, { name: 'Replacement' }, limits);
+    expect(second.name).toBe('Replacement');
+  });
+
+  it('gives the same user id its own places in each tenant', async () => {
+    const limits = { maxProjectsPerUser: 1 };
+    const inTenant = (tenantId: string, name: string) =>
+      tenantStorage.run({ tenantId }, () => methods.createChatProject(user, { name }, limits));
+
+    await inTenant('tenant-a', 'A');
+    const other = await inTenant('tenant-b', 'B');
+    expect(other.slot).toBe(0);
+    await expect(inTenant('tenant-a', 'A2')).rejects.toThrow('Project limit reached');
+  });
+
+  it('caps each user separately and leaves uncapped creates as they were', async () => {
+    const limits = { maxProjectsPerUser: 1 };
+    await methods.createChatProject(user, { name: 'Mine' }, limits);
+    await methods.createChatProject('another-user', { name: 'Theirs' }, limits);
+
+    const uncapped = await methods.createChatProject(user, { name: 'No cap' });
+    expect(uncapped.slot).toBeUndefined();
+  });
+});
+
+describe('turned-off project fields', () => {
+  it('refuses instructions and drops the description when their limit is 0', async () => {
+    const limits = { maxInstructionsLength: 0, maxDescriptionLength: 0 };
+    await expect(
+      methods.createChatProject('user-1', { name: 'P', instructions: 'Be terse.' }, limits),
+    ).rejects.toThrow('Invalid project instructions');
+
+    const project = await methods.createChatProject(
+      'user-1',
+      { name: 'P', description: 'Hidden', instructions: '' },
+      limits,
+    );
+    expect(project.description).toBe('');
+    expect(project.instructions).toBe('');
+  });
+});
+
+describe('projects.files', () => {
+  const owner = new mongoose.Types.ObjectId().toString();
+  const MB = 1024 * 1024;
+
+  async function reference(fileId: string, overrides: Partial<IMongoFile> = {}) {
+    return File.create({
+      user: owner,
+      file_id: fileId,
+      filename: `${fileId}.pdf`,
+      filepath: `/uploads/${fileId}.pdf`,
+      type: 'application/pdf',
+      bytes: MB,
+      embedded: true,
+      context: FileContext.message_attachment,
+      ...overrides,
+    });
+  }
+
+  async function newProject() {
+    const project = await methods.createChatProject(owner, { name: 'Files' });
+    return project._id!.toString();
+  }
+
+  it.each([
+    ['files.enabled: false', { files: { enabled: false } }],
+    ['maxFiles: 0', { maxFiles: 0 }],
+  ])('refuses every attach with %s', async (_label, limits) => {
+    const projectId = await newProject();
+    await reference('off-a');
+
+    await expect(methods.addChatProjectFile(owner, projectId, 'off-a', limits)).rejects.toThrow(
+      'Project files are turned off',
+    );
+    expect((await methods.getChatProject(owner, projectId))?.file_ids).toEqual([]);
+  });
+
+  it('refuses a file over fileSizeLimit and attaches one under it', async () => {
+    const projectId = await newProject();
+    await reference('big', { bytes: 3 * MB });
+    await reference('small', { bytes: MB });
+    const limits = { files: { fileSizeLimit: 2 } };
+
+    await expect(methods.addChatProjectFile(owner, projectId, 'big', limits)).rejects.toThrow(
+      'Project file too large',
+    );
+    const attached = await methods.addChatProjectFile(owner, projectId, 'small', limits);
+    expect(attached?.file_ids).toEqual(['small']);
+  });
+
+  it('refuses a type outside supportedMimeTypes', async () => {
+    const projectId = await newProject();
+    await reference('sheet', { type: 'application/vnd.ms-excel' });
+    await reference('doc', { type: 'application/pdf' });
+    const limits = { files: { supportedMimeTypes: ['^application/pdf$', '^text/.*$'] } };
+
+    await expect(methods.addChatProjectFile(owner, projectId, 'sheet', limits)).rejects.toThrow(
+      'Project file type not allowed',
+    );
+    expect((await methods.addChatProjectFile(owner, projectId, 'doc', limits))?.file_ids).toEqual([
+      'doc',
+    ]);
+  });
+
+  it('refuses a file that would take the project past totalSizeLimit', async () => {
+    const projectId = await newProject();
+    await reference('one', { bytes: 2 * MB });
+    await reference('two', { bytes: 2 * MB });
+    const limits = { files: { totalSizeLimit: 3 } };
+
+    await methods.addChatProjectFile(owner, projectId, 'one', limits);
+    await expect(methods.addChatProjectFile(owner, projectId, 'two', limits)).rejects.toThrow(
+      'Project storage limit reached',
+    );
+    await methods.removeChatProjectFile(owner, projectId, 'one');
+    expect((await methods.addChatProjectFile(owner, projectId, 'two', limits))?.file_ids).toEqual([
+      'two',
+    ]);
+  });
+
+  it('keeps concurrent attaches within totalSizeLimit', async () => {
+    const projectId = await newProject();
+    const ids = Array.from({ length: 6 }, (_, index) => `race-${index}`);
+    await Promise.all(ids.map((id) => reference(id, { bytes: MB })));
+    const limits = { files: { totalSizeLimit: 3 } };
+
+    await Promise.allSettled(
+      ids.map((id) => methods.addChatProjectFile(owner, projectId, id, limits)),
+    );
+
+    const project = await methods.getChatProject(owner, projectId);
+    expect(project?.file_ids?.length).toBeLessThanOrEqual(3);
+    expect(project?.file_ids?.length).toBeGreaterThan(0);
+  });
+
+  it('rechecks storage when an already attached file is replaced while its attach is in flight', async () => {
+    const projectId = await newProject();
+    await reference('old', { bytes: 2 * MB });
+    await reference('new', { bytes: 2 * MB });
+    const limits = { files: { totalSizeLimit: 3 } };
+    await methods.addChatProjectFile(owner, projectId, 'old', limits);
+
+    /* The re-attach of `old` reads the project, then `old` is swapped for `new` before its write. */
+    const findOneAndUpdate = ChatProject.findOneAndUpdate.bind(ChatProject);
+    let swapped = false;
+    const spy = jest.spyOn(ChatProject, 'findOneAndUpdate').mockImplementation(((
+      filter: Record<string, unknown>,
+      update: Record<string, unknown>,
+      options: Record<string, unknown>,
+    ) => {
+      const query = findOneAndUpdate(filter, update, options);
+      if (!swapped && JSON.stringify(update).includes('"old"')) {
+        swapped = true;
+        const exec = query.exec.bind(query);
+        jest.spyOn(query, 'exec').mockImplementation(async () => {
+          spy.mockRestore();
+          await methods.removeChatProjectFile(owner, projectId, 'old');
+          await methods.addChatProjectFile(owner, projectId, 'new', limits);
+          return exec();
+        });
+      }
+      return query;
+    }) as never);
+
+    await expect(methods.addChatProjectFile(owner, projectId, 'old', limits)).rejects.toThrow(
+      'Project storage limit reached',
+    );
+    spy.mockRestore();
+    expect((await methods.getChatProject(owner, projectId))?.file_ids).toEqual(['new']);
+  });
+
+  it('leaves attaches unchanged when projects.files is unset', async () => {
+    const projectId = await newProject();
+    await reference('plain', { bytes: 600 * MB, type: 'application/octet-stream' });
+    expect((await methods.addChatProjectFile(owner, projectId, 'plain'))?.file_ids).toEqual([
+      'plain',
+    ]);
   });
 });

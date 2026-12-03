@@ -26,6 +26,7 @@ import type { Types } from 'mongoose';
 import type { CustomConfigLoadMode, ConfigLoadFailure, ConfigLoadResult } from './loader';
 import type { EnvReferencePolicy } from './allowlist';
 import type { SecretRebinding } from './rebinding';
+import type { ServerRequest } from '~/types/http';
 import { resolveOverrideLayers, mergeOverrideLayersWithSource } from './overrides';
 import { createEnvReferencePolicy, parseEnvAllowlist } from './allowlist';
 import { resolveRuntimeConfigSecrets } from '~/admin/secrets';
@@ -504,7 +505,7 @@ export interface AppConfigServiceDeps {
   /** Get a cache store by key. */
   getCache: (key: string) => CacheStore;
   /** The CacheKeys constants from librechat-data-provider. */
-  cacheKeys: { APP_CONFIG: string };
+  cacheKeys: { APP_CONFIG: string; AGENT_AUTHOR_ORDER?: string };
   /** Fetch applicable DB config overrides for a set of principals. */
   getApplicableConfigs: (principals?: AppConfigPrincipal[]) => Promise<ConfigOverrideLayer[]>;
   /** Resolve full principal list (user + role + groups) from userId/role. */
@@ -702,7 +703,14 @@ function createRebindingWarner(): (rebinding: SecretRebinding) => void {
 
 // ── Service factory ──────────────────────────────────────────────────
 
+type AttachAuditPolicy = (
+  req: Pick<ServerRequest, 'auditFailClosed'>,
+  res: unknown,
+  next: () => void,
+) => void;
+
 export function createAppConfigService(deps: AppConfigServiceDeps): {
+  attachAuditPolicy: AttachAuditPolicy;
   getAppConfig: (options?: GetAppConfigOptions) => Promise<AppConfig>;
   /** One set of override documents merged as `getAppConfig` merges them, layer by layer. */
   resolveConfigLayers: (options: ResolveConfigLayersOptions) => Promise<ResolvedConfigLayers>;
@@ -902,6 +910,11 @@ export function createAppConfigService(deps: AppConfigServiceDeps): {
       return baseConfig;
     }
     cache.opts?.store?.configure?.(baseConfig.config?.configCache);
+    if (cacheKeys.AGENT_AUTHOR_ORDER != null) {
+      getCache(cacheKeys.AGENT_AUTHOR_ORDER).opts?.store?.configure?.(
+        baseConfig.config?.authorOrderCache,
+      );
+    }
     if ((await cache.set(BASE_CONFIG_KEY, baseConfig)) === false) {
       throw new Error('Base cache refused configuration publication.');
     }
@@ -1306,7 +1319,14 @@ export function createAppConfigService(deps: AppConfigServiceDeps): {
     );
   }
 
+  /** Capture the deployment policy for this request without loading principal overrides. */
+  const attachAuditPolicy: AttachAuditPolicy = (req, _res, next) => {
+    req.auditFailClosed = lastGoodBaseConfig?.config?.audit?.failClosed;
+    next();
+  };
+
   return {
+    attachAuditPolicy,
     getAppConfig,
     resolveConfigLayers,
     clearAppConfigCache,

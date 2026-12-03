@@ -1045,9 +1045,28 @@ describe('Queue', () => {
       renderQueue([queued({ server: { id: 'server-q1', status: 'indeterminate' } })]);
 
       expect(screen.getByText('Awaiting reconciliation')).toBeInTheDocument();
+      expect(screen.getByText('Awaiting reconciliation')).toHaveAttribute(
+        'title',
+        expect.stringContaining('could not yet confirm whether this message reached the agent'),
+      );
       expect(screen.getByRole('button', { name: 'Send now' })).toBeDisabled();
       expect(screen.getByLabelText('Edit message')).toBeDisabled();
       expect(screen.getByLabelText('Remove message')).toBeDisabled();
+    });
+
+    it('lets the owner remove an admission the server gave up confirming', () => {
+      renderQueue([
+        queued({
+          server: { id: 'server-q1', status: 'rejected', errorCode: 'ADMISSION_UNCONFIRMED' },
+        }),
+      ]);
+
+      expect(screen.getByText('Delivery unconfirmed')).toHaveAttribute(
+        'title',
+        expect.stringContaining('Check the conversation before sending it again'),
+      );
+      expect(screen.queryByText('Awaiting reconciliation')).not.toBeInTheDocument();
+      expect(screen.getByLabelText('Remove message')).toBeEnabled();
     });
 
     it('dismisses an expired uncertain row without discarding or restoring it', () => {

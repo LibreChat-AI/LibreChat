@@ -19,6 +19,7 @@ export interface ScheduleLimits {
     maxLifetimeHours: number;
     /** From then on a never-authorized schedule can no longer use MCP tools. */
     requireAfterMs?: number;
+    declaredServers?: readonly string[];
   };
   maxPerUser: number;
   minIntervalMinutes: number;
@@ -37,7 +38,12 @@ export interface ScheduleLimits {
    *  stores, at write time and at fire time alike — the pin is a policy about where
    *  scheduled runs land, and a stored id from before the pin must not outrank it. */
   projectId?: string;
+  /** Run history pages in Automations: runs per page by default, and the most one may hold. */
+  history?: { pageSize: number; maxPageSize: number };
 }
+
+/** Run history pages when the deployment does not set them. */
+export const DEFAULT_RUN_HISTORY_PAGE = { pageSize: 20, maxPageSize: 50 } as const;
 
 export const DEFAULT_SCHEDULE_LIMITS: ScheduleLimits = {
   enabled: true,

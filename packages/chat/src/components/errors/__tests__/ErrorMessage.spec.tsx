@@ -205,6 +205,34 @@ describe('error text', () => {
     expect(screen.queryByText(/not found/i)).not.toBeInTheDocument();
   });
 
+  it.each([
+    [
+      'at its start',
+      /* What the chat route stores for a start the subscription's host refused. */
+      text({
+        status: 403,
+        code: ErrorTypes.SUBSCRIPTION_RUN_REFUSED,
+        error: 'subscription_run_refused: binding_mismatch',
+      }),
+    ],
+    [
+      'when its owner answered an approval',
+      /* What the resume route publishes for a resume the subscription's host refused. */
+      text({ type: ErrorTypes.SUBSCRIPTION_RUN_REFUSED }),
+    ],
+  ])('says in words that a subscription run was refused %s', (_case, failure) => {
+    draw(
+      <ErrorText text={failure} message={{ endpoint: EModelEndpoint.agents, model: 'agent_1' }} />,
+    );
+
+    expect(screen.getByText(/^This run was not carried out\./)).toBeInTheDocument();
+    expect(screen.getByText(/Events section/)).toBeInTheDocument();
+    // Never a code: not the run record's, not the route's, and no MCP status to sign in for.
+    expect(screen.queryByText(/subscription_run_refused|binding_mismatch|mcp_/)).toBeNull();
+    expect(screen.queryByText(/model provider could not complete/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/did not report a reason/)).not.toBeInTheDocument();
+  });
+
   it('treats a payload typed with an inherited name as unexplained, not as a card', () => {
     draw(<ErrorText text={text({ type: 'constructor' })} />);
 

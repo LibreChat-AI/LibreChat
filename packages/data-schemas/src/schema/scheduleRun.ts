@@ -76,6 +76,7 @@ const scheduleRunSchema: Schema<IScheduleRunDocument> = new Schema(
         'skipped_overlap',
         'skipped_balance',
         'skipped_cap',
+        'refused',
       ],
       required: true,
     },
@@ -171,6 +172,23 @@ const scheduleRunSchema: Schema<IScheduleRunDocument> = new Schema(
     counted: {
       type: Boolean,
     },
+    /** A person asked the item an event subscription's run answers to stop, while it ran. */
+    stopRequested: { type: Boolean },
+    stopRequestedAt: { type: Date },
+    /** Where an event subscription's run posts its answer back, and how that went. */
+    reply: {
+      type: new Schema(
+        {
+          item: { type: String, required: true, maxlength: 256 },
+          thread: { type: String, maxlength: 64 },
+          state: { type: String, enum: ['sending', 'sent', 'failed'] },
+          code: { type: String, maxlength: 64 },
+          at: { type: Date },
+        },
+        { _id: false },
+      ),
+      default: undefined,
+    },
     /** The schedule's configRevision at claim time. Fences terminal bookkeeping and
      *  auto-disable from owner edits/re-enables that landed after this run started. */
     configRevision: {
@@ -183,13 +201,15 @@ const scheduleRunSchema: Schema<IScheduleRunDocument> = new Schema(
   },
 );
 
-// LEGACY, dropped in the release after this one. Covers every row, so a row with no
-// `scheduleId` would be held to it as a null: a subscription's row is not written while it
-// exists (see `triggerRun.ts`). `occurrence` below is its schedule-only successor.
-scheduleRunSchema.index({ scheduleId: 1, scheduledFor: 1 }, { unique: true });
-// One row per occurrence, on schedule rows only. The key pattern differs from the legacy
-// index's so the two can coexist on MongoDB before 5.0, which refuses two indexes on one
-// key pattern; an equality on both fields is unique in either order, so the rule is the same.
+// One row per occurrence, on schedule rows only: a row with no `scheduleId`, as a
+// subscription's is, is not in it. Earlier releases held the rule on every row with
+// {scheduleId, scheduledFor}, which the first subscription write drops; the key order here
+// differs so the two coexist on MongoDB before 5.0, which refuses two indexes on one key pattern.
+// The runs answering one item, such as a Linear agent session a person asked to stop.
+scheduleRunSchema.index(
+  { 'reply.item': 1, status: 1 },
+  { name: 'reply_item', partialFilterExpression: { 'reply.item': { $exists: true } } },
+);
 scheduleRunSchema.index(
   { scheduledFor: 1, scheduleId: 1 },
   { name: 'occurrence', unique: true, partialFilterExpression: { scheduleId: { $exists: true } } },
@@ -207,14 +227,9 @@ scheduleRunSchema.index({ settledAt: 1 }, { expireAfterSeconds: SCHEDULE_RUN_TTL
 // At most ONE active (`started`) run per schedule, enforced by the DB rather than a
 // read-then-write check: a second occurrence inserting while one is already active
 // fails with a duplicate-key error instead of racing.
-// LEGACY, dropped in the release after this one, for the same reason as the legacy
-// occurrence index: a row with no `scheduleId` would be held to it as a null.
-scheduleRunSchema.index(
-  { scheduleId: 1 },
-  { unique: true, partialFilterExpression: { status: 'started' } },
-);
-// Its schedule-only successor. Every row it holds is `started`, so `status` is one value
-// across it and {scheduleId, status} is unique exactly when `scheduleId` is.
+// On schedule rows only. Every row it holds is `started`, so `status` is one value across
+// it and {scheduleId, status} is unique exactly when `scheduleId` is. Earlier releases held
+// the rule on {scheduleId} for every started row, which the first subscription write drops.
 scheduleRunSchema.index(
   { scheduleId: 1, status: 1 },
   {
@@ -243,6 +258,12 @@ scheduleRunSchema.index(
   { unique: true, partialFilterExpression: { kind: 'subscription' } },
 );
 scheduleRunSchema.index({ scheduleId: 1, firedAt: -1 });
+// A subscription's latest runs, for its owner's card. Partial on the same equality as the
+// delivery index, so no schedule's row is in it.
+scheduleRunSchema.index(
+  { subject: 1, firedAt: -1 },
+  { name: 'subscription_recent', partialFilterExpression: { kind: 'subscription' } },
+);
 // Reconciliation sweeps by status; keeps `started` (capacity) fetch cheap and
 // prevents long-lived `requires_action` rows from starving the scan.
 scheduleRunSchema.index({ status: 1, firedAt: 1 });
@@ -252,5 +273,7 @@ scheduleRunSchema.index({ status: 1, reconciledAt: 1, firedAt: 1 });
 
 // Owner-scoped automatic-completion admission, including settled occurrences.
 scheduleRunSchema.index({ user: 1, tenantId: 1, conversationId: 1 });
+// An owner's run history across their schedules, newest first (Automations' Activity).
+scheduleRunSchema.index({ user: 1, tenantId: 1, firedAt: -1, _id: -1 });
 
 export default scheduleRunSchema;

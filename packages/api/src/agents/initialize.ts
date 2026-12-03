@@ -1,5 +1,5 @@
-import { Providers } from '@librechat/agents';
 import { logger } from '@librechat/data-schemas';
+import { BashExecutionToolDefinition, Providers } from '@librechat/agents';
 import {
   Tools,
   resolveSubagents,
@@ -83,6 +83,18 @@ import {
   MAX_PRIMED_SKILLS_PER_TURN,
 } from './skills';
 import {
+  isCodeFileToolName,
+  registerCodeExecutionTools,
+  registerFileAuthoringTools,
+  isFileAuthoringToolDefinition,
+  workspaceFileOperation,
+} from './tools';
+import {
+  resolveAttachedWorkspaceCommandTimeoutMax,
+  resolveAttachedWorkspaceCommandTimeoutDefault,
+  workspaceTargetParameter,
+} from '~/code/command';
+import {
   resolveChatProjectFiles,
   resolveChatProjectPolicyFiles,
   toCanonicalProjectResource,
@@ -101,21 +113,11 @@ import {
   getThreadData,
 } from '~/utils';
 import {
-  isCodeFileToolName,
-  registerCodeExecutionTools,
-  registerFileAuthoringTools,
-  isFileAuthoringToolDefinition,
-} from './tools';
-import {
   normalizeServerName,
   requiresEphemeralUserConnection,
   splitMCPToolKey,
   normalizeAgentToolKeys,
 } from '~/mcp/utils';
-import {
-  resolveAttachedWorkspaceCommandTimeoutMax,
-  resolveAttachedWorkspaceCommandTimeoutDefault,
-} from '~/code/command';
 import {
   resolveAgentInferenceParameters,
   restoreAgentInferenceInput,
@@ -132,10 +134,14 @@ import { createConfiguredContentInspector, inspectContent } from '../protection/
 import { assertAgentAttachmentLimits, isModelBoundAttachmentFile } from './attachments';
 import { assertModelBoundContent } from '../middleware/modelBoundContent';
 import { resolveAttachedWorkspaceReadFileLines } from '~/code/workspace';
+import { getPromptTime, isStableContextEnabled } from './promptCache';
 import { isValidInstructionsPromptLink } from './instructions/linked';
 import { PARTIAL_RESOLVED_CONVERSATION } from './conversationSymbols';
 import { registerMemoryTools, memoryToolUsageGuard } from './memory';
 import { isImplicitStatefulCodeRouteAvailable } from '~/code/config';
+import { isEditableImageFile } from '~/tools/toolkits/imageContext';
+import { hasImageEditResourceTool } from '~/tools/toolkits/mapping';
+import { AGENT_TEMPORAL_INSTRUCTIONS_KEY } from './contextUpdates';
 import { applyIntentLabels, sanitizeIntentLabels } from './intent';
 import { prepareQueuedCodeFileContext } from '~/files/code/queued';
 import { narrowGrantedTools } from '~/agents/authority/execution';
@@ -1811,11 +1817,15 @@ export async function initializeAgent(
     fileSearch: wantsSearchFiles,
   };
   const wantsProvisioning = wantsCodeFiles || wantsSearchFiles;
+  const wantsImageEdit =
+    hasImageEditResourceTool(resourceToolNames) && !sentRequestFiles.some(isEditableImageFile);
+  let conversationImageFileIds: string[] = [];
+  let conversationImageFiles: IMongoFile[] = [];
 
   if (
     authorizedRunFiles === undefined &&
     conversationId != null &&
-    (resendFiles || wantsProvisioning)
+    (resendFiles || wantsProvisioning || wantsImageEdit)
   ) {
     const getThreadMessages = db.getMessages;
     /** Falsy anchors cannot match a parent chain, so they get no walk. */
@@ -1825,9 +1835,10 @@ export async function initializeAgent(
      * belong to sibling roots (an edited first message, or one retried without its files),
      * so a root turn takes none of them, unlike a continuation that names no anchor. */
     const isRootTurn = parentMessageId === Constants.NO_PARENT;
-    /* Either provisioning resource needs the anchor: deferred attachments for
-     * file_search are found by thread file ids just as code files are. */
-    const needsThreadWalk = wantsProvisioning && threadAnchor != null && getThreadMessages != null;
+    /* Provisioning and image-edit fallback both follow the active branch when anchored so
+     * sibling branches do not leak files into the turn. */
+    const needsThreadWalk =
+      (wantsProvisioning || wantsImageEdit) && threadAnchor != null && getThreadMessages != null;
 
     /**
      * The conversation's file refs and the thread walk share no inputs, so they resolve
@@ -1876,7 +1887,13 @@ export async function initializeAgent(
     /* Conversation.files can omit a previous turn's embedded upload. Follow the same
      * parent chain for provisioned tool files so search restores it without loading a
      * sibling branch; unanchored continuations retain the conversation-level list. */
-    const replayToolFileIds = needsThreadWalk ? (threadFileIds ?? []) : fileIds;
+    const replayToolFileIds =
+      wantsProvisioning && threadAnchor != null && getThreadMessages != null
+        ? (threadFileIds ?? [])
+        : fileIds;
+    if (wantsImageEdit && requestFileOwnerScope) {
+      conversationImageFileIds = provisionFileIds;
+    }
 
     /**
      * Retrieve execute_code files filtered to the current thread.
@@ -1963,7 +1980,14 @@ export async function initializeAgent(
    * keep this exact snapshot authoritative for inspection, priming, and the
    * later usage update to avoid a post-inspection re-read.
    */
-  const snapshotFileIds = [...requestFileIds, ...toolFileIds, ...deferredProvisionFileIds];
+  const snapshotFileIds = [
+    ...new Set([
+      ...requestFileIds,
+      ...toolFileIds,
+      ...deferredProvisionFileIds,
+      ...conversationImageFileIds,
+    ]),
+  ];
   let requestUsageFiles: IMongoFile[] = [];
   let toolUsageFiles: IMongoFile[] = [];
   if (authorizedRunFiles === undefined && requestFileOwnerScope && snapshotFileIds.length > 0) {
@@ -1993,6 +2017,9 @@ export async function initializeAgent(
     deferredProvisionFiles = deferredProvisionFileIds
       .map((fileId) => hydratedFilesById.get(fileId))
       .filter((file): file is IMongoFile => file != null);
+    conversationImageFiles = conversationImageFileIds
+      .map((fileId) => hydratedFilesById.get(fileId))
+      .filter((file): file is IMongoFile => isEditableImageFile(file));
   }
   if (authorizedRunFiles !== undefined) {
     for (const file of authorizedRunFiles) {
@@ -2122,6 +2149,16 @@ export async function initializeAgent(
     });
   }
 
+  const requestFileSet = new Set(
+    (authorizedRunFiles ?? sentRequestFiles).map((file) => file.file_id),
+  );
+  const hasCurrentRequestImage = (currentFiles ?? []).some(
+    (file) => requestFileSet.has(file.file_id) && isEditableImageFile(file),
+  );
+  if (hasCurrentRequestImage) {
+    conversationImageFiles = [];
+  }
+
   const canUseProjectFileSearch =
     shouldUseChatProjectContext &&
     runtime.chatProjectContext != null &&
@@ -2188,7 +2225,40 @@ export async function initializeAgent(
     runtimeToolResources = { ...runtimeToolResources };
     delete runtimeToolResources[EToolResources.execute_code];
   }
+  const screenHistoricalFiles = (
+    files: TFile[],
+    committedFiles: Array<{ file_id?: string; bytes: number }>,
+    label: string,
+  ): TFile[] => {
+    const { committed, pending } = partitionCommittedFiles(files, committedFiles);
+    const withinPolicy = filterFilesByEndpointRuntimeConfig(appConfig, {
+      files: pending as unknown as IMongoFile[],
+      endpoint: agent.endpoint ?? '',
+      endpointType: endpointFileType,
+      consumedBytes: sumUniqueBytes(committedFiles),
+    }) as unknown as TFile[];
+
+    /* Dropped rather than fatal, matching deferred candidates: these were not attached
+     * by this request, so refusing the conversation over a historical record would be
+     * harsher than leaving it out. */
+    return committed.concat(withinPolicy).filter((file) => {
+      try {
+        assertModelBoundContent({
+          filters: appConfig?.filters,
+          files: [file] as unknown as IMongoFile[],
+        });
+        return true;
+      } catch (error) {
+        logger.warn(
+          `[initializeAgent] Skipping ${label} "${file.filename}" (${file.file_id}): content policy`,
+          getSafeErrorMetadata(error),
+        );
+        return false;
+      }
+    });
+  };
   let admittedPersistentFiles: TFile[] = [];
+  let admittedConversationImages: TFile[] = [];
   const {
     attachments: primedAttachments,
     requestAttachments: primedRequestAttachments,
@@ -2207,13 +2277,17 @@ export async function initializeAgent(
       ? (Promise.resolve(currentFiles) as unknown as Promise<TFile[]>)
       : undefined,
     tool_resources: runtimeToolResources,
-    requestFileSet: new Set((authorizedRunFiles ?? sentRequestFiles).map((file) => file.file_id)),
+    requestFileSet,
     enabledToolResources: toolResourceSet,
     checkSessionsAlive: db.checkSessionsAlive,
     loadCodeApiKey: db.loadCodeApiKey,
     adoptLegacySearchEmbeddings: db.adoptLegacySearchEmbeddings,
     hasEntityEmbeddings: db.hasEntityEmbeddings,
     provisionCandidates: deferredProvisionFiles as unknown as TFile[],
+    conversationImageFiles:
+      conversationImageFiles.length > 0
+        ? (conversationImageFiles as unknown as TFile[])
+        : undefined,
     excludedCodeFileIds,
     codeSnapshotMounts,
     codeRouteKey: codeExecutionContext.executionRouteKey ?? codeExecutionContext.executionProfile,
@@ -2226,34 +2300,23 @@ export async function initializeAgent(
        * endpoint policy under the remainder of the one total-size allowance the current
        * and deferred sets have already drawn on, and the same content policy, which can
        * have changed since the file was attached. */
-      const committedFiles = [...(currentFiles ?? []), ...deferredProvisionFiles];
-      const { committed, pending } = partitionCommittedFiles(files, committedFiles);
-      const withinPolicy = filterFilesByEndpointRuntimeConfig(appConfig, {
-        files: pending as unknown as IMongoFile[],
-        endpoint: agent.endpoint ?? '',
-        endpointType: endpointFileType,
-        consumedBytes: sumUniqueBytes(committedFiles),
-      }) as unknown as TFile[];
-
-      /* Dropped rather than fatal, matching the deferred candidates: these were not
-       * attached by this request, so refusing the conversation over a historical record
-       * would be harsher than leaving it out. */
-      admittedPersistentFiles = committed.concat(withinPolicy).filter((file) => {
-        try {
-          assertModelBoundContent({
-            filters: appConfig?.filters,
-            files: [file] as unknown as IMongoFile[],
-          });
-          return true;
-        } catch (error) {
-          logger.warn(
-            `[initializeAgent] Skipping persistent agent file "${file.filename}" (${file.file_id}): content policy`,
-            error,
-          );
-          return false;
-        }
-      });
+      admittedPersistentFiles = screenHistoricalFiles(
+        files,
+        [...(currentFiles ?? []), ...deferredProvisionFiles],
+        'persistent agent file',
+      );
       return admittedPersistentFiles;
+    },
+    screenConversationImageFiles: (files) => {
+      /* Fallback conversation images run only when no image is already primed, and spend
+       * the remainder of the same total-size allowance after current, deferred, and
+       * persistent agent files so these sets cannot spend the limit twice. */
+      admittedConversationImages = screenHistoricalFiles(
+        files,
+        [...(currentFiles ?? []), ...deferredProvisionFiles, ...admittedPersistentFiles],
+        'conversation image',
+      );
+      return admittedConversationImages;
     },
   });
   if (projectRuntimeFiles.length > 0) {
@@ -2263,6 +2326,7 @@ export async function initializeAgent(
       ...(currentFiles ?? []),
       ...deferredProvisionFiles,
       ...admittedPersistentFiles,
+      ...admittedConversationImages,
     ];
     const { committed, pending } = partitionCommittedFiles(projectRuntimeFiles, committedFiles);
     projectRuntimeFiles = committed.concat(
@@ -2404,9 +2468,24 @@ export async function initializeAgent(
     repositoryInstructionSource: undefined,
   };
   const trustedCodeExecutionContext = loadedCodeExecutionContext ?? codeExecutionContext;
+  const primaryWorkspace = trustedCodeExecutionContext.codeWorkspace;
+  const additionalWorkspaces = trustedCodeExecutionContext.additionalCodeWorkspaces ?? [];
+  const workspaces = primaryWorkspace ? [primaryWorkspace, ...additionalWorkspaces] : [];
+  const requiresEditPreview = hasActiveFileFieldPolicy(appConfig?.filters, [
+    'content',
+    'extracted_text',
+  ]);
+  const allowsEdit = ({ operations }: (typeof workspaces)[number]) =>
+    !requiresEditPreview || operations.includes('preview_edit');
   const attachedWorkspaceOperations =
     trustedCodeExecutionContext.environmentType === 'attached'
-      ? new Set(trustedCodeExecutionContext.codeWorkspace?.operations ?? [])
+      ? new Set(
+          workspaces.flatMap((workspace) =>
+            allowsEdit(workspace)
+              ? workspace.operations
+              : workspace.operations.filter((operation) => operation !== 'edit_file'),
+          ),
+        )
       : undefined;
   const attachedWorkspaceCommandTimeoutMaxMs =
     trustedCodeExecutionContext.environmentType === 'attached'
@@ -2428,14 +2507,6 @@ export async function initializeAgent(
           trustedCodeExecutionContext.codeEnvironmentConfigSchema,
         )
       : undefined;
-  if (
-    attachedWorkspaceOperations &&
-    !attachedWorkspaceOperations.has('preview_edit') &&
-    hasActiveFileFieldPolicy(appConfig?.filters, ['content', 'extracted_text'])
-  ) {
-    attachedWorkspaceOperations.delete('edit_file');
-  }
-
   let toolDefinitions = loadedToolDefinitions;
   let toolRegistry = loadedToolRegistry;
   let hasDeferredTools = loadedHasDeferredTools;
@@ -2515,7 +2586,9 @@ export async function initializeAgent(
       workspaceCommandTimeoutMaxMs: attachedWorkspaceCommandTimeoutMaxMs,
       workspaceCommandTimeoutDefaultMs: attachedWorkspaceCommandTimeoutDefaultMs,
       workspaceReadFileDefaultLines: attachedWorkspaceReadFileDefaultLines,
-      workspaceEnvironment: trustedCodeExecutionContext.codeWorkspace?.environment,
+      workspaceEnvironment: primaryWorkspace?.operations.includes('execute_command')
+        ? primaryWorkspace.environment
+        : undefined,
       workspaceLinkedWorktrees: trustedCodeExecutionContext.codeWorkspace?.linkedWorktrees,
       workspaceNativeSandbox: trustedCodeExecutionContext.codeWorkspace?.nativeSandbox,
       workspaceDetachedCommands: trustedCodeExecutionContext.codeWorkspace?.detachedCommands,
@@ -2726,16 +2799,31 @@ export async function initializeAgent(
     }
   }
 
+  let temporalInstructions: string | undefined;
   if (agent.instructions && agent.instructions !== '') {
     const resolvedInstructions = replaceSpecialVars({
       text: agent.instructions,
       user: user ? (user as unknown as TUser) : null,
-      now: runtime.turnStartedAt,
+      now: getPromptTime(runtime.appConfig, runtime),
       timezone: runtime.requestBody.timezone,
     });
     if (hasTemporalSpecialVars(agent.instructions)) {
       agent.instructions = undefined;
-      appendAdditionalInstructions(agent, resolvedInstructions);
+      if (isStableContextEnabled(appConfig)) {
+        if (
+          hasActivePiiFields(appConfig?.filters?.agentInstructions?.pii, [
+            'additional_instructions',
+          ])
+        ) {
+          assertModelBoundContent({
+            filters: appConfig?.filters,
+            agents: [{ additional_instructions: resolvedInstructions }],
+          });
+        }
+        temporalInstructions = resolvedInstructions;
+      } else {
+        appendAdditionalInstructions(agent, resolvedInstructions);
+      }
     } else {
       agent.instructions = resolvedInstructions;
     }
@@ -2800,7 +2888,9 @@ export async function initializeAgent(
       workspaceCommandTimeoutMaxMs: attachedWorkspaceCommandTimeoutMaxMs,
       workspaceCommandTimeoutDefaultMs: attachedWorkspaceCommandTimeoutDefaultMs,
       workspaceReadFileDefaultLines: attachedWorkspaceReadFileDefaultLines,
-      workspaceEnvironment: trustedCodeExecutionContext.codeWorkspace?.environment,
+      workspaceEnvironment: primaryWorkspace?.operations.includes('execute_command')
+        ? primaryWorkspace.environment
+        : undefined,
       workspaceLinkedWorktrees: trustedCodeExecutionContext.codeWorkspace?.linkedWorktrees,
       workspaceNativeSandbox: trustedCodeExecutionContext.codeWorkspace?.nativeSandbox,
       workspaceDetachedCommands: trustedCodeExecutionContext.codeWorkspace?.detachedCommands,
@@ -2853,6 +2943,38 @@ export async function initializeAgent(
   }
   if (intentSanitized.semanticIntentBlockedToolNames.length > 0) {
     semanticIntentBlockedToolNames = intentSanitized.semanticIntentBlockedToolNames;
+  }
+
+  if (primaryWorkspace && additionalWorkspaces.length && toolDefinitions) {
+    toolDefinitions = toolDefinitions.map((definition) => {
+      const operation =
+        definition.name === BashExecutionToolDefinition.name
+          ? 'execute_command'
+          : workspaceFileOperation(definition.name);
+      if (!operation || !definition.parameters) {
+        return definition;
+      }
+      const targets = workspaces.filter(
+        (workspace) =>
+          workspace.operations.includes(operation) &&
+          (operation !== 'edit_file' || allowsEdit(workspace)),
+      );
+      if (!targets.some(({ workspaceId }) => workspaceId !== primaryWorkspace.workspaceId)) {
+        return definition;
+      }
+      const updated = {
+        ...definition,
+        parameters: {
+          ...definition.parameters,
+          properties: {
+            ...definition.parameters.properties,
+            workspace: workspaceTargetParameter(targets.map(({ workspaceId }) => workspaceId)),
+          },
+        },
+      };
+      toolRegistry?.set(updated.name, updated);
+      return updated;
+    });
   }
 
   /**
@@ -3043,7 +3165,9 @@ export async function initializeAgent(
     agentContextAttachments,
     fileConsumers,
     toolContextMap: toolContextMap ?? {},
-    dynamicToolContextMap: dynamicToolContextMap ?? {},
+    dynamicToolContextMap: temporalInstructions
+      ? { ...dynamicToolContextMap, [AGENT_TEMPORAL_INSTRUCTIONS_KEY]: temporalInstructions }
+      : (dynamicToolContextMap ?? {}),
     useLegacyContent: !!options.useLegacyContent,
     tools: (tools ?? []) as GenericTool[] & string[],
     maxToolResultChars: maxToolResultCharsResolved,

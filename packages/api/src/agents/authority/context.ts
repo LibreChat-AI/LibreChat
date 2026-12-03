@@ -1,10 +1,11 @@
 import type { TMessageTrigger } from 'librechat-data-provider';
 import type { ScheduledTokenContext } from '~/schedules/context';
 import type { Delivery, RunTrigger } from './trigger';
+import type { ExecutionPrincipal } from './principal';
 import type { AgentRunProtocol } from '../envelope';
 import { readScheduleFireContext } from '~/schedules/trigger';
 import { toDelivery, readRunTrigger } from './trigger';
-import { toDetail } from '../events/turn';
+import { toDetail, toNotice } from '../events/turn';
 
 /**
  * The source type of a delivery an event subscription matched. Only code inside the server
@@ -12,12 +13,7 @@ import { toDetail } from '../events/turn';
  */
 export const SUBSCRIPTION_SOURCE = 'subscription';
 
-/** The user whose authority a run exercises. */
-export interface ExecutionPrincipal {
-  readonly userId: string;
-  readonly tenantId?: string;
-  readonly role?: string;
-}
+export type { ExecutionPrincipal } from './principal';
 
 /** Why the run exists, as established by the server at its entry point. */
 export type ExecutionSource =
@@ -212,7 +208,7 @@ function toEvent(delivery?: Delivery): TMessageTrigger['event'] | undefined {
 /** The request a subscription's turn is served on, as far as `toMessageTrigger` reads it. */
 interface DetailRequest {
   _isAgentTrigger?: boolean;
-  body?: { agentTrigger?: unknown } | null;
+  body?: { agentTrigger?: unknown; agentEvent?: unknown } | null;
 }
 
 /**
@@ -226,9 +222,9 @@ interface DetailRequest {
  * event id and the type as it was sent stay on the job.
  *
  * On a turn an event subscription started it also records what the event was about, which
- * the trigger host put beside the event on the request only it can make (`_isAgentTrigger`).
- * Each field is read again and bounded (`toDetail`); any other request, and any other subject,
- * gets none.
+ * the trigger host put beside the event on the request only it can make (`_isAgentTrigger`):
+ * the pull request (`toDetail`), or for an event about no item what was posted (`toNotice`).
+ * Each field is read again and bounded; any other request, and any other subject, gets none.
  */
 export function toMessageTrigger(
   context?: ExecutionContext,
@@ -239,15 +235,18 @@ export function toMessageTrigger(
   const event = toEvent(source.delivery);
   if (!event) return;
   const began = toEvent(source.origin?.delivery);
-  const detail =
+  const payload =
     source.subject?.kind === 'subscription' && req?._isAgentTrigger === true
-      ? toDetail(record(req.body?.agentTrigger)?.detail)
+      ? (record(req.body?.agentTrigger)?.detail ?? record(req.body?.agentEvent)?.detail)
       : undefined;
+  const detail = payload === undefined ? undefined : toDetail(payload);
+  const notice = payload === undefined || detail != null ? undefined : toNotice(payload);
   return {
     event,
     ...(source.subject && { subject: { kind: source.subject.kind, id: source.subject.id } }),
     ...(began && { origin: { event: began } }),
     ...(detail && { detail }),
+    ...(notice && { notice }),
   };
 }
 

@@ -5,7 +5,7 @@ import type {
   Agents,
   TAttachment,
   FullToolCall,
-  TMessageContentParts,
+  StoredContentPart,
   SubagentAttachmentFile,
   SubagentAttachmentCallsParams,
   SubagentAttachmentCallsResponse,
@@ -25,7 +25,7 @@ import {
 import { collectClaimedAttachments } from '../../core/parts/owners';
 import { getPartKeyIndex } from '../../core/content';
 
-export type NestedPart = TMessageContentParts | SubagentContentPart | undefined;
+export type NestedPart = StoredContentPart | SubagentContentPart | undefined;
 /** A tool call inside a subagent run, with the scope its files may carry. */
 export type NestedCall = Agents.SubagentAttachmentCall;
 
@@ -157,7 +157,7 @@ export function assignNestedAttachments(
  * `owners` are the message's own, built once for every caller that routes its attachments.
  */
 export function routeNestedAttachments(
-  content: ReadonlyArray<TMessageContentParts | undefined> | undefined,
+  content: ReadonlyArray<StoredContentPart | undefined> | undefined,
   attachments: TAttachment[],
   calls: ReadonlyMap<number, NestedCall[]>,
   byToolCall: AttachmentsByToolCall,
@@ -186,7 +186,7 @@ export function routeNestedAttachments(
  * saved.
  */
 export function useLiveSubagentToolCalls(
-  content: ReadonlyArray<TMessageContentParts | undefined> | undefined,
+  content: ReadonlyArray<StoredContentPart | undefined> | undefined,
   attachments: ReadonlyArray<TAttachment> | undefined,
   messageId: string,
   contentIndices: ReadonlyArray<number> | undefined,
@@ -293,7 +293,7 @@ const identityOf = (toolCallId: string, stepId?: string, agentId?: string): stri
 
 /** Whether `content` holds a subagent call whose transcript the server left out of the preview. */
 export function hasOmittedSubagentContent(
-  content: ReadonlyArray<TMessageContentParts | undefined> | undefined,
+  content: ReadonlyArray<StoredContentPart | undefined> | undefined,
 ): boolean {
   return (content ?? []).some(
     (part) => (nestedToolCallOf(part) as FullToolCall | undefined)?.subagentContentOmitted === true,
@@ -305,7 +305,7 @@ export function hasOmittedSubagentContent(
  * call's index in `content`, matching a part and its cached preview by their shared identity.
  */
 export function routeStoredSubagentHints(
-  content: ReadonlyArray<TMessageContentParts | undefined> | undefined,
+  content: ReadonlyArray<StoredContentPart | undefined> | undefined,
   parts: SubagentAttachmentCallsResponse['parts'],
 ): ReadonlyMap<number, NestedCall[]> {
   if (parts.length === 0) {
@@ -340,7 +340,7 @@ export function routeStoredSubagentHints(
  * each. The hook is called on every render and must stay the same one.
  */
 export function useStoredSubagentHints(
-  content: ReadonlyArray<TMessageContentParts | undefined> | undefined,
+  content: ReadonlyArray<StoredContentPart | undefined> | undefined,
   files: SubagentAttachmentFile[],
   conversationId: string | null | undefined,
   messageId: string,

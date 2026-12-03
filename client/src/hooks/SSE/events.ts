@@ -15,6 +15,7 @@ import type { EventHandlerParams } from '@librechat/chat/react';
 import type { QueryClient } from '@tanstack/react-query';
 import type { TResData, TFinalResData } from '~/common';
 import { markStreamStartFailedMetadata } from '~/utils';
+import { staleEventRuns } from '~/data-provider/Events';
 import { reopenTermsOnRefusal } from '~/utils/terms';
 import useLocalize from '~/hooks/useLocalize';
 
@@ -148,7 +149,11 @@ export default function useResumableEvents({
           submission: failedSubmission as EventSubmission,
         });
       },
-      finalHandler: (data, finalSubmission) => finalHandler(data as TFinalResData, finalSubmission),
+      finalHandler: (data, finalSubmission) => {
+        finalHandler(data as TFinalResData, finalSubmission);
+        // A turn this pane streamed may have been an event's run: its card reads the end too.
+        staleEventRuns(queryClient);
+      },
       createdHandler,
       attachmentHandler,
       titleHandler,
@@ -160,10 +165,10 @@ export default function useResumableEvents({
       clearStepMaps,
       flushPendingDeltas,
       resetLive,
-      showError: (text, errorSubmission) => {
+      showError: (text, errorSubmission, conversation) => {
         refetchRefusedAgents(queryClient, errorSubmission, text);
         errorHandler({
-          data: { text } as unknown as Parameters<typeof errorHandler>[0]['data'],
+          data: { text, conversation } as unknown as Parameters<typeof errorHandler>[0]['data'],
           submission: errorSubmission as EventSubmission,
         });
       },

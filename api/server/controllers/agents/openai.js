@@ -18,6 +18,7 @@ const {
   createChatCompletionToolProjection,
   applyContextToAgent,
   buildRunToolSet,
+  convertMessages,
   buildInitialToolSessions,
   buildAgentScopedContext,
   buildInlineMemoryContext,
@@ -56,6 +57,7 @@ const {
   isContentTraversalProtected,
   isContentTraversalLimitError,
   assertModelBoundContent,
+  collectModelBoundAgentFiles,
   reportLocatorTraversalFailure,
   hasModelBoundContentProtection,
   createApiModelCallbacks,
@@ -77,6 +79,7 @@ const {
   waitForAgentExecutionWrites,
   resolveToolRoleGrants,
   resolveApiConversationProject,
+  projectsAccessFor,
   resolveAdmittedCodeEnvironmentDecision,
   createTerminalRunErrorObserver,
   isTemporaryTurn,
@@ -169,80 +172,6 @@ function createToolLoader({ req, res, signal, unattended, definitionsOnly = true
       logger.error('Error loading tools for agent ' + agentId, getSafeErrorMetadata(error));
     }
   };
-}
-
-/**
- * Convert content part to internal format
- * @param {Object} part - Content part
- * @returns {Object} Converted part
- */
-function convertContentPart(part) {
-  if (part.type === 'text') {
-    return { type: 'text', text: part.text };
-  }
-  if (part.type === 'image_url') {
-    return { type: 'image_url', image_url: part.image_url };
-  }
-  return part;
-}
-
-/**
- * Convert OpenAI messages to internal format
- * @param {Array} messages - OpenAI format messages
- * @returns {Array} Internal format messages
- */
-function convertMessages(messages) {
-  return messages.map((msg) => {
-    let content;
-    if (typeof msg.content === 'string') {
-      content = msg.content;
-    } else if (msg.content) {
-      content = msg.content.map(convertContentPart);
-    } else {
-      content = '';
-    }
-
-    return {
-      role: msg.role,
-      content,
-      ...(msg.name && { name: msg.name }),
-      ...(msg.tool_calls && { tool_calls: msg.tool_calls }),
-      ...(msg.tool_call_id && { tool_call_id: msg.tool_call_id }),
-    };
-  });
-}
-
-/**
- * Collect file-derived context exactly as it will be exposed to the model.
- * Dynamic tool context uses the same synthesis as packages/api/src/agents/run.ts.
- * @param {Array} agents
- * @returns {Array}
- */
-function collectModelBoundAgentFiles(agents) {
-  const files = [];
-  const seenFiles = new Set();
-  for (const agent of agents) {
-    for (const attachment of [
-      ...(agent?.attachments ?? []),
-      ...(agent?.requestAttachments ?? []),
-      ...(agent?.agentContextAttachments ?? []),
-    ]) {
-      if (attachment == null || seenFiles.has(attachment)) {
-        continue;
-      }
-      seenFiles.add(attachment);
-      files.push(attachment);
-    }
-
-    const dynamicToolInstructions = Object.values(agent?.dynamicToolContextMap ?? {})
-      .filter((value) => typeof value === 'string' && value !== '')
-      .join('\n')
-      .trim();
-    if (dynamicToolInstructions !== '') {
-      files.push({ content: dynamicToolInstructions });
-    }
-  }
-  return files;
 }
 
 /**
@@ -466,6 +395,8 @@ const executeOpenAIChatCompletion = async (envelope, { req, res }) => {
             getConvo: db.getConvo,
             getChatProject: db.getChatProject,
             getProjectFiles: db.getProjectFiles,
+            canUseProjects: projectsAccessFor(principal, db),
+            projectsConfig: req.config?.projects,
             logger,
             logPrefix: '[OpenAI API]',
           },
@@ -961,7 +892,6 @@ const executeOpenAIChatCompletion = async (envelope, { req, res }) => {
         handoffAgentConfigs.values(),
         undefined,
         openaiMessages,
-        true,
       );
       const formatted = formatAgentMessages(stripActivityLabelParts(openaiMessages), {}, toolSet);
       const formattedMessages = formatted.messages;
