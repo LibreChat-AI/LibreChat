@@ -22,6 +22,7 @@ import type { SessionRecord } from '~/utils/productSession';
 import {
   ACTIVITY_THROTTLE_MS,
   createProductSession,
+  PRODUCT_SESSION_END_EVENT,
   PRODUCT_SESSION_KEY_PREFIX,
 } from '~/utils/productSession';
 import { getProductDevice } from '~/utils/productDevice';
@@ -75,9 +76,11 @@ function createDelivery(
  * Lifecycle calls to the sink come after the final activity checkpoint for that moment:
  * `flush('hidden' | 'pagehide')` when the page is hidden or unloads, `resume()` when it is
  * visible again, `flush('session')` when the user, tenant or session settings change, and
- * `flush('unmount')` when the provider unmounts. When tracking is turned off, `discard()` takes
- * the place of the final checkpoint and flush. A sink that the host replaces receives no
- * further calls.
+ * `flush('unmount')` when the provider unmounts. When the host or a loaded startup config turns
+ * tracking off, `discard()` takes the place of the final checkpoint and flush. A startup config
+ * that is not loaded (the auth mutations remove it) ends the session with `flush('session')`;
+ * its final checkpoint is reported earlier, just before the auth mutations delete the session
+ * records. A sink that the host replaces receives no further calls.
  */
 export function TrackingProvider({
   sink,
@@ -103,9 +106,13 @@ export function TrackingProvider({
   const authReady = auth == null || auth.isAuthReady;
   const { data: startup } = useGetStartupConfig();
   const enabled = available && authReady && startup?.productTracking?.enabled === true;
-  /** Read at teardown: a session that tracking turned off is discarded; any other end flushes. */
-  const enabledRef = useRef(enabled);
-  enabledRef.current = enabled;
+  /**
+   * Read at teardown. Only the host or a loaded startup config turns tracking off and discards
+   * the session; a startup config that is not loaded ends it with a flush.
+   */
+  const turnedOffRef = useRef(false);
+  turnedOffRef.current =
+    !available || (startup != null && startup.productTracking?.enabled !== true);
   /** Declared before the session effect, so its cleanup runs first when the provider unmounts. */
   const mountedRef = useRef(false);
   useLayoutEffect(() => {
@@ -202,6 +209,7 @@ export function TrackingProvider({
     );
     window.addEventListener('pagehide', onPageHide);
     window.addEventListener('pageshow', resume);
+    window.addEventListener(PRODUCT_SESSION_END_EVENT, flush);
     document.addEventListener('visibilitychange', onVisibility);
     const interceptor = axios.interceptors.request.use((config) => {
       try {
@@ -221,9 +229,10 @@ export function TrackingProvider({
       axios.interceptors.request.eject(interceptor);
       window.removeEventListener('pagehide', onPageHide);
       window.removeEventListener('pageshow', resume);
+      window.removeEventListener(PRODUCT_SESSION_END_EVENT, flush);
       document.removeEventListener('visibilitychange', onVisibility);
       for (const event of events) window.removeEventListener(event, onActivity);
-      const turnedOff = mountedRef.current && !enabledRef.current;
+      const turnedOff = mountedRef.current && turnedOffRef.current;
       if (!turnedOff) flush();
       session.stop();
       holder.session = undefined;
