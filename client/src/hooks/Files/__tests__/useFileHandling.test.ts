@@ -971,8 +971,11 @@ describe('useFileHandling', () => {
 
         expect(accepted).toBe(false);
         expect(mockMutate).not.toHaveBeenCalled();
+        expect(mockLocalize).toHaveBeenCalledWith('com_error_files_unsupported_type', {
+          0: 'image/webp',
+        });
         expect(mockShowToast).toHaveBeenCalledWith({
-          message: 'Unsupported file type: image/webp',
+          message: 'com_error_files_unsupported_type',
           status: 'error',
           duration: Infinity,
         });

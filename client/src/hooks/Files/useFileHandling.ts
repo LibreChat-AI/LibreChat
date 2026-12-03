@@ -1073,8 +1073,8 @@ const useFileHandlingCore = (params: UseFileHandling | undefined, fileState: Fil
                 const fileType = inferMimeType(unsupported.file.name, unsupported.file.type);
                 setError(
                   fileType
-                    ? `Unsupported file type: ${fileType}`
-                    : `Unable to determine file type for: ${unsupported.file.name}`,
+                    ? localize('com_error_files_unsupported_type', { 0: fileType })
+                    : localize('com_error_files_type_unknown', { 0: unsupported.file.name }),
                 );
               }
             }
