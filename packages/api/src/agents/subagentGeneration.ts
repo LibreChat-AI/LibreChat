@@ -158,8 +158,15 @@ export function mergeDeltaFrames(
 /** Count the high-volume text fields without visiting tool artifacts or copying the frame. */
 function frameTextBytes(frame: SubagentContentFrame): number {
   if (isDeltaFrame(frame)) {
-    const text = deltaText(frame)?.value;
-    return text == null ? 0 : Buffer.byteLength(text);
+    let bytes = 0;
+    for (const part of frame.data.delta?.content ?? []) {
+      if (part?.type === 'text' && 'text' in part && typeof part.text === 'string') {
+        bytes += Buffer.byteLength(part.text);
+      } else if (part?.type === 'think' && 'think' in part && typeof part.think === 'string') {
+        bytes += Buffer.byteLength(part.think);
+      }
+    }
+    return bytes;
   }
   if (frame.event !== StepEvents.ON_RUN_STEP_COMPLETED) return 0;
   const text = frame.data.result?.tool_call?.output;

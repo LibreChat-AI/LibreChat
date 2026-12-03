@@ -594,11 +594,13 @@ function workspaceAdmissionRetryDelay(
 async function readErrorBody(
   response: Response,
   signal: AbortSignal,
+  onBytes: (bytes: number) => void,
 ): Promise<{
   body: string;
   truncated: boolean;
 }> {
   if (!response.body) return { body: '', truncated: false };
+  const started = performance.now();
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
   let body = '';
@@ -631,6 +633,9 @@ async function readErrorBody(
     signal.removeEventListener('abort', cancel);
     cancel();
     reader.releaseLock();
+    // Count the received chunk even if only a prefix was decoded.
+    onBytes(bytes);
+    recordPayload('workspace_response', bytes, performance.now() - started);
   }
   return { body, truncated: !complete || signal.aborted };
 }
@@ -1476,7 +1481,7 @@ export async function executeWorkspaceTool({
           readBoundedJson(response, requestSignal, true, onBytes),
         validateResult: isValidResult,
         rejected: async (response, requestSignal, attempt) => {
-          const error = await readErrorBody(response, requestSignal);
+          const error = await readErrorBody(response, requestSignal, onBytes);
           return {
             error: new WorkspaceToolHttpError(
               'rejected',
@@ -1607,7 +1612,7 @@ export async function executeWorkspaceTool({
         },
       );
       if (!response.ok) {
-        const { body, truncated } = await readErrorBody(response, requestSignal);
+        const { body, truncated } = await readErrorBody(response, requestSignal, onBytes);
         signal?.throwIfAborted();
         const rejection = new WorkspaceToolHttpError('rejected', response.status, body, truncated);
         const admission = getWorkspaceAdmissionRejection(response.status, body, truncated);
@@ -1711,8 +1716,6 @@ export async function executeWorkspaceTool({
       'workspace.rate_limit_rejections': rateLimitRejections,
       'workspace.client_retry_wait_ms': retryWaitMs,
       'workspace.rate_limit_wait_ms': rateLimitWaitedMs,
-    });
-    span.setAttributes({
       'workspace.response_bytes_total': responseBytes,
       'workspace.response_bytes_max': largestResponseBytes,
     });
