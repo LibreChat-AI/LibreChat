@@ -212,9 +212,19 @@ export function createDiscordManagementService(deps: {
               channelId: input.externalChannelId,
               botToken: await deps.decrypt(app.encryptedBotToken),
             });
+            if (!(await allowed(principal, agentId))) return failure('forbidden');
+            if (
+              !checked.ok &&
+              checked.error.code !== 'missing_permissions' &&
+              checked.error.code !== 'unsupported_channel' &&
+              checked.error.code !== 'guild_changed' &&
+              checked.error.code !== 'provider_refused'
+            )
+              return failure(checked.error.code);
             canAssign = checked.ok;
+          } else if (!(await allowed(principal, agentId))) {
+            return failure('forbidden');
           }
-          if (!(await allowed(principal, agentId))) return failure('forbidden');
           inspection = {
             applicationRevision: app.revision,
             installationRevision: found.guild.revision,

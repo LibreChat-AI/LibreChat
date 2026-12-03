@@ -1,4 +1,5 @@
 import React from 'react';
+import axios from 'axios';
 import userEvent from '@testing-library/user-event';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react';
@@ -29,6 +30,7 @@ jest.mock('librechat-data-provider', () => ({
     disableAgentChannel: jest.fn(),
     deleteAgentChannel: jest.fn(),
     changeAgentChannelMode: jest.fn(),
+    getDiscordApplications: jest.fn(),
   },
 }));
 const pending: AgentChannel = {
@@ -62,6 +64,7 @@ function renderChannels({
   userId = 'admin-1',
   tenantId = 'tenant-a',
   isAdmin = false,
+  discord = false,
 } = {}) {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
@@ -74,6 +77,7 @@ function renderChannels({
       userId={userId}
       tenantId={tenantId}
       isAdmin={isAdmin}
+      discord={discord}
     />
   );
   const view = render(
@@ -2009,5 +2013,37 @@ describe('organization workspace connections', () => {
     await waitFor(() => expect(picker).toBeEnabled());
     expect(picker).toHaveTextContent('com_ui_channels_slack_app_fallback');
     expect(screen.getByRole('button', { name: 'com_ui_continue' })).toBeEnabled();
+  });
+  test('hides Discord from the channel library when management access is denied', async () => {
+    const forbidden = Object.assign(new axios.AxiosError('Forbidden'), {
+      response: { status: 403 },
+    });
+    jest.mocked(dataService.getDiscordApplications).mockRejectedValueOnce(forbidden);
+    const user = userEvent.setup();
+    renderChannels({ discord: true });
+    const add = await screen.findByRole('button', { name: 'com_ui_channels_add' });
+    await waitFor(() => expect(add).toBeEnabled());
+    await waitFor(() => expect(dataService.getDiscordApplications).toHaveBeenCalledTimes(1));
+    await user.click(add);
+    const library = await screen.findByRole('dialog', { name: 'com_ui_channels_title' });
+    expect(within(library).getByRole('button', { name: /com_ui_channels_slack/ })).toBeVisible();
+    expect(
+      within(library).queryByRole('button', { name: /com_ui_discord_name/ }),
+    ).not.toBeInTheDocument();
+  });
+  test('shows Discord in the channel library when management access succeeds', async () => {
+    jest.mocked(dataService.getDiscordApplications).mockResolvedValueOnce({
+      applications: [],
+      setup: { oauthCallbackUrl: '/callback' },
+    });
+    const user = userEvent.setup();
+    renderChannels({ discord: true });
+    const add = await screen.findByRole('button', { name: 'com_ui_channels_add' });
+    await waitFor(() => expect(add).toBeEnabled());
+    await user.click(add);
+    const library = await screen.findByRole('dialog', { name: 'com_ui_channels_title' });
+    expect(
+      await within(library).findByRole('button', { name: /com_ui_discord_name/ }),
+    ).toBeVisible();
   });
 });
