@@ -147,6 +147,8 @@ test('renders release and source Discord Compose configs and handles signed ping
       mongodb:
         condition: service_healthy
     environment:
+      - HOST=0.0.0.0
+      - PORT=3080
       - CREDS_KEY
       - CREDS_IV
       - DISCORD_SERVICE_TOKEN
@@ -207,7 +209,7 @@ ${gatewayOverride}
   } catch (error) {
     if (started) {
       try {
-        console.error(compose('logs', '--no-color', '--tail', '50'));
+        console.error(compose('logs', '--no-color', '--tail', '50', 'api', 'discord-gateway'));
       } catch (logError) {
         console.error('Failed to read compose logs:', logError);
       }
