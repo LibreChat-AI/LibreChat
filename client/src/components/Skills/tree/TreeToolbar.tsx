@@ -1,11 +1,40 @@
 import { memo } from 'react';
+import { Button, TooltipAnchor } from '@librechat/client';
 import { FilePlus, FolderPlus, Upload } from 'lucide-react';
+import type { LucideIcon } from 'lucide-react';
 import { useLocalize } from '~/hooks';
 
 interface TreeToolbarProps {
   onNewFile: () => void;
   onNewFolder: () => void;
   onUpload: () => void;
+}
+
+function Action({
+  label,
+  Icon,
+  onClick,
+}: {
+  label: string;
+  Icon: LucideIcon;
+  onClick: () => void;
+}) {
+  return (
+    <TooltipAnchor
+      description={label}
+      render={
+        <Button
+          type="button"
+          variant="section-add"
+          size="icon-xs"
+          onClick={onClick}
+          aria-label={label}
+        >
+          <Icon className="size-3.5" aria-hidden="true" />
+        </Button>
+      }
+    />
+  );
 }
 
 function TreeToolbar({ onNewFile, onNewFolder, onUpload }: TreeToolbarProps) {
@@ -17,33 +46,9 @@ function TreeToolbar({ onNewFile, onNewFolder, onUpload }: TreeToolbarProps) {
       role="toolbar"
       aria-label={localize('com_ui_skill_content')}
     >
-      <button
-        type="button"
-        className="text-text-tertiary hover:bg-surface-hover hover:text-text-secondary rounded-md bg-transparent p-1 transition-colors duration-100"
-        onClick={onNewFile}
-        aria-label={localize('com_ui_skill_new_file')}
-        title={localize('com_ui_skill_new_file')}
-      >
-        <FilePlus className="size-3.5" aria-hidden="true" />
-      </button>
-      <button
-        type="button"
-        className="text-text-tertiary hover:bg-surface-hover hover:text-text-secondary rounded-md bg-transparent p-1 transition-colors duration-100"
-        onClick={onNewFolder}
-        aria-label={localize('com_ui_skill_new_folder')}
-        title={localize('com_ui_skill_new_folder')}
-      >
-        <FolderPlus className="size-3.5" aria-hidden="true" />
-      </button>
-      <button
-        type="button"
-        className="text-text-tertiary hover:bg-surface-hover hover:text-text-secondary rounded-md bg-transparent p-1 transition-colors duration-100"
-        onClick={onUpload}
-        aria-label={localize('com_ui_skill_upload_file')}
-        title={localize('com_ui_skill_upload_file')}
-      >
-        <Upload className="size-3.5" aria-hidden="true" />
-      </button>
+      <Action label={localize('com_ui_skill_new_file')} Icon={FilePlus} onClick={onNewFile} />
+      <Action label={localize('com_ui_skill_new_folder')} Icon={FolderPlus} onClick={onNewFolder} />
+      <Action label={localize('com_ui_skill_upload_file')} Icon={Upload} onClick={onUpload} />
     </div>
   );
 }

@@ -426,7 +426,7 @@ export default function GenericGrantAccessDialog({
                     )}
 
                     {allShares.length === 0 ? (
-                      <div className="border-border-medium rounded-xl border border-dashed px-5 py-8 text-center">
+                      <div className="border-border-light rounded-xl border border-dashed px-5 py-8 text-center">
                         <div className="bg-surface-tertiary text-text-secondary mx-auto flex size-10 items-center justify-center rounded-full">
                           <Users className="size-5" aria-hidden="true" />
                         </div>
@@ -452,7 +452,7 @@ export default function GenericGrantAccessDialog({
               </div>
 
               {canSharePublic && (
-                <div className="border-border-light mt-4 border-t pt-4">
+                <div className="mt-4">
                   <PublicSharingToggle
                     isPublic={isPublic}
                     publicRole={publicRole}

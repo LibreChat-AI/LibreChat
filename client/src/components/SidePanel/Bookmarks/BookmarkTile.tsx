@@ -38,6 +38,7 @@ export default function BookmarkTile({
         title={bookmark.tag}
         description={bookmark.description}
         meta={localize('com_ui_bookmarks_chat_count', { count: bookmark.count })}
+        actionsGutter="pe-32"
         actions={
           <BookmarkCardActions
             pinned={true}

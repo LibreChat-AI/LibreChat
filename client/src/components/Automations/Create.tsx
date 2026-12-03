@@ -5,6 +5,7 @@ import { PermissionTypes, Permissions } from 'librechat-data-provider';
 import {
   Button,
   OGDialog,
+  buttonVariants,
   DropdownPopup,
   ControlCombobox,
   OGDialogTemplate,
@@ -137,7 +138,7 @@ export default function Create({
             data-testid="automations-new"
             className={
               compact
-                ? 'text-text-secondary hover:bg-surface-hover hover:text-text-primary focus-visible:ring-text-primary inline-flex h-7 items-center gap-1 rounded-md px-2 text-xs font-medium focus-visible:ring-2 focus-visible:outline-hidden'
+                ? buttonVariants({ variant: 'section-add' })
                 : 'border-border-medium text-text-primary hover:bg-surface-hover focus-visible:ring-text-primary inline-flex h-9 items-center gap-1.5 rounded-lg border px-3 text-sm font-medium focus-visible:ring-2 focus-visible:outline-hidden'
             }
           >
