@@ -1,4 +1,4 @@
-import { projectArtifactPayload } from '@librechat/agents';
+import { isGoogleLike, projectArtifactPayload } from '@librechat/agents';
 import { CallToolResultSchema } from '@modelcontextprotocol/sdk/types.js';
 import { isMcpAppMimeType, MCP_APP_MIME_TYPE } from 'librechat-data-provider';
 import { AIMessage, HumanMessage, ToolMessage } from '@langchain/core/messages';
@@ -269,7 +269,7 @@ describe('formatToolContent', () => {
   });
 
   describe('unrecognized-provider display images', () => {
-    it.each(['unknown', 'vertexai'])(
+    it.each(['unknown', 'mistralai'])(
       'retains ordered standalone, remote and embedded images without vision content for %s',
       (provider) => {
         const result: t.MCPToolCallResponse = {
@@ -311,6 +311,7 @@ describe('formatToolContent', () => {
   describe('recognized providers', () => {
     const allProviders: t.Provider[] = [
       'google',
+      'vertexai',
       'anthropic',
       'openai',
       'azureopenai',
@@ -433,6 +434,60 @@ describe('formatToolContent', () => {
       expect(content).toBe('');
       expect(artifacts).toBeDefined();
       expect(artifacts?.content).toHaveLength(2);
+    });
+
+    it('should deliver Vertex AI screenshots as image artifacts instead of base64 text', () => {
+      const result: t.MCPToolCallResponse = {
+        content: [
+          { type: 'text', text: '### Result\n- Screenshot of viewport' },
+          { type: 'image', data: 'iVBORw0KGgo=', mimeType: 'image/png' },
+        ],
+      };
+      const [content, artifacts] = formatToolContent(result, 'vertexai');
+      expect(content).toContain('Screenshot of viewport');
+      expect(content).not.toContain('iVBORw0KGgo');
+      expect(artifacts?.content).toEqual([
+        { type: 'image_url', image_url: { url: 'data:image/png;base64,iVBORw0KGgo=' } },
+      ]);
+      expect(artifacts?.imageAttachments).toBeUndefined();
+    });
+
+    it('should preserve screenshot-sized Vertex AI images through @librechat/agents artifact projection', () => {
+      const screenshotBase64 = Buffer.alloc(614_833, 0x41).toString('base64');
+      const result: t.MCPToolCallResponse = {
+        content: [
+          { type: 'text', text: 'Viewport captured' },
+          { type: 'image', data: screenshotBase64, mimeType: 'image/png' },
+        ],
+      };
+      const [content, artifacts] = formatToolContent(result, 'vertexai');
+      const expectedUrl = `data:image/png;base64,${screenshotBase64}`;
+      expect(content).toBe('Viewport captured');
+      expect(content).not.toContain(screenshotBase64.slice(0, 32));
+      expect(artifacts).toEqual({
+        content: [{ type: 'image_url', image_url: { url: expectedUrl } }],
+      });
+      expect(isGoogleLike('vertexai')).toBe(true);
+
+      const aiCall = new AIMessage({
+        content: '',
+        tool_calls: [{ id: 'call_vertex_shot_1', name: 'browser_take_screenshot', args: {} }],
+      });
+      const toolMessage = new ToolMessage({
+        content,
+        tool_call_id: 'call_vertex_shot_1',
+        name: 'browser_take_screenshot',
+        artifact: artifacts,
+      });
+      const projected = projectArtifactPayload([aiCall, toolMessage], 400_000);
+      const humanMessage = projected[projected.length - 1];
+      expect(humanMessage).toBeInstanceOf(HumanMessage);
+      expect(humanMessage.content).toEqual(
+        expect.arrayContaining([
+          { type: 'text', text: 'Viewport captured' },
+          { type: 'image_url', image_url: { url: expectedUrl } },
+        ]),
+      );
     });
 
     it('should reject oversized base64 image data before creating artifacts', () => {
@@ -1523,7 +1578,7 @@ describe('formatToolContent', () => {
         ],
       };
 
-      const [content, artifacts] = formatToolContent(result, 'vertexai' as t.Provider, {
+      const [content, artifacts] = formatToolContent(result, 'mistralai' as t.Provider, {
         serverName: 's',
         serverBinding: 'binding',
         toolName: 't',
@@ -1539,7 +1594,7 @@ describe('formatToolContent', () => {
     it('synthesizes the tool-declared app for an unrecognized provider', () => {
       const [, artifacts] = formatToolContent(
         { content: [{ type: 'text', text: 'done' }] },
-        'vertexai' as t.Provider,
+        'mistralai' as t.Provider,
         {
           serverName: 's',
           serverBinding: 'binding',
@@ -1564,7 +1619,7 @@ describe('formatToolContent', () => {
         ],
       };
 
-      const [content, artifacts] = formatToolContent(result, 'vertexai' as t.Provider, {
+      const [content, artifacts] = formatToolContent(result, 'mistralai' as t.Provider, {
         serverName: 's',
         serverBinding: 'binding',
         toolName: 't',
@@ -1589,7 +1644,7 @@ describe('formatToolContent', () => {
         ],
       };
 
-      const [content, artifacts] = formatToolContent(result, 'vertexai' as t.Provider, {
+      const [content, artifacts] = formatToolContent(result, 'mistralai' as t.Provider, {
         serverName: 's',
         serverBinding: 'binding',
         toolName: 't',
@@ -1613,7 +1668,7 @@ describe('formatToolContent', () => {
         ],
       };
 
-      const [content, artifacts] = formatToolContent(result, 'vertexai' as t.Provider);
+      const [content, artifacts] = formatToolContent(result, 'mistralai' as t.Provider);
 
       const resource = artifacts?.ui_resources?.data?.[0];
       expect(content).not.toContain('base64data');
@@ -1639,7 +1694,7 @@ describe('formatToolContent', () => {
         ],
       };
 
-      const [content, artifacts] = formatToolContent(result, 'vertexai' as t.Provider);
+      const [content, artifacts] = formatToolContent(result, 'mistralai' as t.Provider);
 
       expect(content).not.toContain('aW1hZ2U=');
       expect(content).toContain('Image (image/png): 5 bytes of image data (omitted from text)');
@@ -1674,7 +1729,7 @@ describe('formatToolContent', () => {
           ],
         };
 
-        expect(() => formatToolContent(result, 'vertexai' as t.Provider)).toThrow(
+        expect(() => formatToolContent(result, 'mistralai' as t.Provider)).toThrow(
           'MCP image result exceeds maximum size of 3 bytes',
         );
       } finally {
@@ -1700,7 +1755,7 @@ describe('formatToolContent', () => {
         ],
       };
 
-      const [content, artifacts] = formatToolContent(result, 'vertexai' as t.Provider, {
+      const [content, artifacts] = formatToolContent(result, 'mistralai' as t.Provider, {
         mcpApps: { enabled: false, legacyHtmlEnabled: false },
       });
 
@@ -1728,7 +1783,7 @@ describe('formatToolContent', () => {
         ],
       };
 
-      const [, artifacts] = formatToolContent(result, 'vertexai' as t.Provider, {
+      const [, artifacts] = formatToolContent(result, 'mistralai' as t.Provider, {
         serverName: 's',
         serverBinding: 'binding',
         toolName: 't',
@@ -1860,7 +1915,7 @@ describe('formatToolContent', () => {
       const [, recognized] = formatToolContent(echoResult(resource), 'openai', appMetadata);
       const [, unrecognized] = formatToolContent(
         echoResult(resource),
-        'vertexai' as t.Provider,
+        'mistralai' as t.Provider,
         appMetadata,
       );
 

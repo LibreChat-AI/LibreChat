@@ -13,6 +13,7 @@ import { formatToolContent } from '../parsers';
  */
 const RECOGNIZED_PROVIDERS: t.Provider[] = [
   'google',
+  'vertexai',
   'anthropic',
   'openai',
   'azureopenai',
@@ -23,7 +24,7 @@ const RECOGNIZED_PROVIDERS: t.Provider[] = [
   'bedrock',
 ];
 
-const UNRECOGNIZED_PROVIDERS = ['unknown', 'vertexai'] as unknown as t.Provider[];
+const UNRECOGNIZED_PROVIDERS = ['unknown', 'mistralai'] as unknown as t.Provider[];
 
 const ENABLED_MCP_APPS_POLICY = { enabled: true, legacyHtmlEnabled: true } as const;
 
@@ -197,7 +198,7 @@ describe('structuredContent fallback', () => {
 
     const [unrecognizedText, unrecognizedArtifacts] = formatToolContent(
       result,
-      'vertexai' as t.Provider,
+      'mistralai' as t.Provider,
     );
     expect(unrecognizedText).not.toContain('aW1hZ2U=');
     expect(unrecognizedText).toBe('Image (image/png): 5 bytes of image data (omitted from text)');
@@ -226,7 +227,7 @@ describe('structuredContent fallback', () => {
       mcpApps: ENABLED_MCP_APPS_POLICY,
     };
 
-    it.each(['openai' as t.Provider, 'vertexai' as t.Provider])(
+    it.each(['openai' as t.Provider, 'mistralai' as t.Provider])(
       'serializes structuredContent alongside the synthetic App artifact for %s',
       (provider) => {
         const result: t.MCPToolCallResponse = {
@@ -243,7 +244,7 @@ describe('structuredContent fallback', () => {
       },
     );
 
-    it.each(['openai' as t.Provider, 'vertexai' as t.Provider])(
+    it.each(['openai' as t.Provider, 'mistralai' as t.Provider])(
       'returns empty string alongside the synthetic App artifact when both content and structuredContent are empty for %s',
       (provider) => {
         const [text, artifacts] = formatToolContent({ content: [] }, provider, appMetadata);
@@ -252,7 +253,7 @@ describe('structuredContent fallback', () => {
       },
     );
 
-    it.each(['openai' as t.Provider, 'vertexai' as t.Provider])(
+    it.each(['openai' as t.Provider, 'mistralai' as t.Provider])(
       'falls back to structuredContent or (No response) when MCP Apps are disabled for %s',
       (provider) => {
         const disabledMeta = {
