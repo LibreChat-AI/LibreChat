@@ -4,6 +4,7 @@ import { render, screen, fireEvent, act } from '@testing-library/react';
 import type { TConversation } from 'librechat-data-provider';
 
 let mockIsSmallScreen = true;
+let mockRouteConvoId = 'other-convo';
 const mockConvoOptionsProps: { isPopoverActive: boolean }[] = [];
 let mockCloseMenu: () => void = () => undefined;
 
@@ -29,7 +30,7 @@ jest.mock('~/data-provider', () => ({
 }));
 
 jest.mock('react-router-dom', () => ({
-  useParams: () => ({ conversationId: 'other-convo' }),
+  useParams: () => ({ conversationId: mockRouteConvoId }),
 }));
 
 jest.mock('recoil', () => ({
@@ -87,6 +88,26 @@ describe('Conversation row on touch', () => {
   beforeEach(() => {
     mockConvoOptionsProps.length = 0;
     mockIsSmallScreen = true;
+    mockRouteConvoId = 'other-convo';
+  });
+
+  it('marks the open conversation with the selected fill and an accent marker', () => {
+    mockRouteConvoId = 'convo-1';
+    const { container } = renderRow();
+    const row =
+      container.querySelector('[data-testid="convo-item"]') ?? container.firstElementChild;
+
+    expect(row).toHaveClass('bg-surface-selected', 'before:bg-text-accent');
+    expect(row).not.toHaveClass('bg-surface-active-alt');
+  });
+
+  it('leaves other conversations on the hover fill only', () => {
+    const { container } = renderRow();
+    const row =
+      container.querySelector('[data-testid="convo-item"]') ?? container.firstElementChild;
+
+    expect(row).not.toHaveClass('bg-surface-selected');
+    expect(row).toHaveClass('hover:bg-surface-active-alt');
   });
 
   it('offers a reachable overflow trigger without hover', () => {

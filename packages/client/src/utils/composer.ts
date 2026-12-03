@@ -9,13 +9,13 @@ import { cn } from './utils';
 export const composerSurfaceClasses = (): string =>
   cn('border border-border-light bg-surface-chat text-text-primary transition-all duration-200');
 
-/** Elevation states for the composer surface. `within` is the CSS-only
+/** Elevation and focus-border states for the composer surface. `within` is the CSS-only
  *  equivalent of the managed focused/blurred pair for surfaces that do not
  *  track focus in state. */
 export const composerSurfaceShadow = {
-  focused: 'shadow-lg',
+  focused: 'shadow-lg border-border-focus',
   blurred: 'shadow-md',
-  within: 'shadow-md focus-within:shadow-lg',
+  within: 'shadow-md focus-within:shadow-lg focus-within:border-border-focus',
 } as const;
 
 /**
@@ -35,9 +35,12 @@ export const composerSubmitClasses = (): string =>
   cn(
     'flex items-center justify-center',
     'size-theme-control touch:size-theme-control-touch',
-    'rounded-theme-control-round bg-text-primary p-theme-compact text-text-primary',
+    'rounded-theme-control-round bg-composer-submit p-theme-compact text-text-on-accent',
     'outline-offset-4 transition-all duration-theme-normal',
-    'disabled:cursor-not-allowed disabled:text-text-secondary disabled:opacity-10',
+    'disabled:cursor-not-allowed disabled:bg-text-primary disabled:text-text-secondary disabled:opacity-10',
+    /* The icon sets its own on-accent colour; on the light disabled fill in dark
+       mode that is white on white, so it inverts like the pre-accent icon did. */
+    '[&:disabled_svg]:text-text-inverted',
   );
 
 /**

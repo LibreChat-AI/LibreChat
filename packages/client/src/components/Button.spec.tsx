@@ -4,6 +4,61 @@ import { Button, buttonVariants } from './Button';
 import { cn } from '~/utils';
 
 describe('Button', () => {
+  it('paints the default action from the accent roles on the shared button corner', () => {
+    render(<Button>Save</Button>);
+
+    expect(screen.getByRole('button', { name: 'Save' })).toHaveClass(
+      'bg-surface-accent',
+      'text-text-on-accent',
+      'hover:bg-surface-accent-hover',
+      'rounded-button',
+      'focus-visible:ring-ring-focus',
+    );
+  });
+
+  it('gives the secondary action accent text on its surface', () => {
+    render(<Button variant="secondary">Cancel</Button>);
+
+    expect(screen.getByRole('button', { name: 'Cancel' })).toHaveClass(
+      'bg-surface-secondary',
+      'text-text-accent',
+      'rounded-button',
+    );
+  });
+
+  it.each(['default', 'submit', 'destructive', 'outline', 'secondary'] as const)(
+    'keeps the %s action on the button corner at every text size',
+    (variant) => {
+      (['default', 'sm', 'lg'] as const).forEach((size) => {
+        const classes = cn(buttonVariants({ variant, size }));
+        expect({
+          size,
+          classes: classes.split(' ').filter((c) => c.startsWith('rounded')),
+        }).toEqual({ size, classes: ['rounded-button'] });
+      });
+    },
+  );
+
+  it.each(['ghost', 'link', 'choice'] as const)('keeps the %s variant on rounded-lg', (variant) => {
+    const classes = cn(buttonVariants({ variant }));
+
+    expect(classes).toContain('rounded-lg');
+    expect(classes).not.toContain('rounded-button');
+  });
+
+  it('lets an explicit shape or caller radius sit beside the button corner', () => {
+    render(
+      <Button shape="round" className="rounded-md">
+        Round
+      </Button>,
+    );
+
+    expect(screen.getByRole('button', { name: 'Round' })).toHaveClass(
+      'rounded-theme-control-round',
+      'rounded-md',
+    );
+  });
+
   it('exposes theme-owned shape and density recipes', () => {
     render(
       <Button size="theme" shape="theme">
@@ -136,9 +191,9 @@ describe('Button', () => {
   it('leaves overridden base utilities in the unmerged variant helper', () => {
     const sectionAction = buttonVariants({ variant: 'section-action', size: 'icon-xs' });
 
-    expect(sectionAction).toContain('rounded-md');
-    expect(sectionAction).toContain('rounded-lg');
-    expect(cn(sectionAction)).not.toContain('rounded-lg');
+    expect(sectionAction).toContain('focus-visible:ring-offset-0');
+    expect(sectionAction).toContain('focus-visible:ring-offset-2');
+    expect(cn(sectionAction)).not.toContain('focus-visible:ring-offset-2');
   });
 
   /**

@@ -283,7 +283,7 @@ const ProjectItem = memo(
         <div
           className={cn(
             'group/project-row relative flex h-9 items-center rounded-lg text-sm text-text-primary hover:bg-surface-hover',
-            isActive && 'bg-surface-active-alt hover:bg-surface-active-alt',
+            isActive && 'bg-surface-selected hover:bg-surface-selected',
             !isActive && isMenuOpen && 'bg-surface-hover',
             isDropOver && canDrop && 'bg-surface-active-alt ring-1 ring-inset ring-border-medium',
           )}
@@ -294,7 +294,7 @@ const ProjectItem = memo(
             onClick={() => setExpanded((prev) => !prev)}
             aria-expanded={expanded}
             aria-label={project.name}
-            className="flex min-w-0 flex-1 items-center gap-2 rounded-lg py-1.5 pl-1.5 pr-16 text-left outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-text-primary"
+            className="flex min-w-0 flex-1 items-center gap-2 rounded-lg py-1.5 pl-1.5 pr-16 text-left outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring-focus"
           >
             <ChevronRight
               className={cn(
