@@ -2128,11 +2128,6 @@ const initializeClientWithProvider = async ({
     toolTimingReplayEvents,
   });
 
-  const primedAttachments = primaryConfig.requestAttachments ?? primaryConfig.attachments;
-  const chatAttachments = selectChatMessageAttachments(
-    primedAttachments,
-    isResume ? undefined : primaryConfig.currentRequestAttachments,
-  );
   const client = new AgentClient({
     req,
     res,
@@ -2152,7 +2147,7 @@ const initializeClientWithProvider = async ({
     traceContext: { modelLabel: endpointOption.model_parameters?.modelLabel },
     iconURL: endpointOption.iconURL,
     chatProjectId: endpointOption.chatProjectId,
-    ...chatAttachments,
+    ...selectChatMessageAttachments(primaryConfig, isResume),
     currentRequestAttachments: primaryConfig.currentRequestAttachments,
     agentContextAttachmentsByAgentId,
     endpointType: endpointOption.endpointType,

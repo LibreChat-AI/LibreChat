@@ -582,10 +582,16 @@ export function partitionRequestAttachments<T extends FileWithId>(
 
 /** Keep tool-primed images in the inventory, not on the latest model message. */
 export function selectChatMessageAttachments<T extends FileWithId & { type?: string | null }>(
-  primed: T[] | undefined,
-  requested: readonly FileWithId[] | undefined,
+  config: {
+    requestAttachments?: T[];
+    attachments?: T[];
+    currentRequestAttachments?: readonly FileWithId[];
+  },
+  isResume?: boolean,
 ): { attachments?: T[]; primedImageIds?: string[] } {
-  if (!primed?.length || requested == null || primed === requested) {
+  const primed = config.requestAttachments ?? config.attachments;
+  const requested = config.currentRequestAttachments;
+  if (isResume || !primed?.length || requested == null || primed === requested) {
     return { attachments: primed };
   }
   const requestedIds = new Set(requested.map((file) => file.file_id));

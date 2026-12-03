@@ -7355,7 +7355,13 @@ describe('AgentClient - titleConvo', () => {
         const requested = [covered, retained, fresh].filter((file) => named.includes(file.file_id));
         const mixed = [...new Set([...requested, covered, retained])];
         client.options.resendFiles = true;
-        Object.assign(client.options, selectChatMessageAttachments(mixed, requested));
+        Object.assign(
+          client.options,
+          selectChatMessageAttachments({
+            requestAttachments: mixed,
+            currentRequestAttachments: requested,
+          }),
+        );
         client.options.currentRequestAttachments = requested;
         require('~/models').getFiles.mockResolvedValue([covered, retained]);
         client.addImageURLs = jest.fn(async (message, files) => {
