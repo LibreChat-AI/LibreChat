@@ -114,7 +114,7 @@ function ProjectChatOptions({ conversation, isMenuOpen, setIsMenuOpen }: Project
             className={cn(
               'flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-text-secondary outline-none transition-colors',
               'hover:bg-surface-hover hover:text-text-primary',
-              'focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-text-primary',
+              'focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring-focus',
               isMenuOpen && 'bg-surface-hover text-text-primary',
             )}
           >

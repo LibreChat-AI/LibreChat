@@ -28,7 +28,7 @@ const InfoHoverCard = ({
       <HoverCardTrigger asChild>
         <button
           type="button"
-          className="inline-flex cursor-help items-center justify-center rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-text-primary focus-visible:ring-offset-2"
+          className="inline-flex cursor-help items-center justify-center rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring-focus focus-visible:ring-offset-2"
           onFocus={() => setIsOpen(true)}
           onBlur={() => setIsOpen(false)}
           aria-label={text}

@@ -105,7 +105,7 @@ function ProjectCard({
     >
       <button
         type="button"
-        className="flex min-h-[9.5rem] flex-1 flex-col rounded-2xl p-4 pr-12 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-text-primary"
+        className="flex min-h-[9.5rem] flex-1 flex-col rounded-2xl p-4 pr-12 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring-focus"
         onClick={() => onOpen(project._id)}
       >
         <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-surface-tertiary text-text-secondary transition-colors group-hover/project:text-text-primary">
@@ -153,7 +153,7 @@ function ProjectCard({
               className={cn(
                 'flex h-8 w-8 items-center justify-center rounded-lg text-text-secondary outline-none transition-colors',
                 'hover:bg-surface-tertiary hover:text-text-primary',
-                'focus-visible:ring-2 focus-visible:ring-text-primary',
+                'focus-visible:ring-2 focus-visible:ring-ring-focus',
                 isMenuOpen && 'bg-surface-tertiary text-text-primary',
               )}
             >
@@ -284,7 +284,7 @@ export default function ProjectsView() {
                 className={cn(
                   'inline-flex h-11 shrink-0 items-center justify-center gap-2 rounded-xl px-3 text-sm font-medium text-text-secondary transition-colors',
                   'hover:bg-surface-hover hover:text-text-primary',
-                  'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-text-primary',
+                  'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring-focus',
                   isSortMenuOpen && 'bg-surface-hover text-text-primary',
                 )}
               >

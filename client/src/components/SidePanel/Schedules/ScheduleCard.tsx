@@ -286,7 +286,7 @@ export default function ScheduleCard({ schedule, projectName }: ScheduleCardProp
             (lastRunConvoId != null && lastRunConvoId !== '' ? (
               <button
                 type="button"
-                className="rounded-full hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-text-primary"
+                className="rounded-full hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring-focus"
                 onClick={() => navigate(`/c/${lastRunConvoId}`)}
               >
                 <Chip tone={statusChip.tone}>{localize(statusChip.label)}</Chip>

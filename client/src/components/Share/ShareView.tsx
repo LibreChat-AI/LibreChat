@@ -303,7 +303,7 @@ function ShareTitle({ title }: { title?: string }) {
       render={
         <h1
           data-testid="share-title"
-          className="cursor-default truncate text-2xl font-semibold text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-text-primary md:text-4xl"
+          className="cursor-default truncate text-2xl font-semibold text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring-focus md:text-4xl"
         >
           {title}
         </h1>

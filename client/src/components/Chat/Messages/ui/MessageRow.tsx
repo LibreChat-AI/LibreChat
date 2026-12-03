@@ -67,7 +67,7 @@ export default function MessageRow({
       aria-label={ariaLabel}
       className={cn(
         'message-render group mx-auto flex min-w-0 flex-1 font-theme-ui transition-[max-width] duration-theme-normal motion-reduce:transition-none',
-        'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-text-primary',
+        'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring-focus',
         isUserSide ? 'justify-end' : 'items-start',
         widthClass,
         className,

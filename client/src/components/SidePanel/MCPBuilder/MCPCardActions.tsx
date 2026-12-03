@@ -58,7 +58,7 @@ export default function MCPCardActions({
     'transition-colors duration-150',
     'text-text-secondary hover:text-text-secondary',
     'hover:bg-surface-tertiary',
-    'focus:outline-none focus-visible:ring-2 focus-visible:ring-text-primary',
+    'focus:outline-none focus-visible:ring-2 focus-visible:ring-ring-focus',
   );
 
   // Loading state - show spinner (with cancel option)

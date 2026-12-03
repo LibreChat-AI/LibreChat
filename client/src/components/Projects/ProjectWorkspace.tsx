@@ -170,7 +170,7 @@ export default function ProjectWorkspace() {
               <button
                 type="button"
                 onClick={() => setIsEditOpen(true)}
-                className="mt-1 text-sm text-text-tertiary transition-colors hover:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-text-primary"
+                className="mt-1 text-sm text-text-tertiary transition-colors hover:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring-focus"
               >
                 {localize('com_ui_add_description')}
               </button>
@@ -219,7 +219,7 @@ export default function ProjectWorkspace() {
           className={cn(
             'mt-7 flex w-full items-center gap-3 rounded-2xl border border-border-light bg-surface-secondary px-3.5 py-3 text-left',
             'transition-colors duration-150 hover:bg-surface-hover',
-            'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-text-primary',
+            'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring-focus',
           )}
           aria-label={localize('com_ui_new_chat_in_project', { name: project.name })}
         >
@@ -249,7 +249,7 @@ export default function ProjectWorkspace() {
                 <Ariakit.MenuButton
                   aria-label={localize('com_ui_sort_chats_by')}
                   className={cn(
-                    'inline-flex h-8 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg px-2.5 text-sm font-medium text-text-secondary transition-colors hover:bg-surface-hover hover:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-text-primary',
+                    'inline-flex h-8 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg px-2.5 text-sm font-medium text-text-secondary transition-colors hover:bg-surface-hover hover:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring-focus',
                     isSortMenuOpen && 'bg-surface-hover text-text-primary',
                   )}
                 >

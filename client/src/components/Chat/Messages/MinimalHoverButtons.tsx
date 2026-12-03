@@ -48,7 +48,7 @@ export default function MinimalHoverButtons({ message, searchResults, variant }:
             className={cn(
               'ml-0 flex size-auto items-center gap-1.5 rounded-lg p-1.5 text-xs text-text-secondary-alt',
               'hover:bg-surface-hover hover:text-text-primary',
-              'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-text-primary',
+              'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring-focus',
               revealOnRowHoverClasses,
             )}
             disabled={!canCopy}
