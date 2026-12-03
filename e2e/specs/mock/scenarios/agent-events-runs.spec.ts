@@ -203,7 +203,7 @@ test.describe('agent events that start runs', () => {
     await card
       .getByRole('button', { name: 'Open the event subscription that started this turn' })
       .click();
-    const events = page.getByRole('region', { name: 'Events' });
+    const events = page.getByRole('region', { name: 'Automations', exact: true });
     await expect(events.getByTestId('event-card')).toBeFocused();
   });
 

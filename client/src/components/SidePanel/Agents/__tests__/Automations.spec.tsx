@@ -1,12 +1,16 @@
 import '@testing-library/jest-dom';
 import { MemoryRouter } from 'react-router-dom';
-import { render, screen } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { render, screen, within } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import Automations from '../Automations';
 
 let mockSchedulesFail = false;
 let mockCreateProps: Record<string, unknown> | undefined;
-let mockEventsProps: Record<string, unknown> | undefined;
+const mockRetry = jest.fn();
+const mockEventSubscriptions = jest.fn();
+const mockEventConnections = jest.fn();
+const mockEventSetupAccess = jest.fn();
 const mockSchedulesQuery = jest.fn();
 /** The first schedule's latest run and when the list was read, as a poll changes them. */
 let mockLastRun: Record<string, string> | undefined;
@@ -37,6 +41,7 @@ jest.mock('~/data-provider', () => ({
             },
       dataUpdatedAt: mockUpdatedAt,
       isError: mockSchedulesFail,
+      refetch: mockRetry,
     };
   },
 }));
@@ -66,12 +71,31 @@ jest.mock('~/components/Automations/Create', () => ({
     return <div data-testid="automations-create" />;
   },
 }));
-jest.mock('../Events/Events', () => ({
-  __esModule: true,
-  default: (props: Record<string, unknown>) => {
-    mockEventsProps = props;
-    return <div data-testid="events-subsection" />;
+jest.mock('~/data-provider/Events', () => ({
+  useEventActors: () => undefined,
+  useEventConnections: (enabled: boolean) => {
+    mockEventConnections(enabled);
+    return {
+      isSuccess: enabled,
+      data: enabled ? [{ id: 'conn-1', provider: 'github' }] : undefined,
+    };
   },
+  useEventPlaceholders: () => false,
+  useEventSetupAccess: (enabled: boolean) => {
+    mockEventSetupAccess(enabled);
+    return {};
+  },
+  useEventsRecorded: () => true,
+  useEventSubscriptions: (agent?: string) => {
+    mockEventSubscriptions(agent);
+    return { isSuccess: !!agent, data: agent ? [{ id: 'sub-1' }] : undefined };
+  },
+}));
+jest.mock('../Events/EventCard', () => ({
+  __esModule: true,
+  default: ({ canWrite }: { canWrite: boolean }) => (
+    <li data-testid="event-row" data-write={String(canWrite)} />
+  ),
 }));
 
 const queryClient = new QueryClient();
@@ -99,7 +123,10 @@ function renderSection(props: Partial<Parameters<typeof Automations>[0]> = {}) {
 beforeEach(() => {
   mockSchedulesFail = false;
   mockCreateProps = undefined;
-  mockEventsProps = undefined;
+  mockRetry.mockClear();
+  mockEventSubscriptions.mockClear();
+  mockEventConnections.mockClear();
+  mockEventSetupAccess.mockClear();
   mockSchedulesQuery.mockClear();
   mockLastRun = undefined;
   mockUpdatedAt = 1;
@@ -113,8 +140,13 @@ describe('the agent builder’s Automations section', () => {
     expect(rows).toHaveLength(1);
     expect(rows[0]).toHaveTextContent('Morning digest');
     expect(rows[0]).toHaveAttribute('data-pipeline', 'true');
-    expect(screen.getByTestId('events-subsection')).toBeInTheDocument();
-    expect(mockEventsProps).toMatchObject({ agentId: 'agent-1', canCreate: true, embedded: true });
+    const region = screen.getByRole('region', { name: 'com_ui_automations' });
+    expect(within(region).getAllByRole('heading')).toHaveLength(1);
+    expect(within(region).getAllByRole('list')).toHaveLength(1);
+    const list = within(region).getByRole('list');
+    expect(list).toContainElement(rows[0]);
+    expect(list).toContainElement(screen.getByTestId('event-row'));
+    expect(mockEventSubscriptions).toHaveBeenCalledWith('agent-1');
   });
 
   it('starts a new automation on this agent, from the one button the section has', () => {
@@ -130,7 +162,17 @@ describe('the agent builder’s Automations section', () => {
     renderSection({ canSchedules: false, canEvents: false });
     expect(mockSchedulesQuery).toHaveBeenCalledWith({ enabled: false });
     expect(screen.queryByTestId('schedule-row')).not.toBeInTheDocument();
-    expect(screen.queryByTestId('events-subsection')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('event-row')).not.toBeInTheDocument();
+    expect(mockEventSubscriptions).toHaveBeenCalledWith(undefined);
+    expect(mockEventConnections).toHaveBeenCalledWith(false);
+    expect(mockEventSetupAccess).toHaveBeenCalledWith(false);
+    expect(mockCreateProps).toMatchObject({ allowSchedule: false, eventSource: null });
+  });
+
+  it('keeps a subscription readable without offering event creation or edits', () => {
+    renderSection({ canCreateEvents: false });
+    expect(screen.getByTestId('event-row')).toHaveAttribute('data-write', 'false');
+    expect(mockCreateProps).toMatchObject({ allowSchedule: true, eventSource: null });
   });
 
   it('asks for the agent to be saved first, and offers nothing to start until it is', () => {
@@ -153,9 +195,12 @@ describe('the agent builder’s Automations section', () => {
     expect(mockInvalidate).toHaveBeenCalledTimes(1);
   });
 
-  it('says when the schedules could not be read', () => {
+  it('offers to retry schedules without hiding event subscriptions', async () => {
     mockSchedulesFail = true;
     renderSection();
-    expect(screen.getByRole('alert')).toHaveTextContent('com_ui_automations_error');
+    expect(screen.getByRole('alert')).toHaveTextContent('com_ui_automations_schedule_error');
+    expect(screen.getByTestId('event-row')).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'com_ui_retry' }));
+    expect(mockRetry).toHaveBeenCalledTimes(1);
   });
 });

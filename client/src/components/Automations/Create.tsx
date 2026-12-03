@@ -9,7 +9,11 @@ import {
   ControlCombobox,
   OGDialogTemplate,
 } from '@librechat/client';
-import type { ConnectionChoice, ConnectionProvider } from 'librechat-data-provider';
+import type {
+  ConnectionChoice,
+  ConnectionProvider,
+  SubscriptionActors,
+} from 'librechat-data-provider';
 import { useEventConnections, useAllEventSubscriptions } from '~/data-provider/Events';
 import ScheduleDialog from '~/components/SidePanel/Schedules/ScheduleDialog';
 import { schedulesEnabled } from '~/components/SidePanel/Schedules/enabled';
@@ -35,6 +39,8 @@ export default function Create({
   agent,
   compact = false,
   onSchedule,
+  allowSchedule = true,
+  eventSource,
 }: {
   /** The agents an event subscription can be made on, by id and name. */
   agents: { id: string; name: string }[];
@@ -44,6 +50,14 @@ export default function Create({
   compact?: boolean;
   /** Where the schedule's page has room, a new schedule opens it instead of the dialog. */
   onSchedule?: () => void;
+  /** The host permits schedules to be created here. */
+  allowSchedule?: boolean;
+  /** Agent Builder's loaded event options. Null means no event creation is available. */
+  eventSource?: {
+    connections: ConnectionChoice[];
+    actors?: readonly SubscriptionActors[];
+    placeholders: boolean;
+  } | null;
 }) {
   const localize = useLocalize();
   const { data: startupConfig } = useGetStartupConfig();
@@ -58,7 +72,10 @@ export default function Create({
   // Creating needs both bits, as the route does; whether the deployment runs schedules is its
   // own switch, since the permissions default to granted.
   const canSchedule =
-    mayUseSchedules && mayCreateSchedules && schedulesEnabled(startupConfig?.interface?.schedules);
+    allowSchedule &&
+    mayUseSchedules &&
+    mayCreateSchedules &&
+    schedulesEnabled(startupConfig?.interface?.schedules);
   const schedules = useSchedulesQuery({ enabled: canSchedule });
   const maxPerUser = schedules.data?.limits.maxPerUser;
   /** At the owner's limit a new schedule cannot be saved, so it is not offered, as in the panel. */
@@ -67,9 +84,11 @@ export default function Create({
     permissionType: PermissionTypes.AGENT_EVENTS,
     permission: Permissions.CREATE,
   });
-  const connections = useEventConnections(canSubscribe);
+  const global = canSubscribe && eventSource === undefined;
+  const connections = useEventConnections(global);
   /** What the deployment can hold a subscription to: its actor rules and whether it fills fields. */
-  const listed = useAllEventSubscriptions(canSubscribe);
+  const listed = useAllEventSubscriptions(global);
+  const available = eventSource === undefined ? connections.data : eventSource?.connections;
   const [menuOpen, setMenuOpen] = useState(false);
   const [picked, setPicked] = useState<Trigger | null>(null);
   /** The agent picked in the dialog, where none was given. */
@@ -85,8 +104,8 @@ export default function Create({
   const triggerRef = useRef<HTMLButtonElement | null>(null);
 
   const providers = useMemo(
-    () => (canSubscribe ? providersOf(connections.data ?? []) : []),
-    [canSubscribe, connections.data],
+    () => (canSubscribe ? providersOf(available ?? []) : []),
+    [canSubscribe, available],
   );
   const triggers: Trigger[] = [...(canSchedule ? (['schedule'] as const) : []), ...providers];
   if (triggers.length === 0) return null;
@@ -118,7 +137,7 @@ export default function Create({
       else setPicked(trigger);
     },
   }));
-  const choices = (connections.data ?? []).filter((choice) => choice.provider === picked);
+  const choices = (available ?? []).filter((choice) => choice.provider === picked);
 
   return (
     <>
@@ -189,8 +208,11 @@ export default function Create({
         <EventDialog
           agentId={agentId}
           connections={choices}
-          decided={listed.data?.actors}
-          placeholders={listed.data?.placeholders === true}
+          decided={eventSource === undefined ? listed.data?.actors : eventSource?.actors}
+          placeholders={
+            (eventSource === undefined ? listed.data?.placeholders : eventSource?.placeholders) ===
+            true
+          }
           onOpenChange={(open) => !open && close()}
           triggerRef={triggerRef}
         />
