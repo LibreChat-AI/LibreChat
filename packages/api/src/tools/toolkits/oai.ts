@@ -98,6 +98,7 @@ const imageQualitySchema: ExtendedJsonSchema = {
 export const resolveImageOutputFormat = (
   background: string | null | undefined,
   outputFormat: string | null | undefined,
+  onFallback?: () => void,
 ): string => {
   const normalized = outputFormat?.trim().toLowerCase() || EImageOutputType.PNG;
   if (
@@ -105,6 +106,7 @@ export const resolveImageOutputFormat = (
     normalized !== EImageOutputType.PNG &&
     normalized !== EImageOutputType.WEBP
   ) {
+    onFallback?.();
     return EImageOutputType.PNG;
   }
   return normalized;
@@ -117,12 +119,17 @@ export const appendImageEditOptions = (
     configuredOutputFormat?: string | null;
     quality?: string | null;
     size?: string | null;
+    onFallback?: () => void;
   },
 ): string => {
   const background = options.background?.trim().toLowerCase() || 'auto';
   const quality = options.quality?.trim() || 'auto';
   const size = options.size?.trim() || 'auto';
-  const outputFormat = resolveImageOutputFormat(background, options.configuredOutputFormat);
+  const outputFormat = resolveImageOutputFormat(
+    background,
+    options.configuredOutputFormat,
+    options.onFallback,
+  );
 
   if (background !== 'auto') {
     formData.append('background', background);

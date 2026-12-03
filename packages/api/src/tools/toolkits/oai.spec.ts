@@ -212,20 +212,35 @@ describe('resolveImageOutputFormat', () => {
     ['PNG', 'png'],
     ['WEBP', 'webp'],
   ])('preserves %s as %s for transparent backgrounds', (outputFormat, expected) => {
-    expect(resolveImageOutputFormat('transparent', outputFormat)).toBe(expected);
+    const onFallback = jest.fn();
+    expect(resolveImageOutputFormat('transparent', outputFormat, onFallback)).toBe(expected);
+    expect(onFallback).not.toHaveBeenCalled();
   });
 
-  it.each(['jpeg', 'JPEG', '', undefined, null])(
-    'defaults transparent backgrounds to PNG for incompatible or missing output format %j',
+  it.each(['jpeg', 'JPEG'])(
+    'defaults transparent backgrounds to PNG and notifies fallback for %j',
     (outputFormat) => {
-      expect(resolveImageOutputFormat('transparent', outputFormat)).toBe('png');
+      const onFallback = jest.fn();
+      expect(resolveImageOutputFormat('transparent', outputFormat, onFallback)).toBe('png');
+      expect(onFallback).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it.each(['', undefined, null])(
+    'defaults missing output format %j to PNG without triggering fallback',
+    (outputFormat) => {
+      const onFallback = jest.fn();
+      expect(resolveImageOutputFormat('transparent', outputFormat, onFallback)).toBe('png');
+      expect(onFallback).not.toHaveBeenCalled();
     },
   );
 
   it.each(['auto', 'opaque', undefined, null])(
     'preserves the configured output format for %j backgrounds',
     (background) => {
-      expect(resolveImageOutputFormat(background, 'jpeg')).toBe('jpeg');
+      const onFallback = jest.fn();
+      expect(resolveImageOutputFormat(background, 'jpeg', onFallback)).toBe('jpeg');
+      expect(onFallback).not.toHaveBeenCalled();
     },
   );
 });

@@ -686,6 +686,9 @@ describe('OpenAIImageTools - image editing output options', () => {
     expect(append).toHaveBeenCalledWith('output_format', 'png');
     expect(append).toHaveBeenCalledWith('quality', 'auto');
     expect(append).toHaveBeenCalledWith('size', 'auto');
+    expect(logger.warn).toHaveBeenCalledWith(
+      '[ImageEditOAI] Transparent background requires PNG or WebP format, defaulting to PNG',
+    );
     expect(result[1].content[0].image_url.url).toBe(
       'data:image/png;base64,base64-encoded-image-data',
     );

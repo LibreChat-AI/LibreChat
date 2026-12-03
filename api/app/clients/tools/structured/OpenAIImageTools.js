@@ -136,12 +136,11 @@ function createOpenAIImageTools(fields = {}) {
         ...closureConfig,
         ...getImageGenClientOptions(req?.config, getOutboundDispatcher),
       });
-      const output_format = resolveImageOutputFormat(background, imageOutputType);
-      if (background === 'transparent' && output_format !== imageOutputType.toLowerCase()) {
+      const output_format = resolveImageOutputFormat(background, imageOutputType, () => {
         logger.warn(
           '[ImageGenOAI] Transparent background requires PNG or WebP format, defaulting to PNG',
         );
-      }
+      });
 
       let resp;
       /** @type {AbortSignal} */
@@ -238,6 +237,11 @@ function createOpenAIImageTools(fields = {}) {
         configuredOutputFormat: imageOutputType,
         quality,
         size,
+        onFallback: () => {
+          logger.warn(
+            '[ImageEditOAI] Transparent background requires PNG or WebP format, defaulting to PNG',
+          );
+        },
       });
 
       /** @type {Record<FileSources, undefined | NodeStreamDownloader<File>>} */
