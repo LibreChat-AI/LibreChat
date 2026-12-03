@@ -68,6 +68,8 @@ type HoverButtonProps = {
   /** Kept in the row but out of sight and out of reach: no ink, no focus, no click. Where the
    *  toolbar is centered the control also gives up its box, so the rest stay centered. */
   concealed?: boolean;
+  /** The button element, for a dialog that returns focus to it. */
+  buttonRef?: React.Ref<HTMLButtonElement>;
 };
 
 const noCompaction = () => false;
@@ -103,12 +105,14 @@ const HoverButton = memo(
     disabled = false,
     disabledReason,
     concealed = false,
+    buttonRef,
   }: HoverButtonProps) => {
     return (
       <TooltipAnchor
         description={disabledReason ?? title}
         render={
           <Button
+            ref={buttonRef}
             variant={reveal ? 'message-hover-reveal' : 'message-hover'}
             id={id}
             data-testid={dataTestId}
@@ -388,6 +392,8 @@ const Toolbar: NamedExoticComponent<ToolbarProps> = memo(function Toolbar({
     </Options>
   );
   const speechText = getSpeechText(message);
+  const playground = Boolean(renderPlaygroundGap);
+  const revealOnHover = !isLast && !playground;
 
   return (
     <div className="group visible flex justify-center gap-0.5 self-end focus-within:outline-hidden lg:justify-start">
@@ -421,7 +427,7 @@ const Toolbar: NamedExoticComponent<ToolbarProps> = memo(function Toolbar({
           icon={isCopied ? icons.copied : icons.copy}
           isLast={isLast}
           disabled={!canCopy}
-          reveal={!isLast || (isSubmitting && isCreatedByUser)}
+          reveal={playground ? false : !isLast || (isSubmitting && isCreatedByUser)}
           dataTestId={!isCreatedByUser ? 'copy-response-button' : undefined}
         />
       )}
@@ -438,6 +444,19 @@ const Toolbar: NamedExoticComponent<ToolbarProps> = memo(function Toolbar({
           icon={icons.edit}
           isActive={isEditing}
           isLast={isLast}
+          reveal={revealOnHover}
+        />
+      )}
+
+      {/* Playground has no overflow menu: the delete action sits in the row, behind the same confirmation. */}
+      {renderPlaygroundGap && canDelete && !deleteReason && (
+        <HoverButton
+          buttonRef={triggerRef}
+          onClick={() => setConfirmDelete(true)}
+          title={localize('com_ui_delete_message')}
+          icon={icons.delete}
+          isLast={isLast}
+          reveal={false}
         />
       )}
 
@@ -482,8 +501,7 @@ const Toolbar: NamedExoticComponent<ToolbarProps> = memo(function Toolbar({
             isLast={isLast}
           />
         ))}
-      {!renderPlaygroundGap &&
-        confirmDelete &&
+      {confirmDelete &&
         canDelete &&
         !deleteReason &&
         renderDeleteDialog?.({

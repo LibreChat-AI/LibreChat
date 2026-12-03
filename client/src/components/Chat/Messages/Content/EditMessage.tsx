@@ -37,7 +37,7 @@ const EditMessage = ({
   /** A rerun replays the parent as the turn's user message, so a model turn with no
    *  user turn behind it — chained onto another model turn, or left at the root by an
    *  import — has none. The action is withheld rather than offered and silently
-   *  refused, the footer says why, and Save still applies. */
+   *  refused, and Save still applies. */
   /** The files the rerun will carry. Removing one only shapes the new version of the turn: the
    *  message as it was keeps its files on its own branch, and nothing is deleted. */
   const [keptFiles, setKeptFiles] = useState(message.files);
@@ -224,9 +224,7 @@ const EditMessage = ({
     },
   });
 
-  /** The footer carries one status line, so it reports the most actionable state:
-   *  an unsaved draft first, because Cancel discards it, then why the footer offers
-   *  no rerun — the question a Save-only editor otherwise leaves unanswered. */
+  /** The footer carries one status line, reporting the most actionable unsaved state. */
   const getStatusMessage = () => {
     if (filesRemoved) {
       return localize('com_ui_edit_files_removed');
@@ -235,9 +233,6 @@ const EditMessage = ({
       return localize(
         isUserTurn || !canRerun ? 'com_ui_unsaved_changes' : 'com_ui_rerun_discards_changes',
       );
-    }
-    if (!canRerun && !playground) {
-      return localize('com_ui_rerun_needs_user_turn');
     }
     return '';
   };

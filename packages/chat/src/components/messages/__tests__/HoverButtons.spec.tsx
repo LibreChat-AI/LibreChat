@@ -50,6 +50,7 @@ function renderButtons(
   message = answer,
   displayed: typeof conversation & { messageDeletionLocked?: boolean } = conversation,
   wrapper?: React.ComponentType<PropsWithChildren>,
+  isLast = true,
 ) {
   const chat = { index: 0, isSubmitting, readOnly } as ChatContract;
   return render(
@@ -57,7 +58,7 @@ function renderButtons(
       <MessagesHostProvider host={createMessagesHost(overrides)}>
         <HoverButtons
           index={0}
-          isLast={true}
+          isLast={isLast}
           isEditing={false}
           message={message}
           conversation={displayed}
@@ -118,6 +119,72 @@ describe('HoverButtons', () => {
     act(() => toggle(false));
     expect(regenerate()).toBeEnabled();
     expect(deleteItem()).toBeEnabled();
+  });
+
+  it('offers delete in the row, behind the same confirmation, while playground is open', () => {
+    const renderDeleteDialog = jest.fn(() => <div role="dialog" />);
+    function Playground({ children }: PropsWithChildren) {
+      return <PlaygroundGapProvider value={() => null}>{children}</PlaygroundGapProvider>;
+    }
+    renderButtons({ renderDeleteDialog }, false, false, answer, conversation, Playground);
+    expect(screen.queryByRole('button', { name: 'More options' })).toBeNull();
+    expect(renderDeleteDialog).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Delete message' }));
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+    expect(renderDeleteDialog).toHaveBeenCalledWith(
+      expect.objectContaining({ messageId: answer.messageId, conversation }),
+    );
+  });
+
+  it('hides the row delete while a playground draft is open', () => {
+    function Editing({ children }: PropsWithChildren) {
+      return (
+        <PlaygroundEditingContext.Provider value={true}>
+          <PlaygroundGapProvider value={() => null}>{children}</PlaygroundGapProvider>
+        </PlaygroundEditingContext.Provider>
+      );
+    }
+    renderButtons(
+      { renderDeleteDialog: () => <div role="dialog" /> },
+      false,
+      false,
+      answer,
+      conversation,
+      Editing,
+    );
+    expect(screen.queryByRole('button', { name: 'Delete message' })).toBeNull();
+  });
+
+  it('keeps row actions visible on earlier turns in playground, while normal chat keeps hover reveal', () => {
+    function Playground({ children }: PropsWithChildren) {
+      return <PlaygroundGapProvider value={() => null}>{children}</PlaygroundGapProvider>;
+    }
+    const { unmount } = renderButtons(
+      { renderDeleteDialog: () => <div role="dialog" /> },
+      false,
+      false,
+      question,
+      conversation,
+      Playground,
+      false,
+    );
+    for (const name of ['Copy to clipboard', 'Edit', 'Delete message']) {
+      expect(screen.getByRole('button', { name })).not.toHaveClass('no-touch:opacity-0');
+    }
+    unmount();
+
+    renderButtons(
+      { renderDeleteDialog: () => <div role="dialog" /> },
+      false,
+      false,
+      question,
+      conversation,
+      undefined,
+      false,
+    );
+    for (const name of ['Copy to clipboard', 'Edit', 'More options']) {
+      expect(screen.getByRole('button', { name })).toHaveClass('no-touch:opacity-0');
+    }
   });
 
   it('disables a summarized ancestor but allows a later turn on the path', () => {

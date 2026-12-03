@@ -1,16 +1,18 @@
-import { useRef, useMemo, useLayoutEffect } from 'react';
+import { useRef, useMemo, useState, useLayoutEffect } from 'react';
 import { v4 as uuid } from 'uuid';
+import { Plus } from 'lucide-react';
 import { atom, useAtomValue, useSetAtom, useStore } from 'jotai';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { Button, useLocalize, useToastContext } from '@librechat/client';
 import { dataService, QueryKeys, MutationKeys } from 'librechat-data-provider';
-import type { PlaygroundChange, PlaygroundState, TMessage } from 'librechat-data-provider';
+import { Button, TooltipAnchor, useLocalize, useToastContext } from '@librechat/client';
+import type { TMessage, PlaygroundChange, PlaygroundState } from 'librechat-data-provider';
 import { siblingIdxFamily } from '~/components/Chat/Messages/Thread/state';
 import { playgroundSession, playgroundEditing } from './state';
 import { getResponseErrorCode } from '~/utils/errors';
 import { playgroundReason } from './usePlayground';
 import Reveal from './Reveal';
 import Editor from './Editor';
+import { cn } from '~/utils';
 
 type Insert = Extract<PlaygroundChange, { action: 'insert' }>;
 
@@ -26,6 +28,8 @@ export default function Gap({
   selection?: Insert['selection'];
 }) {
   const setSession = useSetAtom(playgroundSession);
+  /** Keyboard focus reveals the control; a `:has()` variant here compiles to an unbounded rule. */
+  const [keyboard, setKeyboard] = useState(false);
   const store = useStore();
   const ownSession = useMemo(
     () =>
@@ -125,7 +129,10 @@ export default function Gap({
   if (!editor && (covered || reason)) return null;
   const start = () => {
     if (editing) return;
-    const draft = { role: 'user' as const, text: '' };
+    const draft = {
+      role: message.isCreatedByUser ? ('assistant' as const) : ('user' as const),
+      text: '',
+    };
     setSession({
       conversationId,
       editor: {
@@ -138,20 +145,52 @@ export default function Gap({
       },
     });
   };
+  const shown = 'opacity-100';
   return (
-    <div className="w-full">
-      <div className="motion-safe:animate-in motion-safe:fade-in flex justify-center">
-        <Button
-          id={`playground-insert-${message.messageId}`}
-          ref={trigger}
-          type="button"
-          size="sm"
-          variant="ghost"
-          disabled={editing}
-          onClick={start}
+    <div
+      className="group/gap w-full"
+      onFocusCapture={(event) => setKeyboard(event.target.matches(':focus-visible'))}
+      onBlurCapture={() => setKeyboard(false)}
+    >
+      <div className="relative flex h-7 items-center justify-center">
+        <div
+          aria-hidden="true"
+          className={cn(
+            'bg-border-light absolute inset-x-0 top-1/2 h-px opacity-0',
+            'transition-opacity duration-150 motion-reduce:transition-none',
+            'group-hover/gap:opacity-100',
+            keyboard && shown,
+            !keyboard && '[@media(hover:none)]:opacity-0',
+          )}
+        />
+        <div
+          className={cn(
+            'relative opacity-0 transition-opacity duration-150 motion-reduce:transition-none',
+            'group-hover/gap:opacity-100',
+            !keyboard && '[@media(hover:none)]:opacity-70',
+            (editor || keyboard) && shown,
+          )}
         >
-          {localize('com_ui_playground_insert')}
-        </Button>
+          <TooltipAnchor
+            description={localize('com_ui_playground_add')}
+            render={
+              <Button
+                id={`playground-add-${message.messageId}`}
+                ref={trigger}
+                type="button"
+                size="icon-sm"
+                shape="round"
+                variant="secondary"
+                disabled={editing}
+                aria-label={localize('com_ui_playground_add')}
+                aria-describedby={message.messageId}
+                onClick={start}
+              >
+                <Plus className="size-4" aria-hidden="true" />
+              </Button>
+            }
+          />
+        </div>
       </div>
       <Reveal>
         {session && editor ? (
