@@ -134,11 +134,16 @@ interface LogoutCookieDependencies {
  */
 export function createLogoutCookieClearing(deps: LogoutCookieDependencies): RequestHandler {
   return (req, res, next) => {
+    const cookies = req.cookies as Record<string, string> | undefined;
     for (const name of SESSION_COOKIES) {
+      /** The browser sends its host-only session cookie with this request, so a request
+       * without one has nothing to clear; skipping the line keeps the response small. */
+      if (name === EXPRESS_SESSION_COOKIE && cookies?.[name] == null) {
+        continue;
+      }
       res.clearCookie(name);
     }
     keepWithdrawn(res);
-    const cookies = req.cookies as Record<string, string> | undefined;
     const scope = parseCloudFrontCookieScope(cookies?.[CLOUDFRONT_SCOPE_COOKIE]);
     (req as CloudFrontAuthCookieRefreshRequest).cloudFrontCookiesWithdrawn = true;
     deps.clearCloudFrontCookies(res, {

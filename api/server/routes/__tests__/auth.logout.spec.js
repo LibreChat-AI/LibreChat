@@ -10,7 +10,6 @@ const SESSION_COOKIES = [
   'openid_id_token',
   'openid_user_id',
   'session_hint',
-  'connect.sid',
 ];
 const password = 'Logout-test-password-123!';
 const savedEnv = { ...process.env };
@@ -289,6 +288,8 @@ describe('POST /api/auth/logout', () => {
 
       expect(response.status).toBe(200);
       const sent = response.headers['set-cookie'] ?? [];
+      expect(issued.some((cookie) => cookie.startsWith('connect.sid='))).toBe(false);
+      expect(sent.some((cookie) => cookie.startsWith('connect.sid='))).toBe(false);
       const final = new Map(sent.map((cookie) => [cookieKey(cookie), cookie]));
       for (const cookie of issued) {
         expect(final.get(cookieKey(cookie))).toMatch(/Expires=Thu, 01 Jan 1970/);

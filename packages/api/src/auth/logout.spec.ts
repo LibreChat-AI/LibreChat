@@ -39,7 +39,7 @@ describe('createLogoutCookieClearing', () => {
   });
 
   it('clears every session cookie and continues', () => {
-    const { res, next } = run({});
+    const { res, next } = run({ 'connect.sid': 's%3Aold' });
 
     const cleared = (res.clearCookie as jest.Mock).mock.calls.map(([name]) => name);
     expect(cleared).toEqual([
@@ -52,6 +52,23 @@ describe('createLogoutCookieClearing', () => {
       'connect.sid',
     ]);
     expect(next).toHaveBeenCalledTimes(1);
+  });
+
+  it('skips the session cookie clear when the request has no session cookie', () => {
+    const { res, next } = run({});
+
+    const cleared = (res.clearCookie as jest.Mock).mock.calls.map(([name]) => name);
+    expect(cleared).toContain('refreshToken');
+    expect(cleared).not.toContain('connect.sid');
+    expect(next).toHaveBeenCalledTimes(1);
+  });
+
+  it('still blocks a session cookie write when the request had none', () => {
+    const { res, setHeader } = run({});
+
+    res.setHeader('Set-Cookie', 'connect.sid=s%3Anew; Path=/; HttpOnly');
+
+    expect(setHeader).toHaveBeenLastCalledWith('Set-Cookie', []);
   });
 
   it('scopes the CDN cookie clearing to the scope cookie the browser holds', () => {
