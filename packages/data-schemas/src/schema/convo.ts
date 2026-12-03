@@ -401,6 +401,9 @@ const convoSchema: Schema<IConversation> = new Schema(
       type: [String],
       default: undefined,
     },
+    retentionDeadline: { type: Date, select: false },
+    retentionTags: { type: [String], select: false, default: undefined },
+    retentionAligned: { type: Boolean, select: false },
     expiredAt: {
       type: Date,
     },

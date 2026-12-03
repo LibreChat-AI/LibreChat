@@ -26,6 +26,7 @@ import type { Types } from 'mongoose';
 import type { CustomConfigLoadMode, ConfigLoadFailure, ConfigLoadResult } from './loader';
 import type { EnvReferencePolicy } from './allowlist';
 import type { SecretRebinding } from './rebinding';
+import type { ServerRequest } from '~/types/http';
 import { resolveOverrideLayers, mergeOverrideLayersWithSource } from './overrides';
 import { createEnvReferencePolicy, parseEnvAllowlist } from './allowlist';
 import { resolveRuntimeConfigSecrets } from '~/admin/secrets';
@@ -702,7 +703,14 @@ function createRebindingWarner(): (rebinding: SecretRebinding) => void {
 
 // ── Service factory ──────────────────────────────────────────────────
 
+type AttachAuditPolicy = (
+  req: Pick<ServerRequest, 'auditFailClosed'>,
+  res: unknown,
+  next: () => void,
+) => void;
+
 export function createAppConfigService(deps: AppConfigServiceDeps): {
+  attachAuditPolicy: AttachAuditPolicy;
   getAppConfig: (options?: GetAppConfigOptions) => Promise<AppConfig>;
   /** One set of override documents merged as `getAppConfig` merges them, layer by layer. */
   resolveConfigLayers: (options: ResolveConfigLayersOptions) => Promise<ResolvedConfigLayers>;
@@ -1306,7 +1314,14 @@ export function createAppConfigService(deps: AppConfigServiceDeps): {
     );
   }
 
+  /** Capture the deployment policy for this request without loading principal overrides. */
+  const attachAuditPolicy: AttachAuditPolicy = (req, _res, next) => {
+    req.auditFailClosed = lastGoodBaseConfig?.config?.audit?.failClosed;
+    next();
+  };
+
   return {
+    attachAuditPolicy,
     getAppConfig,
     resolveConfigLayers,
     clearAppConfigCache,

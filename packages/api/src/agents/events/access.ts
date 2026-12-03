@@ -1,13 +1,7 @@
 import { logger } from '@librechat/data-schemas';
+import type { Answer } from './provider';
 import type { App } from './github/app';
 import { GitHubError } from './github/app';
-
-/**
- * What GitHub said about one account in one repository: it may push (`write`), it may not
- * (`none`), or nothing could be learned (`unknown`), such as when GitHub limited the app or was
- * down. Only `write` lets an event through a subscription that asks for write access.
- */
-export type Answer = 'write' | 'none' | 'unknown';
 
 export interface AccessOptions {
   /** How long a `write` or `none` that GitHub gave is reused; 0 asks for every event. */

@@ -58,6 +58,7 @@ const {
   configureAgentEventRuntime,
   GenerationJobManager,
   createAgentEventTerminalHandler,
+  createCompactionRetirement,
   startCodeEnvironmentLifecycleReconciler,
   waitForKeyvRedisClient,
   createCodeApiUploadRegistry,
@@ -69,6 +70,7 @@ const {
   createStartupReadiness,
   keyvRedisClient,
   ioredisClient,
+  createProductTrackingMiddleware,
 } = require('@librechat/api');
 const { connectDb, indexSync } = require('~/db');
 const initializeOAuthReconnectManager = require('./services/initializeOAuthReconnectManager');
@@ -114,7 +116,7 @@ const { checkMigrations } = require('./services/start/migration');
 const initializeMCPs = require('./services/initializeMCPs');
 const configureSocialLogins = require('./socialLogins');
 const createSpaFallback = require('./utils/fallback');
-const { getAppConfig, loadCustomConfig } = require('./services/Config');
+const { attachAuditPolicy, getAppConfig, loadCustomConfig } = require('./services/Config');
 const staticCache = require('./utils/staticCache');
 const optionalJwtAuth = require('./middleware/optionalJwtAuth');
 const noIndex = require('./middleware/noIndex');
@@ -401,6 +403,7 @@ if (cluster.isMaster) {
   // The clustered entrypoint deliberately does not arm the v1 schedule engine,
   // but an already-fired scheduled generation can still reach HITL here. Settle
   // its durable run when the generic approval runtime expires it.
+  GenerationJobManager.setCompactionRetirement(createCompactionRetirement(agentEventMethods));
   GenerationJobManager.setApprovalExpiredHandler(recordExpiredScheduleApproval);
   GenerationJobManager.setAdmissionGuard(agentEventMethods.isAgentTriggerPrincipalActive);
   GenerationJobManager.setTerminalHostActionHandler(
@@ -646,6 +649,7 @@ if (cluster.isMaster) {
     app.use('/api', readiness.gate);
 
     /** Middleware */
+    app.use(createProductTrackingMiddleware(appConfig.config?.telemetry));
     app.use(requestContextMiddleware);
     app.use(noIndex);
     app.use(express.json({ limit: '3mb' }));
@@ -703,6 +707,7 @@ if (cluster.isMaster) {
 
     /** Routes */
     app.use('/oauth', preAuthTenantMiddleware, routes.oauth);
+    app.use('/api', attachAuditPolicy);
     app.use('/api/auth', preAuthTenantMiddleware, routes.auth);
     app.use('/api/insights', routes.insights);
     app.use('/api/admin', routes.adminAuth);

@@ -54,4 +54,19 @@ test.describe('serial specs', () => {
     /** These worker-account checks only mean something beside another worker. */
     expect(serial.has(self)).toBe(false);
   });
+
+  /** Events are on for the whole server while one of these runs, and off for every other spec. */
+  test('every spec that uses the agent events helpers runs serially', () => {
+    const dir = test.info().project.testDir;
+    const self = test.info().file;
+    const serial = new Set(serialSpecs(dir));
+    const users = fs
+      .readdirSync(dir, { recursive: true, encoding: 'utf8' })
+      .filter((file) => file.endsWith('.spec.ts'))
+      .map((file) => path.join(dir, file))
+      .filter((file) => file !== self && /\/events\.helpers'/.test(fs.readFileSync(file, 'utf8')));
+
+    expect(users.length).toBeGreaterThan(1);
+    expect(users.filter((file) => !serial.has(file))).toEqual([]);
+  });
 });

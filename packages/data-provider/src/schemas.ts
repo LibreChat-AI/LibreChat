@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import type { TMessageContentParts } from './types/content';
+import type { StoredContentPart } from './types/content';
 import type { AgentSubagentGraph } from './types/agents';
 import type { SearchResultData } from './types/web';
 import type { FunctionTool } from './types/tools';
@@ -10,10 +10,10 @@ import {
   CODE_WORKSPACE_CHECKOUT_MODES,
   MAX_AGENT_CODE_ENVIRONMENT_CHOICES,
 } from './code/workspace';
-import { isGeminiHydrogen, GEMINI_HYDROGEN_OUTPUT_TOKENS } from './gemini';
 import { userSubmittedMessageFieldPathSchema } from './filters';
 import { TFeedback, feedbackSchema } from './feedback';
 import { CODE_APPROVAL_MODES } from './code/approval';
+import { getGeminiForegroundLimits } from './gemini';
 import { Tools } from './types/tools';
 
 export const isUUID = z.guid();
@@ -452,6 +452,7 @@ export const defaultAgentFormValues = {
   skills_enabled: undefined as boolean | undefined,
   /** Enables runtime skill creation without exposing an existing skill catalog. */
   skill_authoring_enabled: undefined as boolean | undefined,
+  text_only: undefined as boolean | undefined,
   /** Explicit catalog scope. Missing preserves the legacy enabled + empty = all behavior. */
   skills_scope: undefined as SkillsScope | undefined,
   /** `undefined` = feature disabled by default (no subagent tool injected). */
@@ -546,8 +547,9 @@ const GOOGLE_LEGACY_MAX_OUTPUT = 8192 as const;
  * (2.0 and earlier, including legacy image models) and Gemma retain the 8K limit.
  */
 const getGoogleMaxOutputTokens = (modelName: string): number => {
-  if (isGeminiHydrogen(modelName)) {
-    return GEMINI_HYDROGEN_OUTPUT_TOKENS;
+  const limits = getGeminiForegroundLimits(modelName);
+  if (limits) {
+    return limits.output;
   }
   if (/gemini-(?:2\.5|[3-9]|\d{2,})/i.test(modelName)) {
     if (/image/i.test(modelName)) {
@@ -956,11 +958,7 @@ const tTriggerEventSchema = z.object({
  * event, field by field and bounded. Its text was written by people outside the deployment,
  * so a model is given it only as labelled data, never as part of the prompt.
  */
-export const tTriggerDetailSchema = z.object({
-  /** `owner/name` of the repository, as it read when the event was sent. */
-  repo: z.string(),
-  /** The pull request's number in that repository. */
-  number: z.number(),
+const triggerDetailFields = {
   /** The account that caused the event. */
   actor: z.string(),
   /** True when that account is a bot, such as an app's own. */
@@ -979,6 +977,25 @@ export const tTriggerDetailSchema = z.object({
   branch: z.string().optional(),
   /** The pull request's labels. */
   labels: z.array(z.string()).optional(),
+};
+
+/** Another event about the same pull request that the same turn answers. */
+export const tTriggerDetailEventSchema = tTriggerEventSchema.extend(triggerDetailFields);
+
+export type TTriggerDetailEvent = z.infer<typeof tTriggerDetailEventSchema>;
+
+export const tTriggerDetailSchema = z.object({
+  /** `owner/name` of the repository, as it read when the event was sent. */
+  repo: z.string(),
+  /** The pull request's number in that repository. */
+  number: z.number(),
+  ...triggerDetailFields,
+  /**
+   * On a turn that answers several events about the pull request at once: the others, oldest
+   * first. The fields beside this one describe the event the turn's delivery carried. A client
+   * that does not know the field shows that one event alone.
+   */
+  more: z.array(tTriggerDetailEventSchema).optional(),
 });
 
 export type TTriggerDetail = z.infer<typeof tTriggerDetailSchema>;
@@ -1024,6 +1041,7 @@ export const tMessageSchema = z.object({
   isUserSubmitted: z.boolean().optional(),
   trigger: tMessageTriggerSchema.optional(),
   /** JSON pointers to caller-authored fields in an otherwise mixed model response. */
+  artifactRevisions: z.record(z.string(), z.number().int().nonnegative()).optional(),
   userSubmittedPaths: z.array(z.string().startsWith('/')).optional(),
   /** Exact HITL message-field identity for caller-authored values stored in mixed responses. */
   userSubmittedMessageFieldPaths: z.array(userSubmittedMessageFieldPathSchema).optional(),
@@ -1209,7 +1227,7 @@ export type TAttachment =
 
 export type TMessage = z.input<typeof tMessageSchema> & {
   children?: TMessage[];
-  content?: TMessageContentParts[];
+  content?: StoredContentPart[];
   files?: Partial<TFile>[];
   depth?: number;
   siblingIndex?: number;

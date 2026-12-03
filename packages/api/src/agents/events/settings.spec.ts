@@ -1,6 +1,13 @@
 import { createVerify, generateKeyPairSync } from 'node:crypto';
 import type { EventConfig } from './settings';
-import { eventSettings } from './settings';
+import {
+  redeliverSettings,
+  MAX_BODY_BYTES,
+  eventSettings,
+  windowSettings,
+  WINDOW_DEFAULTS,
+  windowOf,
+} from './settings';
 import { createApp } from './github/app';
 import { LIMITS } from './catalog';
 
@@ -56,8 +63,17 @@ describe('eventSettings', () => {
     );
   });
 
-  it('uses the catalog bounds when none are set', () => {
-    expect(eventSettings({ enabled: true }, env)).toEqual({ limits: LIMITS, github: null });
+  it('uses the catalog bounds and the body limit when none are set', () => {
+    expect(eventSettings({ enabled: true }, env)).toEqual({
+      limits: LIMITS,
+      maxBodyBytes: MAX_BODY_BYTES,
+      github: null,
+      window: { defaultMs: 0, maxMs: 300_000 },
+    });
+  });
+
+  it('takes the body limit that is set', () => {
+    expect(eventSettings({ enabled: true, maxBodyBytes: 65_536 }, env)?.maxBodyBytes).toBe(65_536);
   });
 
   it('takes each bound that is set and keeps the default for the other', () => {
@@ -147,5 +163,78 @@ describe('eventSettings', () => {
         .update(`${head}.${claims}`)
         .verify(rsa.publicKey, signature, 'base64url'),
     ).toBe(true);
+  });
+});
+
+describe('windowSettings', () => {
+  it('gathers nothing unless a window is set', () => {
+    expect(WINDOW_DEFAULTS).toEqual({ defaultMs: 0, maxMs: 300_000 });
+    expect(windowSettings(undefined)).toEqual(WINDOW_DEFAULTS);
+    expect(windowSettings({ window: {} })).toEqual(WINDOW_DEFAULTS);
+  });
+
+  it('takes what is set, and holds the default to the longest window', () => {
+    expect(windowSettings({ window: { defaultMs: 15_000 } })).toEqual({
+      defaultMs: 15_000,
+      maxMs: 300_000,
+    });
+    expect(windowSettings({ window: { defaultMs: 60_000, maxMs: 20_000 } })).toEqual({
+      defaultMs: 20_000,
+      maxMs: 20_000,
+    });
+    expect(windowSettings({ window: { defaultMs: 60_000, maxMs: 0 } })).toEqual({
+      defaultMs: 0,
+      maxMs: 0,
+    });
+  });
+});
+
+describe('windowOf', () => {
+  const settings = { defaultMs: 10_000, maxMs: 60_000 };
+
+  it("uses the owner's window, and the deployment's where the owner set none", () => {
+    expect(windowOf({}, settings)).toBe(10_000);
+    expect(windowOf({ window: { ms: 30_000 } }, settings)).toBe(30_000);
+    expect(windowOf({ window: { ms: 0 } }, settings)).toBe(0);
+  });
+
+  it("holds a longer window to the deployment's longest", () => {
+    expect(windowOf({ window: { ms: 3_600_000 } }, settings)).toBe(60_000);
+    expect(windowOf({ window: { ms: 30_000 } }, { defaultMs: 0, maxMs: 0 })).toBe(0);
+  });
+});
+
+describe('redeliverSettings', () => {
+  it("is on, every fifteen minutes, over GitHub's three days, unless set otherwise", () => {
+    const defaults = {
+      enabled: true,
+      intervalMs: 900_000,
+      lookbackMs: 259_200_000,
+      perPass: 100,
+      attempts: 3,
+    };
+    expect(redeliverSettings(undefined)).toEqual(defaults);
+    expect(redeliverSettings(null)).toEqual(defaults);
+    expect(redeliverSettings({ enabled: true, redeliver: {} })).toEqual(defaults);
+  });
+
+  it('reads what the operator set, in the units the job uses', () => {
+    expect(
+      redeliverSettings({
+        redeliver: {
+          enabled: false,
+          intervalMinutes: 60,
+          lookbackHours: 168,
+          maxPerPass: 5,
+          maxAttempts: 1,
+        },
+      }),
+    ).toEqual({
+      enabled: false,
+      intervalMs: 3_600_000,
+      lookbackMs: 604_800_000,
+      perPass: 5,
+      attempts: 1,
+    });
   });
 });

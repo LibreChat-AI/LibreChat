@@ -29,6 +29,7 @@ import ToolIcon, { getToolIconType } from './ToolIcon';
 import useRowHandoff from '../../react/parts/handoff';
 import useExpandCollapse from './useExpandCollapse';
 import { useToolPreparation } from './preparation';
+import { AttachmentGroup } from './Attachment';
 import { useFailedReveal } from './reveal';
 import ToolCallInfo from './ToolCallInfo';
 import ProgressText from './ProgressText';
@@ -547,7 +548,11 @@ export default function ToolCall({
       {!hideAttachments &&
         attachments != null &&
         attachments.length > 0 &&
-        renderAttachments(attachments)}
+        (renderAttachments ? (
+          renderAttachments(attachments)
+        ) : (
+          <AttachmentGroup attachments={attachments} />
+        ))}
     </>
   );
 }

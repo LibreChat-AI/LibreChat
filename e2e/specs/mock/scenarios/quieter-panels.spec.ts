@@ -353,8 +353,11 @@ test.describe('quieter management panels', () => {
     await page.route('**/api/files', (route) => route.fulfill({ json: files }));
     await page.goto('/c/new');
     await page.getByTestId('nav-user').click();
-    await page.getByRole('menu').getByRole('menuitem', { name: 'My Files', exact: true }).click();
-    const dialog = page.getByRole('dialog', { name: 'My Files' });
+    await page
+      .getByRole('menu')
+      .getByRole('menuitem', { name: 'File library', exact: true })
+      .click();
+    const dialog = page.getByRole('dialog', { name: 'File library' });
     const header = dialog.locator('thead');
     await expect(header).toBeVisible();
     // Actionability waits for the dialog's opening animation before measuring.

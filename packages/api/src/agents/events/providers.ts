@@ -1,0 +1,104 @@
+import type { AgentEventType } from 'librechat-data-provider';
+import type { EventConfig, Provider, Source, SourceDeps, Env } from './provider';
+import type { GitHubSettings } from './github/settings';
+import type { Entry } from './occurrence';
+import { github } from './github/provider';
+
+/** Each listed provider's block of the events config, once resolved. */
+export interface ProviderSettings {
+  github: GitHubSettings;
+}
+
+/** Providers by the path segment their deliveries are posted to; `M` maps each to its settings. */
+export type Listed<M> = { readonly [K in keyof M]: Provider<M[K]> };
+
+/** Each provider's settings as a deployment resolved them; `null` where they do not resolve. */
+export type Resolved<M = ProviderSettings> = { readonly [K in keyof M]: M[K] | null };
+
+/** What the code knows of a provider that does not depend on how a deployment configured it. */
+export type Described = Omit<Provider, 'reference' | 'settings' | 'key' | 'open'>;
+
+/**
+ * Every provider there is. This file is the one place a provider is listed, and the only one
+ * outside a provider's folder that imports from it: everything else reaches a provider through
+ * `Provider` and `Source`.
+ */
+export const providers: Listed<ProviderSettings> = { github };
+
+/**
+ * The fixed list of events an agent can be subscribed to, by stored id: every provider's own
+ * list, together. The compiler holds it to every stored type, so one no provider lists does
+ * not build.
+ */
+export const entries: Readonly<Record<AgentEventType, Entry>> = { ...github.entries };
+
+function has<M>(listed: Listed<M>, name: PropertyKey): name is keyof M {
+  return Object.prototype.hasOwnProperty.call(listed, name);
+}
+
+/** A listed provider by name, or `undefined`. */
+export function describe(name: string): Described | undefined {
+  return has(providers, name) ? providers[name] : undefined;
+}
+
+/** Resolves every listed provider's block of `endpoints.agents.events` against the environment. */
+export function resolveProviders(config: Partial<EventConfig>, env: Env): Resolved {
+  return { github: providers.github.settings(config, env) };
+}
+
+/** The providers a deployment can ask, each opened with the settings that resolved for it. */
+export interface Providers<M = ProviderSettings> {
+  /** A provider by name, whether or not this deployment configured it; `undefined` if none. */
+  describe(name: string): Described | undefined;
+  /**
+   * The provider of that name as these settings configure it. `null` when its settings did not
+   * resolve, and `undefined` when no provider has the name.
+   */
+  get(name: string, resolved: Resolved<M>): Source | null | undefined;
+  /** Every provider these settings configure, in the order they are listed. */
+  list(resolved: Resolved<M>): Array<{ provider: Described; source: Source }>;
+}
+
+/**
+ * Opens the providers of `listed` for one holder. A provider's source is kept while its
+ * settings stay the same, so its client's tokens and whatever it remembers are reused, and is
+ * opened again when they change. Nothing is asked of a provider here.
+ */
+export function openProviders<M>(listed: Listed<M>, deps: SourceDeps): Providers<M> {
+  const held = new Map<keyof M, { key: string; source: Source }>();
+
+  function open<K extends keyof M>(name: K, resolved: Resolved<M>): Source | null {
+    const provider = listed[name];
+    const settings = resolved[name];
+    if (settings == null) {
+      return null;
+    }
+    const key = provider.key(settings);
+    const kept = held.get(name);
+    if (kept?.key === key) {
+      return kept.source;
+    }
+    const source = provider.open(settings, deps);
+    held.set(name, { key, source });
+    return source;
+  }
+
+  return {
+    describe: (name) => (has(listed, name) ? listed[name] : undefined),
+    get: (name, resolved) => (has(listed, name) ? open(name, resolved) : undefined),
+    list(resolved) {
+      const found: Array<{ provider: Described; source: Source }> = [];
+      for (const name of Object.keys(listed)) {
+        if (!has(listed, name)) continue;
+        const source = open(name, resolved);
+        if (source != null) found.push({ provider: listed[name], source });
+      }
+      return found;
+    },
+  };
+}
+
+/** The listed providers, opened for one holder. See `openProviders`. */
+export function createProviders(deps: SourceDeps): Providers {
+  return openProviders(providers, deps);
+}

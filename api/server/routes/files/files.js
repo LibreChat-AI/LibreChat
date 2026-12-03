@@ -5,7 +5,12 @@ const {
   logAxiosError,
   getSafeErrorMetadata,
   getApprovalTtlMs,
+  createTrashHandlers,
+  getDeletionCandidates,
+  getActivePreview,
+  checkTrashedCodeOutput,
   handleFileListRequest,
+  sendFileCatalog,
   refreshS3FileUrls,
   handleFilesUsageRequest,
   buildDeleteFilesResponse,
@@ -60,6 +65,22 @@ const { getLogStores } = require('~/cache');
 const db = require('~/models');
 
 const router = express.Router();
+const trash = createTrashHandlers({ ...db, processDeleteRequest });
+router.get('/catalog', (req, res) =>
+  sendFileCatalog(req, res, {
+    listCatalogFiles: db.listCatalogFiles,
+    batchUpdateFiles: db.batchUpdateFiles,
+    refreshS3FileUrls,
+    getLogStores,
+    logger,
+  }),
+);
+router.get('/trash', trash.list);
+router.delete('/trash/:fileId', trash.purge);
+router.post('/trash', trash.trash);
+router.post('/trash/actions/restore', trash.restore);
+router.post('/trash/:fileId', trash.trash);
+router.post('/trash/:fileId/restore', trash.restore);
 const AGENT_TOOL_RESOURCE_KEYS = new Set([
   EToolResources.execute_code,
   EToolResources.file_search,
@@ -215,7 +236,7 @@ router.delete('/', async (req, res) => {
     }
 
     const fileIds = files.map((file) => file.file_id);
-    const dbFiles = await db.getFiles({ file_id: { $in: fileIds } });
+    const dbFiles = await getDeletionCandidates(fileIds, db.getFiles);
 
     if (req.body.agent_id && req.body.tool_resource) {
       if (!isAgentToolResourceKey(req.body.tool_resource)) {
@@ -352,6 +373,7 @@ function isValidID(str) {
   return /^[A-Za-z0-9_-]{21}$/.test(str);
 }
 
+router.get('/code/download/:session_id/:fileId', checkTrashedCodeOutput(db.isTrashedFilePath));
 router.get('/code/download/:session_id/:fileId', async (req, res) => {
   try {
     const { session_id, fileId } = req.params;
@@ -515,7 +537,7 @@ router.get('/:file_id/preview', fileAccess, async (req, res) => {
     const status = file.status ?? 'ready';
     const payload = { file_id, status };
     if (status === 'ready') {
-      const withText = await db.findFileById(file_id);
+      const withText = await getActivePreview(file_id, file._id, db.findFileById);
       if (withText?.text != null) {
         payload.text = withText.text;
         payload.textFormat = withText.textFormat ?? null;

@@ -28,7 +28,7 @@ export default function ProjectsNavBar({ onCreate, search, onSearchChange }: Pro
         />
         <div className="ms-auto flex shrink-0 items-center gap-2">
           <Button type="button" variant="default" size="sm" onClick={onCreate} className="shrink-0">
-            <Plus className="size-4" aria-hidden="true" />
+            <Plus className="size-theme-icon" aria-hidden="true" />
             {localize('com_ui_new_project')}
           </Button>
         </div>

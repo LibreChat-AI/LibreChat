@@ -26,17 +26,18 @@ import type {
   AdminConnection,
 } from './types/connections';
 import type {
+  SubscriptionCreateInput,
+  SubscriptionUpdateInput,
+  SubscriptionsResponse,
+  SubscriptionRunsResponse,
+  Subscription,
+} from './types/subscriptions';
+import type {
   ResponseReviewView,
   ResponseCancelReceipt,
   ResponseReviewDecision,
   ResponseReviewDecisionReceipt,
 } from './types/responseReview';
-import type {
-  SubscriptionCreateInput,
-  SubscriptionUpdateInput,
-  SubscriptionsResponse,
-  Subscription,
-} from './types/subscriptions';
 import type {
   TTracePage,
   TTracePageParams,
@@ -58,6 +59,7 @@ import type {
 import type { TInsightsAccessResponse, TInsightsParams, TInsightsResponse } from './types/insights';
 import type { CodeSetupAttempt, CodeSetupApprovalRequest } from './codeSetup';
 import type { RunGrantView, ConfirmRunGrant } from './types/runGrant';
+import type { WatchesResponse } from './types/watches';
 import type { TFileConfig } from './file-config';
 import type * as tl from './types/tools';
 import type * as t from './types';
@@ -914,6 +916,54 @@ export const getToolCalls = (params: q.GetToolCallParams): Promise<q.ToolCallRes
 
 /* Files */
 
+export const getTrashedFiles = (cursor?: string): Promise<f.FilePage<f.TrashedFile>> =>
+  request.get(endpoints.fileTrash(), cursor ? { params: { cursor } } : undefined);
+export const trashFile = (id: string): Promise<void> => request.post(endpoints.trashedFile(id));
+export const restoreFile = (id: string): Promise<void> => request.post(endpoints.restoreFile(id));
+async function changeFileTrash(path: string, fileIds: string[]): Promise<f.FileTrashResult> {
+  try {
+    return await request.post(path, { fileIds });
+  } catch (error) {
+    const limit =
+      isAxiosError<{ maxFiles?: number }>(error) && error.response?.status === 413
+        ? error.response.data?.maxFiles
+        : undefined;
+    if (
+      typeof limit !== 'number' ||
+      !Number.isInteger(limit) ||
+      limit < 1 ||
+      limit >= fileIds.length
+    ) {
+      throw error;
+    }
+    const result: f.FileTrashResult = { changed: [], failed: [] };
+    for (let index = 0; index < fileIds.length; index += limit) {
+      const batch = fileIds.slice(index, index + limit);
+      try {
+        const response: f.FileTrashResult = await request.post(path, { fileIds: batch });
+        result.changed.push(...response.changed);
+        result.failed.push(...response.failed);
+      } catch {
+        result.failed.push(...batch);
+      }
+    }
+    return result;
+  }
+}
+
+export const moveFilesToTrash = (fileIds: string[]): Promise<f.FileTrashResult> =>
+  changeFileTrash(endpoints.fileTrash(), fileIds);
+export const restoreTrashedFiles = (fileIds: string[]): Promise<f.FileTrashResult> =>
+  changeFileTrash(endpoints.restoreTrashedFiles(), fileIds);
+export const purgeFile = (id: string): Promise<void> => request.delete(endpoints.trashedFile(id));
+
+export const getFileCatalog = (
+  filter: f.FileCatalogFilter,
+  cursor?: string,
+  signal?: AbortSignal,
+): Promise<f.FilePage<f.TFile>> =>
+  request.get(endpoints.fileCatalog(), { params: { ...filter, cursor }, signal });
+
 export const getFiles = (params?: { limit?: number }): Promise<f.TFile[]> => {
   return request.get(
     endpoints.files(),
@@ -1760,23 +1810,32 @@ export function getSchedules(): Promise<sch.TSchedulesResponse> {
 export async function enqueueAgentQueuedTurn(
   payload: qt.TEnqueueAgentQueuedTurnRequest,
 ): Promise<qt.TEnqueueAgentQueuedTurnResponse> {
-  if (payload.codeApprovalMode == null) {
+  if (payload.codeApprovalMode == null && payload.reasoningOverride == null) {
     return request.post(endpoints.agentQueuedTurns(), payload);
   }
+  const version = payload.reasoningOverride == null ? 2 : 3;
   const unsupported = () =>
-    Object.assign(new Error('Queued approval snapshots require protocol v2'), {
+    Object.assign(new Error(`Queued turn snapshots require protocol v${version}`), {
       response: { status: 409, data: { code: 'QUEUED_TURN_PROTOCOL_REQUIRED' } },
     });
   try {
     // The versioned URL is the capability gate. Do not preflight with a list:
     // retries must reach receipt lookup even when mutable access has changed.
-    return await request.post(endpoints.agentQueuedTurns(2), payload);
+    return await request.post(endpoints.agentQueuedTurns(version), payload);
   } catch (error) {
     const response = (error as { response?: { status?: number; data?: { code?: unknown } } })
       ?.response;
     const status = response?.status;
-    // Structured origin responses (notably priority fallback) are authoritative.
-    if ((status === 404 || status === 501) && typeof response?.data?.code !== 'string') {
+    // The local drain can replay reasoning, but cannot replay a captured approval mode.
+    const code = response?.data?.code;
+    const missingRoute = (status === 404 || status === 501) && typeof code !== 'string';
+    const unsupportedQueue =
+      status === 501 &&
+      (code === 'QUEUED_TURNS_UNSUPPORTED' || code === 'QUEUED_TURN_PRIORITY_UNSUPPORTED');
+    if (
+      payload.codeApprovalMode != null &&
+      (missingRoute || (payload.reasoningOverride != null && unsupportedQueue))
+    ) {
       throw unsupported();
     }
     throw error;
@@ -2389,6 +2448,18 @@ export function updateAgentEventSubscription(
 }
 export function deleteAgentEventSubscription(id: string): Promise<void> {
   return request.delete(endpoints.agentEventSubscription(id));
+}
+export function getAgentEventWatches(conversationId: string): Promise<WatchesResponse> {
+  return request.get(endpoints.agentEventWatches(conversationId));
+}
+export function deleteAgentEventWatch(id: string): Promise<void> {
+  return request.delete(endpoints.agentEventWatch(id));
+}
+export function getAgentEventSubscriptionRuns(
+  id: string,
+  limit?: number,
+): Promise<SubscriptionRunsResponse> {
+  return request.get(endpoints.agentEventSubscriptionRuns(id, limit));
 }
 export function getAgentEventSubscriptionGrant(id: string): Promise<RunGrantView> {
   return request.get(endpoints.agentEventSubscriptionGrant(id));

@@ -301,7 +301,7 @@ export default function ProjectsView() {
                     className="mt-5"
                     onClick={() => setIsCreating(true)}
                   >
-                    <FolderPlus className="h-4 w-4" aria-hidden="true" />
+                    <FolderPlus className="size-theme-icon" aria-hidden="true" />
                     {localize('com_ui_new_project')}
                   </Button>
                 </>

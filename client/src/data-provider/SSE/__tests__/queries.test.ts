@@ -39,6 +39,7 @@ import { useQuery } from '@tanstack/react-query';
 import { request } from 'librechat-data-provider';
 import {
   fetchStreamStatus,
+  useStreamStatus,
   genTitleQueryKey,
   queueTitleGeneration,
   markTitleGenerationProcessed,
@@ -53,6 +54,22 @@ import {
 } from '../queries';
 
 describe('fetchStreamStatus generation protocol advertisement', () => {
+  it('starts a separate status query for each detached visit, including while a previous read is pending', () => {
+    const query = jest.mocked(useQuery);
+    useStreamStatus('conversation-1', true, 'first-visit');
+    const first = query.mock.lastCall?.[0];
+    useStreamStatus('conversation-1', true, 'second-visit');
+    const second = query.mock.lastCall?.[0];
+    expect(first).toMatchObject({
+      queryKey: ['streamStatus', 'conversation-1', 'first-visit'],
+      cacheTime: 0,
+    });
+    expect(second).toMatchObject({
+      queryKey: ['streamStatus', 'conversation-1', 'second-visit'],
+      cacheTime: 0,
+    });
+  });
+
   it('sends v2 in both the query and header', async () => {
     (request.get as jest.Mock).mockResolvedValueOnce({ active: false });
 

@@ -8,6 +8,7 @@ import {
   isImageVisionTool,
   hasToolCallPreview,
   getToolCallPreviewRevision,
+  getPendingToolApproval,
 } from 'librechat-data-provider';
 import type { PartMetadata, TMessageContentParts } from 'librechat-data-provider';
 import type { ReactNode } from 'react';
@@ -298,6 +299,7 @@ const buildTools = (): Record<string, ToolRenderer> => ({
   skill: ({ toolCall, attachments, isSubmitting, hideAttachments, onToolExpand }) => (
     <SkillCall
       args={toolCall.args}
+      skillId={toolCall.skillId}
       output={toolCall.output ?? ''}
       initialProgress={toolCall.progress ?? 0.1}
       isSubmitting={isSubmitting}
@@ -432,17 +434,14 @@ const wrapTool = (card: ReactNode, { toolCall, isSubmitting }: ToolRenderProps):
       {card}
     </ToolPreparation>
   );
-  if (toolCall.approval == null || (toolCall.output?.length ?? 0) > 0) {
+  const approval = getPendingToolApproval(toolCall);
+  if (approval == null) {
     return framed;
   }
   return (
     <>
       {framed}
-      <HostedToolApproval
-        approval={toolCall.approval}
-        toolCallId={toolCall.id ?? ''}
-        args={toolCall.args}
-      />
+      <HostedToolApproval approval={approval} toolCallId={toolCall.id ?? ''} args={toolCall.args} />
     </>
   );
 };

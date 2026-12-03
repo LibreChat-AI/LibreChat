@@ -95,7 +95,8 @@ export const isRecentFilesQueryKey = (queryKey: readonly unknown[]): boolean =>
  */
 export const invalidateRecentFiles = (queryClient: QueryClient): void => {
   queryClient.invalidateQueries({
-    predicate: (query) => isRecentFilesQueryKey(query.queryKey),
+    predicate: (query) =>
+      isRecentFilesQueryKey(query.queryKey) || query.queryKey[0] === QueryKeys.fileCatalog,
   });
 };
 

@@ -29,7 +29,15 @@ jest.mock('../parts/Reasoning', () => ({
 }));
 jest.mock('../Summary', () => ({ __esModule: true, default: mockStub('summary') }));
 jest.mock('../Text', () => ({ __esModule: true, default: mockStub('text') }));
-jest.mock('../parts/SkillCall', () => ({ __esModule: true, default: mockStub('skill-call') }));
+/** The props the package's skill card was last drawn with. */
+let mockSkillProps: Record<string, unknown> | undefined;
+jest.mock('../parts/SkillCall', () => ({
+  __esModule: true,
+  default: (props: Record<string, unknown>) => {
+    mockSkillProps = props;
+    return <div data-testid="skill-call" />;
+  },
+}));
 jest.mock('../parts/MemoryCall', () => ({ __esModule: true, default: mockStub('memory-call') }));
 jest.mock('../parts/ReadFileCall', () => ({
   __esModule: true,
@@ -229,6 +237,31 @@ describe('the package’s part renderers', () => {
   });
 });
 
+describe('the package’s skill card', () => {
+  it('is given the id of the skill the call loaded, and none for a call saved without it', () => {
+    drawn(
+      asPart({
+        type: ContentTypes.TOOL_CALL,
+        [ContentTypes.TOOL_CALL]: {
+          id: 'call_skill',
+          name: 'skill',
+          args: '{"skillName":"release-notes"}',
+          output: 'Skill "release-notes" loaded. Follow the instructions below.',
+          progress: 1,
+          skillId: '6650f0c2a1b2c3d4e5f60718',
+        },
+      }),
+    );
+    expect(mockSkillProps).toMatchObject({
+      args: '{"skillName":"release-notes"}',
+      skillId: '6650f0c2a1b2c3d4e5f60718',
+    });
+
+    drawn(agentCall('skill', '{"skillName":"release-notes"}'));
+    expect(mockSkillProps?.skillId).toBeUndefined();
+  });
+});
+
 describe('the package’s subagent card', () => {
   it('is given what the call carries: its saved activity, its preview and its identity', () => {
     const saved = [{ type: ContentTypes.TEXT, text: 'child reply' }];
@@ -330,6 +363,13 @@ describe('paused tool calls and questions', () => {
     const { getByTestId } = draw(pausedCall({ name: 'read_file', approval: { actionId: 'a1' } }));
     expect(getByTestId('read-file-call')).toBeInTheDocument();
     expect(getByTestId('tool-approval')).toHaveAttribute('data-tool-call-id', 'call_1');
+  });
+
+  it('keeps a completed approval with empty output resolved on reload', () => {
+    const saved = draw(
+      pausedCall({ output: '', approval: { actionId: 'a1', decision: 'approve' } }),
+    );
+    expect(saved.queryByTestId('tool-approval')).not.toBeInTheDocument();
   });
 
   it('shows no approval controls once the call has output, or when it never paused', () => {

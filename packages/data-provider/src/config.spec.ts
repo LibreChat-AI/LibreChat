@@ -32,6 +32,7 @@ import {
   resolveMCPAppRateLimits,
   resolveMCPAppsPolicy,
   endpointSchema,
+  azureEndpointSchema,
   isTwoFactorPolicyProvider,
   resolveEndpointType,
   webSearchSchema,
@@ -104,7 +105,7 @@ describe('telemetry.stackTraceLimit', () => {
 import { EModelEndpoint, isDocumentSupportedProvider } from './schemas';
 import { getEndpointFileConfig, mergeFileConfig } from './file-config';
 import { DEFAULT_MCP_APP_CSP_LIMITS } from './mcp/csp';
-import { modelSpecSubagentsSchema } from './models';
+import { modelSpecSubagentsSchema, tModelSpecSchema } from './models';
 
 const endpointsConfig: TEndpointsConfig = {
   [EModelEndpoint.openAI]: { userProvide: false, order: 0 },
@@ -1576,6 +1577,23 @@ describe('agent events config', () => {
     ['a fan-out of zero', { limits: { fanout: 0 } }],
     ['a fan-out over 100', { limits: { fanout: 101 } }],
     ['a switch that is not a boolean', { enabled: 'yes' }],
+    ['a body limit under 64 KiB', { maxBodyBytes: 65_535 }],
+    ['a body limit over 25 MiB', { maxBodyBytes: 26_214_401 }],
+    ['a fractional body limit', { maxBodyBytes: 100_000.5 }],
+    ['a history request of no runs', { runs: { listed: 0 } }],
+    ['a history request of over 100 runs', { runs: { listed: 101 } }],
+    ['a fractional history request', { runs: { listed: 2.5 } }],
+    ['a history request that is not a number', { runs: { listed: '20' } }],
+    ['a redelivery switch that is not a boolean', { redeliver: { enabled: 'no' } }],
+    ['a redelivery interval under five minutes', { redeliver: { intervalMinutes: 4 } }],
+    ['a redelivery interval over a day', { redeliver: { intervalMinutes: 1441 } }],
+    ['a redelivery lookback of zero', { redeliver: { lookbackHours: 0 } }],
+    ['a redelivery lookback over seven days', { redeliver: { lookbackHours: 169 } }],
+    ['no redeliveries a pass', { redeliver: { maxPerPass: 0 } }],
+    ['over 1000 redeliveries a pass', { redeliver: { maxPerPass: 1001 } }],
+    ['no redelivery attempts', { redeliver: { maxAttempts: 0 } }],
+    ['over ten redelivery attempts', { redeliver: { maxAttempts: 11 } }],
+    ['a fractional redelivery interval', { redeliver: { intervalMinutes: 7.5 } }],
   ])('rejects %s', (_name, events) => {
     expect(parse(events).success).toBe(false);
   });
@@ -1586,8 +1604,39 @@ describe('agent events config', () => {
     ['the longest request timeout', { github: { ...github, requestTimeoutSeconds: 60 } }],
     ['no reuse of access answers', { github: { ...github, accessTtlSeconds: 0 } }],
     ['the longest access lifetime', { github: { ...github, accessTtlSeconds: 3600 } }],
+    ['the smallest body limit', { maxBodyBytes: 65_536 }],
+    ['the largest body limit', { maxBodyBytes: 26_214_400 }],
+    ['the smallest history request', { runs: { listed: 1 } }],
+    ['the largest history request', { runs: { listed: 100 } }],
+    ['redelivery turned off', { redeliver: { enabled: false } }],
+    [
+      'the smallest redelivery bounds',
+      { redeliver: { intervalMinutes: 5, lookbackHours: 1, maxPerPass: 1, maxAttempts: 1 } },
+    ],
+    [
+      'the largest redelivery bounds',
+      {
+        redeliver: { intervalMinutes: 1440, lookbackHours: 168, maxPerPass: 1000, maxAttempts: 10 },
+      },
+    ],
   ])('accepts %s', (_name, events) => {
     expect(parse(events).success).toBe(true);
+  });
+
+  it('keeps the most runs a history request may ask for, and none where it is unset', () => {
+    const set = parse({ enabled: true, runs: { listed: 50 } });
+    expect(set.success && set.data.endpoints?.agents?.events?.runs).toEqual({ listed: 50 });
+    const unset = parse({ enabled: true, runs: { perHour: 5 } });
+    expect(unset.success && unset.data.endpoints?.agents?.events?.runs).toEqual({ perHour: 5 });
+  });
+
+  it('leaves redelivery unset, for the reader to default, unless the operator sets it', () => {
+    const unset = parse({ enabled: true, github });
+    expect(unset.success && unset.data.endpoints?.agents?.events?.redeliver).toBeUndefined();
+    const set = parse({ enabled: true, github, redeliver: { lookbackHours: 24 } });
+    expect(set.success && set.data.endpoints?.agents?.events?.redeliver).toEqual({
+      lookbackHours: 24,
+    });
   });
 
   it('is set in librechat.yaml only', () => {
@@ -1828,6 +1877,19 @@ describe('agent background task config', () => {
         version: '1.0',
         endpoints: { agents: { backgroundTasks: { completionResultMaxChars: limit } } },
       }).success,
+    ).toBe(false);
+  });
+});
+
+describe('speech.tts.cacheMaxEntries', () => {
+  it.each([0, 2, 50])('preserves an entry limit of %i', (cacheMaxEntries) => {
+    const config = configSchema.parse({ version: '1.0', speech: { tts: { cacheMaxEntries } } });
+    expect(config.speech?.tts?.cacheMaxEntries).toBe(cacheMaxEntries);
+  });
+
+  it.each([-1, 0.5])('rejects an invalid entry limit of %s', (cacheMaxEntries) => {
+    expect(
+      configSchema.safeParse({ version: '1.0', speech: { tts: { cacheMaxEntries } } }).success,
     ).toBe(false);
   });
 });
@@ -3226,6 +3288,69 @@ describe('built-in endpoint model lists', () => {
   );
 });
 
+describe('image input declarations', () => {
+  const parse = (endpoints: Record<string, unknown>) =>
+    configSchema.safeParse({ version: '1.0', endpoints });
+
+  it.each([
+    EModelEndpoint.openAI,
+    EModelEndpoint.google,
+    EModelEndpoint.anthropic,
+    EModelEndpoint.bedrock,
+  ])('keeps the endpoint and model entries of %s', (endpoint) => {
+    const config = {
+      vision: false,
+      models: ['model-a', { name: 'model-b', vision: true }],
+    };
+    const result = parse({ [endpoint]: config });
+    expect(result.success && result.data.endpoints?.[endpoint]).toMatchObject(config);
+  });
+
+  it('keeps a custom endpoint and its model entries', () => {
+    const endpoint = {
+      name: 'LiteLLM',
+      apiKey: 'key',
+      baseURL: 'https://litellm.example.com/v1',
+      vision: false,
+      models: { default: ['gpt-4o', { name: 'qwen3', vision: false }] },
+    };
+    const result = endpointSchema.safeParse(endpoint);
+    expect(result.success && result.data).toMatchObject(endpoint);
+  });
+
+  it('keeps an Azure endpoint and its model entries', () => {
+    const result = azureEndpointSchema.safeParse({
+      vision: true,
+      groups: [
+        {
+          group: 'east',
+          apiKey: 'key',
+          models: { 'gpt-4o': true, phi: { deploymentName: 'phi', vision: false } },
+        },
+      ],
+    });
+    expect(result.success && result.data).toMatchObject({
+      vision: true,
+      groups: [{ models: { phi: { deploymentName: 'phi', vision: false } } }],
+    });
+  });
+
+  it('keeps a model spec declaration', () => {
+    const result = tModelSpecSchema.safeParse({
+      name: 'qwen',
+      label: 'Qwen',
+      vision: false,
+      preset: { endpoint: 'LiteLLM', model: 'qwen3' },
+    });
+    expect(result.success && result.data.vision).toBe(false);
+  });
+
+  it('rejects a declaration that is not a boolean', () => {
+    expect(parse({ openAI: { vision: 'no' } }).success).toBe(false);
+    expect(parse({ openAI: { models: [{ name: 'gpt-4o', vision: 'no' }] } }).success).toBe(false);
+  });
+});
+
 describe('subagent activity policy', () => {
   it('defaults operational controls through the config schema', () => {
     const parsed = configSchema.parse({
@@ -3798,5 +3923,59 @@ describe('remote SDK runtime configuration', () => {
     expect(agentsEndpointSchema.safeParse({ sdkRuntimes: { invalid: registration } }).success).toBe(
       false,
     );
+  });
+});
+
+describe('telemetry.productTracking', () => {
+  it('defaults an explicit empty policy to off and leaves absent telemetry unchanged', () => {
+    expect(configSchema.parse({ version: '1.3.18' }).telemetry).toBeUndefined();
+    expect(telemetrySchema.parse({ productTracking: {} }).productTracking).toEqual({
+      enabled: false,
+    });
+  });
+
+  it.each([false, true])('accepts explicit enabled: %p', (enabled) => {
+    expect(telemetrySchema.parse({ productTracking: { enabled } }).productTracking).toEqual({
+      enabled,
+    });
+  });
+
+  it.each([{ enabled: 'true' }, { enable: true }])(
+    'rejects invalid policy %p',
+    (productTracking) => {
+      expect(telemetrySchema.safeParse({ productTracking }).success).toBe(false);
+    },
+  );
+
+  it('holds the whole policy at the deployment boundary', () => {
+    expect(DEPLOYMENT_ONLY_CONFIG_PATHS['telemetry.productTracking']).toBe('operator');
+  });
+});
+
+describe('two-factor credential lifetimes', () => {
+  it('defaults omitted lifetimes independently @scenario:defaults', () => {
+    const defaults = {
+      setupTtlSeconds: 600,
+      acknowledgementTtlSeconds: 300,
+      finalizationTtlSeconds: 300,
+      loginChallengeTtlSeconds: 300,
+    };
+    expect(configSchema.parse({ version: '1' }).twoFactor).toEqual(defaults);
+    expect(
+      configSchema.parse({ version: '1', twoFactor: { setupTtlSeconds: 25 } }).twoFactor,
+    ).toEqual({ ...defaults, setupTtlSeconds: 25 });
+  });
+
+  it.each([
+    'setupTtlSeconds',
+    'acknowledgementTtlSeconds',
+    'finalizationTtlSeconds',
+    'loginChallengeTtlSeconds',
+  ])('rejects invalid values for %s @scenario:invalid', (key) => {
+    for (const value of [0, -1, 1.5, '300']) {
+      expect(configSchema.safeParse({ version: '1', twoFactor: { [key]: value } }).success).toBe(
+        false,
+      );
+    }
   });
 });

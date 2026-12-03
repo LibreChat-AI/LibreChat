@@ -1,6 +1,7 @@
 import type { TMessageTrigger } from 'librechat-data-provider';
 import type { ScheduledTokenContext } from '~/schedules/context';
 import type { Delivery, RunTrigger } from './trigger';
+import type { ExecutionPrincipal } from './principal';
 import type { AgentRunProtocol } from '../envelope';
 import { readScheduleFireContext } from '~/schedules/trigger';
 import { toDelivery, readRunTrigger } from './trigger';
@@ -12,12 +13,7 @@ import { toDetail } from '../events/turn';
  */
 export const SUBSCRIPTION_SOURCE = 'subscription';
 
-/** The user whose authority a run exercises. */
-export interface ExecutionPrincipal {
-  readonly userId: string;
-  readonly tenantId?: string;
-  readonly role?: string;
-}
+export type { ExecutionPrincipal } from './principal';
 
 /** Why the run exists, as established by the server at its entry point. */
 export type ExecutionSource =
@@ -212,7 +208,7 @@ function toEvent(delivery?: Delivery): TMessageTrigger['event'] | undefined {
 /** The request a subscription's turn is served on, as far as `toMessageTrigger` reads it. */
 interface DetailRequest {
   _isAgentTrigger?: boolean;
-  body?: { agentTrigger?: unknown } | null;
+  body?: { agentTrigger?: unknown; agentEvent?: unknown } | null;
 }
 
 /**
@@ -241,7 +237,7 @@ export function toMessageTrigger(
   const began = toEvent(source.origin?.delivery);
   const detail =
     source.subject?.kind === 'subscription' && req?._isAgentTrigger === true
-      ? toDetail(record(req.body?.agentTrigger)?.detail)
+      ? toDetail(record(req.body?.agentTrigger)?.detail ?? record(req.body?.agentEvent)?.detail)
       : undefined;
   return {
     event,

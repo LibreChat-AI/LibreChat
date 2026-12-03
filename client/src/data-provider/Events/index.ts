@@ -3,18 +3,53 @@ import { QueryKeys, MutationKeys, dataService } from 'librechat-data-provider';
 import type {
   SubscriptionCreateInput,
   SubscriptionUpdateInput,
+  SubscriptionsResponse,
   ConnectionChoice,
   ConfirmRunGrant,
+  SubscriptionRun,
   Subscription,
   RunGrantView,
+  ListedWatch,
 } from 'librechat-data-provider';
 
 /** The caller's event subscriptions on one agent. Idle until the agent is saved. */
 export function useEventSubscriptions(agentId?: string) {
-  return useQuery<Subscription[]>(
+  return useQuery<SubscriptionsResponse, unknown, Subscription[]>(
     [QueryKeys.agentEventSubscriptions, agentId],
-    () => dataService.getAgentEventSubscriptions(agentId).then((res) => res.subscriptions),
-    { enabled: Boolean(agentId), retry: false, refetchOnWindowFocus: false },
+    () => dataService.getAgentEventSubscriptions(agentId),
+    {
+      enabled: Boolean(agentId),
+      retry: false,
+      refetchOnWindowFocus: false,
+      select: (res) => res.subscriptions,
+    },
+  );
+}
+
+/**
+ * Whether this deployment can put a subscription's runs on record, read from the same answer
+ * as the list. False only when the server says so: until then no event starts a run.
+ */
+export function useEventsRecorded(agentId?: string): boolean {
+  const { data } = useQuery<SubscriptionsResponse, unknown, boolean>(
+    [QueryKeys.agentEventSubscriptions, agentId],
+    () => dataService.getAgentEventSubscriptions(agentId),
+    {
+      enabled: Boolean(agentId),
+      retry: false,
+      refetchOnWindowFocus: false,
+      select: (res) => res.recorded !== false,
+    },
+  );
+  return data !== false;
+}
+
+/** The latest runs of one subscription, the latest first. */
+export function useEventRuns(id: string, limit = 1) {
+  return useQuery<SubscriptionRun[]>(
+    [QueryKeys.agentEventSubscriptionRuns, id, limit],
+    () => dataService.getAgentEventSubscriptionRuns(id, limit).then((res) => res.runs),
+    { retry: false, refetchOnWindowFocus: true },
   );
 }
 
@@ -33,6 +68,8 @@ export function useEventSubscriptionMutations(agentId?: string) {
     void queryClient.invalidateQueries([QueryKeys.agentEventSubscriptions, agentId]);
     // An edit can leave a grant behind, so every grant this agent's subscriptions hold is read again.
     void queryClient.invalidateQueries([QueryKeys.agentEventSubscriptionGrant]);
+    // Whether a watch is live or paused follows its subscription, so every conversation's list is read again.
+    void queryClient.invalidateQueries([QueryKeys.agentEventWatches]);
   };
   const create = useMutation(
     [MutationKeys.createAgentEventSubscription],
@@ -78,4 +115,26 @@ export function useEventGrantMutations(id: string) {
     { onSettled: refresh },
   );
   return { confirm, revoke };
+}
+
+/** The pull requests a conversation follows. Read again on focus, since a run may add one. */
+export function useEventWatches(conversationId?: string, enabled = true) {
+  return useQuery<ListedWatch[]>(
+    [QueryKeys.agentEventWatches, conversationId],
+    () => dataService.getAgentEventWatches(conversationId ?? '').then((res) => res.watches),
+    { enabled: enabled && Boolean(conversationId), retry: false, refetchOnWindowFocus: true },
+  );
+}
+
+export function useStopWatch(conversationId?: string) {
+  const queryClient = useQueryClient();
+  return useMutation(
+    [MutationKeys.deleteAgentEventWatch],
+    (id: string) => dataService.deleteAgentEventWatch(id),
+    {
+      onSettled: () => {
+        void queryClient.invalidateQueries([QueryKeys.agentEventWatches, conversationId]);
+      },
+    },
+  );
 }

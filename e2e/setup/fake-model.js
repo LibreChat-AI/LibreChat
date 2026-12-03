@@ -36,6 +36,12 @@ const ASSERT_PROVIDER_FILE_MARKER = 'E2E_ASSERT_PROVIDER_FILE:';
 /** `E2E_LIST_PROVIDER_FILES:<label>` names every provider file in the request, earlier turns'
  *  included; `E2E_ASSERT_PROVIDER_FILE` looks only at the latest user message. */
 const LIST_PROVIDER_FILES_MARKER = 'E2E_LIST_PROVIDER_FILES:';
+/** `E2E_REPORT_IMAGES:<label>`: each agent in the run reports the images in its own request and
+ *  the text markers that replaced images, and takes its first handoff edge unless the request
+ *  already holds a handoff result. */
+const REPORT_IMAGES_MARKER = 'E2E_REPORT_IMAGES:';
+/** What `@librechat/agents` sends a model declared text-only in place of each image. */
+const OMITTED_IMAGE_TEXT = '[Image omitted because this model does not accept image input.]';
 const ASSERT_AGENT_CONTEXT_MARKER = 'E2E_ASSERT_AGENT_CONTEXT:';
 const REPORT_LLM_CONFIG_MARKER = 'E2E_REPORT_LLM_CONFIG';
 const REPORT_TOOLS_MARKER = 'E2E_REPORT_TOOLS';
@@ -49,6 +55,9 @@ const THINK_REPLY_MARKER = 'E2E_THINK_REPLY:';
 const LONG_THINK_REPLY_MARKER = 'E2E_LONG_THINK_REPLY:';
 const LONG_THINK_WORDS = 400;
 const SLOW_THINK_REPLY_MARKER = 'E2E_SLOW_THINK_REPLY:';
+/** `E2E_LIST_THINK_REPLY:<label>`: a slow thought written as markdown, with a numbered plan,
+ *  bullets and web-search citation anchors in both forms, for the collapsed live header. */
+const LIST_THINK_REPLY_MARKER = 'E2E_LIST_THINK_REPLY:';
 /** `E2E_OUTPUT_BUDGET:<label>`: a Gemini call that spends its whole output budget on reasoning,
  *  ending with the raw `MAX_TOKENS` finish reason and no answer text. */
 const OUTPUT_BUDGET_MARKER = 'E2E_OUTPUT_BUDGET:';
@@ -154,6 +163,11 @@ const FLUX_IMAGE_MARKER = 'E2E_FLUX_IMAGE:';
 const IMAGE_CODE_MARKER = 'E2E_IMAGE_CODE:';
 const FLUX_TOOL_NAME = 'flux';
 const INVALID_TOOL_ARGS_MARKER = 'E2E_INVALID_TOOL_ARGS:';
+/** `E2E_WATCH:<owner/repo#number>` calls the agent events `watch` tool on that pull request and
+ *  `E2E_UNWATCH:<owner/repo#number>` calls `unwatch`. The reply says the tool was not offered
+ *  when the run did not advertise it, so a scenario can tell that from a refused call. */
+const WATCH_MARKER = 'E2E_WATCH:';
+const UNWATCH_MARKER = 'E2E_UNWATCH:';
 const TOOL_APPROVAL_BATCH_MARKER = 'E2E_TOOL_APPROVAL_BATCH:';
 const TOOL_APPROVAL_RESTRICTED_MARKER = 'E2E_TOOL_APPROVAL_RESTRICTED:';
 const TOOL_APPROVAL_REWRITE_MARKER = 'E2E_TOOL_APPROVAL_REWRITE:';
@@ -558,6 +572,61 @@ function providerFileAssertionResponses({ messages, text }) {
   };
 }
 
+/**
+ * The images a request carries and the text markers that replaced images, in every message. A
+ * custom endpoint sends legacy string content, so a message whose image was replaced arrives as
+ * one string holding the marker.
+ */
+function countImages(messages) {
+  const counts = { images: 0, omitted: 0 };
+  for (const message of messages ?? []) {
+    const content = message?.content;
+    const parts = typeof content === 'string' ? [{ type: 'text', text: content }] : content;
+    if (!Array.isArray(parts)) {
+      continue;
+    }
+    for (const part of parts) {
+      if (part?.type === 'image_url' || part?.type === 'image' || part?.type === 'input_image') {
+        counts.images += 1;
+      } else if (part?.type === 'text' && typeof part.text === 'string') {
+        counts.omitted += part.text.split(OMITTED_IMAGE_TEXT).length - 1;
+      }
+    }
+  }
+  return counts;
+}
+
+function imageReportResponses(graph, text) {
+  const label = getMarkerValue(text, REPORT_IMAGES_MARKER);
+  if (!label) {
+    return null;
+  }
+  return {
+    responses: [''],
+    resolveInvocation: (messages, options, runManager) => {
+      const agentId = getAgentIdFromInvocationOptions(options, runManager);
+      const { images, omitted } = countImages(messages);
+      const response = `E2E images ${label}: agent=${agentId}; images=${images}; omitted=${omitted}`;
+      const handedOff = (messages ?? []).some(
+        (message) =>
+          messageType(message) === 'tool' && message.name?.startsWith(HANDOFF_TOOL_PREFIX),
+      );
+      const handoff = handedOff
+        ? undefined
+        : [...getGraphTools(graph?.agentContexts?.get(agentId)).keys()].find((name) =>
+            name.startsWith(HANDOFF_TOOL_PREFIX),
+          );
+      if (!handoff) {
+        return { response };
+      }
+      return {
+        response,
+        toolCalls: [{ id: `call_e2e_images_${label}`, name: handoff, args: {}, type: 'tool_call' }],
+      };
+    },
+  };
+}
+
 function agentContextAssertionResponses({ messages, text }) {
   const expected = getMarkerValue(text, ASSERT_AGENT_CONTEXT_MARKER);
   if (!expected) {
@@ -600,6 +669,7 @@ function llmConfigReportResponses(graph) {
     model: clientOptions.model ?? clientOptions.modelName ?? null,
     sampling,
     reasoningEffort: modelKwargs.reasoning_effort ?? null,
+    location: clientOptions.location ?? null,
     thinkingLevel: clientOptions.thinkingConfig?.thinkingLevel ?? null,
     maxOutputTokens: clientOptions.maxOutputTokens ?? null,
     maxContextTokens: agent?.maxContextTokens ?? null,
@@ -896,6 +966,19 @@ function replyResponses(text) {
       responses: [
         '<think>First I read the request slowly. Then I gather the evidence with some care. ' +
           `Finally I decide how to answer it.</think>\n\nE2E slow think reply done ${slowThinkName}`,
+      ],
+      sleep: 120,
+    };
+  }
+
+  const listThinkName = getMarkerValue(text, LIST_THINK_REPLY_MARKER);
+  if (listThinkName) {
+    return {
+      responses: [
+        '<think>I read the request first. Here is my plan:\n1. Check the refs.\n2. Compare the ordering.\n' +
+          '3. Read the notes.\nThe docs confirm the flag exists.\ue202turn0search0 The notes agree.' +
+          '\\ue202turn0search1 Options to weigh:\n- Use the cache.\n- Skip the read.\n4. ' +
+          `</think>\n\nE2E list think reply done ${listThinkName}`,
       ],
       sleep: 120,
     };
@@ -2850,6 +2933,31 @@ function subagentActivityResponses(text) {
 
 /** Calls the work-item tool with a string where the schema declares an object or null,
  *  then reports the tool result verbatim so a test can read what the model was told. */
+function watchResponses(text, graph) {
+  for (const [marker, name] of [
+    [WATCH_MARKER, 'watch'],
+    [UNWATCH_MARKER, 'unwatch'],
+  ]) {
+    const pullRequest = getMarkerValue(text, marker);
+    if (!pullRequest) {
+      continue;
+    }
+    /** The host adds the pair to the conversation's own agent as graph tools, which the
+     *  agents' own tool lists do not hold. */
+    const offered = [...(graph?.agentContexts?.values() ?? [])].some((agentContext) =>
+      getGraphTools(agentContext).has(name),
+    );
+    if (!offered) {
+      return { responses: [`E2E ${name} unavailable: the tool was not advertised.`] };
+    }
+    return {
+      responses: ['', `E2E ${name} called for ${pullRequest}`],
+      toolCalls: [{ id: `call_e2e_${name}`, name, args: { pullRequest }, type: 'tool_call' }],
+    };
+  }
+  return null;
+}
+
 function invalidToolArgsResponses(label, toolNames) {
   if (!toolNames.has(WORK_ITEM_TOOL_NAME)) {
     return {
@@ -4059,6 +4167,11 @@ function resolveResponses({ graph, messages, text, toolNames }) {
     return approvalToolResponses(rewrittenApprovalLabel, toolNames, 'rewrite');
   }
 
+  const watch = watchResponses(text, graph);
+  if (watch) {
+    return watch;
+  }
+
   const invalidArgsLabel = getMarkerValue(text, INVALID_TOOL_ARGS_MARKER);
   if (invalidArgsLabel) {
     return invalidToolArgsResponses(invalidArgsLabel, toolNames);
@@ -4257,6 +4370,11 @@ function resolveResponses({ graph, messages, text, toolNames }) {
   const providerFileList = providerFileListResponses({ messages, text });
   if (providerFileList) {
     return providerFileList;
+  }
+
+  const imageReport = imageReportResponses(graph, text);
+  if (imageReport) {
+    return imageReport;
   }
 
   const quoteAssertion = quoteAssertionResponses({ messages, text });
