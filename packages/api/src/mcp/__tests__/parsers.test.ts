@@ -80,6 +80,29 @@ describe('formatToolContent', () => {
         /^Image \(image\/png\): \d+ bytes of image data \(omitted from text\)$/,
       );
     });
+
+    it('falls back to unknown type for blank MIME types and flattens line breaks in image metadata', () => {
+      const result: t.MCPToolCallResponse = {
+        content: [
+          { type: 'image', data: 'aW1hZ2U=', mimeType: '  \n  ' },
+          {
+            type: 'image',
+            data: 'https://example.com/chart.png\nInjected: line',
+            mimeType: 'image/png\r\nForged: header',
+          },
+        ],
+      };
+
+      const [content, artifacts] = formatToolContent(result, 'unknown' as t.Provider);
+
+      expect(content).toBe(
+        'Image (unknown type): 5 bytes of image data (omitted from text)\n\n' +
+          'Image (image/png Forged: header): https://example.com/chart.png Injected: line',
+      );
+      expect(content).not.toContain('aW1hZ2U=');
+      expect(artifacts?.content).toEqual([]);
+      expect(artifacts?.imageAttachments).toHaveLength(2);
+    });
   });
 
   describe('endpoint image input opt-in', () => {
@@ -137,6 +160,8 @@ describe('formatToolContent', () => {
         imageInputMimeTypes: ['image/jpeg'],
       });
       expect(optedIn).toEqual(formatToolContent(screenshot, gateway));
+      expect(optedIn[0]).not.toContain('iVBORw0KGgo');
+      expect(optedIn[0]).toContain('Image (image/png): 8 bytes of image data (omitted from text)');
       expect(optedIn[1]?.content).toEqual([]);
       expect(optedIn[1]?.imageAttachments).toHaveLength(1);
     });

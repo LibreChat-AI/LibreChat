@@ -289,7 +289,7 @@ function describeBinaryResource(bytes: number): string {
  * (`imageAttachments`). A remote image keeps its URL, which is short and can be referenced.
  */
 function describeImageForText(item: t.ImageContent): string {
-  const mimeType = flattenMetadata(item.mimeType || 'unknown type');
+  const mimeType = flattenMetadata(item.mimeType ?? '').trim() || 'unknown type';
   if (isRemoteImageUrl(item.data)) {
     return `Image (${mimeType}): ${flattenMetadata(item.data)}`;
   }
