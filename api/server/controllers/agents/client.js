@@ -2436,8 +2436,9 @@ class AgentClient extends BaseClient {
      * settle while request attachments are still being prepared. Awaiting the
      * original promise later still propagates either error.
      */
+    const sharedMemoryPromise = this.getSharedMemoryContext();
     const earlySharedContextPromise = Promise.all([
-      this.getSharedMemoryContext(),
+      sharedMemoryPromise,
       resolveConfigServers(this.options.req),
     ]);
     void earlySharedContextPromise.catch(() => {});
@@ -2607,7 +2608,7 @@ class AgentClient extends BaseClient {
       messages: orderedMessages,
       opts,
       reusedUserMessage: this.reusedUserMessage,
-      shared: earlySharedContextPromise,
+      memories: sharedMemoryPromise,
       conversationId: this.conversationId,
       continuation: this.eventActorContinuation,
       deferCurrent: this.contextHandlers != null,

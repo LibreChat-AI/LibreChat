@@ -286,15 +286,12 @@ export function assembleSystemPrompt(
     };
   }
   const additional = [tail, mapText(ContextPartKeys.runtimePrefix)].join('\n').trim();
-  if (!conversationBlock) {
+  if (!conversationBlock || additional === '') {
     return {
       instructions,
       conversation_instructions: conversation,
       additional_instructions: additional,
     };
-  }
-  if (additional === '') {
-    return { instructions, conversation_instructions: '', additional_instructions: '' };
   }
 
   const isStable = (part: ContextPart) => !isTurnPart(part);

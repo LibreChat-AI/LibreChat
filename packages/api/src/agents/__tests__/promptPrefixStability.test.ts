@@ -496,8 +496,9 @@ const MOVES_TAIL = PROVIDERS.filter(
     name.includes('openrouter with') ||
     name.includes('Anthropic protocol'),
 );
-/** Bedrock merges like the providers that move the tail; where the per-turn part then goes
- *  depends on the SDK release (agents#613 moves it behind the history), so no test pins it. */
+/** Bedrock gets the conversation block like the providers that move the tail; where the
+ *  per-turn part then goes depends on the SDK release (agents#781 moves it behind the history),
+ *  so no test pins it. */
 const MERGES_ONLY = PROVIDERS.filter(({ provider }) => provider === Providers.BEDROCK);
 
 async function playConversation(providerCase: ProviderCase, variant: AgentVariant) {
