@@ -3381,6 +3381,68 @@ describe('initializeAgent — manual skill priming (Phase 3)', () => {
     });
   });
 
+  it('tags manualSkillPrimes with programmatic codeFileLocation on an attached workspace', async () => {
+    const { agent, req, res, loadTools, db } = createMocks();
+    agent.skills_enabled = true;
+    agent.tools = [Tools.execute_code];
+    req.config = {
+      endpoints: {
+        [EModelEndpoint.agents]: {
+          capabilities: [AgentCapabilities.skills, AgentCapabilities.execute_code],
+        },
+      },
+    } as unknown as ServerRequest['config'];
+    const { Types } = await import('mongoose');
+    const skillId = new Types.ObjectId();
+    const ownerAuthor = {
+      toString: () => req.user?.id,
+    } as unknown as import('mongoose').Types.ObjectId;
+    const getSkillByName: InitializeAgentDbMethods['getSkillByName'] = jest.fn().mockResolvedValue({
+      _id: skillId,
+      name: 'brand-guidelines',
+      body: '# Brand guidelines\nUse blue.',
+      author: ownerAuthor,
+    });
+    const attachedLoadTools = jest.fn().mockResolvedValue({
+      ...(await loadTools({} as never)),
+      codeExecutionContext: {
+        codeSessionKey: 'execute_code:attached',
+        executionProfile: 'stateful',
+        statefulSessions: true,
+        environmentType: 'attached',
+        codeWorkspace: {
+          environmentId: 'env-1',
+          workspaceId: 'ws-1',
+          operations: ['execute_command'],
+        },
+      },
+    });
+
+    const result = await initializeAgent(
+      {
+        req,
+        res,
+        agent,
+        loadTools: attachedLoadTools,
+        endpointOption: { endpoint: EModelEndpoint.agents },
+        allowedProviders: new Set([Providers.OPENAI]),
+        isInitialAgent: true,
+        accessibleSkillIds: [skillId],
+        manualSkills: ['brand-guidelines'],
+      },
+      { ...db, listSkillsByAccess: emptyListSkillsByAccess, getSkillByName },
+    );
+
+    expect(result.manualSkillPrimes).toEqual([
+      {
+        _id: skillId,
+        name: 'brand-guidelines',
+        body: '# Brand guidelines\nUse blue.',
+        codeFileLocation: 'programmatic',
+      },
+    ]);
+  });
+
   it('leaves manualSkillPrimes undefined when no manualSkills are provided', async () => {
     const { agent, req, res, loadTools, db } = createMocks();
     const { Types } = await import('mongoose');

@@ -906,6 +906,50 @@ describe('primeInvokedSkillsForProfiles', () => {
       },
     ]);
   });
+
+  it('formats primed skill bodies under $LIBRECHAT_CODE_DATA_DIR for an attached workspace without failing mixed profiles', async () => {
+    const baseDeps = makeDeps({
+      codeEnvAvailable: true,
+      listSkillFiles: jest.fn().mockResolvedValue([]),
+    });
+    const result = await primeInvokedSkillsForProfiles({
+      ...baseDeps,
+      executionProfiles: [
+        {
+          codeExecutionContext: {
+            baseUrl: 'https://attached.example.com/v1',
+            codeSessionKey: 'execute_code:attached',
+            executionProfile: 'stateful',
+            statefulSessions: true,
+            environmentType: 'attached',
+            codeWorkspace: {
+              environmentId: 'env-1',
+              workspaceId: 'ws-1',
+              operations: ['execute_command'],
+            },
+          },
+          codeSessionKeys: ['execute_code:attached'],
+        },
+        {
+          codeExecutionContext: {
+            baseUrl: 'https://code.example.com/v1',
+            codeSessionKey: 'execute_code',
+            executionProfile: 'default',
+            statefulSessions: false,
+          },
+          codeSessionKeys: ['execute_code'],
+        },
+      ],
+    });
+
+    expect(result.skills?.get('brand-guidelines')).toBe(
+      buildSkillPrimeMessage({ name: 'brand-guidelines', body: 'skill body' }, 'programmatic')
+        .content,
+    );
+    expect(result.skills?.get('brand-guidelines')).toContain(
+      'Skill base directory: $LIBRECHAT_CODE_DATA_DIR/skills/brand-guidelines',
+    );
+  });
 });
 
 /* The tool-invoked skill loader (`handle_skill` -> `primeSkillFiles`)

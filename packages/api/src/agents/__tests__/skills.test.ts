@@ -1628,6 +1628,40 @@ describe('buildSkillPrimeMessage', () => {
       expect(messages[1].content).toBe(buildSkillPrimeMessage(skill).content);
       expect(messages[2].content).toBe('Test');
     });
+
+    it('uses $LIBRECHAT_CODE_DATA_DIR for attached workspace programmatic routes across all helpers', () => {
+      const attachedContext = {
+        environmentType: 'attached' as const,
+        codeWorkspace: {
+          environmentId: 'env-1',
+          workspaceId: 'ws-1',
+          operations: ['execute_command' as const],
+        },
+      };
+      const expected = formatSkillInstructions(skill, 'programmatic');
+      expect(expected).toContain('Skill base directory: $LIBRECHAT_CODE_DATA_DIR/skills/docx');
+      expect(expected).toContain('"$LIBRECHAT_CODE_DATA_DIR/skills/docx/scripts/example.py"');
+      expect(expected).not.toContain('/mnt/data/skills/docx');
+      expect(buildSkillPrimeMessage(skill, 'programmatic').content).toBe(expected);
+      expect(formatSkillInstructions({ name: skill.name, body: expected })).toBe(expected);
+      expect(formatSkillInstructions({ name: skill.name, body: expected }, 'sandbox')).toBe(
+        formatSkillInstructions(skill, 'sandbox'),
+      );
+
+      const overlay = buildAgentEventActorSkillMessages(
+        new Map([[skill.name, skill.body]]),
+        attachedContext,
+      );
+      expect(overlay[0].content).toBe(expected);
+
+      const messages = [new HumanMessage('Test')];
+      injectSkillPrimes({
+        initialMessages: messages,
+        indexTokenCountMap: undefined,
+        manualSkillPrimes: [{ ...skill, codeFileLocation: 'programmatic' }],
+      });
+      expect(messages[0].content).toBe(expected);
+    });
   });
 
   it('preserves empty-body content verbatim (resolver should filter before, but helper is agnostic)', () => {

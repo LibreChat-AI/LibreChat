@@ -502,6 +502,44 @@ describe('AgentClient - event actor history adapter', () => {
     ]);
   });
 
+  it('formats event-actor root Skill primes under $LIBRECHAT_CODE_DATA_DIR on an attached workspace', async () => {
+    const client = Object.create(AgentClient.prototype);
+    client.options = {
+      req: { config: {} },
+      agent: {
+        codeExecutionContext: {
+          environmentType: 'attached',
+          codeWorkspace: {
+            environmentId: 'env-1',
+            workspaceId: 'ws-1',
+            operations: ['execute_command'],
+          },
+        },
+      },
+    };
+    client.eventActorAgentContextSources = [
+      {
+        id: 'root-agent',
+        alwaysApplySkillPrimes: [
+          { _id: 'root-skill', name: 'root-skill', version: 1, body: 'Root instructions.' },
+        ],
+      },
+    ];
+    client.getEventActorContext = jest.fn().mockResolvedValue({ fingerprint });
+
+    const context = await client.prepareEventActorContext({ contextFingerprint: fingerprint });
+
+    expect(context.checkpointMessageOverlay.messages).toEqual([
+      expect.objectContaining({
+        content: buildSkillPrimeMessage(
+          { name: 'root-skill', body: 'Root instructions.' },
+          'programmatic',
+        ).content,
+        additional_kwargs: expect.objectContaining({ skillName: 'root-skill' }),
+      }),
+    ]);
+  });
+
   it('replays only root Skill primes into the global checkpoint overlay', async () => {
     const client = Object.create(AgentClient.prototype);
     client.options = { req: { config: {} } };

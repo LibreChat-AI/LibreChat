@@ -2194,7 +2194,10 @@ class AgentClient extends BaseClient {
       ...context,
       checkpointMessageOverlay: {
         source: 'skill',
-        messages: buildAgentEventActorSkillMessages(skillBodies),
+        messages: buildAgentEventActorSkillMessages(
+          skillBodies,
+          this.options.agent?.codeExecutionContext,
+        ),
       },
     };
   }

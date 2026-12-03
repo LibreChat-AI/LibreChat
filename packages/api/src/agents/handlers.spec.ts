@@ -2186,12 +2186,14 @@ describe('createToolExecuteHandler', () => {
     function createPrimingSkillHandler(
       skillName: string,
       batchUploadCodeEnvFiles: NonNullable<ToolExecuteOptions['batchUploadCodeEnvFiles']>,
+      codeExecutionContext?: Record<string, unknown>,
     ) {
       const loadTools: ToolExecuteOptions['loadTools'] = jest.fn(async () => ({
         loadedTools: [],
         configurable: {
           accessibleSkillIds: skillsInScope(),
           codeEnvAvailable: true,
+          ...(codeExecutionContext ? { codeExecutionContext } : {}),
           req: {
             user: { id: 'user-1', tenantId: 'tenant-1' },
             app: { locals: { codeApiUploadRegistry: createCodeApiUploadRegistry() } },
@@ -2581,6 +2583,38 @@ describe('createToolExecuteHandler', () => {
       expect(result.content).toContain('/mnt/data/skills/note-fail-skill/');
       expect(result.content).toContain('read_file');
       expect(result.artifact).toBeUndefined();
+    });
+
+    it('uses $LIBRECHAT_CODE_DATA_DIR for injected skill instructions and unavailability notes on attached workspaces', async () => {
+      const batchUploadCodeEnvFiles = jest.fn(async () => {
+        throw new Error('Request failed with status code 429');
+      });
+      const handler = createPrimingSkillHandler('attached-skill', batchUploadCodeEnvFiles, {
+        baseUrl: 'https://attached.example.com/v1',
+        codeSessionKey: 'execute_code:attached',
+        executionProfile: 'stateful',
+        statefulSessions: true,
+        environmentType: 'attached',
+        codeWorkspace: {
+          environmentId: 'env-1',
+          workspaceId: 'ws-1',
+          operations: ['execute_command'],
+        },
+      });
+
+      const [result] = await invokeHandler(handler, [
+        {
+          id: 'call_attached_prime_fail',
+          name: Constants.SKILL_TOOL,
+          args: { skillName: 'attached-skill' },
+        },
+      ]);
+
+      expect(result.status).toBe('success');
+      expect(result.injectedMessages?.[0].content).toContain(
+        'Skill base directory: $LIBRECHAT_CODE_DATA_DIR/skills/attached-skill',
+      );
+      expect(result.content).toContain('$LIBRECHAT_CODE_DATA_DIR/skills/attached-skill/');
     });
 
     it('omits the unavailability note when file priming succeeds', async () => {

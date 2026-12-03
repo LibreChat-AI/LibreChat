@@ -11,7 +11,10 @@ import type { LCToolRegistry, LCTool, InjectedMessage } from '@librechat/agents'
 import type { BaseMessage } from '@librechat/agents/langchain/messages';
 import type { AppConfig } from '@librechat/data-schemas';
 import type { Types } from 'mongoose';
+import type { CodeFileLocation } from '~/files/code/priming';
+import type { CodeExecutionContext } from './execution';
 import { getSkillToolDefinition, isSkillToolAvailable, registerCodeExecutionTools } from './tools';
+import { CODE_FILE_CONTEXT_ROOTS, getCodeFileLocation } from '~/files/code/priming';
 import { createSkillContentDigest } from './compatibility';
 import { getLookupConcurrency } from '~/utils/concurrency';
 import { mapWithConcurrency } from '~/utils/promise';
@@ -905,28 +908,43 @@ export async function injectSkillCatalog(
   };
 }
 
-/**
- * Adds runtime path context without rewriting the portable, stored Skill body.
- * The location describes the mount layout, not a guarantee that priming succeeded.
- * Idempotent so bodies formatted during historical skill priming are not prefixed
- * twice when merged into event-actor checkpoint overlays.
- */
-export function formatSkillInstructions(skill: { name: string; body: string }): string {
-  const name = skill.name.trim();
-  if (!skill.body || !name) {
-    return skill.body;
-  }
-  const directory = `/mnt/data/${SKILL_FILE_PREFIX}${name}`;
-  const prefix =
+const SKILL_CODE_FILE_LOCATIONS: readonly CodeFileLocation[] = ['sandbox', 'programmatic'];
+
+function buildSkillInstructionsPrefix(name: string, location: CodeFileLocation): string {
+  const directory = `${CODE_FILE_CONTEXT_ROOTS[location]}/${SKILL_FILE_PREFIX}${name}`;
+  return (
     `Skill base directory: ${directory}\n` +
     `When bundled files are available in the code environment, resolve relative paths in this skill ` +
     `against this directory, not the shell's working directory. Use absolute paths when invoking ` +
     `bundled scripts (for example, "${directory}/scripts/example.py"). ` +
-    `Keep input and output paths explicit; do not change the working directory implicitly.\n\n`;
-  if (skill.body.startsWith(prefix)) {
+    `Keep input and output paths explicit; do not change the working directory implicitly.\n\n`
+  );
+}
+
+/**
+ * Adds runtime path context without rewriting the portable, stored Skill body.
+ * The location describes the active execution route's mount layout, not a guarantee
+ * that priming succeeded. Idempotent so bodies formatted during historical skill
+ * priming are not prefixed twice when merged into event-actor checkpoint overlays.
+ */
+export function formatSkillInstructions(
+  skill: { name: string; body: string },
+  location?: CodeFileLocation,
+): string {
+  const name = skill.name.trim();
+  if (!skill.body || !name) {
     return skill.body;
   }
-  return `${prefix}${skill.body}`;
+  for (const candidate of SKILL_CODE_FILE_LOCATIONS) {
+    const existingPrefix = buildSkillInstructionsPrefix(name, candidate);
+    if (skill.body.startsWith(existingPrefix)) {
+      if (location == null || location === candidate) {
+        return skill.body;
+      }
+      return `${buildSkillInstructionsPrefix(name, location)}${skill.body.slice(existingPrefix.length)}`;
+    }
+  }
+  return `${buildSkillInstructionsPrefix(name, location ?? 'sandbox')}${skill.body}`;
 }
 
 /**
@@ -941,10 +959,13 @@ export function formatSkillInstructions(skill: { name: string; body: string }): 
  *  - `handleSkillToolCall` for model-invoked skills — called from the tool
  *    execution handler.
  */
-export function buildSkillPrimeMessage(skill: { name: string; body: string }): InjectedMessage {
+export function buildSkillPrimeMessage(
+  skill: { name: string; body: string },
+  location: CodeFileLocation = 'sandbox',
+): InjectedMessage {
   return {
     role: 'user',
-    content: formatSkillInstructions(skill),
+    content: formatSkillInstructions(skill, location),
     isMeta: true,
     source: SKILL_MESSAGE_SOURCE,
     skillName: skill.name,
@@ -954,11 +975,14 @@ export function buildSkillPrimeMessage(skill: { name: string; body: string }): I
 /** Builds the exact live Skill overlay placed at the tail of an event actor checkpoint fork. */
 export function buildAgentEventActorSkillMessages(
   skills: ReadonlyMap<string, string>,
+  codeExecutionContext?: Pick<CodeExecutionContext, 'environmentType' | 'codeWorkspace'> | null,
 ): HumanMessage[] {
+  const location =
+    codeExecutionContext === undefined ? undefined : getCodeFileLocation(codeExecutionContext);
   return [...skills.entries()]
     .sort(([left], [right]) => left.localeCompare(right))
     .map(([name, body]) => {
-      const content = formatSkillInstructions({ name, body });
+      const content = formatSkillInstructions({ name, body }, location);
       return new HumanMessage({
         id: `event-actor-skill:${createSkillContentDigest(`${name}\0${content}`)}`,
         content,
@@ -1050,6 +1074,8 @@ export interface ResolvedSkillPrime {
    * union these into the agent's effective tool set for the turn.
    */
   allowedTools?: string[];
+  /** Runtime code-file root selected for the agent's active execution route. */
+  codeFileLocation?: CodeFileLocation;
 }
 
 /**
@@ -1384,7 +1410,10 @@ export interface InjectManualSkillPrimesParams {
    * lets tests pass minimal `{ name, body }` literals without inventing
    * `_id`s. The resolver always returns full primes in production.
    */
-  manualSkillPrimes: Pick<ResolvedManualSkill, 'name' | 'body'>[];
+  manualSkillPrimes: (Pick<ResolvedManualSkill, 'name' | 'body'> &
+    Partial<Pick<ResolvedManualSkill, 'codeFileLocation'>>)[];
+  /** Default runtime code-file root when individual primes do not specify one. */
+  codeFileLocation?: CodeFileLocation;
 }
 
 export interface InjectManualSkillPrimesResult {
@@ -1446,7 +1475,7 @@ export function injectManualSkillPrimes(
   const primeMessages = manualSkillPrimes.map(
     (p) =>
       new HumanMessage({
-        content: formatSkillInstructions(p),
+        content: formatSkillInstructions(p, p.codeFileLocation ?? params.codeFileLocation),
         additional_kwargs: {
           isMeta: true,
           source: SKILL_MESSAGE_SOURCE,
@@ -1492,9 +1521,13 @@ export interface InjectSkillPrimesParams {
   /** Per-index token count map returned by `formatAgentMessages`. */
   indexTokenCountMap: Record<number, number> | undefined;
   /** Resolved manual-invocation primes ($-popover). */
-  manualSkillPrimes?: Pick<ResolvedManualSkill, 'name' | 'body'>[];
+  manualSkillPrimes?: (Pick<ResolvedManualSkill, 'name' | 'body'> &
+    Partial<Pick<ResolvedManualSkill, 'codeFileLocation'>>)[];
   /** Resolved `always-apply` primes (frontmatter-driven, auto-applied every turn). */
-  alwaysApplySkillPrimes?: Pick<ResolvedAlwaysApplySkill, 'name' | 'body'>[];
+  alwaysApplySkillPrimes?: (Pick<ResolvedAlwaysApplySkill, 'name' | 'body'> &
+    Partial<Pick<ResolvedAlwaysApplySkill, 'codeFileLocation'>>)[];
+  /** Default runtime code-file root when individual primes do not specify one. */
+  codeFileLocation?: CodeFileLocation;
   /**
    * Combined ceiling on primes per turn. Defaults to
    * `MAX_PRIMED_SKILLS_PER_TURN`. When the sum of `manualSkillPrimes` +
@@ -1645,9 +1678,12 @@ export function injectSkillPrimes(params: InjectSkillPrimesParams): InjectSkillP
     indexTokenCountMap = shifted;
   }
 
-  const buildPrime = (p: { name: string; body: string }, trigger: SkillTrigger): HumanMessage =>
+  const buildPrime = (
+    p: { name: string; body: string; codeFileLocation?: CodeFileLocation },
+    trigger: SkillTrigger,
+  ): HumanMessage =>
     new HumanMessage({
-      content: formatSkillInstructions(p),
+      content: formatSkillInstructions(p, p.codeFileLocation ?? params.codeFileLocation),
       additional_kwargs: {
         isMeta: true,
         source: SKILL_MESSAGE_SOURCE,
@@ -1762,6 +1798,8 @@ export interface SkillPrimeWithTools {
   name: string;
   /** Author-declared `allowed-tools` from frontmatter, if any. */
   allowedTools?: string[];
+  /** Runtime code-file root selected for the agent's active execution route. */
+  codeFileLocation?: CodeFileLocation;
 }
 
 export interface UnionPrimeAllowedToolsParams {
