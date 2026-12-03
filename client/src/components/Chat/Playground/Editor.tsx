@@ -37,7 +37,7 @@ export default function Editor({
       role="form"
       aria-label={localize('com_ui_playground_add')}
       className={cn(
-        'border-border-light bg-surface-secondary my-2 flex w-full flex-col gap-2 rounded-2xl border p-3',
+        'border-border-light bg-surface-secondary rounded-theme-surface my-2 flex w-full flex-col gap-2 border p-3',
         NAV_CLEARANCE.pad,
       )}
     >
