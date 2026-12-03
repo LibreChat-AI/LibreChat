@@ -62,7 +62,7 @@ import {
   injectSkillCatalog,
   buildSkillPrimeMessage,
   buildAgentEventActorSkillMessages,
-  formatSkillBodies,
+  formatSkillInstructions,
   resolveManualSkills,
   resolveAlwaysApplySkills,
   injectManualSkillPrimes,
@@ -1599,17 +1599,21 @@ describe('buildSkillPrimeMessage', () => {
       body: 'Script paths are relative to this skill.\npython scripts/office/soffice.py input.docx',
     };
 
-    it('uses the same path context for model invocation, history and event actors', () => {
+    it('uses the same path context for model invocation, history and event actors without double-prefixing', () => {
       const bodies = new Map([[skill.name, skill.body]]);
-      const expected = buildSkillPrimeMessage(skill).content;
-      expect(formatSkillBodies(bodies)?.get(skill.name)).toBe(expected);
-      expect(buildAgentEventActorSkillMessages(bodies)[0].content).toBe(expected);
+      const expected = formatSkillInstructions(skill);
+      expect(buildSkillPrimeMessage(skill).content).toBe(expected);
+      expect(formatSkillInstructions({ name: skill.name, body: expected })).toBe(expected);
+      const fromRaw = buildAgentEventActorSkillMessages(bodies)[0];
+      const fromFormatted = buildAgentEventActorSkillMessages(new Map([[skill.name, expected]]))[0];
+      expect(fromRaw.content).toBe(expected);
+      expect(fromFormatted.content).toBe(expected);
+      expect(fromFormatted.id).toBe(fromRaw.id);
       expect(expected).toContain('/mnt/data/skills/docx');
       expect(expected).toContain('Use absolute paths when invoking bundled scripts');
       expect(expected).toContain('When bundled files are available');
       expect(expected).toContain(skill.body);
       expect(bodies.get(skill.name)).toBe(skill.body);
-      expect(formatSkillBodies(undefined)).toBeUndefined();
     });
 
     it('keeps each skill directory distinct for manual and always-apply primes', () => {

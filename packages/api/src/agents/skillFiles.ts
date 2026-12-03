@@ -29,13 +29,13 @@ import {
 import { seedCodeFilesIntoSessions, type CodeExecutionProfileRoute } from './codeFilesSession';
 import { ContentFilterError, isContentFilterError } from '~/middleware/contentFilter';
 import { getCodeExecutionRouteKey, type CodeExecutionContext } from './execution';
+import { formatSkillInstructions, SKILL_FILE_PREFIX } from './skills';
 import { assertSkillFileContentAllowed } from '~/skills/protection';
 import { createSkillContentDigest } from './compatibility';
 import { getLookupConcurrency } from '~/utils/concurrency';
 import { extractInvokedSkillsFromPayload } from './run';
 import { resolveDownloadPath } from '~/storage/path';
 import { mapWithConcurrency } from '~/utils/promise';
-import { SKILL_FILE_PREFIX } from './skills';
 
 const MAX_INSPECTABLE_SKILL_FILE_BYTES = 10 * 1024 * 1024;
 /** Bounds buffered bytes in flight: at most this many files of up to the cap above. */
@@ -793,7 +793,7 @@ export async function primeInvokedSkills(
   for (const r of resolveResults) {
     if (r.status === 'fulfilled' && r.value) {
       assertStoredSkillBodyAllowed(r.value, deps.req);
-      skills.set(r.value.name, r.value.body);
+      skills.set(r.value.name, formatSkillInstructions(r.value));
       resolvedSkills.push(r.value);
     } else if (r.status === 'rejected') {
       logger.warn('[primeInvokedSkills] Skill resolution failed:', getSafeErrorMetadata(r.reason));

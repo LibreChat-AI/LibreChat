@@ -15,13 +15,15 @@ jest.mock('./run', () => ({
 import { Readable } from 'stream';
 import { Types } from 'mongoose';
 import { logger } from '@librechat/data-schemas';
-import { createCodeApiUploadRegistry } from '~/utils';
-import { primeInvokedSkills, primeInvokedSkillsForProfiles, primeSkillFiles } from './skillFiles';
 import type {
   PrimeInvokedSkillsDeps,
   PrimeInvokedSkillsForProfilesDeps,
   PrimeSkillFilesParams,
 } from './skillFiles';
+import { primeInvokedSkills, primeInvokedSkillsForProfiles, primeSkillFiles } from './skillFiles';
+import { createSkillContentDigest } from './compatibility';
+import { buildSkillPrimeMessage } from './skills';
+import { createCodeApiUploadRegistry } from '~/utils';
 
 const SKILL_ID = new Types.ObjectId();
 const SKILL_VERSION = 7;
@@ -66,7 +68,10 @@ describe('primeInvokedSkills — execute_code capability gate', () => {
 
     const result = await primeInvokedSkills(deps);
 
-    expect(result.skills?.get('brand-guidelines')).toBe('skill body');
+    expect(result.skills?.get('brand-guidelines')).toBe(
+      buildSkillPrimeMessage({ name: 'brand-guidelines', body: 'skill body' }).content,
+    );
+    expect(result.skillManifest?.[0].contentDigest).toBe(createSkillContentDigest('skill body'));
     expect(deps.listSkillFiles).not.toHaveBeenCalled();
     expect(deps.batchUploadCodeEnvFiles).not.toHaveBeenCalled();
   });
@@ -884,7 +889,14 @@ describe('primeInvokedSkillsForProfiles', () => {
 
     const result = await primeInvokedSkillsForProfiles(deps);
 
-    expect(result.skills).toEqual(new Map([['brand-guidelines', 'skill body']]));
+    expect(result.skills).toEqual(
+      new Map([
+        [
+          'brand-guidelines',
+          buildSkillPrimeMessage({ name: 'brand-guidelines', body: 'skill body' }).content,
+        ],
+      ]),
+    );
     expect(result.skillManifest).toEqual([
       {
         id: SKILL_ID.toString(),

@@ -908,30 +908,25 @@ export async function injectSkillCatalog(
 /**
  * Adds runtime path context without rewriting the portable, stored Skill body.
  * The location describes the mount layout, not a guarantee that priming succeeded.
+ * Idempotent so bodies formatted during historical skill priming are not prefixed
+ * twice when merged into event-actor checkpoint overlays.
  */
-function formatSkillInstructions(skill: { name: string; body: string }): string {
+export function formatSkillInstructions(skill: { name: string; body: string }): string {
   const name = skill.name.trim();
   if (!skill.body || !name) {
     return skill.body;
   }
   const directory = `/mnt/data/${SKILL_FILE_PREFIX}${name}`;
-  return (
+  const prefix =
     `Skill base directory: ${directory}\n` +
     `When bundled files are available in the code environment, resolve relative paths in this skill ` +
     `against this directory, not the shell's working directory. Use absolute paths when invoking ` +
     `bundled scripts (for example, "${directory}/scripts/example.py"). ` +
-    `Keep input and output paths explicit; do not change the working directory implicitly.\n\n` +
-    skill.body
-  );
-}
-
-/** Formats bodies for SDK history reconstruction without changing stored bodies or manifests. */
-export function formatSkillBodies(
-  skills: ReadonlyMap<string, string> | undefined,
-): Map<string, string> | undefined {
-  return skills == null
-    ? undefined
-    : new Map([...skills].map(([name, body]) => [name, formatSkillInstructions({ name, body })]));
+    `Keep input and output paths explicit; do not change the working directory implicitly.\n\n`;
+  if (skill.body.startsWith(prefix)) {
+    return skill.body;
+  }
+  return `${prefix}${skill.body}`;
 }
 
 /**
@@ -962,19 +957,19 @@ export function buildAgentEventActorSkillMessages(
 ): HumanMessage[] {
   return [...skills.entries()]
     .sort(([left], [right]) => left.localeCompare(right))
-    .map(
-      ([name, body]) =>
-        new HumanMessage({
-          id: `event-actor-skill:${createSkillContentDigest(`${name}\0${body}`)}`,
-          content: formatSkillInstructions({ name, body }),
-          additional_kwargs: {
-            isMeta: true,
-            source: SKILL_MESSAGE_SOURCE,
-            trigger: SKILL_TRIGGER_MODEL,
-            skillName: name,
-          },
-        }),
-    );
+    .map(([name, body]) => {
+      const content = formatSkillInstructions({ name, body });
+      return new HumanMessage({
+        id: `event-actor-skill:${createSkillContentDigest(`${name}\0${content}`)}`,
+        content,
+        additional_kwargs: {
+          isMeta: true,
+          source: SKILL_MESSAGE_SOURCE,
+          trigger: SKILL_TRIGGER_MODEL,
+          skillName: name,
+        },
+      });
+    });
 }
 
 export interface ResolveManualSkillsParams {
