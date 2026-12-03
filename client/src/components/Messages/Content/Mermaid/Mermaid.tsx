@@ -5,6 +5,7 @@ import { Button, Spinner } from '@librechat/client';
 import { NAV_CLEARANCE } from '@librechat/chat/components';
 import { useRecoilValue, useSetRecoilState } from 'recoil';
 import type { ProcessedMermaidSvg } from '~/utils/diagram/export';
+import { isStrictlyNewer } from '~/components/Chat/Messages/Content/Parts/claim';
 import ArtifactRow from '~/components/Chat/Messages/Content/Parts/ArtifactRow';
 import { MERMAID_ARTIFACT_TYPE, type Artifact } from '~/common/artifacts';
 import { artifactRowKind } from '~/utils/artifacts';
@@ -82,11 +83,16 @@ const Mermaid: React.FC<MermaidProps> = memo((props) => {
   const artifactId = `mermaid-artifact-${artifactScope}-${id || instanceId}`;
   const artifact = useMemo<Artifact>(() => {
     if (artifactProp != null) {
+      /* Unlike the no-`artifactProp` branch below, `content` preserves
+       * `artifactProp.content` when provided: `ToolMermaidArtifact` may pass
+       * a newer sibling's artifact (via `newestToolArtifactsAtom`) so opening
+       * this card registers that newer version while `children` keeps
+       * rendering this message's own inline diagram. */
       return {
         ...artifactProp,
         type: artifactProp.type ?? MERMAID_ARTIFACT_TYPE,
         title: artifactProp.title ?? defaultTitle,
-        content: children,
+        content: artifactProp.content ?? children,
         messageId: artifactProp.messageId ?? messageId,
       };
     }
@@ -111,8 +117,15 @@ const Mermaid: React.FC<MermaidProps> = memo((props) => {
         existingArtifact != null &&
         existingArtifact.content === artifact.content &&
         existingArtifact.type === artifact.type &&
-        existingArtifact.title === artifact.title
+        existingArtifact.title === artifact.title &&
+        !isStrictlyNewer(artifact, existingArtifact)
       ) {
+        return previousArtifacts;
+      }
+      // Never downgrade an already-registered version that is strictly newer
+      // than what this instance is about to write, protecting against a stale
+      // self-heal re-fire racing a sibling card's newer write.
+      if (existingArtifact != null && isStrictlyNewer(existingArtifact, artifact)) {
         return previousArtifacts;
       }
 
