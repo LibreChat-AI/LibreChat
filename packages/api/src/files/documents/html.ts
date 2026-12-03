@@ -667,6 +667,9 @@ async function renderWorkbookSheets(
   const sheets: RenderedSheet[] = [];
   for (const sheetName of workbook.SheetNames) {
     const ws = workbook.Sheets[sheetName];
+    if (!ws) {
+      continue;
+    }
     trimSheetRange(ws, XLSX.utils);
     const ref = ws['!ref'];
     let totalRows = 0;
