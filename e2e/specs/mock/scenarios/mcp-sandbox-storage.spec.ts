@@ -102,7 +102,7 @@ async function enableRealSandboxForTest(page: Page, hostOrigin: string) {
     route.fulfill({
       status: 200,
       contentType: 'application/json',
-      body: JSON.stringify({ ok: true }),
+      body: JSON.stringify({ valid: true }),
     }),
   );
 
@@ -113,6 +113,7 @@ async function enableRealSandboxForTest(page: Page, hostOrigin: string) {
     const response = await route.fetch();
     const headers = { ...response.headers() };
     delete headers['x-frame-options'];
+    headers['cross-origin-resource-policy'] = 'cross-origin';
     if (headers['content-security-policy']) {
       headers['content-security-policy'] = headers['content-security-policy'].replace(
         /frame-ancestors\s+'none'/gi,
@@ -250,7 +251,7 @@ test.describe('MCP App opaque View storage and cookie stand-ins', () => {
 
       const secondView = page.locator(`[id="${messageId}"] [data-mcp-app-view="jira_peer"]`);
       await secondView
-        .getByRole('button', { name: 'Open app: jira_peer (1)', exact: true })
+        .getByRole('button', { name: 'Open app: jira_peer (2)', exact: true })
         .click();
 
       const secondOuter = page.locator('iframe[title="MCP App: jira_peer"]');
@@ -261,7 +262,11 @@ test.describe('MCP App opaque View storage and cookie stand-ins', () => {
       const secondOutput = secondInnerElement.contentFrame().getByTestId('app-output');
       await expect(secondOutput).toContainText('origin=null cookie=empty localKeys=0 sessionLen=0');
 
-      expect(pageErrors).toEqual([]);
+      // Playwright's global `serviceWorkers: 'block'` init script touches `navigator.serviceWorker`
+      // inside opaque frames; assert that no cookie or Web Storage errors occurred.
+      expect(
+        pageErrors.filter((message) => /cookie|localStorage|sessionStorage/i.test(message)),
+      ).toEqual([]);
     } finally {
       await deleteMessagesByConversation([conversationId]);
       await deleteConversations([conversationId]);
