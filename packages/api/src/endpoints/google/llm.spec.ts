@@ -253,6 +253,31 @@ describe('getGoogleConfig', () => {
       });
       expect(result.llmConfig).toHaveProperty('maxOutputTokens', 65535);
     });
+
+    it('caps a defaultParams value above the model limit', () => {
+      const result = getGoogleConfig(credentials, {
+        modelOptions: { model: 'gemini-2.5-pro' },
+        defaultParams: { maxOutputTokens: 128000 },
+      });
+      expect(result.llmConfig).toHaveProperty('maxOutputTokens', 65535);
+    });
+
+    it('caps against the final model after an addParams model override', () => {
+      const result = getGoogleConfig(credentials, {
+        modelOptions: { model: 'gemini-2.5-pro', maxOutputTokens: 65535 },
+        addParams: { model: 'gemini-2.5-flash-image' },
+      });
+      expect(result.llmConfig).toHaveProperty('model', 'gemini-2.5-flash-image');
+      expect(result.llmConfig).toHaveProperty('maxOutputTokens', 32768);
+    });
+
+    it('keeps maxOutputTokens omitted when dropParams excludes it even if above the limit', () => {
+      const result = getGoogleConfig(credentials, {
+        modelOptions: { model: 'gemini-2.5-pro', maxOutputTokens: 128000 },
+        dropParams: ['maxOutputTokens'],
+      });
+      expect(result.llmConfig).not.toHaveProperty('maxOutputTokens');
+    });
   });
 
   describe('Empty String Handling (Issue Fix)', () => {
