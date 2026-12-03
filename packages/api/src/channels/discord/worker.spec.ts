@@ -167,6 +167,34 @@ describe.each(['standalone', 'replica set'])(
       expect(request.mock.calls.map(([, init]) => init?.method)).toEqual(['GET', 'PATCH']);
     });
 
+    it('persists a replaced generation receipt and hands off with the conversation link', async () => {
+      const replacedReceipt = {
+        conversationId: receipt.conversationId,
+        agentId: owner.agentId,
+        replaced: true as const,
+      };
+      const expectedLink =
+        'Continuing in LibreChat: <https://chat.test/c/' + receipt.conversationId + '>';
+      ask.authorize.mockResolvedValue(owner);
+      ask.generation.start.mockResolvedValue(replacedReceipt);
+      ask.generation.answer.mockResolvedValue({ content: expectedLink });
+      await submit('49', 'ask', new Date(), 60000, true);
+      await scoped(() => mark(applicationId, '49'));
+      request.mockResolvedValueOnce(Response.json({ id: '55' }));
+      await work();
+      request.mockResolvedValueOnce(Response.json({ id: '55' }));
+      await work();
+      expect(ask.generation.answer).toHaveBeenCalledWith(
+        replacedReceipt,
+        owner.userId,
+        'https://chat.test',
+        false,
+        undefined,
+      );
+      expect(request.mock.calls.map(([, init]) => init?.method)).toEqual(['GET', 'PATCH']);
+      expect(JSON.parse(String(request.mock.calls[1][1]?.body)).content).toBe(expectedLink);
+    });
+
     it.each(['consent', 'binding', 'agent access'])(
       'withdraws a public deferred response after %s changes',
       async (reason) => {
