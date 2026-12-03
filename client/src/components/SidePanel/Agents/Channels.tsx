@@ -20,6 +20,7 @@ import type { AgentChannel } from 'librechat-data-provider';
 import type { SetupStep } from './ChannelSetup';
 import type { TranslationKeys } from '~/hooks';
 import { useWorkspace as usePagePresentation } from '~/components/Workspace/presentation';
+import { useDiscordApplicationsQuery } from '~/components/Channels/discord/queries';
 import { useSlackWorkspaces } from '~/components/Channels/useSlackWorkspaces';
 import ChannelSetup, { ManifestView, SetupActions } from './ChannelSetup';
 import ChannelStatus, { statusColors } from './ChannelStatus';
@@ -481,6 +482,7 @@ function OwnedChannels({
   const queryClient = useQueryClient();
   const id = useId();
   const triggerRef = useRef<HTMLButtonElement | null>(null);
+  const restoreFocusRef = useRef(true);
   const contentRef = useRef<HTMLDivElement | null>(null);
   const [contentElement, setContentElement] = useState<HTMLDivElement | null>(null);
   const setContentRef = useCallback((element: HTMLDivElement | null) => {
@@ -496,6 +498,14 @@ function OwnedChannels({
   const workspaces = useSlackWorkspaces(
     JSON.stringify([tenantId ?? '_', userId]),
     Boolean(agentId && userId),
+  );
+  const discordPrincipal = JSON.stringify([tenantId ?? null, userId]);
+  const discordAccess = useDiscordApplicationsQuery(
+    discordPrincipal,
+    Boolean(discord && agentId && userId),
+  );
+  const canBindDiscord = Boolean(
+    discord && agentId && userId && discordAccess.available && !discordAccess.query.isLoading,
   );
   const [botPickerOpen, setBotPickerOpen] = useState(false);
   useDrainPages({
@@ -718,7 +728,7 @@ function OwnedChannels({
         triggerRef={rowDeleteRef}
       />
       <ChannelsDialog
-        discord={discord}
+        discord={canBindDiscord}
         open={libraryOpen}
         onOpenChange={setLibraryOpen}
         onSelect={(kind) => {
@@ -754,7 +764,8 @@ function OwnedChannels({
           }}
           onCloseAutoFocus={(event) => {
             event.preventDefault();
-            triggerRef.current?.focus();
+            if (restoreFocusRef.current) triggerRef.current?.focus();
+            restoreFocusRef.current = true;
           }}
         >
           <div className="flex max-h-[85dvh] flex-col">
@@ -786,18 +797,22 @@ function OwnedChannels({
                   event.preventDefault();
               }}
             >
-              {dialog === 'discord' && agentId && discord && (
+              {dialog === 'discord' && agentId && canBindDiscord && (
                 <Binding
                   agentId={agentId}
-                  principal={JSON.stringify([tenantId ?? null, userId])}
+                  principal={discordPrincipal}
                   portal={contentElement}
                   openSettings={() => {
+                    restoreFocusRef.current = false;
+                    const trigger = triggerRef.current;
                     setDialog(null);
-                    showSettings({
-                      tab: SettingsTabValues.ACCOUNT,
-                      section: 'connections',
-                      trigger: triggerRef.current,
-                    });
+                    requestAnimationFrame(() =>
+                      showSettings({
+                        tab: SettingsTabValues.ACCOUNT,
+                        section: 'connections',
+                        trigger,
+                      }),
+                    );
                   }}
                 />
               )}

@@ -800,6 +800,44 @@ describe.each(['standalone', 'replica set'])('Discord install HTTP on %s', (topo
       canAssign: false,
     });
     expect((await change(input).expect(409)).body.error.code).toBe('missing_permissions');
+    const defaultFetch = providerFetch.getMockImplementation()!;
+    providerFetch.mockImplementation(async (url, init) =>
+      url.includes(`/channels/${channelId}`)
+        ? new Response('', { status: 429 })
+        : defaultFetch(url, init),
+    );
+    expect(
+      (
+        await get(path)
+          .query({ ...target, inspect: 'true' })
+          .expect(429)
+      ).body.error.code,
+    ).toBe('rate_limited');
+    providerFetch.mockImplementation(async (url, init) =>
+      url.includes(`/channels/${channelId}`)
+        ? new Response('', { status: 503 })
+        : defaultFetch(url, init),
+    );
+    expect(
+      (
+        await get(path)
+          .query({ ...target, inspect: 'true' })
+          .expect(503)
+      ).body.error.code,
+    ).toBe('provider_unavailable');
+    providerFetch.mockImplementation((url, init) =>
+      url.includes(`/channels/${channelId}`)
+        ? new Promise<Response>(() => {})
+        : defaultFetch(url, init),
+    );
+    expect(
+      (
+        await get(path)
+          .query({ ...target, inspect: 'true' })
+          .expect(503)
+      ).body.error.code,
+    ).toBe('timeout');
+    providerFetch.mockImplementation(defaultFetch);
     payloads[`/guilds/${guildId}`] = {
       id: guildId,
       name: 'Verified guild',
