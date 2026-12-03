@@ -520,6 +520,7 @@ describe('Office HTML producers', () => {
           maxRecords: 250,
           maxCanvasDimension: 512,
           timeoutMs: expect.any(Number),
+          signal: expect.any(AbortSignal),
         });
         expect(html).toContain('id="lc-metafiles"');
 

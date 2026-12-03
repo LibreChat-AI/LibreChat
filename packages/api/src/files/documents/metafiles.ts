@@ -12,11 +12,14 @@ export interface MetafileConvertOptions {
   maxRecords: number;
   maxCanvasDimension: number;
   timeoutMs: number;
+  signal?: AbortSignal;
 }
 
 /** Caller-supplied EMF/WMF-to-SVG converter interface. */
 export interface MetafileConverter {
   toSvg(bytes: ArrayBuffer, options: MetafileConvertOptions): Promise<string | null>;
+  /** Optional one-time runtime preparation excluded from the per-file `maxConvertMs` budget. */
+  prepare?(): Promise<boolean>;
 }
 
 export interface ResolvedPptxMetafileLimits {
@@ -33,6 +36,7 @@ export interface ResolvedPptxMetafileLimits {
 export interface ExtractPptxMetafileOptions {
   converter: MetafileConverter;
   limits?: TPptxMetafileConfig;
+  now?: () => number;
 }
 
 /** Resolve optional deployment limits against safe built-in defaults. */
@@ -147,17 +151,15 @@ async function convertToDataUri(
   if (remainingMs <= 0) {
     return { uri: null, timedOut: true };
   }
-  if (!withinRecordBudget(bytes, limits.maxRecords)) {
-    logger.debug('[pptx] skipping metafile over the record budget');
-    return { uri: null, timedOut: false };
-  }
   let timer: ReturnType<typeof setTimeout> | undefined;
   let timedOut = false;
+  const controller = new AbortController();
   try {
     const ab = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
     const timeoutPromise = new Promise<null>((resolve) => {
       timer = setTimeout(() => {
         timedOut = true;
+        controller.abort();
         resolve(null);
       }, remainingMs);
       timer.unref?.();
@@ -169,6 +171,7 @@ async function convertToDataUri(
           maxRecords: limits.maxRecords,
           maxCanvasDimension: limits.maxCanvasDimension,
           timeoutMs: remainingMs,
+          signal: controller.signal,
         }),
       )
       .catch((err) => {
@@ -205,10 +208,11 @@ export function extractPptxMetafileSvgs(
   options: ExtractPptxMetafileOptions,
 ): Promise<Record<string, string>> {
   const limits = resolvePptxMetafileLimits(options.limits);
-  if (limits.maxEntries <= 0) {
+  if (limits.maxEntries <= 0 || limits.maxConvertMs <= 0) {
     return Promise.resolve({});
   }
   const { converter } = options;
+  const now = options.now ?? Date.now;
 
   return new Promise((resolve) => {
     yauzl.fromBuffer(buffer, { lazyEntries: true }, (err, zipfile) => {
@@ -219,7 +223,8 @@ export function extractPptxMetafileSvgs(
       let considered = 0;
       let totalSvgBytes = 0;
       let totalMetafileBytes = 0;
-      const startedAt = Date.now();
+      let prepared = false;
+      let startedAt: number | undefined;
       let settled = false;
       const finish = () => {
         if (settled) {
@@ -242,32 +247,54 @@ export function extractPptxMetafileSvgs(
             entry.uncompressedSize <= limits.maxEntryBytes
           ) {
             const remainingBytes = limits.maxTotalBytes - totalMetafileBytes;
-            const remainingMs = limits.maxConvertMs - (Date.now() - startedAt);
-            if (remainingBytes <= 0 || remainingMs <= 0) {
+            if (
+              remainingBytes <= 0 ||
+              (startedAt !== undefined && limits.maxConvertMs - (now() - startedAt) <= 0)
+            ) {
               return finish();
             }
             const index = considered++;
             const maxEntryBytes = Math.min(limits.maxEntryBytes, remainingBytes);
             const { bytes, readBytes } = await readEntryBuffer(zipfile, entry, maxEntryBytes);
+            if (settled) {
+              return;
+            }
             totalMetafileBytes += readBytes;
             if (totalMetafileBytes > limits.maxTotalBytes) {
               return finish();
             }
             if (bytes) {
-              const convertRemainingMs = limits.maxConvertMs - (Date.now() - startedAt);
-              const { uri, timedOut } = await convertToDataUri(
-                bytes,
-                index,
-                converter,
-                limits,
-                convertRemainingMs,
-              );
-              if (timedOut) {
-                return finish();
-              }
-              if (uri && totalSvgBytes + uri.length <= limits.maxTotalSvgBytes) {
-                totalSvgBytes += uri.length;
-                result[metafileKey(bytes.toString('base64'))] = uri;
+              if (!withinRecordBudget(bytes, limits.maxRecords)) {
+                logger.debug('[pptx] skipping metafile over the record budget');
+              } else {
+                if (!prepared) {
+                  prepared = true;
+                  if (converter.prepare) {
+                    const ready = await converter.prepare().catch(() => false);
+                    if (settled) {
+                      return;
+                    }
+                    if (!ready) {
+                      return finish();
+                    }
+                  }
+                  startedAt = now();
+                }
+                const convertRemainingMs = limits.maxConvertMs - (now() - startedAt!);
+                const { uri, timedOut } = await convertToDataUri(
+                  bytes,
+                  index,
+                  converter,
+                  limits,
+                  convertRemainingMs,
+                );
+                if (timedOut) {
+                  return finish();
+                }
+                if (uri && totalSvgBytes + uri.length <= limits.maxTotalSvgBytes) {
+                  totalSvgBytes += uri.length;
+                  result[metafileKey(bytes.toString('base64'))] = uri;
+                }
               }
             }
           }

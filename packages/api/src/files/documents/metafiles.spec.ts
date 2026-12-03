@@ -1,7 +1,6 @@
 import JSZip from 'jszip';
 import path from 'node:path';
-import { tmpdir } from 'node:os';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { BroadcastChannel } from 'node:worker_threads';
 import type { MetafileConverter } from './metafiles';
 import {
   METAFILE_KEY_JS,
@@ -18,6 +17,10 @@ import {
 } from './__tests__/emf.helper';
 import { createWorkerMetafileConverter, emfMetafileConverter } from './emf';
 
+const fixtureWorkerPath = path.join(__dirname, '__fixtures__', 'emf-test-worker.cjs');
+const holdReadyWorkerPath = path.join(__dirname, '__fixtures__', 'emf-hold-ready-worker.cjs');
+const crashBootWorkerPath = path.join(__dirname, '__fixtures__', 'emf-crash-boot-worker.cjs');
+
 const buildZip = async (files: Record<string, Buffer | string>): Promise<Buffer> => {
   const zip = new JSZip();
   for (const [name, data] of Object.entries(files)) {
@@ -26,12 +29,25 @@ const buildZip = async (files: Record<string, Buffer | string>): Promise<Buffer>
   return zip.generateAsync({ type: 'nodebuffer' });
 };
 
+const toArrayBuffer = (buf: Buffer): ArrayBuffer =>
+  buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength) as ArrayBuffer;
+
+function waitForChannelMessage(channel: BroadcastChannel, expected: string): Promise<void> {
+  return new Promise((resolve) => {
+    channel.onmessage = (event) => {
+      if ((event as { data?: unknown }).data === expected) {
+        channel.onmessage = () => undefined;
+        resolve();
+      }
+    };
+  });
+}
+
 describe('metafiles', () => {
   const emf = buildEmf();
 
   test('fixture converts with emfMetafileConverter', async () => {
-    const ab = emf.buffer.slice(emf.byteOffset, emf.byteOffset + emf.byteLength);
-    const svg = await emfMetafileConverter.toSvg(ab as ArrayBuffer, {
+    const svg = await emfMetafileConverter.toSvg(toArrayBuffer(emf), {
       idPrefix: 'x-',
       maxRecords: 10_000,
       maxCanvasDimension: 2048,
@@ -69,13 +85,13 @@ describe('metafiles', () => {
     const ok = buildEmfWithRecords(100);
     expect(withinRecordBudget(hostile)).toBe(false);
     expect(withinRecordBudget(ok)).toBe(true);
-    const started = Date.now();
+    const toSvg = jest.fn(emfMetafileConverter.toSvg);
     const map = await extractPptxMetafileSvgs(
       await buildZip({ 'ppt/media/image1.emf': hostile, 'ppt/media/image2.emf': ok }),
-      { converter: emfMetafileConverter },
+      { converter: { prepare: emfMetafileConverter.prepare, toSvg } },
     );
+    expect(toSvg).toHaveBeenCalledTimes(1);
     expect(Object.keys(map)).toEqual([metafileKey(ok.toString('base64'))]);
-    expect(Date.now() - started).toBeLessThan(2000);
   });
 
   test('counts 6-byte WMF records accurately against the record budget', () => {
@@ -118,6 +134,7 @@ describe('metafiles', () => {
       maxRecords: 500,
       maxCanvasDimension: 1024,
       timeoutMs: expect.any(Number),
+      signal: expect.any(AbortSignal),
     });
     expect(Object.keys(map)).toEqual([metafileKey(emf.toString('base64'))]);
     expect(
@@ -139,55 +156,156 @@ describe('metafiles', () => {
     const blue = Buffer.from(emf);
     blue.writeInt32LE(0x000000ff, 108 + 16);
     const pptx = await buildZip({ 'ppt/media/image1.emf': emf, 'ppt/media/image2.emf': blue });
-    const now = jest.spyOn(Date, 'now');
-    now
-      .mockReturnValueOnce(0)
-      .mockReturnValueOnce(0)
-      .mockReturnValueOnce(0)
-      .mockReturnValue(10_000);
-    try {
-      const map = await extractPptxMetafileSvgs(pptx, { converter: emfMetafileConverter });
-      expect(Object.keys(map)).toEqual([metafileKey(emf.toString('base64'))]);
-    } finally {
-      now.mockRestore();
-    }
+    let clock = 0;
+    const toSvg = jest.fn(async () => {
+      clock = 10_000;
+      return '<svg xmlns="http://www.w3.org/2000/svg"><rect/></svg>';
+    });
+    const map = await extractPptxMetafileSvgs(pptx, {
+      converter: { toSvg },
+      now: () => clock,
+    });
+    expect(toSvg).toHaveBeenCalledTimes(1);
+    expect(Object.keys(map)).toEqual([metafileKey(emf.toString('base64'))]);
+  });
+
+  test('excludes converter.prepare() duration from the maxConvertMs budget', async () => {
+    const pptx = await buildZip({ 'ppt/media/image1.emf': emf });
+    let clock = 0;
+    const prepare = jest.fn(async () => {
+      clock = 10_000;
+      return true;
+    });
+    const toSvg = jest.fn(async () => '<svg xmlns="http://www.w3.org/2000/svg"><rect/></svg>');
+    const map = await extractPptxMetafileSvgs(pptx, {
+      converter: { prepare, toSvg },
+      limits: { maxConvertMs: 1000 },
+      now: () => clock,
+    });
+    expect(prepare).toHaveBeenCalledTimes(1);
+    expect(toSvg).toHaveBeenCalledWith(
+      expect.any(ArrayBuffer),
+      expect.objectContaining({ timeoutMs: 1000 }),
+    );
+    expect(Object.keys(map)).toEqual([metafileKey(emf.toString('base64'))]);
   });
 
   test('aborts a stalled async converter when maxConvertMs expires', async () => {
+    jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate'] });
     const pptx = await buildZip({ 'ppt/media/image1.emf': emf });
-    const stalled: MetafileConverter = {
-      toSvg: () => new Promise<string | null>(() => undefined),
-    };
-    const started = Date.now();
-    const map = await extractPptxMetafileSvgs(pptx, {
-      converter: stalled,
-      limits: { maxConvertMs: 40 },
+    let capturedSignal: AbortSignal | undefined;
+    let markStarted!: () => void;
+    const started = new Promise<void>((resolve) => {
+      markStarted = resolve;
     });
-    expect(map).toEqual({});
-    expect(Date.now() - started).toBeLessThan(1000);
+    const stalled: MetafileConverter = {
+      toSvg: (_bytes, opts) => {
+        capturedSignal = opts.signal;
+        markStarted();
+        return new Promise<string | null>(() => undefined);
+      },
+    };
+    try {
+      const pending = extractPptxMetafileSvgs(pptx, {
+        converter: stalled,
+        limits: { maxConvertMs: 40 },
+      });
+      await started;
+      jest.advanceTimersByTime(40);
+      await expect(pending).resolves.toEqual({});
+      expect(capturedSignal?.aborted).toBe(true);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  test('excludes cold worker startup from options.timeoutMs', async () => {
+    jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate'] });
+    const gate = new BroadcastChannel('lc-emf-test-hold-ready');
+    const booted = waitForChannelMessage(gate, 'booted');
+    const converter = createWorkerMetafileConverter(holdReadyWorkerPath);
+    try {
+      const pending = converter.toSvg(toArrayBuffer(emf), {
+        idPrefix: 'ok-',
+        maxRecords: 100,
+        maxCanvasDimension: 2048,
+        timeoutMs: 50,
+      });
+      await booted;
+      /* Advance well past timeoutMs while the worker is still booting. */
+      jest.advanceTimersByTime(10_000);
+      await Promise.resolve();
+      gate.postMessage('release');
+      await expect(pending).resolves.toBe('<svg data-n="1"/>');
+    } finally {
+      gate.close();
+      await converter.close();
+      jest.useRealTimers();
+    }
+  });
+
+  test('reuses a warm worker across conversions and recovers after a worker crash', async () => {
+    const converter = createWorkerMetafileConverter(fixtureWorkerPath);
+    try {
+      const opts = { maxRecords: 100, maxCanvasDimension: 2048, timeoutMs: 5000 };
+      await expect(converter.toSvg(toArrayBuffer(emf), { ...opts, idPrefix: 'ok-' })).resolves.toBe(
+        '<svg data-n="1"/>',
+      );
+      await expect(converter.toSvg(toArrayBuffer(emf), { ...opts, idPrefix: 'ok-' })).resolves.toBe(
+        '<svg data-n="2"/>',
+      );
+      await expect(
+        converter.toSvg(toArrayBuffer(emf), { ...opts, idPrefix: 'crash-' }),
+      ).resolves.toBeNull();
+      await expect(converter.toSvg(toArrayBuffer(emf), { ...opts, idPrefix: 'ok-' })).resolves.toBe(
+        '<svg data-n="1"/>',
+      );
+    } finally {
+      await converter.close();
+    }
+  });
+
+  test('fails cleanly when the worker crashes during startup', async () => {
+    const converter = createWorkerMetafileConverter(crashBootWorkerPath);
+    try {
+      await expect(converter.prepare()).resolves.toBe(false);
+      await expect(
+        extractPptxMetafileSvgs(await buildZip({ 'ppt/media/image1.emf': emf }), { converter }),
+      ).resolves.toEqual({});
+    } finally {
+      await converter.close();
+    }
   });
 
   test('terminates a worker blocked in synchronous CPU work when timeoutMs expires', async () => {
-    const dir = await mkdtemp(path.join(tmpdir(), 'emf-worker-timeout-'));
-    const workerPath = path.join(dir, 'spin.cjs');
-    await writeFile(
-      workerPath,
-      "const { parentPort } = require('node:worker_threads'); parentPort.on('message', () => { while (true) {} });",
-    );
+    jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate'] });
+    const gateName = `emf-spin-${Date.now()}-${Math.random()}`;
+    const gate = new BroadcastChannel(gateName);
+    const spinning = waitForChannelMessage(gate, 'spinning');
+    const converter = createWorkerMetafileConverter(fixtureWorkerPath);
     try {
-      const converter = createWorkerMetafileConverter(workerPath);
-      const ab = emf.buffer.slice(emf.byteOffset, emf.byteOffset + emf.byteLength);
-      const started = Date.now();
-      const svg = await converter.toSvg(ab as ArrayBuffer, {
-        idPrefix: 'spin-',
+      const pending = converter.toSvg(toArrayBuffer(emf), {
+        idPrefix: `spin:${gateName}`,
         maxRecords: 100,
         maxCanvasDimension: 2048,
         timeoutMs: 60,
       });
-      expect(svg).toBeNull();
-      expect(Date.now() - started).toBeLessThan(2000);
+      await spinning;
+      jest.advanceTimersByTime(60);
+      await expect(pending).resolves.toBeNull();
+      /* A fresh worker handles the next job after the spinning worker is killed. */
+      await expect(
+        converter.toSvg(toArrayBuffer(emf), {
+          idPrefix: 'ok-',
+          maxRecords: 100,
+          maxCanvasDimension: 2048,
+          timeoutMs: 5000,
+        }),
+      ).resolves.toBe('<svg data-n="1"/>');
     } finally {
-      await rm(dir, { recursive: true, force: true });
+      gate.close();
+      await converter.close();
+      jest.useRealTimers();
     }
   });
 
