@@ -26,6 +26,7 @@ import { runPlaygroundAction } from '~/components/Chat/Playground/state';
 import useDefaultConvo from '~/hooks/Conversations/useDefaultConvo';
 import { importWithRecovery } from '~/lib/assets/lazy';
 import { useAuthContext } from '~/hooks/AuthContext';
+import useModelSpecs from '~/hooks/Agents/specs';
 import { NotificationSeverity } from '~/common';
 import useNewConvo from '~/hooks/useNewConvo';
 import { useLocalize } from '~/hooks';
@@ -50,6 +51,7 @@ export default function usePresets(index = 0) {
   const preset = useAtomValue(presetFamily(index));
   const setPreset = useSetAtom(presetFamily(index));
   const { data: startupConfig } = useGetStartupConfig();
+  const modelSpecs = useModelSpecs(startupConfig);
   const { newConversation } = useNewConvo(index);
 
   useEffect(() => {
@@ -198,7 +200,7 @@ export default function usePresets(index = 0) {
       endpointsConfig,
     });
 
-    newPreset.spec = resolvePresetSpec(newPreset, startupConfig?.modelSpecs?.list);
+    newPreset.spec = resolvePresetSpec(newPreset, modelSpecs);
     newPreset.iconURL = newPreset.iconURL ?? null;
     newPreset.modelLabel = newPreset.modelLabel ?? null;
     const isModular = isCurrentModular && isNewModular && shouldSwitch;

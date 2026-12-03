@@ -18,6 +18,21 @@ const modelSpecs = [
     label: 'Support',
     preset: { endpoint: EModelEndpoint.agents, agent_id: 'agent_support' },
   },
+  {
+    name: 'inferred-agent',
+    label: 'Inferred Agent',
+    preset: { agent_id: 'agent_inferred' },
+  },
+  {
+    name: 'helper',
+    label: 'Helper',
+    preset: { endpoint: EModelEndpoint.assistants, assistant_id: 'asst_helper' },
+  },
+  {
+    name: 'leftover-agent-id',
+    label: 'Leftover Agent Id',
+    preset: { endpoint: EModelEndpoint.openAI, model: 'gpt-fast', agent_id: 'stale_agent' },
+  },
 ] as TModelSpec[];
 
 const preset = (fields: Partial<TPreset>): TPreset =>
@@ -39,13 +54,56 @@ describe('resolvePresetSpec', () => {
     ).toBe('local-chat');
   });
 
-  it('keeps an agent spec matched by agent id', () => {
+  it('keeps an agent spec matched by agent id, including an inferred agents endpoint', () => {
     expect(
       resolvePresetSpec(
         preset({ spec: 'support', endpoint: EModelEndpoint.agents, agent_id: 'agent_support' }),
         modelSpecs,
       ),
     ).toBe('support');
+    expect(
+      resolvePresetSpec(
+        preset({
+          spec: 'inferred-agent',
+          endpoint: EModelEndpoint.agents,
+          agent_id: 'agent_inferred',
+        }),
+        modelSpecs,
+      ),
+    ).toBe('inferred-agent');
+  });
+
+  it('matches an assistant spec by assistant id even when the preset also stores a model', () => {
+    expect(
+      resolvePresetSpec(
+        preset({
+          spec: 'helper',
+          endpoint: EModelEndpoint.assistants,
+          assistant_id: 'asst_helper',
+          model: 'gpt-4o',
+        }),
+        modelSpecs,
+      ),
+    ).toBe('helper');
+    expect(
+      resolvePresetSpec(
+        preset({
+          spec: 'helper',
+          endpoint: EModelEndpoint.assistants,
+          assistant_id: 'asst_other',
+        }),
+        modelSpecs,
+      ),
+    ).toBeNull();
+  });
+
+  it('ignores a leftover agent id on a non-agent spec and matches by model', () => {
+    expect(
+      resolvePresetSpec(preset({ spec: 'leftover-agent-id', model: 'gpt-fast' }), modelSpecs),
+    ).toBe('leftover-agent-id');
+    expect(
+      resolvePresetSpec(preset({ spec: 'leftover-agent-id', model: 'gpt-slow' }), modelSpecs),
+    ).toBeNull();
   });
 
   it('clears a preset without a spec', () => {
