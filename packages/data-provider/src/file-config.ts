@@ -532,6 +532,13 @@ export const mimeTypeAliases: Readonly<Record<string, string>> = {
   'application/x-shellscript': 'application/x-sh',
   /** libmagic, i.e. `file --mime-type` */
   'text/x-shellscript': 'application/x-sh',
+  /** freedesktop shared-mime-info and Windows registries for .vbs, .vb, .bas */
+  'text/vbscript': 'text/plain',
+  'text/vbs': 'text/plain',
+  'text/x-vbscript': 'text/plain',
+  'application/x-vbscript': 'text/plain',
+  'text/x-vb': 'text/plain',
+  'text/x-basic': 'text/plain',
 };
 
 /**

@@ -75,6 +75,8 @@ describe('inferMimeType', () => {
     'project.dpr',
     'form.dfm',
     'app.csproj',
+    'SCRIPT.AHK',
+    'APP.CSPROJ',
   ])('should infer text/plain from %s when the browser reports no type', (fileName) => {
     expect(inferMimeType(fileName, '')).toBe('text/plain');
   });
@@ -91,6 +93,20 @@ describe('inferMimeType', () => {
     const inferred = inferMimeType(fileName, '');
     expect(baseFileConfig.checkType(inferred)).toBe(true);
     expect(defaultTextMimeTypes.some((regex) => regex.test(inferred))).toBe(true);
+  });
+
+  it.each([
+    ['macro.vbs', 'text/vbscript'],
+    ['macro.vbs', 'text/vbs'],
+    ['macro.vbs', 'text/x-vbscript'],
+    ['macro.vbs', 'application/x-vbscript'],
+    ['Module1.vb', 'text/x-vb'],
+    ['legacy.bas', 'text/x-basic'],
+  ])('should normalize %s browser MIME type %s to text/plain', (fileName, browserType) => {
+    const normalized = inferMimeType(fileName, browserType);
+    expect(normalized).toBe('text/plain');
+    expect(baseFileConfig.checkType(normalized)).toBe(true);
+    expect(baseFileConfig.checkType(browserType)).toBe(false);
   });
 
   it('should return empty string for unknown extension with no browser type', () => {
