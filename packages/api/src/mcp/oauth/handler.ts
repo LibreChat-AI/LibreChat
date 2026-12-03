@@ -1008,6 +1008,7 @@ export class MCPOAuthHandler {
         }
 
         const flowMetadata: MCPOAuthFlowMetadata = {
+          csrfAttemptBound: true,
           serverName,
           userId,
           serverUrl,
@@ -1221,6 +1222,7 @@ export class MCPOAuthHandler {
       }
 
       const flowMetadata: MCPOAuthFlowMetadata = {
+        csrfAttemptBound: true,
         serverName,
         userId,
         serverUrl,
@@ -1297,6 +1299,14 @@ export class MCPOAuthHandler {
           currentState !== expectedAttempt.state)
       ) {
         throw new Error('OAuth flow attempt was replaced before token exchange');
+      }
+      if (
+        flowState.status !== 'PENDING' ||
+        (expectedAttempt
+          ? !flowState.callbackClaimed
+          : (await flowManager.claimCallback(flowId, flowState)) !== 'claimed')
+      ) {
+        throw new Error('OAuth flow is not owned by this callback');
       }
       observedFlowState = flowState;
 
@@ -1385,6 +1395,18 @@ export class MCPOAuthHandler {
        * Persist before completing the flow so waiting connection factories cannot race the
        * callback route to write the same credential generation.
        */
+      if (persistBeforeComplete) {
+        const current = await flowManager.getFlowState(flowId, this.FLOW_TYPE);
+        if (
+          current?.status !== 'PENDING' ||
+          !current.callbackClaimed ||
+          current.createdAt !== flowState.createdAt ||
+          current.metadata.state !== metadata.state
+        ) {
+          await rollbackPersistedTokens?.(mcpTokens);
+          throw new Error('OAuth flow was cancelled before token persistence');
+        }
+      }
       const observedState = typeof metadata.state === 'string' ? metadata.state : '';
       let flowCompleted = false;
       let completionPromise: Promise<void> | undefined;
@@ -1610,6 +1632,27 @@ export class MCPOAuthHandler {
 
   private static readonly STATE_MAP_TYPE = 'mcp_oauth_state';
 
+  /** Publish only if the attempt observed before discovery still owns the flow slot. */
+  static async initializeAttempt(
+    flowId: string,
+    metadata: MCPOAuthFlowMetadata,
+    observed: FlowState<MCPOAuthTokens | null> | null,
+    flowManager: FlowStateManager<MCPOAuthTokens | null>,
+  ): Promise<boolean> {
+    await this.storeStateMapping(metadata.state, flowId, flowManager);
+    if (
+      !(await flowManager.initFlowIfCurrent(flowId, this.FLOW_TYPE, metadata, observed ?? null))
+    ) {
+      await this.deleteStateMapping(metadata.state, flowManager);
+      return false;
+    }
+    const state = observed?.metadata?.state;
+    if (typeof state === 'string' && state) {
+      await this.deleteStateMapping(state, flowManager);
+    }
+    return true;
+  }
+
   /**
    * Stores a mapping from the opaque OAuth state parameter to the flowId.
    * This allows the callback to resolve the flowId from an unguessable state
@@ -1656,8 +1699,14 @@ export class MCPOAuthHandler {
   ): Promise<void> {
     const metadata = flowState.metadata as MCPOAuthFlowMetadata;
     const state = typeof metadata.state === 'string' ? metadata.state : '';
-    await flowManager.failFlowIfCurrent(flowId, this.FLOW_TYPE, flowState.createdAt, state, error);
-    if (state) {
+    const result = await flowManager.failFlowIfCurrent(
+      flowId,
+      this.FLOW_TYPE,
+      flowState.createdAt,
+      state,
+      error,
+    );
+    if (result === 'updated' && state) {
       const mappingDeleted = await this.deleteStateMapping(state, flowManager);
       if (!mappingDeleted) {
         const mapping = await flowManager.getFlowState(state, this.STATE_MAP_TYPE);
