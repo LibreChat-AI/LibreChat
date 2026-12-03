@@ -1,7 +1,8 @@
-import type { Response } from 'express';
+import type { Request, Response } from 'express';
 import type { ScheduleEngineState } from './readiness';
 import {
   createScheduleWriteGate,
+  rejectClusteredScheduleWrites,
   SCHEDULES_NOT_READY_CODE,
   SCHEDULES_UNAVAILABLE_CODE,
 } from './readiness';
@@ -88,5 +89,42 @@ describe('createScheduleWriteGate', () => {
     gate({ method: 'POST' }, allowed as unknown as Response, next);
     expect(next).toHaveBeenCalled();
     expect(allowed.statusCode).toBe(0);
+  });
+});
+
+describe('rejectClusteredScheduleWrites', () => {
+  it.each(['GET', 'HEAD', 'OPTIONS', 'DELETE', 'POST', 'PATCH'])(
+    'leaves %s unchanged on standard servers',
+    (method) => {
+      const next = jest.fn();
+      rejectClusteredScheduleWrites(
+        { method, app: { locals: {} } } as Request,
+        makeRes() as unknown as Response,
+        next,
+      );
+      expect(next).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it.each([
+    ['GET', true],
+    ['HEAD', true],
+    ['OPTIONS', true],
+    ['DELETE', true],
+    ['POST', false],
+    ['PATCH', false],
+  ])('allows only engine-independent methods in clustered mode: %s', (method, allowed) => {
+    const req = { method, app: { locals: { automationsUnavailable: 'clustered' } } } as Request;
+    const res = makeRes();
+    const next = jest.fn();
+    rejectClusteredScheduleWrites(req, res as unknown as Response, next);
+    if (allowed) {
+      expect(next).toHaveBeenCalledTimes(1);
+    } else {
+      expect(next).not.toHaveBeenCalled();
+      expect(res.statusCode).toBe(501);
+      expect(res.body).toMatchObject({ code: 'SCHEDULES_NOT_SUPPORTED' });
+      expect(res.headers['Retry-After']).toBeUndefined();
+    }
   });
 });

@@ -1,4 +1,4 @@
-import type { Response, NextFunction } from 'express';
+import type { Request, Response, NextFunction } from 'express';
 
 export const SCHEDULES_NOT_READY_CODE = 'SCHEDULES_NOT_READY';
 export const SCHEDULES_UNAVAILABLE_CODE = 'SCHEDULES_UNAVAILABLE';
@@ -18,6 +18,24 @@ export type ScheduleEngineState = 'starting' | 'armed' | 'unavailable';
  * no longer fire, must keep working even where nothing is armed.
  */
 const ENGINE_OPTIONAL_METHODS = new Set(['GET', 'HEAD', 'OPTIONS', 'DELETE']);
+
+/** Cluster workers still allow schedule reads and cleanup after authentication. */
+export function rejectClusteredScheduleWrites(
+  req: Request,
+  res: Response,
+  next: NextFunction,
+): Response | void {
+  if (
+    req.app.locals.automationsUnavailable !== 'clustered' ||
+    ENGINE_OPTIONAL_METHODS.has(req.method)
+  ) {
+    return next();
+  }
+  return res.status(501).json({
+    code: 'SCHEDULES_NOT_SUPPORTED',
+    error: 'Scheduled chats are not available in clustered mode.',
+  });
+}
 
 export interface ScheduleWriteGateOptions {
   getState: () => ScheduleEngineState;

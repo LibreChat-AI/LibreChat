@@ -470,18 +470,45 @@ function Setup({
  * subscription to move to are kept in the address, so a link can open either.
  */
 export default function AutomationsBody() {
+  const { data: startupConfig } = useGetStartupConfig();
+  const localize = useLocalize();
+  const isSmallScreen = useDrawerViewport();
+  if (startupConfig?.automationsUnavailable === 'clustered') {
+    return (
+      <main className="bg-surface-primary-alt text-text-primary flex h-full flex-col gap-4 p-4 md:p-6">
+        <header className="flex items-center gap-3">
+          {isSmallScreen ? <OpenSidebar className="size-9 shrink-0" /> : null}
+          <h1 className="text-base font-semibold">{localize('com_ui_automations')}</h1>
+        </header>
+        <Alert variant="warning">{localize('com_ui_automations_unavailable_clustered')}</Alert>
+      </main>
+    );
+  }
+  return (
+    <AvailableAutomations
+      schedulesOn={schedulesEnabled(startupConfig?.interface?.schedules)}
+      isSmallScreen={isSmallScreen}
+    />
+  );
+}
+
+function AvailableAutomations({
+  schedulesOn,
+  isSmallScreen,
+}: {
+  schedulesOn: boolean;
+  isSmallScreen: boolean;
+}) {
   const localize = useLocalize();
   const hour12 = useClockFormat();
-  const isSmallScreen = useDrawerViewport();
   const { isAuthenticated } = useAuthContext();
   const [params, setParams] = useSearchParams();
-  const { data: startupConfig } = useGetStartupConfig();
   const mayUseSchedules = useHasAccess({
     permissionType: PermissionTypes.SCHEDULES,
     permission: Permissions.USE,
   });
   // The permission defaults to granted; whether the deployment runs schedules is its own switch.
-  const canSchedules = mayUseSchedules && schedulesEnabled(startupConfig?.interface?.schedules);
+  const canSchedules = mayUseSchedules && schedulesOn;
   const canEvents = useHasAccess({
     permissionType: PermissionTypes.AGENT_EVENTS,
     permission: Permissions.USE,
