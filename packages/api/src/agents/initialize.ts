@@ -31,6 +31,7 @@ import type {
   Agent,
   TUser,
   TurnFileConsumers,
+  RepositoryInstructionMode,
 } from 'librechat-data-provider';
 import type { GenericTool, LCToolRegistry, ToolMap, LCTool } from '@librechat/agents';
 import type { AppConfig, IMongoFile, FileOwnerScope } from '@librechat/data-schemas';
@@ -1010,6 +1011,8 @@ export interface InitializeAgentParams {
     model: string | null;
     tool_options: AgentToolOptions | undefined;
     tool_resources: AgentToolResources | undefined;
+    /** The agent's saved preference; `off` lets the loader skip reading the instructions. */
+    repositoryInstructions?: RepositoryInstructionMode;
     requestBody?: RequestBody;
     /** Trusted endpoint/profile resolved for this agent before any code-file priming. */
     codeExecutionContext: CodeExecutionContext;
@@ -2394,6 +2397,7 @@ export async function initializeAgent(
       model: agent.model,
       tool_options: agent.tool_options,
       tool_resources: runtimeToolResources,
+      repositoryInstructions: agent.repositoryInstructions,
       requestBody,
       codeExecutionContext,
       attachedEnvironmentOptOut,
@@ -2840,6 +2844,7 @@ export async function initializeAgent(
 
   const repositoryInstructionBlock = repositoryInstructionSource
     ? await repositoryInstructionSource.load({
+        mode: agent.repositoryInstructions,
         signal: params.signal,
         assertContent: (content) =>
           assertModelBoundContent({

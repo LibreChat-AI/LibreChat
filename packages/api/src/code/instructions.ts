@@ -65,6 +65,8 @@ export interface RepositoryInstructionSource {
    * aborted or `assertContent` refuses the content; an unavailable file yields `undefined`.
    */
   load(params: {
+    /** The agent's saved preference as initialization sees it; `off` renders nothing. */
+    mode?: RepositoryInstructionMode;
     signal?: AbortSignal;
     assertContent: (content: string) => void;
   }): Promise<string | undefined>;
@@ -88,11 +90,11 @@ export function createRepositoryInstructionSource({
     authHeaders: () => codeExecutionAuthHeaders(getAuthHeaders, params.context),
   });
   return {
-    async load({ signal, assertContent }) {
+    async load({ mode, signal, assertContent }) {
       const read = await pending;
       if (signal?.aborted) throw signal.reason;
       return renderRepositoryInstructions(read, {
-        mode: params.mode,
+        mode,
         context: params.context,
         assertContent,
       });

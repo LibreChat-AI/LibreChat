@@ -146,12 +146,13 @@ function createToolLoader({ req, res, signal, unattended, definitionsOnly = true
     provider,
     tool_options,
     tool_resources,
+    repositoryInstructions,
     requestBody,
     codeExecutionContext,
     attachedEnvironmentOptOut,
     accessibleMcpServerNames,
   }) {
-    const agent = { id: agentId, tools, provider, model, tool_options };
+    const agent = { id: agentId, tools, provider, model, tool_options, repositoryInstructions };
     try {
       return await loadAgentTools({
         req,

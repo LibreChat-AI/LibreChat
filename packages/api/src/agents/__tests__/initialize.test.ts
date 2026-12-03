@@ -344,9 +344,9 @@ describe('initializeAgent — execution context', () => {
       loadTools.mockResolvedValue({
         toolDefinitions: [],
         repositoryInstructionSource: createRepositoryInstructionSource({
+          // Built without the mode, like a tool loader that drops it: initialization enforces it.
           loader: createRepositoryInstructionLoader(),
           enabled: true,
-          mode: agent.repositoryInstructions,
           principalId: `test-${mode}`,
           context: {
             environmentType: 'attached',
@@ -383,10 +383,11 @@ describe('initializeAgent — execution context', () => {
         },
         db,
       );
+      expect(loadTools).toHaveBeenCalledWith(
+        expect.objectContaining({ repositoryInstructions: mode }),
+      );
       if (mode === 'off') {
         expect(result.instructions).toBe('Agent conventions');
-        expect(authHeaders).not.toHaveBeenCalled();
-        expect(fetchSpy).not.toHaveBeenCalled();
       } else {
         expect(result.instructions).toContain('Repository conventions');
         expect(result.instructions).toMatch(/^Agent conventions\n\nRepository-provided/);
