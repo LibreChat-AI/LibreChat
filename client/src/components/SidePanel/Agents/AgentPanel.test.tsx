@@ -531,6 +531,7 @@ describe('AgentPanel - Update Agent Toast Messages', () => {
         );
         if (visible)
           expect(mockChannelsProps).toEqual({
+            discord: false,
             agentId: 'agent-123',
             userId: 'user-123',
             tenantId: undefined,
