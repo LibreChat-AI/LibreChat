@@ -189,4 +189,22 @@ describe('Experimental server configuration', () => {
     );
     expect(source).toContain("app.use('/api/share', preAuthTenantMiddleware, routes.share);");
   });
+
+  it('warms the durable agent checkpointer before reporting readiness in both server entries', () => {
+    const standard = fs.readFileSync(path.join(__dirname, 'index.js'), 'utf8');
+    const call = 'await getAgentCheckpointer(appConfig?.endpoints?.agents?.checkpointer);';
+
+    for (const [name, contents, readyMarker] of [
+      ['index.js', standard, 'serverReady = true;'],
+      ['experimental.js', source, 'readiness.markReady();'],
+    ]) {
+      const triggerIndex = contents.indexOf('await initializeAgentTriggerService({');
+      const checkpointerIndex = contents.indexOf(call);
+      const readyIndex = contents.indexOf(readyMarker);
+
+      expect([name, triggerIndex > -1]).toEqual([name, true]);
+      expect([name, checkpointerIndex > triggerIndex]).toEqual([name, true]);
+      expect([name, readyIndex > checkpointerIndex]).toEqual([name, true]);
+    }
+  });
 });
