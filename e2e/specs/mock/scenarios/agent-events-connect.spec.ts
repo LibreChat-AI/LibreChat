@@ -50,9 +50,7 @@ async function dismissFailedDeliveries(request: APIRequestContext, token: string
 /**
  * Setting events up from the app itself: whoever holds the events grants connects a provider
  * account from Automations, leaves for the provider in the same tab, and lands back in
- * Connections through the app's own Callback URL. GitHub is the lane's fake app; its install page, which is
- * not a page the fake serves, is answered here the way GitHub answers an install: by returning
- * to the Callback URL with a code, the installation and the state it was handed.
+ * Connections. The fake install page returns a code, installation and state to the callback.
  */
 test.describe('connecting an account for agent events from the app', () => {
   test.use({ actionTimeout: 15_000 });
@@ -125,6 +123,9 @@ test.describe('connecting an account for agent events from the app', () => {
     const path = '/automations?tab=connections';
     await page.goto(path);
     const panel = page.getByRole('tabpanel', { name: 'Connections' });
+    const github = panel.getByRole('button', { name: /^GitHub / });
+    await expect(github).toHaveAccessibleName(/Not connected/);
+    await github.click();
     await expect(panel.getByText('Nothing is connected yet.')).toBeVisible();
     await expect(panel.getByText('No delivery has failed for good.')).toBeVisible();
     /** Operators still register the provider-facing Callback URL. */
@@ -140,6 +141,7 @@ test.describe('connecting an account for agent events from the app', () => {
     await expect(page.getByRole('tab', { name: 'Connections', selected: true })).toBeVisible();
     expect(left).toHaveLength(1);
     expect(left[0]).toMatch(/\/installations\/new$/);
+    await github.click();
     await expect(panel.getByTestId('event-connection')).toContainText(ACCOUNT);
     await expect(panel.getByTestId('event-connection')).toContainText('Active');
     const bound = await connections(request, token);
@@ -150,6 +152,7 @@ test.describe('connecting an account for agent events from the app', () => {
     ).toBeNull();
 
     await page.reload();
+    await github.click();
     await expect(panel.getByTestId('event-connection')).toContainText(ACCOUNT);
     await expect(page.getByText(confirmation, { exact: true })).toHaveCount(0);
     expect(binds).toBe(1);
