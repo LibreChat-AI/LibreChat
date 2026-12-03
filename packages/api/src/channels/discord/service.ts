@@ -189,6 +189,7 @@ export function createDiscordManagementService(deps: {
       principal: DiscordManagementPrincipal,
       agentId: string,
       input: DiscordBindingTarget,
+      inspect = false,
     ): Promise<DiscordManagementResult<DiscordBindingStatus>> {
       return protect(async () => {
         if (!(await allowed(principal, agentId))) return failure('forbidden');
@@ -196,15 +197,36 @@ export function createDiscordManagementService(deps: {
         if (!found) return failure('installation_changed');
         const revision = await deps.bindings.revision(found.destination);
         const grant = revision ? await deps.bindings.read(found.destination, revision) : null;
+        const outgoing =
+          grant && grant.agentId !== agentId ? await deps.canShare(principal, grant.agentId) : null;
+        let inspection: DiscordBindingStatus['inspection'];
+        if (inspect) {
+          const app = await deps.applications.credentials(found.guild.applicationId);
+          if (!app) return failure('application_changed');
+          const active = found.guild.state === 'active' && (await settings()).enabled;
+          let canAssign = false;
+          if (active && outgoing !== false) {
+            const checked = await deps.provider.inspectChannel({
+              application: { ...app, name: app.name ?? '' },
+              guildId: found.guild.guildId,
+              channelId: input.externalChannelId,
+              botToken: await deps.decrypt(app.encryptedBotToken),
+            });
+            canAssign = checked.ok;
+          }
+          if (!(await allowed(principal, agentId))) return failure('forbidden');
+          inspection = {
+            applicationRevision: app.revision,
+            installationRevision: found.guild.revision,
+            canAssign,
+          };
+        }
         return {
           ok: true,
           value: {
+            ...(inspection && { inspection }),
             revision: revision ?? undefined,
-            occupied: Boolean(
-              grant &&
-                (grant.agentId === agentId ||
-                  (await deps.canShare(principal, grant.agentId)) !== null),
-            ),
+            occupied: Boolean(grant && (grant.agentId === agentId || outgoing !== null)),
             assignedToThisAgent: grant?.agentId === agentId,
           },
         };
