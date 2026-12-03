@@ -25,6 +25,7 @@ import type {
 import type { RunGrantExecutionFactory, PolicyWording } from '~/agents/authority/execution';
 import type { SubjectAdapter, SubjectInput, Settle } from '~/agents/authority/subject';
 import type { PreflightDeps, PreflightOptions } from '~/agents/authority/preflight';
+import type { EventProjectDeps, EventProjectRequest } from './project';
 import type { ExecutionContext } from '~/agents/authority/context';
 import type { RunGrantService } from '~/agents/authority/service';
 import type { RunGrantOfferDeps } from '~/agents/authority/offer';
@@ -42,6 +43,7 @@ import { createReadyCache } from '~/agents/authority/ready';
 import { getAppConfigOptionsFromUser } from '~/app/service';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { checkAccess } from '~/middleware/access';
+import { admitEventProject } from './project';
 import { runSettings } from './settings';
 
 /** A subscription's wording. Both strings are read outside this code: by the model and the client. */
@@ -52,7 +54,8 @@ export const SUBSCRIPTION_WORDING: PolicyWording = {
 
 export interface SubscriptionInput extends SubjectInput {
   /** The request the trigger host made for the delivery, as the subscription's owner. */
-  req: SubjectInput['req'] & { user?: { id: string; tenantId?: string; role?: string } };
+  req: SubjectInput['req'] &
+    EventProjectRequest & { user?: { id: string; tenantId?: string; role?: string } };
 }
 
 type Adapter = SubjectAdapter<SubscriptionIdentity, SubscriptionInput>;
@@ -104,6 +107,7 @@ const RECORD = {
   duplicate: 'binding_mismatch',
   capped: 'binding_mismatch',
   ended: 'binding_mismatch',
+  project_unavailable: 'binding_mismatch',
 } as const satisfies Record<string, RunGrantFailureReason>;
 
 /**
@@ -272,6 +276,7 @@ export function createSubscriptionHost(deps: {
   getRoleByName: CheckAccessParams['getRoleByName'];
   /** The owner's access to the agent now. Only `ok` lets a run start or a grant be made. */
   access: (agentId: string, user: IUser) => Promise<AgentAccess>;
+  projects?: Omit<EventProjectDeps, 'getRoleByName' | 'getSubscription' | 'loadOwner'>;
   /**
    * Whether the owner may still use the subscription's connection: it is shared with them.
    * Asked for every turn, so a share taken back stops the runs. Absent, every connection of
@@ -641,7 +646,7 @@ export function createSubscriptionHost(deps: {
   async function decline(
     ref: RunRef,
     subscription: Subscription,
-    reason: RunGrantFailureReason,
+    reason: RunRefusalCode,
     req: SubscriptionInput['req'],
   ): Promise<void> {
     try {
@@ -848,7 +853,7 @@ export function createSubscriptionHost(deps: {
        * is gone, or whose owner is, has nobody to show it to.
        */
       const refuse = async (
-        reason: RunGrantFailureReason,
+        reason: RunRefusalCode,
         subscription?: Subscription | null,
       ): Promise<never> => {
         if (ref && !source.resumed && subscription) await decline(ref, subscription, reason, req);
@@ -860,10 +865,15 @@ export function createSubscriptionHost(deps: {
           deps.getSubscription(subscriptionId, user.id),
           loadOwner(identity),
         ]);
-        // Gone, for another agent, or turned off. That it is this owner's, in this tenant, is
-        // held by the grant's own read below, which finds nothing for anyone else.
-        if (!subscription || !owner || subscription.agentId !== agentId || !subscription.enabled)
-          return refuse('binding_mismatch', owner && subscription);
+        if (
+          !subscription ||
+          !owner ||
+          subscription.user !== owner.id ||
+          (subscription.tenantId ?? null) !== identity.tenantId
+        )
+          return refuse('binding_mismatch');
+        if (subscription.agentId !== agentId || !subscription.enabled)
+          return refuse('binding_mismatch', subscription);
         // Whether the connection is shared with the owner is asked as soon as it is read,
         // beside whether they may run the agent, so neither waits on the other.
         const [[connection, shared], allowed] = await Promise.all([
@@ -878,6 +888,21 @@ export function createSubscriptionHost(deps: {
         // The owner may run the agent, but the connection the event came through has to be
         // shared with them too: otherwise its events reach someone it was never shared with.
         if (!shared) return refuse('rbac_denied', subscription);
+        if (ref != null && !source.resumed) {
+          const reason = await admitEventProject(
+            req,
+            owner,
+            subscription,
+            identity,
+            deps.projects && {
+              ...deps.projects,
+              getRoleByName: deps.getRoleByName,
+              getSubscription: deps.getSubscription,
+              loadOwner,
+            },
+          );
+          if (reason != null) return refuse(reason, subscription);
+        }
         return { subscription, owner, connection };
       };
       const { subscription, owner, connection } = await admit().catch(async (error: unknown) => {

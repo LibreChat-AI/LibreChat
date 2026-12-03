@@ -49,10 +49,12 @@ import {
 import { ConnectionLabel, ProviderIcon, useConnectionText } from '~/components/Events/Provider';
 import { useEventSubscriptionMutations, useEventRuleLimit } from '~/data-provider/Events';
 import Conditions, { draftFrom, whenFrom } from './Conditions';
+import { useProjectsAccess } from '~/hooks/Roles';
 import { WorkspaceFields } from './Workspaces';
 import { STEPS, stepTitles } from './steps';
 import Placeholders from './Placeholders';
 import { useLocalize } from '~/hooks';
+import Project from './Project';
 
 /**
  * What the dialog offers where the server does not say what a connection's subscriptions may
@@ -168,6 +170,7 @@ type Fields = Pick<Subscription, 'events' | 'prompt' | 'actors' | 'bots' | 'watc
   filters: SubscriptionFilters | null;
   window: SubscriptionWindow | null;
   codeWorkspaces?: CodeWorkspaceSelection[] | null;
+  chatProjectId?: string | null;
   when: SubscriptionWhen | null;
   group?: SubscriptionGroup | null;
   /** Absent where the server offers no reply: then it is neither shown nor sent. */
@@ -262,6 +265,9 @@ export function changes(current: Subscription, next: Fields): Partial<Fields> | 
   if (!same(current.window, next.window)) patch.window = next.window;
   if (next.codeWorkspaces !== undefined && !same(current.codeWorkspaces, next.codeWorkspaces)) {
     patch.codeWorkspaces = next.codeWorkspaces;
+  }
+  if (next.chatProjectId !== undefined && (current.chatProjectId ?? null) !== next.chatProjectId) {
+    patch.chatProjectId = next.chatProjectId;
   }
   if (!same(canonical(current.when), canonical(next.when))) patch.when = next.when;
   // A stored subscription with no grouping has one conversation per event, and the dialog
@@ -359,6 +365,8 @@ export default function EventDialog({
   const [across, setAcross] = useState(subscription?.window?.scope === 'group');
   const [workspaces, setWorkspaces] = useState(subscription?.codeWorkspaces ?? null);
   const [choosing, setChoosing] = useState(false);
+  const [project, setProject] = useState(subscription?.chatProjectId ?? null);
+  const { canUse: canUseProjects } = useProjectsAccess();
   const [conditions, setConditions] = useState(() => draftFrom(subscription?.when));
   const limit = useEventRuleLimit(agentId);
   const [by, setBy] = useState<SubscriptionGroupBy | undefined>();
@@ -376,6 +384,8 @@ export default function EventDialog({
   // What a subscription on the chosen connection may set, as the server says. Nothing else is
   // offered, so a save is never one the server refuses for its provider.
   const shape = choice?.shape ?? ASSUMED;
+  const canSelectProject = shape.projectSelection === true && canUseProjects;
+  const offersProject = canSelectProject || subscription?.chatProjectId != null;
   const offered = useMemo(
     () => AGENT_EVENT_TYPES.filter((type) => type.startsWith(`${provider}.`)),
     [provider],
@@ -461,6 +471,7 @@ export default function EventDialog({
         filters: filtersFrom(filters, shape.filters, subscription.filters),
         window: span,
         ...(shape.codeWorkspaces === true && { codeWorkspaces: workspaces }),
+        ...(offersProject && { chatProjectId: project }),
         when,
         group,
         after,
@@ -484,6 +495,7 @@ export default function EventDialog({
         ...(chosen && { filters: chosen }),
         ...(span && { window: span }),
         ...(shape.codeWorkspaces === true && workspaces != null && { codeWorkspaces: workspaces }),
+        ...(offersProject && project != null && { chatProjectId: project }),
         ...(when && { when }),
         ...(group != null && { group }),
         ...(after != null && { after }),
@@ -680,6 +692,15 @@ export default function EventDialog({
               </div>
             </Section>
             <Section id={id} step="conversation">
+              {offersProject && (
+                <Project
+                  id={`${id}-project`}
+                  value={project}
+                  canUse={canUseProjects}
+                  canSelect={canSelectProject}
+                  onChange={setProject}
+                />
+              )}
               {shape.codeWorkspaces === true && (
                 <WorkspaceFields
                   agentId={agentId}

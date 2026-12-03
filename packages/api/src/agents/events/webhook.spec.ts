@@ -423,7 +423,15 @@ describe('the run a delivery starts', () => {
       body: JSON.parse(String(init?.body)) as Record<string, unknown>,
     };
     sent.push(request);
-    const req = { user: request.user, _isAgentTrigger: true as const, body: request.body };
+    const conversationId =
+      typeof request.body.newConversationId === 'string'
+        ? request.body.newConversationId
+        : randomUUID();
+    const req = {
+      user: request.user,
+      _isAgentTrigger: true as const,
+      body: { ...request.body, conversationId },
+    };
     placed.push(
       placeRun([subscriptionSubject(() => host)], {
         req,
@@ -434,7 +442,7 @@ describe('the run a delivery starts', () => {
     return json(200, {
       status: 'started',
       streamId: randomUUID(),
-      conversationId: randomUUID(),
+      conversationId,
       generationCreatedAt: Date.now(),
     });
   };

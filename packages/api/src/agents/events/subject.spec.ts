@@ -33,6 +33,7 @@ import type { ExecutionContext, SavedRun } from '~/agents/authority/context';
 import type { SubscriptionHost, SubscriptionInput } from './subject';
 import type { MCPToolsSnapshot } from '~/mcp/connection';
 import type { AgentAccess } from '~/schedules/access';
+import type { EventProjectRequest } from './project';
 import type { ReplyResult } from './provider';
 import {
   restoreExecutionContext,
@@ -42,6 +43,7 @@ import {
 } from '~/agents/authority/context';
 import { createSubscriptionHost, subscriptionSubject, RunRefusal, runReason } from './subject';
 import { logGenerationResumeFailure, logGenerationStartFailure } from '~/stream/admission';
+import { getConversationWriteContext, saveTurnConversation } from '~/conversations/save';
 import { grantExecution, narrowGrantedTools } from '~/agents/authority/execution';
 import { createAgentTriggerIngressHandlers } from '~/agents/triggers/ingress';
 import { resolveConversationCodeEnvironmentDecision } from '~/code/decision';
@@ -51,6 +53,7 @@ import { createResumeSettler } from '~/agents/authority/settle';
 import { RunGrantPolicyError } from '~/agents/authority/policy';
 import { createRunPolicy } from '~/agents/authority/run';
 import { getMCPRequestContext } from '~/mcp/request';
+import { canPersistEventFireError } from './project';
 import { placeRun } from '~/agents/authority/host';
 import { keySubject } from '~/apiKeys/grants';
 import { createSafeUser } from '~/utils/env';
@@ -174,7 +177,10 @@ const draft = {
   enabled: true,
 };
 
-const made = (owner = OWNER, overrides: Partial<typeof draft> = {}): Promise<Subscription> =>
+const made = (
+  owner = OWNER,
+  overrides: Partial<typeof draft> & Pick<Subscription, 'chatProjectId'> = {},
+): Promise<Subscription> =>
   subscriptions.create(owner, { ...draft, connection: connectionId, ...overrides });
 
 const identityOf = (subscription: Subscription): SubscriptionIdentity => ({
@@ -272,6 +278,134 @@ beforeEach(async () => {
     options?.baseOnly ? ({} as AppConfig) : unused(),
   );
   host = build();
+});
+
+describe('project admission for event chats', () => {
+  type Fire = TriggerRequest & EventProjectRequest;
+  const versioned = (subscription: Subscription, revision?: number): Fire => {
+    const req = delivery(subscription.id);
+    if (revision !== undefined)
+      Object.assign(req.body?.agentTrigger as object, { metadata: { revision } });
+    return req;
+  };
+  const methods = () => createMethods(mongoose);
+  const setup = async () => {
+    const deps = methods();
+    const project = await mongoose.models.ChatProject.create({
+      user: OWNER,
+      name: 'Event project',
+    });
+    host = build({ projects: deps });
+    const subscription = await made(OWNER, { chatProjectId: project._id.toString() });
+    return { subscription, project, deps };
+  };
+
+  const write = (req: Fire, deps: ReturnType<typeof methods>) =>
+    saveTurnConversation(deps, {
+      req,
+      ctx: getConversationWriteContext(req),
+      conversationId: req.body?.conversationId as string,
+      endpoint: 'agents',
+      // A fallback without parsed endpoint options must also preserve membership.
+      context: 'event project regression',
+    });
+
+  it('files the first real conversation at the admitted project and rechecks deletion at insert', async () => {
+    const { subscription, project, deps } = await setup();
+    const first = versioned(subscription, subscription.revision);
+    const second = versioned(subscription, subscription.revision);
+    await place(inputFor(first));
+    await place(inputFor(second));
+    expect((await write(first, deps)).conversation).toMatchObject({
+      chatProjectId: project._id.toString(),
+    });
+    await deps.deleteChatProject(OWNER, project._id.toString());
+    await expect(write(second, deps)).rejects.toThrow('Project context unavailable');
+    expect(await deps.getConvo(OWNER, second.body?.conversationId as string)).toBeNull();
+  });
+
+  it('does not persist a new chat if the automation is edited after admission', async () => {
+    const { subscription, deps } = await setup();
+    const req = versioned(subscription, subscription.revision);
+    await place(inputFor(req));
+    expect((await subscriptions.update(subscription.id, OWNER, { chatProjectId: null })).ok).toBe(
+      true,
+    );
+    await expect(write(req, deps)).rejects.toThrow('Project context unavailable');
+    expect(await deps.getConvo(OWNER, req.body?.conversationId as string)).toBeNull();
+  });
+
+  it('does not file an unscoped fire if a project is selected after admission', async () => {
+    const { project, deps } = await setup();
+    const subscription = await made();
+    const req = versioned(subscription, subscription.revision);
+    await place(inputFor(req));
+    expect(
+      (
+        await subscriptions.update(subscription.id, OWNER, {
+          chatProjectId: project._id.toString(),
+        })
+      ).ok,
+    ).toBe(true);
+    await expect(write(req, deps)).rejects.toThrow('Event automation changed');
+    expect(await deps.getConvo(OWNER, req.body?.conversationId as string)).toBeNull();
+  });
+
+  it('does not persist a new chat if its owner changes tenant after admission', async () => {
+    const { subscription, deps } = await setup();
+    const req = versioned(subscription, subscription.revision);
+    await place(inputFor(req));
+    findUser.mockResolvedValueOnce({ id: OWNER, role: 'USER', tenantId: 'other' } as IUser);
+    await expect(write(req, deps)).rejects.toThrow('Project context unavailable');
+    expect(await deps.getConvo(OWNER, req.body?.conversationId as string)).toBeNull();
+  });
+
+  it('refuses a deleted project before the turn runs', async () => {
+    const { subscription, project, deps } = await setup();
+    await deps.deleteChatProject(OWNER, project._id.toString());
+    const req = versioned(subscription, subscription.revision);
+    await expect(place(inputFor(req))).rejects.toMatchObject({ refusal: 'project_unavailable' });
+    expect(req).not.toHaveProperty('_eventChatProject');
+    expect(canPersistEventFireError(req)).toBe(false);
+    expect(canPersistEventFireError({ ...req, _isAgentTrigger: false })).toBe(true);
+  });
+
+  it('refuses a stale fire after clearing the project and preserves legacy unscoped fires', async () => {
+    const { subscription } = await setup();
+    await expect(place(inputFor(versioned(subscription)))).rejects.toMatchObject({
+      refusal: 'binding_mismatch',
+    });
+    const cleared = await subscriptions.update(subscription.id, OWNER, { chatProjectId: null });
+    expect(cleared.ok).toBe(true);
+    await expect(
+      place(inputFor(versioned(subscription, subscription.revision))),
+    ).rejects.toMatchObject({ refusal: 'binding_mismatch' });
+    const legacy = versioned(subscription);
+    await expect(place(inputFor(legacy))).resolves.toBeUndefined();
+    expect(legacy._eventChatProject?.id).toBeNull();
+  });
+
+  it('does not redirect an existing group chat or a followed conversation', async () => {
+    const { subscription, project, deps } = await setup();
+    const req = versioned(subscription, subscription.revision - 1);
+    await deps.saveConvo(
+      { userId: OWNER },
+      {
+        conversationId: req.body?.conversationId as string,
+        codeEnvironmentMode: 'without_attached',
+      },
+    );
+    await deps.deleteChatProject(OWNER, project._id.toString());
+    await expect(place(inputFor(req))).resolves.toBeUndefined();
+    expect(req.resolvedConversation).toMatchObject({ codeEnvironmentMode: 'without_attached' });
+    expect(req.chatProjectContext).toBeNull();
+    expect(req).not.toHaveProperty('_eventChatProject');
+    const follow = versioned(subscription);
+    const trigger = follow.body?.agentTrigger as { event: object };
+    Object.assign(follow.body ?? {}, { agentEvent: { ...trigger.event }, agentTrigger: undefined });
+    await expect(place(inputFor(follow))).resolves.toBeUndefined();
+    expect(follow).not.toHaveProperty('_eventChatProject');
+  });
 });
 
 describe('the context of a delivery a subscription matched', () => {

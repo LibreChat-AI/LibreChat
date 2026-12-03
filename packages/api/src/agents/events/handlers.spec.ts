@@ -2,7 +2,12 @@ import express from 'express';
 import mongoose from 'mongoose';
 import request from 'supertest';
 import { MongoMemoryServer } from 'mongodb-memory-server';
-import { SUBSCRIPTION_SHAPES } from 'librechat-data-provider';
+import {
+  FileSources,
+  Permissions,
+  PermissionTypes,
+  SUBSCRIPTION_SHAPES,
+} from 'librechat-data-provider';
 import {
   tenantStorage,
   createConnections,
@@ -17,9 +22,9 @@ import type {
 } from 'librechat-data-provider';
 import type { RunGrantStorage, Subscriptions, Connections, IUser } from '@librechat/data-schemas';
 import type { NextFunction, Request, Response } from 'express';
+import type { SubscriptionHandlersDeps, TokenUpkeep } from './handlers';
 import type { RunGrantService } from '~/agents/authority/service';
 import type { AgentAccess } from '~/schedules/access';
-import type { TokenUpkeep } from './handlers';
 import { createSubscriptionHandlers } from './handlers';
 import { ACTOR_RULES } from './controls';
 
@@ -45,7 +50,11 @@ let usable: jest.Mock<Promise<boolean>, [Connection, IUser]>;
 let app: express.Express;
 
 /** Each request acts as the user its headers name, in that user's tenant as the app scopes it. */
-function build(rules?: number, tokens?: TokenUpkeep): express.Express {
+function build(
+  rules?: number,
+  tokens?: TokenUpkeep,
+  projects?: Pick<SubscriptionHandlersDeps, 'projects' | 'getAppConfig'>,
+): express.Express {
   const handlers = createSubscriptionHandlers({
     subscriptions,
     connections,
@@ -55,6 +64,7 @@ function build(rules?: number, tokens?: TokenUpkeep): express.Express {
     usable,
     visible: async (ids) => new Set(ids),
     ...(tokens && { tokens }),
+    ...projects,
   });
   const server = express();
   server.use(express.json());
@@ -142,6 +152,94 @@ beforeEach(async () => {
     async () => ({ state: 'missing' }) as RunGrantView,
   );
   app = build();
+});
+
+describe('choosing a chat project', () => {
+  const project = new mongoose.Types.ObjectId().toString();
+  const tenantId = new mongoose.Types.ObjectId().toString();
+  const getChatProject = jest.fn(async (owner: string, id: string) =>
+    owner === OWNER && id === project ? { tenantId: null as string | null } : null,
+  );
+  const getRoleByName = jest.fn(async () => ({
+    permissions: { [PermissionTypes.PROJECTS]: { [Permissions.USE]: true } },
+  }));
+
+  beforeEach(() => {
+    getChatProject.mockClear();
+    getRoleByName.mockClear();
+    app = build(undefined, undefined, {
+      projects: { getChatProject, getRoleByName },
+      getAppConfig: async () => ({
+        config: {},
+        fileStrategy: FileSources.local,
+        imageOutputType: 'png',
+        endpoints: { agents: { events: { enabled: true, projectSelection: true } } },
+      }),
+    });
+  });
+
+  it('advertises only opt-in support and older clients can create an unscoped subscription', async () => {
+    const connection = await bind();
+    expect(
+      (await request(app).get('/connections')).body.connections[0].shape.projectSelection,
+    ).toBe(true);
+    app = build(undefined, undefined, { projects: { getChatProject, getRoleByName } });
+    expect((await request(app).get('/connections')).body.connections[0].shape).not.toHaveProperty(
+      'projectSelection',
+    );
+    expect((await create(connection, { chatProjectId: project })).body).toEqual({
+      code: 'project_selection_unavailable',
+    });
+    expect((await create(connection)).status).toBe(201);
+    expect(getChatProject).not.toHaveBeenCalled();
+  });
+
+  it('rejects foreign, missing, cross-tenant and revoked destinations without writing', async () => {
+    const connection = await bind();
+    const wrongTenant = await bind(tenantId, '4243');
+    expect((await create(connection, { chatProjectId: project }, OTHER)).status).toBe(404);
+    expect(
+      (await create(connection, { chatProjectId: new mongoose.Types.ObjectId().toString() }))
+        .status,
+    ).toBe(404);
+    expect(
+      (
+        await request(app)
+          .post('/subscriptions')
+          .set('x-tenant', tenantId)
+          .send(body(wrongTenant, { chatProjectId: project }))
+      ).status,
+    ).toBe(404);
+    getRoleByName.mockResolvedValueOnce({
+      permissions: { [PermissionTypes.PROJECTS]: { [Permissions.USE]: false } },
+    });
+    expect((await create(connection, { chatProjectId: project })).body).toEqual({
+      code: 'project_unavailable',
+    });
+    expect(await stored()).toBe(0);
+  });
+
+  it('round-trips the project, preserves omission, and fences both a replacement and a clear', async () => {
+    const connection = await bind();
+    const created = await create(connection, { chatProjectId: project });
+    expect(created.status).toBe(201);
+    expect(created.body).toMatchObject({ chatProjectId: project, revision: 0 });
+    const path = `/subscriptions/${created.body.id}`;
+    const edited = await request(app).patch(path).send({ prompt: 'Updated.', expectedRevision: 0 });
+    expect(edited.body).toMatchObject({ chatProjectId: project, revision: 1 });
+    const stale = await request(app).patch(path).send({ chatProjectId: null, expectedRevision: 0 });
+    expect(stale.status).toBe(409);
+    getChatProject.mockResolvedValueOnce(null);
+    const unavailable = await request(app).patch(path).send({ enabled: true, expectedRevision: 1 });
+    expect(unavailable.body).toEqual({ code: 'project_unavailable' });
+    const cleared = await request(app)
+      .patch(path)
+      .send({ chatProjectId: null, expectedRevision: 1 });
+    expect(cleared.status).toBe(200);
+    expect(cleared.body).not.toHaveProperty('chatProjectId');
+    expect(await subscriptions.get(created.body.id, OWNER)).toMatchObject({ revision: 2 });
+    expect(await subscriptions.get(created.body.id, OWNER)).not.toHaveProperty('chatProjectId');
+  });
 });
 
 describe('creating a subscription', () => {

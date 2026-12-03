@@ -136,6 +136,8 @@ export interface SubscriptionShape {
   groupWindow?: boolean;
   /** This server stores workspace choices for new chats started by an automation. */
   codeWorkspaces?: boolean;
+  /** This deployment accepts a project for new automation chats. */
+  projectSelection?: boolean;
   watch: boolean;
   /**
    * Whether a subscription may hold conditions (`when`). Absent from a server that does not
@@ -292,6 +294,11 @@ export const subscriptionCodeWorkspacesSchema = z.custom<CodeWorkspaceSelection[
     value.length <= MAX_AGENT_CODE_ENVIRONMENT_CHOICES,
 );
 
+const projectId = z
+  .string()
+  .regex(/^[a-f0-9]{24}$/i)
+  .transform((id) => id.toLowerCase());
+
 export const subscriptionCreateSchema = z
   .object({
     connection: z.string().trim().min(1).max(SUBSCRIPTION_ID_MAX_LENGTH),
@@ -318,6 +325,7 @@ export const subscriptionCreateSchema = z
     cap: subscriptionCapSchema.optional(),
     window: subscriptionWindowSchema.optional(),
     codeWorkspaces: subscriptionCodeWorkspacesSchema.optional(),
+    chatProjectId: projectId.optional(),
     enabled: z.boolean().default(true),
     /** Whether the agent may follow a pull request from a conversation under this subscription. */
     watch: z.boolean().default(false),
@@ -344,6 +352,7 @@ export const subscriptionUpdateSchema = partialWithoutDefaults(
     cap: subscriptionCapSchema.nullable().optional(),
     window: subscriptionWindowSchema.nullable().optional(),
     codeWorkspaces: subscriptionCodeWorkspacesSchema.nullable().optional(),
+    chatProjectId: projectId.nullable().optional(),
     /** The revision the edit was made from. A newer one on the server refuses the edit. */
     expectedRevision: z.number().int().min(0).optional(),
   })
@@ -391,6 +400,8 @@ export interface Subscription {
   window?: SubscriptionWindow;
   /** The owner’s initial workspace choices; a chat’s existing decision takes precedence. */
   codeWorkspaces?: CodeWorkspaceSelection[];
+  /** Files only the new chats this subscription starts, not its existing chats. */
+  chatProjectId?: string;
   enabled: boolean;
   /** Whether the agent may follow a pull request from a conversation under this subscription. */
   watch: boolean;

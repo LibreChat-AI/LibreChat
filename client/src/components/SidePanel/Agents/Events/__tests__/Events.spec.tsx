@@ -30,6 +30,10 @@ jest.mock('~/hooks', () => ({
   useClockFormat: () => true,
   useHasAccess: () => true,
 }));
+jest.mock('~/hooks/Roles/useProjectsAccess', () => ({
+  __esModule: true,
+  default: () => ({ loaded: true, canUse: true, canCreate: true }),
+}));
 jest.mock('~/data-provider', () => ({
   ...jest.requireActual('~/data-provider'),
   useGetStartupConfig: () => ({ data: {} }),
@@ -48,6 +52,8 @@ jest.mock('librechat-data-provider', () => ({
     getAgentEventSetupAccess: jest.fn(),
     getAgentEventSetupConnections: jest.fn(),
     getAgentEventDeadLetters: jest.fn(),
+    listProjects: jest.fn(),
+    getProjectById: jest.fn(),
   },
 }));
 
@@ -519,6 +525,96 @@ describe('Events', () => {
       service.createAgentEventSubscription.mock.calls[0],
     );
     expect(screen.getByTestId('automations-new')).toHaveAttribute('aria-disabled', 'true');
+  });
+
+  describe('filing new conversations in projects', () => {
+    const project = {
+      _id: '507f1f77bcf86cd799439011',
+      name: 'Release notes',
+      createdAt: '2026-11-29',
+      updatedAt: '2026-11-29',
+      conversationCount: 0,
+    };
+    const supported = {
+      ...connection,
+      shape: { ...SUBSCRIPTION_SHAPES.github, projectSelection: true },
+    };
+
+    it('does not offer or query projects on an older server', async () => {
+      renderEvents();
+      await addEvent();
+      const dialog = await screen.findByRole('dialog');
+      expect(
+        within(dialog).queryByRole('combobox', { name: 'com_ui_project' }),
+      ).not.toBeInTheDocument();
+      expect(service.listProjects).not.toHaveBeenCalled();
+    });
+
+    it('offers the owner’s projects and saves the choice on create', async () => {
+      service.getAgentEventConnections.mockResolvedValue({ connections: [supported] });
+      service.listProjects.mockResolvedValue({ projects: [project], nextCursor: null });
+      service.createAgentEventSubscription.mockResolvedValue(subscription);
+      renderEvents();
+      await addEvent();
+      const dialog = await screen.findByRole('dialog');
+      await userEvent.click(within(dialog).getByRole('combobox', { name: 'com_ui_project' }));
+      await userEvent.click(await screen.findByRole('option', { name: project.name }));
+      await userEvent.click(
+        within(dialog).getByRole('checkbox', { name: 'com_ui_events_type_review' }),
+      );
+      await userEvent.type(within(dialog).getByLabelText('com_ui_events_prompt'), 'Read it.');
+      await userEvent.click(within(dialog).getByRole('button', { name: 'com_ui_save' }));
+      expect(service.createAgentEventSubscription).toHaveBeenCalledWith(
+        expect.objectContaining({ chatProjectId: project._id }),
+      );
+    });
+
+    it('shows a saved but unavailable project and can explicitly clear it', async () => {
+      service.getAgentEventConnections.mockResolvedValue({ connections: [supported] });
+      service.getAgentEventSubscriptions.mockResolvedValue({
+        subscriptions: [{ ...subscription, chatProjectId: project._id }],
+      });
+      service.listProjects.mockResolvedValue({ projects: [], nextCursor: null });
+      service.getProjectById.mockRejectedValue(new Error('unavailable'));
+      service.updateAgentEventSubscription.mockResolvedValue(subscription);
+      renderEvents();
+      await userEvent.click(await screen.findByRole('button', { name: /com_ui_events_options/ }));
+      await userEvent.click(await screen.findByRole('menuitem', { name: 'com_ui_edit' }));
+      const dialog = await screen.findByRole('dialog');
+      const picker = within(dialog).getByRole('combobox', { name: 'com_ui_project' });
+      await waitFor(() => expect(picker).toHaveTextContent('com_ui_events_project_unavailable'));
+      await userEvent.click(picker);
+      await userEvent.click(
+        await screen.findByRole('option', { name: 'com_ui_schedule_project_none' }),
+      );
+      await userEvent.click(within(dialog).getByRole('button', { name: 'com_ui_save' }));
+      expect(service.updateAgentEventSubscription).toHaveBeenCalledWith(subscription.id, {
+        chatProjectId: null,
+        expectedRevision: subscription.revision,
+      });
+    });
+  });
+
+  it('can clear an existing project with selection turned off', async () => {
+    service.getAgentEventSubscriptions.mockResolvedValue({
+      subscriptions: [{ ...subscription, chatProjectId: '507f1f77bcf86cd799439011' }],
+    });
+    service.getProjectById.mockRejectedValue(new Error('unavailable'));
+    service.updateAgentEventSubscription.mockResolvedValue(subscription);
+    renderEvents();
+    await userEvent.click(await screen.findByRole('button', { name: /com_ui_events_options/ }));
+    await userEvent.click(await screen.findByRole('menuitem', { name: 'com_ui_edit' }));
+    const dialog = await screen.findByRole('dialog');
+    await userEvent.click(within(dialog).getByRole('combobox', { name: 'com_ui_project' }));
+    await userEvent.click(
+      await screen.findByRole('option', { name: 'com_ui_schedule_project_none' }),
+    );
+    await userEvent.click(within(dialog).getByRole('button', { name: 'com_ui_save' }));
+    expect(service.listProjects).not.toHaveBeenCalled();
+    expect(service.updateAgentEventSubscription).toHaveBeenCalledWith(subscription.id, {
+      chatProjectId: null,
+      expectedRevision: subscription.revision,
+    });
   });
 
   describe('grouping runs into conversations', () => {
@@ -1168,6 +1264,13 @@ describe('changes', () => {
     });
     // A server that offers no reply leaves what is stored.
     expect(changes(replying, fields)).toBeNull();
+  });
+
+  it('distinguishes an omitted or unchanged project from an explicit clear', () => {
+    const scoped = { ...subscription, chatProjectId: 'project-1' };
+    expect(changes(scoped, fields)).toBeNull();
+    expect(changes(scoped, { ...fields, chatProjectId: scoped.chatProjectId })).toBeNull();
+    expect(changes(scoped, { ...fields, chatProjectId: null })).toEqual({ chatProjectId: null });
   });
 
   it('is nothing when nothing changed, so an unchanged save keeps the grant', () => {

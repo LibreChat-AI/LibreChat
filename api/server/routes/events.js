@@ -24,7 +24,8 @@ const connections = require('~/server/services/Events/connections');
 const sources = require('~/server/services/Events/sources');
 const tokens = require('~/server/services/Events/tokens');
 const { requireJwtAuth } = require('~/server/middleware');
-const { getRoleByName, recordAuditEntry } = require('~/models');
+const { getAppConfig } = require('~/server/services/Config/app');
+const { getRoleByName, getChatProject, recordAuditEntry } = require('~/models');
 
 const router = express.Router();
 router.use(requireJwtAuth);
@@ -46,6 +47,8 @@ const handlers = createSubscriptionHandlers({
   subscriptions: createSubscriptions(mongoose),
   connections: createConnections(mongoose),
   access: resolveAgentFireAccess,
+  projects: { getRoleByName, getChatProject },
+  getAppConfig,
   grants: () => require('~/server/services/Events/subject').service,
   runs: createTriggerRuns(mongoose),
   log: createEventLogs(mongoose),
