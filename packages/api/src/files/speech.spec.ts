@@ -8,7 +8,6 @@ import type { SpeechMessageCache } from './speech';
 import {
   streamSpeech,
   capSpeechInput,
-  getSpeechRequestHeaders,
   createSpeechChunkProcessor,
   DEFAULT_TTS_MAX_INPUT_CHARS,
 } from './speech';
@@ -345,38 +344,5 @@ describe('streamSpeech', () => {
     } finally {
       error.mockRestore();
     }
-  });
-});
-
-describe('getSpeechRequestHeaders', () => {
-  const strategyHeaders = { Authorization: 'Bearer key', 'x-team': 'strategy' };
-
-  it('returns the strategy headers unchanged when the provider sets none', () => {
-    expect(getSpeechRequestHeaders(strategyHeaders, {}, { id: 'u1' })).toBe(strategyHeaders);
-  });
-
-  it('adds the configured headers with user placeholders resolved, overriding the strategy', () => {
-    const headers = getSpeechRequestHeaders(
-      strategyHeaders,
-      { headers: { 'x-end-user': '{{LIBRECHAT_USER_EMAIL}}', 'x-team': 'config' } },
-      { id: 'u1', email: 'user@example.com' },
-    );
-
-    expect(headers).toEqual({
-      Authorization: 'Bearer key',
-      'x-team': 'config',
-      'x-end-user': 'user@example.com',
-    });
-    expect(strategyHeaders['x-team']).toBe('strategy');
-  });
-
-  it('forwards no placeholder the user cannot resolve', () => {
-    const headers = getSpeechRequestHeaders(
-      {},
-      { headers: { 'x-end-user': '{{LIBRECHAT_USER_EMAIL}}' } },
-      { id: 'u1' },
-    );
-
-    expect(headers).toEqual({ 'x-end-user': '' });
   });
 });

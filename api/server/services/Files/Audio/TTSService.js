@@ -3,6 +3,7 @@ const { logger } = require('@librechat/data-schemas');
 const {
   genAzureEndpoint,
   logAxiosError,
+  addConfiguredHeaders,
   applyAxiosProxyConfig,
   resolveConfigSecret,
   applySSRFSafeAgentIfDirect,
@@ -10,7 +11,6 @@ const {
   abortOnClose,
   pipeToResponse,
   streamSpeech,
-  getSpeechRequestHeaders,
   capSpeechInput,
   createSpeechBudget,
 } = require('@librechat/api');
@@ -288,7 +288,7 @@ class TTSService {
     [data, headers].forEach(this.removeUndefined.bind(this));
 
     const options = {
-      headers: getSpeechRequestHeaders(headers, ttsSchema, user),
+      headers: addConfiguredHeaders(headers, ttsSchema.headers, user),
       responseType: stream ? 'stream' : 'arraybuffer',
       ...requestOptions,
     };

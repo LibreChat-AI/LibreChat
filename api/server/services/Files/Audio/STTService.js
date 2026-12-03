@@ -12,7 +12,7 @@ const {
   configuredRequestBudget,
   applyAxiosProxyConfig,
   resolveConfigSecret,
-  getSpeechRequestHeaders,
+  addConfiguredHeaders,
   applySSRFSafeAgentIfDirect,
   contentFilterBlockResponse,
   contentFilterUninspectableResponse,
@@ -326,7 +326,7 @@ class STTService {
     );
 
     const options = {
-      headers: getSpeechRequestHeaders(headers, sttSchema, user),
+      headers: addConfiguredHeaders(headers, sttSchema.headers, user),
       ...requestOptions,
     };
 

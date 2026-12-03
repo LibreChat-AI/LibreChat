@@ -8,7 +8,7 @@ jest.mock('@librechat/api', () => ({
   applyAxiosProxyConfig: jest.fn(),
   applySSRFSafeAgentIfDirect: jest.fn(),
   resolveConfigSecret: jest.fn(),
-  getSpeechRequestHeaders: jest.fn((headers, schema) => ({ ...headers, ...schema?.headers })),
+  addConfiguredHeaders: jest.fn((headers, configured) => ({ ...configured, ...headers })),
   capSpeechInput: jest.requireActual('@librechat/api').capSpeechInput,
   pipeSegment: jest.fn(),
   pipeToResponse: jest.fn(),
@@ -37,7 +37,7 @@ jest.mock('./streamAudio', () => ({
 jest.mock('~/server/services/Config', () => ({ getAppConfig: jest.fn() }));
 
 const axios = require('axios');
-const { resolveConfigSecret, getSpeechRequestHeaders } = require('@librechat/api');
+const { resolveConfigSecret, addConfiguredHeaders } = require('@librechat/api');
 const { TTSService, getProvider } = require('./TTSService');
 
 describe('TTSService provider header construction with an undecryptable apiKey', () => {
@@ -100,9 +100,9 @@ describe('TTSService schema headers', () => {
 
     await service.ttsRequest('test', schema, { input: 'hi', voice: 'alloy', user });
 
-    expect(getSpeechRequestHeaders).toHaveBeenCalledWith(
+    expect(addConfiguredHeaders).toHaveBeenCalledWith(
       { Authorization: 'Bearer key' },
-      schema,
+      schema.headers,
       user,
     );
     expect(axios.post.mock.calls.at(-1)[2].headers).toEqual({

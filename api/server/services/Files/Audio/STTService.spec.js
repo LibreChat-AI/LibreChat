@@ -36,7 +36,7 @@ jest.mock('@librechat/api', () => ({
   })),
   applyAxiosProxyConfig: jest.fn(),
   resolveConfigSecret: jest.fn((value) => value),
-  getSpeechRequestHeaders: jest.fn((headers, schema) => ({ ...headers, ...schema?.headers })),
+  addConfiguredHeaders: jest.fn((headers, configured) => ({ ...configured, ...headers })),
   applySSRFSafeAgentIfDirect: jest.fn(),
   contentFilterBlockResponse: jest.fn((finding) => ({
     error: 'content_filter_block',
@@ -68,7 +68,7 @@ const {
   inspectContent,
   extractFileContent,
   getSafeErrorMetadata,
-  getSpeechRequestHeaders,
+  addConfiguredHeaders,
   contentFilterBlockResponse,
   contentFilterUninspectableResponse,
   getBlockedUninspectableFileField,
@@ -529,9 +529,9 @@ describe('STT transcript content filtering', () => {
       },
     );
 
-    expect(getSpeechRequestHeaders).toHaveBeenCalledWith(
+    expect(addConfiguredHeaders).toHaveBeenCalledWith(
       { Authorization: 'Bearer key' },
-      { headers: { 'x-end-user': '{{LIBRECHAT_USER_EMAIL}}' } },
+      { 'x-end-user': '{{LIBRECHAT_USER_EMAIL}}' },
       user,
     );
     expect(axios.post.mock.calls.at(-1)[2].headers).toEqual({
