@@ -1665,6 +1665,18 @@ describe('AuthContextProvider: logout that did not reach the server', () => {
     expect(logoutRequest).toHaveBeenCalledTimes(1);
   });
 
+  it('keeps the redirect_to of a login page it is already on', () => {
+    window.history.replaceState({}, '', '/login?redirect_to=%2Fc%2Fabc123');
+    markLogoutPending();
+
+    const { getByTestId } = renderProviderLive();
+
+    expect(mockRefreshMutate).not.toHaveBeenCalled();
+    expect(getByTestId('consumer')).toHaveAttribute('data-auth-ready', 'true');
+    expect(mockNavigate).not.toHaveBeenCalled();
+    expect(window.location.search).toBe('?redirect_to=%2Fc%2Fabc123');
+  });
+
   it.each([
     ['succeeds', () => Promise.resolve({ message: 'Logout successful' })],
     [

@@ -27,6 +27,7 @@ import type * as t from 'librechat-data-provider';
 import type { ReactNode } from 'react';
 import {
   clearTTSCache,
+  isLoginRoute,
   isSafeRedirect,
   isLogoutPending,
   markLogoutPending,
@@ -374,7 +375,9 @@ const AuthContextProvider = ({
       if (isRequiredTwoFactorSetupRoute()) {
         return;
       }
-      if (authConfig?.optional !== true) {
+      /** On a login route, buildLoginRedirectUrl() returns plain /login and would drop the
+       * page's redirect_to; the user is already where they need to be. */
+      if (authConfig?.optional !== true && !isLoginRoute()) {
         navigate(buildLoginRedirectUrl());
       }
       return;
