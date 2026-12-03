@@ -101,6 +101,7 @@ export interface ResumeContentInspection {
   originalStoredMessages: ResumeMessage[];
   hydratedFiles: ResumeFile[];
   hydratedFilters?: FiltersConfig;
+  historyLoaded: boolean;
 }
 
 function getDynamicToolContext(agent?: DynamicToolContextAgent | null): string {
@@ -381,13 +382,13 @@ async function getResumeStoredBranch({
   | 'supplementalMessages'
   | 'isTemporary'
   | 'getMessages'
->): Promise<ResumeMessage[]> {
+>): Promise<{ storedMessages: ResumeMessage[]; historyLoaded: boolean }> {
   if (!hasResumeHistoryPolicy(appConfig)) {
-    return supplementalMessages;
+    return { storedMessages: supplementalMessages, historyLoaded: false };
   }
   if (!user?.id) {
     if (isTemporary) {
-      return supplementalMessages;
+      return { storedMessages: supplementalMessages, historyLoaded: false };
     }
     throw new ContentTraversalLimitError();
   }
@@ -456,13 +457,13 @@ async function getResumeStoredBranch({
     branch.push(message);
     branchIds.add(messageId);
   }
-  return branch;
+  return { storedMessages: branch, historyLoaded: true };
 }
 
 async function getResumeFileInspection(
   input: ResumeContentInspectionInput,
   storedMessages: ResumeMessage[],
-): Promise<ResumeContentInspection> {
+): Promise<Omit<ResumeContentInspection, 'historyLoaded'>> {
   const filters = input.appConfig?.filters;
   if (!hasActiveFilePolicy(filters)) {
     return {
@@ -506,6 +507,9 @@ async function getResumeFileInspection(
 export async function getResumeContentInspection(
   input: ResumeContentInspectionInput,
 ): Promise<ResumeContentInspection> {
-  const storedMessages = await getResumeStoredBranch(input);
-  return getResumeFileInspection(input, storedMessages);
+  const { storedMessages, historyLoaded } = await getResumeStoredBranch(input);
+  return {
+    ...(await getResumeFileInspection(input, storedMessages)),
+    historyLoaded,
+  };
 }
