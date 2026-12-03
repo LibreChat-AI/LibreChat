@@ -77,9 +77,9 @@ jobs:
           node-version: '24.22.3'
           cache: npm
       - name: Install gateway and shared contracts
-        run: npm ci --ignore-scripts --no-audit --workspace @librechat/channel-gateway --workspace librechat-data-provider --include-workspace-root=false
+        run: npm ci --ignore-scripts --no-audit --workspace @librechat/channel-gateway --workspace librechat-data-provider --workspace @librechat/data-schemas --workspace @librechat/api --include-workspace-root=false
       - name: Build shared contracts
-        run: npm run build --workspace librechat-data-provider
+        run: npm run build --workspace librechat-data-provider && npm run build --workspace @librechat/data-schemas && npm run build --workspace @librechat/api
       - name: Typecheck gateway
         run: npm run typecheck --workspace @librechat/channel-gateway
       - name: Test gateway
