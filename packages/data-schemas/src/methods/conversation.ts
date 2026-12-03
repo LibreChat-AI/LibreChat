@@ -76,6 +76,9 @@ import logger from '~/config/winston';
 const ACTOR_CHECKPOINT_FIELDS = [
   'agentEventActor',
   'messageDeletionInProgress',
+  'playgroundPublication',
+  'playgroundSequence',
+  'playgroundReceipt',
   'messageHistoryRevision',
   'agentEventActorEpoch',
   'agentEventActorCleanup',
@@ -1084,6 +1087,7 @@ export function createConversationMethods(
           };
     const ownership = {
       messageDeletionInProgress: null,
+      playgroundPublication: null,
       agentEventActorEpoch: input.expectedEpoch || null,
       user: input.user,
       conversationId: input.conversationId,
@@ -1415,6 +1419,7 @@ export function createConversationMethods(
      * been invalidated. */
     const expectedFilter: FilterQuery<IConversation> = {
       messageDeletionInProgress: null,
+      playgroundPublication: null,
       agentEventActorEpoch: input.expectedEpoch === 0 ? null : input.expectedEpoch,
       /** A legacy turn in flight has not yet persisted its messages, so no
        * fork rebuild can be complete — refuse the commit outright rather than

@@ -13,11 +13,13 @@ import type { SchemaWithMeiliMethods } from '~/models/plugins/mongoMeili';
 import type { ISubagentContentChunk } from '~/models/subagentContent';
 import type { CheckpointReservation } from './checkpointPublication';
 import type { AppConfig, IConversation, IMessage } from '~/types';
+import type { PlaygroundHistory } from './playgroundHistory';
 import type { FileReferences } from './fileReferences';
 import { createChatExpirationDate, createTempChatExpirationDate } from '~/utils/tempChatRetention';
 import { activeExpirationFilter, createFallbackRetentionDate } from '~/utils/retention';
 import { fitBoundAppSnapshots, hasBoundAppSnapshots } from './appSnapshots';
 import { clearDeletionJournal, deletionJournal } from './deletionJournal';
+import { applySharedParents, retainSharedParents } from './shareParents';
 import { prepareSubagentContentDeletion } from './subagentContent';
 import { withoutMeiliIndexing } from '~/models/plugins/mongoMeili';
 import { SERVER_AUTHORED_MESSAGE_FILTER } from '~/utils/authored';
@@ -295,7 +297,17 @@ function sanitizeMessageUpdate(update: Record<string, unknown>): Record<string, 
   return Object.fromEntries(
     Object.entries(update).filter(
       ([key, value]) =>
-        value !== undefined && !['_id', 'tenantId', '__v', 'checkpointReservation'].includes(key),
+        value !== undefined &&
+        ![
+          '_id',
+          'tenantId',
+          '__v',
+          'checkpointReservation',
+          'playgroundEdge',
+          'playgroundSequence',
+          'playgroundTurn',
+          'playgroundOrigin',
+        ].includes(key),
     ),
   );
 }
@@ -1148,6 +1160,8 @@ type SteplessToolCallFallback = {
 };
 
 export interface MessageDependencies {
+  readPlaygroundHistory?: PlaygroundHistory['read'];
+  readPlaygroundMessage?: PlaygroundHistory['readMessage'];
   /** Private data-schemas port: only canonical turn saves participate in this transaction. */
   saveSession?: ClientSession;
   /** Read from deployment config, never from a message/request or a principal override. */
@@ -1359,6 +1373,10 @@ export function createMessageMethods(
       };
       delete update.artifactRevisions;
       delete update.checkpointReservation;
+      delete update.playgroundEdge;
+      delete update.playgroundSequence;
+      delete update.playgroundTurn;
+      delete update.playgroundOrigin;
       delete update.snapshotOwner;
       delete update.privateText;
       delete update.privacyRevision;
@@ -2837,6 +2855,10 @@ export function createMessageMethods(
     try {
       const { messageId, ...update } = message;
       delete update.checkpointReservation;
+      delete update.playgroundEdge;
+      delete update.playgroundSequence;
+      delete update.playgroundTurn;
+      delete update.playgroundOrigin;
       delete update.snapshotOwner;
       delete update.privateText;
       delete update.privacyRevision;
@@ -4594,7 +4616,9 @@ export function createMessageMethods(
         .select('parentMessageId endpoint files attachments content expiredAt')
         .lean(),
       Conversation.findOne(scope)
-        .select('+messageDeletionInProgress expiredAt endpoint endpointType')
+        .select(
+          '+messageDeletionInProgress +playgroundPublication +playgroundReceipt expiredAt endpoint endpointType',
+        )
         .lean<IConversation>(),
     ]);
     if (
@@ -4634,6 +4658,12 @@ export function createMessageMethods(
       stored ??
       (entry?.source && !entry.done ? { _id: entry.source, parentMessageId: entry.parent } : null);
     if (!row) {
+      if (
+        conversation?.playgroundPublication?.published &&
+        conversation.playgroundReceipt?.messageId === messageId
+      ) {
+        return 'conversation_busy' as const;
+      }
       if (interrupted === messageId) await release();
       return;
     }
@@ -4647,7 +4677,12 @@ export function createMessageMethods(
     await fence?.();
     // Serialize durable publications with the tree edit on the same conversation document.
     const claimed = await Conversation.updateOne(
-      { ...scope, $nor: durable, messageDeletionInProgress: { $in: [null, messageId] } },
+      {
+        ...scope,
+        $nor: durable,
+        playgroundPublication: null,
+        messageDeletionInProgress: { $in: [null, messageId] },
+      },
       { $set: { messageDeletionInProgress: messageId }, $inc: { agentEventActorEpoch: 1 } },
       { timestamps: false },
     );
@@ -4701,7 +4736,7 @@ export function createMessageMethods(
     }
     const children = await Message.distinct('_id', { ...scope, parentMessageId: messageId });
     const links = await Share.find({ ...scope, messages: { $in: [row._id, ...children] } })
-      .select('messages targetMessageId fixedMessageSet')
+      .select('messages targetMessageId fixedMessageSet publicParents')
       .lean();
     const linkedIds = new Set(links.flatMap((link) => link.messages.map(String)));
     const rows = linkedIds.size
@@ -4715,11 +4750,38 @@ export function createMessageMethods(
         const item = byId.get(String(id));
         return item ? [item] : [];
       });
+      const published = applySharedParents(ordered, link.publicParents);
       const visible =
         link.targetMessageId && !link.fixedMessageSet
-          ? getMessagesUpToTarget(ordered, link.targetMessageId)
-          : ordered;
+          ? getMessagesUpToTarget(published, link.targetMessageId)
+          : published;
       const surviving = visible.filter((item) => item.messageId !== messageId);
+      const publicParent = published.find((item) => item.messageId === messageId)?.parentMessageId;
+      const overrides = (link.publicParents ?? []).flatMap(
+        (edge: { messageId: string; parentMessageId: string }) =>
+          edge.messageId === messageId
+            ? []
+            : [
+                {
+                  messageId: edge.messageId,
+                  parentMessageId:
+                    edge.parentMessageId === messageId
+                      ? (publicParent ?? parent)
+                      : edge.parentMessageId,
+                },
+              ],
+      );
+      const publicParents =
+        publicParent && publicParent !== parent
+          ? retainSharedParents(
+              overrides,
+              surviving.flatMap((item) =>
+                item.parentMessageId === messageId
+                  ? [{ messageId: item.messageId, parentMessageId: publicParent }]
+                  : [],
+              ),
+            )
+          : overrides;
       const retained = [...sharedFileIds(surviving)];
       await fence?.();
       const changed = await Share.updateOne(
@@ -4731,7 +4793,11 @@ export function createMessageMethods(
         },
         {
           $inc: { __v: 1 },
-          $set: { messages: surviving.map((item) => item._id), fixedMessageSet: true },
+          $set: {
+            messages: surviving.map((item) => item._id),
+            fixedMessageSet: true,
+            ...((link.publicParents?.length || publicParents.length) && { publicParents }),
+          },
           $pull: { fileSnapshots: { file_id: { $nin: retained } } },
         },
       );
@@ -5039,6 +5105,19 @@ export function createMessageMethods(
       .lean<PrivateTextRead[]>();
   }
 
+  function readHistory<T>(filter: FilterQuery<IMessage>, load: () => Promise<T>): Promise<T> {
+    if (
+      !deps.readPlaygroundHistory ||
+      typeof filter.user !== 'string' ||
+      typeof filter.conversationId !== 'string'
+    )
+      return load();
+    return deps.readPlaygroundHistory(
+      { user: filter.user, conversationId: filter.conversationId },
+      load,
+    );
+  }
+
   return {
     hasPersistedPrivateText,
     getPersistedPrivateTextId,
@@ -5056,15 +5135,20 @@ export function createMessageMethods(
     getSubagentTaskControlReplay,
     claimSubagentTaskResult,
     releaseSubagentTaskResultClaim,
-    getMessages,
+    getMessages: (filter, select, options) =>
+      readHistory(filter, () => getMessages(filter, select, options)),
     getConversationTraceRefs,
     hasSampledTraceMessage,
     getMessagesForSubagentThreadView,
     listSubagentTasksForThreads,
-    getMessage,
+    getMessage: (identity) =>
+      deps.readPlaygroundMessage
+        ? deps.readPlaygroundMessage(identity, () => getMessage(identity))
+        : getMessage(identity),
     getRunAnswer,
-    getBranchLinks,
-    getMessagesByCursor,
+    getBranchLinks: (scope) => readHistory(scope, () => getBranchLinks(scope)),
+    getMessagesByCursor: (filter, options) =>
+      readHistory(filter, () => getMessagesByCursor(filter, options)),
     searchMessages,
     deleteMessages,
     deleteMessage,

@@ -695,6 +695,7 @@ registration:
 # Largest pageSize accepted when reading a conversation's messages.
 # messages:
 #   maxPageSize: 1000 # default: 1000
+#   playgroundRepairBatchSize: 32 # operations per recovery batch (1-1000)
 
 # Upper bounds on independent lookups a request runs at once (1 to 32). Each omitted key keeps the default shown.
 # concurrency:

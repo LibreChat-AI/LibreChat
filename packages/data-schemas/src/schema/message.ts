@@ -93,6 +93,10 @@ const messageSchema: Schema<IMessage> = new Schema(
       type: Boolean,
       default: false,
     },
+    playgroundEdge: { type: String, select: false },
+    playgroundSequence: { type: Number, select: false },
+    playgroundTurn: { type: String, select: false },
+    playgroundOrigin: { type: Boolean },
     checkpointReservation: {
       type: new Schema({ token: String, scope: String, until: Date }, { _id: false }),
       select: false,
