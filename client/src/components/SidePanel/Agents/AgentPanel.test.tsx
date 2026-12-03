@@ -142,6 +142,8 @@ jest.mock('~/utils', () => ({
   createProviderOption: jest.fn((provider: string) => ({ value: provider, label: provider })),
   getAvailableAgentSelection: jest.requireActual('~/utils/agentModelSelection')
     .getAvailableAgentSelection,
+  getApiErrorAgentIds: jest.requireActual('~/utils/errors').getApiErrorAgentIds,
+  getApiErrorMessage: jest.requireActual('~/utils/errors').getApiErrorMessage,
   getDefaultAgentFormValues: jest.fn(() => ({
     id: '',
     name: '',
@@ -330,7 +332,13 @@ jest.mock('react-hook-form', () => {
 });
 
 // Import after mocks
-import { Providers, dataService, PermissionTypes, PermissionBits } from 'librechat-data-provider';
+import {
+  Providers,
+  dataService,
+  PermissionBits,
+  PermissionTypes,
+  InstructionsPromptErrorCode,
+} from 'librechat-data-provider';
 import { useGetAgentByIdQuery, useGetExpandedAgentByIdQuery } from '~/data-provider';
 import { WorkspaceContext } from '~/components/Workspace/presentation';
 import AgentPanel from './AgentPanel';
@@ -1161,6 +1169,34 @@ describe('AgentPanel - Update Agent Toast Messages', () => {
           ),
         );
       });
+
+      it('surfaces server validation error detail and offending agent_ids on create failure', async () => {
+        const { mockUseGetAgentByIdQuery } = setupMocks();
+        mockAgentQuery(mockUseGetAgentByIdQuery, {});
+        mockModelsQuery = createModelsQuery({ openai: ['gpt-4'] });
+        (dataService.createAgent as jest.Mock).mockRejectedValue(
+          Object.assign(new Error('Request failed with status code 400'), {
+            isAxiosError: true,
+            response: {
+              status: 400,
+              data: {
+                error: 'One or more agents referenced in edges do not exist',
+                agent_ids: ['agent_deleted_1'],
+              },
+            },
+          }),
+        );
+
+        await renderAndSubmitNewAgent();
+
+        await waitFor(() => {
+          expect(mockShowToast).toHaveBeenCalledWith({
+            message:
+              'com_agents_create_error com_ui_error: One or more agents referenced in edges do not exist (agent_deleted_1)',
+            status: 'error',
+          });
+        });
+      });
     });
 
     it('should show error toast on update failure', async () => {
@@ -1180,6 +1216,98 @@ describe('AgentPanel - Update Agent Toast Messages', () => {
       await waitFor(() => {
         expect(mockShowToast).toHaveBeenCalledWith({
           message: 'com_agents_update_error com_ui_error: Update failed',
+          status: 'error',
+        });
+      });
+    });
+
+    it('surfaces server validation error detail and offending agent_ids on update failure', async () => {
+      const { mockUseGetAgentByIdQuery, mockUpdateAgent } = setupMocks();
+
+      mockAgentQuery(mockUseGetAgentByIdQuery, {
+        name: 'Test Agent',
+        version: 1,
+      });
+
+      mockUpdateAgent.mockRejectedValue(
+        Object.assign(new Error('Request failed with status code 400'), {
+          isAxiosError: true,
+          response: {
+            status: 400,
+            data: {
+              error: 'One or more agents referenced in subagents do not exist',
+              agent_ids: ['agent_missing_1', 'agent_missing_2'],
+            },
+          },
+        }),
+      );
+
+      await renderAndSubmitForm();
+
+      await waitFor(() => {
+        expect(mockShowToast).toHaveBeenCalledWith({
+          message:
+            'com_agents_update_error com_ui_error: One or more agents referenced in subagents do not exist (agent_missing_1, agent_missing_2)',
+          status: 'error',
+        });
+      });
+    });
+
+    it('prefers server message over machine error code on update failure', async () => {
+      const { mockUseGetAgentByIdQuery, mockUpdateAgent } = setupMocks();
+
+      mockAgentQuery(mockUseGetAgentByIdQuery, {
+        name: 'Test Agent',
+        version: 1,
+      });
+
+      mockUpdateAgent.mockRejectedValue({
+        response: {
+          status: 400,
+          data: {
+            error: 'content_filter_block',
+            message: 'Submitted content contains a secret. Remove it and try again.',
+          },
+        },
+      });
+
+      await renderAndSubmitForm();
+
+      await waitFor(() => {
+        expect(mockShowToast).toHaveBeenCalledWith({
+          message:
+            'com_agents_update_error com_ui_error: Submitted content contains a secret. Remove it and try again.',
+          status: 'error',
+        });
+      });
+    });
+
+    it('keeps localized instructions prompt error copy ahead of raw server detail', async () => {
+      const { mockUseGetAgentByIdQuery, mockUpdateAgent } = setupMocks();
+
+      mockAgentQuery(mockUseGetAgentByIdQuery, {
+        name: 'Test Agent',
+        version: 1,
+      });
+
+      mockUpdateAgent.mockRejectedValue(
+        Object.assign(new Error('Request failed with status code 403'), {
+          isAxiosError: true,
+          response: {
+            status: 403,
+            data: {
+              code: InstructionsPromptErrorCode.FORBIDDEN,
+              error: 'Raw server error',
+            },
+          },
+        }),
+      );
+
+      await renderAndSubmitForm();
+
+      await waitFor(() => {
+        expect(mockShowToast).toHaveBeenCalledWith({
+          message: 'com_agents_instructions_prompt_error_forbidden',
           status: 'error',
         });
       });

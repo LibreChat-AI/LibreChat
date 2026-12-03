@@ -41,15 +41,17 @@ import {
   useUploadAgentAvatarMutation,
 } from '~/data-provider';
 import {
+  createProviderOption,
+  getAvailableAgentSelection,
+  getDefaultAgentFormValues,
+  getApiErrorAgentIds,
+  getApiErrorMessage,
+} from '~/utils';
+import {
   isRestrictedInstructionsPrompt,
   getInstructionsPromptErrorCode,
   instructionsPromptErrorKeys,
 } from './instructionsPromptUtils';
-import {
-  createProviderOption,
-  getAvailableAgentSelection,
-  getDefaultAgentFormValues,
-} from '~/utils';
 import { pruneAgentModelParameters, resolveAgentParameterSettings } from './parameters';
 import { WorkspaceActions, useWorkspace } from '~/components/Workspace/presentation';
 import { useSelectAgent, useLocalize, useAuthContext, useHasAccess } from '~/hooks';
@@ -82,6 +84,26 @@ import ModelPanel from './ModelPanel';
 import Channels from './Channels';
 
 /* Helpers */
+function getSaveErrorToastMessage(
+  err: unknown,
+  baseKey: 'com_agents_update_error' | 'com_agents_create_error',
+  localize: (key: TranslationKeys, vars?: Record<string, unknown>) => string,
+): string {
+  const instructionsPromptErrorCode = getInstructionsPromptErrorCode(err);
+  if (instructionsPromptErrorCode) {
+    return localize(instructionsPromptErrorKeys[instructionsPromptErrorCode]);
+  }
+  const fallback =
+    err != null && typeof err === 'object' && 'message' in err && typeof err.message === 'string'
+      ? err.message.trim()
+      : '';
+  const detail = getApiErrorMessage(err, fallback);
+  const agentIds = getApiErrorAgentIds(err);
+  return `${localize(baseKey)}${
+    detail ? ` ${localize('com_ui_error')}: ${detail}` : ''
+  }${agentIds ? ` (${agentIds.join(', ')})` : ''}`;
+}
+
 function getUpdateToastMessage(
   noVersionChange: boolean,
   avatarActionState: AgentForm['avatar_action'],
@@ -909,19 +931,8 @@ export default function AgentPanel() {
     },
     onError: (err) => {
       afterSave.drop();
-      const instructionsPromptErrorCode = getInstructionsPromptErrorCode(err);
-      if (instructionsPromptErrorCode) {
-        showToast({
-          message: localize(instructionsPromptErrorKeys[instructionsPromptErrorCode]),
-          status: 'error',
-        });
-        return;
-      }
-      const error = err as Error;
       showToast({
-        message: `${localize('com_agents_update_error')}${
-          error.message ? ` ${localize('com_ui_error')}: ${error.message}` : ''
-        }`,
+        message: getSaveErrorToastMessage(err, 'com_agents_update_error', localize),
         status: 'error',
       });
     },
@@ -958,19 +969,8 @@ export default function AgentPanel() {
     },
     onError: (err) => {
       afterSave.drop();
-      const instructionsPromptErrorCode = getInstructionsPromptErrorCode(err);
-      if (instructionsPromptErrorCode) {
-        showToast({
-          message: localize(instructionsPromptErrorKeys[instructionsPromptErrorCode]),
-          status: 'error',
-        });
-        return;
-      }
-      const error = err as Error;
       showToast({
-        message: `${localize('com_agents_create_error')}${
-          error.message ? ` ${localize('com_ui_error')}: ${error.message}` : ''
-        }`,
+        message: getSaveErrorToastMessage(err, 'com_agents_create_error', localize),
         status: 'error',
       });
     },
