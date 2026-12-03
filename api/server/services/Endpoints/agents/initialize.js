@@ -25,6 +25,7 @@ const {
   getAgentStartupTelemetry,
   isContentFilterError,
   buildAgentContextAttachmentsByAgentId,
+  selectChatMessageAttachments,
   collectCodeExecutionProfileRoutes,
   getLazySubagentConfigId,
   createGraphMemberInitializer,
@@ -2127,6 +2128,11 @@ const initializeClientWithProvider = async ({
     toolTimingReplayEvents,
   });
 
+  const primedAttachments = primaryConfig.requestAttachments ?? primaryConfig.attachments;
+  const chatAttachments = selectChatMessageAttachments(
+    primedAttachments,
+    isResume ? undefined : primaryConfig.currentRequestAttachments,
+  );
   const client = new AgentClient({
     req,
     res,
@@ -2146,7 +2152,7 @@ const initializeClientWithProvider = async ({
     traceContext: { modelLabel: endpointOption.model_parameters?.modelLabel },
     iconURL: endpointOption.iconURL,
     chatProjectId: endpointOption.chatProjectId,
-    attachments: primaryConfig.requestAttachments ?? primaryConfig.attachments,
+    ...chatAttachments,
     currentRequestAttachments: primaryConfig.currentRequestAttachments,
     agentContextAttachmentsByAgentId,
     endpointType: endpointOption.endpointType,
