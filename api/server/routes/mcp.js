@@ -1,5 +1,5 @@
 const { Router } = require('express');
-const { logger, getTenantId, tenantStorage } = require('@librechat/data-schemas');
+const { logger, getTenantId } = require('@librechat/data-schemas');
 const {
   CacheKeys,
   Constants,
@@ -8,18 +8,17 @@ const {
   PermissionTypes,
 } = require('librechat-data-provider');
 const {
-  getBasePath,
   createMCPReinitializeHandler,
+  createMCPOAuthInitiateHandler,
+  createMCPOAuthCallbackHandler,
+  createMCPOAuthBindHandler,
   getSafeErrorMetadata,
   createSafeUser,
   MCPOAuthHandler,
   MCPTokenStorage,
-  getMCPServerGeneration,
   setOAuthSession,
-  PENDING_STALE_MS,
   getUserMCPAuthMap,
   claimMCPOAuthCallback,
-  setMCPOAuthCsrfCookie,
   generateCheckAccess,
   mcpConfig: mcpSettings,
   getServerCustomUserVars,
@@ -91,6 +90,8 @@ const router = Router();
 const getOAuthFlowId = (userId, serverName) =>
   MCPOAuthHandler.generateFlowId(userId, serverName, getTenantId());
 
+const getFlowManager = () => getFlowStateManager(getLogStores(CacheKeys.FLOWS));
+
 const canAccessOAuthFlow = (flowId, userId) => canAccessMCPOAuthFlow(flowId, userId, getTenantId());
 
 /** What `resolveMCPOAuthTarget` reads: the principal's resolved servers and its config. */
@@ -127,226 +128,30 @@ const initiateOAuthMiddleware = [requireJwtAuth, requireTermsAcceptanceOnRead, s
  * Initiate OAuth flow
  * This endpoint is called when the user clicks the auth link in the UI
  */
-router.get('/:serverName/oauth/initiate', initiateOAuthMiddleware, async (req, res) => {
-  try {
-    const { serverName } = req.params;
-    const { userId, flowId } = req.query;
-    const user = req.user;
+router.get(
+  '/:serverName/oauth/initiate',
+  initiateOAuthMiddleware,
+  createMCPOAuthInitiateHandler({
+    getOAuthFlowId,
+    getFlowManager,
+    getOAuthTargetDeps,
+    oauth: MCPOAuthHandler,
+  }),
+);
 
-    // Verify the userId matches the authenticated user
-    if (typeof userId !== 'string' || userId !== user.id) {
-      return res.status(403).json({ error: 'User mismatch' });
-    }
-
-    const expectedFlowId = getOAuthFlowId(user.id, serverName);
-    if (typeof flowId !== 'string' || flowId !== expectedFlowId) {
-      logger.error('[MCP OAuth] Invalid flow ID for initiate request', {
-        serverName,
-        userId,
-        flowId,
-        expectedFlowId,
-      });
-      return res.status(403).json({ error: 'Flow mismatch' });
-    }
-
-    logger.debug('[MCP OAuth] Initiate request', { serverName, userId, flowId });
-
-    const flowsCache = getLogStores(CacheKeys.FLOWS);
-    const flowManager = getFlowStateManager(flowsCache);
-
-    /** Flow state to retrieve OAuth config */
-    const flowState = await flowManager.getFlowState(flowId, 'mcp_oauth');
-    if (!flowState) {
-      logger.error('[MCP OAuth] Flow state not found', { flowId });
-      return res.status(404).json({ error: 'Flow not found' });
-    }
-
-    const {
-      authorizationUrl: storedAuthorizationUrl,
-      serverName: flowServerName,
-      userId: flowUserId,
-      serverUrl,
-      oauth: oauthConfig,
-    } = flowState.metadata || {};
-
-    if (flowUserId && flowUserId !== user.id) {
-      logger.error('[MCP OAuth] Flow user mismatch', { flowId, userId, flowUserId });
-      return res.status(403).json({ error: 'User mismatch' });
-    }
-
-    if (flowServerName && flowServerName !== serverName) {
-      logger.error('[MCP OAuth] Flow server mismatch', { flowId, serverName, flowServerName });
-      return res.status(400).json({ error: 'Invalid flow state' });
-    }
-
-    const pendingAge = flowState.createdAt ? Date.now() - flowState.createdAt : Infinity;
-    const isFreshPendingFlow = flowState.status === 'PENDING' && pendingAge < PENDING_STALE_MS;
-    if (!isFreshPendingFlow) {
-      logger.error('[MCP OAuth] Flow is not active for initiation', {
-        flowId,
-        status: flowState.status,
-        pendingAge,
-      });
-      return res.status(400).json({ error: 'Invalid flow state' });
-    }
-
-    const target = await resolveMCPOAuthTarget(
-      {
-        serverName,
-        flow: flowState.metadata ?? {},
-        principal: { userId: user.id, role: user.role, idOnTheSource: user.idOnTheSource },
-      },
-      getOAuthTargetDeps(),
-    );
-    if (!target.ok) {
-      logger.warn('[MCP OAuth] Refusing initiation for a server the user cannot use', {
-        flowId,
-        serverName,
-        reason: target.error.code,
-      });
-      return target.error.code === 'server_not_found'
-        ? res.status(404).json({ error: 'MCP server not found' })
-        : res.status(400).json({ error: 'Invalid flow state' });
-    }
-
-    if (typeof storedAuthorizationUrl === 'string' && storedAuthorizationUrl.length > 0) {
-      logger.debug('[MCP OAuth] Reusing stored authorization URL', {
-        serverName,
-        userId,
-        flowId,
-      });
-      setMCPOAuthCsrfCookie(res, flowId, flowState.metadata?.state);
-      return res.redirect(storedAuthorizationUrl);
-    }
-
-    if (!serverUrl || !oauthConfig) {
-      logger.error('[MCP OAuth] Missing server URL or OAuth config in flow state');
-      return res.status(400).json({ error: 'Invalid flow state' });
-    }
-
-    const registry = getMCPServersRegistry();
-    const { allowedDomains, allowedAddresses } = await registry.resolveAllowlists({
-      userId,
-      role: req.user?.role,
-    });
-    const {
-      authorizationUrl,
-      flowId: oauthFlowId,
-      flowMetadata,
-    } = await MCPOAuthHandler.initiateOAuthFlow(
+router.get(
+  '/:serverName/oauth/callback',
+  createMCPOAuthCallbackHandler({
+    getFlowManager,
+    oauth: MCPOAuthHandler,
+    claimCallback: claimMCPOAuthCallback,
+    completeAuthorization: async ({
       serverName,
-      serverUrl,
-      userId,
-      target.value.oauthHeaders,
-      oauthConfig,
-      allowedDomains,
-      undefined,
-      allowedAddresses,
-      getTenantId(),
-    );
-
-    logger.debug('[MCP OAuth] OAuth flow initiated', { oauthFlowId });
-
-    const metadataWithUrl = {
-      ...flowMetadata,
-      authorizationUrl,
-      tenantId: getTenantId(),
-      serverGeneration: getMCPServerGeneration(target.value.config),
-    };
-    if (
-      !(await MCPOAuthHandler.initializeAttempt(
-        oauthFlowId,
-        metadataWithUrl,
-        flowState,
-        flowManager,
-      ))
-    ) {
-      return res.status(409).json({ error: 'OAuth flow changed' });
-    }
-    setMCPOAuthCsrfCookie(res, oauthFlowId, flowMetadata.state);
-    res.redirect(authorizationUrl);
-  } catch (error) {
-    logger.error('[MCP OAuth] Failed to initiate OAuth', getSafeErrorMetadata(error));
-    res.status(500).json({ error: 'Failed to initiate OAuth' });
-  }
-});
-
-/**
- * OAuth callback handler
- * This handles the OAuth callback after the user has authorized the application
- */
-router.get('/:serverName/oauth/callback', async (req, res) => {
-  const basePath = getBasePath();
-  try {
-    const { serverName } = req.params;
-    const { code, state, error: oauthError } = req.query;
-
-    logger.debug('[MCP OAuth] Callback received', {
-      serverName,
-      code: code ? 'present' : 'missing',
-      hasState: !!state,
-      hasError: !!oauthError,
-    });
-
-    if (!oauthError && (typeof code !== 'string' || !code)) {
-      return res.redirect(`${basePath}/oauth/error?error=missing_code`);
-    }
-    if (oauthError) {
-      logger.error('[MCP OAuth] OAuth error received');
-    }
-    const providerErrorUrl = oauthError
-      ? `${basePath}/oauth/error?error=${encodeURIComponent(String(oauthError))}`
-      : null;
-    if (typeof state !== 'string' || !state) {
-      return res.redirect(providerErrorUrl ?? `${basePath}/oauth/error?error=missing_state`);
-    }
-
-    const flowsCache = getLogStores(CacheKeys.FLOWS);
-    const flowManager = getFlowStateManager(flowsCache);
-    const callback = await claimMCPOAuthCallback(
-      req,
-      serverName,
-      state,
+      flowId,
+      flowState,
       flowManager,
-      MCPOAuthHandler,
-    );
-    const redirectUrl = `${basePath}/oauth/success?serverName=${encodeURIComponent(serverName)}`;
-    if (providerErrorUrl) {
-      if (callback.status === 'claimed') {
-        await flowManager.failFlowIfCurrent(
-          callback.flowId,
-          'mcp_oauth',
-          callback.attempt.createdAt,
-          state,
-          String(oauthError),
-        );
-      }
-      return res.redirect(providerErrorUrl);
-    }
-    if (callback.status !== 'claimed') {
-      return res.redirect(
-        callback.status === 'completed'
-          ? redirectUrl
-          : `${basePath}/oauth/error?error=${callback.status}`,
-      );
-    }
-    const { flowId, metadata: flowState, attempt } = callback;
-
-    /**
-     * Restore tenant context for the callback body. The callback is a cross-origin
-     * redirect from the OAuth provider, so SameSite=Strict cookies (including the
-     * JWT) are not sent. The tenantId was stored in the flow metadata at initiation
-     * time when the user was authenticated.
-     */
-    const runWithTenant = async (fn) => {
-      const flowTenantId = flowState.tenantId;
-      if (flowTenantId && !getTenantId()) {
-        return tenantStorage.run({ tenantId: flowTenantId }, fn);
-      }
-      return fn();
-    };
-
-    await runWithTenant(async () => {
+      completeOAuthFlow,
+    }) => {
       const resolveTarget = () =>
         resolveMCPOAuthTarget(
           { serverName, flow: flowState, principal: { userId: flowState.userId } },
@@ -410,10 +215,7 @@ router.get('/:serverName/oauth/callback', async (req, res) => {
           },
         });
       };
-      const tokens = await MCPOAuthHandler.completeOAuthFlow(
-        flowId,
-        code,
-        flowManager,
+      const tokens = await completeOAuthFlow(
         oauthHeaders,
         async (exchangedTokens, completePersistedFlow) => {
           if (!flowState?.userId) {
@@ -490,7 +292,6 @@ router.get('/:serverName/oauth/callback', async (req, res) => {
           return storedTokens;
         },
         rollbackStoredTokens,
-        attempt,
       );
       logger.info('[MCP OAuth] OAuth flow completed, tokens received in callback route');
 
@@ -628,24 +429,9 @@ router.get('/:serverName/oauth/callback', async (req, res) => {
           );
         }
       }
-    }).catch(async (error) => {
-      await flowManager.failFlowIfCurrent(
-        flowId,
-        'mcp_oauth',
-        attempt.createdAt,
-        state,
-        'OAuth callback failed',
-      );
-      throw error;
-    });
-
-    /** Redirect to success page with flowId and serverName */
-    res.redirect(redirectUrl);
-  } catch (error) {
-    logger.error('[MCP OAuth] OAuth callback error', getSafeErrorMetadata(error));
-    res.redirect(`${basePath}/oauth/error?error=callback_failed`);
-  }
-});
+    },
+  }),
+);
 
 /**
  * Get OAuth tokens for a completed flow
@@ -688,26 +474,12 @@ router.get('/oauth/tokens/:flowId', requireJwtAuth, async (req, res) => {
  * (e.g. during chat via SSE). The frontend should call this before opening the OAuth URL
  * so the callback can verify the browser matches the flow initiator.
  */
-router.post('/:serverName/oauth/bind', requireJwtAuth, setOAuthSession, async (req, res) => {
-  try {
-    const { serverName } = req.params;
-    const user = req.user;
-
-    if (!user?.id) {
-      return res.status(401).json({ error: 'User not authenticated' });
-    }
-
-    const flowId = getOAuthFlowId(user.id, serverName);
-    const flowManager = getFlowStateManager(getLogStores(CacheKeys.FLOWS));
-    const flow = await flowManager.getFlowState(flowId, 'mcp_oauth');
-    setMCPOAuthCsrfCookie(res, flowId, flow?.metadata?.state);
-
-    res.json({ success: true });
-  } catch (error) {
-    logger.error('[MCP OAuth] Failed to set CSRF binding cookie', getSafeErrorMetadata(error));
-    res.status(500).json({ error: 'Failed to bind OAuth flow' });
-  }
-});
+router.post(
+  '/:serverName/oauth/bind',
+  requireJwtAuth,
+  setOAuthSession,
+  createMCPOAuthBindHandler({ getOAuthFlowId, getFlowManager }),
+);
 
 /**
  * Check OAuth flow status

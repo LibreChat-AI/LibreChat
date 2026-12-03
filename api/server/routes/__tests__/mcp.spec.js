@@ -144,9 +144,6 @@ jest.mock('@librechat/api', () => {
       getTokens: jest.fn(),
       deleteUserTokens: jest.fn(),
     },
-    getMCPServerGeneration: jest.fn((config) =>
-      config.dbId ? `db:${config.dbId}` : `config:${JSON.stringify(config)}`,
-    ),
     MCPConnection: {
       clearCooldown: jest.fn(),
     },
@@ -644,11 +641,12 @@ describe('MCP Routes', () => {
       expect(MCPOAuthHandler.storeStateMapping).not.toHaveBeenCalled();
     });
 
-    it('should initiate OAuth flow when stored authorization URL is missing', async () => {
-      const nonce = 'sentinel-authorization-nonce';
-      const authorizationUrl = `https://oauth.example.com/auth?state=${nonce}&code_challenge=sentinel-pkce-challenge`;
-      const mockFlowManager = {
-        getFlowState: jest.fn().mockResolvedValue({
+    it.each([true, false])(
+      'redirects only if the new attempt was published (published: %s)',
+      async (published) => {
+        const nonce = 'sentinel-authorization-nonce';
+        const authorizationUrl = `https://oauth.example.com/auth?state=${nonce}&code_challenge=sentinel-pkce-challenge`;
+        const observed = {
           status: 'PENDING',
           createdAt: Date.now(),
           metadata: {
@@ -656,61 +654,85 @@ describe('MCP Routes', () => {
             state: 'old-state-value',
             oauth: { clientId: 'test-client-id' },
           },
-        }),
-      };
+        };
+        const mockFlowManager = {
+          getFlowState: jest.fn().mockResolvedValue(observed),
+          initFlow: jest.fn().mockResolvedValue(),
+        };
 
-      getLogStores.mockReturnValue({});
-      require('~/config').getFlowStateManager.mockReturnValue(mockFlowManager);
+        getLogStores.mockReturnValue({});
+        require('~/config').getFlowStateManager.mockReturnValue(mockFlowManager);
 
-      MCPOAuthHandler.initiateOAuthFlow.mockResolvedValue({
-        authorizationUrl,
-        flowId: 'test-user-id:test-server',
-        flowMetadata: { state: nonce },
-      });
-      MCPOAuthHandler.storeStateMapping.mockResolvedValue();
-      mockFlowManager.initFlow = jest.fn().mockResolvedValue();
-
-      const response = await request(app).get('/api/mcp/test-server/oauth/initiate').query({
-        userId: 'test-user-id',
-        flowId: 'test-user-id:test-server',
-      });
-
-      expect(response.status).toBe(302);
-      expect(response.headers.location).toBe(authorizationUrl);
-      expect(MCPOAuthHandler.initiateOAuthFlow).toHaveBeenCalledWith(
-        'test-server',
-        serverUrl,
-        'test-user-id',
-        {},
-        { clientId: 'test-client-id' },
-        null,
-        undefined,
-        null,
-        undefined,
-      );
-      expect(MCPOAuthHandler.deleteStateMapping).toHaveBeenCalledWith(
-        'old-state-value',
-        mockFlowManager,
-      );
-      expect(mockFlowManager.initFlow).toHaveBeenCalledWith(
-        'test-user-id:test-server',
-        'mcp_oauth',
-        expect.objectContaining({
-          state: nonce,
+        MCPOAuthHandler.initiateOAuthFlow.mockResolvedValue({
           authorizationUrl,
-          serverGeneration: `config:${JSON.stringify({ url: serverUrl })}`,
-        }),
-      );
-      expect(MCPOAuthHandler.storeStateMapping).toHaveBeenCalledWith(
-        nonce,
-        'test-user-id:test-server',
-        mockFlowManager,
-      );
-      const { logger } = require('@librechat/data-schemas');
-      const diagnostics = inspect(logger.debug.mock.calls, { depth: null });
-      expect(diagnostics).not.toContain(nonce);
-      expect(diagnostics).not.toContain('sentinel-pkce-challenge');
-    });
+          flowId: 'test-user-id:test-server',
+          flowMetadata: { state: nonce },
+        });
+        MCPOAuthHandler.storeStateMapping.mockResolvedValue();
+        if (!published) {
+          MCPOAuthHandler.initializeAttempt.mockResolvedValueOnce(false);
+        }
+
+        const response = await request(app).get('/api/mcp/test-server/oauth/initiate').query({
+          userId: 'test-user-id',
+          flowId: 'test-user-id:test-server',
+        });
+
+        expect(MCPOAuthHandler.initializeAttempt).toHaveBeenCalledWith(
+          'test-user-id:test-server',
+          expect.objectContaining({ state: nonce, authorizationUrl }),
+          observed,
+          mockFlowManager,
+        );
+        if (!published) {
+          expect(response.status).toBe(409);
+          expect(response.body).toEqual({ error: 'OAuth flow changed' });
+          expect(response.headers.location).toBeUndefined();
+          expect(response.headers['set-cookie'] ?? []).not.toEqual(
+            expect.arrayContaining([expect.stringMatching(/^oauth_csrf=/)]),
+          );
+          return;
+        }
+
+        expect(response.status).toBe(302);
+        expect(response.headers.location).toBe(authorizationUrl);
+        expect(MCPOAuthHandler.initiateOAuthFlow).toHaveBeenCalledWith(
+          'test-server',
+          serverUrl,
+          'test-user-id',
+          {},
+          { clientId: 'test-client-id' },
+          null,
+          undefined,
+          null,
+          undefined,
+        );
+        expect(MCPOAuthHandler.deleteStateMapping).toHaveBeenCalledWith(
+          'old-state-value',
+          mockFlowManager,
+        );
+        expect(mockFlowManager.initFlow).toHaveBeenCalledWith(
+          'test-user-id:test-server',
+          'mcp_oauth',
+          expect.objectContaining({
+            state: nonce,
+            authorizationUrl,
+            serverGeneration: jest
+              .requireActual('@librechat/api')
+              .getMCPServerGeneration({ url: serverUrl }),
+          }),
+        );
+        expect(MCPOAuthHandler.storeStateMapping).toHaveBeenCalledWith(
+          nonce,
+          'test-user-id:test-server',
+          mockFlowManager,
+        );
+        const { logger } = require('@librechat/data-schemas');
+        const diagnostics = inspect(logger.debug.mock.calls, { depth: null });
+        expect(diagnostics).not.toContain(nonce);
+        expect(diagnostics).not.toContain('sentinel-pkce-challenge');
+      },
+    );
 
     describe('when the server is no longer one the user can use', () => {
       const pendingFlow = (metadata) => ({
@@ -2346,6 +2368,50 @@ describe('MCP Routes', () => {
           expect.objectContaining({ state: flowId }),
         );
       });
+    });
+
+    it('settles only the claimed attempt when completion unexpectedly fails', async () => {
+      const flowId = 'test-user-id:test-server';
+      const state = 'attempt-state';
+      const createdAt = Date.now();
+      const flowManager = {
+        getFlowState: jest.fn().mockResolvedValue({ createdAt, metadata: { state } }),
+        claimCallback: jest.fn().mockResolvedValue('claimed'),
+        failFlowIfCurrent: jest.fn().mockResolvedValue('updated'),
+      };
+      require('~/config').getFlowStateManager.mockReturnValue(flowManager);
+      MCPOAuthHandler.resolveStateToFlowId.mockResolvedValueOnce(flowId);
+      MCPOAuthHandler.getFlowState.mockResolvedValueOnce({ serverUrl: 'https://mcp.example.com' });
+      mockRegistryInstance.getServerConfig.mockResolvedValueOnce({
+        url: 'https://mcp.example.com',
+      });
+      MCPOAuthHandler.completeOAuthFlow.mockRejectedValueOnce(new Error('Completion failed'));
+
+      const csrfToken = generateTestCsrfToken(JSON.stringify([flowId, state]));
+      await request(app)
+        .get('/api/mcp/test-server/oauth/callback')
+        .set('Cookie', [`oauth_csrf=${csrfToken}`])
+        .query({ code: 'test-auth-code', state })
+        .expect(302)
+        .expect('Location', `${getBasePath()}/oauth/error?error=callback_failed`);
+
+      expect(MCPOAuthHandler.completeOAuthFlow).toHaveBeenCalledWith(
+        flowId,
+        'test-auth-code',
+        flowManager,
+        {},
+        expect.any(Function),
+        expect.any(Function),
+        { createdAt, state },
+      );
+      expect(flowManager.failFlowIfCurrent).toHaveBeenCalledTimes(1);
+      expect(flowManager.failFlowIfCurrent).toHaveBeenCalledWith(
+        flowId,
+        'mcp_oauth',
+        createdAt,
+        state,
+        'OAuth callback failed',
+      );
     });
 
     it('should redirect to error page when callback processing fails', async () => {
