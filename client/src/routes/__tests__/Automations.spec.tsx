@@ -1,16 +1,17 @@
+import { RecoilRoot } from 'recoil';
 import { createStore, Provider as JotaiProvider } from 'jotai';
 import { render, screen, waitFor } from '@testing-library/react';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
+import type { TStartupConfig } from 'librechat-data-provider';
 import { eventConnectionsDialogAtom } from '~/components/Events/state';
+import { startupConfigKey } from '~/data-provider/Endpoints/queries';
 import { settingsOpenAtom } from '~/components/Nav/Settings';
 import Automations, { EventsRedirect } from '../Automations';
-
-let mockClustered = false;
+import store from '~/store';
 
 jest.mock('~/data-provider', () => ({
-  useGetStartupConfig: () => ({
-    data: { automationsUnavailable: mockClustered ? 'clustered' : undefined },
-  }),
+  useGetStartupConfig: jest.requireActual('~/data-provider/Endpoints/queries').useGetStartupConfig,
 }));
 jest.mock('~/hooks', () => ({ useLocalize: () => (key: string) => key }));
 jest.mock('~/hooks/Nav/useDrawerViewport', () => () => false);
@@ -38,27 +39,69 @@ function LocationEcho() {
   return <div data-testid="location">{`${location.pathname}${location.search}`}</div>;
 }
 
-function renderRoute(initial: string) {
-  const store = createStore();
+type Config = Pick<TStartupConfig, 'appTitle' | 'automationsUnavailable' | 'agentEventsEnabled'>;
+
+const legacy = { appTitle: 'LibreChat' };
+const clustered: Config = { ...legacy, automationsUnavailable: 'clustered' };
+const configKey = startupConfigKey(true);
+
+function renderRoute(initial: string, { config = legacy, pending = false } = {}) {
+  const atoms = createStore();
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+    logger: { log: console.log, warn: console.warn, error: () => {} },
+  });
+  // The public config must not make the authenticated route ready.
+  client.setQueryData(startupConfigKey(false), legacy);
+  const deferred = Promise.withResolvers<Config>();
+  if (pending) {
+    void client.fetchQuery(configKey, () => deferred.promise).catch(() => {});
+  } else {
+    client.setQueryData(configKey, config);
+  }
   const result = render(
-    <JotaiProvider store={store}>
-      <MemoryRouter initialEntries={[initial]}>
-        <LocationEcho />
-        <Routes>
-          <Route path="/automations" element={<Automations />} />
-          <Route path="/events" element={<EventsRedirect />} />
-        </Routes>
-      </MemoryRouter>
-    </JotaiProvider>,
+    <QueryClientProvider client={client}>
+      <RecoilRoot
+        initializeState={({ set }) => {
+          set(store.queriesEnabled, true);
+          set(store.user, {
+            id: 'user',
+            username: 'user',
+            email: 'user@example.test',
+            name: 'User',
+            avatar: '',
+            role: 'USER',
+            provider: 'local',
+            createdAt: '',
+            updatedAt: '',
+          });
+        }}
+      >
+        <JotaiProvider store={atoms}>
+          <MemoryRouter initialEntries={[initial]}>
+            <LocationEcho />
+            <Routes>
+              <Route path="/automations" element={<Automations />} />
+              <Route path="/events" element={<EventsRedirect />} />
+            </Routes>
+          </MemoryRouter>
+        </JotaiProvider>
+      </RecoilRoot>
+    </QueryClientProvider>,
   );
-  return { ...result, store };
+  return { ...result, store: atoms, ...deferred };
+}
+
+function expectWaiting(atoms: ReturnType<typeof createStore>, search: string) {
+  expect(screen.getByTestId('location').textContent).toBe(`/automations${search}`);
+  expect(screen.queryByTestId('activity-view')).not.toBeInTheDocument();
+  expect(screen.queryByTestId('schedule-view')).not.toBeInTheDocument();
+  expect(screen.queryByTestId('event-view')).not.toBeInTheDocument();
+  expect(atoms.get(settingsOpenAtom)).toBe(false);
+  expect(atoms.get(eventConnectionsDialogAtom)).toBeNull();
 }
 
 describe('Automations route and redirects', () => {
-  beforeEach(() => {
-    mockClustered = false;
-  });
-
   it.each([
     '/automations',
     '/automations?schedule=new',
@@ -67,8 +110,7 @@ describe('Automations route and redirects', () => {
   ])(
     'shows the clustered notice without opening Activity, an editor, or Settings for %s',
     (url) => {
-      mockClustered = true;
-      const { store } = renderRoute(url);
+      const { store } = renderRoute(url, { config: clustered });
       expect(screen.getByText('com_ui_automations_unavailable_clustered')).toBeInTheDocument();
       expect(screen.queryByTestId('activity-view')).not.toBeInTheDocument();
       expect(screen.queryByTestId('schedule-view')).not.toBeInTheDocument();
@@ -76,6 +118,52 @@ describe('Automations route and redirects', () => {
       expect(store.get(settingsOpenAtom)).toBe(false);
     },
   );
+  it.each(['/events', '/automations'])(
+    'keeps the cold %s connections link inert when clustered config arrives',
+    async (path) => {
+      const { store, resolve } = renderRoute(`${path}?tab=connections`, { pending: true });
+      expectWaiting(store, '?tab=connections');
+      expect(screen.getByRole('status')).toHaveTextContent('com_ui_loading');
+
+      resolve(clustered);
+      expect(await screen.findByText('com_ui_automations_unavailable_clustered')).toBeVisible();
+      expectWaiting(store, '?tab=connections');
+    },
+  );
+
+  it('honors a cold connections link after a legacy response without the capability field', async () => {
+    const { store, resolve } = renderRoute('/events?tab=connections', { pending: true });
+    expectWaiting(store, '?tab=connections');
+
+    resolve(legacy);
+    expect(await screen.findByTestId('activity-view')).toBeInTheDocument();
+    await waitFor(() => expect(store.get(settingsOpenAtom)).toBe(true));
+    expect(store.get(eventConnectionsDialogAtom)).toMatchObject({ nonce: expect.any(Number) });
+    expect(screen.getByTestId('location').textContent).toBe('/automations');
+  });
+
+  it.each([
+    ['?schedule=sched-42', 'schedule-view', 'sched-42'],
+    ['?subscription=new&provider=github', 'event-view', 'new:github'],
+  ])('waits for supported config before opening %s', async (search, view, text) => {
+    const { store, resolve } = renderRoute(`/automations${search}`, { pending: true });
+    expectWaiting(store, search);
+
+    const supported = { ...legacy, agentEventsEnabled: true };
+    resolve(supported);
+    expect(await screen.findByTestId(view)).toHaveTextContent(text);
+    expect(screen.getByTestId('location').textContent).toBe(`/automations${search}`);
+  });
+
+  it('shows a localized error without consuming a cold connections link', async () => {
+    const { store, reject } = renderRoute('/automations?tab=connections', { pending: true });
+    expectWaiting(store, '?tab=connections');
+
+    reject(new Error('startup failed'));
+    expect(await screen.findByText('com_ui_error_connection')).toBeVisible();
+    expectWaiting(store, '?tab=connections');
+  });
+
   it('renders Activity on /automations by default', () => {
     renderRoute('/automations');
     expect(screen.getByTestId('activity-view')).toBeInTheDocument();

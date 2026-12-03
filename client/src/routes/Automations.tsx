@@ -32,21 +32,31 @@ function rewriteLegacyActivityParams(params: URLSearchParams, scopeEveryone: boo
  * (`?tab=connections` opens Settings > Account > Connected accounts).
  */
 export default function Automations() {
-  const { data: config } = useGetStartupConfig();
+  const { data: config, isSuccess, isError } = useGetStartupConfig();
   const localize = useLocalize();
   const mobile = useDrawerViewport();
-  if (config?.automationsUnavailable === 'clustered') {
-    return (
-      <main className="bg-surface-primary-alt text-text-primary flex h-full flex-col gap-4 p-4 md:p-6">
-        <header className="flex items-center gap-3">
-          {mobile && <OpenSidebar className="size-9 shrink-0" />}
-          <h1 className="text-base font-semibold">{localize('com_ui_automations')}</h1>
-        </header>
-        <Alert variant="warning">{localize('com_ui_automations_unavailable_clustered')}</Alert>
-      </main>
-    );
+  if (isSuccess && config.automationsUnavailable !== 'clustered') {
+    return <AvailableAutomations />;
   }
-  return <AvailableAutomations />;
+  return (
+    <main className="bg-surface-primary-alt text-text-primary flex h-full flex-col gap-4 p-4 md:p-6">
+      <header className="flex items-center gap-3">
+        {mobile && <OpenSidebar className="size-9 shrink-0" />}
+        <h1 className="text-base font-semibold">{localize('com_ui_automations')}</h1>
+      </header>
+      {isSuccess || isError ? (
+        <Alert variant={isSuccess ? 'warning' : 'error'}>
+          {localize(
+            isSuccess ? 'com_ui_automations_unavailable_clustered' : 'com_ui_error_connection',
+          )}
+        </Alert>
+      ) : (
+        <p role="status" className="text-text-secondary text-sm">
+          {localize('com_ui_loading')}
+        </p>
+      )}
+    </main>
+  );
 }
 
 function AvailableAutomations() {
