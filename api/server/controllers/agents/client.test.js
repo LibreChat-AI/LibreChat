@@ -31,6 +31,7 @@ const {
   getPluginHookSource,
   setPluginHookSource,
   ATTACHMENT_ONLY_TEXT,
+  buildSkillPrimeMessage,
 } = require('@librechat/api');
 const BaseClient = require('~/app/clients/BaseClient');
 const AgentClient = require('./client');
@@ -394,7 +395,8 @@ describe('AgentClient - event actor history adapter', () => {
         source: 'skill',
         messages: [
           expect.objectContaining({
-            content: 'Analyze carefully.',
+            content: buildSkillPrimeMessage({ name: 'analysis', body: 'Analyze carefully.' })
+              .content,
             additional_kwargs: expect.objectContaining({
               source: 'skill',
               skillName: 'analysis',
@@ -487,7 +489,7 @@ describe('AgentClient - event actor history adapter', () => {
 
     expect(context.checkpointMessageOverlay.messages).toEqual([
       expect.objectContaining({
-        content: 'Root instructions.',
+        content: buildSkillPrimeMessage({ name: 'root-skill', body: 'Root instructions.' }).content,
         additional_kwargs: expect.objectContaining({ skillName: 'root-skill' }),
       }),
     ]);
@@ -3152,6 +3154,61 @@ describe('AgentClient - startup telemetry', () => {
       expect.objectContaining({ compactionSemanticIndex }),
     );
     expect(processStream).toHaveBeenCalledTimes(1);
+  });
+
+  it('passes formatted skill bodies with runtime base directory to formatAgentMessages without mutating primed skills', async () => {
+    const rawBody = 'Run python scripts/office/soffice.py input.docx';
+    const skills = new Map([['docx', rawBody]]);
+    const primeInvokedSkills = jest.fn().mockResolvedValue({ skills });
+    mockFormatAgentMessages.mockReturnValueOnce({
+      messages: [],
+      indexTokenCountMap: {},
+      summary: undefined,
+      boundaryTokenAdjustment: undefined,
+    });
+    const processStream = jest.fn().mockResolvedValue();
+    mockCreateRun.mockResolvedValueOnce({
+      Graph: null,
+      processStream,
+      getCalibrationRatio: jest.fn(() => 0),
+      getInterrupt: jest.fn(() => undefined),
+    });
+    const client = new AgentClient({
+      req: {
+        user: { id: 'user-123' },
+        body: {},
+        config: { endpoints: { [EModelEndpoint.agents]: {} } },
+        _resumableStreamId: 'skill-runtime-path-conversation',
+      },
+      res: {},
+      agent: {
+        id: 'agent-primary',
+        endpoint: EModelEndpoint.openAI,
+        provider: EModelEndpoint.openAI,
+        model_parameters: { model: 'gpt-4' },
+        hide_sequential_outputs: false,
+      },
+      endpointTokenConfig: {},
+      eventHandlers: {},
+      contentParts: [],
+      collectedUsage: [],
+      artifactPromises: [],
+      primeInvokedSkills,
+    });
+    client.conversationId = 'skill-runtime-path-conversation';
+    client.responseMessageId = 'skill-runtime-path-response';
+    client.parentMessageId = 'skill-runtime-path-parent';
+    client.recordCollectedUsage = jest.fn().mockResolvedValue();
+
+    await client.chatCompletion({ payload: [] });
+
+    expect(mockFormatAgentMessages).toHaveBeenCalledTimes(1);
+    const [, , , formattedSkills] = mockFormatAgentMessages.mock.calls[0];
+    expect(formattedSkills).toBeInstanceOf(Map);
+    expect(formattedSkills.get('docx')).toBe(
+      buildSkillPrimeMessage({ name: 'docx', body: rawBody }).content,
+    );
+    expect(skills.get('docx')).toBe(rawBody);
   });
 
   it('preserves provider messages while deriving the full semantic index', () => {

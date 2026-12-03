@@ -910,10 +910,11 @@ export async function injectSkillCatalog(
  * The location describes the mount layout, not a guarantee that priming succeeded.
  */
 function formatSkillInstructions(skill: { name: string; body: string }): string {
-  if (!skill.body) {
+  const name = skill.name.trim();
+  if (!skill.body || !name) {
     return skill.body;
   }
-  const directory = `/mnt/data/${SKILL_FILE_PREFIX}${skill.name}`;
+  const directory = `/mnt/data/${SKILL_FILE_PREFIX}${name}`;
   return (
     `Skill base directory: ${directory}\n` +
     `When bundled files are available in the code environment, resolve relative paths in this skill ` +

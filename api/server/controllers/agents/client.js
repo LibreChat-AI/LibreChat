@@ -4671,6 +4671,7 @@ class AgentClient extends BaseClient {
        *  `buildMessages` drops them from each prompt copy before counting it,
        *  so the formatter's summary scan cannot take a failed round's prefix as
        *  the history boundary and every count describes what is sent. */
+      const formattedSkillBodies = formatSkillBodies(skillPrimeResult?.skills);
       let {
         messages: initialMessages,
         indexTokenCountMap,
@@ -4681,7 +4682,7 @@ class AgentClient extends BaseClient {
         payload,
         this.indexTokenCountMap,
         toolSet,
-        formatSkillBodies(skillPrimeResult?.skills),
+        formattedSkillBodies,
         formatOptions,
       );
       restoreGoogleThoughtSignatures(
@@ -4786,7 +4787,7 @@ class AgentClient extends BaseClient {
               stripUnusableSummaryParts(stripActivityLabelParts(this.memoryPayload)),
               undefined,
               toolSet,
-              formatSkillBodies(skillPrimeResult?.skills),
+              formattedSkillBodies,
               hasMessageFormatOptions ? messageFormatOptions : undefined,
             ).messages
           : memorySourceMessages;

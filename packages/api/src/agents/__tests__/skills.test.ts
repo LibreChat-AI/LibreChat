@@ -1631,6 +1631,11 @@ describe('buildSkillPrimeMessage', () => {
     expect(msg.content).toBe('');
     expect(msg.isMeta).toBe(true);
   });
+
+  it('preserves body verbatim when skill name is blank', () => {
+    const msg = buildSkillPrimeMessage({ name: '   ', body: 'Raw body' });
+    expect(msg.content).toBe('Raw body');
+  });
 });
 
 describe('resolveManualSkills', () => {
