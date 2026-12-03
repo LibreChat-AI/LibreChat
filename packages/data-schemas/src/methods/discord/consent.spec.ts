@@ -308,4 +308,88 @@ describe.each(['standalone', 'replica set'])('Discord destination consent on %s'
       );
       expect(await storage.issue(scope, worker('82'), second)).toBeNull();
     }));
+
+  it('fences out a paused confirmation helper once an expired receipt is cleared and replaced', () =>
+    scoped(async () => {
+      const scope = { ...destination(), applicationId: '11', channelId: '31', actorId: '41' };
+      const revision = randomUUID();
+      const applications = createApplicationModel(db);
+      await applications.create({
+        _id: scope.applicationId,
+        tenantId,
+        revision,
+        createdBy: userId,
+        generation: revision,
+        credentialEpoch: 1,
+        registration: {
+          revision,
+          token: randomUUID(),
+          generation: scope.registrationGeneration,
+          version: 1,
+          status: { state: 'registered' },
+          intents: {},
+          owned: {},
+        },
+      });
+      const input = ticket();
+      const pending = await storage.issue(scope, worker('91'), input);
+      if (!pending) throw new Error('expected pending ticket');
+      const confirmationHash = hash(randomUUID());
+      const accepted = await storage.accept(
+        { ...input, revision: pending.revision, userId, label: 'Name', confirmationHash },
+        async () => true,
+      );
+      if (!accepted) throw new Error('expected accepted ticket');
+      const confirmInput = {
+        referenceHash: confirmationHash,
+        revision: accepted.revision,
+        expiresAt: new Date(Date.now() + 60000),
+      };
+      const consents = createConsentModel(db);
+      let releaseFirst!: () => void;
+      let firstPaused!: () => void;
+      const paused = new Promise<void>((resolve) => {
+        firstPaused = resolve;
+      });
+      const resumeFirst = new Promise<void>((resolve) => {
+        releaseFirst = resolve;
+      });
+      // Pause worker A's activation right after it read a valid server clock.
+      const spy = jest.spyOn(consents, 'updateOne').mockImplementationOnce((...args) => {
+        spy.mockRestore();
+        return consents.updateOne(...args).pre(async () => {
+          firstPaused();
+          await resumeFirst;
+        });
+      });
+      const firstAttempt = storage.confirm(scope, worker('92'), confirmInput);
+      await paused;
+      // Expire worker A's receipt so worker B clears it (bumping confirmationEpoch) and elects B.
+      await applications.updateOne(
+        { _id: scope.applicationId, tenantId },
+        { $set: { 'confirmation.leaseUntil': new Date(0) } },
+      );
+      // Let worker A wake up right after worker B elects B (before B activates consent).
+      const originalUpdateOne = consents.updateOne.bind(consents);
+      const secondSpy = jest.spyOn(consents, 'updateOne').mockImplementation((...args) => {
+        const filter = args[0] as Record<string, unknown>;
+        if (filter.state === 'accepted' && 'expiresAt' in filter) {
+          secondSpy.mockRestore();
+          return originalUpdateOne(...args).pre(async () => {
+            releaseFirst();
+            await firstAttempt;
+          });
+        }
+        return originalUpdateOne(...args);
+      });
+      try {
+        const secondResult = await storage.confirm(scope, worker('93'), confirmInput);
+        expect(secondResult?.state).toBe('active');
+        expect(secondResult?.confirmedBy).toBe('93');
+        expect(await firstAttempt).toBeNull();
+      } finally {
+        releaseFirst();
+        secondSpy.mockRestore();
+      }
+    }));
 });

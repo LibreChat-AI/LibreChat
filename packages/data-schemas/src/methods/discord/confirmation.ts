@@ -13,19 +13,34 @@ export async function finishDiscordConfirmation(
   receipt: ConfirmationReceipt,
 ): Promise<void> {
   const { linkId, revision, generation, eventId, leaseUntil, expiresAt, token } = receipt;
+  const epoch = receipt.epoch ?? 0;
+  const key = {
+    tenantId: partition.tenantId,
+    applicationId: partition._id,
+    linkId,
+    revision,
+    registrationGeneration: generation,
+    state: 'accepted',
+    ...(epoch === 0
+      ? { $or: [{ confirmationEpoch: { $exists: false } }, { confirmationEpoch: 0 }] }
+      : { confirmationEpoch: epoch }),
+  };
   const now = await readServerTime(db);
   if (leaseUntil > now && expiresAt > now) {
     await createConsentModel(db).updateOne(
+      { ...key, expiresAt: { $gt: now } },
       {
-        tenantId: partition.tenantId,
-        applicationId: partition._id,
-        linkId,
-        revision,
-        registrationGeneration: generation,
-        state: 'accepted',
-        expiresAt: { $gt: now },
+        $set: { state: 'active', confirmedBy: eventId, revision: token, expiresAt },
+        $inc: { confirmationEpoch: 1 },
       },
-      { $set: { state: 'active', confirmedBy: eventId, revision: token, expiresAt } },
+      { writeConcern },
+    );
+  } else {
+    // Advance the consent epoch before releasing an expired receipt so a paused helper
+    // that read an earlier clock cannot later activate this revision with stale authority.
+    await createConsentModel(db).updateOne(
+      key,
+      { $inc: { confirmationEpoch: 1 } },
       { writeConcern },
     );
   }
