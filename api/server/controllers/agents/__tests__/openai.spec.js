@@ -2440,6 +2440,38 @@ describe('OpenAIChatCompletionController', () => {
       const [{ agents }] = api.createRun.mock.calls.at(-1);
       expect(agents[0].instructions).toBe('You are a librarian.\n\nAnswer in German.');
     });
+
+    it('appends the client system prompt after MCP context instructions', async () => {
+      const api = require('@librechat/api');
+      api.validateRequest.mockReturnValueOnce({
+        request: {
+          model: 'agent-123',
+          messages: [
+            { role: 'system', content: 'Answer in German.' },
+            { role: 'user', content: 'Hello' },
+          ],
+          stream: false,
+        },
+      });
+      api.initializeAgent.mockResolvedValueOnce({
+        id: 'agent-123',
+        model: 'gpt-4',
+        model_parameters: {},
+        toolRegistry: {},
+        edges: [],
+        instructions: 'You are a librarian.',
+      });
+      mockApplyContextToAgent.mockImplementationOnce(async ({ agent }) => {
+        agent.instructions = `${agent.instructions}\n\nMCP server instructions.`;
+      });
+
+      await OpenAIChatCompletionController(req, res);
+
+      const [{ agents }] = api.createRun.mock.calls.at(-1);
+      expect(agents[0].instructions).toBe(
+        'You are a librarian.\n\nMCP server instructions.\n\nAnswer in German.',
+      );
+    });
   });
 
   describe('recursionLimit resolution', () => {

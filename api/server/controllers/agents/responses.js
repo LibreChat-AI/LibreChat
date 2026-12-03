@@ -957,11 +957,8 @@ const executeResponse = async (envelope, { req, res }) => {
       const actuallyStreaming = isStreaming && !streamingDisabled;
 
       // Merge previous messages with new input
-      const { messages: allMessages, instructions } = mergeLeadingSystemMessages(
-        [...previousMessages, ...submitted],
-        primaryConfig.instructions,
-      );
-      primaryConfig.instructions = instructions;
+      const { messages: allMessages, instructions: mergedInstructions } =
+        mergeLeadingSystemMessages([...previousMessages, ...submitted], primaryConfig.instructions);
 
       /** The caller's function tools: declared to the model with no server-side
        *  executor, handed back when the model calls one, and reported on the
@@ -1038,6 +1035,7 @@ const executeResponse = async (envelope, { req, res }) => {
         skills: [...(manualSkillPrimes ?? []), ...(alwaysApplySkillPrimes ?? [])],
         files: modelBoundFiles,
       });
+      primaryConfig.instructions = mergedInstructions;
 
       /* Stable for the turn: the primary prime list is fixed once
        `initializeAgent` resolves and is used as the fallback when a

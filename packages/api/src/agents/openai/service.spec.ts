@@ -1539,3 +1539,58 @@ describe('mergeLeadingSystemMessages', () => {
     expect(result.messages).toEqual([{ role: 'user', content: 'Hello' }]);
   });
 });
+
+describe('createAgentChatCompletion - leading system message folding', () => {
+  it('folds leading system messages into agent instructions without mutating the initialized agent', async () => {
+    const processStream = jest.fn().mockResolvedValue(undefined);
+    const createRun = jest.fn().mockResolvedValue({ processStream });
+    const initializedAgent = {
+      id: 'agent_test',
+      provider: 'openai',
+      model: 'gpt-4o-mini',
+      tools: [],
+      attachments: [],
+      toolContextMap: {},
+      maxContextTokens: 4096,
+      instructions: 'You are a librarian.',
+    };
+    const deps: ChatCompletionDependencies = {
+      getAgent: jest.fn().mockResolvedValue({
+        id: 'agent_test',
+        provider: 'openai',
+        model: 'gpt-4o-mini',
+        tools: [],
+      }),
+      initializeAgent: jest.fn().mockResolvedValue(initializedAgent),
+      createRun,
+    };
+
+    await createAgentChatCompletion(
+      createMockReq(
+        { id: 'user_1', role: 'USER' },
+        {
+          model: 'agent_test',
+          messages: [
+            { role: 'system', content: 'Answer in German.' },
+            { role: 'user', content: 'Hello' },
+          ],
+          stream: false,
+        },
+      ),
+      createMockRes(),
+      deps,
+    );
+
+    expect(createRun).toHaveBeenCalledTimes(1);
+    const runArg = createRun.mock.calls[0][0] as {
+      agents: Array<{ instructions?: string }>;
+      messages: unknown[];
+    };
+    expect(runArg.agents[0].instructions).toBe('You are a librarian.\n\nAnswer in German.');
+    expect(runArg.messages).toEqual([{ role: 'user', content: 'Hello' }]);
+    expect(processStream.mock.calls[0][0]).toEqual({
+      messages: [{ role: 'user', content: 'Hello' }],
+    });
+    expect(initializedAgent.instructions).toBe('You are a librarian.');
+  });
+});

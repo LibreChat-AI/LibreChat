@@ -887,11 +887,8 @@ const executeOpenAIChatCompletion = async (envelope, { req, res }) => {
 
       const summarizationConfig = appConfig?.summarization;
 
-      const { messages: openaiMessages, instructions } = mergeLeadingSystemMessages(
-        convertMessages(request.messages),
-        primaryConfig.instructions,
-      );
-      primaryConfig.instructions = instructions;
+      const convertedMessages = convertMessages(request.messages);
+      const { messages: openaiMessages } = mergeLeadingSystemMessages(convertedMessages);
 
       const toolSet = buildRunToolSet(
         primaryConfig,
@@ -1086,6 +1083,10 @@ const executeOpenAIChatCompletion = async (envelope, { req, res }) => {
           });
         }),
       );
+      primaryConfig.instructions = mergeLeadingSystemMessages(
+        convertedMessages,
+        primaryConfig.instructions,
+      ).instructions;
       const initialSessions = buildInitialToolSessions({ agents: runAgents });
 
       const run = await createRun({

@@ -1543,6 +1543,39 @@ describe('createResponse controller', () => {
     expect(agents[0].instructions).toBe('You are a librarian.\n\nAnswer in German.');
   });
 
+  it('keeps client system prompt out of agent instructions during model-bound content inspection', async () => {
+    const api = require('@librechat/api');
+    const seenAgentInstructions = [];
+    api.convertInputToMessages.mockReturnValueOnce([
+      { role: 'system', content: 'Client prompt text.' },
+      { role: 'user', content: 'Hello' },
+    ]);
+    api.initializeAgent.mockResolvedValueOnce({
+      id: 'agent-123',
+      model: 'claude-3',
+      model_parameters: {},
+      toolRegistry: {},
+      edges: [],
+      agentContextAttachments: [],
+      instructions: 'You are a librarian.',
+    });
+    api.assertModelBoundContent.mockImplementation(({ agents }) => {
+      if (Array.isArray(agents) && agents[0]) {
+        seenAgentInstructions.push(agents[0].instructions);
+      }
+    });
+
+    try {
+      await createResponse(req, res);
+    } finally {
+      api.assertModelBoundContent.mockReset();
+    }
+
+    expect(seenAgentInstructions).toEqual(['You are a librarian.', 'You are a librarian.']);
+    const [{ agents }] = api.createRun.mock.calls.at(-1);
+    expect(agents[0].instructions).toBe('You are a librarian.\n\nClient prompt text.');
+  });
+
   describe('execution envelope', () => {
     it('creates the portable run input before agent initialization', async () => {
       req.user = {

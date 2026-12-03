@@ -438,10 +438,18 @@ function inspectSubmittedRequest(
   return false;
 }
 
+export interface ConvertedChatMessage {
+  role: ChatMessage['role'];
+  content: string | unknown[];
+  name?: string;
+  tool_calls?: unknown[];
+  tool_call_id?: string;
+}
+
 /**
  * Convert OpenAI messages to LibreChat format
  */
-export function convertMessages(messages: ChatMessage[]): unknown[] {
+export function convertMessages(messages: ChatMessage[]): ConvertedChatMessage[] {
   return messages.map((msg) => {
     let content: string | unknown[];
     if (typeof msg.content === 'string') {
@@ -512,10 +520,10 @@ function getSystemMessageText(content: unknown): string | null {
  * start, such as Qwen's, reject that request. A leading system message with non-text
  * content stops the merge and stays in place.
  */
-export function mergeLeadingSystemMessages<T extends { role: string; content?: unknown }>(
-  messages: T[],
-  instructions?: string | null,
-): { messages: T[]; instructions?: string | null } {
+export function mergeLeadingSystemMessages<
+  T extends { role: string; content?: unknown },
+  I extends string | null | undefined = string | undefined,
+>(messages: T[], instructions?: I): { messages: T[]; instructions: string | I } {
   const texts: string[] = [];
   for (const message of messages) {
     if (message.role !== 'system') {
@@ -528,7 +536,7 @@ export function mergeLeadingSystemMessages<T extends { role: string; content?: u
     texts.push(text);
   }
   if (texts.length === 0) {
-    return { messages, instructions };
+    return { messages, instructions: instructions as I };
   }
   const merged = [instructions ?? '', ...texts]
     .map((text) => text.trim())
@@ -536,7 +544,7 @@ export function mergeLeadingSystemMessages<T extends { role: string; content?: u
     .join('\n\n');
   return {
     messages: messages.slice(texts.length),
-    instructions: merged !== '' ? merged : instructions,
+    instructions: merged !== '' ? merged : (instructions as I),
   };
 }
 
@@ -979,8 +987,15 @@ export async function createAgentChatCompletion(
 
     const target = tracker ?? aggregator!;
 
-    // Convert messages to internal format
-    const messages = convertMessages(request.messages);
+    // Convert messages to internal format and fold leading system prompts into agent instructions
+    const { messages, instructions } = mergeLeadingSystemMessages(
+      convertMessages(request.messages),
+      initializedAgent.instructions,
+    );
+    const runAgent =
+      instructions === initializedAgent.instructions
+        ? initializedAgent
+        : { ...initializedAgent, instructions };
 
     // Create and run the agent
     if (deps.createRun) {
@@ -1003,7 +1018,7 @@ export async function createAgentChatCompletion(
           onTraversalFailure: deps.onTraversalFailure,
           resolvedFiles: modelBoundFiles,
         }),
-        agents: [initializedAgent],
+        agents: [runAgent],
         messages,
         runId: requestId,
         signal: abortController.signal,
