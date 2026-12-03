@@ -304,15 +304,7 @@ export function createDiscordConsentStorage(db: typeof import('mongoose')) {
       if (row.state !== 'accepted' || row.revision !== z.uuid().parse(input.revision)) return null;
       const applications = createApplicationModel(db);
       const partition = { ...scope(), _id: current.applicationId };
-      const receipt = {
-        token: randomUUID(),
-        linkId: row.linkId,
-        generation: current.registrationGeneration,
-        revision: row.revision,
-        eventId: worker.eventId,
-        leaseUntil: worker.leaseUntil,
-        expiresAt: z.date().parse(input.expiresAt),
-      };
+      const confirmExpiresAt = z.date().parse(input.expiresAt);
       const filter = {
         ...partition,
         registrationChange: { $exists: false },
@@ -330,9 +322,20 @@ export function createDiscordConsentStorage(db: typeof import('mongoose')) {
           ],
         },
       };
+      let epoch = row.confirmationEpoch ?? 0;
       for (;;) {
         const loopNow = await readServerTime(db);
         if (!(worker.leaseUntil > loopNow)) return null;
+        const receipt = {
+          token: randomUUID(),
+          linkId: row.linkId,
+          generation: current.registrationGeneration,
+          revision: row.revision,
+          epoch,
+          eventId: worker.eventId,
+          leaseUntil: worker.leaseUntil,
+          expiresAt: confirmExpiresAt,
+        };
         const admitted = await applications.updateOne(
           { ...filter, confirmation: { $exists: false } },
           { $set: { confirmation: receipt } },
@@ -350,6 +353,13 @@ export function createDiscordConsentStorage(db: typeof import('mongoose')) {
         if (!previous) return null;
         if (previous.confirmation)
           await finishDiscordConfirmation(db, partition, previous.confirmation);
+        const refreshed = await model
+          .findOne({ ...current, linkId: row.linkId, revision: row.revision, state: 'accepted' })
+          .select('confirmationEpoch')
+          .read('primary')
+          .lean();
+        if (!refreshed) break;
+        epoch = refreshed.confirmationEpoch ?? 0;
       }
       const [confirmed, finalNow] = await Promise.all([
         model
