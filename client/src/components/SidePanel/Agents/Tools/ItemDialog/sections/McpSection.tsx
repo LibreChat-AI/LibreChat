@@ -47,6 +47,21 @@ interface StatusDisplay {
   dotClass: string;
 }
 
+const toolNameCollator = new Intl.Collator(undefined, {
+  numeric: true,
+  sensitivity: 'base',
+});
+
+function compareCodeUnits(a: string, b: string): number {
+  if (a < b) {
+    return -1;
+  }
+  if (a > b) {
+    return 1;
+  }
+  return 0;
+}
+
 function getStatusDisplay(
   serverStatus: MCPServerStatus | undefined,
   isInitializing: boolean,
@@ -129,11 +144,10 @@ export default function McpSection({ item }: Props) {
    * arbitrary order the server's `tools/list` returned them in. */
   const tools = useMemo(
     () =>
-      [...(liveServer.tools ?? [])].sort((a, b) =>
-        a.metadata.name.localeCompare(b.metadata.name, undefined, {
-          numeric: true,
-          sensitivity: 'base',
-        }),
+      [...(liveServer.tools ?? [])].sort(
+        (a, b) =>
+          toolNameCollator.compare(a.metadata?.name ?? '', b.metadata?.name ?? '') ||
+          compareCodeUnits(a.tool_id, b.tool_id),
       ),
     [liveServer.tools],
   );
