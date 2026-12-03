@@ -608,6 +608,8 @@ export interface Provider<S = unknown> {
    * never asked of it; see `groupOf`. A later `custom` grouping derives its key here as well.
    */
   group?(occurrence: Occurrence, by: SubscriptionGroupBy): Group | null;
+  /** Fixed model-facing description of a reply destination, absent for an invalid target. */
+  replyDestination?(target: ReplyTarget): string | undefined;
   /**
    * How the provider's installs are named. Absent for a provider with none, whose connection
    * is found by the delivery's address.

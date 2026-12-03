@@ -103,6 +103,8 @@ export interface AppConfig {
   fileTrashBatchSize?: TCustomConfig['fileTrashBatchSize'];
   /** Maximum rows an explicitly limited GET /files request may return */
   fileListLimit?: TCustomConfig['fileListLimit'];
+  /** Maximum query length accepted by GET /files and GET /files/trash `search` parameters */
+  fileSearchMaxLength?: TCustomConfig['fileSearchMaxLength'];
   /** CloudFront CDN configuration */
   cloudfront?: CloudFrontConfig;
   /** Chat Projects limits resolved from the deployment configuration */

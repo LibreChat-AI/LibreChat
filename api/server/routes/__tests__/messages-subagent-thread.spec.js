@@ -9,6 +9,7 @@ jest.mock('@librechat/agents', () => ({
 }));
 
 jest.mock('@librechat/api', () => ({
+  ...jest.requireActual('../__test-utils__/playground'),
   handleArtifactEdit: jest.requireActual('../../../../packages/api/src/artifacts/edit')
     .handleArtifactEdit,
   prepareToolCallPreviews: jest.fn(() => (messages) => Promise.resolve(messages)),

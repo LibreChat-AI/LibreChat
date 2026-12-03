@@ -45,8 +45,12 @@ export default function GenericGrantAccessDialog({
   onGrantAccess,
   disabled = false,
   buttonClassName,
+  compact = false,
   canSharePublic: sharePublic,
   children,
+  open,
+  onOpenChange,
+  triggerRef,
 }: {
   resourceDbId?: string | null;
   resourceId?: string | null;
@@ -55,18 +59,27 @@ export default function GenericGrantAccessDialog({
   onGrantAccess?: (shares: TPrincipal[], isPublic: boolean, publicRole?: AccessRoleIds) => void;
   disabled?: boolean;
   buttonClassName?: string;
+  /** Draws the trigger as one of a bar's quiet icon actions, keeping its count. */
+  compact?: boolean;
   /**
    * Lets the caller share with everyone where no role permission says so: a resource whose
    * sharing is held by a system capability (an event connection, by `manage:events`).
    */
   canSharePublic?: boolean;
   children?: React.ReactNode;
+  /** Opens the dialog from elsewhere, such as a menu item, instead of its own trigger. */
+  open?: boolean;
+  onOpenChange?: (open: boolean) => void;
+  /** Where focus returns when a controlled dialog closes. */
+  triggerRef?: React.RefObject<HTMLElement | null>;
 }) {
   const localize = useLocalize();
   const { user } = useAuthContext();
   const { showToast } = useToastContext();
   const [isCopying, setIsCopying] = useState(false);
-  const [isModalOpen, setIsModalOpen] = useState(false);
+  const [uncontrolledOpen, setUncontrolledOpen] = useState(false);
+  const controlled = open !== undefined;
+  const isModalOpen = controlled ? open : uncontrolledOpen;
   const [menuContainer, setMenuContainer] = useState<HTMLElement | null>(null);
   const peopleSectionId = React.useId();
   const ownerErrorId = React.useId();
@@ -245,11 +258,15 @@ export default function GenericGrantAccessDialog({
     setHasChanges(false);
   };
 
-  const handleModalOpenChange = (open: boolean) => {
-    if (!open) {
+  const handleModalOpenChange = (next: boolean) => {
+    if (!next) {
       resetDraft();
     }
-    setIsModalOpen(open);
+    if (controlled) {
+      onOpenChange?.(next);
+      return;
+    }
+    setUncontrolledOpen(next);
   };
 
   // Validation and calculated values
@@ -295,9 +312,22 @@ export default function GenericGrantAccessDialog({
     );
   }
 
-  const TriggerComponent = children ? (
-    children
-  ) : (
+  const compactTrigger = (
+    <Button
+      size="sm"
+      variant="ghost"
+      aria-label={localize('com_ui_share_var', {
+        0: config?.getShareMessage(resourceName),
+      })}
+      type="button"
+      disabled={disabled}
+    >
+      <Share2Icon className="size-4" aria-hidden="true" />
+      {totalCurrentShares > 0 && <span className="tabular-nums">{totalCurrentShares}</span>}
+    </Button>
+  );
+
+  const defaultTrigger = (
     <Button
       size="sm"
       variant="outline"
@@ -320,10 +350,16 @@ export default function GenericGrantAccessDialog({
       </div>
     </Button>
   );
+  let TriggerComponent: React.ReactNode = defaultTrigger;
+  if (children) {
+    TriggerComponent = children;
+  } else if (compact) {
+    TriggerComponent = compactTrigger;
+  }
 
   const dialog = (
-    <OGDialog open={isModalOpen} onOpenChange={handleModalOpenChange} modal>
-      <OGDialogTrigger asChild>{TriggerComponent}</OGDialogTrigger>
+    <OGDialog open={isModalOpen} onOpenChange={handleModalOpenChange} triggerRef={triggerRef} modal>
+      {!controlled && <OGDialogTrigger asChild>{TriggerComponent}</OGDialogTrigger>}
       <OGDialogContent
         ref={setMenuContainer}
         className="flex max-h-[90dvh] w-11/12 max-w-5xl flex-col gap-0 overflow-visible p-0"
@@ -390,7 +426,7 @@ export default function GenericGrantAccessDialog({
                     )}
 
                     {allShares.length === 0 ? (
-                      <div className="border-border-medium rounded-xl border border-dashed px-5 py-8 text-center">
+                      <div className="border-border-light rounded-xl border border-dashed px-5 py-8 text-center">
                         <div className="bg-surface-tertiary text-text-secondary mx-auto flex size-10 items-center justify-center rounded-full">
                           <Users className="size-5" aria-hidden="true" />
                         </div>
@@ -416,7 +452,7 @@ export default function GenericGrantAccessDialog({
               </div>
 
               {canSharePublic && (
-                <div className="border-border-light mt-4 border-t pt-4">
+                <div className="mt-4">
                   <PublicSharingToggle
                     isPublic={isPublic}
                     publicRole={publicRole}

@@ -1,11 +1,11 @@
 import { EModelEndpoint } from 'librechat-data-provider';
+import { resolvePayloadPromptPrefix } from '@librechat/chat';
 import type { TMessage, TUser } from 'librechat-data-provider';
 import {
   getRegenerateSubmissionMessages,
   getPreliminaryRegenerateResponseMessageId,
   getRegenerateTargetResponseMessage,
 } from '../useChatFunctions';
-import { resolvePayloadPromptPrefix } from '@librechat/chat';
 
 const userMessage = (messageId: string, parentMessageId = '00000000-0000-0000-0000-000000000000') =>
   ({

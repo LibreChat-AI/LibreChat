@@ -230,6 +230,83 @@ describe('Message Operations', () => {
     },
   );
 
+  it('preserves the published branch when deletion crosses a private insertion', async () => {
+    const scope = { user: 'owner', conversationId: uuidv4() };
+    await mongoose.models.Conversation.create({ ...scope, endpoint: EModelEndpoint.agents });
+    const rows = await Message.insertMany([
+      { ...scope, messageId: 'root', parentMessageId: Constants.NO_PARENT },
+      { ...scope, messageId: 'parent', parentMessageId: 'root' },
+      { ...scope, messageId: 'private', parentMessageId: 'parent', playgroundOrigin: true },
+      { ...scope, messageId: 'child', parentMessageId: 'private' },
+    ]);
+    const link = await mongoose.models.SharedLink.create({
+      ...scope,
+      shareId: uuidv4(),
+      targetMessageId: 'child',
+      messages: [rows[0]._id, rows[1]._id, rows[3]._id],
+      publicParents: [{ messageId: 'child', parentMessageId: 'parent' }],
+    });
+    await createMessageMethods(mongoose).deleteMessage({ ...scope, messageId: 'root' });
+    expect(await mongoose.models.SharedLink.findById(link._id)).toMatchObject({
+      messages: [rows[1]._id, rows[3]._id],
+      publicParents: [{ messageId: 'child', parentMessageId: 'parent' }],
+    });
+  });
+
+  it.each([false, true])(
+    'inherits the deleted public parent for ordinary shared children (fixed=%s)',
+    async (fixedMessageSet) => {
+      const scope = { user: 'owner', conversationId: uuidv4() };
+      await mongoose.models.Conversation.create({ ...scope, endpoint: EModelEndpoint.agents });
+      const rows = await Message.insertMany([
+        { ...scope, messageId: 'root', parentMessageId: Constants.NO_PARENT },
+        { ...scope, messageId: 'private', parentMessageId: 'root', playgroundOrigin: true },
+        { ...scope, messageId: 'middle', parentMessageId: 'private' },
+        { ...scope, messageId: 'child', parentMessageId: 'middle' },
+      ]);
+      const link = await mongoose.models.SharedLink.create({
+        ...scope,
+        shareId: uuidv4(),
+        targetMessageId: 'child',
+        fixedMessageSet,
+        messages: [rows[0]._id, rows[2]._id, rows[3]._id],
+        publicParents: [{ messageId: 'middle', parentMessageId: 'root' }],
+      });
+      await createMessageMethods(mongoose).deleteMessage({ ...scope, messageId: 'middle' });
+      expect(await mongoose.models.SharedLink.findById(link._id).lean()).toMatchObject({
+        messages: [rows[0]._id, rows[3]._id],
+        publicParents: [{ messageId: 'child', parentMessageId: 'root' }],
+      });
+    },
+  );
+
+  it('keeps deletion retryable for a published insertion that is not materialized', async () => {
+    const scope = { user: 'owner', conversationId: uuidv4() };
+    await mongoose.models.Conversation.create({
+      ...scope,
+      endpoint: EModelEndpoint.agents,
+      playgroundPublication: {
+        operation: 'published',
+        owner: 'writer',
+        until: new Date(),
+        published: true,
+      },
+      playgroundReceipt: {
+        operation: 'published',
+        action: 'insert',
+        messageId: 'manual',
+        target: 'parent',
+        requestId: 'request',
+        base: null,
+      },
+    });
+    const methods = createMessageMethods(mongoose);
+    expect(await methods.deleteMessage({ ...scope, messageId: 'manual' })).toBe(
+      'conversation_busy',
+    );
+    expect(await methods.deleteMessage({ ...scope, messageId: 'absent' })).toBeUndefined();
+  });
+
   it('expires temporary deletion journal entries with the conversation', async () => {
     const scope = { user: 'owner', conversationId: uuidv4() };
     const expiredAt = new Date(Date.now() + 86_400_000);
@@ -3813,6 +3890,19 @@ describe('Message Operations', () => {
       expect((await readStored())?.providerItems).toEqual({ call_1: providerItems });
     });
 
+    it('keeps the items of a paused save when the resumed save rebuilt its content without them', async () => {
+      await saveMessage(mockCtx, response() as never);
+      const next = { origin: 'digest', items: [{ id: 'rs_2', encrypted_content: 'opaque' }] };
+      await saveMessage(mockCtx, {
+        ...response(false),
+        content: [
+          ...response(false).content,
+          { type: 'tool_call', tool_call: { id: 'call_2', name: 'lookup', providerItems: next } },
+        ],
+      } as never);
+      expect((await readStored())?.providerItems).toEqual({ call_1: providerItems, call_2: next });
+    });
+
     it('drops the items of a user message instead of keeping them in its content', async () => {
       await saveMessage(mockCtx, { ...response(), isCreatedByUser: true } as never);
       const stored = await readStored();
@@ -3820,8 +3910,11 @@ describe('Message Operations', () => {
       expect(JSON.stringify(stored?.content)).not.toContain('providerItems');
     });
 
-    it('ignores items submitted as a message field', async () => {
-      const forged = { providerItems: { call_1: providerItems } };
+    it('ignores items submitted as a message field, or as a path into it', async () => {
+      const forged = {
+        providerItems: { call_1: providerItems },
+        'providerItems.call_2': providerItems,
+      };
       await saveMessage(mockCtx, { ...mockMessageData, ...forged } as never);
       await updateMessage('user123', { messageId: 'msg123', ...forged });
       await bulkSaveMessages([{ ...mockMessageData, messageId: 'bulk-1', ...forged }]);

@@ -460,11 +460,22 @@ export function convertMessages(messages: ChatMessage[]): unknown[] {
       content = '';
     }
 
+    const toolCalls = Array.isArray(msg.tool_calls)
+      ? msg.tool_calls.map((call) => {
+          if (call == null || typeof call !== 'object') {
+            return call;
+          }
+          const sanitized = { ...(call as unknown as Record<string, unknown>) };
+          delete sanitized.mcpServerName;
+          return sanitized;
+        })
+      : msg.tool_calls;
+
     return {
       role: msg.role,
       content,
       ...(msg.name && { name: msg.name }),
-      ...(msg.tool_calls && { tool_calls: msg.tool_calls }),
+      ...(toolCalls && { tool_calls: toolCalls }),
       ...(msg.tool_call_id && { tool_call_id: msg.tool_call_id }),
     };
   });

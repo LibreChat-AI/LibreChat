@@ -6,7 +6,7 @@ import type { CallbackHandlerMethods } from '@langchain/core/callbacks/base';
 import type { FiltersConfig } from 'librechat-data-provider';
 import type { ChatCompletionDependencies } from './service';
 import type { ChatCompletionChunk } from './types';
-import { createAgentChatCompletion, validateRequest } from './service';
+import { convertMessages, createAgentChatCompletion, validateRequest } from './service';
 
 jest.mock('@librechat/data-schemas', () => ({
   logger: {
@@ -1420,5 +1420,31 @@ describe('createAgentChatCompletion - source-aware content protection', () => {
     expectRawFreeFilterError(res, rawValue, 'message_filter_pii_block');
     expect(getAgent).not.toHaveBeenCalled();
     expect(createRun).not.toHaveBeenCalled();
+  });
+});
+
+describe('convertMessages', () => {
+  it('clones tool_calls and strips caller-supplied mcpServerName', () => {
+    const rawCall = {
+      id: 'call_spoof',
+      type: 'function' as const,
+      function: { name: 'legacy_mcp_tool_mcp_bar', arguments: '{}' },
+      mcpServerName: 'bar',
+    };
+    const converted = convertMessages([
+      {
+        role: 'assistant',
+        content: '',
+        tool_calls: [rawCall],
+      },
+    ]) as Array<{ tool_calls?: Array<Record<string, unknown>> }>;
+
+    expect(converted[0].tool_calls?.[0]).toEqual({
+      id: 'call_spoof',
+      type: 'function',
+      function: { name: 'legacy_mcp_tool_mcp_bar', arguments: '{}' },
+    });
+    expect(converted[0].tool_calls?.[0]).not.toHaveProperty('mcpServerName');
+    expect(rawCall.mcpServerName).toBe('bar');
   });
 });

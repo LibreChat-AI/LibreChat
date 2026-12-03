@@ -57,3 +57,16 @@ export function getReasoningReplayTarget(
     (agent.provider !== Providers.ANTHROPIC || callsAnthropicMessagesApi(agent.model_parameters));
   return replays ? { provider: agent.provider, model } : undefined;
 }
+
+/**
+ * History format options for signed reasoning: with `stableContext`, the Anthropic / Bedrock
+ * reasoning of earlier turns goes back as it was sent, to the model that signed it only. Empty
+ * when it is not replayed, so the options stay as without it.
+ */
+export function getReasoningReplayFormatOptions(
+  config: PromptCacheConfig | null | undefined,
+  agent: Parameters<typeof getReasoningReplayTarget>[1],
+): { replayProviderReasoning?: { provider: string; model: string } } {
+  const target = getReasoningReplayTarget(config, agent);
+  return target != null ? { replayProviderReasoning: target } : {};
+}

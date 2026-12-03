@@ -3,6 +3,7 @@ import { Label, Radio } from '@librechat/client';
 import { Controller, useWatch, useFormContext } from 'react-hook-form';
 import type { AgentForm } from '~/common';
 import InstructionsPromptFields, { fieldWrapperClass, LoadError } from './InstructionsPromptFields';
+import { useWorkspace } from '~/components/Workspace/presentation';
 import { VariableEditor } from '~/components/Variables';
 import { useLocalize } from '~/hooks';
 import { cn } from '~/utils';
@@ -63,11 +64,16 @@ export default function Instructions({
   const isPromptMode = instructionsSource === 'prompt';
   const isReady = promptStatus === 'ready';
   const [actionsContainer, setActionsContainer] = useState<HTMLDivElement | null>(null);
+  const workspace = useWorkspace();
 
   return (
-    <div className="mb-3 flex flex-col gap-2">
+    <div className={workspace ? 'flex min-h-0 flex-1 flex-col gap-2' : 'mb-3 flex flex-col gap-2'}>
       <div className="flex items-center justify-between gap-3">
-        <Label variant="section" data-testid="instructions-heading">
+        <Label
+          variant={workspace ? undefined : 'section'}
+          className={workspace ? 'text-sm font-medium' : undefined}
+          data-testid="instructions-heading"
+        >
           {localize('com_ui_instructions')}
         </Label>
         <div className="flex shrink-0 items-center gap-2">
@@ -96,7 +102,11 @@ export default function Instructions({
           render={({ field, fieldState: { error } }) => (
             <div
               data-testid="instructions-inline-panel"
-              className={cn('flex flex-col', isPromptMode && 'hidden')}
+              className={cn(
+                'flex flex-col',
+                workspace && 'min-h-0 flex-1',
+                isPromptMode && 'hidden',
+              )}
             >
               <VariableEditor
                 id="instructions"
@@ -107,7 +117,8 @@ export default function Instructions({
                 onBlur={field.onBlur}
                 inputRef={field.ref}
                 placeholder={localize('com_agents_instructions_placeholder')}
-                className="min-h-[5.5rem] resize-y"
+                className={workspace ? 'min-h-40 flex-1 resize-none' : 'min-h-[5.5rem] resize-y'}
+                containerClassName={workspace ? 'min-h-0 flex-1' : undefined}
                 labelClassName="sr-only"
                 rows={3}
                 required={!isPromptMode}

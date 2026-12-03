@@ -1096,6 +1096,20 @@ describe('signed reasoning of think parts', () => {
     expect(omitReasoningReplayFromDelta(undefined)).toBeUndefined();
   });
 
+  it('walks the parts of a reasoning delta once', () => {
+    const walks: PropertyKey[] = [];
+    const parts = new Proxy(live().slice(0, 1), {
+      get(target, key, receiver) {
+        if (key === 'some' || key === 'forEach' || key === 'map') {
+          walks.push(key);
+        }
+        return Reflect.get(target, key, receiver);
+      },
+    });
+    omitReasoningReplayFromDelta({ id: 'step_1', delta: { content: parts } });
+    expect(walks).toHaveLength(1);
+  });
+
   it('puts the stored replay back on its part while the text is the one it was stored with', () => {
     const row = {
       content: [
@@ -1158,5 +1172,22 @@ describe('withoutServerRecords', () => {
       messageId: 'plain',
       langfuseSampled: false,
     });
+  });
+
+  it('drops provider items, the field and those on tool call parts', () => {
+    const toolCall = { id: 'call_1', name: 'lookup', args: '{}' };
+    const items = { origin: 'digest', items: [{ id: 'rs_1', encrypted_content: 'opaque' }] };
+    const posted = {
+      messageId: 'posted',
+      content: [{ type: 'tool_call', tool_call: { ...toolCall, providerItems: items } }],
+      providerItems: { call_1: items },
+    };
+
+    expect(withoutServerRecords(posted)).toEqual({
+      messageId: 'posted',
+      content: [{ type: 'tool_call', tool_call: toolCall }],
+      langfuseSampled: false,
+    });
+    expect(posted.content[0].tool_call.providerItems).toBe(items);
   });
 });

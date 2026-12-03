@@ -1,4 +1,4 @@
-import { useMemo } from 'react';
+import { useMemo, useRef } from 'react';
 import { atom, useAtom } from 'jotai';
 import { useTranslation } from 'react-i18next';
 import { FileIcon, Checkbox, TooltipAnchor } from '@librechat/client';
@@ -45,9 +45,22 @@ function Filename({ file, detail }: { file: TFile; detail: string }) {
   );
 }
 
-export function useColumns(narrow: boolean): ColumnDef<TFile>[] {
+export type RowToggleHandler = (
+  rowIndex: number,
+  fileId: string,
+  nextChecked: boolean,
+  shiftKey: boolean,
+) => void;
+
+export function useColumns(
+  narrow: boolean,
+  onToggleRow?: RowToggleHandler,
+  onToggleAll?: (checked: boolean) => void,
+  hasNextPage = false,
+): ColumnDef<TFile>[] {
   const localize = useLocalize();
   const { i18n } = useTranslation();
+  const shiftKeyRef = useRef(false);
   return useMemo(() => {
     const formatter = new Intl.DateTimeFormat(i18n.language, {
       day: 'numeric',
@@ -63,21 +76,51 @@ export function useColumns(narrow: boolean): ColumnDef<TFile>[] {
         id: 'select',
         size: 44,
         enableSorting: false,
-        header: ({ table }) => (
-          <Checkbox
-            aria-label={localize('com_ui_select_all')}
-            checked={
-              table.getIsAllPageRowsSelected() ||
-              (table.getIsSomePageRowsSelected() && 'indeterminate')
-            }
-            onCheckedChange={(value) => table.toggleAllPageRowsSelected(!!value)}
-          />
-        ),
+        header: ({ table }) => {
+          const hasRows = table.getRowModel().rows.length > 0;
+          return (
+            <Checkbox
+              aria-label={
+                hasNextPage
+                  ? localize('com_files_select_all_loaded')
+                  : localize('com_ui_select_all')
+              }
+              disabled={!hasRows}
+              checked={
+                hasRows &&
+                (table.getIsAllRowsSelected() || (table.getIsSomeRowsSelected() && 'indeterminate'))
+              }
+              onCheckedChange={(value) => {
+                if (onToggleAll) {
+                  onToggleAll(!!value);
+                } else {
+                  table.toggleAllRowsSelected(!!value);
+                }
+              }}
+            />
+          );
+        },
         cell: ({ row }) => (
           <Checkbox
             aria-label={localize('com_files_select_named', { 0: row.original.filename })}
             checked={row.getIsSelected()}
-            onCheckedChange={(value) => row.toggleSelected(!!value)}
+            onClick={(event) => {
+              shiftKeyRef.current = event.shiftKey;
+            }}
+            onKeyDown={(event) => {
+              if (event.key === ' ') {
+                shiftKeyRef.current = event.shiftKey;
+              }
+            }}
+            onCheckedChange={(value) => {
+              const isShift = shiftKeyRef.current;
+              shiftKeyRef.current = false;
+              if (onToggleRow) {
+                onToggleRow(row.index, row.id, !!value, isShift);
+              } else {
+                row.toggleSelected(!!value);
+              }
+            }}
           />
         ),
       },
@@ -129,5 +172,5 @@ export function useColumns(narrow: boolean): ColumnDef<TFile>[] {
         filterFn: 'equalsString',
       },
     ];
-  }, [localize, i18n.language, narrow]);
+  }, [localize, i18n.language, narrow, onToggleRow, onToggleAll, hasNextPage]);
 }

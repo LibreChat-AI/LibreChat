@@ -39,3 +39,12 @@ export function fileLabel(group: 'source' | 'context', value?: string | null): T
     ? (labels[value] ?? 'com_ui_unknown')
     : 'com_ui_unknown';
 }
+
+/** Normalizes a raw source/context value to the canonical filter value expected by GET /api/files. */
+export function fileFilterValue(group: 'source' | 'context', value?: string | null): string {
+  const labels: Partial<Record<string, TranslationKeys>> = group === 'source' ? sources : contexts;
+  if (value && Object.hasOwn(labels, value)) {
+    return value;
+  }
+  return group === 'context' ? FileContext.unknown : 'unknown';
+}

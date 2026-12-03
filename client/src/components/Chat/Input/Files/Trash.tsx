@@ -55,7 +55,14 @@ export default function Trash() {
   const small = (visible?.length ?? 0) <= 8;
   const lastIndex = small ? (visible?.length ?? 0) - 1 : (rows[rows.length - 1]?.index ?? -1);
   const count = visible?.length ?? 0;
+  const total = query.data?.pages[0]?.total;
   const { hasNextPage, isFetching, isError, fetchNextPage } = query;
+  let setSize = count;
+  if (total != null) {
+    setSize = Math.max(total, count);
+  } else if (hasNextPage) {
+    setSize = -1;
+  }
   useEffect(() => {
     if (hasNextPage && !isFetching && !isError && (count === 0 || lastIndex >= count - 4)) {
       void fetchNextPage({ cancelRefetch: false });
@@ -124,6 +131,8 @@ export default function Trash() {
             <li
               key={file.file_id}
               data-index={row.index}
+              aria-posinset={row.index + 1}
+              aria-setsize={setSize}
               ref={virtualizer.measureElement}
               className="flex items-center gap-3 px-4 py-2"
             >

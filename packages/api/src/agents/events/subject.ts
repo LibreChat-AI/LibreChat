@@ -32,12 +32,12 @@ import type { CheckAccessParams } from '~/middleware/access';
 import type { AgentAccess } from '~/schedules/access';
 import type { RunSettings } from './settings';
 import type { ReplyDeps } from './reply';
+import { replyInstructions, deliverReply, replies, replyTarget } from './reply';
 import { createRunGrantExecution } from '~/agents/authority/execution';
 import { createRunGrantService } from '~/agents/authority/service';
 import { RunGrantPolicyError } from '~/agents/authority/policy';
 import { createPreflight } from '~/agents/authority/preflight';
 import { createRunGrantOffer } from '~/agents/authority/offer';
-import { deliverReply, replies, replyTarget } from './reply';
 import { createReadyCache } from '~/agents/authority/ready';
 import { getAppConfigOptionsFromUser } from '~/app/service';
 import { getSafeErrorMetadata } from '~/utils/errors';
@@ -581,6 +581,7 @@ export function createSubscriptionHost(deps: {
     // turn in the same conversation is another generation, created at another time. The row
     // holds it, and it is what a later settle of the run is held to.
     const generation = await generating(req);
+    const { reply } = await answers(subscription, connection, req);
     const row = {
       user: owner.id as never,
       ...(owner.tenantId != null && { tenantId: owner.tenantId }),
@@ -588,7 +589,7 @@ export function createSubscriptionHost(deps: {
       ...(generation && { jobCreatedAt: generation.jobCreatedAt }),
       firedAt: new Date(),
       configRevision: subscription.revision,
-      ...(await answers(subscription, connection, req)),
+      ...(reply != null && { reply }),
     };
     const bounds = await settings();
     const perHour = Math.min(subscription.cap?.perHour ?? bounds.perHour, bounds.maxPerHour);
@@ -605,6 +606,7 @@ export function createSubscriptionHost(deps: {
       const code = reserved.conflict === 'blocked' ? 'blocked' : 'duplicate';
       throw refusal(code, identityOf(subscription));
     }
+    return reply;
   }
 
   /** The subscription a refusal is logged for, and the agent it reads as refusing. */
@@ -669,8 +671,10 @@ export function createSubscriptionHost(deps: {
    */
   async function resume(ref: RunRef, req: SubscriptionInput['req'], agentId: string) {
     const generation = await generating(req);
-    if (!generation || !(await deps.runs.resume(ref, generation)))
+    const resumed = generation ? await deps.runs.resume(ref, generation) : null;
+    if (resumed == null)
       throw refusal('ended', { subscriptionId: ref.subject.id, agentId }, 'resume');
+    return resumed.reply;
   }
 
   /**
@@ -881,8 +885,13 @@ export function createSubscriptionHost(deps: {
       });
       // A delivery's first turn is put on record, and a resume moves its paused run back; a
       // turn that reports earlier work belongs to a run that already ended.
-      if (ref && source.resumed) await resume(ref, req, agentId);
-      else if (ref) await start(ref, subscription, owner, req, connection);
+      let instructions: string | undefined;
+      if (ref != null) {
+        const reply = source.resumed
+          ? await resume(ref, req, agentId)
+          : await start(ref, subscription, owner, req, connection);
+        if (reply != null) instructions = replyInstructions(reply, connection);
+      }
       return {
         identity,
         context,
@@ -891,6 +900,15 @@ export function createSubscriptionHost(deps: {
         require: 'run',
         agentId,
         options: {
+          ...(instructions != null && { instructions }),
+          ...(ref != null &&
+            !source.resumed &&
+            subscription.codeWorkspaces != null && {
+              workspaceDefaults: {
+                revision: subscription.revision,
+                selections: subscription.codeWorkspaces,
+              },
+            }),
           // A turn that reports earlier work is addressed to the agent that began it.
           ...(source.origin && { completion: true }),
           // Only a resumed run can carry approvals: a fresh delivery has asked nobody yet.

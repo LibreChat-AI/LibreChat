@@ -20,6 +20,7 @@ jest.mock('~/hooks', () => ({
 jest.mock('@librechat/client', () => ({
   MCPIcon: () => <span />,
   CustomIcon: () => null,
+  TooltipAnchor: ({ render }: { render: React.ReactElement }) => render,
 }));
 
 jest.mock('./MCPCardActions', () => ({

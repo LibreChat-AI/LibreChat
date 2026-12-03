@@ -40,6 +40,7 @@ import type {
   CodeWorkspaceTransition,
   CodeWorkspaceEnvironmentResult,
 } from '../../core';
+import { reconcileDraftWorkspaceCheckout } from '../../core/code/workspace';
 import { composerChipClasses } from './chip';
 
 export type WorkspaceLocalize = (
@@ -649,12 +650,10 @@ export default function CodeWorkspaceMenu({
   const environmentIds = new Set(workspace.environments.map(({ environment }) => environment.id));
   const selectWorkspace = (selection: CodeWorkspaceSelection, inheritCheckout = true) => {
     if (disabled || workspace.locked) return;
-    const previous = workspace.environments.find(
+    const target = workspace.environments.find(
       ({ environment }) => environment.id === selection.environmentId,
-    )?.selected;
-    if (inheritCheckout && selection.checkout == null && previous?.checkout != null) {
-      selection = { ...selection, checkout: previous.checkout };
-    }
+    );
+    selection = reconcileDraftWorkspaceCheckout(selection, target, inheritCheckout);
     workspace.rememberSelection(selection);
     const replacedIds = new Set(
       workspace.machineOptionGroups?.filter((ids) => ids.includes(selection.environmentId)).flat(),
@@ -840,7 +839,19 @@ export default function CodeWorkspaceMenu({
   ) {
     requirements.unshift(localize('com_ui_code_workspace_graph_requirement'));
   }
-  const details = [...requirements, ...checkoutSummaries];
+  const draftAttachments =
+    workspace.locked || workspace.mode !== 'attached'
+      ? []
+      : workspace.environments.flatMap(({ selected, workspaces }) => {
+          if (!selected?.additionalWorkspaceIds?.length) return [];
+          const names = sessionNames(workspaces);
+          return [
+            localize('com_ui_code_workspace_draft_attachments', {
+              0: selected.additionalWorkspaceIds.map((id) => names.get(id) ?? id).join(', '),
+            }),
+          ];
+        });
+  const details = [...requirements, ...checkoutSummaries, ...draftAttachments];
   const description = details.join(' ');
 
   const decision = workspace.additionalWorkspaceDecision;

@@ -19,6 +19,7 @@ export interface ScheduleLimits {
     maxLifetimeHours: number;
     /** From then on a never-authorized schedule can no longer use MCP tools. */
     requireAfterMs?: number;
+    declaredServers?: readonly string[];
   };
   maxPerUser: number;
   minIntervalMinutes: number;

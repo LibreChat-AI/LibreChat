@@ -7,6 +7,7 @@ jest.mock('@librechat/agents', () => ({
 }));
 
 jest.mock('@librechat/api', () => ({
+  ...jest.requireActual('../__test-utils__/playground'),
   handleArtifactEdit: jest.requireActual('../../../../packages/api/src/artifacts/edit')
     .handleArtifactEdit,
   prepareToolCallPreviews: jest.fn(() => (messages) => Promise.resolve(messages)),
@@ -18,8 +19,6 @@ jest.mock('@librechat/api', () => ({
   stripPrivateMessageFields: jest.requireActual(
     '../../../../packages/api/src/protection/private/view',
   ).stripPrivateMessageFields,
-  stripProviderItems: jest.requireActual('../../../../packages/api/src/utils/message')
-    .stripProviderItems,
   unescapeLaTeX: jest.fn((value) => value),
   countTokens: jest.fn().mockResolvedValue(10),
   createContentFilter: jest.fn(() => (_req, _res, next) => next()),

@@ -2,6 +2,7 @@ import {
   replaysSignedReasoning,
   getReasoningReplayTarget,
   callsAnthropicMessagesApi,
+  getReasoningReplayFormatOptions,
 } from './reasoningReplay';
 
 const ON = { endpoints: { agents: { promptCache: { stableContext: true } } } };
@@ -55,6 +56,14 @@ describe('signed reasoning replay', () => {
       getReasoningReplayTarget(ON, { provider: 'bedrock', model_parameters: { model: 'm' } }),
     ).toBeUndefined();
     expect(getReasoningReplayTarget(ON, { provider: 'anthropic' })).toBeUndefined();
+  });
+
+  it('adds the replay format option only when signed reasoning is replayed', () => {
+    const agent = { provider: 'anthropic', model_parameters: { model: 'claude-test' } };
+    expect(getReasoningReplayFormatOptions(ON, agent)).toEqual({
+      replayProviderReasoning: { provider: 'anthropic', model: 'claude-test' },
+    });
+    expect(getReasoningReplayFormatOptions({}, agent)).toEqual({});
   });
 
   it('names no target for Anthropic on Vertex AI, like the capture gate in createRun', () => {

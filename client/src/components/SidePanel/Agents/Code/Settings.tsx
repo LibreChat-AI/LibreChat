@@ -13,6 +13,7 @@ import {
 } from '@librechat/client';
 import {
   AgentCapabilities,
+  MAX_ADDITIONAL_CODE_WORKSPACES,
   DEFAULT_AGENT_CODE_ENVIRONMENT_CHOICES,
   agentGitIdentitySchema,
   STATEFUL_CODE_ENVIRONMENTS,
@@ -62,6 +63,7 @@ export default function CodeSettings() {
     agentsConfig?.statefulCodeSessions?.maxEnvironmentChoices ??
     DEFAULT_AGENT_CODE_ENVIRONMENT_CHOICES;
   const workspaceId = watch('code_workspace_id') ?? '';
+  const additionalWorkspaces = watch('code_additional_workspace_ids') ?? [];
   const configuredEnvironments = agentsConfig?.statefulCodeSessions?.allowedEnvironments;
   const executionEnvironments = agentsConfig?.statefulCodeSessions?.environments ?? [];
   const statefulSessionsAvailable =
@@ -99,6 +101,19 @@ export default function CodeSettings() {
     workspaceStatus.environmentId === effectiveExecutionEnvironment?.id
       ? (workspaceStatus.workspaces ?? [])
       : [];
+  const allowAdditionalWorkspaces =
+    effectiveExecutionEnvironment?.configSchema?.workspaces?.allowAdditionalWorkspaces === true;
+  const workspaceName = (id: string) => {
+    const descriptor = workspaces.find((workspace) => workspace.id === id);
+    const name = descriptor?.environment?.repo ?? descriptor?.name ?? id;
+    return workspaces.some(
+      (workspace) =>
+        workspace.id !== id &&
+        (workspace.environment?.repo ?? workspace.name ?? workspace.id) === name,
+    )
+      ? `${name} (${id})`
+      : name;
+  };
   const releaseIdentity = useCallback(() => {
     const identity = getValues('git_identity');
     const empty = !identity?.name?.trim() && !identity?.email?.trim();
@@ -215,6 +230,7 @@ export default function CodeSettings() {
                 value={codeEnvironmentId ?? DEPLOYMENT_DEFAULT_ENVIRONMENT}
                 onChange={(value) => {
                   setValue('code_workspace_id', '', { shouldDirty: true });
+                  setValue('code_additional_workspace_ids', [], { shouldDirty: true });
                   setValue(
                     'code_environment_id',
                     value === DEPLOYMENT_DEFAULT_ENVIRONMENT ? null : value,
@@ -336,6 +352,13 @@ export default function CodeSettings() {
                   setValue('code_workspace_id', value === '__automatic__' ? '' : value, {
                     shouldDirty: true,
                   });
+                  setValue(
+                    'code_additional_workspace_ids',
+                    value === '__automatic__'
+                      ? []
+                      : additionalWorkspaces.filter((id) => id !== value),
+                    { shouldDirty: true },
+                  );
                   if (value !== '__automatic__' && effectiveExecutionEnvironment) {
                     setValue('code_environment_id', effectiveExecutionEnvironment.id, {
                       shouldDirty: true,
@@ -359,7 +382,7 @@ export default function CodeSettings() {
                         },
                       ]
                     : []),
-                  ...workspaces.map(({ id, name }) => ({ value: id, label: name ?? id })),
+                  ...workspaces.map(({ id }) => ({ value: id, label: workspaceName(id) })),
                 ]}
               />
               {workspaceDiscoveryState !== 'ready' && (
@@ -370,6 +393,57 @@ export default function CodeSettings() {
               <p className="text-text-tertiary text-xs">
                 {localize('com_ui_code_workspace_default_description')}
               </p>
+              {workspaceId && (allowAdditionalWorkspaces || additionalWorkspaces.length > 0) && (
+                <fieldset className="space-y-1">
+                  <legend className="text-text-secondary text-xs font-medium">
+                    {localize('com_ui_code_additional_workspaces')}
+                  </legend>
+                  <p className="text-text-tertiary text-xs">
+                    {localize('com_ui_code_additional_workspace_defaults_info')}
+                  </p>
+                  {[...new Set([...workspaces.map(({ id }) => id), ...additionalWorkspaces])]
+                    .filter((id) => id !== workspaceId)
+                    .map((id) => {
+                      const descriptor = workspaces.find((workspace) => workspace.id === id);
+                      const checked = additionalWorkspaces.includes(id);
+                      const checkboxId = `${labelId}-additional-workspace-${id}`;
+                      return (
+                        <div key={id} className="flex items-center gap-2">
+                          <Checkbox
+                            id={checkboxId}
+                            aria-labelledby={`${checkboxId}-label`}
+                            checked={checked}
+                            disabled={
+                              !checked &&
+                              (descriptor == null ||
+                                !workspaces.some(({ id }) => id === workspaceId) ||
+                                !allowAdditionalWorkspaces ||
+                                additionalWorkspaces.length >= MAX_ADDITIONAL_CODE_WORKSPACES)
+                            }
+                            onCheckedChange={(next) =>
+                              setValue(
+                                'code_additional_workspace_ids',
+                                next === true
+                                  ? [...additionalWorkspaces, id]
+                                  : additionalWorkspaces.filter((value) => value !== id),
+                                { shouldDirty: true },
+                              )
+                            }
+                          />
+                          <label
+                            id={`${checkboxId}-label`}
+                            htmlFor={checkboxId}
+                            className="text-text-secondary text-sm"
+                          >
+                            {workspaceName(id)}
+                            {descriptor == null &&
+                              ` (${localize('com_ui_code_workspace_missing')})`}
+                          </label>
+                        </div>
+                      );
+                    })}
+                </fieldset>
+              )}
             </div>
           )}
           {showGitIdentity && (

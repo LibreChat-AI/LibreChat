@@ -37,7 +37,11 @@ const identity: AgentKeyMCPIdentity = {
  * granted it the warehouse tool only. No schedule exists: the grant is the key's, read by
  * the key's own host.
  */
-async function setup(credentials?: PreflightCredentials<AgentKeyMCPIdentity>, cache?: ReadyCache) {
+async function setup(
+  credentials?: PreflightCredentials<AgentKeyMCPIdentity>,
+  cache?: ReadyCache,
+  queries = ['query'],
+) {
   const config = {
     interfaceConfig: {},
     endpoints: {
@@ -119,7 +123,7 @@ async function setup(credentials?: PreflightCredentials<AgentKeyMCPIdentity>, ca
       id,
       provider: 'test',
       model: 'test',
-      tools: ['query_mcp_warehouse', 'search_mcp_docs'],
+      tools: [...queries.map((tool) => `${tool}_mcp_warehouse`), 'search_mcp_docs'],
       agent_ids: [],
     }));
   const agentId = new Types.ObjectId();
@@ -144,7 +148,7 @@ async function setup(credentials?: PreflightCredentials<AgentKeyMCPIdentity>, ca
     offerDigest: view.offer!.digest,
     expectedRevision: view.revision,
     lifetimeHours: 1,
-    allow: { warehouse: ['query'] },
+    allow: { warehouse: queries },
   });
   const ready = new Set(['warehouse', 'docs']);
   /** Servers that answer, but only after asking the owner to sign in again. */
@@ -155,7 +159,7 @@ async function setup(credentials?: PreflightCredentials<AgentKeyMCPIdentity>, ca
     docs: { ...docs },
   };
   /** The tools each server lists. */
-  const listed: Record<string, string[]> = { warehouse: ['query'], docs: ['search'] };
+  const listed: Record<string, string[]> = { warehouse: queries, docs: ['search'] };
   /** While set, every connection waits for it: a probe held under way. */
   const gate: { wait?: Promise<void> } = {};
   const deps: PreflightDeps<AgentKeyMCPIdentity> = {
@@ -188,7 +192,7 @@ async function setup(credentials?: PreflightCredentials<AgentKeyMCPIdentity>, ca
   const preflight = createPreflight<AgentKeyMCPIdentity>(deps, credentials, cache);
   const probed = () =>
     (deps.connect as jest.Mock).mock.calls.map(([options]) => options.serverName).sort();
-  return { preflight, probed, ready, expired, state, servers, listed, host, gate };
+  return { preflight, probed, ready, expired, state, servers, listed, host, gate, storage };
 }
 
 it("checks the servers an API key's grant allows, with no schedule to name", async () => {
@@ -198,6 +202,39 @@ it("checks the servers an API key's grant allows, with no schedule to name", asy
   ]);
   // The key's owner left the docs tool out, so the run is not held back for that server.
   expect(probed()).toEqual(['warehouse']);
+});
+
+it('does not authorize a catalog that is missing the selected tools', async () => {
+  const { preflight, listed, storage } = await setup(undefined, undefined, ['query', 'list']);
+  listed.warehouse = [];
+  const read = jest.spyOn(storage, 'readRunGrant');
+  await expect(preflight('agent_a', principal, { identity, concurrency: 2 })).rejects.toMatchObject(
+    {
+      outcomes: [{ server: 'warehouse', status: 'mcp_configuration_missing' }],
+    },
+  );
+  expect(read).toHaveBeenCalledTimes(1);
+});
+
+it('checks tools in parallel up to the request concurrency', async () => {
+  const queries = ['query', 'list', 'schema', 'read'];
+  const { preflight, storage } = await setup(undefined, undefined, queries);
+  const read = storage.readRunGrant;
+  let active = 0;
+  let peak = 0;
+  jest.spyOn(storage, 'readRunGrant').mockImplementation(async (subject) => {
+    peak = Math.max(peak, ++active);
+    try {
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      return await read(subject);
+    } finally {
+      active--;
+    }
+  });
+  await expect(preflight('agent_a', principal, { identity, concurrency: 2 })).resolves.toEqual([
+    { server: 'warehouse', status: 'ready' },
+  ]);
+  expect(peak).toBe(2);
 });
 
 it('checks every server the agents select when no subject is named', async () => {

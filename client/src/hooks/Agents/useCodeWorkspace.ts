@@ -177,6 +177,7 @@ export default function useCodeWorkspace(
   } = resolveCodeWorkspaceEnvironments({
     conversation,
     metadata: workspaceMetadata,
+    primaryAgent,
     statuses,
     attachedEnvironmentIds,
     undecided,

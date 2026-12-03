@@ -193,7 +193,7 @@ test.describe('chat projects', () => {
       .filter({ has: page.getByRole('button', { name: longName, exact: true }) })
       .getByRole('button', { name: 'More options', exact: true })
       .click();
-    await page.getByRole('menuitem', { name: 'Edit project', exact: true }).click();
+    await page.getByRole('menuitem', { name: 'Edit', exact: true }).click();
     await expect(nameInput).toBeFocused();
     await expect(nameInput).toHaveValue(longName);
   });

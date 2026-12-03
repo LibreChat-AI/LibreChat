@@ -6263,13 +6263,11 @@ describe('AgentClient - titleConvo', () => {
       });
     });
 
-    it('should handle MCP instructions with ephemeral agent', async () => {
-      // Set specific return value for this test
+    it('should derive MCP instructions from loaded tools even when ephemeralAgent.mcp lists other servers', async () => {
       mockFormatInstructions.mockResolvedValue(
-        '# Ephemeral MCP Instructions\n\nSpecial ephemeral instructions',
+        '# Loaded MCP Instructions\n\nInstructions for loaded servers',
       );
 
-      // Set up ephemeral agent with MCP servers
       mockReq.body.ephemeralAgent = {
         mcp: ['ephemeral-server1', 'ephemeral-server2'],
       };
@@ -6289,19 +6287,36 @@ describe('AgentClient - titleConvo', () => {
         additional_instructions: null,
       });
 
-      // Verify formatInstructionsForContext was called with ephemeral server names
-      expect(mockFormatInstructions).toHaveBeenCalledWith(
-        ['ephemeral-server1', 'ephemeral-server2'],
-        {},
-        mockReq.user,
-      );
-
-      // Verify no [object Promise] in instructions
+      expect(mockFormatInstructions).toHaveBeenCalledWith(['server1', 'server2'], {}, mockReq.user);
       expect(client.options.agent.instructions).not.toContain('[object Promise]');
+      expect(client.options.agent.instructions).toContain('# Loaded MCP Instructions');
+      expect(client.options.agent.instructions).toContain('Instructions for loaded servers');
+    });
 
-      // Verify ephemeral MCP instructions are included
-      expect(client.options.agent.instructions).toContain('# Ephemeral MCP Instructions');
-      expect(client.options.agent.instructions).toContain('Special ephemeral instructions');
+    it('should not fetch MCP instructions from ephemeralAgent.mcp when no MCP tools loaded', async () => {
+      client.options.agent.tools = [];
+      client.options.agent.toolDefinitions = [];
+      mockReq.body.ephemeralAgent = {
+        mcp: ['ephemeral-server1', 'ephemeral-server2'],
+      };
+
+      const messages = [
+        {
+          messageId: 'msg-1',
+          parentMessageId: null,
+          sender: 'User',
+          text: 'Test ephemeral with no loaded tools',
+          isCreatedByUser: true,
+        },
+      ];
+
+      await client.buildMessages(messages, null, {
+        instructions: 'Ephemeral instructions',
+        additional_instructions: null,
+      });
+
+      expect(mockFormatInstructions).not.toHaveBeenCalled();
+      expect(client.options.agent.instructions).toBe('Base agent instructions');
     });
 
     it('should handle empty MCP instructions gracefully', async () => {
@@ -8569,6 +8584,14 @@ describe('AgentClient - titleConvo', () => {
         expect(withoutDate.prompt[2].content).toBe('Next question');
       });
 
+      it('reuses rows with no prompt-only content in the memory payload', async () => {
+        const { prompt } = await client.buildMessages(history(), 'msg-3', {});
+
+        expect(client.memoryPayload[0]).toBe(prompt[0]);
+        expect(client.memoryPayload[1]).toBe(prompt[1]);
+        expect(client.memoryPayload[2]).not.toBe(prompt[2]);
+      });
+
       it('stamps every user message with its send time with promptMessageTimestamps', async () => {
         mockReq.config.endpoints = { [EModelEndpoint.agents]: { promptMessageTimestamps: true } };
 
@@ -8943,6 +8966,20 @@ describe('AgentClient - titleConvo', () => {
         const toolCall = result.prompt[1].content.find((part) => part.tool_call)?.tool_call;
         expect(toolCall.providerItems).toEqual(providerItems);
         expect(history[1].content[1].tool_call).not.toHaveProperty('providerItems');
+      });
+
+      it('puts the provider items back inside the branch walk', async () => {
+        const providerItems = { origin: 'digest', items: [{ id: 'rs_1', type: 'reasoning' }] };
+        const history = toolRound({ providerItems: { call_1: providerItems } });
+        const walk = jest.spyOn(AgentClient, 'getMessagesForConversation');
+
+        await client.buildMessages(history, 'msg-3', {});
+
+        const [{ mapCondition, mapMethod }] = walk.mock.calls[0];
+        walk.mockRestore();
+        expect(mapCondition(history[1])).toBe(true);
+        expect(mapCondition(history[0])).toBe(false);
+        expect(mapMethod(history[1]).content[1].tool_call.providerItems).toEqual(providerItems);
       });
 
       it('puts the stored signed reasoning back on a think part that still has its text', async () => {

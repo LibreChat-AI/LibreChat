@@ -3460,6 +3460,7 @@ Retrieved context: a document
       ],
     });
 
+    expect(agents.every((agent) => agent.conversation_instructions === undefined)).toBe(true);
     expect(
       agents.map(({ instructions, additional_instructions }) => ({
         instructions,
@@ -3489,7 +3490,7 @@ Retrieved context: a document
     `);
   });
 
-  it('puts the dynamic tool context after the additional instructions with stableContext', async () => {
+  it('keeps the conversation-dated context in the system message with stableContext', async () => {
     const agents = await callAndCapture({
       appConfig: {
         endpoints: { agents: { promptCache: { stableContext: true } } },
@@ -3498,14 +3499,41 @@ Retrieved context: a document
         makeAgent({
           instructions: 'Base instructions',
           additional_instructions: 'Artifact guidance',
+          dynamicToolContextMap: {
+            web_search: 'Conversation Date & Time: anchor',
+            agent_temporal_instructions: 'Conversation started Monday.',
+            execute_code: 'Workspace files',
+          },
+        }),
+        makeAgent({
+          id: 'agent_2',
+          provider: Providers.ANTHROPIC,
+          endpoint: Providers.ANTHROPIC,
+          instructions: 'Second agent',
           dynamicToolContextMap: { web_search: 'Conversation Date & Time: anchor' },
+          model_parameters: { model: 'test-model', promptCache: true, apiKey: 'test-key' },
         }),
       ],
     });
 
-    expect(agents[0].additional_instructions).toBe(
-      'Artifact guidance\nConversation Date & Time: anchor',
-    );
+    expect(
+      agents.map(({ instructions, conversation_instructions, additional_instructions }) => ({
+        instructions,
+        conversation_instructions,
+        additional_instructions,
+      })),
+    ).toEqual([
+      {
+        instructions: 'Base instructions',
+        conversation_instructions: 'Conversation Date & Time: anchor\nConversation started Monday.',
+        additional_instructions: 'Artifact guidance\nWorkspace files',
+      },
+      {
+        instructions: 'Second agent',
+        conversation_instructions: 'Conversation Date & Time: anchor',
+        additional_instructions: undefined,
+      },
+    ]);
   });
 });
 

@@ -17,6 +17,19 @@ describe('splitProviderItems', () => {
     expect(splitProviderItems([null])).toBeUndefined();
   });
 
+  it('copies no content that carries no items', () => {
+    const content = [
+      { type: 'text', text: 'a' },
+      { type: 'tool_call', tool_call: { id: 'call_1' } },
+    ];
+    const map = jest.spyOn(Array.prototype, 'map');
+    const split = splitProviderItems(content);
+    const copies = map.mock.calls.length;
+    map.mockRestore();
+    expect(split).toBeUndefined();
+    expect(copies).toBe(0);
+  });
+
   it('drops items of a tool call without an id instead of keeping them in the content', () => {
     const split = splitProviderItems([{ type: 'tool_call', tool_call: { providerItems: items } }]);
     expect(split).toEqual({ content: [{ type: 'tool_call', tool_call: {} }] });
@@ -47,6 +60,19 @@ describe('splitProviderItems with signed reasoning', () => {
     expect(JSON.stringify(split?.content)).not.toContain('SIG');
     expect(split?.content[0]).toEqual({ type: 'think', think: 'first' });
     expect(content[0]).toHaveProperty('provider_replay');
+  });
+
+  it('sizes the kept reasoning once, not per part', () => {
+    const content = [1, 2, 3].map((n) => ({
+      type: 'think',
+      think: `${n}`,
+      provider_replay: replay,
+    }));
+    const stringify = jest.spyOn(JSON, 'stringify');
+    splitProviderItems(content);
+    const calls = stringify.mock.calls.length;
+    stringify.mockRestore();
+    expect(calls).toBe(2);
   });
 
   it('keeps the marker of a part whose blocks the run withdrew, so a restore can tell it from a lost one', () => {

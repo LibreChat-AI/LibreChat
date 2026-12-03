@@ -229,13 +229,8 @@ export function stripProviderItems<T>(content: T): T {
 export function omitReasoningReplayFromDelta<T>(data: T): T {
   const delta = (data as { delta?: { content?: unknown } } | null)?.delta;
   const parts = delta?.content;
-  if (!Array.isArray(parts) || !parts.some((part) => part?.[THINK_REPLAY_FIELD] != null)) {
-    return data;
-  }
-  return {
-    ...data,
-    delta: { ...delta, content: stripProviderItems(parts) },
-  } as T;
+  const stripped = stripProviderItems(parts);
+  return stripped === parts ? data : ({ ...data, delta: { ...delta, content: stripped } } as T);
 }
 
 type ContentCarrier = { content?: unknown; aggregatedContent?: unknown };
@@ -246,6 +241,13 @@ function withoutProviderItems<T extends ContentCarrier>(
 ): T {
   const stripped = stripProviderItems(carrier[key]);
   return stripped === carrier[key] ? carrier : { ...carrier, [key]: stripped };
+}
+
+/** A job's resume state as a client reads it: its content without provider items. */
+export function toClientResumeState<T extends ContentCarrier>(
+  state: T | null | undefined,
+): T | null | undefined {
+  return state != null ? withoutProviderItems(state, 'aggregatedContent') : state;
 }
 
 /**
@@ -265,10 +267,7 @@ export function omitProviderItemsFromEvent<T>(event: T): T {
     carrier.responseMessage != null
       ? withoutProviderItems(carrier.responseMessage, 'content')
       : undefined;
-  const resumeState =
-    carrier.resumeState != null
-      ? withoutProviderItems(carrier.resumeState, 'aggregatedContent')
-      : undefined;
+  const resumeState = toClientResumeState(carrier.resumeState) ?? undefined;
   if (responseMessage === carrier.responseMessage && resumeState === carrier.resumeState) {
     return event;
   }
@@ -404,6 +403,7 @@ export function getThreadData(
 /** The records only the server writes about a stored message. */
 type ServerRecords =
   | 'trigger'
+  | 'providerItems'
   | 'langfuseSampled'
   | 'langfuseRunId'
   | 'langfuseDestinationIds'
@@ -411,13 +411,21 @@ type ServerRecords =
 
 /**
  * A message a client posted or an import carried, without the records only the server
- * writes about a row: its trace sampling, and what started its turn. Saved as it came, such
- * a row would claim a trace no run produced or a trigger that never fired.
+ * writes about a row: its trace sampling, what started its turn, and the provider items the
+ * next turn replays as the model's own output. Saved as it came, such a row would claim a
+ * trace no run produced, a trigger that never fired, or output the model never sent.
  */
 export function withoutServerRecords<T extends object>(
   message: T,
 ): Omit<T, ServerRecords> & { langfuseSampled: false } {
-  const { trigger: _trigger, ...rest } = message as T & { trigger?: unknown };
+  const {
+    trigger: _trigger,
+    providerItems: _items,
+    ...rest
+  } = message as T & { trigger?: unknown; providerItems?: unknown; content?: unknown };
+  if (Array.isArray(rest.content)) {
+    rest.content = stripProviderItems(rest.content);
+  }
   return withoutTraceRefs(rest as Parameters<typeof withoutTraceRefs>[0]) as Omit<
     T,
     ServerRecords

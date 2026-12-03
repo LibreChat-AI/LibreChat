@@ -58,7 +58,7 @@ export class MCPServerInspector {
       throw new MCPDomainNotAllowedError(domain ?? 'unknown');
     }
 
-    const useSSRFProtection = !Array.isArray(allowedDomains) || allowedDomains.length === 0;
+    const useSSRFProtection = true;
     const start = Date.now();
     const inspector = new MCPServerInspector(
       serverName,

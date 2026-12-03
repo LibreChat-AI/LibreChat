@@ -3,8 +3,12 @@ import { Agent, fetch as undiciFetch } from 'undici';
 import { KnownEndpoints, EModelEndpoint, ReasoningParameterFormat } from 'librechat-data-provider';
 import type { Dispatcher } from 'undici';
 import type * as t from '~/types';
+import {
+  getGoogleConfig,
+  capGoogleMaxOutputTokens,
+  stripGeminiFlashBlockedParams,
+} from '~/endpoints/google/llm';
 import { getOpenAILLMConfig, extractDefaultParams, removeReasoningPayload } from './llm';
-import { getGoogleConfig, stripGeminiFlashBlockedParams } from '~/endpoints/google/llm';
 import { getLLMConfig as getAnthropicLLMConfig } from '~/endpoints/anthropic/llm';
 import { createSSRFSafeAgents, createSSRFSafeUndiciConnect } from '~/auth';
 import { getDirectDispatcher, getProxyDispatcher } from '~/utils/proxy';
@@ -181,11 +185,20 @@ export function getOpenAIConfig(
      * The transform drops `thinkingConfig`, so a selected thinking level reaches
      * the gateway as `reasoning_effort` instead.
      */
+    const resolvedModel = (googleResult.llmConfig as { model?: string }).model;
+    const strippedAddParams = stripGeminiFlashBlockedParams(addParams, resolvedModel);
+    const googleAddParams =
+      strippedAddParams && typeof strippedAddParams.maxOutputTokens === 'number'
+        ? {
+            ...strippedAddParams,
+            maxOutputTokens: capGoogleMaxOutputTokens(
+              strippedAddParams.maxOutputTokens,
+              resolvedModel ?? '',
+            ),
+          }
+        : strippedAddParams;
     const transformed = transformToOpenAIConfig({
-      addParams: stripGeminiFlashBlockedParams(
-        addParams,
-        (googleResult.llmConfig as { model?: string }).model,
-      ),
+      addParams: googleAddParams,
       dropParams,
       defaultParams,
       inferenceParameters,

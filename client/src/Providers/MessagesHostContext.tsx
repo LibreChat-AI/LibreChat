@@ -1,5 +1,5 @@
 import { useCallback, useMemo, useRef } from 'react';
-import { useAtomValue } from 'jotai';
+import { useSetAtom, useAtomValue } from 'jotai';
 import { useRecoilState, useRecoilValue } from 'recoil';
 import { coveredByCompaction } from 'librechat-data-provider';
 import { EventSubagentActivityGroup } from '@librechat/chat/components';
@@ -29,6 +29,7 @@ import {
 import { useSelectedSender, useHideSelectedAuthor } from '~/components/Chat/Menus/Endpoints/shown';
 import { useForkConvoMutation, useCachedMessages, useGetEndpointsQuery } from '~/data-provider';
 import EventSubscription from '~/components/Chat/Messages/Content/EventSubscription';
+import { runPlaygroundAction } from '~/components/Chat/Playground/state';
 import EditMessage from '~/components/Chat/Messages/Content/EditMessage';
 import useConversationSeenSource from '~/hooks/Conversations/seenSource';
 import useGetAddedConvo from '~/hooks/Conversations/useGetAddedConvo';
@@ -67,6 +68,7 @@ function useAppForkPreferences(): ForkPreferences {
 /** The events ride on the mutation's own callbacks, not `mutate`'s, so the fork still opens and
  *  reports when the row that started it unmounted before the server answered. */
 function useAppForkConversation(): ForkConversation {
+  const run = useSetAtom(runPlaygroundAction);
   const { navigateToConvo } = useNavigateToConvo();
   const events = useRef<ForkEvents | null>(null);
   const { mutate } = useForkConvoMutation({
@@ -78,10 +80,12 @@ function useAppForkConversation(): ForkConversation {
   });
   return useCallback<ForkConversation>(
     (request, next) => {
-      events.current = next;
-      mutate(request);
+      run(() => {
+        events.current = next;
+        mutate(request);
+      });
     },
-    [mutate],
+    [mutate, run],
   );
 }
 

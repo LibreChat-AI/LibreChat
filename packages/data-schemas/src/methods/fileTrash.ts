@@ -1,6 +1,12 @@
-import type { FilePage, FilePageOptions, TrashedFile } from 'librechat-data-provider';
-import type { Model } from 'mongoose';
+import type {
+  FileListSortOrder,
+  FilePageOptions,
+  TrashPage,
+  TrashedFile,
+} from 'librechat-data-provider';
+import type { FilterQuery, Model, SortOrder } from 'mongoose';
 import type { IMongoFile } from '~/types';
+import { buildCursorPredicate, decodeFileCursor, encodeFileCursor } from './fileCursor';
 import { escapeRegExp } from '~/utils/string';
 
 type Scope = { userId: string; tenantId?: string | null };
@@ -18,13 +24,22 @@ type StoredTrash = Omit<TrashedFile, 'trashedAt' | 'purgeAfter'> & {
   purgeAfter: Date;
 };
 
+export type ListTrashedFilesOptions = Scope &
+  FilePageOptions & {
+    cursor?: string;
+    search?: string;
+    sortOrder?: FileListSortOrder;
+    includeTotal?: boolean;
+    cursorFormat?: 'opaque' | 'legacy';
+  };
+
 interface FileTrashMethods {
   isTrashedFilePath(userId: string, paths: string[]): Promise<boolean>;
   isTrashedImagePath(userId: string, paths: string[]): Promise<boolean>;
   hasOtherImageReference(userId: string, path: string, fileId: string): Promise<boolean>;
   trashFile(target: Target, now: Date, purgeAfter: Date): Promise<boolean>;
   restoreFile(target: Target, now: Date): Promise<boolean>;
-  listTrashedFiles(scope: Scope & FilePageOptions, now?: Date): Promise<FilePage<TrashedFile>>;
+  listTrashedFiles(scope: ListTrashedFilesOptions, now?: Date): Promise<TrashPage>;
   retryTrashedFile(record: TrashRecord): Promise<void>;
   claimTrashedFile(now: Date, target?: Target, leaseHours?: number): Promise<TrashRecord | null>;
 }
@@ -137,33 +152,94 @@ export function createFileTrashMethods(mongoose: typeof import('mongoose')): Fil
   }
 
   async function listTrashedFiles(
-    { limit = 100, before, ...scope }: Scope & FilePageOptions,
+    {
+      limit = 100,
+      before,
+      cursor,
+      search,
+      sortOrder = 'desc',
+      includeTotal = false,
+      cursorFormat = 'opaque',
+      ...scope
+    }: ListTrashedFilesOptions,
     now = new Date(),
-  ) {
-    const date = before && new Date(before.time);
-    const rows = await files()
-      .find({
-        ...owner(scope),
-        trashedAt: { $ne: null },
-        purgeAfter: { $gt: now },
-        ...(before && {
-          $or: [{ trashedAt: { $lt: date } }, { trashedAt: date, _id: { $lt: before.id } }],
-        }),
-      })
-      .select('file_id filename originalName context type bytes trashedAt purgeAfter')
-      .sort({ trashedAt: -1, _id: -1 })
-      .limit(limit + 1)
-      .lean<StoredTrash[]>();
+  ): Promise<TrashPage> {
+    let decoded = null;
+    if (cursor) {
+      decoded = decodeFileCursor(cursor, {
+        sortBy: 'trashedAt',
+        sortOrder,
+        allowLegacyTimestamp: true,
+      });
+    } else if (before) {
+      decoded = {
+        sortBy: 'trashedAt' as const,
+        sortOrder,
+        value: new Date(before.time),
+        id: before.id,
+      };
+    }
+
+    const baseScope: Record<string, unknown> = {
+      ...owner(scope),
+      trashedAt: { $exists: true, $ne: null },
+      purgeAfter: { $gt: now },
+    };
+    const filterClauses: Record<string, unknown>[] = [];
+    if (search) {
+      const pattern = new RegExp(escapeRegExp(search), 'i');
+      filterClauses.push({ $or: [{ filename: pattern }, { originalName: pattern }] });
+    }
+
+    const baseFilter: FilterQuery<IMongoFile> =
+      filterClauses.length > 0 ? { $and: [baseScope, ...filterClauses] } : baseScope;
+    const pageFilter: FilterQuery<IMongoFile> = decoded
+      ? {
+          $and: [
+            baseScope,
+            ...filterClauses,
+            buildCursorPredicate(decoded, { nullableField: false }),
+          ],
+        }
+      : baseFilter;
+
+    const direction: SortOrder = sortOrder === 'asc' ? 1 : -1;
+    const shouldCount = includeTotal && !decoded;
+
+    const [rows, total] = await Promise.all([
+      files()
+        .find(pageFilter)
+        .select('file_id filename originalName context type bytes trashedAt purgeAfter')
+        .sort({ trashedAt: direction, _id: direction })
+        .limit(limit + 1)
+        .lean<StoredTrash[]>(),
+      shouldCount ? files().countDocuments(baseFilter) : Promise.resolve(undefined),
+    ]);
+
     const more = rows.length > limit;
     if (more) rows.pop();
     const last = rows[rows.length - 1];
+    let nextCursor: string | null = null;
+    if (more && last) {
+      if (cursorFormat === 'legacy' && sortOrder === 'desc') {
+        nextCursor = `${last.trashedAt.getTime()}.${last._id.toString()}`;
+      } else {
+        nextCursor = encodeFileCursor({
+          sortBy: 'trashedAt',
+          sortOrder,
+          value: last.trashedAt,
+          id: last._id.toString(),
+        });
+      }
+    }
     return {
       files: rows.map(({ _id, ...row }) => ({
         ...row,
         trashedAt: row.trashedAt.toISOString(),
         purgeAfter: row.purgeAfter.toISOString(),
       })),
-      nextCursor: more && last ? `${last.trashedAt.getTime()}.${last._id.toString()}` : null,
+      nextCursor,
+      ...(total !== undefined ? { total } : {}),
     };
   }
 

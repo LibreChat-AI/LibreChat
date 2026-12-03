@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo } from 'react';
-import { useSetAtom } from 'jotai';
 import copy from 'copy-to-clipboard';
+import { useAtomValue, useSetAtom } from 'jotai';
 import { useToastContext } from '@librechat/client';
 import { useMatch, useNavigate } from 'react-router-dom';
 import { useRecoilState, useRecoilValue, useSetRecoilState } from 'recoil';
@@ -19,6 +19,8 @@ import type { ShortcutBinding } from '@librechat/chat';
 import type { ShortcutOverride } from '~/store/misc';
 import useOpenConversationId from '~/hooks/Conversations/useOpenConversationId';
 import { useArchiveConvoMutation, useGetStartupConfig } from '~/data-provider';
+import { runPlaygroundAction } from '~/components/Chat/Playground/state';
+import { leaveGuardAtom } from '~/components/Workspace/Page/guard';
 import { mainTextareaId, NotificationSeverity } from '~/common';
 import useSidebarToggle from '~/hooks/Nav/useSidebarToggle';
 import { showFilesDialogAtom } from '~/store/filesDialog';
@@ -530,6 +532,7 @@ export function useShortcutActions(): ShortcutAction[] {
   const isRetentionEnforced = isForcedTemporaryRetention(startupConfig?.interface?.retentionMode);
 
   const archiveMutation = useArchiveConvoMutation();
+  const run = useSetAtom(runPlaygroundAction);
   /** The archive outlives the key press: the chat it replaces is the one open when it lands. */
   const getOpenConversationId = useOpenConversationId();
 
@@ -538,10 +541,16 @@ export function useShortcutActions(): ShortcutAction[] {
     return true;
   }, [setShowShortcutsDialog]);
 
+  const leaveGuard = useAtomValue(leaveGuardAtom);
   const handleNewChat = useCallback(() => {
+    /* An editor with unsaved edits asks first; a new chat would drop them. */
+    if (leaveGuard) {
+      leaveGuard(startNewChat);
+      return true;
+    }
     startNewChat();
     return true;
-  }, [startNewChat]);
+  }, [leaveGuard, startNewChat]);
 
   const handleFocusChatInput = useCallback(() => {
     const textarea = document.getElementById(mainTextareaId) as HTMLTextAreaElement | null;
@@ -788,27 +797,32 @@ export function useShortcutActions(): ShortcutAction[] {
     if (archiveMutation.isLoading) {
       return false;
     }
-    archiveMutation.mutate(
-      { conversationId: convoId, isArchived: true },
-      {
-        onSuccess: () => {
-          if (getOpenConversationId() !== convoId) {
-            return;
-          }
-          newConversation();
-          navigate('/c/new', { replace: true });
-        },
-        onError: () => {
-          showToast({
-            message: localize('com_ui_archive_error'),
-            severity: NotificationSeverity.ERROR,
-            showIcon: true,
-          });
-        },
-      },
+    run(
+      () =>
+        archiveMutation.mutate(
+          { conversationId: convoId, isArchived: true },
+          {
+            onSuccess: () => {
+              if (getOpenConversationId() !== convoId) {
+                return;
+              }
+              newConversation();
+              navigate('/c/new', { replace: true });
+            },
+            onError: () => {
+              showToast({
+                message: localize('com_ui_archive_error'),
+                severity: NotificationSeverity.ERROR,
+                showIcon: true,
+              });
+            },
+          },
+        ),
+      convoId,
     );
     return true;
   }, [
+    run,
     localize,
     showToast,
     routeConvoId,

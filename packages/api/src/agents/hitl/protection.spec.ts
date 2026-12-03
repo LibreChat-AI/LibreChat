@@ -355,6 +355,160 @@ describe('assertResumeRuntimeContentAllowed', () => {
     await expect(assertResumeRuntimeContentAllowed(createInput({}), dependencies)).rejects.toThrow(
       'checkpoint source message is no longer available',
     );
+    expect(dependencies.getMessages).toHaveBeenCalledWith({
+      conversationId: 'conversation-1',
+      user: 'user-1',
+    });
+  });
+
+  it('resolves earlier-turn checkpoint sources in a temporary chat', async () => {
+    const dependencies = createDependencies();
+    dependencies.getAgentCheckpointer.mockResolvedValue({
+      getTuple: jest.fn().mockResolvedValue({
+        checkpoint: {
+          channel_values: {
+            messages: [
+              {
+                role: 'human',
+                additional_kwargs: { sourceMessageId: 'earlier-turn' },
+              },
+              {
+                role: 'human',
+                additional_kwargs: { sourceMessageId: 'paused-turn' },
+              },
+            ],
+          },
+        },
+      }),
+    });
+    dependencies.getMessages.mockResolvedValue([
+      { messageId: 'earlier-turn', isCreatedByUser: true, role: 'user', text: 'hi' },
+      { messageId: 'paused-turn', isCreatedByUser: true, role: 'user', text: 'ask me' },
+    ]);
+    const input = {
+      ...createInput({}),
+      isTemporary: true,
+      storedMessages: [{ messageId: 'paused-turn', isCreatedByUser: true, role: 'user' }],
+    };
+
+    await expect(assertResumeRuntimeContentAllowed(input, dependencies)).resolves.toEqual({
+      resolvedFiles: [],
+      checkpointFiles: [],
+    });
+    expect(dependencies.getMessages).toHaveBeenCalledWith({
+      conversationId: 'conversation-1',
+      user: 'user-1',
+    });
+    expect(dependencies.getFiles).not.toHaveBeenCalled();
+  });
+
+  it('hydrates earlier-turn attachment files in a temporary chat', async () => {
+    const dependencies = createDependencies();
+    dependencies.getAgentCheckpointer.mockResolvedValue({
+      getTuple: jest.fn().mockResolvedValue({
+        checkpoint: {
+          channel_values: {
+            messages: [
+              {
+                role: 'human',
+                additional_kwargs: { sourceMessageId: 'earlier-turn' },
+              },
+              {
+                role: 'human',
+                additional_kwargs: { sourceMessageId: 'paused-turn' },
+              },
+            ],
+          },
+        },
+      }),
+    });
+    dependencies.getMessages.mockResolvedValue([
+      {
+        messageId: 'earlier-turn',
+        isCreatedByUser: true,
+        role: 'user',
+        text: 'see attached',
+        files: [{ file_id: 'earlier-file' }],
+      },
+      { messageId: 'paused-turn', isCreatedByUser: true, role: 'user', text: 'ask me' },
+    ]);
+    const resolvedFile = {
+      file_id: 'earlier-file',
+      filename: 'earlier.txt',
+      source: 'text',
+      type: 'text/plain',
+      text: 'earlier context',
+    };
+    dependencies.getFiles.mockResolvedValue([resolvedFile]);
+    const input = {
+      ...createInput({}),
+      isTemporary: true,
+      storedMessages: [{ messageId: 'paused-turn', isCreatedByUser: true, role: 'user' }],
+    };
+
+    await expect(assertResumeRuntimeContentAllowed(input, dependencies)).resolves.toEqual({
+      resolvedFiles: [],
+      checkpointFiles: [resolvedFile],
+    });
+    expect(dependencies.getMessages).toHaveBeenCalledWith({
+      conversationId: 'conversation-1',
+      user: 'user-1',
+    });
+    expect(dependencies.getFiles).toHaveBeenCalledWith(
+      { file_id: { $in: ['earlier-file'] }, user: 'user-1' },
+      {},
+      {},
+    );
+  });
+
+  it('resolves earlier-turn checkpoint sources when only a skill policy is active', async () => {
+    const dependencies = createDependencies();
+    dependencies.getAgentCheckpointer.mockResolvedValue({
+      getTuple: jest.fn().mockResolvedValue({
+        checkpoint: {
+          channel_values: {
+            messages: [
+              {
+                role: 'human',
+                additional_kwargs: { sourceMessageId: 'earlier-turn' },
+              },
+              {
+                role: 'human',
+                additional_kwargs: { sourceMessageId: 'paused-turn' },
+              },
+            ],
+          },
+        },
+      }),
+    });
+    dependencies.getMessages.mockResolvedValue([
+      { messageId: 'earlier-turn', isCreatedByUser: true, role: 'user', text: 'hi' },
+      { messageId: 'paused-turn', isCreatedByUser: true, role: 'user', text: 'ask me' },
+    ]);
+    const input = {
+      ...createInput({
+        filters: {
+          skills: {
+            pii: {
+              starterPatterns: [],
+              customPatterns: [{ id: 'private', label: 'private', regex: 'PRIVATE-[A-Z]+' }],
+            },
+          },
+        },
+      }),
+      isTemporary: true,
+      storedMessages: [{ messageId: 'paused-turn', isCreatedByUser: true, role: 'user' }],
+    };
+
+    await expect(assertResumeRuntimeContentAllowed(input, dependencies)).resolves.toEqual({
+      resolvedFiles: [],
+      checkpointFiles: [],
+    });
+    expect(dependencies.getAgentCheckpointer).toHaveBeenCalledTimes(1);
+    expect(dependencies.getMessages).toHaveBeenCalledWith({
+      conversationId: 'conversation-1',
+      user: 'user-1',
+    });
   });
 
   it('preserves repeated steer file injections in checkpoint projection', async () => {
