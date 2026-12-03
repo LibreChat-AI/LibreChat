@@ -103,10 +103,57 @@ async function createValidatingTestServer(): Promise<ValidatingTestServer> {
                 allOf: [{ required: ['scope'] }],
               },
             },
+            {
+              name: 'external_ref_search',
+              description: 'Search with unresolved external $ref in allOf',
+              inputSchema: {
+                type: 'object',
+                properties: {
+                  scope: { type: 'string' },
+                  cursor: { type: 'string' },
+                },
+                allOf: [{ $ref: 'https://example.com/required-scope.json' }],
+              },
+            },
+            {
+              name: 'dependent_search',
+              description: 'Search whose dependentSchemas trigger enables value',
+              inputSchema: {
+                type: 'object',
+                properties: {
+                  mode: { type: 'string' },
+                  cursor: { type: 'string' },
+                },
+                dependentSchemas: {
+                  mode: { properties: { value: { type: 'string' } } },
+                },
+                unevaluatedProperties: false,
+              },
+            },
           ],
         }));
         server.setRequestHandler(CallToolRequestSchema, async (request) => {
           const args = (request.params.arguments ?? {}) as Record<string, unknown>;
+          if (request.params.name === 'external_ref_search') {
+            if (!Object.prototype.hasOwnProperty.call(args, 'scope')) {
+              throw new McpError(ErrorCode.InvalidParams, 'Missing required argument: scope');
+            }
+            receivedComposedArgs.push({ ...args });
+            return { content: [{ type: 'text', text: JSON.stringify(args) }] };
+          }
+          if (request.params.name === 'dependent_search') {
+            if (
+              Object.prototype.hasOwnProperty.call(args, 'value') &&
+              !Object.prototype.hasOwnProperty.call(args, 'mode')
+            ) {
+              throw new McpError(ErrorCode.InvalidParams, 'Unevaluated property: value');
+            }
+            if (args.cursor === '') {
+              throw new McpError(ErrorCode.InvalidParams, 'cursor must not be empty');
+            }
+            receivedComposedArgs.push({ ...args });
+            return { content: [{ type: 'text', text: JSON.stringify(args) }] };
+          }
           if (!Object.prototype.hasOwnProperty.call(args, 'scope')) {
             throw new McpError(ErrorCode.InvalidParams, 'Missing required argument: scope');
           }
@@ -331,8 +378,7 @@ describe('MCPManager.callTool omitEmptyOptionalArgs (real MCP SDK)', () => {
     expect(fetchSnapshotSpy).toHaveBeenCalledTimes(1);
   });
 
-  it('uses a caller-supplied toolSchema without issuing an extra tools/list request', async () => {
-    const fetchSnapshotSpy = jest.spyOn(MCPConnection.prototype, 'fetchOrderedToolsSnapshot');
+  it('fails closed using the raw server schema when inputSchema contains an unresolved external $ref', async () => {
     const config: ParsedServerConfig = {
       type: 'streamable-http',
       url: server.composedUrl,
@@ -346,22 +392,37 @@ describe('MCPManager.callTool omitEmptyOptionalArgs (real MCP SDK)', () => {
       user,
       serverName: 'composed-server',
       serverConfig: config,
-      toolName: 'composed_search',
+      toolName: 'external_ref_search',
       provider: 'openai',
       toolArguments: { scope: '', cursor: '' },
-      toolSchema: {
-        type: 'object',
-        properties: {
-          scope: { type: 'string' },
-          cursor: { type: 'string' },
-        },
-        allOf: [{ required: ['scope'] }],
-      },
       flowManager,
     });
 
-    expect(result).toBe(JSON.stringify({ scope: '' }));
-    expect(server.receivedComposedArgs).toEqual([{ scope: '' }]);
-    expect(fetchSnapshotSpy).not.toHaveBeenCalled();
+    expect(result).toBe(JSON.stringify({ scope: '', cursor: '' }));
+    expect(server.receivedComposedArgs).toEqual([{ scope: '', cursor: '' }]);
+  });
+
+  it('preserves dependentSchemas trigger keys while omitting optional empty strings', async () => {
+    const config: ParsedServerConfig = {
+      type: 'streamable-http',
+      url: server.composedUrl,
+      source: 'yaml',
+      requiresOAuth: false,
+      initTimeout: 2000,
+      omitEmptyOptionalArgs: true,
+    };
+
+    const [result] = await manager.callTool({
+      user,
+      serverName: 'composed-server',
+      serverConfig: config,
+      toolName: 'dependent_search',
+      provider: 'openai',
+      toolArguments: { mode: '', value: 'x', cursor: '' },
+      flowManager,
+    });
+
+    expect(result).toBe(JSON.stringify({ mode: '', value: 'x' }));
+    expect(server.receivedComposedArgs).toEqual([{ mode: '', value: 'x' }]);
   });
 });

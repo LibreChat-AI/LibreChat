@@ -1,7 +1,3 @@
-import { resolveJsonSchemaRefs } from './zod';
-
-const UNSAFE_REF_KEYS = ['$ref', '$dynamicRef', '$recursiveRef'] as const;
-
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return value != null && typeof value === 'object' && !Array.isArray(value);
 }
@@ -14,8 +10,49 @@ export function hasEmptyStringArg(args: unknown): args is Record<string, unknown
   return Object.values(args).some((value) => value === '');
 }
 
-/** Whether a property's schema explicitly permits an empty string via `const` or `enum`. */
-function allowsEmptyString(schema: unknown, visited: Set<object> = new Set()): boolean {
+/**
+ * Resolves a local RFC 6901 JSON Pointer (`#` or `#/...`) against `root` using
+ * own-property lookups only. Non-local URIs and dangling pointers return `undefined`.
+ */
+function resolveLocalPointer(root: Record<string, unknown>, pointer: string): unknown {
+  if (pointer === '#') {
+    return root;
+  }
+  if (!pointer.startsWith('#/')) {
+    return undefined;
+  }
+  const segments = pointer
+    .slice(2)
+    .split('/')
+    .map((segment) => segment.replace(/~1/g, '/').replace(/~0/g, '~'));
+
+  let current: unknown = root;
+  for (const segment of segments) {
+    if (Array.isArray(current)) {
+      if (!/^(?:0|[1-9]\d*)$/.test(segment)) {
+        return undefined;
+      }
+      const index = Number(segment);
+      if (index >= current.length) {
+        return undefined;
+      }
+      current = current[index];
+      continue;
+    }
+    if (!isPlainRecord(current) || !Object.prototype.hasOwnProperty.call(current, segment)) {
+      return undefined;
+    }
+    current = current[segment];
+  }
+  return current;
+}
+
+/** Whether a property's schema explicitly permits an empty string via `const` or `enum` (or has an opaque ref). */
+function allowsEmptyString(
+  schema: unknown,
+  root: Record<string, unknown>,
+  visited: Set<object> = new Set(),
+): boolean {
   if (!isPlainRecord(schema)) {
     return false;
   }
@@ -23,6 +60,22 @@ function allowsEmptyString(schema: unknown, visited: Set<object> = new Set()): b
     return false;
   }
   visited.add(schema);
+
+  if (
+    ('$dynamicRef' in schema && schema.$dynamicRef !== undefined) ||
+    ('$recursiveRef' in schema && schema.$recursiveRef !== undefined)
+  ) {
+    return true;
+  }
+  if ('$ref' in schema && schema.$ref !== undefined) {
+    if (typeof schema.$ref !== 'string') {
+      return true;
+    }
+    const target = resolveLocalPointer(root, schema.$ref);
+    if (target === undefined || allowsEmptyString(target, root, visited)) {
+      return true;
+    }
+  }
 
   if (schema.const === '') {
     return true;
@@ -32,7 +85,10 @@ function allowsEmptyString(schema: unknown, visited: Set<object> = new Set()): b
   }
   for (const key of ['anyOf', 'oneOf', 'allOf'] as const) {
     const branches = schema[key];
-    if (Array.isArray(branches) && branches.some((branch) => allowsEmptyString(branch, visited))) {
+    if (
+      Array.isArray(branches) &&
+      branches.some((branch) => allowsEmptyString(branch, root, visited))
+    ) {
       return true;
     }
   }
@@ -54,17 +110,21 @@ function addStringEntries(entries: unknown, target: Set<string>): boolean {
 
 /**
  * Collects top-level keys that must NOT be stripped when empty, walking root-level
- * object composition keywords (`allOf`, `anyOf`, `oneOf`, `if`/`then`/`else`,
- * `dependentRequired`, `dependencies`, `dependentSchemas`).
+ * object composition keywords (`$ref`, `allOf`, `anyOf`, `oneOf`, `if`/`then`/`else`,
+ * `dependentRequired`, `dependencies`, `dependentSchemas`) directly on the raw schema
+ * so local `$ref` targets and sibling keywords are evaluated as a conjunction.
  *
  * Returns `false` (fail closed) whenever optionality cannot be established safely
- * (e.g. unresolved `$ref`, `not`, `minProperties > 0`, boolean `false` subschema,
- * or malformed constraints).
+ * (e.g. external/dangling `$ref`, `$dynamicRef`/`$recursiveRef`, object-level `const`
+ * or `enum`, `not`, `minProperties > 0`, boolean `false` subschema, or malformed
+ * constraints).
  */
 function collectProtectedKeys(
   node: unknown,
+  root: Record<string, unknown>,
   protectedKeys: Set<string>,
-  visited: Set<object>,
+  visitedNormal: Set<object>,
+  visitedProtectAll: Set<object>,
   protectAllProperties: boolean,
 ): boolean {
   if (node === true) {
@@ -73,21 +133,82 @@ function collectProtectedKeys(
   if (!isPlainRecord(node)) {
     return false;
   }
+  const visited = protectAllProperties ? visitedProtectAll : visitedNormal;
   if (visited.has(node)) {
     return true;
   }
   visited.add(node);
 
-  for (const refKey of UNSAFE_REF_KEYS) {
-    if (refKey in node && node[refKey] !== undefined) {
+  if (
+    ('$dynamicRef' in node && node.$dynamicRef !== undefined) ||
+    ('$recursiveRef' in node && node.$recursiveRef !== undefined)
+  ) {
+    return false;
+  }
+  if ('$ref' in node && node.$ref !== undefined) {
+    if (typeof node.$ref !== 'string') {
       return false;
     }
+    const target = resolveLocalPointer(root, node.$ref);
+    if (
+      target === undefined ||
+      !collectProtectedKeys(
+        target,
+        root,
+        protectedKeys,
+        visitedNormal,
+        visitedProtectAll,
+        protectAllProperties,
+      )
+    ) {
+      return false;
+    }
+  }
+
+  if ('const' in node && node.const !== undefined) {
+    return false;
+  }
+  if ('enum' in node && node.enum !== undefined) {
+    return false;
   }
   if ('not' in node && node.not !== undefined) {
     return false;
   }
   if (typeof node.minProperties === 'number' && node.minProperties > 0) {
     return false;
+  }
+  if (protectAllProperties) {
+    if (
+      ('maxProperties' in node && node.maxProperties !== undefined) ||
+      ('patternProperties' in node && node.patternProperties !== undefined) ||
+      ('propertyNames' in node && node.propertyNames !== undefined) ||
+      ('additionalProperties' in node &&
+        node.additionalProperties !== undefined &&
+        node.additionalProperties !== true) ||
+      ('unevaluatedProperties' in node &&
+        node.unevaluatedProperties !== undefined &&
+        node.unevaluatedProperties !== true)
+    ) {
+      return false;
+    }
+  }
+
+  if ('patternProperties' in node && node.patternProperties !== undefined) {
+    if (!isPlainRecord(node.patternProperties)) {
+      return false;
+    }
+    for (const patternSchema of Object.values(node.patternProperties)) {
+      if (allowsEmptyString(patternSchema, root)) {
+        return false;
+      }
+    }
+  }
+  for (const extraKey of ['additionalProperties', 'unevaluatedProperties'] as const) {
+    if (extraKey in node && isPlainRecord(node[extraKey])) {
+      if (allowsEmptyString(node[extraKey], root)) {
+        return false;
+      }
+    }
   }
 
   if ('required' in node && node.required !== undefined) {
@@ -98,7 +219,7 @@ function collectProtectedKeys(
 
   if (isPlainRecord(node.properties)) {
     for (const [propKey, propSchema] of Object.entries(node.properties)) {
-      if (protectAllProperties || allowsEmptyString(propSchema)) {
+      if (protectAllProperties || allowsEmptyString(propSchema, root)) {
         protectedKeys.add(propKey);
       }
     }
@@ -108,7 +229,10 @@ function collectProtectedKeys(
     if (!isPlainRecord(node.dependentRequired)) {
       return false;
     }
-    for (const deps of Object.values(node.dependentRequired)) {
+    for (const [trigger, deps] of Object.entries(node.dependentRequired)) {
+      if (protectAllProperties) {
+        protectedKeys.add(trigger);
+      }
       if (!addStringEntries(deps, protectedKeys)) {
         return false;
       }
@@ -119,13 +243,29 @@ function collectProtectedKeys(
     if (!isPlainRecord(node.dependencies)) {
       return false;
     }
-    for (const dep of Object.values(node.dependencies)) {
+    for (const [trigger, dep] of Object.entries(node.dependencies)) {
       if (Array.isArray(dep)) {
+        if (protectAllProperties) {
+          protectedKeys.add(trigger);
+        }
         if (!addStringEntries(dep, protectedKeys)) {
           return false;
         }
-      } else if (!collectProtectedKeys(dep, protectedKeys, visited, protectAllProperties)) {
-        return false;
+      } else {
+        /** Removing a schema-dependency trigger deactivates its subschema, which can break `unevaluatedProperties: false`. */
+        protectedKeys.add(trigger);
+        if (
+          !collectProtectedKeys(
+            dep,
+            root,
+            protectedKeys,
+            visitedNormal,
+            visitedProtectAll,
+            protectAllProperties,
+          )
+        ) {
+          return false;
+        }
       }
     }
   }
@@ -134,8 +274,19 @@ function collectProtectedKeys(
     if (!isPlainRecord(node.dependentSchemas)) {
       return false;
     }
-    for (const sub of Object.values(node.dependentSchemas)) {
-      if (!collectProtectedKeys(sub, protectedKeys, visited, protectAllProperties)) {
+    for (const [trigger, sub] of Object.entries(node.dependentSchemas)) {
+      /** Removing a `dependentSchemas` trigger deactivates its subschema, which can break `unevaluatedProperties: false`. */
+      protectedKeys.add(trigger);
+      if (
+        !collectProtectedKeys(
+          sub,
+          root,
+          protectedKeys,
+          visitedNormal,
+          visitedProtectAll,
+          protectAllProperties,
+        )
+      ) {
         return false;
       }
     }
@@ -148,7 +299,16 @@ function collectProtectedKeys(
         return false;
       }
       for (const branch of branches) {
-        if (!collectProtectedKeys(branch, protectedKeys, visited, protectAllProperties)) {
+        if (
+          !collectProtectedKeys(
+            branch,
+            root,
+            protectedKeys,
+            visitedNormal,
+            visitedProtectAll,
+            protectAllProperties,
+          )
+        ) {
           return false;
         }
       }
@@ -161,24 +321,46 @@ function collectProtectedKeys(
       return false;
     }
     for (const branch of branches) {
-      if (!collectProtectedKeys(branch, protectedKeys, visited, true)) {
+      if (
+        !collectProtectedKeys(branch, root, protectedKeys, visitedNormal, visitedProtectAll, true)
+      ) {
         return false;
       }
     }
   }
 
   if ('if' in node && node.if !== undefined) {
-    if (!collectProtectedKeys(node.if, protectedKeys, visited, true)) {
+    if (
+      !collectProtectedKeys(node.if, root, protectedKeys, visitedNormal, visitedProtectAll, true)
+    ) {
       return false;
     }
   }
   if ('then' in node && node.then !== undefined) {
-    if (!collectProtectedKeys(node.then, protectedKeys, visited, protectAllProperties)) {
+    if (
+      !collectProtectedKeys(
+        node.then,
+        root,
+        protectedKeys,
+        visitedNormal,
+        visitedProtectAll,
+        protectAllProperties,
+      )
+    ) {
       return false;
     }
   }
   if ('else' in node && node.else !== undefined) {
-    if (!collectProtectedKeys(node.else, protectedKeys, visited, protectAllProperties)) {
+    if (
+      !collectProtectedKeys(
+        node.else,
+        root,
+        protectedKeys,
+        visitedNormal,
+        visitedProtectAll,
+        protectAllProperties,
+      )
+    ) {
       return false;
     }
   }
@@ -188,11 +370,11 @@ function collectProtectedKeys(
 
 /**
  * Drops top-level `""` (empty-string) arguments whose keys are provably optional
- * under the tool's JSON Schema. Required arguments (including those required via
- * composed schemas such as `allOf`, `anyOf`, `oneOf`, `if`/`then`/`else`,
- * `dependentRequired`, `dependencies`, and `dependentSchemas`), fields whose schema
- * explicitly allows `""`, non-string falsy values (`0`, `false`, `null`), nested
- * objects, and non-object arguments are preserved unchanged.
+ * under the tool's raw JSON Schema. Required arguments (including those required via
+ * local `$ref` with siblings and composed schemas such as `allOf`, `anyOf`, `oneOf`,
+ * `if`/`then`/`else`, `dependentRequired`, `dependencies`, and `dependentSchemas`),
+ * fields whose schema explicitly allows `""`, non-string falsy values (`0`, `false`,
+ * `null`), nested objects, and non-object arguments are preserved unchanged.
  *
  * Fails closed: when no schema is available or optionality cannot be established
  * safely, returns `args` unchanged.
@@ -206,15 +388,7 @@ export function omitEmptyOptionalToolArgs<T>(
   }
 
   const protectedKeys = new Set<string>();
-  /** Preserve root sibling `required` before `resolveJsonSchemaRefs`, which merges a root `$ref` with `Object.assign`. */
-  if ('required' in schema && schema.required !== undefined) {
-    if (!addStringEntries(schema.required, protectedKeys)) {
-      return args;
-    }
-  }
-
-  const resolved = resolveJsonSchemaRefs(schema);
-  if (!collectProtectedKeys(resolved, protectedKeys, new Set(), false)) {
+  if (!collectProtectedKeys(schema, schema, protectedKeys, new Set(), new Set(), false)) {
     return args;
   }
 

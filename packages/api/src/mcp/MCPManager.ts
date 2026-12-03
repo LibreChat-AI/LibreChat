@@ -1737,7 +1737,6 @@ Please follow these instructions when using tools from the respective MCP server
     toolName,
     provider,
     toolArguments,
-    toolSchema,
     options,
     tokenMethods,
     requestBody,
@@ -1771,8 +1770,6 @@ Please follow these instructions when using tools from the respective MCP server
     toolName: string;
     provider: t.Provider;
     toolArguments?: Record<string, unknown>;
-    /** Resolved JSON Schema for the tool; avoids a `tools/list` lookup when `omitEmptyOptionalArgs` is enabled. */
-    toolSchema?: Record<string, unknown> | null;
     options?: RequestOptions;
     requestBody?: RequestBody;
     requestScopedConnections?: t.RequestScopedMCPConnectionStore;
@@ -2225,16 +2222,14 @@ Please follow these instructions when using tools from the respective MCP server
 
         let effectiveArguments = toolArguments;
         if (declaredConfig.omitEmptyOptionalArgs === true && hasEmptyStringArg(toolArguments)) {
-          const inputSchema =
-            toolSchema ??
-            (await this.getToolInputSchema(
-              connection,
-              serverName,
-              toolName,
-              userId,
-              ephemeralConnection,
-              options?.signal,
-            ));
+          const inputSchema = await this.getToolInputSchema(
+            connection,
+            serverName,
+            toolName,
+            userId,
+            ephemeralConnection,
+            options?.signal,
+          );
           effectiveArguments = omitEmptyOptionalToolArgs(toolArguments, inputSchema);
         }
 

@@ -1281,8 +1281,7 @@ function createToolInstance({
   const { description, parameters } = toolDefinition;
   const isGoogle = capturedProvider === Providers.VERTEXAI || capturedProvider === Providers.GOOGLE;
 
-  const resolvedSchema = parameters ? normalizeJsonSchema(resolveJsonSchemaRefs(parameters)) : null;
-  let schema = resolvedSchema;
+  let schema = parameters ? normalizeJsonSchema(resolveJsonSchemaRefs(parameters)) : null;
 
   if (schema && isGoogle) {
     // Gemini/Vertex AI accept only a subset of JSON Schema; sanitize so MCP tools with
@@ -1391,7 +1390,6 @@ function createToolInstance({
           toolName: serverToolName,
           provider,
           toolArguments,
-          toolSchema: resolvedSchema,
           options: {
             signal: derivedSignal,
           },

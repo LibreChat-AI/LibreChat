@@ -2627,62 +2627,6 @@ describe('User parameter passing tests', () => {
       );
     });
 
-    it('forwards the resolved pre-Gemini toolSchema to callTool without mutating toolArguments', async () => {
-      const mockUser = { id: 'empty-optional-user', role: 'USER' };
-      const mockRes = { write: jest.fn(), flush: jest.fn() };
-      const { getRoleByName } = require('~/models');
-      getRoleByName.mockResolvedValue({
-        permissions: {
-          [PermissionTypes.MCP_SERVERS]: {
-            [Permissions.USE]: true,
-          },
-        },
-      });
-      const callTool = jest.fn().mockResolvedValue(['ok', null]);
-      mockGetMCPManager.mockReturnValue({ callTool });
-
-      const toolKey = `search${D}acme`;
-      const parameters = {
-        type: 'object',
-        properties: {
-          q: { type: 'string' },
-          scope: { type: 'string' },
-          cursor: { type: 'string' },
-        },
-        allOf: [{ required: ['scope'] }],
-      };
-      const mcpTool = await createMCPTool({
-        res: mockRes,
-        user: mockUser,
-        toolKey,
-        provider: 'google',
-        userMCPAuthMap: {},
-        availableTools: {
-          [toolKey]: {
-            function: {
-              name: toolKey,
-              description: 'Search',
-              parameters,
-            },
-          },
-        },
-      });
-
-      const toolArguments = { q: 'agenda', scope: '', cursor: '' };
-      await mcpTool.invoke(toolArguments, {
-        configurable: { user: mockUser },
-        metadata: { provider: 'google', thread_id: 'thread-1', run_id: 'run-1' },
-        toolCall: {},
-      });
-
-      expect(callTool).toHaveBeenCalledWith(
-        expect.objectContaining({
-          toolArguments,
-          toolSchema: parameters,
-        }),
-      );
-    });
-
     it('should reject tool execution when user lacks MCP server use permission', async () => {
       const mockUser = { id: 'mcp-denied-user', role: 'USER' };
       const mockRes = { write: jest.fn(), flush: jest.fn() };

@@ -176,6 +176,24 @@ describe('omitEmptyOptionalToolArgs', () => {
       a: 'set',
       b: '',
     });
+
+    const unevaluatedDependentSchema = {
+      type: 'object',
+      properties: {
+        mode: { type: 'string' },
+        cursor: { type: 'string' },
+      },
+      dependentSchemas: {
+        mode: { properties: { value: { type: 'string' } } },
+      },
+      unevaluatedProperties: false,
+    };
+    expect(
+      omitEmptyOptionalToolArgs({ mode: '', value: 'x', cursor: '' }, unevaluatedDependentSchema),
+    ).toEqual({
+      mode: '',
+      value: 'x',
+    });
   });
 
   it('preserves optional arguments whose schema explicitly allows an empty string', () => {
@@ -197,7 +215,7 @@ describe('omitEmptyOptionalToolArgs', () => {
     });
   });
 
-  it('resolves local $defs/$ref requirements and fails closed on unresolved refs', () => {
+  it('resolves local $defs/$ref requirements including sibling keywords and fails closed on unresolved refs', () => {
     const resolvableSchema = {
       type: 'object',
       $defs: {
@@ -213,6 +231,43 @@ describe('omitEmptyOptionalToolArgs', () => {
       scope: '',
     });
 
+    const nestedSiblingSchema = {
+      type: 'object',
+      $defs: {
+        Base: { required: ['id'] },
+      },
+      properties: {
+        id: { type: 'string' },
+        scope: { type: 'string' },
+        cursor: { type: 'string' },
+      },
+      allOf: [{ $ref: '#/$defs/Base', required: ['scope'] }],
+    };
+    expect(
+      omitEmptyOptionalToolArgs({ id: '', scope: '', cursor: '' }, nestedSiblingSchema),
+    ).toEqual({
+      id: '',
+      scope: '',
+    });
+
+    const propertyRefSchema = {
+      type: 'object',
+      $defs: {
+        EmptyChoice: { enum: ['', 'asc'] },
+      },
+      properties: {
+        choice: { $ref: '#/$defs/EmptyChoice' },
+        external: { $ref: 'https://example.com/field.json' },
+        cursor: { type: 'string' },
+      },
+    };
+    expect(
+      omitEmptyOptionalToolArgs({ choice: '', external: '', cursor: '' }, propertyRefSchema),
+    ).toEqual({
+      choice: '',
+      external: '',
+    });
+
     const unresolvedSchema = {
       type: 'object',
       properties: {
@@ -223,6 +278,112 @@ describe('omitEmptyOptionalToolArgs', () => {
     };
     const input = { scope: '', cursor: '' };
     expect(omitEmptyOptionalToolArgs(input, unresolvedSchema)).toBe(input);
+
+    expect(
+      omitEmptyOptionalToolArgs(input, {
+        type: 'object',
+        allOf: [{ $ref: '#/$defs/Missing' }],
+      }),
+    ).toBe(input);
+
+    expect(
+      omitEmptyOptionalToolArgs(input, {
+        type: 'object',
+        $dynamicRef: '#meta',
+      }),
+    ).toBe(input);
+
+    expect(
+      omitEmptyOptionalToolArgs(input, {
+        type: 'object',
+        $recursiveRef: '#',
+      }),
+    ).toBe(input);
+  });
+
+  it('fails closed on object-level const and enum constraints at root or inside compositions', () => {
+    const input = { mode: '', cursor: '' };
+
+    expect(
+      omitEmptyOptionalToolArgs(input, {
+        type: 'object',
+        properties: { mode: { type: 'string' }, cursor: { type: 'string' } },
+        const: { mode: '', cursor: '' },
+      }),
+    ).toBe(input);
+
+    expect(
+      omitEmptyOptionalToolArgs(input, {
+        type: 'object',
+        properties: { mode: { type: 'string' }, cursor: { type: 'string' } },
+        enum: [{ mode: '', cursor: '' }],
+      }),
+    ).toBe(input);
+
+    expect(
+      omitEmptyOptionalToolArgs(input, {
+        type: 'object',
+        properties: { mode: { type: 'string' }, cursor: { type: 'string' } },
+        allOf: [{ const: { mode: '' } }],
+      }),
+    ).toBe(input);
+  });
+
+  it('fails closed on count- and key-dependent constraints inside oneOf and if branches', () => {
+    const input = { cursor: '' };
+
+    expect(
+      omitEmptyOptionalToolArgs(input, {
+        type: 'object',
+        properties: { cursor: { type: 'string' } },
+        oneOf: [{}, { maxProperties: 0 }],
+      }),
+    ).toBe(input);
+
+    expect(
+      omitEmptyOptionalToolArgs(input, {
+        type: 'object',
+        properties: { cursor: { type: 'string' } },
+        if: { maxProperties: 0 },
+        then: { required: ['other'] },
+      }),
+    ).toBe(input);
+
+    expect(
+      omitEmptyOptionalToolArgs(input, {
+        type: 'object',
+        oneOf: [{ additionalProperties: false }, { properties: { other: { type: 'string' } } }],
+      }),
+    ).toBe(input);
+  });
+
+  it('preserves empty-string choices in patternProperties and additionalProperties schemas', () => {
+    const patternInput = { sort_name: '' };
+    expect(
+      omitEmptyOptionalToolArgs(patternInput, {
+        type: 'object',
+        patternProperties: { '^sort_': { enum: ['', 'asc', 'desc'] } },
+      }),
+    ).toBe(patternInput);
+
+    const additionalInput = { extra: '' };
+    expect(
+      omitEmptyOptionalToolArgs(additionalInput, {
+        type: 'object',
+        additionalProperties: { const: '' },
+      }),
+    ).toBe(additionalInput);
+
+    expect(
+      omitEmptyOptionalToolArgs(
+        { q: 'agenda', cursor: '' },
+        {
+          type: 'object',
+          properties: { q: { type: 'string' }, cursor: { type: 'string' } },
+          additionalProperties: { type: 'string' },
+        },
+      ),
+    ).toEqual({ q: 'agenda' });
   });
 
   it('fails closed when optionality cannot be established safely', () => {
