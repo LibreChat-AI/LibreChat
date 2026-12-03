@@ -261,21 +261,23 @@ export default function ChatRoute() {
       return;
     }
 
-    /** A bare new chat starts from the user's pinned preset before any spec default, so the
-     * first one waits for the presets list; a URL naming its own settings never does. */
-    const bareNewConvo = isNewConvo && Object.keys(querySettings).length === 0;
+    /** A bare new chat (or not-found fallback) starts from the user's pinned preset before any
+     * spec default, so it waits for the presets list; a URL naming its own settings never does. */
+    const bareSettings = Object.keys(querySettings).length === 0;
+    const bareNewConvo = isNewConvo && bareSettings;
     const presetsPending =
       presetsQuery.data == null && !presetsQuery.isFetched && !presetsQuery.isError;
-    if (bareNewConvo && pinsEnabled && presetsPending) {
+    if ((bareNewConvo || (notFoundConvo && bareSettings)) && pinsEnabled && presetsPending) {
       return;
     }
-    const pinnedPreset = pinsEnabled
-      ? getPinnedNewChatPreset(
-          presetsQuery.data?.find((preset) => preset.defaultPreset === true),
-          startupConfig,
-        )
-      : undefined;
-    const newConvoPinnedPreset = bareNewConvo ? pinnedPreset : undefined;
+    const pinnedPreset =
+      pinsEnabled && bareSettings
+        ? getPinnedNewChatPreset(
+            presetsQuery.data?.find((preset) => preset.defaultPreset === true),
+            startupConfig,
+          )
+        : undefined;
+    const newConvoPinnedPreset = isNewConvo ? pinnedPreset : undefined;
 
     const getNewConvoPreset = () => {
       if (newConvoPinnedPreset) {

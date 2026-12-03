@@ -98,22 +98,23 @@ jest.mock('@librechat/client', () => ({
   Button: (props: React.ButtonHTMLAttributes<HTMLButtonElement>) => <button {...props} />,
   useToastContext: () => ({ showToast: jest.fn() }),
 }));
-jest.mock('~/utils', () => ({
-  defaultSpecAwaitsAgents: () => false,
-  processValidSettings: (params: Record<string, string>) => mockProcessValidSettings(params),
-  mergeQuerySettingsWithSpec: (specPreset: object | undefined, settings: object) => ({
-    ...specPreset,
-    ...settings,
-  }),
-  getPinnedNewChatPreset: (pinned?: TPreset) => (pinned?.presetId ? pinned : undefined),
-  getDefaultModelSpec: () => ({}),
-  getLocalStorageItems: () => ({ lastConversationSetup: {} }),
-  hasModelSelection: () => false,
-  isNotFoundError: () => false,
-  isTemporaryConversation: () => false,
-  clearMessagesCache: jest.fn(),
-  logger: { log: jest.fn() },
-}));
+jest.mock('~/utils', () => {
+  const endpoints = jest.requireActual('~/utils/endpoints');
+  return {
+    defaultSpecAwaitsAgents: () => false,
+    processValidSettings: (params: Record<string, string>) => mockProcessValidSettings(params),
+    mergeQuerySettingsWithSpec: endpoints.mergeQuerySettingsWithSpec,
+    getPinnedNewChatPreset: endpoints.getPinnedNewChatPreset,
+    getDefaultModelSpec: endpoints.getDefaultModelSpec,
+    getModelSpecPreset: endpoints.getModelSpecPreset,
+    getLocalStorageItems: () => ({ lastConversationSetup: {} }),
+    hasModelSelection: endpoints.hasModelSelection,
+    isNotFoundError: () => false,
+    isTemporaryConversation: () => false,
+    clearMessagesCache: jest.fn(),
+    logger: { log: jest.fn() },
+  };
+});
 jest.mock('~/components/Chat/ChatView', () => ({
   __esModule: true,
   default: ({ historyReady }: { historyReady: boolean }) => (
@@ -455,6 +456,22 @@ it.each(['startup', 'endpoints'] as const)(
 );
 
 describe('pinned preset on a new chat', () => {
+  const modelSpecs = {
+    prioritize: true,
+    list: [
+      {
+        name: 'fast-chat',
+        label: 'Fast Chat',
+        default: true,
+        preset: { endpoint: 'openAI', model: 'gpt-fast' },
+      },
+      {
+        name: 'large-chat',
+        label: 'Large Chat',
+        preset: { endpoint: 'openAI', model: 'gpt-large' },
+      },
+    ],
+  };
   const pinned = {
     presetId: 'pinned-1',
     title: 'Pinned',
@@ -467,7 +484,7 @@ describe('pinned preset on a new chat', () => {
   beforeEach(() => {
     mockNewConversation.mockClear();
     mockStartupQuery = {
-      data: { interface: { presets: true, modelSelect: true } },
+      data: { interface: { presets: true, modelSelect: true }, modelSpecs },
       isError: false,
       refetch: mockRefetchStartup,
     };
@@ -477,7 +494,7 @@ describe('pinned preset on a new chat', () => {
     mockConversation = null;
   });
 
-  it('waits for the presets and then starts from the pinned preset', async () => {
+  it('waits for the presets and then starts from the pinned preset ahead of a prioritized default spec', async () => {
     setup(['/c/new']);
     expect(mockNewConversation).not.toHaveBeenCalled();
 
@@ -498,32 +515,58 @@ describe('pinned preset on a new chat', () => {
     expect(mockNewConversation).toHaveBeenCalledTimes(1);
   });
 
-  it('starts without a preset once a presets request has failed', async () => {
+  it('falls back to the default spec when a pinned preset carries no valid spec under prioritized specs', async () => {
+    mockPresetsQuery = {
+      data: [{ ...pinned, spec: 'removed-spec' }],
+      isFetched: true,
+      isError: false,
+    };
+    setup(['/c/new']);
+
+    await waitFor(() => expect(mockNewConversation).toHaveBeenCalledTimes(1));
+    const options = mockNewConversation.mock.calls[0][0] as { preset?: Partial<TPreset> };
+    expect(options.preset).toEqual(
+      expect.objectContaining({ endpoint: 'openAI', model: 'gpt-fast', spec: 'fast-chat' }),
+    );
+    expect(options).not.toHaveProperty('disableParams');
+  });
+
+  it('falls back to the default spec once a presets request has failed', async () => {
     mockPresetsQuery = { data: undefined, isFetched: true, isError: true };
     setup(['/c/new']);
 
     await waitFor(() => expect(mockNewConversation).toHaveBeenCalledTimes(1));
-    expect(mockNewConversation.mock.calls[0][0]).not.toHaveProperty('disableParams');
+    const options = mockNewConversation.mock.calls[0][0] as { preset?: Partial<TPreset> };
+    expect(options.preset).toEqual(
+      expect.objectContaining({ endpoint: 'openAI', model: 'gpt-fast', spec: 'fast-chat' }),
+    );
+    expect(options).not.toHaveProperty('disableParams');
   });
 
-  it('lets a URL that names its own settings start without the pin', async () => {
+  it('lets a URL that names its own settings start without waiting for presets', async () => {
     setup(['/c/new?spec=fast-chat']);
 
     await waitFor(() => expect(mockNewConversation).toHaveBeenCalledTimes(1));
     const options = mockNewConversation.mock.calls[0][0] as { preset?: Partial<TPreset> };
-    expect(options.preset).toEqual({ spec: 'fast-chat' });
+    expect(options.preset).toEqual(
+      expect.objectContaining({ endpoint: 'openAI', model: 'gpt-fast', spec: 'fast-chat' }),
+    );
     expect(options).not.toHaveProperty('disableParams');
   });
 
   it('does not wait for presets where the presets menu is off', async () => {
     mockStartupQuery = {
-      data: { interface: { presets: false, modelSelect: true } },
+      data: { interface: { presets: false, modelSelect: true }, modelSpecs },
       isError: false,
       refetch: mockRefetchStartup,
     };
     setup(['/c/new']);
 
     await waitFor(() => expect(mockNewConversation).toHaveBeenCalledTimes(1));
-    expect(mockNewConversation.mock.calls[0][0]).not.toHaveProperty('disableParams');
+    const options = mockNewConversation.mock.calls[0][0] as { preset?: Partial<TPreset> };
+    expect(options.preset).toEqual(
+      expect.objectContaining({ endpoint: 'openAI', model: 'gpt-fast', spec: 'fast-chat' }),
+    );
+    expect(options).not.toHaveProperty('disableParams');
   });
 });
