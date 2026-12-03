@@ -261,6 +261,7 @@ describe('detectArtifactTypeFromFile', () => {
     ['report.docx', TOOL_ARTIFACT_TYPES.DOCX, 'html' as const],
     ['data.csv', TOOL_ARTIFACT_TYPES.SPREADSHEET, 'html' as const],
     ['workbook.xlsx', TOOL_ARTIFACT_TYPES.SPREADSHEET, 'html' as const],
+    ['macros.xlsm', TOOL_ARTIFACT_TYPES.SPREADSHEET, 'html' as const],
     ['slides.pptx', TOOL_ARTIFACT_TYPES.PRESENTATION, 'html' as const],
   ])(
     'returns null when %s has no text (renderer needs real content)',
@@ -293,6 +294,8 @@ describe('detectArtifactTypeFromFile', () => {
       'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
       TOOL_ARTIFACT_TYPES.SPREADSHEET,
     ],
+    ['application/vnd.ms-excel.sheet.macroEnabled.12', TOOL_ARTIFACT_TYPES.SPREADSHEET],
+    ['application/vnd.ms-excel.sheet.macroenabled.12', TOOL_ARTIFACT_TYPES.SPREADSHEET],
     ['application/vnd.ms-excel', TOOL_ARTIFACT_TYPES.SPREADSHEET],
     ['application/vnd.oasis.opendocument.spreadsheet', TOOL_ARTIFACT_TYPES.SPREADSHEET],
     ['text/csv', TOOL_ARTIFACT_TYPES.SPREADSHEET],

@@ -738,6 +738,28 @@ describe('Office HTML producers', () => {
       expect(html!).toContain('Sheet One');
     });
 
+    test('renders an xlsm workbook buffer as spreadsheet HTML', async () => {
+      const zip = await JSZip.loadAsync(readFixture('sample.xlsx'));
+      const contentTypes = await zip.file('[Content_Types].xml')!.async('string');
+      zip.file(
+        '[Content_Types].xml',
+        contentTypes.replace(
+          'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml',
+          'application/vnd.ms-excel.sheet.macroEnabled.main+xml',
+        ),
+      );
+      zip.file('xl/vbaProject.bin', Buffer.from('vba-project-placeholder'));
+      const xlsmBuffer = await zip.generateAsync({ type: 'nodebuffer' });
+
+      const html = await bufferToOfficeHtml(
+        xlsmBuffer,
+        'macros.xlsm',
+        'application/vnd.ms-excel.sheet.macroenabled.12',
+      );
+      expect(html).not.toBeNull();
+      expect(html!).toContain('Sheet One');
+    });
+
     test('routes csv by extension', async () => {
       const html = await bufferToOfficeHtml(
         Buffer.from('a,b\n1,2', 'utf-8'),
@@ -784,9 +806,12 @@ describe('Office HTML producers', () => {
       ['data', 'text/csv', 'csv'],
       ['data', 'application/csv', 'csv'],
       ['workbook.xlsx', '', 'spreadsheet'],
+      ['macros.xlsm', '', 'spreadsheet'],
       ['legacy.xls', '', 'spreadsheet'],
       ['sheet.ods', '', 'spreadsheet'],
       ['noext', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'spreadsheet'],
+      ['noext', 'application/vnd.ms-excel.sheet.macroEnabled.12', 'spreadsheet'],
+      ['noext', 'application/vnd.ms-excel.sheet.macroenabled.12', 'spreadsheet'],
       ['noext', 'application/vnd.ms-excel', 'spreadsheet'],
       ['noext', 'application/vnd.oasis.opendocument.spreadsheet', 'spreadsheet'],
       ['deck.pptx', '', 'presentation'],

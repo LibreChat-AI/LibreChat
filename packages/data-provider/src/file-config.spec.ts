@@ -267,11 +267,15 @@ describe('inferMimeType', () => {
       ),
     ).toBe(true);
     /* freedesktop shared-mime-info (Chrome and Firefox on Linux) lowercases the subtype */
+    expect(inferMimeType('macros.xlsm', 'application/vnd.ms-excel.sheet.macroenabled.12')).toBe(
+      'application/vnd.ms-excel.sheet.macroEnabled.12',
+    );
     expect(
       baseFileConfig.checkType(
         inferMimeType('macros.xlsm', 'application/vnd.ms-excel.sheet.macroenabled.12'),
       ),
     ).toBe(true);
+    expect(baseFileConfig.checkType('application/vnd.ms-excel.sheet.macroenabled.12')).toBe(true);
   });
 
   it.each(['records.jsonl', 'records.ndjson', 'RECORDS.JSONL', 'RECORDS.NDJSON'])(
@@ -408,6 +412,7 @@ describe('documentParserMimeTypes', () => {
     'application/x-msexcel',
     'application/x-ms-excel',
     'application/vnd.ms-excel.sheet.macroEnabled.12',
+    'application/vnd.ms-excel.sheet.macroenabled.12',
     'application/vnd.oasis.opendocument.spreadsheet',
     'application/vnd.oasis.opendocument.text',
   ])('matches natively parseable type: %s', (mimeType) => {
@@ -1866,11 +1871,16 @@ describe('getConfiguredMimeAccept', () => {
 
   it('translates a finite Excel allowlist that includes legacy MIME aliases', () => {
     const config = convertStringsToRegex([
-      '^application/(vnd\\.ms-excel|msexcel|x-msexcel|x-ms-excel|x-excel|x-dos_ms_excel|xls|x-xls|vnd\\.openxmlformats-officedocument\\.spreadsheetml\\.sheet)$',
+      '^application/(vnd\\.ms-excel|msexcel|x-msexcel|x-ms-excel|x-excel|x-dos_ms_excel|xls|x-xls|vnd\\.openxmlformats-officedocument\\.spreadsheetml\\.sheet|vnd\\.ms-excel\\.sheet\\.macro[Ee]nabled\\.12)$',
     ]);
     const accept = toSet(getConfiguredMimeAccept(config, IMAGE_DOC));
     expect(accept.has('.xls')).toBe(true);
     expect(accept.has('.xlsx')).toBe(true);
+    expect(accept.has('.xlsm')).toBe(true);
+    expect(accept.has('application/vnd.ms-excel.sheet.macroEnabled.12')).toBe(true);
+    const bedrockAccept = toSet(getConfiguredMimeAccept(config, BEDROCK));
+    expect(bedrockAccept.has('.xlsx')).toBe(true);
+    expect(bedrockAccept.has('.xlsm')).toBe(false);
   });
 
   it('translates finite epub and parquet document allowlists', () => {
@@ -2322,6 +2332,9 @@ describe('getDocumentFileExtension', () => {
     ['application/xls', '.xls'],
     ['application/x-xls', '.xls'],
     ['application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', '.xlsx'],
+    ['application/vnd.ms-excel.sheet.macroEnabled.12', '.xlsm'],
+    ['application/vnd.ms-excel.sheet.macroenabled.12', '.xlsm'],
+    [' application/vnd.ms-excel.sheet.macroEnabled.12; charset=binary', '.xlsm'],
     ['application/vnd.oasis.opendocument.spreadsheet', '.ods'],
     ['application/vnd.openxmlformats-officedocument.presentationml.presentation', '.pptx'],
     ['application/vnd.openxmlformats-officedocument.presentationml.template', '.potx'],

@@ -556,6 +556,9 @@ export const mimeTypeAliases: Readonly<Record<string, string>> = {
   'application/x-jsonlines': 'text/plain',
   'application/ndjson': 'text/plain',
   'application/x-ndjson': 'text/plain',
+  /** freedesktop shared-mime-info (Chrome and Firefox on Linux) and `file-type` */
+  'application/vnd.ms-excel.sheet.macroenabled.12':
+    'application/vnd.ms-excel.sheet.macroEnabled.12',
 };
 
 const extensionlessCodeNames = new Set(['dockerfile', 'makefile']);
@@ -957,7 +960,7 @@ const documentMimeExtensions: ReadonlyArray<readonly [string, readonly string[]]
 export function getDocumentFileExtension(mimeType?: string): string | undefined {
   const normalized = mimeType?.split(';', 1)[0].trim().toLowerCase();
   const canonical = normalized === 'text/comma-separated-values' ? 'text/csv' : normalized;
-  return documentMimeExtensions.find(([type]) => type === canonical)?.[1][0];
+  return documentMimeExtensions.find(([type]) => type.toLowerCase() === canonical)?.[1][0];
 }
 
 const documentMimeSet = new Set(documentMimeExtensions.map(([mimeType]) => mimeType));
