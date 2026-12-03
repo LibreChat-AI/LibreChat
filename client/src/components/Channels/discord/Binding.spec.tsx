@@ -1,6 +1,6 @@
 import userEvent from '@testing-library/user-event';
 import { dataService } from 'librechat-data-provider';
-import { render, screen, waitFor } from '@testing-library/react';
+import { act, render, screen, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import Binding from './Binding';
 
@@ -21,7 +21,7 @@ jest.mock('librechat-data-provider', () => {
 jest.mock('~/hooks', () => ({
   useLocalize: () => (key: string, values?: Record<string | number, string>) =>
     values ? `${key}:${Object.values(values).join('/')}` : key,
-  useDebounce: (value: string) => value,
+  useDebounce: jest.requireActual('~/hooks/Input/useDebounce').default,
 }));
 
 const guild = {
@@ -60,7 +60,10 @@ beforeEach(() => {
   });
 });
 
-afterEach(() => jest.restoreAllMocks());
+afterEach(() => {
+  jest.useRealTimers();
+  jest.restoreAllMocks();
+});
 
 it('shows loading, empty bindings, and server recovery action when no active server exists', async () => {
   let resolveGuilds!: (value: { guilds: [] }) => void;
@@ -98,22 +101,36 @@ it('surfaces lookup errors and retries both bindings and guild lookups', async (
   expect(await screen.findByText('com_ui_discord_existing_empty')).toBeInTheDocument();
 });
 
-it('rejects a mismatched guild link without inspecting and inspects + assigns a matching channel', async () => {
+it('debounces destination inspection, disables assignment on edits, and assigns the settled channel', async () => {
+  jest.useFakeTimers();
   const assign = jest
     .spyOn(dataService, 'assignDiscordBinding')
     .mockResolvedValue({ revision: 'rev-1' });
   renderBinding();
-  const user = userEvent.setup();
+  const user = userEvent.setup({ advanceTimers: jest.advanceTimersByTime });
   await user.click(await screen.findByRole('combobox', { name: 'com_ui_discord_server' }));
   await user.click(await screen.findByRole('option', { name: 'Engineering (123)' }));
   const input = screen.getByLabelText('com_ui_discord_channel_link');
   await user.type(input, 'https://discord.com/channels/999/789');
   expect(screen.getByText('com_ui_discord_invalid_channel')).toBeInTheDocument();
+  await act(async () => {
+    jest.advanceTimersByTime(250);
+  });
   expect(dataService.getDiscordBinding).not.toHaveBeenCalled();
-  expect(screen.getByRole('button', { name: 'com_ui_discord_assign' })).toBeDisabled();
+  const action = screen.getByRole('button', { name: 'com_ui_discord_assign' });
+  expect(action).toBeDisabled();
 
   await user.clear(input);
   await user.type(input, 'https://discord.com/channels/456/789');
+  await act(async () => {
+    jest.advanceTimersByTime(249);
+  });
+  expect(dataService.getDiscordBinding).not.toHaveBeenCalled();
+  expect(action).toBeDisabled();
+
+  await act(async () => {
+    jest.advanceTimersByTime(1);
+  });
   await waitFor(() =>
     expect(dataService.getDiscordBinding).toHaveBeenCalledWith(
       'agent-1',
@@ -121,13 +138,33 @@ it('rejects a mismatched guild link without inspecting and inspects + assigns a 
       true,
     ),
   );
-  const action = screen.getByRole('button', { name: 'com_ui_discord_assign' });
+  await waitFor(() => expect(action).toBeEnabled());
+
+  // Changing a previously inspected destination disables assignment immediately while debouncing.
+  await user.type(input, '0');
+  expect(action).toBeDisabled();
+  await act(async () => {
+    jest.advanceTimersByTime(249);
+  });
+  expect(dataService.getDiscordBinding).toHaveBeenCalledTimes(1);
+  expect(action).toBeDisabled();
+
+  await act(async () => {
+    jest.advanceTimersByTime(1);
+  });
+  await waitFor(() =>
+    expect(dataService.getDiscordBinding).toHaveBeenCalledWith(
+      'agent-1',
+      { installationId: guild.installationId, externalChannelId: '7890' },
+      true,
+    ),
+  );
   await waitFor(() => expect(action).toBeEnabled());
   await user.click(action);
   await waitFor(() =>
     expect(assign).toHaveBeenCalledWith('agent-1', {
       installationId: guild.installationId,
-      externalChannelId: '789',
+      externalChannelId: '7890',
       applicationRevision: 'app-rev',
       installationRevision: guild.revision,
       expectedRevision: undefined,
@@ -136,6 +173,7 @@ it('rejects a mismatched guild link without inspecting and inspects + assigns a 
 });
 
 it('lists managed bindings and requires confirmation before removing an existing binding', async () => {
+  jest.useFakeTimers();
   jest.spyOn(dataService, 'getDiscordAgentBindings').mockResolvedValue({
     bindings: [
       {
@@ -163,12 +201,15 @@ it('lists managed bindings and requires confirmation before removing an existing
     .spyOn(dataService, 'removeDiscordBinding')
     .mockResolvedValue({ revision: 'removed-rev' });
   renderBinding();
-  const user = userEvent.setup();
+  const user = userEvent.setup({ advanceTimers: jest.advanceTimersByTime });
   await user.click(
     await screen.findByRole('button', {
       name: 'com_ui_discord_destination_names:Engineering/support',
     }),
   );
+  await act(async () => {
+    jest.advanceTimersByTime(250);
+  });
   const removeButton = await screen.findByRole('button', { name: 'com_ui_discord_unbind' });
   await waitFor(() => expect(removeButton).toBeEnabled());
   await user.click(removeButton);
