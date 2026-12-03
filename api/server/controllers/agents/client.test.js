@@ -7333,6 +7333,141 @@ describe('AgentClient - titleConvo', () => {
       );
     });
 
+    it.each([
+      ['text-only wakeup', true, [], ['retained']],
+      ['new upload', true, ['fresh'], ['retained', 'fresh']],
+      ['explicit reattachment', true, ['covered'], ['retained', 'covered']],
+      ['visual follow-up before compaction', false, [], ['covered', 'retained']],
+    ])(
+      'keeps screenshot provenance on the Responses wire: %s',
+      async (text, compacted, named, expectedIds) => {
+        const { selectChatMessageAttachments } = require('@librechat/api');
+        const { formatAgentMessages, initializeModel } = jest.requireActual('@librechat/agents');
+        const screenshot = (id) => ({
+          ...makeUploadedFile(id, `${id}.png`, 'image/png'),
+          filepath: `https://fixture.invalid/${id}.png`,
+          llmDeliveryPath: 'provider',
+          metadata: { codeEnvRef: { kind: 'user', id: 'user-123', file_id: id } },
+        });
+        const covered = screenshot('covered');
+        const retained = screenshot('retained');
+        const fresh = screenshot('fresh');
+        const requested = [covered, retained, fresh].filter((file) => named.includes(file.file_id));
+        const mixed = [...new Set([...requested, covered, retained])];
+        client.options.resendFiles = true;
+        Object.assign(
+          client.options,
+          selectChatMessageAttachments({
+            requestAttachments: mixed,
+            currentRequestAttachments: requested,
+          }),
+        );
+        client.options.currentRequestAttachments = requested;
+        require('~/models').getFiles.mockResolvedValue([covered, retained]);
+        client.addImageURLs = jest.fn(async (message, files) => {
+          message.image_urls = files.map((file) => ({
+            type: 'image_url',
+            image_url: { url: file.filepath },
+          }));
+          return files;
+        });
+
+        const source = (file, parentMessageId) => ({
+          messageId: file.file_id,
+          parentMessageId,
+          sender: 'User',
+          isCreatedByUser: true,
+          text: `Original ${file.file_id}`,
+          files: [{ file_id: file.file_id }],
+        });
+        const checkpoint = {
+          messageId: 'checkpoint',
+          parentMessageId: retained.file_id,
+          sender: 'Assistant',
+          isCreatedByUser: false,
+          content: [
+            ...(compacted
+              ? [
+                  {
+                    type: ContentTypes.SUMMARY,
+                    content: [{ type: ContentTypes.TEXT, text: 'Earlier context.' }],
+                    tokenCount: 6,
+                    boundary: { stepId: 'summary-step', stepIndex: 0 },
+                    coverage: { retainedFromMessageId: retained.file_id },
+                  },
+                ]
+              : []),
+            { type: ContentTypes.TEXT, text: 'Previous reply.' },
+          ],
+        };
+        const history = await client.addPreviousAttachments([
+          source(covered, Constants.NO_PARENT),
+          source(retained, covered.file_id),
+          checkpoint,
+        ]);
+        history.push({
+          messageId: 'latest',
+          parentMessageId: checkpoint.messageId,
+          sender: 'User',
+          isCreatedByUser: true,
+          text,
+        });
+        const { prompt } = await client.buildMessages(history, 'latest', {});
+        const { messages, summary } = formatAgentMessages(prompt);
+        expect(summary?.text).toBe(compacted ? 'Earlier context.' : undefined);
+
+        const fetch = jest.fn(async (url, init) => {
+          expect(new URL(url).pathname).toBe('/v1/responses');
+          const { input } = JSON.parse(init.body);
+          const placement = input.flatMap(({ content }) => {
+            if (!Array.isArray(content)) return [];
+            const labels = content
+              .filter(({ type }) => type === 'input_text')
+              .map(({ text }) => text);
+            return content
+              .filter(({ type }) => type === 'input_image')
+              .map(({ image_url }) => ({
+                id: new URL(image_url).pathname.slice(1, -4),
+                text: labels[0],
+              }));
+          });
+          expect(placement).toEqual(
+            expectedIds.map((id) => ({
+              id,
+              text: named.includes(id) ? text : `Original ${id}`,
+            })),
+          );
+          return Response.json({
+            id: 'resp_test',
+            object: 'response',
+            status: 'completed',
+            output: [],
+          });
+        });
+        const llm = initializeModel({
+          provider: Providers.OPENAI,
+          clientOptions: {
+            model: 'gpt-5',
+            apiKey: 'test-key',
+            streaming: false,
+            maxRetries: 0,
+            useResponsesApi: true,
+            configuration: { fetch },
+          },
+        });
+        await llm.invoke(messages);
+        expect(fetch).toHaveBeenCalledTimes(1);
+        expect(
+          client.getTurnConversationFields(
+            client.options,
+            client.conversationId,
+            { files: named },
+            'test',
+          ).endpointOptions.files,
+        ).toEqual([...new Set([...named, 'covered', 'retained'])]);
+      },
+    );
+
     it('counts resubmitted historical files during steering without mutating rejected state', () => {
       const historical = Array.from({ length: 11 }, (_, index) =>
         makeTextFile(`history-${index}`, `history-${index}.txt`, 'context'),

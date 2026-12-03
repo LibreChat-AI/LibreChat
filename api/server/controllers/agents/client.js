@@ -163,6 +163,7 @@ const {
   createAgentMemoryCallback,
   assertAgentAttachmentLimits,
   collectTurnHistoricalIds,
+  includePrimedChatImageIds,
   assertAgentAttachmentTopology,
   collectHistoricalAttachmentIds,
   admitSteerAttachmentHistory,
@@ -1993,7 +1994,12 @@ class AgentClient extends BaseClient {
   getTurnConversationFields(options, conversationId, endpointOptions, context) {
     const topLevelAgents = [options.agent, ...(this.agentConfigs?.values() ?? [])];
     return {
-      ...super.getTurnConversationFields(options, conversationId, endpointOptions, context),
+      ...super.getTurnConversationFields(
+        options,
+        conversationId,
+        includePrimedChatImageIds(endpointOptions, options.primedImageIds),
+        context,
+      ),
       preservedFields: getCodeApprovalPreservedFields(
         collectAttachedCodeApprovalPolicies(topLevelAgents),
         options.req?.config?.endpoints?.[EModelEndpoint.agents]?.toolApproval?.enabled !== false,
