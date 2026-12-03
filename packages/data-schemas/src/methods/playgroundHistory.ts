@@ -388,7 +388,12 @@ export function playgroundHistory(
     const current = await Conversation.findOne(
       row?.conversationId
         ? { user: identity.user, conversationId: row.conversationId }
-        : { user: identity.user, 'playgroundReceipt.messageId': identity.messageId },
+        : {
+            user: identity.user,
+            'playgroundReceipt.messageId': identity.messageId,
+            // The receipt index is partial on this predicate; a settled publication has a row.
+            'playgroundPublication.published': true,
+          },
     )
       .select('conversationId messageHistoryRevision +playgroundPublication +playgroundSequence')
       .lean();
