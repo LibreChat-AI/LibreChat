@@ -3,11 +3,13 @@ import * as Ariakit from '@ariakit/react';
 import { Clock, Plus } from 'lucide-react';
 import { PermissionTypes, Permissions } from 'librechat-data-provider';
 import {
+  cn,
   Button,
   OGDialog,
   DropdownPopup,
   ControlCombobox,
   OGDialogTemplate,
+  disabledInkClasses,
 } from '@librechat/client';
 import type {
   ConnectionChoice,
@@ -57,6 +59,8 @@ export default function Create({
     connections: ConnectionChoice[];
     actors?: readonly SubscriptionActors[];
     placeholders: boolean;
+    /** A failed refresh blocks new drafts without removing options from an open draft. */
+    ready: boolean;
   } | null;
 }) {
   const localize = useLocalize();
@@ -107,8 +111,12 @@ export default function Create({
     () => (canSubscribe ? providersOf(available ?? []) : []),
     [canSubscribe, available],
   );
-  const triggers: Trigger[] = [...(canSchedule ? (['schedule'] as const) : []), ...providers];
-  if (triggers.length === 0) return null;
+  if (!canSchedule && providers.length === 0) return null;
+  const triggers: Trigger[] = [
+    ...(canSchedule ? (['schedule'] as const) : []),
+    ...(eventSource?.ready === false ? [] : providers),
+  ];
+  const eventPicked = picked != null && picked !== 'schedule' && providers.includes(picked);
 
   const close = () => {
     setPicked(null);
@@ -154,11 +162,15 @@ export default function Create({
             // to this button, which stays.
             ref={triggerRef}
             data-testid="automations-new"
-            className={
+            disabled={triggers.length === 0}
+            accessibleWhenDisabled
+            className={cn(
+              'aria-disabled:opacity-50',
+              disabledInkClasses,
               compact
                 ? 'text-text-secondary hover:bg-surface-hover hover:text-text-primary focus-visible:ring-text-primary inline-flex h-7 items-center gap-1 rounded-md px-2 text-xs font-medium focus-visible:ring-2 focus-visible:outline-hidden'
-                : 'border-border-medium text-text-primary hover:bg-surface-hover focus-visible:ring-text-primary inline-flex h-9 items-center gap-1.5 rounded-lg border px-3 text-sm font-medium focus-visible:ring-2 focus-visible:outline-hidden'
-            }
+                : 'border-border-medium text-text-primary hover:bg-surface-hover focus-visible:ring-text-primary inline-flex h-9 items-center gap-1.5 rounded-lg border px-3 text-sm font-medium focus-visible:ring-2 focus-visible:outline-hidden',
+            )}
           >
             <Plus className={compact ? 'h-3.5 w-3.5' : 'size-4'} aria-hidden="true" />
             {localize('com_ui_automations_new')}
@@ -174,7 +186,7 @@ export default function Create({
           agentId={agent}
         />
       )}
-      {picked != null && picked !== 'schedule' && !chosen && (
+      {eventPicked && !chosen && (
         <OGDialog open onOpenChange={(open) => !open && close()} triggerRef={triggerRef}>
           <OGDialogTemplate
             title={localize('com_ui_automations_pick_agent')}
@@ -204,7 +216,7 @@ export default function Create({
           />
         </OGDialog>
       )}
-      {picked != null && picked !== 'schedule' && chosen && agentId !== '' && (
+      {eventPicked && chosen && agentId !== '' && (
         <EventDialog
           agentId={agentId}
           connections={choices}

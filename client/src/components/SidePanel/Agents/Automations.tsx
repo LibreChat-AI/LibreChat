@@ -140,8 +140,16 @@ export default function Automations({
               compact={true}
               allowSchedule={canSchedules}
               eventSource={
-                canEvents && canCreateEvents && subscriptions.isSuccess && connections.isSuccess
-                  ? { connections: connections.data, actors, placeholders }
+                canEvents &&
+                canCreateEvents &&
+                subscriptions.data != null &&
+                connections.data != null
+                  ? {
+                      connections: connections.data,
+                      actors,
+                      placeholders,
+                      ready: subscriptions.isSuccess && connections.isSuccess,
+                    }
                   : null
               }
             />

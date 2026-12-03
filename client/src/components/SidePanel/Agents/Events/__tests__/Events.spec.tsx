@@ -364,6 +364,7 @@ describe('Events', () => {
     service.getAgentEventSubscriptions.mockRejectedValueOnce(new Error('down'));
     renderEvents();
     expect(await screen.findByText('com_ui_events_list_error')).toBeInTheDocument();
+    expect(screen.queryByTestId('automations-new')).not.toBeInTheDocument();
     await userEvent.click(screen.getByRole('button', { name: 'com_ui_retry' }));
     expect(await screen.findByTestId('event-card')).toBeInTheDocument();
     expect(service.getAgentEventSubscriptions).toHaveBeenCalledTimes(2);
@@ -481,6 +482,43 @@ describe('Events', () => {
     expect(onAgentSave).not.toHaveBeenCalled();
     // This server says nothing about grouping, so nothing about it is shown or sent.
     expect(within(dialog).queryByTestId('event-group')).not.toBeInTheDocument();
+  });
+
+  it('keeps a failed creation draft open when the subscription list also fails to refresh', async () => {
+    service.getAgentEventSubscriptions.mockResolvedValue({ subscriptions: [] });
+    service.createAgentEventSubscription
+      .mockImplementationOnce(async () => {
+        service.getAgentEventSubscriptions.mockRejectedValue(
+          new Error('Subscription list unavailable'),
+        );
+        throw new Error('Save unavailable');
+      })
+      .mockResolvedValueOnce(subscription);
+    renderEvents();
+    await addEvent();
+    const dialog = await screen.findByRole('dialog', { name: 'com_ui_events_add' });
+    const prompt = within(dialog).getByLabelText('com_ui_events_prompt');
+    const branches = within(dialog).getByLabelText('com_ui_events_filter_branches');
+    const save = within(dialog).getByRole('button', { name: 'com_ui_save' });
+    await userEvent.click(
+      within(dialog).getByRole('checkbox', { name: 'com_ui_events_type_checks' }),
+    );
+    await userEvent.type(prompt, 'Fix the build.');
+    await userEvent.type(branches, 'dev');
+    await userEvent.click(save);
+
+    await screen.findByText('com_ui_events_list_error');
+    expect(dialog).toBeInTheDocument();
+    expect(within(dialog).getByRole('alert')).toHaveTextContent('com_ui_events_error');
+    expect(prompt).toHaveValue('Fix the build.');
+    expect(branches).toHaveValue('dev');
+    await userEvent.click(save);
+    await waitFor(() => expect(dialog).not.toBeInTheDocument());
+    expect(service.createAgentEventSubscription).toHaveBeenCalledTimes(2);
+    expect(service.createAgentEventSubscription.mock.calls[1]).toEqual(
+      service.createAgentEventSubscription.mock.calls[0],
+    );
+    expect(screen.getByTestId('automations-new')).toHaveAttribute('aria-disabled', 'true');
   });
 
   describe('grouping runs into conversations', () => {
