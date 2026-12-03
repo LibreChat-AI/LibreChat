@@ -1182,6 +1182,13 @@ describe('Message Operations', () => {
           '+contextUpdates +contextAnchor',
         );
         expect(history.contextUpdates).toEqual(updates);
+        /** The regenerate read names the hidden field in an inclusive projection. */
+        const [regenerated] = await getMessages(
+          { messageId: 'msg123' },
+          'messageId isCreatedByUser createdAt contextUpdates',
+        );
+        expect(regenerated.contextUpdates).toEqual(updates);
+        expect(regenerated).not.toHaveProperty('text');
       });
 
       it('ignores entries and anchors submitted as message fields', async () => {
@@ -1222,6 +1229,8 @@ describe('Message Operations', () => {
         expect((await readStored())?.contextAnchor).toEqual(anchor);
         const [plain] = await getMessages({ messageId: 'msg123' });
         expect(plain).not.toHaveProperty('contextAnchor');
+        const [pinned] = await getMessages({ messageId: 'msg123' }, 'messageId contextAnchor');
+        expect(pinned).toEqual({ _id: expect.anything(), messageId: 'msg123', contextAnchor: anchor });
       });
     });
 

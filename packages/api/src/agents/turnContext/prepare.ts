@@ -202,8 +202,10 @@ interface TurnContextParams {
   messages: readonly TurnContextMessage[];
   opts?: { isEdited?: boolean; isCompaction?: boolean; isRegenerate?: boolean } | null;
   reusedUserMessage?: ReusedUserMessage;
-  /** The run's shared context read at the start of the turn: the memories and the MCP config. */
-  shared: Promise<readonly [MemoryContext, ConfigServers?, ...unknown[]]>;
+  /** The memories read at the start of the turn. */
+  memories: Promise<MemoryContext>;
+  /** The MCP config resolved at the start of the turn, for the tool groups. */
+  configServers?: Promise<ConfigServers>;
   readers?: ToolGroupReaders;
   conversationId?: string;
   /** A warm event actor continues from its checkpoint, not from the rendered history. */
@@ -241,19 +243,19 @@ async function planTurn({
   messages,
   opts,
   reusedUserMessage,
-  shared,
+  memories: memoriesPromise,
+  configServers,
   conversationId,
   deferCurrent = false,
   db,
   readers = {},
 }: TurnContextParams & { agent: RunAgent }): Promise<TurnContext | undefined> {
-  const configServers = shared.then(([, servers]) => servers);
-  const [conversationAnchor, [memories], toolGroups] = await Promise.all([
+  const [conversationAnchor, memories, toolGroups] = await Promise.all([
     readConversationAnchor({ req, conversationId, db }).catch((error: unknown) => {
       logger.warn('[turnContext] Failed to read the context anchor; the prompt stays live', error);
       return undefined;
     }),
-    shared,
+    memoriesPromise,
     sampleToolGroups(agent, configServers, readers, req.user),
   ]);
   if (conversationAnchor === undefined) {
@@ -263,23 +265,28 @@ async function planTurn({
   const lastIndex = messages.length - 1;
   const current = messages[lastIndex];
   const regenerates = opts?.isRegenerate === true || req.body?.isRegenerate === true;
-  const sends =
-    current?.isCreatedByUser === true &&
-    opts?.isEdited !== true &&
-    opts?.isCompaction !== true &&
-    !regenerates;
   /** A regeneration rebuilds the user message it repeats; the stored row keeps its updates. */
   const repeated =
     regenerates && reusedUserMessage?.id === current?.messageId
       ? reusedUserMessage?.contextUpdates
       : undefined;
+  /** A row stored without updates (a warm actor turn, or sent before the lever) is planned
+   *  like a sent message, so its retrieved context and queued files are not lost; only a send
+   *  stores the updates. */
+  const plansCurrent =
+    current?.isCreatedByUser === true &&
+    opts?.isEdited !== true &&
+    opts?.isCompaction !== true &&
+    repeated == null;
+  const sends = plansCurrent && !regenerates;
   const segment = findSegment(messages);
-  const currentIndex = sends ? lastIndex : undefined;
+  const currentIndex = plansCurrent ? lastIndex : undefined;
   const plan = planTurnContext({
     messages,
     segment,
     conversationAnchor,
     currentIndex,
+    regenerates,
     snapshot: createSendSnapshot({ agent, req, memories, toolGroups }),
   });
 
@@ -299,7 +306,7 @@ async function planTurn({
           i,
         );
         const entries = i === currentIndex ? plan.currentEntries : undefined;
-        if (entries != null && entries.length > 0 && current?.messageId) {
+        if (sends && entries != null && entries.length > 0 && current?.messageId) {
           req.turnContextUpdates = { messageId: current.messageId, entries };
         }
         return lines;

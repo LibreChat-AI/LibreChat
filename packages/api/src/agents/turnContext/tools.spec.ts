@@ -399,6 +399,20 @@ describe('planning tools against the anchor', () => {
     expect(turns[3].agent.toolDispatch).toBe(true);
   });
 
+  it('plans the tools again when asked before the sent message enabling a group is rendered', async () => {
+    const conversation = new Conversation();
+    await conversation.play([{ bare: true }]);
+    const messages = [...conversation.rows, { messageId: 'u2', isCreatedByUser: true }];
+    const plan = planTurnContext({
+      messages,
+      conversationAnchor: conversation.anchor,
+      snapshot: await snapshotOf({ bare: true, mcp: ['beta'] }),
+      currentIndex: messages.length - 1,
+    });
+    expect(plan.planTools()?.dispatch).toBe(false);
+    expect(render(plan, messages).tools?.dispatch).toBe(true);
+  });
+
   describe('compaction', () => {
     async function compacted() {
       const convo = new Conversation();

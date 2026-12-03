@@ -261,12 +261,15 @@ export function planTurnContext({
   conversationAnchor,
   snapshot,
   currentIndex,
+  regenerates = false,
 }: {
   messages: readonly TurnContextMessage[];
   segment?: Segment;
   conversationAnchor?: readonly ContextEntry[] | null;
   snapshot: SendSnapshot;
   currentIndex?: number;
+  /** The planned message is regenerated: it keeps the segment, without a declared reset. */
+  regenerates?: boolean;
 }): TurnPlan & RenderedAnchor {
   let { carrier } = segment;
   const stored = carrier >= 0 ? messages[carrier].contextAnchor : conversationAnchor;
@@ -277,7 +280,7 @@ export function planTurnContext({
   let reset: string[] | undefined;
   const storedAnchor = stored != null ? readEntries(stored) : undefined;
   const resets =
-    storedAnchor != null && currentIndex != null
+    storedAnchor != null && currentIndex != null && !regenerates
       ? findResets(storedAnchor, live, snapshot.toolGroups)
       : [];
   const currentId = currentIndex != null ? messages[currentIndex]?.messageId : undefined;
@@ -317,7 +320,7 @@ export function planTurnContext({
   };
 
   const unavailable = snapshot.toolGroups?.unavailable ?? new Set<string>();
-  let tools: ToolPlan | undefined;
+  let tools: { plan: ToolPlan | undefined } | undefined;
   const { eventsFrom } = segment;
   const plan: TurnPlan & RenderedAnchor = {
     ...rendered,
@@ -330,8 +333,11 @@ export function planTurnContext({
     dispatch: hasToolGroups(anchor),
     /** Without any group, now or earlier in the branch, the tools stay as loaded. */
     planTools: () => {
+      if (tools != null) {
+        return tools.plan;
+      }
       const groups = snapshot.toolGroups;
-      tools ??=
+      const planned =
         groups != null && (plan.dispatch || groups.groups.size > 0)
           ? planTools({
               agent: snapshot.agent,
@@ -340,7 +346,11 @@ export function planTurnContext({
               dispatch: plan.dispatch,
             })
           : undefined;
-      return tools;
+      /** The sent message may still enable the first group: keep the plan once it is rendered. */
+      if (currentIndex == null || plan.currentEntries != null) {
+        tools = { plan: planned };
+      }
+      return planned;
     },
     ragTexts: fold.ragTexts,
     setRetrievedContext: (rag) => {

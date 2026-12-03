@@ -11701,6 +11701,9 @@ describe('conversation context anchor', () => {
       'contextAnchor',
     );
     expect(await methods.getConvo(user, conversationId)).not.toHaveProperty('contextAnchor');
+    const scoped = await methods.getConvo(user, conversationId, '-messages +contextAnchor');
+    expect(scoped?.contextAnchor).toEqual(anchor);
+    expect(scoped?.title).toBe('Anchor');
   });
 
   it('ignores an anchor submitted through saves, unsets and imports', async () => {

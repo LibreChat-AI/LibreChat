@@ -535,11 +535,11 @@ describe('createRun instructions with prompt caching', () => {
   }
 
   it.each([Providers.ANTHROPIC, Providers.OPENROUTER])(
-    'merges the stable part into instructions for %s and leaves the memory and RAG part',
+    'passes the stable part as the conversation block for %s and leaves the memory and RAG part',
     async (provider) => {
       const input = await agentInput(provider, true, withParts());
-      expect(input.instructions).toBe(`Base instructions.\n\n${STATIC}`);
-      expect(input.conversation_instructions).toBe(RUNTIME);
+      expect(input.instructions).toBe('Base instructions.');
+      expect(input.conversation_instructions).toBe(`${STATIC}\n${RUNTIME}`);
       expect(input.additional_instructions).toBe(
         frameDynamicInstructions({ instructions: VOLATILE, provider, promptCache: true }),
       );
@@ -586,7 +586,7 @@ describe('createRun instructions with prompt caching', () => {
       ...withParts(),
       ...queuedFiles(),
     });
-    expect(input.instructions).toBe(`Base instructions.\n\n${STATIC}`);
+    expect(input.conversation_instructions).toBe(`${STATIC}\n${RUNTIME}`);
     expect(input.additional_instructions.indexOf(`${VOLATILE}\n\n`)).toBeGreaterThan(0);
     expect(input.additional_instructions.indexOf('report.csv')).toBeGreaterThan(
       input.additional_instructions.indexOf(VOLATILE),

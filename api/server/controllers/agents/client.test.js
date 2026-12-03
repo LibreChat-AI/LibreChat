@@ -8820,8 +8820,28 @@ describe('AgentClient - titleConvo', () => {
           );
 
           expect(mockAgent.additional_instructions).toBe(sentInstructions);
-          expect(promptText(regenerated.prompt[0])).toBe('First question');
+          expect(promptText(regenerated.prompt[0])).toBe(
+            '<context_update>\nProject guidance (replaces any earlier version):\nEdited project.\n</context_update>\n\nFirst question',
+          );
           expect(client.pendingContextAnchor).toBeUndefined();
+          expect(mockReq.turnContextUpdates).toBeUndefined();
+        });
+
+        it('keeps the retrieved context of a regenerated message stored without updates, and stores nothing', async () => {
+          client.contextHandlers = { createContext: jest.fn().mockResolvedValue('Passage 7919') };
+          client.reusedUserMessage = { id: 'msg-3' };
+
+          const regenerated = await client.buildMessages(
+            history(),
+            'msg-3',
+            {},
+            { isRegenerate: true },
+          );
+
+          expect(promptText(regenerated.prompt[2])).toBe(
+            '<context_update>\nPassage 7919\n</context_update>\n\nNext question',
+          );
+          expect(mockAgent.additional_instructions ?? '').not.toContain('Passage');
           expect(mockReq.turnContextUpdates).toBeUndefined();
         });
 

@@ -51,7 +51,7 @@ describe('prepareTurnContext', () => {
       messages,
       opts,
       conversationId: 'c1',
-      shared: Promise.resolve([undefined]),
+      memories: Promise.resolve(undefined),
       db: { getConvoContextAnchor: jest.fn().mockResolvedValue(ANCHOR) },
       ...extra,
     });
@@ -159,7 +159,7 @@ describe('prepareTurnContext without a tool dispatcher in the installed SDK', ()
         agent: { ...agent(), toolDefinitions: [{ name: 'search_mcp_alpha', serverName: 'alpha' }] },
         messages,
         conversationId: 'c1',
-        shared: Promise.resolve([undefined]),
+        memories: Promise.resolve(undefined),
         db: { getConvoContextAnchor: jest.fn().mockResolvedValue(ANCHOR) },
         readers: { getHiddenServers: async () => new Set() },
       });
@@ -189,7 +189,7 @@ describe('prepareTurnContext memory', () => {
       req: request({ config: ON }),
       agent: primary,
       messages: history(),
-      shared: Promise.resolve([memories]),
+      memories: Promise.resolve(memories),
       conversationId: 'c1',
       db: { getConvoContextAnchor: jest.fn().mockResolvedValue(null) },
     });
@@ -210,7 +210,7 @@ describe('prepareTurnContext memory', () => {
       agent: primary,
       agents: [handoff],
       messages: history(),
-      shared: Promise.resolve([undefined]),
+      memories: Promise.resolve(undefined),
       db: { getConvoContextAnchor: jest.fn().mockResolvedValue(ANCHOR) },
     });
     const live = { rag: 'Passage', memory: 'Memory', agentFiles: 'Files' };
@@ -236,7 +236,7 @@ describe('prepareTurnContext resets', () => {
       agent,
       messages: history(),
       conversationId: 'c1',
-      shared: Promise.resolve([undefined]),
+      memories: Promise.resolve(undefined),
       db: { getConvoContextAnchor: jest.fn().mockResolvedValue(anchor) },
       readers: { getHiddenServers: async () => new Set() },
     });

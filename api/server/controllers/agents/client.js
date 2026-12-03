@@ -2436,10 +2436,9 @@ class AgentClient extends BaseClient {
      * settle while request attachments are still being prepared. Awaiting the
      * original promise later still propagates either error.
      */
-    const earlySharedContextPromise = Promise.all([
-      this.getSharedMemoryContext(),
-      resolveConfigServers(this.options.req),
-    ]);
+    const sharedMemoryPromise = this.getSharedMemoryContext();
+    const configServersPromise = resolveConfigServers(this.options.req);
+    const earlySharedContextPromise = Promise.all([sharedMemoryPromise, configServersPromise]);
     void earlySharedContextPromise.catch(() => {});
     assertModelBoundContent({
       onTraversalFailure: reportLocatorTraversalFailure,
@@ -2607,7 +2606,8 @@ class AgentClient extends BaseClient {
       messages: orderedMessages,
       opts,
       reusedUserMessage: this.reusedUserMessage,
-      shared: earlySharedContextPromise,
+      memories: sharedMemoryPromise,
+      configServers: configServersPromise,
       conversationId: this.conversationId,
       continuation: this.eventActorContinuation,
       deferCurrent: this.contextHandlers != null,
