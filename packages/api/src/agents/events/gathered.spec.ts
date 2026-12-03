@@ -29,6 +29,7 @@ import type {
 } from '~/agents/triggers/service';
 import type { AgentTriggerEnvelope } from '~/agents/triggers/envelope';
 import type { AgentTriggerFetch } from '~/agents/triggers/host';
+import type { EventProjectRequest } from './project';
 import type { Delivery, RouteDeps } from './route';
 import type { SubscriptionHost } from './subject';
 import type { WindowSettings } from './settings';
@@ -43,6 +44,7 @@ import {
   issueCommentCreated,
   reviewCommentCreated,
 } from './fixtures.helper';
+import { getConversationWriteContext, saveTurnConversation } from '~/conversations/save';
 import { createSubscriptionHost, subscriptionSubject, RunRefusal } from './subject';
 import { createAgentContinuationResolver } from '~/agents/triggers/continuation';
 import { createTriggerExecutionContext } from '~/agents/authority/context';
@@ -128,6 +130,7 @@ let sent: Sent[];
 let answer: (request: Sent) => Response | undefined;
 /** What became of each run the chat route tried to put under its subscription. */
 let placed: Array<Promise<string>>;
+let writeConversation: boolean;
 let digests = 0;
 
 const json = (status: number, body: unknown) =>
@@ -137,14 +140,30 @@ const json = (status: number, body: unknown) =>
   });
 
 /** Puts a request's run under its subscription, as the chat route does once it has answered. */
-async function place(request: Sent): Promise<string> {
-  const req = { user: request.user, _isAgentTrigger: true as const, body: request.body };
+async function place(request: Sent, conversationId: string): Promise<string> {
+  const req: EventProjectRequest & {
+    user: Sent['user'];
+    body: Sent['body'] & { conversationId: string };
+  } = {
+    user: request.user,
+    _isAgentTrigger: true,
+    body: { ...request.body, conversationId },
+  };
   try {
     await placeRun([subscriptionSubject(() => host)], {
       req,
       context: getMCPRequestContext(req),
       executionContext: createTriggerExecutionContext(req),
     });
+    if (writeConversation) {
+      await saveTurnConversation(methods, {
+        req,
+        ctx: getConversationWriteContext(req),
+        conversationId,
+        endpoint: 'agents',
+        context: 'gathered event project regression',
+      });
+    }
     return 'placed';
   } catch (error) {
     if (error instanceof RunRefusal) return error.refusal;
@@ -162,11 +181,13 @@ const chat: AgentTriggerFetch = async (url, init) => {
   sent.push(request);
   const refused = answer(request);
   if (refused) return refused;
-  placed.push(place(request));
+  const conversationId =
+    request.body.conversationId ?? request.body.newConversationId ?? randomUUID();
+  placed.push(place(request, conversationId));
   return json(200, {
     status: 'started',
     streamId: randomUUID(),
-    conversationId: request.body.conversationId ?? randomUUID(),
+    conversationId,
     generationCreatedAt: Date.now(),
   });
 };
@@ -398,10 +419,13 @@ beforeEach(async () => {
       'AgentTriggerLaneSequence',
       'ScheduleRun',
       'Message',
+      'Conversation',
+      'ChatProject',
     ].map((name) => mongoose.models[name]?.deleteMany({})),
   );
   sent = [];
   placed = [];
+  writeConversation = false;
   answer = () => undefined;
   const unused = async (): Promise<never> => {
     throw new Error('not read by a run that calls no tool');
@@ -413,9 +437,13 @@ beforeEach(async () => {
     findUser: async (id) => ({ id, role: 'USER' }) as IUser,
     getRoleByName: async () =>
       ({
-        permissions: { [PermissionTypes.AGENT_EVENTS]: { [Permissions.USE]: true } },
+        permissions: {
+          [PermissionTypes.AGENT_EVENTS]: { [Permissions.USE]: true },
+          [PermissionTypes.PROJECTS]: { [Permissions.USE]: true },
+        },
       }) as IRole,
     access: async () => 'ok',
+    projects: methods,
     runs: createTriggerRuns(mongoose),
     usage: subscriptions,
     jobs: { getJobStore: () => ({ getJob: async () => null }) },
@@ -541,7 +569,11 @@ describe('the first burst of a grouped conversation', () => {
     async (by) => {
       const running = await run();
       const connection = await bind();
+      const project = await mongoose.models.ChatProject.create({ user: OWNER, name: 'Dev syncs' });
+      const chatProjectId = project._id.toString();
+      writeConversation = true;
       const subscription = await subscribe(connection, {
+        chatProjectId,
         events: ['github.pull_request.closed'],
         group: { by },
         window: { ms: WINDOW.defaultMs, scope: 'group' },
@@ -578,6 +610,10 @@ describe('the first burst of a grouped conversation', () => {
       expect(sent).toHaveLength(1);
       expect(await recorded()).toHaveLength(1);
       expect(await hourly(subscription.id)).toBe(1);
+      expect(await Promise.all(placed)).toEqual(['placed']);
+      expect(await methods.getConvo(OWNER, sent[0].body.newConversationId!)).toMatchObject({
+        chatProjectId,
+      });
       expect(sent[0].body.text).toBe('Sync after PRs 41, 42, 43.');
       const detail = toDetail(sent[0].body.agentTrigger?.detail);
       const block = describeEvent({
