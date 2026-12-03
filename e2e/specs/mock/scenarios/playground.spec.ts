@@ -102,8 +102,8 @@ test('playground keeps a draft when another tab deletes its anchor @scenario:pla
   test.skip((page.viewportSize()?.width ?? 0) < 768, 'the mode switch is in the desktop header');
   await open(page);
   await enterPlayground(page);
-  await messagesView(page).getByRole('button', { name: 'Insert message' }).first().click();
-  const editor = page.getByRole('form', { name: 'Insert message' });
+  await messagesView(page).getByRole('button', { name: 'Add message' }).first().click();
+  const editor = page.getByRole('form', { name: 'Add message' });
   await editor.getByRole('textbox').fill('Keep this text');
   const other = await page.context().newPage();
   await other.goto(page.url());
@@ -121,12 +121,12 @@ test('playground keeps a draft when another tab deletes its anchor @scenario:pla
     .click();
   expect((await deleted).status()).toBe(204);
   await other.close();
-  await editor.getByRole('button', { name: 'Save' }).click();
+  await editor.getByRole('button', { name: 'Save', exact: true }).click();
   await expect(editor.getByRole('status')).toHaveText(
     'The message this was attached to was removed.',
   );
   await expect(editor.getByRole('textbox')).toHaveValue('Keep this text');
-  await editor.getByRole('button', { name: 'Save' }).click();
+  await editor.getByRole('button', { name: 'Save', exact: true }).click();
   await expect(editor).toHaveCount(0);
   await expect(
     messagesView(page).getByText('Keep this text', { exact: true }).first(),
