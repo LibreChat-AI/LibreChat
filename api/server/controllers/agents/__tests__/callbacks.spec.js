@@ -33,7 +33,6 @@ jest.mock('@librechat/api', () => ({
   },
   HOST_FILE_AUTHORING_ARTIFACT_KEY: '__librechat_file_authoring',
   MODEL_ONLY_ARTIFACT_KEY: jest.requireActual('@librechat/api').MODEL_ONLY_ARTIFACT_KEY,
-  isModelOnlyArtifact: jest.requireActual('@librechat/api').isModelOnlyArtifact,
   getToolInputValidationDetails: jest.fn((result, validationError) =>
     validationError != null
       ? {
@@ -999,11 +998,13 @@ describe('createToolEndCallback', () => {
         const { MODEL_ONLY_ARTIFACT_KEY, writeAttachmentEvent } = require('@librechat/api');
         const { saveBase64Image } = require('~/server/services/Files/process');
         const tracker = { nextSequence: jest.fn(() => 1) };
+        const queueGeneratedFile = jest.fn();
         const toolEndCallback = require('../callbacks')[factoryName]({
           req,
           res,
           tracker,
           artifactPromises,
+          queueGeneratedFile,
         });
 
         for (let read = 0; read < 3; read++) {
@@ -1015,6 +1016,7 @@ describe('createToolEndCallback', () => {
 
         expect(artifactPromises).toHaveLength(0);
         expect(saveBase64Image).not.toHaveBeenCalled();
+        expect(queueGeneratedFile).not.toHaveBeenCalled();
         expect(res.write).not.toHaveBeenCalled();
         expect(writeAttachmentEvent).not.toHaveBeenCalled();
       },
