@@ -3083,5 +3083,24 @@ describe('useFileHandling', () => {
       expect(updatedIds).not.toContain('an-id-the-client-never-sent');
       consoleLog.mockRestore();
     });
+
+    it('skips browser image decoding for explicit execute_code SVG uploads', async () => {
+      const useFileHandling = await loadHook();
+      const { result } = renderHook(() => useFileHandling());
+      const svg = new File(['<svg><rect/></svg>'], 'logo.svg', { type: 'image/svg+xml' });
+
+      /** Even an SVG that fails Image decoding (e.g. missing xmlns) must still upload
+       * to the code interpreter without width/height so it routes through /api/files. */
+      mockImageDecodes = false;
+      await act(async () => {
+        await result.current.handleFiles([svg], 'execute_code');
+      });
+
+      expect(mockMutate).toHaveBeenCalledTimes(1);
+      const uploadBody = mockMutate.mock.calls[0][0] as FormData;
+      expect(uploadBody.get('tool_resource')).toBe('execute_code');
+      expect(uploadBody.get('width')).toBeNull();
+      expect(uploadBody.get('height')).toBeNull();
+    });
   });
 });

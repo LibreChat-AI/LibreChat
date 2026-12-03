@@ -55,7 +55,9 @@ const {
   createStoredUploadDelete,
   withStoredUploadCleanup,
   recordAgentUpload,
+  resolveAgentUploadBasePath,
   resolveStoredUploadTarget,
+  shouldConvertAgentUploadImage,
   startFileSweeps,
   resolveToolRoleGrants,
   createCodeApiRateLimitBudget,
@@ -934,10 +936,14 @@ const processAgentFileUpload = async ({ req, res, metadata, sseStream }) => {
       ? { file_id, agent_id, tool_resource: effectiveToolResource, updatingUserId: req?.user?.id }
       : undefined;
 
-  const isImage = file.mimetype.startsWith('image');
+  const convertImageUpload = shouldConvertAgentUploadImage(file.mimetype, tool_resource);
   let fileInfoMetadata;
   const entity_id = messageAttachment === true ? undefined : agent_id;
-  const basePath = mime.getType(file.originalname)?.startsWith('image') ? 'images' : 'uploads';
+  const basePath = resolveAgentUploadBasePath(
+    mime.getType(file.originalname),
+    file.mimetype,
+    tool_resource,
+  );
   let shouldUploadToCodeEnv = effectiveToolResource === EToolResources.execute_code;
   if (effectiveToolResource === EToolResources.execute_code) {
     const isCodeEnabled =
@@ -1273,16 +1279,7 @@ const processAgentFileUpload = async ({ req, res, metadata, sseStream }) => {
           entity_id,
         }),
     );
-  } else if (
-    isImage &&
-    /* An SVG the user sent to the code interpreter is source for the code to work on.
-     * Rasterized, the sandbox would get a PNG in its place, so it is stored as uploaded.
-     * Only an explicit choice: an inferred destination is re-routed per turn and may still
-     * reach a provider, which cannot read SVG. */
-    !(
-      tool_resource === EToolResources.execute_code && /^image\/(svg|svg\+xml)$/.test(file.mimetype)
-    )
-  ) {
+  } else if (convertImageUpload) {
     /* The conversion is this file's storage step. Uploading the original first left a
      * second object nothing references, and the record's size and dimensions describing
      * bytes that were replaced. Only the storage fields are kept: the record below is

@@ -63,6 +63,8 @@ export const fullMimeTypesList = [
   'image/png',
   'image/heic',
   'image/heif',
+  'image/svg',
+  'image/svg+xml',
   'application/x-tar',
   'application/x-sh',
   'application/typescript',
@@ -130,6 +132,8 @@ export const codeInterpreterMimeTypesList = [
   'image/png',
   'image/heic',
   'image/heif',
+  'image/svg',
+  'image/svg+xml',
   'application/x-tar',
   'application/typescript',
   'application/xml',
@@ -331,6 +335,12 @@ export const applicationMimeTypes =
 
 export const imageMimeTypes = /^image\/(jpeg|gif|png|webp|heic|heif)$/;
 
+export const svgMimeTypes = /^image\/(svg|svg\+xml)$/;
+
+/** Whether a MIME type names an SVG image, ignoring parameters and casing. */
+export const isSvgMimeType = (mimeType?: string | null): boolean =>
+  mimeType != null && svgMimeTypes.test(mimeType.split(';', 1)[0].trim().toLowerCase());
+
 export const audioMimeTypes =
   /^audio\/(mp3|mpeg|mpeg3|wav|wave|x-wav|ogg|vorbis|mp4|m4a|x-m4a|flac|x-flac|webm|aac|wma|opus)$/;
 
@@ -368,7 +378,7 @@ export const supportedMimeTypes = [
   videoMimeTypes,
   audioMimeTypes,
   /** Supported by LC Code Interpreter API */
-  /^image\/(svg|svg\+xml)$/,
+  svgMimeTypes,
   /** .eml email files */
   /^message\/rfc822$/,
 ];
@@ -378,8 +388,7 @@ export const codeInterpreterMimeTypes = [
   excelMimeTypes,
   applicationMimeTypes,
   imageMimeTypes,
-  /** Listed in `codeInterpreterMimeTypesList`; without it an SVG is refused at upload */
-  /^image\/(svg|svg\+xml)$/,
+  svgMimeTypes,
 ];
 
 export const codeTypeMapping: { [key: string]: string } = {
@@ -531,6 +540,7 @@ export const codeTypeMapping: { [key: string]: string } = {
 export const imageTypeMapping: { [key: string]: string } = {
   heic: 'image/heic',
   heif: 'image/heif',
+  svg: 'image/svg+xml',
 };
 
 /** Normalizes non-standard MIME types that browsers may report to their canonical forms */
