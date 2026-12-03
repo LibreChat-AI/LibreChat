@@ -281,8 +281,11 @@
           'try{Object.defineProperty(window,name,{value:memoryStorage(),configurable:true,enumerable:true})}' +
           'catch(e){}}});' +
           'if(blocked(function(){return document.cookie})){var jar=Object.create(null);' +
+          'function prune(now){Object.keys(jar).forEach(function(k){' +
+          'var e=jar[k];if(e.exp!==null&&e.exp<=now)delete jar[k]})}' +
           'try{Object.defineProperty(Document.prototype,"cookie",{configurable:true,enumerable:true,' +
-          'get:function(){return Object.keys(jar).map(function(k){return k+"="+jar[k]}).join("; ")},' +
+          'get:function(){prune(Date.now());' +
+          'return Object.keys(jar).map(function(k){return k+"="+jar[k].val}).join("; ")},' +
           'set:function(v){var parts=String(v).split(";");var pair=parts[0];' +
           'var i=pair.indexOf("=");if(i<1)return;' +
           'var k=pair.slice(0,i).trim();if(!k)return;var val=pair.slice(i+1).trim();' +
@@ -292,8 +295,8 @@
           'var x=eq===-1?"":a.slice(eq+1).trim();' +
           'if(n==="max-age"&&/^-?\\d+$/.test(x))maxAge=Number(x);' +
           'else if(n==="expires"&&x){var t=Date.parse(x);if(!isNaN(t))expires=t}}' +
-          'var gone=maxAge!==null?maxAge<=0:expires!==null&&expires<=Date.now();' +
-          'if(gone)delete jar[k];else jar[k]=val}})}catch(e){}}' +
+          'var now=Date.now();var exp=maxAge!==null?now+maxAge*1000:expires;' +
+          'if(exp!==null&&exp<=now)delete jar[k];else jar[k]={val:val,exp:exp}}})}catch(e){}}' +
           '})();<\/script>'
         );
       }

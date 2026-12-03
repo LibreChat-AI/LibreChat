@@ -671,6 +671,33 @@ describe('mcp-sandbox proxy', () => {
       expect(view.doc.cookie).toBe('a=1; b=2; c=3');
     });
 
+    it('expire cookies on read once their Max-Age or Expires deadline passes', () => {
+      const baseTime = Date.UTC(2026, 0, 1, 0, 0, 0);
+      jest.setSystemTime(baseTime);
+      const view = createView();
+      view.run(standInsFor());
+
+      view.doc.cookie = 'short=1; max-age=10';
+      view.doc.cookie = `dated=2; expires=${new Date(baseTime + 20_000).toUTCString()}`;
+      view.doc.cookie = `maxAgeWinsLong=3; max-age=30; expires=${new Date(baseTime + 5_000).toUTCString()}`;
+      view.doc.cookie = `maxAgeWinsShort=4; max-age=5; expires=${new Date(baseTime + 60_000).toUTCString()}`;
+      view.doc.cookie = 'session=5';
+      expect(view.doc.cookie).toBe(
+        'short=1; dated=2; maxAgeWinsLong=3; maxAgeWinsShort=4; session=5',
+      );
+
+      jest.advanceTimersByTime(5_000);
+      expect(view.doc.cookie).toBe('short=1; dated=2; maxAgeWinsLong=3; session=5');
+
+      // Re-assigning without an expiry turns the entry into a session cookie.
+      view.doc.cookie = 'short=1b';
+      jest.advanceTimersByTime(15_000);
+      expect(view.doc.cookie).toBe('short=1b; maxAgeWinsLong=3; session=5');
+
+      jest.advanceTimersByTime(10_000);
+      expect(view.doc.cookie).toBe('short=1b; session=5');
+    });
+
     it('let an App that reads cookies and storage without a guard run to the end', () => {
       const app = `
         var seen = [document.cookie, window.localStorage.getItem('theme'), window.sessionStorage.length];
