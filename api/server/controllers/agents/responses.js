@@ -89,7 +89,7 @@ const {
   validateResponseRequest,
   bindStoredClientResults,
   formatResponseMessages,
-  mergeLeadingSystemMessages,
+  prepareResponseRunPrompt,
   buildAggregatedResponse,
   buildResponsesUsage,
   createResponseAggregator,
@@ -956,10 +956,6 @@ const executeResponse = async (envelope, { req, res }) => {
       const streamingDisabled = !!primaryConfig.model_parameters?.disableStreaming;
       const actuallyStreaming = isStreaming && !streamingDisabled;
 
-      // Merge previous messages with new input
-      const { messages: allMessages, instructions: mergedInstructions } =
-        mergeLeadingSystemMessages([...previousMessages, ...submitted], primaryConfig.instructions);
-
       /** The caller's function tools: declared to the model with no server-side
        *  executor, handed back when the model calls one, and reported on the
        *  response as the subset that was actually applied.
@@ -979,63 +975,29 @@ const executeResponse = async (envelope, { req, res }) => {
       primaryConfig.toolDefinitions = clientTools.toolDefinitions;
       context.tools = clientTools.appliedTools;
 
-      const toolSet = buildRunToolSet(
-        primaryConfig,
-        handoffAgentConfigs.values(),
-        undefined,
-        allMessages,
-      );
-      const formatted = formatResponseMessages(
-        stripUnusableSummaryParts(stripActivityLabelParts(allMessages)),
-        toolSet,
-      );
-      const formattedMessages = formatted.messages;
-      const initialSummary = formatted.summary;
-      let indexTokenCountMap = formatted.indexTokenCountMap;
-
-      /**
-       * Inject manual + always-apply skill primes so the model sees SKILL.md
-       * bodies for this turn — parity with AgentClient's chat path. The
-       * Responses API uses its own response-builder shape, so LibreChat-
-       * style card SSE events don't apply; only the message-context part
-       * carries over.
-       */
-      const manualSkillPrimes = primaryConfig.manualSkillPrimes;
-      const alwaysApplySkillPrimes = primaryConfig.alwaysApplySkillPrimes;
-      if (
-        (manualSkillPrimes && manualSkillPrimes.length > 0) ||
-        (alwaysApplySkillPrimes && alwaysApplySkillPrimes.length > 0)
-      ) {
-        const primeResult = injectSkillPrimes({
-          initialMessages: formattedMessages,
-          indexTokenCountMap,
-          manualSkillPrimes,
-          alwaysApplySkillPrimes,
-        });
-        indexTokenCountMap = primeResult.indexTokenCountMap;
-        /* Surface the cap-driven always-apply truncation at the controller
-         layer too — `injectSkillPrimes` already logs internally, but the
-         controller-level warn includes endpoint context so operators can
-         tell at a glance which path hit the cap. Mirrors AgentClient's
-         warn in `client.js`. */
-        if (primeResult.alwaysApplyDropped > 0) {
-          logger.warn(
-            `[Responses API] Dropped ${primeResult.alwaysApplyDropped} always-apply prime(s) to stay within MAX_PRIMED_SKILLS_PER_TURN.`,
-          );
-        }
-      }
-
-      const modelBoundFiles = collectModelBoundAgentFiles(modelBoundAgents);
-      assertModelBoundContent({
-        onTraversalFailure: reportLocatorTraversalFailure,
-        filters: appConfig?.filters,
-        legacyPii: appConfig?.messageFilter?.pii,
-        submittedMessages: inputMessages,
-        agents: modelBoundAgents,
-        skills: [...(manualSkillPrimes ?? []), ...(alwaysApplySkillPrimes ?? [])],
-        files: modelBoundFiles,
-      });
-      primaryConfig.instructions = mergedInstructions;
+      const { formattedMessages, initialSummary, indexTokenCountMap, modelBoundFiles } =
+        prepareResponseRunPrompt(
+          {
+            primaryConfig,
+            handoffAgents: handoffAgentConfigs.values(),
+            modelBoundAgents,
+            previousMessages,
+            submitted,
+            inputMessages,
+            appConfig,
+            logger,
+          },
+          {
+            buildRunToolSet,
+            formatResponseMessages,
+            stripActivityLabelParts,
+            stripUnusableSummaryParts,
+            injectSkillPrimes,
+            collectModelBoundAgentFiles,
+            assertModelBoundContent,
+            reportLocatorTraversalFailure,
+          },
+        );
 
       /* Stable for the turn: the primary prime list is fixed once
        `initializeAgent` resolves and is used as the fallback when a

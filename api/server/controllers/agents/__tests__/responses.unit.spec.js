@@ -244,8 +244,8 @@ jest.mock('@librechat/api', () => ({
     jest.requireActual('@librechat/api').createResponseAccountingSnapshot(...args),
   withResponsePersistenceErrors: (...args) =>
     jest.requireActual('@librechat/api').withResponsePersistenceErrors(...args),
-  mergeLeadingSystemMessages: (...args) =>
-    jest.requireActual('@librechat/api').mergeLeadingSystemMessages(...args),
+  prepareResponseRunPrompt: (...args) =>
+    jest.requireActual('@librechat/api').prepareResponseRunPrompt(...args),
   createFileProvisionRecovery: () =>
     jest.requireActual('@librechat/api').createFileProvisionRecovery(),
   ...jest.requireActual('../../../../../packages/api/src/agents/responses/persistence'),

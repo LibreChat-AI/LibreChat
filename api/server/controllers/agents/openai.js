@@ -37,7 +37,7 @@ const {
   validateRequest,
   initializeAgent,
   assertAgentModelAllowed,
-  mergeLeadingSystemMessages,
+  prepareOpenAIRunPrompt,
   getBalanceConfig,
   injectSkillPrimes,
   extractManualSkills,
@@ -887,49 +887,22 @@ const executeOpenAIChatCompletion = async (envelope, { req, res }) => {
 
       const summarizationConfig = appConfig?.summarization;
 
-      const convertedMessages = convertMessages(request.messages);
-      const { messages: openaiMessages } = mergeLeadingSystemMessages(convertedMessages);
-
-      const toolSet = buildRunToolSet(
-        primaryConfig,
-        handoffAgentConfigs.values(),
-        undefined,
-        openaiMessages,
-      );
-      const formatted = formatAgentMessages(stripActivityLabelParts(openaiMessages), {}, toolSet);
-      const formattedMessages = formatted.messages;
-      const initialSummary = formatted.summary;
-      let indexTokenCountMap = formatted.indexTokenCountMap;
-
-      /**
-       * Inject manual + always-apply skill primes so the model sees SKILL.md
-       * bodies for this turn — parity with AgentClient's chat path. OpenAI-
-       * compatible streaming uses its own tracker/aggregator shape, so the
-       * LibreChat-style card SSE events don't apply here; only the
-       * message-context part carries over.
-       */
-      if (
-        (manualSkillPrimes && manualSkillPrimes.length > 0) ||
-        (alwaysApplySkillPrimes && alwaysApplySkillPrimes.length > 0)
-      ) {
-        const primeResult = injectSkillPrimes({
-          initialMessages: formattedMessages,
-          indexTokenCountMap,
-          manualSkillPrimes,
-          alwaysApplySkillPrimes,
-        });
-        indexTokenCountMap = primeResult.indexTokenCountMap;
-        /* Surface the cap-driven always-apply truncation at the controller
-         layer too — `injectSkillPrimes` already logs internally, but the
-         controller-level warn includes endpoint context so operators can
-         tell at a glance which path hit the cap. Mirrors AgentClient's
-         warn in `client.js`. */
-        if (primeResult.alwaysApplyDropped > 0) {
-          logger.warn(
-            `[OpenAI API] Dropped ${primeResult.alwaysApplyDropped} always-apply prime(s) to stay within MAX_PRIMED_SKILLS_PER_TURN.`,
-          );
-        }
-      }
+      const { formattedMessages, initialSummary, indexTokenCountMap, applyContext } =
+        prepareOpenAIRunPrompt(
+          {
+            messages: request.messages,
+            primaryConfig,
+            handoffAgents: handoffAgentConfigs.values(),
+            logger,
+          },
+          {
+            convertMessages,
+            buildRunToolSet,
+            formatAgentMessages,
+            stripActivityLabelParts,
+            injectSkillPrimes,
+          },
+        );
 
       /**
        * Create a simple handler that processes data
@@ -1041,52 +1014,27 @@ const executeOpenAIChatCompletion = async (envelope, { req, res }) => {
       // the primary and any discovered handoff sub-agents)
       const userMCPAuthMap = discoveredMCPAuthMap ?? primaryConfig.userMCPAuthMap;
 
-      const contextAgentsById = new Map(runAgents.map((runAgent) => [runAgent.id, runAgent]));
-      for (const runAgent of runAgents) {
-        for (const graph of runAgent.subagentGraphConfigs ?? []) {
-          for (const memberConfig of graph.memberConfigs) {
-            contextAgentsById.set(memberConfig.id, memberConfig);
-          }
-        }
-      }
-      const contextAgents = [...contextAgentsById.values()];
-      const agentScopedContext = await buildAgentScopedContext({
-        agentIds: contextAgents.map(({ id }) => id),
-        attachmentsByAgentId: buildAgentContextAttachmentsByAgentId(contextAgents),
-        req,
-        endpoint: primaryConfig.endpoint,
-        endpointsByAgentId: new Map(
-          contextAgents.map((runAgent) => [runAgent.id, { endpoint: runAgent.endpoint }]),
-        ),
-      });
       const mcpManager = getMCPManager();
       const configServers = await resolveConfigServers(req);
-      await Promise.all(
-        contextAgents.map(async (runAgent) => {
-          const memoryContext = await buildInlineMemoryContext({
-            agent: runAgent,
-            req,
-            userId,
-            memoryAvailable,
-            getFormattedMemories: db.getFormattedMemories,
-          });
-          return applyContextToAgent({
-            agent: runAgent,
-            agentId: runAgent.id,
-            logger,
-            mcpManager,
-            configServers,
-            user: req.user,
-            sharedRunContext: [memoryContext, agentScopedContext.get(runAgent.id)]
-              .filter(Boolean)
-              .join('\n\n'),
-          });
-        }),
+      await applyContext(
+        {
+          runAgents,
+          req,
+          userId,
+          memoryAvailable,
+          getFormattedMemories: db.getFormattedMemories,
+          mcpManager,
+          configServers,
+          user: req.user,
+          logger,
+        },
+        {
+          buildAgentContextAttachmentsByAgentId,
+          buildAgentScopedContext,
+          buildInlineMemoryContext,
+          applyContextToAgent,
+        },
       );
-      primaryConfig.instructions = mergeLeadingSystemMessages(
-        convertedMessages,
-        primaryConfig.instructions,
-      ).instructions;
       const initialSessions = buildInitialToolSessions({ agents: runAgents });
 
       const run = await createRun({

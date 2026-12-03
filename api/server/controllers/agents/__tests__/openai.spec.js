@@ -188,8 +188,8 @@ jest.mock('@librechat/api', () => ({
   getModelEndUsage: (...args) => jest.requireActual('@librechat/api').getModelEndUsage(...args),
   createApiModelCallbacks: (...args) =>
     jest.requireActual('@librechat/api').createApiModelCallbacks(...args),
-  mergeLeadingSystemMessages: (...args) =>
-    jest.requireActual('@librechat/api').mergeLeadingSystemMessages(...args),
+  prepareOpenAIRunPrompt: (...args) =>
+    jest.requireActual('@librechat/api').prepareOpenAIRunPrompt(...args),
   createFileProvisionRecovery: () =>
     jest.requireActual('@librechat/api').createFileProvisionRecovery(),
   createGeneratedFileQueue: (...args) =>
