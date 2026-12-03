@@ -540,6 +540,70 @@ describe('AgentClient - event actor history adapter', () => {
     ]);
   });
 
+  it('preserves mixed-route skill paths in event-actor overlays when reachable agents span attached and sandbox routes', async () => {
+    const mixedHistorical = buildSkillPrimeMessage(
+      { name: 'analysis', body: 'Analyze carefully.' },
+      'mixed',
+    ).content;
+    const skillManifest = [{ id: 'skill-1', name: 'analysis', version: 3 }];
+    const client = Object.create(AgentClient.prototype);
+    client.options = {
+      req: { config: {} },
+      primeInvokedSkills: jest.fn().mockResolvedValue({
+        skillManifest,
+        skills: new Map([['analysis', mixedHistorical]]),
+      }),
+      agent: {
+        id: 'root-agent',
+        codeEnvAvailable: true,
+        codeExecutionContext: {
+          environmentType: 'attached',
+          codeWorkspace: {
+            environmentId: 'env-1',
+            workspaceId: 'ws-1',
+            operations: ['execute_command'],
+          },
+        },
+      },
+    };
+    client.agentConfigs = new Map([
+      [
+        'sandbox-handoff',
+        {
+          id: 'sandbox-handoff',
+          codeEnvAvailable: true,
+          codeExecutionContext: { environmentType: 'managed' },
+        },
+      ],
+    ]);
+    client.eventActorAgentContextSources = [
+      {
+        id: 'root-agent',
+        alwaysApplySkillPrimes: [
+          { _id: 'root-skill', name: 'root-skill', version: 1, body: 'Root instructions.' },
+        ],
+      },
+    ];
+    client.getEventActorContext = jest.fn().mockResolvedValue({ fingerprint, skillManifest });
+
+    const context = await client.prepareEventActorContext({
+      contextFingerprint: fingerprint,
+      skillManifest,
+    });
+
+    expect(context.checkpointMessageOverlay.messages).toEqual([
+      expect.objectContaining({
+        content: mixedHistorical,
+        additional_kwargs: expect.objectContaining({ skillName: 'analysis' }),
+      }),
+      expect.objectContaining({
+        content: buildSkillPrimeMessage({ name: 'root-skill', body: 'Root instructions.' }, 'mixed')
+          .content,
+        additional_kwargs: expect.objectContaining({ skillName: 'root-skill' }),
+      }),
+    ]);
+  });
+
   it('replays only root Skill primes into the global checkpoint overlay', async () => {
     const client = Object.create(AgentClient.prototype);
     client.options = { req: { config: {} } };

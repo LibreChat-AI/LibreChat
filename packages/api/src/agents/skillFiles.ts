@@ -27,10 +27,14 @@ import {
   type CodeApiRateLimitBudget,
   withCodeApiUploadRecovery,
 } from '~/utils';
+import {
+  formatSkillInstructions,
+  resolveSkillInstructionLocation,
+  SKILL_FILE_PREFIX,
+} from './skills';
 import { seedCodeFilesIntoSessions, type CodeExecutionProfileRoute } from './codeFilesSession';
 import { ContentFilterError, isContentFilterError } from '~/middleware/contentFilter';
 import { getCodeExecutionRouteKey, type CodeExecutionContext } from './execution';
-import { formatSkillInstructions, SKILL_FILE_PREFIX } from './skills';
 import { assertSkillFileContentAllowed } from '~/skills/protection';
 import { getCodeFileLocation } from '~/files/code/priming';
 import { createSkillContentDigest } from './compatibility';
@@ -1029,11 +1033,7 @@ export async function primeInvokedSkillsForProfiles(
     deps.req.config?.endpoints?.agents?.codeApiMaxRetryWaitMs,
   );
 
-  const locations = new Set(
-    deps.executionProfiles.map((profile) => getCodeFileLocation(profile.codeExecutionContext)),
-  );
-  const skillInstructionLocation: SkillInstructionLocation =
-    locations.size > 1 ? 'mixed' : (locations.values().next().value ?? 'sandbox');
+  const skillInstructionLocation = resolveSkillInstructionLocation(deps.executionProfiles);
   const profileResults = await Promise.all(
     deps.executionProfiles.map(async (profile) => ({
       profile,

@@ -910,6 +910,23 @@ export async function injectSkillCatalog(
 
 export type SkillInstructionLocation = CodeFileLocation | 'mixed';
 
+export type CodeExecutionLocationContext = Pick<
+  CodeExecutionContext,
+  'environmentType' | 'codeWorkspace'
+>;
+
+export interface SkillInstructionLocationAgent {
+  codeEnvAvailable?: boolean;
+  codeExecutionContext?: CodeExecutionLocationContext | null;
+  codeExecutionChoices?: ReadonlyArray<CodeExecutionLocationContext | null | undefined>;
+}
+
+export type SkillInstructionLocationSource =
+  | CodeExecutionLocationContext
+  | SkillInstructionLocationAgent
+  | null
+  | undefined;
+
 const SKILL_INSTRUCTION_ROOTS: Record<SkillInstructionLocation, string> = {
   ...CODE_FILE_CONTEXT_ROOTS,
   mixed: '${LIBRECHAT_CODE_DATA_DIR:-/mnt/data}',
@@ -920,6 +937,61 @@ const SKILL_INSTRUCTION_LOCATIONS: readonly SkillInstructionLocation[] = [
   'programmatic',
   'mixed',
 ];
+
+function isLocationAgent(
+  source: Exclude<SkillInstructionLocationSource, null | undefined>,
+): source is SkillInstructionLocationAgent {
+  return (
+    'codeExecutionContext' in source ||
+    'codeExecutionChoices' in source ||
+    'codeEnvAvailable' in source
+  );
+}
+
+function resolveOptionalSkillInstructionLocation(
+  sources: SkillInstructionLocationSource | Iterable<SkillInstructionLocationSource> | undefined,
+): SkillInstructionLocation | undefined {
+  if (sources == null) {
+    return undefined;
+  }
+  const list = typeof sources === 'object' && Symbol.iterator in sources ? sources : [sources];
+  const locations = new Set<CodeFileLocation>();
+  for (const source of list) {
+    if (source == null) {
+      continue;
+    }
+    if (isLocationAgent(source)) {
+      if (source.codeEnvAvailable !== false && source.codeExecutionContext != null) {
+        locations.add(getCodeFileLocation(source.codeExecutionContext));
+      }
+      for (const choice of source.codeExecutionChoices ?? []) {
+        if (choice != null) {
+          locations.add(getCodeFileLocation(choice));
+        }
+      }
+      continue;
+    }
+    locations.add(getCodeFileLocation(source));
+  }
+  if (locations.size === 0) {
+    return undefined;
+  }
+  if (locations.size > 1) {
+    return 'mixed';
+  }
+  return locations.values().next().value;
+}
+
+/**
+ * Resolves the shared skill base-directory mode across one or more execution contexts
+ * or agents, skipping agents with `codeEnvAvailable === false` (unless they declare
+ * `codeExecutionChoices`) to match `collectCodeExecutionProfileRoutes`.
+ */
+export function resolveSkillInstructionLocation(
+  sources: SkillInstructionLocationSource | Iterable<SkillInstructionLocationSource>,
+): SkillInstructionLocation {
+  return resolveOptionalSkillInstructionLocation(sources) ?? 'sandbox';
+}
 
 function buildSkillInstructionsPrefix(name: string, location: SkillInstructionLocation): string {
   const directory = `${SKILL_INSTRUCTION_ROOTS[location]}/${SKILL_FILE_PREFIX}${name}`;
@@ -986,10 +1058,9 @@ export function buildSkillPrimeMessage(
 /** Builds the exact live Skill overlay placed at the tail of an event actor checkpoint fork. */
 export function buildAgentEventActorSkillMessages(
   skills: ReadonlyMap<string, string>,
-  codeExecutionContext?: Pick<CodeExecutionContext, 'environmentType' | 'codeWorkspace'> | null,
+  sources?: SkillInstructionLocationSource | Iterable<SkillInstructionLocationSource>,
 ): HumanMessage[] {
-  const location =
-    codeExecutionContext === undefined ? undefined : getCodeFileLocation(codeExecutionContext);
+  const location = resolveOptionalSkillInstructionLocation(sources);
   return [...skills.entries()]
     .sort(([left], [right]) => left.localeCompare(right))
     .map(([name, body]) => {
@@ -1424,7 +1495,9 @@ export interface InjectManualSkillPrimesParams {
   manualSkillPrimes: (Pick<ResolvedManualSkill, 'name' | 'body'> &
     Partial<Pick<ResolvedManualSkill, 'codeFileLocation'>>)[];
   /** Default runtime code-file root when individual primes do not specify one. */
-  codeFileLocation?: CodeFileLocation;
+  codeFileLocation?: SkillInstructionLocation;
+  /** Reachable agents sharing `initialMessages`; overrides per-agent prime location when mixed. */
+  agents?: Iterable<SkillInstructionLocationSource>;
 }
 
 export interface InjectManualSkillPrimesResult {
@@ -1538,7 +1611,9 @@ export interface InjectSkillPrimesParams {
   alwaysApplySkillPrimes?: (Pick<ResolvedAlwaysApplySkill, 'name' | 'body'> &
     Partial<Pick<ResolvedAlwaysApplySkill, 'codeFileLocation'>>)[];
   /** Default runtime code-file root when individual primes do not specify one. */
-  codeFileLocation?: CodeFileLocation;
+  codeFileLocation?: SkillInstructionLocation;
+  /** Reachable agents sharing `initialMessages`; overrides per-agent prime location when mixed. */
+  agents?: Iterable<SkillInstructionLocationSource>;
   /**
    * Combined ceiling on primes per turn. Defaults to
    * `MAX_PRIMED_SKILLS_PER_TURN`. When the sum of `manualSkillPrimes` +
@@ -1689,12 +1764,16 @@ export function injectSkillPrimes(params: InjectSkillPrimesParams): InjectSkillP
     indexTokenCountMap = shifted;
   }
 
+  const sharedLocation = resolveOptionalSkillInstructionLocation(params.agents);
   const buildPrime = (
     p: { name: string; body: string; codeFileLocation?: CodeFileLocation },
     trigger: SkillTrigger,
   ): HumanMessage =>
     new HumanMessage({
-      content: formatSkillInstructions(p, p.codeFileLocation ?? params.codeFileLocation),
+      content: formatSkillInstructions(
+        p,
+        sharedLocation ?? p.codeFileLocation ?? params.codeFileLocation,
+      ),
       additional_kwargs: {
         isMeta: true,
         source: SKILL_MESSAGE_SOURCE,

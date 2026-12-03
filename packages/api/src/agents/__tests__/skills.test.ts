@@ -63,6 +63,7 @@ import {
   buildSkillPrimeMessage,
   buildAgentEventActorSkillMessages,
   formatSkillInstructions,
+  resolveSkillInstructionLocation,
   resolveManualSkills,
   resolveAlwaysApplySkills,
   injectManualSkillPrimes,
@@ -1668,6 +1669,53 @@ describe('buildSkillPrimeMessage', () => {
         manualSkillPrimes: [{ ...skill, codeFileLocation: 'programmatic' }],
       });
       expect(messages[0].content).toBe(expected);
+
+      const sandboxAgent = {
+        codeEnvAvailable: true,
+        codeExecutionContext: { environmentType: 'managed' as const },
+      };
+      const attachedAgent = {
+        codeEnvAvailable: true,
+        codeExecutionContext: attachedContext,
+      };
+      const noCodeAgent = {
+        codeEnvAvailable: false,
+        codeExecutionContext: { environmentType: 'managed' as const },
+      };
+      expect(resolveSkillInstructionLocation([attachedAgent, noCodeAgent])).toBe('programmatic');
+      expect(resolveSkillInstructionLocation([attachedAgent, sandboxAgent])).toBe('mixed');
+      expect(
+        resolveSkillInstructionLocation([
+          {
+            codeEnvAvailable: true,
+            codeExecutionContext: attachedContext,
+            codeExecutionChoices: [{ environmentType: 'managed' as const }],
+          },
+        ]),
+      ).toBe('mixed');
+
+      const mixedOverlay = buildAgentEventActorSkillMessages(
+        new Map([
+          [skill.name, mixed],
+          ['always', 'Always instructions'],
+        ]),
+        [attachedAgent, sandboxAgent],
+      );
+      expect(mixedOverlay.find((m) => m.additional_kwargs.skillName === 'docx')?.content).toBe(
+        mixed,
+      );
+      expect(mixedOverlay.find((m) => m.additional_kwargs.skillName === 'always')?.content).toBe(
+        formatSkillInstructions({ name: 'always', body: 'Always instructions' }, 'mixed'),
+      );
+
+      const sharedMessages = [new HumanMessage('Test')];
+      injectSkillPrimes({
+        initialMessages: sharedMessages,
+        indexTokenCountMap: undefined,
+        manualSkillPrimes: [{ ...skill, codeFileLocation: 'programmatic' }],
+        agents: [attachedAgent, sandboxAgent],
+      });
+      expect(sharedMessages[0].content).toBe(mixed);
     });
   });
 

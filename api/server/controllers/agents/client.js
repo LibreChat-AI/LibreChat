@@ -2194,10 +2194,7 @@ class AgentClient extends BaseClient {
       ...context,
       checkpointMessageOverlay: {
         source: 'skill',
-        messages: buildAgentEventActorSkillMessages(
-          skillBodies,
-          this.options.agent?.codeExecutionContext,
-        ),
+        messages: buildAgentEventActorSkillMessages(skillBodies, this.getEventActorAgents()),
       },
     };
   }
@@ -4732,6 +4729,7 @@ class AgentClient extends BaseClient {
           indexTokenCountMap,
           manualSkillPrimes,
           alwaysApplySkillPrimes,
+          agents: reachableAgents,
         });
         indexTokenCountMap = primeResult.indexTokenCountMap;
         if (primeResult.inserted > 0) {
