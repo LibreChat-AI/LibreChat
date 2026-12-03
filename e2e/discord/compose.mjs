@@ -6,19 +6,27 @@ import { execFileSync } from 'node:child_process';
 import { copyFile, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { generateKeyPairSync, randomBytes, sign } from 'node:crypto';
 
-test('renders release and source Discord Compose configs and handles signed ping', async () => {
+test('renders release and source Discord Compose configs and handles signed ping through real control handlers', async () => {
   const root = resolve(import.meta.dirname, '../..');
   const dir = await mkdtemp(join(tmpdir(), 'discord-compose-'));
   const keys = generateKeyPairSync('ed25519');
+  const publicKeyHex = keys.publicKey
+    .export({ type: 'spki', format: 'der' })
+    .subarray(-32)
+    .toString('hex');
   const env = {
     ...process.env,
     UID: '1000',
     GID: '1000',
     PORT: '3080',
+    CREDS_KEY: randomBytes(32).toString('hex'),
+    CREDS_IV: randomBytes(16).toString('hex'),
     DISCORD_SERVICE_TOKEN: randomBytes(32).toString('hex'),
-    TEST_PUBLIC_KEY: keys.publicKey.export({ type: 'spki', format: 'pem' }),
+    TEST_PUBLIC_KEY_HEX: publicKeyHex,
   };
-  const nodeImage = env.DISCORD_TEST_NODE_IMAGE ?? 'docker.io/library/node:24.22.3-alpine';
+  const apiNodeImage = env.DISCORD_TEST_API_IMAGE ?? 'docker.io/library/node:24.22.3-bookworm-slim';
+  const mongoImage = env.DISCORD_TEST_MONGO_IMAGE ?? 'docker.io/library/mongo:8.0.20';
+  const gatewayNodeImage = env.DISCORD_TEST_NODE_IMAGE ?? 'docker.io/library/node:24.22.3-alpine';
   const gatewayImage = env.DISCORD_TEST_GATEWAY_IMAGE;
   const override = join(dir, 'test.yml');
   const args = [
@@ -115,7 +123,7 @@ test('renders release and source Discord Compose configs and handles signed ping
     const gatewayOverride = gatewayImage
       ? `    image: ${JSON.stringify(gatewayImage)}
     pull_policy: never`
-      : `    image: ${JSON.stringify(nodeImage)}
+      : `    image: ${JSON.stringify(gatewayNodeImage)}
     volumes:
       - ./packages/channel-gateway/dist/main.cjs:/test/main.cjs:ro
     command: [node, /test/main.cjs]
@@ -125,20 +133,35 @@ test('renders release and source Discord Compose configs and handles signed ping
     await writeFile(
       override,
       `services:
+  mongodb:
+    image: ${JSON.stringify(mongoImage)}
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "quit(db.adminCommand({ping:1}).ok ? 0 : 1)"]
+      interval: 1s
+      timeout: 3s
+      retries: 30
   api:
-    image: ${JSON.stringify(nodeImage)}
+    image: ${JSON.stringify(apiNodeImage)}
+    working_dir: /workspace
+    depends_on:
+      mongodb:
+        condition: service_healthy
     environment:
-      - TEST_PUBLIC_KEY
+      - CREDS_KEY
+      - CREDS_IV
       - DISCORD_SERVICE_TOKEN
+      - TEST_PUBLIC_KEY_HEX
+      - MONGO_URI=mongodb://mongodb:27017/discord_compose_e2e
+      - LOG_TO_FILE=false
     volumes: !override
-      - ./e2e/discord/control.mjs:/test/control.mjs:ro
-    command: [node, /test/control.mjs]
+      - .:/workspace:ro
+    command: [node, e2e/discord/control.mjs]
     healthcheck:
       test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3080/readyz').then(r=>process.exit(r.ok?0:1))"]
       interval: 1s
       timeout: 2s
       start_period: 0s
-      retries: 20
+      retries: 30
   discord-gateway:
 ${gatewayOverride}
     ports: !override
@@ -147,7 +170,7 @@ ${gatewayOverride}
       test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8080/readyz').then(r=>process.exit(r.ok?0:1))"]
       interval: 1s
       timeout: 2s
-      retries: 20
+      retries: 30
 `,
     );
     const service = JSON.parse(compose('config', '--format', 'json')).services['discord-gateway'];
@@ -155,7 +178,7 @@ ${gatewayOverride}
     assert.equal(service.environment.SLACK_APP_TOKEN, undefined);
     assert.equal(service.environment.CHANNEL_SERVICE_TOKEN, undefined);
     started = true;
-    compose('up', '--detach', '--wait', '--wait-timeout', '45');
+    compose('up', '--detach', '--wait', '--wait-timeout', '90');
     const address = 'http://' + compose('port', 'discord-gateway', '8080').trim();
     const timestamp = String(Math.floor(Date.now() / 1000));
     const body = JSON.stringify({ type: 1, application_id: '123' });
