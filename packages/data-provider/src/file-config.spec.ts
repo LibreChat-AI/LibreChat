@@ -20,6 +20,7 @@ import {
   applicationMimeTypes,
   defaultOCRMimeTypes,
   supportedMimeTypes,
+  retrievalMimeTypes,
   mergeFileConfig,
   inferMimeType,
   textMimeTypes,
@@ -108,6 +109,28 @@ describe('inferMimeType', () => {
     expect(baseFileConfig.checkType(normalized)).toBe(true);
     expect(baseFileConfig.checkType(browserType)).toBe(false);
   });
+
+  it.each(['docs.rst', 'README.RST'])(
+    'should infer text/plain for %s when the browser reports no type',
+    (fileName) => {
+      const inferred = inferMimeType(fileName, '');
+      expect(inferred).toBe('text/plain');
+      expect(baseFileConfig.checkType(inferred)).toBe(true);
+      expect(retrievalMimeTypes.some((regex) => regex.test(inferred))).toBe(true);
+      expect(defaultTextMimeTypes.some((regex) => regex.test(inferred))).toBe(true);
+    },
+  );
+
+  it.each(['text/x-rst', 'text/prs.fallenstein.rst'])(
+    'should normalize .rst browser MIME type %s to text/plain',
+    (browserType) => {
+      const normalized = inferMimeType('docs.rst', browserType);
+      expect(normalized).toBe('text/plain');
+      expect(baseFileConfig.checkType(normalized)).toBe(true);
+      expect(retrievalMimeTypes.some((regex) => regex.test(normalized))).toBe(true);
+      expect(baseFileConfig.checkType(browserType)).toBe(false);
+    },
+  );
 
   it('should return empty string for unknown extension with no browser type', () => {
     expect(inferMimeType('file.xyz', '')).toBe('');

@@ -68,6 +68,9 @@ describe('validateFiles', () => {
     ['project.dpr', ''],
     ['form.dfm', ''],
     ['app.csproj', ''],
+    ['docs.rst', ''],
+    ['docs.rst', 'text/x-rst'],
+    ['docs.rst', 'text/prs.fallenstein.rst'],
   ])(
     'accepts %s with browser MIME type "%s" and normalizes it to text/plain',
     (name, browserType) => {
