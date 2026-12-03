@@ -65,7 +65,11 @@ async function handleServedError(
   host.logger.log('ResumableSSE', 'Error type check:', { isKnownError, errorString });
 
   // Display the error to user via errorHandler
-  host.events.showError(errorString, sub.submission);
+  if (typeof data === 'object' && data.conversation?.conversationId === recoveryConvoId) {
+    host.events.showError(errorString, sub.submission, data.conversation);
+  } else {
+    host.events.showError(errorString, sub.submission);
+  }
 
   host.pane.setIsSubmitting(false);
   host.pane.setShowStopButton(false);

@@ -58,6 +58,7 @@ const {
   configureAgentEventRuntime,
   GenerationJobManager,
   createAgentEventTerminalHandler,
+  createCompactionRetirement,
   startCodeEnvironmentLifecycleReconciler,
   waitForKeyvRedisClient,
   createCodeApiUploadRegistry,
@@ -69,6 +70,7 @@ const {
   createStartupReadiness,
   keyvRedisClient,
   ioredisClient,
+  createProductTrackingMiddleware,
 } = require('@librechat/api');
 const { connectDb, indexSync } = require('~/db');
 const initializeOAuthReconnectManager = require('./services/initializeOAuthReconnectManager');
@@ -98,14 +100,17 @@ const {
   initializeScheduleErasureSweep,
 } = require('./services/Schedules');
 const { configureSubagentTaskRouting } = require('./services/Endpoints/agents/subagentThreadStore');
+const { configureTitleStream } = require('./services/Endpoints/agents/titles');
 const { jwtLogin, ldapLogin, passportLogin } = require('~/strategies');
 const { updateInterfacePermissions: updateInterfacePerms } = require('@librechat/api');
 const {
   getRoleByName,
   getPartitionRole,
   updateAccessPermissions,
+  markRoleMigration,
   seedDatabase,
   initializeFavorites,
+  startPlaygroundRecovery,
   closeFavorites,
   recordAuditEntry,
   sweepOrphanedPreviews,
@@ -114,7 +119,7 @@ const { checkMigrations } = require('./services/start/migration');
 const initializeMCPs = require('./services/initializeMCPs');
 const configureSocialLogins = require('./socialLogins');
 const createSpaFallback = require('./utils/fallback');
-const { getAppConfig, loadCustomConfig } = require('./services/Config');
+const { attachAuditPolicy, getAppConfig, loadCustomConfig } = require('./services/Config');
 const staticCache = require('./utils/staticCache');
 const optionalJwtAuth = require('./middleware/optionalJwtAuth');
 const noIndex = require('./middleware/noIndex');
@@ -401,6 +406,7 @@ if (cluster.isMaster) {
   // The clustered entrypoint deliberately does not arm the v1 schedule engine,
   // but an already-fired scheduled generation can still reach HITL here. Settle
   // its durable run when the generic approval runtime expires it.
+  GenerationJobManager.setCompactionRetirement(createCompactionRetirement(agentEventMethods));
   GenerationJobManager.setApprovalExpiredHandler(recordExpiredScheduleApproval);
   GenerationJobManager.setAdmissionGuard(agentEventMethods.isAgentTriggerPrincipalActive);
   GenerationJobManager.setTerminalHostActionHandler(
@@ -529,6 +535,13 @@ if (cluster.isMaster) {
     await initializeFavorites(await loadCustomConfig(false, { storageSelection: true }));
     registerShutdownTask('favorites persistence', closeFavorites, { priority: -100 });
     const appConfig = await getAppConfig({ baseOnly: true });
+    registerShutdownTask(
+      'playground history recovery',
+      startPlaygroundRecovery(
+        appConfig?.config?.messages?.playgroundRepairBatchSize,
+        appConfig?.interfaceConfig?.playground,
+      ),
+    );
     /** One ceiling for every idle recovery loop below; each keeps its own default while it is unset. */
     const idleCeilingMs = appConfig?.endpoints?.agents?.eventDriven?.idlePolling?.maxIntervalMs;
     startCodeEnvironmentLifecycleReconciler({ mongoose, idleCeilingMs });
@@ -557,6 +570,7 @@ if (cluster.isMaster) {
     // Register configured tool-approval policy hooks (mirrors the standard startup path).
     // Honors the `enabled` kill switch; hooks are registered process-wide.
     await configureSubagentTaskRouting(appConfig?.endpoints?.agents?.subagentActivity);
+    configureTitleStream();
     registerBackgroundTaskShutdown({
       interruptGraceMs: appConfig?.endpoints?.agents?.backgroundTasks?.shutdownInterruptGraceMs,
       getBudgetMs: clusterShutdownBudgetMs,
@@ -573,6 +587,7 @@ if (cluster.isMaster) {
         appConfig,
         getRoleByName,
         updateAccessPermissions,
+        markRoleMigration,
         recordAuditEntry,
         getPartitionRole,
       });
@@ -646,6 +661,7 @@ if (cluster.isMaster) {
     app.use('/api', readiness.gate);
 
     /** Middleware */
+    app.use(createProductTrackingMiddleware(appConfig.config?.telemetry));
     app.use(requestContextMiddleware);
     app.use(noIndex);
     app.use(express.json({ limit: '3mb' }));
@@ -703,6 +719,7 @@ if (cluster.isMaster) {
 
     /** Routes */
     app.use('/oauth', preAuthTenantMiddleware, routes.oauth);
+    app.use('/api', attachAuditPolicy);
     app.use('/api/auth', preAuthTenantMiddleware, routes.auth);
     app.use('/api/insights', routes.insights);
     app.use('/api/admin', routes.adminAuth);
@@ -796,6 +813,8 @@ if (cluster.isMaster) {
           deadLetterRetentionDays:
             appConfig?.endpoints?.agents?.eventDriven?.deadLetterRetentionDays,
           idlePolling: appConfig?.endpoints?.agents?.eventDriven?.idlePolling,
+          queuedTurnUnconfirmedAfterMinutes:
+            appConfig?.endpoints?.agents?.eventDriven?.queuedTurnUnconfirmedAfterMinutes,
           idleCeilingMs,
         });
         await initializeChannelFeedback();

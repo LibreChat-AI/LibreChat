@@ -32,10 +32,10 @@ import {
   reasoningOverrideSchema,
   ReasoningParameterFormat,
 } from './schemas';
+import { getGeminiForegroundLimits, supportsGeminiXHighThinking } from './gemini';
 import { resolveEffectiveUseResponsesApi } from './file-config';
 import { gpt6Tier, gpt6Release } from './families';
 import { clampSettingRange } from './generate';
-import { isGeminiHydrogen } from './gemini';
 
 // Base definitions
 const baseDefinitions: Record<string, SettingDefinition> = {
@@ -483,11 +483,16 @@ const anthropic: Record<string, SettingDefinition> = {
     type: 'enum',
     default: anthropicSettings.promptCacheTtl.default,
     options: ['5m', '1h'],
-    component: 'combobox',
+    /** Two durations and the default: a segmented choice, one click to set or undo. */
+    component: 'dropdown',
+    enumMappings: {
+      '5m': 'com_endpoint_prompt_cache_ttl_5m',
+      '1h': 'com_endpoint_prompt_cache_ttl_1h',
+    },
     optionType: 'conversation',
     showDefault: false,
-    selectPlaceholder: 'com_endpoint_prompt_cache_ttl_default',
-    selectPlaceholderCode: true,
+    placeholder: 'com_endpoint_prompt_cache_ttl_default',
+    placeholderCode: true,
     columnSpan: 2,
   },
   thinking: {
@@ -646,11 +651,16 @@ const bedrock: Record<string, SettingDefinition> = {
     type: 'enum',
     default: undefined,
     options: ['5m', '1h'],
-    component: 'combobox',
+    /** Two durations and the default: a segmented choice, one click to set or undo. */
+    component: 'dropdown',
+    enumMappings: {
+      '5m': 'com_endpoint_prompt_cache_ttl_5m',
+      '1h': 'com_endpoint_prompt_cache_ttl_1h',
+    },
     optionType: 'conversation',
     showDefault: false,
-    selectPlaceholder: 'com_endpoint_prompt_cache_ttl_default',
-    selectPlaceholderCode: true,
+    placeholder: 'com_endpoint_prompt_cache_ttl_default',
+    placeholderCode: true,
     columnSpan: 2,
   },
   reasoning_effort: {
@@ -1865,7 +1875,7 @@ function applyModelFamilyDefaults(
       ? settings
           .filter(
             (setting) =>
-              !isGeminiHydrogen(model) ||
+              !supportsGeminiXHighThinking(model) ||
               !['thinkingBudget', 'temperature', 'topP', 'topK'].includes(setting.key),
           )
           .map((setting) => {
@@ -1874,11 +1884,11 @@ function applyModelFamilyDefaults(
               return {
                 ...setting,
                 default: max,
-                ...(isGeminiHydrogen(model) &&
+                ...(getGeminiForegroundLimits(model) &&
                   setting.range && { range: { ...setting.range, max, modelSpecific: true } }),
               };
             }
-            if (setting.key === 'thinkingLevel' && isGeminiHydrogen(model)) {
+            if (setting.key === 'thinkingLevel' && supportsGeminiXHighThinking(model)) {
               return {
                 ...setting,
                 options: [

@@ -22,44 +22,45 @@ export default function TrustSection() {
   );
 
   return (
-    <div className="bg-surface-secondary rounded-lg p-2">
-      <div className="flex items-start gap-3">
-        <Controller
-          name="trust"
-          control={control}
-          rules={{ required: true }}
-          render={({ field }) => (
-            <Checkbox
-              id="trust"
-              checked={field.value}
-              onCheckedChange={field.onChange}
-              aria-labelledby="trust-label"
-              aria-describedby={
-                errors.trust ? 'trust-description trust-error' : 'trust-description'
-              }
-              aria-invalid={errors.trust ? 'true' : 'false'}
-              aria-required="true"
-              className="mt-0.5"
-            />
-          )}
-        />
-        <Label htmlFor="trust" className="flex cursor-pointer flex-col gap-0.5 text-sm">
+    <div className="flex items-start gap-3">
+      <Controller
+        name="trust"
+        control={control}
+        rules={{ required: true }}
+        render={({ field }) => (
+          <Checkbox
+            id="trust"
+            checked={field.value}
+            onCheckedChange={field.onChange}
+            aria-labelledby="trust-label"
+            aria-describedby={errors.trust ? 'trust-description trust-error' : 'trust-description'}
+            aria-invalid={errors.trust ? 'true' : 'false'}
+            aria-required="true"
+            className="mt-0.5"
+          />
+        )}
+      />
+      <Label
+        htmlFor="trust"
+        className="flex min-w-0 flex-1 cursor-pointer flex-col gap-0.5 text-sm"
+      >
+        <span className="flex items-baseline justify-between gap-3">
           <span id="trust-label" className="text-text-primary font-medium">
-            <span dangerouslySetInnerHTML={{ __html: labelHTML }} />{' '}
-            <span aria-hidden="true" className="text-text-secondary">
+            <span dangerouslySetInnerHTML={{ __html: labelHTML }} />
+            <span aria-hidden="true" className="text-status-error ms-1">
               *
             </span>
           </span>
-          <span id="trust-description" className="text-text-secondary text-xs font-normal">
-            <span dangerouslySetInnerHTML={{ __html: subLabelHTML }} />
-          </span>
-        </Label>
-      </div>
-      {errors.trust && (
-        <p id="trust-error" role="alert" className="text-text-destructive mt-2 text-xs">
-          {localize('com_ui_field_required')}
-        </p>
-      )}
+          {errors.trust && (
+            <span id="trust-error" role="alert" className="text-status-error shrink-0 text-xs">
+              {localize('com_ui_field_required')}
+            </span>
+          )}
+        </span>
+        <span id="trust-description" className="text-text-secondary text-xs font-normal">
+          <span dangerouslySetInnerHTML={{ __html: subLabelHTML }} />
+        </span>
+      </Label>
     </div>
   );
 }

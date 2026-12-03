@@ -4,6 +4,8 @@ import type { IAgentEventActorReconciliation } from './convo';
 export type AgentTriggerDeliveryStatus =
   | 'staging'
   | 'capability_staging'
+  /** A join-only delivery being published; a status older publishers never select. */
+  | 'joining'
   | 'batched'
   | 'pending'
   | 'capability_pending'
@@ -157,6 +159,12 @@ export interface IAgentTriggerDelivery {
   coalesceKey?: string;
   coalesceFrom?: Date;
   coalesceUntil?: Date;
+  /**
+   * Join an open batch on the lane or be dropped: publication puts this delivery into the
+   * lane tail's batch when the batch has not fired and its window is open, and otherwise
+   * removes the staged row instead of queuing it as a turn of its own.
+   */
+  joinOnly?: boolean;
   batchSize?: number;
   batchBytes?: number;
   batchMemberIds?: Types.ObjectId[];

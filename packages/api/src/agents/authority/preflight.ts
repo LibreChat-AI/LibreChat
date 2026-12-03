@@ -29,6 +29,7 @@ import type { CheckAccessParams } from '~/middleware/access';
 import type { MCPToolsSnapshot } from '~/mcp/connection';
 import type { GetAppConfigOptions } from '~/app/service';
 import type { RequirementDeps } from './requirements';
+import type { ExecutionPrincipal } from './principal';
 import type { ReadyCache, ReadyKey } from './ready';
 import {
   ScheduledMCPBearerError,
@@ -44,9 +45,9 @@ import {
 } from '~/mcp/utils';
 import { MCPConfigInitializationCanceledError } from '~/mcp/registry/MCPServersRegistry';
 import { createMCPRequestContext, cleanupMCPRequestContext } from '~/mcp/request';
+import { createConcurrencyLimiter, mapWithConcurrency } from '~/utils/promise';
 import { RunGrantPolicyError, listedMCPKeys } from './policy';
 import { getAppConfigOptionsFromUser } from '~/app/service';
-import { createConcurrencyLimiter } from '~/utils/promise';
 import { OboTokenResolutionError } from '~/mcp/oauth/obo';
 import { OpenIDReauthRequiredError } from '~/utils/oidc';
 import { resolveRequirements } from './requirements';
@@ -54,6 +55,7 @@ import { formatMCPServerTools } from '~/mcp/tools';
 import { checkAccess } from '~/middleware/access';
 import { detachOnAbort } from '~/utils/promises';
 import { getPluginAuthMap } from '~/agents/auth';
+import { actingPrincipal } from './principal';
 
 // The public schedule schema caps mcpPreflightConcurrency at 10. Keep the same
 // ceiling across every preflight owned by this process so concurrent runs
@@ -143,7 +145,7 @@ export interface PreflightCredentials<Identity extends RunGrantIdentity = Schedu
     identity: Identity,
     stage: RunGrantExecution['stage'],
     signal: AbortSignal | undefined,
-    options: { manual: boolean },
+    options: { manual: boolean; principal?: ExecutionPrincipal },
   ) => void;
 }
 
@@ -159,6 +161,8 @@ export function createPreflight<Identity extends RunGrantIdentity = ScheduledMCP
   cache?: ReadyCache,
 ): Preflight<Identity> {
   const sharedProbeLimit = createConcurrencyLimiter(MAX_SHARED_MCP_PREFLIGHT_CONCURRENCY);
+  // Cached catalogs skip the connection limiter, so authorization has its own shared slots.
+  const authorizeTool = createConcurrencyLimiter(MAX_SHARED_MCP_PREFLIGHT_CONCURRENCY);
   const runPreflight: Preflight<Identity> = async (agentId, principal, options) => {
     const signal = options.signal;
     const identity = options.identity;
@@ -170,6 +174,8 @@ export function createPreflight<Identity extends RunGrantIdentity = ScheduledMCP
         identity && deps.execution && !options.grant
           ? await deps.execution.resolve(identity, options.stage ?? 'invoke', {
               manual: options.manual === true,
+              // The owner the check was asked about; the user loaded below must be this one.
+              principal: actingPrincipal(principal),
             })
           : undefined;
     } catch (error) {
@@ -384,6 +390,7 @@ export function createPreflight<Identity extends RunGrantIdentity = ScheduledMCP
       Object.entries(rawConfig).filter(([serverName]) => selected.has(serverName)),
     );
     const requestProbeLimit = createConcurrencyLimiter(options.concurrency);
+    const requestAuthorizeLimit = createConcurrencyLimiter(options.concurrency);
     const config = await deps.ensureConfigServers(selectedRawConfig, (task) =>
       requestProbeLimit(() => {
         if (signal?.aborted) throw new MCPConfigInitializationCanceledError();
@@ -427,34 +434,10 @@ export function createPreflight<Identity extends RunGrantIdentity = ScheduledMCP
       reauth: boolean,
     ): Promise<ScheduleMCPOutcome[]> => {
       if (snapshot.authenticationError) throw snapshot.authenticationError;
-      if (execution) {
-        const authorizations: Array<Promise<unknown>> = [];
-        for (const [toolKey, owners] of toolAgentIds.get(server) ?? []) {
-          const [selectionName] = splitMCPToolKey(toolKey, authoritativeCandidates);
-          const definitions = snapshot.tools.filter(
-            (tool) =>
-              tool.name === selectionName ||
-              stripServerNamePrefix(tool.name, normalizeServerName(server)) === selectionName,
-          );
-          for (const ownerId of owners) {
-            authorizations.push(
-              execution.bind(ownerId, selectionName).authorize({
-                user,
-                serverName: server,
-                serverConfig,
-                toolName: definitions.length === 1 ? definitions[0].name : '',
-                loadTools: async () => snapshot,
-                signal,
-                readiness: true,
-              }),
-            );
-          }
-        }
-        await Promise.all(authorizations);
-      }
+      const normalized = normalizeServerName(server);
       const available = new Set(Object.keys(formatMCPServerTools(server, snapshot.tools)));
       for (const tool of snapshot.tools) {
-        available.add(`${tool.name}${Constants.mcp_delimiter}${normalizeServerName(server)}`);
+        available.add(`${tool.name}${Constants.mcp_delimiter}${normalized}`);
       }
       let status: ScheduleMCPStatus = 'ready';
       if (reauth) {
@@ -463,6 +446,42 @@ export function createPreflight<Identity extends RunGrantIdentity = ScheduledMCP
         status = 'mcp_unavailable';
       } else if (available.size === 0 || !required.every((tool) => available.has(tool))) {
         status = 'mcp_configuration_missing';
+      }
+      const grant = execution;
+      if (status === 'ready' && grant) {
+        const names = new Map<string, string | null>();
+        for (const tool of snapshot.tools) {
+          for (const name of new Set([tool.name, stripServerNamePrefix(tool.name, normalized)])) {
+            names.set(name, names.has(name) ? null : tool.name);
+          }
+        }
+        const checks: Array<{ ownerId: string; selectionName: string; toolName: string }> = [];
+        for (const [toolKey, owners] of toolAgentIds.get(server) ?? []) {
+          const [selectionName] = splitMCPToolKey(toolKey, authoritativeCandidates);
+          const toolName = names.get(selectionName);
+          if (toolName == null)
+            return outcomesForOwners(server, 'mcp_configuration_missing', owners);
+          for (const ownerId of owners) checks.push({ ownerId, selectionName, toolName });
+        }
+        await mapWithConcurrency(
+          checks,
+          options.concurrency,
+          ({ ownerId, selectionName, toolName }) =>
+            requestAuthorizeLimit(() =>
+              authorizeTool(() => {
+                throwIfAborted();
+                return grant.bind(ownerId, selectionName).authorize({
+                  user,
+                  serverName: server,
+                  serverConfig,
+                  toolName,
+                  loadTools: async () => snapshot,
+                  signal,
+                  readiness: true,
+                });
+              }),
+            ),
+        );
       }
       const missingTools =
         status === 'mcp_configuration_missing'
@@ -517,6 +536,7 @@ export function createPreflight<Identity extends RunGrantIdentity = ScheduledMCP
           if (identity)
             credentials.attach?.(context, identity, options.stage ?? 'invoke', signal, {
               manual: options.manual === true,
+              principal: actingPrincipal(user),
             });
           try {
             throwIfAborted();

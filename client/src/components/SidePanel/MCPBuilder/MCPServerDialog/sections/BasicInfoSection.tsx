@@ -1,10 +1,11 @@
 import { useState } from 'react';
 import { useFormContext } from 'react-hook-form';
-import { Input, Label, Textarea } from '@librechat/client';
+import { Input, Textarea } from '@librechat/client';
 import { MAX_MCP_ICON_PATH_LENGTH, MCP_SERVER_TITLE_PATTERN } from 'librechat-data-provider';
 import type { MCPServerFormData } from '../hooks/useMCPServerForm';
+import { FieldLabel } from '~/components/Workspace/Page/Field';
 import MCPIcon from '~/components/SidePanel/Agents/MCPIcon';
-import { cn, sanitizeSvg, svgToDataUri } from '~/utils';
+import { sanitizeSvg, svgToDataUri } from '~/utils';
 import { useLocalize } from '~/hooks';
 
 /** Largest file whose base64 data URI can still fit `MAX_MCP_ICON_PATH_LENGTH`. */
@@ -33,7 +34,8 @@ export default function BasicInfoSection() {
       return;
     }
     setIconRejected(false);
-    setValue('icon', dataUri);
+    /* An icon alone is a change to save: mark it so the Save gate and the leave prompt see it. */
+    setValue('icon', dataUri, { shouldDirty: true });
   };
 
   const handleIconChange = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -62,7 +64,7 @@ export default function BasicInfoSection() {
   };
 
   return (
-    <div className="space-y-3">
+    <div className="flex flex-col gap-4">
       {/* Icon + Name row */}
       <div className="flex flex-col gap-4 sm:flex-row sm:items-start">
         <div className="shrink-0 space-y-1.5">
@@ -77,18 +79,19 @@ export default function BasicInfoSection() {
             </p>
           )}
         </div>
-        <div className="w-full space-y-1.5 sm:flex-1">
-          <Label htmlFor="mcp-title" className="text-sm font-medium">
-            {localize('com_ui_name')}{' '}
-            <span aria-hidden="true" className="text-text-secondary">
-              *
-            </span>
-            <span className="sr-only">{localize('com_ui_field_required')}</span>
-          </Label>
+        <div className="flex w-full min-w-0 flex-col gap-1 sm:flex-1">
+          <FieldLabel
+            htmlFor="mcp-title"
+            label={localize('com_ui_name')}
+            required={true}
+            error={errors.title?.message}
+            errorId="mcp-title-error"
+          />
           <Input
             id="mcp-title"
             autoComplete="off"
             placeholder={localize('com_agents_mcp_name_placeholder')}
+            aria-required={true}
             aria-invalid={errors.title ? 'true' : 'false'}
             aria-describedby={errors.title ? 'mcp-title-error' : undefined}
             {...register('title', {
@@ -98,24 +101,16 @@ export default function BasicInfoSection() {
                 message: localize('com_ui_mcp_title_invalid'),
               },
             })}
-            className={cn(errors.title && 'border-border-destructive')}
           />
-          {errors.title && (
-            <p id="mcp-title-error" role="alert" className="text-text-destructive text-xs">
-              {errors.title.message}
-            </p>
-          )}
         </div>
       </div>
 
       {/* Description */}
-      <div className="space-y-1.5">
-        <Label htmlFor="mcp-description" className="text-sm font-medium">
-          {localize('com_ui_description')}{' '}
-          <span className="text-text-secondary text-xs">{localize('com_ui_optional')}</span>
-        </Label>
+      <div className="flex flex-col gap-1">
+        <FieldLabel htmlFor="mcp-description" label={localize('com_ui_description')} />
         <Textarea
           id="mcp-description"
+          rows={3}
           placeholder={localize('com_agents_mcp_description_placeholder')}
           {...register('description')}
         />

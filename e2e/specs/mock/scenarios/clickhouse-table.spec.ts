@@ -11,7 +11,7 @@ import { getE2EUser } from '../../../setup/user';
  * The shared table reads its header text, its row rule and its cell density from theme roles.
  * Click UI rules its rows with a 1px `stroke.default` and names columns in `text.default`;
  * LibreChat's own table has no rules and secondary column names, and keeps them without a theme.
- * The My Files table is a real consumer of the primitive, with a routed file list.
+ * The File library table is a real consumer of the primitive, with a routed file list.
  */
 test.describe.configure({ timeout: 120_000 });
 test.use({ viewport: { width: 1280, height: 800 } });
@@ -75,8 +75,8 @@ async function installThemeBridge(page: Page) {
 async function measureFilesTable(page: Page, theme: ThemeChoice, mode: Mode) {
   await page.goto(`/c/new?e2eTheme=${theme}&e2eThemeMode=${mode}`, { timeout: 15000 });
   await page.getByTestId('nav-user').click();
-  await page.getByRole('menu').getByRole('menuitem', { name: 'My Files', exact: true }).click();
-  const dialog = page.getByRole('dialog', { name: 'My Files' });
+  await page.getByRole('menu').getByRole('menuitem', { name: 'File library', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: 'File library' });
   const header = dialog.locator('thead');
   await expect(header).toBeVisible();
   await expect(dialog.getByText(files[0].filename)).toBeVisible();
@@ -100,7 +100,14 @@ const rgb = (triplet: string | undefined) => `rgb(${(triplet ?? '').split(' ').j
 
 test.describe('theme table', () => {
   test.beforeEach(async ({ page }) => {
-    await page.route('**/api/files', (route) => route.fulfill({ json: files }));
+    await page.route('**/api/files*', (route) => {
+      const url = new URL(route.request().url());
+      if (url.pathname !== '/api/files') return route.fallback();
+      if (url.searchParams.get('paged') === 'true') {
+        return route.fulfill({ json: { files, nextCursor: null, total: files.length } });
+      }
+      return route.fulfill({ json: files });
+    });
     await installThemeBridge(page);
   });
 
@@ -150,8 +157,11 @@ test.describe('theme table', () => {
     for (const theme of ['default', 'clickhouse', 'dense'] as ThemeChoice[]) {
       await page.goto(`/c/new?e2eTheme=${theme}&e2eThemeMode=light`, { timeout: 15000 });
       await page.getByTestId('nav-user').click();
-      await page.getByRole('menu').getByRole('menuitem', { name: 'My Files', exact: true }).click();
-      const dialog = page.getByRole('dialog', { name: 'My Files' });
+      await page
+        .getByRole('menu')
+        .getByRole('menuitem', { name: 'File library', exact: true })
+        .click();
+      const dialog = page.getByRole('dialog', { name: 'File library' });
       await expect(dialog.getByText(files[0].filename)).toBeVisible();
       readings[theme] = await dialog.locator('table').evaluate((table) => ({
         cell: getComputedStyle(table.querySelector('tbody td') as HTMLElement).paddingTop,

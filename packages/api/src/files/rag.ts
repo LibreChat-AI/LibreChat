@@ -8,6 +8,10 @@ import { createConcurrencyLimiter } from '~/utils/promise';
 import { generateShortLivedToken } from '~/crypto/jwt';
 import { getSafeErrorMetadata } from '~/utils/errors';
 
+export function isRagEnabled(url: string | undefined): boolean {
+  return Boolean(url?.trim());
+}
+
 interface DeleteRagFileParams {
   /** The user ID. Required for authentication. If not provided, the function returns false and logs an error. */
   userId: string;

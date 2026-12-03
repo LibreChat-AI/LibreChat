@@ -58,6 +58,7 @@ import {
   resolveSubagentAgentId,
   resolvePendingSubagentAgentId,
 } from '../../react/subagents/identity';
+import { subagentProgressKey, subagentSelectionProgressKey } from '../../react/subagents/state';
 import { useFollowedThread, useThreadFollows } from '../../react/subagents/follows';
 import { SubagentActivity, SubagentActivityScrollSurface } from './transcript';
 import { eventSubagentSelection } from '../../react/subagents/eventSelection';
@@ -67,7 +68,6 @@ import { isLiveSubagentStatus } from '../../react/subagents/status';
 import { useParentSubagents } from '../../react/subagents/parents';
 import { getSubagentPrompt } from '../../react/subagents/prompt';
 import { useSubagentsHost } from '../../react/subagents/host';
-import { subagentProgressKey } from '../../core/stream/state';
 import { useMessagePartsHost } from '../../react/host';
 import SubagentConversation from './conversation';
 import PendingFace from '../parts/PendingFace';
@@ -181,12 +181,11 @@ export default function SubagentThreadPanel({
   const resetSelection = useCallback(() => setSelection(null), [setSelection]);
   const agentsMap = host.useAgentsMap();
   const { byMessageId, byThreadId, refresh } = useParentSubagents();
-  const progress = panelStore.useProgress(
-    subagentProgressKey(
-      selection.parentMessageId,
-      selection.event?.progressKey ?? selection.toolCallId,
-      selection.partIndex,
-    ),
+  const progress = panelStore.useProgress(subagentSelectionProgressKey(selection));
+  const activityId = subagentProgressKey(
+    selection.parentMessageId,
+    selection.toolCallId,
+    selection.progressPartIndex ?? selection.partIndex,
   );
   const dispatchAuthor = useParentAuthor(
     selection.parentConversationId,
@@ -1701,8 +1700,8 @@ export default function SubagentThreadPanel({
   } else {
     activityPanel = (
       <SubagentActivity
-        key={`${selection.parentMessageId}\u0000${selection.toolCallId}\u0000${selection.partIndex}`}
-        activityId={`${selection.parentMessageId}\u0000${selection.toolCallId}\u0000${selection.partIndex}`}
+        key={activityId}
+        activityId={activityId}
         activity={activity}
         state={panelState}
         showPrompt={false}
@@ -1807,7 +1806,7 @@ export default function SubagentThreadPanel({
           coordinated within this invocation. Detached activity projections
           never include approval payloads. */}
       {host.renderApprovalScope({
-        scopeKey: `${selection.parentMessageId}\u0000${selection.toolCallId}\u0000${selection.partIndex}`,
+        scopeKey: activityId,
         children: (
           <TaskContentScopeContext.Provider value={receiptScope}>
             {follows && followed != null ? (

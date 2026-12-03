@@ -217,12 +217,14 @@ describe('ApprovalLifecycle via GenerationJobManager.approvals (in-memory)', () 
           authoredSkills: [
             { agentId: 'a', name: 'new-skill', id: '507f1f77bcf86cd799439011', primed: true },
           ],
+          invokedSkills: ['earlier-skill'],
         }),
       ).toBe(true);
 
       const paused = await manager.getJob(streamId);
       expect(paused?.status).toBe('requires_action');
       expect(paused?.metadata.discoveredTools).toEqual(['save_issue_mcp_linear']);
+      expect(paused?.metadata.invokedSkills).toEqual(['earlier-skill']);
       expect(paused?.metadata.authoredSkills).toEqual([
         { agentId: 'a', name: 'new-skill', id: '507f1f77bcf86cd799439011', primed: true },
       ]);

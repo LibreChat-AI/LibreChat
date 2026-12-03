@@ -301,4 +301,8 @@ export function applyAxiosProxyConfig(
   return config;
 }
 
+export function getOutboundDispatcher(options: DispatcherTimeoutOptions = {}): Dispatcher {
+  return getEnvProxyDispatcher(options) ?? getDirectDispatcher(options);
+}
+
 export const getOpenIdProxyDispatcher: () => Dispatcher | undefined = getEnvProxyDispatcher;

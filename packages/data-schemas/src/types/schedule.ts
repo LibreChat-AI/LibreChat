@@ -143,9 +143,32 @@ export interface IScheduleRun {
   reconciledAt?: Date;
   jobCreatedAt?: Date;
   counted?: boolean;
+  /**
+   * Where an event subscription's run posts its answer back, and how that went. Written with
+   * the run's row when its subscription replies; `state` is set once, by the one writer whose
+   * conditional update claimed it, so a replay or a second replica posts nothing.
+   */
+  reply?: IScheduleRunReply;
+  /** A person asked the item an event subscription's run answers to stop, while it ran. */
+  stopRequested?: boolean;
+  stopRequestedAt?: Date;
   resumeClaimedAt?: Date;
   createdAt?: Date;
   updatedAt?: Date;
+}
+
+/** See `IScheduleRun.reply`. */
+export interface IScheduleRunReply {
+  /** The item the event was about, as its provider's stored key, such as `github:pr:1#2`. */
+  item: string;
+  /** The comment thread a reply goes under, by the provider's id, when there is one. */
+  thread?: string;
+  /** Absent until someone claims the reply; then `sending`, and `sent` or `failed`. */
+  state?: 'sending' | 'sent' | 'failed';
+  /** For `failed`, a stable code: see `SubscriptionRunReply`. */
+  code?: string;
+  /** When the state last moved. */
+  at?: Date;
 }
 
 export interface IScheduleRunDocument extends Omit<IScheduleRun, '_id'>, Document {}

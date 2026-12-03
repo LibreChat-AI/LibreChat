@@ -233,4 +233,21 @@ describe('createMessageCache', () => {
     expect(cache.messagesUpdatedAt('never-loaded')).toBeUndefined();
     expect(find).not.toHaveBeenCalled();
   });
+
+  it("marks the event cards' last runs out of date with a history it reads again", () => {
+    const queryClient = new QueryClient();
+    queryClient.setQueryData([QueryKeys.messages, 'convo-1'], messages);
+    queryClient.setQueryData([QueryKeys.messages, 'convo-2'], messages);
+    queryClient.setQueryData([QueryKeys.agentEventSubscriptionRuns, 'sub_1', 1], []);
+    const stale = (key: unknown[]) => queryClient.getQueryState(key)?.isInvalidated === true;
+
+    createMessageCache(queryClient).invalidateMessages('convo-1');
+
+    // A history read again here is a run the pane did not start, an event's turn among them.
+    expect(stale([QueryKeys.messages, 'convo-1'])).toBe(true);
+    expect(stale([QueryKeys.agentEventSubscriptionRuns, 'sub_1', 1])).toBe(true);
+    expect(stale([QueryKeys.messages, 'convo-2'])).toBe(false);
+    // Nothing shows a card, so nothing is fetched.
+    expect(queryClient.isFetching()).toBe(0);
+  });
 });

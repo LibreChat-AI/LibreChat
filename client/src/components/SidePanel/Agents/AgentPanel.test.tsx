@@ -2,6 +2,7 @@
  * @jest-environment jsdom
  */
 import * as React from 'react';
+import { MemoryRouter } from 'react-router-dom';
 import userEvent from '@testing-library/user-event';
 import { act, render, screen, waitFor, fireEvent } from '@testing-library/react';
 import { QueryClient, QueryObserver, QueryClientProvider } from '@tanstack/react-query';
@@ -41,7 +42,7 @@ const mockUseModelCatalog = jest.fn<
 >(() => mockModelsQuery);
 let mockModelPanelProps: Pick<
   AgentModelPanelProps,
-  'models' | 'modelsError' | 'modelsReady'
+  'providers' | 'modelsError' | 'modelsReady'
 > | null = null;
 let mockFormDefaults: Partial<AgentForm> = {};
 let mockAgentConfigStatus: InstructionsPromptStatus | undefined;
@@ -51,6 +52,7 @@ let mockHasPermission = true;
 let mockPermissionBits: number | undefined;
 let mockRolePermissions: Record<string, boolean> = {};
 let mockChannelsProps: unknown;
+let mockAutomationsProps: unknown;
 let mockPersonalApprovalModesEnabled = true;
 type AgentConfigFixture = Pick<TAgentsEndpoint, 'allowedProviders'> & {
   channels?: Pick<NonNullable<TAgentsEndpoint['channels']>, 'enabled'>;
@@ -88,6 +90,7 @@ jest.mock('librechat-data-provider', () => {
     dataService: {
       createAgent: jest.fn(),
       updateAgent: jest.fn(),
+      uploadAgentAvatar: jest.fn(),
       resetToolApprovalGrants: jest.fn(),
     },
     Tools: actualModule.Tools || {
@@ -139,6 +142,8 @@ jest.mock('~/utils', () => ({
   createProviderOption: jest.fn((provider: string) => ({ value: provider, label: provider })),
   getAvailableAgentSelection: jest.requireActual('~/utils/agentModelSelection')
     .getAvailableAgentSelection,
+  getApiErrorAgentIds: jest.requireActual('~/utils/errors').getApiErrorAgentIds,
+  getApiErrorMessage: jest.requireActual('~/utils/errors').getApiErrorMessage,
   getDefaultAgentFormValues: jest.fn(() => ({
     id: '',
     name: '',
@@ -160,6 +165,7 @@ jest.mock('~/hooks', () => ({
   useHasAccess: ({ permissionType }: { permissionType: string }) =>
     mockRolePermissions[permissionType] !== false,
   useAuthContext: () => ({ user: { id: 'user-123', role: mockUserRole } }),
+  useClockFormat: () => true,
 }));
 
 jest.mock('~/hooks/useResourcePermissions', () => ({
@@ -207,6 +213,14 @@ jest.mock('./Advanced/AdvancedPanel', () => ({
   default: () => <div>{`Advanced Panel`}</div>,
 }));
 
+jest.mock('./Automations', () => ({
+  __esModule: true,
+  default: (props: unknown) => {
+    mockAutomationsProps = props;
+    return <div data-testid="agent-automations" />;
+  },
+}));
+
 jest.mock('./Channels', () => ({
   __esModule: true,
   default: (props: unknown) => {
@@ -240,20 +254,42 @@ jest.mock('./AgentSelect', () => ({
 
 jest.mock('./ModelPanel', () => ({
   __esModule: true,
-  default: (props: Pick<AgentModelPanelProps, 'models' | 'modelsError' | 'modelsReady'>) => {
+  default: (props: Pick<AgentModelPanelProps, 'providers' | 'modelsError' | 'modelsReady'>) => {
     mockModelPanelProps = props;
     return <div>{`Model Panel`}</div>;
   },
 }));
 
 // Mock AgentFooter to provide a save button
+let mockFooterProps: { save?: string; onStartChat?: () => void } | null = null;
 jest.mock('./AgentFooter', () => ({
   __esModule: true,
-  default: () => (
-    <button type="submit" data-testid="save-agent-button">
-      {`Save Agent`}
-    </button>
+  default: (props: { save?: string; onStartChat?: () => void }) => {
+    mockFooterProps = props;
+    return (
+      <button type="submit" data-testid="save-agent-button">
+        {`Save Agent`}
+      </button>
+    );
+  },
+}));
+
+/** The page branch only: the version history beside the form reads its own queries. */
+jest.mock('~/components/Workspace/Page/Section', () => ({
+  Section: ({ title, children }: { title: string; children: React.ReactNode }) => (
+    <section aria-label={title}>
+      <h2>{title}</h2>
+      {children}
+    </section>
   ),
+}));
+jest.mock('./Version/VersionPanel', () => ({
+  __esModule: true,
+  default: () => <div data-testid="agent-versions" />,
+}));
+jest.mock('./Page/Back', () => ({
+  __esModule: true,
+  default: () => <div data-testid="agent-back" />,
 }));
 
 // Mock react-hook-form to capture form submission
@@ -296,8 +332,15 @@ jest.mock('react-hook-form', () => {
 });
 
 // Import after mocks
-import { Providers, dataService, PermissionTypes, PermissionBits } from 'librechat-data-provider';
+import {
+  Providers,
+  dataService,
+  PermissionBits,
+  PermissionTypes,
+  InstructionsPromptErrorCode,
+} from 'librechat-data-provider';
 import { useGetAgentByIdQuery, useGetExpandedAgentByIdQuery } from '~/data-provider';
+import { WorkspaceContext } from '~/components/Workspace/presentation';
 import AgentPanel from './AgentPanel';
 
 // Mock useGetAgentByIdQuery
@@ -320,8 +363,11 @@ const createWrapper = () => {
     },
   });
 
+  // The panel renders inside the app's router: its Events section links to Automations.
   return ({ children }: { children: React.ReactNode }) => (
-    <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+    <MemoryRouter>
+      <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+    </MemoryRouter>
   );
 };
 
@@ -572,7 +618,6 @@ describe('AgentPanel - Update Agent Toast Messages', () => {
       render(<AgentPanel />, { wrapper: Wrapper });
 
       await waitFor(() => expect(mockModelPanelProps).not.toBeNull());
-      expect(mockModelPanelProps?.models).toEqual({});
       expect(mockModelPanelProps?.modelsReady).toBe(false);
       expect(mockModelPanelProps?.modelsError).toBe(false);
     });
@@ -590,7 +635,6 @@ describe('AgentPanel - Update Agent Toast Messages', () => {
       render(<AgentPanel />, { wrapper: Wrapper });
 
       await waitFor(() => expect(mockModelPanelProps).not.toBeNull());
-      expect(mockModelPanelProps?.models).toEqual({});
       expect(mockModelPanelProps?.modelsError).toBe(true);
     });
 
@@ -634,9 +678,14 @@ describe('AgentPanel - Update Agent Toast Messages', () => {
       });
       render(<AgentPanel />, { wrapper: createWrapper() });
 
+      /* Both providers stay on offer: the selector on the model page lists what an agent
+         may run on, and a provider whose catalogue failed can still be retried there. */
       expect(mockModelPanelProps).toEqual(
         expect.objectContaining({
-          models: { openai: ['gpt-4'] },
+          providers: [
+            expect.objectContaining({ value: 'openai' }),
+            expect.objectContaining({ value: 'anthropic' }),
+          ],
           modelsReady: true,
           modelsError: false,
         }),
@@ -673,7 +722,6 @@ describe('AgentPanel - Update Agent Toast Messages', () => {
       expect(localStorage.getItem('lastAgentModel')).toBe('remembered-claude');
       expect(mockModelPanelProps?.modelsReady).toBe(false);
       expect(mockModelPanelProps?.modelsError).toBe(_state === 'failed');
-      expect(mockModelPanelProps?.models).toEqual({ openai: ['gpt-4'] });
     });
 
     it('does not replace a pending chosen model with healthy remembered defaults', () => {
@@ -972,6 +1020,34 @@ describe('AgentPanel - Update Agent Toast Messages', () => {
       });
     });
 
+    it('holds the agent’s schedules and events in one Automations section', async () => {
+      const { mockUseGetAgentByIdQuery } = setupMocks();
+      // A viewer of the agent gets the section drawn on its own, outside the editor.
+      mockAgentQuery(mockUseGetAgentByIdQuery, { author: 'other-user' });
+      mockPermissionBits = PermissionBits.VIEW;
+      mockRolePermissions = { [PermissionTypes.AGENT_EVENTS]: false };
+      mockAgentPanelContext = {
+        ...mockAgentPanelContext,
+        startupConfig: { interface: { schedules: true } },
+      } as typeof mockAgentPanelContext;
+      render(<AgentPanel />, { wrapper: createWrapper() });
+      expect(await screen.findByTestId('agent-automations')).toBeInTheDocument();
+      expect(mockAutomationsProps).toMatchObject({
+        agentId: 'agent-123',
+        canSchedules: true,
+        canEvents: false,
+      });
+    });
+
+    it('shows no Automations section where neither schedules nor events can be used', async () => {
+      const { mockUseGetAgentByIdQuery } = setupMocks();
+      mockAgentQuery(mockUseGetAgentByIdQuery, {});
+      mockRolePermissions = { [PermissionTypes.AGENT_EVENTS]: false };
+      render(<AgentPanel />, { wrapper: createWrapper() });
+      await screen.findByTestId('save-agent-button').catch(() => undefined);
+      expect(screen.queryByTestId('agent-automations')).not.toBeInTheDocument();
+    });
+
     describe('agent creation', () => {
       /** Creation runs off the form's own `id`, and a provider/model the user picked keeps the
        *  saved-defaults reconciliation from rewriting the pair before it reaches submission. */
@@ -1093,6 +1169,34 @@ describe('AgentPanel - Update Agent Toast Messages', () => {
           ),
         );
       });
+
+      it('surfaces server validation error detail and offending agent_ids on create failure', async () => {
+        const { mockUseGetAgentByIdQuery } = setupMocks();
+        mockAgentQuery(mockUseGetAgentByIdQuery, {});
+        mockModelsQuery = createModelsQuery({ openai: ['gpt-4'] });
+        (dataService.createAgent as jest.Mock).mockRejectedValue(
+          Object.assign(new Error('Request failed with status code 400'), {
+            isAxiosError: true,
+            response: {
+              status: 400,
+              data: {
+                error: 'One or more agents referenced in edges do not exist',
+                agent_ids: ['agent_deleted_1'],
+              },
+            },
+          }),
+        );
+
+        await renderAndSubmitNewAgent();
+
+        await waitFor(() => {
+          expect(mockShowToast).toHaveBeenCalledWith({
+            message:
+              'com_agents_create_error com_ui_error: One or more agents referenced in edges do not exist (agent_deleted_1)',
+            status: 'error',
+          });
+        });
+      });
     });
 
     it('should show error toast on update failure', async () => {
@@ -1112,6 +1216,98 @@ describe('AgentPanel - Update Agent Toast Messages', () => {
       await waitFor(() => {
         expect(mockShowToast).toHaveBeenCalledWith({
           message: 'com_agents_update_error com_ui_error: Update failed',
+          status: 'error',
+        });
+      });
+    });
+
+    it('surfaces server validation error detail and offending agent_ids on update failure', async () => {
+      const { mockUseGetAgentByIdQuery, mockUpdateAgent } = setupMocks();
+
+      mockAgentQuery(mockUseGetAgentByIdQuery, {
+        name: 'Test Agent',
+        version: 1,
+      });
+
+      mockUpdateAgent.mockRejectedValue(
+        Object.assign(new Error('Request failed with status code 400'), {
+          isAxiosError: true,
+          response: {
+            status: 400,
+            data: {
+              error: 'One or more agents referenced in subagents do not exist',
+              agent_ids: ['agent_missing_1', 'agent_missing_2'],
+            },
+          },
+        }),
+      );
+
+      await renderAndSubmitForm();
+
+      await waitFor(() => {
+        expect(mockShowToast).toHaveBeenCalledWith({
+          message:
+            'com_agents_update_error com_ui_error: One or more agents referenced in subagents do not exist (agent_missing_1, agent_missing_2)',
+          status: 'error',
+        });
+      });
+    });
+
+    it('prefers server message over machine error code on update failure', async () => {
+      const { mockUseGetAgentByIdQuery, mockUpdateAgent } = setupMocks();
+
+      mockAgentQuery(mockUseGetAgentByIdQuery, {
+        name: 'Test Agent',
+        version: 1,
+      });
+
+      mockUpdateAgent.mockRejectedValue({
+        response: {
+          status: 400,
+          data: {
+            error: 'content_filter_block',
+            message: 'Submitted content contains a secret. Remove it and try again.',
+          },
+        },
+      });
+
+      await renderAndSubmitForm();
+
+      await waitFor(() => {
+        expect(mockShowToast).toHaveBeenCalledWith({
+          message:
+            'com_agents_update_error com_ui_error: Submitted content contains a secret. Remove it and try again.',
+          status: 'error',
+        });
+      });
+    });
+
+    it('keeps localized instructions prompt error copy ahead of raw server detail', async () => {
+      const { mockUseGetAgentByIdQuery, mockUpdateAgent } = setupMocks();
+
+      mockAgentQuery(mockUseGetAgentByIdQuery, {
+        name: 'Test Agent',
+        version: 1,
+      });
+
+      mockUpdateAgent.mockRejectedValue(
+        Object.assign(new Error('Request failed with status code 403'), {
+          isAxiosError: true,
+          response: {
+            status: 403,
+            data: {
+              code: InstructionsPromptErrorCode.FORBIDDEN,
+              error: 'Raw server error',
+            },
+          },
+        }),
+      );
+
+      await renderAndSubmitForm();
+
+      await waitFor(() => {
+        expect(mockShowToast).toHaveBeenCalledWith({
+          message: 'com_agents_instructions_prompt_error_forbidden',
           status: 'error',
         });
       });
@@ -1676,5 +1872,216 @@ describe('AgentPanel - Select Agent', () => {
     const start = mockRevealChat.mock.calls[0][0] as () => void;
     start();
     expect(mockSelectAgent).toHaveBeenCalledWith('agent-123');
+  });
+});
+
+describe('AgentPanel - full page', () => {
+  const createPageWrapper = () => {
+    const Wrapper = createWrapper();
+    return ({ children }: { children: React.ReactNode }) => (
+      <WorkspaceContext.Provider value={true}>
+        <Wrapper>{children}</Wrapper>
+      </WorkspaceContext.Provider>
+    );
+  };
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    mockShowToast = jest.fn();
+    mockFormSubmitHandler = null;
+    capturedFormMethods = null;
+    mockFooterProps = null;
+    mockFormDefaults = {};
+    mockHasPermission = true;
+    mockPermissionBits = undefined;
+    mockRolePermissions = {};
+    mockUserRole = 'USER';
+    mockModelsQuery = createModelsQuery({ openai: ['gpt-4'] });
+    mockAgentPanelContext = {
+      activePanel: 'builder',
+      agentsConfig: { allowedProviders: [], channels: undefined },
+      setActivePanel: jest.fn(),
+      endpointsConfig: { openai: {} },
+      setCurrentAgentId: jest.fn(),
+      agent_id: 'agent-123',
+      revealChat: mockRevealChat,
+    };
+    const { mockUseGetAgentByIdQuery } = setupMocks();
+    mockAgentQuery(mockUseGetAgentByIdQuery, { name: 'Test Agent', version: 2 });
+  });
+
+  it('lays the form out beside its version history and reports a clean agent as saved', () => {
+    render(<AgentPanel />, { wrapper: createPageWrapper() });
+
+    expect(screen.getByText(/Agent Config/)).toBeInTheDocument();
+    expect(
+      screen.getByRole('complementary', { name: 'com_ui_agent_version_history' }),
+    ).toBeInTheDocument();
+    expect(mockFooterProps?.save).toBe('saved');
+    expect(screen.getByTestId('agent-back')).toBeInTheDocument();
+  });
+
+  it('opens a chat at once when nothing is pending, and saves first when something is', () => {
+    render(<AgentPanel />, { wrapper: createPageWrapper() });
+
+    act(() => mockFooterProps?.onStartChat?.());
+    expect(mockRevealChat).toHaveBeenCalledTimes(1);
+
+    act(() => {
+      capturedFormMethods?.setValue('name', 'Renamed', { shouldDirty: true });
+    });
+    act(() => mockFooterProps?.onStartChat?.());
+    /* The chat waits for the save, so nothing more is revealed yet. */
+    expect(mockRevealChat).toHaveBeenCalledTimes(1);
+  });
+
+  describe('a chat started while the save runs', () => {
+    const pendingUpdate = () => {
+      const { mockUpdateAgent } = setupMocks();
+      let finish: () => void = () => undefined;
+      mockUpdateAgent.mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            finish = () => resolve(createMockAgent({ name: 'Renamed', version: 3 }));
+          }),
+      );
+      return () => finish();
+    };
+
+    it('opens once the save lands', async () => {
+      const finish = pendingUpdate();
+      render(<AgentPanel />, { wrapper: createPageWrapper() });
+      act(() => {
+        capturedFormMethods?.setValue('name', 'Renamed', { shouldDirty: true });
+      });
+      act(() => mockFooterProps?.onStartChat?.());
+      act(() => {
+        mockFormSubmitHandler?.();
+      });
+      await waitFor(() => expect(setupMocks().mockUpdateAgent).toHaveBeenCalled());
+      await act(async () => {
+        finish();
+      });
+      await waitFor(() => expect(mockRevealChat).toHaveBeenCalledTimes(1));
+    });
+
+    it('starts no second save while one is still running', async () => {
+      const finish = pendingUpdate();
+      render(<AgentPanel />, { wrapper: createPageWrapper() });
+      act(() => {
+        capturedFormMethods?.setValue('name', 'Renamed', { shouldDirty: true });
+      });
+      act(() => mockFooterProps?.onStartChat?.());
+      act(() => {
+        mockFormSubmitHandler?.();
+      });
+      await waitFor(() => expect(setupMocks().mockUpdateAgent).toHaveBeenCalledTimes(1));
+      mockFormSubmitHandler = null;
+      act(() => mockFooterProps?.onStartChat?.());
+      expect(mockFormSubmitHandler).toBeNull();
+      await act(async () => {
+        finish();
+      });
+      expect(setupMocks().mockUpdateAgent).toHaveBeenCalledTimes(1);
+    });
+
+    it('stays in the editor when the avatar upload after the save fails', async () => {
+      const finish = pendingUpdate();
+      const upload = dataService.uploadAgentAvatar as jest.Mock;
+      upload.mockRejectedValueOnce(new Error('upload failed'));
+      render(<AgentPanel />, { wrapper: createPageWrapper() });
+      act(() => {
+        capturedFormMethods?.setValue('name', 'Renamed', { shouldDirty: true });
+        capturedFormMethods?.setValue('avatar_action', 'upload', { shouldDirty: true });
+        capturedFormMethods?.setValue(
+          'avatar_file',
+          new File(['x'], 'a.png', { type: 'image/png' }),
+        );
+      });
+      act(() => mockFooterProps?.onStartChat?.());
+      act(() => {
+        mockFormSubmitHandler?.();
+      });
+      await waitFor(() => expect(setupMocks().mockUpdateAgent).toHaveBeenCalled());
+      await act(async () => {
+        finish();
+      });
+      await waitFor(() => expect(upload).toHaveBeenCalled());
+      await waitFor(() =>
+        expect(mockShowToast).toHaveBeenCalledWith(
+          expect.objectContaining({ message: 'com_agents_avatar_upload_error' }),
+        ),
+      );
+      expect(mockRevealChat).not.toHaveBeenCalled();
+    });
+
+    it('stays in the editor when a field was edited before the save landed', async () => {
+      const finish = pendingUpdate();
+      render(<AgentPanel />, { wrapper: createPageWrapper() });
+      act(() => {
+        capturedFormMethods?.setValue('name', 'Renamed', { shouldDirty: true });
+      });
+      act(() => mockFooterProps?.onStartChat?.());
+      act(() => {
+        mockFormSubmitHandler?.();
+      });
+      await waitFor(() => expect(setupMocks().mockUpdateAgent).toHaveBeenCalled());
+      await act(async () => {
+        await capturedFormMethods
+          ?.register('name')
+          .onChange({ target: { name: 'name', value: 'Renamed again' }, type: 'change' });
+      });
+      await act(async () => {
+        finish();
+      });
+      await waitFor(() =>
+        expect(screen.queryByText('com_agents_editor_save_failed')).not.toBeInTheDocument(),
+      );
+      expect(mockRevealChat).not.toHaveBeenCalled();
+      expect(capturedFormMethods?.getValues('name')).toBe('Renamed again');
+    });
+  });
+
+  it('keeps a failed save on screen with a retry, until it is dismissed', async () => {
+    const { mockUpdateAgent } = setupMocks();
+    mockUpdateAgent.mockRejectedValue(new Error('Update failed'));
+    const { container } = render(<AgentPanel />, { wrapper: createPageWrapper() });
+
+    fireEvent.submit(container.querySelector('form')!);
+    act(() => {
+      mockFormSubmitHandler?.();
+    });
+
+    expect(await screen.findByText('com_agents_editor_save_failed')).toBeInTheDocument();
+    expect(mockFooterProps?.save).toBe('failed');
+    expect(screen.getByRole('button', { name: 'com_ui_retry' })).toHaveAttribute('type', 'submit');
+
+    fireEvent.click(screen.getByRole('button', { name: 'com_ui_dismiss' }));
+    await waitFor(() => {
+      expect(screen.queryByText('com_agents_editor_save_failed')).not.toBeInTheDocument();
+    });
+  });
+
+  it('shows a viewer that the agent is read only and still opens a chat', () => {
+    mockHasPermission = false;
+    render(<AgentPanel />, { wrapper: createPageWrapper() });
+
+    expect(screen.getAllByText('com_agents_editor_view_only').length).toBeGreaterThan(0);
+    expect(screen.getByText('com_agents_editor_view_only_desc')).toBeInTheDocument();
+    expect(screen.queryByText(/Agent Config/)).not.toBeInTheDocument();
+    expect(screen.queryByTestId('save-agent-button')).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'com_agents_start_chat' }));
+    const start = mockRevealChat.mock.calls[0][0] as () => void;
+    start();
+    expect(mockSelectAgent).toHaveBeenCalledWith('agent-123');
+  });
+
+  it('opens the model step over the form instead of replacing it', () => {
+    mockAgentPanelContext.activePanel = 'model';
+    render(<AgentPanel />, { wrapper: createPageWrapper() });
+
+    expect(screen.getByText(/Agent Config/)).toBeInTheDocument();
+    expect(screen.getByRole('dialog')).toHaveTextContent('Model Panel');
   });
 });

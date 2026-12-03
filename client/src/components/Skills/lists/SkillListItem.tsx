@@ -1,10 +1,13 @@
 import { memo, useState, useMemo, useCallback } from 'react';
 import { FixedSizeTree } from 'react-vtree';
-import { useNavigate } from 'react-router-dom';
 import { useRemScale } from '@librechat/client';
+import { useLocation, useNavigate } from 'react-router-dom';
 import { ScrollText, ChevronDown, ChevronRight, Folder, Pin } from 'lucide-react';
 import type { FixedSizeNodeData, TreeWalkerValue, TreeWalker } from 'react-vtree';
 import type { TSkillSummary, TSkillFile } from 'librechat-data-provider';
+import type { TreeEntry } from '~/components/Skills/utils/tree';
+import { buildFileTree } from '~/components/Skills/utils/tree';
+import { skillHref } from '~/components/Skills/utils/links';
 import { useListSkillFilesQuery } from '~/data-provider';
 import { Collapse } from '~/components/ui';
 import { useLocalize } from '~/hooks';
@@ -21,13 +24,6 @@ interface SkillListItemProps {
 /* -------------------------------------------------------------------------- */
 /* Tree data model                                                            */
 /* -------------------------------------------------------------------------- */
-
-interface TreeEntry {
-  name: string;
-  type: 'file' | 'folder';
-  path: string;
-  children?: TreeEntry[];
-}
 
 interface FileNodeData extends FixedSizeNodeData {
   name: string;
@@ -49,49 +45,6 @@ interface TreeItemCallbacks {
 }
 
 const ITEM_SIZE = 28;
-const MAX_HEIGHT = 350;
-
-/** Build a nested tree from flat TSkillFile paths. Always includes SKILL.md. */
-function buildFileTree(files: TSkillFile[]): TreeEntry[] {
-  const root: TreeEntry[] = [];
-  const folderMap = new Map<string, TreeEntry>();
-
-  root.push({ name: 'SKILL.md', type: 'file', path: 'SKILL.md' });
-
-  const sorted = [...files].sort((a, b) => a.relativePath.localeCompare(b.relativePath));
-
-  for (const file of sorted) {
-    const segments = file.relativePath.split('/').filter(Boolean);
-    if (segments.length === 0) {
-      continue;
-    }
-    if (segments.length === 1) {
-      root.push({ name: segments[0], type: 'file', path: file.relativePath });
-    } else {
-      let parentList = root;
-      let parentPath = '';
-      for (let i = 0; i < segments.length - 1; i++) {
-        const folderName = segments[i];
-        const folderPath = parentPath ? `${parentPath}/${folderName}` : folderName;
-        let folder = folderMap.get(folderPath);
-        if (!folder) {
-          folder = { name: folderName, type: 'folder', path: folderPath, children: [] };
-          folderMap.set(folderPath, folder);
-          parentList.push(folder);
-        }
-        parentList = folder.children!;
-        parentPath = folderPath;
-      }
-      parentList.push({
-        name: segments[segments.length - 1],
-        type: 'file',
-        path: file.relativePath,
-      });
-    }
-  }
-
-  return root;
-}
 
 /** Count visible nodes for dynamic height calculation. */
 function countVisible(entries: TreeEntry[], openIds: Set<string>): number {
@@ -200,7 +153,9 @@ function InlineFileTree({
   const visibleCount = useMemo(() => countVisible(treeEntries, openIds), [treeEntries, openIds]);
 
   const remScale = useRemScale();
-  const height = Math.min(visibleCount * ITEM_SIZE, MAX_HEIGHT) * remScale;
+  /* As tall as its open rows: the sidebar list around it is the one scroll, so the tree
+     never scrolls inside itself. */
+  const height = visibleCount * ITEM_SIZE * remScale;
 
   const handleToggle = useCallback((id: string, isOpen: boolean) => {
     setOpenIds((prev) => {
@@ -246,6 +201,8 @@ function InlineFileTree({
       itemSize={ITEM_SIZE * remScale}
       height={height}
       width="100%"
+      /* The list sets its own overflow inline; the tree is never taller than its rows. */
+      className="overflow-hidden!"
       itemData={callbacks}
     >
       {FileTreeNode}
@@ -265,6 +222,7 @@ function SkillListItem({
   onToggleExpand,
 }: SkillListItemProps) {
   const navigate = useNavigate();
+  const { search } = useLocation();
   const localize = useLocalize();
 
   // Fetch files for active skill (always, since cached fileCount may be stale)
@@ -277,11 +235,11 @@ function SkillListItem({
   const expanded = hasFiles && isExpanded;
 
   const handleSkillClick = useCallback(() => {
-    navigate(`/skills/${skill._id}`);
+    navigate(skillHref(false, skill._id, null, search), { replace: true });
     if (hasFiles && !isExpanded) {
       onToggleExpand(skill._id);
     }
-  }, [navigate, skill._id, hasFiles, isExpanded, onToggleExpand]);
+  }, [navigate, search, skill._id, hasFiles, isExpanded, onToggleExpand]);
 
   const handleChevronClick = useCallback(
     (e: React.MouseEvent) => {
@@ -293,9 +251,9 @@ function SkillListItem({
 
   const handleFileClick = useCallback(
     (path: string) => {
-      navigate(`/skills/${skill._id}?file=${encodeURIComponent(path)}`);
+      navigate(skillHref(false, skill._id, path, search), { replace: true });
     },
-    [navigate, skill._id],
+    [navigate, search, skill._id],
   );
 
   return (

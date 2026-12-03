@@ -9,6 +9,7 @@ import { getSafeErrorMetadata } from '../utils/errors';
 
 type ConversationRequest = {
   params: { conversationId?: string };
+  query?: { missing?: unknown };
   user?: { id: string; tenantId?: string };
 };
 
@@ -26,17 +27,25 @@ interface ConversationDependencies {
   now?: () => number;
 }
 
-/** A first-turn MCP sign-in can precede normal history persistence. */
+/**
+ * A first-turn MCP sign-in can precede normal history persistence.
+ *
+ * `?missing=empty` answers a conversation there is nothing to show for 204 instead of 404,
+ * for a caller that asks about a chat which may not be written yet, such as a running chat a
+ * sidebar follows: a brand-new chat runs before its record exists, and a 404 is logged by the
+ * browser as a failed resource load on every poll. Every other answer is unchanged.
+ */
 export function createGetConversationHandler(deps: ConversationDependencies) {
   const now = deps.now ?? Date.now;
   return async (req: ConversationRequest, res: Response): Promise<Response> => {
     if (!req.user?.id) return res.status(401).json({ error: 'unauthorized' });
+    const absent = () => res.status(req.query?.missing === 'empty' ? 204 : 404).end();
     const conversationId = req.params.conversationId;
-    if (!conversationId) return res.status(404).end();
+    if (!conversationId) return absent();
     try {
       const stored = await deps.getConvo(req.user.id, conversationId);
       if (stored != null) {
-        if (stored.subagentThread != null) return res.status(404).end();
+        if (stored.subagentThread != null) return absent();
         let view = stored;
         try {
           const target = await deps.resolveTarget?.(req, stored);
@@ -51,7 +60,7 @@ export function createGetConversationHandler(deps: ConversationDependencies) {
         }
         return res.status(200).json(view);
       }
-      if (!isUUID(conversationId)) return res.status(404).end();
+      if (!isUUID(conversationId)) return absent();
 
       const user = req.user;
       let eligible: Readonly<SerializableJobData> | undefined;
@@ -92,7 +101,7 @@ export function createGetConversationHandler(deps: ConversationDependencies) {
             prompt.expiresAt > now(),
         )
       )
-        return res.status(404).end();
+        return absent();
 
       // Read-only projection: the existing turn remains the sole history writer.
       const view: TConversation = {

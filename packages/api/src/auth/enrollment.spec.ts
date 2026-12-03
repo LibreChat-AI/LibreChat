@@ -5,13 +5,20 @@ import { MongoMemoryServer } from 'mongodb-memory-server';
 import { createMethods, createModels } from '@librechat/data-schemas';
 import type { ISession } from '@librechat/data-schemas';
 import type { Request, Response } from 'express';
+import type { StoredTwoFactorAccount, TwoFactorEnrollmentRequest } from './twoFactor';
 import type { EnrollmentControllerDependencies } from './enrollment';
 import {
   TWO_FACTOR_TOKEN_PURPOSE,
+  createBlockRetiredSetupToken,
+  generateTwoFactorLoginChallengeToken,
+  generateTwoFactorSetupToken,
+  requireTwoFactorSetupToken,
   requireTwoFactorSetupSignOutToken,
+  requireTwoFactorSetupAcknowledgementToken,
+  requireTwoFactorSetupFinalizationToken,
   verifyTwoFactorSetupAcknowledgementToken,
 } from './twoFactor';
-import { createEnrollmentControllers } from './enrollment';
+import { createEnrollmentControllers, createFinishTwoFactorSetup } from './enrollment';
 
 const JWT_SECRET = 'enrollment-spec-jwt-secret';
 const ENV_KEYS = ['JWT_SECRET', 'JWT_REFRESH_SECRET', 'ENFORCE_TWO_FACTOR_AUTHENTICATION'] as const;
@@ -165,7 +172,7 @@ describe('cancel2FASetup', () => {
     });
   });
 
-  it('writes only against the secret it observed, so a re-stage that lands first survives', async () => {
+  it('discards a re-stage that lands before the cancellation write', async () => {
     const { deps, controllers } = createHarness();
     const userId = await seedUser();
     const read = methods.getUserById;
@@ -179,8 +186,8 @@ describe('cancel2FASetup', () => {
 
     expect(res.status).toHaveBeenCalledWith(200);
     expect(await readUser(userId)).toMatchObject({
-      pendingTotpSecret: 'restaged-secret',
-      twoFactorAcknowledgementNonceHash: 'ack-hash',
+      pendingTotpSecret: null,
+      twoFactorAcknowledgementNonceHash: null,
     });
   });
 
@@ -213,7 +220,7 @@ describe('cancel2FASetup', () => {
     });
   });
 
-  it('skips the write when nothing is staged but still ends the session', async () => {
+  it('retires the setup token before a secret is staged and ends the session', async () => {
     const { deps, controllers } = createHarness();
     const userId = await seedUser({
       pendingTotpSecret: undefined,
@@ -227,7 +234,7 @@ describe('cancel2FASetup', () => {
     const res = await cancel(controllers, { userId, refreshToken });
 
     expect(res.status).toHaveBeenCalledWith(200);
-    expect(write).not.toHaveBeenCalled();
+    expect(write).toHaveBeenCalledTimes(1);
     expect(await sessionIds()).toEqual([]);
   });
 
@@ -450,10 +457,64 @@ describe('cancel2FASetup', () => {
         authorized = true;
       });
       if (authorized) {
-        await controllers.cancel2FASetup(req as unknown as CancelCall, res);
+        authorized = false;
+        const check = createBlockRetiredSetupToken({ getUserById: methods.getUserById });
+        await check(req, res, () => {
+          authorized = true;
+        });
       }
+      if (authorized) await controllers.cancel2FASetup(req as unknown as CancelCall, res);
       return res;
     };
+
+    it('rejects replay after cancellation and fences a setup write already admitted', async () => {
+      const { deps, controllers } = createHarness();
+      const userId = await seedUser();
+      const token = mintSetupToken(userId, 60);
+      const check = createBlockRetiredSetupToken({ getUserById: deps.getUserById });
+      const admit = async (tempToken: string) => {
+        const req = { body: { tempToken } } as TwoFactorEnrollmentRequest;
+        const res = createResponse();
+        const next = jest.fn();
+        requireTwoFactorSetupToken(req, res, next);
+        if (next.mock.calls.length) await check(req, res, next);
+        return { req, res, next };
+      };
+      const inFlight = await admit(token);
+      expect(inFlight.next).toHaveBeenCalledTimes(2);
+      const { refreshToken } = await seedSession(userId);
+      await runPipeline(controllers, token, refreshToken);
+      expect((await admit(token)).res.status).toHaveBeenCalledWith(401);
+
+      const finish = createFinishTwoFactorSetup(deps);
+      const stale = createResponse();
+      const input = {
+        userId,
+        encryptedSecret: 'new-secret',
+        backupCodes: [],
+        plainCodes: [],
+        otpauthUrl: () => 'otpauth://example',
+      };
+      await finish(inFlight.req, stale, input);
+      expect(stale.status).toHaveBeenCalledWith(401);
+      expect(await readUser(userId)).toMatchObject({ pendingTotpSecret: null });
+
+      const account = await methods.getUserById(userId, '+twoFactorSetupCancelledAt');
+      const now = jest
+        .spyOn(Date, 'now')
+        .mockReturnValueOnce(account!.twoFactorSetupCancelledAt!.getTime() + 1);
+      const freshToken = generateTwoFactorSetupToken(userId, JWT_SECRET);
+      now.mockRestore();
+      const fresh = await admit(freshToken);
+      expect(fresh.next).toHaveBeenCalledTimes(2);
+      await finish(fresh.req, fresh.res, input);
+      expect(fresh.res.status).toHaveBeenCalledWith(200);
+      expect(await readUser(userId)).toMatchObject({ pendingTotpSecret: 'new-secret' });
+
+      const repeat = await runPipeline(controllers, token, refreshToken);
+      expect(repeat.status).toHaveBeenCalledWith(200);
+      expect(await readUser(userId)).toMatchObject({ pendingTotpSecret: 'new-secret' });
+    });
 
     it('discards the staged enrollment for a live token', async () => {
       const { controllers } = createHarness();
@@ -563,5 +624,316 @@ describe('cancel2FASetup', () => {
       expect(res.clearCookie).not.toHaveBeenCalled();
       expect(await sessionIds()).toEqual([session.id]);
     });
+  });
+});
+
+const ORIGINAL_JWT_SECRET = process.env.JWT_SECRET;
+const ORIGINAL_ENFORCE_2FA = process.env.ENFORCE_TWO_FACTOR_AUTHENTICATION;
+
+function mockResponse() {
+  const res: { status: jest.Mock; json: jest.Mock } = {
+    status: jest.fn(),
+    json: jest.fn(),
+  };
+  res.status.mockReturnValue(res);
+  res.json.mockReturnValue(res);
+  return res as unknown as import('express').Response;
+}
+
+function makeUser(overrides: Partial<StoredTwoFactorAccount> = {}): StoredTwoFactorAccount {
+  return {
+    _id: 'user-1',
+    provider: 'local',
+    twoFactorEnabled: false,
+    ...overrides,
+  } as unknown as StoredTwoFactorAccount;
+}
+
+function makeDeps(
+  overrides: Partial<EnrollmentControllerDependencies> = {},
+): EnrollmentControllerDependencies {
+  return {
+    updateUser: jest.fn().mockResolvedValue(null),
+    awaitAuthUserDocEviction: jest.fn().mockResolvedValue(undefined),
+    getUserById: jest.fn().mockResolvedValue(null),
+    getTOTPSecret: jest.fn().mockResolvedValue(null),
+    verifyTOTP: jest.fn().mockResolvedValue(false),
+    verifyBackupCode: jest.fn().mockResolvedValue(false),
+    generateBackupCodes: jest.fn().mockResolvedValue({ plainCodes: [], codeObjects: [] }),
+    updateTwoFactorEnrollment: jest.fn().mockResolvedValue(null),
+    findSession: jest.fn().mockResolvedValue(null),
+    deleteSession: jest.fn().mockResolvedValue({}),
+    deleteAllUserSessions: jest.fn().mockResolvedValue({}),
+    clearCloudFrontCookies: jest.fn(),
+    setAuthTokens: jest.fn().mockResolvedValue('jwt-token'),
+    ...overrides,
+  };
+}
+
+describe('createEnrollmentControllers authMethod', () => {
+  beforeEach(() => {
+    process.env.JWT_SECRET = 'test-secret';
+    delete process.env.ENFORCE_TWO_FACTOR_AUTHENTICATION;
+  });
+
+  afterAll(() => {
+    if (ORIGINAL_JWT_SECRET === undefined) {
+      delete process.env.JWT_SECRET;
+    } else {
+      process.env.JWT_SECRET = ORIGINAL_JWT_SECRET;
+    }
+    if (ORIGINAL_ENFORCE_2FA === undefined) {
+      delete process.env.ENFORCE_TWO_FACTOR_AUTHENTICATION;
+    } else {
+      process.env.ENFORCE_TWO_FACTOR_AUTHENTICATION = ORIGINAL_ENFORCE_2FA;
+    }
+  });
+
+  it('records local when a password login completes a TOTP challenge', async () => {
+    const user = makeUser({ twoFactorEnabled: true, totpSecret: 'encrypted-secret' });
+    const tempToken = generateTwoFactorLoginChallengeToken(
+      'user-1',
+      process.env.JWT_SECRET!,
+      undefined,
+      'local',
+    );
+    const setAuthTokens = jest.fn().mockResolvedValue('jwt-token');
+    const deps = makeDeps({
+      getUserById: jest.fn().mockResolvedValue(user),
+      getTOTPSecret: jest.fn().mockResolvedValue('plain-secret'),
+      verifyTOTP: jest.fn().mockResolvedValue(true),
+      setAuthTokens,
+    });
+    const { verify2FAWithTempToken } = createEnrollmentControllers(deps);
+    const req = { body: { tempToken, token: '123456' } } as unknown as Parameters<
+      typeof verify2FAWithTempToken
+    >[0];
+    const res = mockResponse();
+
+    await verify2FAWithTempToken(req, res);
+
+    expect(setAuthTokens).toHaveBeenCalledWith(
+      user._id,
+      res,
+      null,
+      req,
+      expect.objectContaining({ authMethod: 'local' }),
+    );
+  });
+
+  it('leaves authMethod unset when the login challenge carries no method', async () => {
+    const user = makeUser({ twoFactorEnabled: true, totpSecret: 'encrypted-secret' });
+    const tempToken = generateTwoFactorLoginChallengeToken('user-1', process.env.JWT_SECRET!);
+    const setAuthTokens = jest.fn().mockResolvedValue('jwt-token');
+    const deps = makeDeps({
+      getUserById: jest.fn().mockResolvedValue(user),
+      getTOTPSecret: jest.fn().mockResolvedValue('plain-secret'),
+      verifyTOTP: jest.fn().mockResolvedValue(true),
+      setAuthTokens,
+    });
+    const { verify2FAWithTempToken } = createEnrollmentControllers(deps);
+    const req = { body: { tempToken, token: '123456' } } as unknown as Parameters<
+      typeof verify2FAWithTempToken
+    >[0];
+    const res = mockResponse();
+
+    await verify2FAWithTempToken(req, res);
+
+    expect(setAuthTokens).toHaveBeenCalledWith(user._id, res, null, req, expect.anything());
+    expect(setAuthTokens.mock.calls[0][4]).toEqual({ authMethod: undefined });
+  });
+
+  it('leaves authMethod unset when a gate-minted setup token carries no method', async () => {
+    process.env.ENFORCE_TWO_FACTOR_AUTHENTICATION = 'true';
+    const promotedUser = makeUser({ twoFactorEnabled: true });
+    const pendingUser = makeUser({
+      twoFactorEnabled: false,
+      pendingTotpSecret: 'pending-secret',
+      pendingBackupCodes: [{ codeHash: 'hash', used: false }],
+    });
+    const setAuthTokens = jest.fn().mockResolvedValue('jwt-token');
+    const deps = makeDeps({
+      getUserById: jest.fn().mockResolvedValue(pendingUser),
+      updateTwoFactorEnrollment: jest.fn().mockResolvedValue(promotedUser),
+      setAuthTokens,
+    });
+    const { finalize2FASetup } = createEnrollmentControllers(deps);
+    const req = {
+      user: { id: 'user-1' },
+      twoFactorEnrollmentNonce: 'finalization-nonce',
+    } as unknown as Parameters<typeof finalize2FASetup>[0];
+    const res = mockResponse();
+
+    await finalize2FASetup(req, res);
+
+    expect(setAuthTokens).toHaveBeenCalledWith(promotedUser._id, res, null, req, expect.anything());
+    expect(setAuthTokens.mock.calls[0][4]).toEqual({ authMethod: undefined });
+  });
+
+  it('records ldap as the auth method when an LDAP login completes a TOTP challenge', async () => {
+    const user = makeUser({ twoFactorEnabled: true, totpSecret: 'encrypted-secret' });
+    const tempToken = generateTwoFactorLoginChallengeToken(
+      'user-1',
+      process.env.JWT_SECRET!,
+      undefined,
+      'ldap',
+    );
+    const setAuthTokens = jest.fn().mockResolvedValue('jwt-token');
+    const deps = makeDeps({
+      getUserById: jest.fn().mockResolvedValue(user),
+      getTOTPSecret: jest.fn().mockResolvedValue('plain-secret'),
+      verifyTOTP: jest.fn().mockResolvedValue(true),
+      setAuthTokens,
+    });
+    const { verify2FAWithTempToken } = createEnrollmentControllers(deps);
+    const req = { body: { tempToken, token: '123456' } } as unknown as Parameters<
+      typeof verify2FAWithTempToken
+    >[0];
+    const res = mockResponse();
+
+    await verify2FAWithTempToken(req, res);
+
+    expect(setAuthTokens).toHaveBeenCalledWith(
+      user._id,
+      res,
+      null,
+      req,
+      expect.objectContaining({ authMethod: 'ldap' }),
+    );
+  });
+
+  it('records passkey as the auth method when a passkey login completes a TOTP challenge', async () => {
+    const user = makeUser({ twoFactorEnabled: true, totpSecret: 'encrypted-secret' });
+    const tempToken = generateTwoFactorLoginChallengeToken(
+      'user-1',
+      process.env.JWT_SECRET!,
+      undefined,
+      'passkey',
+    );
+    const setAuthTokens = jest.fn().mockResolvedValue('jwt-token');
+    const deps = makeDeps({
+      getUserById: jest.fn().mockResolvedValue(user),
+      getTOTPSecret: jest.fn().mockResolvedValue('plain-secret'),
+      verifyTOTP: jest.fn().mockResolvedValue(true),
+      setAuthTokens,
+    });
+    const { verify2FAWithTempToken } = createEnrollmentControllers(deps);
+    const req = { body: { tempToken, token: '123456' } } as unknown as Parameters<
+      typeof verify2FAWithTempToken
+    >[0];
+    const res = mockResponse();
+
+    await verify2FAWithTempToken(req, res);
+
+    expect(setAuthTokens).toHaveBeenCalledWith(
+      user._id,
+      res,
+      null,
+      req,
+      expect.objectContaining({ authMethod: 'passkey' }),
+    );
+  });
+
+  it('leaves authMethod unset when the login challenge carries an invalid method', async () => {
+    const user = makeUser({ twoFactorEnabled: true, totpSecret: 'encrypted-secret' });
+    const forgedToken = jwt.sign(
+      {
+        userId: 'user-1',
+        purpose: TWO_FACTOR_TOKEN_PURPOSE.LOGIN_CHALLENGE,
+        issuedAtMs: Date.now(),
+        authMethod: 'not-a-real-method',
+      },
+      process.env.JWT_SECRET!,
+      { expiresIn: '5m' },
+    );
+    const setAuthTokens = jest.fn().mockResolvedValue('jwt-token');
+    const deps = makeDeps({
+      getUserById: jest.fn().mockResolvedValue(user),
+      getTOTPSecret: jest.fn().mockResolvedValue('plain-secret'),
+      verifyTOTP: jest.fn().mockResolvedValue(true),
+      setAuthTokens,
+    });
+    const { verify2FAWithTempToken } = createEnrollmentControllers(deps);
+    const req = { body: { tempToken: forgedToken, token: '123456' } } as unknown as Parameters<
+      typeof verify2FAWithTempToken
+    >[0];
+    const res = mockResponse();
+
+    await verify2FAWithTempToken(req, res);
+
+    expect(setAuthTokens).toHaveBeenCalledWith(user._id, res, null, req, expect.anything());
+    expect(setAuthTokens.mock.calls[0][4]).toEqual({ authMethod: undefined });
+  });
+
+  /**
+   * The login method travels through three tokens, not one: the setup token the login controller
+   * mints, the acknowledgement token `confirm2FASetupWithTempToken` mints in its place, and the
+   * finalization token `acknowledge2FASetup` mints in turn. Only the last of those reaches the
+   * session `finalize2FASetup` mints, so this exercises the real middleware alongside the
+   * controllers rather than stamping the claim directly onto a request.
+   */
+  it('preserves the login method across the required-enrollment continuation', async () => {
+    process.env.ENFORCE_TWO_FACTOR_AUTHENTICATION = 'true';
+    const pendingUser = makeUser({
+      twoFactorEnabled: false,
+      pendingTotpSecret: 'pending-secret',
+      pendingBackupCodes: [{ codeHash: 'hash', used: false }],
+    });
+    const promotedUser = makeUser({ twoFactorEnabled: true });
+    const setAuthTokens = jest.fn().mockResolvedValue('jwt-token');
+    const deps = makeDeps({
+      getUserById: jest.fn().mockResolvedValue(pendingUser),
+      getTOTPSecret: jest.fn().mockResolvedValue('plain-secret'),
+      verifyTOTP: jest.fn().mockResolvedValue(true),
+      generateBackupCodes: jest.fn().mockResolvedValue({
+        plainCodes: ['backup-code'],
+        codeObjects: [{ codeHash: 'hash', used: false }],
+      }),
+      updateTwoFactorEnrollment: jest.fn().mockResolvedValue(promotedUser),
+      setAuthTokens,
+    });
+    const { confirm2FASetupWithTempToken, acknowledge2FASetup, finalize2FASetup } =
+      createEnrollmentControllers(deps);
+
+    const setupToken = generateTwoFactorSetupToken(
+      'user-1',
+      process.env.JWT_SECRET!,
+      undefined,
+      'ldap',
+    );
+    const confirmReq = { body: { tempToken: setupToken, token: '123456' } } as unknown as Request;
+    requireTwoFactorSetupToken(confirmReq, mockResponse(), jest.fn());
+    const confirmRes = mockResponse();
+    await confirm2FASetupWithTempToken(
+      confirmReq as unknown as Parameters<typeof confirm2FASetupWithTempToken>[0],
+      confirmRes,
+    );
+    const acknowledgementToken = (confirmRes.json as jest.Mock).mock.calls[0][0]
+      .acknowledgementToken;
+
+    const ackReq = { body: { acknowledgementToken } } as unknown as Request;
+    requireTwoFactorSetupAcknowledgementToken(ackReq, mockResponse(), jest.fn());
+    const ackRes = mockResponse();
+    await acknowledge2FASetup(
+      ackReq as unknown as Parameters<typeof acknowledge2FASetup>[0],
+      ackRes,
+    );
+    const finalizationToken = (ackRes.json as jest.Mock).mock.calls[0][0].finalizationToken;
+
+    const finalizeReq = { body: { finalizationToken } } as unknown as Request;
+    requireTwoFactorSetupFinalizationToken(finalizeReq, mockResponse(), jest.fn());
+    const finalizeRes = mockResponse();
+    await finalize2FASetup(
+      finalizeReq as unknown as Parameters<typeof finalize2FASetup>[0],
+      finalizeRes,
+    );
+
+    expect(setAuthTokens).toHaveBeenCalledWith(
+      promotedUser._id,
+      finalizeRes,
+      null,
+      finalizeReq,
+      expect.objectContaining({ authMethod: 'ldap' }),
+    );
   });
 });

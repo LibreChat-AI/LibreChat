@@ -57,6 +57,47 @@ describe('validateFiles', () => {
     expect(setError).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ['script.ahk', ''],
+    ['macro.vbs', ''],
+    ['macro.vbs', 'text/vbscript'],
+    ['Module1.vb', ''],
+    ['Module1.vb', 'text/x-vb'],
+    ['legacy.bas', ''],
+    ['legacy.bas', 'text/x-basic'],
+    ['project.dpr', ''],
+    ['form.dfm', ''],
+    ['app.csproj', ''],
+    ['docs.rst', ''],
+    ['docs.rst', 'text/x-rst'],
+    ['docs.rst', 'text/prs.fallenstein.rst'],
+  ])(
+    'accepts %s with browser MIME type "%s" and normalizes it to text/plain',
+    (name, browserType) => {
+      const fileList = [makeFile(name, browserType, 128)];
+      const result = validateFiles({ files, fileList, setError, endpointFileConfig, fileConfig });
+      expect(result).toBe(true);
+      expect(fileList[0].type).toBe('text/plain');
+      expect(setError).not.toHaveBeenCalled();
+    },
+  );
+
+  it('rejects inferred plain-text source files when a restricted endpoint excludes text/plain', () => {
+    endpointFileConfig = makeEndpointConfig({
+      supportedMimeTypes: [/^image\/(jpeg|png)$/],
+    });
+    const fileList = [makeFile('script.ahk', '', 128)];
+    const result = validateFiles({
+      files,
+      fileList,
+      setError,
+      endpointFileConfig,
+      fileConfig: defaultFileConfig,
+    });
+    expect(result).toBe(false);
+    expect(setError).toHaveBeenCalledWith('Unsupported file type: text/plain');
+  });
+
   it('rejects a type outside a restricted endpoint allowlist in unified mode', () => {
     endpointFileConfig = makeEndpointConfig({
       supportedMimeTypes: [/^image\/(jpeg|png)$/],

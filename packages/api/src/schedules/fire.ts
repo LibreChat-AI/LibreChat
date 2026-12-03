@@ -13,6 +13,7 @@ import { AgentTriggerServiceUnavailableError } from '../agents/triggers/service'
 import { AgentTriggerDeliveryError } from '../agents/triggers/delivery';
 import { computeNextRunAt, cadenceIntervalMinutes } from './cadence';
 import { PreflightError } from '~/agents/authority/preflight';
+import { renderSchedulePrompt } from './placeholders';
 import { resolveScheduleProjectId } from './types';
 import { skippedMCPServers } from './trigger';
 
@@ -87,7 +88,12 @@ function buildScheduleTriggerEnvelope(
       occurredAt: scheduledFor.getTime(),
       source: { id: schedule.id, type: 'schedule' },
     },
-    input: schedule.prompt,
+    // Filled for this occurrence, in the schedule's own timezone.
+    input: renderSchedulePrompt(schedule.prompt, {
+      at: scheduledFor,
+      timezone: schedule.timezone,
+      name: schedule.name,
+    }),
     run: {
       conversationId,
       timezone: schedule.timezone,

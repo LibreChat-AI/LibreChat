@@ -710,7 +710,7 @@ describe('BackgroundTasksButton', () => {
     renderButton([runningChild]);
     await userEvent.click(await screen.findByTestId('header-background-tasks-button'));
     const stops = await screen.findAllByRole('button', { name: /com_ui_background_tasks_stop:/ });
-    for (const stop of stops) expect(stop).toHaveClass('size-6', 'rounded-md');
+    for (const stop of stops) expect(stop).toHaveClass('size-theme-icon-button-xs', 'rounded-md');
   });
 
   it('uses the solid stop surface for both tool and subagent rows', async () => {

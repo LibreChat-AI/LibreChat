@@ -20,9 +20,11 @@ import {
   applicationMimeTypes,
   defaultOCRMimeTypes,
   supportedMimeTypes,
+  retrievalMimeTypes,
   mergeFileConfig,
   inferMimeType,
   textMimeTypes,
+  defaultTextMimeTypes,
 } from './file-config';
 import { resolveDefaultLLMDeliveryPath } from './resolve-llm-delivery-path';
 import { EModelEndpoint } from './schemas';
@@ -65,6 +67,70 @@ describe('inferMimeType', () => {
     expect(inferMimeType('photo.heic', '')).toBe('image/heic');
     expect(inferMimeType('Main.java', '')).toBe('text/x-java');
   });
+
+  it.each([
+    'script.ahk',
+    'macro.vbs',
+    'Module1.vb',
+    'legacy.bas',
+    'project.dpr',
+    'form.dfm',
+    'app.csproj',
+    'SCRIPT.AHK',
+    'APP.CSPROJ',
+  ])('should infer text/plain from %s when the browser reports no type', (fileName) => {
+    expect(inferMimeType(fileName, '')).toBe('text/plain');
+  });
+
+  it.each([
+    'script.ahk',
+    'macro.vbs',
+    'Module1.vb',
+    'legacy.bas',
+    'project.dpr',
+    'form.dfm',
+    'app.csproj',
+  ])('should accept the inferred type of %s for provider and text uploads alike', (fileName) => {
+    const inferred = inferMimeType(fileName, '');
+    expect(baseFileConfig.checkType(inferred)).toBe(true);
+    expect(defaultTextMimeTypes.some((regex) => regex.test(inferred))).toBe(true);
+  });
+
+  it.each([
+    ['macro.vbs', 'text/vbscript'],
+    ['macro.vbs', 'text/vbs'],
+    ['macro.vbs', 'text/x-vbscript'],
+    ['macro.vbs', 'application/x-vbscript'],
+    ['Module1.vb', 'text/x-vb'],
+    ['legacy.bas', 'text/x-basic'],
+  ])('should normalize %s browser MIME type %s to text/plain', (fileName, browserType) => {
+    const normalized = inferMimeType(fileName, browserType);
+    expect(normalized).toBe('text/plain');
+    expect(baseFileConfig.checkType(normalized)).toBe(true);
+    expect(baseFileConfig.checkType(browserType)).toBe(false);
+  });
+
+  it.each(['docs.rst', 'README.RST'])(
+    'should infer text/plain for %s when the browser reports no type',
+    (fileName) => {
+      const inferred = inferMimeType(fileName, '');
+      expect(inferred).toBe('text/plain');
+      expect(baseFileConfig.checkType(inferred)).toBe(true);
+      expect(retrievalMimeTypes.some((regex) => regex.test(inferred))).toBe(true);
+      expect(defaultTextMimeTypes.some((regex) => regex.test(inferred))).toBe(true);
+    },
+  );
+
+  it.each(['text/x-rst', 'text/prs.fallenstein.rst'])(
+    'should normalize .rst browser MIME type %s to text/plain',
+    (browserType) => {
+      const normalized = inferMimeType('docs.rst', browserType);
+      expect(normalized).toBe('text/plain');
+      expect(baseFileConfig.checkType(normalized)).toBe(true);
+      expect(retrievalMimeTypes.some((regex) => regex.test(normalized))).toBe(true);
+      expect(baseFileConfig.checkType(browserType)).toBe(false);
+    },
+  );
 
   it('should return empty string for unknown extension with no browser type', () => {
     expect(inferMimeType('file.xyz', '')).toBe('');

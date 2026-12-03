@@ -5,7 +5,12 @@ const {
   logAxiosError,
   getSafeErrorMetadata,
   getApprovalTtlMs,
-  handleFileListRequest,
+  createTrashHandlers,
+  getDeletionCandidates,
+  getActivePreview,
+  checkTrashedCodeOutput,
+  sendFileList,
+  sendFileCatalog,
   refreshS3FileUrls,
   handleFilesUsageRequest,
   buildDeleteFilesResponse,
@@ -60,6 +65,22 @@ const { getLogStores } = require('~/cache');
 const db = require('~/models');
 
 const router = express.Router();
+const trash = createTrashHandlers({ ...db, processDeleteRequest });
+router.get('/catalog', (req, res) =>
+  sendFileCatalog(req, res, {
+    listCatalogFiles: db.listCatalogFiles,
+    batchUpdateFiles: db.batchUpdateFiles,
+    refreshS3FileUrls,
+    getLogStores,
+    logger,
+  }),
+);
+router.get('/trash', trash.list);
+router.delete('/trash/:fileId', trash.purge);
+router.post('/trash', trash.trash);
+router.post('/trash/actions/restore', trash.restore);
+router.post('/trash/:fileId', trash.trash);
+router.post('/trash/:fileId/restore', trash.restore);
 const AGENT_TOOL_RESOURCE_KEYS = new Set([
   EToolResources.execute_code,
   EToolResources.file_search,
@@ -72,27 +93,16 @@ const isAgentToolResourceKey = (toolResource) =>
   typeof toolResource === 'string' && AGENT_TOOL_RESOURCE_KEYS.has(toolResource);
 
 /** Register the list endpoint as a thin adapter around the shared file-list policy. */
-router.get('/', async (req, res) => {
-  try {
-    const responseFiles = await handleFileListRequest({
-      userId: req.user.id,
-      rawLimit: req.query.limit,
-      fileStrategy: req.config?.fileStrategy,
-      maxLimit: req.config?.fileListLimit,
-      dependencies: {
-        getFiles: db.getFiles,
-        batchUpdateFiles: db.batchUpdateFiles,
-        refreshS3FileUrls,
-        getLogStores,
-        logger,
-      },
-    });
-    res.status(200).send(responseFiles);
-  } catch (error) {
-    logger.error('[/files] Error getting files:', error);
-    res.status(400).json({ message: 'Error in request', error: error.message });
-  }
-});
+router.get('/', (req, res) =>
+  sendFileList(req, res, {
+    getFiles: db.getFiles,
+    listFilesPage: db.listFilesPage,
+    batchUpdateFiles: db.batchUpdateFiles,
+    refreshS3FileUrls,
+    getLogStores,
+    logger,
+  }),
+);
 
 /**
  * Get files specific to an agent
@@ -215,7 +225,7 @@ router.delete('/', async (req, res) => {
     }
 
     const fileIds = files.map((file) => file.file_id);
-    const dbFiles = await db.getFiles({ file_id: { $in: fileIds } });
+    const dbFiles = await getDeletionCandidates(fileIds, db.getFiles);
 
     if (req.body.agent_id && req.body.tool_resource) {
       if (!isAgentToolResourceKey(req.body.tool_resource)) {
@@ -352,6 +362,7 @@ function isValidID(str) {
   return /^[A-Za-z0-9_-]{21}$/.test(str);
 }
 
+router.get('/code/download/:session_id/:fileId', checkTrashedCodeOutput(db.isTrashedFilePath));
 router.get('/code/download/:session_id/:fileId', async (req, res) => {
   try {
     const { session_id, fileId } = req.params;
@@ -515,7 +526,7 @@ router.get('/:file_id/preview', fileAccess, async (req, res) => {
     const status = file.status ?? 'ready';
     const payload = { file_id, status };
     if (status === 'ready') {
-      const withText = await db.findFileById(file_id);
+      const withText = await getActivePreview(file_id, file._id, db.findFileById);
       if (withText?.text != null) {
         payload.text = withText.text;
         payload.textFormat = withText.textFormat ?? null;

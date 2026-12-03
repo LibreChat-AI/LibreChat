@@ -1,6 +1,7 @@
 import { DEFAULT_REDIS_FINALIZATION_RECOVERY_TIMEOUT_MS } from 'librechat-data-provider';
 import type { TAgentsEndpoint } from 'librechat-data-provider';
 import type { GenerationJobManagerClass, TerminalJobClaim } from './GenerationJobManager';
+import type { ErrorTurnSnapshot } from '../conversations/announce';
 import { filterPersistableAbortContent, hasPersistableAbortContent } from './abortContent';
 import { isRedisStreamInterrupted } from './redisOutage';
 
@@ -23,7 +24,7 @@ export interface ChatFinalization {
   fail(
     message: string,
     readContent: () => unknown,
-    persist: (content: Content | undefined) => Promise<void>,
+    persist: (content: Content | undefined) => Promise<ErrorTurnSnapshot | void>,
     settleSnapshots: () => Promise<void>,
   ): Promise<boolean>;
   drain(release?: () => void | Promise<void>): Promise<void>;

@@ -3,7 +3,6 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type { UIResource } from 'librechat-data-provider';
 import type { ComponentProps } from 'react';
 import UIResourceCarousel from '~/components/Chat/Messages/Content/UIResourceCarousel';
-import { handleUIAction } from '~/utils';
 
 jest.mock(
   '@librechat/client',
@@ -18,8 +17,11 @@ jest.mock(
 );
 
 jest.mock('~/hooks', () => ({
-  useLocalize: () => (key: string) =>
-    key === 'com_ui_scroll_left' ? 'Scroll left' : 'Scroll right',
+  useLocalize: () => (key: string) => {
+    if (key === 'com_ui_scroll_left') return 'Scroll left';
+    if (key === 'com_ui_scroll_right') return 'Scroll right';
+    return key;
+  },
 }));
 
 jest.mock('~/Providers/MCPAppsPolicyContext', () => ({
@@ -29,7 +31,10 @@ jest.mock('~/Providers/MCPAppsPolicyContext', () => ({
 // Mock the UIResourceRenderer component
 jest.mock('@mcp-ui/client', () => ({
   UIResourceRenderer: ({ resource, onUIAction }: any) => (
-    <div data-testid="ui-resource-renderer" onClick={() => onUIAction({ action: 'test' })}>
+    <div
+      data-testid="ui-resource-renderer"
+      onClick={() => onUIAction?.({ type: 'prompt', payload: { prompt: resource.text } })}
+    >
       {resource.text || 'UI Resource'}
     </div>
   ),
@@ -43,13 +48,16 @@ jest.mock('~/Providers', () => ({
   }),
 }));
 
-// Mock handleUIAction utility
 jest.mock('~/utils', () => ({
-  handleUIAction: jest.fn(),
   cn: (...args: unknown[]) => args.filter(Boolean).join(' '),
 }));
 
 // Mock scrollTo
+jest.mock('~/Providers/MessagesViewContext', () => ({
+  useIsMessagesViewReadOnly: () => false,
+  useOptionalMessagesConversation: () => ({ conversationId: 'conversation-1' }),
+}));
+
 const mockScrollTo = jest.fn();
 Object.defineProperty(HTMLElement.prototype, 'scrollTo', {
   configurable: true,
@@ -65,12 +73,9 @@ describe('UIResourceCarousel', () => {
     { resourceId: 'resource5', uri: 'resource5', mimeType: 'text/html', text: 'Resource 5' },
   ];
 
-  const mockHandleUIAction = handleUIAction as jest.MockedFunction<typeof handleUIAction>;
-
   beforeEach(() => {
     jest.clearAllMocks();
     mockAsk.mockClear();
-    mockHandleUIAction.mockClear();
     // Reset scroll properties
     Object.defineProperty(HTMLElement.prototype, 'scrollLeft', {
       configurable: true,
@@ -260,48 +265,18 @@ describe('UIResourceCarousel', () => {
     });
   });
 
-  it('handles UIResource actions using handleUIAction', async () => {
-    render(<UIResourceCarousel uiResources={mockUIResources.slice(0, 1)} />);
-
-    const renderer = await screen.findByTestId('ui-resource-renderer');
-    fireEvent.click(renderer);
-
-    await waitFor(() => {
-      expect(mockHandleUIAction).toHaveBeenCalledWith({ action: 'test' }, mockAsk);
-    });
-  });
-
-  it('calls handleUIAction with correct parameters for multiple resources', async () => {
-    render(<UIResourceCarousel uiResources={mockUIResources.slice(0, 3)} />);
-
+  it.each([1, 3])('requires confirmation with %i legacy resources', async (count) => {
+    render(<UIResourceCarousel uiResources={mockUIResources.slice(0, count)} />);
     const renderers = await screen.findAllByTestId('ui-resource-renderer');
+    fireEvent.click(renderers[count - 1]);
+    expect(mockAsk).not.toHaveBeenCalled();
 
-    // Click the second renderer
-    fireEvent.click(renderers[1]);
-
-    await waitFor(() => {
-      expect(mockHandleUIAction).toHaveBeenCalledWith({ action: 'test' }, mockAsk);
-      expect(mockHandleUIAction).toHaveBeenCalledTimes(1);
-    });
-
-    // Click the third renderer
-    fireEvent.click(renderers[2]);
-
-    await waitFor(() => {
-      expect(mockHandleUIAction).toHaveBeenCalledTimes(2);
-    });
-  });
-
-  it('passes correct ask function to handleUIAction', async () => {
-    render(<UIResourceCarousel uiResources={mockUIResources.slice(0, 1)} />);
-
-    const renderer = await screen.findByTestId('ui-resource-renderer');
-    fireEvent.click(renderer);
-
-    await waitFor(() => {
-      expect(mockHandleUIAction).toHaveBeenCalledWith({ action: 'test' }, mockAsk);
-      expect(mockHandleUIAction).toHaveBeenCalledTimes(1);
-    });
+    fireEvent.click(screen.getByRole('button', { name: 'com_ui_cancel' }));
+    expect(mockAsk).not.toHaveBeenCalled();
+    fireEvent.click(renderers[count - 1]);
+    fireEvent.click(screen.getByRole('button', { name: 'com_ui_send_as_new' }));
+    expect(mockAsk).toHaveBeenCalledTimes(1);
+    expect(mockAsk).toHaveBeenCalledWith({ text: `Resource ${count}` });
   });
 
   it('applies correct dimensions to resource containers', async () => {

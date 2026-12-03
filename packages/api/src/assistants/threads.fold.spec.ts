@@ -90,7 +90,6 @@ describe('syncMessages with a folded run', () => {
     const deps = {
       saveMessage,
       saveConvo: jest.fn().mockResolvedValue(null),
-      stampConvoLastResponse: jest.fn().mockResolvedValue(null),
       addThreadMetadata: jest.fn().mockResolvedValue(undefined),
     } as unknown as ThreadSyncDeps;
     const openai: ThreadSyncClient = {

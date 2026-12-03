@@ -510,11 +510,13 @@ test.describe('compaction rerun controls', () => {
       await expect(page.getByRole('button', { name: 'Save', exact: true })).toBeVisible();
       await expect(page.getByRole('button', { name: 'Rerun', exact: true })).toHaveCount(0);
       await expect(page.getByRole('button', { name: 'Update & rerun' })).toHaveCount(0);
-      /* ...and the footer says why the action it usually carries is gone. */
       await expect(
         page.getByText('Rerunning replays the user message before a response', { exact: false }),
-      ).toBeVisible();
+      ).toHaveCount(0);
       await expect(editor).toHaveAttribute('aria-keyshortcuts', 'Control+S Meta+S Escape');
+      await editor.fill('The edited second half of the answer');
+      await page.getByRole('button', { name: 'Save', exact: true }).click();
+      await expect(page.getByText('The edited second half of the answer')).toBeVisible();
     } finally {
       await cleanup(conversationId);
     }
@@ -549,8 +551,11 @@ test.describe('compaction rerun controls', () => {
       await expect(page.getByRole('button', { name: 'Rerun', exact: true })).toHaveCount(0);
       await expect(
         page.getByText('Rerunning replays the user message before a response', { exact: false }),
-      ).toBeVisible();
+      ).toHaveCount(0);
       await expect(editor).toHaveAttribute('aria-keyshortcuts', 'Control+S Meta+S Escape');
+      await editor.fill('An edited root reply');
+      await page.getByRole('button', { name: 'Save', exact: true }).click();
+      await expect(page.getByText('An edited root reply')).toBeVisible();
     } finally {
       await cleanup(conversationId);
     }

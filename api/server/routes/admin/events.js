@@ -1,15 +1,9 @@
 const express = require('express');
-const mongoose = require('mongoose');
-const {
-  isAuditFailClosed,
-  createProxyAwareFetch,
-  createAdminDeadLetterHandlers,
-  createAdminConnectionHandlers,
-} = require('@librechat/api');
-const { SystemCapabilities, createConnections } = require('@librechat/data-schemas');
+const { isAuditFailClosed, createAdminDeadLetterHandlers } = require('@librechat/api');
 const { requireCapability } = require('~/server/middleware/roles/capabilities');
 const { agentTriggerDeadLetters } = require('~/server/services/Agents/triggers');
-const { getAppConfig } = require('~/server/services/Config/app');
+const { SystemCapabilities } = require('@librechat/data-schemas');
+const connections = require('~/server/services/Events/connections');
 const { requireJwtAuth } = require('~/server/middleware');
 const db = require('~/models');
 
@@ -21,17 +15,6 @@ const requireManageEvents = requireCapability(SystemCapabilities.MANAGE_EVENTS);
 
 const handlers = createAdminDeadLetterHandlers({
   letters: agentTriggerDeadLetters,
-  recordAuditEntry: db.recordAuditEntry,
-  auditFailClosed: isAuditFailClosed(),
-});
-
-// Thin wiring over the TypeScript implementation in packages/api: the installs of the
-// operator's GitHub App bound to the caller's tenant.
-const connections = createAdminConnectionHandlers({
-  connections: createConnections(mongoose),
-  getAppConfig: () => getAppConfig(),
-  env: process.env,
-  fetch: createProxyAwareFetch(),
   recordAuditEntry: db.recordAuditEntry,
   auditFailClosed: isAuditFailClosed(),
 });

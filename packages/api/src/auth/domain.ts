@@ -181,6 +181,7 @@ type SupportedProtocol = 'http:' | 'https:' | 'ws:' | 'wss:';
  */
 interface ParsedDomainSpec {
   hostname: string;
+  actualHostname: string;
   protocol: SupportedProtocol | null; // null means any protocol allowed
   port: string | null; // null means any port allowed
   explicitPort: boolean; // true if port was explicitly specified in original string
@@ -210,7 +211,10 @@ function hasRecognizedProtocol(domain: string): boolean {
  */
 function parseDomainSpec(domain: string): ParsedDomainSpec | null {
   try {
-    let normalizedDomain = domain.toLowerCase().trim();
+    let normalizedDomain = domain
+      .toLowerCase()
+      .trim()
+      .replace(/[\t\n\r]/g, '');
 
     // Early return for obviously invalid formats (protocol-only strings)
     const emptyProtocols = ['http://', 'https://', 'ws://', 'wss://'];
@@ -224,12 +228,6 @@ function parseDomainSpec(domain: string): ParsedDomainSpec | null {
     // Check if it has a recognized protocol (http, https, ws, wss)
     const hasProtocol = hasRecognizedProtocol(normalizedDomain);
 
-    // Check if port was explicitly specified (e.g., :443, :8080)
-    // Need to check before URL parsing because URL normalizes default ports
-    const portMatch = normalizedDomain.match(/:(\d+)(\/|$|\?)/);
-    const explicitPort = portMatch !== null;
-    const explicitPortValue = portMatch ? portMatch[1] : null;
-
     // If no protocol, add one temporarily for URL parsing
     if (!hasProtocol) {
       normalizedDomain = `https://${normalizedDomain}`;
@@ -242,14 +240,19 @@ function parseDomainSpec(domain: string): ParsedDomainSpec | null {
       return null;
     }
 
-    const hostname = url.hostname.replace(/^www\./i, '');
+    const authority = normalizedDomain
+      .slice(normalizedDomain.indexOf('://') + 3)
+      .split(/[/?#\\]/, 1)[0];
+    // The URL parser drops default ports. Only recover an explicit port from the
+    // authority, never from credentials, path, query, or fragment.
+    const port = url.port || /:(\d+)$/.exec(authority)?.[1];
 
     return {
-      hostname,
+      hostname: url.hostname.replace(/^www\./i, ''),
+      actualHostname: url.hostname,
       protocol: hasProtocol ? (url.protocol as SupportedProtocol) : null,
-      // Use the explicitly specified port, or null if no port was specified
-      port: explicitPort ? explicitPortValue : null,
-      explicitPort,
+      port: port ? normalizePort(port) : null,
+      explicitPort: port != null,
       isWildcard,
     };
   } catch {
@@ -288,12 +291,12 @@ export function getEffectivePort(
 
 /**
  * Core domain validation logic with configurable protocol support.
- * SECURITY: When no allowedDomains is configured, blocks SSRF-prone targets.
+ * SECURITY: Applies the address policy even when a domain rule matches.
  * @param domain - The domain to check (can include protocol/port)
  * @param allowedDomains - List of allowed domain patterns
  * @param supportedProtocols - Protocols to accept (others are rejected)
  * @param allowedAddresses - Optional admin exemption list of host:port pairs
- *   that bypass the private-IP block when no allowedDomains whitelist is active
+ *   that are exempt from the private-IP block
  */
 async function isDomainAllowedCore(
   domain: string,
@@ -311,18 +314,13 @@ async function isDomainAllowedCore(
     return false;
   }
 
-  /** If no domain restrictions configured, block SSRF targets but allow all else */
+  const effectivePort = getEffectivePort(inputSpec.protocol, inputSpec.port);
+  const safeAddress = async () =>
+    !isSSRFTarget(inputSpec.actualHostname, allowedAddresses, effectivePort) &&
+    !(await resolveHostnameSSRF(inputSpec.actualHostname, allowedAddresses, effectivePort));
+
   if (!Array.isArray(allowedDomains) || !allowedDomains.length) {
-    const effectivePort = getEffectivePort(inputSpec.protocol, inputSpec.port);
-    /** SECURITY: Block SSRF-prone targets when no allowlist is configured */
-    if (isSSRFTarget(inputSpec.hostname, allowedAddresses, effectivePort)) {
-      return false;
-    }
-    /** SECURITY: Resolve hostname and block if it points to a private/reserved IP */
-    if (await resolveHostnameSSRF(inputSpec.hostname, allowedAddresses, effectivePort)) {
-      return false;
-    }
-    return true;
+    return safeAddress();
   }
 
   /** When allowedDomains is configured, check against the list with protocol/port matching */
@@ -358,8 +356,7 @@ async function isDomainAllowedCore(
       }
     }
 
-    // All specified constraints matched
-    return true;
+    return safeAddress();
   }
 
   return false;
@@ -444,7 +441,7 @@ export async function isMCPDomainAllowed(
   }
 
   // Use MCP_PROTOCOLS (HTTP/HTTPS/WS/WSS) for MCP server validation
-  return isDomainAllowedCore(domain, allowedDomains, MCP_PROTOCOLS, allowedAddresses);
+  return isDomainAllowedCore(String(config.url), allowedDomains, MCP_PROTOCOLS, allowedAddresses);
 }
 
 /**
@@ -521,7 +518,7 @@ export function isOAuthUrlAllowed(
    * downstream SSRF checks, which also consult `allowedAddresses`).
    */
   return isAddressAllowed(
-    inputSpec.hostname,
+    inputSpec.actualHostname,
     allowedAddresses,
     getEffectivePort(inputSpec.protocol, inputSpec.port),
   );

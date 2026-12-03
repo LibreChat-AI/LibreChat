@@ -5,8 +5,20 @@ import userEvent from '@testing-library/user-event';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, render, screen, waitFor, within } from '@testing-library/react';
 import { ContentTypes, QueryKeys, dataService } from 'librechat-data-provider';
-import { activeSubagentPanel, ParentSubagentsProvider } from '@librechat/chat/react';
-import type { ParentSubagentSummary, BackgroundTaskIndex, TMessage } from 'librechat-data-provider';
+import {
+  activeSubagentPanel,
+  ParentSubagentsProvider,
+  siblingIdxFamily,
+  siblingKey,
+  useBranchTailId,
+} from '@librechat/chat/react';
+import type {
+  ParentSubagentSummary,
+  BackgroundTaskIndex,
+  FullToolCall,
+  PartMetadata,
+  TMessage,
+} from 'librechat-data-provider';
 import type { JotaiStore } from 'test/harness';
 import {
   sessionRailOpen,
@@ -124,6 +136,17 @@ const messages: TMessage[] = [
   } as TMessage,
 ];
 
+const foregroundPart = (overrides?: Partial<FullToolCall & PartMetadata>) => ({
+  type: ContentTypes.TOOL_CALL as const,
+  tool_call: {
+    id: 'same-id',
+    name: 'subagent',
+    args: { intent: 'Inspect schema', description: 'Read it', subagent_type: 'self' },
+    progress: 0,
+    ...overrides,
+  },
+});
+
 const agentsMap = { 'agent-1': { id: 'agent-1', name: 'Code Reviewer' } };
 
 /**
@@ -144,6 +167,11 @@ function Slots() {
   );
 }
 
+function TestSession(props: React.ComponentProps<typeof Session>) {
+  const tail = useBranchTailId(props.conversationId, props.conversationId);
+  return <Session {...props} latestMessageId={tail ?? undefined} />;
+}
+
 const renderSession = ({
   children = [],
   remembered,
@@ -153,9 +181,11 @@ const renderSession = ({
   dismissed,
   thread = messages,
   files,
+  isSubmitting = false,
 }: {
   /** Whether the conversation's files are listed; the control's default when left out. */
   files?: boolean;
+  isSubmitting?: boolean;
   /** The loaded messages; the fixture's by default. */
   thread?: TMessage[];
   children?: ParentSubagentSummary[];
@@ -193,9 +223,9 @@ const renderSession = ({
             <SubagentIndexHostProvider>
               <ParentSubagentsProvider conversationId={id} enabled>
                 <header>
-                  <Session
+                  <TestSession
                     conversationId={id}
-                    isSubmitting={false}
+                    isSubmitting={isSubmitting}
                     autoOpen={autoOpen}
                     files={files}
                   />
@@ -211,6 +241,7 @@ const renderSession = ({
   return {
     ...rendered,
     queryClient,
+    atoms,
     getSelection: () => atoms.get(activeSubagentPanel),
     isRemembered: () => atoms.get(sessionRailOpen),
     dismissedIn: () => atoms.get(sessionRailDismissed),
@@ -965,5 +996,89 @@ describe('Session', () => {
       expect(getSelection()).toMatchObject({ durable: { threadId: 'thread-1' } });
       expect(screen.queryByRole('dialog', { name: 'com_ui_session' })).toBeNull();
     });
+  });
+});
+
+describe('foreground subagents in Session', () => {
+  it('keeps the same row through terminal state and opens the exact occurrence', async () => {
+    jest.spyOn(dataService, 'getBackgroundTasks').mockResolvedValue(index({ tasks: [] }));
+    const message = { ...messages[0], content: [foregroundPart()] };
+    const { queryClient, getSelection } = renderSession({
+      thread: [message],
+      isSubmitting: true,
+      autoOpen: true,
+    });
+    const rail = await screen.findByTestId('session-rail');
+    const row = within(rail).getByTestId('session-row');
+    expect(within(row).getByTestId('session-row-live')).toBeInTheDocument();
+    expect(within(rail).queryByTestId('session-stop-all')).not.toBeInTheDocument();
+
+    act(() => {
+      queryClient.setQueryData(
+        [QueryKeys.messages, conversationId],
+        [
+          {
+            ...message,
+            content: [
+              foregroundPart({ runStepStatus: 'completed', runStepClosedAt: Date.now() }),
+              foregroundPart({
+                args: { intent: 'Detached', run_in_background: true },
+                progress: 1,
+              }),
+              foregroundPart({
+                args: '{"intent":"Truncated before mode',
+                argsTruncated: true,
+                subagentBackgroundRequested: true,
+                progress: 1,
+              }),
+              foregroundPart({ args: { intent: 'Second occurrence' }, runStepStatus: 'failed' }),
+            ],
+          },
+        ],
+      );
+    });
+
+    await waitFor(() => expect(within(rail).getAllByTestId('session-row')).toHaveLength(2));
+    expect(row).toHaveTextContent('com_ui_background_tasks_completed');
+    expect(within(row).queryByTestId('session-row-live')).not.toBeInTheDocument();
+    await userEvent.click(within(rail).getByRole('button', { name: /Second occurrence/ }));
+    expect(getSelection()).toMatchObject({
+      parentConversationId: conversationId,
+      parentMessageId: message.messageId,
+      toolCallId: 'same-id',
+      partIndex: 3,
+      sessionPart: {},
+    });
+  });
+
+  it('uses the visible sibling branch and keeps interrupted history settled during a new turn', async () => {
+    jest.spyOn(dataService, 'getBackgroundTasks').mockResolvedValue(index({ tasks: [] }));
+    const parent = { ...messages[0], isCreatedByUser: true, content: [] };
+    const older = {
+      ...messages[0],
+      messageId: 'older',
+      parentMessageId: parent.messageId,
+      content: [foregroundPart({ args: { intent: 'Older branch' } })],
+    };
+    const newer = {
+      ...older,
+      messageId: 'newer',
+      content: [foregroundPart({ args: { intent: 'Newer branch' }, progress: 1 })],
+    };
+    const tail = { ...parent, messageId: 'next', parentMessageId: older.messageId };
+    const { atoms } = renderSession({
+      thread: [parent, older, newer, tail],
+      remembered: true,
+      isSubmitting: true,
+    });
+    const rail = await screen.findByTestId('session-rail');
+    expect(within(rail).getByRole('button', { name: /Newer branch/ })).toBeInTheDocument();
+    expect(within(rail).queryByRole('button', { name: /Older branch/ })).not.toBeInTheDocument();
+    act(() => atoms.set(siblingIdxFamily(siblingKey(parent.messageId)), 1));
+    await waitFor(() =>
+      expect(within(rail).getByRole('button', { name: /Older branch/ })).toBeInTheDocument(),
+    );
+    expect(within(rail).getByTestId('session-row')).toHaveTextContent('com_ui_cancelled');
+    expect(within(rail).queryByRole('button', { name: /Newer branch/ })).not.toBeInTheDocument();
   });
 });

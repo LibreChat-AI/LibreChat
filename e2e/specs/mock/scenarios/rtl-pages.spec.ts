@@ -45,23 +45,23 @@ async function animationsFinished(locator: Locator) {
 }
 
 /**
- * Where a field and its counter start and end, from one layout read so both describe the
- * same frame. Boxes fetched in separate round trips each land on a different frame of an
- * animation that is still running.
+ * Where a field and the heading of its row start and end, from one layout read so both
+ * describe the same frame. Boxes fetched in separate round trips each land on a different
+ * frame of an animation that is still running.
  */
-async function fieldAndCounter(input: Locator, counter: Locator) {
-  const counterHandle = await counter.elementHandle();
-  if (counterHandle == null) {
+async function fieldAndHeading(input: Locator, heading: Locator) {
+  const headingHandle = await heading.elementHandle();
+  if (headingHandle == null) {
     throw new Error('expected a laid out element');
   }
-  return input.evaluate((fieldNode, counterNode) => {
+  return input.evaluate((fieldNode, headingNode) => {
     const field = fieldNode.getBoundingClientRect();
-    const count = counterNode.getBoundingClientRect();
+    const title = headingNode.getBoundingClientRect();
     return {
       field: { left: field.left, right: field.right },
-      counter: { left: count.left, right: count.right },
+      heading: { left: title.left, right: title.right },
     };
-  }, counterHandle);
+  }, headingHandle);
 }
 
 /** Drags a separator horizontally by `dx` pixels with the pointer. */
@@ -242,7 +242,7 @@ test('the agent detail close button bleeds past the inline end under RTL @scenar
   }
 });
 
-test('a prompt command keeps its typed text clear of the counter under RTL @scenario:rtl-prompt-counter-clear-of-text', async ({
+test('a prompt command keeps its typed text clear of its heading under RTL @scenario:rtl-prompt-counter-clear-of-text', async ({
   page,
 }) => {
   await page.goto(NEW_CHAT_PATH, { timeout: 15_000 });
@@ -251,30 +251,29 @@ test('a prompt command keeps its typed text clear of the counter under RTL @scen
     await promptsButton.click();
   }
   await page.getByRole('button', { name: 'Create Prompt' }).click();
-  const input = page.getByRole('dialog').getByRole('textbox', {
-    name: 'Optional: Enter a command for the prompt or name will be used',
-  });
+  const dialog = page.getByRole('dialog');
+  const input = dialog.getByRole('textbox', { name: 'Command', exact: true });
   await expect(input).toBeVisible();
   await input.fill('a'.repeat(40));
-  const counter = input.locator('xpath=../..').getByText(/^\d+\/\d+$/);
-  await expect(counter).toBeVisible();
+  const heading = dialog.getByRole('heading', { name: 'Command', exact: true });
+  await expect(heading).toBeVisible();
   /* The dialog scales in over 200ms, and the row inside it keeps moving until that lands. */
-  await animationsFinished(page.getByRole('dialog'));
+  await animationsFinished(dialog);
 
-  /* LTR: the counter sits after the field, at the right. */
-  const ltr = await fieldAndCounter(input, counter);
-  expect(ltr.field.right).toBeLessThanOrEqual(ltr.counter.left + 1);
+  /* LTR: the heading leads and the field sits after it, at the right. */
+  const ltr = await fieldAndHeading(input, heading);
+  expect(ltr.heading.right).toBeLessThanOrEqual(ltr.field.left + 1);
 
   await setDirection(page, 'rtl');
-  /* RTL: the counter moves to the left and the field ends before it. */
+  /* RTL: the field moves to the left and the heading ends before it. */
   await expect
     .poll(async () => {
-      const { field, counter: count } = await fieldAndCounter(input, counter);
-      return count.left < field.left;
+      const { field, heading: title } = await fieldAndHeading(input, heading);
+      return field.left < title.left;
     })
     .toBe(true);
-  const rtl = await fieldAndCounter(input, counter);
-  expect(rtl.counter.right).toBeLessThanOrEqual(rtl.field.left + 1);
+  const rtl = await fieldAndHeading(input, heading);
+  expect(rtl.field.right).toBeLessThanOrEqual(rtl.heading.left + 1);
 });
 
 test('marketplace category tabs follow the visual arrow direction under RTL @scenario:rtl-category-tabs-arrow-keys', async ({

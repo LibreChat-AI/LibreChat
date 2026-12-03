@@ -33,6 +33,8 @@ import { createAgentApiKeyModel } from './agentApiKey';
 import { createTransactionModel } from './transaction';
 import { createPromptGroupModel } from './promptGroup';
 import { createSystemGrantModel } from './systemGrant';
+import { createAgentEventLogModel } from './eventLog';
+import { createAgentEventWatchModel } from './watch';
 import { createPluginAuthModel } from './pluginAuth';
 import { createSharedLinkModel } from './sharedLink';
 import { createAccessRoleModel } from './accessRole';
@@ -131,6 +133,8 @@ export function createModels(mongoose: typeof import('mongoose')): {
   AgentQueuedTurnSequence: ReturnType<typeof createAgentQueuedTurnSequenceModel>;
   AgentEventConnection: ReturnType<typeof createAgentEventConnectionModel>;
   AgentEventSubscription: ReturnType<typeof createAgentEventSubscriptionModel>;
+  AgentEventWatch: ReturnType<typeof createAgentEventWatchModel>;
+  AgentEventLog: ReturnType<typeof createAgentEventLogModel>;
   Schedule: ReturnType<typeof createScheduleModel>;
   ScheduleRun: ReturnType<typeof createScheduleRunModel>;
   RefreshTokenBridge: ReturnType<typeof createRefreshTokenBridgeModel>;
@@ -199,6 +203,8 @@ export function createModels(mongoose: typeof import('mongoose')): {
     AgentQueuedTurnSequence: createAgentQueuedTurnSequenceModel(mongoose),
     AgentEventConnection: createAgentEventConnectionModel(mongoose),
     AgentEventSubscription: createAgentEventSubscriptionModel(mongoose),
+    AgentEventWatch: createAgentEventWatchModel(mongoose),
+    AgentEventLog: createAgentEventLogModel(mongoose),
     Schedule: createScheduleModel(mongoose),
     ScheduleRun: createScheduleRunModel(mongoose),
     RefreshTokenBridge: createRefreshTokenBridgeModel(mongoose),

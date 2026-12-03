@@ -2,6 +2,7 @@ import { SCHEDULE_APPROVAL_REASON } from 'librechat-data-provider';
 import { Constants, DEFAULT_HOOK_TIMEOUT_MS } from '@librechat/agents';
 import type { Tool } from '@modelcontextprotocol/sdk/types.js';
 import type { HookCallback } from '@librechat/agents';
+import type { ExecutionPrincipal } from './principal';
 import {
   asksEveryUse,
   createRunGrantExecution,
@@ -24,7 +25,7 @@ it.each(['root', 'child'])(
   async (agentId) => {
     const fixture = await executionFixture();
     await fixture.invocation(agentId).authorize({
-      user: fixture.user,
+      user: fixture.caller,
       serverName: 'warehouse',
       serverConfig: fixture.config,
       toolName: 'query',
@@ -70,7 +71,7 @@ it.each([
   await change(f);
   await expect(
     f.invocation().authorize({
-      user: f.user,
+      user: f.caller,
       serverName: 'warehouse',
       serverConfig: f.config,
       toolName: 'query',
@@ -83,7 +84,7 @@ it('refuses a tool the owner did not allow, even though the agent selects it', a
   const exportTool: Tool = { name: 'export', inputSchema: { type: 'object' } };
   const f = await executionFixture('invoke', readTool, undefined, { offered: ['export'] });
   const input = {
-    user: f.user,
+    user: f.caller,
     serverName: 'warehouse',
     serverConfig: f.config,
     loadTools: async () => catalog([readTool, exportTool]),
@@ -101,7 +102,7 @@ it('keeps an allowed tool authorized after the agent selects another tool', asyn
 
   await expect(
     f.invocation().authorize({
-      user: f.user,
+      user: f.caller,
       serverName: 'warehouse',
       serverConfig: f.config,
       toolName: 'query',
@@ -114,7 +115,7 @@ it('pins the live definition on first use and refuses the tool once the server c
   const fixture = await executionFixture();
   const call = (tool: Tool = readTool, agentId = 'root') =>
     fixture.invocation(agentId).authorize({
-      user: fixture.user,
+      user: fixture.caller,
       serverName: 'warehouse',
       serverConfig: fixture.config,
       toolName: 'query',
@@ -134,7 +135,7 @@ it('pins the live definition on first use and refuses the tool once the server c
   ]) {
     const other = await executionFixture();
     await other.invocation().authorize({
-      user: other.user,
+      user: other.caller,
       serverName: 'warehouse',
       serverConfig: other.config,
       toolName: 'query',
@@ -142,7 +143,7 @@ it('pins the live definition on first use and refuses the tool once the server c
     });
     await expect(
       other.invocation().authorize({
-        user: other.user,
+        user: other.caller,
         serverName: 'warehouse',
         serverConfig: other.config,
         toolName: 'query',
@@ -168,7 +169,7 @@ it('refuses an incomplete snapshot and ambiguous duplicate definitions', async (
   for (const snapshot of [{ ...catalog(), complete: false }, catalog([readTool, readTool])]) {
     await expect(
       f.invocation().authorize({
-        user: f.user,
+        user: f.caller,
         serverName: 'warehouse',
         serverConfig: f.config,
         toolName: 'query',
@@ -179,22 +180,107 @@ it('refuses an incomplete snapshot and ambiguous duplicate definitions', async (
   expect(f.storage.admitRunGrant).not.toHaveBeenCalled();
 });
 
-it('refuses a cross-tenant caller, unselected child, and changed transport binding', async () => {
+describe('whom a run under a grant acts for', () => {
+  type Fixture = Awaited<ReturnType<typeof executionFixture>>;
+  /** A run placed for `principal`, calling the granted tool for `user`. */
+  const call = async (
+    f: Fixture,
+    principal: ExecutionPrincipal | undefined,
+    user: { id: string } | undefined = f.caller,
+  ) => {
+    const run = (await f.factory.resolve(f.identity, 'invoke', { principal }))!;
+    return run.bind('root', 'query').authorize({
+      user,
+      serverName: 'warehouse',
+      serverConfig: f.config,
+      toolName: 'query',
+      loadTools: async () => catalog(),
+    });
+  };
+  const mismatch = { failure: { reason: 'binding_mismatch' } };
+
+  it("authorizes a tenant's grant for the user the run carries, who has no tenant", async () => {
+    const f = await executionFixture();
+    expect(f.identity.tenantId).toBe('tenant');
+    // What `createSafeUser` leaves: an id for templates and display, and no tenant.
+    expect(f.caller).toMatchObject({ id: 'owner' });
+    expect(f.caller).not.toHaveProperty('tenantId');
+    await expect(call(f, f.principal)).resolves.toBeUndefined();
+    expect(f.storage.admitRunGrant).toHaveBeenCalledWith(
+      expect.objectContaining({ identity: f.identity }),
+    );
+  });
+
+  it.each([
+    ['in another tenant', { userId: 'owner', tenantId: 'other' }],
+    ['in no tenant', { userId: 'owner' }],
+    ['who is not the owner', { userId: 'other', tenantId: 'tenant' }],
+  ])('refuses a run placed for a principal %s', async (_name, principal) => {
+    const f = await executionFixture();
+    await expect(call(f, principal, { id: principal.userId })).rejects.toMatchObject(mismatch);
+    expect(f.storage.admitRunGrant).not.toHaveBeenCalled();
+  });
+
+  it('refuses a run placed for nobody, whatever its call says of its user', async () => {
+    const f = await executionFixture();
+    // The owner's own record, tenant and all, is not a principal: only the host names one.
+    await expect(call(f, undefined, f.user)).rejects.toMatchObject(mismatch);
+    await expect(call(f, undefined)).rejects.toMatchObject(mismatch);
+    // Nor does a call name its own principal: what a tool call passes is not read for one.
+    const run = (await f.factory.resolve(f.identity, 'invoke', { principal: undefined }))!;
+    const forged = {
+      user: f.caller,
+      principal: f.principal,
+      serverName: 'warehouse',
+      serverConfig: f.config,
+      toolName: 'query',
+      loadTools: async () => catalog(),
+    };
+    await expect(run.bind('root', 'query').authorize(forged)).rejects.toMatchObject(mismatch);
+    expect(f.storage.admitRunGrant).not.toHaveBeenCalled();
+  });
+
+  it('refuses a call made for anyone but the principal, or for no one', async () => {
+    const f = await executionFixture();
+    await expect(call(f, f.principal, { id: 'other' })).rejects.toMatchObject(mismatch);
+    const run = (await f.factory.resolve(f.identity, 'invoke'))!;
+    await expect(
+      run.bind('root', 'query').authorize({
+        serverName: 'warehouse',
+        serverConfig: f.config,
+        toolName: 'query',
+        loadTools: async () => catalog(),
+      }),
+    ).rejects.toMatchObject(mismatch);
+    expect(f.storage.admitRunGrant).not.toHaveBeenCalled();
+  });
+
+  it('keeps the principal it was placed for, whatever its host does with the object after', async () => {
+    const f = await executionFixture();
+    const principal = { userId: 'owner', tenantId: 'tenant' };
+    const run = (await f.factory.resolve(f.identity, 'invoke', { principal }))!;
+    principal.tenantId = 'other';
+    await expect(
+      run.bind('root', 'query').authorize({
+        user: f.caller,
+        serverName: 'warehouse',
+        serverConfig: f.config,
+        toolName: 'query',
+        loadTools: async () => catalog(),
+      }),
+    ).resolves.toBeUndefined();
+  });
+});
+
+it('refuses an unselected child and a changed transport binding', async () => {
   const f = await executionFixture();
   const input = {
-    user: f.user,
+    user: f.caller,
     serverName: 'warehouse',
     serverConfig: f.config,
     toolName: 'query',
     loadTools: async () => catalog(),
   };
-  const invocation = f.invocation();
-  await expect(
-    invocation.authorize({
-      ...input,
-      user: Object.assign(structuredClone(f.user), { tenantId: 'other' }),
-    }),
-  ).rejects.toMatchObject({ failure: { reason: 'binding_mismatch' } });
   await expect(f.invocation('stranger').authorize(input)).rejects.toMatchObject({
     failure: { reason: 'tool_policy_denied' },
   });
@@ -211,7 +297,7 @@ it('fences revocation and expiry that land during catalog loading', async () => 
     const f = await executionFixture();
     await expect(
       f.invocation().authorize({
-        user: f.user,
+        user: f.caller,
         serverName: 'warehouse',
         serverConfig: f.config,
         toolName: 'query',
@@ -234,7 +320,7 @@ it('keeps a captured guard after enrollment disappears and never falls back to l
   f.snapshot.enrollment = null;
   await expect(
     bound.authorize({
-      user: f.user,
+      user: f.caller,
       serverName: 'warehouse',
       serverConfig: f.config,
       toolName: 'query',
@@ -256,7 +342,7 @@ it('admits disabled consent only for activation, not invocation', async () => {
   const f = await executionFixture('activation');
   f.snapshot.enabled = false;
   const input = {
-    user: f.user,
+    user: f.caller,
     serverName: 'warehouse',
     serverConfig: f.config,
     toolName: 'query',
@@ -399,7 +485,7 @@ it('refuses a consent deadline crossed while the final database admission is in 
     return true;
   });
   const call = f.invocation().authorize({
-    user: f.user,
+    user: f.caller,
     serverName: 'warehouse',
     serverConfig: f.config,
     toolName: 'query',
@@ -423,7 +509,7 @@ it.each(['snapshot', 'consent', 'admission', 'catalog'] as const)(
       for (const agentId of ['root', 'child']) {
         const call = async () => {
           await f.invocation(agentId).authorize({
-            user: f.user,
+            user: f.caller,
             serverName: 'warehouse',
             serverConfig: f.config,
             toolName: 'query',
@@ -475,7 +561,7 @@ it.each(['snapshot', 'authorize'] as const)(
     const invocation = f.invocation('child');
     const call = () =>
       invocation.authorize({
-        user: f.user,
+        user: f.caller,
         serverName: 'warehouse',
         serverConfig: f.config,
         toolName: 'query',
@@ -503,7 +589,7 @@ it('does not hide a non-abort authorization failure when Stop races its rejectio
   const invocation = f.invocation();
   await expect(
     invocation.authorize({
-      user: f.user,
+      user: f.caller,
       serverName: 'warehouse',
       serverConfig: f.config,
       toolName: 'query',
@@ -520,7 +606,7 @@ it.each(['consent_revoked', 'rbac_denied', 'binding_mismatch'] as const)(
     const error = new ScheduledMCPBearerError(reason, 'warehouse', 'child');
     await expect(
       f.invocation('child').authorize({
-        user: f.user,
+        user: f.caller,
         serverName: 'warehouse',
         serverConfig: f.config,
         toolName: 'query',
@@ -621,7 +707,7 @@ describe('the tools a run loads under a grant', () => {
     const notes = { type: 'stdio' as const, command: 'notes', args: [] };
     const call = (execution = fixture.execution) =>
       execution.bind('root', 'lookup').authorize({
-        user: fixture.user,
+        user: fixture.caller,
         serverName: 'notes',
         serverConfig: notes as never,
         toolName: 'lookup',
@@ -694,7 +780,7 @@ describe('the tools a run loads under a grant', () => {
     });
     const call = (tool: string, execution = fixture.execution) =>
       execution.bind('root', tool).authorize({
-        user: fixture.user,
+        user: fixture.caller,
         serverName: 'notes',
         serverConfig: notes as never,
         toolName: tool,
@@ -820,7 +906,7 @@ describe('the tools a run loads under a grant', () => {
         loadAuthorization: fixture.loadAuthorization,
         requiresGrant,
         ...(coversTools && { coversTools }),
-      }).resolve(fixture.identity, 'invoke');
+      }).resolve(fixture.identity, 'invoke', { principal: fixture.principal });
     const mcp = [{ name: 'query_mcp_warehouse', serverName: 'warehouse', toolType: 'mcp' }];
     const decide = (execution: typeof fixture.execution, toolName: string) =>
       createRunPolicy(execution, [{ id: 'root', toolDefinitions: mcp }]).hook(
@@ -842,7 +928,24 @@ describe('the tools a run loads under a grant', () => {
     expect(requiresGrant).toHaveBeenCalledTimes(1);
 
     required = false;
-    expect(await decide((await build(true))!, 'web_search')).toEqual({});
+    const exempt = (await build(true))!;
+    expect(await decide(exempt, 'web_search')).toEqual({});
+    required = true;
+    expect(await decide(exempt, 'web_search')).toMatchObject({ decision: 'deny' });
+    const call = {
+      user: { id: fixture.identity.ownerId },
+      serverName: 'warehouse',
+      serverConfig: fixture.config,
+      toolName: 'query',
+      loadTools: async () => catalog(),
+    };
+    const invocation = exempt.bind('root', 'query');
+    required = false;
+    await expect(invocation.authorize(call)).resolves.toBeUndefined();
+    required = true;
+    await expect(invocation.authorize(call)).rejects.toMatchObject({
+      failure: { reason: 'consent_missing' },
+    });
     // A lookup that fails is not permission.
     requiresGrant.mockRejectedValueOnce(new Error('PRIVATE store detail'));
     const failed = await decide((await build(true))!, 'web_search');
@@ -1052,7 +1155,7 @@ describe('a tool the owner approves call by call', () => {
     agentId = 'root',
   ) =>
     fixture.invocation(agentId).authorize({
-      user: fixture.user,
+      user: fixture.caller,
       serverName: 'warehouse',
       serverConfig: fixture.config,
       toolName: 'query',

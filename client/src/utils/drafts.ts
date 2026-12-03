@@ -658,11 +658,30 @@ const removeLocalStorageItem = (key: string): void => {
   }
 };
 
+/** A draft can be discarded and recreated under the same conversation ID. Undo
+ * observes explicit discards without treating normal autosave writes as a new draft. */
+const draftDiscardListeners = new Set<(id: string | number) => void>();
+
+/** An accepted ordinary send consumes this pane even when its storage key changes during ask. */
+export function notifyDraftSubmission(index: number): void {
+  draftDiscardListeners.forEach((listener) => listener(index));
+}
+
+export function watchDraftDiscard(listener: (id: string | number) => void): () => void {
+  draftDiscardListeners.add(listener);
+  return () => {
+    draftDiscardListeners.delete(listener);
+  };
+}
+
 /** Navigation must clear before another visit can save replacement text under the same key. */
 export const clearDraft = (id?: string | null) => {
   const key = id ?? '';
   if (!mayClearComposerDrafts(key)) {
     return;
+  }
+  if (getLocalStorageItem(`${LocalStorageKeys.TEXT_DRAFT}${key}`) != null) {
+    draftDiscardListeners.forEach((listener) => listener(key));
   }
   removeLocalStorageItem(`${LocalStorageKeys.TEXT_DRAFT}${key}`);
 };
@@ -671,14 +690,18 @@ export const clearDraft = (id?: string | null) => {
  * A record another live tab owns is left alone, attachment or not: every key here is reachable
  * from more than one tab, and clearing one would take that tab's unsent text and its attachment
  * recovery with it. */
-export const clearAllDrafts = (conversationId?: string | null) => {
+export const clearAllDrafts = (conversationId?: string | null) =>
+  clearDraftStorage(conversationId, true);
+
+function clearDraftStorage(conversationId: string | null | undefined, notify: boolean) {
   const key = conversationId || Constants.NEW_CONVO;
   if (!mayClearComposerDrafts(key)) {
     return;
   }
+  if (notify) draftDiscardListeners.forEach((listener) => listener(key));
   removeLocalStorageItem(`${LocalStorageKeys.TEXT_DRAFT}${key}`);
   removeLocalStorageItem(`${LocalStorageKeys.FILES_DRAFT}${key}`);
-};
+}
 
 /** Clears this pane's concrete conversation draft. The idle new-chat key is only removed when the finished run originated as an unsaved chat. Leaves PENDING so unsent during-run attachments can migrate. */
 export const clearComposerDrafts = (
@@ -703,7 +726,7 @@ export const clearComposerDrafts = (
     }
   }
   for (const key of keys) {
-    clearAllDrafts(key);
+    clearDraftStorage(key, false);
   }
 };
 
@@ -1681,6 +1704,7 @@ export const clearFilesDraft = (id: string): void => {
   if (!mayClearComposerDrafts(id)) {
     return;
   }
+  draftDiscardListeners.forEach((listener) => listener(id));
   setFilesDraft(id, { fileIds: [], pendingPastes: {} });
 };
 
