@@ -1003,6 +1003,15 @@ export function resolveAgentTokenConfig({
     return resolver(usage);
   }
   if (usageType === 'summarization') {
+    const hasBaseURLOverride =
+      summarizationTokenConfig?.hasBaseURLOverride ??
+      hasSummarizationBaseURLOverride(appConfig?.summarization?.parameters);
+    /** Any explicit `summarization.parameters.baseURL` redirects transport away
+     *  from configured custom endpoints (same- or cross-endpoint), so never
+     *  apply a custom endpoint's pricing to the redirected call. */
+    if (hasBaseURLOverride) {
+      return undefined;
+    }
     const summarizationResolved =
       summarizationTokenConfig != null
         ? summarizationTokenConfig
@@ -1015,9 +1024,7 @@ export function resolveAgentTokenConfig({
               endpoint: parsed.canonical,
               sdkProvider: parsed.sdkProvider,
               isCustom: parsed.customEndpointConfig != null,
-              hasBaseURLOverride: hasSummarizationBaseURLOverride(
-                appConfig?.summarization?.parameters,
-              ),
+              hasBaseURLOverride: false,
               endpointTokenConfig: parsed.customEndpointConfig
                 ? resolveCustomBillingConfigSync(parsed.customEndpointConfig)
                 : undefined,
@@ -1040,7 +1047,6 @@ export function resolveAgentTokenConfig({
       const reusesCustomAgentClient =
         !summarizationResolved.isCustom &&
         agentResolved?.customEndpointConfig != null &&
-        !summarizationResolved.hasBaseURLOverride &&
         agentSdkProvider === summarizationResolved.sdkProvider;
       if (agentResolved?.canonical !== summarizationResolved.endpoint && !reusesCustomAgentClient) {
         return summarizationResolved.endpointTokenConfig;

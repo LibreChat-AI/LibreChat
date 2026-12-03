@@ -6219,6 +6219,8 @@ class AgentClient extends BaseClient {
         balance: balanceConfig,
         transactions: transactionsConfig,
         messageId: this.responseMessageId,
+        endpointTokenConfig: options.endpointTokenConfig,
+        crossEndpoint: true,
       }).catch((err) => {
         logger.error(
           '[api/server/controllers/agents/client.js #titleConvo] Error recording collected usage',

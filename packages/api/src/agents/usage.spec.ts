@@ -2757,6 +2757,51 @@ describe('resolveAgentTokenConfig', () => {
       }),
     ).toBeUndefined();
 
+    const implicitRedirectConfig = {
+      summarization: {
+        model: 'gpt-4o-mini',
+        parameters: { baseURL: 'https://api.openai.com/v1' },
+      },
+      endpoints: {
+        custom: [{ name: 'LocalOllama', freeOfCharge: true }],
+      },
+    } as unknown as Parameters<typeof resolveAgentTokenConfig>[0]['appConfig'];
+
+    expect(
+      resolveAgentTokenConfig({
+        agentId: 'primary',
+        byAgentId,
+        agentToolContexts,
+        fallback: freePrimary,
+        usageType: 'summarization',
+        appConfig: implicitRedirectConfig,
+        primaryEndpoint: 'LocalOllama',
+      }),
+    ).toBeUndefined();
+
+    expect(
+      resolveAgentTokenConfig({
+        agentId: 'primary',
+        byAgentId: new Map<string, typeof freePrimary | undefined>([['primary', undefined]]),
+        agentToolContexts: new Map([
+          ['primary', { endpoint: 'openAI', endpointTokenConfig: undefined }],
+        ]),
+        fallback: undefined,
+        usageType: 'summarization',
+        appConfig: {
+          summarization: {
+            provider: 'LocalOllama',
+            model: 'gpt-4o-mini',
+            parameters: { baseURL: 'https://api.openai.com/v1' },
+          },
+          endpoints: {
+            custom: [{ name: 'LocalOllama', freeOfCharge: true }],
+          },
+        } as unknown as Parameters<typeof resolveAgentTokenConfig>[0]['appConfig'],
+        primaryEndpoint: 'openAI',
+      }),
+    ).toBeUndefined();
+
     const nativeAnthropicContext = new Map([
       [
         'primary',
