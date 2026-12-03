@@ -71,6 +71,10 @@ describe('validateFiles', () => {
     ['docs.rst', ''],
     ['docs.rst', 'text/x-rst'],
     ['docs.rst', 'text/prs.fallenstein.rst'],
+    ['settings.reg', ''],
+    ['settings.reg', 'application/octet-stream'],
+    ['settings.reg', 'text/x-ms-regedit'],
+    ['script.ps1', 'application/octet-stream'],
   ])(
     'accepts %s with browser MIME type "%s" and normalizes it to text/plain',
     (name, browserType) => {
@@ -81,6 +85,14 @@ describe('validateFiles', () => {
       expect(setError).not.toHaveBeenCalled();
     },
   );
+
+  it('rejects unknown extensions that report application/octet-stream', () => {
+    const fileList = [makeFile('unknown.xyz', 'application/octet-stream', 128)];
+    const result = validateFiles({ files, fileList, setError, endpointFileConfig, fileConfig });
+    expect(result).toBe(false);
+    expect(fileList[0].type).toBe('application/octet-stream');
+    expect(setError).toHaveBeenCalledWith('Unsupported file type: application/octet-stream');
+  });
 
   it('rejects inferred plain-text source files when a restricted endpoint excludes text/plain', () => {
     endpointFileConfig = makeEndpointConfig({
