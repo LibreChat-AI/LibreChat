@@ -15,6 +15,7 @@ import {
   removeUnavailableTools,
   getModelSpecIconURL,
   getConvoSwitchLogic,
+  resolvePresetSpec,
   switchesInPlace,
   logger,
 } from '~/utils';
@@ -271,7 +272,7 @@ export default function useSelectMention({
       });
       const { template, shouldSwitch, isNewModular, newEndpointType, isCurrentModular } = logic;
 
-      newPreset.spec = null;
+      newPreset.spec = resolvePresetSpec(newPreset, modelSpecs);
       newPreset.iconURL = newPreset.iconURL ?? null;
       newPreset.modelLabel = newPreset.modelLabel ?? null;
       const isModular = isCurrentModular && isNewModular && shouldSwitch;
@@ -310,6 +311,7 @@ export default function useSelectMention({
     },
     [
       modularChat,
+      modelSpecs,
       getConversation,
       availableTools,
       newConversation,
