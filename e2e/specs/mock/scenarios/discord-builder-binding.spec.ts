@@ -145,7 +145,7 @@ test('recovers into Settings with the keyboard and manages an existing agent bin
     const settings = page.getByRole('dialog', { name: /Settings/ });
     await expect(settings.getByRole('heading', { name: 'Discord applications' })).toBeVisible();
     await page.keyboard.press('Escape');
-    await expect(settings).toBeHidden();
+    await expect(settings).toHaveCount(0);
     await expect(first.add).toBeFocused();
     installed = true;
     const { dialog } = await show();
