@@ -34,8 +34,7 @@ const {
   seedTurnConversation,
   announceReply,
   needsRetentionConversation,
-  getConversationWriteContext,
-  ensureEventTurnConversation,
+  saveTurnMessageAfterConversation,
   savePrivateTextMessage,
   getTurnSaveMetadata,
   stampPrivateTextMessage,
@@ -1364,24 +1363,27 @@ class BaseClient {
       endpointOptions,
       'api/app/clients/BaseClient.js - saveMessageToDatabase #saveConvo',
     );
-    await ensureEventTurnConversation(db, conversationFields);
-    const reqCtx = getConversationWriteContext(req);
-    const savedMessage = await savePrivateTextMessage(
-      db.saveMessage,
-      req,
-      reqCtx,
-      {
-        ...message,
-        endpoint: options.endpoint,
-        unfinished: false,
-        user,
-        ...(hasAddedConvo && { addedConvo: true }),
-      },
-      getTurnSaveMetadata(
-        req,
-        'api/app/clients/BaseClient.js - saveMessageToDatabase #saveMessage',
-        message,
-      ),
+    const { ctx: reqCtx, message: savedMessage } = await saveTurnMessageAfterConversation(
+      db,
+      conversationFields,
+      (context) =>
+        savePrivateTextMessage(
+          db.saveMessage,
+          req,
+          context,
+          {
+            ...message,
+            endpoint: options.endpoint,
+            unfinished: false,
+            user,
+            ...(hasAddedConvo && { addedConvo: true }),
+          },
+          getTurnSaveMetadata(
+            req,
+            'api/app/clients/BaseClient.js - saveMessageToDatabase #saveMessage',
+            message,
+          ),
+        ),
     );
 
     /** Only a reply that is actually in the message history may light an indicator: a write

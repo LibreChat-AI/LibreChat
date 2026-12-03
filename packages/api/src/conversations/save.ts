@@ -229,10 +229,10 @@ async function writeConversation(
 }
 
 /** Gate the first event message on the same insert fence used by Stop. */
-export async function ensureEventTurnConversation(
+export function ensureEventTurnConversation(
   deps: ConversationStore,
   fields: TurnConversationFields,
-): Promise<void> {
+): Promise<void> | undefined {
   const { req, conversationId } = fields;
   if (
     req?._eventChatProject?.conversationId !== conversationId ||
@@ -240,6 +240,15 @@ export async function ensureEventTurnConversation(
   ) {
     return;
   }
+  return seedEventTurnConversation(deps, fields, req);
+}
+
+async function seedEventTurnConversation(
+  deps: ConversationStore,
+  fields: TurnConversationFields,
+  req: TurnConversationRequest,
+): Promise<void> {
+  const { conversationId } = fields;
   // Stop on another replica may have completed the first write while this request was in flight.
   const existing = await deps.getConvo(getConversationWriteContext(req).userId, conversationId);
   if (existing != null) {
@@ -255,6 +264,20 @@ export async function ensureEventTurnConversation(
   if (conversation == null || !('conversationId' in conversation)) {
     throw new Error('Event automation conversation could not be persisted');
   }
+}
+
+/** Starts ordinary writes in the caller's stack; Stop relies on that synchronous start. */
+export function saveTurnMessageAfterConversation<T>(
+  deps: ConversationStore,
+  fields: TurnConversationFields,
+  save: (ctx: ConversationWriteContext) => Promise<T>,
+): Promise<{ ctx: ConversationWriteContext; message: T }> {
+  const persist = async () => {
+    const ctx = getConversationWriteContext(fields.req);
+    return { ctx, message: await save(ctx) };
+  };
+  const prerequisite = ensureEventTurnConversation(deps, fields);
+  return prerequisite == null ? persist() : prerequisite.then(persist);
 }
 
 /** Writes the conversation row for a turn's message save. */
