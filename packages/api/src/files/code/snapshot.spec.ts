@@ -1,13 +1,16 @@
 import axios from 'axios';
+import JSZip from 'jszip';
 import { PassThrough, Readable } from 'node:stream';
 import { FileSources } from 'librechat-data-provider';
 import { buffer as consumeBuffer } from 'node:stream/consumers';
+import type { FiltersConfig, TPptxMetafileConfig } from 'librechat-data-provider';
 import type { AxiosResponse, InternalAxiosRequestConfig } from 'axios';
-import type { FiltersConfig } from 'librechat-data-provider';
 import type { RunArtifactDescriptor } from './publication';
 import type { ServerRequest } from '~/types';
 import { createRunFileSnapshotStore } from '~/agents/files/snapshots';
 import { createRunArtifactSnapshotAdapter } from './snapshot';
+import { buildEmf } from '../documents/__tests__/emf.helper';
+import * as metafiles from '../documents/metafiles';
 
 const source: RunArtifactDescriptor = {
   id: 'file ?#',
@@ -25,12 +28,14 @@ function setup({
   open = () => Readable.from([Buffer.from('name,total\na,10\n')]),
   headers = {},
   filters,
+  pptxMetafile,
   maxBytes = 1024,
   fileLimit = 10,
 }: {
   open?: () => Readable;
   headers?: Record<string, string>;
   filters?: FiltersConfig;
+  pptxMetafile?: TPptxMetafileConfig;
   maxBytes?: number;
   fileLimit?: number;
 } = {}) {
@@ -52,6 +57,7 @@ function setup({
     imageOutputType: 'png',
     filters,
     fileConfig: {
+      ...(pptxMetafile ? { pptxMetafile } : {}),
       endpoints: {
         agents: { fileSizeLimit: maxBytes / (1024 * 1024), fileLimit },
       },
@@ -218,5 +224,39 @@ describe('createRunArtifactSnapshotAdapter', () => {
     expect(getAuthHeaders).not.toHaveBeenCalled();
     expect(transport).not.toHaveBeenCalled();
     expect(determineFileType).not.toHaveBeenCalled();
+  });
+
+  it('forwards fileConfig.pptxMetafile limits when inspecting pptx snapshots', async () => {
+    const zip = new JSZip();
+    zip.file(
+      'ppt/slides/slide1.xml',
+      '<p:sld xmlns:p="p" xmlns:a="a"><a:p><a:r><a:t>Hello</a:t></a:r></a:p></p:sld>',
+    );
+    zip.file('ppt/media/image1.emf', buildEmf());
+    const pptx = await zip.generateAsync({ type: 'nodebuffer' });
+
+    const extractSpy = jest.spyOn(metafiles, 'extractPptxMetafileSvgs');
+    try {
+      const { adapter, determineFileType } = setup({
+        maxBytes: 1024 * 1024,
+        pptxMetafile: { maxEntries: 0 },
+        filters: {
+          files: {
+            pii: {
+              fields: ['extracted_text'],
+              starterPatterns: [],
+              customPatterns: [{ id: 'p', label: 'p', regex: 'NEVER-MATCHES' }],
+            },
+          },
+        },
+      });
+      determineFileType.mockResolvedValue({
+        mime: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+      });
+      await adapter.prepare({ ...source, name: 'deck.pptx' }, pptx);
+      expect(extractSpy).not.toHaveBeenCalled();
+    } finally {
+      extractSpy.mockRestore();
+    }
   });
 });

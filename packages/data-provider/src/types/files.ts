@@ -58,6 +58,18 @@ export type EndpointFileConfig = {
   textFallbackWithoutTools?: boolean;
 };
 
+/** Conversion and resource bounds for server-side PPTX EMF/WMF metafile previews. */
+export type PptxMetafileConfig = {
+  maxEntries?: number;
+  maxEntryBytes?: number;
+  maxTotalBytes?: number;
+  maxRecords?: number;
+  maxCanvasDimension?: number;
+  maxSvgBytes?: number;
+  maxTotalSvgBytes?: number;
+  maxConvertMs?: number;
+};
+
 export type FileConfig = {
   /** Enable after all replicas and rollback targets support retained file destinations. */
   retainedFileCleanup?: boolean;
@@ -74,6 +86,7 @@ export type FileConfig = {
     deletionCleanupConcurrency?: number;
     fileSizeLimit?: number;
   };
+  pptxMetafile?: PptxMetafileConfig;
   fileTokenLimit?: number;
   /** Maximum aggregate model-bound attachment bytes admitted into one agent turn. */
   fileContextSizeLimit?: number;
@@ -122,6 +135,7 @@ export type FileConfigInput = {
     deletionCleanupConcurrency?: number;
     fileSizeLimit?: number;
   };
+  pptxMetafile?: PptxMetafileConfig;
   serverFileSizeLimit?: number;
   avatarSizeLimit?: number;
   fileContextSizeLimit?: number;

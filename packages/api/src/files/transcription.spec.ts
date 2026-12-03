@@ -79,6 +79,15 @@ describe('normalizeTranscriptionLanguage', () => {
     expect(normalizeTranscriptionLanguage('', true)).toBeUndefined();
     expect(normalizeTranscriptionLanguage(undefined, false)).toBeUndefined();
   });
+
+  it('warns and drops a payload that is not a string', () => {
+    jest.mocked(logger.warn).mockClear();
+
+    expect(normalizeTranscriptionLanguage(['en', 'pl'], true)).toBeUndefined();
+    expect(normalizeTranscriptionLanguage(['en', 'pl'], false)).toBeUndefined();
+    expect(logger.warn).toHaveBeenCalledTimes(2);
+    expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining('Invalid language format'));
+  });
 });
 
 describe('getTranscriptionHints', () => {

@@ -8,6 +8,7 @@ import { EModelEndpoint, QueryKeys } from 'librechat-data-provider';
 import { RecoilRoot, useRecoilValue, useSetRecoilState } from 'recoil';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { TConversation, TPreset, TStartupConfig } from 'librechat-data-provider';
+import type { MutableSnapshot } from 'recoil';
 import type { ReactNode } from 'react';
 import type { ExtendedFile } from '~/common';
 import translationEn from '~/locales/en/translation.json';
@@ -29,13 +30,16 @@ jest.mock('export-from-json', () => {
 const preset = { title: 'My preset', endpoint: 'openAI', model: 'gpt-4o' } as TPreset;
 
 /** The hook runs on the real providers, stores and data layer; only the HTTP client is faked. */
-function wrapper(seed?: (client: QueryClient) => void) {
+function wrapper(
+  seed?: (client: QueryClient) => void,
+  initRecoil?: (snap: MutableSnapshot) => void,
+) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   seed?.(client);
   return function Wrapper({ children }: { children: ReactNode }) {
     return (
       <QueryClientProvider client={client}>
-        <RecoilRoot>
+        <RecoilRoot initializeState={initRecoil}>
           <MemoryRouter>
             <AuthContextProvider authConfig={{ loginRedirect: '', test: true }}>
               <ToastContext.Provider value={{ showToast: mockShowToast }}>
@@ -278,5 +282,38 @@ describe('onSelectPreset', () => {
 
     expect(result.current.conversation?.spec).toBeNull();
     expect(result.current.conversation?.greeting).toBe('Welcome from preset!');
+  });
+
+  it('loads a pinned preset even when defaultPreset already holds a default model spec', () => {
+    const pinned = {
+      presetId: 'p-pinned',
+      title: 'Large notes',
+      defaultPreset: true,
+      endpoint: 'openAI',
+      model: 'gpt-4o',
+      spec: 'local-chat',
+    } as TPreset;
+    const { result } = renderHook(
+      () => ({
+        presets: usePresets(),
+        defaultPreset: useRecoilValue(store.defaultPreset),
+      }),
+      {
+        wrapper: wrapper(
+          (client) => {
+            client.setQueryData([QueryKeys.presets], [pinned]);
+          },
+          ({ set }) => {
+            set(store.defaultPreset, {
+              endpoint: 'openAI',
+              model: 'gpt-4o-mini',
+              spec: 'default-spec',
+            } as TPreset);
+          },
+        ),
+      },
+    );
+
+    expect(result.current.defaultPreset).toEqual(pinned);
   });
 });

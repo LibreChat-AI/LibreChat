@@ -267,11 +267,29 @@ test.describe('quieter management panels', () => {
     test.setTimeout(120_000);
     await page.goto('/c/new');
     const fixture = await seedSchedules(page, 5);
+    let holdLoading = true;
     let releaseLoading = () => {};
     const loading = new Promise<void>((resolve) => {
-      releaseLoading = resolve;
+      releaseLoading = () => {
+        holdLoading = false;
+        resolve();
+      };
     });
     let failRequests = false;
+    // Keep the sidebar conversation list loading alongside schedules so both status indicators overlap.
+    await page.route('**/api/convos*', async (route) => {
+      if (
+        !holdLoading ||
+        route.request().method() !== 'GET' ||
+        new URL(route.request().url()).pathname !== '/api/convos'
+      ) {
+        await route.continue();
+        return;
+      }
+      const response = await route.fetch();
+      await loading;
+      await route.fulfill({ response });
+    });
     await page.route('**/api/schedules', async (route) => {
       if (route.request().method() !== 'GET') {
         await route.continue();
@@ -288,7 +306,7 @@ test.describe('quieter management panels', () => {
 
     try {
       await page.goto('/automations?trigger=schedule', { timeout: 15_000 });
-      const panel = page.locator('body');
+      const panel = page.getByRole('tabpanel', { name: 'Automations' });
       await expect(panel.getByRole('status').filter({ hasText: 'Loading...' })).toBeVisible();
       // New automation stays usable while the list loads, and while it fails to.
       await expect(newAutomation(page)).toBeVisible();
@@ -310,6 +328,7 @@ test.describe('quieter management panels', () => {
       await expect(rows).toHaveCount(5);
     } finally {
       releaseLoading();
+      await unroute(page, '**/api/convos*');
       await unroute(page, '**/api/schedules');
       await cleanupSchedules(page, fixture);
     }

@@ -34,13 +34,13 @@ export function usesTranscriptionHints(model?: string | null): boolean {
  * models take ISO 639-1 only; hint models also take ISO 639-3 and regional Chinese.
  */
 export function normalizeTranscriptionLanguage(
-  language: string | null | undefined,
+  language: unknown,
   hints: boolean,
 ): string | undefined {
-  if (typeof language !== 'string' || language.length === 0) {
+  if (language == null || language === '') {
     return undefined;
   }
-  const normalized = language.trim().toLowerCase();
+  const normalized = typeof language === 'string' ? language.trim().toLowerCase() : '';
   if (hints && REGIONAL_LANGUAGES.has(normalized)) {
     return normalized;
   }
@@ -58,13 +58,14 @@ export function normalizeTranscriptionLanguage(
 /**
  * Builds the hints for one transcription. The user's language setting narrows the
  * admin's `languages` list to that one language; without it the admin list applies.
+ * Callers pass the admin's `language` fallback in its place when the user has none.
  * `keywords` and `languages` exist only on hint models, so older models receive the
  * singular `language` and an optional `prompt`, exactly as before this config existed.
  */
 export function getTranscriptionHints(
   config: Pick<OpenAISTTConfig, 'prompt' | 'keywords' | 'languages'> | undefined,
   model: string | undefined,
-  userLanguage?: string | null,
+  userLanguage?: unknown,
 ): TranscriptionHints {
   const hints: TranscriptionHints = {};
   const prompt = config?.prompt?.trim();

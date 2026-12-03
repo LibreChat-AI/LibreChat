@@ -19,7 +19,7 @@ const {
   getCustomEndpointConfig,
   getProviderConfig,
   discoverConnectedAgents,
-  resolveAgentTokenConfig,
+  createAgentTokenConfigResolver,
   resolveAgentScopedSkillIds,
   resolveModelSpecSkillIds,
   getAgentStartupTelemetry,
@@ -72,6 +72,7 @@ const {
   resolveSubagents,
   hasSubagentCapability,
   ResourceType,
+  CacheKeys,
   EModelEndpoint,
   PermissionBits,
   MAX_SUBAGENT_DEPTH,
@@ -131,7 +132,7 @@ const {
   claimBackgroundToolResult,
   createDeadBackgroundToolClaimRecovery,
 } = require('./backgroundCompletion');
-const { logViolation } = require('~/cache');
+const { logViolation, getLogStores } = require('~/cache');
 const db = require('~/models');
 const { getFileStorage } = require('~/server/services/Files/operations');
 const { getAppConfig } = require('~/server/services/Config');
@@ -2020,12 +2021,17 @@ const initializeClientWithProvider = async ({
   }
   /** Price emitted usage per producing agent too, so the streamed/persisted
    *  `metadata.usage.cost` matches the per-agent balance transaction. */
-  usageCost.resolveEndpointTokenConfig = (usage) =>
-    resolveAgentTokenConfig({
-      agentId: usage?.agentId,
-      byAgentId: endpointTokenConfigByAgentId,
-      fallback: usageCost.endpointTokenConfig,
-    });
+  const { resolveEndpointTokenConfig } = await createAgentTokenConfigResolver({
+    agentToolContexts,
+    byAgentId: endpointTokenConfigByAgentId,
+    fallback: usageCost.endpointTokenConfig,
+    appConfig,
+    primaryEndpoint: primaryConfig.endpoint,
+    userId: req.user?.id,
+    tenantId: req.user?.tenantId,
+    tokenConfigStore: getLogStores(CacheKeys.TOKEN_CONFIG),
+  });
+  usageCost.resolveEndpointTokenConfig = resolveEndpointTokenConfig;
 
   const eventTaskId = req._agentEventTaskId;
   const eventChildActivity =
@@ -2169,6 +2175,7 @@ const initializeClientWithProvider = async ({
      *  agents + subagents); falls back to the primary config when an agent
      *  isn't present or has no configured rates. */
     endpointTokenConfigByAgentId,
+    resolveEndpointTokenConfig,
     /** Capture sinks the handlers fill during the run; `sendCompletion` reads
      *  them to persist the breakdown + usage rollup on the response message. */
     contextUsageSink,

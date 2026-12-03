@@ -636,6 +636,8 @@ const loadTools = async ({
       userId: user,
       requestedTools: requestedMCPTools,
       availableTools: options.mcpAvailableTools,
+      fileConfig: options.req?.config?.fileConfig,
+      endpoint: agent?.endpoint,
       createTools: createMCPTools,
       createTool: createMCPTool,
       getAvailableTools: (userId, serverName, config) =>

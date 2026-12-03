@@ -549,6 +549,69 @@ export const SKILL_SYNC_MIN_INTERVAL_MINUTES = 5;
 export const SKILL_SYNC_MAX_INTERVAL_MINUTES = Math.floor(2147483647 / 60_000);
 export const SKILL_SYNC_DEFAULT_DISCOVERY_DEPTH = 2;
 export const SKILL_SYNC_MAX_DISCOVERY_DEPTH = 10;
+export const DEFAULT_GITHUB_SKILL_SYNC_API_URL = 'https://api.github.com';
+
+const SKILL_SYNC_API_URL_MAX_LENGTH = 2048;
+
+function hasInvalidUrlCharacter(value: string): boolean {
+  for (const char of value) {
+    const code = char.charCodeAt(0);
+    if (code <= 32 || code === 127 || char === '\\') {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Validates and normalizes a GitHub skill sync API base URL. Enforces `https://`
+ * with no embedded credentials, query string, or fragment, and strips trailing
+ * slashes so endpoint paths can be appended cleanly.
+ */
+export function normalizeSkillSyncGitHubApiUrl(value: string): string | null {
+  const trimmed = value.trim();
+  if (
+    !trimmed ||
+    trimmed.length > SKILL_SYNC_API_URL_MAX_LENGTH ||
+    !/^https:\/\//i.test(trimmed) ||
+    hasInvalidUrlCharacter(trimmed) ||
+    trimmed.includes('?') ||
+    trimmed.includes('#')
+  ) {
+    return null;
+  }
+  const authority = trimmed.slice('https://'.length).split('/', 1)[0];
+  if (!authority || authority.includes('@')) {
+    return null;
+  }
+  try {
+    const url = new URL(trimmed);
+    if (
+      url.protocol !== 'https:' ||
+      !url.hostname ||
+      url.origin === 'null' ||
+      url.username ||
+      url.password ||
+      url.search.length > 0 ||
+      url.hash.length > 0
+    ) {
+      return null;
+    }
+    const normalizedPath = url.pathname.replace(/\/+$/, '');
+    return `${url.origin}${normalizedPath}`;
+  } catch {
+    return null;
+  }
+}
+
+const skillSyncGitHubApiUrlSchema = z
+  .string()
+  .trim()
+  .max(SKILL_SYNC_API_URL_MAX_LENGTH)
+  .refine((value) => normalizeSkillSyncGitHubApiUrl(value) !== null, {
+    message: 'must be an https:// base URL without credentials, query parameters, or fragments',
+  })
+  .transform((value) => normalizeSkillSyncGitHubApiUrl(value) as string);
 
 const skillSyncGitHubOwnerSchema = z
   .string()
@@ -698,6 +761,7 @@ const agentEventReferenceSchema = z
 export const skillSyncGitHubSourceSchema = z
   .object({
     id: skillSyncIdentifierSchema,
+    apiUrl: skillSyncGitHubApiUrlSchema.optional(),
     owner: skillSyncGitHubOwnerSchema,
     repo: skillSyncGitHubRepoSchema,
     ref: skillSyncGitHubRefSchema.default('main'),
@@ -2980,6 +3044,9 @@ export const paramDefinitionSchema = z.object({
   selectPlaceholderCode: z.boolean().optional(),
 });
 
+export const DEFAULT_MODEL_FETCH_TIMEOUT_MS = 5_000;
+export const MAX_MODEL_FETCH_TIMEOUT_MS = 300_000;
+
 export const endpointSchema = baseEndpointSchema.merge(
   z.object({
     name: z.string().refine((value) => !eModelEndpointSchema.safeParse(value).success, {
@@ -2997,6 +3064,11 @@ export const endpointSchema = baseEndpointSchema.merge(
     models: z.object({
       default: z.array(modelItemSchema).min(1),
       fetch: z.boolean().optional(),
+      /**
+       * Timeout in milliseconds when fetching models from this endpoint.
+       * Defaults to 5000 ms (max 300000 ms).
+       */
+      fetchTimeoutMs: z.number().int().positive().max(MAX_MODEL_FETCH_TIMEOUT_MS).optional(),
       userIdQuery: z.boolean().optional(),
     }),
     vision: visionSchema,
@@ -3047,6 +3119,8 @@ export const endpointSchema = baseEndpointSchema.merge(
       .strict()
       .optional(),
     directEndpoint: z.boolean().optional(),
+    /** Marks all models on this custom endpoint as cost-free (zero prompt, completion, and cache rates). */
+    freeOfCharge: z.boolean().optional(),
     titleMessageRole: z.enum(['system', 'user', 'assistant']).optional(),
     /** Static per-model token config: context window and per-million-token rates */
     tokenConfig: z
@@ -3233,6 +3307,8 @@ export const modelListEndpointSchema = baseEndpointSchema.merge(
 );
 
 export const googleEndpointSchema = modelListEndpointSchema.extend({
+  /** Append Gemini chat models discovered with a server `GOOGLE_KEY` to the default list. */
+  fetch: z.boolean().optional(),
   /** USD per million tokens, including an explicit cached-input rate for the billing tier. */
   tokenConfig: z
     .record(
@@ -3309,11 +3385,18 @@ const ttsLocalaiSchema = z.object({
   backend: z.string(),
 });
 
+/** Default number of chunked read-aloud requests kept in flight concurrently (1 keeps synthesis serial). */
+export const DEFAULT_TTS_PREFETCH_CHUNKS = 1;
+/** Hard upper bound on concurrent chunked read-aloud requests. */
+export const MAX_TTS_PREFETCH_CHUNKS = 32;
+
 const ttsSchema = z.object({
   allowedAddresses: allowedAddressesSchema,
   /** Longest text one request may synthesize; each 1,000 characters is a separate paid call. */
   maxInputChars: z.number().int().positive().optional(),
   cacheMaxEntries: z.number().int().nonnegative().safe().optional(),
+  /** Concurrent chunk requests kept in flight during chunked read aloud; defaults to 1 (serial). */
+  prefetchChunks: z.number().int().min(1).max(MAX_TTS_PREFETCH_CHUNKS).optional(),
   openai: ttsOpenaiSchema.optional(),
   azureOpenAI: ttsAzureOpenAISchema.optional(),
   elevenlabs: ttsElevenLabsSchema.optional(),
@@ -3343,11 +3426,40 @@ const sttRealtimeSchema = z.object({
   delay: z.enum(sttRealtimeDelays).optional(),
 });
 
+export const STT_LANGUAGE_LOCALE_REGEX = /^[a-z]{2}(-[a-z]{2})?$/i;
+
+export const STT_OPENAI_RESERVED_EXTRA_PARAMS: ReadonlySet<string> = new Set([
+  'file',
+  'model',
+  'language',
+  'stream',
+  'response_format',
+  '__proto__',
+  'constructor',
+  'prototype',
+]);
+
+const sttOpenaiExtraParamsSchema = z
+  .record(z.string().min(1), z.union([z.string(), z.number().finite(), z.boolean()]))
+  .superRefine((params, ctx) => {
+    for (const key of Object.keys(params)) {
+      if (STT_OPENAI_RESERVED_EXTRA_PARAMS.has(key)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: [key],
+          message: `Reserved field "${key}" is not allowed in extraParams`,
+        });
+      }
+    }
+  });
+
 const sttOpenaiSchema = z.object({
   url: z.string().optional(),
   apiKey: z.string(),
   apiKeyPreview: apiKeyPreviewSchema,
   model: z.string(),
+  language: z.string().regex(STT_LANGUAGE_LOCALE_REGEX).optional(),
+  extraParams: sttOpenaiExtraParamsSchema.optional(),
   /** Free-form context about the audio, sent with every transcription. */
   prompt: z.string().optional(),
   /** Literal terms (names, acronyms) for `gpt-transcribe` models to spell exactly. */
@@ -3358,6 +3470,7 @@ const sttOpenaiSchema = z.object({
   realtime: sttRealtimeSchema.optional(),
 });
 
+/** Note: language and extraParams are only supported for the OpenAI provider. */
 const sttAzureOpenAISchema = z.object({
   instanceName: z.string(),
   apiKey: z.string(),
@@ -4810,6 +4923,7 @@ export const webSearchSchema = z.object({
   scraperProvider: z.nativeEnum(ScraperProviders).optional(),
   rerankerType: z.nativeEnum(RerankerTypes).optional(),
   scraperTimeout: z.number().int().nonnegative().optional(),
+  rerankerTimeout: outboundTimeoutMs,
   safeSearch: z.nativeEnum(SafeSearchTypes).default(SafeSearchTypes.MODERATE),
   firecrawlOptions: z
     .object({

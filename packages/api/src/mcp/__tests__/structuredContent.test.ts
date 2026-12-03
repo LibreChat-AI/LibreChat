@@ -199,7 +199,8 @@ describe('structuredContent fallback', () => {
       result,
       'vertexai' as t.Provider,
     );
-    expect(unrecognizedText).toContain('aW1hZ2U=');
+    expect(unrecognizedText).not.toContain('aW1hZ2U=');
+    expect(unrecognizedText).toBe('Image (image/png): 5 bytes of image data (omitted from text)');
     expect(unrecognizedArtifacts?.content).toEqual([]);
     expect(unrecognizedArtifacts?.imageAttachments).toHaveLength(1);
   });

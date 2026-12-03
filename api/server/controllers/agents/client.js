@@ -3653,6 +3653,8 @@ class AgentClient extends BaseClient {
       agentId: usage?.agentId,
       byAgentId: this.options.endpointTokenConfigByAgentId,
       fallback: this.options.endpointTokenConfig,
+      resolver: this.options.resolveEndpointTokenConfig,
+      usage,
     });
   }
 
@@ -6217,6 +6219,8 @@ class AgentClient extends BaseClient {
         balance: balanceConfig,
         transactions: transactionsConfig,
         messageId: this.responseMessageId,
+        endpointTokenConfig: options.endpointTokenConfig,
+        crossEndpoint: true,
       }).catch((err) => {
         logger.error(
           '[api/server/controllers/agents/client.js #titleConvo] Error recording collected usage',

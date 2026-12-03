@@ -232,6 +232,9 @@ projects:
 #     runOnStartup: true
 #     sources:
 #       - id: librechat-skills
+#         # Optional. GitHub API base URL for GitHub Enterprise instances.
+#         # Omit for github.com (default: https://api.github.com).
+#         # apiUrl: 'https://github.your-company.com/api/v3'
 #         owner: your-org
 #         repo: your-skills-repo
 #         ref: main
@@ -644,6 +647,7 @@ registration:
 #   tts:
 #     cacheMaxEntries: 50 # recordings retained per browser tab; 0 disables retention (32 MiB ceiling)
 #     maxInputChars: 20000 # longest text one request may synthesize (each 1,000 chars is a provider call)
+#     prefetchChunks: 1 # chunk requests kept in flight during chunked read aloud (1 to 32; 1 keeps synthesis serial, raise e.g. to 4 to prefetch ahead)
 #     openai:
 #       url: ''
 #       apiKey: '${TTS_API_KEY}'
@@ -658,12 +662,16 @@ registration:
 #       url: ''
 #       apiKey: '${STT_API_KEY}'
 #       model: ''  # e.g. 'gpt-transcribe', 'gpt-4o-transcribe', 'whisper-1'
+#       language: 'en' # optional ISO-639-1 / locale fallback (e.g. 'pl', 'en-US') when client sends none (OpenAI only)
+#       extraParams: # optional primitive key-value pairs forwarded to OpenAI-compatible STT endpoints (OpenAI only)
+#         vad_filter: true
 #       # Optional transcription hints. `keywords` and `languages` are sent only to
 #       # gpt-transcribe / gpt-live-transcribe; older models receive `prompt` and the
-#       # user's language as the singular `language` field instead.
+#       # user's language as the singular `language` field instead. When set, these
+#       # take precedence over the same keys in `extraParams`.
 #       # prompt: 'Internal retail and software terminology may be used.'
 #       # keywords: ['LibreChat', 'OpenShift']
-#       # languages: ['de', 'en']  # narrowed to the user's speech language when one is set
+#       # languages: ['de', 'en']  # narrowed to the user's speech language, or to `language` above, when one is set
 #       # Optional live dictation over a Realtime transcription session (WebRTC). When set,
 #       # users can pick "Live" under Settings > Speech > Engine. The server opens each
 #       # session with a short-lived client secret, so the API key never reaches the browser.
@@ -864,6 +872,15 @@ actions:
 #     url: http://localhost:3001/sse
 #     # proxy: "${MCP_PROXY_URL}"  # optional outbound proxy (http/https/socks/socks5)
 #     timeout: 60000  # 1 minute timeout for this server, this is the default timeout for MCP servers.
+#     # (optional) Limit which tools this server exposes to the model to save context tokens or security.
+#     # `include` (allowlist) is applied first, then `exclude` removes matches from the result.
+#     # Each entry is an exact tool name or a regex pattern `{ regex: "..." }`. Omit to expose all.
+#     # toolFilter:
+#     #   include:
+#     #     - "search"
+#     #     - { regex: ".*Jira.*" }
+#     #   exclude:
+#     #     - "lookupJiraAccountId"
 #   coordinated-oauth:
 #     type: streamable-http
 #     url: https://mcp.example.com/mcp
@@ -1449,6 +1466,9 @@ endpoints:
   #     - name: 'gpt-3.5-turbo'
   #       vision: false
   # google:
+  #   # (optional) List the Gemini chat models your server GOOGLE_KEY can access,
+  #   # so new releases appear without a config change. GOOGLE_MODELS still wins.
+  #   fetch: true
   #   # (optional) Override USD rates per million tokens for your billing tier.
   #   # Set all three rates to 0 for the Gemini Developer API free tier.
   #   tokenConfig:
@@ -1615,11 +1635,8 @@ endpoints:
       baseURL: 'https://api.groq.com/openai/v1/'
       models:
         default:
-          - 'llama3-70b-8192'
-          - 'llama3-8b-8192'
-          - 'llama2-70b-4096'
-          - 'mixtral-8x7b-32768'
-          - 'gemma-7b-it'
+          - 'openai/gpt-oss-120b'
+          - 'openai/gpt-oss-20b'
           # (optional) A model entry can declare its own `vision`, which overrides
           # the endpoint's:
           # - name: 'your-vision-model'
@@ -1632,7 +1649,7 @@ endpoints:
       # model's entry, then the endpoint.
       vision: false
       titleConvo: true
-      titleModel: 'mixtral-8x7b-32768'
+      titleModel: 'openai/gpt-oss-20b'
       modelDisplayLabel: 'groq'
 
     # Mistral AI Example
@@ -1757,8 +1774,8 @@ endpoints:
 #       #   agent_ids: []
 #
 #     # Example 2: Nested under a custom endpoint (grouped with groq endpoint)
-#     - name: "llama3-70b-8192"
-#       label: "Llama 3 70B"
+#     - name: "gpt-oss-120b"
+#       label: "GPT-OSS 120B"
 #       description: "Fastest inference available - great for quick responses"
 #       group: "groq"  # String value matching your custom endpoint name from endpoints.custom
 #       # Text-only model: the spec's agent gets a short note in place of each image.
@@ -1766,7 +1783,7 @@ endpoints:
 #       vision: false
 #       preset:
 #         endpoint: "groq"
-#         model: "llama3-70b-8192"
+#         model: "openai/gpt-oss-120b"
 #
 #     # Example 3: Custom group with icon (creates a separate collapsible section)
 #     - name: "coding-assistant"
@@ -1797,7 +1814,7 @@ endpoints:
 #       groupIcon: "groq"  # Uses the built-in Groq icon
 #       preset:
 #         endpoint: "groq"
-#         model: "llama3-8b-8192"
+#         model: "openai/gpt-oss-20b"
 #
 #     # Example 5: Standalone (no group - appears at top level)
 #     - name: "general-assistant"
@@ -1840,6 +1857,17 @@ endpoints:
 #     # Bound parallel storage deletes after a failed archive import (default: 8).
 #     # Set to 1 for serial cleanup on storage backends that require it.
 #     importCleanupConcurrency: 8
+#   # Bounds for server-side EMF/WMF-to-SVG conversion in PowerPoint previews.
+#   # Set maxEntries: 0 to disable metafile conversion.
+#   pptxMetafile:
+#     maxEntries: 64
+#     maxEntryBytes: 524288
+#     maxTotalBytes: 8388608
+#     maxRecords: 10000
+#     maxCanvasDimension: 2048
+#     maxSvgBytes: 262144
+#     maxTotalSvgBytes: 393216
+#     maxConvertMs: 1000
 #   # Store best-effort text for inferred tool-routed message attachments. On each turn,
 #   # deliver it only if no available tool can read the type. Off by default; also configurable
 #   # under endpoints.default or a provider/custom endpoint name. Explicit destinations stand.
@@ -1896,6 +1924,8 @@ endpoints:
 #   jinaApiUrl: '${JINA_API_URL}'  # Custom Jina API URL (optional, defaults to https://api.jina.ai/v1/rerank)
 #   # Other rerankers
 #   cohereApiKey: '${COHERE_API_KEY}'
+#   # Rerank request timeout in milliseconds, applied per page (default: 10000)
+#   rerankerTimeout: 10000
 #   # Search providers
 #   serperApiKey: '${SERPER_API_KEY}'
 #   searxngInstanceUrl: '${SEARXNG_INSTANCE_URL}'

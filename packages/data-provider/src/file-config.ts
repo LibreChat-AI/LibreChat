@@ -32,6 +32,8 @@ export const excelFileTypes = [
   'application/xls',
   'application/x-xls',
   'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  'application/vnd.ms-excel.sheet.macroEnabled.12',
+  'application/vnd.ms-excel.sheet.binary.macroenabled.12', // .xlsb - Excel Binary Workbook
 ];
 
 export const fullMimeTypesList = [
@@ -319,7 +321,7 @@ export const isAnthropicDocumentType = (mimeType?: string): boolean =>
   mimeType === 'application/pdf' || isAnthropicTextDocumentType(mimeType);
 
 export const excelMimeTypes =
-  /^application\/(vnd\.ms-excel|msexcel|x-msexcel|x-ms-excel|x-excel|x-dos_ms_excel|xls|x-xls|vnd\.openxmlformats-officedocument\.spreadsheetml\.sheet)$/;
+  /^application\/(vnd\.ms-excel|msexcel|x-msexcel|x-ms-excel|x-excel|x-dos_ms_excel|xls|x-xls|vnd\.openxmlformats-officedocument\.spreadsheetml\.sheet|vnd\.ms-excel\.sheet\.macro[Ee]nabled\.12|vnd\.ms-excel\.sheet\.binary\.macro[Ee]nabled\.12)$/;
 
 export const textMimeTypes =
   /^(text\/(x-c|x-csharp|tab-separated-values|x-c\+\+|x-h|x-java|html|markdown|x-php|x-python|x-script\.python|x-ruby|x-tex|plain|css|vtt|javascript|csv|xml|calendar))$/;
@@ -401,6 +403,8 @@ export const codeTypeMapping: { [key: string]: string } = {
   tsv: 'text/tab-separated-values', // .tsv - Tab-separated values
   parquet: 'application/x-parquet', // .parquet - Apache Parquet columnar storage
   json: 'application/json', // .json - JSON file
+  jsonl: 'text/plain', // .jsonl - JSON Lines
+  ndjson: 'text/plain', // .ndjson - Newline-delimited JSON
   xml: 'application/xml', // .xml - XML file
   html: 'text/html', // .html - HTML file
   htm: 'text/html', // .htm - HTML file
@@ -510,6 +514,8 @@ export const codeTypeMapping: { [key: string]: string } = {
   docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', // .docx - Word
   xls: 'application/vnd.ms-excel', // .xls - Excel (legacy)
   xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', // .xlsx - Excel
+  xlsm: 'application/vnd.ms-excel.sheet.macroEnabled.12', // .xlsm - Excel macro-enabled
+  xlsb: 'application/vnd.ms-excel.sheet.binary.macroenabled.12', // .xlsb - Excel Binary Workbook
   ppt: 'application/vnd.ms-powerpoint', // .ppt - PowerPoint (legacy)
   pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation', // .pptx - PowerPoint
   potx: 'application/vnd.openxmlformats-officedocument.presentationml.template', // .potx - PowerPoint template
@@ -546,6 +552,18 @@ export const mimeTypeAliases: Readonly<Record<string, string>> = {
   'text/prs.fallenstein.rst': 'text/plain',
   /** freedesktop shared-mime-info MIME type for .reg */
   'text/x-ms-regedit': 'text/plain',
+  /** JSON Lines / NDJSON types reported by some OS registries and HTTP clients */
+  'application/jsonl': 'text/plain',
+  'application/jsonlines': 'text/plain',
+  'application/x-jsonlines': 'text/plain',
+  'application/ndjson': 'text/plain',
+  'application/x-ndjson': 'text/plain',
+  /** freedesktop shared-mime-info (Chrome and Firefox on Linux) and `file-type` */
+  'application/vnd.ms-excel.sheet.macroenabled.12':
+    'application/vnd.ms-excel.sheet.macroEnabled.12',
+  /** IANA and Windows Excel casing variant for .xlsb (looked up by lowercased base type) */
+  'application/vnd.ms-excel.sheet.binary.macroenabled.12':
+    'application/vnd.ms-excel.sheet.binary.macroenabled.12',
 };
 
 const extensionlessCodeNames = new Set(['dockerfile', 'makefile']);
@@ -610,6 +628,18 @@ const assistantsFileConfig = {
   disabled: false,
 };
 
+/** Default limits for server-side PPTX EMF/WMF metafile SVG conversion. */
+export const DEFAULT_PPTX_METAFILE_LIMITS = {
+  maxEntries: 64,
+  maxEntryBytes: 512 * 1024,
+  maxTotalBytes: 8 * megabyte,
+  maxRecords: 10_000,
+  maxCanvasDimension: 2048,
+  maxSvgBytes: 256 * 1024,
+  maxTotalSvgBytes: 384 * 1024,
+  maxConvertMs: 1000,
+} as const;
+
 export const fileConfig = {
   retainedFileCleanup: false,
   deletionRetryLimit: 5,
@@ -637,6 +667,9 @@ export const fileConfig = {
     fileSizeLimit: defaultSkillImportSizeLimit,
     importCleanupConcurrency: DEFAULT_SKILL_IMPORT_CLEANUP_CONCURRENCY,
     deletionCleanupConcurrency: DEFAULT_SKILL_DELETION_CLEANUP_CONCURRENCY,
+  },
+  pptxMetafile: {
+    ...DEFAULT_PPTX_METAFILE_LIMITS,
   },
   serverFileSizeLimit: defaultSizeLimit,
   avatarSizeLimit: mbToBytes(2),
@@ -706,6 +739,19 @@ const skillFileConfigSchema = z.object({
   deletionCleanupConcurrency: z.number().int().positive().optional(),
 });
 
+export const pptxMetafileConfigSchema = z.object({
+  maxEntries: z.number().int().min(0).optional(),
+  maxEntryBytes: z.number().int().positive().optional(),
+  maxTotalBytes: z.number().int().positive().optional(),
+  maxRecords: z.number().int().positive().optional(),
+  maxCanvasDimension: z.number().int().positive().optional(),
+  maxSvgBytes: z.number().int().positive().optional(),
+  maxTotalSvgBytes: z.number().int().positive().optional(),
+  maxConvertMs: z.number().int().positive().optional(),
+});
+
+export type TPptxMetafileConfig = z.infer<typeof pptxMetafileConfigSchema>;
+
 export const fileConfigSchema = z.object({
   /** Enable only after every replica and rollback target reads retained file destinations. */
   retainedFileCleanup: z.boolean().optional(),
@@ -716,6 +762,7 @@ export const fileConfigSchema = z.object({
   vectorDeletionConcurrency: z.number().int().min(1).max(16).optional(),
   endpoints: z.record(z.string(), endpointFileConfigSchema).optional(),
   skills: skillFileConfigSchema.optional(),
+  pptxMetafile: pptxMetafileConfigSchema.optional(),
   serverFileSizeLimit: z.number().min(0).optional(),
   avatarSizeLimit: z.number().min(0).optional(),
   fileTokenLimit: z.number().min(0).optional(),
@@ -916,6 +963,8 @@ const documentMimeExtensions: ReadonlyArray<readonly [string, readonly string[]]
   ['application/xls', ['.xls']],
   ['application/x-xls', ['.xls']],
   ['application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', ['.xlsx']],
+  ['application/vnd.ms-excel.sheet.macroEnabled.12', ['.xlsm']],
+  ['application/vnd.ms-excel.sheet.binary.macroenabled.12', ['.xlsb']],
   ['application/vnd.ms-powerpoint', ['.ppt']],
   ['application/vnd.openxmlformats-officedocument.presentationml.presentation', ['.pptx']],
   ['application/vnd.openxmlformats-officedocument.presentationml.template', ['.potx']],
@@ -946,7 +995,7 @@ const documentMimeExtensions: ReadonlyArray<readonly [string, readonly string[]]
 export function getDocumentFileExtension(mimeType?: string): string | undefined {
   const normalized = mimeType?.split(';', 1)[0].trim().toLowerCase();
   const canonical = normalized === 'text/comma-separated-values' ? 'text/csv' : normalized;
-  return documentMimeExtensions.find(([type]) => type === canonical)?.[1][0];
+  return documentMimeExtensions.find(([type]) => type.toLowerCase() === canonical)?.[1][0];
 }
 
 const documentMimeSet = new Set(documentMimeExtensions.map(([mimeType]) => mimeType));
@@ -1314,6 +1363,9 @@ function buildMergedFileConfig(dynamic: DynamicFileConfig | undefined): FileConf
     skills: {
       ...fileConfig.skills,
     },
+    pptxMetafile: {
+      ...fileConfig.pptxMetafile,
+    },
     ocr: {
       ...fileConfig.ocr,
       supportedMimeTypes: fileConfig.ocr?.supportedMimeTypes || [],
@@ -1396,6 +1448,13 @@ function buildMergedFileConfig(dynamic: DynamicFileConfig | undefined): FileConf
     mergedConfig.skills = {
       ...mergedConfig.skills,
       fileSizeLimit: mbToBytes(dynamic.skills.fileSizeLimit),
+    };
+  }
+
+  if (dynamic.pptxMetafile !== undefined) {
+    mergedConfig.pptxMetafile = {
+      ...mergedConfig.pptxMetafile,
+      ...dynamic.pptxMetafile,
     };
   }
 

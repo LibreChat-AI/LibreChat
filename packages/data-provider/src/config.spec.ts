@@ -32,6 +32,8 @@ import {
   MAX_MCP_APP_PERSISTED_BYTES,
   resolveMCPAppRateLimits,
   resolveMCPAppsPolicy,
+  DEFAULT_MODEL_FETCH_TIMEOUT_MS,
+  MAX_MODEL_FETCH_TIMEOUT_MS,
   endpointSchema,
   azureEndpointSchema,
   isTwoFactorPolicyProvider,
@@ -293,6 +295,37 @@ describe('tenant-scoped custom endpoints', () => {
         endpoints: { custom: [{ ...endpoint, tenantId }] },
       }).success,
     ).toBe(false);
+  });
+
+  describe('custom endpoint model fetch timeout', () => {
+    it.each([1, DEFAULT_MODEL_FETCH_TIMEOUT_MS, 15_000, MAX_MODEL_FETCH_TIMEOUT_MS])(
+      'accepts valid models.fetchTimeoutMs value %j',
+      (fetchTimeoutMs) => {
+        const custom = {
+          ...endpoint,
+          models: { default: ['test-model'], fetch: true, fetchTimeoutMs },
+        };
+        expect(endpointSchema.parse(custom).models.fetchTimeoutMs).toBe(fetchTimeoutMs);
+        expect(
+          configSchema.parse({ version: '1.2.1', endpoints: { custom: [custom] } }).endpoints
+            ?.custom?.[0].models?.fetchTimeoutMs,
+        ).toBe(fetchTimeoutMs);
+      },
+    );
+
+    it.each([-1, 0, 1.5, MAX_MODEL_FETCH_TIMEOUT_MS + 1, Infinity, '15000'])(
+      'rejects invalid models.fetchTimeoutMs value %j',
+      (fetchTimeoutMs) => {
+        const custom = {
+          ...endpoint,
+          models: { default: ['test-model'], fetch: true, fetchTimeoutMs },
+        };
+        expect(endpointSchema.safeParse(custom).success).toBe(false);
+        expect(
+          configSchema.safeParse({ version: '1.2.1', endpoints: { custom: [custom] } }).success,
+        ).toBe(false);
+      },
+    );
   });
 });
 
@@ -2036,6 +2069,19 @@ describe('speech.tts.cacheMaxEntries', () => {
   });
 });
 
+describe('speech.tts.prefetchChunks', () => {
+  it.each([1, 4, 32])('preserves a prefetch concurrency of %i', (prefetchChunks) => {
+    const config = configSchema.parse({ version: '1.0', speech: { tts: { prefetchChunks } } });
+    expect(config.speech?.tts?.prefetchChunks).toBe(prefetchChunks);
+  });
+
+  it.each([0, -1, 1.5, 33])('rejects an invalid prefetch concurrency of %s', (prefetchChunks) => {
+    expect(
+      configSchema.safeParse({ version: '1.0', speech: { tts: { prefetchChunks } } }).success,
+    ).toBe(false);
+  });
+});
+
 describe('speechTab schema', () => {
   it.each(['browser', 'external', 'realtime', 'openai', 'azureOpenAI'])(
     'accepts the speech-to-text engine "%s"',
@@ -2756,6 +2802,18 @@ describe('allowedAddressesSchema', () => {
 });
 
 describe('webSearchSchema', () => {
+  it('accepts a reranker timeout within the Node timer range and rejects invalid values', () => {
+    expect(webSearchSchema.parse({ rerankerTimeout: 30000 }).rerankerTimeout).toBe(30000);
+    expect(webSearchSchema.parse({ rerankerTimeout: 2_147_483_647 }).rerankerTimeout).toBe(
+      2_147_483_647,
+    );
+    expect(webSearchSchema.parse({}).rerankerTimeout).toBeUndefined();
+    expect(() => webSearchSchema.parse({ rerankerTimeout: 0 })).toThrow();
+    expect(() => webSearchSchema.parse({ rerankerTimeout: -1 })).toThrow();
+    expect(() => webSearchSchema.parse({ rerankerTimeout: 1.5 })).toThrow();
+    expect(() => webSearchSchema.parse({ rerankerTimeout: 2_147_483_648 })).toThrow();
+  });
+
   it('accepts Tavily string modes for answer and raw content options', () => {
     const result = webSearchSchema.parse({
       tavilySearchOptions: {
@@ -4169,6 +4227,141 @@ describe('two-factor credential lifetimes', () => {
       expect(configSchema.safeParse({ version: '1', twoFactor: { [key]: value } }).success).toBe(
         false,
       );
+    }
+  });
+});
+
+describe('custom endpoint freeOfCharge schema', () => {
+  const baseEndpoint = {
+    name: 'LocalOllama',
+    apiKey: 'ollama',
+    baseURL: 'http://localhost:11434/v1',
+    models: { default: ['llama3'] },
+  };
+
+  it('accepts freeOfCharge when true, false, or omitted', () => {
+    expect(endpointSchema.parse({ ...baseEndpoint, freeOfCharge: true }).freeOfCharge).toBe(true);
+    expect(endpointSchema.parse({ ...baseEndpoint, freeOfCharge: false }).freeOfCharge).toBe(false);
+    expect(endpointSchema.parse(baseEndpoint).freeOfCharge).toBeUndefined();
+  });
+
+  it('rejects non-boolean freeOfCharge values', () => {
+    for (const invalid of ['true', 1, null]) {
+      expect(endpointSchema.safeParse({ ...baseEndpoint, freeOfCharge: invalid }).success).toBe(
+        false,
+      );
+    }
+  });
+});
+
+describe('speech.stt.openai language and extraParams schema', () => {
+  const baseOpenAI = {
+    apiKey: 'sk-test',
+    model: 'whisper-1',
+  };
+
+  const parseOpenAI = (overrides: Record<string, unknown> = {}) =>
+    configSchema.safeParse({
+      version: '1.0',
+      speech: {
+        stt: {
+          openai: { ...baseOpenAI, ...overrides },
+        },
+      },
+    });
+
+  it('works without optional language and extraParams fields', () => {
+    const result = parseOpenAI();
+    expect(result.success).toBe(true);
+    if (result.success) {
+      expect(result.data.speech?.stt?.openai?.language).toBeUndefined();
+      expect(result.data.speech?.stt?.openai?.extraParams).toBeUndefined();
+    }
+  });
+
+  it.each(['pl', 'en', 'en-us', 'en-US', 'EN-US', 'pt-br', 'zh-CN'])(
+    'accepts valid language code %p',
+    (language) => {
+      const result = parseOpenAI({ language });
+      expect(result.success).toBe(true);
+      if (result.success) {
+        expect(result.data.speech?.stt?.openai?.language).toBe(language);
+      }
+    },
+  );
+
+  it.each(['', ' ', 'Polish', 'xyz123', 'e', 'en_US', 'en-USA', 'en-US-x', '12'])(
+    'rejects invalid language code %p',
+    (language) => {
+      expect(parseOpenAI({ language }).success).toBe(false);
+    },
+  );
+
+  it('accepts primitive string, finite number, and boolean extraParams including falsy values', () => {
+    const extraParams = {
+      vad_filter: true,
+      word_timestamps: false,
+      beam_size: 5,
+      temperature: 0,
+      prompt: '',
+      hotwords: 'LibreChat',
+    };
+    const result = parseOpenAI({ extraParams });
+    expect(result.success).toBe(true);
+    if (result.success) {
+      expect(result.data.speech?.stt?.openai?.extraParams).toEqual(extraParams);
+    }
+  });
+
+  it.each([
+    { desc: 'null value', extraParams: { bad: null } },
+    { desc: 'nested object', extraParams: { nested: { a: 1 } } },
+    { desc: 'array value', extraParams: { list: ['a'] } },
+    { desc: 'Infinity value', extraParams: { temp: Number.POSITIVE_INFINITY } },
+    { desc: 'NaN value', extraParams: { temp: Number.NaN } },
+    { desc: 'empty key', extraParams: { '': 'value' } },
+  ])('rejects extraParams with $desc', ({ extraParams }) => {
+    expect(parseOpenAI({ extraParams }).success).toBe(false);
+  });
+
+  it.each(['file', 'model', 'language', 'stream', 'response_format', 'constructor', 'prototype'])(
+    'rejects reserved extraParams key %p',
+    (key) => {
+      expect(parseOpenAI({ extraParams: { [key]: 'bad', vad_filter: true } }).success).toBe(false);
+    },
+  );
+
+  it('strips __proto__ as an own key in extraParams without polluting Object.prototype', () => {
+    const extraParams = JSON.parse('{"__proto__":"bad","vad_filter":true}');
+    const result = parseOpenAI({ extraParams });
+    expect(result.success).toBe(true);
+    if (result.success) {
+      const parsed = result.data.speech?.stt?.openai?.extraParams;
+      expect(parsed).toEqual({ vad_filter: true });
+      expect(Object.prototype.hasOwnProperty.call(parsed, '__proto__')).toBe(false);
+    }
+  });
+
+  it('does not include language or extraParams on azureOpenAI schema', () => {
+    const result = configSchema.safeParse({
+      version: '1.0',
+      speech: {
+        stt: {
+          azureOpenAI: {
+            instanceName: 'inst',
+            apiKey: 'sk-test',
+            deploymentName: 'dep',
+            apiVersion: '2024-02-01',
+            language: 'pl',
+            extraParams: { vad_filter: true },
+          },
+        },
+      },
+    });
+    expect(result.success).toBe(true);
+    if (result.success) {
+      expect(result.data.speech?.stt?.azureOpenAI).not.toHaveProperty('language');
+      expect(result.data.speech?.stt?.azureOpenAI).not.toHaveProperty('extraParams');
     }
   });
 });

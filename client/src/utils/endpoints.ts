@@ -594,6 +594,41 @@ export function resolvePresetSpec(
   return (modelSpec.preset[target] || null) === (preset[target] || null) ? modelSpec.name : null;
 }
 
+/**
+ * The preset a user pinned as default, ready to start a new chat from, or `undefined` when
+ * the configured specs decide instead. Only a saved preset counts: the default spec that
+ * `useAppStartup` keeps in the same atom has no `presetId`. While specs are enforced,
+ * prioritized or the model menu is hidden, the pin must carry a spec that is still offered,
+ * so a new chat still always starts on a spec.
+ *
+ * When `agentsMap` is supplied (from a settled agent lookup or complete VIEW catalog), a
+ * saved-agent pin missing from it is confirmed unavailable and rejected. Passing `undefined`
+ * preserves the distinction between an unavailable agent and an unloaded catalog.
+ */
+export function getPinnedNewChatPreset(
+  pinned: t.TPreset | null | undefined,
+  startupConfig?: t.TStartupConfig,
+  agentsMap?: t.TAgentsMap,
+): t.TPreset | undefined {
+  if (!pinned?.presetId) {
+    return;
+  }
+  if (agentsMap != null && isStoredAgentPick(pinned) && agentsMap[pinned.agent_id] == null) {
+    return;
+  }
+  const modelSpecs = startupConfig?.modelSpecs;
+  const spec = resolvePresetSpec(pinned, modelSpecs?.list);
+  const requiresSpec =
+    (modelSpecs?.list?.length ?? 0) > 0 &&
+    (modelSpecs?.enforce === true ||
+      modelSpecs?.prioritize === true ||
+      (startupConfig?.interface?.modelSelect ?? true) !== true);
+  if (requiresSpec && spec == null) {
+    return;
+  }
+  return { ...pinned, spec };
+}
+
 /** Fields set by a model spec that should be cleared when switching to a non-spec conversation. */
 export const specDisplayFieldReset = {
   spec: null as string | null,

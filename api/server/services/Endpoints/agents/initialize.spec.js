@@ -109,6 +109,7 @@ jest.mock('./linkedInstructions', () => ({
 
 jest.mock('~/cache', () => ({
   logViolation: jest.fn(),
+  getLogStores: jest.fn(),
 }));
 
 const { createInitializeClient, initializeClient } = require('./initialize');

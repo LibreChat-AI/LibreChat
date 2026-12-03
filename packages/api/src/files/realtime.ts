@@ -16,6 +16,7 @@ import { applySSRFSafeAgentIfDirect } from '~/auth/agent';
 import { applyAxiosProxyConfig } from '~/utils/proxy';
 import { resolveConfigSecret } from '~/admin/secrets';
 import { getSafeErrorMetadata } from '~/utils';
+import { resolveSTTLanguage } from './stt';
 
 const DEFAULT_REALTIME_URL = 'https://api.openai.com/v1';
 /** Browser offers are a few KB; the cap only bounds what is forwarded upstream. */
@@ -87,6 +88,8 @@ export function isRealtimeTranscriptionAvailable(stt?: STTConfig | null): boolea
  * A transcription-only session. Turn detection is off so a turn ends only when the
  * browser commits the audio buffer: `gpt-live-transcribe` has no server VAD, and for
  * older models it keeps a pause from splitting one dictation into several items.
+ * The server `language` fallback applies when the browser sends none, as it does for
+ * recorded transcription.
  */
 export function buildRealtimeTranscriptionSession(
   target: Pick<RealtimeTranscriptionTarget, 'openai' | 'model' | 'delay'>,
@@ -94,7 +97,11 @@ export function buildRealtimeTranscriptionSession(
 ): RealtimeTranscriptionSession {
   const transcription: RealtimeTranscriptionSession['audio']['input']['transcription'] = {
     model: target.model,
-    ...getTranscriptionHints(target.openai, target.model, language),
+    ...getTranscriptionHints(
+      target.openai,
+      target.model,
+      resolveSTTLanguage(language, target.openai.language),
+    ),
   };
   if (target.delay && usesTranscriptionHints(target.model)) {
     transcription.delay = target.delay;

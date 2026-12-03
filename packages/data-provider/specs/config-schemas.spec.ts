@@ -1,3 +1,4 @@
+import yaml from 'js-yaml';
 import { join } from 'node:path';
 import { readFileSync } from 'node:fs';
 import {
@@ -1694,6 +1695,85 @@ describe('configSchema skillSync', () => {
       expect(result.success).toBe(false);
     }
   });
+
+  it('accepts and normalizes an optional apiUrl on a GitHub skill sync source', () => {
+    const cases: Array<[string, string]> = [
+      ['https://github.example.com/api/v3', 'https://github.example.com/api/v3'],
+      ['  https://github.example.com/api/v3/  ', 'https://github.example.com/api/v3'],
+      ['https://github.example.com/api/v3///', 'https://github.example.com/api/v3'],
+      ['https://api.github.com/', 'https://api.github.com'],
+      ['https://api.acme.ghe.com', 'https://api.acme.ghe.com'],
+      ['https://github.example.com:8443/api/v3/', 'https://github.example.com:8443/api/v3'],
+    ];
+
+    for (const [input, expected] of cases) {
+      const result = configSchema.safeParse({
+        version: '1.3.11',
+        skillSync: {
+          github: {
+            enabled: true,
+            sources: [
+              {
+                id: 'librechat-skills',
+                owner: 'LibreChat',
+                repo: 'skills',
+                paths: ['skills'],
+                credentialKey: 'github-skills-prod',
+                apiUrl: input,
+              },
+            ],
+          },
+        },
+      });
+      expect(result.success).toBe(true);
+      expect(result.data?.skillSync?.github?.sources[0]?.apiUrl).toBe(expected);
+    }
+  });
+
+  it('rejects invalid or unsafe apiUrl values on a GitHub skill sync source', () => {
+    const invalidUrls = [
+      '',
+      '   ',
+      'not-a-url',
+      'https://',
+      'https:github.example.com/api/v3',
+      'http://github.example.com/api/v3',
+      'ftp://github.example.com/api/v3',
+      'file:///etc/passwd',
+      'javascript:alert(1)',
+      'https://user:pass@github.example.com/api/v3',
+      'https://user@github.example.com/api/v3',
+      'https://@github.example.com/api/v3',
+      'https://github.example.com/api/v3?foo=bar',
+      'https://github.example.com/api/v3?',
+      'https://github.example.com/api/v3#frag',
+      'https://github.example.com/api/v3#',
+      'https://github.example.com/api\\v3',
+      'https://github.example.com/api/\nv3',
+    ];
+
+    for (const apiUrl of invalidUrls) {
+      const result = configSchema.safeParse({
+        version: '1.3.11',
+        skillSync: {
+          github: {
+            enabled: true,
+            sources: [
+              {
+                id: 'librechat-skills',
+                owner: 'LibreChat',
+                repo: 'skills',
+                paths: ['skills'],
+                credentialKey: 'github-skills-prod',
+                apiUrl,
+              },
+            ],
+          },
+        },
+      });
+      expect(result.success).toBe(false);
+    }
+  });
 });
 
 describe('codeHighlightThrottleMs', () => {
@@ -2453,5 +2533,63 @@ describe('outboundTimeoutsSchema', () => {
 
   it.each([0, -1, 1.5, 2_147_483_648])('rejects %s, which no timer could honor', (value) => {
     expect(outboundTimeoutsSchema.safeParse({ actionsMs: value }).success).toBe(false);
+  });
+});
+
+describe('librechat.example.yaml Groq configuration', () => {
+  it('uses active Groq models that validate against configSchema', () => {
+    const raw = readFileSync(join(__dirname, '../../../librechat.example.yaml'), 'utf8');
+    const parsed = configSchema.safeParse(yaml.load(raw));
+
+    expect(parsed.success).toBe(true);
+    if (!parsed.success) {
+      return;
+    }
+
+    const groq = parsed.data.endpoints?.custom?.find((entry) => entry.name === 'groq');
+    expect(groq).toBeDefined();
+
+    const defaults = (groq?.models.default ?? []).map((entry) =>
+      typeof entry === 'string' ? entry : entry.name,
+    );
+    const retiredGroqModels = [
+      'llama3-70b-8192',
+      'llama3-8b-8192',
+      'llama2-70b-4096',
+      'mixtral-8x7b-32768',
+      'gemma-7b-it',
+      'llama-3.3-70b-versatile',
+      'llama-3.1-8b-instant',
+    ];
+
+    expect(defaults.length).toBeGreaterThan(0);
+    for (const retired of retiredGroqModels) {
+      expect(defaults).not.toContain(retired);
+      expect(groq?.titleModel).not.toBe(retired);
+    }
+    expect(defaults).toContain(groq?.titleModel);
+
+    const specsStart = raw.indexOf('# modelSpecs:\n');
+    expect(specsStart).toBeGreaterThan(-1);
+    const specsBlock = raw
+      .slice(specsStart)
+      .split(/\r?\n\r?\n/)[0]
+      .replace(/^# ?/gm, '');
+    const specsDoc = yaml.load(specsBlock);
+    const parsedSpecs = specsConfigSchema.safeParse(
+      specsDoc && typeof specsDoc === 'object' && 'modelSpecs' in specsDoc
+        ? specsDoc.modelSpecs
+        : undefined,
+    );
+    expect(parsedSpecs.success).toBe(true);
+    if (!parsedSpecs.success) {
+      return;
+    }
+
+    const groqSpecs = parsedSpecs.data.list.filter((spec) => spec.preset.endpoint === 'groq');
+    expect(groqSpecs.length).toBeGreaterThan(0);
+    for (const spec of groqSpecs) {
+      expect(defaults).toContain(spec.preset.model);
+    }
   });
 });

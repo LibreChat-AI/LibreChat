@@ -125,6 +125,28 @@ describe('buildRealtimeTranscriptionSession', () => {
     });
     expect(turn_detection).toBeNull();
   });
+
+  it('falls back to the configured language when the browser sends none', () => {
+    const target = getRealtimeTranscriptionTarget(liveConfig({ language: 'pl-PL' }))!;
+    const languages = (language?: string | null) =>
+      buildRealtimeTranscriptionSession(target, language).audio.input.transcription.languages;
+
+    for (const language of [undefined, null, '', '   ']) {
+      expect(languages(language)).toEqual(['pl']);
+    }
+    expect(languages('en-US')).toEqual(['en']);
+  });
+
+  it('gives older realtime models the configured language as the singular field', () => {
+    const target = getRealtimeTranscriptionTarget(
+      liveConfig({ language: 'pl', realtime: { model: 'gpt-4o-mini-transcribe' } }),
+    )!;
+
+    const { transcription } = buildRealtimeTranscriptionSession(target).audio.input;
+
+    expect(transcription.language).toBe('pl');
+    expect(transcription.languages).toBeUndefined();
+  });
 });
 
 describe('openRealtimeTranscription', () => {

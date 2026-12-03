@@ -75,6 +75,10 @@ describe('validateFiles', () => {
     ['settings.reg', 'application/octet-stream'],
     ['settings.reg', 'text/x-ms-regedit'],
     ['script.ps1', 'application/octet-stream'],
+    ['records.jsonl', ''],
+    ['records.ndjson', ''],
+    ['records.jsonl', 'application/jsonl'],
+    ['records.ndjson', 'application/x-ndjson'],
   ])(
     'accepts %s with browser MIME type "%s" and normalizes it to text/plain',
     (name, browserType) => {
@@ -99,6 +103,22 @@ describe('validateFiles', () => {
       supportedMimeTypes: [/^image\/(jpeg|png)$/],
     });
     const fileList = [makeFile('script.ahk', '', 128)];
+    const result = validateFiles({
+      files,
+      fileList,
+      setError,
+      endpointFileConfig,
+      fileConfig: defaultFileConfig,
+    });
+    expect(result).toBe(false);
+    expect(setError).toHaveBeenCalledWith('Unsupported file type: text/plain');
+  });
+
+  it('rejects JSON Lines uploads when a restricted endpoint allowlist excludes text/plain', () => {
+    endpointFileConfig = makeEndpointConfig({
+      supportedMimeTypes: [/^image\/(jpeg|png)$/],
+    });
+    const fileList = [makeFile('records.jsonl', '', 128)];
     const result = validateFiles({
       files,
       fileList,

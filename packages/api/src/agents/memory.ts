@@ -13,6 +13,7 @@ import {
   AgentCapabilities,
   hasActivePiiPatterns,
   stripAgentIdSuffix,
+  omitsSamplingParameters,
 } from 'librechat-data-provider';
 import type {
   OpenAIClientOptions,
@@ -66,6 +67,42 @@ export interface MemoryConfig {
   instructions?: string;
   llmConfig?: Partial<LLMConfig>;
   tokenLimit?: number;
+}
+
+const SAMPLING_PARAM_KEYS = ['temperature', 'topP', 'topK', 'top_p', 'top_k'] as const;
+
+function stripSamplingParams(
+  config: Record<string, unknown>,
+  nestedKey?: 'additionalModelRequestFields' | 'invocationKwargs',
+): void {
+  for (const key of SAMPLING_PARAM_KEYS) {
+    delete config[key];
+  }
+
+  if (nestedKey == null) {
+    return;
+  }
+
+  const nested = config[nestedKey];
+  if (nested == null || typeof nested !== 'object' || Array.isArray(nested)) {
+    return;
+  }
+
+  const record = nested as Record<string, unknown>;
+  if (!SAMPLING_PARAM_KEYS.some((key) => key in record)) {
+    return;
+  }
+
+  const cleaned = { ...record };
+  for (const key of SAMPLING_PARAM_KEYS) {
+    delete cleaned[key];
+  }
+
+  if (Object.keys(cleaned).length > 0) {
+    config[nestedKey] = cleaned;
+  } else {
+    delete config[nestedKey];
+  }
 }
 
 function normalizeMemoryLLMConfig(llmConfig?: Partial<LLMConfig>): SanitizedMemoryLLMConfig {
@@ -995,14 +1032,28 @@ ${memory ?? 'No existing memories'}`;
 
     const anthropicConfig = finalLLMConfig as {
       thinking?: { type?: string };
-      temperature?: number;
     };
     if (
       llmConfig?.provider === Providers.ANTHROPIC &&
-      anthropicConfig.thinking?.type === 'enabled' &&
-      anthropicConfig.temperature != null
+      (anthropicConfig.thinking?.type === 'enabled' ||
+        anthropicConfig.thinking?.type === 'adaptive')
     ) {
-      delete (finalLLMConfig as Record<string, unknown>).temperature;
+      stripSamplingParams(finalLLMConfig as Record<string, unknown>, 'invocationKwargs');
+    }
+
+    /** Claude models that reject sampling parameters answer 400 to the default temperature. */
+    const memoryModel = (finalLLMConfig as { model?: unknown }).model;
+    if (
+      (llmConfig?.provider === Providers.ANTHROPIC || llmConfig?.provider === Providers.BEDROCK) &&
+      typeof memoryModel === 'string' &&
+      omitsSamplingParameters(memoryModel)
+    ) {
+      stripSamplingParams(
+        finalLLMConfig as Record<string, unknown>,
+        llmConfig.provider === Providers.BEDROCK
+          ? 'additionalModelRequestFields'
+          : 'invocationKwargs',
+      );
     }
 
     /**

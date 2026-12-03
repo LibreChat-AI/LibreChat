@@ -10,6 +10,7 @@ import {
   getConfiguredMimeAccept,
   getDocumentFileExtension,
   bedrockDocumentMimeTypes,
+  codeInterpreterMimeTypes,
   isAnthropicDocumentType,
   isPermissiveMimeConfig,
   isExplicitMimeConfig,
@@ -245,12 +246,16 @@ describe('inferMimeType', () => {
     expect(inferMimeType('sheet.xlsx', '')).toBe(
       'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
     );
+    expect(inferMimeType('workbook.xlsb', '')).toBe(
+      'application/vnd.ms-excel.sheet.binary.macroenabled.12',
+    );
     expect(inferMimeType('deck.pptx', '')).toBe(
       'application/vnd.openxmlformats-officedocument.presentationml.presentation',
     );
     expect(inferMimeType('template.potx', '')).toBe(
       'application/vnd.openxmlformats-officedocument.presentationml.template',
     );
+    expect(inferMimeType('macros.xlsm', '')).toBe('application/vnd.ms-excel.sheet.macroEnabled.12');
   });
 
   it('produces Office types accepted by checkType after inference', () => {
@@ -258,6 +263,64 @@ describe('inferMimeType', () => {
     expect(baseFileConfig.checkType(inferMimeType('sheet.xlsx', ''))).toBe(true);
     expect(baseFileConfig.checkType(inferMimeType('legacy.doc', ''))).toBe(true);
     expect(baseFileConfig.checkType(inferMimeType('template.potx', ''))).toBe(true);
+    expect(baseFileConfig.checkType(inferMimeType('macros.xlsm', ''))).toBe(true);
+    expect(
+      baseFileConfig.checkType(
+        inferMimeType('macros.xlsm', 'application/vnd.ms-excel.sheet.macroEnabled.12'),
+      ),
+    ).toBe(true);
+    /* freedesktop shared-mime-info (Chrome and Firefox on Linux) lowercases the subtype */
+    expect(inferMimeType('macros.xlsm', 'application/vnd.ms-excel.sheet.macroenabled.12')).toBe(
+      'application/vnd.ms-excel.sheet.macroEnabled.12',
+    );
+    expect(
+      baseFileConfig.checkType(
+        inferMimeType('macros.xlsm', 'application/vnd.ms-excel.sheet.macroenabled.12'),
+      ),
+    ).toBe(true);
+    expect(baseFileConfig.checkType('application/vnd.ms-excel.sheet.macroenabled.12')).toBe(true);
+    expect(baseFileConfig.checkType(inferMimeType('workbook.xlsb', ''))).toBe(true);
+  });
+
+  it.each(['records.jsonl', 'records.ndjson', 'RECORDS.JSONL', 'RECORDS.NDJSON'])(
+    'accepts JSON Lines, which browsers report with an empty type: %s',
+    (fileName) => {
+      const inferred = inferMimeType(fileName, '');
+      expect(inferred).toBe('text/plain');
+      expect(baseFileConfig.checkType(inferred)).toBe(true);
+      expect(baseFileConfig.checkType(inferred, codeInterpreterMimeTypes)).toBe(true);
+      expect(baseFileConfig.checkType(inferred, retrievalMimeTypes)).toBe(true);
+    },
+  );
+
+  it.each([
+    ['records.jsonl', 'application/jsonl'],
+    ['records.jsonl', 'application/jsonlines'],
+    ['records.jsonl', 'application/x-jsonlines'],
+    ['records.ndjson', 'application/ndjson'],
+    ['records.ndjson', 'application/x-ndjson'],
+  ])('normalizes JSON Lines MIME alias %s (%s) to text/plain', (fileName, browserType) => {
+    const normalized = inferMimeType(fileName, browserType);
+    expect(normalized).toBe('text/plain');
+    expect(baseFileConfig.checkType(normalized)).toBe(true);
+    expect(baseFileConfig.checkType(normalized, codeInterpreterMimeTypes)).toBe(true);
+    expect(baseFileConfig.checkType(normalized, retrievalMimeTypes)).toBe(true);
+  });
+
+  it.each([
+    ['records.jsonl', 'text/plain'],
+    ['records.ndjson', 'application/json'],
+  ])('passes through already-accepted browser MIME type for %s (%s)', (fileName, browserType) => {
+    expect(inferMimeType(fileName, browserType)).toBe(browserType);
+  });
+
+  it('normalizes the mixed-case IANA/Windows XLSB MIME type to canonical lowercase', () => {
+    const normalized = inferMimeType(
+      'workbook.xlsb',
+      'application/vnd.ms-excel.sheet.binary.macroEnabled.12',
+    );
+    expect(normalized).toBe('application/vnd.ms-excel.sheet.binary.macroenabled.12');
+    expect(baseFileConfig.checkType(normalized)).toBe(true);
   });
 });
 
@@ -357,10 +420,14 @@ describe('documentParserMimeTypes', () => {
     'application/pdf',
     'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
     'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    'application/vnd.ms-excel.sheet.binary.macroenabled.12',
+    'application/vnd.ms-excel.sheet.binary.macroEnabled.12',
     'application/vnd.ms-excel',
     'application/msexcel',
     'application/x-msexcel',
     'application/x-ms-excel',
+    'application/vnd.ms-excel.sheet.macroEnabled.12',
+    'application/vnd.ms-excel.sheet.macroenabled.12',
     'application/vnd.oasis.opendocument.spreadsheet',
     'application/vnd.oasis.opendocument.text',
   ])('matches natively parseable type: %s', (mimeType) => {
@@ -1121,6 +1188,39 @@ describe('getEndpointFileConfig', () => {
       expect(merged.skills?.fileSizeLimit).toBe(50 * 1024 * 1024);
     });
 
+    it('defaults pptxMetafile conversion limits and preserves configured overrides', () => {
+      const defaults = mergeFileConfig(undefined).pptxMetafile;
+      expect(defaults).toEqual({
+        maxEntries: 64,
+        maxEntryBytes: 512 * 1024,
+        maxTotalBytes: 8 * 1024 * 1024,
+        maxRecords: 10_000,
+        maxCanvasDimension: 2048,
+        maxSvgBytes: 256 * 1024,
+        maxTotalSvgBytes: 384 * 1024,
+        maxConvertMs: 1000,
+      });
+
+      const parsed = fileConfigSchema.parse({
+        pptxMetafile: {
+          maxEntries: 0,
+          maxConvertMs: 2500,
+          maxRecords: 20_000,
+        },
+      });
+      const merged = mergeFileConfig(parsed);
+      expect(merged.pptxMetafile).toEqual({
+        ...defaults,
+        maxEntries: 0,
+        maxConvertMs: 2500,
+        maxRecords: 20_000,
+      });
+
+      expect(fileConfigSchema.safeParse({ pptxMetafile: { maxEntries: -1 } }).success).toBe(false);
+      expect(fileConfigSchema.safeParse({ pptxMetafile: { maxConvertMs: 0 } }).success).toBe(false);
+      expect(fileConfigSchema.safeParse({ pptxMetafile: { maxRecords: 1.5 } }).success).toBe(false);
+    });
+
     it('should preserve disabled: false in merged config', () => {
       const dynamicConfig = {
         endpoints: {
@@ -1713,6 +1813,20 @@ describe('getConfiguredMimeAccept', () => {
     expect(accept).toEqual(new Set(['.potx', templateMime]));
   });
 
+  it('translates an XLSB allowlist to the xlsb extension and MIME', () => {
+    const xlsbMime = 'application/vnd.ms-excel.sheet.binary.macroenabled.12';
+    const accept = toSet(
+      getConfiguredMimeAccept(
+        convertStringsToRegex([
+          '^application/vnd\\.ms-excel\\.sheet\\.binary\\.macroenabled\\.12$',
+        ]),
+        IMAGE_DOC,
+      ),
+    );
+
+    expect(accept).toEqual(new Set(['.xlsb', xlsbMime]));
+  });
+
   it('emits image/* for an image-only allowlist', () => {
     const accept = toSet(getConfiguredMimeAccept([/^image\/(jpeg|png)$/], IMAGE_DOC));
     expect(accept.has('image/*')).toBe(true);
@@ -1819,11 +1933,16 @@ describe('getConfiguredMimeAccept', () => {
 
   it('translates a finite Excel allowlist that includes legacy MIME aliases', () => {
     const config = convertStringsToRegex([
-      '^application/(vnd\\.ms-excel|msexcel|x-msexcel|x-ms-excel|x-excel|x-dos_ms_excel|xls|x-xls|vnd\\.openxmlformats-officedocument\\.spreadsheetml\\.sheet)$',
+      '^application/(vnd\\.ms-excel|msexcel|x-msexcel|x-ms-excel|x-excel|x-dos_ms_excel|xls|x-xls|vnd\\.openxmlformats-officedocument\\.spreadsheetml\\.sheet|vnd\\.ms-excel\\.sheet\\.macro[Ee]nabled\\.12)$',
     ]);
     const accept = toSet(getConfiguredMimeAccept(config, IMAGE_DOC));
     expect(accept.has('.xls')).toBe(true);
     expect(accept.has('.xlsx')).toBe(true);
+    expect(accept.has('.xlsm')).toBe(true);
+    expect(accept.has('application/vnd.ms-excel.sheet.macroEnabled.12')).toBe(true);
+    const bedrockAccept = toSet(getConfiguredMimeAccept(config, BEDROCK));
+    expect(bedrockAccept.has('.xlsx')).toBe(true);
+    expect(bedrockAccept.has('.xlsm')).toBe(false);
   });
 
   it('translates finite epub and parquet document allowlists', () => {
@@ -2275,6 +2394,11 @@ describe('getDocumentFileExtension', () => {
     ['application/xls', '.xls'],
     ['application/x-xls', '.xls'],
     ['application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', '.xlsx'],
+    ['application/vnd.ms-excel.sheet.macroEnabled.12', '.xlsm'],
+    ['application/vnd.ms-excel.sheet.macroenabled.12', '.xlsm'],
+    [' application/vnd.ms-excel.sheet.macroEnabled.12; charset=binary', '.xlsm'],
+    ['application/vnd.ms-excel.sheet.binary.macroenabled.12', '.xlsb'],
+    ['application/vnd.ms-excel.sheet.binary.macroEnabled.12', '.xlsb'],
     ['application/vnd.oasis.opendocument.spreadsheet', '.ods'],
     ['application/vnd.openxmlformats-officedocument.presentationml.presentation', '.pptx'],
     ['application/vnd.openxmlformats-officedocument.presentationml.template', '.potx'],
