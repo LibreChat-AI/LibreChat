@@ -1074,15 +1074,15 @@ export function createUserGroupMethods(
       user?.tenantId && user.tenantId !== SYSTEM_TENANT_ID ? user.tenantId : undefined;
     const effectiveTenantId = userTenantId ?? argTenantId;
 
-    if (scope.kind === 'scoped' || (scope.kind === 'unscoped' && effectiveTenantId == null)) {
+    if (scope.kind === 'scoped') {
       await Group.updateMany({ memberIds: { $in: memberIds } }, { $pullAll: { memberIds } });
     } else if (isObjectId && memberIds.length === 1 && memberIds[0] === userIdStr) {
       await Group.updateMany({ memberIds: userIdStr }, { $pullAll: { memberIds: [userIdStr] } });
     } else if (effectiveTenantId != null) {
       /**
-       * Outside a tenant-scoped ALS context (e.g. `runAsSystem`), `idOnTheSource` and `email`
-       * are only unique within a tenant, so pull all identifiers from the user's tenant and
-       * restrict cross-partition cleanup to the globally unique ObjectId string.
+       * Outside a tenant-scoped ALS context (e.g. `runAsSystem` or non-strict unscoped),
+       * `idOnTheSource` and `email` are only unique within a tenant, so pull all identifiers
+       * from the user's tenant and restrict cross-partition cleanup to the globally unique ObjectId string.
        */
       const writes: Array<Promise<unknown>> = [
         Group.updateMany(
@@ -1101,7 +1101,7 @@ export function createUserGroupMethods(
       await Promise.all(writes);
     } else {
       /**
-       * System-scoped deletion of a tenantless user: pull non-unique identifiers only from
+       * System or unscoped deletion of a tenantless user: pull non-unique identifiers only from
        * tenantless groups so tenant-stamped groups with colliding external IDs or emails stay intact.
        */
       const writes: Array<Promise<unknown>> = [

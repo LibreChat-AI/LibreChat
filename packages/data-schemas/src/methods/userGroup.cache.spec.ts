@@ -196,4 +196,38 @@ describe('group membership cache eviction outside the member tenant context', ()
     expect(updatedLegacy!.memberIds).toEqual(['keep-legacy']);
     expect(updatedTenant!.memberIds).toEqual([sharedExtId, sharedEmail, 'keep-tenant']);
   });
+
+  it('keeps tenant-stamped external and email members intact when deleting a tenantless user in an unscoped context', async () => {
+    const sharedExtId = 'unscoped-entra-oid';
+    const sharedEmail = 'unscoped@test.com';
+
+    const legacyUser = await User.create({
+      name: 'Unscoped Legacy User',
+      email: sharedEmail,
+      provider: 'openid',
+      idOnTheSource: sharedExtId,
+      role: SystemRoles.USER,
+    });
+    const userId = legacyUser._id.toString();
+
+    const legacyGroup = await Group.create({
+      name: 'Unscoped Legacy Team',
+      source: 'local',
+      memberIds: [sharedExtId, sharedEmail, userId, 'keep-legacy'],
+    });
+    const tenantGroup = await Group.create({
+      name: 'Unscoped Tenant Team',
+      source: 'local',
+      tenantId: TENANT,
+      memberIds: [sharedExtId, sharedEmail, userId, 'keep-tenant'],
+    });
+
+    const methods = createUserGroupMethods(mongoose);
+    await methods.removeUserFromAllGroups(userId);
+
+    const updatedLegacy = await Group.findById(legacyGroup._id).lean();
+    const updatedTenant = await Group.findById(tenantGroup._id).lean();
+    expect(updatedLegacy!.memberIds).toEqual(['keep-legacy']);
+    expect(updatedTenant!.memberIds).toEqual([sharedExtId, sharedEmail, 'keep-tenant']);
+  });
 });
