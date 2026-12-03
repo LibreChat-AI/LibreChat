@@ -124,6 +124,27 @@ describe('Document Parser', () => {
     });
   });
 
+  test.each([
+    'application/vnd.ms-excel.sheet.binary.macroenabled.12',
+    'application/vnd.ms-excel.sheet.binary.macroEnabled.12',
+  ])('parseDocument() parses text from xlsb (%s)', async (mimetype) => {
+    const file = {
+      originalname: 'sample.xlsb',
+      path: path.join(__dirname, 'sample.xlsb'),
+      mimetype,
+    } as Express.Multer.File;
+
+    const document = await parseDocument({ file });
+
+    expect(document).toEqual({
+      bytes: 66,
+      filename: 'sample.xlsb',
+      filepath: 'document_parser',
+      images: [],
+      text: 'Sheet One:\nData,on,first,sheet\nSecond Sheet:\nData,On\nSecond,Sheet\n',
+    });
+  });
+
   test('parseDocument() parses text from ods', async () => {
     const file = {
       originalname: 'sample.ods',
@@ -324,5 +345,15 @@ describe('Document Parser', () => {
     const { read, utils } = await import('xlsx');
     expect(typeof read).toBe('function');
     expect(typeof utils?.sheet_to_csv).toBe('function');
+  });
+
+  test('parseDocument() rejects a malformed xlsb with a clean message, not a raw SheetJS error', async () => {
+    const zip = new JSZip();
+    zip.file('mimetype', 'application/vnd.ms-excel.sheet.binary.macroenabled.12');
+    const buf = await zip.generateAsync({ type: 'nodebuffer' });
+
+    await expect(
+      parseUpload('malformed.xlsb', 'application/vnd.ms-excel.sheet.binary.macroenabled.12', buf),
+    ).rejects.toThrow(/^Spreadsheet processing failed\.$/);
   });
 });
