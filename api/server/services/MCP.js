@@ -1281,7 +1281,8 @@ function createToolInstance({
   const { description, parameters } = toolDefinition;
   const isGoogle = capturedProvider === Providers.VERTEXAI || capturedProvider === Providers.GOOGLE;
 
-  let schema = parameters ? normalizeJsonSchema(resolveJsonSchemaRefs(parameters)) : null;
+  const resolvedSchema = parameters ? normalizeJsonSchema(resolveJsonSchemaRefs(parameters)) : null;
+  let schema = resolvedSchema;
 
   if (schema && isGoogle) {
     // Gemini/Vertex AI accept only a subset of JSON Schema; sanitize so MCP tools with
@@ -1300,16 +1301,6 @@ function createToolInstance({
   }
 
   const normalizedToolKey = `${toolName}${Constants.mcp_delimiter}${normalizeServerName(serverName)}`;
-
-  /** Some models fill every unused optional property with `""` instead of omitting it, and
-   *  servers reject those as invalid values. Omit them; required arguments pass unchanged. */
-  const requiredArgs = new Set(Array.isArray(schema.required) ? schema.required : []);
-  const dropEmptyOptionalArgs = (args) =>
-    args && typeof args === 'object' && !Array.isArray(args)
-      ? Object.fromEntries(
-          Object.entries(args).filter(([key, value]) => value !== '' || requiredArgs.has(key)),
-        )
-      : args;
 
   /** @type {(toolArguments: Object | string, config?: GraphRunnableConfig) => Promise<unknown>} */
   const _call = async (toolArguments, config) => {
@@ -1399,7 +1390,8 @@ function createToolInstance({
            *  a redundant server-name prefix calls the ORIGINAL tool. */
           toolName: serverToolName,
           provider,
-          toolArguments: dropEmptyOptionalArgs(toolArguments),
+          toolArguments,
+          toolSchema: resolvedSchema,
           options: {
             signal: derivedSignal,
           },

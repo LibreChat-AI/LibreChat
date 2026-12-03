@@ -885,6 +885,7 @@ describe('MCP_USER_INPUT_FIELDS', () => {
     expect(MCP_USER_INPUT_FIELDS.has('oauthPrompt')).toBe(false);
     expect(MCP_USER_INPUT_FIELDS.has('oauthToolCatalog')).toBe(false);
     expect(MCP_USER_INPUT_FIELDS.has('toolFilter')).toBe(false);
+    expect(MCP_USER_INPUT_FIELDS.has('omitEmptyOptionalArgs')).toBe(false);
 
     // Stdio is intentionally excluded from MCPServerUserInputSchema (security
     // posture), so its transport-only fields should not be in the set either.
@@ -1044,5 +1045,47 @@ describe('toolFilter', () => {
       toolFilter: { include: ['search'] },
     });
     expect(parsed).not.toHaveProperty('toolFilter');
+  });
+});
+
+describe('omitEmptyOptionalArgs', () => {
+  const withOption = (omitEmptyOptionalArgs: unknown) =>
+    MCPOptionsSchema.safeParse({
+      type: 'streamable-http',
+      url: 'https://mcp-server.com/http',
+      omitEmptyOptionalArgs,
+    });
+
+  it('defaults to undefined (off) and accepts boolean values', () => {
+    const omitted = MCPOptionsSchema.parse({
+      type: 'streamable-http',
+      url: 'https://mcp-server.com/http',
+    });
+    expect(omitted.omitEmptyOptionalArgs).not.toBe(true);
+
+    const enabled = withOption(true);
+    expect(enabled.success).toBe(true);
+    if (enabled.success) {
+      expect(enabled.data.omitEmptyOptionalArgs).toBe(true);
+    }
+
+    const disabled = withOption(false);
+    expect(disabled.success).toBe(true);
+    if (disabled.success) {
+      expect(disabled.data.omitEmptyOptionalArgs).toBe(false);
+    }
+  });
+
+  it('rejects non-boolean values', () => {
+    expect(withOption('true').success).toBe(false);
+  });
+
+  it('is omitted from the user-managed server schema', () => {
+    const parsed = MCPServerUserInputSchema.parse({
+      type: 'streamable-http',
+      url: 'https://mcp-server.com/http',
+      omitEmptyOptionalArgs: true,
+    });
+    expect(parsed).not.toHaveProperty('omitEmptyOptionalArgs');
   });
 });

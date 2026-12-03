@@ -860,6 +860,10 @@ actions:
 #     #     - { regex: ".*Jira.*" }
 #     #   exclude:
 #     #     - "lookupJiraAccountId"
+#     # (optional) Omit top-level empty-string ("") arguments for optional tool parameters before
+#     # calling the server. Helps when models pad unused optional fields with "" and the server
+#     # rejects empty values. Defaults to false (pass-through).
+#     # omitEmptyOptionalArgs: false
 #   coordinated-oauth:
 #     type: streamable-http
 #     url: https://mcp.example.com/mcp
