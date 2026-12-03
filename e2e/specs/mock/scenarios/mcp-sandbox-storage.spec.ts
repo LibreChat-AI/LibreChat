@@ -108,9 +108,12 @@ async function enableRealSandboxForTest(page: Page, hostOrigin: string) {
 
   // Serve the real `/api/mcp/sandbox` document and View CSP from the running server, allowing
   // framing by the test's host origin even when the default mock profile omits
-  // `MCP_SANDBOX_FRAME_ANCESTORS`.
+  // `MCP_SANDBOX_FRAME_ANCESTORS`. Fetch via `hostOrigin` so the request reaches the bound
+  // server address even when `localhost` and `127.0.0.1` bind different loopback families in CI.
   await page.route('**/api/mcp/sandbox**', async (route) => {
-    const response = await route.fetch();
+    const requestUrl = new URL(route.request().url());
+    const serverUrl = new URL(requestUrl.pathname + requestUrl.search, hostOrigin).href;
+    const response = await route.fetch({ url: serverUrl });
     const headers = { ...response.headers() };
     delete headers['x-frame-options'];
     headers['cross-origin-resource-policy'] = 'cross-origin';
