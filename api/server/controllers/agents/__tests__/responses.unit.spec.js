@@ -382,9 +382,12 @@ jest.mock('@librechat/api', () => ({
     langfuseSampled: true,
     langfuseDestinationIds: ['destination-1'],
   }),
-  resolveAgentTokenConfig: jest.fn(({ agentId, byAgentId, fallback }) =>
-    agentId != null && byAgentId?.has(agentId) ? byAgentId.get(agentId) : fallback,
-  ),
+  createAgentTokenConfigResolver: jest.fn(async ({ agentToolContexts, fallback }) => ({
+    resolveEndpointTokenConfig: (usage) =>
+      usage?.agentId != null && agentToolContexts?.has(usage.agentId)
+        ? agentToolContexts.get(usage.agentId)?.endpointTokenConfig
+        : fallback,
+  })),
   extractManualSkills: jest.fn().mockReturnValue(undefined),
   injectSkillPrimes: jest.fn().mockReturnValue({
     initialMessages: [],
@@ -625,6 +628,7 @@ jest.mock('~/server/services/Endpoints/agents/linkedInstructions', () => ({
 
 jest.mock('~/cache', () => ({
   logViolation: jest.fn(),
+  getLogStores: jest.fn(),
 }));
 
 jest.mock('~/server/services/Files/process', () => ({ saveBase64Image: jest.fn() }));

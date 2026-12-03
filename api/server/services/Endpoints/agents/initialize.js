@@ -19,7 +19,7 @@ const {
   getCustomEndpointConfig,
   getProviderConfig,
   discoverConnectedAgents,
-  resolveAgentTokenConfig,
+  createAgentTokenConfigResolver,
   resolveAgentScopedSkillIds,
   resolveModelSpecSkillIds,
   getAgentStartupTelemetry,
@@ -72,6 +72,7 @@ const {
   resolveSubagents,
   hasSubagentCapability,
   ResourceType,
+  CacheKeys,
   EModelEndpoint,
   PermissionBits,
   MAX_SUBAGENT_DEPTH,
@@ -131,7 +132,7 @@ const {
   claimBackgroundToolResult,
   createDeadBackgroundToolClaimRecovery,
 } = require('./backgroundCompletion');
-const { logViolation } = require('~/cache');
+const { logViolation, getLogStores } = require('~/cache');
 const db = require('~/models');
 const { getFileStorage } = require('~/server/services/Files/operations');
 const { getAppConfig } = require('~/server/services/Config');
@@ -490,8 +491,6 @@ const initializeClientWithProvider = async ({
   };
   /** @type {Map<string, import('@librechat/api').EndpointTokenConfig | undefined>} */
   const endpointTokenConfigByAgentId = new Map();
-  /** @type {Map<string, string | undefined>} */
-  const agentEndpointById = new Map();
 
   const invokedSkillIdentities = new Map();
   const toolExecuteOptions = {
@@ -1549,7 +1548,6 @@ const initializeClientWithProvider = async ({
       toolContext,
     });
     endpointTokenConfigByAgentId.set(agentId, config.endpointTokenConfig);
-    agentEndpointById.set(agentId, config.endpoint);
     /** A routed execution keeps its own tool context, so provision against exactly that one. */
     const ownToolContexts = new Map([[agentId, toolContext]]);
     await primeAttachments([config], {
@@ -2020,20 +2018,20 @@ const initializeClientWithProvider = async ({
    *  @type {Map<string, import('@librechat/api').EndpointTokenConfig | undefined>} */
   for (const [agentId, ctx] of agentToolContexts) {
     endpointTokenConfigByAgentId.set(agentId, ctx?.endpointTokenConfig);
-    agentEndpointById.set(agentId, ctx?.endpoint);
   }
   /** Price emitted usage per producing agent too, so the streamed/persisted
    *  `metadata.usage.cost` matches the per-agent balance transaction. */
-  usageCost.resolveEndpointTokenConfig = (usage) =>
-    resolveAgentTokenConfig({
-      agentId: usage?.agentId,
-      byAgentId: endpointTokenConfigByAgentId,
-      fallback: usageCost.endpointTokenConfig,
-      usageType: usage?.usage_type,
-      appConfig,
-      agentEndpointById,
-      primaryEndpoint: primaryConfig.endpoint,
-    });
+  const { resolveEndpointTokenConfig } = await createAgentTokenConfigResolver({
+    agentToolContexts,
+    byAgentId: endpointTokenConfigByAgentId,
+    fallback: usageCost.endpointTokenConfig,
+    appConfig,
+    primaryEndpoint: primaryConfig.endpoint,
+    userId: req.user?.id,
+    tenantId: req.user?.tenantId,
+    tokenConfigStore: getLogStores(CacheKeys.TOKEN_CONFIG),
+  });
+  usageCost.resolveEndpointTokenConfig = resolveEndpointTokenConfig;
 
   const eventTaskId = req._agentEventTaskId;
   const eventChildActivity =
@@ -2177,7 +2175,7 @@ const initializeClientWithProvider = async ({
      *  agents + subagents); falls back to the primary config when an agent
      *  isn't present or has no configured rates. */
     endpointTokenConfigByAgentId,
-    agentEndpointById,
+    resolveEndpointTokenConfig,
     /** Capture sinks the handlers fill during the run; `sendCompletion` reads
      *  them to persist the breakdown + usage rollup on the response message. */
     contextUsageSink,

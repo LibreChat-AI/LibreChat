@@ -3653,10 +3653,8 @@ class AgentClient extends BaseClient {
       agentId: usage?.agentId,
       byAgentId: this.options.endpointTokenConfigByAgentId,
       fallback: this.options.endpointTokenConfig,
-      usageType: usage?.usage_type,
-      appConfig: this.options.req?.config,
-      agentEndpointById: this.options.agentEndpointById,
-      primaryEndpoint: this.options.agent?.endpoint,
+      resolver: this.options.resolveEndpointTokenConfig,
+      usage,
     });
   }
 

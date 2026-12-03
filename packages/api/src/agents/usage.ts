@@ -1,11 +1,13 @@
 import { logger } from '@librechat/data-schemas';
 import {
   ContentTypes,
+  FetchTokenConfig,
   normalizeEndpointName,
   inputTokensIncludesCache,
   reconcileContextUsageFromEvent,
 } from 'librechat-data-provider';
 import type {
+  TEndpoint,
   TCustomConfig,
   TResponseUsage,
   TTokenUsageEvent,
@@ -26,14 +28,18 @@ import type {
 import type { UsageMetadata } from '~/stream/interfaces/IJobStore';
 import type { EndpointTokenConfig } from '~/types/tokens';
 import {
+  getTokenConfigKey,
+  toBillingTokenConfig,
+  toFreeTokenConfig,
+} from '~/endpoints/custom/initialize';
+import {
   prepareStructuredTokenSpend,
   bulkWriteTransactions,
   prepareTokenSpend,
 } from './transactions';
-import { toBillingTokenConfig, toFreeTokenConfig } from '~/endpoints/custom/initialize';
 import { collectDetachedSubagentUsage } from './subagentTaskContext';
 import Tokenizer, { type EncodingName } from '~/utils/tokenizer';
-import { getCustomEndpointConfig } from '~/app/config';
+import { getProviderConfig } from '~/endpoints/config/providers';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { countRetainedToolTokens } from './client';
 
@@ -748,14 +754,173 @@ export function buildAbortedResponseMetadata(
   return Object.keys(metadata).length > 0 ? metadata : undefined;
 }
 
+export interface AgentTokenContextLike {
+  endpoint?: string;
+  endpointTokenConfig?: EndpointTokenConfig;
+}
+
+export interface ResolvedSummarizationTokenConfig {
+  /** Normalized canonical endpoint name (matches `getProviderConfig` alias resolution). */
+  endpoint: string;
+  /** Resolved billing token config (`undefined` means built-in pricing). */
+  endpointTokenConfig?: EndpointTokenConfig;
+}
+
+function resolveCanonicalEndpoint(
+  rawEndpoint: string | undefined,
+  appConfig?: AppConfig,
+): { canonical: string; customEndpointConfig?: Partial<TEndpoint> } | undefined {
+  if (typeof rawEndpoint !== 'string' || rawEndpoint.trim() === '') {
+    return undefined;
+  }
+  try {
+    const { overrideProvider, customEndpointConfig } = getProviderConfig({
+      provider: rawEndpoint,
+      appConfig,
+    });
+    if (customEndpointConfig) {
+      return {
+        canonical: normalizeEndpointName(customEndpointConfig.name || rawEndpoint),
+        customEndpointConfig,
+      };
+    }
+    return { canonical: normalizeEndpointName(overrideProvider) };
+  } catch {
+    return { canonical: normalizeEndpointName(rawEndpoint) };
+  }
+}
+
+function resolveCustomBillingConfigSync(
+  customConfig: Partial<TEndpoint>,
+  cachedConfig?: EndpointTokenConfig,
+): EndpointTokenConfig | undefined {
+  const baseConfig =
+    customConfig.tokenConfig != null
+      ? toBillingTokenConfig(customConfig.tokenConfig as Record<string, Record<string, number>>)
+      : cachedConfig;
+  if (customConfig.freeOfCharge === true) {
+    return toFreeTokenConfig(baseConfig);
+  }
+  return baseConfig;
+}
+
+export interface TokenConfigStore {
+  get: (key: string) => Promise<unknown>;
+}
+
+/**
+ * Resolves the billing token config for `appConfig.summarization.provider`
+ * using the same alias resolution as execution (`getProviderConfig`) and the
+ * same scoped cache lookup (`getTokenConfigKey`) used by `initializeCustom`
+ * when the endpoint relies on fetched pricing.
+ */
+export async function resolveSummarizationEndpointTokenConfig({
+  appConfig,
+  userId,
+  tenantId,
+  tokenConfigStore,
+}: {
+  appConfig?: AppConfig;
+  userId?: string;
+  tenantId?: string | null;
+  tokenConfigStore?: TokenConfigStore;
+}): Promise<ResolvedSummarizationTokenConfig | undefined> {
+  const rawProvider = appConfig?.summarization?.provider;
+  const resolved = resolveCanonicalEndpoint(rawProvider, appConfig);
+  if (!resolved) {
+    return undefined;
+  }
+  const { canonical, customEndpointConfig } = resolved;
+  if (!customEndpointConfig) {
+    return { endpoint: canonical, endpointTokenConfig: undefined };
+  }
+  let cachedConfig: EndpointTokenConfig | undefined;
+  const endpointName = customEndpointConfig.name || rawProvider!;
+  if (
+    customEndpointConfig.tokenConfig == null &&
+    tokenConfigStore != null &&
+    FetchTokenConfig[endpointName.toLowerCase() as keyof typeof FetchTokenConfig]
+  ) {
+    const normalizedName = normalizeEndpointName(endpointName);
+    const tokenKey = getTokenConfigKey(
+      customEndpointConfig,
+      normalizedName,
+      userId ?? '',
+      tenantId,
+    );
+    cachedConfig = ((await tokenConfigStore.get(tokenKey)) as EndpointTokenConfig) || undefined;
+    if (!cachedConfig && rawProvider != null) {
+      const aliasName = normalizeEndpointName(rawProvider);
+      if (aliasName !== normalizedName) {
+        const aliasKey = getTokenConfigKey(customEndpointConfig, aliasName, userId ?? '', tenantId);
+        cachedConfig = ((await tokenConfigStore.get(aliasKey)) as EndpointTokenConfig) || undefined;
+      }
+    }
+  }
+  return {
+    endpoint: canonical,
+    endpointTokenConfig: resolveCustomBillingConfigSync(customEndpointConfig, cachedConfig),
+  };
+}
+
+/**
+ * Prepares per-request token-config resolution in TypeScript so CJS controllers
+ * remain wiring-only. Resolves any cross-provider summarization endpoint pricing
+ * (including cached fetched rates) once per request and returns a synchronous
+ * resolver that reads live `byAgentId` / `agentToolContexts` entries.
+ */
+export async function createAgentTokenConfigResolver({
+  agentToolContexts,
+  byAgentId,
+  fallback,
+  appConfig,
+  primaryEndpoint,
+  userId,
+  tenantId,
+  tokenConfigStore,
+}: {
+  agentToolContexts?: Map<string, AgentTokenContextLike | undefined>;
+  byAgentId?: Map<string, EndpointTokenConfig | undefined>;
+  fallback?: EndpointTokenConfig;
+  appConfig?: AppConfig;
+  primaryEndpoint?: string;
+  userId?: string;
+  tenantId?: string | null;
+  tokenConfigStore?: TokenConfigStore;
+}): Promise<{
+  resolveEndpointTokenConfig: (
+    usage?: Pick<UsageMetadata, 'agentId' | 'usage_type'> | null,
+  ) => EndpointTokenConfig | undefined;
+}> {
+  const summarizationTokenConfig = await resolveSummarizationEndpointTokenConfig({
+    appConfig,
+    userId,
+    tenantId,
+    tokenConfigStore,
+  });
+  return {
+    resolveEndpointTokenConfig: (usage) =>
+      resolveAgentTokenConfig({
+        agentId: usage?.agentId,
+        byAgentId,
+        agentToolContexts,
+        fallback,
+        usageType: usage?.usage_type,
+        appConfig,
+        primaryEndpoint,
+        summarizationTokenConfig,
+      }),
+  };
+}
+
 /**
  * Resolves the endpoint token config for a usage item by its producing agent.
  * Multi-endpoint graphs tag each call with `agentId`; that agent's resolved
  * config is authoritative, including `undefined`, which means "no configured
  * rates, use built-in pricing" (e.g. a non-custom agent in a custom-primary
  * graph). Only an untagged or unknown agent falls back to `fallback` (the
- * primary config), so single-endpoint graphs are unchanged. `byAgentId` must
- * hold an entry for every known agent (value may be `undefined`) so `has`
+ * primary config), so single-endpoint graphs are unchanged. `byAgentId` or
+ * `agentToolContexts` holds an entry for every known agent so `has`
  * distinguishes "known, no rates" from "unknown".
  *
  * When `usageType === 'summarization'` and `appConfig.summarization.provider`
@@ -767,53 +932,63 @@ export function buildAbortedResponseMetadata(
 export function resolveAgentTokenConfig({
   agentId,
   byAgentId,
+  agentToolContexts,
   fallback,
   usageType,
   appConfig,
-  agentEndpointById,
   primaryEndpoint,
+  summarizationTokenConfig,
+  resolver,
+  usage,
 }: {
   agentId?: string | null;
   byAgentId?: Map<string, EndpointTokenConfig | undefined>;
+  agentToolContexts?: Map<string, AgentTokenContextLike | undefined>;
   fallback?: EndpointTokenConfig;
   usageType?: string | null;
   appConfig?: AppConfig;
-  agentEndpointById?: Map<string, string | undefined>;
   primaryEndpoint?: string;
+  summarizationTokenConfig?: ResolvedSummarizationTokenConfig;
+  resolver?: (
+    usage?: Pick<UsageMetadata, 'agentId' | 'usage_type'> | null,
+  ) => EndpointTokenConfig | undefined;
+  usage?: Pick<UsageMetadata, 'agentId' | 'usage_type'> | null;
 }): EndpointTokenConfig | undefined {
-  const summarizationProvider = appConfig?.summarization?.provider;
-  if (
-    usageType === 'summarization' &&
-    typeof summarizationProvider === 'string' &&
-    summarizationProvider.trim() !== ''
-  ) {
-    const agentEndpoint =
-      agentId != null && agentEndpointById?.has(agentId)
-        ? agentEndpointById.get(agentId)
-        : primaryEndpoint;
-    const isSameEndpoint =
-      typeof agentEndpoint === 'string' &&
-      normalizeEndpointName(summarizationProvider) === normalizeEndpointName(agentEndpoint);
-    if (!isSameEndpoint) {
-      const customConfig = getCustomEndpointConfig({
-        endpoint: summarizationProvider,
-        appConfig,
-      });
-      if (!customConfig) {
-        return undefined;
+  if (resolver) {
+    return resolver(usage);
+  }
+  if (usageType === 'summarization') {
+    const summarizationResolved =
+      summarizationTokenConfig != null
+        ? summarizationTokenConfig
+        : (() => {
+            const parsed = resolveCanonicalEndpoint(appConfig?.summarization?.provider, appConfig);
+            if (!parsed) {
+              return undefined;
+            }
+            return {
+              endpoint: parsed.canonical,
+              endpointTokenConfig: parsed.customEndpointConfig
+                ? resolveCustomBillingConfigSync(parsed.customEndpointConfig)
+                : undefined,
+            };
+          })();
+    if (summarizationResolved) {
+      const rawAgentEndpoint =
+        agentId != null && agentToolContexts?.has(agentId)
+          ? agentToolContexts.get(agentId)?.endpoint
+          : primaryEndpoint;
+      const agentCanonical = resolveCanonicalEndpoint(rawAgentEndpoint, appConfig)?.canonical;
+      if (agentCanonical !== summarizationResolved.endpoint) {
+        return summarizationResolved.endpointTokenConfig;
       }
-      const staticConfig =
-        customConfig.tokenConfig != null
-          ? toBillingTokenConfig(customConfig.tokenConfig as Record<string, Record<string, number>>)
-          : undefined;
-      if (customConfig.freeOfCharge === true) {
-        return toFreeTokenConfig(staticConfig);
-      }
-      return staticConfig;
     }
   }
   if (agentId != null && byAgentId?.has(agentId)) {
     return byAgentId.get(agentId);
+  }
+  if (agentId != null && agentToolContexts?.has(agentId)) {
+    return agentToolContexts.get(agentId)?.endpointTokenConfig;
   }
   return fallback;
 }
