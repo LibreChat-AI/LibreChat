@@ -166,6 +166,23 @@ export default function MemoryPanel() {
     />
   ) : null;
 
+  /** Only when agent-scoped memories exist. A page puts it in the header bar, between the
+   *  title and the toggle; the sidebar keeps it under the search. */
+  const partition = partitionOptions ? (
+    <Dropdown
+      value={activePartition}
+      onChange={setPartitionFilter}
+      options={partitionOptions}
+      className={workspace ? 'min-w-0 shrink' : 'w-full'}
+      triggerClassName={workspace ? 'w-28 sm:w-44' : 'w-full'}
+      sizeClasses={workspace ? 'w-44' : undefined}
+      variant={workspace ? 'compact' : undefined}
+      shape={workspace ? 'default' : undefined}
+      ariaLabel={localize('com_ui_memories_partition_filter')}
+      testId="memory-partition-filter"
+    />
+  ) : null;
+
   const create = hasCreateAccess ? (
     <MemoryCreateDialog open={createDialogOpen} onOpenChange={setCreateDialogOpen}>
       <OGDialogTrigger asChild>
@@ -203,6 +220,7 @@ export default function MemoryPanel() {
         admin={
           workspace ? (
             <>
+              {partition}
               {toggle}
               {user?.role === SystemRoles.ADMIN && <AdminSettings iconOnly />}
             </>
@@ -233,18 +251,7 @@ export default function MemoryPanel() {
           />
         }
       >
-        {/* Partition filter (only when agent-scoped memories exist) */}
-        {partitionOptions && (
-          <Dropdown
-            value={activePartition}
-            onChange={setPartitionFilter}
-            options={partitionOptions}
-            className="w-full"
-            triggerClassName="w-full"
-            ariaLabel={localize('com_ui_memories_partition_filter')}
-            testId="memory-partition-filter"
-          />
-        )}
+        {workspace ? null : partition}
       </PanelHeader>
 
       {/* Only the list scrolls */}

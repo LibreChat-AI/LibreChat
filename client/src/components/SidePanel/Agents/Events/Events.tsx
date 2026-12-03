@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { useAtom } from 'jotai';
-import { Info, LayoutList, Plug, Plus } from 'lucide-react';
-import { Alert, Button, InfoHoverCard } from '@librechat/client';
+import { Info, Plug, Plus } from 'lucide-react';
+import { Alert, Button, InfoHoverCard, TooltipAnchor } from '@librechat/client';
 import {
   useEventPlaceholders,
   useEventsRecorded,
@@ -10,8 +10,8 @@ import {
   useEventConnections,
   useEventSubscriptions,
 } from '~/data-provider/Events';
-import GuardedLink from '~/components/Workspace/Page/GuardedLink';
 import { useClockFormat, useLocalize } from '~/hooks';
+import Open from '~/components/Automations/Open';
 import Manage from '~/components/Events/Manage';
 import { eventsFocusAtom } from './focus';
 import EventDialog from './EventDialog';
@@ -121,28 +121,24 @@ export default function Events({
             <Info className="text-text-tertiary size-3.5" aria-hidden="true" />
           </InfoHoverCard>
         </div>
-        {!embedded && (
-          <GuardedLink
-            to="/automations"
-            aria-label={localize('com_ui_automations_open')}
-            title={localize('com_ui_automations_open')}
-            className="text-text-secondary hover:text-text-primary focus-visible:ring-text-primary inline-flex size-7 items-center justify-center rounded-md focus-visible:ring-2 focus-visible:outline-hidden"
-          >
-            <LayoutList className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
-          </GuardedLink>
-        )}
+        {!embedded && <Open />}
         {access?.read && !none && (
-          <Button
-            ref={manageRef}
-            type="button"
-            variant="section-add"
-            aria-haspopup="dialog"
-            aria-label={localize('com_ui_events_connections_manage')}
-            title={localize('com_ui_events_connections_manage')}
-            onClick={() => setManaging(true)}
-          >
-            <Plug className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
-          </Button>
+          <TooltipAnchor
+            description={localize('com_ui_events_connections_manage')}
+            render={
+              <Button
+                ref={manageRef}
+                type="button"
+                variant="section-add"
+                size="icon-xs"
+                aria-haspopup="dialog"
+                aria-label={localize('com_ui_events_connections_manage')}
+                onClick={() => setManaging(true)}
+              >
+                <Plug className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
+              </Button>
+            }
+          />
         )}
         {!none && canCreate && !embedded && (
           <Button

@@ -40,8 +40,9 @@ export function Tile({
   badge?: ReactNode;
   /** A line under the description, such as a date or a count. */
   meta?: ReactNode;
-  /** Controls of the item's own, such as edit and delete. A tile that holds controls is not
-   *  itself a target, so give it neither `to` nor `onClick`. */
+  /** Controls of the item's own, such as edit and delete, laid over the tile's last line (which
+   *  keeps clear of them). A tile that holds controls is not itself a target, so give it
+   *  neither `to` nor `onClick`. */
   actions?: ReactNode;
   to?: string;
   onClick?: () => void;
@@ -69,7 +70,11 @@ export function Tile({
         >
           {description}
         </span>
-        {meta != null && <span className="text-text-tertiary mt-1 block text-xs">{meta}</span>}
+        {meta != null && (
+          <span className={cn('text-text-tertiary mt-1 block text-xs', actions != null && 'pe-32')}>
+            {meta}
+          </span>
+        )}
       </span>
       {badge}
       {interactive && (
@@ -82,9 +87,11 @@ export function Tile({
   );
   if (!interactive) {
     return (
-      <div className="group border-border-light hover:bg-surface-hover flex items-start gap-1 rounded-2xl border px-3.5 py-3">
+      <div className="group border-border-light hover:bg-surface-hover relative flex items-start rounded-2xl border px-3.5 py-3">
         {body}
-        {actions}
+        {/* Laid over the card's last line rather than beside the text, so showing them never
+            moves a word, and the text has the whole width while they rest. */}
+        {actions != null && <div className="absolute inset-e-2 bottom-2">{actions}</div>}
       </div>
     );
   }

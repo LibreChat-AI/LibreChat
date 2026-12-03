@@ -159,7 +159,7 @@ describe('GenericGrantAccessDialog - permissions load failure', () => {
     ).toBeInTheDocument();
     expect(screen.getByText('com_ui_share_access_description')).toHaveClass('sr-only');
     expect(screen.getByTestId('unified-people-search').closest('section')).toHaveClass('w-full');
-    expect(screen.getByTestId('public-toggle').parentElement).toHaveClass('border-t');
+    expect(screen.getByTestId('public-toggle').parentElement).not.toHaveClass('border-t');
     expect(screen.getByTestId('admin-settings')).toBeInTheDocument();
     expect(dialog.firstElementChild).not.toHaveClass('border-b');
     const saveButton = screen.getByRole('button', { name: 'com_ui_save' });

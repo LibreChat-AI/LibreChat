@@ -43,7 +43,7 @@ export default function SelectedPrincipalsList({
   if (principles.length === 0) {
     return (
       <div className={`space-y-3 ${className}`}>
-        <div className="border-border-medium text-text-secondary rounded-lg border border-dashed py-8 text-center">
+        <div className="border-border-light text-text-secondary rounded-lg border border-dashed py-8 text-center">
           <Users className="mx-auto mb-2 h-8 w-8 opacity-50" aria-hidden="true" />
           <p className="mt-1 text-xs">{localize('com_ui_search_above_to_add_all')}</p>
         </div>
