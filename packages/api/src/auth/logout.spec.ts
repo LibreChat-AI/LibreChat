@@ -95,6 +95,48 @@ describe('createLogoutCookieClearing', () => {
     ]);
   });
 
+  describe('identical Set-Cookie values', () => {
+    const clear = 'CloudFront-Policy=; Domain=.example.com; Path=/images; Expires=Thu, 01 Jan 1970';
+    const set = 'CloudFront-Policy=policy; Domain=.example.com; Path=/images; Secure';
+    const other =
+      'CloudFront-Policy=; Domain=.example.com; Path=/avatars; Expires=Thu, 01 Jan 1970';
+
+    /** The value the browser keeps for each cookie: the last one for its name and attributes. */
+    const finalValues = (cookies: readonly string[]) => {
+      const byCookie = new Map<string, string>();
+      for (const cookie of cookies) {
+        const [pair, ...attributes] = cookie.split('; ');
+        const key = [pair.split('=')[0], ...attributes.filter((a) => /^(Domain|Path)=/.test(a))];
+        byCookie.set(key.join('; '), cookie);
+      }
+      return byCookie;
+    };
+
+    it.each([
+      ['clear, other, clear', [clear, other, clear], [other, clear]],
+      ['clear, set, clear', [clear, set, clear], [set, clear]],
+      ['clear, clear, set', [clear, clear, set], [clear, set]],
+      ['set, clear, set', [set, clear, set], [clear, set]],
+      ['distinct values', [clear, other], [clear, other]],
+    ])('keeps the last copy for %s', (_label, written, sent) => {
+      const { res, setHeader } = run({});
+
+      res.setHeader('Set-Cookie', written);
+
+      expect(setHeader).toHaveBeenLastCalledWith('Set-Cookie', sent);
+      expect(finalValues(sent)).toEqual(finalValues(written));
+    });
+
+    it('removes copies across appended writes', () => {
+      const { res, setHeader } = run({});
+
+      res.setHeader('Set-Cookie', [clear, other]);
+      res.setHeader('Set-Cookie', [clear, other, clear, other]);
+
+      expect(setHeader).toHaveBeenLastCalledWith('Set-Cookie', [clear, other]);
+    });
+  });
+
   it('keeps the CDN cookie refresh that follows authentication from setting them again', () => {
     mockGetCloudFrontConfig.mockReturnValue({
       domain: 'https://cdn.example.com',

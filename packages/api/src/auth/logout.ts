@@ -86,10 +86,21 @@ const reissues = (cookie: string): boolean =>
   SESSION_COOKIES.some((name) => cookie.startsWith(`${name}=`) && !cookie.startsWith(`${name}=;`));
 
 /**
+ * Keeps only the last copy of each identical `Set-Cookie` value. The browser applies the values
+ * in order and the last one for a cookie wins; a dropped value always has an identical copy
+ * after it, so the cookies the browser keeps do not change.
+ */
+const keepLastCopies = (cookies: readonly string[]): string[] =>
+  cookies.filter((cookie, index) => cookies.lastIndexOf(cookie) === index);
+
+/**
  * Drops any later `Set-Cookie` value on this response that sets a withdrawn cookie again. The
  * express-session middleware writes its cookie while the headers are sent, after every route
  * handler, whenever the controller changed `req.session`; without this filter that write would
  * restore the session cookie the logout cleared.
+ *
+ * The early clears and the controller's clears overlap, so this also sends each identical value
+ * once. Without it, a signed CDN cookie logout doubles its headers past common proxy buffers.
  */
 const keepWithdrawn = (res: Response): void => {
   const setHeader = res.setHeader.bind(res);
@@ -97,11 +108,8 @@ const keepWithdrawn = (res: Response): void => {
     if (name.toLowerCase() !== 'set-cookie') {
       return setHeader(name, value);
     }
-    const values = Array.isArray(value) ? value : [String(value)];
-    return setHeader(
-      name,
-      values.filter((cookie: string) => !reissues(cookie)),
-    );
+    const values: readonly string[] = Array.isArray(value) ? value : [String(value)];
+    return setHeader(name, keepLastCopies(values.filter((cookie) => !reissues(cookie))));
   }) as Response['setHeader'];
 };
 

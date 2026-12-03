@@ -1,4 +1,5 @@
 const path = require('path');
+const crypto = require('crypto');
 const jwt = require('jsonwebtoken');
 const { MongoMemoryServer } = require('mongodb-memory-server');
 
@@ -11,6 +12,7 @@ const SESSION_COOKIES = [
   'session_hint',
   'connect.sid',
 ];
+const password = 'Logout-test-password-123!';
 const savedEnv = { ...process.env };
 
 let app;
@@ -40,6 +42,15 @@ const expectSessionCookiesCleared = (response) => {
   }
 };
 
+/** The browser keys a cookie by name, domain and path. */
+const cookieKey = (cookie) => {
+  const [pair, ...attributes] = cookie.split('; ');
+  const scope = attributes.filter((attribute) => /^(Domain|Path)=/i.test(attribute)).sort();
+  return [pair.split('=')[0], ...scope].join('; ');
+};
+
+const isExpired = (cookie) => /Expires=Thu, 01 Jan 1970/.test(cookie);
+
 /** The browser applies `Set-Cookie` headers in order, so the last one for a name wins. */
 const finalCookie = (response, name) =>
   (response.headers['set-cookie'] ?? []).filter((cookie) => cookie.startsWith(`${name}=`)).pop();
@@ -54,11 +65,20 @@ describe('POST /api/auth/logout', () => {
     process.env.DOMAIN_CLIENT = 'http://localhost:3080';
     process.env.DOMAIN_SERVER = 'http://localhost:3080';
     process.env.CONFIG_PATH = path.join(__dirname, 'missing-librechat.yaml');
+    process.env.BAN_VIOLATIONS = 'false';
+    process.env.LOGIN_MAX = '1000';
+    process.env.AWS_REGION = 'us-east-1';
+    process.env.AWS_BUCKET_NAME = 'logout-test-bucket';
+    process.env.CLOUDFRONT_KEY_PAIR_ID = 'K2LOGOUTTEST';
+    process.env.CLOUDFRONT_PRIVATE_KEY = crypto
+      .generateKeyPairSync('rsa', { modulusLength: 2048 })
+      .privateKey.export({ type: 'pkcs1', format: 'pem' });
     jest.resetModules();
     const express = require('express');
     const passport = require('passport');
     const cookieParser = require('cookie-parser');
     const session = require('express-session');
+    const bcrypt = require('bcryptjs');
     request = require('supertest');
     mongoose = require('mongoose');
     schemas = require('@librechat/data-schemas');
@@ -73,6 +93,17 @@ describe('POST /api/auth/logout', () => {
     jest.spyOn(recovery, 'revokeOpenIDRefreshTokenChain').mockResolvedValue([]);
     jest.spyOn(bridges, 'deleteAllRefreshTokenBridges').mockResolvedValue(undefined);
     passport.use('jwt', require('~/strategies/jwtStrategy')());
+    passport.use('local', require('~/strategies/localStrategy')());
+    const cloudFront = {
+      domain: 'https://cdn.example.com',
+      imageSigning: 'cookies',
+      cookieDomain: '.example.com',
+      cookieExpiry: 1800,
+    };
+    if (!api.initializeCloudFront(cloudFront)) {
+      throw new Error('CloudFront signed cookies did not initialize');
+    }
+    const passwordHash = await bcrypt.hash(password, 4);
 
     [localUser, openidUser] = await schemas.runAsSystem(() =>
       Promise.all([
@@ -88,6 +119,14 @@ describe('POST /api/auth/logout', () => {
           username: 'openid',
           provider: 'openid',
           openidId: 'oid-1',
+          emailVerified: true,
+          role: 'USER',
+        }),
+        mongoose.models.User.create({
+          email: 'signin@example.com',
+          username: 'signin',
+          provider: 'local',
+          password: passwordHash,
           emailVerified: true,
           role: 'USER',
         }),
@@ -219,5 +258,44 @@ describe('POST /api/auth/logout', () => {
       models.findSession({ refreshToken }, { lean: true }),
     );
     expect(remaining).toBeNull();
+  });
+
+  describe('after a password sign-in with signed CDN cookies', () => {
+    const signIn = async () => {
+      const response = await request(app)
+        .post('/api/auth/login')
+        .send({ email: 'signin@example.com', password });
+      expect(response.status).toBe(200);
+      const issued = (response.headers['set-cookie'] ?? []).filter((cookie) => !isExpired(cookie));
+      return { token: response.body.token, issued };
+    };
+
+    it.each([
+      ['the scope cookie', () => true],
+      ['no scope cookie', (cookie) => !cookie.startsWith('LibreChat-CloudFront-Scope=')],
+    ])('clears every cookie the sign-in set, once each, with %s', async (_label, sendCookie) => {
+      const { token, issued } = await signIn();
+      expect(issued.some((cookie) => cookie.startsWith('CloudFront-Policy='))).toBe(true);
+      expect(issued.some((cookie) => cookie.startsWith('refreshToken='))).toBe(true);
+
+      const requestCookies = issued
+        .filter(sendCookie)
+        .map((cookie) => cookie.split(';')[0])
+        .join('; ');
+      const response = await request(app)
+        .post('/api/auth/logout')
+        .set('Cookie', requestCookies)
+        .set('Authorization', `Bearer ${token}`);
+
+      expect(response.status).toBe(200);
+      const sent = response.headers['set-cookie'] ?? [];
+      const final = new Map(sent.map((cookie) => [cookieKey(cookie), cookie]));
+      for (const cookie of issued) {
+        expect(final.get(cookieKey(cookie))).toMatch(/Expires=Thu, 01 Jan 1970/);
+      }
+      /** One line for each cookie keeps the response near the size of a single set of clears. */
+      expect(sent).toHaveLength(final.size);
+      expect(sent.every(isExpired)).toBe(true);
+    });
   });
 });
