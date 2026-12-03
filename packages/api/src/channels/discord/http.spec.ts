@@ -586,10 +586,20 @@ describe.each(['standalone', 'replica set'])('Discord install HTTP on %s', (topo
     expect(providerFetch).not.toHaveBeenCalled();
     await models.AclEntry.collection.insertOne({ ...acl, permBits: PermissionBits.SHARE });
     payloads[`/channels/${channelId}`] = { id: channelId, guild_id: guildId, type: 0 };
-    const permissions = `/channels/${channelId}/permissions/member/${applicationId}`;
-    payloads[permissions] = { permissions: '0' };
+    payloads[`/guilds/${guildId}`] = {
+      id: guildId,
+      name: 'Verified guild',
+      owner_id: '999',
+      roles: [{ id: guildId, permissions: '0' }],
+    };
+    payloads[`/guilds/${guildId}/members/${applicationId}`] = { roles: [] };
     expect((await change(input).expect(409)).body.error.code).toBe('missing_permissions');
-    payloads[permissions] = { permissions: '1024' };
+    payloads[`/guilds/${guildId}`] = {
+      id: guildId,
+      name: 'Verified guild',
+      owner_id: '999',
+      roles: [{ id: guildId, permissions: '1024' }],
+    };
     const fallbackReads = jest.spyOn(models.User, 'findById');
     const bound = await change(input).expect(200);
     const fallbackCount = fallbackReads.mock.calls.length;

@@ -8,6 +8,22 @@ const permissions = z
   .string()
   .regex(/^(0|[1-9]\d{0,19})$/)
   .refine((value) => value.length < 20 || value <= '18446744073709551615');
+const administrator = BigInt(8);
+const allPermissions = (BigInt(1) << BigInt(64)) - BigInt(1);
+const overwriteSchema = z.object({
+  id: channelSnowflakeSchema,
+  type: z.number().int(),
+  allow: permissions,
+  deny: permissions,
+});
+const guildPermissionsSchema = z.object({
+  id: channelSnowflakeSchema,
+  owner_id: channelSnowflakeSchema,
+  roles: z.array(z.object({ id: channelSnowflakeSchema, permissions })),
+});
+const guildMemberSchema = z.object({
+  roles: z.array(channelSnowflakeSchema),
+});
 const guildSchema = z.object({ id: channelSnowflakeSchema, name: z.string().min(1).max(256) });
 const applicationSchema = z.object({
   id: channelSnowflakeSchema,
@@ -154,6 +170,47 @@ function trustedRedirect(value: string): string {
   return url.toString();
 }
 
+function computeChannelPermissions(input: {
+  guildId: string;
+  ownerId: string;
+  roles: readonly { id: string; permissions: string }[];
+  memberId: string;
+  memberRoleIds: readonly string[];
+  overwrites: readonly { id: string; type: number; allow: string; deny: string }[];
+}): bigint {
+  if (input.ownerId === input.memberId) return allPermissions;
+  const rolePermissions = new Map(input.roles.map((role) => [role.id, BigInt(role.permissions)]));
+  let mask = rolePermissions.get(input.guildId) ?? BigInt(0);
+  for (const roleId of input.memberRoleIds) mask |= rolePermissions.get(roleId) ?? BigInt(0);
+  if ((mask & administrator) === administrator) return allPermissions;
+  const everyone = input.overwrites.find(
+    (overwrite) => overwrite.type === 0 && overwrite.id === input.guildId,
+  );
+  if (everyone) {
+    mask &= ~BigInt(everyone.deny);
+    mask |= BigInt(everyone.allow);
+  }
+  const memberRoles = new Set(input.memberRoleIds);
+  let allow = BigInt(0);
+  let deny = BigInt(0);
+  for (const overwrite of input.overwrites) {
+    if (overwrite.type === 0 && overwrite.id !== input.guildId && memberRoles.has(overwrite.id)) {
+      allow |= BigInt(overwrite.allow);
+      deny |= BigInt(overwrite.deny);
+    }
+  }
+  mask &= ~deny;
+  mask |= allow;
+  const member = input.overwrites.find(
+    (overwrite) => overwrite.type === 1 && overwrite.id === input.memberId,
+  );
+  if (member) {
+    mask &= ~BigInt(member.deny);
+    mask |= BigInt(member.allow);
+  }
+  return mask;
+}
+
 /**
  * The service host must check active LibreChat organization administrator authority
  * before and after network work, and bind/claim OAuth state before exchanging a code.
@@ -291,25 +348,40 @@ export function createDiscordProviderClient(deps: {
           expectedBotUserId: application.botUserId,
         });
         const headers = { Authorization: `Bot ${botToken}` };
-        const [channel, resolved] = await Promise.all([
+        const [channel, guild, member] = await Promise.all([
           request(`/channels/${channelId}`, { headers }).then((data) =>
             parse(
               z.object({
                 id: channelSnowflakeSchema,
                 guild_id: channelSnowflakeSchema,
                 type: z.number().int(),
+                permission_overwrites: z
+                  .array(overwriteSchema)
+                  .nullish()
+                  .transform((value) => value ?? []),
               }),
               data,
             ),
           ),
-          request(`/channels/${channelId}/permissions/member/${bot.botUserId}`, { headers }).then(
-            (data) => parse(z.object({ permissions }), data),
+          request(`/guilds/${guildId}`, { headers }).then((data) =>
+            parse(guildPermissionsSchema, data),
+          ),
+          request(`/guilds/${guildId}/members/${bot.botUserId}`, { headers }).then((data) =>
+            parse(guildMemberSchema, data),
           ),
         ]);
-        if (channel.id !== channelId || channel.guild_id !== guildId) failure('guild_changed');
+        if (channel.id !== channelId || channel.guild_id !== guildId || guild.id !== guildId)
+          failure('guild_changed');
         if (channel.type !== 0) failure('unsupported_channel');
-        const mask = BigInt(resolved.permissions);
-        const permitted = (bit: number) => (mask & BigInt(bit | 8)) !== BigInt(0);
+        const mask = computeChannelPermissions({
+          guildId,
+          ownerId: guild.owner_id,
+          roles: guild.roles,
+          memberId: bot.botUserId,
+          memberRoleIds: member.roles,
+          overwrites: channel.permission_overwrites,
+        });
+        const permitted = (bit: number) => (mask & BigInt(bit)) !== BigInt(0);
         if (!permitted(1024)) failure('missing_permissions');
         const missingNativePermissions: Array<'SEND_MESSAGES' | 'READ_MESSAGE_HISTORY'> = [];
         if (!permitted(2048)) missingNativePermissions.push('SEND_MESSAGES');
