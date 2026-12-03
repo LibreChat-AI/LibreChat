@@ -156,7 +156,9 @@ export function toDetail(payload: unknown): TTriggerDetail | undefined {
   if (rest == null || (!pull && item == null)) return undefined;
   const more = others(event?.more, rules);
   const gathered = more.length > 0 ? { more } : {};
-  return pull ? { repo, number, ...rest, ...gathered } : { item, ...rest, ...gathered };
+  // A GitHub issue is numbered in its repository as a pull request is, and says which it is.
+  const issue = pull && fields(event?.item)?.kind === 'issue' ? { kind: 'issue' as const } : {};
+  return pull ? { repo, number, ...issue, ...rest, ...gathered } : { item, ...rest, ...gathered };
 }
 
 /**
@@ -231,10 +233,11 @@ export function describeEvent(trigger?: TMessageTrigger | null): string | undefi
   if (detail == null) return posted(trigger);
   const from = sender(trigger?.event.type ?? '');
   const own = { event: trigger?.event.type, occurred_at: trigger?.event.occurredAt };
-  const pull = detail.repo != null && detail.number != null;
+  const numbered = detail.repo != null && detail.number != null;
+  const pull = numbered && detail.kind !== 'issue';
   /** What the event is about, under the names a model is given. */
-  const about = pull
-    ? { repository: detail.repo, pull_request: detail.number }
+  const about = numbered
+    ? { repository: detail.repo, [pull ? 'pull_request' : 'issue']: detail.number }
     : { item: detail.item };
   const what = pull ? 'a pull request' : 'an issue';
   if (detail.more == null || detail.more.length === 0) {

@@ -575,7 +575,8 @@ describe('createRun instructions with prompt caching', () => {
   ])('keeps the split for %s (promptCache %s)', async (provider, promptCache) => {
     const input = await agentInput(provider, promptCache, withParts());
     expect(input.instructions).toBe('Base instructions.');
-    expect(input.additional_instructions).toBe(`${STATIC}\n\n${VOLATILE}\n${RUNTIME}`);
+    expect(input.additional_instructions).toBe(`${STATIC}\n\n${VOLATILE}`);
+    expect(input.conversation_instructions).toBe(RUNTIME);
   });
 
   const queuedFiles = () => ({

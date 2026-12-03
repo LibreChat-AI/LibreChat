@@ -11,6 +11,8 @@ jest.mock('~/hooks/useKeyboardShortcuts', () => ({
 }));
 
 jest.mock('@librechat/client', () => ({
+  /* The icons and motion primitives the sidebar's icon wrapper reads stay real. */
+  ...jest.requireActual('@librechat/client'),
   Button: ({
     children,
     asChild: _asChild,

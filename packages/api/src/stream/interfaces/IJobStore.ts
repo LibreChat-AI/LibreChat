@@ -18,6 +18,7 @@ import type { RunStep, StandardGraph } from '@librechat/agents';
 import type { AgentEventDetachedTerminalEvidence } from '~/agents/triggers/types';
 import type { EarlyBufferOverflowState } from '../../types/earlyBufferRecovery';
 import type { ActivityPhaseSnapshot } from '~/agents/activityPhases/runtime';
+import type { TurnContextPin } from '~/agents/turnContext';
 import type { ReplayLimits, ReplayPublication } from '../internal/replay';
 import type { ResolvedAskUserQuestion } from '~/agents/hitl/resume';
 import type { ErrorTurnSnapshot } from '~/conversations/announce';
@@ -241,6 +242,8 @@ export interface SerializableJobData {
   activityPhaseSnapshot?: ActivityPhaseSnapshot;
   /** Exact bounded compaction guidance captured atomically with a HITL pause. */
   compactionSemanticIndex?: ICompactionSemanticIndexProjection;
+  /** The paused turn's context anchor, captured atomically with a HITL pause. */
+  turnContextAnchor?: TurnContextPin;
   /** Calibration and fading state captured atomically with a HITL pause, so a resume seeds its rebuilt pruner from the same tier. */
   contextMeta?: IAgentEventActorContextMeta;
   /**
@@ -384,6 +387,7 @@ export interface SerializableJobData {
   /** Original server-authenticated retention deadline, serialized across replicas. */
   retentionExpiresAt?: string;
   messageHistoryRevision?: string;
+  conversationCreatedAt?: string;
   agentEventDeliveryKey?: string;
   /** Original actor invocation when an internal completion delivery owns this generation. */
   agentEventInvocationKey?: string;
@@ -554,6 +558,7 @@ export type JobMetadataPatch = Partial<
     | 'isNewConversation'
     | 'retentionExpiresAt'
     | 'messageHistoryRevision'
+    | 'conversationCreatedAt'
     | 'responseCheckpointConfigJSON'
     | 'agentEventDeliveryKey'
     | 'agentEventInvocationKey'
@@ -582,6 +587,7 @@ export type JobMetadataPatch = Partial<
     | 'invokedSkills'
     | 'activityPhaseSnapshot'
     | 'compactionSemanticIndex'
+    | 'turnContextAnchor'
     | 'contextMeta'
     | 'preemptCapable'
     | 'steerQuotesCapable'

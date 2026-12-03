@@ -25,7 +25,7 @@ import { DEFAULT_LOOKUP_CONCURRENCY } from '~/utils/concurrency';
 import { mapWithConcurrency } from '~/utils/promise';
 import { buildToolClassification } from './classification';
 import { getToolDefinition } from './registry/definitions';
-import { toolkitExpansion } from './toolkits/mapping';
+import { toolkitExpansion, toolkitParent } from './toolkits/mapping';
 import { isMCPAllPlaceholder } from '~/mcp/utils';
 
 export interface MCPServerTool {
@@ -357,27 +357,36 @@ export async function loadToolDefinitions(
   const mcpServerLookupOrder = Array.from(new Set(catalogs.flatMap((catalog) => catalog.lookups)));
   /** Keys whose first tool has been handled: their catalog is settled for the rest of the load. */
   const builtKeys = new Set<string>();
+  const seenBuiltInNames = new Set<string>();
 
   for (const { toolName, serverKey: parsed } of selectedTools) {
     if (parsed == null) {
-      if (!isBuiltInTool(toolName)) {
+      const parentTool = toolkitParent[toolName];
+      if (!isBuiltInTool(toolName) && !(parentTool && isBuiltInTool(parentTool))) {
         continue;
       }
       const registryDef = getToolDefinition(toolName);
       if (!registryDef) {
         continue;
       }
-      builtInToolDefs.push({
-        name: toolName,
-        description: registryDef.description,
-        parameters: registryDef.schema as JsonSchemaType | undefined,
-      });
+      if (!seenBuiltInNames.has(toolName)) {
+        seenBuiltInNames.add(toolName);
+        builtInToolDefs.push({
+          name: toolName,
+          description: registryDef.description,
+          parameters: registryDef.schema as JsonSchemaType | undefined,
+        });
+      }
 
       const extraTools = toolkitExpansion[toolName as keyof typeof toolkitExpansion];
       if (extraTools) {
         for (const extra of extraTools) {
+          if (seenBuiltInNames.has(extra)) {
+            continue;
+          }
           const extraDef = getToolDefinition(extra);
           if (extraDef) {
+            seenBuiltInNames.add(extra);
             builtInToolDefs.push({
               name: extra,
               description: extraDef.description,

@@ -138,6 +138,17 @@ projects:
 # "ephemeral", are not traced and their feedback is not scored unless
 # langfuse.trace.temporaryChats is true.
 #
+# Content privacy controls for exported traces. With `metricsOnly`, message
+# content (user, system, and assistant), tool arguments and outputs, trace
+# metadata, and media are replaced by a redaction marker before trace data
+# leaves the server; trace structure, timing, model, token usage, cost, and
+# error status remain available. The `trace` user and request fields, the
+# userId override, and tenant tags are not exported; the trace keeps the
+# internal user id. The default `full` mode exports content unchanged.
+#
+# Fails closed: if the installed tracing runtime cannot enforce the policy,
+# trace export is disabled for the run instead of sending unmasked content.
+#
 # langfuse:
 #   headers:
 #     CF-Access-Client-Id: "${CF_ACCESS_CLIENT_ID}"
@@ -147,12 +158,17 @@ projects:
 #     userMetadataFields: [email, username, role, provider]
 #     conversationMetadataFields: [conversationId, endpoint, model, modelLabel, spec]
 #     temporaryChats: false
+#   privacy:
+#     mode: metricsOnly
+#     redactionText: "[CONTENT REDACTED]"
 
 # File storage configuration
 # Single strategy for all file types (legacy format, still supported)
 # fileStrategy: "s3"
 # Maximum rows returned when GET /files receives an explicit `limit` query parameter.
 # fileListLimit: 100
+# Maximum query length accepted by GET /files and GET /files/trash `search` parameters.
+# fileSearchMaxLength: 500
 
 # Granular file storage strategies (new format - recommended)
 # Allows different storage strategies for different file types
@@ -237,6 +253,14 @@ projects:
 
 # Custom interface configuration
 interface:
+  # Enforce desktop sidebar labels (true) or icons only (false).
+  # Omit this setting to let users choose in Settings > General > Layout.
+  # sidebarLabels: true
+  # Open sections as full pages instead of side panels (default: panel).
+  # sidebarPresentation: workspace
+  # Allow conversation owners to insert user or assistant text without sending a model request.
+  # Each conversation opens with playground mode off.
+  # playground: false
   customWelcome: 'Welcome to LibreChat! Enjoy your experience.'
   # What heads the welcome screen when an agent, assistant or model spec is selected (default: entity).
   # 'entity' shows its name and icon; 'greeting' shows the time-of-day greeting (or customWelcome) with
@@ -571,6 +595,8 @@ registration:
   # - "gmail.com"
   # How long a started social login may take to return from the provider (ms, default 600000)
   # oauthStateTtlMs: 600000
+  # Pending SAML sign-ins per process when Redis is disabled. Captured at startup.
+  # samlPendingRequests: 10000
   # OpenID discovery retries when the provider is unreachable (overrides OPENID_DISCOVERY_RETRY_* env vars)
   # openidDiscovery:
   #   startupAttempts: 1   # attempts before startup continues; 0 = background retries only
@@ -665,7 +691,7 @@ registration:
 #   fileFetchMs: 300000 # reading a stored document, audio or video file to encode it for a provider
 #   toolsMs: 60000 # each call a built-in tool makes to its API (weather, Wolfram, web search)
 #   speechMs: 300000 # each text-to-speech or speech-to-text provider request
-#   imageGenerationMs: 300000 # each Stable Diffusion image generation request
+#   imageGenerationMs: 300000 # each Stable Diffusion, image_gen_oai, or image_edit_oai request
 
 # Newest violations kept per user in the general violation log.
 # violationLog:
@@ -674,6 +700,7 @@ registration:
 # Largest pageSize accepted when reading a conversation's messages.
 # messages:
 #   maxPageSize: 1000 # default: 1000
+#   playgroundRepairBatchSize: 32 # operations per recovery batch (1-1000)
 
 # Upper bounds on independent lookups a request runs at once (1 to 32). Each omitted key keeps the default shown.
 # concurrency:
@@ -722,12 +749,13 @@ registration:
 #     userWindowInMinutes: 2
 
 # Agent Actions domain restrictions (OpenAPI spec validation)
-# SECURITY: If not configured, SSRF targets are blocked (localhost, private IPs, .internal/.local TLDs).
-# Prefer `allowedAddresses` for permitting internal targets — adding a private IP to
-# `allowedDomains` switches the field into strict-whitelist mode and blocks every
-# public destination not also listed.
+# SECURITY: Private destinations are blocked even when a domain rule matches.
+# To permit an internal target, add its exact host:port to allowedAddresses.
+# If allowedDomains is set, the target must also match a domain rule.
 # Supports wildcards: '*.example.com' and protocol/port restrictions: 'https://api.example.com:8443'
 actions:
+  # Decoded response bytes accepted from an Action (defaults to 8 MiB, maximum 64 MiB).
+  # maxResponseBytes: 8388608
   allowedDomains:
     - 'swapi.dev'
     - 'librechat.ai'
@@ -771,10 +799,9 @@ actions:
 #     - '10.0.0.5:8080'
 
 # MCP Server domain restrictions for remote transports (SSE, WebSocket, HTTP)
-# SECURITY: If not configured, SSRF targets are blocked (localhost, private IPs, .internal/.local TLDs).
-# Prefer `allowedAddresses` for permitting internal targets — adding a private host to
-# `allowedDomains` switches the field into strict-whitelist mode and blocks every
-# public destination not also listed.
+# SECURITY: Private destinations are blocked even when a domain rule matches.
+# To permit an internal target, add its exact host:port to allowedAddresses.
+# If allowedDomains is set, the target must also match a domain rule.
 # Supports wildcards: '*.example.com' matches 'api.example.com', 'staging.example.com', etc.
 # Supports protocol/port restrictions: 'https://api.example.com:8443' restricts to specific protocol/port.
 # mcpSettings:
@@ -808,7 +835,7 @@ actions:
 #   maxPersistedAppBytes: 1048576
 #   maxAdmissionRequestsPerMinute: 240
 #   maxActiveViews: 3  # simultaneous interactive App views per browser
-#   maxActionPreviewChars: 16384  # App tool arguments and chat message preview
+#   maxActionPreviewChars: 16384  # Tool arguments and chat previews for MCP Apps and legacy MCP-UI
 
 # Example MCP Servers Object Structure
 # mcpServers:
@@ -1029,6 +1056,24 @@ endpoints:
   #   codeApiUploadConcurrency: 3
   #   # (optional) Maximum total time spent waiting on Code API rate limits. Defaults to 20000 ms.
   #   codeApiMaxRetryWaitMs: 20000
+  #   # (optional) How agent avatars stored on S3 are re-signed when agents are listed. Every key
+  #   # is optional; the values shown are the defaults.
+  #   avatarRefresh:
+  #     # Most avatars one list response signs and saves. Raised when coverageLimit could not
+  #     # remember the rest of the page, so every avatar is still reached. A page never lists
+  #     # more than 1000 agents, so only a lower value changes anything.
+  #     maxAgents: 1000
+  #     # Avatars signed and saved at the same time. The saves share the database connection
+  #     # pool, so lower it if refreshes crowd out the rest of the app (1-1000).
+  #     batchSize: 20
+  #     # Milliseconds an agent counts as refreshed for one user before it is checked again (at
+  #     # most 7 days). A URL that would expire within twice this window is signed again when
+  #     # checked, so keep S3_URL_EXPIRY_SECONDS longer than the window. S3_REFRESH_EXPIRY_MS, if
+  #     # set, decides by URL age instead: keep it plus this window below S3_URL_EXPIRY_SECONDS.
+  #     coverageTtlMs: 1800000
+  #     # Agents whose refresh is remembered per user across pages; the oldest are dropped past
+  #     # it, and a dropped agent is signed again when a later page shows it (1-1000000).
+  #     coverageLimit: 1000
   #   # (optional) Cap the number of active accessible skills shown in the model-visible catalog.
   #   # Useful for large organizations where many department-specific skills may be available.
   #   skills:

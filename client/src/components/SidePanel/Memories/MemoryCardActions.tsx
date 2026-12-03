@@ -21,9 +21,12 @@ import { useLocalize } from '~/hooks';
 
 interface MemoryCardActionsProps {
   memory: TUserMemory;
+  /** Hold the actions' width while hidden, as on a page tile, so revealing them on hover
+   *  fades them in instead of pushing the text beside them. */
+  pinned?: boolean;
 }
 
-export default function MemoryCardActions({ memory }: MemoryCardActionsProps) {
+export default function MemoryCardActions({ memory, pinned = false }: MemoryCardActionsProps) {
   const localize = useLocalize();
   const { showToast } = useToastContext();
   const [editOpen, setEditOpen] = useState(false);
@@ -56,7 +59,7 @@ export default function MemoryCardActions({ memory }: MemoryCardActionsProps) {
   }
 
   return (
-    <div className={rowActionSlotClasses({ open: editOpen || deleteOpen })}>
+    <div className={rowActionSlotClasses({ open: pinned || editOpen || deleteOpen })}>
       {/* Edit Button */}
       <MemoryEditDialog
         open={editOpen}

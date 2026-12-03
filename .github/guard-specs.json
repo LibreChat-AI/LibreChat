@@ -49,6 +49,7 @@
       "packages/chat/src/components/",
       "packages/client/src/components/"
     ],
+    "client/src/lib/assets/__tests__/inlineRecovery.spec.ts": ["client/index.html"],
     "client/src/lib/assets/__tests__/recovery.spec.tsx": ["client/index.html"],
     "client/src/style.spec.ts": [
       "client/src/style.css",

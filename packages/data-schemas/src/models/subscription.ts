@@ -6,6 +6,7 @@ import {
   subscriptionCapSchema,
   subscriptionEventsSchema,
   subscriptionWindowSchema,
+  subscriptionCodeWorkspacesSchema,
   subscriptionGroupSchema,
   subscriptionAfterSchema,
   subscriptionFiltersSchema,
@@ -97,6 +98,11 @@ export function createAgentEventSubscriptionModel(
         type: Schema.Types.Mixed,
         default: undefined,
         validate: within(subscriptionWindowSchema),
+      },
+      codeWorkspaces: {
+        type: Schema.Types.Mixed,
+        default: undefined,
+        validate: within(subscriptionCodeWorkspacesSchema),
       },
       enabled: { type: Boolean, required: true },
       /** Absent on a subscription stored before watching existed, which reads as `false`. */

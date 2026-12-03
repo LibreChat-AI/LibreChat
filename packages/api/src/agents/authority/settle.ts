@@ -40,6 +40,49 @@ export function createRunSettler(
   };
 }
 
+/** A turn that lost its terminal claim before its answer was saved, as the chat route has it. */
+export interface LostTurn {
+  /** Whether the turn's abort signal fired. A Stop fires it, and so does a replacement. */
+  aborted: boolean;
+  /** Reads the conversation's generation job as the job store holds it now. */
+  current: () => Promise<{ createdAt: number; status: string } | null | undefined>;
+  conversationId?: string;
+  jobCreatedAt?: number;
+}
+
+/**
+ * Settles a triggered run whose Stop won the terminal claim before the turn saved its answer.
+ * Stop settles a schedule's run itself, but every other subject's run is settled only by the
+ * request that runs it, so the chat route hands it here on that path: without this, the run
+ * stays active until its subject's sweep, and an item waiting on an answer is never told it
+ * stopped.
+ *
+ * An aborted signal alone is no proof of a Stop: a generation that replaced this one aborts it
+ * too. Only this generation's own job, ended as `aborted`, is; a replaced generation finds a
+ * newer job, or none, and is left to the one that replaced it. Never throws.
+ */
+export async function settleStoppedTurn(
+  settle: (req: TriggerRequest, outcome: TurnOutcome) => Promise<boolean>,
+  req: TriggerRequest,
+  turn: LostTurn,
+): Promise<boolean> {
+  if (!turn.aborted || turn.jobCreatedAt == null) return true;
+  let job: Awaited<ReturnType<LostTurn['current']>>;
+  try {
+    job = await turn.current();
+  } catch (error) {
+    logger.warn('[agents] a stopped run could not be read back', getSafeErrorMetadata(error));
+    return false;
+  }
+  if (job?.createdAt !== turn.jobCreatedAt || job.status !== 'aborted') return true;
+  return settle(req, {
+    status: 'interrupted',
+    error: 'Scheduled run was stopped',
+    jobCreatedAt: turn.jobCreatedAt,
+    ...(turn.conversationId != null && { conversationId: turn.conversationId }),
+  });
+}
+
 /** The saved job a resume continues, as far as settling its run reads it. */
 export interface ResumedJob {
   createdAt: number;

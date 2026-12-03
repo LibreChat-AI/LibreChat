@@ -58,6 +58,7 @@ import FileGrid, { FILE_VIEWS } from '~/components/Chat/Input/Composer/Files';
 import { CatalogContent } from '~/components/Chat/Input/Composer/Catalog';
 import { NotificationSeverity, type LocalizeFunction } from '~/common';
 import { getResponseErrorCode } from '~/utils/errors';
+import { ScrollSentinel } from '~/components/ui';
 type ProjectResourcesProps = {
   project: { _id: string; fileCount?: number };
 };
@@ -726,16 +727,13 @@ export default function ProjectResources({ project }: ProjectResourcesProps) {
                 </Button>
               </Alert>
             )}
-            {!isFilesLoading && !isFilesError && hasNextPage && (
-              <Button
-                type="button"
-                variant="outline"
-                className="mt-3 w-full"
-                onClick={loadNextPage}
-                disabled={isFetchingNextPage}
-              >
-                {isFetchingNextPage ? localize('com_ui_loading') : localize('com_ui_load_more')}
-              </Button>
+            {!isFilesLoading && (
+              <ScrollSentinel
+                hasMore={hasNextPage === true}
+                loading={isFetchingNextPage}
+                disabled={isFilesError || nextPageFailed}
+                onReach={loadNextPage}
+              />
             )}
           </CatalogContent>
         ) : null}

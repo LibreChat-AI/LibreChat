@@ -34,6 +34,7 @@ export default function ExportAndShareMenu({
   return (
     <>
       <DropdownPopup
+        data-icon-motion="off"
         portal={true}
         menuId={menuId}
         focusLoop={true}

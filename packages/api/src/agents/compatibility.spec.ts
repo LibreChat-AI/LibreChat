@@ -171,6 +171,26 @@ describe('agent context compatibility', () => {
     expect(changed.digest).not.toBe(fingerprint.digest);
   });
 
+  it('treats changed cacheable instructions as a different initialized context', () => {
+    const before = createInitializedAgentContextFingerprint({
+      agents: [{ id: 'agent-1', conversationInstructions: 'First instructions' }],
+    });
+    const after = createInitializedAgentContextFingerprint({
+      agents: [{ id: 'agent-1', conversationInstructions: 'Updated instructions' }],
+    });
+    const fromAgent = createInitializedAgentContextFingerprint({
+      agents: [
+        {
+          id: 'agent-1',
+          dynamicToolContextMap: { agent_temporal_instructions: 'First instructions' },
+        },
+      ],
+    });
+
+    expect(after.digest).not.toBe(before.digest);
+    expect(fromAgent.digest).toBe(before.digest);
+  });
+
   it('invalidates initialized context when the code execution route changes', () => {
     const fingerprint = (executionRouteKey: string) =>
       createInitializedAgentContextFingerprint({

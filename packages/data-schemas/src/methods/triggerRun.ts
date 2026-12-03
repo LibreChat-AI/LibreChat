@@ -362,11 +362,13 @@ export type TriggerRuns = {
   /**
    * Moves a subscription's paused run back among the started ones, for the generation that
    * resumes it. A run already started is answered the same, so a resume whose pause never
-   * reached the row goes on. `false` when no active run of that generation is on record: the
-   * run ended, or was never this generation's. A subscription's run holds no capacity slot;
-   * a schedule's is moved by `claim`, and is refused here.
+   * reached the row goes on. Returns the matched row's reply destination if it has one, or
+   * `null` when there is no matching active run. Schedules resume with `claim` instead.
    */
-  resume: (ref: TriggerRunRef, generation: TriggerRunGeneration) => Promise<boolean>;
+  resume: (
+    ref: TriggerRunRef,
+    generation: TriggerRunGeneration,
+  ) => Promise<{ reply?: Pick<IScheduleRunReply, 'item' | 'thread'> } | null>;
   /**
    * Adds MCP receipts to a live run bound to the conversation given. `true` when they are on
    * the row, including a settled row that already holds every one of them.
@@ -883,15 +885,19 @@ export function createTriggerRuns(mongoose: typeof import('mongoose')): TriggerR
     return (released.modifiedCount ?? 0) > 0;
   }
 
-  async function resume(ref: TriggerRunRef, generation: TriggerRunGeneration): Promise<boolean> {
+  const resume: TriggerRuns['resume'] = async (ref, generation) => {
     const at = where(ref);
-    if (at == null || !('kind' in at)) return false;
-    const resumed = await Run().updateOne(
-      { ...at, status: { $in: ACTIVE_RUN_STATUSES }, ...generated(generation) },
-      { $set: { status: 'started' } },
-    );
-    return (resumed.matchedCount ?? 0) > 0;
-  }
+    if (at == null || !('kind' in at)) return null;
+    const row = await Run()
+      .findOneAndUpdate(
+        { ...at, status: { $in: ACTIVE_RUN_STATUSES }, ...generated(generation) },
+        { $set: { status: 'started' } },
+        { projection: { _id: 0, 'reply.item': 1, 'reply.thread': 1 } },
+      )
+      .lean();
+    if (row == null) return null;
+    return row.reply == null ? {} : { reply: row.reply };
+  };
 
   async function receipt(
     ref: TriggerRunRef,

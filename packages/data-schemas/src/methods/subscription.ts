@@ -20,6 +20,7 @@ const EDITABLE = [
   'bots',
   'cap',
   'window',
+  'codeWorkspaces',
   'enabled',
   'watch',
 ] as const;
@@ -137,6 +138,7 @@ function view(row: SubscriptionRecord): Subscription {
     bots: row.bots,
     ...(row.cap != null && { cap: row.cap }),
     ...(row.window != null && { window: row.window }),
+    ...(row.codeWorkspaces != null && { codeWorkspaces: row.codeWorkspaces }),
     enabled: row.enabled,
     watch: row.watch === true,
     revision: row.revision,
@@ -186,6 +188,7 @@ export function createSubscriptions(mongoose: typeof import('mongoose')): Subscr
       bots: draft.bots,
       cap: draft.cap,
       window: draft.window,
+      codeWorkspaces: draft.codeWorkspaces,
       enabled: draft.enabled,
       watch: draft.watch === true,
       revision: 0,

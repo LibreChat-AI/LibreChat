@@ -1,4 +1,5 @@
-import type { ContextEntry, ContextSource, SendSnapshot } from './registry';
+import type { ContextEntry, ContextSource, SendSnapshot, TurnContextAgent } from './registry';
+import type { SummarySegment } from '../contextUpdates';
 import type { TurnContextMessage } from './anchor';
 import {
   ContextSourceKeys,
@@ -8,28 +9,68 @@ import {
   compareContextKeys,
   collectLiveContext,
 } from './registry';
-import { findSummarySegment, formatContextUpdate } from '../contextUpdates';
 import { createAnchor, reanchor, readEntries } from './anchor';
+import { findSummarySegment } from '../contextUpdates';
 
 export interface TurnPlan {
   /** What the model knows from the system prompt in this segment, in system order. */
   anchor: ContextEntry[];
+  /** Whether this turn opened the segment, so `anchor` is not stored yet. */
+  opened: boolean;
   /** Set when this turn opened the segment: where to store `anchor` (null: the conversation). */
   anchorTarget?: { messageId: string | null };
-  /** The `<context_update>` block of each user message that has one, by message index. */
-  updates: Map<number, string>;
-  /** Entries to store on the user message sent this turn; undefined when none is sent. */
-  currentEntries?: ContextEntry[];
+  segment: SummarySegment;
   /** Keys whose text reaches the model nowhere this turn. */
   withheld: Set<string>;
-  /** System prompt text of the anchor. */
-  block: string;
-  /** System prompt text of the anchored memory; empty when the segment has none or it is withheld. */
-  memoryBlock: string;
-  /** Memory texts the request carries, for content inspection. */
+  /** Memory texts the request carries, for content inspection; grows as `lines` renders. */
   memoryTexts: string[];
-  /** Retrieved file context the request carries, for content inspection. */
+  /** Retrieved file context the request carries, for content inspection; grows as `lines` renders. */
   ragTexts: string[];
+  /**
+   * The update lines of a visible user message. Call once per user message from
+   * `segment.visibleFrom`, in order: each line depends on what the earlier ones announced.
+   */
+  lines: (message: TurnContextMessage, i: number) => string[] | undefined;
+  /** Context retrieved for the message sent this turn (RAG); set before rendering it. */
+  setRetrievedContext: (rag: string | undefined) => void;
+  /** Entries the message sent this turn announced, once rendered; undefined when none is sent. */
+  currentEntries?: ContextEntry[];
+}
+
+/** The system prompt text of a segment's anchor. */
+export interface RenderedAnchor {
+  block: string;
+  /** Text of the anchored memory; empty when the segment has none or it is withheld. */
+  memoryBlock: string;
+  /** The anchored memory, for content inspection. */
+  memoryTexts: string[];
+}
+
+/** Renders an anchor for the system prompt, leaving out the withheld keys. */
+export function renderAnchor(
+  anchor: readonly ContextEntry[],
+  withheld: ReadonlySet<string>,
+  agent: TurnContextAgent,
+): RenderedAnchor {
+  const blocks: string[] = [];
+  let memory: string | undefined;
+  for (const { key, value } of anchor) {
+    if (value == null || withheld.has(key)) {
+      continue;
+    }
+    if (key === ContextSourceKeys.memory) {
+      memory = value;
+    }
+    const text = renderAnchorText(key, value, agent);
+    if (text !== '') {
+      blocks.push(text);
+    }
+  }
+  return {
+    block: blocks.join('\n\n'),
+    memoryBlock: memory != null ? renderAnchorText(ContextSourceKeys.memory, memory, agent) : '',
+    memoryTexts: memory != null ? [memory] : [],
+  };
 }
 
 function diffLive(
@@ -133,34 +174,30 @@ function renderEntry(
  * A segment without a stored anchor is anchored to the live state this turn:
  * the conversation's first turn, the first turn after a compaction (keeping
  * the previous anchor's order), or the first turn of a conversation started
- * before anchors existed.
+ * before anchors existed. The anchor renders here; the message updates render
+ * in the caller's history pass (`lines`).
  */
 export function planTurnContext({
   messages,
+  segment = findSummarySegment(messages),
   conversationAnchor,
   snapshot,
   currentIndex,
 }: {
   messages: readonly TurnContextMessage[];
+  segment?: SummarySegment;
   conversationAnchor?: readonly ContextEntry[] | null;
   snapshot: SendSnapshot;
   currentIndex?: number;
-}): TurnPlan {
-  const { carrier, visibleFrom } = findSummarySegment(messages);
+}): TurnPlan & RenderedAnchor {
+  const { carrier } = segment;
   const stored = carrier >= 0 ? messages[carrier].contextAnchor : conversationAnchor;
-  const storedAnchor = stored != null ? readEntries(stored) : undefined;
-  const sendSnapshot: SendSnapshot = {
-    ...snapshot,
-    dateContext:
-      snapshot.dateContext ||
-      (storedAnchor?.some(({ key }) => key === ContextSourceKeys.date) ?? false),
-  };
-  const live = collectLiveContext(sendSnapshot);
+  const live = collectLiveContext(snapshot);
 
   let anchor: ContextEntry[];
   let anchorTarget: TurnPlan['anchorTarget'];
-  if (storedAnchor != null) {
-    anchor = storedAnchor;
+  if (stored != null) {
+    anchor = readEntries(stored);
   } else if (carrier < 0) {
     anchor = createAnchor(live);
     anchorTarget = { messageId: null };
@@ -178,61 +215,50 @@ export function planTurnContext({
     }
   }
   const withheld = getWithheldKeys(live, known.keys());
-  const fold: Fold = { known, withheld, snapshot: sendSnapshot, memoryTexts: [], ragTexts: [] };
-  const anchorMemory = known.get(ContextSourceKeys.memory);
-  if (anchorMemory != null && !withheld.has(ContextSourceKeys.memory)) {
-    fold.memoryTexts.push(anchorMemory);
-  }
-  const memoryBlock =
-    anchorMemory != null && !withheld.has(ContextSourceKeys.memory)
-      ? renderAnchorText(ContextSourceKeys.memory, anchorMemory, sendSnapshot.agent)
-      : '';
-  const block = anchor
-    .filter(({ key, value }) => value != null && !withheld.has(key))
-    .map(({ key, value }) => renderAnchorText(key, value as string, sendSnapshot.agent))
-    .filter((text) => text !== '')
-    .join('\n\n');
-
-  const updates = new Map<number, string>();
-  let currentEntries: ContextEntry[] | undefined;
-  for (let i = visibleFrom; i < messages.length; i++) {
-    const message = messages[i];
-    if (message.isCreatedByUser !== true) {
-      continue;
-    }
-    let entries: ContextEntry[];
-    if (i === currentIndex) {
-      currentEntries = diffLive(known, live, withheld);
-      entries = currentEntries;
-    } else {
-      entries = readEntries(message.contextUpdates);
-    }
-    const lines: string[] = [];
-    for (const entry of [...entries].sort((a, b) => compareContextKeys(a.key, b.key))) {
-      const line = renderEntry(
-        fold,
-        findContextSource(entry.key) as ContextSource,
-        entry,
-        i > carrier,
-      );
-      if (line) {
-        lines.push(line);
-      }
-    }
-    if (lines.length > 0) {
-      updates.set(i, formatContextUpdate(lines));
-    }
-  }
-
-  return {
-    anchor,
-    anchorTarget,
-    updates,
-    currentEntries,
+  const rendered = renderAnchor(anchor, withheld, snapshot.agent);
+  const fold: Fold = {
+    known,
     withheld,
-    block,
-    memoryBlock,
-    memoryTexts: fold.memoryTexts,
-    ragTexts: fold.ragTexts,
+    snapshot,
+    memoryTexts: rendered.memoryTexts,
+    ragTexts: [],
   };
+
+  const plan: TurnPlan & RenderedAnchor = {
+    ...rendered,
+    anchor,
+    opened: stored == null,
+    anchorTarget,
+    segment,
+    withheld,
+    ragTexts: fold.ragTexts,
+    setRetrievedContext: (rag) => {
+      const text = rag?.trim();
+      if (text) {
+        live.set(ContextSourceKeys.rag, text);
+      } else {
+        live.delete(ContextSourceKeys.rag);
+      }
+    },
+    lines: (message, i) => {
+      const entries =
+        i === currentIndex
+          ? (plan.currentEntries = diffLive(known, live, withheld))
+          : readEntries(message.contextUpdates).sort((a, b) => compareContextKeys(a.key, b.key));
+      const lines: string[] = [];
+      for (const entry of entries) {
+        const line = renderEntry(
+          fold,
+          findContextSource(entry.key) as ContextSource,
+          entry,
+          i > carrier,
+        );
+        if (line) {
+          lines.push(line);
+        }
+      }
+      return lines.length > 0 ? lines : undefined;
+    },
+  };
+  return plan;
 }

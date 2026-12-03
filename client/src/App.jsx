@@ -4,8 +4,14 @@ import { DndProvider } from 'react-dnd';
 import { RouterProvider } from 'react-router-dom';
 import { HTML5Backend } from 'react-dnd-html5-backend';
 import { LazyImportProvider } from '@librechat/chat/react';
-import { Toast, ToastViewport, ToastProvider, useInputModality } from '@librechat/client';
 import { QueryClient, QueryClientProvider, QueryCache, MutationCache } from '@tanstack/react-query';
+import {
+  IconMotion,
+  Toast,
+  ToastViewport,
+  ToastProvider,
+  useInputModality,
+} from '@librechat/client';
 import { FilesHostProvider, appFilesHost } from '~/Providers/FilesHostContext';
 import Direction, { ToastSwipeProvider } from '~/Providers/Direction';
 import { ScreenshotProvider, useApiErrorBoundary } from './hooks';
@@ -58,6 +64,7 @@ const App = () => {
   return (
     <QueryClientProvider client={queryClient}>
       <RecoilRoot>
+        <IconMotion />
         <LanguageSync />
         <UiScaleSync />
         <Direction>

@@ -51,6 +51,7 @@ const {
   isContentTraversalLimitError,
   prependContentTraversalFragments,
   assertModelBoundContent,
+  collectModelBoundAgentFiles,
   reportLocatorTraversalFailure,
   hasModelBoundContentProtection,
   createApiModelCallbacks,
@@ -246,39 +247,6 @@ function createToolLoader({
  */
 function convertToInternalMessages(input) {
   return convertInputToMessages(input);
-}
-
-/**
- * Collect file-derived context exactly as it will be exposed to the model.
- * Dynamic tool context uses the same synthesis as packages/api/src/agents/run.ts.
- * @param {Array} agents
- * @returns {Array}
- */
-function collectModelBoundAgentFiles(agents) {
-  const files = [];
-  const seenFiles = new Set();
-  for (const agent of agents) {
-    for (const attachment of [
-      ...(agent?.attachments ?? []),
-      ...(agent?.requestAttachments ?? []),
-      ...(agent?.agentContextAttachments ?? []),
-    ]) {
-      if (attachment == null || seenFiles.has(attachment)) {
-        continue;
-      }
-      seenFiles.add(attachment);
-      files.push(attachment);
-    }
-
-    const dynamicToolInstructions = Object.values(agent?.dynamicToolContextMap ?? {})
-      .filter((value) => typeof value === 'string' && value !== '')
-      .join('\n')
-      .trim();
-    if (dynamicToolInstructions !== '') {
-      files.push({ content: dynamicToolInstructions });
-    }
-  }
-  return files;
 }
 
 function extractResponseRequestContent(request, messageFragments) {
@@ -1011,7 +979,6 @@ const executeResponse = async (envelope, { req, res }) => {
         handoffAgentConfigs.values(),
         undefined,
         allMessages,
-        true,
       );
       const formatted = formatResponseMessages(
         stripUnusableSummaryParts(stripActivityLabelParts(allMessages)),
@@ -1100,6 +1067,8 @@ const executeResponse = async (envelope, { req, res }) => {
           /* The run terminates a caller-executed call's item itself: the server
              never executes one, so `on_tool_end` cannot. */
           clientToolNames: clientTools.clientToolNames,
+          agentToolContexts,
+          defaultAgentId: primaryConfig.id,
         };
 
         // Emit response.created then response.in_progress per Open Responses spec
@@ -1332,6 +1301,7 @@ const executeResponse = async (envelope, { req, res }) => {
             messages: inputChain.messages,
             parentMessageId,
             visibleOutputTokens: tracker.usage.outputTokens,
+            mcpServerNames: tracker.mcpServerNames,
             transport: {
               type: 'stream',
               response: res,
@@ -1361,7 +1331,11 @@ const executeResponse = async (envelope, { req, res }) => {
           artifactWritesCovered = true;
         }
       } else {
-        const aggregatorHandlers = createAggregatorEventHandlers(aggregator);
+        const aggregatorHandlers = createAggregatorEventHandlers(aggregator, {
+          agentToolContexts,
+          defaultAgentId: primaryConfig.id,
+          clientToolNames: clientTools.clientToolNames,
+        });
 
         // Collect usage for balance tracking
 
@@ -1586,6 +1560,7 @@ const executeResponse = async (envelope, { req, res }) => {
             messages: inputChain.messages,
             parentMessageId,
             visibleOutputTokens: aggregator.usage.outputTokens,
+            mcpServerNames: aggregator.mcpServerNames,
             transport: { type: 'json', response: res },
           },
           {

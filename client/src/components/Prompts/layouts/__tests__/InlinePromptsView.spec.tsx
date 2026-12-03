@@ -1,6 +1,6 @@
 import React from 'react';
-import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { render, screen, fireEvent } from '@testing-library/react';
+import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import InlinePromptsView from '../InlinePromptsView';
 
 const mockUseHasAccess = jest.fn();
@@ -25,16 +25,18 @@ jest.mock('~/data-provider', () => ({
   useGetRole: () => mockRoleQuery,
 }));
 
-jest.mock('../../forms/PromptForm', () => ({ promptId }: { promptId?: string }) => (
-  <div data-testid="prompt-form">{promptId}</div>
-));
+function NewChat() {
+  const location = useLocation();
+  return <div data-testid="new-chat">{location.search}</div>;
+}
 
-function renderAt(path: string) {
+function renderAt(path: string, workspace = false) {
   return render(
     <MemoryRouter initialEntries={[path]}>
       <Routes>
-        <Route path="/prompts/:promptId" element={<InlinePromptsView />} />
-        <Route path="/c/new" element={<div data-testid="new-chat" />} />
+        <Route path="/prompts/:promptId" element={<InlinePromptsView workspace={workspace} />} />
+        <Route path="/c/new" element={<NewChat />} />
+        <Route path="/workspace/prompts" element={<NewChat />} />
       </Routes>
     </MemoryRouter>,
   );
@@ -84,13 +86,13 @@ describe('InlinePromptsView', () => {
     expect(screen.queryByTestId('new-chat')).not.toBeInTheDocument();
   });
 
-  it('shows the prompt once roles load with access', () => {
+  it('opens the prompt dialog over a new chat once roles load with access', () => {
     mockRoles = { USER: {} };
     mockUseHasAccess.mockReturnValue(true);
 
     renderAt('/prompts/group-1');
 
-    expect(screen.getByTestId('prompt-form')).toHaveTextContent('group-1');
+    expect(screen.getByTestId('new-chat')).toHaveTextContent('?promptId=group-1');
   });
 
   it('redirects to chat once roles load without access', () => {
@@ -100,5 +102,12 @@ describe('InlinePromptsView', () => {
     renderAt('/prompts/group-1');
 
     expect(screen.getByTestId('new-chat')).toBeInTheDocument();
+  });
+
+  it('hands the link to the workspace section when the host says pages are on', () => {
+    mockUseHasAccess.mockReturnValue(true);
+    mockRoles = { USER: {} };
+    renderAt('/prompts/group-1', true);
+    expect(screen.getByTestId('new-chat')).toHaveTextContent('prompt=group-1');
   });
 });

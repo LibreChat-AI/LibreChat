@@ -1,13 +1,13 @@
 import {
   DEFAULT_AGENT_CODE_ENVIRONMENT_CHOICES,
+  Tools,
   resolveAllowedStatefulCodeEnvironments,
 } from 'librechat-data-provider';
 import type { Response } from 'express';
 import type { ServerRequest } from '~/types';
 
-interface AgentWorkspaceUpdate {
-  code_environment_id?: string | null;
-  code_workspace_id?: string;
+interface AgentWorkspaceUpdate extends AgentWorkspaceConfiguration {
+  tools?: readonly string[];
   [key: string]: unknown;
 }
 
@@ -22,6 +22,7 @@ interface AgentWorkspaceConfiguration {
   code_environment_id?: string | null;
   code_environment_ids?: string[];
   code_workspace_id?: string;
+  code_additional_workspace_ids?: string[];
 }
 
 export const AGENT_WORKSPACE_ATTACHED_ENVIRONMENT_ERROR =
@@ -57,6 +58,7 @@ export function resolveAgentWorkspaceRestoreConfiguration({
     code_workspace_id: Object.prototype.hasOwnProperty.call(version, 'code_workspace_id')
       ? version.code_workspace_id
       : undefined,
+    code_additional_workspace_ids: version.code_additional_workspace_ids,
     code_environment_ids: Object.prototype.hasOwnProperty.call(version, 'code_environment_ids')
       ? version.code_environment_ids
       : undefined,
@@ -206,21 +208,163 @@ export function validateAgentWorkspaceDefaultBinding({
   return { valid: false, error: AGENT_WORKSPACE_ATTACHED_ENVIRONMENT_ERROR };
 }
 
-/** Clear a machine-scoped default when its environment changes without a replacement default. */
+/** Agent defaults suggest existing workspace selections; they grant no worker access. */
+export function validateAgentAdditionalWorkspaceDefaults(
+  req: Pick<ServerRequest, 'config'>,
+  res: Pick<Response, 'status'>,
+  configuration: AgentWorkspaceConfiguration,
+  current?: AgentWorkspaceConfiguration,
+): boolean {
+  const ids = configuration.code_additional_workspace_ids ?? current?.code_additional_workspace_ids;
+  if (!ids?.length) return true;
+  const primary = configuration.code_workspace_id ?? current?.code_workspace_id;
+  const environmentId =
+    configuration.code_environment_id === undefined
+      ? current?.code_environment_id
+      : configuration.code_environment_id;
+  if (
+    primary === current?.code_workspace_id &&
+    environmentId === current?.code_environment_id &&
+    ids.every((id) => current?.code_additional_workspace_ids?.includes(id))
+  ) {
+    return true;
+  }
+  const environment = req.config?.endpoints?.agents?.statefulCodeSessions?.environments?.find(
+    ({ id }) => id === environmentId,
+  );
+  if (
+    !primary ||
+    ids.includes(primary) ||
+    environment?.type !== 'attached' ||
+    environment.configSchema?.workspaces?.allowAdditionalWorkspaces !== true ||
+    (environment.pairing?.allowPrincipalWorkers === true &&
+      environment.pairing.workerId == null &&
+      environment.workerId == null)
+  ) {
+    res.status(400).json({
+      error:
+        'Additional workspace defaults require distinct workspaces on an enabled attached machine with an explicit default workspace',
+    });
+    return false;
+  }
+  return true;
+}
+
+/** Clear machine-scoped defaults when their binding changes without a replacement. */
 export function reconcileAgentWorkspaceDefault<T extends AgentWorkspaceUpdate>({
   update,
   request,
   currentEnvironmentId,
+  currentAdditionalWorkspaceIds,
 }: {
   update: T;
   request: AgentWorkspaceUpdate;
   currentEnvironmentId?: string | null;
+  currentAdditionalWorkspaceIds?: string[];
 }): T {
   const changesEnvironment =
     Object.prototype.hasOwnProperty.call(request, 'code_environment_id') &&
     request.code_environment_id !== currentEnvironmentId;
-  if (!changesEnvironment || Object.prototype.hasOwnProperty.call(request, 'code_workspace_id')) {
-    return update;
+  let next = update;
+  if (changesEnvironment && !Object.prototype.hasOwnProperty.call(request, 'code_workspace_id')) {
+    next = { ...next, code_workspace_id: '' };
   }
-  return { ...update, code_workspace_id: '' };
+  if (
+    !Object.prototype.hasOwnProperty.call(request, 'code_additional_workspace_ids') &&
+    currentAdditionalWorkspaceIds?.length
+  ) {
+    if (changesEnvironment || next.code_workspace_id === '') {
+      next = { ...next, code_additional_workspace_ids: [] };
+    } else if (
+      next.code_workspace_id &&
+      currentAdditionalWorkspaceIds.includes(next.code_workspace_id)
+    ) {
+      next = {
+        ...next,
+        code_additional_workspace_ids: currentAdditionalWorkspaceIds.filter(
+          (id) => id !== next.code_workspace_id,
+        ),
+      };
+    }
+  }
+  return next;
+}
+
+/** Whether an update needs the stored agent to interpret its workspace fields. */
+export function includesAgentWorkspaceConfiguration(update: AgentWorkspaceConfiguration): boolean {
+  return (
+    update.stateful_code_sessions !== undefined ||
+    update.stateful_code_environment !== undefined ||
+    update.code_environment_id !== undefined ||
+    update.code_workspace_id !== undefined ||
+    update.code_additional_workspace_ids !== undefined
+  );
+}
+
+/** Reconcile and validate an agent update against its existing workspace configuration. */
+export function prepareAgentWorkspaceUpdate<T extends AgentWorkspaceUpdate>(
+  req: Pick<ServerRequest, 'config'>,
+  res: Pick<Response, 'status'>,
+  request: AgentWorkspaceUpdate,
+  update: T,
+  current: AgentWorkspaceUpdate,
+): T | undefined {
+  const environmentChanged =
+    update.code_environment_id !== undefined &&
+    update.code_environment_id !== current.code_environment_id;
+  const next = reconcileAgentWorkspaceDefault({
+    update,
+    request,
+    currentEnvironmentId: current.code_environment_id,
+    currentAdditionalWorkspaceIds: current.code_additional_workspace_ids,
+  });
+  const environmentId =
+    next.code_environment_id === null
+      ? undefined
+      : (next.code_environment_id ?? current.code_environment_id);
+  const workspaceId = next.code_workspace_id ?? current.code_workspace_id;
+  const statefulChanged =
+    (next.stateful_code_sessions !== undefined &&
+      (next.stateful_code_sessions === true) !== (current.stateful_code_sessions === true)) ||
+    (next.stateful_code_environment !== undefined &&
+      (next.stateful_code_environment ?? 'user') !==
+        (current.stateful_code_environment ?? 'user')) ||
+    environmentChanged;
+  const workspaceChanged =
+    (next.code_workspace_id !== undefined || next.code_additional_workspace_ids !== undefined) &&
+    shouldValidateAgentWorkspaceDefaultBinding({
+      workspaceId,
+      environmentId,
+      currentWorkspaceId: current.code_workspace_id,
+      currentEnvironmentId: current.code_environment_id,
+    });
+  const activatesCode =
+    next.tools?.includes(Tools.execute_code) === true &&
+    current.tools?.includes(Tools.execute_code) !== true;
+
+  if (
+    (statefulChanged || workspaceChanged || activatesCode) &&
+    !validateStatefulCodeEnvironment(
+      req,
+      res,
+      next.stateful_code_sessions ?? current.stateful_code_sessions,
+      next.stateful_code_environment ?? current.stateful_code_environment,
+      environmentId,
+      environmentChanged,
+      workspaceId,
+      current.code_workspace_id,
+      current.code_environment_id,
+    )
+  ) {
+    return;
+  }
+  if (
+    (next.code_workspace_id !== undefined ||
+      next.code_additional_workspace_ids !== undefined ||
+      environmentChanged) &&
+    !validateAgentAdditionalWorkspaceDefaults(req, res, next, current)
+  ) {
+    return;
+  }
+  return next;
 }

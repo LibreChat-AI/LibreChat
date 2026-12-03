@@ -12,27 +12,24 @@ export {
   createSendSnapshot,
 } from './registry';
 export type { TurnContextMessage } from './anchor';
-export {
-  applyTurnContext,
-  applyTurnContextToRuntime,
-  applyTurnMemoryToAgent,
-  createAnchor,
-  getConversationAgents,
-  reanchor,
-} from './anchor';
-export type { TurnPlan } from './ledger';
-export { planTurnContext } from './ledger';
+export { applyTurnContext, applyTurnMemoryToAgent, createAnchor, reanchor } from './anchor';
+export type { RenderedAnchor, TurnPlan } from './ledger';
+export { planTurnContext, renderAnchor } from './ledger';
 export type {
+  TurnContext,
   TurnContextDb,
+  TurnContextPin,
   TurnContextRequest,
+  ResumedTurnContext,
   PendingContextAnchor,
-  PreparedTurnContext,
 } from './prepare';
 export {
+  scopeRunContext,
   prepareTurnContext,
-  applyHistoryUpdates,
-  planSendContext,
   readConversationAnchor,
-  prepareResumedTurnContext,
+  withContextAnchorSelect,
+  applyResumedTurnContext,
+  applyTurnContextToAgents,
   storePendingContextAnchor,
+  prepareResumedTurnContext,
 } from './prepare';

@@ -8,7 +8,7 @@ interface MemoryCardProps {
   hasUpdateAccess: boolean;
 }
 
-const formatDate = (dateString: string): string => {
+export const formatDate = (dateString: string): string => {
   return new Date(dateString).toLocaleDateString(undefined, {
     month: 'short',
     day: 'numeric',

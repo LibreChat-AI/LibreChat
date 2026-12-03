@@ -83,6 +83,7 @@ import type { SubagentUsageEvent } from '~/agents/usage';
 import type { ProvisionState } from '~/agents/resources';
 import type { SdkModelHost } from './remoteSdk/builder';
 import type { RunFileSession } from './files/session';
+import type { PromptClock } from './contextUpdates';
 import type { SdkAgentRuntimeLoader } from './sdk';
 import type { RunFadingTiers } from './fading';
 import type * as t from '~/types';
@@ -149,6 +150,7 @@ import { resolveConfigHeaders, resolveModelHeaders, mergeHeaders } from '~/utils
 import { createSdkAgentRun, resolveSdkAgentBinding, SdkAgentRuntimeError } from './sdk';
 import { interruptToolHandler, supportsRunInterruption } from '~/agents/steering/tools';
 import { getLLMConfig as getAnthropicLLMConfig } from '~/endpoints/anthropic/llm';
+import { formatRunDateContext, hasConversationDateContext } from './contextUpdates';
 import { assembleSystemPrompt, sdkCachesConversationBlock } from './systemParts';
 import { hasModelBoundContentProtection } from '../middleware/modelBoundContent';
 import { reportSubagentResolutionFailure } from '~/agents/failures/subagent';
@@ -2450,6 +2452,7 @@ export async function createRun({
   messages,
   discoveredToolNames,
   requestBody,
+  promptClock,
   codeApprovalMode: requestedCodeApprovalMode,
   user,
   tenantId,
@@ -2510,6 +2513,8 @@ export async function createRun({
   /** Host-owned execution policy; observed Chat results require post-acceptance execution. */
   eagerToolExecution?: boolean;
   requestBody?: t.RequestBody;
+  /** Trusted chat timestamps, restored from the original turn on resume. */
+  promptClock?: PromptClock;
   codeApprovalMode?: CodeApprovalMode;
   user?: IUser;
   tenantId?: string;
@@ -2675,6 +2680,8 @@ export async function createRun({
     ...agent,
     subagents: resolveSubagents(agent.subagents, appConfig?.endpoints?.agents?.capabilities),
   }));
+  const stableContext = isStableContextEnabled(appConfig);
+  let runDate: string | undefined;
   const resolvedRunId = runId ?? randomUUID();
   const registration = resolveSdkAgentBinding(
     agents,
@@ -2887,12 +2894,27 @@ export async function createRun({
      * The block is passed even when empty: the SDK keeps the summary there only when it is set.
      * Subagent runs are isolated and keep the split.
      */
-    const assembled = assembleSystemPrompt(agent, {
-      stableContext: isStableContextEnabled(appConfig),
-      conversationBlock: !isSubagent && sdkCachesConversationBlock(provider, llmConfig),
-    });
-    const systemContent = assembled.instructions;
+    const conversationBlock =
+      stableContext && !isSubagent && sdkCachesConversationBlock(provider, llmConfig);
+    const assembled = assembleSystemPrompt(agent, { stableContext, conversationBlock });
+    const conversationInstructions = assembled.conversation_instructions;
+    let systemContent = assembled.instructions;
+    if (!isSubagent && grantExecution?.instructions != null) {
+      systemContent = systemContent
+        ? `${systemContent}\n${grantExecution.instructions}`
+        : grantExecution.instructions;
+    }
+
     let additionalInstructions = assembled.additional_instructions;
+    /** The turn context carries the dated runtime context in its own block. */
+    if (stableContext && hasConversationDateContext([agent])) {
+      runDate ??= formatRunDateContext(promptClock) ?? '';
+      if (runDate !== '') {
+        additionalInstructions = additionalInstructions
+          ? `${additionalInstructions}\n\n${runDate}`
+          : runDate;
+      }
+    }
     if (isSubagent && agent.alwaysApplySkillPrimes?.length) {
       const skillInstructions = agent.alwaysApplySkillPrimes
         .map((prime) => `# Always-apply skill: ${prime.name}\n${prime.body}`)
@@ -3036,9 +3058,9 @@ export async function createRun({
       tools,
       clientOptions: llmConfig,
       instructions: systemContent,
-      ...(assembled.conversation_instructions != null && {
-        conversation_instructions: assembled.conversation_instructions,
-      }),
+      conversation_instructions: conversationBlock
+        ? conversationInstructions
+        : conversationInstructions || undefined,
       additional_instructions:
         frameDynamicInstructions({
           instructions: additionalInstructions,

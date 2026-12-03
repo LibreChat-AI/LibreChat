@@ -1,7 +1,7 @@
 import { logger } from '@librechat/data-schemas';
 import type { AppConfig } from '@librechat/data-schemas';
 import { getScoreDestinations, type LangfuseScoreDestination } from './destinations';
-import { isLangfuseTraceAllowed } from './policy';
+import { isLangfuseMetricsOnlyPrivacy, isLangfuseTraceAllowed } from './policy';
 import { mergeHeaders } from '~/utils/headers';
 import { redirectPolicyFor } from './utils';
 
@@ -111,6 +111,18 @@ async function createScore(
   }
 }
 
+/** Metadata keys carrying user-written or personal values, dropped under
+ *  metricsOnly: the sender is a person's display name, tag is user input. */
+const FEEDBACK_CONTENT_METADATA_KEYS = new Set(['sender', 'tag']);
+
+function stripFeedbackContent(
+  metadata: Record<string, string | number | boolean>,
+): Record<string, string | number | boolean> {
+  return Object.fromEntries(
+    Object.entries(metadata).filter(([key]) => !FEEDBACK_CONTENT_METADATA_KEYS.has(key)),
+  );
+}
+
 function buildScorePayload({
   scoreId,
   scoreTimestamp,
@@ -118,6 +130,7 @@ function buildScorePayload({
   feedback,
   metadata,
   observationId,
+  metricsOnly,
 }: {
   scoreId: string;
   scoreTimestamp?: string;
@@ -125,7 +138,13 @@ function buildScorePayload({
   feedback: LangfuseFeedback;
   metadata: LangfuseFeedbackMetadata;
   observationId?: string;
+  metricsOnly: boolean;
 }): LangfuseScorePayload {
+  const fullMetadata = cleanMetadata({
+    ...metadata,
+    rating: feedback.rating,
+    tag: feedback.tag,
+  });
   return {
     id: scoreId,
     ...(scoreTimestamp ? { timestamp: scoreTimestamp } : {}),
@@ -133,8 +152,10 @@ function buildScorePayload({
     name: 'user-feedback',
     value: feedback.rating === 'thumbsUp' ? 1 : 0,
     dataType: 'BOOLEAN',
-    comment: [feedback.tag, feedback.text].filter(Boolean).join(' — ') || undefined,
-    metadata: cleanMetadata({ ...metadata, rating: feedback.rating, tag: feedback.tag }),
+    comment: metricsOnly
+      ? undefined
+      : [feedback.tag, feedback.text].filter(Boolean).join(': ') || undefined,
+    metadata: metricsOnly ? stripFeedbackContent(fullMetadata) : fullMetadata,
     ...(observationId ? { observationId } : {}),
     ...(ENVIRONMENT ? { environment: ENVIRONMENT } : {}),
   };
@@ -173,7 +194,15 @@ export async function sendFeedbackScore({
 
   const scoreId = requestedScoreId ?? `feedback-${traceId}`;
   const payload = feedback?.rating
-    ? buildScorePayload({ scoreId, scoreTimestamp, traceId, feedback, metadata, observationId })
+    ? buildScorePayload({
+        scoreId,
+        scoreTimestamp,
+        traceId,
+        feedback,
+        metadata,
+        observationId,
+        metricsOnly: isLangfuseMetricsOnlyPrivacy(appConfig),
+      })
     : undefined;
 
   const results = await Promise.allSettled(

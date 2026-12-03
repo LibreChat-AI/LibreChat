@@ -51,7 +51,7 @@ test.describe('message hover actions', () => {
 
     const streaming = assistantTurn(page);
     const streamingEdit = streaming.locator('button[id^="edit-"]');
-    const streamingFork = page.getByRole('menuitem', { name: 'Open Fork Menu' });
+    const streamingFork = page.getByRole('menuitem', { name: 'Fork', exact: true });
 
     /** Pin the window: if the stream already settled, every assertion below
      *  would be checking the wrong state and pass for the wrong reason. */
@@ -185,7 +185,7 @@ test.describe('message hover actions', () => {
      *  Escape hands focus back to the trigger, so drop it before measuring the fade
      *  or `group-focus-within` keeps the row lit on its own. */
     await page.keyboard.press('Escape');
-    await expect(page.getByRole('dialog', { name: 'Fork conversation' })).toHaveCount(0);
+    await expect(page.getByRole('menu', { name: 'Fork', exact: true })).toHaveCount(0);
     await page.locator('body').click({ position: { x: 5, y: 5 } });
     await page.mouse.move(0, 0);
     await expect(copyButton).toHaveCSS('opacity', '0');

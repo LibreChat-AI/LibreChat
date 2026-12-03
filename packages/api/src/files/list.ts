@@ -1,9 +1,31 @@
-import { CacheKeys, FileSources, Time } from 'librechat-data-provider';
-import type { TFile, FilePage, FilePageOptions, FileCatalogFilter } from 'librechat-data-provider';
+import { CacheKeys, FileContext, FileSources, Time } from 'librechat-data-provider';
+import {
+  decodeFileCursor,
+  FILE_LIST_SORT_FIELDS,
+  InvalidFileCursorError,
+  SORT_ORDERS,
+} from '@librechat/data-schemas';
+import type {
+  TFile,
+  FilePage,
+  FileListPage,
+  FileListSortBy,
+  FileListSortOrder,
+  FilePageOptions,
+  FileCatalogFilter,
+} from 'librechat-data-provider';
+import type { ListFilesPageOptions } from '@librechat/data-schemas';
 import type { Request, Response } from 'express';
 
 /** Default maximum number of files returned for an explicitly limited list request. */
 export const DEFAULT_FILE_LIST_LIMIT = 100;
+/** Default maximum character length accepted for file and trash search queries. */
+export const DEFAULT_FILE_SEARCH_MAX_LENGTH = 500;
+
+const ALLOWED_FILE_SOURCES = new Set<string>([...Object.values(FileSources), 'unknown']);
+const ALLOWED_FILE_CONTEXTS = new Set<string>([...Object.values(FileContext), FileContext.unknown]);
+const ALLOWED_SORT_FIELDS = new Set<string>(FILE_LIST_SORT_FIELDS);
+const ALLOWED_SORT_ORDERS = new Set<string>(SORT_ORDERS);
 
 export type FileListCache = {
   get: (key: string) => Promise<unknown>;
@@ -12,6 +34,7 @@ export type FileListCache = {
 
 export type FileListLogger = {
   warn: (message: string, error?: unknown) => void;
+  error?: (message: string, error?: unknown) => void;
 };
 
 export type FileListDependencies = {
@@ -38,7 +61,7 @@ export type FileListRequest = {
   dependencies: FileListDependencies;
 };
 
-const resolveMaxLimit = (maxLimit: number | undefined): number => {
+export const resolveMaxLimit = (maxLimit: number | undefined): number => {
   if (Number.isFinite(maxLimit) && maxLimit != null && maxLimit > 0) {
     return Math.floor(maxLimit);
   }
@@ -95,6 +118,164 @@ async function refreshList(
   }
 
   return responseFiles;
+}
+
+export const resolveMaxSearchLength = (maxLength: number | undefined): number => {
+  if (Number.isFinite(maxLength) && maxLength != null && maxLength > 0) {
+    return Math.floor(maxLength);
+  }
+  return DEFAULT_FILE_SEARCH_MAX_LENGTH;
+};
+
+export const parseStrictLimit = (rawLimit: unknown, maxLimit: number): number | null => {
+  if (rawLimit === undefined) {
+    return maxLimit;
+  }
+  if (typeof rawLimit !== 'string' || !/^\d+$/.test(rawLimit)) {
+    return null;
+  }
+  const numericLimit = Number(rawLimit);
+  if (!Number.isSafeInteger(numericLimit) || numericLimit < 1) {
+    return null;
+  }
+  return Math.min(numericLimit, maxLimit);
+};
+
+export type SendFileListDependencies = FileListDependencies & {
+  listFilesPage: (params: ListFilesPageOptions) => Promise<FileListPage>;
+};
+
+export async function sendFileList(
+  req: Request & {
+    user?: { id?: string; tenantId?: string };
+    config?: { fileStrategy?: string; fileListLimit?: number; fileSearchMaxLength?: number };
+  },
+  res: Response,
+  dependencies: SendFileListDependencies,
+): Promise<void> {
+  const userId = req.user?.id;
+  if (!userId) return void res.sendStatus(401);
+
+  const { paged, cursor, search, source, context, sortBy, sortOrder, limit } = req.query;
+  if (
+    paged !== undefined &&
+    paged !== 'true' &&
+    paged !== '1' &&
+    paged !== 'false' &&
+    paged !== '0'
+  ) {
+    return void res.sendStatus(400);
+  }
+
+  const hasPageParams =
+    cursor !== undefined ||
+    search !== undefined ||
+    source !== undefined ||
+    context !== undefined ||
+    sortBy !== undefined ||
+    sortOrder !== undefined;
+
+  if ((paged === 'false' || paged === '0') && hasPageParams) {
+    return void res.sendStatus(400);
+  }
+
+  const wantsPage = paged === 'true' || paged === '1' || hasPageParams;
+
+  if (!wantsPage) {
+    try {
+      const responseFiles = await handleFileListRequest({
+        userId,
+        rawLimit: limit,
+        fileStrategy: req.config?.fileStrategy,
+        maxLimit: req.config?.fileListLimit,
+        dependencies,
+      });
+      return void res.status(200).send(responseFiles);
+    } catch (error) {
+      dependencies.logger.warn('[/files] Error getting files:', error);
+      return void res.sendStatus(500);
+    }
+  }
+
+  const maxLimit = resolveMaxLimit(req.config?.fileListLimit);
+  const resolvedLimit = parseStrictLimit(limit, maxLimit);
+  if (resolvedLimit == null) {
+    return void res.sendStatus(400);
+  }
+
+  const resolvedSortBy: FileListSortBy =
+    sortBy === undefined ? 'updatedAt' : (sortBy as FileListSortBy);
+  const resolvedSortOrder: FileListSortOrder =
+    sortOrder === undefined ? 'desc' : (sortOrder as FileListSortOrder);
+
+  if (
+    typeof resolvedSortBy !== 'string' ||
+    !ALLOWED_SORT_FIELDS.has(resolvedSortBy) ||
+    typeof resolvedSortOrder !== 'string' ||
+    !ALLOWED_SORT_ORDERS.has(resolvedSortOrder)
+  ) {
+    return void res.sendStatus(400);
+  }
+
+  const maxSearchLength = resolveMaxSearchLength(req.config?.fileSearchMaxLength);
+  if (search !== undefined && (typeof search !== 'string' || search.length > maxSearchLength)) {
+    return void res.sendStatus(400);
+  }
+
+  if (
+    source !== undefined &&
+    (typeof source !== 'string' || (source !== '' && !ALLOWED_FILE_SOURCES.has(source)))
+  ) {
+    return void res.sendStatus(400);
+  }
+
+  if (
+    context !== undefined &&
+    (typeof context !== 'string' || (context !== '' && !ALLOWED_FILE_CONTEXTS.has(context)))
+  ) {
+    return void res.sendStatus(400);
+  }
+
+  let cleanCursor: string | undefined;
+  if (cursor !== undefined) {
+    if (typeof cursor !== 'string' || cursor.length === 0) {
+      return void res.sendStatus(400);
+    }
+    try {
+      decodeFileCursor(cursor, { sortBy: resolvedSortBy, sortOrder: resolvedSortOrder });
+      cleanCursor = cursor;
+    } catch {
+      return void res.sendStatus(400);
+    }
+  }
+
+  try {
+    const page = await dependencies.listFilesPage({
+      userId,
+      tenantId: req.user?.tenantId,
+      limit: resolvedLimit,
+      sortBy: resolvedSortBy,
+      sortOrder: resolvedSortOrder,
+      ...(cleanCursor && { cursor: cleanCursor }),
+      ...(typeof search === 'string' && search.length > 0 && { search }),
+      ...(typeof source === 'string' && source.length > 0 && { source }),
+      ...(typeof context === 'string' && context.length > 0 && { context }),
+    });
+    const files = await refreshList(
+      page.files,
+      dependencies,
+      userId,
+      req.config?.fileStrategy,
+      false,
+    );
+    return void res.json({ ...page, files });
+  } catch (error) {
+    if (error instanceof InvalidFileCursorError) {
+      return void res.sendStatus(400);
+    }
+    dependencies.logger.warn('[/files] Could not load paged files');
+    return void res.sendStatus(500);
+  }
 }
 
 export async function sendFileCatalog(
