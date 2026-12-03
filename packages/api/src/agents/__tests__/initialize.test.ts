@@ -2427,6 +2427,34 @@ describe('initializeAgent — stable and dynamic instruction fields', () => {
     expect(result.additional_instructions).toBeUndefined();
   });
 
+  it('expands LIBRECHAT_USER_* placeholders in stable agent instructions', async () => {
+    const { agent, req, res, loadTools, db } = createMocks();
+    agent.instructions =
+      'USERNAME={{LIBRECHAT_USER_USERNAME}} USER_ID={{LIBRECHAT_USER_ID}} ROLE={{LIBRECHAT_USER_ROLE}}';
+    req.user = {
+      _id: 'mongo-user-7',
+      name: 'Test User',
+      username: 'tuser',
+      role: 'USER',
+    } as never;
+
+    const result = await initializeAgent(
+      {
+        req,
+        res,
+        agent,
+        loadTools,
+        endpointOption: { endpoint: EModelEndpoint.agents },
+        allowedProviders: new Set([Providers.OPENAI]),
+        isInitialAgent: true,
+      },
+      db,
+    );
+
+    expect(result.instructions).toBe('USERNAME=tuser USER_ID=mongo-user-7 ROLE=USER');
+    expect(result.additional_instructions).toBeUndefined();
+  });
+
   it('appends generated artifact guidance without replacing existing dynamic instructions', async () => {
     const { generateArtifactsPrompt } = jest.requireMock('~/prompts') as {
       generateArtifactsPrompt: jest.Mock;
