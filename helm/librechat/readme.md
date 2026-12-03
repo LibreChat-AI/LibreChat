@@ -30,7 +30,7 @@ Releases installed before auth became the default have a data volume with no roo
 
 The chart does not detect this case at render time (it cannot tell a fresh install from an unauthenticated volume), so `NOTES.txt` prints a notice on every upgrade with auth enabled.
 
-The ingress is enabled by default. Set `ingress.tls` (a `secretName` and `hosts`) for any non-local install; `helm install` prints a warning for every ingress host that no `ingress.tls` entry covers.
+The ingress is enabled by default. Set `ingress.tls` (a `secretName` and `hosts`) for any non-local install; `helm install` prints a warning for every ingress host that no `ingress.tls` entry covers. When exposing LibreChat through a `LoadBalancer` Service instead (`service.type: LoadBalancer`), set `service.loadBalancerClass` to target a specific load balancer controller (for example, `tailscale` or `io.cilium/l2-announcer`); the field is omitted unless `service.type` is `LoadBalancer` and `service.loadBalancerClass` is non-empty.
 
 ## Setup
 
