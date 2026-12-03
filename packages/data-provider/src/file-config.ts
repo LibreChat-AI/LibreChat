@@ -548,6 +548,12 @@ export const mimeTypeAliases: Readonly<Record<string, string>> = {
   'text/prs.fallenstein.rst': 'text/plain',
   /** freedesktop shared-mime-info MIME type for .reg */
   'text/x-ms-regedit': 'text/plain',
+  /** JSON Lines / NDJSON types reported by some OS registries and HTTP clients */
+  'application/jsonl': 'text/plain',
+  'application/jsonlines': 'text/plain',
+  'application/x-jsonlines': 'text/plain',
+  'application/ndjson': 'text/plain',
+  'application/x-ndjson': 'text/plain',
 };
 
 const extensionlessCodeNames = new Set(['dockerfile', 'makefile']);
