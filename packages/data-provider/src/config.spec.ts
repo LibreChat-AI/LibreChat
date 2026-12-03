@@ -4300,4 +4300,27 @@ describe('speech.stt.openai language and extraParams schema', () => {
       expect(Object.prototype.hasOwnProperty.call(parsed, '__proto__')).toBe(false);
     }
   });
+
+  it('does not include language or extraParams on azureOpenAI schema', () => {
+    const result = configSchema.safeParse({
+      version: '1.0',
+      speech: {
+        stt: {
+          azureOpenAI: {
+            instanceName: 'inst',
+            apiKey: 'sk-test',
+            deploymentName: 'dep',
+            apiVersion: '2024-02-01',
+            language: 'pl',
+            extraParams: { vad_filter: true },
+          },
+        },
+      },
+    });
+    expect(result.success).toBe(true);
+    if (result.success) {
+      expect(result.data.speech?.stt?.azureOpenAI).not.toHaveProperty('language');
+      expect(result.data.speech?.stt?.azureOpenAI).not.toHaveProperty('extraParams');
+    }
+  });
 });

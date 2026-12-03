@@ -662,8 +662,8 @@ registration:
 #       url: ''
 #       apiKey: '${STT_API_KEY}'
 #       model: ''
-#       language: '' # optional ISO-639-1 / locale fallback (e.g. 'pl', 'en-US') when client sends none
-#       extraParams: # optional primitive key-value pairs forwarded to OpenAI-compatible STT endpoints
+#       language: 'en' # optional ISO-639-1 / locale fallback (e.g. 'pl', 'en-US') when client sends none (OpenAI only)
+#       extraParams: # optional primitive key-value pairs forwarded to OpenAI-compatible STT endpoints (OpenAI only)
 #         vad_filter: true
 #     allowedAddresses:
 #       - 'localhost:8000'
