@@ -9,6 +9,7 @@ import type {
 import type { InternalAxiosRequestConfig } from 'axios';
 import type { ReactNode } from 'react';
 import { TrackingProvider, useProductTracking } from '../TrackingContext';
+import { clearLocalStorage } from '~/utils/localStorage';
 import { AuthContext } from '~/hooks/AuthContext';
 
 let mockEnabled = true;
@@ -289,7 +290,7 @@ it('discards without a final checkpoint when tracking is turned off', async () =
   }
 });
 
-it('flushes as a session end when sign-out removes the startup config before the user', async () => {
+it('flushes as a session end when sign-out clears storage, then removes the startup config', async () => {
   const track = jest.fn();
   const log: string[] = [];
   const view = render(
@@ -302,6 +303,7 @@ it('flushes as a session end when sign-out removes the startup config before the
   await act(async () => {});
   const sessionId = (await sentHeaders('/api/convos'))?.get(SESSION_HEADER);
   try {
+    await act(async () => clearLocalStorage());
     mockLoaded = false;
     view.rerender(
       <SignedIn user={userOne}>
@@ -326,6 +328,39 @@ it('flushes as a session end when sign-out removes the startup config before the
     await act(async () => {});
     expect(log).toHaveLength(2);
     expect((await sentHeaders('/api/convos'))?.has(SESSION_HEADER)).toBe(false);
+  } finally {
+    mockLoaded = true;
+  }
+});
+
+it('flushes the old session when the user changes as the startup config is removed', async () => {
+  const track = jest.fn();
+  const log: string[] = [];
+  const view = render(
+    <SignedIn user={userOne}>
+      <TrackingProvider sink={sinkFor(track, log)}>
+        <span />
+      </TrackingProvider>
+    </SignedIn>,
+  );
+  await act(async () => {});
+  const sessionId = (await sentHeaders('/api/convos'))?.get(SESSION_HEADER);
+  try {
+    await act(async () => clearLocalStorage());
+    mockLoaded = false;
+    view.rerender(
+      <SignedIn user={userTwo}>
+        <TrackingProvider sink={sinkFor(track, log)}>
+          <span />
+        </TrackingProvider>
+      </SignedIn>,
+    );
+    await act(async () => {});
+    expect(log).toEqual(['deliver:librechat.session.activity', 'flush:session']);
+    expect(track.mock.calls[0][2]).toMatchObject({
+      identity: { userId: 'user-1' },
+      fact: { sessionId },
+    });
   } finally {
     mockLoaded = true;
   }
