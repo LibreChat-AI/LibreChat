@@ -88,6 +88,28 @@ describe('MCP OAuth flow state across Redis-backed instances', () => {
     await expect(podB.claimCallback(flowId, observed)).resolves.toBe('completed');
   });
 
+  it('converts a pending locator once and leaves only a replay receipt across replicas', async () => {
+    const state = randomUUID();
+    const type = 'mcp_oauth_state';
+    const flowId = createFlowId();
+    await podA.initFlow(state, type, { flowId });
+    try {
+      expect(
+        await Promise.all([
+          podA.retireCallbackLocator(state, type, flowId),
+          podB.retireCallbackLocator(state, type, flowId),
+        ]),
+      ).toEqual(expect.arrayContaining([true, false]));
+      expect(await podB.getFlowState(state, type)).toMatchObject({
+        status: 'COMPLETED',
+        metadata: { replayFlowId: flowId },
+      });
+      expect((await podA.getFlowState(state, type))?.metadata.flowId).toBeUndefined();
+    } finally {
+      await podA.deleteFlow(state, type);
+    }
+  });
+
   it('preserves a retryable handler failure across Redis pods', async () => {
     const flowId = createFlowId();
     await podA.initFlow(flowId, FLOW_TYPE);

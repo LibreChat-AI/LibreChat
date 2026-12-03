@@ -16,7 +16,11 @@ export function setMCPOAuthCsrfCookie(res: Response, flowId: string, state?: unk
   );
 }
 
-export function setMCPOAuthCsrfCookieFromUrl(res: Response, flowId: string, url?: string): void {
+export function setMCPOAuthCsrfCookieFromUrl(
+  res: Response,
+  flowId: string,
+  url?: string | null,
+): void {
   let state: string | null = null;
   if (url) {
     try {
@@ -43,11 +47,16 @@ export async function claimMCPOAuthCallback(
   serverName: string,
   state: string,
   manager: FlowStateManager<MCPOAuthTokens | null>,
-  handler: Pick<typeof MCPOAuthHandler, 'parseFlowId' | 'resolveStateToFlowId'>,
+  handler: Pick<
+    typeof MCPOAuthHandler,
+    'parseFlowId' | 'resolveCallbackLocator' | 'retireCallbackLocator'
+  >,
 ): Promise<Callback> {
-  const flowId = await handler.resolveStateToFlowId(state, manager);
-  const identity = flowId && handler.parseFlowId(flowId);
-  if (!flowId || !identity || identity.serverName !== serverName) {
+  const locator = await handler.resolveCallbackLocator(state, manager);
+  if (!locator) return { status: 'invalid_state' };
+  const { flowId, pending } = locator;
+  const identity = handler.parseFlowId(flowId);
+  if (!identity || identity.serverName !== serverName) {
     return { status: 'invalid_state' };
   }
   const tenant = getTenantId();
@@ -72,6 +81,11 @@ export async function claimMCPOAuthCallback(
     !validateOAuthSession(req, identity.userId)
   ) {
     return { status: 'csrf_validation_failed' };
+  }
+  if (flow.status === 'COMPLETED') return { status: 'completed' };
+  // Spend the legacy locator first. Even an older replica can only read the obsolete field.
+  if (!pending || !(await handler.retireCallbackLocator(state, flowId, manager))) {
+    return { status: 'invalid_state' };
   }
   const result = await manager.claimCallback(flowId, flow);
   if (result !== 'claimed') {

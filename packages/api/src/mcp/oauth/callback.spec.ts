@@ -74,6 +74,11 @@ describe('MCP OAuth callback attempt ownership', () => {
     const results = await Promise.all([admit(owner), admit(peer)]);
     expect(results.map(({ status }) => status).sort()).toEqual(['claimed', 'invalid_state']);
     const winner = results.find((result) => result.status === 'claimed')!;
+    await expect(MCPOAuthHandler.resolveStateToFlowId(metadata.state, peer)).resolves.toBeNull();
+    await expect(MCPOAuthHandler.resolveCallbackLocator(metadata.state, peer)).resolves.toEqual({
+      flowId: id,
+      pending: false,
+    });
     await MCPOAuthHandler.completeOAuthFlow(
       id,
       'fixture-code',
@@ -84,7 +89,18 @@ describe('MCP OAuth callback attempt ownership', () => {
       winner.attempt,
     );
     expect(exchange).toHaveBeenCalledTimes(1);
+    await expect(admit(peer, metadata.state, csrf('different-state'))).resolves.toEqual({
+      status: 'csrf_validation_failed',
+    });
     await expect(admit(peer)).resolves.toEqual({ status: 'completed' });
+  });
+
+  it('does not admit a receipt as a new callback while its attempt is pending', async () => {
+    await expect(MCPOAuthHandler.retireCallbackLocator(metadata.state, id, owner)).resolves.toBe(
+      true,
+    );
+    await expect(admit(peer)).resolves.toEqual({ status: 'invalid_state' });
+    expect((await owner.getFlowState(id, type))?.callbackClaimed).toBeUndefined();
   });
 
   it.each(['success', 'error'])(

@@ -143,6 +143,15 @@ redis.call('SET', KEYS[1], '{"value":' .. ARGV[4] .. expires .. '}', 'KEEPTTL')
 return 1
 `;
 
+const RETIRE_CALLBACK_LOCATOR = `
+local raw = redis.call('GET', KEYS[1])
+if not raw then return 0 end
+local flow = cjson.decode(raw).value
+if flow.status ~= 'PENDING' or not flow.metadata or flow.metadata.flowId ~= ARGV[1] then return 0 end
+redis.call('SET', KEYS[1], ARGV[2], 'PX', ARGV[3])
+return 1
+`;
+
 const READ_LEASE_GENERATION = `
 local raw = redis.call('GET', KEYS[1])
 if not raw then return 0 end
@@ -729,7 +738,36 @@ export class FlowStateManager<T = unknown> {
     );
   }
 
-  /** The state index only locates the flow. A claim retires its pending callback atomically. */
+  /** Replace the live locator with a bounded receipt that cannot admit another callback. */
+  async retireCallbackLocator(state: string, type: string, flowId: string): Promise<boolean> {
+    const key = this.getFlowKey(state, type);
+    const createdAt = Date.now();
+    const value: FlowState = {
+      type,
+      status: 'COMPLETED',
+      metadata: { replayFlowId: flowId },
+      createdAt,
+    };
+    const receipt = JSON.stringify({ value, expires: createdAt + this.ttl });
+    const redisKey = this.getRedisKey(key);
+    if (redisKey) {
+      const result = await this.evalRedisScript(RETIRE_CALLBACK_LOCATOR, redisKey, [
+        flowId,
+        receipt,
+        String(this.ttl),
+      ]);
+      return result === 1;
+    }
+    const entry = this.getInMemoryEntry(key);
+    const current = entry?.envelope.value;
+    if (!entry || current?.status !== 'PENDING' || current.metadata?.flowId !== flowId) {
+      return false;
+    }
+    entry.store.set(entry.key, receipt);
+    return true;
+  }
+
+  /** Claims the exact pending attempt without extending its deadline. */
   async claimCallback(flowId: string, observed: FlowState<T>): Promise<CallbackClaim> {
     const { type, createdAt, metadata } = observed;
     const state = metadata?.state;

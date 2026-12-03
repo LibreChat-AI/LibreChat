@@ -122,6 +122,18 @@ jest.mock('@librechat/api', () => {
           : undefined,
       ),
       resolveStateToFlowId: jest.fn(async (state) => state),
+      resolveCallbackLocator: async (state, manager) => {
+        if (manager instanceof actual.FlowStateManager) {
+          return actual.MCPOAuthHandler.resolveCallbackLocator(state, manager);
+        }
+        const { MCPOAuthHandler: handler } = require('@librechat/api');
+        const flowId = await handler.resolveStateToFlowId(state, manager);
+        return flowId ? { flowId, pending: true } : null;
+      },
+      retireCallbackLocator: async (state, flowId, manager) =>
+        manager instanceof actual.FlowStateManager
+          ? actual.MCPOAuthHandler.retireCallbackLocator(state, flowId, manager)
+          : true,
       storeStateMapping: jest.fn(),
       deleteStateMapping: jest.fn(),
       failFlowAndDeleteStateMapping: jest.fn(),

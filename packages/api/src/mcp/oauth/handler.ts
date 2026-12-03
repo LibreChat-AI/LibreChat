@@ -1636,7 +1636,7 @@ export class MCPOAuthHandler {
   static async initializeAttempt(
     flowId: string,
     metadata: MCPOAuthFlowMetadata,
-    observed: FlowState<MCPOAuthTokens | null> | null,
+    observed: FlowState<MCPOAuthTokens | null> | null | undefined,
     flowManager: FlowStateManager<MCPOAuthTokens | null>,
   ): Promise<boolean> {
     await this.storeStateMapping(metadata.state, flowId, flowManager);
@@ -1676,6 +1676,30 @@ export class MCPOAuthHandler {
   ): Promise<string | null> {
     const mapping = await flowManager.getFlowState(state, this.STATE_MAP_TYPE);
     return (mapping?.metadata?.flowId as string) ?? null;
+  }
+
+  static async resolveCallbackLocator(
+    state: string,
+    flowManager: FlowStateManager<MCPOAuthTokens | null>,
+  ): Promise<{ flowId: string; pending: boolean } | null> {
+    const mapping = await flowManager.getFlowState(state, this.STATE_MAP_TYPE);
+    const active = mapping?.metadata?.flowId;
+    if (mapping?.status === 'PENDING' && typeof active === 'string' && active) {
+      return { flowId: active, pending: true };
+    }
+    const replay = mapping?.metadata?.replayFlowId;
+    if (mapping?.status === 'COMPLETED' && typeof replay === 'string' && replay) {
+      return { flowId: replay, pending: false };
+    }
+    return null;
+  }
+
+  static retireCallbackLocator(
+    state: string,
+    flowId: string,
+    flowManager: FlowStateManager<MCPOAuthTokens | null>,
+  ): Promise<boolean> {
+    return flowManager.retireCallbackLocator(state, this.STATE_MAP_TYPE, flowId);
   }
 
   /**
