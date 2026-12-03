@@ -335,7 +335,13 @@ describe.each(['standalone', 'replica set'])('signed Discord ingress on %s', (to
         },
         '/users/@me': { id: '22', bot: true },
         ['/channels/' + channelId]: { id: channelId, guild_id: guildId, type: 0, name: 'support' },
-        ['/channels/' + channelId + '/permissions/member/' + actorId]: { permissions: '1024' },
+        ['/guilds/' + guildId]: {
+          id: guildId,
+          name: 'Guild',
+          owner_id: '99',
+          roles: [{ id: guildId, permissions: '1024' }],
+        },
+        ['/guilds/' + guildId + '/members/' + actorId]: { roles: [] },
       };
       const applications = createDiscordApplicationStorage(db);
       const personal = createDiscordPersonalLinks({
@@ -403,7 +409,12 @@ describe.each(['standalone', 'replica set'])('signed Discord ingress on %s', (to
       } finally {
         broken.mockRestore();
       }
-      payloads['/channels/' + channelId + '/permissions/member/' + actorId] = { permissions: '0' };
+      payloads['/guilds/' + guildId] = {
+        id: guildId,
+        name: 'Guild',
+        owner_id: '99',
+        roles: [{ id: guildId, permissions: '0' }],
+      };
       const hidden = (await personal.list(userId)).find((x) => x.linkId === visible.linkId);
       expect(hidden).toEqual({
         provider: 'discord',
