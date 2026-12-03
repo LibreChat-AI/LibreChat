@@ -29,7 +29,7 @@ type RecoveryHarness = {
   listeners: Record<string, RecoveryListener>;
 };
 
-function createRecoveryHarness(): RecoveryHarness {
+function createRecoveryHarness(baseURI = 'http://localhost/'): RecoveryHarness {
   const listeners: Record<string, RecoveryListener> = {};
   const values = new Map<string, string>();
   const fakeSessionStorage = {
@@ -40,13 +40,13 @@ function createRecoveryHarness(): RecoveryHarness {
   };
   const fakeWindow = {
     __lcRumQueue: [] as Array<{ type: string }>,
-    location: { reload: jest.fn(), href: 'http://localhost/' },
+    location: { reload: jest.fn(), href: baseURI },
     addEventListener: jest.fn((type: string, listener: RecoveryListener) => {
       listeners[type] = listener;
     }),
   };
   const fakeDocument = {
-    baseURI: 'http://localhost/',
+    baseURI,
     visibilityState: 'visible',
     querySelectorAll: () => [],
   };
@@ -65,6 +65,13 @@ function createRecoveryHarness(): RecoveryHarness {
   return { fakeWindow, listeners };
 }
 
+function chunkReferenceError(
+  message: string,
+  stack = `ReferenceError: ${message}\n    at Panel (http://localhost/assets/Panel.Ab12.js:1:42)`,
+): ReferenceError {
+  return Object.assign(new ReferenceError(message), { stack });
+}
+
 describe('index.html runtime chunk recovery', () => {
   it.each([
     ['Chrome/Firefox', 'Spinner is not defined'],
@@ -72,14 +79,14 @@ describe('index.html runtime chunk recovery', () => {
     ['Chrome TDZ', "Cannot access 'Spinner' before initialization"],
     ['Firefox TDZ', "can't access lexical declaration 'Spinner' before initialization"],
     ['Safari TDZ', 'Cannot access uninitialized variable.'],
-  ])('recovers from a %s reference error', (_browser, message) => {
+  ])('recovers from a %s reference error in an app chunk', (_browser, message) => {
     const { fakeWindow, listeners } = createRecoveryHarness();
 
     listeners.error({
       target: fakeWindow,
       message: `Uncaught ReferenceError: ${message}`,
-      filename: 'http://localhost/assets/Panel-Ab12.js',
-      error: new ReferenceError(message),
+      filename: 'http://localhost/assets/Panel.Ab12.js',
+      error: chunkReferenceError(message),
     });
 
     expect(fakeWindow.location.reload).toHaveBeenCalledTimes(1);
@@ -92,12 +99,13 @@ describe('index.html runtime chunk recovery', () => {
     );
   });
 
-  it('recovers from an ErrorEvent without an error object when the message carries ReferenceError', () => {
-    const { fakeWindow, listeners } = createRecoveryHarness();
+  it('recovers from an ErrorEvent without an error object when filename is an app chunk', () => {
+    const { fakeWindow, listeners } = createRecoveryHarness('http://localhost/librechat/');
 
     listeners.error({
       target: fakeWindow,
       message: 'Uncaught ReferenceError: Spinner is not defined',
+      filename: 'http://localhost/librechat/assets/Panel.Ab12.js',
     });
 
     expect(fakeWindow.location.reload).toHaveBeenCalledTimes(1);
@@ -105,22 +113,40 @@ describe('index.html runtime chunk recovery', () => {
   });
 
   it.each([
-    ['Error object', new ReferenceError('Spinner is not defined')],
-    ['ReferenceError string reason', 'ReferenceError: Spinner is not defined'],
-  ])('recovers from a reference error surfaced as an unhandled rejection (%s)', (_kind, reason) => {
-    const { fakeWindow, listeners } = createRecoveryHarness();
+    [
+      'V8 stack',
+      chunkReferenceError(
+        'Spinner is not defined',
+        'ReferenceError: Spinner is not defined\n    at http://localhost/assets/Panel.Ab12.js:1:15',
+      ),
+    ],
+    [
+      'Gecko/WebKit stack',
+      chunkReferenceError(
+        "Can't find variable: Spinner",
+        'module code@http://localhost/assets/Panel.Ab12.js:1:15',
+      ),
+    ],
+  ])(
+    'recovers from a chunk reference error surfaced as an unhandled rejection (%s)',
+    (_kind, reason) => {
+      const { fakeWindow, listeners } = createRecoveryHarness();
 
-    listeners.unhandledrejection({ reason });
+      listeners.unhandledrejection({ reason });
 
-    expect(fakeWindow.location.reload).toHaveBeenCalledTimes(1);
-    expect(fakeWindow.__lcRumQueue?.map((event) => event.type)).toContain('chunk-reference-error');
-  });
+      expect(fakeWindow.location.reload).toHaveBeenCalledTimes(1);
+      expect(fakeWindow.__lcRumQueue?.map((event) => event.type)).toContain(
+        'chunk-reference-error',
+      );
+    },
+  );
 
   it.each([
     [
       'non-ReferenceError with matching text',
       {
         message: 'Model is not defined',
+        filename: 'http://localhost/assets/Panel.Ab12.js',
         error: new Error('Model is not defined'),
       },
     ],
@@ -128,7 +154,19 @@ describe('index.html runtime chunk recovery', () => {
       'TypeError mentioning initialization',
       {
         message: "Cannot access 'Spinner' before initialization",
+        filename: 'http://localhost/assets/Panel.Ab12.js',
         error: new TypeError("Cannot access 'Spinner' before initialization"),
+      },
+    ],
+    [
+      'third-party script filename',
+      {
+        message: 'Uncaught ReferenceError: widget is not defined',
+        filename: 'https://cdn.thirdparty.example/widget.js',
+        error: chunkReferenceError(
+          'widget is not defined',
+          'ReferenceError: widget is not defined\n    at init (https://cdn.thirdparty.example/widget.js:10:2)',
+        ),
       },
     ],
     [
@@ -136,27 +174,53 @@ describe('index.html runtime chunk recovery', () => {
       {
         message: 'Uncaught ReferenceError: extVar is not defined',
         filename: 'chrome-extension://abcdef/content.js',
-        error: new ReferenceError('extVar is not defined'),
+        error: chunkReferenceError(
+          'extVar is not defined',
+          'ReferenceError: extVar is not defined\n    at run (chrome-extension://abcdef/content.js:4:2)',
+        ),
       },
     ],
     [
-      'browser extension stack frame',
+      'optional RUM bootstrap chunk',
       {
-        message: 'Uncaught ReferenceError: extVar is not defined',
-        error: Object.assign(new ReferenceError('extVar is not defined'), {
-          stack:
-            'ReferenceError: extVar is not defined\n    at run (moz-extension://abcdef/content.js:4:2)',
-        }),
+        message: 'Uncaught ReferenceError: rumVar is not defined',
+        filename: 'http://localhost/assets/rum.Ab12.js',
+        error: chunkReferenceError(
+          'rumVar is not defined',
+          'ReferenceError: rumVar is not defined\n    at init (http://localhost/assets/rum.Ab12.js:1:12)',
+        ),
+      },
+    ],
+    [
+      'inline page script without asset URL',
+      {
+        message: 'Uncaught ReferenceError: inlineVar is not defined',
+        filename: 'http://localhost/c/new',
+        error: chunkReferenceError(
+          'inlineVar is not defined',
+          'ReferenceError: inlineVar is not defined\n    at http://localhost/c/new:12:4',
+        ),
+      },
+    ],
+    [
+      'missing filename and non-asset stack',
+      {
+        message: 'Uncaught ReferenceError: consoleVar is not defined',
+        error: chunkReferenceError(
+          'consoleVar is not defined',
+          'ReferenceError: consoleVar is not defined\n    at <anonymous>:1:1',
+        ),
       },
     ],
     [
       'plain TypeError',
       {
         message: "Cannot read properties of undefined (reading 'default')",
+        filename: 'http://localhost/assets/Panel.Ab12.js',
         error: new TypeError("Cannot read properties of undefined (reading 'default')"),
       },
     ],
-  ])('ignores unrelated or extension error events (%s)', (_kind, event) => {
+  ])('ignores non-chunk, third-party, or unrelated error events (%s)', (_kind, event) => {
     const { fakeWindow, listeners } = createRecoveryHarness();
 
     listeners.error({ target: fakeWindow, ...event });
@@ -167,20 +231,30 @@ describe('index.html runtime chunk recovery', () => {
     );
   });
 
-  it('ignores non-ReferenceError rejections while preserving dynamic-import recovery', () => {
+  it('ignores non-chunk rejections while preserving dynamic-import recovery', () => {
     const plainString = createRecoveryHarness();
-    plainString.listeners.unhandledrejection({ reason: 'Spinner is not defined' });
+    plainString.listeners.unhandledrejection({ reason: 'ReferenceError: Spinner is not defined' });
     expect(plainString.fakeWindow.location.reload).not.toHaveBeenCalled();
 
     const plainError = createRecoveryHarness();
     plainError.listeners.unhandledrejection({ reason: new Error('Model is not defined') });
     expect(plainError.fakeWindow.location.reload).not.toHaveBeenCalled();
 
+    const thirdPartyRejection = createRecoveryHarness();
+    thirdPartyRejection.listeners.unhandledrejection({
+      reason: chunkReferenceError(
+        'widget is not defined',
+        'init@https://cdn.thirdparty.example/widget.js:1:2',
+      ),
+    });
+    expect(thirdPartyRejection.fakeWindow.location.reload).not.toHaveBeenCalled();
+
     const extensionRejection = createRecoveryHarness();
     extensionRejection.listeners.unhandledrejection({
-      reason: Object.assign(new ReferenceError('extVar is not defined'), {
-        stack: 'run@safari-web-extension://abcdef/content.js:1:2',
-      }),
+      reason: chunkReferenceError(
+        'extVar is not defined',
+        'run@safari-web-extension://abcdef/content.js:1:2',
+      ),
     });
     expect(extensionRejection.fakeWindow.location.reload).not.toHaveBeenCalled();
 

@@ -18,8 +18,6 @@ const CHUNK_ERROR_MESSAGES = [
   'loading css chunk',
 ];
 
-const EXTENSION_SOURCE = /(?:chrome|moz|safari(?:-web)?)-extension:|webkit-masked-url:/i;
-
 const CHUNK_REFERENCE_MESSAGES: readonly RegExp[] = [
   /^[\w$]+ is not defined$/,
   /^Can't find variable: [\w$]+$/,
@@ -46,25 +44,64 @@ export class ChunkLoadError extends Error {
   }
 }
 
-function isExtensionStack(stack: unknown): boolean {
-  if (typeof stack !== 'string') {
+function getAssetsBase(): string {
+  if (typeof window === 'undefined') {
+    return '';
+  }
+  const base = (typeof document !== 'undefined' && document.baseURI) || window.location?.href || '';
+  if (!base) {
+    return '';
+  }
+  try {
+    return new URL('./assets/', base).href;
+  } catch {
+    return '';
+  }
+}
+
+function isAppChunkUrl(rawUrl: string): boolean {
+  if (!rawUrl) {
     return false;
+  }
+  const assetsBase = getAssetsBase();
+  if (!assetsBase) {
+    return false;
+  }
+  try {
+    const base =
+      (typeof document !== 'undefined' && document.baseURI) || window.location?.href || '';
+    const resolved = new URL(rawUrl, base);
+    const clean = resolved.origin + resolved.pathname;
+    return (
+      clean.startsWith(assetsBase) &&
+      /\.js$/i.test(resolved.pathname) &&
+      !/\/assets\/rum[.-][^/]+\.js$/i.test(resolved.pathname)
+    );
+  } catch {
+    return false;
+  }
+}
+
+function firstStackFrameUrl(stack: unknown): string {
+  if (typeof stack !== 'string') {
+    return '';
   }
   for (const raw of stack.split('\n')) {
     const line = raw.trim();
     if (!line || /^(?:Uncaught\s+)?ReferenceError\b/.test(line)) {
       continue;
     }
-    return EXTENSION_SOURCE.test(line);
+    const match = /(?:^|\(|@|\s)((?:https?:\/\/|\/)[^\s()]+?)(?::\d+){1,2}\)?$/i.exec(line);
+    return match ? match[1] : '';
   }
-  return false;
+  return '';
 }
 
 function matchesReferenceError(error: ErrorShape): boolean {
   if (error.name !== 'ReferenceError' || typeof error.message !== 'string') {
     return false;
   }
-  if (isExtensionStack(error.stack)) {
+  if (!isAppChunkUrl(firstStackFrameUrl(error.stack))) {
     return false;
   }
   const message = error.message.trim();

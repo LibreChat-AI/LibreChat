@@ -348,13 +348,36 @@
             return false;
           }
         }
-        var EXTENSION_SOURCE = /(?:chrome|moz|safari(?:-web)?)-extension:|webkit-masked-url:/i;
-        function isExtensionSource(filename, stack) {
-          if (typeof filename === 'string' && EXTENSION_SOURCE.test(filename)) {
-            return true;
+        function getAssetsBase() {
+          try {
+            return new URL('./assets/', document.baseURI || window.location.href).href;
+          } catch (e) {
+            return '';
           }
-          if (typeof stack !== 'string') {
+        }
+        function isAppChunkUrl(rawUrl) {
+          if (typeof rawUrl !== 'string' || !rawUrl) {
             return false;
+          }
+          var assetsBase = getAssetsBase();
+          if (!assetsBase) {
+            return false;
+          }
+          try {
+            var resolved = new URL(rawUrl, document.baseURI || window.location.href);
+            var clean = resolved.origin + resolved.pathname;
+            return (
+              clean.indexOf(assetsBase) === 0 &&
+              /\.js$/i.test(resolved.pathname) &&
+              !/\/assets\/rum[.-][^/]+\.js$/i.test(resolved.pathname)
+            );
+          } catch (e) {
+            return false;
+          }
+        }
+        function firstStackFrameUrl(stack) {
+          if (typeof stack !== 'string') {
+            return '';
           }
           var lines = stack.split('\n');
           for (var i = 0; i < lines.length; i++) {
@@ -362,13 +385,21 @@
             if (!line || /^(?:Uncaught\s+)?ReferenceError\b/.test(line)) {
               continue;
             }
-            return EXTENSION_SOURCE.test(line);
+            var match = /(?:^|\(|@|\s)((?:https?:\/\/|\/)[^\s()]+?)(?::\d+){1,2}\)?$/i.exec(line);
+            return match ? match[1] : '';
           }
-          return false;
+          return '';
+        }
+        function isAppChunkSource(filename, stack) {
+          if (typeof filename === 'string' && filename) {
+            return isAppChunkUrl(filename);
+          }
+          return isAppChunkUrl(firstStackFrameUrl(stack));
         }
         /* A mismatched chunk can load with HTTP 200 and fail while evaluating because the
-         * live build renamed, removed, or reordered a binding it references. Only match
-         * engine-generated ReferenceError shapes so application errors never trigger reloads. */
+         * live build renamed, removed, or reordered a binding it references. Require both
+         * an engine-generated ReferenceError shape and an application chunk source URL so
+         * unrelated, inline, extension, or third-party errors never trigger reloads. */
         function isChunkReferenceMessage(text) {
           return (
             /^[\w$]+ is not defined$/.test(text) ||
@@ -389,11 +420,11 @@
               return false;
             }
             return (
-              !isExtensionSource(filename, error.stack) &&
+              isAppChunkSource(filename, error.stack) &&
               isChunkReferenceMessage(error.message.trim())
             );
           }
-          if (typeof fallbackMessage !== 'string' || isExtensionSource(filename)) {
+          if (typeof fallbackMessage !== 'string' || !isAppChunkSource(filename)) {
             return false;
           }
           var match = /^(?:Uncaught\s+)?ReferenceError:\s*(.+)$/.exec(fallbackMessage.trim());

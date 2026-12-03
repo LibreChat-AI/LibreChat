@@ -54,6 +54,13 @@ afterEach(() => {
   sessionStorage.clear();
 });
 
+function chunkReferenceError(
+  message: string,
+  stack = `ReferenceError: ${message}\n    at Panel (${window.location.origin}/assets/Panel.Ab12.js:1:42)`,
+): ReferenceError {
+  return Object.assign(new ReferenceError(message), { stack });
+}
+
 describe('isChunkLoadError', () => {
   it.each([
     new TypeError('Failed to fetch dynamically imported module: https://x.test/assets/a.js'),
@@ -62,25 +69,39 @@ describe('isChunkLoadError', () => {
     new Error('Unable to preload CSS for /assets/a.css'),
     Object.assign(new Error('Loading chunk 42 failed.'), { name: 'ChunkLoadError' }),
     new ChunkLoadError(),
-    new ReferenceError('Spinner is not defined'),
-    new ReferenceError("Can't find variable: Spinner"),
-    new ReferenceError("Cannot access 'Spinner' before initialization"),
-    new ReferenceError("can't access lexical declaration 'Spinner' before initialization"),
-    new ReferenceError('Cannot access uninitialized variable.'),
+    chunkReferenceError('Spinner is not defined'),
+    chunkReferenceError(
+      "Can't find variable: Spinner",
+      `Panel@${window.location.origin}/assets/Panel.Ab12.js:1:42`,
+    ),
+    chunkReferenceError("Cannot access 'Spinner' before initialization"),
+    chunkReferenceError("can't access lexical declaration 'Spinner' before initialization"),
+    chunkReferenceError('Cannot access uninitialized variable.'),
     new Error('wrapped', { cause: new TypeError('Importing a module script failed.') }),
-    new Error('wrapped', { cause: new ReferenceError('Spinner is not defined') }),
+    new Error('wrapped', { cause: chunkReferenceError('Spinner is not defined') }),
   ])('recognizes %p', (error) => {
     expect(isChunkLoadError(error)).toBe(true);
   });
 
   it.each([
     new TypeError("Cannot read properties of undefined (reading 'default')"),
-    new Error('Spinner is not defined'),
-    new ReferenceError('Model config is not defined'),
-    Object.assign(new ReferenceError('extVar is not defined'), {
-      stack:
-        'ReferenceError: extVar is not defined\n    at run (chrome-extension://abcdef/content.js:1:1)',
+    Object.assign(new Error('Spinner is not defined'), {
+      stack: `Error: Spinner is not defined\n    at Panel (${window.location.origin}/assets/Panel.Ab12.js:1:42)`,
     }),
+    chunkReferenceError('Model config is not defined'),
+    chunkReferenceError(
+      'widget is not defined',
+      'ReferenceError: widget is not defined\n    at init (https://cdn.thirdparty.example/widget.js:1:1)',
+    ),
+    chunkReferenceError(
+      'extVar is not defined',
+      'ReferenceError: extVar is not defined\n    at run (chrome-extension://abcdef/content.js:1:1)',
+    ),
+    chunkReferenceError(
+      'rumVar is not defined',
+      `ReferenceError: rumVar is not defined\n    at init (${window.location.origin}/assets/rum.Ab12.js:1:1)`,
+    ),
+    new ReferenceError('Spinner is not defined'),
     new Error('Network Error'),
     'Failed to fetch dynamically imported module',
     null,
@@ -203,7 +224,7 @@ describe('lazyWithRecovery under the route boundary', () => {
     window.__lcRecoverStaleAssets = recover;
     window.__lcRumPush = rumPush;
     const Panel = lazyWithRecovery(() =>
-      Promise.reject(new ReferenceError('Spinner is not defined')),
+      Promise.reject(chunkReferenceError('Spinner is not defined')),
     );
     const router = createMemoryRouter([
       {
