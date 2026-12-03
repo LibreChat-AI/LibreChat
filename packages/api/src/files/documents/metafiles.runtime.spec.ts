@@ -1,9 +1,16 @@
 import JSZip from 'jszip';
 import { JSDOM } from 'jsdom';
+import type { MetafileConverter } from './metafiles';
 import { buildEmf, buildWmf } from './__tests__/emf.helper';
 import { pptxToHtml } from './html';
 
 const PNG = 'data:image/png;base64,iVBORw0KGgo=';
+
+/** Deterministic converter for iframe swap tests; real worker conversion is tested in metafiles.spec.ts. */
+const stubConverter: MetafileConverter = {
+  toSvg: async (_bytes, { idPrefix }) =>
+    `<svg xmlns="http://www.w3.org/2000/svg" id="${idPrefix}img"><rect width="10" height="10"/></svg>`,
+};
 
 const buildPptx = async (media: Record<string, Buffer> = {}): Promise<Buffer> => {
   const zip = new JSZip();
@@ -31,12 +38,13 @@ const doms: JSDOM[] = [];
 async function runIframe(html: string, innerHtml?: string): Promise<Document> {
   const emfB64 = buildEmf().toString('base64');
   const doc = html.replace(/<script[^>]*src=[^>]*><\/script>/g, '');
+  let previewPromise: Promise<{ slides: unknown[] }> | undefined;
   const dom = new JSDOM(doc, {
     runScripts: 'dangerously',
     beforeParse(window) {
       (window as unknown as Record<string, unknown>).pptxPreview = {
         init: (container: HTMLElement) => ({
-          preview: async () => {
+          preview: () => {
             const wrapper = window.document.createElement('div');
             wrapper.className = 'pptx-preview-slide-wrapper';
             wrapper.innerHTML =
@@ -44,17 +52,17 @@ async function runIframe(html: string, innerHtml?: string): Promise<Document> {
               `<img id="emf" src="data:image/x-emf;base64,${emfB64}">` +
                 `<img id="png" src="${PNG}">`;
             container.appendChild(wrapper);
-            return { slides: [{}] };
+            previewPromise = Promise.resolve({ slides: [{}] });
+            return previewPromise;
           },
         }),
       };
     },
   });
   doms.push(dom);
+  expect(previewPromise).toBeDefined();
+  await previewPromise;
   const { document } = dom.window;
-  for (let i = 0; i < 100 && !document.querySelector('.lc-slide-wrap'); i++) {
-    await new Promise((r) => setTimeout(r, 10));
-  }
   expect(document.querySelector('.lc-slide-wrap')).not.toBeNull();
   return document;
 }
@@ -64,7 +72,9 @@ describe('pptx iframe metafile swap (runtime)', () => {
   afterEach(() => doms.splice(0).forEach((d) => d.window.close()));
 
   test('replaces the x-emf img src with the converted SVG and leaves other images alone', async () => {
-    const html = await pptxToHtml(await buildPptx({ 'ppt/media/image1.emf': buildEmf() }));
+    const html = await pptxToHtml(await buildPptx({ 'ppt/media/image1.emf': buildEmf() }), {
+      metafileConverter: stubConverter,
+    });
     expect(html).toContain('id="lc-metafiles"');
     const document = await runIframe(html);
     expect(document.getElementById('emf')?.getAttribute('src')).toMatch(
@@ -82,6 +92,7 @@ describe('pptx iframe metafile swap (runtime)', () => {
         'ppt/media/image1.EMF': emf,
         'ppt/media/image2.wmf': wmf,
       }),
+      { metafileConverter: stubConverter },
     );
     const document = await runIframe(
       html,
@@ -104,7 +115,7 @@ describe('pptx iframe metafile swap (runtime)', () => {
   });
 
   test('without a metafile map the emf src is unchanged and the fallback stays hidden', async () => {
-    const html = await pptxToHtml(await buildPptx());
+    const html = await pptxToHtml(await buildPptx(), { metafileConverter: stubConverter });
     expect(html).not.toContain('id="lc-metafiles"');
     const document = await runIframe(html);
     expect(document.getElementById('emf')?.getAttribute('src')).toMatch(
@@ -117,10 +128,13 @@ describe('pptx iframe metafile swap (runtime)', () => {
   test('swaps metafiles on late slides appended after the safety-net timer settles', async () => {
     const emf = buildEmf();
     const emfB64 = emf.toString('base64');
-    const html = await pptxToHtml(await buildPptx({ 'ppt/media/image1.emf': emf }));
+    const html = await pptxToHtml(await buildPptx({ 'ppt/media/image1.emf': emf }), {
+      metafileConverter: stubConverter,
+    });
     const doc = html.replace(/<script[^>]*src=[^>]*><\/script>/g, '');
     let fireSafetyNet: (() => void) | undefined;
     let resolvePreview: ((value: { slides: unknown[] }) => void) | undefined;
+    let previewPromise: Promise<{ slides: unknown[] }> | undefined;
     let renderBox: HTMLElement | undefined;
 
     const dom = new JSDOM(doc, {
@@ -136,15 +150,17 @@ describe('pptx iframe metafile swap (runtime)', () => {
         }) as unknown as typeof window.setTimeout;
         (window as unknown as Record<string, unknown>).pptxPreview = {
           init: (container: HTMLElement) => ({
-            preview: () =>
-              new Promise<{ slides: unknown[] }>((resolve) => {
+            preview: () => {
+              previewPromise = new Promise<{ slides: unknown[] }>((resolve) => {
                 resolvePreview = resolve;
                 renderBox = container;
                 const first = window.document.createElement('div');
                 first.className = 'pptx-preview-slide-wrapper';
                 first.textContent = 'Slide 1';
                 container.appendChild(first);
-              }),
+              });
+              return previewPromise;
+            },
           }),
         };
       },
@@ -152,6 +168,7 @@ describe('pptx iframe metafile swap (runtime)', () => {
     doms.push(dom);
 
     expect(fireSafetyNet).toBeDefined();
+    expect(previewPromise).toBeDefined();
     fireSafetyNet!();
     expect(dom.window.document.querySelectorAll('.lc-slide-wrap')).toHaveLength(1);
 
@@ -161,7 +178,7 @@ describe('pptx iframe metafile swap (runtime)', () => {
     renderBox!.appendChild(late);
     resolvePreview!({ slides: [{}, {}] });
 
-    await new Promise((r) => setTimeout(r, 20));
+    await previewPromise;
     expect(dom.window.document.querySelectorAll('.lc-slide-wrap')).toHaveLength(2);
     expect(dom.window.document.getElementById('late-emf')?.getAttribute('src')).toMatch(
       /^data:image\/svg\+xml;base64,/,

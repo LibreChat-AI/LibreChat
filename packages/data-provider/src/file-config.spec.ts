@@ -1237,6 +1237,9 @@ describe('getEndpointFileConfig', () => {
         maxSvgBytes: 256 * 1024,
         maxTotalSvgBytes: 384 * 1024,
         maxConvertMs: 1000,
+        maxStartupMs: 10_000,
+        maxIdleWorkers: 1,
+        idleWorkerMs: 30_000,
       });
 
       const parsed = fileConfigSchema.parse({
@@ -1244,6 +1247,9 @@ describe('getEndpointFileConfig', () => {
           maxEntries: 0,
           maxConvertMs: 2500,
           maxRecords: 20_000,
+          maxStartupMs: 15_000,
+          maxIdleWorkers: 0,
+          idleWorkerMs: 0,
         },
       });
       const merged = mergeFileConfig(parsed);
@@ -1252,11 +1258,21 @@ describe('getEndpointFileConfig', () => {
         maxEntries: 0,
         maxConvertMs: 2500,
         maxRecords: 20_000,
+        maxStartupMs: 15_000,
+        maxIdleWorkers: 0,
+        idleWorkerMs: 0,
       });
 
       expect(fileConfigSchema.safeParse({ pptxMetafile: { maxEntries: -1 } }).success).toBe(false);
       expect(fileConfigSchema.safeParse({ pptxMetafile: { maxConvertMs: 0 } }).success).toBe(false);
       expect(fileConfigSchema.safeParse({ pptxMetafile: { maxRecords: 1.5 } }).success).toBe(false);
+      expect(fileConfigSchema.safeParse({ pptxMetafile: { maxStartupMs: 0 } }).success).toBe(false);
+      expect(fileConfigSchema.safeParse({ pptxMetafile: { maxIdleWorkers: -1 } }).success).toBe(
+        false,
+      );
+      expect(fileConfigSchema.safeParse({ pptxMetafile: { idleWorkerMs: -1 } }).success).toBe(
+        false,
+      );
     });
 
     it('should preserve disabled: false in merged config', () => {

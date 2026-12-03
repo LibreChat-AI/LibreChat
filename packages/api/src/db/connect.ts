@@ -184,7 +184,7 @@ export function createMongoConnector<TConn extends MongoConnectionLike = MongoCo
       return cached.conn;
     }
 
-    if (cached.conn && cached.conn.readyState !== 1) {
+    if (cached.conn?.readyState === 0) {
       cached.conn = null;
       cached.promise = null;
     }

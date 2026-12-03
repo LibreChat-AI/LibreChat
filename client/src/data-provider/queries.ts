@@ -37,6 +37,7 @@ import {
   isNotFoundError,
   toSidebarConversation,
 } from '~/utils';
+import { applyDraftApproval, mergeDraftApproval } from '~/utils/draftApproval';
 
 export const useGetPresetsQuery = (
   config?: UseQueryOptions<TPreset[]>,
@@ -58,7 +59,7 @@ export const useGetConvoIdQuery = (
 
   return useQuery<t.TConversation>(
     [QueryKeys.conversation, id],
-    () => {
+    async () => {
       // Try to find in all fetched infinite pages
       const convosQuery = queryClient.getQueryData<InfiniteData<ConversationCursorData>>(
         [QueryKeys.allConversations],
@@ -67,10 +68,11 @@ export const useGetConvoIdQuery = (
       const found = findConversationInInfinite(convosQuery, id);
 
       if (found && found.messages != null) {
-        return found;
+        return applyDraftApproval(queryClient, found);
       }
       // Otherwise, fetch from API
-      return dataService.getConversationById(id);
+      const record = await dataService.getConversationById(id);
+      return mergeDraftApproval(queryClient, record);
     },
     {
       refetchOnWindowFocus: false,
