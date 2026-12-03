@@ -2661,10 +2661,17 @@ describe('resolveAgentTokenConfig', () => {
     const freePrimary = { '*': { prompt: 0, completion: 0 } };
     const byAgentId = new Map([['primary', freePrimary]]);
     const agentToolContexts = new Map([
-      ['primary', { endpoint: 'LocalOllama', endpointTokenConfig: freePrimary }],
+      [
+        'primary',
+        {
+          endpoint: 'LocalOllama',
+          endpointTokenConfig: freePrimary,
+          fileEncodingAgent: { provider: 'openAI' },
+        },
+      ],
     ]);
     const appConfig = {
-      summarization: { provider: 'openAI', model: 'gpt-4o-mini' },
+      summarization: { provider: 'anthropic', model: 'claude-haiku-4-5' },
       endpoints: {
         custom: [{ name: 'LocalOllama', freeOfCharge: true }],
       },
@@ -2691,6 +2698,89 @@ describe('resolveAgentTokenConfig', () => {
         usageType: 'message',
         appConfig,
         primaryEndpoint: 'LocalOllama',
+      }),
+    ).toBe(freePrimary);
+  });
+
+  it('keeps the free custom endpoint config when summarization.provider matches the custom agent SDK provider without a baseURL override', () => {
+    const freePrimary = { '*': { prompt: 0, completion: 0 } };
+    const byAgentId = new Map([['primary', freePrimary]]);
+    const agentToolContexts = new Map([
+      [
+        'primary',
+        {
+          endpoint: 'LocalOllama',
+          endpointTokenConfig: freePrimary,
+          fileEncodingAgent: { provider: 'openAI' },
+        },
+      ],
+    ]);
+    const reusedClientConfig = {
+      summarization: { provider: 'openAI', model: 'llama3-small' },
+      endpoints: {
+        custom: [{ name: 'LocalOllama', freeOfCharge: true }],
+      },
+    } as unknown as Parameters<typeof resolveAgentTokenConfig>[0]['appConfig'];
+
+    expect(
+      resolveAgentTokenConfig({
+        agentId: 'primary',
+        byAgentId,
+        agentToolContexts,
+        fallback: freePrimary,
+        usageType: 'summarization',
+        appConfig: reusedClientConfig,
+        primaryEndpoint: 'LocalOllama',
+      }),
+    ).toBe(freePrimary);
+
+    const redirectedClientConfig = {
+      summarization: {
+        provider: 'openAI',
+        model: 'gpt-4o-mini',
+        parameters: { baseURL: 'https://api.openai.com/v1' },
+      },
+      endpoints: {
+        custom: [{ name: 'LocalOllama', freeOfCharge: true }],
+      },
+    } as unknown as Parameters<typeof resolveAgentTokenConfig>[0]['appConfig'];
+
+    expect(
+      resolveAgentTokenConfig({
+        agentId: 'primary',
+        byAgentId,
+        agentToolContexts,
+        fallback: freePrimary,
+        usageType: 'summarization',
+        appConfig: redirectedClientConfig,
+        primaryEndpoint: 'LocalOllama',
+      }),
+    ).toBeUndefined();
+
+    const nativeAnthropicContext = new Map([
+      [
+        'primary',
+        {
+          endpoint: 'Claude-Free',
+          endpointTokenConfig: freePrimary,
+          fileEncodingAgent: { provider: 'anthropic' },
+        },
+      ],
+    ]);
+    expect(
+      resolveAgentTokenConfig({
+        agentId: 'primary',
+        byAgentId,
+        agentToolContexts: nativeAnthropicContext,
+        fallback: freePrimary,
+        usageType: 'summarization',
+        appConfig: {
+          summarization: { provider: 'anthropic', model: 'claude-haiku-4-5' },
+          endpoints: {
+            custom: [{ name: 'Claude-Free', provider: 'anthropic', freeOfCharge: true }],
+          },
+        } as unknown as Parameters<typeof resolveAgentTokenConfig>[0]['appConfig'],
+        primaryEndpoint: 'Claude-Free',
       }),
     ).toBe(freePrimary);
   });
@@ -2810,6 +2900,9 @@ describe('resolveAgentTokenConfig', () => {
     });
     expect(summarizationTokenConfig).toEqual({
       endpoint: 'OpenRouter',
+      sdkProvider: 'openrouter',
+      isCustom: true,
+      hasBaseURLOverride: false,
       endpointTokenConfig: cachedPricing,
     });
 

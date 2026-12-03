@@ -3414,6 +3414,16 @@ describe('endpointTokenConfig wildcard fallback - getMultiplier', () => {
       getMultiplier({ model: 'constructor', tokenType: 'completion', endpointTokenConfig }),
     ).toBe(0);
   });
+
+  it('should fall back to wildcard when an explicit model entry is nullish', () => {
+    const endpointTokenConfig = {
+      'nullish-model': undefined as unknown as Record<string, number>,
+      '*': { prompt: 0, completion: 0 },
+    };
+    expect(
+      getMultiplier({ model: 'nullish-model', tokenType: 'prompt', endpointTokenConfig }),
+    ).toBe(0);
+  });
 });
 
 describe('endpointTokenConfig wildcard fallback - getCacheMultiplier', () => {

@@ -757,19 +757,47 @@ export function buildAbortedResponseMetadata(
 export interface AgentTokenContextLike {
   endpoint?: string;
   endpointTokenConfig?: EndpointTokenConfig;
+  fileEncodingAgent?: {
+    provider?: string;
+  };
 }
 
 export interface ResolvedSummarizationTokenConfig {
   /** Normalized canonical endpoint name (matches `getProviderConfig` alias resolution). */
   endpoint: string;
+  /** Normalized SDK provider name (`openAI`, `anthropic`, etc.) used by `run.ts` to decide client reuse. */
+  sdkProvider: string;
+  /** Whether `summarization.provider` resolved to a custom endpoint configuration. */
+  isCustom: boolean;
+  /** Whether `summarization.parameters` overrides `baseURL`, preventing client reuse on a custom agent. */
+  hasBaseURLOverride: boolean;
   /** Resolved billing token config (`undefined` means built-in pricing). */
   endpointTokenConfig?: EndpointTokenConfig;
+}
+
+function hasSummarizationBaseURLOverride(parameters: unknown): boolean {
+  if (parameters == null || typeof parameters !== 'object' || Array.isArray(parameters)) {
+    return false;
+  }
+  const params = parameters as Record<string, unknown>;
+  if (typeof params.baseURL === 'string' && params.baseURL.trim().length > 0) {
+    return true;
+  }
+  const config = params.configuration;
+  return (
+    config != null &&
+    typeof config === 'object' &&
+    !Array.isArray(config) &&
+    'baseURL' in (config as Record<string, unknown>)
+  );
 }
 
 function resolveCanonicalEndpoint(
   rawEndpoint: string | undefined,
   appConfig?: AppConfig,
-): { canonical: string; customEndpointConfig?: Partial<TEndpoint> } | undefined {
+):
+  | { canonical: string; sdkProvider: string; customEndpointConfig?: Partial<TEndpoint> }
+  | undefined {
   if (typeof rawEndpoint !== 'string' || rawEndpoint.trim() === '') {
     return undefined;
   }
@@ -781,12 +809,19 @@ function resolveCanonicalEndpoint(
     if (customEndpointConfig) {
       return {
         canonical: normalizeEndpointName(customEndpointConfig.name || rawEndpoint),
+        sdkProvider: overrideProvider,
         customEndpointConfig,
       };
     }
-    return { canonical: normalizeEndpointName(overrideProvider) };
+    return {
+      canonical: normalizeEndpointName(overrideProvider),
+      sdkProvider: overrideProvider,
+    };
   } catch {
-    return { canonical: normalizeEndpointName(rawEndpoint) };
+    return {
+      canonical: normalizeEndpointName(rawEndpoint),
+      sdkProvider: rawEndpoint,
+    };
   }
 }
 
@@ -830,9 +865,16 @@ export async function resolveSummarizationEndpointTokenConfig({
   if (!resolved) {
     return undefined;
   }
-  const { canonical, customEndpointConfig } = resolved;
+  const { canonical, sdkProvider, customEndpointConfig } = resolved;
+  const hasBaseURLOverride = hasSummarizationBaseURLOverride(appConfig?.summarization?.parameters);
   if (!customEndpointConfig) {
-    return { endpoint: canonical, endpointTokenConfig: undefined };
+    return {
+      endpoint: canonical,
+      sdkProvider,
+      isCustom: false,
+      hasBaseURLOverride,
+      endpointTokenConfig: undefined,
+    };
   }
   let cachedConfig: EndpointTokenConfig | undefined;
   const endpointName = customEndpointConfig.name || rawProvider!;
@@ -859,6 +901,9 @@ export async function resolveSummarizationEndpointTokenConfig({
   }
   return {
     endpoint: canonical,
+    sdkProvider,
+    isCustom: true,
+    hasBaseURLOverride,
     endpointTokenConfig: resolveCustomBillingConfigSync(customEndpointConfig, cachedConfig),
   };
 }
@@ -968,18 +1013,36 @@ export function resolveAgentTokenConfig({
             }
             return {
               endpoint: parsed.canonical,
+              sdkProvider: parsed.sdkProvider,
+              isCustom: parsed.customEndpointConfig != null,
+              hasBaseURLOverride: hasSummarizationBaseURLOverride(
+                appConfig?.summarization?.parameters,
+              ),
               endpointTokenConfig: parsed.customEndpointConfig
                 ? resolveCustomBillingConfigSync(parsed.customEndpointConfig)
                 : undefined,
             };
           })();
     if (summarizationResolved) {
-      const rawAgentEndpoint =
+      const agentContext =
         agentId != null && agentToolContexts?.has(agentId)
-          ? agentToolContexts.get(agentId)?.endpoint
-          : primaryEndpoint;
-      const agentCanonical = resolveCanonicalEndpoint(rawAgentEndpoint, appConfig)?.canonical;
-      if (agentCanonical !== summarizationResolved.endpoint) {
+          ? agentToolContexts.get(agentId)
+          : undefined;
+      const rawAgentEndpoint = agentContext?.endpoint ?? primaryEndpoint;
+      const agentResolved = resolveCanonicalEndpoint(rawAgentEndpoint, appConfig);
+      const agentSdkProvider =
+        agentContext?.fileEncodingAgent?.provider ?? agentResolved?.sdkProvider;
+      /** Mirrors `run.ts` (`resolveBuiltInClientOverrides`) and the SDK's
+       *  `buildSummarizationClientConfig`: when a built-in summarization
+       *  provider matches a custom agent's normalized SDK provider (e.g.
+       *  `openAI` for an OpenAI-compatible custom endpoint) without a baseURL
+       *  override, execution reuses the agent's custom client. */
+      const reusesCustomAgentClient =
+        !summarizationResolved.isCustom &&
+        agentResolved?.customEndpointConfig != null &&
+        !summarizationResolved.hasBaseURLOverride &&
+        agentSdkProvider === summarizationResolved.sdkProvider;
+      if (agentResolved?.canonical !== summarizationResolved.endpoint && !reusesCustomAgentClient) {
         return summarizationResolved.endpointTokenConfig;
       }
     }
