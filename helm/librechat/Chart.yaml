@@ -41,6 +41,6 @@ dependencies:
     condition: redis.enabled
     repository: "https://charts.bitnami.com/bitnami"
   - name: librechat-rag-api
-    version: "0.5.3"
+    version: "0.5.4"
     condition: librechat-rag-api.enabled
     repository: file://../librechat-rag-api

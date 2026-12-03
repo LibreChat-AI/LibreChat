@@ -194,3 +194,25 @@ analytics endpoints, or embedded frames.
 The chart does not set CSP at the ingress layer: the policy carries a nonce that
 has to be freshly generated for each HTML response and matched against the
 `<script>` tags in that same response, which only the app can do.
+
+## RAG API ServiceAccount
+
+The `librechat-rag-api` subchart leaves `serviceAccountName` unset on the RAG API
+Deployment by default so upgrades do not modify existing pods or create extra
+resources. To attach workload identity (such as EKS Pod Identity, IRSA, or GKE
+Workload Identity) to the RAG API pod, configure `serviceAccount` under
+`librechat-rag-api` (or at the root when deploying `helm/librechat-rag-api`
+standalone):
+
+```yaml
+librechat-rag-api:
+  enabled: true
+  serviceAccount:
+    create: true
+    automount: true
+    annotations:
+      eks.amazonaws.com/role-arn: arn:aws:iam::111122223333:role/rag-api
+    # Optional: override the generated <release>-librechat-rag-api name, or set
+    # create: false with name: <existing-sa> to bind an existing ServiceAccount.
+    name: ""
+```
