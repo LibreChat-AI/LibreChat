@@ -8,6 +8,7 @@ export interface ConfirmationReceipt {
   linkId: string;
   revision: string;
   generation: string;
+  epoch?: number;
   eventId: string;
   leaseUntil: Date;
   expiresAt: Date;

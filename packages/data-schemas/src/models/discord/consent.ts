@@ -23,6 +23,7 @@ export interface ConsentRecord {
   issuedBy: string;
   acceptedFrom?: string;
   confirmedBy?: string;
+  confirmationEpoch?: number;
   expiresAt: Date;
 }
 
@@ -54,6 +55,7 @@ export function createConsentModel(db: typeof import('mongoose')): Model<Consent
     issuedBy: { type: String, required: true },
     acceptedFrom: String,
     confirmedBy: String,
+    confirmationEpoch: Number,
     expiresAt: { type: Date, required: true },
   });
   schema.index({ tenantId: 1, installationId: 1, channelId: 1, actorId: 1 }, { unique: true });
