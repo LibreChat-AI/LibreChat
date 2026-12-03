@@ -8,7 +8,6 @@ import {
   isExplicitMimeConfig,
   isBedrockDocumentType,
   codeInterpreterMimeTypes,
-  excelMimeTypes,
   fileConfig as baseFileConfig,
 } from './file-config';
 import {
