@@ -328,6 +328,164 @@ describe('pptx CDN bootstrap — slide layout', () => {
     expect(window.document.querySelectorAll('.lc-slide-wrap .lc-slide-wrap')).toHaveLength(0);
   });
 
+  test('wraps slides appended after the 8s safety net succeeds without re-wrapping earlier slides', async () => {
+    const html = await _internal.pptxToHtmlViaCdn(
+      Buffer.from('fixture'),
+      '<ol class="lc-pptx-list"><li>fallback</li></ol>',
+    );
+
+    let safetyNetCallback: (() => void) | undefined;
+    let resolvePreview: ((value: { slides: unknown[] }) => void) | undefined;
+    let wrapperEl: HTMLElement | undefined;
+    let initWidth = 960;
+    const { window } = new JSDOM(html, {
+      runScripts: 'dangerously',
+      beforeParse(parsedWindow) {
+        Object.defineProperty(parsedWindow.HTMLElement.prototype, 'clientWidth', {
+          configurable: true,
+          get(this: HTMLElement) {
+            return this.id === 'lc-render' ? 800 : 0;
+          },
+        });
+        Object.defineProperty(parsedWindow.HTMLElement.prototype, 'offsetWidth', {
+          configurable: true,
+          get(this: HTMLElement) {
+            return Number.parseFloat(this.style.width) || 0;
+          },
+        });
+        Object.defineProperty(parsedWindow.HTMLElement.prototype, 'offsetHeight', {
+          configurable: true,
+          get(this: HTMLElement) {
+            return Number.parseFloat(this.style.height) || 0;
+          },
+        });
+        Object.defineProperty(parsedWindow, 'setTimeout', {
+          configurable: true,
+          writable: true,
+          value: (handler: () => void, timeout?: number) => {
+            if (timeout === 8000) {
+              safetyNetCallback = handler;
+            }
+            return 0;
+          },
+        });
+        Object.assign(parsedWindow, {
+          pptxPreview: {
+            init(container: HTMLElement, options: FakePptxPreviewInitOptions) {
+              initWidth = options.width;
+              wrapperEl = parsedWindow.document.createElement('div');
+              wrapperEl.className = 'pptx-preview-wrapper';
+              container.appendChild(wrapperEl);
+              return {
+                preview() {
+                  const slide1 = parsedWindow.document.createElement('div');
+                  slide1.className = 'pptx-preview-slide-wrapper';
+                  slide1.style.width = `${initWidth}px`;
+                  slide1.style.height = `${initWidth * 0.5625}px`;
+                  slide1.textContent = 'Slide 1';
+                  wrapperEl!.appendChild(slide1);
+                  return new Promise((resolve) => {
+                    resolvePreview = resolve;
+                  });
+                },
+              };
+            },
+          },
+        });
+      },
+    });
+    openWindows.push(window);
+
+    if (!safetyNetCallback || !resolvePreview || !wrapperEl) {
+      throw new Error('safety-net harness did not initialize');
+    }
+
+    safetyNetCallback();
+    expect(window.document.querySelectorAll('.lc-slide-wrap')).toHaveLength(1);
+
+    const slide2 = window.document.createElement('div');
+    slide2.className = 'pptx-preview-slide-wrapper';
+    slide2.style.width = `${initWidth}px`;
+    slide2.style.height = `${initWidth * 0.5625}px`;
+    slide2.textContent = 'Slide 2';
+    wrapperEl.appendChild(slide2);
+
+    resolvePreview({ slides: [{}, {}] });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    const wraps = Array.from(window.document.querySelectorAll('.lc-slide-wrap')) as HTMLElement[];
+    expect(wraps).toHaveLength(2);
+    expect(window.document.querySelectorAll('.lc-slide-wrap .lc-slide-wrap')).toHaveLength(0);
+    wraps.forEach((wrap) => {
+      expect(wrap.style.width).toBe('768px');
+    });
+  });
+
+  test('does not resurrect the render container if preview() resolves after fallback fired', async () => {
+    const html = await _internal.pptxToHtmlViaCdn(
+      Buffer.from('fixture'),
+      '<ol class="lc-pptx-list"><li>fallback</li></ol>',
+    );
+
+    let safetyNetCallback: (() => void) | undefined;
+    let resolvePreview: ((value: { slides: unknown[] }) => void) | undefined;
+    let wrapperEl: HTMLElement | undefined;
+    const { window } = new JSDOM(html, {
+      runScripts: 'dangerously',
+      beforeParse(parsedWindow) {
+        Object.defineProperty(parsedWindow, 'setTimeout', {
+          configurable: true,
+          writable: true,
+          value: (handler: () => void, timeout?: number) => {
+            if (timeout === 8000) {
+              safetyNetCallback = handler;
+            }
+            return 0;
+          },
+        });
+        Object.assign(parsedWindow, {
+          pptxPreview: {
+            init(container: HTMLElement) {
+              wrapperEl = parsedWindow.document.createElement('div');
+              wrapperEl.className = 'pptx-preview-wrapper';
+              container.appendChild(wrapperEl);
+              return {
+                preview() {
+                  return new Promise((resolve) => {
+                    resolvePreview = resolve;
+                  });
+                },
+              };
+            },
+          },
+        });
+      },
+    });
+    openWindows.push(window);
+
+    if (!safetyNetCallback || !resolvePreview || !wrapperEl) {
+      throw new Error('fallback harness did not initialize');
+    }
+
+    safetyNetCallback();
+    const fallback = window.document.getElementById('lc-fallback') as HTMLElement;
+    const render = window.document.getElementById('lc-render') as HTMLElement;
+    expect(fallback.hidden).toBe(false);
+    expect(render.hidden).toBe(true);
+
+    const lateSlide = window.document.createElement('div');
+    lateSlide.className = 'pptx-preview-slide-wrapper';
+    lateSlide.textContent = 'Late slide';
+    wrapperEl.appendChild(lateSlide);
+
+    resolvePreview({ slides: [{}] });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(fallback.hidden).toBe(false);
+    expect(render.hidden).toBe(true);
+    expect(window.document.querySelectorAll('.lc-slide-wrap')).toHaveLength(0);
+  });
+
   test('cancels the 8s safety-net timer once preview settles', async () => {
     const { isSafetyNetCleared } = await renderPptxLayout(2, 768, { captureSafetyNet: true });
     expect(isSafetyNetCleared()).toBe(true);

@@ -1175,6 +1175,7 @@ ${PPTX_SLIDE_LIST_CSS}
 <script>
 (function () {
   var settled = false;
+  var rendered = false;
   var safetyTimer = null;
   function clearSafetyTimer() {
     if (safetyTimer !== null) {
@@ -1217,6 +1218,7 @@ ${PPTX_SLIDE_LIST_CSS}
   }
   function markSuccess() {
     settled = true;
+    rendered = true;
     clearSafetyTimer();
   }
   function renderedSlideCount() {
@@ -1382,11 +1384,14 @@ ${PPTX_SLIDE_LIST_CSS}
     }
 
     function finalize() {
-      /* previewer.preview() and the safety-net timer both call this; the
-       * timer already guards on settled before calling it, but the
-       * promise path does not, so guard here once for both callers
-       * instead of at each call site. */
-      if (settled) { return; }
+      /* previewer.preview() and the safety-net timer both call this. If
+       * we already rendered via the timer, wrap any slides appended
+       * before the promise resolved without duplicating observers or
+       * letting a fallback state resurrect the render container. */
+      if (settled) {
+        if (rendered) { wrapSlides(); }
+        return;
+      }
       wrapSlides();
       if (!hasRenderedContent()) {
         showFallback('renderer-empty-slide-list');
