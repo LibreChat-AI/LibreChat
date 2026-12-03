@@ -258,27 +258,41 @@
         return (
           '<script>(function(){' +
           'function blocked(read){try{read();return false}catch(e){return true}}' +
-          'function memoryStorage(){var items=Object.create(null);return{' +
-          'getItem:function(k){k=String(k);return k in items?items[k]:null},' +
+          'function memoryStorage(){var items=Object.create(null);' +
+          'var api={getItem:function(k){k=String(k);return k in items?items[k]:null},' +
           'setItem:function(k,v){items[String(k)]=String(v)},' +
           'removeItem:function(k){delete items[String(k)]},' +
           'clear:function(){items=Object.create(null)},' +
-          'key:function(i){var keys=Object.keys(items);return i>=0&&i<keys.length?keys[i]:null},' +
-          'get length(){return Object.keys(items).length}}}' +
+          'key:function(i){var keys=Object.keys(items);var n=Math.trunc(Number(i));' +
+          'return n>=0&&n<keys.length?keys[n]:null}};' +
+          'return new Proxy({},{get:function(t,p){if(p==="length")return Object.keys(items).length;' +
+          'if(Object.prototype.hasOwnProperty.call(api,p))return api[p];' +
+          'if(typeof p==="string"&&p in items)return items[p];' +
+          'if(p===Symbol.toStringTag)return"Storage";return t[p]},' +
+          'set:function(t,p,v){if(typeof p==="string")items[p]=String(v);return true},' +
+          'deleteProperty:function(t,p){if(typeof p==="string")delete items[p];return true},' +
+          'has:function(t,p){return p==="length"||Object.prototype.hasOwnProperty.call(api,p)||' +
+          '(typeof p==="string"&&p in items)||p in t},' +
+          'ownKeys:function(){return Object.keys(items)},' +
+          'getOwnPropertyDescriptor:function(t,p){if(typeof p==="string"&&p in items)' +
+          'return{value:items[p],enumerable:true,configurable:true,writable:true};return undefined}})}' +
           '["localStorage","sessionStorage"].forEach(function(name){' +
           'if(blocked(function(){return window[name]})){' +
-          'try{Object.defineProperty(window,name,{value:memoryStorage(),configurable:true})}' +
+          'try{Object.defineProperty(window,name,{value:memoryStorage(),configurable:true,enumerable:true})}' +
           'catch(e){}}});' +
           'if(blocked(function(){return document.cookie})){var jar=Object.create(null);' +
-          'try{Object.defineProperty(Document.prototype,"cookie",{configurable:true,' +
+          'try{Object.defineProperty(Document.prototype,"cookie",{configurable:true,enumerable:true,' +
           'get:function(){return Object.keys(jar).map(function(k){return k+"="+jar[k]}).join("; ")},' +
           'set:function(v){var parts=String(v).split(";");var pair=parts[0];' +
           'var i=pair.indexOf("=");if(i<1)return;' +
-          'var k=pair.slice(0,i).trim();var val=pair.slice(i+1).trim();var gone=false;' +
-          'parts.slice(1).forEach(function(a){var kv=a.split("=");var n=kv[0].trim().toLowerCase();' +
-          'var x=kv.slice(1).join("=").trim();' +
-          'if(n==="max-age"&&Number(x)<=0)gone=true;' +
-          'if(n==="expires"&&Date.parse(x)<Date.now())gone=true});' +
+          'var k=pair.slice(0,i).trim();if(!k)return;var val=pair.slice(i+1).trim();' +
+          'var maxAge=null,expires=null;' +
+          'for(var j=1;j<parts.length;j+=1){var a=parts[j];var eq=a.indexOf("=");' +
+          'var n=(eq===-1?a:a.slice(0,eq)).trim().toLowerCase();' +
+          'var x=eq===-1?"":a.slice(eq+1).trim();' +
+          'if(n==="max-age"&&/^-?\\d+$/.test(x))maxAge=Number(x);' +
+          'else if(n==="expires"&&x){var t=Date.parse(x);if(!isNaN(t))expires=t}}' +
+          'var gone=maxAge!==null?maxAge<=0:expires!==null&&expires<=Date.now();' +
           'if(gone)delete jar[k];else jar[k]=val}})}catch(e){}}' +
           '})();<\/script>'
         );

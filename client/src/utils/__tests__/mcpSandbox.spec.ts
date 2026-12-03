@@ -547,6 +547,42 @@ describe('mcp-sandbox proxy', () => {
       expect(local.key(0)).toBeNull();
     });
 
+    it('support property-style Storage access, clean key enumeration, and fractional key indices', () => {
+      const view = createView();
+      view.run(standInsFor());
+      const local = view.storage('localStorage');
+
+      expect(Object.keys(local)).toEqual([]);
+      expect(Object.prototype.toString.call(local)).toBe('[object Storage]');
+      expect(String(local)).toBe('[object Storage]');
+
+      local.theme = 'dark';
+      local['count'] = 42 as unknown as string;
+      expect(local.getItem('theme')).toBe('dark');
+      expect(local.theme).toBe('dark');
+      expect(local.getItem('count')).toBe('42');
+      expect('theme' in local).toBe(true);
+      expect('missing' in local).toBe(false);
+      expect(Object.prototype.hasOwnProperty.call(local, 'theme')).toBe(true);
+      expect(Object.prototype.hasOwnProperty.call(local, 'getItem')).toBe(false);
+      expect(Object.keys(local)).toEqual(['theme', 'count']);
+      expect(JSON.stringify(local)).toBe('{"theme":"dark","count":"42"}');
+      expect(local.key(1.9)).toBe('count');
+      expect(local.key(Number.NaN)).toBeNull();
+
+      local.setItem('getItem', 'stored');
+      expect(typeof local.getItem).toBe('function');
+      expect(local.getItem('getItem')).toBe('stored');
+
+      delete local.theme;
+      expect(local.getItem('theme')).toBeNull();
+      expect(Object.keys(local)).toEqual(['count', 'getItem']);
+
+      expect(Object.getOwnPropertyDescriptor(view.win, 'localStorage')?.enumerable).toBe(true);
+      expect(Object.getOwnPropertyDescriptor(view.win, 'sessionStorage')?.enumerable).toBe(true);
+      expect(view.cookieDescriptor()?.enumerable).toBe(true);
+    });
+
     it('store values as strings, and treat prototype names as plain keys', () => {
       const view = createView();
       view.run(standInsFor());
@@ -616,6 +652,23 @@ describe('mcp-sandbox proxy', () => {
 
       view.doc.cookie = 'missing=; max-age=0';
       expect(view.doc.cookie).toBe('d=4; e=5');
+    });
+
+    it('ignore whitespace-only cookie names, ignore invalid max-age/expires, and give max-age precedence over expires', () => {
+      const view = createView();
+      view.run(standInsFor());
+
+      view.doc.cookie = '   =blank-name';
+      expect(view.doc.cookie).toBe('');
+
+      view.doc.cookie = 'a=1; max-age=';
+      view.doc.cookie = 'b=2; max-age=abc';
+      view.doc.cookie = 'c=3; expires=not-a-date';
+      view.doc.cookie = 'd=4; max-age=3600; expires=Thu, 01 Jan 1970 00:00:00 GMT';
+      expect(view.doc.cookie).toBe('a=1; b=2; c=3; d=4');
+
+      view.doc.cookie = 'd=4; max-age=0; expires=Fri, 01 Jan 2100 00:00:00 GMT';
+      expect(view.doc.cookie).toBe('a=1; b=2; c=3');
     });
 
     it('let an App that reads cookies and storage without a guard run to the end', () => {
