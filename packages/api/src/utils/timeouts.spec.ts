@@ -159,6 +159,18 @@ describe('createSpeechBudget', () => {
     expect(second.signal.aborted).toBe(true);
     expect(next().signal.aborted).toBe(true);
   });
+
+  it('combines a per-request signal with the shared disconnect signal', () => {
+    const close = new AbortController();
+    const run = new AbortController();
+    const next = createSpeechBudget({ timeouts: { speechMs: 2_000 } }, close.signal);
+    const budget = next(run.signal);
+
+    expect(budget.signal.aborted).toBe(false);
+    run.abort(new Error('stop prefetch'));
+    expect(budget.signal.aborted).toBe(true);
+    expect(close.signal.aborted).toBe(false);
+  });
 });
 
 describe('serviceRequestBudget', () => {
