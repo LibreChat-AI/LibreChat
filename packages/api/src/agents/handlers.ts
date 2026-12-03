@@ -75,6 +75,7 @@ import {
   claimBackgroundArtifact,
   restoreBackgroundArtifact,
   getBackgroundCodeDelivery,
+  backgroundTaskSettledAt,
   isBackgroundRequested,
   hasRunInBackgroundArg,
   stripRunInBackgroundArg,
@@ -6293,7 +6294,6 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                 const writeDurableReceipt = (receipt: {
                   status: 'completed' | 'error' | 'cancelled';
                   output?: string;
-                  settledAt: Date;
                 }): Promise<boolean> => {
                   if (durableReceiptWrite != null) {
                     return durableReceiptWrite;
@@ -6309,7 +6309,7 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                           receipt.output ?? '',
                           backgroundCompletionResultMaxChars,
                         ),
-                        settledAt: receipt.settledAt,
+                        settledAt: new Date(backgroundTaskSettledAt(task)),
                       });
                     } catch (receiptError) {
                       durableReceiptAmbiguous = true;
@@ -6368,7 +6368,7 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                       toolName: tc.name,
                       status: params.status === 'cancelled' ? 'error' : params.status,
                       ...(params.status === 'cancelled' ? { cancelled: true } : {}),
-                      settledAt: new Date(current?.updatedAt ?? Date.now()),
+                      settledAt: new Date(backgroundTaskSettledAt(task)),
                       ...(completionPreregistered ? { completionWakeup: true } : {}),
                       ...(completionAdmission?.persistResult != null
                         ? { completionReceipt: true }
@@ -6397,11 +6397,6 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                   );
                   const backgroundTask = resolveBackgroundTask();
                   let durableReceiptReady = false;
-                  const persistDurableReceipt = (receipt: {
-                    status: 'completed' | 'error' | 'cancelled';
-                    output?: string;
-                  }): Promise<boolean> =>
-                    writeDurableReceipt({ ...receipt, settledAt: backgroundTask.settledAt });
                   const retireFailedPersistence = async (
                     reason: string,
                     certainty: 'definite' | 'ambiguous',
@@ -6465,7 +6460,7 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                     }
                   };
                   if (!harvestEnabled || !persistBackgroundCodeResult) {
-                    durableReceiptReady = await persistDurableReceipt({
+                    durableReceiptReady = await writeDurableReceipt({
                       status: params.status,
                       output: params.output ?? localTask?.result,
                     });
@@ -6560,7 +6555,7 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                       return;
                     }
                     if (persisted.deliveryReady !== false) {
-                      durableReceiptReady = await persistDurableReceipt({
+                      durableReceiptReady = await writeDurableReceipt({
                         status: params.status,
                         output: params.output ?? localTask?.result,
                       });
@@ -6592,7 +6587,7 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                         task.id,
                         blockedMessage,
                       );
-                      durableReceiptReady = await persistDurableReceipt({
+                      durableReceiptReady = await writeDurableReceipt({
                         status: 'error',
                         output: blockedMessage,
                       });
@@ -7035,7 +7030,7 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                     if (durableReceiptWrite != null) {
                       await durableReceiptWrite;
                     } else if (settledReceipt != null) {
-                      await writeDurableReceipt({ ...settledReceipt, settledAt: new Date() });
+                      await writeDurableReceipt(settledReceipt);
                     } else {
                       forcedShutdownResult = true;
                       const failure = toBackgroundToolFailure(tc.name, reason);
@@ -7058,7 +7053,6 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                         await writeDurableReceipt({
                           status: 'error',
                           output: failure,
-                          settledAt: new Date(),
                         });
                       } else if (completionAdmission != null) {
                         await persistSettledBackgroundResult(
