@@ -458,6 +458,8 @@ const MermaidDiagram: React.FC<MermaidDiagramProps> = ({ content }) => {
   const [copied, setCopied] = useState(false);
 
   useEffect(() => {
+    let cancelled = false;
+
     mermaid.initialize({
       startOnLoad: false,
       theme: "${mermaidTheme}",
@@ -474,6 +476,9 @@ const MermaidDiagram: React.FC<MermaidDiagramProps> = ({ content }) => {
       const diagramId = "mermaid-diagram-" + (++renderIdRef.current);
       try {
         const { svg } = await mermaid.render(diagramId, content);
+        if (cancelled || !mermaidRef.current) {
+          return;
+        }
         mermaidRef.current.innerHTML = svg;
 
         const svgElement = mermaidRef.current.querySelector("svg");
@@ -483,6 +488,9 @@ const MermaidDiagram: React.FC<MermaidDiagramProps> = ({ content }) => {
         }
         setIsRendered(true);
       } catch (error) {
+        if (cancelled) {
+          return;
+        }
         console.error("Mermaid rendering error:", error);
         if (mermaidRef.current) {
           mermaidRef.current.innerHTML = '<p class="mermaid-error">Error rendering diagram</p>';
@@ -493,6 +501,9 @@ const MermaidDiagram: React.FC<MermaidDiagramProps> = ({ content }) => {
     };
 
     renderDiagram();
+    return () => {
+      cancelled = true;
+    };
   }, [content]);
 
   const centerAndFitDiagram = useCallback(() => {

@@ -157,4 +157,39 @@ describe('useMermaid cache key', () => {
       consoleErrorSpy.mockRestore();
     }
   });
+
+  it('removes orphaned mermaid temp container when render rejects after a prior valid diagram', async () => {
+    const consoleErrorSpy = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+    let leakedId = '';
+    const { result, rerender } = renderHook(({ text }) => useMermaid({ content: text }), {
+      wrapper,
+      initialProps: { text: CONTENT },
+    });
+
+    await waitFor(() => expect(result.current.svg).toContain('<svg'));
+
+    mermaidMock.render.mockImplementationOnce(async (diagramId: string) => {
+      leakedId = `d${diagramId}`;
+      const orphan = document.createElement('div');
+      orphan.id = leakedId;
+      document.body.appendChild(orphan);
+      throw new Error('Invalid date:m1');
+    });
+
+    try {
+      rerender({
+        text: 'gantt\n  dateFormat YYYY-MM-DD\n  section A\n  Task :milestone, m1, 2026-05-0',
+      });
+
+      await waitFor(() => expect(leakedId).not.toBe(''));
+      await waitFor(() => expect(document.getElementById(leakedId)).toBeNull());
+      await waitFor(() => expect(result.current.svg).toContain('<svg'));
+      expect(result.current.error).toBeUndefined();
+    } finally {
+      if (leakedId) {
+        document.getElementById(leakedId)?.remove();
+      }
+      consoleErrorSpy.mockRestore();
+    }
+  });
 });
