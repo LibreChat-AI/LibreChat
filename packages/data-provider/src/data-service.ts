@@ -353,8 +353,13 @@ export function getDiscordAgentBindings(
 export function getDiscordBinding(
   agentId: string,
   target: DiscordBindingTarget,
+  inspect = false,
 ): Promise<DiscordBindingStatus> {
-  return request.get(endpoints.discordBinding(agentId) + '?' + new URLSearchParams({ ...target }));
+  return request.get(
+    endpoints.discordBinding(agentId) +
+      '?' +
+      new URLSearchParams({ ...target, ...(inspect && { inspect: 'true' }) }),
+  );
 }
 export function assignDiscordBinding(
   agentId: string,
