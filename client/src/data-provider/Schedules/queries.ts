@@ -1,8 +1,12 @@
 /* Scheduled chats */
-import { useQuery } from '@tanstack/react-query';
 import { QueryKeys, dataService } from 'librechat-data-provider';
-import type { UseQueryOptions, QueryObserverResult } from '@tanstack/react-query';
-import type { TSchedulesResponse } from 'librechat-data-provider';
+import { useQuery, useInfiniteQuery } from '@tanstack/react-query';
+import type {
+  UseQueryOptions,
+  QueryObserverResult,
+  UseInfiniteQueryResult,
+} from '@tanstack/react-query';
+import type { TSchedulesResponse, TScheduleRunHistory } from 'librechat-data-provider';
 
 export const useSchedulesQuery = (
   config?: UseQueryOptions<TSchedulesResponse>,
@@ -16,3 +20,19 @@ export const useSchedulesQuery = (
     ...config,
   });
 };
+
+/** The caller's runs across their schedules, newest first, a page at a time. */
+export const useScheduleRunHistory = (
+  enabled = true,
+): UseInfiniteQueryResult<TScheduleRunHistory> =>
+  useInfiniteQuery<TScheduleRunHistory>(
+    [QueryKeys.scheduleRuns],
+    ({ pageParam }) =>
+      dataService.getScheduleRunHistory(typeof pageParam === 'string' ? { before: pageParam } : {}),
+    {
+      enabled,
+      getNextPageParam: (page) => page.next,
+      refetchOnWindowFocus: true,
+      refetchInterval: 60_000,
+    },
+  );

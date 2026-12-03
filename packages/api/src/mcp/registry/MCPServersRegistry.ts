@@ -513,11 +513,6 @@ export class MCPServersRegistry {
     return this.resolveHiddenServerNames({ userId, role, idOnTheSource: options?.idOnTheSource });
   }
 
-  /** Returns true when no explicit allowedDomains allowlist is configured, enabling SSRF TOCTOU protection */
-  public shouldEnableSSRFProtection(): boolean {
-    return !Array.isArray(this.allowedDomains) || this.allowedDomains.length === 0;
-  }
-
   /**
    * Resolves the effective domain/address allowlists for the current request.
    *
@@ -557,7 +552,7 @@ export class MCPServersRegistry {
     return {
       allowedDomains,
       allowedAddresses,
-      useSSRFProtection: !Array.isArray(allowedDomains) || allowedDomains.length === 0,
+      useSSRFProtection: true,
       mcpApps,
     };
   }
@@ -1328,6 +1323,18 @@ export class MCPServersRegistry {
       this.invalidateServerReadCaches(serverName, userId, storageLocation),
     );
     return persisted;
+  }
+
+  public async commitDBServerUpdate(
+    serverName: string,
+    parsedConfig: t.ParsedServerConfig,
+    userId: string,
+  ): Promise<{ previous: t.ParsedServerConfig; next: t.ParsedServerConfig }> {
+    const change = await this.dbConfigsRepo.updateWithPrevious(serverName, parsedConfig, userId);
+    await this.invalidateCommitted(change, () =>
+      this.invalidateServerReadCaches(serverName, userId, 'DB'),
+    );
+    return change;
   }
 
   public async updateServer(

@@ -12,6 +12,9 @@ data:
   {{- if and (not (get $configEnv "MEILI_HOST")) .Values.meilisearch.enabled }}
   MEILI_HOST: http://{{ include "meilisearch.fullname" .Subcharts.meilisearch }}.{{ .Release.Namespace | lower }}.svc.cluster.local:7700
   {{- end }}
+  {{- if and .Values.meilisearch.enabled (not (hasKey $configEnv "SEARCH")) (not (include "librechat.userEnvHas" (dict "root" . "name" "SEARCH"))) }}
+  SEARCH: "true"
+  {{- end }}
   {{- if and (not (get $configEnv "MONGO_URI")) .Values.mongodb.enabled (not (include "librechat.bundledMongoAuth" .)) }}
   MONGO_URI: mongodb://{{ include "mongodb.service.nameOverride" .Subcharts.mongodb }}.{{ .Release.Namespace | lower }}.svc.cluster.local:27017/LibreChat
   {{- end }}
@@ -37,6 +40,14 @@ data:
   {{- $tenantDestinations = append $tenantDestinations (printf "%s=%s" $name $destination.baseUrl) }}
   {{- end }}
   LANGFUSE_FANOUT_TENANT_DESTINATIONS: {{ join "," $tenantDestinations | quote }}
+  {{- end }}
+  {{- if and .Values.channelGateway.enabled (eq .Values.channelGateway.mode "shared") }}
+  {{- if not (hasKey $configEnv "SLACK_WORKSPACES_ENABLED") }}
+  SLACK_WORKSPACES_ENABLED: "true"
+  {{- end }}
+  {{- if and .Values.channelGateway.ingress.enabled (not (hasKey $configEnv "SLACK_GATEWAY_URL")) }}
+  SLACK_GATEWAY_URL: {{ printf "https://%s" (required "channelGateway.ingress.host is required" .Values.channelGateway.ingress.host) | quote }}
+  {{- end }}
   {{- end }}
   {{- if $configEnv }}
   {{- $renderedConfigEnv := $configEnv }}

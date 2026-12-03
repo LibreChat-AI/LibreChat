@@ -20,9 +20,11 @@ import {
   applicationMimeTypes,
   defaultOCRMimeTypes,
   supportedMimeTypes,
+  retrievalMimeTypes,
   mergeFileConfig,
   inferMimeType,
   textMimeTypes,
+  defaultTextMimeTypes,
 } from './file-config';
 import { resolveDefaultLLMDeliveryPath } from './resolve-llm-delivery-path';
 import { EModelEndpoint } from './schemas';
@@ -66,8 +68,127 @@ describe('inferMimeType', () => {
     expect(inferMimeType('Main.java', '')).toBe('text/x-java');
   });
 
+  it.each([
+    'script.ahk',
+    'macro.vbs',
+    'Module1.vb',
+    'legacy.bas',
+    'project.dpr',
+    'form.dfm',
+    'app.csproj',
+    'SCRIPT.AHK',
+    'APP.CSPROJ',
+  ])('should infer text/plain from %s when the browser reports no type', (fileName) => {
+    expect(inferMimeType(fileName, '')).toBe('text/plain');
+  });
+
+  it.each([
+    'script.ahk',
+    'macro.vbs',
+    'Module1.vb',
+    'legacy.bas',
+    'project.dpr',
+    'form.dfm',
+    'app.csproj',
+  ])('should accept the inferred type of %s for provider and text uploads alike', (fileName) => {
+    const inferred = inferMimeType(fileName, '');
+    expect(baseFileConfig.checkType(inferred)).toBe(true);
+    expect(defaultTextMimeTypes.some((regex) => regex.test(inferred))).toBe(true);
+  });
+
+  it.each([
+    ['macro.vbs', 'text/vbscript'],
+    ['macro.vbs', 'text/vbs'],
+    ['macro.vbs', 'text/x-vbscript'],
+    ['macro.vbs', 'application/x-vbscript'],
+    ['Module1.vb', 'text/x-vb'],
+    ['legacy.bas', 'text/x-basic'],
+  ])('should normalize %s browser MIME type %s to text/plain', (fileName, browserType) => {
+    const normalized = inferMimeType(fileName, browserType);
+    expect(normalized).toBe('text/plain');
+    expect(baseFileConfig.checkType(normalized)).toBe(true);
+    expect(baseFileConfig.checkType(browserType)).toBe(false);
+  });
+
+  it.each(['docs.rst', 'README.RST'])(
+    'should infer text/plain for %s when the browser reports no type',
+    (fileName) => {
+      const inferred = inferMimeType(fileName, '');
+      expect(inferred).toBe('text/plain');
+      expect(baseFileConfig.checkType(inferred)).toBe(true);
+      expect(retrievalMimeTypes.some((regex) => regex.test(inferred))).toBe(true);
+      expect(defaultTextMimeTypes.some((regex) => regex.test(inferred))).toBe(true);
+    },
+  );
+
+  it.each(['text/x-rst', 'text/prs.fallenstein.rst'])(
+    'should normalize .rst browser MIME type %s to text/plain',
+    (browserType) => {
+      const normalized = inferMimeType('docs.rst', browserType);
+      expect(normalized).toBe('text/plain');
+      expect(baseFileConfig.checkType(normalized)).toBe(true);
+      expect(retrievalMimeTypes.some((regex) => regex.test(normalized))).toBe(true);
+      expect(baseFileConfig.checkType(browserType)).toBe(false);
+    },
+  );
+
   it('should return empty string for unknown extension with no browser type', () => {
     expect(inferMimeType('file.xyz', '')).toBe('');
+  });
+
+  it.each([
+    ['settings.reg', 'application/octet-stream'],
+    ['SETTINGS.REG', 'APPLICATION/OCTET-STREAM'],
+    ['settings.reg', 'application/octet-stream; charset=binary'],
+  ])('should infer text/plain for %s when browser reports %s', (fileName, browserType) => {
+    const inferred = inferMimeType(fileName, browserType);
+    expect(inferred).toBe('text/plain');
+    expect(baseFileConfig.checkType(inferred)).toBe(true);
+    expect(retrievalMimeTypes.some((regex) => regex.test(inferred))).toBe(true);
+    expect(defaultTextMimeTypes.some((regex) => regex.test(inferred))).toBe(true);
+  });
+
+  it('should infer text/plain for .reg files when browser type is empty', () => {
+    expect(inferMimeType('settings.reg', '')).toBe('text/plain');
+    expect(inferMimeType('EXPORT.REG', '')).toBe('text/plain');
+    expect(baseFileConfig.checkType(inferMimeType('settings.reg', ''))).toBe(true);
+  });
+
+  it.each(['text/x-ms-regedit', 'TEXT/X-MS-REGEDIT; charset=utf-8'])(
+    'should normalize .reg browser MIME type %s to text/plain',
+    (browserType) => {
+      const normalized = inferMimeType('settings.reg', browserType);
+      expect(normalized).toBe('text/plain');
+      expect(baseFileConfig.checkType(normalized)).toBe(true);
+      expect(retrievalMimeTypes.some((regex) => regex.test(normalized))).toBe(true);
+      expect(baseFileConfig.checkType(browserType)).toBe(false);
+    },
+  );
+
+  it('should fall back to extension mapping when browser reports application/octet-stream', () => {
+    expect(inferMimeType('script.ps1', 'application/octet-stream')).toBe('text/plain');
+    expect(inferMimeType('photo.heic', 'application/octet-stream')).toBe('image/heic');
+    expect(inferMimeType('query.sql', 'application/octet-stream')).toBe('application/sql');
+    expect(inferMimeType('Dockerfile', 'application/octet-stream')).toBe('text/plain');
+    expect(inferMimeType('pkg.v1/Dockerfile', 'application/octet-stream')).toBe('text/plain');
+    expect(inferMimeType('.env', 'application/octet-stream')).toBe('text/plain');
+  });
+
+  it('should retain application/octet-stream for unknown, extensionless, or prototype-named files', () => {
+    expect(inferMimeType('unknown.xyz', 'application/octet-stream')).toBe(
+      'application/octet-stream',
+    );
+    expect(inferMimeType('noextension', 'application/octet-stream')).toBe(
+      'application/octet-stream',
+    );
+    expect(inferMimeType('reg', 'application/octet-stream')).toBe('application/octet-stream');
+    expect(inferMimeType('dir.py/noext', 'application/octet-stream')).toBe(
+      'application/octet-stream',
+    );
+    expect(inferMimeType('file.constructor', 'application/octet-stream')).toBe(
+      'application/octet-stream',
+    );
+    expect(inferMimeType('file.__proto__', '')).toBe('');
   });
 
   it('should produce a type accepted by checkType after normalizing text/x-python-script', () => {
@@ -1785,6 +1906,36 @@ describe('mergeFileConfig clientImageResize', () => {
   });
 });
 
+describe('fileConfig stt', () => {
+  it('keeps stt.supportedMimeTypes when librechat.yaml is validated', () => {
+    const result = fileConfigSchema.safeParse({
+      stt: { supportedMimeTypes: ['^audio/(ogg|webm)$'] },
+    });
+    expect(result.success).toBe(true);
+    expect(result.success && result.data.stt).toEqual({
+      supportedMimeTypes: ['^audio/(ogg|webm)$'],
+    });
+  });
+
+  it('rejects an stt MIME pattern that is not a valid regex', () => {
+    const result = fileConfigSchema.safeParse({ stt: { supportedMimeTypes: ['('] } });
+    expect(result.success).toBe(false);
+  });
+
+  it('replaces the default stt MIME types with the configured ones', () => {
+    const merged = mergeFileConfig({ stt: { supportedMimeTypes: ['^audio/ogg$'] } });
+    const types = merged.stt?.supportedMimeTypes ?? [];
+    expect(merged.checkType?.('audio/ogg', types)).toBe(true);
+    expect(merged.checkType?.('audio/mpeg', types)).toBe(false);
+  });
+
+  it('keeps the default stt MIME types when stt is not configured', () => {
+    const merged = mergeFileConfig({ serverFileSizeLimit: 100 });
+    const types = merged.stt?.supportedMimeTypes ?? [];
+    expect(merged.checkType?.('audio/mpeg', types)).toBe(true);
+  });
+});
+
 describe('fileConfigSchema clientImageResize', () => {
   it.each(['maxWidth', 'maxHeight'] as const)('rejects a non-positive %s', (dimension) => {
     const result = fileConfigSchema.safeParse({
@@ -2166,6 +2317,28 @@ describe('server-effective Responses routing', () => {
       }),
     ).toBe(false);
   });
+  it.each([EModelEndpoint.openAI, EModelEndpoint.azureOpenAI])(
+    'uses a Terra release snapshot wildcard only when the family policy is absent on %s',
+    (endpoint) => {
+      const model = 'gpt-6.1-terra-2026-10-26';
+      const route = (routing: ResponsesApiRouting) =>
+        resolveEffectiveUseResponsesApi({ endpoint, model, routing });
+      expect(route({ 'gpt-6.1-terra-*': enabled, '*': disabled })).toBe(true);
+      expect(route({ 'gpt-6.1-terra': enabled, '*': disabled })).toBe(false);
+      expect(route({ 'gpt-6-terra-*': disabled, 'gpt-6.1-terra-*': enabled })).toBe(false);
+      expect(route({ [model]: disabled, 'gpt-6.1-terra-*': enabled })).toBe(false);
+      expect(route({ '*': disabled })).toBe(false);
+    },
+  );
+  it('preserves the existing Sol family wildcard precedence', () => {
+    expect(
+      resolveEffectiveUseResponsesApi({
+        endpoint: EModelEndpoint.openAI,
+        model: 'gpt-6.1-sol-2026-10-01',
+        routing: { 'gpt-6-sol-*': disabled, 'gpt-6.1-sol-*': enabled },
+      }),
+    ).toBe(false);
+  });
   it('uses native snapshot policy but does not invent an Azure deployment', () => {
     const routing = { 'gpt-6-sol': enabled, 'gpt-6-sol-*': enabled, '*': disabled };
     expect(
@@ -2261,5 +2434,41 @@ describe('retained file cleanup rollout', () => {
   it('accepts an explicit activation only after marker-aware reader rollout', () => {
     expect(mergeFileConfig({ retainedFileCleanup: true }).retainedFileCleanup).toBe(true);
     expect(mergeFileConfig({ retainedFileCleanup: false }).retainedFileCleanup).toBe(false);
+  });
+});
+
+describe('vector erasure rollout and concurrency settings', () => {
+  it('leaves ownership trust disabled until an operator sets the post-upgrade cutoff', () => {
+    expect(mergeFileConfig(undefined).vectorOwnershipTrackingStart).toBeUndefined();
+    expect(mergeFileConfig(undefined).vectorDeletionConcurrency).toBe(4);
+    const config = fileConfigSchema.parse({
+      vectorOwnershipTrackingStart: '2026-10-26T21:00:00.000Z',
+      vectorDeletionConcurrency: 2,
+    });
+    expect(mergeFileConfig(config)).toEqual(expect.objectContaining(config));
+  });
+  it.each(['not-a-date', '', '2026-10-26'])(
+    'rejects a non-UTC rollout cutoff: %j',
+    (vectorOwnershipTrackingStart) => {
+      expect(fileConfigSchema.safeParse({ vectorOwnershipTrackingStart }).success).toBe(false);
+    },
+  );
+  it.each([0, -1, 1.5, 17])(
+    'rejects unsafe namespace concurrency: %s',
+    (vectorDeletionConcurrency) => {
+      expect(fileConfigSchema.safeParse({ vectorDeletionConcurrency }).success).toBe(false);
+    },
+  );
+});
+
+describe('file deletion retry limit', () => {
+  it('defaults to five automatic retries and accepts an override', () => {
+    expect(mergeFileConfig(undefined).deletionRetryLimit).toBe(5);
+    const config = fileConfigSchema.parse({ deletionRetryLimit: 3 });
+    expect(mergeFileConfig(config).deletionRetryLimit).toBe(3);
+  });
+
+  it.each([0, -1, 1.5, '5'])('rejects invalid retry limit %s', (deletionRetryLimit) => {
+    expect(fileConfigSchema.safeParse({ deletionRetryLimit }).success).toBe(false);
   });
 });

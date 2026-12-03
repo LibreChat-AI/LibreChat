@@ -1,11 +1,13 @@
 import { useMemo } from 'react';
+import { useAtomValue } from 'jotai';
 import { useRecoilState } from 'recoil';
+import { promptsCategoryAtom } from '~/components/Prompts/store';
 import { usePromptGroupsInfiniteQuery } from '~/data-provider';
 import store from '~/store';
 
 export default function usePromptGroupsNav(hasAccess = true) {
   const [pageSize] = useRecoilState(store.promptsPageSize);
-  const [category] = useRecoilState(store.promptsCategory);
+  const category = useAtomValue(promptsCategoryAtom);
   const [name, setName] = useRecoilState(store.promptsName);
 
   const groupsQuery = usePromptGroupsInfiniteQuery(

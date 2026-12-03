@@ -1,5 +1,5 @@
+const { getPublicTTSSettings, isRealtimeTranscriptionAvailable } = require('@librechat/api');
 const { logger } = require('@librechat/data-schemas');
-const { isRealtimeTranscriptionAvailable } = require('@librechat/api');
 const { getAppConfig } = require('~/server/services/Config');
 
 const LEGACY_EXTERNAL_STT_ENGINES = new Set(['openai', 'azureOpenAI']);
@@ -46,11 +46,10 @@ async function getCustomConfigSpeech(req, res) {
     }
 
     const sttExternal = !!appConfig.speech?.stt;
-    const ttsExternal = !!appConfig.speech?.tts;
     let settings = {
       sttExternal,
       sttRealtime: isRealtimeTranscriptionAvailable(appConfig.speech?.stt),
-      ttsExternal,
+      ...getPublicTTSSettings(appConfig.speech?.tts),
     };
 
     if (!appConfig.speech?.speechTab) {

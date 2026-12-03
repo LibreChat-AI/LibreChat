@@ -1,13 +1,25 @@
 import { Providers } from '@librechat/agents';
 import { logger } from '@librechat/data-schemas';
-import { googleSettings, AuthKeys, removeNullishValues } from 'librechat-data-provider';
+import {
+  googleSettings,
+  removeNullishValues,
+  getGeminiForegroundLimits,
+  supportsGeminiXHighThinking,
+} from 'librechat-data-provider';
 import type { GoogleClientOptions, VertexAIClientOptions } from '@librechat/agents';
 import type { GoogleAIToolType } from '@librechat/agents/langchain/google-common';
 import type * as t from '~/types';
-import { mergeHeaders } from '~/utils/headers';
+import { mergeGoogleHeaders } from '~/utils/headers';
+import { resolveGoogleAuth } from './auth';
 import { isEnabled } from '~/utils';
 
-type GoogleThinkingLevel = 'THINKING_LEVEL_UNSPECIFIED' | 'MINIMAL' | 'LOW' | 'MEDIUM' | 'HIGH';
+type GoogleThinkingLevel =
+  | 'THINKING_LEVEL_UNSPECIFIED'
+  | 'MINIMAL'
+  | 'LOW'
+  | 'MEDIUM'
+  | 'HIGH'
+  | 'XHIGH';
 type GoogleThinkingConfig = {
   includeThoughts?: boolean;
   thinkingLevel?: GoogleThinkingLevel;
@@ -41,13 +53,32 @@ const geminiArgonBlockedParams = ['candidateCount', 'candidate_count', 'n'] as c
  * and error on `minimal`, so an explicit `minimal` is substituted with the
  * nearest supported level. Argon shares the Flash request shape (sampling
  * ignored, `thinkingBudget` rejected); its allowlisted `cyber-permissive`
- * variant defaults to `high`.
+ * variant defaults to `high`. Gemini 4 Neon defaults to `high`, adds `xhigh`, rejects
+ * `minimal` and `thinkingBudget` with HTTP 400, and supports implicit caching only.
  * @see https://ai.google.dev/gemini-api/docs/latest-model#api-changes-and-parameter-updates
  * @see https://ai.google.dev/gemini-api/docs/models/gemini-3.7-flash
  * @see https://ai.google.dev/gemini-api/docs/models/gemini-3.8-flash
  * @see https://ai.google.dev/gemini-api/docs/models/gemini-4-argon
+ * @see https://aistudio.google.com/docs/models/gemini-4-neon
  */
 const geminiFlashThinkingRules: ReadonlyArray<GeminiFlashThinkingRule> = [
+  {
+    id: 'gemini-4-neon',
+    default: 'HIGH',
+    substitutions: { MINIMAL: 'LOW', THINKING_LEVEL_UNSPECIFIED: 'HIGH' },
+    blockedParams: ['cachedContent', 'cached_content', 'maxReasoningTokens'],
+  },
+  {
+    id: 'gemini-4-hydrogen',
+    default: 'HIGH',
+    substitutions: { MINIMAL: 'LOW', THINKING_LEVEL_UNSPECIFIED: 'HIGH' },
+    blockedParams: [
+      ...geminiArgonBlockedParams,
+      'cachedContent',
+      'cached_content',
+      'maxReasoningTokens',
+    ],
+  },
   {
     id: 'gemini-4-argon-cyber-permissive',
     default: 'HIGH',
@@ -87,6 +118,7 @@ const googleThinkingLevels = new Set<GoogleThinkingLevel>([
   'LOW',
   'MEDIUM',
   'HIGH',
+  'XHIGH',
 ]);
 
 /**
@@ -97,7 +129,11 @@ const googleThinkingLevels = new Set<GoogleThinkingLevel>([
  * geography; a region outside `us` and `eu` is kept rather than sent to `global`.
  * @see https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/gemini/4-argon
  */
-const vertexMultiRegionOnlyModels = ['gemini-4-argon'] as const;
+const vertexMultiRegionOnlyModels = [
+  'gemini-4-argon',
+  'gemini-4-hydrogen',
+  'gemini-4-neon',
+] as const;
 
 const vertexRegionMultiRegions: ReadonlyArray<[prefix: string, multiRegion: string]> = [
   ['europe-', 'eu'],
@@ -210,6 +246,22 @@ function matchesGeminiModelId(model: string, id: string): boolean {
   return modelId === id || modelId.startsWith(`${id}-`);
 }
 
+/** Reserve the foreground response (including thinking) inside the model's shared window. */
+export function getGoogleInputTokenLimit(
+  model: string,
+  maxOutputTokens?: number,
+): number | undefined {
+  const limits = getGeminiForegroundLimits(model);
+  if (!limits) {
+    return undefined;
+  }
+  const output =
+    maxOutputTokens != null && maxOutputTokens > 0
+      ? Math.min(maxOutputTokens, limits.output)
+      : limits.output;
+  return limits.context - output;
+}
+
 function getGeminiFlashThinkingRule(model: string): GeminiFlashThinkingRule | undefined {
   return geminiFlashThinkingRules.find((rule) => matchesGeminiModelId(model, rule.id));
 }
@@ -228,6 +280,22 @@ function resolveVertexModelLocation(model: string, location: string): string {
   }
   const match = vertexRegionMultiRegions.find(([prefix]) => location.startsWith(prefix));
   return match?.[1] ?? location;
+}
+
+/**
+ * Caps a numeric `maxOutputTokens` at the model's output limit so Google/Vertex AI
+ * does not reject requests with HTTP 400 (e.g. a Claude-sized 128000 kept when a
+ * conversation switches models). Legacy and unrecognized names (aliases like
+ * `gemini-flash-latest`) both resolve to the 8K legacy default, so cap those only
+ * at the API-wide maximum.
+ */
+export function capGoogleMaxOutputTokens(maxOutputTokens: number, model: string): number {
+  const modelLimit = googleSettings.maxOutputTokens.reset(model);
+  const limit =
+    modelLimit > googleSettings.maxOutputTokens.default
+      ? modelLimit
+      : googleSettings.maxOutputTokens.max;
+  return maxOutputTokens > limit ? limit : maxOutputTokens;
 }
 
 /**
@@ -499,34 +567,19 @@ export function getGoogleConfig(
   provider: Providers.VERTEXAI | Providers.GOOGLE;
   /** @type {GoogleClientOptions | VertexAIClientOptions} */
   llmConfig: VertexAIClientOptions | GoogleClientOptions;
+  /**
+   * The thinking level in the form Gemini's OpenAI-compatible API takes (`reasoning_effort`), for a
+   * gateway that cannot read `thinkingConfig`. Set only for a level that was selected or configured
+   * as a default, never for the default a Flash model fills in, so the model default still applies.
+   * @see https://ai.google.dev/gemini-api/docs/openai#thinking
+   */
+  reasoningEffort?: string;
 } {
-  let creds: t.GoogleCredentials = {};
-  if (acceptRawApiKey && typeof credentials === 'string') {
-    creds[AuthKeys.GOOGLE_API_KEY] = credentials;
-  } else if (typeof credentials === 'string') {
-    try {
-      creds = JSON.parse(credentials);
-    } catch (err: unknown) {
-      throw new Error(
-        `Error parsing string credentials: ${err instanceof Error ? err.message : 'Unknown error'}`,
-      );
-    }
-  } else if (credentials && typeof credentials === 'object') {
-    creds = credentials;
-  }
-
-  const serviceKeyRaw = creds[AuthKeys.GOOGLE_SERVICE_KEY] ?? {};
-  const serviceKey =
-    typeof serviceKeyRaw === 'string' ? JSON.parse(serviceKeyRaw) : (serviceKeyRaw ?? {});
-
-  const apiKey = creds[AuthKeys.GOOGLE_API_KEY] ?? null;
-  let project_id = null;
-  if (options.forceVertex === true) {
-    project_id = options.projectId ?? serviceKey?.project_id ?? null;
-  } else if (!apiKey) {
-    project_id = serviceKey?.project_id ?? null;
-  }
-
+  const { apiKey, serviceKey, projectId } = resolveGoogleAuth(
+    credentials,
+    options,
+    acceptRawApiKey,
+  );
   const reverseProxyUrl = options.reverseProxyUrl;
   const authHeader = options.authHeader;
 
@@ -538,6 +591,11 @@ export function getGoogleConfig(
     thinkingBudget = googleSettings.thinkingBudget.default,
     ...modelOptions
   } = sanitizeModelOptions(options.modelOptions);
+
+  /** The level the user selected, else the one the endpoint configures as its default. */
+  const selectedThinkingLevel =
+    normalizeGoogleThinkingLevel(thinkingLevel) ??
+    normalizeGoogleThinkingLevel(options.defaultParams?.thinkingLevel);
 
   let enableWebSearch = web_search;
   let enableUrlContext = url_context;
@@ -563,7 +621,7 @@ export function getGoogleConfig(
 
   let provider;
 
-  if (options.forceVertex === true || project_id) {
+  if (options.forceVertex === true || projectId) {
     provider = Providers.VERTEXAI;
   } else {
     provider = Providers.GOOGLE;
@@ -574,7 +632,7 @@ export function getGoogleConfig(
     (llmConfig as VertexAIClientOptions).authOptions = removeNullishValues(
       {
         ...(hasServiceKeyCredentials(serviceKey) && { credentials: { ...serviceKey } }),
-        projectId: project_id,
+        projectId,
       },
       true,
     );
@@ -606,9 +664,11 @@ export function getGoogleConfig(
     const thinkingConfig: GoogleThinkingConfig = {
       includeThoughts: true,
     };
-    const normalizedThinkingLevel = normalizeGoogleThinkingLevel(thinkingLevel);
-    if (normalizedThinkingLevel) {
-      thinkingConfig.thinkingLevel = normalizedThinkingLevel;
+    if (selectedThinkingLevel) {
+      thinkingConfig.thinkingLevel =
+        selectedThinkingLevel === 'XHIGH' && !supportsGeminiXHighThinking(modelName)
+          ? 'HIGH'
+          : selectedThinkingLevel;
     }
     if (provider === Providers.GOOGLE) {
       (llmConfig as { thinkingConfig?: GoogleThinkingConfig }).thinkingConfig = thinkingConfig;
@@ -649,8 +709,8 @@ export function getGoogleConfig(
    * `options.headers` are already resolved by `initializeGoogle`, keeping the
    * key-derived `Authorization` out of placeholder/env expansion.
    */
-  if (options.headers && Object.keys(options.headers).length > 0) {
-    (llmConfig as GoogleClientOptions).customHeaders = mergeHeaders(
+  if (options.headers || (llmConfig as GoogleClientOptions).customHeaders) {
+    (llmConfig as GoogleClientOptions).customHeaders = mergeGoogleHeaders(
       options.headers,
       (llmConfig as GoogleClientOptions).customHeaders as Record<string, string> | undefined,
     );
@@ -750,14 +810,22 @@ export function getGoogleConfig(
    */
   const maxOutputDropped =
     Array.isArray(options.dropParams) && options.dropParams.includes('maxOutputTokens');
+  const resolvedModel = (llmConfig as { model?: string }).model || modelName;
   if (
     !maxOutputDropped &&
     modelOptions?.maxOutputTokens == null &&
     (llmConfig as Record<string, unknown>).maxOutputTokens == null
   ) {
-    const resolvedModel = (llmConfig as { model?: string }).model || modelName;
     (llmConfig as GoogleClientOptions).maxOutputTokens =
       googleSettings.maxOutputTokens.reset(resolvedModel);
+  }
+
+  const maxOutputTokens = (llmConfig as GoogleClientOptions).maxOutputTokens;
+  if (typeof maxOutputTokens === 'number') {
+    (llmConfig as GoogleClientOptions).maxOutputTokens = capGoogleMaxOutputTokens(
+      maxOutputTokens,
+      resolvedModel,
+    );
   }
 
   applyGeminiFlashOverrides({
@@ -800,6 +868,16 @@ export function getGoogleConfig(
     }
   }
 
+  const resolvedThinkingLevel = (llmConfig as { thinkingConfig?: GoogleThinkingConfig })
+    .thinkingConfig?.thinkingLevel;
+  const reasoningEffort =
+    selectedThinkingLevel != null &&
+    resolvedThinkingLevel != null &&
+    resolvedThinkingLevel !== 'THINKING_LEVEL_UNSPECIFIED' &&
+    options.dropParams?.includes('thinkingLevel') !== true
+      ? resolvedThinkingLevel.toLowerCase()
+      : undefined;
+
   // Return the final shape
   return {
     /** @type {GoogleAIToolType[]} */
@@ -808,5 +886,6 @@ export function getGoogleConfig(
     provider,
     /** @type {GoogleClientOptions | VertexAIClientOptions} */
     llmConfig,
+    ...(reasoningEffort != null && { reasoningEffort }),
   };
 }

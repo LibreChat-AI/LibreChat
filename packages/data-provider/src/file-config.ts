@@ -2,7 +2,7 @@ import { z } from 'zod';
 import type { EndpointFileConfig, FileConfig, RegexLike } from './types/files';
 import type { ResponsesApiRouting } from './types';
 import { EModelEndpoint, isAgentsEndpoint, isDocumentSupportedProvider } from './schemas';
-import { gpt6Tier, gptPointReleaseFamily } from './families';
+import { gpt6Tier, gpt6Release, gptPointReleaseFamily } from './families';
 import { normalizeEndpointName } from './utils';
 
 /** Parallel storage deletions during rollback of a failed skill archive import. */
@@ -273,7 +273,7 @@ export const resolveEffectiveUseResponsesApi = ({
   }
   const tier = gpt6Tier(model);
   if (!policy && tier) {
-    policy = routing?.[`gpt-6-${tier}-*`];
+    policy = routing?.[`gpt-6-${tier}-*`] ?? routing?.[`${gpt6Release(model)}-*`];
   }
   policy ??= routing?.['*'];
   if (!policy) return value ?? undefined;
@@ -354,7 +354,7 @@ export const documentParserMimeTypes = [
   /^application\/vnd\.oasis\.opendocument\.text$/,
 ];
 
-export const defaultTextMimeTypes = [/^[\w.-]+\/[\w.-]+$/];
+export const defaultTextMimeTypes = [/^[\w.-]+\/[\w.+-]+$/];
 
 export const defaultSTTMimeTypes = [audioMimeTypes];
 
@@ -396,6 +396,7 @@ export const codeTypeMapping: { [key: string]: string } = {
   zip: 'application/zip', // .zip - ZIP archive
   txt: 'text/plain', // .txt - Plain text file
   log: 'text/plain', // .log - Log file
+  rst: 'text/plain', // .rst - reStructuredText document
   csv: 'text/csv', // .csv - Comma-separated values
   tsv: 'text/tab-separated-values', // .tsv - Tab-separated values
   parquet: 'application/x-parquet', // .parquet - Apache Parquet columnar storage
@@ -455,6 +456,7 @@ export const codeTypeMapping: { [key: string]: string } = {
   conf: 'text/plain', // .conf - Config file
   env: 'text/plain', // .env - Environment file
   properties: 'text/plain', // .properties - Java properties
+  csproj: 'text/plain', // .csproj - MSBuild project file
   graphql: 'text/plain', // .graphql - GraphQL schema/query
   gql: 'text/plain', // .gql - GraphQL schema/query
   proto: 'text/plain', // .proto - Protocol Buffers
@@ -470,6 +472,11 @@ export const codeTypeMapping: { [key: string]: string } = {
   psm1: 'text/plain', // .psm1 - PowerShell module
   bat: 'text/plain', // .bat - Batch script
   cmd: 'text/plain', // .cmd - Windows command script
+  reg: 'text/plain', // .reg - Windows Registry Editor file
+  ahk: 'text/plain', // .ahk - AutoHotkey script
+  vbs: 'text/plain', // .vbs - VBScript
+  vb: 'text/plain', // .vb - Visual Basic source
+  bas: 'text/plain', // .bas - BASIC source
   asm: 'text/plain', // .asm - Assembly source
   s: 'text/plain', // .s - Assembly source
   v: 'text/plain', // .v - V or Verilog source
@@ -479,6 +486,8 @@ export const codeTypeMapping: { [key: string]: string } = {
   d: 'text/plain', // .d - D source
   pas: 'text/plain', // .pas - Pascal source
   pp: 'text/plain', // .pp - Pascal/Puppet source
+  dpr: 'text/plain', // .dpr - Delphi project source
+  dfm: 'text/plain', // .dfm - Delphi form definition
   f90: 'text/plain', // .f90 - Fortran 90 source
   f95: 'text/plain', // .f95 - Fortran 95 source
   f03: 'text/plain', // .f03 - Fortran 2003 source
@@ -525,22 +534,58 @@ export const mimeTypeAliases: Readonly<Record<string, string>> = {
   'application/x-shellscript': 'application/x-sh',
   /** libmagic, i.e. `file --mime-type` */
   'text/x-shellscript': 'application/x-sh',
+  /** freedesktop shared-mime-info and Windows registries for .vbs, .vb, .bas */
+  'text/vbscript': 'text/plain',
+  'text/vbs': 'text/plain',
+  'text/x-vbscript': 'text/plain',
+  'application/x-vbscript': 'text/plain',
+  'text/x-vb': 'text/plain',
+  'text/x-basic': 'text/plain',
+  /** freedesktop shared-mime-info and IANA MIME types for .rst */
+  'text/x-rst': 'text/plain',
+  'text/prs.fallenstein.rst': 'text/plain',
+  /** freedesktop shared-mime-info MIME type for .reg */
+  'text/x-ms-regedit': 'text/plain',
 };
 
+const extensionlessCodeNames = new Set(['dockerfile', 'makefile']);
+
+function lookupOwn(map: Readonly<Record<string, string>>, key: string): string | undefined {
+  return Object.prototype.hasOwnProperty.call(map, key) ? map[key] : undefined;
+}
+
 /**
- * Infers the MIME type from a file's extension when the browser doesn't recognize it,
- * and normalizes known non-standard MIME type aliases to their canonical forms.
+ * Infers the MIME type from a file's extension when the browser reports no type or only the
+ * generic `application/octet-stream`, and normalizes known non-standard MIME type aliases to
+ * their canonical forms.
  * @param fileName - The file name including its extension
  * @param currentType - The MIME type reported by the browser (may be empty string)
  * @returns The normalized or inferred MIME type; empty string if unresolvable
  */
 export function inferMimeType(fileName: string, currentType: string): string {
-  if (currentType) {
-    return mimeTypeAliases[currentType] ?? currentType;
+  const raw = currentType ?? '';
+  const base = raw.split(';')[0].trim().toLowerCase();
+  const normalized = base ? (lookupOwn(mimeTypeAliases, base) ?? raw) : raw;
+
+  if (base && base !== 'application/octet-stream') {
+    return normalized;
   }
 
-  const extension = fileName.split('.').pop()?.toLowerCase() ?? '';
-  return codeTypeMapping[extension] || imageTypeMapping[extension] || currentType;
+  const name = (fileName ?? '').split(/[\\/]/).pop() ?? '';
+  const dot = name.lastIndexOf('.');
+  let key = '';
+  if (dot >= 0) {
+    key = name.slice(dot + 1).toLowerCase();
+  } else {
+    const lower = name.toLowerCase();
+    if (extensionlessCodeNames.has(lower)) {
+      key = lower;
+    }
+  }
+
+  return (
+    (key && (lookupOwn(codeTypeMapping, key) || lookupOwn(imageTypeMapping, key))) || normalized
+  );
 }
 
 export const retrievalMimeTypes = [
@@ -567,6 +612,8 @@ const assistantsFileConfig = {
 
 export const fileConfig = {
   retainedFileCleanup: false,
+  deletionRetryLimit: 5,
+  vectorDeletionConcurrency: 4,
   endpoints: {
     [EModelEndpoint.assistants]: assistantsFileConfig,
     [EModelEndpoint.azureAssistants]: assistantsFileConfig,
@@ -617,7 +664,7 @@ export const fileConfig = {
   },
 };
 
-const supportedMimeTypesSchema = z
+export const supportedMimeTypesSchema = z
   .array(
     z.string().superRefine((pattern, context) => {
       try {
@@ -637,7 +684,7 @@ export type TDefaultLLMDeliveryPath = z.infer<typeof DefaultLLMDeliveryPath>;
 
 export const defaultLLMDeliveryPathSchema = z.object({
   fallback: DefaultLLMDeliveryPath.optional(),
-  overrides: z.record(DefaultLLMDeliveryPath).optional(),
+  overrides: z.record(z.string(), DefaultLLMDeliveryPath).optional(),
 });
 export type TDefaultLLMDeliveryPathConfig = z.infer<typeof defaultLLMDeliveryPathSchema>;
 type TDeliveryPathOverrides = NonNullable<TDefaultLLMDeliveryPathConfig['overrides']>;
@@ -662,7 +709,12 @@ const skillFileConfigSchema = z.object({
 export const fileConfigSchema = z.object({
   /** Enable only after every replica and rollback target reads retained file destinations. */
   retainedFileCleanup: z.boolean().optional(),
-  endpoints: z.record(endpointFileConfigSchema).optional(),
+  /** Maximum automatic retries per discarded upload, persisted across tab reloads. */
+  deletionRetryLimit: z.number().int().positive().optional(),
+  /** UTC cutoff chosen after all legacy writers and rollback targets are retired. */
+  vectorOwnershipTrackingStart: z.string().datetime().optional(),
+  vectorDeletionConcurrency: z.number().int().min(1).max(16).optional(),
+  endpoints: z.record(z.string(), endpointFileConfigSchema).optional(),
   skills: skillFileConfigSchema.optional(),
   serverFileSizeLimit: z.number().min(0).optional(),
   avatarSizeLimit: z.number().min(0).optional(),
@@ -691,6 +743,11 @@ export const fileConfigSchema = z.object({
     })
     .optional(),
   text: z
+    .object({
+      supportedMimeTypes: supportedMimeTypesSchema.optional(),
+    })
+    .optional(),
+  stt: z
     .object({
       supportedMimeTypes: supportedMimeTypesSchema.optional(),
     })
@@ -1278,6 +1335,17 @@ function buildMergedFileConfig(dynamic: DynamicFileConfig | undefined): FileConf
     mergedConfig.retainedFileCleanup = dynamic.retainedFileCleanup;
   }
 
+  if (dynamic.deletionRetryLimit !== undefined) {
+    mergedConfig.deletionRetryLimit = dynamic.deletionRetryLimit;
+  }
+
+  if (dynamic.vectorOwnershipTrackingStart !== undefined) {
+    mergedConfig.vectorOwnershipTrackingStart = dynamic.vectorOwnershipTrackingStart;
+  }
+  if (dynamic.vectorDeletionConcurrency !== undefined) {
+    mergedConfig.vectorDeletionConcurrency = dynamic.vectorDeletionConcurrency;
+  }
+
   if (dynamic.defaultLLMDeliveryPath !== undefined) {
     mergedConfig.defaultLLMDeliveryPath = dynamic.defaultLLMDeliveryPath;
   }
@@ -1359,6 +1427,17 @@ function buildMergedFileConfig(dynamic: DynamicFileConfig | undefined): FileConf
     };
     if (textMimeTypes) {
       mergedConfig.text.supportedMimeTypes = convertStringsToRegex(textMimeTypes);
+    }
+  }
+
+  if (dynamic.stt !== undefined) {
+    const { supportedMimeTypes: sttMimeTypes, ...sttRest } = dynamic.stt;
+    mergedConfig.stt = {
+      ...mergedConfig.stt,
+      ...sttRest,
+    };
+    if (sttMimeTypes) {
+      mergedConfig.stt.supportedMimeTypes = convertStringsToRegex(sttMimeTypes);
     }
   }
 

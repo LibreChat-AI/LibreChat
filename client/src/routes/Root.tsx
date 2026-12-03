@@ -1,7 +1,8 @@
 import { useState, useEffect, useRef, useCallback, startTransition } from 'react';
+import { useAtomValue } from 'jotai';
 import { useRecoilValue } from 'recoil';
-import { Outlet } from 'react-router-dom';
 import { useMediaQuery } from '@librechat/client';
+import { Navigate, Outlet, useLocation } from 'react-router-dom';
 import {
   useFileMap,
   useAgentsMap,
@@ -33,8 +34,14 @@ import {
   CodeHighlightThrottleContext,
   normalizeCodeHighlightThrottleMs,
 } from '~/components/Chat/Messages/Content/Parts/useLazyHighlight';
+import { sidebarPresentationAtom, resolveSidebarPresentation } from '~/store/sidebarPresentation';
+import { ComposerHostProvider, appComposerHost } from '~/Providers/ComposerHostContext';
+import { StreamHostProvider, appStreamHost } from '~/Providers/StreamHostContext';
+import { sidebarLabelsAtom, resolveSidebarLabels } from '~/store/sidebarLabels';
 import KeyboardShortcutsDialog from '~/components/Nav/KeyboardShortcutsDialog';
 import { SteerHostProvider, appSteerHost } from '~/Providers/SteerHostContext';
+import { ChatHostProvider, appChatHost } from '~/Providers/ChatHostContext';
+import useDraftUndo, { DraftUndoContext } from '~/hooks/Files/useDraftUndo';
 import KeyboardDeleteDialog from '~/components/Nav/KeyboardDeleteDialog';
 import { useUserTermsQuery, useGetStartupConfig } from '~/data-provider';
 import { MobileDrawerScrim } from '~/components/UnifiedSidebar/mobile';
@@ -42,6 +49,7 @@ import AnalyticsConsent from '~/components/System/AnalyticsConsent';
 import useKeyboardShortcuts from '~/hooks/useKeyboardShortcuts';
 import useDrawerDismiss from '~/hooks/Nav/useDrawerDismiss';
 import useSidebarToggle from '~/hooks/Nav/useSidebarToggle';
+import EditorHost from '~/components/Workspace/Editor/Host';
 import useSidebarState from '~/hooks/Nav/useSidebarState';
 import { TermsAndConditionsModal } from '~/components/ui';
 import useDrawerSwipe from '~/hooks/Nav/useDrawerSwipe';
@@ -49,6 +57,7 @@ import ChatSettingsProvider from './ChatSettings';
 import { useHealthCheck } from '~/data-provider';
 import Settings from '~/components/Nav/Settings';
 import { Banner } from '~/components/Banners';
+import ChatRecord from './Record';
 import store from '~/store';
 
 /** Isolates the unseen-reply subscription so its updates re-render only this node, not `Root`. */
@@ -78,6 +87,7 @@ function KeyboardShortcutsProvider() {
 }
 
 function RootLayout() {
+  const location = useLocation();
   const [showTerms, setShowTerms] = useState(false);
   const [bannerHeight, setBannerHeight] = useState(0);
   /** Shared with the drawer so the two agree on the breakpoint-transition frame. */
@@ -96,6 +106,8 @@ function RootLayout() {
    *  swipe. Opting in narrows it and gives the strip a dismiss target. */
   const drawerStrip = useRecoilValue(store.mobileDrawerStrip);
   const newChatSwitchToHistory = useRecoilValue(store.newChatSwitchToHistory);
+  const sidebarLabelsPreference = useAtomValue(sidebarLabelsAtom);
+  const sidebarPresentation = useAtomValue(sidebarPresentationAtom);
   const paneRef = useRef<HTMLDivElement>(null);
   /** Keyed off the committed state rather than the scrim's own click, because
    *  the header button, Escape, conversation selection and the bottom bar all
@@ -139,6 +151,9 @@ function RootLayout() {
   const fileMap = useFileMap({ isAuthenticated });
 
   const { data: config, isSuccess: isConfigReady, error: configError } = useGetStartupConfig();
+  const workspaceMode =
+    resolveSidebarPresentation(sidebarPresentation, config?.interface?.sidebarPresentation) ===
+    'workspace';
   const { data: termsData } = useUserTermsQuery({
     enabled: isAuthenticated && config?.interface?.termsOfService?.modalAcceptance === true,
   });
@@ -201,6 +216,14 @@ function RootLayout() {
                     <UnifiedSidebar
                       isSliding={isSliding}
                       switchToHistory={newChatSwitchToHistory}
+                      showLabels={resolveSidebarLabels(
+                        sidebarLabelsPreference,
+                        config?.interface?.sidebarLabels,
+                      )}
+                      presentation={resolveSidebarPresentation(
+                        sidebarPresentation,
+                        config?.interface?.sidebarPresentation,
+                      )}
                     />
                     <div
                       ref={paneRef}
@@ -221,7 +244,11 @@ function RootLayout() {
                         ready={isConfigReady && configError == null}
                         userId={user?.id}
                       >
-                        <Outlet />
+                        {workspaceMode && /^\/(skills|prompts)\/?$/.test(location.pathname) ? (
+                          <Navigate to={`/workspace/${location.pathname.split('/')[1]}`} replace />
+                        ) : (
+                          <Outlet />
+                        )}
                       </MCPAppsPolicyProvider>
                     </div>
                     {/* Without the strip the scrim exists only for the travel:
@@ -243,10 +270,14 @@ function RootLayout() {
                 </div>
               </PromptGroupsProvider>
               <Settings />
+              {!workspaceMode && <EditorHost />}
               <KeyboardShortcutsProvider />
               <ReplyNotifications />
               <MessagesRetention />
-              <AnalyticsConsent gtmId={config?.analyticsGtmId} />
+              <AnalyticsConsent
+                gtmId={config?.analyticsGtmId}
+                consentRequired={config?.interface?.analyticsConsent !== false}
+              />
             </AgentsMapContext.Provider>
             {config?.interface?.termsOfService?.modalAcceptance === true && (
               <TermsAndConditionsModal
@@ -266,11 +297,23 @@ function RootLayout() {
 }
 
 export default function Root() {
+  const capture = useDraftUndo();
   return (
-    <ChatSettingsProvider>
-      <SteerHostProvider host={appSteerHost}>
-        <RootLayout />
-      </SteerHostProvider>
-    </ChatSettingsProvider>
+    <>
+      <ChatRecord />
+      <ChatSettingsProvider>
+        <SteerHostProvider host={appSteerHost}>
+          <ChatHostProvider host={appChatHost}>
+            <StreamHostProvider host={appStreamHost}>
+              <ComposerHostProvider host={appComposerHost}>
+                <DraftUndoContext.Provider value={capture}>
+                  <RootLayout />
+                </DraftUndoContext.Provider>
+              </ComposerHostProvider>
+            </StreamHostProvider>
+          </ChatHostProvider>
+        </SteerHostProvider>
+      </ChatSettingsProvider>
+    </>
   );
 }

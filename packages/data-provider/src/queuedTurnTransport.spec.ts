@@ -1,5 +1,6 @@
 import { enqueueAgentQueuedTurn } from './data-service';
 import * as endpoints from './api-endpoints';
+import { ReasoningEffort } from './schemas';
 import request from './request';
 
 jest.mock('./request', () => ({
@@ -88,3 +89,43 @@ it('does not depend on a capability list before sending', async () => {
   expect(get).not.toHaveBeenCalled();
   expect(post).toHaveBeenCalledTimes(1);
 });
+
+const reasoningOverride = { key: 'reasoning_effort', value: ReasoningEffort.high } as const;
+
+it.each([{}, { codeApprovalMode: 'ask' as const }])(
+  'sends reasoning snapshots only to v3 and accepts its receipt',
+  async (options) => {
+    const input = { ...payload, ...options, reasoningOverride };
+    const result = { receipt: { queuedTurnId: 'durable-row', reasoningOverride } };
+    post.mockResolvedValue(result);
+    await expect(enqueueAgentQueuedTurn(input)).resolves.toBe(result);
+    expect(post.mock.calls).toEqual([['/api/agents/chat/queued-turns/v3', input]]);
+  },
+);
+
+it.each([
+  { status: 404 },
+  { status: 501 },
+  { status: 501, data: { code: 'QUEUED_TURNS_UNSUPPORTED' } },
+  { status: 501, data: { code: 'QUEUED_TURN_PRIORITY_UNSUPPORTED' } },
+])('permits local fallback only for a reasoning-only unsupported enqueue', async (response) => {
+  const error = { response };
+  post.mockRejectedValue(error);
+  await expect(enqueueAgentQueuedTurn({ ...payload, reasoningOverride })).rejects.toBe(error);
+  await expect(
+    enqueueAgentQueuedTurn({ ...payload, reasoningOverride, codeApprovalMode: 'ask' }),
+  ).rejects.toMatchObject(protocolError);
+  expect(post).toHaveBeenCalledTimes(2);
+});
+
+it.each([{}, { codeApprovalMode: 'ask' as const }])(
+  'preserves an ambiguous reasoning enqueue outcome without retry',
+  async (options) => {
+    const error = new Error('timeout');
+    post.mockRejectedValue(error);
+    await expect(
+      enqueueAgentQueuedTurn({ ...payload, ...options, reasoningOverride }),
+    ).rejects.toBe(error);
+    expect(post).toHaveBeenCalledTimes(1);
+  },
+);

@@ -1,5 +1,9 @@
+import { useContext } from 'react';
 import { fireEvent, render, screen } from '@testing-library/react';
+import type { TMessage } from 'librechat-data-provider';
+import { ConversationFilesContext } from '~/Providers/MediaContext';
 import { ShareHeader, SharedLinkUnavailable } from './ShareView';
+import { ShareMessagesProvider } from './ShareMessagesProvider';
 
 const defaultProps = {
   title: 'Shared conversation',
@@ -65,5 +69,31 @@ describe('SharedLinkUnavailable', () => {
     );
 
     expect(screen.getByRole('button', { name: 'Retry' })).toBeDisabled();
+  });
+});
+
+describe('ShareMessagesProvider', () => {
+  it('publishes conversation files from shared messages', () => {
+    function Probe() {
+      const files = useContext(ConversationFilesContext);
+      const map = files && 'byName' in files ? files.byName : files;
+      return <div data-testid="shared-files">{[...(map?.keys() ?? [])].join(',')}</div>;
+    }
+
+    const messages = [
+      {
+        messageId: 'm1',
+        attachments: [{ filename: 'deck.pptx', filepath: '/api/share/s1/files/f1', file_id: 'f1' }],
+      },
+      { messageId: 'm2', text: 'Here it is again' },
+    ] as unknown as TMessage[];
+
+    render(
+      <ShareMessagesProvider messages={messages}>
+        <Probe />
+      </ShareMessagesProvider>,
+    );
+
+    expect(screen.getByTestId('shared-files')).toHaveTextContent('deck.pptx');
   });
 });

@@ -36,8 +36,8 @@ import {
   SUBAGENT_COMPLETION_DELIVERY,
   SUBAGENT_POLL_WAKEUP_GUIDANCE,
 } from './subagentDelivery';
-import { parseBackgroundTaskOutput } from '../../../../client/src/components/Chat/Messages/Content/Parts/background';
-import { parseBackgroundHandle } from '../../../../client/src/components/Chat/Messages/Content/Parts/handle';
+import { parseBackgroundTaskOutput } from '../../../chat/src/core/parts/background';
+import { parseBackgroundHandle } from '../../../chat/src/core/parts/handle';
 import { SubagentTaskOwnerUnavailableError } from './subagentTaskRouting';
 import { TOOL_SELECTION_WILDCARD } from './selection';
 import { toolOptionsSchema } from './validation';
@@ -3400,6 +3400,55 @@ describe('runCheckBackgroundTask (singleton)', () => {
     );
     expect(cancelledTask.status).toBe('cancelled');
     finish({ content: 'late result' });
+  });
+
+  it('names the limit when a control message or control id is too long', async () => {
+    const store = new InMemorySubagentTaskStore();
+    const subagentTasks: SubagentTaskConfig = { store, scopeId: 'owner:limit-thread' };
+    const started = store.start({
+      scopeId: subagentTasks.scopeId,
+      idempotencyKey: 'limit-run:parent-agent:call-1',
+      parentRunId: 'limit-run',
+      parentAgentId: 'parent-agent',
+      parentToolCallId: 'call-1',
+      input: 'Keep working.',
+      subagentKind: 'agent',
+      subagentType: 'researcher',
+      run: () => new Promise<{ content: string }>(() => undefined),
+    });
+    if (!started.accepted) {
+      throw new Error('Expected subagent task to start.');
+    }
+    const control = async (args: Record<string, unknown>) =>
+      JSON.parse(
+        await runCheckBackgroundTask({
+          userId: 'owner',
+          conversationId: 'limit-thread',
+          args: { background_task_id: started.task.taskId, ...args },
+          subagentTasks,
+        }),
+      );
+
+    expect(await control({ action: 'steer', message: 'x'.repeat(64 * 1024 + 1) })).toEqual({
+      status: 'invalid',
+      background_task_id: started.task.taskId,
+      message: 'A control message cannot exceed 65536 characters.',
+    });
+    expect(await control({ action: 'cancel_message', control_id: 'x'.repeat(257) })).toEqual({
+      status: 'invalid',
+      background_task_id: started.task.taskId,
+      message: 'A control_id cannot exceed 256 characters.',
+    });
+    expect(await control({ action: 'queue' })).toEqual({
+      status: 'invalid',
+      background_task_id: started.task.taskId,
+      message: 'This subagent control action is unknown or missing its required argument.',
+    });
+    expect((await control({ action: 'queue', message: 'x'.repeat(64 * 1024) })).status).toBe(
+      'accepted',
+    );
+
+    store.control(subagentTasks.scopeId, started.task.taskId, { action: 'cancel' });
   });
 
   it('derives a bounded control invocation identity from the tool call', async () => {

@@ -1,12 +1,18 @@
-import React, { useEffect } from 'react';
+import React, { useContext, useEffect, useState } from 'react';
 import * as Ariakit from '@ariakit/react';
 import type * as t from '~/common';
 import { usePopoverZIndex } from './OriginalDialog';
+import useHeldEscape from '~/hooks/useHeldEscape';
 import { cn, disabledInkClasses } from '~/utils';
 import useRemScale from '~/hooks/useRemScale';
 import './Dropdown.css';
 
+export const dropdownItemSpacing = 'gap-2 px-3 py-3.5 md:px-2.5 md:py-2';
+export const dropdownPanelClasses = 'popover-ui pointer-events-auto';
+
 interface DropdownProps {
+  'data-icon-motion'?: 'off';
+  children?: React.ReactNode;
   keyPrefix?: string;
   trigger: React.ReactNode;
   items: t.MenuItemProps[];
@@ -74,8 +80,13 @@ const DropdownPopup: React.FC<DropdownProps> = ({
   );
 };
 
+const hasSubmenu = (item: t.MenuItemProps): boolean =>
+  (item.subItems?.length ?? 0) > 0 || (item.groupItems?.some(hasSubmenu) ?? false);
+
 const Menu: React.FC<MenuProps> = ({
+  'data-icon-motion': iconMotion,
   items,
+  children,
   menuId,
   keyPrefix,
   className,
@@ -95,6 +106,17 @@ const Menu: React.FC<MenuProps> = ({
 }) => {
   const menu = Ariakit.useMenuContext();
   const zIndex = usePopoverZIndex();
+  /** A submenu portals into its parent menu's portal. An inline parent has none, so the submenu
+   *  would land on `body`, outside a modal dialog's focus trap, which pulls focus back out of it.
+   *  An inline parent hosts its submenus beside itself instead: in the same dialog, and outside
+   *  its own scroll box, which would clip them. */
+  const [host, setHost] = useState<HTMLDivElement | null>(null);
+  const inherited = useContext(Ariakit.PortalContext);
+  const inline = !(portal ?? modal ?? false);
+  const hostsSubmenus = inline && items.some(hasSubmenu);
+  /** Inside an `OGDialog`, Escape closes the menu (and any menu it opened from), as Ariakit does
+   *  everywhere else, and the dialog stays open for the next one. */
+  useHeldEscape(menu, menu?.hideAll);
   /** An item with an id is keyed by it, so a focused row stays the same element when items are added
    *  before it. A missing or repeated id falls back to the position, which cannot collide. */
   const seenIds = new Set<string>();
@@ -105,8 +127,96 @@ const Menu: React.FC<MenuProps> = ({
     }
     return `${keyPrefix ?? ''}${index}-${item.id ?? ''}`;
   };
-  return (
+  function renderItem(item: t.MenuItemProps, index: number, parent: string): React.ReactNode {
+    if (item.groupItems) {
+      const visible = item.groupItems.filter((child) => child.show !== false);
+      if (!visible.length) return null;
+      return (
+        <Ariakit.MenuGroup key={itemKey(item, index)}>
+          <Ariakit.MenuGroupLabel className="text-text-secondary px-2 pt-1.5 pb-1 text-xs font-medium">
+            {item.label}
+          </Ariakit.MenuGroupLabel>
+          {visible.map((child, childIndex) => renderItem(child, childIndex, `${parent}-${index}`))}
+        </Ariakit.MenuGroup>
+      );
+    }
+    const { subItems } = item;
+    if (item.separate === true) {
+      return <Ariakit.MenuSeparator key={index} className="border-border-medium my-1 h-px" />;
+    }
+    if (subItems && subItems.length > 0) {
+      return (
+        <SubMenuItem
+          key={itemKey(item, index)}
+          iconMotion={iconMotion}
+          item={item}
+          subItems={subItems}
+          menuId={`${parent}-${index}`}
+          hideAll={hideAll ?? (() => menu?.hide())}
+          iconClassName={iconClassName}
+          itemClassName={itemClassName}
+        />
+      );
+    }
+
+    return (
+      <Ariakit.MenuItem
+        key={itemKey(item, index)}
+        id={item.id}
+        className={cn(
+          'group text-text-primary hover:bg-surface-hover focus:bg-surface-hover flex w-full cursor-pointer items-center rounded-lg text-sm outline-hidden',
+          dropdownItemSpacing,
+          disabledInkClasses,
+          itemClassName,
+          item.className,
+        )}
+        disabled={item.disabled}
+        render={item.render}
+        ref={item.ref}
+        hideOnClick={item.hideOnClick}
+        aria-haspopup={item.ariaHasPopup}
+        aria-controls={item.ariaControls}
+        aria-label={item.ariaLabel}
+        aria-checked={item.ariaChecked}
+        {...(item.ariaChecked !== undefined ? { role: item.ariaRole ?? 'menuitemcheckbox' } : {})}
+        onClick={(event) => {
+          event.preventDefault();
+          if (item.onClick) {
+            item.onClick(event);
+          }
+          if (item.hideOnClick === false) {
+            return;
+          }
+          if (hideAll) {
+            hideAll();
+            return;
+          }
+          menu?.hide();
+        }}
+      >
+        {item.icon != null && (
+          <span
+            className={cn('size-theme-icon me-2 [&>svg]:size-full', iconClassName)}
+            aria-hidden="true"
+          >
+            {item.icon}
+          </span>
+        )}
+        {item.label}
+        {item.kbd != null && (
+          <kbd className="text-text-tertiary ms-auto hidden font-sans text-xs group-hover:inline group-focus:inline">
+            ⌘{item.kbd}
+          </kbd>
+        )}
+      </Ariakit.MenuItem>
+    );
+  }
+  const rows = items
+    .filter((item) => item.show !== false)
+    .map((item, index) => renderItem(item, index, menuId));
+  const popup = (
     <Ariakit.Menu
+      data-icon-motion={iconMotion}
       id={menuId}
       modal={modal}
       gutter={gutter}
@@ -127,96 +237,40 @@ const Menu: React.FC<MenuProps> = ({
          `pointer-events: none` on body and re-enable it only on their own
          content. Without `pointer-events-auto` the menu inherits `none` and its
          items become hit-transparent (danny-avila/LibreChat#14487). */
-      className={cn('popover-ui pointer-events-auto', className)}
+      className={cn(dropdownPanelClasses, className)}
       {...props}
     >
-      {items
-        .filter((item) => item.show !== false)
-        .map((item, index) => {
-          const { subItems } = item;
-          if (item.separate === true) {
-            return <Ariakit.MenuSeparator key={index} className="border-border-medium my-1 h-px" />;
-          }
-          if (subItems && subItems.length > 0) {
-            return (
-              <SubMenuItem
-                key={itemKey(item, index)}
-                item={item}
-                subItems={subItems}
-                menuId={`${menuId}-${index}`}
-                hideAll={hideAll ?? (() => menu?.hide())}
-                iconClassName={iconClassName}
-                itemClassName={itemClassName}
-              />
-            );
-          }
-
-          return (
-            <Ariakit.MenuItem
-              key={itemKey(item, index)}
-              id={item.id}
-              className={cn(
-                'group text-text-primary hover:bg-surface-hover focus:bg-surface-hover flex w-full cursor-pointer items-center gap-2 rounded-lg px-3 py-3.5 text-sm outline-hidden md:px-2.5 md:py-2',
-                disabledInkClasses,
-                itemClassName,
-                item.className,
-              )}
-              disabled={item.disabled}
-              render={item.render}
-              ref={item.ref}
-              hideOnClick={item.hideOnClick}
-              aria-haspopup={item.ariaHasPopup}
-              aria-controls={item.ariaControls}
-              aria-label={item.ariaLabel}
-              aria-checked={item.ariaChecked}
-              {...(item.ariaChecked !== undefined
-                ? { role: item.ariaRole ?? 'menuitemcheckbox' }
-                : {})}
-              onClick={(event) => {
-                event.preventDefault();
-                if (item.onClick) {
-                  item.onClick(event);
-                }
-                if (item.hideOnClick === false) {
-                  return;
-                }
-                if (hideAll) {
-                  hideAll();
-                  return;
-                }
-                menu?.hide();
-              }}
-            >
-              {item.icon != null && (
-                <span
-                  className={cn('size-theme-icon me-2 [&>svg]:size-full', iconClassName)}
-                  aria-hidden="true"
-                >
-                  {item.icon}
-                </span>
-              )}
-              {item.label}
-              {item.kbd != null && (
-                <kbd className="text-text-tertiary ms-auto hidden font-sans text-xs group-hover:inline group-focus:inline">
-                  ⌘{item.kbd}
-                </kbd>
-              )}
-            </Ariakit.MenuItem>
-          );
-        })}
+      {inline ? (
+        <Ariakit.PortalContext.Provider value={host ?? inherited}>
+          {rows}
+        </Ariakit.PortalContext.Provider>
+      ) : (
+        rows
+      )}
+      {children}
     </Ariakit.Menu>
+  );
+  /** Positioned like the menu's own wrapper, so it adds no box to the trigger's row and shares the
+   *  menu's containing block and clipping. The fragment stays put whether or not it renders, so a
+   *  submenu appearing in the items does not remount the open menu. */
+  return (
+    <>
+      {popup}
+      {hostsSubmenus && <div ref={setHost} className="absolute" />}
+    </>
   );
 };
 
 /** Owns its store: sharing one across siblings would open every submenu of a menu together. */
 const SubMenuItem: React.FC<{
+  iconMotion?: 'off';
   item: t.MenuItemProps;
   subItems: t.MenuItemProps[];
   menuId: string;
   hideAll: () => void;
   iconClassName?: string;
   itemClassName?: string;
-}> = ({ item, subItems, menuId, hideAll, iconClassName, itemClassName }) => {
+}> = ({ item, subItems, menuId, hideAll, iconClassName, itemClassName, iconMotion }) => {
   const store = Ariakit.useMenuStore();
   /** Ariakit takes the gutter in pixels while the parent menu's padding is in rem: scaling it keeps
    *  the submenu clear of the parent menu at every UI scale. */
@@ -233,7 +287,8 @@ const SubMenuItem: React.FC<{
           MenuButton it is not part of the parent menu's arrow-key order. */}
       <Ariakit.MenuItem
         className={cn(
-          'group text-text-primary hover:bg-surface-hover focus:bg-surface-hover flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg px-3 py-3.5 text-sm outline-hidden md:px-2.5 md:py-2',
+          'group text-text-primary hover:bg-surface-hover focus:bg-surface-hover flex w-full cursor-pointer items-center justify-between rounded-lg text-sm outline-hidden',
+          dropdownItemSpacing,
           disabledInkClasses,
           itemClassName,
         )}
@@ -256,9 +311,10 @@ const SubMenuItem: React.FC<{
         <Ariakit.MenuButtonArrow className="stroke-1 text-base opacity-75" />
       </Ariakit.MenuItem>
       <Menu
+        data-icon-motion={iconMotion}
         items={subItems}
         menuId={menuId}
-        gutter={14 * remScale}
+        gutter={(item.subMenuGutter ?? 14) * remScale}
         portal={true}
         hideAll={hideSubmenuAndParents}
         style={{ maxHeight: 'min(24rem, var(--popover-available-height, 24rem))' }}

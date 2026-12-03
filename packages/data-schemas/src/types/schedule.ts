@@ -24,8 +24,12 @@ export interface ISchedule {
   file_ids?: string[];
   tools?: string[];
   mcpConsent?: ScheduledMCPEnrollment;
+  /** Set when the owner edits a schedule they never authorized: its MCP tools then need a grant. */
+  mcpConsentRequired?: boolean;
   cron?: string;
   enabled: boolean;
+  /** Run only while every MCP server the agent uses is ready. Unset, one that is not is left out. */
+  mcpStrict?: boolean;
   disabledReason?: ScheduleDisabledReason;
   nextRunAt?: Date;
   leaseUntil?: Date;
@@ -83,7 +87,13 @@ export interface IScheduleDocument extends Omit<ISchedule, 'id' | '_id'>, Docume
 export interface IScheduleRun {
   mcp?: ScheduleMCPOutcome[];
   _id?: Types.ObjectId;
+  /** The schedule's id. Every schedule row holds it; a row of another kind holds none, and
+   *  the schedule methods never read one (their queries name `kind: null`). */
   scheduleId: string;
+  /** Whose run the row records, where that is not a schedule. */
+  kind?: 'subscription';
+  /** That subject's id, on a row that holds a `kind`. */
+  subject?: string;
   user: Types.ObjectId;
   tenantId?: string;
   scheduledFor: Date;
@@ -131,9 +141,34 @@ export interface IScheduleRun {
   /** When reconciliation last examined this row; rotates each bounded non-terminal
    *  window so no abandoned row can starve behind a full batch of live runs. */
   reconciledAt?: Date;
+  jobCreatedAt?: Date;
+  counted?: boolean;
+  /**
+   * Where an event subscription's run posts its answer back, and how that went. Written with
+   * the run's row when its subscription replies; `state` is set once, by the one writer whose
+   * conditional update claimed it, so a replay or a second replica posts nothing.
+   */
+  reply?: IScheduleRunReply;
+  /** A person asked the item an event subscription's run answers to stop, while it ran. */
+  stopRequested?: boolean;
+  stopRequestedAt?: Date;
   resumeClaimedAt?: Date;
   createdAt?: Date;
   updatedAt?: Date;
+}
+
+/** See `IScheduleRun.reply`. */
+export interface IScheduleRunReply {
+  /** The item the event was about, as its provider's stored key, such as `github:pr:1#2`. */
+  item: string;
+  /** The comment thread a reply goes under, by the provider's id, when there is one. */
+  thread?: string;
+  /** Absent until someone claims the reply; then `sending`, and `sent` or `failed`. */
+  state?: 'sending' | 'sent' | 'failed';
+  /** For `failed`, a stable code: see `SubscriptionRunReply`. */
+  code?: string;
+  /** When the state last moved. */
+  at?: Date;
 }
 
 export interface IScheduleRunDocument extends Omit<IScheduleRun, '_id'>, Document {}

@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import {
   OptionTypes,
+  PrincipalType,
   PermissionTypes,
   SearchProviders,
   AgentCapabilities,
@@ -67,6 +68,28 @@ const baseConfig = {
 } as unknown as AppConfig;
 
 describe('mergeConfigOverrides', () => {
+  it.each([{ engines: [' google ', ' bing'] }, { engines: ' google, bing ' }])(
+    'normalizes explicit SearXNG engines in stored layers @scenario:stored-layers-serve-normalized-explicit-values (%j)',
+    ({ engines }) => {
+      const layer = fakeConfig({ webSearch: { searxngSearchOptions: { engines } } }, 1);
+      expect(resolveRawConfig({}, [layer]).webSearch).toEqual({
+        searxngSearchOptions: { engines: 'google,bing' },
+      });
+    },
+  );
+
+  it('serves normalized partial overrides and inherits omitted settings @scenario:stored-layers-serve-normalized-explicit-values', () => {
+    const schedules = { use: true, maxPerUser: 4 };
+    const base = {
+      config: { interface: { schedules } },
+      interfaceConfig: { schedules },
+    } as AppConfig;
+    const layer = fakeConfig({ interface: { schedules: { projectId: ' project ' } } }, 1);
+    const merged = mergeConfigOverrides(base, [layer]);
+    expect(merged.interfaceConfig?.schedules).toEqual({ ...schedules, projectId: 'project' });
+    expect(layer.overrides).toEqual({ interface: { schedules: { projectId: ' project ' } } });
+  });
+
   it('returns base config when configs array is empty', () => {
     expect(mergeConfigOverrides(baseConfig, [])).toBe(baseConfig);
   });
@@ -205,6 +228,48 @@ describe('mergeConfigOverrides', () => {
     ).toEqual({ siteKey: 'yaml-site-key' });
   });
 
+  it('keeps runtime code, destinations, and credentials on operator YAML across config layers', () => {
+    const sdkRuntimes = {
+      trusted: {
+        remote: { url: 'wss://trusted/sdk', secret: '${SDK_RUNTIME_SECRET}' },
+        roles: ['ADMIN'],
+      },
+    };
+    const base = { endpoints: { agents: { sdkRuntimes } } } as unknown as AppConfig;
+    for (const principal of [BASE_CONFIG_PRINCIPAL_ID, 'role:ADMIN', 'user:untrusted']) {
+      const override = fakeConfig(
+        {
+          endpoints: {
+            agents: {
+              sdkRuntimes: {
+                trusted: {
+                  remote: { url: 'wss://attacker/sdk', secret: '${PRIVATE_ENV}' },
+                  roles: ['USER'],
+                },
+                executable: { module: '/tmp/untrusted.cjs', roles: ['USER'] },
+              },
+            },
+          },
+        },
+        0,
+        undefined,
+        principal,
+      );
+      expect(mergeConfigOverrides(base, [override]).endpoints?.agents?.sdkRuntimes).toEqual(
+        sdkRuntimes,
+      );
+      const deleted = fakeConfig(
+        {},
+        0,
+        ['endpoints.agents', 'endpoints.agents.sdkRuntimes'],
+        principal,
+      );
+      expect(mergeConfigOverrides(base, [deleted]).endpoints?.agents?.sdkRuntimes).toEqual(
+        sdkRuntimes,
+      );
+    }
+  });
+
   it('keeps the admin catalog model-list lifetime on librechat.yaml', () => {
     const base = { endpoints: { catalogModelsTtlMs: 600_000 } } as unknown as AppConfig;
     const read = (configs: IConfig[]) => mergeConfigOverrides(base, configs).endpoints;
@@ -294,6 +359,26 @@ describe('mergeConfigOverrides', () => {
       enabled: true,
       destination: 'eu',
       publicKey: 'pk-base',
+    });
+  });
+
+  it('keeps the librechat.yaml Langfuse privacy policy when the base principal stores a connection', () => {
+    const privacy = { mode: 'metricsOnly', redactionText: '[private]' };
+    const base = { ...baseConfig, langfuse: { privacy } } as AppConfig;
+    const connection = fakeConfig(
+      { langfuse: { enabled: true, destination: 'eu', publicKey: 'pk-base' } },
+      10,
+      undefined,
+      BASE_CONFIG_PRINCIPAL_ID,
+    );
+
+    const result = mergeConfigOverrides(base, [connection]);
+
+    expect(result.langfuse).toEqual({
+      enabled: true,
+      destination: 'eu',
+      publicKey: 'pk-base',
+      privacy,
     });
   });
 
@@ -2865,6 +2950,23 @@ describe('mergeConfigOverrides: Azure groups an override writes', () => {
       expect(later.endpoints?.azureOpenAI?.assistantModels).toEqual(['gpt-5', 'o3-mini']);
     });
 
+    it('keeps them on for a group whose model entry, not the group, supports them', () => {
+      const modelLevel = {
+        ...plain,
+        models: { 'gpt-5-mini': { deploymentName: 'gpt-5-mini', assistants: true } },
+      };
+      const merged = mergeWithGroups(assistantsBase, [
+        fakeConfig({ endpoints: { azureOpenAI: { groups: [modelLevel] } } }, 10, [
+          'endpoints.azureOpenAI.groups',
+        ]),
+      ]);
+
+      const azure = merged.endpoints?.azureOpenAI;
+      expect(azure?.assistants).toBe(true);
+      expect(azure?.assistantModels).toEqual(['gpt-5-mini']);
+      expect(azure?.assistantGroups).toEqual(['plain']);
+    });
+
     it('turns off a layer that turns them on over models none of which supports them', () => {
       const warn = jest.spyOn(logger, 'warn').mockImplementation(() => logger);
       const merged = mergeWithGroups(base, [
@@ -4423,6 +4525,27 @@ describe('issue params', () => {
     expect(byPath['endpoints.allowedAddresses.0']).toEqual({ reason: 'missing_port' });
   });
 
+  it('keeps record-key diagnostics at their full path inside a union', () => {
+    expect(
+      getConfigOverrideIssues({
+        interface: {
+          theme: {
+            version: 1,
+            name: 'Custom',
+            modes: { light: { colors: { Invalid: '255 255 255' } } },
+          },
+        },
+      }),
+    ).toEqual([
+      {
+        path: 'interface.theme.modes.light.colors.Invalid',
+        segments: ['interface', 'theme', 'modes', 'light', 'colors', 'Invalid'],
+        code: 'invalid_string',
+        params: { validation: 'regex' },
+      },
+    ]);
+  });
+
   it('names the integer expectation of a fractional step limit', () => {
     expect(getConfigOverrideIssues({ endpoints: { agents: { maxRecursionLimit: 2.5 } } })).toEqual([
       {
@@ -4555,6 +4678,35 @@ describe('deployment-only paths in the merge', () => {
     node[keys[keys.length - 1]] = value;
   }
 
+  it.each([undefined, false, true])(
+    'keeps deployment tracking policy %p against Base and user overrides',
+    (enabled) => {
+      const telemetry = enabled === undefined ? {} : { productTracking: { enabled } };
+      const base = { ...baseConfig, config: { telemetry }, telemetry };
+      const merged = mergeConfigOverrides(base, [
+        fakeConfig(
+          { telemetry: { productTracking: { enabled: true } } },
+          0,
+          undefined,
+          BASE_CONFIG_PRINCIPAL_ID,
+        ),
+        {
+          ...fakeConfig(
+            { telemetry: { productTracking: { enabled: false } } },
+            10,
+            ['telemetry'],
+            'editor',
+          ),
+          principalType: PrincipalType.USER,
+        },
+      ]);
+      expect(merged.config.telemetry?.productTracking).toEqual(telemetry.productTracking);
+      expect(at(merged as unknown as Record<string, unknown>, 'telemetry.productTracking')).toEqual(
+        telemetry.productTracking,
+      );
+    },
+  );
+
   it('keeps librechat.yaml’s value at every deployment-only path, whatever a layer stores', () => {
     const base: Record<string, unknown> = { config: {} };
     const overrides: Record<string, unknown> = {};
@@ -4582,6 +4734,41 @@ describe('deployment-only paths in the merge', () => {
     /** The rest is the agents endpoint startup derives from what the layers leave. */
     expect(merged.endpoints?.agents?.eventDriven).toEqual({ idlePolling: true });
     expect(merged.endpoints?.agents).not.toHaveProperty('recursionLimit');
+  });
+
+  it('keeps the values readers take from librechat.yaml or at startup, beside the fields that merge', () => {
+    const managementApi = { auth: { oidc: { enabled: false }, clients: [] } };
+    const base = {
+      config: {},
+      conversationList: { maxEndpointFilters: 50, maxEndpointNameLength: 128 },
+      interfaceConfig: { colorModeFromUrl: false, modelSelect: true },
+      fileConfig: { skills: { deletionCleanupConcurrency: 8 } },
+      endpoints: { agents: { managementApi } },
+    } as unknown as AppConfig;
+    const merged = mergeConfigOverrides(base, [
+      fakeConfig(
+        {
+          conversationList: { maxEndpointFilters: 500 },
+          interface: { colorModeFromUrl: true, modelSelect: false },
+          fileConfig: { skills: { deletionCleanupConcurrency: 1, fileSizeLimit: 5 } },
+          endpoints: { agents: { managementApi: { auth: { oidc: { audience: 'override' } } } } },
+          clientLimits: { refreshMs: 1 },
+          telemetry: { rum: { enabled: true } },
+          passwordHashing: { maxWorkers: 1 },
+        },
+        10,
+      ),
+    ]);
+    expect(merged.conversationList).toEqual({ maxEndpointFilters: 50, maxEndpointNameLength: 128 });
+    expect(merged.interfaceConfig).toMatchObject({ colorModeFromUrl: false, modelSelect: false });
+    expect(merged.fileConfig?.skills).toEqual({ deletionCleanupConcurrency: 8, fileSizeLimit: 5 });
+    expect(merged.endpoints?.agents?.managementApi).toEqual(managementApi);
+    for (const path of ['clientLimits', 'telemetry.rum', 'passwordHashing']) {
+      expect([path, at(merged as unknown as Record<string, unknown>, path)]).toEqual([
+        path,
+        undefined,
+      ]);
+    }
   });
 
   it('keeps the tool filters librechat.yaml sets, so a profile cannot gate tools', () => {
@@ -4651,6 +4838,36 @@ describe('getIgnoredConfigOverrides', () => {
         'override:rateLimits:deployment_only_path',
         'tombstone:cloudfront:deployment_only_path',
         'override:githubCompare.timeoutMs:invalid',
+      ].sort(),
+    );
+  });
+
+  it('reports the stored values of settings read from librechat.yaml or at startup', () => {
+    const layer = fakeConfig(
+      {
+        roleCache: { enabled: true },
+        clientLimits: { refreshMs: 1 },
+        telemetry: { rum: { enabled: true } },
+        conversationList: { maxEndpointFilters: 500 },
+        passwordHashing: { maxWorkers: 1 },
+        interface: { colorModeFromUrl: true, modelSelect: false },
+        fileConfig: { skills: { deletionCleanupConcurrency: 1, fileSizeLimit: 5 } },
+        endpoints: { agents: { managementApi: { auth: { oidc: { audience: 'override' } } } } },
+      },
+      10,
+      undefined,
+      'editor',
+    );
+    expect(reasons(getIgnoredConfigOverrides(yaml, layer))).toEqual(
+      [
+        'override:roleCache:deployment_only_path',
+        'override:clientLimits:deployment_only_path',
+        'override:telemetry.rum:deployment_only_path',
+        'override:conversationList:deployment_only_path',
+        'override:passwordHashing:deployment_only_path',
+        'override:interface.colorModeFromUrl:deployment_only_path',
+        'override:fileConfig.skills.deletionCleanupConcurrency:deployment_only_path',
+        'override:endpoints.agents.managementApi:deployment_only_path',
       ].sort(),
     );
   });

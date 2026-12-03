@@ -1,4 +1,10 @@
+import { EImageOutputType } from 'librechat-data-provider';
+import type { AppConfig } from '@librechat/data-schemas';
+import type { Dispatcher } from 'undici';
+import type FormData from 'form-data';
+import type { DispatcherTimeoutOptions } from '~/utils/proxy';
 import type { ExtendedJsonSchema } from '../registry/schema';
+import { getOutboundTimeoutMs } from '~/utils/timeouts';
 
 /** Default descriptions for image generation tool  */
 const DEFAULT_IMAGE_GEN_DESCRIPTION =
@@ -70,25 +76,87 @@ const getImageEditPromptDescription = () => {
 /** `auto` or `WIDTHxHEIGHT`; the image API enforces which dimensions the configured model supports. */
 export const IMAGE_SIZE_PATTERN = '^(auto|[1-9][0-9]*x[1-9][0-9]*)$';
 
+const supportsExtendedQuality = [
+  'gpt-image-2.5-flare',
+  'gpt-image-2.5-flare-2026-09-08',
+  'gpt-image-2.5-sunburst',
+  'gpt-image-2.5-sunburst-2026-09-08',
+  'gpt-image-2.6-sunburst',
+  'gpt-image-2.6-flare',
+].includes(process.env.IMAGE_GEN_OAI_MODEL || 'gpt-image-2.5-flare');
+
+const imageQualitySchema: ExtendedJsonSchema = {
+  type: 'string',
+  enum: supportsExtendedQuality
+    ? ['auto', 'high', 'medium', 'low', 'xhigh', 'max']
+    : ['auto', 'high', 'medium', 'low'],
+  description: supportsExtendedQuality
+    ? 'The quality of the image. One of auto (default), high, medium, low, xhigh, or max.'
+    : 'The quality of the image. One of auto (default), high, medium, or low.',
+};
+
+export const resolveImageOutputFormat = (
+  background: string | null | undefined,
+  outputFormat: string | null | undefined,
+  onFallback?: () => void,
+): string => {
+  const normalized = outputFormat?.trim().toLowerCase() || EImageOutputType.PNG;
+  if (
+    background?.trim().toLowerCase() === 'transparent' &&
+    normalized !== EImageOutputType.PNG &&
+    normalized !== EImageOutputType.WEBP
+  ) {
+    onFallback?.();
+    return EImageOutputType.PNG;
+  }
+  return normalized;
+};
+
+export const appendImageEditOptions = (
+  formData: FormData,
+  options: {
+    background?: string | null;
+    configuredOutputFormat?: string | null;
+    quality?: string | null;
+    size?: string | null;
+    onFallback?: () => void;
+  },
+): string => {
+  const background = options.background?.trim().toLowerCase() || 'auto';
+  const quality = options.quality?.trim() || 'auto';
+  const size = options.size?.trim() || 'auto';
+  const outputFormat = resolveImageOutputFormat(
+    background,
+    options.configuredOutputFormat,
+    options.onFallback,
+  );
+
+  if (background !== 'auto') {
+    formData.append('background', background);
+  }
+  formData.append('output_format', outputFormat);
+  formData.append('quality', quality);
+  formData.append('size', size);
+
+  return outputFormat;
+};
+
+const imageBackgroundSchema: ExtendedJsonSchema = {
+  type: 'string',
+  enum: ['transparent', 'opaque', 'auto'],
+  description:
+    'Sets transparency for the background. Must be one of transparent, opaque or auto (default). When transparent, the output format defaults to PNG unless PNG or WebP is configured.',
+};
+
 const imageGenOaiJsonSchema: ExtendedJsonSchema = {
   type: 'object',
   properties: {
     prompt: {
       type: 'string',
-      maxLength: 32000,
       description: getImageGenPromptDescription(),
     },
-    background: {
-      type: 'string',
-      enum: ['transparent', 'opaque', 'auto'],
-      description:
-        'Sets transparency for the background. Must be one of transparent, opaque or auto (default). When transparent, the output format should be png or webp.',
-    },
-    quality: {
-      type: 'string',
-      enum: ['auto', 'high', 'medium', 'low'],
-      description: 'The quality of the image. One of auto (default), high, medium, or low.',
-    },
+    background: imageBackgroundSchema,
+    quality: imageQualitySchema,
     size: {
       type: 'string',
       pattern: IMAGE_SIZE_PATTERN,
@@ -115,15 +183,10 @@ Guidelines:
     },
     prompt: {
       type: 'string',
-      maxLength: 32000,
       description: getImageEditPromptDescription(),
     },
-    quality: {
-      type: 'string',
-      enum: ['auto', 'high', 'medium', 'low'],
-      description:
-        'The quality of the image. One of auto (default), high, medium, or low. High/medium/low only supported for gpt-image-1.',
-    },
+    background: imageBackgroundSchema,
+    quality: imageQualitySchema,
     size: {
       type: 'string',
       pattern: IMAGE_SIZE_PATTERN,
@@ -161,3 +224,40 @@ export const oaiToolkit: {
     responseFormat: 'content_and_artifact' as const,
   },
 } as const;
+
+/** Text the model receives when an image API answers without image data. */
+export const EMPTY_IMAGE_MESSAGE =
+  'No image was returned by the image API. The provider may have declined this prompt, so ask the user to rephrase it; if this keeps happening, check the image API configuration.';
+
+/**
+ * The first base64 image of an OpenAI-compatible images response, or `undefined`
+ * when the provider answered without one: a proxy can return HTTP 200 with an
+ * empty `data` array after a provider filter declines the prompt.
+ */
+export function getImageData(
+  response?: { data?: Array<{ b64_json?: string | null }> | null } | null,
+): string | undefined {
+  return response?.data?.[0]?.b64_json ?? undefined;
+}
+
+export type ImageGenDispatcherFactory = (options: DispatcherTimeoutOptions) => Dispatcher;
+
+export type ImageGenClientOptions = {
+  timeout: number;
+  fetchOptions: { dispatcher: Dispatcher };
+};
+
+/** OpenAI client options for `image_gen_oai`, bounded by `timeouts.imageGenerationMs`. */
+export function getImageGenClientOptions(
+  appConfig: Pick<AppConfig, 'timeouts'> | null | undefined,
+  getDispatcher: ImageGenDispatcherFactory,
+): ImageGenClientOptions {
+  const timeout = getOutboundTimeoutMs(appConfig, 'imageGenerationMs');
+  /** undici's default 300 s headers/body timeouts would otherwise end a longer request first */
+  return {
+    timeout,
+    fetchOptions: {
+      dispatcher: getDispatcher({ headersTimeout: timeout, bodyTimeout: timeout }),
+    },
+  };
+}

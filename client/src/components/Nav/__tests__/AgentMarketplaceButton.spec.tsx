@@ -1,6 +1,7 @@
 import React from 'react';
-import { MemoryRouter } from 'react-router-dom';
-import { render, screen, cleanup } from '@testing-library/react';
+import { createStore, Provider } from 'jotai';
+import { MemoryRouter, useLocation } from 'react-router-dom';
+import { render, screen, cleanup, fireEvent } from '@testing-library/react';
 
 let mockShowMarketplace = true;
 
@@ -20,15 +21,38 @@ jest.mock('@librechat/client', () => ({
   TooltipAnchor: ({ render: trigger }: { render: React.ReactNode }) => trigger,
 }));
 
+import { leaveGuardAtom } from '~/components/Workspace/Page/guard';
 import AgentMarketplaceButton from '../AgentMarketplaceButton';
 
-const renderButton = (layout?: 'icon' | 'row') =>
+const renderButton = (layout?: 'icon' | 'row' | 'labels') =>
   render(<AgentMarketplaceButton layout={layout} />, { wrapper: MemoryRouter });
 
 describe('AgentMarketplaceButton', () => {
   afterEach(() => {
     mockShowMarketplace = true;
     cleanup();
+  });
+
+  it('asks an editor with unsaved edits before it leaves for the marketplace', () => {
+    const asked: Array<() => void> = [];
+    const store = createStore();
+    store.set(leaveGuardAtom, () => (go: () => void) => asked.push(go));
+    let path = '';
+    function Where() {
+      path = useLocation().pathname;
+      return null;
+    }
+    render(
+      <Provider store={store}>
+        <MemoryRouter initialEntries={['/workspace/schedules']}>
+          <AgentMarketplaceButton />
+          <Where />
+        </MemoryRouter>
+      </Provider>,
+    );
+    fireEvent.click(screen.getByTestId('nav-agents-marketplace-button'));
+    expect(path).toBe('/workspace/schedules');
+    expect(asked).toHaveLength(1);
   });
 
   it('routes to the marketplace', () => {
@@ -47,7 +71,7 @@ describe('AgentMarketplaceButton', () => {
     cleanup();
 
     renderButton('icon');
-    expect(screen.queryByText('com_agents_marketplace')).not.toBeInTheDocument();
+    expect(screen.getByText('com_agents_marketplace')).toHaveAttribute('aria-hidden', 'true');
     expect(screen.getByTestId('nav-agents-marketplace-button')).toHaveAttribute(
       'aria-label',
       'com_agents_marketplace',
@@ -58,10 +82,19 @@ describe('AgentMarketplaceButton', () => {
   it('omits itself without marketplace access', () => {
     mockShowMarketplace = false;
 
-    for (const layout of ['icon', 'row'] as const) {
+    for (const layout of ['icon', 'row', 'labels'] as const) {
       const { container } = renderButton(layout);
       expect(container).toBeEmptyDOMElement();
       cleanup();
     }
+  });
+
+  it('allows full marketplace names to wrap in desktop labeled mode', () => {
+    renderButton('labels');
+    expect(screen.getByText('com_agents_marketplace')).toHaveAttribute(
+      'data-sidebar-navigation-label',
+    );
+    expect(screen.getByText('com_agents_marketplace')).toHaveAttribute('aria-hidden', 'false');
+    expect(screen.getByText('com_agents_marketplace')).not.toHaveClass('truncate');
   });
 });

@@ -544,7 +544,7 @@ describe('MCPServersRegistry', () => {
       await expect(reg.resolveAllowlists()).resolves.toEqual({
         allowedDomains: ['yaml.com'],
         allowedAddresses: ['10.0.0.0/8'],
-        useSSRFProtection: false,
+        useSSRFProtection: true,
         mcpApps: {
           enabled: false,
           legacyHtmlEnabled: true,
@@ -587,7 +587,7 @@ describe('MCPServersRegistry', () => {
       expect(result).toEqual({
         allowedDomains: ['admin-added.com'],
         allowedAddresses: ['172.16.0.0/12'],
-        useSSRFProtection: false,
+        useSSRFProtection: true,
         mcpApps: { enabled: true, legacyHtmlEnabled: true },
       });
     });
@@ -601,7 +601,7 @@ describe('MCPServersRegistry', () => {
       await expect(reg.resolveAllowlists()).resolves.toEqual({
         allowedDomains: ['yaml.com'],
         allowedAddresses: null,
-        useSSRFProtection: false,
+        useSSRFProtection: true,
         mcpApps: DEFAULT_MCP_APPS_POLICY,
       });
     });

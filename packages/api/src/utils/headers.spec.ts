@@ -1,5 +1,11 @@
 import type { RunLLMConfig } from '~/types';
-import { mediaTypeEssence, mergeHeaders, resolveConfigHeaders } from './headers';
+import {
+  mergeHeaders,
+  mergeGoogleHeaders,
+  mediaTypeEssence,
+  resolveModelHeaders,
+  resolveConfigHeaders,
+} from './headers';
 
 describe('mediaTypeEssence', () => {
   it('returns the bare type for a header with no parameters', () => {
@@ -34,6 +40,26 @@ describe('mediaTypeEssence', () => {
 });
 
 describe('mergeHeaders', () => {
+  it.each([false, true])(
+    'resolves configured Google auth templates while preserving managed credentials: %s',
+    (hasManagedAuth) => {
+      const credential = 'Bearer {{LIBRECHAT_USER_TENANT_ID}}/{{LIBRECHAT_AGENT_ID}}';
+      const configured = { authorization: credential, 'X-Agent-Id': '{{LIBRECHAT_AGENT_ID}}' };
+      const customHeaders = mergeGoogleHeaders(
+        configured,
+        hasManagedAuth ? { Authorization: credential } : undefined,
+      );
+      const llmConfig = { customHeaders };
+      resolveConfigHeaders({ llmConfig, tenantId: 'tenant-one', agent: { id: 'agent_root' } });
+      expect(llmConfig.customHeaders?.['X-Agent-Id']).toBe('agent_root');
+      if (hasManagedAuth) {
+        expect(llmConfig.customHeaders?.Authorization).toBe(credential);
+        expect(llmConfig.customHeaders?.authorization).toBeUndefined();
+      } else {
+        expect(llmConfig.customHeaders?.authorization).toBe('Bearer tenant-one/agent_root');
+      }
+    },
+  );
   it('returns undefined when neither side has headers', () => {
     expect(mergeHeaders(undefined, undefined)).toBeUndefined();
   });
@@ -199,6 +225,25 @@ describe('resolveConfigHeaders', () => {
     });
   });
 
+  it.each(['tenant$$one', 'A$&B', 'x$`y', "x$'y", '$1'])(
+    'keeps literal dollar sequences in the model tenant %j',
+    (tenantId) => {
+      const llmConfig = {
+        configuration: {
+          defaultHeaders: {
+            'X-Tenant-ID': 'pre-{{LIBRECHAT_USER_TENANT_ID}}-{{LIBRECHAT_USER_TENANTID}}-post',
+          },
+        },
+      } as unknown as RunLLMConfig;
+
+      resolveConfigHeaders({ llmConfig, user, tenantId, body });
+
+      expect(llmConfig.configuration?.defaultHeaders).toEqual({
+        'X-Tenant-ID': `pre-${tenantId}-${tenantId}-post`,
+      });
+    },
+  );
+
   it('blanks model tenant placeholders when the run has no tenant', () => {
     const llmConfig = {
       configuration: {
@@ -209,6 +254,43 @@ describe('resolveConfigHeaders', () => {
     resolveConfigHeaders({ llmConfig, user, body });
 
     expect(llmConfig.configuration?.defaultHeaders).toEqual({ 'X-Tenant-ID': '' });
+  });
+
+  it('resolves the agent id alongside the tenant in one model header', () => {
+    const llmConfig = {
+      configuration: {
+        defaultHeaders: { 'X-Attribution': '{{LIBRECHAT_USER_TENANT_ID}}/{{LIBRECHAT_AGENT_ID}}' },
+      },
+    } as unknown as RunLLMConfig;
+
+    resolveConfigHeaders({
+      llmConfig,
+      user,
+      tenantId: 'request-tenant',
+      body,
+      agent: { id: 'agent_abc' },
+    });
+
+    expect(llmConfig.configuration?.defaultHeaders).toEqual({
+      'X-Attribution': 'request-tenant/agent_abc',
+    });
+  });
+
+  it('normalizes parallel identity across provider carriers without rewriting managed Google auth', () => {
+    const template = { 'X-Agent-Id': '{{LIBRECHAT_AGENT_ID}}' };
+    const credential = 'Bearer {{LIBRECHAT_AGENT_ID}}';
+    const llmConfig = {
+      configuration: { defaultHeaders: { ...template } },
+      clientOptions: { defaultHeaders: { ...template } },
+      customHeaders: mergeGoogleHeaders(template, { Authorization: credential }),
+    };
+
+    resolveConfigHeaders({ llmConfig, agent: { id: 'agent_root____12' } });
+
+    expect(llmConfig.configuration.defaultHeaders['X-Agent-Id']).toBe('agent_root');
+    expect(llmConfig.clientOptions.defaultHeaders['X-Agent-Id']).toBe('agent_root');
+    expect(llmConfig.customHeaders?.['X-Agent-Id']).toBe('agent_root');
+    expect(llmConfig.customHeaders?.Authorization).toBe(credential);
   });
 
   it('leaves configs without header maps untouched', () => {
@@ -247,5 +329,20 @@ describe('resolveConfigHeaders', () => {
     resolveConfigHeaders({ llmConfig, user, body });
 
     expect(llmConfig.configuration?.defaultHeaders).toEqual({ 'X-LibreChat-User': '' });
+  });
+});
+
+describe('resolveModelHeaders', () => {
+  it('resolves the agent id in a standalone header map without mutating it', () => {
+    const headers = { 'X-Agent-Id': '{{LIBRECHAT_AGENT_ID}}' };
+
+    const resolved = resolveModelHeaders({
+      headers,
+      user: { id: 'user-123' },
+      agent: { id: 'agent_abc' },
+    });
+
+    expect(resolved).toEqual({ 'X-Agent-Id': 'agent_abc' });
+    expect(headers).toEqual({ 'X-Agent-Id': '{{LIBRECHAT_AGENT_ID}}' });
   });
 });

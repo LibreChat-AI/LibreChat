@@ -27,6 +27,7 @@ import {
   isEnrollmentSupersededByRecovery,
   hasPasswordResetSince,
   requireTwoFactorSetupToken,
+  requireTwoFactorSetupSignOutToken,
   createBlockRetiredSetupToken,
   requireTwoFactorSetupFinalizationToken,
   requireTwoFactorSetupAcknowledgementToken,
@@ -413,6 +414,41 @@ function createResponse(): Response {
 }
 
 describe('two-factor setup tokens', () => {
+  it.each([
+    {
+      name: 'defaults',
+      config: undefined,
+      expected: [600, 300, 300, 300],
+    },
+    {
+      name: 'custom settings',
+      config: {
+        setupTtlSeconds: 18,
+        acknowledgementTtlSeconds: 31,
+        finalizationTtlSeconds: 63,
+        loginChallengeTtlSeconds: 127,
+      },
+      expected: [18, 31, 63, 127],
+    },
+  ])(
+    'signs each credential with its own lifetime using $name @scenario:issued',
+    ({ config, expected }) => {
+      const tokens = [
+        generateTwoFactorSetupToken('user-1', jwtSecret, config),
+        generateTwoFactorSetupAcknowledgementToken('user-1', nonce, jwtSecret, config),
+        generateTwoFactorSetupFinalizationToken('user-1', nonce, jwtSecret, config),
+        generateTwoFactorLoginChallengeToken('user-1', jwtSecret, config),
+      ];
+      for (const [index, token] of tokens.entries()) {
+        const { payload } = jwt.verify(token, jwtSecret, { complete: true });
+        if (typeof payload === 'string' || payload.iat == null) {
+          throw new Error('Missing issued-at claim');
+        }
+        expect(payload.exp).toBe(payload.iat + expected[index]);
+      }
+    },
+  );
+
   it('round-trips only a purpose-scoped login challenge token', () => {
     const loginToken = generateTwoFactorLoginChallengeToken('user-1', jwtSecret);
     const setupToken = generateTwoFactorSetupToken('user-1', jwtSecret);
@@ -573,6 +609,126 @@ describe('two-factor setup tokens', () => {
     expect(verifyTwoFactorSetupAcknowledgementToken(token, jwtSecret)).toBeUndefined();
     expect(verifyTwoFactorSetupFinalizationToken(token, jwtSecret)).toBeUndefined();
   });
+
+  describe('authMethod claim', () => {
+    it('carries the login method through a login challenge token', () => {
+      const token = generateTwoFactorLoginChallengeToken('user-1', jwtSecret, undefined, 'ldap');
+
+      expect(verifyTwoFactorLoginChallengeToken(token, jwtSecret)).toEqual(
+        expect.objectContaining({ userId: 'user-1', authMethod: 'ldap' }),
+      );
+    });
+
+    it('carries the login method through a setup token', () => {
+      const token = generateTwoFactorSetupToken('user-2', jwtSecret, undefined, 'passkey');
+
+      expect(verifyTwoFactorSetupToken(token, jwtSecret)).toEqual(
+        expect.objectContaining({ userId: 'user-2', authMethod: 'passkey' }),
+      );
+    });
+
+    it('carries the login method through acknowledgement and finalization tokens', () => {
+      const acknowledgementToken = generateTwoFactorSetupAcknowledgementToken(
+        'user-1',
+        nonce,
+        jwtSecret,
+        undefined,
+        'ldap',
+      );
+      const finalizationToken = generateTwoFactorSetupFinalizationToken(
+        'user-1',
+        nonce,
+        jwtSecret,
+        undefined,
+        'saml',
+      );
+
+      expect(verifyTwoFactorSetupAcknowledgementToken(acknowledgementToken, jwtSecret)).toEqual(
+        expect.objectContaining({ userId: 'user-1', nonce, authMethod: 'ldap' }),
+      );
+      expect(verifyTwoFactorSetupFinalizationToken(finalizationToken, jwtSecret)).toEqual(
+        expect.objectContaining({ userId: 'user-1', nonce, authMethod: 'saml' }),
+      );
+    });
+
+    it('carries the login method through a login challenge token for openid and social', () => {
+      const openidToken = generateTwoFactorLoginChallengeToken(
+        'user-1',
+        jwtSecret,
+        undefined,
+        'openid',
+      );
+      const socialToken = generateTwoFactorLoginChallengeToken(
+        'user-1',
+        jwtSecret,
+        undefined,
+        'social',
+      );
+
+      expect(verifyTwoFactorLoginChallengeToken(openidToken, jwtSecret)?.authMethod).toBe('openid');
+      expect(verifyTwoFactorLoginChallengeToken(socialToken, jwtSecret)?.authMethod).toBe('social');
+    });
+
+    it('stamps every generated token with an expiry, not an eternal one', () => {
+      const token = generateTwoFactorLoginChallengeToken('user-1', jwtSecret, undefined, 'ldap');
+
+      expect((jwt.decode(token) as jwt.JwtPayload).exp).toBeDefined();
+    });
+
+    it('omits the claim when no method was given, rather than minting an empty one', () => {
+      const loginToken = generateTwoFactorLoginChallengeToken('user-1', jwtSecret);
+      const setupToken = generateTwoFactorSetupToken('user-2', jwtSecret);
+
+      expect(verifyTwoFactorLoginChallengeToken(loginToken, jwtSecret)?.authMethod).toBeUndefined();
+      expect(verifyTwoFactorSetupToken(setupToken, jwtSecret)?.authMethod).toBeUndefined();
+      expect((jwt.decode(loginToken) as jwt.JwtPayload).authMethod).toBeUndefined();
+    });
+
+    /**
+     * A forged or stale claim outside the `AuthMethod` union must never reach a session mint, so
+     * every verifier reads it back as absent rather than passing an arbitrary string through.
+     */
+    it.each([
+      [
+        'login challenge',
+        TWO_FACTOR_TOKEN_PURPOSE.LOGIN_CHALLENGE,
+        verifyTwoFactorLoginChallengeToken,
+      ],
+      ['setup', TWO_FACTOR_TOKEN_PURPOSE.REQUIRED_SETUP, verifyTwoFactorSetupToken],
+    ] as const)('drops an invalid authMethod claim on a %s token', (_label, purpose, verify) => {
+      const forged = jwt.sign(
+        { userId: 'user-1', purpose, issuedAtMs: Date.now(), authMethod: 'not-a-real-method' },
+        jwtSecret,
+        { expiresIn: '5m' },
+      );
+
+      expect(verify(forged, jwtSecret)?.authMethod).toBeUndefined();
+    });
+
+    it.each([
+      [
+        'acknowledgement',
+        TWO_FACTOR_TOKEN_PURPOSE.REQUIRED_ACKNOWLEDGEMENT,
+        verifyTwoFactorSetupAcknowledgementToken,
+      ],
+      [
+        'finalization',
+        TWO_FACTOR_TOKEN_PURPOSE.REQUIRED_FINALIZATION,
+        verifyTwoFactorSetupFinalizationToken,
+      ],
+    ] as const)(
+      'drops an invalid authMethod claim on a %s credential',
+      (_label, purpose, verify) => {
+        const forged = jwt.sign(
+          { userId: 'user-1', nonce, purpose, authMethod: 'not-a-real-method' },
+          jwtSecret,
+          { expiresIn: '5m' },
+        );
+
+        expect(verify(forged, jwtSecret)?.authMethod).toBeUndefined();
+      },
+    );
+  });
 });
 
 describe('requireTwoFactorSetupAcknowledgementToken', () => {
@@ -599,6 +755,44 @@ describe('requireTwoFactorSetupAcknowledgementToken', () => {
     expect(req.user).toEqual({ id: 'user-5' });
     expect((req as TwoFactorEnrollmentRequest).twoFactorEnrollmentNonce).toBe(nonce);
     expect(next).toHaveBeenCalledTimes(1);
+  });
+
+  it('threads the authMethod claim from the acknowledgement token onto the request', () => {
+    const req = {
+      body: {
+        acknowledgementToken: generateTwoFactorSetupAcknowledgementToken(
+          'user-5',
+          nonce,
+          jwtSecret,
+          undefined,
+          'ldap',
+        ),
+      },
+    } as Request;
+    const res = createResponse();
+    const next = jest.fn();
+
+    requireTwoFactorSetupAcknowledgementToken(req, res, next);
+
+    expect((req as TwoFactorEnrollmentRequest).twoFactorEnrollmentAuthMethod).toBe('ldap');
+  });
+
+  it('leaves the authMethod unset when the acknowledgement token carries none', () => {
+    const req = {
+      body: {
+        acknowledgementToken: generateTwoFactorSetupAcknowledgementToken(
+          'user-5',
+          nonce,
+          jwtSecret,
+        ),
+      },
+    } as Request;
+    const res = createResponse();
+    const next = jest.fn();
+
+    requireTwoFactorSetupAcknowledgementToken(req, res, next);
+
+    expect((req as TwoFactorEnrollmentRequest).twoFactorEnrollmentAuthMethod).toBeUndefined();
   });
 
   it.each([
@@ -653,6 +847,26 @@ describe('requireTwoFactorSetupFinalizationToken', () => {
     expect(req.user).toEqual({ id: 'user-4' });
     expect((req as TwoFactorEnrollmentRequest).twoFactorEnrollmentNonce).toBe(nonce);
     expect(next).toHaveBeenCalledTimes(1);
+  });
+
+  it('threads the authMethod claim from the finalization token onto the request', () => {
+    const req = {
+      body: {
+        finalizationToken: generateTwoFactorSetupFinalizationToken(
+          'user-4',
+          nonce,
+          jwtSecret,
+          undefined,
+          'saml',
+        ),
+      },
+    } as Request;
+    const res = createResponse();
+    const next = jest.fn() as jest.MockedFunction<NextFunction>;
+
+    requireTwoFactorSetupFinalizationToken(req, res, next);
+
+    expect((req as TwoFactorEnrollmentRequest).twoFactorEnrollmentAuthMethod).toBe('saml');
   });
 
   it('rejects invalid and wrong-purpose tokens', () => {
@@ -727,6 +941,30 @@ describe('requireTwoFactorSetupToken', () => {
     expect(req.user).toEqual({ id: 'user-2' });
     expect(next).toHaveBeenCalledTimes(1);
     expect(res.status).not.toHaveBeenCalled();
+  });
+
+  it('threads the authMethod claim from the setup token onto the request', () => {
+    const req = {
+      body: { tempToken: generateTwoFactorSetupToken('user-2', jwtSecret, undefined, 'ldap') },
+    } as Request;
+    const res = createResponse();
+    const next = jest.fn() as jest.MockedFunction<NextFunction>;
+
+    requireTwoFactorSetupToken(req, res, next);
+
+    expect((req as TwoFactorEnrollmentRequest).twoFactorEnrollmentAuthMethod).toBe('ldap');
+  });
+
+  it('leaves the authMethod unset when the setup token carries none', () => {
+    const req = {
+      body: { tempToken: generateTwoFactorSetupToken('user-2', jwtSecret) },
+    } as Request;
+    const res = createResponse();
+    const next = jest.fn() as jest.MockedFunction<NextFunction>;
+
+    requireTwoFactorSetupToken(req, res, next);
+
+    expect((req as TwoFactorEnrollmentRequest).twoFactorEnrollmentAuthMethod).toBeUndefined();
   });
 
   it('stamps the mint time, so a later account event can retire the token', () => {
@@ -804,6 +1042,142 @@ describe('requireTwoFactorSetupToken', () => {
       expect(next).not.toHaveBeenCalled();
       expect(res.status).toHaveBeenCalledWith(401);
     }
+  });
+});
+
+describe('requireTwoFactorSetupSignOutToken', () => {
+  const originalPolicy = process.env.ENFORCE_TWO_FACTOR_AUTHENTICATION;
+  const originalSecret = process.env.JWT_SECRET;
+  const originalRefreshExpiry = process.env.REFRESH_TOKEN_EXPIRY;
+  const week = 7 * 24 * 60 * 60;
+
+  beforeEach(() => {
+    process.env.ENFORCE_TWO_FACTOR_AUTHENTICATION = 'true';
+    process.env.JWT_SECRET = jwtSecret;
+    delete process.env.REFRESH_TOKEN_EXPIRY;
+  });
+
+  afterAll(() => {
+    const restore = (key: string, value: string | undefined) => {
+      if (value === undefined) {
+        delete process.env[key];
+      } else {
+        process.env[key] = value;
+      }
+    };
+    restore('ENFORCE_TWO_FACTOR_AUTHENTICATION', originalPolicy);
+    restore('JWT_SECRET', originalSecret);
+    restore('REFRESH_TOKEN_EXPIRY', originalRefreshExpiry);
+  });
+
+  /** A setup token as it was minted `ageSeconds` ago, so its own ten minutes may already be spent. */
+  const mintAged = (ageSeconds: number, lifetime = 600) => {
+    const issuedAt = Math.floor(Date.now() / 1000) - ageSeconds;
+    return jwt.sign(
+      {
+        userId: 'user-2',
+        purpose: TWO_FACTOR_TOKEN_PURPOSE.REQUIRED_SETUP,
+        issuedAtMs: issuedAt * 1000,
+        iat: issuedAt,
+      },
+      jwtSecret,
+      { expiresIn: lifetime },
+    );
+  };
+
+  const run = (tempToken: string, middleware = requireTwoFactorSetupSignOutToken) => {
+    const req = { body: { tempToken } } as Request;
+    const res = createResponse();
+    const next = jest.fn() as jest.MockedFunction<NextFunction>;
+    middleware(req, res, next);
+    return { req, res, next };
+  };
+
+  it('honors a token that expired while the user was on the setup screen', () => {
+    const tempToken = mintAged(30 * 60);
+
+    /** The same token can no longer start or finish an enrollment. */
+    expect(run(tempToken, requireTwoFactorSetupToken).res.status).toHaveBeenCalledWith(401);
+
+    const { req, res, next } = run(tempToken);
+
+    expect(req.user).toEqual({ id: 'user-2' });
+    expect(next).toHaveBeenCalledTimes(1);
+    expect(res.status).not.toHaveBeenCalled();
+  });
+
+  it('marks a token honored past its expiry, so the controller can limit what it does', () => {
+    const expired = run(mintAged(30 * 60)).req as TwoFactorEnrollmentRequest;
+    const live = run(mintAged(60)).req as TwoFactorEnrollmentRequest;
+    const strict = run(mintAged(60), requireTwoFactorSetupToken).req as TwoFactorEnrollmentRequest;
+
+    expect(expired.twoFactorSetupExpired).toBe(true);
+    expect(live.twoFactorSetupExpired).toBe(false);
+    expect(strict.twoFactorSetupExpired).toBe(false);
+  });
+
+  it('keeps dating an expired token, so account events still retire it', () => {
+    const { req } = run(mintAged(30 * 60));
+    const { twoFactorSetupIssuedAt, twoFactorSetupIssuedAtMs } = req as TwoFactorEnrollmentRequest;
+
+    expect(typeof twoFactorSetupIssuedAt).toBe('number');
+    expect(typeof twoFactorSetupIssuedAtMs).toBe('number');
+    expect(
+      isTokenRetired(
+        { issuedAt: twoFactorSetupIssuedAt, issuedAtMs: twoFactorSetupIssuedAtMs },
+        { credentialsChangedAt: new Date() },
+      ),
+    ).toBe(true);
+  });
+
+  it('stops honoring a token once the sessions it could end have expired', () => {
+    expect(run(mintAged(week - 60)).next).toHaveBeenCalledTimes(1);
+
+    const { res, next } = run(mintAged(week + 60));
+
+    expect(next).not.toHaveBeenCalled();
+    expect(res.status).toHaveBeenCalledWith(401);
+  });
+
+  it('follows the configured refresh lifetime, but never grants less than the token had', () => {
+    process.env.REFRESH_TOKEN_EXPIRY = '1000 * 60 * 60';
+    expect(run(mintAged(50 * 60)).next).toHaveBeenCalledTimes(1);
+    expect(run(mintAged(70 * 60)).res.status).toHaveBeenCalledWith(401);
+
+    /** A refresh lifetime shorter than the token's own ten minutes must not cut a live token short. */
+    process.env.REFRESH_TOKEN_EXPIRY = '1000 * 60 * 2';
+    expect(run(mintAged(9 * 60)).next).toHaveBeenCalledTimes(1);
+  });
+
+  it('honors the signed setup lifetime after a policy change @scenario:signout', () => {
+    process.env.REFRESH_TOKEN_EXPIRY = '1000 * 60';
+    expect(run(mintAged(900, 1800)).next).toHaveBeenCalledTimes(1);
+    expect(run(mintAged(1900, 1800)).res.status).toHaveBeenCalledWith(401);
+  });
+
+  it('still refuses forged tokens, other purposes, and a disabled policy', () => {
+    const tokens = [
+      jwt.sign(
+        { userId: 'user-2', purpose: TWO_FACTOR_TOKEN_PURPOSE.REQUIRED_SETUP },
+        'another-secret',
+      ),
+      jwt.sign({ userId: 'user-2', purpose: TWO_FACTOR_TOKEN_PURPOSE.LOGIN_CHALLENGE }, jwtSecret),
+      generateTwoFactorSetupAcknowledgementToken('user-2', nonce, jwtSecret),
+      generateTwoFactorSetupFinalizationToken('user-2', nonce, jwtSecret),
+    ];
+
+    for (const tempToken of tokens) {
+      const { res, next } = run(tempToken);
+
+      expect(next).not.toHaveBeenCalled();
+      expect(res.status).toHaveBeenCalledWith(401);
+    }
+
+    process.env.ENFORCE_TWO_FACTOR_AUTHENTICATION = 'false';
+    const disabled = run(mintAged(0));
+
+    expect(disabled.next).not.toHaveBeenCalled();
+    expect(disabled.res.status).toHaveBeenCalledWith(403);
   });
 });
 
@@ -909,7 +1283,10 @@ describe('createBlockRetiredSetupToken', () => {
   it('reads only the fields the cutoff needs', async () => {
     await run({ user: { id: 'user-1' }, twoFactorSetupIssuedAt: resetSecond });
 
-    expect(getUserById).toHaveBeenCalledWith('user-1', 'twoFactorEnrolledAt credentialsChangedAt');
+    expect(getUserById).toHaveBeenCalledWith(
+      'user-1',
+      'twoFactorEnrolledAt credentialsChangedAt +twoFactorSetupCancelledAt',
+    );
   });
 
   it('refuses when the named account no longer exists', async () => {

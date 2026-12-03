@@ -16,8 +16,7 @@
  *
  * The per-file checks see the exact staged content of a commit, because the
  * pre-commit hook runs them through lint-staged. The tree-wide gates read the
- * working tree, the same as running them by hand — reading the index instead
- * would mean materializing a second checkout with its own installs and builds.
+ * working tree only when it matches the index. CI runs the deferred gates.
  *
  * Runs on Node 24+ via native type-stripping (`.mts` keeps ESM semantics under
  * the CommonJS repo root):
@@ -35,7 +34,7 @@
  *
  * Flags: --staged, --full, --fast, --only <ids>, --skip <ids>, --verbose,
  * --list. Check ids: eslint, prettier, imports, eslint-config, json,
- * suppressions, css-colors, circular-deps, typecheck, config-tests, i18n, depcheck.
+ * suppressions, css-colors, casing, circular-deps, typecheck, config-tests, i18n, depcheck.
  */
 
 import { fileURLToPath } from 'node:url';
@@ -58,9 +57,11 @@ import {
 
 import type { Dirent } from 'node:fs';
 import type { LintReport, SuppressionsFile } from './diagnostics.mts';
-import { isTranslationReferenced } from './i18n.mts';
+import { crashMessage, findCrash, resolveTypecheck } from './typecheck.mts';
+import { isTranslationReferenced, referenceIn } from './i18n.mts';
 import { introducedViolations, isDesignRule } from './diagnostics.mts';
-import { resolveTypecheck } from './typecheck.mts';
+import { findCasingCollisions, trackedPaths } from './casing.mts';
+import { importedPackages } from './imports.mts';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -132,7 +133,14 @@ const FILTERS = {
     'scripts/static-checks.mts',
     '.github/workflows/static-checks.yml',
   ],
-  config: ['api/**', 'config/**', 'packages/**', '.github/workflows/static-checks.yml', '!**.md'],
+  config: [
+    'api/**',
+    'config/**',
+    'packages/**',
+    '.github/workflows/static-checks.yml',
+    '.github/actions/mongodb-binary/**',
+    '!**.md',
+  ],
   i18n: [
     'scripts/i18n*.mts',
     'scripts/static-checks.mts',
@@ -145,12 +153,16 @@ const FILTERS = {
     '.github/workflows/static-checks.yml',
     '!**.md',
   ],
+  /** Any added or renamed path can collide with a tracked one on a file system that ignores case.
+   *  CI runs this check in the Repository Safety workflow, which has no path filter. */
+  casing: ['**'],
   // Mirrors the Backend Unit Tests workflow, which owns both of these jobs.
   circular_deps: [
     'api/**',
     'packages/**',
     'package.json',
     'package-lock.json',
+    '.bun-version',
     'config/circular-deps.mjs',
     '.github/workflows/backend-review.yml',
     '!**.md',
@@ -161,6 +173,7 @@ const FILTERS = {
     'client/**',
     'packages/**',
     'scripts/typecheck.mts',
+    '.bun-version',
     'package.json',
     'package-lock.json',
     '.github/workflows/backend-review.yml',
@@ -180,6 +193,7 @@ const FILTERS = {
     'packages/data-schemas/package.json',
     'package.json',
     'package-lock.json',
+    'scripts/imports*.mts',
     '.github/workflows/static-checks.yml',
     '!**.md',
   ],
@@ -290,7 +304,6 @@ const I18N_SOURCE_DIRS = [
 ];
 
 const SOURCE_EXTENSIONS = ['.js', '.jsx', '.ts', '.tsx'];
-const IMPORT_EXTENSIONS = [...SOURCE_EXTENSIONS, '.mjs', '.cjs', '.mts', '.cts'];
 const SKIP_DIR_NAMES = new Set(['node_modules', 'dist', 'coverage']);
 
 /**
@@ -313,6 +326,7 @@ interface CheckOutcome {
 }
 
 interface CheckContext {
+  staged: boolean;
   files: string[];
   sourceFiles: string[];
   groups: Record<FilterName, boolean>;
@@ -798,13 +812,20 @@ function validateEslintConfig(): CheckOutcome {
   };
 }
 
-async function validatePackageJson(): Promise<CheckOutcome> {
+async function validatePackageJson(context: CheckContext): Promise<CheckOutcome> {
   const invalid: string[] = [];
-  for (const file of PACKAGE_JSON_FILES) {
+  const manifests = context.staged
+    ? captureStdout(GIT, ['ls-files', '-z', '--', ...PACKAGE_JSON_FILES])
+        .split('\0')
+        .filter(Boolean)
+    : PACKAGE_JSON_FILES;
+  for (const file of manifests) {
     const path = resolve(ROOT, file);
-    if (!existsSync(path)) continue;
+    if (!context.staged && !existsSync(path)) continue;
     try {
-      JSON.parse(await readFile(path, 'utf8'));
+      JSON.parse(
+        context.staged ? captureStdout(GIT, ['show', `:${file}`]) : await readFile(path, 'utf8'),
+      );
     } catch (error) {
       invalid.push(`${file}: ${(error as Error).message}`);
     }
@@ -1454,14 +1475,15 @@ async function introducedWithinAllowance(
 
   let lintText: (source: string, options: { filePath: string }) => Promise<LintReport[]>;
   try {
-    const { ESLint } = createRequire(import.meta.url)('eslint') as {
+    const lintRoot = process.env.STATIC_CHECKS_BASE_ROOT ?? ROOT;
+    const { ESLint } = createRequire(resolve(lintRoot, 'package.json'))('eslint') as {
       ESLint: new (options: Record<string, unknown>) => {
         lintText: (source: string, options: { filePath: string }) => Promise<LintReport[]>;
       };
     };
     const instance = new ESLint({
-      cwd: ROOT,
-      overrideConfigFile: resolve(ROOT, 'eslint.config.mjs'),
+      cwd: lintRoot,
+      overrideConfigFile: resolve(lintRoot, 'eslint.config.mjs'),
       warnIgnored: false,
     });
     lintText = (source, options) => instance.lintText(source, options);
@@ -1494,9 +1516,15 @@ async function introducedWithinAllowance(
     const base = inheritedFrom && {
       path: inheritedFrom.path,
       reports: await lintText(inheritedFrom.source, {
-        filePath: resolve(ROOT, inheritedFrom.path),
+        filePath: resolve(process.env.STATIC_CHECKS_BASE_ROOT ?? ROOT, inheritedFrom.path),
       }),
     };
+    // ESLint can omit source when every diagnostic was suppressed.
+    file.source ??= readFileSync(file.filePath, 'utf8').replace(/^\uFEFF/, '');
+    if (base && inheritedFrom) {
+      for (const report of base.reports)
+        report.source ??= inheritedFrom.source.replace(/^\uFEFF/, '');
+    }
     problems.push(...introducedViolations({ path, head: file, base }, recorded, recordedBefore));
   }
   return problems;
@@ -1784,12 +1812,7 @@ async function findUnusedI18nKeys(): Promise<CheckOutcome> {
     }
   }
 
-  let tokenList: string[] | null = null;
-  const isReferenced = (key: string): boolean => {
-    if (tokens.has(key)) return true;
-    tokenList ??= [...tokens];
-    return tokenList.some((token) => token.includes(key));
-  };
+  const isReferenced = referenceIn(tokens);
 
   const unused = keys.filter((key) => {
     // Special variable labels are built dynamically from TSpecialVarLabel.
@@ -1832,6 +1855,30 @@ function checkCssColors(): CheckOutcome {
   };
 }
 
+// --------------------------------------------------------------- path casing
+
+/** Changed paths that are one path on macOS or Windows, where the file system ignores case. */
+function checkCasing(context: CheckContext): CheckOutcome {
+  const tracked = trackedPaths(ROOT);
+  const index = new Set(tracked);
+  /** Exact index spellings, not `existsSync`: on macOS the old spelling of a case-only rename
+   *  still opens the renamed file. */
+  const changed = context.files.filter((file) => index.has(file));
+  if (changed.length === 0) return { ok: true, skipped: 'no added or changed paths' };
+  const collisions = findCasingCollisions(tracked, changed);
+  if (collisions.length === 0) return { ok: true };
+  return {
+    ok: false,
+    output: `Found ${collisions.length} path(s) that differ only by case or extension:\n${collisions
+      .map((collision) => `  ${collision}`)
+      .join('\n')}`,
+    hints: [
+      'An import such as `./Files` resolves to `files.ts` on macOS and Windows.',
+      'Rename one side to a different word (for example `files.ts` -> `rows.ts`), not a different case.',
+    ],
+  };
+}
+
 // --------------------------------------------------------------- circular dependencies
 
 function findCircularDependencies(): CheckOutcome {
@@ -1856,10 +1903,22 @@ const ROOT_MANIFESTS = ['package.json', 'package-lock.json'];
 
 /** The checker every project runs through, so a change to it rechecks them all. */
 const TYPECHECK_SCRIPT = 'scripts/typecheck.mts';
+const BUN_VERSION_FILE = '.bun-version';
 
 /** Each imported gate reruns in CI when its owning workflow changes. */
 const BACKEND_REVIEW = '.github/workflows/backend-review.yml';
 const FRONTEND_REVIEW = '.github/workflows/frontend-review.yml';
+
+const CHAT_TYPECHECK_PATHS = [
+  'packages/data-provider/**',
+  'packages/client/**',
+  'packages/chat/**',
+  ...ROOT_MANIFESTS,
+  TYPECHECK_SCRIPT,
+  BUN_VERSION_FILE,
+  FRONTEND_REVIEW,
+  '!**.md',
+];
 
 const TYPECHECK_PROJECTS = [
   {
@@ -1868,6 +1927,7 @@ const TYPECHECK_PROJECTS = [
       'packages/data-provider/**',
       ...ROOT_MANIFESTS,
       TYPECHECK_SCRIPT,
+      BUN_VERSION_FILE,
       BACKEND_REVIEW,
       '!**.md',
     ],
@@ -1880,6 +1940,7 @@ const TYPECHECK_PROJECTS = [
       'packages/data-schemas/**',
       ...ROOT_MANIFESTS,
       TYPECHECK_SCRIPT,
+      BUN_VERSION_FILE,
       BACKEND_REVIEW,
       '!**.md',
     ],
@@ -1893,6 +1954,7 @@ const TYPECHECK_PROJECTS = [
       'packages/api/**',
       ...ROOT_MANIFESTS,
       TYPECHECK_SCRIPT,
+      BUN_VERSION_FILE,
       BACKEND_REVIEW,
       '!**.md',
     ],
@@ -1905,6 +1967,7 @@ const TYPECHECK_PROJECTS = [
       'packages/client/**',
       ...ROOT_MANIFESTS,
       TYPECHECK_SCRIPT,
+      BUN_VERSION_FILE,
       BACKEND_REVIEW,
       '!**.md',
     ],
@@ -1912,15 +1975,14 @@ const TYPECHECK_PROJECTS = [
   },
   {
     project: 'packages/chat/tsconfig.json',
-    paths: [
-      'packages/data-provider/**',
-      'packages/client/**',
-      'packages/chat/**',
-      ...ROOT_MANIFESTS,
-      TYPECHECK_SCRIPT,
-      FRONTEND_REVIEW,
-      '!**.md',
-    ],
+    paths: CHAT_TYPECHECK_PATHS,
+    requires: ['build:data-provider', 'build:client-package'],
+  },
+  // The workspace's `npm run typecheck`, which CI runs, checks its consumer
+  // specs under a second config that maps @librechat/chat to the sources.
+  {
+    project: 'packages/chat/test/tsconfig.json',
+    paths: CHAT_TYPECHECK_PATHS,
     requires: ['build:data-provider', 'build:client-package'],
   },
   {
@@ -1932,6 +1994,7 @@ const TYPECHECK_PROJECTS = [
       'packages/chat/**',
       ...ROOT_MANIFESTS,
       TYPECHECK_SCRIPT,
+      BUN_VERSION_FILE,
       FRONTEND_REVIEW,
       '!**.md',
     ],
@@ -1952,53 +2015,27 @@ function runTypecheck(context: CheckContext): CheckOutcome {
   if (buildFailure) return buildFailure;
 
   const failures: string[] = [];
+  let crash: string | null = null;
   for (const entry of selected) {
     const result = runCommand(typecheck, ['-p', entry.project]);
-    if (result.status !== 0) {
-      failures.push(`${entry.project}:\n${result.output.trim()}`);
-    }
+    if (result.status === 0) continue;
+    failures.push(`${entry.project}:\n${result.output.trim()}`);
+    if (typecheck.checker === 'tsc') crash ??= findCrash(result.output);
   }
 
   return {
     ok: failures.length === 0,
     output: failures.join('\n\n'),
-    hints: [
-      'Missing properties on a workspace type usually mean a stale build: run npm run build:packages.',
-      'In a git worktree, librechat-data-provider resolves to the main checkout, whose dist may predate your branch.',
-    ],
+    hints: crash
+      ? [crashMessage(crash)]
+      : [
+          'Missing properties on a workspace type usually mean a stale build: run npm run build:packages.',
+          'In a git worktree, librechat-data-provider resolves to the main checkout, whose dist may predate your branch.',
+        ],
   };
 }
 
 // --------------------------------------------------------------- unused npm packages
-
-const IMPORT_PATTERNS = [
-  /require\(\s*['"]([a-zA-Z0-9@/._-]+)['"]\s*\)/g,
-  /\bimport\b[^\n]*?\bfrom\s*['"]([a-zA-Z0-9@/._-]+)['"]/g,
-  /\bexport\b[^\n]*?\bfrom\s*['"]([a-zA-Z0-9@/._-]+)['"]/g,
-  /\bimport\s*['"]([a-zA-Z0-9@/._-]+)['"]/g,
-];
-
-/** `@scope/pkg/sub` -> `@scope/pkg`, `pkg/sub` -> `pkg`, relative -> null. */
-function packageName(specifier: string): string | null {
-  if (specifier.startsWith('.')) return null;
-  if (!specifier.startsWith('@')) return specifier.split('/')[0];
-  const [scope, name] = specifier.split('/');
-  return name ? `${scope}/${name}` : null;
-}
-
-async function importedPackages(dir: string): Promise<Set<string>> {
-  const packages = new Set<string>();
-  for (const file of await collectFiles([dir], IMPORT_EXTENSIONS)) {
-    const content = await readFile(file, 'utf8');
-    for (const pattern of IMPORT_PATTERNS) {
-      for (const match of content.matchAll(pattern)) {
-        const name = packageName(match[1]);
-        if (name) packages.add(name);
-      }
-    }
-  }
-  return packages;
-}
 
 interface Manifest {
   scripts?: Record<string, string>;
@@ -2068,6 +2105,12 @@ function unusedDependencies(depcheck: Executable, cwd: string): string[] | null 
 }
 
 async function findUnusedPackages(): Promise<CheckOutcome> {
+  const extractorTests = runCommand(
+    { command: process.execPath, args: ['--test', resolve(ROOT, 'scripts/imports.test.mts')] },
+    [],
+  );
+  if (extractorTests.status !== 0) return { ok: false, output: extractorTests.output };
+
   const depcheck = resolveDepcheck();
   const probe = runCommand(depcheck, ['--version']);
   if (probe.status !== 0) {
@@ -2090,21 +2133,25 @@ async function findUnusedPackages(): Promise<CheckOutcome> {
     readManifest('packages/chat/package.json'),
   ]);
 
-  const [rootCode, clientCode, apiCode, packagesClientCode, packagesApiCode, packagesChatCode] =
-    await Promise.all([
-      importedPackages('.'),
-      importedPackages('client'),
-      importedPackages('api'),
-      importedPackages('packages/client'),
-      importedPackages('packages/api'),
-      importedPackages('packages/chat'),
-    ]);
+  const code = await importedPackages(ROOT, [
+    '.',
+    'client',
+    'api',
+    'packages/client',
+    'packages/api',
+    'packages/chat',
+  ]);
+  const imported = (dir: string) => code.get(dir) ?? new Set<string>();
 
   const targets = [
     {
       name: 'Root',
       dir: ROOT,
-      allowed: [scriptWords(rootManifest), rootCode, await workspaceDependencies(rootManifest)],
+      allowed: [
+        scriptWords(rootManifest),
+        imported('.'),
+        await workspaceDependencies(rootManifest),
+      ],
       ignored: new Set<string>(),
     },
     {
@@ -2112,9 +2159,9 @@ async function findUnusedPackages(): Promise<CheckOutcome> {
       dir: resolve(ROOT, 'client'),
       allowed: [
         scriptWords(clientManifest),
-        clientCode,
+        imported('client'),
         await workspaceDependencies(clientManifest),
-        packagesClientCode,
+        imported('packages/client'),
         manifestDependencies(packagesClientManifest),
       ],
       // Consumed through a bundler alias, so depcheck cannot see the import.
@@ -2125,9 +2172,9 @@ async function findUnusedPackages(): Promise<CheckOutcome> {
       dir: resolve(ROOT, 'api'),
       allowed: [
         scriptWords(apiManifest),
-        apiCode,
+        imported('api'),
         await workspaceDependencies(apiManifest),
-        packagesApiCode,
+        imported('packages/api'),
         manifestDependencies(packagesApiManifest),
       ],
       ignored: new Set<string>(),
@@ -2135,7 +2182,7 @@ async function findUnusedPackages(): Promise<CheckOutcome> {
     {
       name: 'Chat',
       dir: resolve(ROOT, 'packages/chat'),
-      allowed: [scriptWords(packagesChatManifest), packagesChatCode],
+      allowed: [scriptWords(packagesChatManifest), imported('packages/chat')],
       ignored: new Set<string>(),
     },
   ];
@@ -2157,14 +2204,7 @@ async function findUnusedPackages(): Promise<CheckOutcome> {
     }
   }
 
-  return {
-    ok: findings.length === 0,
-    output: findings.join('\n'),
-    // CI scans node_modules too, so it treats a few more packages as used.
-    hints: [
-      'CI also counts imports found under node_modules — confirm before removing a dependency.',
-    ],
-  };
+  return { ok: findings.length === 0, output: findings.join('\n') };
 }
 
 // --------------------------------------------------------------- runner
@@ -2201,6 +2241,7 @@ const CHECKS: Check[] = [
     group: 'css_colors',
     run: checkCssColors,
   },
+  { id: 'casing', title: 'Path casing', tier: 'fast', group: 'casing', run: checkCasing },
   {
     id: 'circular-deps',
     title: 'Circular dependencies',
@@ -2264,6 +2305,7 @@ async function main(): Promise<void> {
   ) as Record<FilterName, boolean>;
 
   const context: CheckContext = {
+    staged: target.label === 'staged diff',
     files: target.files,
     groups,
     sourceFiles: target.existing
@@ -2298,6 +2340,11 @@ async function main(): Promise<void> {
     return;
   }
 
+  const mixed =
+    context.staged &&
+    (runCommand(GIT, ['diff', '--quiet', '--']).status !== 0 ||
+      captureStdout(GIT, ['ls-files', '--others', '--exclude-standard', '-z']).length > 0);
+  const deferred: string[] = [];
   const failures: string[] = [];
   let skipped = 0;
 
@@ -2317,6 +2364,10 @@ async function main(): Promise<void> {
       continue;
     }
 
+    if (mixed && check.id !== 'json') {
+      deferred.push(check.title);
+      continue;
+    }
     const started = Date.now();
     // The CI job gives every step continue-on-error; a check that throws
     // (malformed translation JSON, say) must not cancel the ones after it.
@@ -2345,6 +2396,12 @@ async function main(): Promise<void> {
     for (const hint of outcome.hints ?? []) printBlock(hint);
   }
 
+  if (deferred.length) {
+    console.log(
+      `Skipped against the index because the working tree has unstaged files: ${deferred.join(', ')}. CI will run these checks.`,
+    );
+    if (failures.length === 0) return;
+  }
   const tail = skipped > 0 ? ` (${skipped} skipped)` : '';
   if (failures.length === 0) {
     console.log(`\nAll affected static checks passed${tail}.`);

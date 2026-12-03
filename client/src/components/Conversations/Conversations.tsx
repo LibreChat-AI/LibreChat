@@ -4,7 +4,14 @@ import throttle from 'lodash/throttle';
 import { useRecoilValue } from 'recoil';
 import { useAtomValue, useSetAtom } from 'jotai';
 import { List, CellMeasurer, CellMeasurerCache } from 'react-virtualized';
-import { Button, EmptyState, Spinner, useRemScale, buttonVariants } from '@librechat/client';
+import {
+  Button,
+  Shimmer,
+  Spinner,
+  EmptyState,
+  useRemScale,
+  buttonVariants,
+} from '@librechat/client';
 import {
   Archive,
   ChevronDown,
@@ -41,9 +48,11 @@ import {
 } from './running';
 import { useLocalize, TranslationKeys, useElementSize, useOuterScrollWindow } from '~/hooks';
 import { useActiveJobs, useRunningConversationsQuery } from '~/data-provider';
+import SidebarIcon from '~/components/UnifiedSidebar/icons/Icon';
 import { facetFilterCountAtom, resetFacetsAtom } from './facets';
 import useDrawerViewport from '~/hooks/Nav/useDrawerViewport';
 import { groupConversations, cn } from '~/utils';
+import { ListLoading } from '~/components/ui';
 import Convo from './Convo';
 import store from '~/store';
 
@@ -119,19 +128,6 @@ const MeasuredRow: FC<MeasuredRowProps> = memo(
 
 MeasuredRow.displayName = 'MeasuredRow';
 
-const LoadingSpinner = memo(() => {
-  const localize = useLocalize();
-
-  return (
-    <div className="text-text-primary mx-auto mt-2 flex items-center justify-center gap-2">
-      <Spinner className="m-0" />
-      <span className="shimmer">{localize('com_ui_loading')}</span>
-    </div>
-  );
-});
-
-LoadingSpinner.displayName = 'LoadingSpinner';
-
 interface ChatsHeaderProps {
   isExpanded: boolean;
   onToggle: () => void;
@@ -159,13 +155,16 @@ const ChatsHeader: FC<ChatsHeaderProps> = memo(({ isExpanded, onToggle, trailing
         aria-expanded={isExpanded}
       >
         <span className="truncate select-none">{localize('com_ui_chats')}</span>
-        <ChevronDown
+        {/* The reveal and the turn sit on a wrapper: the icon owns its own motion. */}
+        <span
+          aria-hidden="true"
           className={cn(
-            'h-3 w-3 shrink-0 transition-transform duration-200',
+            'no-touch:opacity-0 no-touch:group-hover/section:opacity-100 no-touch:group-focus-within/section:opacity-100 flex shrink-0 transition-transform duration-200 motion-reduce:transition-none',
             isExpanded ? '' : '-rotate-90',
           )}
-          aria-hidden="true"
-        />
+        >
+          <SidebarIcon icon={ChevronDown} className="h-3 w-3" />
+        </span>
       </button>
       {trailing}
     </div>
@@ -185,6 +184,7 @@ type DateLabelProps = {
 const statusSectionLabels: Record<string, TranslationKeys> = {
   [RUNNING_CHATS_GROUP]: 'com_a11y_chats_running_section',
   [FINISHED_CHATS_GROUP]: 'com_a11y_chats_finished_section',
+  com_ui_pinned: 'com_a11y_chats_pinned_section',
 };
 
 const DateLabel: FC<DateLabelProps> = memo(
@@ -521,7 +521,7 @@ const Conversations: FC<ConversationsProps> = ({
       if (item.type === 'loading') {
         return (
           <MeasuredRow key={key} {...rowProps}>
-            <LoadingSpinner />
+            <ListLoading />
           </MeasuredRow>
         );
       }
@@ -541,8 +541,12 @@ const Conversations: FC<ConversationsProps> = ({
 
       if (item.type === 'convo') {
         const isGenerating = activeJobIds.has(item.convo.conversationId ?? '');
+        /** Keyed by chat, not by the row index react-virtualized passes: an index key
+         *  keeps a row's local state (an open delete dialog, a rename field) in its slot
+         *  while a different chat moves into it. */
+        const convoKey = item.convo.conversationId ? `convo-${item.convo.conversationId}` : key;
         return (
-          <MeasuredRow key={key} {...rowProps}>
+          <MeasuredRow key={convoKey} {...rowProps} rowKey={convoKey}>
             <Convo
               conversation={item.convo}
               retainView={moveToTop}
@@ -667,7 +671,7 @@ const Conversations: FC<ConversationsProps> = ({
     body = (
       <div className="text-text-primary flex flex-1 items-center justify-center">
         <Spinner className="m-0" />
-        <span className="shimmer ml-2">{localize('com_ui_loading')}</span>
+        <Shimmer className="ml-2">{localize('com_ui_loading')}</Shimmer>
       </div>
     );
   } else if (isListError) {
@@ -712,7 +716,7 @@ const Conversations: FC<ConversationsProps> = ({
   return (
     <div
       ref={chatsRegionRef}
-      className="text-text-primary relative flex flex-1 flex-col pt-3 pb-2 text-sm"
+      className="group/section text-text-primary relative flex flex-1 flex-col pt-3 pb-2 text-sm"
     >
       <div className="px-3">
         <ChatsHeader

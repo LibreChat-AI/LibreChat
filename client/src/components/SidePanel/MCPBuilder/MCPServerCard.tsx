@@ -1,12 +1,17 @@
 import { useState, useRef, useEffect } from 'react';
-import { MCPIcon } from '@librechat/client';
 import { PermissionBits, hasPermissions } from 'librechat-data-provider';
+import { Button, MCPIcon, CustomIcon, TooltipAnchor } from '@librechat/client';
 import type { MCPServerStatusIconProps } from '~/components/MCP/MCPServerStatusIcon';
 import type { MCPServerDefinition } from '~/hooks';
+import {
+  getMCPControlState,
+  getMCPDisplayStatus,
+  getMCPStatusColor,
+  getMCPStatusLabelKey,
+} from '~/components/MCP/mcpServerUtils';
+import { useWorkspace } from '~/components/Workspace/presentation';
 import McpOAuthDialog from '~/components/MCP/McpOAuthDialog';
 import { useMCPServerManager, useLocalize } from '~/hooks';
-import { getStatusDotColor } from './MCPStatusBadge';
-import CustomIcon from '~/components/ui/CustomIcon';
 import MCPServerDialog from './MCPServerDialog';
 import MCPCardActions from './MCPCardActions';
 import { cn } from '~/utils';
@@ -15,6 +20,9 @@ interface MCPServerCardProps {
   server: MCPServerDefinition;
   getServerStatusIconProps: (serverName: string) => MCPServerStatusIconProps;
   canCreateEditMCPs: boolean;
+  /** Opens the server's own page. Given only in the full-page workspace, where it replaces
+   *  the edit dialog. */
+  onOpen?: (serverName: string) => void;
 }
 
 /**
@@ -29,8 +37,10 @@ export default function MCPServerCard({
   server,
   getServerStatusIconProps,
   canCreateEditMCPs,
+  onOpen,
 }: MCPServerCardProps) {
   const localize = useLocalize();
+  const workspace = useWorkspace();
   const triggerRef = useRef<HTMLDivElement>(null);
   const { initializeServer, revokeOAuthForServer, getOAuthUrl } = useMCPServerManager();
   const [dialogOpen, setDialogOpen] = useState(false);
@@ -39,6 +49,7 @@ export default function MCPServerCard({
   const statusIconProps = getServerStatusIconProps(server.serverName);
   const {
     serverStatus,
+    view,
     onConfigClick,
     isInitializing,
     canCancel,
@@ -49,7 +60,8 @@ export default function MCPServerCard({
   const canEditThisServer = hasPermissions(server.effectivePermissions, PermissionBits.EDIT);
   const displayName = server.config?.title || server.serverName;
   const description = server.config?.description;
-  const statusDotColor = getStatusDotColor(serverStatus, isInitializing);
+  const displayStatus = getMCPDisplayStatus(serverStatus, view);
+  const statusDotColor = getMCPStatusColor(displayStatus, isInitializing);
   const canEdit = canCreateEditMCPs && canEditThisServer;
   /** The shared flow URL is cleared when its initialization ends, so it can never be stale. */
   const sharedOAuthUrl = getOAuthUrl(server.serverName);
@@ -68,7 +80,11 @@ export default function MCPServerCard({
     /** If server has custom user vars and is not already connected, show config dialog first
      *  This ensures users can enter credentials before initialization attempts
      */
-    if (hasCustomUserVars && serverStatus?.connectionState !== 'connected') {
+    if (
+      hasCustomUserVars &&
+      serverStatus?.configurationState !== 'configured' &&
+      getMCPControlState(serverStatus, view) !== 'connected'
+    ) {
       onConfigClick({ stopPropagation: () => {}, preventDefault: () => {} } as React.MouseEvent);
       return;
     }
@@ -86,88 +102,131 @@ export default function MCPServerCard({
   const handleEditClick = (e: React.MouseEvent) => {
     e.stopPropagation();
     e.preventDefault();
+    if (onOpen) {
+      onOpen(server.serverName);
+      return;
+    }
     setDialogOpen(true);
   };
+  const tile = workspace && onOpen != null;
 
-  // Determine status text for accessibility
-  const getStatusText = () => {
-    if (isInitializing) return localize('com_nav_mcp_status_initializing');
-    if (!serverStatus) return localize('com_nav_mcp_status_unknown');
-    const { connectionState, requiresOAuth } = serverStatus;
-    if (connectionState === 'connecting') return localize('com_nav_mcp_status_connecting');
-    if (serverStatus.requestScoped) return localize('com_nav_mcp_status_on_demand');
-    if (connectionState === 'connected') return localize('com_nav_mcp_status_connected');
-    if (connectionState === 'error') return localize('com_nav_mcp_status_error');
-    if (connectionState === 'disconnected') {
-      return requiresOAuth
-        ? localize('com_nav_mcp_status_needs_auth')
-        : localize('com_nav_mcp_status_disconnected');
-    }
-    return localize('com_nav_mcp_status_unknown');
-  };
+  const statusLabelKey = getMCPStatusLabelKey(serverStatus, isInitializing, view);
+  /** An unobserved server has no state to name, so its dot and its card stay unlabeled. */
+  const statusText = statusLabelKey
+    ? localize(statusLabelKey, { 0: server.serverName })
+    : undefined;
+
+  const dotClassName = cn(
+    'pointer-events-auto absolute -inset-e-0.5 -bottom-0.5 size-3 rounded-full',
+    'border-surface-primary border-2',
+    statusDotColor,
+    (isInitializing || serverStatus?.connectionState === 'connecting') && 'animate-pulse',
+  );
+  const icon = (
+    <div className="text-text-primary relative shrink-0">
+      {server.config?.iconPath ? (
+        <CustomIcon
+          src={server.config.iconPath}
+          className="size-8 rounded-lg object-cover"
+          alt=""
+        />
+      ) : (
+        <div className="bg-surface-tertiary text-text-secondary flex size-8 items-center justify-center rounded-lg">
+          <MCPIcon className="size-5" aria-hidden="true" />
+        </div>
+      )}
+      {/* The dot's color is the connection state; pointing at it names the state. The
+          card carries the same words for screen readers, so the dot itself stays silent. */}
+      {statusText != null ? (
+        <TooltipAnchor
+          description={statusText}
+          side="top"
+          render={<span className={dotClassName} aria-hidden="true" />}
+        />
+      ) : (
+        <span className={dotClassName} aria-hidden="true" />
+      )}
+    </div>
+  );
+
+  const info = (
+    <div className="min-w-0 flex-1 text-start">
+      <div className="text-text-primary truncate text-sm font-medium">{displayName}</div>
+      {description && <p className="text-text-secondary truncate text-xs">{description}</p>}
+    </div>
+  );
+
+  const actions = (
+    <div className="shrink-0">
+      <MCPCardActions
+        serverName={server.serverName}
+        serverStatus={serverStatus}
+        view={view}
+        isInitializing={isInitializing}
+        canCancel={canCancel}
+        hasCustomUserVars={hasCustomUserVars}
+        canEdit={canEdit && !tile}
+        editButtonRef={triggerRef}
+        onEditClick={handleEditClick}
+        onConfigClick={onConfigClick}
+        onInitialize={handleInitialize}
+        onCancel={onCancel}
+        onRevoke={handleRevoke}
+        pinned={tile}
+      />
+    </div>
+  );
+
+  const status = statusText != null && <span className="sr-only">{statusText}</span>;
+  /** Names the server and its state as one group, so it can be found and announced whole. */
+  const label = statusText != null ? `${displayName} - ${statusText}` : displayName;
 
   return (
     <>
-      <div
-        className={cn(
-          'group flex items-center gap-3 rounded-lg px-3 py-2.5',
-          /** Flat row, not a card: the hover fill is the only affordance a list needs. */
-          'hover:bg-surface-active-alt bg-transparent',
-        )}
-        aria-label={`${displayName} - ${getStatusText()}`}
-      >
-        {/* Server Icon with Status Dot */}
-        <div className="text-text-primary relative shrink-0">
-          {server.config?.iconPath ? (
-            <CustomIcon
-              src={server.config.iconPath}
-              className="size-8 rounded-lg object-cover"
-              alt=""
+      {tile ? (
+        /* A tile in the workspace grid. The open button covers the whole card, so the hover
+           fill is the tile's own shape; the body draws above it without taking the pointer,
+           and the connection actions sit above both as their own targets. */
+        <div
+          role="group"
+          aria-label={label}
+          className="border-border-light relative flex min-h-16 items-center gap-3 rounded-2xl border px-3.5 py-3"
+        >
+          {canEdit && (
+            <Button
+              type="button"
+              variant="card"
+              className="absolute inset-0 h-full w-full"
+              aria-label={localize('com_ui_edit_mcp_server_name', { 0: displayName })}
+              onClick={handleEditClick}
             />
-          ) : (
-            <div className="bg-surface-tertiary text-text-secondary flex size-8 items-center justify-center rounded-lg">
-              <MCPIcon className="size-5" aria-hidden="true" />
-            </div>
           )}
-          {/* Status dot - color indicates connection state */}
-          <div
-            className={cn(
-              'absolute -inset-e-0.5 -bottom-0.5 size-3 rounded-full',
-              'border-surface-primary border-2',
-              statusDotColor,
-              (isInitializing || serverStatus?.connectionState === 'connecting') && 'animate-pulse',
-            )}
-            aria-hidden="true"
-          />
+          <div className="pointer-events-none relative flex min-w-0 flex-1 items-center gap-3">
+            {icon}
+            {info}
+            {status}
+          </div>
+          <div className="relative">{actions}</div>
         </div>
-
-        {/* Server Info */}
-        <div className="min-w-0 flex-1">
-          <div className="text-text-primary truncate text-sm font-medium">{displayName}</div>
-          {description && <p className="text-text-secondary truncate text-xs">{description}</p>}
+      ) : (
+        <div
+          role="group"
+          aria-label={label}
+          className={cn(
+            'group flex items-center gap-3 rounded-lg px-3 py-2.5',
+            /** Flat row, not a card: the hover fill is the only affordance a list needs. */
+            'hover:bg-surface-active-alt bg-transparent',
+          )}
+        >
+          {icon}
+          {info}
+          {status}
+          {actions}
         </div>
-
-        {/* Actions */}
-        <div className="shrink-0">
-          <MCPCardActions
-            serverName={server.serverName}
-            serverStatus={serverStatus}
-            isInitializing={isInitializing}
-            canCancel={canCancel}
-            hasCustomUserVars={hasCustomUserVars}
-            canEdit={canEdit}
-            editButtonRef={triggerRef}
-            onEditClick={handleEditClick}
-            onConfigClick={onConfigClick}
-            onInitialize={handleInitialize}
-            onCancel={onCancel}
-            onRevoke={handleRevoke}
-          />
-        </div>
-      </div>
+      )}
 
       {/* Edit Dialog - separate from card */}
-      {canEdit && (
+      {canEdit && !tile && (
         <MCPServerDialog
           open={dialogOpen}
           onOpenChange={setDialogOpen}

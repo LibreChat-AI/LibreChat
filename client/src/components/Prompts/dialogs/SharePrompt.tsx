@@ -13,7 +13,16 @@ import { useAuthContext, useHasAccess, useLocalize, useResourcePermissions } fro
 import { GenericGrantAccessDialog } from '~/components/Sharing';
 
 const SharePrompt = React.memo(
-  ({ group, disabled }: { group?: TPromptGroup; disabled: boolean }) => {
+  ({
+    group,
+    disabled,
+    compact = false,
+  }: {
+    group?: TPromptGroup;
+    disabled: boolean;
+    /** Draws the trigger as one of a page bar's quiet actions, with its share count. */
+    compact?: boolean;
+  }) => {
     const { user } = useAuthContext();
     const localize = useLocalize();
 
@@ -53,22 +62,24 @@ const SharePrompt = React.memo(
         resourceName={group.name}
         resourceType={ResourceType.PROMPTGROUP}
         disabled={disabled}
+        compact={compact}
       >
-        <TooltipAnchor
-          description={localize('com_ui_share')}
-          side="bottom"
-          render={
-            <Button
-              variant="outline"
-              size="icon"
-              className="border-border-medium"
-              aria-label={localize('com_ui_share')}
-              disabled={disabled}
-            >
-              <Share2Icon className="size-5" aria-hidden="true" />
-            </Button>
-          }
-        />
+        {!compact && (
+          <TooltipAnchor
+            description={localize('com_ui_share')}
+            side="bottom"
+            render={
+              <Button
+                variant="outline"
+                size="icon"
+                aria-label={localize('com_ui_share')}
+                disabled={disabled}
+              >
+                <Share2Icon className="size-5" aria-hidden="true" />
+              </Button>
+            }
+          />
+        )}
       </GenericGrantAccessDialog>
     );
   },

@@ -1,5 +1,6 @@
 const {
   createAgentTriggerService,
+  createDeadLetters,
   createCheckpointDeletionReclaimer,
   createAgentContinuationResolver,
   createAgentEventContinueResolver,
@@ -9,9 +10,14 @@ const {
   createBackgroundToolDeadClaimRecovery,
   BACKGROUND_TOOL_COMPLETION_SOURCE,
   createAgentQueuedTurnLifecycle,
+  completePromotedSteerHandoff,
   AGENT_QUEUED_TURN_SOURCE,
   GenerationJobManager,
+  SUBSCRIPTION_SOURCE,
+  createWatchContinueResolver,
 } = require('@librechat/api');
+const mongoose = require('mongoose');
+const { createWatches, createSubscriptions } = require('@librechat/data-schemas');
 const methods = require('~/models');
 
 const getGenerationAdmissionEvidence = (userId, clientRequestId, streamId, conversationId) =>
@@ -51,6 +57,12 @@ const backgroundToolCompletionAdapter = createBackgroundToolCompletionWakeupReso
   ),
   getWaitMaxIntervalMs: () => service.getCompletionWaitMaxIntervalMs(),
 });
+const watchContinueAdapter = createWatchContinueResolver({
+  watches: createWatches(mongoose),
+  subscriptions: createSubscriptions(mongoose),
+  getMessages: methods.getMessages,
+  getGenerationJob: (conversationId) => GenerationJobManager.getJob(conversationId),
+});
 const eventActorAdapter = createAgentEventContinueResolver({
   methods,
   getGenerationJob: (conversationId) => GenerationJobManager.getJob(conversationId),
@@ -59,6 +71,8 @@ let service;
 const queuedTurnLifecycle = createAgentQueuedTurnLifecycle({
   methods,
   getGenerationJob: (conversationId) => GenerationJobManager.getJob(conversationId),
+  completeSteerHandoff: (handoff) =>
+    completePromotedSteerHandoff(GenerationJobManager.steering, handoff),
   getGenerationAdmissionEvidence,
   enqueue: (...args) => service.enqueue(...args),
   retireDelivery: (...args) => service.retire(...args),
@@ -66,6 +80,7 @@ const queuedTurnLifecycle = createAgentQueuedTurnLifecycle({
 });
 
 service = createAgentTriggerService({
+  sourceDispatchers: require('../Responses').backgroundResponseSourceDispatchers,
   methods,
   reclaimCheckpointDeletions: createCheckpointDeletionReclaimer((userId, tenantId) =>
     GenerationJobManager.getAccountCleanupJobIdsForUser(userId, tenantId),
@@ -81,6 +96,7 @@ service = createAgentTriggerService({
       [BACKGROUND_TOOL_COMPLETION_SOURCE, backgroundToolCompletionAdapter],
       [AGENT_QUEUED_TURN_SOURCE, queuedTurnLifecycle.prepareContinue],
     ]),
+    sources: new Map([[SUBSCRIPTION_SOURCE, watchContinueAdapter]]),
   }),
 });
 
@@ -88,6 +104,8 @@ const initializeAgentTriggerService = async (options) => {
   await service.initialize(options);
   await queuedTurnLifecycle.initialize({
     maxIdleIntervalMs: options?.idlePolling?.queuedTurnMaxIntervalMs,
+    idleCeilingMs: options?.idleCeilingMs,
+    admissionUnconfirmedAfterMinutes: options?.queuedTurnUnconfirmedAfterMinutes,
   });
 };
 
@@ -101,13 +119,16 @@ const purgeAgentTriggerDeliveriesForUser = async (userId) => {
 };
 
 module.exports = {
+  isAgentTriggerServiceReady: service.isReady,
   initializeAgentTriggerService,
   stopAgentTriggerService,
   dispatchAgentTrigger: service.dispatch,
   enqueueAgentTrigger: service.enqueue,
+  joinAgentTriggerBatch: service.join,
   getAgentTriggerDelivery: service.getDelivery,
   getAgentTriggerDeliveryStatus: service.getDeliveryStatus,
   getAgentTriggerDeadLetters: service.getDeadLetters,
+  agentTriggerDeadLetters: createDeadLetters({ methods, requeue: service.requeue }),
   requeueAgentTrigger: service.requeue,
   retireAgentTrigger: service.retire,
   renewAgentTriggerProducerLease: service.renewProducerLease,

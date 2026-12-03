@@ -18,13 +18,23 @@ import {
 import { useAssignConversationToProjectMutation } from '../Projects/mutations';
 import { useRunningConversationsQuery } from '../queries';
 
+/** One server record, asked for by navigation (`getConversationById`) and by the Running rows
+ *  (`getConversationIfFound`, which reads nothing to show as `null`). */
+const mockGetConversation = jest.fn();
+/** Which lookup asked: only the no-404 one may be used for a chat that may not be written. */
+const mockAskedIfFound = jest.fn();
+
 jest.mock('librechat-data-provider', () => {
   const actual = jest.requireActual('librechat-data-provider');
   return {
     ...actual,
     dataService: {
       ...actual.dataService,
-      getConversationById: jest.fn(),
+      getConversationById: (...args: unknown[]) => mockGetConversation(...args),
+      getConversationIfFound: (...args: unknown[]) => {
+        mockAskedIfFound(...args);
+        return mockGetConversation(...args);
+      },
       getSharedLink: jest.fn(),
       assignConversationToProject: jest.fn(),
       archiveAllConversations: jest.fn(),
@@ -34,8 +44,8 @@ jest.mock('librechat-data-provider', () => {
   };
 });
 
-const getConversationById = dataService.getConversationById as jest.MockedFunction<
-  typeof dataService.getConversationById
+const getConversationById = mockGetConversation as jest.MockedFunction<
+  typeof dataService.getConversationIfFound
 >;
 const getSharedLink = dataService.getSharedLink as jest.MockedFunction<
   typeof dataService.getSharedLink
@@ -149,6 +159,20 @@ describe('useRunningConversationsQuery', () => {
 
     await waitFor(() => expect(result.current).toHaveLength(1));
     expect(queryClient.getQueryData([QueryKeys.conversation, 'c1'])).toBe(cached);
+  });
+
+  it('reads an unwritten chat, answered without a 404, as absent and asks again', async () => {
+    getConversationById.mockResolvedValueOnce(null).mockResolvedValue(record());
+
+    const { result } = renderHook(() => useRunningConversationsQuery(['c1']), { wrapper });
+
+    await waitFor(() => expect(getConversationById).toHaveBeenCalledTimes(1));
+    /* Asked through the lookup the server answers 204, never 404, for nothing to show. */
+    expect(mockAskedIfFound).toHaveBeenCalledWith('c1', expect.anything());
+    expect(result.current).toEqual([]);
+    expect(queryClient.getQueryData([QueryKeys.conversation, 'c1'])).toBeUndefined();
+    await waitFor(() => expect(result.current).toHaveLength(1), { timeout: 4000 });
+    expect(getConversationById).toHaveBeenCalledTimes(2);
   });
 
   it('asks again within seconds for a record that is not written yet', async () => {

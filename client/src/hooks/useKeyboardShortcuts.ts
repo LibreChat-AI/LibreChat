@@ -1,13 +1,11 @@
 import { useCallback, useEffect, useMemo } from 'react';
-import { useSetAtom } from 'jotai';
 import copy from 'copy-to-clipboard';
+import { useAtomValue, useSetAtom } from 'jotai';
 import { useToastContext } from '@librechat/client';
-import { useIsSubmitting } from '@librechat/chat/react';
 import { useMatch, useNavigate } from 'react-router-dom';
 import { useRecoilState, useRecoilValue, useSetRecoilState } from 'recoil';
+import { reachRow, useIsSubmitting, finishProgressiveRowMounts } from '@librechat/chat/react';
 import { PermissionTypes, Permissions, isForcedTemporaryRetention } from 'librechat-data-provider';
-import type { ShortcutBinding } from '~/utils/shortcuts';
-import type { ShortcutOverride } from '~/store/misc';
 import {
   bindingDisplayString,
   bindingFromEvent,
@@ -15,14 +13,19 @@ import {
   bindingToString,
   isMacPlatform,
   parseBinding,
-} from '~/utils/shortcuts';
+  getFocusedChatPane,
+} from '@librechat/chat';
+import type { ShortcutBinding } from '@librechat/chat';
+import type { ShortcutOverride } from '~/store/misc';
+import useOpenConversationId from '~/hooks/Conversations/useOpenConversationId';
 import { useArchiveConvoMutation, useGetStartupConfig } from '~/data-provider';
+import { runPlaygroundAction } from '~/components/Chat/Playground/state';
+import { leaveGuardAtom } from '~/components/Workspace/Page/guard';
 import { mainTextareaId, NotificationSeverity } from '~/common';
 import useSidebarToggle from '~/hooks/Nav/useSidebarToggle';
 import { showFilesDialogAtom } from '~/store/filesDialog';
 import useNewChat from '~/hooks/Conversations/useNewChat';
 import { useHasAccess, useLocalize } from '~/hooks';
-import { getFocusedChatPane } from '~/utils/pane';
 import store from '~/store';
 
 const isMac = isMacPlatform;
@@ -412,6 +415,18 @@ function clickElement(selector: string): boolean {
   return false;
 }
 
+/**
+ * The last turn matching `selector`, with its toolbar in the document. A long thread leaves the
+ * toolbar out of a row until the row has been near the viewport, and a shortcut reaches the
+ * thread's last turns from wherever the reader is.
+ */
+function lastTurn(selector: string): Element | null {
+  const turns = document.querySelectorAll(selector);
+  const turn = turns.length > 0 ? turns[turns.length - 1] : null;
+  reachRow(turn?.closest('.message-render'));
+  return turn;
+}
+
 function clickLastElement(selector: string): boolean {
   const elements = document.querySelectorAll<HTMLElement>(selector);
   return clickTarget(elements[elements.length - 1]);
@@ -517,16 +532,25 @@ export function useShortcutActions(): ShortcutAction[] {
   const isRetentionEnforced = isForcedTemporaryRetention(startupConfig?.interface?.retentionMode);
 
   const archiveMutation = useArchiveConvoMutation();
+  const run = useSetAtom(runPlaygroundAction);
+  /** The archive outlives the key press: the chat it replaces is the one open when it lands. */
+  const getOpenConversationId = useOpenConversationId();
 
   const handleShowShortcuts = useCallback(() => {
     setShowShortcutsDialog((prev) => !prev);
     return true;
   }, [setShowShortcutsDialog]);
 
+  const leaveGuard = useAtomValue(leaveGuardAtom);
   const handleNewChat = useCallback(() => {
+    /* An editor with unsaved edits asks first; a new chat would drop them. */
+    if (leaveGuard) {
+      leaveGuard(startNewChat);
+      return true;
+    }
     startNewChat();
     return true;
-  }, [startNewChat]);
+  }, [leaveGuard, startNewChat]);
 
   const handleFocusChatInput = useCallback(() => {
     const textarea = document.getElementById(mainTextareaId) as HTMLTextAreaElement | null;
@@ -592,20 +616,26 @@ export function useShortcutActions(): ShortcutAction[] {
   }, [sidebarExpanded, setSidebarOpen]);
 
   const handleCopyLastResponse = useCallback(() => {
+    lastTurn('.agent-turn');
     return clickLastElement('[data-testid="copy-response-button"]');
   }, []);
 
   const handleCopyLastCode = useCallback(() => {
-    const blocks = document.querySelectorAll('.agent-turn pre code');
-    if (blocks.length === 0) {
-      return false;
-    }
-    const last = blocks[blocks.length - 1];
-    const text = last.textContent ?? '';
-    if (!text.trim()) {
-      return false;
-    }
-    return copy(text.trim(), { format: 'text/plain' });
+    const copyLast = () => {
+      const blocks = document.querySelectorAll('.agent-turn pre code');
+      const text = blocks[blocks.length - 1]?.textContent?.trim() ?? '';
+      return text !== '' && copy(text, { format: 'text/plain' });
+    };
+    /**
+     * A long thread mounts in steps, and the last block has to be looked for among all of its
+     * rows. One that opened at its start (auto-scroll off) still has its latest rows to come,
+     * so they come in first. One that opened at its end has them already: a block among the
+     * rows in is the last one, and only with none there is the rest of the thread brought in.
+     * Either way it happens within this key press, so the shortcut claims the press only for a
+     * real copy and makes it while the browser still allows one.
+     */
+    finishProgressiveRowMounts('later');
+    return copyLast() || (finishProgressiveRowMounts() && copyLast());
   }, []);
 
   const handleStopGenerating = useCallback(() => {
@@ -656,11 +686,10 @@ export function useShortcutActions(): ShortcutAction[] {
   }, []);
 
   const handleEditLastMessage = useCallback(() => {
-    const userTurns = document.querySelectorAll('.user-turn');
-    if (userTurns.length === 0) {
+    const last = lastTurn('.user-turn');
+    if (!last) {
       return false;
     }
-    const last = userTurns[userTurns.length - 1];
     const editBtn = last.querySelector<HTMLButtonElement>('button[id^="edit-"]');
     if (!editBtn) {
       return false;
@@ -768,28 +797,37 @@ export function useShortcutActions(): ShortcutAction[] {
     if (archiveMutation.isLoading) {
       return false;
     }
-    archiveMutation.mutate(
-      { conversationId: convoId, isArchived: true },
-      {
-        onSuccess: () => {
-          newConversation();
-          navigate('/c/new', { replace: true });
-        },
-        onError: () => {
-          showToast({
-            message: localize('com_ui_archive_error'),
-            severity: NotificationSeverity.ERROR,
-            showIcon: true,
-          });
-        },
-      },
+    run(
+      () =>
+        archiveMutation.mutate(
+          { conversationId: convoId, isArchived: true },
+          {
+            onSuccess: () => {
+              if (getOpenConversationId() !== convoId) {
+                return;
+              }
+              newConversation();
+              navigate('/c/new', { replace: true });
+            },
+            onError: () => {
+              showToast({
+                message: localize('com_ui_archive_error'),
+                severity: NotificationSeverity.ERROR,
+                showIcon: true,
+              });
+            },
+          },
+        ),
+      convoId,
     );
     return true;
   }, [
+    run,
     localize,
     showToast,
     routeConvoId,
     archiveMutation,
+    getOpenConversationId,
     newConversation,
     navigate,
     conversation?.conversationId,
@@ -807,8 +845,10 @@ export function useShortcutActions(): ShortcutAction[] {
     return true;
   }, [conversation?.conversationId, conversation?.title, routeConvoId, setDeleteTarget]);
 
+  /** The composer of the pane holding focus, as stop and upload resolve theirs. */
   const handleSubmitMessage = useCallback(() => {
-    const btn = document.querySelector<HTMLButtonElement>('[data-testid="send-button"]');
+    const scope: ParentNode = getFocusedChatPane() ?? document;
+    const btn = scope.querySelector<HTMLButtonElement>('[data-testid="send-button"]');
     return clickTarget(btn);
   }, []);
 

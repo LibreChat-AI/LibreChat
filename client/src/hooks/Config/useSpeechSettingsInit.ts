@@ -2,6 +2,7 @@ import { useEffect, useRef } from 'react';
 import { useRecoilState, useSetRecoilState } from 'recoil';
 import { useGetCustomConfigSpeechQuery } from 'librechat-data-provider/react-query';
 import { STTEndpoints, TTSEndpoints } from '~/common';
+import { setTTSCacheLimit } from '~/utils/ttscache';
 import { logger } from '~/utils';
 import store from '~/store';
 
@@ -18,7 +19,6 @@ export default function useSpeechSettingsInit(isAuthenticated: boolean) {
   const setSpeechSettingsInitialized = useSetRecoilState(store.speechSettingsInitialized);
 
   const setters = useRef({
-    conversationMode: useSetRecoilState(store.conversationMode),
     advancedMode: useSetRecoilState(store.advancedMode),
     speechToText: useSetRecoilState(store.speechToText),
     textToSpeech: useSetRecoilState(store.textToSpeech),
@@ -35,6 +35,10 @@ export default function useSpeechSettingsInit(isAuthenticated: boolean) {
     automaticPlayback: useSetRecoilState(store.automaticPlayback),
     playbackRate: useSetRecoilState(store.playbackRate),
   }).current;
+
+  useEffect(() => {
+    setTTSCacheLimit(isAuthenticated && data ? data.cacheMaxEntries : 0);
+  }, [isAuthenticated, data]);
 
   useEffect(() => {
     if (!isAuthenticated) {

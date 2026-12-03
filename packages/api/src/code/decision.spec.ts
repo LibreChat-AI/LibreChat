@@ -51,6 +51,30 @@ describe('resolveConversationCodeEnvironmentDecision', () => {
     });
   });
 
+  it('uses trusted defaults only if there is no conversation or request decision', () => {
+    const defaultSelections = [{ ...selection, additionalWorkspaceIds: ['repo-b'] }];
+    expect(
+      resolveConversationCodeEnvironmentDecision({ conversationId: 'new', defaultSelections }),
+    ).toEqual({
+      mode: 'attached',
+      codeWorkspaces: defaultSelections,
+    });
+    expect(
+      resolveConversationCodeEnvironmentDecision({
+        conversationId: 'existing',
+        defaultSelections,
+        conversation: { conversationId: 'existing', codeEnvironmentMode: 'without_attached' },
+      }),
+    ).toEqual({ mode: 'without_attached' });
+    expect(
+      resolveConversationCodeEnvironmentDecision({
+        conversationId: 'new',
+        defaultSelections,
+        requestedSelections: [selection],
+      }),
+    ).toEqual({ mode: 'attached', codeWorkspaces: [selection] });
+  });
+
   it('infers legacy persisted decisions', () => {
     expect(
       resolveConversationCodeEnvironmentDecision({

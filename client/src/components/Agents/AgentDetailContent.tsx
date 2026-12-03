@@ -439,7 +439,7 @@ const AgentDetailContent: React.FC<AgentDetailContentProps> = ({
                     }
                   }}
                 >
-                  <MessageSquarePlus className="size-4" aria-hidden="true" />
+                  <MessageSquarePlus className="size-theme-icon" aria-hidden="true" />
                   {localize('com_agents_start_chat')}
                 </Button>
               </motion.div>

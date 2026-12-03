@@ -23,6 +23,11 @@ describe('sanitizeMcpIconPath', () => {
     }
   });
 
+  it('clears an oversized icon with embedded whitespace before the final character', () => {
+    const input = 'x' + ' '.repeat(MAX_MCP_ICON_PATH_LENGTH) + 'x';
+    expect(sanitizeMcpIconPath(input)).toBe('');
+  });
+
   it('strips scripts and event handlers from a percent-encoded SVG data URI', () => {
     const raw = '<svg onload="alert(1)"><script>alert(2)</script><path d="M0 0h1v1H0z"/></svg>';
     const input = `data:image/svg+xml,${encodeURIComponent(raw)}`;

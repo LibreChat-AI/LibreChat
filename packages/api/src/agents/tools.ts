@@ -10,6 +10,7 @@ import {
 import {
   Tools,
   Constants,
+  AgentCapabilities,
   CODE_ENVIRONMENT_READ_FILE_DEFAULT_LINES,
   CODE_ENVIRONMENT_READ_FILE_HARD_MAX_LINES,
   normalizeActionToolName,
@@ -23,19 +24,40 @@ import type {
   GraphEdge,
 } from 'librechat-data-provider';
 import type { LCTool, LCToolRegistry } from '@librechat/agents';
+import type { McpIdentityAgent } from './mcpIdentity';
 import type { ReachableAgent } from './traversal';
 import {
   buildAttachedWorkspaceBashSchema,
   buildAttachedWorkspaceBashDescription,
 } from '~/code/command';
+import { TOOL_SELECTION_WILDCARD, resolveToolOption } from './selection';
 import { toolkitExpansion } from '~/tools/toolkits/mapping';
 import { normalizeAgentToolKeys } from '~/mcp/utils';
 import { collectReachableAgents } from './traversal';
+import { buildMcpIdentityMaps } from './mcpIdentity';
+import { isDeferrableToolName } from './deferral';
 
 export const CREATE_FILE_TOOL_NAME = 'create_file';
 export const EDIT_FILE_TOOL_NAME = 'edit_file';
 export const SEARCH_WORKSPACE_TOOL_NAME = 'search_workspace';
 export const LIST_WORKSPACE_FILES_TOOL_NAME = 'list_workspace_files';
+export function workspaceFileOperation(name: string): CodeWorkspaceOperation | undefined {
+  switch (name) {
+    case AgentConstants.READ_FILE:
+      return 'read_file';
+    case CREATE_FILE_TOOL_NAME:
+      return 'write_file';
+    case EDIT_FILE_TOOL_NAME:
+      return 'edit_file';
+    case SEARCH_WORKSPACE_TOOL_NAME:
+      return 'search_text';
+    case LIST_WORKSPACE_FILES_TOOL_NAME:
+      return 'list_files';
+    default:
+      return undefined;
+  }
+}
+
 export const HOST_FILE_AUTHORING_ARTIFACT_KEY = '__librechat_file_authoring';
 export const FILE_AUTHORING_TOOL_NAMES: ReadonlySet<string> = new Set([
   CREATE_FILE_TOOL_NAME,
@@ -69,6 +91,11 @@ export function isCodeSessionToolName(
     name === LIST_WORKSPACE_FILES_TOOL_NAME ||
     hostFileAuthoringToolNames?.has(name) === true
   );
+}
+
+/** Host-only tool batches do not need live workspace capability discovery. */
+export function requiresCodeWorkspaceCapabilities(toolNames: readonly string[]): boolean {
+  return toolNames.some((name) => isCodeFileToolName(name) || isCodeSessionToolName(name));
 }
 
 /** Tools that consume shared code, search, or image resources need current file records. */
@@ -148,6 +175,13 @@ export function isSkillToolAvailable(config: SkillToolAvailabilityConfig): boole
   return config.modelInvocableSkillsAvailable === true || config.skillAuthoringAvailable === true;
 }
 
+/** Configured entries that expand into other definitions and are never bound themselves. */
+const CAPABILITY_MARKERS: ReadonlySet<string> = new Set([
+  AgentCapabilities.execute_code,
+  AgentCapabilities.memory,
+  AgentCapabilities.skills,
+]);
+
 /** Derives the model-facing names an unresolved lazy agent can expose without loading it. */
 export function buildHistoricalToolNames(config: BuildHistoricalToolNamesConfig): Set<string> {
   const configuredToolNames = [
@@ -176,17 +210,28 @@ export function buildHistoricalToolNames(config: BuildHistoricalToolNamesConfig)
     }
   }
 
+  /** Capability marker → the names its registration adds, mirroring `initializeAgent`. */
+  const capabilityToolNames = new Map<string, string[]>();
+  const register = (capability: string, names: readonly string[]): void => {
+    const recorded = capabilityToolNames.get(capability) ?? [];
+    for (const name of names) {
+      toolNames.add(name);
+      recorded.push(name);
+    }
+    capabilityToolNames.set(capability, recorded);
+  };
   if (config.codeExecutionAvailable === true) {
-    toolNames.add('bash_tool');
-    toolNames.add('read_file');
-    toolNames.add(CREATE_FILE_TOOL_NAME);
-    toolNames.add(EDIT_FILE_TOOL_NAME);
-    toolNames.add(SEARCH_WORKSPACE_TOOL_NAME);
-    toolNames.add(LIST_WORKSPACE_FILES_TOOL_NAME);
+    register(AgentCapabilities.execute_code, [
+      'bash_tool',
+      'read_file',
+      CREATE_FILE_TOOL_NAME,
+      EDIT_FILE_TOOL_NAME,
+      SEARCH_WORKSPACE_TOOL_NAME,
+      LIST_WORKSPACE_FILES_TOOL_NAME,
+    ]);
   }
   if (config.memoryAvailable === true) {
-    toolNames.add('set_memory');
-    toolNames.add('delete_memory');
+    register(AgentCapabilities.memory, ['set_memory', 'delete_memory']);
   }
   if (
     isSkillToolAvailable({
@@ -194,19 +239,26 @@ export function buildHistoricalToolNames(config: BuildHistoricalToolNamesConfig)
       skillAuthoringAvailable: config.skillAuthoringAvailable,
     })
   ) {
-    toolNames.add(SkillToolDefinition.name);
+    register(AgentCapabilities.skills, [SkillToolDefinition.name]);
   }
   if ((config.skillFileAccessAvailable ?? config.skillsAvailable) === true) {
-    toolNames.add('read_file');
+    register(AgentCapabilities.skills, ['read_file']);
   }
   if (config.skillAuthoringAvailable === true) {
-    toolNames.add('read_file');
-    toolNames.add(CREATE_FILE_TOOL_NAME);
-    toolNames.add(EDIT_FILE_TOOL_NAME);
+    register(AgentCapabilities.skills, ['read_file', CREATE_FILE_TOOL_NAME, EDIT_FILE_TOOL_NAME]);
   }
 
   const options = normalizedOptions;
-  const hasDeferredTool = [...toolNames].some((name) => options[name]?.defer_loading === true);
+  const wildcard = config.toolOptions?.[TOOL_SELECTION_WILDCARD];
+  const deferralPolicy: AgentToolOptions = wildcard
+    ? { [TOOL_SELECTION_WILDCARD]: wildcard, ...options }
+    : options;
+  const hasDeferredTool = [...toolNames].some(
+    (name) =>
+      !CAPABILITY_MARKERS.has(name) &&
+      isDeferrableToolName(name) &&
+      resolveToolOption(name, 'defer_loading', deferralPolicy, capabilityToolNames)?.value === true,
+  );
   if (config.deferredToolsAvailable === true && hasDeferredTool) {
     toolNames.add('tool_search');
   }
@@ -261,6 +313,8 @@ export interface RunToolSetConfig extends BuildToolSetConfig, ReachableAgent<Run
   readonly edges?: readonly GraphEdge[];
   readonly accessibleMcpServerNames?: readonly string[];
   readonly historicalMcpServerNames?: readonly string[];
+  readonly toolRegistry?: McpIdentityAgent['toolRegistry'];
+  readonly mcpAvailableTools?: McpIdentityAgent['mcpAvailableTools'];
 }
 
 interface HistoricalToolCallIdentity {
@@ -367,13 +421,19 @@ export function buildRunToolSet(
 
   if (wildcardServerNames.size > 0) {
     /** A wildcard authorizes every callable under one exact normalized server identity.
-     * Resolve the longest known boundary so delimiter-bearing tool names remain valid
-     * while a distinct longer server identity cannot masquerade as a selected suffix. */
+     * Prefer persisted or server-owned MCP metadata, then resolve the longest known
+     * boundary so delimiter-bearing tool names remain valid while a distinct longer
+     * server identity cannot masquerade as a selected suffix. */
+    const { serverByToolName, knownNames } = buildMcpIdentityMaps(agents);
+    for (const name of knownNames) {
+      knownServerNames.add(name);
+    }
     const boundaryNames = [...knownServerNames];
     for (const call of collectHistoricalToolCalls(historicalMessages)) {
       const { name, mcpServerName } = call;
-      if (mcpServerName != null) {
-        if (wildcardServerNames.has(normalizeServerName(mcpServerName))) {
+      const resolvedServerName = mcpServerName ?? serverByToolName.get(name);
+      if (resolvedServerName != null) {
+        if (wildcardServerNames.has(normalizeServerName(resolvedServerName))) {
           toolSet.add(name);
         }
         continue;
@@ -448,6 +508,8 @@ export interface RegisterCodeExecutionToolsParams {
   workspaceLinkedWorktrees?: boolean;
   /** The worker advertises its native SRT sandbox; describe the read-only filesystem to the model. */
   workspaceNativeSandbox?: boolean;
+  /** Background commands are sent detached; tell the model they overlap later commands. */
+  workspaceDetachedCommands?: boolean;
   /**
    * When `true`, the registered `bash_tool` description includes the
    * LLM-facing `{{tool<idx>turn<turn>}}` reference syntax guide so the
@@ -1142,6 +1204,7 @@ function createBashToolDef(
   workspaceLinkedWorktrees = false,
   workspaceCommandTimeoutDefaultMs?: number,
   workspaceNativeSandbox = false,
+  workspaceDetachedCommands = false,
 ): LCTool {
   /* Passed as a variable (not an inline literal) so the extra
    * `statefulSessions` key stays assignable against pinned SDK versions
@@ -1155,6 +1218,7 @@ function createBashToolDef(
           enableToolOutputReferences,
           workspaceEnvironment,
           workspaceNativeSandbox,
+          workspaceDetachedCommands,
         )
       : buildBashExecutionToolDescription(descriptionOpts),
     parameters: (workspaceTools
@@ -1181,6 +1245,7 @@ function buildBashToolDef(opts: {
   /** The worker runs `.worktrees/<name>` in its own lane; advertise `cwd` routing to the model. */
   workspaceLinkedWorktrees?: boolean;
   workspaceNativeSandbox?: boolean;
+  workspaceDetachedCommands?: boolean;
 }): LCTool {
   /* Stateful defs are built on demand: the stateless pair covers the
    * default path, and per-run construction is negligible next to init. */
@@ -1194,6 +1259,7 @@ function buildBashToolDef(opts: {
       opts.workspaceLinkedWorktrees === true,
       opts.workspaceCommandTimeoutDefaultMs,
       opts.workspaceNativeSandbox === true,
+      opts.workspaceDetachedCommands === true,
     );
   }
   return opts.enableToolOutputReferences
@@ -1231,6 +1297,7 @@ export function registerCodeExecutionTools(
     workspaceEnvironment,
     workspaceLinkedWorktrees,
     workspaceNativeSandbox,
+    workspaceDetachedCommands,
     enableToolOutputReferences = false,
     statefulSessions = false,
   } = params;
@@ -1263,6 +1330,7 @@ export function registerCodeExecutionTools(
         workspaceEnvironment,
         workspaceLinkedWorktrees,
         workspaceNativeSandbox,
+        workspaceDetachedCommands,
       }),
     );
   }

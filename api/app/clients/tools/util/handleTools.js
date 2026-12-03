@@ -4,6 +4,8 @@ const {
   checkAccess,
   createGitHubCompareTool,
   getProxyDispatcher,
+  deduplicateToolsByName,
+  filterSelectedToolkitTools,
   toolkitParent,
   toolRolePermissions,
   checkToolRolePermission,
@@ -27,11 +29,13 @@ const {
   ASK_USER_QUESTION_TOOL_NAME,
   resolveWebSearchSSRFAgents,
   buildWebSearchDynamicContext,
+  getPromptTime,
   codeExecutionAuthHeaders,
   getCodeFileLocation,
   withRequestCodeInputs,
   resolveAgentCodeExecution,
   resolveMCPClientCapabilityProfile,
+  setMissingCodeFilesContext,
 } = require('@librechat/api');
 const {
   AuthType,
@@ -179,14 +183,17 @@ const loadTools = async ({
       if (toolContext) {
         dynamicToolContextMap.image_edit_oai = toolContext;
       }
-      return createOpenAIImageTools({
-        ...authValues,
-        isAgent: !!agent,
-        req: options.req,
-        imageOutputType,
-        fileStrategy,
-        imageFiles,
-      });
+      return filterSelectedToolkitTools(
+        await createOpenAIImageTools({
+          ...authValues,
+          isAgent: !!agent,
+          req: options.req,
+          imageOutputType,
+          fileStrategy,
+          imageFiles,
+        }),
+        tools,
+      );
     },
     gemini_image_gen: async (_toolContextMap, dynamicToolContextMap) => {
       const authFields = getAuthFields('gemini_image_gen');
@@ -230,7 +237,14 @@ const loadTools = async ({
     uploadImageBuffer: options.uploadImageBuffer,
   };
 
+  const timeoutOptions = { timeouts: options.req?.config?.timeouts };
+
   const toolOptions = {
+    google: timeoutOptions,
+    wolfram: timeoutOptions,
+    open_weather: timeoutOptions,
+    traversaal_search: timeoutOptions,
+    tavily_search_results_json: timeoutOptions,
     flux: imageGenOptions,
     'stable-diffusion': imageGenOptions,
     gemini_image_gen: imageGenOptions,
@@ -327,7 +341,7 @@ const loadTools = async ({
               conversationId: options.req?.body?.conversationId,
             }),
           ).context;
-        const { files, toolContext } = await primeCodeFiles({
+        const { files, toolContext, missingFilesContext } = await primeCodeFiles({
           ...options,
           signal,
           agentId: agent?.id,
@@ -340,6 +354,7 @@ const loadTools = async ({
         if (toolContext) {
           dynamicToolContextMap[tool] = toolContext;
         }
+        setMissingCodeFilesContext(dynamicToolContextMap, missingFilesContext);
         if (files?.length) {
           primedCodeFiles = files;
         }
@@ -407,7 +422,9 @@ const loadTools = async ({
       );
       requestedTools[tool] = async () => {
         toolContextMap[tool] = buildWebSearchContext();
-        dynamicToolContextMap[tool] = buildWebSearchDynamicContext(options.req?.turnStartedAt);
+        dynamicToolContextMap[tool] = buildWebSearchDynamicContext(
+          getPromptTime(options.req?.config, options.req),
+        );
         return createSearchTool({
           ...result.authResult,
           httpAgent,
@@ -571,7 +588,9 @@ const loadTools = async ({
     }
   }
 
-  const loadedTools = (await Promise.all(toolPromises)).flatMap((plugin) => plugin || []);
+  const loadedTools = deduplicateToolsByName(
+    (await Promise.all(toolPromises)).flatMap((plugin) => plugin || []),
+  );
   const safeUser = createSafeUser(options.req?.user);
   const admittedAppConfig = options.req?.config;
   const admittedMCPAppsPolicy = resolveMCPAppsPolicy(
@@ -637,6 +656,7 @@ const loadTools = async ({
         oboIdentityContext,
         streamId: options.req?._resumableStreamId || null,
         jobCreatedAt: options.jobCreatedAt,
+        unattended: options.unattended,
         model: agent?.model ?? model,
         provider: agent?.provider ?? endpoint,
       },

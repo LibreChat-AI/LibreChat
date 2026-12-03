@@ -28,6 +28,7 @@ export enum FileContext {
   agents = 'agents',
   assistants = 'assistants',
   execute_code = 'execute_code',
+  execute_code_snapshot = 'execute_code_snapshot',
   image_generation = 'image_generation',
   assistants_output = 'assistants_output',
   message_attachment = 'message_attachment',
@@ -60,6 +61,9 @@ export type EndpointFileConfig = {
 export type FileConfig = {
   /** Enable after all replicas and rollback targets support retained file destinations. */
   retainedFileCleanup?: boolean;
+  deletionRetryLimit?: number;
+  vectorOwnershipTrackingStart?: string;
+  vectorDeletionConcurrency?: number;
   endpoints: {
     [key: string]: EndpointFileConfig;
   };
@@ -105,6 +109,9 @@ export type FileConfig = {
 export type FileConfigInput = {
   /** Fail closed on embedded-file deletion until marker-aware readers are deployed. */
   retainedFileCleanup?: boolean;
+  deletionRetryLimit?: number;
+  vectorOwnershipTrackingStart?: string;
+  vectorDeletionConcurrency?: number;
   endpoints?: {
     [key: string]: EndpointFileConfig;
   };
@@ -155,6 +162,14 @@ export type RunFileProvenance = {
   inputFileIds: string[];
 };
 
+/** Shared wire bound, not a deployment setting. */
+export const MAX_FILE_TEXT_PREVIEW_LENGTH = 240;
+/** Identifies the bytes of one generated attachment when its file ID is reused. */
+export type CodeOutputProvenance = {
+  messageId: string;
+  sha256: string;
+};
+
 export type TFile = {
   _id?: string;
   __v?: number;
@@ -168,7 +183,12 @@ export type TFile = {
   temp_file_id?: string;
   bytes: number;
   embedded: boolean;
+  /** Every vector namespace has been tracked since this record was inserted. */
+  embeddingOwnersComplete?: boolean;
+  /** Insert-time proof, trusted only after the deployment rollout cutoff. */
+  embeddingOwnersTrackedAt?: string | Date;
   filename: string;
+  originalName?: string;
   filepath: string;
   object: 'file';
   type: string;
@@ -182,6 +202,8 @@ export type TFile = {
   expiredAt?: string | Date | null;
   preview?: string;
   text?: string;
+  /** Bounded display-only snippet, never editable source text. */
+  textPreview?: string;
   /**
    * Format of the `text` field. `'html'` means the backend produced
    * a sanitized full-document HTML preview the client may inject as
@@ -207,6 +229,7 @@ export type TFile = {
   previewError?: string;
   metadata?: {
     runFile?: RunFileProvenance;
+    codeOutput?: CodeOutputProvenance;
     fileIdentifier?: string;
     /**
      * Structured form of `fileIdentifier`. Persisted alongside the
@@ -215,6 +238,8 @@ export type TFile = {
      */
     codeEnvRef?: CodeEnvRef;
     codeEnvRefs?: CodeEnvRefMap;
+    /** Non-owning provenance. Never reused or deleted as a stored copy. */
+    codeEnvSource?: CodeEnvRef;
     /** Dispatch-order stamp for the current source artifact generation. */
     sourceDispatchedAt?: number;
     /** Vector namespaces this file has been embedded into. */
@@ -369,6 +394,52 @@ export type TFilesUsageResponse = {
   held: number;
 };
 
+export type FileCatalogView = 'all' | 'images' | 'documents';
+export type FileCatalogFilter = { search: string; view: FileCatalogView };
+export type FileListSortBy = 'updatedAt' | 'filename' | 'bytes';
+export type FileListSortOrder = 'asc' | 'desc';
+export type TrashSortBy = 'trashedAt';
+export type FileListFilter = {
+  search?: string;
+  source?: string;
+  context?: string;
+  sortBy?: FileListSortBy;
+  sortOrder?: FileListSortOrder;
+};
+export type FileListQueryParams = FileListFilter & {
+  cursor?: string;
+  limit?: number;
+};
+export type FileListFacets = {
+  sources: Array<string | null>;
+  contexts: Array<string | null>;
+};
+export type FilePageOptions = { limit?: number; before?: { time: number; id: string } };
+export type FilePage<T> = { files: T[]; nextCursor: string | null };
+export type FileListPage = FilePage<TFile> & {
+  total?: number;
+  facets?: FileListFacets;
+};
+export type TrashListQueryParams = {
+  cursor?: string;
+  limit?: number;
+  search?: string;
+  sortOrder?: FileListSortOrder;
+  /** Opts into opaque base64url cursor emission on GET /api/files/trash. */
+  paged?: boolean;
+};
+export type TrashPage = FilePage<TrashedFile> & {
+  total?: number;
+};
+
+export type TrashedFile = Pick<
+  TFile,
+  'file_id' | 'filename' | 'originalName' | 'bytes' | 'type' | 'context'
+> & {
+  trashedAt: string;
+  purgeAfter: string;
+};
+
 export type DeleteFilesResponse = {
   message: string;
   result?: Record<string, unknown>;
@@ -401,3 +472,5 @@ export type DeleteMutationOptions = {
    * and a storage failure that keeps failing would otherwise announce itself on every retry. */
   silent?: boolean;
 };
+
+export type FileTrashResult = { changed: string[]; failed: string[] };

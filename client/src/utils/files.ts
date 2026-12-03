@@ -1,18 +1,11 @@
-import {
-  TextPaths,
-  FilePaths,
-  CodePaths,
-  AudioPaths,
-  VideoPaths,
-  SheetPaths,
-} from '@librechat/client';
+import { isInlineablePastedText } from '@librechat/chat';
 import {
   Tools,
+  LocalStorageKeys,
   megabyte,
   Providers,
   QueryKeys,
   inferMimeType,
-  excelMimeTypes,
   EToolResources,
   EModelEndpoint,
   retrievalMimeTypes,
@@ -34,120 +27,17 @@ import type {
 import type { QueryClient } from '@tanstack/react-query';
 import type { ExtendedFile } from '~/common';
 
-export const partialTypes = ['text/x-'];
-
-/** Text-routed images use the file action so their extracted preview is reachable. */
-export function usesImagePreview(file: Partial<Pick<TFile, 'type' | 'llmDeliveryPath'>>): boolean {
-  return file.type?.startsWith('image/') === true && file.llmDeliveryPath !== 'text';
-}
-
-export { hydrateFileDeliveryMetadata } from '@librechat/chat';
+export { hydrateFileDeliveryMetadata, usesImagePreview } from '@librechat/chat';
 export type { FileDeliveryMetadataMap } from '@librechat/chat';
 
 export function hasIncompleteFiles(files: Map<string, ExtendedFile>): boolean {
   for (const file of files.values()) {
-    if (file.progress < 1) {
+    if (file.progress < 1 && !isInlineablePastedText(file)) {
       return true;
     }
   }
   return false;
 }
-
-const textDocument = {
-  paths: TextPaths,
-  fillClassName: 'fill-file-document',
-  title: 'Document',
-};
-
-const spreadsheet = {
-  paths: SheetPaths,
-  fillClassName: 'fill-file-sheet',
-  title: 'Spreadsheet',
-};
-
-const codeFile = {
-  paths: CodePaths,
-  fillClassName: 'fill-file-code',
-  // TODO: make this dynamic to the language
-  title: 'Code',
-};
-
-const artifact = {
-  paths: CodePaths,
-  fillClassName: 'fill-file-artifact',
-  title: 'Code',
-};
-
-const audioFile = {
-  paths: AudioPaths,
-  fillClassName: 'fill-file-audio',
-  title: 'Audio',
-};
-
-const videoFile = {
-  paths: VideoPaths,
-  fillClassName: 'fill-file-video',
-  title: 'Video',
-};
-
-export const fileTypes = {
-  /* Category matches */
-  file: {
-    paths: FilePaths,
-    fillClassName: 'fill-file-generic',
-    title: 'File',
-  },
-  text: textDocument,
-  txt: textDocument,
-  audio: audioFile,
-  video: videoFile,
-  // application:,
-
-  /* Partial matches */
-  csv: spreadsheet,
-  'application/pdf': textDocument,
-  pdf: textDocument,
-  'text/x-': codeFile,
-  artifact: artifact,
-
-  /* Exact matches */
-  // 'application/json':,
-  // 'text/html':,
-  // 'text/css':,
-  // image,
-};
-
-export const getFileType = (
-  type = '',
-): {
-  paths: React.FC;
-  fillClassName: string;
-  title: string;
-} => {
-  // Direct match check
-  if (fileTypes[type]) {
-    return fileTypes[type];
-  }
-
-  if (excelMimeTypes.test(type)) {
-    return spreadsheet;
-  }
-
-  // Partial match check
-  const partialMatch = partialTypes.find((partial) => type.includes(partial));
-  if (partialMatch && fileTypes[partialMatch]) {
-    return fileTypes[partialMatch];
-  }
-
-  // Category check
-  const category = type.split('/')[0] || 'text';
-  if (fileTypes[category]) {
-    return fileTypes[category];
-  }
-
-  // Default file type
-  return fileTypes.file;
-};
 
 /**
  * Format a date string to a human readable format
@@ -205,7 +95,10 @@ export const isRecentFilesQueryKey = (queryKey: readonly unknown[]): boolean =>
  */
 export const invalidateRecentFiles = (queryClient: QueryClient): void => {
   queryClient.invalidateQueries({
-    predicate: (query) => isRecentFilesQueryKey(query.queryKey),
+    predicate: (query) =>
+      isRecentFilesQueryKey(query.queryKey) ||
+      query.queryKey[0] === QueryKeys.fileCatalog ||
+      query.queryKey[0] === QueryKeys.filesPage,
   });
 };
 
@@ -283,6 +176,29 @@ const getFileSignature = (
 const getFileSizeLimit = ({ fileSizeLimit }: EndpointFileConfig): number | null =>
   fileSizeLimit != null && fileSizeLimit > 0 ? fileSizeLimit : null;
 
+/** The allowlist a file's MIME type is checked against: the endpoint's list, or the text/OCR/STT
+ * routes when the upload targets the context tool resource. Falls back to `defaultFileConfig` when
+ * the server config has not loaded yet, matching `getEndpointFileConfig`. */
+const getMimeTypesToCheck = ({
+  supportedMimeTypes,
+  fileConfig,
+  toolResource,
+}: {
+  supportedMimeTypes?: RegexLike[];
+  fileConfig: FileConfig | null;
+  toolResource?: string;
+}): RegexLike[] | undefined => {
+  if (toolResource === EToolResources.context) {
+    const config = fileConfig ?? defaultFileConfig;
+    return [
+      ...(config.text?.supportedMimeTypes || []),
+      ...(config.ocr?.supportedMimeTypes || []),
+      ...(config.stt?.supportedMimeTypes || []),
+    ];
+  }
+  return supportedMimeTypes;
+};
+
 export const validateFileSizes = ({
   files,
   fileList,
@@ -330,7 +246,7 @@ export const validateFileLimit = ({
   return true;
 };
 
-export type UploadSkipReason = 'duplicate' | 'fileSize';
+export type UploadSkipReason = 'duplicate' | 'fileSize' | 'unsupportedType';
 
 export type SkippedUpload = {
   /** Position in the `fileList` handed to `partitionUploads`, so callers can map back to their own parallel arrays */
@@ -347,22 +263,33 @@ export type UploadPartition = {
 /**
  * Splits a selection into the files that may be uploaded and the ones that cannot, so a single
  * offender no longer rejects everything picked alongside it. Duplicates are matched against files
- * already attached and against earlier entries in the same selection. Only per-file rules belong
- * here: `totalSizeLimit` is a property of the batch as a whole, so callers still run
- * `validateFileSizes` over whatever survives.
+ * already attached and against earlier entries in the same selection. Unsupported types are a
+ * per-file verdict too: they drop out here under the `unsupportedType` reason instead of failing
+ * the whole batch in `validateFiles`. Only per-file rules belong here: `totalSizeLimit` is a
+ * property of the batch as a whole, so callers still run `validateFileSizes` over whatever
+ * survives.
  */
 export const partitionUploads = ({
   files,
   fileList,
   endpointFileConfig,
+  fileConfig = null,
+  toolResource,
   skipSizeValidation = false,
 }: {
   fileList: File[];
   files: Map<string, ExtendedFile>;
   endpointFileConfig: EndpointFileConfig;
+  fileConfig?: FileConfig | null;
+  toolResource?: string;
   skipSizeValidation?: boolean;
 }): UploadPartition => {
   const fileSizeLimit = skipSizeValidation ? null : getFileSizeLimit(endpointFileConfig);
+  const mimeTypesToCheck = getMimeTypesToCheck({
+    supportedMimeTypes: endpointFileConfig.supportedMimeTypes,
+    fileConfig,
+    toolResource,
+  });
   const keptIndices: number[] = [];
   const skipped: SkippedUpload[] = [];
 
@@ -379,7 +306,13 @@ export const partitionUploads = ({
 
   for (let i = 0; i < fileList.length; i++) {
     const file = fileList[i];
-    const signature = getFileSignature(file.name, file.size, file.type);
+    const fileType = inferMimeType(file.name, file.type);
+    if (!fileType || !checkType(fileType, mimeTypesToCheck)) {
+      skipped.push({ index: i, file, reason: 'unsupportedType' });
+      continue;
+    }
+
+    const signature = getFileSignature(file.name, file.size, fileType);
     if (signatures.has(signature)) {
       skipped.push({ index: i, file, reason: 'duplicate' });
       continue;
@@ -465,6 +398,16 @@ export const validateFiles = ({
     return false;
   }
 
+  /* Unified mode routes by MIME type but does not widen what may be uploaded: the
+   * endpoint allowlist is the same ceiling the server enforces in `filterFile`, so
+   * accepting extraction-capable types beyond it only turns a preflight message into
+   * a failed request. */
+  const mimeTypesToCheck = getMimeTypesToCheck({
+    supportedMimeTypes,
+    fileConfig,
+    toolResource,
+  });
+
   for (let i = 0; i < fileList.length; i++) {
     let originalFile = fileList[i];
     const fileType = inferMimeType(originalFile.name, originalFile.type);
@@ -480,19 +423,6 @@ export const validateFiles = ({
       const newFile = new File([originalFile], originalFile.name, { type: fileType });
       originalFile = newFile;
       fileList[i] = newFile;
-    }
-
-    /* Unified mode routes by MIME type but does not widen what may be uploaded: the
-     * endpoint allowlist is the same ceiling the server enforces in `filterFile`, so
-     * accepting extraction-capable types beyond it only turns a preflight message into
-     * a failed request. */
-    let mimeTypesToCheck = supportedMimeTypes;
-    if (toolResource === EToolResources.context) {
-      mimeTypesToCheck = [
-        ...(fileConfig?.text?.supportedMimeTypes || []),
-        ...(fileConfig?.ocr?.supportedMimeTypes || []),
-        ...(fileConfig?.stt?.supportedMimeTypes || []),
-      ];
     }
 
     if (!checkType(originalFile.type, mimeTypesToCheck)) {
@@ -815,13 +745,15 @@ const RETAINED_DELETION_STORAGE_KEY = 'librechat-retained-file-deletions';
 const RETAINED_RETRY_BASE_DELAY_MS = 5_000;
 const RETAINED_RETRY_MAX_DELAY_MS = 60_000;
 
-const readStoredRetainedDeletions = (): PendingFileDeletion[] => {
+type RetainedFileDeletion = PendingFileDeletion & { attempts?: number };
+
+const readStoredRetainedDeletions = (): RetainedFileDeletion[] => {
   try {
     const raw = sessionStorage.getItem(RETAINED_DELETION_STORAGE_KEY);
     if (raw == null || raw === '') {
       return [];
     }
-    const parsed = JSON.parse(raw) as PendingFileDeletion[] | null;
+    const parsed = JSON.parse(raw) as RetainedFileDeletion[] | null;
     return Array.isArray(parsed) ? parsed : [];
   } catch {
     return [];
@@ -830,12 +762,15 @@ const readStoredRetainedDeletions = (): PendingFileDeletion[] => {
 
 /** Survives a reload: the chip these came from is gone, so once the tab forgets the payload the
  * upload on the server has no reference left at all. */
-const retainedFileDeletions = new Map<string, PendingFileDeletion>(
+const retainedFileDeletions = new Map<string, RetainedFileDeletion>(
   readStoredRetainedDeletions().map((record) => [record.file_id, record]),
 );
 const retainedFileDeletionListeners = new Set<() => void>();
 
 const persistRetainedFileDeletions = (): void => {
+  if (retainedFileDeletions.size === 0) {
+    retainedRetryDelayMs = RETAINED_RETRY_BASE_DELAY_MS;
+  }
   try {
     if (retainedFileDeletions.size === 0) {
       sessionStorage.removeItem(RETAINED_DELETION_STORAGE_KEY);
@@ -864,17 +799,20 @@ const bindOnlineRetainedRetry = (): void => {
   }
   onlineRetryBound = true;
   window.addEventListener('online', () => {
-    retainedRetryDelayMs = RETAINED_RETRY_BASE_DELAY_MS;
-    notifyRetainedFileDeletions();
+    if (retainedFileDeletions.size > 0) {
+      retainedRetryDelayMs = RETAINED_RETRY_BASE_DELAY_MS;
+      notifyRetainedFileDeletions();
+    }
   });
 };
 
-/** A retry that fails again changes nothing the cleanup effect depends on, and the files query
- * does not refetch on reconnect, so without an explicit wake-up the payload would sit untouched
- * until some unrelated cache update happened to arrive. Backs off to a slow poll rather than
- * giving up, because giving up is what orphans the upload. */
-export const scheduleRetainedFileDeletionRetry = (): void => {
-  if (retainedRetryTimer != null) {
+/** Wake unchanged queues after a failure, with backoff between automatic attempts. */
+export const scheduleRetainedFileDeletionRetry = (pendingDiscard = false): void => {
+  if (
+    retainedRetryTimer != null ||
+    (retainedFileDeletions.size === 0 && !pendingDiscard) ||
+    !retentionOpen
+  ) {
     return;
   }
   bindOnlineRetainedRetry();
@@ -930,12 +868,11 @@ export const openFileDeletionRetention = (): void => {
 };
 
 export const retainFileDeletion = (record: PendingFileDeletion): void => {
-  if (!retentionOpen) {
+  if (!retentionOpen || retainedFileDeletions.has(record.file_id)) {
     return;
   }
   retainedFileDeletions.set(record.file_id, record);
   persistRetainedFileDeletions();
-  retainedRetryDelayMs = RETAINED_RETRY_BASE_DELAY_MS;
   notifyRetainedFileDeletions();
 };
 
@@ -944,12 +881,88 @@ export const clearRetainedFileDeletion = (fileId: string): void => {
     return;
   }
   persistRetainedFileDeletions();
-  retainedRetryDelayMs = RETAINED_RETRY_BASE_DELAY_MS;
 };
 
-/** The deletions waiting for a retry; ownership stays with the store until one succeeds. */
+/** Keep retry accounting private rather than sending it in the delete payload. */
 export const takeRetainedFileDeletions = (): PendingFileDeletion[] =>
-  Array.from(retainedFileDeletions.values());
+  Array.from(retainedFileDeletions.values(), ({ attempts: _attempts, ...record }) => record);
+
+/** Persist before dispatch so a reload during the request cannot reset its budget. */
+export const claimFileDeletionRetries = (
+  records: PendingFileDeletion[],
+  limit = defaultFileConfig.deletionRetryLimit,
+): PendingFileDeletion[] => {
+  if (!retentionOpen) {
+    return [];
+  }
+  const batch: PendingFileDeletion[] = [];
+  const seen = new Set<string>();
+  for (const record of records) {
+    if (seen.has(record.file_id)) {
+      continue;
+    }
+    seen.add(record.file_id);
+    const attempts = retainedFileDeletions.get(record.file_id)?.attempts ?? 0;
+    if (attempts >= limit) {
+      retainedFileDeletions.delete(record.file_id);
+      continue;
+    }
+    retainedFileDeletions.set(record.file_id, { ...record, attempts: attempts + 1 });
+    batch.push(record);
+  }
+  persistRetainedFileDeletions();
+  return batch;
+};
+
+/** Successful and exhausted records leave the queue; only retryable failures remain. */
+export const settleFileDeletionRetries = (
+  records: PendingFileDeletion[],
+  failedIds: Set<string>,
+  limit = defaultFileConfig.deletionRetryLimit,
+): void => {
+  let changed = false;
+  for (const record of records) {
+    if (
+      !failedIds.has(record.file_id) ||
+      (retainedFileDeletions.get(record.file_id)?.attempts ?? 0) >= limit
+    ) {
+      changed = retainedFileDeletions.delete(record.file_id) || changed;
+    }
+  }
+  if (changed) {
+    persistRetainedFileDeletions();
+  }
+};
+
+/** Move the legacy remount queue into the same bounded, ownership-checked retry path. */
+export const migrateStoredFileDeletions = (): void => {
+  try {
+    const raw = localStorage.getItem(LocalStorageKeys.FILES_TO_DELETE);
+    if (raw == null) {
+      return;
+    }
+    const map = JSON.parse(raw) as Record<string, ExtendedFile> | null;
+    for (const file of Object.values(map ?? {})) {
+      if (
+        file?.file_id &&
+        file.filepath != null &&
+        file.source &&
+        !(file.embedded ?? false) &&
+        file.temp_file_id
+      ) {
+        retainFileDeletion({
+          file_id: file.file_id,
+          filepath: file.filepath,
+          source: file.source as FileSources,
+          embedded: false,
+        });
+      }
+    }
+    localStorage.removeItem(LocalStorageKeys.FILES_TO_DELETE);
+  } catch {
+    // Unavailable storage cannot supply legacy cleanup work.
+  }
+};
 
 /** Subscribe to a retained deletion being recorded so a retry effect can run without waiting
  * for an unrelated files-cache update. */

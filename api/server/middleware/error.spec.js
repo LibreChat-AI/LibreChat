@@ -15,6 +15,7 @@ jest.mock('@librechat/data-schemas', () => ({
 
 jest.mock('@librechat/api', () => ({
   sendEvent: jest.fn(),
+  historyOwner: jest.requireActual('@librechat/api').historyOwner,
   handleError: (...args) => mockHandleError(...args),
   sanitizeMessageForTransmit: jest.fn((message) => message),
   /** Real, because when an error turn is stamped and what its event carries is under test. */

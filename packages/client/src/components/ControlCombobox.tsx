@@ -13,6 +13,7 @@ import { Search, ChevronDown } from 'lucide-react';
 import { SelectRenderer } from '@ariakit/react-components/select/select-renderer';
 import type { OptionWithIcon } from '~/common';
 import { usePopoverZIndex } from './OriginalDialog';
+import useHeldEscape from '~/hooks/useHeldEscape';
 import useRemScale from '~/hooks/useRemScale';
 import { fieldControl } from './Field';
 import './AnimatePopover.css';
@@ -23,12 +24,18 @@ interface ControlComboboxProps {
   selectedValue: string;
   displayValue?: string;
   items: OptionWithIcon[];
+  /** Custom option content; the string label still supplies searchable text. */
+  renderOption?: (item: OptionWithIcon) => React.ReactNode;
+  /** Fixed virtualized row height, before UI scaling. */
+  optionHeight?: number;
   setValue: (value: string) => void;
   onBlur?: React.FocusEventHandler<HTMLButtonElement>;
   ariaLabel: string;
   ariaInvalid?: boolean;
   ariaDescribedBy?: string;
   searchPlaceholder?: string;
+  /** Optional controls beside the search field, outside the option list. */
+  searchActions?: React.ReactNode;
   selectPlaceholder?: string;
   isCollapsed: boolean;
   SelectIcon?: React.ReactNode;
@@ -41,6 +48,9 @@ interface ControlComboboxProps {
   selectId?: string;
   placement?: Ariakit.SelectStoreProps['placement'];
   popoverClassName?: string;
+  /** The list's edge. `medium` is for a list opening over a surface the default light edge
+   *  matches, such as inside a dialog. */
+  popoverEdge?: 'light' | 'medium';
   matchTriggerWidth?: boolean;
   /** Caps the entire popover, search field included, at this pixel height;
    * the option list becomes the scrolling region. Unset keeps the default
@@ -73,12 +83,15 @@ function ControlCombobox({
   selectedValue,
   displayValue,
   items,
+  renderOption,
+  optionHeight = ROW_HEIGHT,
   setValue,
   onBlur,
   ariaLabel,
   ariaInvalid,
   ariaDescribedBy,
   searchPlaceholder,
+  searchActions,
   selectPlaceholder,
   containerClassName,
   isCollapsed,
@@ -91,6 +104,7 @@ function ControlCombobox({
   selectId,
   placement,
   popoverClassName,
+  popoverEdge = 'light',
   matchTriggerWidth = true,
   popoverMaxHeight,
   unsearchedLimit,
@@ -132,6 +146,8 @@ function ControlCombobox({
     setOpen: onOpenChange,
     placement: resolvedPlacement,
   });
+  /** Inside an `OGDialog`, the first Escape closes the list and the dialog stays open. */
+  useHeldEscape(select);
 
   const selectOpen = select.useState('open');
   const selectAnchor = select.useState('anchorElement');
@@ -226,7 +242,7 @@ function ControlCombobox({
         aria-invalid={ariaInvalid || undefined}
         aria-describedby={ariaDescribedBy}
         className={cn(
-          'bg-surface-secondary flex items-center justify-center gap-2 rounded-full',
+          'bg-surface-secondary min-h-theme-target min-w-theme-target flex items-center justify-center gap-2 rounded-full',
           'text-text-primary hover:bg-surface-tertiary',
           'border-border-control border',
           isCollapsed ? 'h-9 w-9' : 'h-9 w-full rounded-xl px-3 py-2 text-sm',
@@ -250,7 +266,7 @@ function ControlCombobox({
             {SelectIcon != null && iconSide === 'right' && (
               <div className={selectIconClassName}>{SelectIcon}</div>
             )}
-            {showCarat && <ChevronDown className="text-text-secondary h-4 w-4" />}
+            {showCarat && <ChevronDown className="text-text-secondary size-theme-icon" />}
           </>
         )}
       </Ariakit.Select>
@@ -260,7 +276,8 @@ function ControlCombobox({
         portal={portal}
         portalElement={portalElement}
         className={cn(
-          'border-border-light bg-surface-secondary rounded-theme-menu-panel overflow-hidden border shadow-lg',
+          'bg-surface-secondary rounded-theme-menu-panel overflow-hidden border shadow-lg',
+          popoverEdge === 'medium' ? 'border-border-medium' : 'border-border-light',
           popoverMaxHeight != null && 'flex flex-col',
           popoverClassName ?? 'animate-popover',
         )}
@@ -282,9 +299,9 @@ function ControlCombobox({
           minWidth: matchTriggerWidth ? undefined : 'min(16rem, 90vw)',
         }}
       >
-        <div className="shrink-0 py-1.5">
-          <div className="relative">
-            <Search className="text-text-primary absolute inset-s-3 top-1/2 h-4 w-4 -translate-y-1/2" />
+        <div className="flex shrink-0 items-center gap-2 py-1.5">
+          <div className="relative min-w-0 flex-1">
+            <Search className="text-text-primary size-theme-icon absolute inset-s-3 top-1/2 -translate-y-1/2" />
             <Ariakit.Combobox
               store={combobox}
               autoSelect
@@ -292,6 +309,7 @@ function ControlCombobox({
               className="bg-surface-secondary text-text-primary w-full rounded-md py-2 ps-9 pe-3 text-sm focus:outline-hidden"
             />
           </div>
+          {searchActions != null && <div className="shrink-0 pe-2">{searchActions}</div>}
         </div>
         <div
           className={cn(
@@ -304,7 +322,7 @@ function ControlCombobox({
             <SelectRenderer
               store={select}
               items={matches}
-              itemSize={ROW_HEIGHT * remScale}
+              itemSize={optionHeight * remScale}
               overscan={5}
             >
               {({ value, icon, label, ...item }) => (
@@ -313,15 +331,17 @@ function ControlCombobox({
                   {...item}
                   className={cn(
                     'flex w-full cursor-pointer items-center px-3 text-sm',
-                    'text-text-primary hover:bg-surface-tertiary',
-                    'data-[active-item]:bg-surface-tertiary',
+                    'text-text-primary hover:bg-surface-hover',
+                    'data-[active-item]:bg-surface-hover',
                   )}
                   render={<Ariakit.SelectItem value={value} />}
                 >
                   {icon != null && iconSide === 'left' && (
                     <div className={optionIconClassName}>{icon}</div>
                   )}
-                  <span className="grow truncate text-start">{label}</span>
+                  <span className={cn('min-w-0 grow text-start', !renderOption && 'truncate')}>
+                    {renderOption ? renderOption({ value: value ?? null, icon, label }) : label}
+                  </span>
                   {icon != null && iconSide === 'right' && (
                     <div className={optionIconClassName}>{icon}</div>
                   )}

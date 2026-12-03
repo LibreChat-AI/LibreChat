@@ -142,17 +142,25 @@ export async function openAgentBuilder(
 }
 
 /** Closes the narrow-layout drawer `openAgentBuilder` opened, so it cannot
- *  cover the composer. A no-op on the desktop layout, where the builder is a rail. */
+ *  cover the composer. A no-op on the desktop layout, where the builder is a rail.
+ *  Some actions (Select Agent) close the drawer themselves, and the drawer turns
+ *  `inert` a frame after its close button leaves; reading the attribute once can
+ *  land in between, so this retries until the drawer is closed either way. */
 export async function closeMobileDrawer(page: Page) {
   if ((page.viewportSize()?.width ?? DESKTOP_WIDTH) > NARROW_MAX_WIDTH) {
     return;
   }
   const drawer = page.locator(`#${MOBILE_DRAWER_ID}`);
-  if (await drawer.evaluate((element) => element.hasAttribute('inert'))) {
-    return;
-  }
-  await page.getByRole('button', { name: 'Close sidebar', exact: true }).click();
-  await expect(drawer).toHaveAttribute('inert', /.*/);
+  const closeButton = page.getByRole('button', { name: 'Close sidebar', exact: true });
+  await expect(async () => {
+    if (await drawer.evaluate((element) => element.hasAttribute('inert'))) {
+      return;
+    }
+    if (await closeButton.isVisible()) {
+      await closeButton.click({ timeout: 2_000 });
+    }
+    await expect(drawer).toHaveAttribute('inert', /.*/, { timeout: 2_000 });
+  }).toPass();
 }
 
 export async function selectMockModel(page: Page, clickBackToBuilder = false) {
@@ -161,11 +169,14 @@ export async function selectMockModel(page: Page, clickBackToBuilder = false) {
   await form.locator('label[for="provider"] + button').click();
   await expect(form.getByText('Model Parameters', { exact: true })).toBeVisible();
 
-  await form.getByRole('combobox', { name: 'Provider' }).click();
+  /** One selector lists each provider with its models, the one the chat header uses. */
+  await form.locator('#provider').click();
   await page.getByRole('option', { name: MOCK_ENDPOINTS[0].label }).click();
-
-  await form.getByRole('combobox', { name: 'Model' }).click();
-  await page.getByRole('option', { name: MOCK_ENDPOINTS[0].model, exact: true }).click();
+  /** A model kept from an earlier pick is announced as selected, so its name carries that. */
+  await page
+    .getByRole('option', { name: new RegExp(`^${MOCK_ENDPOINTS[0].model}(?: selected)?$`) })
+    .click();
+  await expect(form.locator('#provider')).toContainText(MOCK_ENDPOINTS[0].model);
 
   if (clickBackToBuilder) {
     await form.getByRole('button', { name: 'Back to builder' }).click();
@@ -184,4 +195,27 @@ export async function cleanupAgent(page: Page, agentId?: string) {
     token,
     method: 'DELETE',
   });
+}
+
+export async function createAgent(page: Page, token: string, name: string): Promise<AgentDetail> {
+  return requestJson<AgentDetail>(page, {
+    path: '/api/agents',
+    token,
+    method: 'POST',
+    body: {
+      name,
+      description: 'Agent for queued follow-up tests.',
+      instructions: 'Follow the deterministic end-to-end request exactly.',
+      provider: MOCK_ENDPOINTS[0].label,
+      model: MOCK_ENDPOINTS[0].model,
+    },
+  });
+}
+
+export async function selectAgent(page: Page, name: string): Promise<void> {
+  const form = await openAgentBuilder(page);
+  await form.getByRole('combobox', { name: 'Agent', exact: true }).click();
+  await page.getByRole('option', { name }).click();
+  await expect(form.getByLabel('Agent name')).toHaveValue(name);
+  await form.getByRole('button', { name: 'Select Agent' }).click();
 }

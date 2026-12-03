@@ -1,7 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
-import { expect, test } from '@playwright/test';
 import { encodeEphemeralAgentId } from 'librechat-data-provider';
 import type { FrameLocator, Page, Response, Route } from '@playwright/test';
 import {
@@ -14,10 +13,11 @@ import {
   sendMessage,
   sendMessageAndWaitForCompletion,
 } from './helpers';
+import { expect, test, unroute } from './fixtures';
 
 const MCP_SERVER_TITLE = 'E2E MCP App';
 const LEGACY_FRAME_TITLE = 'MCP HTML Resource (Embedded Content)';
-const CHAT_ORIGIN = new URL(process.env.E2E_BASE_URL || 'http://127.0.0.1:3080').origin;
+const CHAT_ORIGIN = new URL(process.env.E2E_BASE_URL || 'http://127.0.0.1:3180').origin;
 const MCP_APP_ORIGIN = `http://127.0.0.1:${process.env.E2E_MCP_APP_PORT || '8768'}`;
 const MCP_APP_LINK_ORIGIN = `http://localhost:${process.env.E2E_MCP_APP_PORT || '8768'}`;
 const LABEL_SERVER = `http://127.0.0.1:${process.env.E2E_LABEL_PORT || '8889'}`;
@@ -277,11 +277,10 @@ async function expectConnectedApp(
   await expect(view).toBeVisible({ timeout: 30_000 });
   const open = view.getByRole('button', { name: 'Open app' });
   if (await open.count()) {
-    // Pre-scroll before clicking a sibling View: Chrome can drop Playwright's first click when
-    // scrolling past an active sandbox iframe and dispatch it to the old focused frame.
+    // Activate the host button by keyboard so an active sandbox frame cannot intercept
+    // a coordinate click while the browser scrolls the conversation after a reload.
     await open.scrollIntoViewIfNeeded();
-    await open.boundingBox();
-    await open.click();
+    await open.press('Enter');
     await expect(view.getByRole('button', { name: 'Close app' })).toBeVisible();
   }
   const app = appFrame(page, toolName, occurrence);
@@ -454,7 +453,7 @@ test.describe('MCP Apps full integration', () => {
     expect(sandboxUrl).toBeTruthy();
     expect(new URL(sandboxUrl!).origin).not.toBe(new URL(page.url()).origin);
     expect(new URL(sandboxUrl!).origin).toBe(
-      new URL(process.env.E2E_MCP_SANDBOX_URL || 'http://localhost:3080/api/mcp/sandbox').origin,
+      new URL(process.env.E2E_MCP_SANDBOX_URL || 'http://localhost:3180/api/mcp/sandbox').origin,
     );
     await expect(outerFrame).toHaveAttribute(
       'sandbox',
@@ -649,7 +648,7 @@ test.describe('MCP Apps full integration', () => {
     await expect(retryButton).toBeVisible();
 
     const conversationUrl = page.url();
-    await page.unroute('**/api/mcp/sandbox**', failFirstSandboxRequest);
+    await unroute(page, '**/api/mcp/sandbox**', failFirstSandboxRequest);
     const recoveredSandboxResponse = page.waitForResponse(
       (response) =>
         new URL(response.url()).pathname === '/api/mcp/sandbox' && response.status() === 200,
@@ -725,13 +724,24 @@ test.describe('MCP Apps full integration', () => {
     await expect(legacyFrameElement).toHaveCSS('height', '120px');
 
     await expect(page.getByTestId('stop-generation-button')).toHaveCount(0);
+    await legacyFrame.getByTestId('legacy-action').click();
+    await expect(
+      messagesView(page).getByText('Review the message requested by this embedded app'),
+    ).toBeVisible();
+    await expect(
+      messagesView(page).getByText('Requested tool: legacy_action', { exact: false }),
+    ).toBeVisible();
+    expect(
+      (await readEvents(page)).filter((event) => event.method === 'tools/call:legacy_action'),
+    ).toHaveLength(0);
+
     const legacyActionGeneration = page.waitForResponse(
       (response) =>
         response.request().method() === 'POST' &&
         /^\/api\/(agents|ask)\//.test(new URL(response.url()).pathname),
       { timeout: 30_000 },
     );
-    await legacyFrame.getByTestId('legacy-action').click();
+    await messagesView(page).getByRole('button', { name: 'Send as new message' }).click();
     expect((await legacyActionGeneration).ok()).toBeTruthy();
     await expect(legacyFrame.getByTestId('legacy-expanded')).toBeVisible();
     await expect(legacyFrameElement).toHaveCSS('height', '360px');
@@ -1034,7 +1044,7 @@ test.describe('MCP Apps full integration', () => {
     expect(appRequests).toEqual([]);
     releaseConfig();
     await navigation;
-    await page.unroute('**/api/config');
+    await unroute(page, '**/api/config');
 
     const token = await getAccessToken(page);
     const persistedMessages = await getMessages(page, token, state.conversationId);
