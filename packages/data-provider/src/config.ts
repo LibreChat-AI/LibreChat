@@ -2980,6 +2980,9 @@ export const paramDefinitionSchema = z.object({
   selectPlaceholderCode: z.boolean().optional(),
 });
 
+export const DEFAULT_MODEL_FETCH_TIMEOUT_MS = 5_000;
+export const MAX_MODEL_FETCH_TIMEOUT_MS = 300_000;
+
 export const endpointSchema = baseEndpointSchema.merge(
   z.object({
     name: z.string().refine((value) => !eModelEndpointSchema.safeParse(value).success, {
@@ -2998,21 +3001,13 @@ export const endpointSchema = baseEndpointSchema.merge(
       default: z.array(modelItemSchema).min(1),
       fetch: z.boolean().optional(),
       /**
-       * Timeout in milliseconds when fetching /v1/models from OpenAI-compatible endpoints.
-       * Defaults to 5000 ms.
+       * Timeout in milliseconds when fetching models from this endpoint.
+       * Defaults to 5000 ms (max 300000 ms).
        */
-      fetchTimeoutMs: z.number().int().positive().optional(),
-      timeoutMs: z.number().int().positive().optional(),
-      timeout: z.number().int().positive().optional(),
+      fetchTimeoutMs: z.number().int().positive().max(MAX_MODEL_FETCH_TIMEOUT_MS).optional(),
       userIdQuery: z.boolean().optional(),
     }),
     vision: visionSchema,
-    /**
-     * Timeout in milliseconds when fetching /v1/models from OpenAI-compatible endpoints.
-     * Defaults to 5000 ms. Can also be set within `models`.
-     */
-    fetchTimeoutMs: z.number().int().positive().optional(),
-    timeoutMs: z.number().int().positive().optional(),
     iconURL: z.string().optional(),
     modelDisplayLabel: z.string().optional(),
     /**

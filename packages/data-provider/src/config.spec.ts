@@ -32,6 +32,8 @@ import {
   MAX_MCP_APP_PERSISTED_BYTES,
   resolveMCPAppRateLimits,
   resolveMCPAppsPolicy,
+  DEFAULT_MODEL_FETCH_TIMEOUT_MS,
+  MAX_MODEL_FETCH_TIMEOUT_MS,
   endpointSchema,
   azureEndpointSchema,
   isTwoFactorPolicyProvider,
@@ -296,24 +298,34 @@ describe('tenant-scoped custom endpoints', () => {
   });
 
   describe('custom endpoint model fetch timeout', () => {
-    it.each([
-      { models: { default: ['test-model'], fetch: true, fetchTimeoutMs: 15000 } },
-      { models: { default: ['test-model'], fetch: true, timeoutMs: 20000 } },
-      { models: { default: ['test-model'], fetch: true, timeout: 30000 } },
-      { fetchTimeoutMs: 10000 },
-      { timeoutMs: 12000 },
-    ])('accepts valid custom endpoint model fetch timeouts: %j', (override) => {
-      expect(endpointSchema.safeParse({ ...endpoint, ...override }).success).toBe(true);
-    });
+    it.each([1, DEFAULT_MODEL_FETCH_TIMEOUT_MS, 15_000, MAX_MODEL_FETCH_TIMEOUT_MS])(
+      'accepts valid models.fetchTimeoutMs value %j',
+      (fetchTimeoutMs) => {
+        const custom = {
+          ...endpoint,
+          models: { default: ['test-model'], fetch: true, fetchTimeoutMs },
+        };
+        expect(endpointSchema.parse(custom).models.fetchTimeoutMs).toBe(fetchTimeoutMs);
+        expect(
+          configSchema.parse({ version: '1.2.1', endpoints: { custom: [custom] } }).endpoints
+            ?.custom?.[0].models?.fetchTimeoutMs,
+        ).toBe(fetchTimeoutMs);
+      },
+    );
 
-    it.each([
-      { models: { default: ['test-model'], fetch: true, fetchTimeoutMs: -1 } },
-      { models: { default: ['test-model'], fetch: true, fetchTimeoutMs: 0 } },
-      { models: { default: ['test-model'], fetch: true, timeoutMs: 1.5 } },
-      { fetchTimeoutMs: -100 },
-    ])('rejects non-positive or non-integer fetch timeouts: %j', (override) => {
-      expect(endpointSchema.safeParse({ ...endpoint, ...override }).success).toBe(false);
-    });
+    it.each([-1, 0, 1.5, MAX_MODEL_FETCH_TIMEOUT_MS + 1, Infinity, '15000'])(
+      'rejects invalid models.fetchTimeoutMs value %j',
+      (fetchTimeoutMs) => {
+        const custom = {
+          ...endpoint,
+          models: { default: ['test-model'], fetch: true, fetchTimeoutMs },
+        };
+        expect(endpointSchema.safeParse(custom).success).toBe(false);
+        expect(
+          configSchema.safeParse({ version: '1.2.1', endpoints: { custom: [custom] } }).success,
+        ).toBe(false);
+      },
+    );
   });
 });
 

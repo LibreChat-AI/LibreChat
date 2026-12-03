@@ -359,13 +359,14 @@ describe('initializeCustom – token-config fetch header forwarding', () => {
     userBaseURL?: string;
     headers?: Record<string, string>;
     tenantId?: string;
+    fetchTimeoutMs?: number;
   }): BaseInitializeParams {
     const { apiKey = 'sk-test-key', baseURL = 'https://openrouter.ai/api/v1' } = overrides;
 
     mockGetCustomEndpointConfig.mockReturnValue({
       apiKey,
       baseURL,
-      models: { fetch: true },
+      models: { fetch: true, fetchTimeoutMs: overrides.fetchTimeoutMs },
       headers: overrides.headers,
       provider: overrides.provider,
     });
@@ -406,6 +407,22 @@ describe('initializeCustom – token-config fetch header forwarding', () => {
       expect.objectContaining({
         provider: EModelEndpoint.anthropic,
         baseURL: 'https://api.anthropic.com',
+      }),
+    );
+  });
+
+  it('forwards models.fetchTimeoutMs to fetchModels during token-config discovery', async () => {
+    await initializeCustom(
+      createTokenConfigParams({
+        baseURL: 'https://openrouter.ai/api/v1',
+        fetchTimeoutMs: 20000,
+      }),
+    );
+
+    expect(fetchModels).toHaveBeenCalledWith(
+      expect.objectContaining({
+        name: 'openrouter',
+        timeout: 20000,
       }),
     );
   });

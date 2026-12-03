@@ -7,6 +7,8 @@ import {
   defaultModels,
   AuthType,
   FileSources,
+  MAX_MODEL_FETCH_TIMEOUT_MS,
+  DEFAULT_MODEL_FETCH_TIMEOUT_MS,
 } from 'librechat-data-provider';
 import type { AppConfig } from '@librechat/data-schemas';
 import type { FetchModelsParams } from './models';
@@ -18,6 +20,7 @@ import {
   getGoogleModels,
   getBedrockModels,
   getAnthropicModels,
+  resolveModelFetchTimeout,
 } from './models';
 import { createSavedSpecTargetResolver } from '~/conversations/target';
 import { createLoadConfigModels } from './config/models';
@@ -542,6 +545,49 @@ describe('fetchModels', () => {
       expect.stringContaining('https://api.test.com/models'),
       expect.objectContaining({
         timeout: 15000,
+      }),
+    );
+  });
+
+  it.each([0, -1, 0.5, Number.NaN, Number.POSITIVE_INFINITY])(
+    'falls back to the default timeout when timeout is invalid (%p)',
+    async (timeout) => {
+      expect(resolveModelFetchTimeout(timeout)).toBe(DEFAULT_MODEL_FETCH_TIMEOUT_MS);
+
+      await fetchModels({
+        user: 'user123',
+        apiKey: 'testApiKey',
+        baseURL: 'https://api.test.com',
+        name: 'TestAPI',
+        timeout,
+      });
+
+      expect(mockedAxios.get).toHaveBeenCalledWith(
+        expect.stringContaining('https://api.test.com/models'),
+        expect.objectContaining({
+          timeout: DEFAULT_MODEL_FETCH_TIMEOUT_MS,
+        }),
+      );
+    },
+  );
+
+  it('clamps timeout above MAX_MODEL_FETCH_TIMEOUT_MS', async () => {
+    expect(resolveModelFetchTimeout(MAX_MODEL_FETCH_TIMEOUT_MS + 50_000)).toBe(
+      MAX_MODEL_FETCH_TIMEOUT_MS,
+    );
+
+    await fetchModels({
+      user: 'user123',
+      apiKey: 'testApiKey',
+      baseURL: 'https://api.test.com',
+      name: 'TestAPI',
+      timeout: MAX_MODEL_FETCH_TIMEOUT_MS + 50_000,
+    });
+
+    expect(mockedAxios.get).toHaveBeenCalledWith(
+      expect.stringContaining('https://api.test.com/models'),
+      expect.objectContaining({
+        timeout: MAX_MODEL_FETCH_TIMEOUT_MS,
       }),
     );
   });
@@ -1119,6 +1165,36 @@ describe('fetchModels with Ollama specific logic', () => {
       headers: {},
       timeout: 5000,
     });
+  });
+
+  it('should pass custom timeout to Ollama fetchModels and its OpenAI-compatible fallback', async () => {
+    mockedAxios.get.mockRejectedValueOnce(new Error('Ollama API error'));
+    mockedAxios.get.mockResolvedValueOnce({
+      data: {
+        data: [{ id: 'fallback-model-1' }],
+      },
+    });
+
+    const models = await fetchModels({
+      user: 'user789',
+      apiKey: 'testApiKey',
+      baseURL: 'https://api.ollama.test.com',
+      name: 'OllamaAPI',
+      timeout: 20000,
+    });
+
+    expect(models).toEqual(['fallback-model-1']);
+    expect(mockedAxios.get).toHaveBeenNthCalledWith(1, 'https://api.ollama.test.com/api/tags', {
+      headers: {},
+      timeout: 20000,
+    });
+    expect(mockedAxios.get).toHaveBeenNthCalledWith(
+      2,
+      'https://api.ollama.test.com/models',
+      expect.objectContaining({
+        timeout: 20000,
+      }),
+    );
   });
 
   it('should pass custom timeout to Ollama fetchModels when specified', async () => {
@@ -1763,6 +1839,7 @@ describe('fetchModels in-flight sharing', () => {
     ['another base URL', { baseURL: 'https://other.test/v1' }],
     ['another API key', { apiKey: 'other-key' }],
     ['another native provider', { provider: EModelEndpoint.anthropic }],
+    ['another timeout', { timeout: 25_000 }],
   ])('does not share requests that differ by %s', async (_label, other) => {
     const gate = deferred<ModelsResponse>();
     mockedAxios.get.mockReturnValue(gate.promise);
@@ -1857,5 +1934,21 @@ describe('fetchModels in-flight sharing', () => {
       'https://ollama-ok.test/api/tags',
       expect.any(Object),
     );
+  });
+
+  it('shares one request when one caller omits timeout and another explicitly sets the default', async () => {
+    const gate = deferred<ModelsResponse>();
+    mockedAxios.get.mockReturnValue(gate.promise);
+    const params = { apiKey: 'key', baseURL: 'https://same-timeout.test/v1', name: 'SameTimeout' };
+
+    const calls = [
+      fetchModels(params),
+      fetchModels({ ...params, timeout: DEFAULT_MODEL_FETCH_TIMEOUT_MS }),
+    ];
+    await flush();
+    gate.resolve(listing('model-a'));
+
+    await expect(Promise.all(calls)).resolves.toEqual([['model-a'], ['model-a']]);
+    expect(mockedAxios.get).toHaveBeenCalledTimes(1);
   });
 });
