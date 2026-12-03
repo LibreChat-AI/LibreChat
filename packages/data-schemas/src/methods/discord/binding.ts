@@ -10,6 +10,7 @@ import { createBindingModel } from '~/models/discord/binding';
 import { createChannelIndexGate } from '../channelIndexes';
 import { createGuildModel } from '~/models/discord/guild';
 import { active, tenant } from './authority';
+import { readServerTime } from './clock';
 
 const destination: z.ZodType<Destination> = z.object({
   applicationId: channelSnowflakeSchema,
@@ -116,9 +117,10 @@ export function createDiscordBindingStorage(db: typeof import('mongoose')) {
         .max(3_600_000)
         .parse(input.claimTtlMs ?? 60_000);
       await ready();
-      const [guild, actor] = await Promise.all([
+      const [guild, actor, stagedNow] = await Promise.all([
         installation(input, input.installationRevision, input.applicationRevision),
         active(db, input.actorId, tenant()),
+        readServerTime(db),
       ]);
       if (!actor) return { ok: false, code: 'owner_unavailable' };
       if (!guild) return { ok: false, code: 'installation_changed' };
@@ -140,7 +142,9 @@ export function createDiscordBindingStorage(db: typeof import('mongoose')) {
               applicationOwner: guild.applicationOwner,
               installationOwner: guild.createdBy,
             },
-            $set: { pending: { ...next, leaseId, expiresAt: new Date(Date.now() + lease) } },
+            $set: {
+              pending: { ...next, leaseId, expiresAt: new Date(stagedNow.getTime() + lease) },
+            },
           },
           { upsert: expected === undefined },
         );
@@ -157,9 +161,10 @@ export function createDiscordBindingStorage(db: typeof import('mongoose')) {
           'pending.agentId': input.agentId,
           'pending.installationRevision': input.installationRevision,
         };
-        const [live, owner] = await Promise.all([
+        const [live, owner, publishNow] = await Promise.all([
           installation(input, input.installationRevision, input.applicationRevision),
           active(db, input.actorId, tenant()),
+          readServerTime(db),
         ]);
         if (!live || !owner) {
           if (expected === undefined) await bindings.deleteOne(candidate);
@@ -167,7 +172,7 @@ export function createDiscordBindingStorage(db: typeof import('mongoose')) {
           return { ok: false, code: owner ? 'installation_changed' : 'owner_unavailable' };
         }
         const published = await bindings.updateOne(
-          { ...candidate, $expr: { $gt: ['$pending.expiresAt', '$$NOW'] } },
+          { ...candidate, 'pending.expiresAt': { $gt: publishNow } },
           { $set: { current: next, revision: token }, $unset: { pending: '' } },
         );
         if (published.matchedCount === 1) return { ok: true, revision: token };
