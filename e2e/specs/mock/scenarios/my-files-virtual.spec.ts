@@ -35,8 +35,100 @@ const files: TFile[] = Array.from({ length: FILE_COUNT }, (_, index) => ({
   updatedAt: '2026-09-01T00:00:00.000Z',
 }));
 
+function fulfillFilesRoute(route: Parameters<Parameters<Page['route']>[1]>[0], records: TFile[]) {
+  const url = new URL(route.request().url());
+  if (url.pathname !== '/api/files') {
+    return route.fallback();
+  }
+  if (url.searchParams.get('paged') !== 'true') {
+    return route.fulfill({ json: records });
+  }
+
+  const search = url.searchParams.get('search')?.toLowerCase() ?? '';
+  const source = url.searchParams.get('source') ?? '';
+  const context = url.searchParams.get('context') ?? '';
+  const sortBy = url.searchParams.get('sortBy') ?? 'updatedAt';
+  const sortOrder = url.searchParams.get('sortOrder') ?? 'desc';
+  const limit = Number(url.searchParams.get('limit') ?? '50');
+  const cursor = url.searchParams.get('cursor');
+  const offset = cursor ? Number(cursor) : 0;
+
+  const knownSources = new Set<string>(Object.values(FileSources));
+  const knownContexts = new Set<string>(
+    Object.values(FileContext).filter((value) => value !== FileContext.unknown),
+  );
+
+  let filtered = records.filter((file) => {
+    if (search) {
+      const hay = `${file.filename ?? ''} ${file.originalName ?? ''}`.toLowerCase();
+      if (!hay.includes(search)) return false;
+    }
+    if (source) {
+      if (source === 'unknown') {
+        if (file.source && knownSources.has(file.source)) return false;
+      } else if (file.source !== source) {
+        return false;
+      }
+    }
+    if (context) {
+      if (context === FileContext.unknown) {
+        if (file.context && file.context !== FileContext.unknown && knownContexts.has(file.context))
+          return false;
+      } else if (file.context !== context) {
+        return false;
+      }
+    }
+    return true;
+  });
+
+  const effectiveName = (file: TFile) => {
+    if (file.originalName?.trim()) return file.originalName;
+    const prefix = `${file.file_id}-`;
+    if (
+      file.context === FileContext.image_generation &&
+      file.file_id &&
+      file.filename?.startsWith(prefix) &&
+      file.filename.length > prefix.length
+    ) {
+      return file.filename.slice(prefix.length);
+    }
+    return file.filename ?? '';
+  };
+
+  const dir = sortOrder === 'asc' ? 1 : -1;
+  filtered = [...filtered].sort((a, b) => {
+    if (sortBy === 'filename') {
+      return effectiveName(a).localeCompare(effectiveName(b)) * dir;
+    }
+    if (sortBy === 'bytes') {
+      return ((a.bytes ?? 0) - (b.bytes ?? 0)) * dir;
+    }
+    const ta = new Date(a.updatedAt ?? 0).getTime();
+    const tb = new Date(b.updatedAt ?? 0).getTime();
+    return (ta - tb) * dir;
+  });
+
+  const slice = filtered.slice(offset, offset + limit);
+  const nextCursor = offset + limit < filtered.length ? String(offset + limit) : null;
+  return route.fulfill({
+    json: {
+      files: slice,
+      nextCursor,
+      ...(offset === 0
+        ? {
+            total: filtered.length,
+            facets: {
+              sources: [...new Set(records.map((f) => f.source ?? null))],
+              contexts: [...new Set(records.map((f) => f.context ?? null))],
+            },
+          }
+        : {}),
+    },
+  });
+}
+
 async function openMyFiles(page: Page, records = files) {
-  await page.route('**/api/files', (route) => route.fulfill({ json: records }));
+  await page.route('**/api/files*', (route) => fulfillFilesRoute(route, records));
   await page.goto('/c/new', { timeout: 15000 });
   await page.getByTestId('nav-user').click();
   await page.getByRole('menu').getByRole('menuitem', { name: 'File library', exact: true }).click();
@@ -51,12 +143,15 @@ async function mockTrash(page: Page) {
   const trashed = new Set<string>();
   const removed = new Set<string>();
   const requests: string[][] = [];
-  await page.route('**/api/files', (route) =>
-    route.fulfill({
-      json: files.filter((file) => !trashed.has(file.file_id) && !removed.has(file.file_id)),
-    }),
+  await page.route('**/api/files*', (route) =>
+    fulfillFilesRoute(
+      route,
+      files.filter((file) => !trashed.has(file.file_id) && !removed.has(file.file_id)),
+    ),
   );
-  await page.route('**/api/files/trash', async (route) => {
+  await page.route('**/api/files/trash*', async (route) => {
+    const url = new URL(route.request().url());
+    if (url.pathname !== '/api/files/trash') return route.fallback();
     if (route.request().method() === 'GET') {
       return route.fulfill({
         json: {
@@ -337,14 +432,14 @@ test('undoes, restores and permanently deletes a file @scenario:my-files-trash',
   await expect(row).toBeVisible();
   await move();
   const filesTop = (await dialog.locator('#my-files-list').boundingBox())!.y;
-  await dialog.getByRole('tab', { name: 'Trash', exact: true }).click();
+  await dialog.getByRole('radio', { name: 'Trash', exact: true }).click();
   expect((await dialog.locator('#my-files-trash-list').boundingBox())!.y).toBeCloseTo(filesTop, 0);
   await dialog.getByRole('button', { name: 'Actions: ' + files[1].filename }).click();
   await page.getByRole('menuitem', { name: 'Restore' }).click();
   await expect(dialog.getByText('Trash is empty.')).toBeVisible();
-  await dialog.getByRole('tab', { name: 'Files', exact: true }).click();
+  await dialog.getByRole('radio', { name: 'Files', exact: true }).click();
   await move();
-  await dialog.getByRole('tab', { name: 'Trash', exact: true }).click();
+  await dialog.getByRole('radio', { name: 'Trash', exact: true }).click();
   await dialog.getByRole('button', { name: 'Actions: ' + files[1].filename }).click();
   await page.getByRole('menuitem', { name: 'Delete permanently' }).click();
   const purge = page.getByRole('dialog', { name: 'Delete permanently', exact: true });
@@ -366,8 +461,10 @@ test('an open Trash view drops a file when its restore deadline passes @scenario
   const start = new Date();
   await page.clock.install({ time: start });
   const timeout = 60000;
-  await page.route('**/api/files/trash', (route) =>
-    route.fulfill({
+  await page.route('**/api/files/trash*', (route) => {
+    const url = new URL(route.request().url());
+    if (url.pathname !== '/api/files/trash') return route.fallback();
+    return route.fulfill({
       json: {
         nextCursor: null,
         files: [
@@ -378,9 +475,9 @@ test('an open Trash view drops a file when its restore deadline passes @scenario
           },
         ],
       },
-    }),
-  );
-  await dialog.getByRole('tab', { name: 'Trash', exact: true }).click();
+    });
+  });
+  await dialog.getByRole('radio', { name: 'Trash', exact: true }).click();
   const restore = dialog.getByRole('button', {
     name: 'Actions: ' + files[1].filename,
     exact: true,
@@ -407,7 +504,7 @@ test('loads the next Trash page near the end and retries by keyboard @scenario:m
     if (!retry) return route.fulfill({ status: 503 });
     return route.fulfill({ json: { files: rows.slice(100), nextCursor: null } });
   });
-  await dialog.getByRole('tab', { name: 'Trash', exact: true }).click();
+  await dialog.getByRole('radio', { name: 'Trash', exact: true }).click();
   const list = dialog.locator('#my-files-trash-list');
   await expect(list.getByRole('button', { name: 'Load more' })).toBeAttached();
   await list.evaluate((element) => element.scrollTo(0, element.scrollHeight));
@@ -430,8 +527,17 @@ test('generated image names stay readable in the library and trash @scenario:lib
     filename: files[0].file_id + '-research.png',
   };
   const original = { ...files[1], filename: files[1].file_id + '-upload.png' };
-  await page.route('**/api/files/trash', (route) =>
-    route.fulfill({
+  const savedImage = {
+    ...files[2],
+    context: FileContext.image_generation,
+    type: 'image/png',
+    filename: 'aaa-storage-key.png',
+    originalName: 'z-upload.png',
+  };
+  await page.route('**/api/files/trash*', (route) => {
+    const url = new URL(route.request().url());
+    if (url.pathname !== '/api/files/trash') return route.fallback();
+    return route.fulfill({
       json: {
         files: [
           {
@@ -442,12 +548,20 @@ test('generated image names stay readable in the library and trash @scenario:lib
         ],
         nextCursor: null,
       },
-    }),
-  );
-  const { dialog } = await openMyFiles(page, [generated, original]);
+    });
+  });
+  const { dialog } = await openMyFiles(page, [savedImage, original, generated]);
   await expect(dialog.getByLabel('research.png', { exact: true })).toBeVisible();
   await expect(dialog.getByLabel(original.filename, { exact: true })).toBeVisible();
-  await dialog.getByRole('tab', { name: 'Trash', exact: true }).click();
+  await expect(dialog.getByLabel('z-upload.png', { exact: true })).toBeVisible();
+  // Sorting A to Z orders by display name (research.png < virtual-file-1-upload.png < z-upload.png)
+  await dialog.getByRole('button', { name: 'Sort', exact: true }).click();
+  await page.getByRole('menuitemradio', { name: 'A to Z', exact: true }).click();
+  const rows = dialog.getByRole('table').locator('tbody tr');
+  await expect(rows.nth(0)).toContainText('research.png');
+  await expect(rows.nth(1)).toContainText(original.filename);
+  await expect(rows.nth(2)).toContainText('z-upload.png');
+  await dialog.getByRole('radio', { name: 'Trash', exact: true }).click();
   await expect(dialog.getByText('research.png', { exact: true })).toBeVisible();
 });
 
@@ -466,4 +580,69 @@ test('phone file actions return to the row menu @scenario:library-mobile-details
   await expect(remove).toBeFocused();
   await page.keyboard.press('Escape');
   await expect(trigger).toBeFocused();
+});
+
+test('switches Files and Trash via animated Radio and supports shift-range, keyboard nav, and paged retry @scenario:my-files-radio-and-paging', async ({
+  page,
+}) => {
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  let allowSecondPage = false;
+  await page.route('**/api/files*', (route) => {
+    const url = new URL(route.request().url());
+    if (
+      url.pathname === '/api/files' &&
+      url.searchParams.get('cursor') === '50' &&
+      !allowSecondPage
+    ) {
+      return route.fulfill({ status: 503 });
+    }
+    return fulfillFilesRoute(route, files);
+  });
+  await page.route('**/api/files/trash*', (route) =>
+    route.fulfill({ json: { files: [], nextCursor: null, total: 0 } }),
+  );
+  await page.goto('/c/new', { timeout: 15000 });
+  await page.getByTestId('nav-user').click();
+  await page.getByRole('menu').getByRole('menuitem', { name: 'File library', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: 'File library', exact: true });
+  await expect(dialog).toBeVisible({ timeout: 15000 });
+  const table = dialog.getByRole('table');
+  await expect(table.locator('tbody tr[aria-rowindex="2"]')).toBeVisible();
+
+  // Radio semantics and keyboard toggle between Files and Trash
+  const group = dialog.getByRole('radiogroup', { name: 'File library' });
+  const filesRadio = group.getByRole('radio', { name: 'Files', exact: true });
+  const trashRadio = group.getByRole('radio', { name: 'Trash', exact: true });
+  await expect(filesRadio).toHaveAttribute('aria-checked', 'true');
+  await filesRadio.focus();
+  await page.keyboard.press('ArrowRight');
+  await expect(trashRadio).toBeFocused();
+  await expect(trashRadio).toHaveAttribute('aria-checked', 'true');
+  await expect(dialog.getByText('Trash is empty.')).toBeVisible();
+  await page.keyboard.press('ArrowLeft');
+  await expect(filesRadio).toBeFocused();
+  await expect(filesRadio).toHaveAttribute('aria-checked', 'true');
+
+  // Shift-range selection across rows 0..3
+  const row0Checkbox = table.locator('tbody tr[aria-rowindex="2"]').getByRole('checkbox');
+  const row3Checkbox = table.locator('tbody tr[aria-rowindex="5"]').getByRole('checkbox');
+  await row0Checkbox.click();
+  await row3Checkbox.click({ modifiers: ['Shift'] });
+  await expect(dialog.getByRole('status').filter({ hasText: '4 selected' })).toBeVisible();
+
+  // Keyboard row navigation with ArrowDown
+  await row0Checkbox.focus();
+  await page.keyboard.press('ArrowDown');
+  await expect(table.locator('tbody tr[aria-rowindex="3"]').getByRole('checkbox')).toBeFocused();
+
+  // Scroll to bottom of page 1 -> page 2 fails -> Retry loads page 2 while preserving selection
+  const scroller = dialog.locator('#my-files-list');
+  await scroller.evaluate((el) => el.scrollTo(0, el.scrollHeight));
+  const retry = scroller.getByRole('button', { name: 'Retry', exact: true });
+  await expect(retry).toBeVisible({ timeout: 15000 });
+  allowSecondPage = true;
+  await retry.click();
+  await expect(scroller.getByRole('status')).toHaveText('100 files loaded');
+  // Selection survives across pages
+  await expect(dialog.getByRole('status').filter({ hasText: '4 selected' })).toBeVisible();
 });
