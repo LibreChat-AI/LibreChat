@@ -9,6 +9,7 @@ import React, {
 } from 'react';
 import { useSetAtom } from 'jotai';
 import * as Ariakit from '@ariakit/react';
+import { isSvgMimeType } from 'librechat-data-provider';
 import { X, Pin, Star, Plus, Search, ChevronDown } from 'lucide-react';
 import {
   Button,
@@ -1110,7 +1111,7 @@ function Palette({
                     hides on error so an unreachable thumbnail (remote storage,
                     expired links) degrades to an empty tile instead of a broken
                     glyph. */}
-                {file.type?.startsWith('image') === true ? (
+                {file.type?.startsWith('image') === true && !isSvgMimeType(file.type) ? (
                   <span
                     aria-hidden="true"
                     className="bg-surface-tertiary size-7 shrink-0 overflow-hidden rounded-md"
