@@ -2036,6 +2036,7 @@ describe('OpenAIChatCompletionController', () => {
     });
 
     it('forwards the saved repository instruction mode to the tool loader', async () => {
+      const prefetchRepositoryInstructions = jest.fn();
       const { initializeAgent } = require('@librechat/api');
       const { loadAgentTools } = require('~/server/services/ToolService');
 
@@ -2047,10 +2048,12 @@ describe('OpenAIChatCompletionController', () => {
         tools: ['execute_code'],
         provider: 'openAI',
         model: 'gpt-4',
+        prefetchRepositoryInstructions,
         repositoryInstructions: 'off',
       });
       expect(loadAgentTools).toHaveBeenLastCalledWith(
         expect.objectContaining({
+          prefetchRepositoryInstructions,
           agent: expect.objectContaining({ id: 'agent-123', repositoryInstructions: 'off' }),
         }),
       );

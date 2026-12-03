@@ -72,6 +72,67 @@ export interface RepositoryInstructionSource {
   }): Promise<string | undefined>;
 }
 
+type SourceParams = Omit<RepositoryInstructionReadParams, 'authHeaders'> & {
+  loader: RepositoryInstructionLoader;
+  getAuthHeaders: (workerId?: string) => Promise<Record<string, string>>;
+};
+
+export type RepositoryInstructionPrefetch = (params: SourceParams) => RepositoryInstructionSource;
+
+/** Keep one read and deadline per initialization, even if tool loading is retried. */
+export function createRepositoryInstructionPrefetch(): RepositoryInstructionPrefetch {
+  let first: { key: string; source: RepositoryInstructionSource } | undefined;
+  return (params) => {
+    if (!shouldRead(params)) return renderSource(Promise.resolve(EMPTY), params.context);
+
+    const { config, context, principalId, mode, codeApiMaxRetryWaitMs } = params;
+    const workspaceKey = (workspace?: Workspace) =>
+      workspace && [
+        workspace.environmentId,
+        workspace.workspaceId,
+        workspace.workspaceInstanceId,
+        workspace.operations.includes('read_file'),
+        workspace.instructions?.[0],
+        workspace.environment?.repo,
+      ];
+    const key = JSON.stringify([
+      principalId,
+      mode,
+      config,
+      codeApiMaxRetryWaitMs,
+      context.baseUrl,
+      context.executionRouteKey,
+      context.executionProfile,
+      context.bridgeWorkerId,
+      context.environmentId,
+      workspaceKey(context.codeWorkspace),
+      context.additionalCodeWorkspaces?.map(workspaceKey),
+    ]);
+    if (first == null) {
+      first = { key, source: createRepositoryInstructionSource(params) };
+    }
+    // A retry may resolve a different workspace or snapshot. Do not publish the
+    // first selection's instructions or start a second read with a fresh deadline.
+    return first.key === key ? first.source : renderSource(Promise.resolve(EMPTY), context);
+  };
+}
+
+function shouldRead({
+  enabled,
+  mode,
+  config,
+  context,
+  signal,
+}: Omit<RepositoryInstructionReadParams, 'authHeaders'>): boolean {
+  return (
+    enabled &&
+    mode !== 'off' &&
+    config?.enabled !== false &&
+    context.environmentType === 'attached' &&
+    signal?.aborted !== true
+  );
+}
+
 /**
  * Starts reading as soon as the attached workspaces are resolved, so the read overlaps tool and
  * MCP initialization instead of following it. Transport adapters supply authority; the agent's
@@ -81,21 +142,25 @@ export function createRepositoryInstructionSource({
   loader,
   getAuthHeaders,
   ...params
-}: Omit<RepositoryInstructionReadParams, 'authHeaders'> & {
-  loader: RepositoryInstructionLoader;
-  getAuthHeaders: (workerId?: string) => Promise<Record<string, string>>;
-}): RepositoryInstructionSource {
+}: SourceParams): RepositoryInstructionSource {
   const pending = loader.read({
     ...params,
     authHeaders: () => codeExecutionAuthHeaders(getAuthHeaders, params.context),
   });
+  return renderSource(pending, params.context);
+}
+
+function renderSource(
+  pending: Promise<RepositoryInstructionRead>,
+  context: CodeExecutionContext,
+): RepositoryInstructionSource {
   return {
     async load({ mode, signal, assertContent }) {
       const read = await pending;
       if (signal?.aborted) throw signal.reason;
       return renderRepositoryInstructions(read, {
         mode,
-        context: params.context,
+        context,
         assertContent,
       });
     },
@@ -227,16 +292,8 @@ export function createRepositoryInstructionLoader(): RepositoryInstructionLoader
   const read = async (
     params: RepositoryInstructionReadParams,
   ): Promise<RepositoryInstructionRead> => {
+    if (!shouldRead(params)) return EMPTY;
     const { context, config, signal } = params;
-    if (
-      !params.enabled ||
-      params.mode === 'off' ||
-      config?.enabled === false ||
-      context.environmentType !== 'attached' ||
-      signal?.aborted
-    ) {
-      return EMPTY;
-    }
     const files = config?.files ?? REPOSITORY_INSTRUCTION_FILES;
     const maxBytes = config?.maxBytes ?? REPOSITORY_INSTRUCTION_MAX_BYTES;
     const { reads, omitted } = plan(context, files, maxBytes);

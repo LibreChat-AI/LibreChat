@@ -3891,6 +3891,11 @@ describe('initializeAgent — skill `allowed-tools` union (Phase 6)', () => {
     expect(loadTools.mock.calls[0][0].tools).toEqual(['web_search', 'mcp__broken__tool']);
     expect(loadTools.mock.calls[1][0].tools).toEqual(['web_search']);
 
+    expect(loadTools.mock.calls[0][0].prefetchRepositoryInstructions).toEqual(expect.any(Function));
+    expect(loadTools.mock.calls[1][0].prefetchRepositoryInstructions).toBe(
+      loadTools.mock.calls[0][0].prefetchRepositoryInstructions,
+    );
+
     /* Agent's own tool survives; the broken extra is silently dropped. */
     const definedNames = result.toolDefinitions?.map((d) => d.name) ?? [];
     expect(definedNames).toContain('web_search');

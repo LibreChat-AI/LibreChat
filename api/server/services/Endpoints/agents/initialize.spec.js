@@ -504,12 +504,14 @@ describe('initializeClient — processAgent ACL gate', () => {
   });
 
   it('forwards the saved repository instruction mode to the tool loader', async () => {
+    const prefetchRepositoryInstructions = jest.fn();
     mockInitializeAgent.mockImplementationOnce(async ({ loadTools, agent }) => {
       await loadTools({
         tools: ['execute_code'],
         model: agent.model,
         agentId: agent.id,
         provider: agent.provider,
+        prefetchRepositoryInstructions,
         repositoryInstructions: 'defer',
       });
       return makePrimaryConfig([]);
@@ -524,6 +526,7 @@ describe('initializeClient — processAgent ACL gate', () => {
 
     expect(loadAgentTools).toHaveBeenLastCalledWith(
       expect.objectContaining({
+        prefetchRepositoryInstructions,
         agent: expect.objectContaining({ id: PRIMARY_ID, repositoryInstructions: 'defer' }),
       }),
     );

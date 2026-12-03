@@ -7,6 +7,7 @@ import {
   renderRepositoryInstructions,
   createRepositoryInstructionLoader,
   createRepositoryInstructionSource,
+  createRepositoryInstructionPrefetch,
 } from './instructions';
 
 const content = 'Use the project test command.\n';
@@ -268,6 +269,71 @@ describe('repository instruction loading', () => {
     await expect(source.load({ assertContent: jest.fn() })).resolves.toContain(
       'Use the project test command.',
     );
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+  });
+
+  it('reuses the first prefetch and its deadline across a tool-loader retry', async () => {
+    jest.useFakeTimers();
+    try {
+      const fetchImpl = jest.fn<ReturnType<typeof fetch>, Parameters<typeof fetch>>(
+        (_url, init) =>
+          new Promise((_, reject) => {
+            const signal = init?.signal;
+            signal?.addEventListener('abort', () => reject(signal.reason), { once: true });
+          }),
+      );
+      const params = {
+        ...base,
+        loader: createRepositoryInstructionLoader(),
+        getAuthHeaders: async () => ({}),
+        config: { timeoutMs: 100 },
+        fetchImpl,
+      };
+      const prefetch = createRepositoryInstructionPrefetch();
+      const first = prefetch(params);
+      await jest.advanceTimersByTimeAsync(70);
+      expect(fetchImpl).toHaveBeenCalledTimes(1);
+
+      const retry = prefetch({ ...params, context: { ...context } });
+      expect(retry).toBe(first);
+      const result = retry.load({ assertContent: jest.fn() });
+      await jest.advanceTimersByTimeAsync(30);
+      await expect(result).resolves.toBeUndefined();
+      expect(fetchImpl).toHaveBeenCalledTimes(1);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('does not reuse instructions if the retry no longer authorizes the same snapshot', async () => {
+    const fetchImpl = jest.fn(async () => response());
+    const params = {
+      ...base,
+      loader: createRepositoryInstructionLoader(),
+      getAuthHeaders: async () => ({}),
+      fetchImpl,
+    };
+    const prefetch = createRepositoryInstructionPrefetch();
+    const first = prefetch(params);
+    const loadParams = { assertContent: jest.fn() };
+    await expect(first.load(loadParams)).resolves.toContain('Use the project test command.');
+
+    for (const retry of [
+      { ...params, enabled: false },
+      {
+        ...params,
+        context: { ...context, codeWorkspace: { ...workspace, workspaceInstanceId: 'different' } },
+      },
+      {
+        ...params,
+        context: {
+          ...context,
+          codeWorkspace: { ...workspace, instructions: [descriptorOf('Changed snapshot')] },
+        },
+      },
+    ]) {
+      await expect(prefetch(retry).load(loadParams)).resolves.toBeUndefined();
+    }
     expect(fetchImpl).toHaveBeenCalledTimes(1);
   });
 

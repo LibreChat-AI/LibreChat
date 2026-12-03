@@ -2981,6 +2981,7 @@ describe('createResponse controller', () => {
     });
 
     it('forwards the saved repository instruction mode to the tool loader', async () => {
+      const prefetchRepositoryInstructions = jest.fn();
       const { initializeAgent } = require('@librechat/api');
       const { loadAgentTools } = require('~/server/services/ToolService');
 
@@ -2992,10 +2993,12 @@ describe('createResponse controller', () => {
         tools: ['execute_code'],
         provider: 'anthropic',
         model: 'claude-3',
+        prefetchRepositoryInstructions,
         repositoryInstructions: 'off',
       });
       expect(loadAgentTools).toHaveBeenLastCalledWith(
         expect.objectContaining({
+          prefetchRepositoryInstructions,
           agent: expect.objectContaining({ id: 'agent-123', repositoryInstructions: 'off' }),
         }),
       );
