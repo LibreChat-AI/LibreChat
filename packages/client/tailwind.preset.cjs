@@ -3,7 +3,7 @@ module.exports = {
   theme: {
     extend: {
       fontFamily: {
-        'theme-ui': ['var(--theme-font-family, Inter, sans-serif)'],
+        'theme-ui': ["var(--theme-font-family, 'Be Vietnam Pro', system-ui, sans-serif)"],
       },
       height: {
         'theme-control': 'var(--theme-control-height, 2.25rem)',
@@ -20,6 +20,14 @@ module.exports = {
         'theme-control-touch': 'max(var(--theme-control-height, 2.25rem), 2.75rem)',
       },
       borderRadius: {
+        /**
+         * The shared Button's action corner. CSS order alone does not let a
+         * caller's radius win: Tailwind sorts `rounded-2xl`, `rounded-3xl` and
+         * arbitrary `rounded-[..]` ahead of it. A caller's `rounded-*` replaces
+         * it because `cn` registers this key in tailwind-merge's rounded group
+         * (`src/utils/utils.ts`); keep the two in step when renaming it.
+         */
+        button: 'var(--theme-button-radius, 0.5rem)',
         'theme-control': 'var(--theme-control-radius, 0.75rem)',
         'theme-control-round': 'var(--theme-round-control-radius, 9999px)',
         'theme-surface': 'var(--theme-surface-radius, 1rem)',

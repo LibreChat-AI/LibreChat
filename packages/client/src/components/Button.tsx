@@ -38,15 +38,24 @@ type ButtonVariantOptions =
   | undefined;
 
 const buttonVariantRecipe = cva(
-  'inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-lg text-sm font-medium ring-offset-surface-primary transition-colors duration-theme-fast focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-text-primary focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50',
+  /**
+   * No corner here: each variant carries its own. The action variants share
+   * `rounded-button`, the theme's button corner, which `cn` merges as a radius
+   * so a caller's stock or arbitrary `rounded-*` replaces it. The theme shapes
+   * (`rounded-theme-control*`) are unknown to the merge, so they sit beside it
+   * and win by CSS order, which emits them after it. The quieter variants keep
+   * their fixed corners.
+   */
+  'inline-flex items-center justify-center gap-2 whitespace-nowrap text-sm font-medium ring-offset-surface-primary transition-colors duration-theme-fast focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring-focus focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50',
   {
     variants: {
       variant: {
-        default: 'bg-surface-inverted text-text-inverted hover:bg-surface-inverted-hover',
+        default:
+          'rounded-button bg-surface-accent text-text-on-accent hover:bg-surface-accent-hover',
         destructive:
-          'bg-surface-destructive text-text-on-status hover:bg-surface-destructive-hover',
+          'rounded-button bg-surface-destructive text-text-on-status hover:bg-surface-destructive-hover',
         outline:
-          'text-text-primary border border-border-light bg-transparent hover:bg-surface-hover hover:text-text-primary',
+          'rounded-button text-text-primary border border-border-light bg-transparent hover:bg-surface-hover hover:text-text-primary',
         /**
          * A selectable answer inside a question card. `outline` is wrong here:
          * its `border-light` edge measures ~1.2:1 against the panel these sit
@@ -56,11 +65,11 @@ const buttonVariantRecipe = cva(
          * and drops to `font-normal` so the question above stays the heading.
          */
         choice:
-          'border border-border-xheavy bg-surface-tertiary font-normal text-text-primary hover:bg-surface-hover hover:text-text-primary',
+          'rounded-lg border border-border-xheavy bg-surface-tertiary font-normal text-text-primary hover:bg-surface-hover hover:text-text-primary',
         subtle:
-          'border border-border-light bg-transparent text-text-primary hover:bg-surface-secondary focus-visible:ring-text-primary focus-visible:ring-offset-0',
-        secondary: 'bg-surface-secondary text-text-primary hover:bg-surface-hover',
-        ghost: 'hover:bg-surface-hover hover:text-text-primary',
+          'rounded-lg border border-border-light bg-transparent text-text-primary hover:bg-surface-secondary focus-visible:ring-ring-focus focus-visible:ring-offset-0',
+        secondary: 'rounded-button bg-surface-secondary text-text-accent hover:bg-surface-hover',
+        ghost: 'rounded-lg hover:bg-surface-hover hover:text-text-primary',
         /**
          * A compact action living inside a list row — a pinned row's unpin
          * badge, a conversation's overflow trigger, a table row's controls. The
@@ -68,8 +77,9 @@ const buttonVariantRecipe = cva(
          * overrides the base radius rather than matching its host.
          */
         'row-action': 'rounded-md hover:bg-surface-hover-alt hover:text-text-primary',
-        link: 'text-text-primary underline-offset-4 hover:underline',
-        submit: 'bg-surface-submit text-text-on-status hover:bg-surface-submit-hover',
+        link: 'rounded-lg text-text-primary underline-offset-4 hover:underline',
+        submit:
+          'rounded-button bg-surface-submit text-text-on-status hover:bg-surface-submit-hover',
         /**
          * The toggle that heads a collapsible sidebar section, such as Chats,
          * Projects and Pinned. It stays a quiet label rather than a control:
@@ -104,12 +114,12 @@ const buttonVariantRecipe = cva(
          * lag rather than polish.
          */
         'header-action':
-          'rounded-xl border border-border-light bg-presentation text-text-primary duration-0 hover:bg-surface-active-alt hover:text-text-primary',
+          'border border-border-light bg-presentation text-text-primary duration-0 hover:bg-surface-active-alt hover:text-text-primary',
       },
       size: {
         default: 'h-10 px-4 py-2',
-        sm: 'h-9 rounded-lg px-3',
-        lg: 'h-11 rounded-lg px-8',
+        sm: 'h-9 px-3',
+        lg: 'h-11 px-8',
         icon: 'size-10',
         'icon-sm': 'size-8 p-0',
         'icon-xs': 'size-7',
@@ -143,15 +153,13 @@ const buttonVariantRecipe = cva(
         size: 'default',
         class: 'h-auto px-1 py-2',
       },
-      /* `size: 'sm'` brings its own `rounded-lg`, emitted after the variant
-       * and so winning the merge. A text-bearing header control keeps the
-       * row's `rounded-xl` corner, matching the icon-sized ones beside it.
-       * Gated on `shape: 'unset'` like `subtle` above: a compound is emitted
-       * after the shape recipe, so an ungated one would silently outrank a
-       * caller that asked for `shape="theme"` or `shape="round"`. */
+      /* The header control's `rounded-xl` lives here rather than on the
+       * variant: Tailwind emits `rounded-xl` after `rounded-theme-control`, so
+       * left on the variant it would outrank a caller that asked for
+       * `shape="theme"` or `shape="round"`. Gated on `shape: 'unset'` like
+       * `subtle` above. */
       {
         variant: 'header-action',
-        size: 'sm',
         shape: 'unset',
         class: 'rounded-xl',
       },

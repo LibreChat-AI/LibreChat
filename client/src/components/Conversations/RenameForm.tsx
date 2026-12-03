@@ -64,7 +64,7 @@ const RenameForm: React.FC<RenameFormProps> = ({
           variant="row-action"
           size="icon"
           onClick={() => onCancel()}
-          className={cn('size-auto p-1 focus:outline-none focus:ring-2 focus:ring-text-primary')}
+          className={cn('size-auto p-1 focus:outline-none focus:ring-2 focus:ring-ring-focus')}
           aria-label={localize('com_ui_cancel')}
           type="button"
         >
@@ -74,7 +74,7 @@ const RenameForm: React.FC<RenameFormProps> = ({
           variant="row-action"
           size="icon"
           onClick={() => onSubmit(titleInput)}
-          className={cn('size-auto p-1 focus:outline-none focus:ring-2 focus:ring-text-primary')}
+          className={cn('size-auto p-1 focus:outline-none focus:ring-2 focus:ring-ring-focus')}
           aria-label={localize('com_ui_save')}
           type="button"
         >

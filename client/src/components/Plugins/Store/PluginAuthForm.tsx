@@ -151,7 +151,7 @@ function PluginAuthForm({
              * anyway, and the form emulates a modal opening where users expect focus to shift. */
             autoFocus: i === 0,
             className:
-              'hover:border-border-light focus-visible:border-border-light focus-visible:ring-2 focus-visible:ring-text-primary',
+              'hover:border-border-light focus-visible:border-border-light focus-visible:ring-2 focus-visible:ring-ring-focus',
             ...register(authField, rules),
           };
           return (

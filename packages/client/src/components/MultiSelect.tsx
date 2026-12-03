@@ -147,7 +147,7 @@ export default function MultiSelect<T extends string>({
             'flex items-center justify-between gap-2 rounded-xl px-3 py-2 text-sm',
             'bg-surface-tertiary text-text-primary shadow-sm hover:cursor-pointer hover:bg-surface-hover',
             'disabled:cursor-not-allowed disabled:opacity-60 disabled:hover:bg-surface-tertiary',
-            'outline-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-text-primary',
+            'outline-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring-focus',
             selectClassName,
             selectedValues.length > 0 && selectItemsClassName != null && selectItemsClassName,
           )}
@@ -191,7 +191,7 @@ export default function MultiSelect<T extends string>({
                   placeholder={searchPlaceholder}
                   value={search}
                   onChange={(event) => setSearch(event.target.value)}
-                  className="min-w-0 flex-1 bg-transparent text-sm outline-none focus-visible:ring-2 focus-visible:ring-text-primary"
+                  className="min-w-0 flex-1 bg-transparent text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring-focus"
                 />
               </div>
             )}

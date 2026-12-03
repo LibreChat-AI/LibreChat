@@ -577,7 +577,7 @@ const Conversations: FC<ConversationsProps> = ({
           <button
             type="button"
             onClick={onRetry}
-            className="rounded-lg px-2 py-1 text-sm text-text-primary underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-text-primary"
+            className="rounded-lg px-2 py-1 text-sm text-text-primary underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring-focus"
           >
             {localize('com_ui_retry')}
           </button>
@@ -595,7 +595,7 @@ const Conversations: FC<ConversationsProps> = ({
           <button
             type="button"
             onClick={() => resetFilters()}
-            className="rounded-lg px-2 py-1 text-sm text-text-primary underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-text-primary"
+            className="rounded-lg px-2 py-1 text-sm text-text-primary underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring-focus"
           >
             {localize('com_ui_clear_filters')}
           </button>

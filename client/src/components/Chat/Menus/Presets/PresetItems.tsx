@@ -136,7 +136,7 @@ const PresetItems: FC<{
               aria-label={localize('com_ui_more_options')}
               aria-expanded={isMenuOpen}
               className={cn(
-                'inline-flex size-8 shrink-0 items-center justify-center rounded-theme-control transition-colors hover:bg-surface-hover hover:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-text-primary',
+                'inline-flex size-8 shrink-0 items-center justify-center rounded-theme-control transition-colors hover:bg-surface-hover hover:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring-focus',
                 isMenuOpen ? 'bg-surface-hover text-text-primary' : 'text-text-secondary',
               )}
             >

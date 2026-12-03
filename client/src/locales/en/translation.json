@@ -1585,6 +1585,7 @@
   "com_ui_filters_active": "Filters active: {{count}}",
   "com_ui_final_touch": "Final touch",
   "com_ui_finance": "Finance",
+  "com_ui_footer_by_brand": "by",
   "com_ui_fork": "Fork",
   "com_ui_fork_all_target": "Include all to/from here",
   "com_ui_fork_branches": "Include related branches",

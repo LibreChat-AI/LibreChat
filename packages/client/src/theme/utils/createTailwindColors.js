@@ -153,6 +153,18 @@ function createTailwindColors() {
     'series-8': cssVar('--series-8'),
 
     'switch-unchecked': cssVar('--switch-unchecked'),
+
+    'surface-accent': cssVar('--surface-accent'),
+    'surface-accent-hover': cssVar('--surface-accent-hover'),
+    'text-on-accent': cssVar('--text-on-accent'),
+    'text-accent': cssVar('--text-accent'),
+    'surface-selected': cssVar('--surface-selected'),
+    'composer-submit': cssVar('--composer-submit'),
+    'ring-focus': cssVar('--ring-focus'),
+    'border-focus': cssVar('--border-focus'),
+    'surface-control-checked': cssVar('--surface-control-checked'),
+    'surface-tab-selected': cssVar('--surface-tab-selected'),
+    'outline-focus': cssVar('--outline-focus'),
   };
 }
 

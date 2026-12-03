@@ -38,7 +38,7 @@ function Switcher({
         id: `nav-panel-${link.id}`,
         label: localize(link.title),
         ariaChecked: link.id === activeId,
-        className: link.id === activeId ? 'bg-surface-active-alt' : undefined,
+        className: link.id === activeId ? 'bg-surface-selected' : undefined,
         icon: <link.icon className="size-5 text-text-primary" aria-hidden="true" />,
         onClick: () => {
           if (link.onClick) {

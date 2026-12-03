@@ -51,7 +51,7 @@ export function InfoTrigger() {
       <Button
         variant="ghost"
         aria-label={localize('com_ui_more_info')}
-        className="flex h-4 w-4 flex-shrink-0 items-center justify-center rounded p-0 text-text-tertiary transition-colors hover:bg-transparent hover:text-text-secondary focus:outline-none focus-visible:ring-2 focus-visible:ring-text-primary"
+        className="flex h-4 w-4 flex-shrink-0 items-center justify-center rounded p-0 text-text-tertiary transition-colors hover:bg-transparent hover:text-text-secondary focus:outline-none focus-visible:ring-2 focus-visible:ring-ring-focus"
       >
         <CircleHelpIcon className="h-3.5 w-3.5" aria-hidden={true} />
       </Button>

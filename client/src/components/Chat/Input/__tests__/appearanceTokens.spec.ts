@@ -29,6 +29,13 @@ const themedControls = [
 ] as const;
 
 describe('Composer appearance tokens', () => {
+  it('draws the stop icon on the accent foreground, like the send icon', () => {
+    const contents = source('StopButton.tsx');
+
+    expect(contents).toContain('text-text-on-accent');
+    expect(contents).not.toContain('text-surface-primary');
+  });
+
   it.each(themedControls)('%s uses shared control geometry', (file, expectedTokens) => {
     const contents = source(file);
 

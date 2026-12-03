@@ -4,6 +4,7 @@ import ReactMarkdown from 'react-markdown';
 import { Constants, hasConfiguredFooter } from 'librechat-data-provider';
 import type { TStartupConfig } from 'librechat-data-provider';
 import { useGetStartupConfig } from '~/data-provider';
+import KlimaLogo from '~/components/Brand/KlimaLogo';
 import { useLocalize } from '~/hooks';
 
 type FooterProps = {
@@ -119,6 +120,20 @@ function Footer({ className, startupConfig, configuredOnly = false }: FooterProp
       </ReactMarkdown>
     </React.Fragment>
   ));
+
+  /** The brand signature joins the last main part on its own line segment, so no
+   *  separator falls between the footer text and "by". */
+  const lastMainPart = mainContentRender.pop();
+  if (lastMainPart != null) {
+    mainContentRender.push(
+      /* Baseline alignment: the logo's bottom edge is its letters' baseline, while
+         the star above them would pull a centered logo below the text line. */
+      <span key="main-content-signature" className="inline-flex items-baseline gap-1">
+        {lastMainPart} <span>{localize('com_ui_footer_by_brand')}</span>{' '}
+        <KlimaLogo className="h-4 w-auto shrink-0" />
+      </span>,
+    );
+  }
 
   const footerElements = [...mainContentRender, privacyPolicyRender, termsOfServiceRender].filter(
     Boolean,

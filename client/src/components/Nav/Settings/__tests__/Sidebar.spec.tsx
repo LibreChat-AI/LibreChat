@@ -39,6 +39,17 @@ function setup(extra: Partial<SettingsContextValue> = {}, query = '') {
 }
 
 describe('Sidebar', () => {
+  it('paints the selected tab from the selected-tab and accent roles', () => {
+    setup();
+    const selected = screen.getByRole('tab', { selected: true });
+
+    expect(selected).toHaveClass(
+      'radix-state-active:bg-surface-tab-selected',
+      'radix-state-active:text-text-accent',
+    );
+    expect(selected).not.toHaveClass('radix-state-active:bg-surface-tertiary');
+  });
+
   it('hides the About tab when build info is disabled', () => {
     setup();
     expect(screen.queryByText('About')).not.toBeInTheDocument();

@@ -16,6 +16,7 @@ const mockTranslations: Record<string, string> = {
   com_ui_latest_footer: 'Every AI for Everyone.',
   com_ui_privacy_policy: 'Privacy policy',
   com_ui_terms_of_service: 'Terms of service',
+  com_ui_footer_by_brand: 'by',
 };
 
 jest.mock('~/hooks', () => ({
@@ -52,5 +53,44 @@ describe('Footer', () => {
     );
     expect(screen.getByRole('link', { name: 'Privacy policy' })).not.toHaveAttribute('target');
     expect(screen.getByRole('link', { name: 'Terms of service' })).not.toHaveAttribute('target');
+  });
+
+  test('signs the main footer content with the Klima logo on the same line', () => {
+    render(
+      <Footer
+        startupConfig={{
+          customFooter: 'Klima Chat',
+          interface: { privacyPolicy: { externalUrl: 'https://example.com/privacy' } },
+        }}
+      />,
+    );
+    const text = screen.getByText('Klima Chat');
+    const signature = text.parentElement as HTMLElement;
+    expect(signature).toHaveTextContent('Klima Chat by');
+    const logo = screen.getByRole('img', { name: 'Klima' });
+    expect(signature).toContainElement(logo);
+    expect(text.compareDocumentPosition(logo) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(signature).toContainElement(screen.getByText('by'));
+    expect(signature).not.toContainElement(screen.getByRole('link', { name: 'Privacy policy' }));
+  });
+
+  test('renders no signature when there is no main footer content', () => {
+    const { container } = render(<Footer startupConfig={{}} configuredOnly />);
+    expect(container).toBeEmptyDOMElement();
+    expect(screen.queryByRole('img', { name: 'Klima' })).not.toBeInTheDocument();
+  });
+
+  test('renders no signature beside policy links alone', () => {
+    render(
+      <Footer
+        startupConfig={{
+          interface: { privacyPolicy: { externalUrl: 'https://example.com/privacy' } },
+        }}
+        configuredOnly
+      />,
+    );
+    expect(screen.getByRole('link', { name: 'Privacy policy' })).toBeInTheDocument();
+    expect(screen.queryByRole('img', { name: 'Klima' })).not.toBeInTheDocument();
+    expect(screen.queryByText('by')).not.toBeInTheDocument();
   });
 });

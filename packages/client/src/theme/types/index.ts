@@ -144,6 +144,41 @@ export interface IThemeRGB {
    */
   'rgb-switch-unchecked'?: string;
 
+  /**
+   * Interactive accent roles. Each was split out of the neutral slot named
+   * beside it, which every bundled theme still restates, so only a brand
+   * theme that sets them changes how the control looks.
+   */
+  /** Primary button fill (was `surface-inverted`). */
+  'rgb-surface-accent'?: string;
+  /** Primary button hover (was `surface-inverted-hover`). */
+  'rgb-surface-accent-hover'?: string;
+  /** Label, tick or icon on an accent or composer-submit fill (was `text-inverted`). */
+  'rgb-text-on-accent'?: string;
+  /** Text and markers of a selected item and secondary-button text (was `text-primary`). */
+  'rgb-text-accent'?: string;
+  /** Fill of the selected item in a list or nav rail (was `surface-active-alt`). */
+  'rgb-surface-selected'?: string;
+  /** Composer send/stop fill while enabled (was `text-primary`). */
+  'rgb-composer-submit'?: string;
+  /**
+   * Three focus roles, each drawing a different indicator: `ring-focus` is the
+   * `focus-visible:ring-*` ring components draw themselves; `outline-focus` is
+   * the global `:focus-visible` outline for elements without one (defaults to
+   * the former literal black / white); `border-focus` is the focused composer's
+   * border.
+   */
+  /** Keyboard focus ring drawn by components (was `text-primary`). */
+  'rgb-ring-focus'?: string;
+  /** Border of a focused composer surface (was `border-light`). */
+  'rgb-border-focus'?: string;
+  /** Checked Switch/Checkbox fill; a mark rather than a label, so it only owes 3:1 (was `surface-accent`). */
+  'rgb-surface-control-checked'?: string;
+  /** Fill of the selected tab in the settings dialog nav (was `surface-tertiary`). */
+  'rgb-surface-tab-selected'?: string;
+  /** Global `:focus-visible` outline for elements without their own ring (was literal black / white). */
+  'rgb-outline-focus'?: string;
+
   // Presentation
   'rgb-presentation'?: string;
 }
@@ -251,6 +286,18 @@ export interface IThemeVariables {
 
   '--switch-unchecked': string;
 
+  '--surface-accent': string;
+  '--surface-accent-hover': string;
+  '--text-on-accent': string;
+  '--text-accent': string;
+  '--surface-selected': string;
+  '--composer-submit': string;
+  '--ring-focus': string;
+  '--border-focus': string;
+  '--surface-control-checked': string;
+  '--surface-tab-selected': string;
+  '--outline-focus': string;
+
   '--presentation': string;
 }
 
@@ -339,6 +386,17 @@ export interface IThemeColors {
   'series-6'?: string;
   'series-7'?: string;
   'switch-unchecked'?: string;
+  'surface-accent'?: string;
+  'surface-accent-hover'?: string;
+  'text-on-accent'?: string;
+  'text-accent'?: string;
+  'surface-selected'?: string;
+  'composer-submit'?: string;
+  'ring-focus'?: string;
+  'border-focus'?: string;
+  'surface-control-checked'?: string;
+  'surface-tab-selected'?: string;
+  'outline-focus'?: string;
   'series-8'?: string;
   presentation?: string;
 
@@ -368,6 +426,8 @@ export interface IThemeAppearance {
   elevationSurface: string;
   motionFast: string;
   motionNormal: string;
+  /** Corner of the shared Button's action variants (default, submit, destructive, outline, secondary). */
+  buttonRadius: string;
 }
 
 export interface ThemeModeDefinition {

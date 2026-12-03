@@ -139,6 +139,17 @@ export const darkTheme: IThemeRGB = {
   /** Unchecked switch track. 3.38:1 against the page and the `surface-primary`
    *  thumb, 5.74:1 against the checked `surface-inverted` track. */
   'rgb-switch-unchecked': '102 102 102', // #666666
+  'rgb-surface-accent': '255 255 255', // = surface-inverted
+  'rgb-surface-accent-hover': '236 236 236', // = surface-inverted-hover
+  'rgb-text-on-accent': '23 23 23', // = text-inverted
+  'rgb-text-accent': '236 236 236', // = text-primary
+  'rgb-surface-selected': '47 47 47', // = surface-active-alt
+  'rgb-composer-submit': '236 236 236', // = text-primary
+  'rgb-ring-focus': '236 236 236', // = text-primary
+  'rgb-border-focus': '47 47 47', // = border-light
+  'rgb-surface-control-checked': '255 255 255', // = surface-accent
+  'rgb-surface-tab-selected': '47 47 47', // = surface-tertiary
+  'rgb-outline-focus': '255 255 255', // the literal #fff global outline
 
   // Presentation
   'rgb-presentation': '33 33 33', // #212121 (gray-800)

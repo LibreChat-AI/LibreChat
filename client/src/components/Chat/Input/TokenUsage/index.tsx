@@ -193,7 +193,7 @@ function TokenUsageIndicator({
         }}
         className={cn(
           'flex size-theme-control items-center justify-center rounded-theme-control-round transition-colors',
-          'hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-text-primary',
+          'hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring-focus',
           'duration-300 animate-in fade-in zoom-in-95',
         )}
       >

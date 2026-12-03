@@ -126,6 +126,17 @@ export const defaultTheme: IThemeRGB = {
    *  `surface-primary` thumb, 5.91:1 against the checked `surface-inverted`
    *  track, so the control reads in either state. */
   'rgb-switch-unchecked': '148 148 148', // #949494
+  'rgb-surface-accent': '23 23 23', // = surface-inverted
+  'rgb-surface-accent-hover': '47 47 47', // = surface-inverted-hover
+  'rgb-text-on-accent': '255 255 255', // = text-inverted
+  'rgb-text-accent': '33 33 33', // = text-primary
+  'rgb-surface-selected': '227 227 227', // = surface-active-alt
+  'rgb-composer-submit': '33 33 33', // = text-primary
+  'rgb-ring-focus': '33 33 33', // = text-primary
+  'rgb-border-focus': '227 227 227', // = border-light
+  'rgb-surface-control-checked': '23 23 23', // = surface-accent
+  'rgb-surface-tab-selected': '236 236 236', // = surface-tertiary
+  'rgb-outline-focus': '0 0 0', // the literal #000 global outline
 
   // Presentation
   'rgb-presentation': '255 255 255', // #fff (white)

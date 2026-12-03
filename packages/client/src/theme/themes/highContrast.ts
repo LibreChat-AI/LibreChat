@@ -164,6 +164,17 @@ export const highContrastLightTheme: IThemeRGB = {
    *  the page and the `surface-primary` thumb, 3.66:1 against the checked
    *  `surface-inverted` track. */
   'rgb-switch-unchecked': '102 102 102', // #666666
+  'rgb-surface-accent': '0 0 0', // = surface-inverted
+  'rgb-surface-accent-hover': '51 51 51', // = surface-inverted-hover
+  'rgb-text-on-accent': '255 255 255', // = text-inverted
+  'rgb-text-accent': '0 0 0', // = text-primary
+  'rgb-surface-selected': '212 212 212', // = surface-active-alt
+  'rgb-composer-submit': '0 0 0', // = text-primary
+  'rgb-ring-focus': '0 0 0', // = text-primary
+  'rgb-border-focus': '0 0 0', // = border-light
+  'rgb-surface-control-checked': '0 0 0', // = surface-accent
+  'rgb-surface-tab-selected': '255 255 255', // = surface-tertiary
+  'rgb-outline-focus': '0 0 0', // the literal #000 global outline
 
   // Presentation
   'rgb-presentation': '255 255 255', // #ffffff
@@ -301,6 +312,17 @@ export const highContrastDarkTheme: IThemeRGB = {
   /** Unchecked switch track: 5.32:1 against the page and the `surface-primary`
    *  thumb, 3.95:1 against the checked `surface-inverted` track. */
   'rgb-switch-unchecked': '128 128 128', // #808080
+  'rgb-surface-accent': '255 255 255', // = surface-inverted
+  'rgb-surface-accent-hover': '212 212 212', // = surface-inverted-hover
+  'rgb-text-on-accent': '0 0 0', // = text-inverted
+  'rgb-text-accent': '255 255 255', // = text-primary
+  'rgb-surface-selected': '61 61 61', // = surface-active-alt
+  'rgb-composer-submit': '255 255 255', // = text-primary
+  'rgb-ring-focus': '255 255 255', // = text-primary
+  'rgb-border-focus': '255 255 255', // = border-light
+  'rgb-surface-control-checked': '255 255 255', // = surface-accent
+  'rgb-surface-tab-selected': '0 0 0', // = surface-tertiary
+  'rgb-outline-focus': '255 255 255', // the literal #fff global outline
 
   // Presentation
   'rgb-presentation': '0 0 0', // #000000

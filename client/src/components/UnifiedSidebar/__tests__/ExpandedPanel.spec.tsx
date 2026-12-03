@@ -152,6 +152,19 @@ describe('ExpandedPanel', () => {
     localStorage.clear();
   });
 
+  describe('NavIconButton selected state', () => {
+    it('paints the active icon from the selected and accent roles', () => {
+      renderPanel({ expanded: true });
+      const active = screen.getByRole('button', { name: 'com_ui_chat_history' });
+      const inactive = screen.getByRole('button', { name: 'com_ui_prompts' });
+
+      expect(active).toHaveAttribute('aria-pressed', 'true');
+      expect(active).toHaveClass('bg-surface-selected', 'text-text-accent');
+      expect(inactive).toHaveClass('text-text-secondary');
+      expect(inactive).not.toHaveClass('bg-surface-selected');
+    });
+  });
+
   describe('NavIconButton collapse toggle', () => {
     it('collapses sidebar when clicking the active icon while expanded', () => {
       const { onCollapse } = renderPanel({ expanded: true });

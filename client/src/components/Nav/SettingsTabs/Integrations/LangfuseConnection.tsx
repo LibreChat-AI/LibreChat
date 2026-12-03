@@ -409,7 +409,7 @@ export default function LangfuseConnection() {
               <button
                 type="button"
                 aria-label={localize('com_ui_more_info')}
-                className="inline-flex size-6 items-center justify-center rounded-md text-text-tertiary transition-colors hover:bg-surface-hover hover:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-text-primary"
+                className="inline-flex size-6 items-center justify-center rounded-md text-text-tertiary transition-colors hover:bg-surface-hover hover:text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring-focus"
               >
                 <CircleHelpIcon className="h-4 w-4" aria-hidden="true" />
               </button>

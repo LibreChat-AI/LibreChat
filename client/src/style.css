@@ -251,16 +251,29 @@ html {
   --radius: 0.5rem;
   --theme-control-radius: 0.75rem;
   --theme-round-control-radius: 9999px;
+  --theme-button-radius: 0.5rem;
   --theme-surface-radius: 1rem;
   --theme-large-surface-radius: 1.5rem;
   --theme-control-height: 2.25rem;
   --theme-space-compact: 0.375rem;
   --theme-space-normal: 0.75rem;
-  --theme-font-family: Inter, sans-serif;
+  --theme-font-family: 'Be Vietnam Pro', system-ui, sans-serif;
   --theme-elevation-surface: 0 10px 15px -3px rgb(0 0 0 / 0.1), 0 4px 6px -4px rgb(0 0 0 / 0.1);
   --theme-motion-fast: 150ms;
   --theme-motion-normal: 200ms;
   --switch-unchecked: 148 148 148;
+  /* Interactive accent roles: each restates the neutral it was split from. */
+  --surface-accent: var(--surface-inverted);
+  --surface-accent-hover: var(--surface-inverted-hover);
+  --text-on-accent: var(--text-inverted);
+  --text-accent: var(--text-primary);
+  --surface-selected: var(--surface-active-alt);
+  --composer-submit: var(--text-primary);
+  --ring-focus: var(--text-primary);
+  --border-focus: var(--border-light);
+  --surface-control-checked: var(--surface-accent);
+  --surface-tab-selected: var(--surface-tertiary);
+  --outline-focus: 0 0 0;
   --provider-openai: #19c37d;
   --provider-openai-gpt4: #ab68ff;
   --provider-openai-reasoning: #000000;
@@ -370,6 +383,17 @@ html {
   --surface-fixed-hover: var(--gray-100);
   --text-fixed: var(--gray-800);
   --switch-unchecked: 102 102 102;
+  --surface-accent: var(--surface-inverted);
+  --surface-accent-hover: var(--surface-inverted-hover);
+  --text-on-accent: var(--text-inverted);
+  --text-accent: var(--text-primary);
+  --surface-selected: var(--surface-active-alt);
+  --composer-submit: var(--text-primary);
+  --ring-focus: var(--text-primary);
+  --border-focus: var(--border-light);
+  --surface-control-checked: var(--surface-accent);
+  --surface-tab-selected: var(--surface-tertiary);
+  --outline-focus: 255 255 255;
   --provider-openai: #19c37d;
   --provider-openai-gpt4: #ab68ff;
   --provider-openai-reasoning: #000000;
@@ -634,80 +658,43 @@ html.high-contrast.dark .btn-neutral:hover {
 
 @font-face {
   font-display: swap;
-  font-family: Inter;
+  font-family: 'Be Vietnam Pro';
+  font-style: normal;
+  font-weight: 300;
+  src: url('$fonts/BeVietnamPro-Light.woff2') format('woff2');
+}
+
+@font-face {
+  font-display: swap;
+  font-family: 'Be Vietnam Pro';
   font-style: normal;
   font-weight: 400;
-  src: url('$fonts/Inter-Regular.woff2') format('woff2');
-  size-adjust: 94%;
+  src: url('$fonts/BeVietnamPro-Regular.woff2') format('woff2');
 }
 
 @font-face {
   font-display: swap;
-  font-family: Inter;
-  font-style: italic;
-  font-weight: 400;
-  src: url('$fonts/Inter-Italic.woff2') format('woff2');
-  size-adjust: 94%;
-}
-
-@font-face {
-  font-display: swap;
-  font-family: Inter;
+  font-family: 'Be Vietnam Pro';
   font-style: normal;
   font-weight: 500;
-  src: url('$fonts/Inter-SemiBold.woff2') format('woff2');
-  size-adjust: 94%;
+  src: url('$fonts/BeVietnamPro-Medium.woff2') format('woff2');
 }
 
 @font-face {
   font-display: swap;
-  font-family: Inter;
-  font-style: italic;
-  font-weight: 500;
-  src: url('$fonts/Inter-SemiBoldItalic.woff2') format('woff2');
-  size-adjust: 94%;
-}
-
-@font-face {
-  font-display: swap;
-  font-family: Inter;
+  font-family: 'Be Vietnam Pro';
   font-style: normal;
-  font-weight: 600;
-  src: url('$fonts/Inter-Bold.woff2') format('woff2');
-  size-adjust: 94%;
+  /* Klima caps type at semibold: bold, extrabold and black (700-900) render with this face. */
+  font-weight: 600 900;
+  src: url('$fonts/BeVietnamPro-SemiBold.woff2') format('woff2');
 }
 
 @font-face {
   font-display: swap;
-  font-family: Inter;
-  font-style: italic;
-  font-weight: 600;
-  src: url('$fonts/Inter-BoldItalic.woff2') format('woff2');
-  size-adjust: 94%;
-}
-
-@font-face {
-  font-display: swap;
-  font-family: Roboto Mono;
-  font-style: normal;
-  font-weight: 400;
-  src: url('$fonts/roboto-mono-latin-400-normal.woff2') format('woff2');
-}
-
-@font-face {
-  font-display: swap;
-  font-family: Roboto Mono;
-  font-style: normal;
-  font-weight: 700;
-  src: url('$fonts/roboto-mono-latin-700-normal.woff2') format('woff2');
-}
-
-@font-face {
-  font-display: swap;
-  font-family: Roboto Mono;
+  font-family: 'Be Vietnam Pro';
   font-style: italic;
   font-weight: 400;
-  src: url('$fonts/roboto-mono-latin-400-italic.woff2') format('woff2');
+  src: url('$fonts/BeVietnamPro-Italic.woff2') format('woff2');
 }
 
 select {
@@ -1984,7 +1971,6 @@ html {
   height: 12px;
   font-family:
     system-ui,
-    Inter,
     Söhne Circle,
     -apple-system,
     Segoe UI,
@@ -2004,7 +1990,6 @@ html {
     content: '⬤';
     font-family:
       system-ui,
-      Inter,
       Söhne Circle,
       -apple-system,
       Segoe UI,
@@ -2029,7 +2014,6 @@ html {
     content: '⬤';
     font-family:
       system-ui,
-      Inter,
       Söhne Circle,
       -apple-system,
       Segoe UI,
@@ -2354,8 +2338,9 @@ html {
   padding-bottom: 0.25rem;
   padding-left: 0.5rem;
   padding-right: 0.5rem;
-  font-size: 1rem;
-  line-height: 1.5rem;
+  font-size: 0.75rem;
+  line-height: 1rem;
+  font-weight: 400;
   color: rgb(var(--text-primary));
   box-shadow: 0 2px 4px 0 rgb(0 0 0 / 0.25);
 }
@@ -2410,17 +2395,12 @@ html[data-input-modality='keyboard']
     ),
     textarea
   ):not(.lc-field):focus-visible {
-  outline: 2px solid rgb(var(--text-primary)) !important;
+  outline: 2px solid rgb(var(--ring-focus)) !important;
   outline-offset: 2px !important;
 }
 
 :focus-visible {
-  outline: 2px solid #000;
-  outline-offset: 2px;
-}
-
-.dark :focus-visible {
-  outline: 2px solid #fff;
+  outline: 2px solid rgb(var(--outline-focus));
   outline-offset: 2px;
 }
 
@@ -2464,7 +2444,7 @@ html[data-input-modality='keyboard']
 
 .popover-ui:focus-visible,
 .popover-ui[data-focus-visible] {
-  outline: 2px solid rgb(var(--text-primary));
+  outline: 2px solid rgb(var(--ring-focus));
   outline-offset: -1px;
 }
 

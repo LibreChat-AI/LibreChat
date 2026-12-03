@@ -14,7 +14,7 @@ export default function SendIcon({
       height={size}
       viewBox={'0 0 24 24'}
       fill="none"
-      className={cn('text-text-inverted', className)}
+      className={cn('text-text-on-accent', className)}
       aria-hidden="true"
     >
       <path

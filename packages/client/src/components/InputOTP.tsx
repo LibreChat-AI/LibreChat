@@ -110,7 +110,7 @@ const InputOTPSlot: React.ForwardRefExoticComponent<
       ref={ref}
       className={cn(
         'relative flex h-11 w-11 items-center justify-center border-y border-r border-border-medium text-base shadow-sm transition-all first:rounded-l-xl first:border-l last:rounded-r-xl',
-        isActive && 'z-10 ring-1 ring-text-primary',
+        isActive && 'z-10 ring-1 ring-ring-focus',
         className,
       )}
       {...props}

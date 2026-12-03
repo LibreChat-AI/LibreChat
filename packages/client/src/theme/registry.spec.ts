@@ -1,14 +1,16 @@
-import type { ThemeDefinition } from './types';
+import type { IThemeRGB, ThemeDefinition } from './types';
 import {
   defaultAppearance,
   defaultBrands,
   fromLegacyTheme,
+  highContrastTheme,
   libreChatTheme,
   resolveTheme,
   themeColorTokens,
   validateThemeDefinition,
 } from './registry';
 import { defaultTheme } from './themes/default';
+import { klimaTheme } from './themes/klima';
 import { darkTheme } from './themes/dark';
 
 const compactTheme: ThemeDefinition = {
@@ -132,6 +134,142 @@ describe('theme registry', () => {
     expect(resolveTheme(compactTheme, 'dark').colors['rgb-shimmer-base']).toBe(
       darkTheme['rgb-shimmer-base'],
     );
+  });
+
+  /** The roles split from a neutral: a stored theme that predates them repaints
+   *  the neutral, so the role must follow it rather than the bundled base. */
+  const accentRoleSources = [
+    ['rgb-surface-accent', 'rgb-surface-inverted'],
+    ['rgb-surface-accent-hover', 'rgb-surface-inverted-hover'],
+    ['rgb-text-on-accent', 'rgb-text-inverted'],
+    ['rgb-text-accent', 'rgb-text-primary'],
+    ['rgb-surface-selected', 'rgb-surface-active-alt'],
+    ['rgb-composer-submit', 'rgb-text-primary'],
+    ['rgb-ring-focus', 'rgb-text-primary'],
+    ['rgb-border-focus', 'rgb-border-light'],
+    ['rgb-surface-tab-selected', 'rgb-surface-tertiary'],
+  ] as const;
+
+  const legacyAccentColors = {
+    'rgb-surface-inverted': '10 20 30',
+    'rgb-surface-inverted-hover': '11 21 31',
+    'rgb-text-inverted': '12 22 32',
+    'rgb-text-primary': '13 23 33',
+    'rgb-surface-active-alt': '14 24 34',
+    'rgb-border-light': '15 25 35',
+    'rgb-surface-tertiary': '16 26 36',
+  } as const;
+
+  it.each(['light', 'dark'] as const)(
+    'derives the accent, selection and focus roles from a %s legacy theme’s neutrals',
+    (mode) => {
+      const resolved = resolveTheme(
+        {
+          version: 1,
+          name: 'legacy-accent-reference',
+          modes: { [mode]: { colors: legacyAccentColors } },
+        },
+        mode,
+      );
+
+      accentRoleSources.forEach(([role, source]) => {
+        expect({ role, value: resolved.colors[role] }).toEqual({
+          role,
+          value: legacyAccentColors[source],
+        });
+      });
+      expect(resolved.colors['rgb-surface-control-checked']).toBe('10 20 30');
+    },
+  );
+
+  it('derives checked controls from an explicit accent of a legacy theme', () => {
+    const resolved = resolveTheme(
+      {
+        version: 1,
+        name: 'legacy-checked-reference',
+        modes: { light: { colors: { 'rgb-surface-accent': '40 50 60' } } },
+      },
+      'light',
+    );
+
+    expect(resolved.colors['rgb-surface-control-checked']).toBe('40 50 60');
+  });
+
+  it('preserves explicit accent, selection and focus roles over their neutrals', () => {
+    const explicit = {
+      'rgb-surface-accent': '100 1 1',
+      'rgb-surface-accent-hover': '100 2 2',
+      'rgb-text-on-accent': '100 3 3',
+      'rgb-text-accent': '100 4 4',
+      'rgb-surface-selected': '100 5 5',
+      'rgb-composer-submit': '100 6 6',
+      'rgb-ring-focus': '100 7 7',
+      'rgb-border-focus': '100 8 8',
+      'rgb-surface-control-checked': '100 9 9',
+      'rgb-surface-tab-selected': '100 10 10',
+      'rgb-outline-focus': '100 11 11',
+    } as const;
+    const resolved = resolveTheme(
+      {
+        version: 1,
+        name: 'explicit-accent-reference',
+        modes: { light: { colors: { ...legacyAccentColors, ...explicit } } },
+      },
+      'light',
+    );
+
+    expect(resolved.colors).toMatchObject(explicit);
+  });
+
+  it('keeps the bundled roles for a legacy theme that repaints none of their neutrals', () => {
+    const resolved = resolveTheme(
+      {
+        version: 1,
+        name: 'legacy-unrelated-reference',
+        modes: { dark: { colors: { 'rgb-surface-primary': '1 2 3' } } },
+      },
+      'dark',
+    );
+
+    accentRoleSources.forEach(([role]) => {
+      expect(resolved.colors[role]).toBe(darkTheme[role]);
+    });
+    expect(resolved.colors['rgb-surface-control-checked']).toBe(
+      darkTheme['rgb-surface-control-checked'],
+    );
+    expect(resolved.colors['rgb-outline-focus']).toBe(darkTheme['rgb-outline-focus']);
+  });
+
+  it('keeps the base global outline for a legacy theme, which has no neutral to follow', () => {
+    const resolved = resolveTheme(
+      {
+        version: 1,
+        name: 'legacy-outline-reference',
+        modes: { light: { colors: legacyAccentColors } },
+      },
+      'light',
+    );
+
+    expect(resolved.colors['rgb-outline-focus']).toBe(defaultTheme['rgb-outline-focus']);
+  });
+
+  it.each(
+    [libreChatTheme, highContrastTheme, klimaTheme].flatMap((theme) =>
+      (['light', 'dark'] as const).map((mode) => [theme.name, mode, theme] as const),
+    ),
+  )('resolves the bundled %s %s roles exactly as the theme names them', (_name, mode, theme) => {
+    const named = theme.modes[mode]?.colors ?? {};
+    const resolved = resolveTheme(theme, mode);
+    const roles: (keyof IThemeRGB)[] = [
+      ...accentRoleSources.map(([role]) => role),
+      'rgb-surface-control-checked',
+      'rgb-outline-focus',
+    ];
+
+    roles.forEach((role) => {
+      expect(named[role]).toBeDefined();
+      expect({ role, value: resolved.colors[role] }).toEqual({ role, value: named[role] });
+    });
   });
 
   it('derives omitted muted text from a theme that restates tertiary text', () => {

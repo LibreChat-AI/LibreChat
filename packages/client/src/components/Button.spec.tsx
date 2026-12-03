@@ -4,6 +4,88 @@ import { Button, buttonVariants } from './Button';
 import { cn } from '~/utils';
 
 describe('Button', () => {
+  it('paints the default action from the accent roles on the shared button corner', () => {
+    render(<Button>Save</Button>);
+
+    expect(screen.getByRole('button', { name: 'Save' })).toHaveClass(
+      'bg-surface-accent',
+      'text-text-on-accent',
+      'hover:bg-surface-accent-hover',
+      'rounded-button',
+      'focus-visible:ring-ring-focus',
+    );
+  });
+
+  it('gives the secondary action accent text on its surface', () => {
+    render(<Button variant="secondary">Cancel</Button>);
+
+    expect(screen.getByRole('button', { name: 'Cancel' })).toHaveClass(
+      'bg-surface-secondary',
+      'text-text-accent',
+      'rounded-button',
+    );
+  });
+
+  it.each(['default', 'submit', 'destructive', 'outline', 'secondary'] as const)(
+    'keeps the %s action on the button corner at every text size',
+    (variant) => {
+      (['default', 'sm', 'lg'] as const).forEach((size) => {
+        const classes = cn(buttonVariants({ variant, size }));
+        expect({
+          size,
+          classes: classes.split(' ').filter((c) => c.startsWith('rounded')),
+        }).toEqual({ size, classes: ['rounded-button'] });
+      });
+    },
+  );
+
+  it.each(['ghost', 'link', 'choice'] as const)('keeps the %s variant on rounded-lg', (variant) => {
+    const classes = cn(buttonVariants({ variant }));
+
+    expect(classes).toContain('rounded-lg');
+    expect(classes).not.toContain('rounded-button');
+  });
+
+  it('lets an explicit shape or caller radius sit beside the button corner', () => {
+    render(
+      <Button shape="round" className="rounded-md">
+        Round
+      </Button>,
+    );
+
+    expect(screen.getByRole('button', { name: 'Round' })).toHaveClass(
+      'rounded-theme-control-round',
+      'rounded-md',
+    );
+  });
+
+  it.each(['rounded-2xl', 'rounded-3xl', 'rounded-[12px]', 'rounded-full'])(
+    'lets a caller %s replace the action corner',
+    (radius) => {
+      (['default', 'destructive', 'outline', 'secondary', 'submit'] as const).forEach((variant) => {
+        render(
+          <Button variant={variant} className={`h-12 w-full ${radius}`}>
+            {`${variant} ${radius}`}
+          </Button>,
+        );
+
+        const button = screen.getByRole('button', { name: `${variant} ${radius}` });
+        expect(button).toHaveClass(radius);
+        expect(button).not.toHaveClass('rounded-button');
+      });
+    },
+  );
+
+  it('keeps the action corner when the caller passes no radius', () => {
+    render(
+      <Button variant="submit" className="h-12 w-full">
+        Continue
+      </Button>,
+    );
+
+    expect(screen.getByRole('button', { name: 'Continue' })).toHaveClass('rounded-button');
+  });
+
   it('exposes theme-owned shape and density recipes', () => {
     render(
       <Button size="theme" shape="theme">
@@ -136,9 +218,9 @@ describe('Button', () => {
   it('leaves overridden base utilities in the unmerged variant helper', () => {
     const sectionAction = buttonVariants({ variant: 'section-action', size: 'icon-xs' });
 
-    expect(sectionAction).toContain('rounded-md');
-    expect(sectionAction).toContain('rounded-lg');
-    expect(cn(sectionAction)).not.toContain('rounded-lg');
+    expect(sectionAction).toContain('focus-visible:ring-offset-0');
+    expect(sectionAction).toContain('focus-visible:ring-offset-2');
+    expect(cn(sectionAction)).not.toContain('focus-visible:ring-offset-2');
   });
 
   /**
