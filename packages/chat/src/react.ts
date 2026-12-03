@@ -29,6 +29,7 @@ export type {
   MessagePartMessage,
   MessagePartsMarkdownProps,
   MessagePartsImageProps,
+  MessagePartsFileLinkProps,
   MessagePartsFilePreviewProps,
   MarkdownCodeBlockProps,
   MarkdownMermaidProps,
@@ -313,7 +314,12 @@ export { CodeBlockContext, CodeBlockProvider, useCodeBlockContext } from './reac
 export type { CodeBlockIndex } from './react/parts/codeIndex';
 export { ArtifactContext, ArtifactProvider, useArtifactContext } from './react/parts/artifactIndex';
 export type { ArtifactIndex } from './react/parts/artifactIndex';
-export { MediaContext, useMediaContext } from './react/parts/media';
+export {
+  MediaContext,
+  useMediaContext,
+  ConversationFilesContext,
+  ConversationFilesProvider,
+} from './react/parts/media';
 export { SearchContext, useSearchContext } from './react/parts/search';
 export { AppSuppressionContext } from './react/parts/apps';
 export type { SearchResults } from './react/parts/search';
