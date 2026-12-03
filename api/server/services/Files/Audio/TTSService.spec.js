@@ -236,7 +236,9 @@ describe('TTSService read aloud prefetch', () => {
     await service.processTextToSpeech(
       {
         body: { input: 'a'.repeat(5000) },
-        config: { speech: { tts: { openai: { apiKey: 'sk', model: 'tts-1' } } } },
+        config: {
+          speech: { tts: { prefetchChunks: 4, openai: { apiKey: 'sk', model: 'tts-1' } } },
+        },
       },
       res,
     );
@@ -252,7 +254,7 @@ describe('TTSService read aloud prefetch', () => {
     ]);
   });
 
-  it('honors speech.tts.prefetchChunks from app config', async () => {
+  it('preserves serial synthesis by default when speech.tts.prefetchChunks is omitted', async () => {
     const { splitTextIntoChunks } = require('./streamAudio');
     const service = new TTSService();
     jest.spyOn(service, 'getVoice').mockResolvedValue('alloy');
@@ -277,7 +279,7 @@ describe('TTSService read aloud prefetch', () => {
       {
         body: { input: 'a'.repeat(5000) },
         config: {
-          speech: { tts: { prefetchChunks: 1, openai: { apiKey: 'sk', model: 'tts-1' } } },
+          speech: { tts: { openai: { apiKey: 'sk', model: 'tts-1' } } },
         },
       },
       res,

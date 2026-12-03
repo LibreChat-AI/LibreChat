@@ -458,14 +458,14 @@ describe('streamSpeechChunks', () => {
     expect(res.status).not.toHaveBeenCalled();
   });
 
-  it('defaults concurrency to DEFAULT_TTS_PREFETCH_CHUNKS when omitted', async () => {
+  it('defaults concurrency to DEFAULT_TTS_PREFETCH_CHUNKS (serial) when omitted', async () => {
     const { res, http } = listener();
     const gates: Array<ReturnType<typeof deferred<Readable>>> = [];
     const requested: string[] = [];
 
     const run = streamSpeechChunks({
       res: http,
-      chunks: makeChunks(['c1', 'c2', 'c3', 'c4', 'c5', 'c6']),
+      chunks: makeChunks(['c1', 'c2', 'c3']),
       signal: new AbortController().signal,
       synthesize: (text) => {
         requested.push(text);
@@ -475,10 +475,10 @@ describe('streamSpeechChunks', () => {
       },
     });
 
-    expect(requested).toHaveLength(DEFAULT_TTS_PREFETCH_CHUNKS);
-    expect(requested).toEqual(['c1', 'c2', 'c3', 'c4']);
+    expect(DEFAULT_TTS_PREFETCH_CHUNKS).toBe(1);
+    expect(requested).toEqual(['c1']);
 
-    for (let i = 0; i < 6; i++) {
+    for (let i = 0; i < 3; i++) {
       while (!gates[i]) {
         await new Promise((r) => setImmediate(r));
       }
@@ -486,7 +486,7 @@ describe('streamSpeechChunks', () => {
     }
 
     await run;
-    expect(res.audio).toBe('<c1><c2><c3><c4><c5><c6>');
+    expect(res.audio).toBe('<c1><c2><c3>');
   });
 
   it('runs strictly serially when prefetchChunks is 1', async () => {

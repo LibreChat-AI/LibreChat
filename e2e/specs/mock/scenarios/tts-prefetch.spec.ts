@@ -91,11 +91,11 @@ test.describe('read-aloud chunk prefetch', () => {
     );
     expectPassed(
       pkgApiResults(),
-      'streamSpeechChunks defaults concurrency to DEFAULT_TTS_PREFETCH_CHUNKS when omitted',
+      'streamSpeechChunks defaults concurrency to DEFAULT_TTS_PREFETCH_CHUNKS (serial) when omitted',
     );
   });
 
-  test('speech.tts.prefetchChunks validates bounds, supports serial mode, and does not enable external TTS alone @scenario:read-aloud-prefetch-config-and-serial-mode', () => {
+  test('speech.tts.prefetchChunks validates bounds, preserves serial default, and does not enable external TTS alone @scenario:read-aloud-prefetch-config-and-serial-mode', () => {
     for (const value of [1, 4, 32]) {
       expectPassed(
         dataProviderResults(),
@@ -110,7 +110,7 @@ test.describe('read-aloud chunk prefetch', () => {
     }
     expectPassed(
       apiResults(),
-      'TTSService read aloud prefetch honors speech.tts.prefetchChunks from app config',
+      'TTSService read aloud prefetch preserves serial synthesis by default when speech.tts.prefetchChunks is omitted',
     );
     expectPassed(
       apiResults(),
