@@ -57,24 +57,28 @@ export const useGetPresetsQuery = (
 
 export const useGetConvoIdQuery = (
   id: string,
-  config?: UseQueryOptions<t.TConversation>,
+  {
+    useListCache = true,
+    ...config
+  }: UseQueryOptions<t.TConversation> & {
+    useListCache?: boolean;
+  } = {},
 ): QueryObserverResult<t.TConversation> => {
   const queryClient = useQueryClient();
 
   return useQuery<t.TConversation>(
     [QueryKeys.conversation, id],
     (request) => {
-      // Try to find in all fetched infinite pages
-      const convosQuery = queryClient.getQueryData<InfiniteData<ConversationCursorData>>(
-        [QueryKeys.allConversations],
-        { exact: false },
-      );
-      const found = findConversationInInfinite(convosQuery, id);
-
-      if (found && found.messages != null) {
-        return applyDraftApproval(queryClient, found);
+      if (useListCache) {
+        const convosQuery = queryClient.getQueryData<InfiniteData<ConversationCursorData>>(
+          [QueryKeys.allConversations],
+          { exact: false },
+        );
+        const found = findConversationInInfinite(convosQuery, id);
+        if (found?.messages != null) {
+          return applyDraftApproval(queryClient, found);
+        }
       }
-      // Otherwise, fetch from API
       return fetchConversationRecord(queryClient, id, request);
     },
     {

@@ -19,6 +19,7 @@ export default function SubagentThreadLink({
   const { data: targetConversation } = useGetConvoIdQuery(normalizedThreadId, {
     enabled: normalizedThreadId !== '',
     retry: false,
+    useListCache: false,
   });
   if (normalizedThreadId === '' || targetConversation == null) {
     return null;
