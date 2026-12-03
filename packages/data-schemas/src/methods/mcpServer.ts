@@ -8,6 +8,7 @@ import {
 import type { Model, RootFilterQuery, Types } from 'mongoose';
 import type { MCPOptions } from 'librechat-data-provider';
 import type { MCPServerDocument } from '../types';
+import { runAsSystem } from '~/config/tenantContext';
 import { permissionBitSupersets } from './aclEntry';
 import logger from '~/config/winston';
 
@@ -111,6 +112,10 @@ export function createMCPServerMethods(
     serverName: string,
     updateData: { config?: MCPOptions },
   ) => Promise<MCPServerDocument | null>;
+  replaceMCPServerConfig: (
+    serverName: string,
+    config: MCPOptions,
+  ) => Promise<{ previous: MCPServerDocument; next: MCPServerDocument } | null>;
   deleteMCPServer: (serverName: string) => Promise<MCPServerDocument | null>;
   findUserErasableMCPServers: (userId: string) => Promise<ErasableMCPServer[]>;
   deleteMCPServersWithAcl: (ids: string[]) => Promise<number>;
@@ -137,7 +142,33 @@ export function createMCPServerMethods(
       .select('serverName')
       .lean<Array<{ serverName: string }>>();
 
+    // Old reservations lost their tenant identity. Treat them as global tombstones;
+    // assigning them to a guessed tenant could resurrect a retired capability name.
+    const [reservations, legacyReservations] = await Promise.all([
+      mongoose.models.MCPName.find({ name: { $regex: matchingNamePattern } })
+        .select('name')
+        .lean<Array<{ name: string }>>(),
+      // Deliberately bypass tenant filtering only for these tenantless rows.
+      runAsSystem(async () =>
+        mongoose.models.MCPName.find({
+          name: { $regex: matchingNamePattern },
+          tenantId: { $in: [null, ''] },
+        })
+          .select('name')
+          .lean<Array<{ name: string }>>(),
+      ),
+    ]);
+    const referenced = await mongoose.models.Agent?.find({
+      mcpServerNames: { $regex: matchingNamePattern },
+    })
+      .select('mcpServerNames')
+      .lean<Array<{ mcpServerNames: string[] }>>();
     const existingNames = new Set([
+      ...(referenced ?? []).flatMap((agent) =>
+        agent.mcpServerNames.filter((name) => matchingNamePattern.test(name)),
+      ),
+      ...reservations.map((entry) => entry.name),
+      ...legacyReservations.map((entry) => entry.name),
       ...existing.map((server) => server.serverName),
       ...Array.from(reservedServerNames).filter((serverName) =>
         matchingNamePattern.test(serverName),
@@ -148,14 +179,18 @@ export function createMCPServerMethods(
       return baseName;
     }
 
-    // Extract numbers from existing names
-    const numbers = Array.from(existingNames).map((serverName) => {
-      const match = serverName.match(/-(\d+)$/);
-      return match ? parseInt(match[1], 10) : 1;
-    });
+    let highest = 1;
+    for (const name of existingNames) {
+      if (name === baseName) continue;
+      const suffix = Number(name.slice(baseName.length + 1));
+      if (Number.isSafeInteger(suffix)) highest = Math.max(highest, suffix);
+    }
 
-    const maxNumber = Math.max(...numbers);
-    return `${baseName}-${maxNumber + 1}`;
+    // Legacy names may contain suffixes beyond safe integer precision. Keep allocation in
+    // the safe range and check the exact reserved names, including tenantless tombstones.
+    let suffix = highest === Number.MAX_SAFE_INTEGER ? 2 : highest + 1;
+    while (existingNames.has(`${baseName}-${suffix}`)) suffix++;
+    return `${baseName}-${suffix}`;
   }
 
   /**
@@ -188,6 +223,8 @@ export function createMCPServerMethods(
           serverName = `mcp-${nanoid(16)}`;
         }
 
+        await mongoose.models.MCPName.init();
+        await mongoose.models.MCPName.create({ name: serverName });
         const newServer = await MCPServer.create({
           serverName,
           normalizedServerName: normalizeServerName(serverName),
@@ -360,6 +397,26 @@ export function createMCPServerMethods(
     ).lean<MCPServerDocument>();
   }
 
+  /** The projection applies the same literal replacement to the returned pre-image. */
+  async function replaceMCPServerConfig(serverName: string, config: MCPOptions) {
+    const MCPServer = mongoose.models.MCPServer as Model<MCPServerDocument>;
+    const replacement = { config, updatedAt: new Date() };
+    return await MCPServer.findOneAndUpdate(
+      { serverName },
+      { $set: replacement },
+      {
+        returnDocument: 'before',
+        timestamps: false,
+        runValidators: true,
+        projection: {
+          _id: 0,
+          previous: '$$ROOT',
+          next: { $mergeObjects: ['$$ROOT', { $literal: replacement }] },
+        },
+      },
+    ).lean<{ previous: MCPServerDocument; next: MCPServerDocument } | null>();
+  }
+
   /**
    * Delete an MCP server
    * @param serverName - The MCP server ID
@@ -367,6 +424,12 @@ export function createMCPServerMethods(
    */
   async function deleteMCPServer(serverName: string): Promise<MCPServerDocument | null> {
     const MCPServer = mongoose.models.MCPServer as Model<MCPServerDocument>;
+    await mongoose.models.MCPName.init();
+    await mongoose.models.MCPName.updateOne(
+      { name: serverName },
+      { $setOnInsert: { name: serverName } },
+      { upsert: true },
+    );
     return await MCPServer.findOneAndDelete({ serverName }).lean<MCPServerDocument>();
   }
 
@@ -528,6 +591,19 @@ export function createMCPServerMethods(
     }
     const MCPServer = mongoose.models.MCPServer as Model<MCPServerDocument>;
     const objectIds = ids.map((id) => new mongoose.Types.ObjectId(id));
+    const servers = await MCPServer.find({ _id: { $in: objectIds } })
+      .select('serverName')
+      .lean<Array<{ serverName: string }>>();
+    await mongoose.models.MCPName.init();
+    await Promise.all(
+      servers.map(({ serverName }) =>
+        mongoose.models.MCPName.updateOne(
+          { name: serverName },
+          { $setOnInsert: { name: serverName } },
+          { upsert: true },
+        ),
+      ),
+    );
     const result = await MCPServer.deleteMany({ _id: { $in: objectIds } });
     /** ACL entries are the retry discovery key for sole-owned servers, so they go last. */
     await mongoose.models.AclEntry.deleteMany({
@@ -549,6 +625,7 @@ export function createMCPServerMethods(
     getListMCPServersByIds,
     getListMCPServersByNames,
     updateMCPServer,
+    replaceMCPServerConfig,
     deleteMCPServer,
   };
 }

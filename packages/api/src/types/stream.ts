@@ -13,7 +13,9 @@ import type {
 import type { ActivityPhaseSnapshot } from '~/agents/activityPhases/runtime';
 import type { EarlyBufferOverflowState } from './earlyBufferRecovery';
 import type { ResolvedAskUserQuestion } from '../agents/hitl/resume';
+import type { ErrorTurnSnapshot } from '~/conversations/announce';
 import type { AuthoredSkillBinding } from '~/agents/authored';
+import type { RunTrigger } from '~/agents/authority/trigger';
 import type { MCPRuntimeRequestBody } from '../mcp/types';
 import type { ServerSentEvent } from './events';
 
@@ -63,6 +65,9 @@ export interface GenerationJobMetadata {
   isTemporary?: boolean;
   /** Original server-authenticated retention deadline, serialized across replicas. */
   retentionExpiresAt?: string;
+  messageHistoryRevision?: string;
+  /** Exact prompt-time anchor of the originating turn, retained across a HITL pause. */
+  conversationCreatedAt?: string;
   /** Exact durable delivery whose accepted continuation created this generation. */
   agentEventDeliveryKey?: string;
   /** Original actor invocation when the current mailbox delivery is an internal completion. */
@@ -75,12 +80,21 @@ export interface GenerationJobMetadata {
   agentEventDetachedTerminalEvidence?: AgentEventDetachedTerminalEvidence;
   /** Trusted actor binding copied from the authenticated delivery envelope. */
   agentEventBindingId?: string;
+  /** The background subagent task this generation streams; set only by the task store. */
+  subagentTaskId?: string;
+  /** The conversation that dispatched that task. */
+  subagentParentConversationId?: string;
   /** Optional action evidence contract declared by the authenticated event source. */
   agentEventExpectedAction?: AgentTriggerExpectedAction;
   /** Versioned pointer to the canonical signed suspension stored on the Conversation. */
   agentEventSuspension?: AgentEventSuspensionProjection;
   /** Exact durable legacy-turn fence carried across a HITL pause/resume. */
   agentEventLegacyTurnToken?: string;
+  /** The trigger that started this run: who it acts for and the delivery that carried it.
+   * Taken only from the context the server built for a verified trigger request, so a
+   * resumed run acts for the same subject. Absent on an untriggered run and on a job saved
+   * before it was recorded. */
+  trigger?: RunTrigger;
   /** Trusted scheduled-occurrence identity. These fields are accepted only from a
    * verified agent-trigger request and let pause/resume/reconciliation keep the
    * occurrence attached to the exact generation that owns it. */
@@ -106,6 +120,11 @@ export interface GenerationJobMetadata {
    */
   discoveredTools?: string[];
   authoredSkills?: AuthoredSkillBinding[];
+  /**
+   * Skills the paused turn's branch had invoked before it, by name. A resume primes their
+   * files again (with the paused turn's own) without reading the conversation.
+   */
+  invokedSkills?: string[];
   /** Bounded collector state for continuing a phase across HITL resume. */
   activityPhaseSnapshot?: ActivityPhaseSnapshot;
   /** Exact bounded compaction guidance captured atomically with a HITL pause. */
@@ -168,7 +187,7 @@ export type ResumeState = Agents.ResumeState;
 
 export type ChunkHandler = (event: ServerSentEvent) => void;
 export type DoneHandler = (event: ServerSentEvent) => void;
-export type ErrorHandler = (error: string) => void;
+export type ErrorHandler = (error: string, conversation?: ErrorTurnSnapshot) => void;
 export type UnsubscribeFn = () => void;
 
 /** Active event-stream subscription. */

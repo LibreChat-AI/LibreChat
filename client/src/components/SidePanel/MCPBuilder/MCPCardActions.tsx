@@ -2,12 +2,16 @@ import React from 'react';
 import { Button, Spinner, TooltipAnchor } from '@librechat/client';
 import { KeyRound, Pencil, PlugZap, RefreshCw, Unlink, X } from 'lucide-react';
 import type { MCPServerStatus } from 'librechat-data-provider';
+import type { MCPConnectionView } from '~/hooks/MCP/connection';
+import { getMCPControlState } from '~/components/MCP/mcpServerUtils';
 import { cn, rowActionClasses, rowActionSlotClasses } from '~/utils';
+import Revoke from '~/components/MCP/Revoke';
 import { useLocalize } from '~/hooks';
 
 interface MCPCardActionsProps {
   serverName: string;
   serverStatus?: MCPServerStatus;
+  view?: MCPConnectionView;
   isInitializing: boolean;
   canCancel: boolean;
   hasCustomUserVars: boolean;
@@ -18,6 +22,9 @@ interface MCPCardActionsProps {
   onInitialize: () => void;
   onCancel: (e: React.MouseEvent) => void;
   onRevoke?: () => void;
+  /** Keep the actions shown and their width held, as on a workspace tile, where a reveal on
+   *  hover would push the status beside them and the tile has room to spare. */
+  pinned?: boolean;
 }
 
 /**
@@ -40,6 +47,7 @@ interface MCPCardActionsProps {
 export default function MCPCardActions({
   serverName,
   serverStatus,
+  view,
   isInitializing,
   canCancel,
   hasCustomUserVars,
@@ -50,10 +58,12 @@ export default function MCPCardActions({
   onInitialize,
   onCancel,
   onRevoke,
+  pinned = false,
 }: MCPCardActionsProps) {
   const localize = useLocalize();
 
-  const connectionState = serverStatus?.connectionState;
+  const connectionState = getMCPControlState(serverStatus, view);
+  const requestScoped = view?.requestScoped ?? serverStatus?.requestScoped;
   const isConnected = connectionState === 'connected';
   const isConnecting = connectionState === 'connecting';
   const isDisconnected = connectionState === 'disconnected';
@@ -125,41 +135,56 @@ export default function MCPCardActions({
   }
 
   return (
-    <div className={rowActionSlotClasses()}>
+    <div className={rowActionSlotClasses({ open: pinned })}>
       {/* Edit button - opens MCPServerDialog to edit server definition */}
       {canEdit && (
-        <RowAction ref={editButtonRef} label={localize('com_ui_edit')} onClick={onEditClick}>
+        <RowAction
+          pinned={pinned}
+          ref={editButtonRef}
+          label={localize('com_ui_edit')}
+          onClick={onEditClick}
+        >
           <Pencil className="size-4" aria-hidden="true" />
         </RowAction>
       )}
 
       {/* Connect button - for disconnected or error states */}
-      {(isDisconnected || isError) && !serverStatus?.requestScoped && (
-        <RowAction label={localize('com_nav_mcp_connect')} onClick={() => onInitialize()}>
+      {(isDisconnected || isError) && !requestScoped && (
+        <RowAction
+          pinned={pinned}
+          label={localize('com_nav_mcp_connect')}
+          onClick={() => onInitialize()}
+        >
           <PlugZap className="size-4" aria-hidden="true" />
         </RowAction>
       )}
 
       {/* On-demand servers stay idle between requests, so their user variables
           must remain configurable without a live transport connection. */}
-      {(isConnected || serverStatus?.requestScoped) && hasCustomUserVars && (
-        <RowAction label={localize('com_ui_configure')} onClick={onConfigClick}>
+      {(isConnected || requestScoped) && hasCustomUserVars && (
+        <RowAction pinned={pinned} label={localize('com_ui_configure')} onClick={onConfigClick}>
           <KeyRound className="size-4" aria-hidden="true" />
         </RowAction>
       )}
 
       {/* Refresh button - for connected servers (allows reconnection) */}
-      {isConnected && !serverStatus?.requestScoped && (
-        <RowAction label={localize('com_nav_mcp_reconnect')} onClick={() => onInitialize()}>
+      {isConnected && !requestScoped && (
+        <RowAction
+          pinned={pinned}
+          label={localize('com_nav_mcp_reconnect')}
+          onClick={() => onInitialize()}
+        >
           <RefreshCw className="size-4" aria-hidden="true" />
         </RowAction>
       )}
 
       {/* Revoke button - for OAuth servers (available regardless of connection state) */}
       {serverStatus?.requiresOAuth && onRevoke && (
-        <RowAction label={localize('com_ui_revoke')} onClick={onRevoke}>
-          <Unlink className="text-text-destructive size-4" aria-hidden="true" />
-        </RowAction>
+        <Revoke serverName={serverName} kind="oauth" onConfirm={onRevoke}>
+          <RowAction pinned={pinned} label={localize('com_ui_revoke')}>
+            <Unlink className="text-text-destructive size-4" aria-hidden="true" />
+          </RowAction>
+        </Revoke>
       )}
     </div>
   );
@@ -168,17 +193,23 @@ export default function MCPCardActions({
 /** A revealed row action with its tooltip: the label is both the tooltip and the name. */
 const RowAction = React.forwardRef<
   HTMLDivElement,
-  { label: string; onClick: (e: React.MouseEvent) => void; children: React.ReactNode }
->(function RowAction({ label, onClick, children }, ref) {
+  {
+    label: string;
+    onClick?: (e: React.MouseEvent) => void;
+    children: React.ReactNode;
+    pinned?: boolean;
+  }
+>(function RowAction({ label, children, onClick, pinned = false, ...props }, ref) {
   return (
     <TooltipAnchor
+      {...props}
       ref={ref}
       description={label}
       side="top"
       render={
         <Button
           type="button"
-          variant="row-action-reveal"
+          variant={pinned ? 'ghost' : 'row-action-reveal'}
           size="icon-xs"
           aria-label={label}
           onClick={onClick}

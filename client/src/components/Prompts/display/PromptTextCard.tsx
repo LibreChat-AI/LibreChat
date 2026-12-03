@@ -2,20 +2,28 @@ import { useState, useCallback, useRef, useEffect } from 'react';
 import remarkGfm from 'remark-gfm';
 import remarkMath from 'remark-math';
 import { Copy, Check } from 'lucide';
-import rehypeKatex from 'rehype-katex';
 import supersub from 'remark-supersub';
 import ReactMarkdown from 'react-markdown';
-import rehypeHighlight from 'rehype-highlight';
 import { Button, MorphIcon, TooltipAnchor, useToastContext } from '@librechat/client';
+import type { ReactNode } from 'react';
+import {
+  PROMPT_HIGHLIGHT,
+  toRehypePlugins,
+  useRehypeModules,
+} from '~/components/Chat/Messages/Content/rehype';
 import { codeNoExecution } from '~/components/Chat/Messages/Content/MarkdownComponents';
 import { PromptVariableGfm } from '../editor/Markdown';
 import { useLocalize } from '~/hooks';
+import { cn } from '~/utils';
 
 interface PromptTextCardProps {
   mainText: string;
+  /** Rendered at the bottom end corner, for example an expand button. */
+  action?: ReactNode;
 }
 
-const PromptTextCard = ({ mainText }: PromptTextCardProps) => {
+const PromptTextCard = ({ mainText, action }: PromptTextCardProps) => {
+  const rehypeModules = useRehypeModules(mainText);
   const localize = useLocalize();
   const { showToast } = useToastContext();
   const [isCopied, setIsCopied] = useState(false);
@@ -52,7 +60,7 @@ const PromptTextCard = ({ mainText }: PromptTextCardProps) => {
   }, [mainText, showToast, localize, isCopied]);
 
   return (
-    <div className="border-border-medium relative flex h-full flex-col rounded-xl border bg-transparent">
+    <div className="border-border-light relative flex h-full flex-col rounded-xl border bg-transparent">
       <div className="absolute inset-e-2 top-2 z-10">
         <TooltipAnchor
           description={isCopied ? localize('com_ui_copied') : localize('com_ui_copy')}
@@ -74,7 +82,7 @@ const PromptTextCard = ({ mainText }: PromptTextCardProps) => {
           }
         />
       </div>
-      <div className="min-h-0 flex-1 overflow-y-auto p-3">
+      <div className={cn('min-h-0 flex-1 overflow-y-auto p-3', action != null && 'pb-12')}>
         <ReactMarkdown
           remarkPlugins={[
             /** @ts-ignore */
@@ -82,12 +90,8 @@ const PromptTextCard = ({ mainText }: PromptTextCardProps) => {
             remarkGfm,
             [remarkMath, { singleDollarTextMath: false }],
           ]}
-          rehypePlugins={[
-            /** @ts-ignore */
-            [rehypeKatex],
-            /** @ts-ignore */
-            [rehypeHighlight, { ignoreMissing: true }],
-          ]}
+          /** @ts-ignore */
+          rehypePlugins={toRehypePlugins(rehypeModules, PROMPT_HIGHLIGHT)}
           /** @ts-ignore */
           components={{ p: PromptVariableGfm, code: codeNoExecution }}
           className="markdown prose light text-text-primary my-1 max-w-none break-words"
@@ -95,6 +99,7 @@ const PromptTextCard = ({ mainText }: PromptTextCardProps) => {
           {mainText}
         </ReactMarkdown>
       </div>
+      {action != null && <div className="absolute inset-e-2 bottom-2 z-10">{action}</div>}
     </div>
   );
 };

@@ -14,15 +14,19 @@ const {
   resolveAvatarRefresh,
   applyCachedAvatarUrl,
   collectEdgeAgentIds,
+  validateHandoffReferences,
   replaceEdgeSourceId,
   mergeDeploymentSkillIds,
   getAgentListAccess,
+  getAgentUploadTools,
+  getAgentChatParameters,
   getAgentListAvatarRefreshKey,
   mergeAgentOcrConversion,
   applyAgentInferenceInput,
   collectToolResourceFileIds,
   convertOcrToContextInPlace,
   normalizeToolResourceFiles,
+  resolveDuplicateToolResources,
   stripFileIdsFromToolResources,
   inspectContent,
   inspectContentWithTraversal,
@@ -41,10 +45,11 @@ const {
   resolveCanonicalFileReferences,
   reportLocatorTraversalFailure,
   isActiveAgentWorkspaceConfiguration,
-  reconcileAgentWorkspaceDefault,
+  prepareAgentWorkspaceUpdate,
+  includesAgentWorkspaceConfiguration,
   resolveAgentWorkspaceRestoreConfiguration,
-  shouldValidateAgentWorkspaceDefaultBinding,
   validateStatefulCodeEnvironment,
+  validateAgentAdditionalWorkspaceDefaults,
   validateAgentCodeEnvironmentAllowlist,
   marketplaceMineFilter,
   resolveMarketplaceListQuery,
@@ -53,9 +58,12 @@ const {
   applyInstructionsPromptUnset,
   instructionsContentForScan,
   authorizeAgentRestore,
+  applySdkAgentBindingWrite,
+  getSdkAgentWriteErrorStatus,
 } = require('@librechat/api');
 const {
-  Time,
+  resolveSubagents,
+  hasSubagentCapability,
   Tools,
   SkillsScope,
   CacheKeys,
@@ -63,7 +71,6 @@ const {
   ResourceType,
   AccessRoleIds,
   PrincipalType,
-  EToolResources,
   isActionTool,
   PermissionBits,
   actionDelimiter,
@@ -109,10 +116,6 @@ const systemTools = {
 
 const MAX_SEARCH_LEN = 100;
 const escapeRegex = (str = '') => str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-const getSafeModelParameters = (modelParameters) => {
-  const { useResponsesApi } = modelParameters ?? {};
-  return typeof useResponsesApi === 'boolean' ? { useResponsesApi } : {};
-};
 const hasEditBit = (permission) => (permission & PermissionBits.EDIT) === PermissionBits.EDIT;
 
 const blockFilteredActionContent = (req, res, actions) => {
@@ -367,22 +370,19 @@ const classifyAgentReferences = async (agentIds, userId, userRole) => {
  * @param {Set<string>} [allowedMissingIds]
  * @returns {Promise<{ missing: string[], unauthorized: string[] }>}
  */
-const validateEdgeAgentReferences = async (
+const validateEdgeAgentReferences = (
   edges,
   userId,
   userRole,
   allowedMissingIds = new Set(),
-) => {
-  const { missing, unauthorized } = await classifyAgentReferences(
-    collectEdgeAgentIds(edges),
-    userId,
-    userRole,
-  );
-  return {
-    missing: missing.filter((id) => !allowedMissingIds.has(id)),
-    unauthorized,
-  };
-};
+  specs,
+) =>
+  validateHandoffReferences({
+    edges,
+    specs,
+    allowedMissingIds,
+    classifySavedReferences: (ids) => classifyAgentReferences(ids, userId, userRole),
+  });
 
 /**
  * Collects every saved agent referenced by a spawn target. Graph edge
@@ -477,7 +477,7 @@ const validateSubagentReferences = async (
 const isSubagentsCapabilityEnabled = (req) => {
   const capabilities = req.config?.endpoints?.[EModelEndpoint.agents]?.capabilities;
   if (!Array.isArray(capabilities)) return false;
-  return capabilities.includes(AgentCapabilities.subagents);
+  return hasSubagentCapability(capabilities);
 };
 
 const isCodeInterpreterCapabilityEnabled = (req) => {
@@ -492,6 +492,7 @@ const isCodeInterpreterCapabilityEnabled = (req) => {
  * @returns {Promise<{ status: number, body: { error: string, agent_ids: string[] } } | null>}
  */
 const getSubagentReferenceError = async (subagents, req, allowedMissingIds = new Set()) => {
+  subagents = resolveSubagents(subagents, req.config?.endpoints?.agents?.capabilities ?? []);
   if (
     !isSubagentsCapabilityEnabled(req) ||
     subagents?.enabled !== true ||
@@ -765,6 +766,12 @@ const createAgentHandler = async (req, res) => {
     normalizeToolResourceFiles(req.body?.tool_resources);
     const validatedData = agentCreateSchema.parse(req.body);
     const { tools = [], ...agentData } = removeNullishValues(validatedData);
+    applySdkAgentBindingWrite(
+      agentData,
+      validatedData.sdk_runtime,
+      req.config?.endpoints?.agents,
+      req.user?.role,
+    );
 
     if (
       (!isCodeInterpreterCapabilityEnabled(req) || !tools.includes(Tools.execute_code)) &&
@@ -790,6 +797,9 @@ const createAgentHandler = async (req, res) => {
       return;
     }
 
+    if (!validateAgentAdditionalWorkspaceDefaults(req, res, agentData)) {
+      return;
+    }
     applyAgentInferenceInput(agentData, undefined, req.config);
     const { id: userId, role: userRole } = req.user;
     agentData.id = `agent_${nanoid()}`;
@@ -824,6 +834,7 @@ const createAgentHandler = async (req, res) => {
         userId,
         userRole,
         new Set([agentData.id]),
+        req.config?.modelSpecs?.list,
       );
       if (missing.length > 0) {
         return res.status(400).json({
@@ -959,7 +970,7 @@ const createAgentHandler = async (req, res) => {
  * @returns {Promise<Agent>} 200 - success response - application/json
  * @returns {Error} 404 - Agent not found
  */
-const getAgentHandler = async (req, res, expandProperties = false) => {
+const getAgentHandler = async (req, res, expandProperties) => {
   try {
     const id = req.params.id;
     const author = req.user.id;
@@ -1012,7 +1023,8 @@ const getAgentHandler = async (req, res, expandProperties = false) => {
         author: agent.author,
         provider: agent.provider,
         model: agent.model,
-        model_parameters: getSafeModelParameters(agent.model_parameters),
+        model_parameters: getAgentChatParameters(agent.model_parameters),
+        tools: getAgentUploadTools(agent.tools),
         isPublic: agent.isPublic,
         version: agent.version,
         // Safe metadata
@@ -1109,6 +1121,12 @@ const updateAgentHandler = async (req, res) => {
       ...rest
     } = validatedData;
     let updateData = removeNullishValues(rest);
+    applySdkAgentBindingWrite(
+      updateData,
+      validatedData.sdk_runtime,
+      req.config?.endpoints?.agents,
+      req.user?.role,
+    );
     if (codeEnvironmentIdField !== undefined) {
       updateData.code_environment_id = codeEnvironmentIdField;
     }
@@ -1120,16 +1138,10 @@ const updateAgentHandler = async (req, res) => {
     }
     let existingAgent;
 
-    const includesStatefulConfiguration =
-      updateData.stateful_code_sessions !== undefined ||
-      updateData.stateful_code_environment !== undefined ||
-      updateData.code_environment_id !== undefined;
-    const includesWorkspaceConfiguration = updateData.code_workspace_id !== undefined;
     const includesToolsConfiguration = Array.isArray(updateData.tools);
     const includesToolOptionsConfiguration = updateData.tool_options !== undefined;
     if (
-      includesStatefulConfiguration ||
-      includesWorkspaceConfiguration ||
+      includesAgentWorkspaceConfiguration(updateData) ||
       includesToolsConfiguration ||
       includesToolOptionsConfiguration
     ) {
@@ -1138,63 +1150,9 @@ const updateAgentHandler = async (req, res) => {
         return res.status(404).json({ error: 'Agent not found' });
       }
 
-      const codeEnvironmentSelectionChanged =
-        updateData.code_environment_id !== undefined &&
-        updateData.code_environment_id !== existingAgent.code_environment_id;
-      updateData = reconcileAgentWorkspaceDefault({
-        update: updateData,
-        request: validatedData,
-        currentEnvironmentId: existingAgent.code_environment_id,
-      });
-      const statefulConfigurationChanged =
-        (updateData.stateful_code_sessions !== undefined &&
-          (updateData.stateful_code_sessions === true) !==
-            (existingAgent.stateful_code_sessions === true)) ||
-        (updateData.stateful_code_environment !== undefined &&
-          (updateData.stateful_code_environment ?? 'user') !==
-            (existingAgent.stateful_code_environment ?? 'user')) ||
-        codeEnvironmentSelectionChanged;
-      const activatesCodeExecution =
-        includesToolsConfiguration &&
-        updateData.tools.includes(Tools.execute_code) &&
-        existingAgent.tools?.includes(Tools.execute_code) !== true;
-      const effectiveCodeWorkspaceId =
-        updateData.code_workspace_id ?? existingAgent.code_workspace_id;
-      const selectsWorkspaceDefault =
-        includesWorkspaceConfiguration &&
-        shouldValidateAgentWorkspaceDefaultBinding({
-          workspaceId: effectiveCodeWorkspaceId,
-          environmentId:
-            updateData.code_environment_id === null
-              ? undefined
-              : (updateData.code_environment_id ?? existingAgent.code_environment_id),
-          currentWorkspaceId: existingAgent.code_workspace_id,
-          currentEnvironmentId: existingAgent.code_environment_id,
-        });
-      if (statefulConfigurationChanged || selectsWorkspaceDefault || activatesCodeExecution) {
-        const effectiveStatefulSessions =
-          updateData.stateful_code_sessions ?? existingAgent.stateful_code_sessions;
-        const effectiveStatefulEnvironment =
-          updateData.stateful_code_environment ?? existingAgent.stateful_code_environment;
-        const effectiveCodeEnvironmentId =
-          updateData.code_environment_id === null
-            ? undefined
-            : (updateData.code_environment_id ?? existingAgent.code_environment_id);
-        if (
-          !validateStatefulCodeEnvironment(
-            req,
-            res,
-            effectiveStatefulSessions,
-            effectiveStatefulEnvironment,
-            effectiveCodeEnvironmentId,
-            codeEnvironmentSelectionChanged,
-            effectiveCodeWorkspaceId,
-            existingAgent.code_workspace_id,
-            existingAgent.code_environment_id,
-          )
-        ) {
-          return;
-        }
+      updateData = prepareAgentWorkspaceUpdate(req, res, validatedData, updateData, existingAgent);
+      if (updateData == null) {
+        return;
       }
 
       if (includesToolsConfiguration || includesToolOptionsConfiguration) {
@@ -1226,6 +1184,8 @@ const updateAgentHandler = async (req, res) => {
         updateData.edges,
         userId,
         userRole,
+        undefined,
+        req.config?.modelSpecs?.list,
       );
       if (missing.length > 0) {
         return res.status(400).json({
@@ -1339,17 +1299,16 @@ const updateAgentHandler = async (req, res) => {
             }
           }
           updateData.tools = nextTools;
-          /** The agent's MCP tools are retained verbatim here, so carry its resolved
-           *  names across too. Left unset when the agent has none stored, so
-           *  `updateAgent` can still derive rather than being pinned to an empty
-           *  index that would strip agent-scoped access. */
-          if (existingAgent.mcpServerNames?.length) {
-            updateData.mcpServerNames = existingAgent.mcpServerNames;
-          }
+          /** Retained strings alone cannot authorize a previously unindexed server. */
+          updateData.mcpServerNames = existingAgent.mcpServerNames ?? [];
         }
       } else if (hasToolUpdate) {
         const existingToolSet = new Set(existingTools);
-        const newMCPTools = requestedMCPTools.filter((t) => !existingToolSet.has(t));
+        const indexedNames = existingAgent.mcpServerNames ?? [];
+        const newMCPTools = requestedMCPTools.filter((tool) => {
+          const [, name] = splitMCPToolKey(tool, indexedNames);
+          return !existingToolSet.has(tool) || !indexedNames.includes(name);
+        });
         /** Names resolved during authorization of the newly added tools. */
         const resolvedServerNames = new Set();
 
@@ -1391,11 +1350,7 @@ const updateAgentHandler = async (req, res) => {
             }
           }
         }
-        /** Supplying `[]` would pin the index empty and suppress `updateAgent`'s
-         *  derivation, so only assert it when the result is authoritative: either we
-         *  resolved names, or no MCP tool survives and the index genuinely is empty. */
-        const retainsMCPTools = (updateData.tools ?? []).some(isMCPTool);
-        if (resolvedServerNames.size > 0 || !retainsMCPTools) {
+        if (hasToolUpdate) {
           updateData.mcpServerNames = Array.from(resolvedServerNames);
         }
       }
@@ -1415,6 +1370,10 @@ const updateAgentHandler = async (req, res) => {
       Object.keys(updateData).length > 0
         ? await db.updateAgent({ id }, updateData, {
             updatingUserId: req.user.id,
+            expectedMCPAccess: {
+              names: existingAgent.mcpServerNames ?? [],
+              updatedAt: existingAgent.updatedAt,
+            },
           })
         : existingAgent;
 
@@ -1498,27 +1457,19 @@ const duplicateAgentHandler = async (req, res) => {
       hour12: false,
     })})`;
 
-    if (_tool_resources?.[EToolResources.context]) {
-      cloneData.tool_resources = {
-        [EToolResources.context]: _tool_resources[EToolResources.context],
-      };
-    }
-
-    if (_tool_resources?.[EToolResources.ocr]) {
-      cloneData.tool_resources = {
-        /** Legacy conversion from `ocr` to `context` */
-        [EToolResources.context]: {
-          ...(_tool_resources[EToolResources.context] ?? {}),
-          ..._tool_resources[EToolResources.ocr],
-        },
-      };
-    }
+    cloneData.tool_resources = resolveDuplicateToolResources(_tool_resources);
 
     const newAgentId = `agent_${nanoid()}`;
     const newAgentData = Object.assign(cloneData, {
       id: newAgentId,
       author: userId,
     });
+    applySdkAgentBindingWrite(
+      newAgentData,
+      newAgentData.sdk_runtime,
+      req.config?.endpoints?.agents,
+      req.user?.role,
+    );
     if (!validateAgentCodeEnvironmentAllowlist(req, res, newAgentData.code_environment_ids)) {
       return;
     }
@@ -1534,6 +1485,9 @@ const duplicateAgentHandler = async (req, res) => {
         newAgentData.code_workspace_id,
       )
     ) {
+      return;
+    }
+    if (!validateAgentAdditionalWorkspaceDefaults(req, res, newAgentData)) {
       return;
     }
     newAgentData.edges = replaceEdgeSourceId(newAgentData.edges, id, newAgentId);
@@ -1555,6 +1509,7 @@ const duplicateAgentHandler = async (req, res) => {
         userId,
         userRole,
         new Set([newAgentId]),
+        req.config?.modelSpecs?.list,
       );
       if (missing.length > 0) {
         return res.status(400).json({
@@ -1746,7 +1701,7 @@ const duplicateAgentHandler = async (req, res) => {
     if (error?.statusCode === 409) {
       return res.status(409).json({ error: error.message });
     }
-    res.status(500).json({ error: error.message });
+    res.status(getSdkAgentWriteErrorStatus(error)).json({ error: error.message });
   }
 };
 
@@ -1884,14 +1839,17 @@ const getListAgentsHandler = async (req, res) => {
     });
     const agents = data?.data ?? [];
 
+    const avatarRefresh = req.config?.endpoints?.[EModelEndpoint.agents]?.avatarRefresh;
     const cachedRefresh = await resolveAvatarRefresh({
       agents,
       userId,
       cachedRefreshEntry,
       cache,
       refreshKey,
-      cacheTtl: Time.THIRTY_MINUTES,
-      coverageLimit: req.config?.endpoints?.[EModelEndpoint.agents]?.avatarRefresh?.coverageLimit,
+      cacheTtl: avatarRefresh?.coverageTtlMs,
+      coverageLimit: avatarRefresh?.coverageLimit,
+      maxAgents: avatarRefresh?.maxAgents,
+      batchSize: avatarRefresh?.batchSize,
       refreshS3Url,
       updateAgent: db.updateAgentAvatar,
     });
@@ -2096,6 +2054,12 @@ const revertAgentVersionHandler = async (req, res) => {
     if (!revertVersion) {
       return res.status(404).json({ error: `Version ${version_index} not found` });
     }
+    applySdkAgentBindingWrite(
+      revertVersion,
+      revertVersion.sdk_runtime,
+      req.config?.endpoints?.agents,
+      req.user?.role,
+    );
     if (!validateAgentCodeEnvironmentAllowlist(req, res, revertVersion.code_environment_ids)) {
       return;
     }
@@ -2118,6 +2082,9 @@ const revertAgentVersionHandler = async (req, res) => {
     ) {
       return;
     }
+    if (!validateAgentAdditionalWorkspaceDefaults(req, res, restoredWorkspaceConfiguration)) {
+      return;
+    }
     const storedRevertEdges = Array.isArray(revertVersion.edges) ? revertVersion.edges : [];
     const revertEdges = replaceEdgeSourceId(storedRevertEdges, '', id);
     const hasLegacyEdgeSource = storedRevertEdges.some((edge) =>
@@ -2128,6 +2095,8 @@ const revertAgentVersionHandler = async (req, res) => {
         revertEdges,
         req.user.id,
         req.user.role,
+        undefined,
+        req.config?.modelSpecs?.list,
       );
       if (missing.length > 0) {
         return res.status(400).json({
@@ -2260,7 +2229,7 @@ const revertAgentVersionHandler = async (req, res) => {
     if (error?.statusCode === 409) {
       return res.status(409).json({ error: error.message });
     }
-    res.status(500).json({ error: error.message });
+    res.status(getSdkAgentWriteErrorStatus(error)).json({ error: error.message });
   }
 };
 /**
@@ -2309,7 +2278,8 @@ const getAgentCategories = async (_req, res) => {
 };
 module.exports = {
   createAgent: createAgentHandler,
-  getAgent: getAgentHandler,
+  getAgent: (req, res) => getAgentHandler(req, res, false),
+  getAgentExpanded: (req, res) => getAgentHandler(req, res, true),
   getAgentVersions: getAgentVersionsHandler,
   updateAgent: updateAgentHandler,
   duplicateAgent: duplicateAgentHandler,

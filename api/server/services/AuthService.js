@@ -40,6 +40,7 @@ const {
   PASSWORD_RESET_REQUEST_MESSAGE,
   getOpenIDAppAccessToken,
   getOpenIDBearerAudiences,
+  createLogoutUser,
 } = require('@librechat/api');
 const {
   findUser,
@@ -233,38 +234,7 @@ const clearOpenIDAuthTokens = (req, res, userId, tenantId) => {
   clearCloudFrontCookies(res, { userId, tenantId });
 };
 
-/**
- * Logout user
- *
- * @param {ServerRequest} req
- * @param {string} refreshToken
- * @returns
- */
-const logoutUser = async (req, refreshToken) => {
-  try {
-    const userId = req.user._id;
-    const session = await findSession({ userId: userId, refreshToken });
-
-    if (session) {
-      try {
-        await deleteSession({ sessionId: session._id });
-      } catch (deleteErr) {
-        logger.error('[logoutUser] Failed to delete session.', deleteErr);
-        return { status: 500, message: 'Failed to delete session.' };
-      }
-    }
-
-    try {
-      req.session.destroy();
-    } catch (destroyErr) {
-      logger.debug('[logoutUser] Failed to destroy session.', destroyErr);
-    }
-
-    return { status: 200, message: 'Logout successful' };
-  } catch (err) {
-    return { status: 500, message: err.message };
-  }
-};
+const logoutUser = createLogoutUser({ findSession, deleteSession });
 
 /**
  * Creates Token and corresponding Hash for verification
@@ -673,9 +643,11 @@ const setCloudFrontAuthCookies = (req, res, user, options = {}) => {
  * @param {ServerResponse} res
  * @param {ISession | null} [_session=null]
  * @param {ServerRequest | null} [req=null]
+ * @param {Object} [options={}] - `authMethod` applies only when a new Session doc is created.
+ * @param {import('@librechat/data-schemas').AuthMethod} [options.authMethod]
  * @returns
  */
-const setAuthTokens = async (userId, res, _session = null, req = null) => {
+const setAuthTokens = async (userId, res, _session = null, req = null, options = {}) => {
   try {
     let session = _session;
     let refreshToken;
@@ -686,7 +658,7 @@ const setAuthTokens = async (userId, res, _session = null, req = null) => {
       refreshTokenExpires = session.expiration.getTime();
       refreshToken = await generateRefreshToken(session);
     } else {
-      const result = await createSession(userId, { expiresIn });
+      const result = await createSession(userId, { expiresIn, authMethod: options.authMethod });
       session = result.session;
       refreshToken = result.refreshToken;
       refreshTokenExpires = session.expiration.getTime();

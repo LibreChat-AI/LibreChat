@@ -41,6 +41,7 @@ import { buildPendingAction } from '../hitl/policy';
 import { executeAgentRun } from '../remote/host';
 import { GenerationJobManager } from '~/stream';
 import { createResponseTurn } from './turn';
+import { getBanIp } from '~/middleware/ban';
 
 // Load the compiled entry as a suite dependency, outside the settlement test's deadline.
 const compiled = jest.requireActual<{
@@ -162,6 +163,25 @@ it('accepts only a response-bound server token and restores the exact persisted 
     userId: owner.userId,
     body: { model: 'agent', input: 'Saved input', instructions: 'Saved instructions' },
   });
+});
+
+it('exempts only verified workers from the IP check while preserving the ban principal', async () => {
+  const { app } = fixture((req, res) => {
+    expect(req.ip).toBeDefined();
+    expect(getBanIp(req)).toBeUndefined();
+    expect((req as ServerRequest).user?.id).toBe(owner.userId);
+    res.sendStatus(204);
+  });
+  await request(app)
+    .post('/')
+    .set('x-lc-response-worker', '1')
+    .auth(mintBackgroundResponseWorkerToken(record, secret), { type: 'bearer' })
+    .expect(204);
+  await request(app)
+    .post('/')
+    .set('x-lc-response-worker', '1')
+    .auth('forged-worker-token', { type: 'bearer' })
+    .expect(401);
 });
 
 it('preserves ordinary remote authentication when there is no worker marker', async () => {
@@ -462,6 +482,37 @@ describe('background Responses execution handoff', () => {
       .expect(200, { ordinary: true });
     expect(processStream).toHaveBeenCalledTimes(1);
     expect(resume).not.toHaveBeenCalled();
+  });
+  it('marks only a worker-admitted run as background, whatever the caller sends', async () => {
+    let admitted: boolean | undefined;
+    const { app } = fixture(async (req, res) => {
+      admitted = createResponseExecutionRuntime(req, res, {
+        getMessage: async () => null,
+        jobs: GenerationJobManager,
+      }).background;
+      res.json({ ok: true });
+    });
+    await request(app)
+      .post('/')
+      .set('x-lc-response-worker', '1')
+      .auth(mintBackgroundResponseWorkerToken(record, secret), { type: 'bearer' })
+      .send({})
+      .expect(200, { ok: true });
+    expect(admitted).toBe(true);
+
+    const direct = express();
+    direct.use(express.json());
+    direct.post('/', (req, res) => {
+      const runtime = createResponseExecutionRuntime(req, res, { getMessage: async () => null });
+      res.json({
+        background: runtime.background,
+        tools: runtime.toolContext({ createdAt: 1 }),
+      });
+    });
+    await request(direct)
+      .post('/')
+      .send({ background: true })
+      .expect(200, { background: false, tools: { streamId: null } });
   });
   it('does not enable interactive execution from caller fields without an installed resume validator', async () => {
     const { app } = fixture(async (req, res) => {

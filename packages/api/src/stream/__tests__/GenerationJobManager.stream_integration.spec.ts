@@ -1,7 +1,7 @@
 /* eslint jest/no-standalone-expect: ["error", { "additionalTestBlockFunctions": ["testRedis"] }] */
 import type { Redis, Cluster } from 'ioredis';
-import type { ServerSentEvent, StreamEvent, CreatedEvent } from '~/types';
-import type { IJobStoreV2 } from '~/stream/interfaces/IJobStore';
+import type { ServerSentEvent, StreamEvent, CreatedEvent, StreamSubscription } from '~/types';
+import type { CreatedJobData, IJobStoreV2 } from '~/stream/interfaces/IJobStore';
 import {
   GenerationJobManagerClass,
   GENERATION_RECOVERY_FAILED_ERROR,
@@ -17,10 +17,13 @@ import {
   buildMCPAuthRunStepDeltaEvent,
   buildMCPAuthRunStepCompletedEvent,
 } from '~/mcp/oauth/events';
+import {
+  PROVIDER_DRAIN_TIMEOUT_MS,
+  STEER_ENQUEUE_NOT_RUNNING,
+} from '~/stream/interfaces/IJobStore';
 import { InMemoryEventTransport } from '~/stream/implementations/InMemoryEventTransport';
 import { RedisEventTransport } from '~/stream/implementations/RedisEventTransport';
 import { InMemoryJobStore } from '~/stream/implementations/InMemoryJobStore';
-import { STEER_ENQUEUE_NOT_RUNNING } from '~/stream/interfaces/IJobStore';
 import { RedisJobStore } from '~/stream/implementations/RedisJobStore';
 import { createStreamServices } from '~/stream/createStreamServices';
 import { GenerationJobManager } from '~/stream/GenerationJobManager';
@@ -872,6 +875,183 @@ describe('GenerationJobManager Integration Tests', () => {
       await jobStore.destroy();
     });
 
+    test.each([false, true])(
+      'waits for initialized skills across replicas (resume: %s)',
+      async (resume) => {
+        const owner = createRedisManager();
+        const reader = createRedisManager();
+        const streamId = `cross-skill-start-${Date.now()}`;
+        const message = {
+          messageId: 'skill-user',
+          parentMessageId: 'parent',
+          conversationId: streamId,
+          text: 'Hello',
+        };
+        const job = await owner.createJob(streamId, 'test-user', streamId, {
+          initialMetadata: { userMessage: message },
+        });
+        const received: ServerSentEvent[] = [];
+        let announceCreated: (event: ServerSentEvent) => void = () => undefined;
+        const announced = new Promise<ServerSentEvent>((resolve) => {
+          announceCreated = resolve;
+        });
+        const onChunk = (event: ServerSentEvent) => {
+          received.push(event);
+          announceCreated(event);
+        };
+        let subscription: StreamSubscription | null;
+        if (resume) {
+          const result = await reader.subscribeWithResume(streamId, onChunk, undefined, undefined, {
+            expectedCreatedAt: job.createdAt,
+          });
+          expect(result.resumeState?.userMessage).toMatchObject(message);
+          result.subscription?.activate();
+          subscription = result.subscription;
+        } else {
+          subscription = await reader.subscribe(streamId, onChunk, undefined, undefined, {
+            expectedCreatedAt: job.createdAt,
+          });
+        }
+        try {
+          expect(received).toEqual([]);
+          const created = {
+            created: true as const,
+            message: {
+              ...message,
+              sender: 'User',
+              isCreatedByUser: true,
+              alwaysAppliedSkills: ['always-skill'],
+              manualSkills: ['manual-skill'],
+            },
+            streamId,
+          };
+          await owner.emitChunk(streamId, created, { expectedCreatedAt: job.createdAt });
+          await expect(announced).resolves.toEqual(created);
+          expect(received).toEqual([created]);
+        } finally {
+          subscription?.unsubscribe();
+          await owner.destroy();
+          await reader.destroy();
+        }
+      },
+    );
+
+    test('replays initialization OAuth before accepting the initialized skill metadata', async () => {
+      const owner = createRedisManager();
+      const reader = createRedisManager();
+      const streamId = `cross-skill-oauth-${Date.now()}`;
+      const message = {
+        messageId: 'oauth-user',
+        conversationId: streamId,
+        text: 'Hello',
+      };
+      const job = await owner.createJob(streamId, 'test-user', streamId, {
+        initialMetadata: { userMessage: message },
+      });
+      const toolCall = {
+        id: 'oauth-call',
+        name: 'oauth_mcp_example',
+        args: '',
+        type: 'tool_call' as const,
+      };
+      await owner.emitChunk(streamId, buildMCPAuthRunStepEvent({ stepId: 'oauth-step', toolCall }));
+      await owner.emitChunk(
+        streamId,
+        buildMCPAuthRunStepDeltaEvent({
+          stepId: 'oauth-step',
+          toolCall,
+          authURL: 'https://example.test/authorize',
+          options: { expiresAt: Date.now() + 60_000 },
+        }),
+      );
+      const onError = jest.fn();
+      let announceCreated: (event: ServerSentEvent) => void = () => undefined;
+      const announced = new Promise<ServerSentEvent>((resolve) => {
+        announceCreated = resolve;
+      });
+      const resumed = await reader.subscribeWithResume(
+        streamId,
+        announceCreated,
+        undefined,
+        onError,
+        {
+          expectedCreatedAt: job.createdAt,
+        },
+      );
+      try {
+        expect(resumed.subscription).not.toBeNull();
+        expect(resumed.resumeState?.pendingOAuthPrompts).toEqual([
+          expect.objectContaining({ authURL: 'https://example.test/authorize' }),
+        ]);
+        resumed.subscription?.activate();
+        expect(onError).not.toHaveBeenCalled();
+        const created = {
+          created: true as const,
+          streamId,
+          message: {
+            ...message,
+            sender: 'User',
+            isCreatedByUser: true,
+            alwaysAppliedSkills: ['always-skill'],
+          },
+        };
+        await owner.emitChunk(streamId, created, { expectedCreatedAt: job.createdAt });
+        await expect(announced).resolves.toEqual(created);
+      } finally {
+        resumed.subscription?.unsubscribe();
+        await owner.destroy();
+        await reader.destroy();
+      }
+    });
+
+    test('hydrates initialized skill metadata published between resume snapshot and attachment', async () => {
+      const owner = createRedisManager();
+      const reader = createRedisManager();
+      const streamId = `cross-skill-gap-${Date.now()}`;
+      const message = { messageId: 'gap-user', conversationId: streamId, text: 'Hello' };
+      const job = await owner.createJob(streamId, 'test-user', streamId, {
+        initialMetadata: { userMessage: message },
+      });
+      const created = {
+        created: true as const,
+        streamId,
+        message: {
+          ...message,
+          sender: 'User',
+          isCreatedByUser: true,
+          alwaysAppliedSkills: ['always-skill'],
+        },
+      };
+      const getResumeState = reader.getResumeState.bind(reader);
+      jest.spyOn(reader, 'getResumeState').mockImplementationOnce(async (...args) => {
+        const snapshot = await getResumeState(...args);
+        await owner.emitChunk(streamId, created, { expectedCreatedAt: job.createdAt });
+        return snapshot;
+      });
+      const onError = jest.fn();
+      const resumed = await reader.subscribeWithResume(
+        streamId,
+        () => undefined,
+        undefined,
+        onError,
+        {
+          expectedCreatedAt: job.createdAt,
+        },
+      );
+      try {
+        expect(resumed.subscription).not.toBeNull();
+        expect(resumed.resumeState?.userMessage).toMatchObject({
+          alwaysAppliedSkills: ['always-skill'],
+        });
+        resumed.subscription?.activate();
+        expect(onError).not.toHaveBeenCalled();
+      } finally {
+        resumed.subscription?.unsubscribe();
+        await owner.destroy();
+        await reader.destroy();
+      }
+    });
+
     test('should emit created event from metadata on cross-replica subscribe', async () => {
       const replicaAJobStore = new RedisJobStore(ioredisClient!);
       await replicaAJobStore.initialize();
@@ -881,6 +1061,7 @@ describe('GenerationJobManager Integration Tests', () => {
 
       await replicaAJobStore.createJob(streamId, userId);
       await replicaAJobStore.updateJob(streamId, {
+        createdEventEmitted: true,
         userMessage: {
           messageId: 'msg-123',
           parentMessageId: '00000000-0000-0000-0000-000000000000',
@@ -3881,6 +4062,76 @@ describe('GenerationJobManager Integration Tests', () => {
         ],
       });
       bystanderSubscription?.unsubscribe();
+    }, 40000);
+
+    test('a create retired before exposure releases its request claim on both keys', async () => {
+      const ownerSubscriber = (ioredisClient as Redis).duplicate();
+      const owner = createReplica(ownerSubscriber);
+      const router = createReplica();
+      const streamId = `${testPrefix}-unexposed-claim-${Date.now()}`;
+      const clientRequestId = `req-unexposed-claim-${Date.now()}`;
+
+      await owner.createJob(streamId, 'user-1', streamId, {
+        initialMetadata: { generationProtocolVersion: 2 },
+      });
+      ownerSubscriber.disconnect();
+
+      const claim = await router.claimGeneration('user-1', clientRequestId, streamId, streamId, 2);
+      await expect(
+        router.createJob(streamId, 'user-1', streamId, {
+          idempotencyClientRequestId: clientRequestId,
+          idempotencyClaimToken: claim.existing!.claimToken,
+          initialMetadata: { generationProtocolVersion: 2 },
+        }),
+      ).rejects.toThrow('predecessor handoff could not be confirmed');
+
+      expect(await router.getJobStore().getJob(streamId)).toMatchObject({
+        status: 'error',
+        error: 'Generation predecessor handoff could not be confirmed',
+        idempotencyClientRequestId: clientRequestId,
+      });
+      await expect(
+        router.getGenerationAdmissionEvidence('user-1', clientRequestId, streamId),
+      ).resolves.toBeNull();
+      await expect(router.hasGenerationClaim('user-1', clientRequestId)).resolves.toBe(false);
+      const retry = await router.claimGeneration('user-1', clientRequestId, streamId, streamId, 2);
+      expect(retry.claimed).toBe(true);
+      expect(retry.existing?.startedAt).toBeUndefined();
+    }, 40000);
+
+    test('a turn skips the drain wait when its terminal predecessor was lost before the bound', async () => {
+      const owner = createReplica();
+      const survivor = createReplica();
+      const store = survivor.getJobStore();
+      const streamId = `${testPrefix}-lost-owner-${Date.now()}`;
+
+      const predecessor = await owner.createJob(streamId, 'user-1', streamId, {
+        initialMetadata: { generationProtocolVersion: 2 },
+      });
+      const providerExecutionId = (await store.getJob(streamId))!.providerExecutionId!;
+      expect(
+        await owner.beginProviderExecution(streamId, predecessor.createdAt, providerExecutionId),
+      ).toBe(true);
+      // The owner stops after this write and never records its provider drain.
+      expect(
+        await store.transitionStatus(streamId, {
+          from: 'running',
+          to: 'complete',
+          expectCreatedAt: predecessor.createdAt,
+          patch: { completedAt: Date.now() - PROVIDER_DRAIN_TIMEOUT_MS - 1_000 },
+        }),
+      ).toBe(true);
+
+      const requested = Date.now();
+      const replacement = await survivor.createJob(streamId, 'user-1', streamId, {
+        initialMetadata: { generationProtocolVersion: 2 },
+      });
+
+      expect(Date.now() - requested).toBeLessThan(PROVIDER_DRAIN_TIMEOUT_MS / 2);
+      expect(replacement.createdAt).toBeGreaterThan(predecessor.createdAt);
+      const durable = (await store.getJob(streamId)) as CreatedJobData;
+      expect(durable).toMatchObject({ status: 'running', createdAt: replacement.createdAt });
+      expect(durable.replacedJobs ?? []).toEqual([]);
     }, 40000);
 
     test('a steer routed to a non-owning replica arms the owner and flips its poll', async () => {

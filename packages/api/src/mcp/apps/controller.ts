@@ -167,7 +167,7 @@ function getAdmittedMCPAllowlists(request: MCPAppsRequest): MCPAppAllowlists {
   return {
     allowedDomains,
     allowedAddresses,
-    useSSRFProtection: !Array.isArray(allowedDomains) || allowedDomains.length === 0,
+    useSSRFProtection: true,
   };
 }
 

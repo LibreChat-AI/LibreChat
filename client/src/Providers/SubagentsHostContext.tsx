@@ -1,11 +1,14 @@
-import { useMemo, useRef, useState } from 'react';
+import { useCallback, useMemo, useRef, useState } from 'react';
+import { useSetAtom } from 'jotai';
 import { useNavigate } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { CSSTransition } from 'react-transition-group';
-import { setDefaultSubagentsHost } from '@librechat/chat/react';
+import { createGenerationTransport } from '@librechat/chat';
 import { SteerPart, ScrollToBottom } from '@librechat/chat/components';
 import { ForkOptions, QueryKeys, dataService } from 'librechat-data-provider';
+import { sideChatAtom, useFollowChat, setDefaultSubagentsHost } from '@librechat/chat/react';
 import type {
+  FollowedChat,
   SubagentsHost,
   MessagePartsHost,
   TaskContentScope,
@@ -20,10 +23,12 @@ import type {
 } from '@librechat/chat/react';
 import type { ToolCallPartParams } from 'librechat-data-provider';
 import {
+  fetchStreamStatus,
   useToolCallPartQuery,
   useForkConvoMutation,
   useSubagentThreadQuery,
   useSubagentControlMutation,
+  useSubagentThreadToolCallPartQuery,
 } from '~/data-provider';
 import {
   useSubagentTaskContentQuery,
@@ -31,10 +36,13 @@ import {
 } from '~/data-provider/Subagents/content';
 import ApprovalProvider from '~/components/Chat/Messages/Content/ApprovalContext';
 import useNavigateToConvo from '~/hooks/Conversations/useNavigateToConvo';
+import { runPlaygroundAction } from '~/components/Chat/Playground/state';
 import { ARTIFACTS_SHEET_MAX_WIDTH } from '~/utils/breakpoints';
 import { useConfiguredFooter } from '~/components/Chat/Footer';
 import useScaledMaxWidth from '~/hooks/useScaledMaxWidth';
+import { useChatTransport } from './ChatTransportContext';
 import { useAgentsMapContext } from './AgentsMapContext';
+import { useChatSettings } from './ChatSettingsContext';
 
 /** Reads a shortened guidance message's full receipt, once the reader asks for it. */
 function useRetainedControl(
@@ -81,7 +89,10 @@ function useTaskContent(
     data: query.data,
     isError: query.isError,
     isUnavailable: query.isUnavailable,
-    refetch: () => void query.refetch(),
+    /** React Query settles a failed read into `isError` instead of rejecting. */
+    refetch: async () => {
+      await query.refetch();
+    },
   };
 }
 
@@ -114,6 +125,36 @@ function useThread(
   };
 }
 
+/**
+ * Follows a child thread as a conversation: its messages through the parent-scoped route, and
+ * the generation job that streams a background child, over the transport main chat streams on.
+ */
+function useThreadChat(
+  parentConversationId: string,
+  threadId: string,
+  { live, enabled }: { live: boolean; enabled: boolean },
+): FollowedChat {
+  const { token } = useChatSettings().auth;
+  const transport = useChatTransport();
+  const generation = useMemo(
+    () =>
+      createGenerationTransport({
+        wire: () => transport.stream({ token }),
+        getStatus: fetchStreamStatus,
+      }),
+    [transport, token],
+  );
+  const loadMessages = useCallback(
+    (cursor?: string) =>
+      dataService.getSubagentThreadMessages(parentConversationId, threadId, {
+        toolPreviews: true,
+        cursor,
+      }),
+    [parentConversationId, threadId],
+  );
+  return useFollowChat({ id: threadId, transport: generation, loadMessages, live, enabled });
+}
+
 function useControl(
   handlers: Parameters<SubagentsHost['useControl']>[0],
 ): ReturnType<SubagentsHost['useControl']> {
@@ -125,9 +166,10 @@ function useContinueChat(
   handlers: Parameters<SubagentsHost['useContinueChat']>[0],
 ): ReturnType<SubagentsHost['useContinueChat']> {
   const mutation = useForkConvoMutation(handlers);
+  const run = useSetAtom(runPlaygroundAction);
   return {
     mutate: ({ conversationId, messageId }: SubagentContinueVariables) =>
-      mutation.mutate({ conversationId, messageId, option: ForkOptions.DIRECT_PATH }),
+      run(() => mutation.mutate({ conversationId, messageId, option: ForkOptions.DIRECT_PATH })),
     isLoading: mutation.isLoading,
   };
 }
@@ -148,9 +190,14 @@ function useToolCallPart(
 function useNavigation(): SubagentNavigation {
   const { navigateToConvo } = useNavigateToConvo();
   const navigate = useNavigate();
+  const setSideChat = useSetAtom(sideChatAtom);
+  const sideChat = useChatSettings().config.sideChat === true;
   return {
     openConversation: (conversation) => navigateToConvo(conversation),
     openConversationId: (conversationId) => navigate(`/c/${encodeURIComponent(conversationId)}`),
+    ...(sideChat && {
+      openBeside: (conversation, text) => setSideChat({ conversation, text }),
+    }),
   };
 }
 
@@ -199,6 +246,8 @@ export const appSubagentsHost: SubagentsHost = {
   useToolContent: useSubagentToolContentQuery,
   useAgentsMap: useAgentsMapContext,
   useChildPartsHost,
+  useThreadChat,
+  useThreadToolContent: useSubagentThreadToolCallPartQuery,
   useThread,
   loadThread: (...args) => dataService.getSubagentThread(...args),
   useControl,

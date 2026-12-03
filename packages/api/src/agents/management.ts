@@ -4,7 +4,17 @@ import type {
   AgentSubagentGraphEdge,
   AgentSubagentsConfig,
 } from 'librechat-data-provider';
+import type { IUser } from '@librechat/data-schemas';
+import type {
+  AgentAccessRequirement,
+  AgentAccessErrorCode,
+  GrantedAgentAccess,
+  AgentAccessRecord,
+  AuthorizeAgentDeps,
+  AuthorizeAgentResult,
+} from './access';
 import { agentCreateSchema, agentUpdateSchema, toolOptionsSchema } from './validation';
+import { authorizeAgent } from './access';
 
 const MAX_LIST_LIMIT = 100;
 const DEFAULT_LIST_LIMIT = 20;
@@ -174,7 +184,9 @@ const agentManagementGraphResponseSchema: z.ZodType<AgentSubagentGraph> = z
 const agentManagementSubagentsResponseSchema: z.ZodType<AgentSubagentsConfig | undefined> = z
   .object({
     enabled: z.boolean().optional(),
+    graphsEnabled: z.boolean().optional(),
     allowSelf: z.boolean().optional(),
+    shareFiles: z.boolean().optional(),
     agent_ids: z.array(z.string()).optional(),
     graphs: z.array(agentManagementGraphResponseSchema).optional(),
   })
@@ -277,6 +289,7 @@ export function projectAgentManagementResponse(
   return agentManagementResponseSchema.parse({
     id: source.id,
     provider: source.provider,
+    sdk_runtime: source.sdk_runtime,
     model: source.model,
     version: getVersion(source),
     createdAt: toTimestamp(source.createdAt),
@@ -291,6 +304,7 @@ export function projectAgentManagementResponse(
     skills_enabled: source.skills_enabled,
     skill_authoring_enabled: source.skill_authoring_enabled,
     skills_scope: source.skills_scope,
+    text_only: source.text_only,
     memory_scope: source.memory_scope,
     agent_ids: source.agent_ids,
     edges: source.edges,
@@ -301,6 +315,7 @@ export function projectAgentManagementResponse(
     code_environment_id: source.code_environment_id,
     code_environment_ids: source.code_environment_ids,
     code_workspace_id: source.code_workspace_id,
+    code_additional_workspace_ids: source.code_additional_workspace_ids,
     repositoryInstructions: source.repositoryInstructions,
     git_identity: source.git_identity,
     artifacts: source.artifacts,
@@ -343,6 +358,37 @@ const ERROR_MESSAGE: Record<AgentManagementErrorCode, string> = {
   internal_error: 'Internal server error',
   conflict: 'Resource conflict',
 };
+
+export type AgentManagementAccessDeps<T extends AgentAccessRecord> = Pick<
+  AuthorizeAgentDeps<T, IUser>,
+  'hasCapability' | 'checkPermission'
+> & {
+  getAgentWithVersionCount: (search: { id: string; tenantId: string }) => Promise<T | null>;
+};
+
+/** Run `authorizeAgent` against the agent with this public ID in the caller's tenant. */
+export function authorizeAgentManagementTarget<
+  const Q extends AgentAccessRequirement,
+  T extends AgentAccessRecord,
+>(
+  params: { user: IUser; tenantId: string; agentId: string; required: Q },
+  deps: AgentManagementAccessDeps<T>,
+): Promise<AuthorizeAgentResult<GrantedAgentAccess<Q>, T>> {
+  const { user, tenantId, agentId, required } = params;
+  return authorizeAgent(
+    { user, agentId, required },
+    {
+      getAgent: (id) => deps.getAgentWithVersionCount({ id, tenantId }),
+      hasCapability: deps.hasCapability,
+      checkPermission: deps.checkPermission,
+    },
+  );
+}
+
+/** The Management error code for an `authorizeAgent` failure. */
+export function toAgentManagementAccessCode(code: AgentAccessErrorCode): AgentManagementErrorCode {
+  return code === 'not_found' ? 'not_found' : 'permission_denied';
+}
 
 /** Map known failure classes to a stable envelope without exposing internal error messages. */
 export function mapAgentManagementError(

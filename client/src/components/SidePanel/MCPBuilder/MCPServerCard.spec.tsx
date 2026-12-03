@@ -19,6 +19,8 @@ jest.mock('~/hooks', () => ({
 
 jest.mock('@librechat/client', () => ({
   MCPIcon: () => <span />,
+  CustomIcon: () => null,
+  TooltipAnchor: ({ render }: { render: React.ReactElement }) => render,
 }));
 
 jest.mock('./MCPCardActions', () => ({
@@ -31,8 +33,6 @@ jest.mock('./MCPCardActions', () => ({
 }));
 
 jest.mock('./MCPServerDialog', () => ({ __esModule: true, default: () => null }));
-jest.mock('./MCPStatusBadge', () => ({ getStatusDotColor: () => '' }));
-jest.mock('~/components/ui/CustomIcon', () => ({ __esModule: true, default: () => null }));
 jest.mock('~/components/MCP/McpOAuthDialog', () => ({
   __esModule: true,
   default: ({ open, oauthUrl }: { open: boolean; oauthUrl: string }) =>

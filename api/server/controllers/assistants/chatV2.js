@@ -17,6 +17,7 @@ const {
   preflightAssistantUserMessageContent,
   settleAssistantFinal,
   resolveAssistantProjectTurn,
+  projectsAccessFor,
   joinChatProjectInstructions,
   applyForcedTemporaryRequest,
   getAssistantRun,
@@ -36,6 +37,7 @@ const {
   initThread,
   recordUsage,
   saveUserMessage,
+  saveCutOffReply,
   addThreadMetadata,
   saveAssistantMessage,
 } = require('~/server/services/Threads');
@@ -54,6 +56,7 @@ const {
   renewBalanceReservation,
   releaseBalanceReservation,
   getChatProject,
+  getRoleByName,
   getProjectFiles,
   getFiles,
 } = require('~/models');
@@ -164,7 +167,13 @@ const chatV2 = async (req, res) => {
         resolvedConversation: req.resolvedConversation,
         filters: req.config?.filters,
       },
-      { getConvo, getChatProject, getProjectFiles },
+      {
+        getConvo,
+        getChatProject,
+        getProjectFiles,
+        canUseProjects: projectsAccessFor(req.user, { getRoleByName }),
+        projectsConfig: req.config?.projects,
+      },
     );
     if (projectTurn.rejection) {
       contentRejected = true;
@@ -557,7 +566,20 @@ const chatV2 = async (req, res) => {
     });
 
     if (response.run.status === RunStatus.CANCELLED) {
-      logger.debug('[/assistants/chat/] Run cancelled, handled by `abortRun`');
+      logger.debug('[/assistants/chat/] Run cancelled, read back by `abortRun`');
+      await saveCutOffReply({
+        openai,
+        run: response,
+        thread_id,
+        conversationId,
+        messageId: responseMessageId,
+        parentMessageId: userMessageId,
+        userMessage: userMessagePromise,
+        assistant_id,
+        endpoint,
+        spec: endpointOption.spec,
+        iconURL: endpointOption.iconURL,
+      });
       return res.end();
     }
 

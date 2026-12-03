@@ -1,12 +1,12 @@
-import React, { useMemo, useState } from 'react';
+import React, { useLayoutEffect, useMemo, useState } from 'react';
 import { RecoilRoot } from 'recoil';
 import { DndProvider } from 'react-dnd';
 import { useForm } from 'react-hook-form';
 import { HTML5Backend } from 'react-dnd-html5-backend';
 import { QueryKeys, EModelEndpoint } from 'librechat-data-provider';
-import { act, render, screen, fireEvent } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { MemoryRouter, useNavigate, useLocation } from 'react-router-dom';
+import { act, render, screen, within, fireEvent } from '@testing-library/react';
 import { filesFamily, isSubmittingFamily, resetSubmitting } from '@librechat/chat/react';
 import { Provider as JotaiProvider, createStore, getDefaultStore, useAtom } from 'jotai';
 import {
@@ -34,6 +34,13 @@ const initialConversation = {
   title: 'New Chat',
 } as TConversation;
 
+const agentConversation = {
+  ...initialConversation,
+  endpoint: EModelEndpoint.agents,
+  agent_id: 'agent_test',
+  model: undefined,
+} as TConversation;
+
 const ask = jest.fn();
 const newConversation = jest.fn();
 const stopGeneration = jest.fn();
@@ -52,15 +59,25 @@ function Harness({
   conversation,
   routePending = false,
   targetReady = true,
+  failure,
   onAsk = ask,
+  refusesWhileSubmitting = false,
   speechSettingsInitialized = false,
+  onCommit,
 }: {
   conversation: TConversation;
   routePending?: boolean;
   targetReady?: boolean;
+  /** Why the target could not be resolved, when it could not. */
+  failure?: 'failed' | 'denied' | 'missing';
   onAsk?: typeof ask;
+  /** Mirrors the real `ask`, which reads `isSubmitting` from the render it was created in. */
+  refusesWhileSubmitting?: boolean;
   speechSettingsInitialized?: boolean;
+  /** Runs in the commit phase, ahead of the passive effects of the same commit. */
+  onCommit?: () => void;
 }) {
+  useLayoutEffect(() => onCommit?.());
   const [files, setFiles] = useAtom(filesFamily(0));
   const [isSubmitting] = useAtom(isSubmittingFamily(0));
   const [, setFilesLoading] = useState(false);
@@ -89,7 +106,7 @@ function Harness({
       getMappingOptions: () => ({}),
       feedbackEnabled: false,
       setMessages: () => undefined,
-      ask: onAsk,
+      ask: refusesWhileSubmitting && isSubmitting ? () => false : onAsk,
       regenerate: () => undefined,
       setSiblingIdx: () => undefined,
       abortScroll: false,
@@ -101,13 +118,20 @@ function Harness({
       handleRegenerate: () => undefined,
       handleContinue: () => undefined,
     }),
-    [conversation, files, setFiles, isSubmitting, onAsk],
+    [conversation, files, setFiles, isSubmitting, onAsk, refusesWhileSubmitting],
   );
   return (
     <ChatFormProvider {...methods}>
       <ChatContext.Provider value={chatHelpers}>
         <TargetContext.Provider
-          value={{ ready: targetReady, pending: !targetReady, failed: false, retry: () => {} }}
+          value={{
+            ready: targetReady,
+            pending: !targetReady && failure == null,
+            failed: failure != null,
+            denied: failure === 'denied',
+            missing: failure === 'missing',
+            retry: () => {},
+          }}
         >
           <ChatForm
             index={0}
@@ -125,6 +149,83 @@ function Harness({
   );
 }
 
+/**
+ * A recorder, an audio graph and a microphone, all fake. Every capture of the device is a
+ * stoppable track in `captures`, so a test can count how many were opened and how many
+ * were let go.
+ */
+function installMicrophone() {
+  const recorderDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'MediaRecorder');
+  const devicesDescriptor = Object.getOwnPropertyDescriptor(navigator, 'mediaDevices');
+  const audioContextDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'AudioContext');
+  const captures: jest.Mock[] = [];
+  class TestRecorder extends EventTarget {
+    static isTypeSupported = () => true;
+
+    state: RecordingState = 'inactive';
+
+    start() {
+      this.state = 'recording';
+    }
+
+    stop() {
+      this.state = 'inactive';
+      this.dispatchEvent(new Event('stop'));
+    }
+  }
+  class TestAudioContext {
+    state: AudioContextState = 'running';
+
+    close() {
+      this.state = 'closed';
+      return Promise.resolve();
+    }
+
+    createMediaStreamSource() {
+      return { connect: () => undefined };
+    }
+
+    createAnalyser() {
+      return { fftSize: 1024, getByteTimeDomainData: (buffer: Uint8Array) => buffer.fill(128) };
+    }
+  }
+  Object.defineProperty(globalThis, 'MediaRecorder', { configurable: true, value: TestRecorder });
+  Object.defineProperty(globalThis, 'AudioContext', {
+    configurable: true,
+    value: TestAudioContext,
+  });
+  Object.defineProperty(navigator, 'mediaDevices', {
+    configurable: true,
+    value: {
+      getUserMedia: async () => {
+        const stop = jest.fn();
+        captures.push(stop);
+        return { getTracks: () => [{ stop }] };
+      },
+    },
+  });
+  return {
+    captures,
+    restore: () => {
+      if (recorderDescriptor) {
+        Object.defineProperty(globalThis, 'MediaRecorder', recorderDescriptor);
+      } else {
+        Reflect.deleteProperty(globalThis, 'MediaRecorder');
+      }
+      if (devicesDescriptor) {
+        Object.defineProperty(navigator, 'mediaDevices', devicesDescriptor);
+      } else {
+        Reflect.deleteProperty(navigator, 'mediaDevices');
+      }
+      if (audioContextDescriptor) {
+        Object.defineProperty(globalThis, 'AudioContext', audioContextDescriptor);
+      } else {
+        Reflect.deleteProperty(globalThis, 'AudioContext');
+      }
+    },
+  };
+}
+
 function mountComposer(
   conversation = initialConversation,
   {
@@ -132,8 +233,17 @@ function mountComposer(
     query = 'agent_id=agent_test&q=hi&submit=true',
     routePending = false,
     targetReady = true,
+    failure,
     speechSettingsInitialized = false,
     liveRun = false,
+  }: {
+    pathname?: string;
+    query?: string;
+    routePending?: boolean;
+    targetReady?: boolean;
+    failure?: 'failed' | 'denied' | 'missing';
+    speechSettingsInitialized?: boolean;
+    liveRun?: boolean;
   } = {},
 ) {
   const queryClient = new QueryClient({
@@ -218,17 +328,37 @@ function mountComposer(
       conversation={conversation}
       routePending={routePending}
       targetReady={targetReady}
+      failure={failure}
       speechSettingsInitialized={speechSettingsInitialized}
     />,
     {
       wrapper,
     },
   );
-  return { ...view, navigate: (to: string) => navigate(to), getLocation: () => location };
+  return {
+    ...view,
+    navigate: (to: string) => navigate(to),
+    getLocation: () => location,
+    setSubmitting: (value: boolean) => jotaiStore.set(isSubmittingFamily(0), value),
+  };
 }
 
 afterEach(() => {
   resetSubmitting(getDefaultStore());
+});
+
+describe('ChatForm target failure', () => {
+  it.each([
+    ['denied', 'You do not have access to this agent.'],
+    ['missing', 'This agent is no longer available.'],
+    ['failed', 'Unable to load this chat’s model or agent.'],
+  ] as const)('states a %s agent in the composer alert beside Retry', (failure, copy) => {
+    mountComposer(agentConversation, { targetReady: false, failure, query: '' });
+
+    const alert = screen.getByRole('alert');
+    expect(alert).toHaveTextContent(copy);
+    expect(within(alert).getByRole('button', { name: 'Retry' })).toBeInTheDocument();
+  });
 });
 
 describe('ChatForm URL submission', () => {
@@ -313,6 +443,152 @@ describe('ChatForm URL submission', () => {
     );
     expect(view.getLocation().search).toBe('');
     expect(ask).not.toHaveBeenCalled();
+  });
+
+  it('sends a queued prompt in a new chat only once the source run has released the composer', async () => {
+    const source = { ...initialConversation, conversationId: 'source-chat' };
+    const view = mountComposer(source, { query: '', liveRun: true });
+    await act(async () => jest.advanceTimersByTime(100));
+    const destinationAsk = jest.fn();
+    const destination = (
+      <Harness conversation={initialConversation} onAsk={destinationAsk} refusesWhileSubmitting />
+    );
+    await act(async () => {
+      view.navigate('/c/new?prompt=queued+words&submit=true');
+      view.rerender(destination);
+    });
+    await act(async () => jest.advanceTimersByTime(100));
+    expect(destinationAsk).not.toHaveBeenCalled();
+    expect(view.getLocation().search).toBe('?prompt=queued+words&submit=true');
+    expect(screen.getByTestId('text-input')).toHaveValue('queued words');
+
+    await act(async () => view.setSubmitting(false));
+    expect(destinationAsk).toHaveBeenCalledTimes(1);
+    expect(destinationAsk).toHaveBeenCalledWith(
+      expect.objectContaining({ text: 'queued words' }),
+      expect.anything(),
+    );
+    expect(view.getLocation().search).toBe('');
+  });
+
+  it.each([500, 3500])(
+    'keeps applied URL settings pending until composer release after %i ms',
+    async (releaseDelay) => {
+      const view = mountComposer(initialConversation, { liveRun: true });
+      await act(async () => jest.advanceTimersByTime(100));
+      view.rerender(<Harness conversation={agentConversation} refusesWhileSubmitting />);
+      await act(async () => jest.advanceTimersByTime(releaseDelay));
+      expect(screen.queryByText(/Chat settings could not be applied/)).not.toBeInTheDocument();
+      expect(screen.getByTestId('text-input')).toHaveValue('hi');
+      expect(view.getLocation().search).toContain('submit=true');
+      expect(ask).not.toHaveBeenCalled();
+
+      await act(async () => view.setSubmitting(false));
+      expect(ask).toHaveBeenCalledTimes(1);
+      expect(ask).toHaveBeenCalledWith(expect.objectContaining({ text: 'hi' }), expect.anything());
+      expect(view.getLocation().search).toBe('');
+      await act(async () => jest.advanceTimersByTime(4000));
+      expect(ask).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it('still expires unapplied URL settings while the composer is busy', async () => {
+    const view = mountComposer(initialConversation, { liveRun: true });
+    await act(async () => jest.advanceTimersByTime(100));
+    await act(async () => jest.advanceTimersByTime(3000));
+    expect(screen.getByText(/Chat settings could not be applied/)).toBeInTheDocument();
+    expect(screen.getByTestId('text-input')).toHaveValue('hi');
+    expect(view.getLocation().search).toBe('');
+    await act(async () => view.setSubmitting(false));
+    expect(ask).not.toHaveBeenCalled();
+  });
+
+  it('restarts the settings wait when applied URL settings are replaced before composer release', async () => {
+    const view = mountComposer(initialConversation, { liveRun: true });
+    await act(async () => jest.advanceTimersByTime(100));
+    view.rerender(<Harness conversation={agentConversation} refusesWhileSubmitting />);
+    await act(async () => jest.advanceTimersByTime(1000));
+    view.rerender(<Harness conversation={initialConversation} refusesWhileSubmitting />);
+    await act(async () => jest.advanceTimersByTime(2999));
+    expect(screen.queryByText(/Chat settings could not be applied/)).not.toBeInTheDocument();
+    expect(view.getLocation().search).toContain('submit=true');
+    await act(async () => jest.advanceTimersByTime(1));
+    expect(screen.getByText(/Chat settings could not be applied/)).toBeInTheDocument();
+    expect(screen.getByTestId('text-input')).toHaveValue('hi');
+    expect(view.getLocation().search).toBe('');
+    await act(async () => view.setSubmitting(false));
+    expect(ask).not.toHaveBeenCalled();
+  });
+
+  it.each([false, true])(
+    'sends once when the settings wait elapses before the effects of the commit that applied them (busy composer: %p)',
+    async (liveRun) => {
+      const view = mountComposer(initialConversation, { liveRun });
+      await act(async () => jest.advanceTimersByTime(100));
+      await act(async () => jest.advanceTimersByTime(2900));
+      expect(ask).not.toHaveBeenCalled();
+      let elapsed = false;
+      const elapseSettingsWait = () => {
+        if (elapsed) {
+          return;
+        }
+        elapsed = true;
+        jest.advanceTimersByTime(100);
+      };
+      await act(async () => {
+        view.rerender(
+          <Harness
+            conversation={agentConversation}
+            onCommit={elapseSettingsWait}
+            refusesWhileSubmitting
+          />,
+        );
+      });
+      expect(elapsed).toBe(true);
+      expect(screen.queryByText(/Chat settings could not be applied/)).not.toBeInTheDocument();
+      if (liveRun) {
+        expect(ask).not.toHaveBeenCalled();
+        expect(view.getLocation().search).toContain('submit=true');
+        await act(async () => view.setSubmitting(false));
+      }
+      expect(ask).toHaveBeenCalledTimes(1);
+      expect(ask).toHaveBeenCalledWith(expect.objectContaining({ text: 'hi' }), expect.anything());
+      expect(view.getLocation().search).toBe('');
+      await act(async () => jest.advanceTimersByTime(4000));
+      expect(ask).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it('submits to an existing conversation during its own run without waiting for the composer', async () => {
+    const view = mountComposer(
+      { ...agentConversation, conversationId: 'existing-live-chat' },
+      { liveRun: true },
+    );
+    await act(async () => jest.advanceTimersByTime(100));
+    expect(ask).toHaveBeenCalledTimes(1);
+    expect(ask).toHaveBeenCalledWith(expect.objectContaining({ text: 'hi' }), expect.anything());
+    expect(view.getLocation().search).toBe('');
+    await act(async () => view.setSubmitting(false));
+    await act(async () => jest.advanceTimersByTime(4000));
+    expect(ask).toHaveBeenCalledTimes(1);
+  });
+
+  it('cancels an applied URL submission if its route changes before composer release', async () => {
+    const view = mountComposer(initialConversation, { liveRun: true });
+    await act(async () => jest.advanceTimersByTime(100));
+    view.rerender(<Harness conversation={agentConversation} refusesWhileSubmitting />);
+    await act(async () => jest.advanceTimersByTime(3500));
+    await act(async () => {
+      view.navigate('/c/other-chat');
+      view.rerender(
+        <Harness conversation={{ ...initialConversation, conversationId: 'other-chat' }} />,
+      );
+    });
+    await act(async () => view.setSubmitting(false));
+    await act(async () => jest.advanceTimersByTime(4000));
+    expect(ask).not.toHaveBeenCalled();
+    expect(view.getLocation().pathname).toBe('/c/other-chat');
+    expect(screen.queryByText(/Chat settings could not be applied/)).not.toBeInTheDocument();
   });
 
   it('processes a new agent URL once after a previous URL request has completed', async () => {
@@ -503,55 +779,7 @@ describe('ChatForm URL submission', () => {
   });
 
   it('disables recording send during URL preparation without disabling stop', async () => {
-    const recorderDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'MediaRecorder');
-    const devicesDescriptor = Object.getOwnPropertyDescriptor(navigator, 'mediaDevices');
-    const audioContextDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'AudioContext');
-    const tracks: jest.Mock[] = [];
-    class TestRecorder extends EventTarget {
-      static isTypeSupported = () => true;
-
-      state: RecordingState = 'inactive';
-
-      start() {
-        this.state = 'recording';
-      }
-
-      stop() {
-        this.state = 'inactive';
-        this.dispatchEvent(new Event('stop'));
-      }
-    }
-    class TestAudioContext {
-      state: AudioContextState = 'running';
-
-      close() {
-        this.state = 'closed';
-        return Promise.resolve();
-      }
-
-      createMediaStreamSource() {
-        return { connect: () => undefined };
-      }
-
-      createAnalyser() {
-        return { fftSize: 1024, getByteTimeDomainData: (buffer: Uint8Array) => buffer.fill(128) };
-      }
-    }
-    Object.defineProperty(globalThis, 'MediaRecorder', { configurable: true, value: TestRecorder });
-    Object.defineProperty(globalThis, 'AudioContext', {
-      configurable: true,
-      value: TestAudioContext,
-    });
-    Object.defineProperty(navigator, 'mediaDevices', {
-      configurable: true,
-      value: {
-        getUserMedia: async () => {
-          const stop = jest.fn();
-          tracks.push(stop);
-          return { getTracks: () => [{ stop }] };
-        },
-      },
-    });
+    const microphone = installMicrophone();
     setDraft({ id: getNewConversationDraftId(), value: 'unsent draft' });
     const view = mountComposer(initialConversation, { speechSettingsInitialized: true });
     try {
@@ -564,18 +792,59 @@ describe('ChatForm URL submission', () => {
       expect(screen.getByRole('button', { name: 'Send message' })).toBeDisabled();
       expect(screen.getByRole('button', { name: 'Stop' })).not.toBeDisabled();
       await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Stop' })));
-      expect(tracks[0]).toHaveBeenCalledTimes(1);
+      expect(microphone.captures).toHaveLength(1);
+      expect(microphone.captures[0]).toHaveBeenCalledTimes(1);
       expect(ask).not.toHaveBeenCalled();
     } finally {
       view.unmount();
-      if (recorderDescriptor)
-        Object.defineProperty(globalThis, 'MediaRecorder', recorderDescriptor);
-      else Reflect.deleteProperty(globalThis, 'MediaRecorder');
-      if (devicesDescriptor) Object.defineProperty(navigator, 'mediaDevices', devicesDescriptor);
-      else Reflect.deleteProperty(navigator, 'mediaDevices');
-      if (audioContextDescriptor)
-        Object.defineProperty(globalThis, 'AudioContext', audioContextDescriptor);
-      else Reflect.deleteProperty(globalThis, 'AudioContext');
+      microphone.restore();
+    }
+  });
+
+  /* An empty draft draws the live waveform in place of the placeholder, and the trace
+     listens on a capture of its own beside the recorder's. However the take ends, both
+     have to be let go of together: a capture left running keeps the browser's recording
+     indicator on behind a composer that no longer offers a way to stop it. */
+  it.each([
+    ['stopped', async () => fireEvent.click(screen.getByRole('button', { name: 'Stop' }))],
+    ['cancelled', async () => fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))],
+  ])('lets go of the recorder and the waveform together when a take is %s', async (_how, end) => {
+    const microphone = installMicrophone();
+    const view = mountComposer(initialConversation, { speechSettingsInitialized: true });
+    try {
+      await act(async () =>
+        fireEvent.click(screen.getByRole('button', { name: 'Use microphone' })),
+      );
+      expect(view.container.querySelector('canvas')).not.toBeNull();
+      expect(microphone.captures.length).toBeGreaterThan(1);
+
+      await act(end);
+
+      for (const stopped of microphone.captures) {
+        expect(stopped).toHaveBeenCalledTimes(1);
+      }
+    } finally {
+      view.unmount();
+      microphone.restore();
+    }
+  });
+
+  it('lets go of the recorder and the waveform together when the composer is left mid-take', async () => {
+    const microphone = installMicrophone();
+    const view = mountComposer(initialConversation, { speechSettingsInitialized: true });
+    try {
+      await act(async () =>
+        fireEvent.click(screen.getByRole('button', { name: 'Use microphone' })),
+      );
+      expect(microphone.captures.length).toBeGreaterThan(1);
+
+      view.unmount();
+
+      for (const stopped of microphone.captures) {
+        expect(stopped).toHaveBeenCalledTimes(1);
+      }
+    } finally {
+      microphone.restore();
     }
   });
 
@@ -585,7 +854,7 @@ describe('ChatForm URL submission', () => {
     expect(screen.getByTestId('text-input')).toHaveValue('hi');
     expect(screen.getByTestId('text-input')).toBeDisabled();
     expect(screen.getByTestId('send-button')).toBeDisabled();
-    expect(screen.getByText('Sending...')).toHaveAttribute('role', 'status');
+    expect(screen.getByText('Sending...').closest('[role="status"]')).not.toBeNull();
     await act(async () => {
       fireEvent.submit(screen.getByTestId('text-input').closest('form') as HTMLFormElement);
     });
@@ -597,10 +866,9 @@ describe('ChatForm URL submission', () => {
     await act(async () => jest.advanceTimersByTime(100));
     await act(async () => jest.advanceTimersByTime(3000));
     expect(screen.getByTestId('text-input')).toHaveValue('hi');
-    expect(screen.getByText(/Chat settings could not be applied/)).toHaveAttribute(
-      'role',
-      'status',
-    );
+    expect(
+      screen.getByText(/Chat settings could not be applied/).closest('[role="status"]'),
+    ).not.toBeNull();
     expect(ask).not.toHaveBeenCalled();
     await act(async () => {
       fireEvent.submit(screen.getByTestId('text-input').closest('form') as HTMLFormElement);

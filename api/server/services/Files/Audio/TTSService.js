@@ -9,8 +9,10 @@ const {
   pipeSegment,
   abortOnClose,
   pipeToResponse,
+  streamSpeech,
   capSpeechInput,
   createSpeechBudget,
+  getSpeechChunkChars,
 } = require('@librechat/api');
 const {
   TTSProviders,
@@ -19,9 +21,6 @@ const {
 } = require('librechat-data-provider');
 const { getRandomVoiceId, createChunkProcessor, splitTextIntoChunks } = require('./streamAudio');
 const { getAppConfig } = require('~/server/services/Config');
-
-/** Read aloud sends sentence-sized requests, so the first audio does not wait for the whole text. */
-const SPEECH_CHUNK_CHARS = 300;
 
 /**
  * Service class for handling Text-to-Speech (TTS) operations.
@@ -326,10 +325,11 @@ class TTSService {
       const provider = this.getProvider(appConfig);
       const ttsSchema = appConfig?.speech?.tts?.[provider];
       const allowedAddresses = appConfig?.speech?.tts?.allowedAddresses;
+      const chunkChars = getSpeechChunkChars(appConfig?.speech?.tts);
       const voice = await this.getVoice(ttsSchema, requestVoice);
       const nextBudget = createSpeechBudget(appConfig, abortOnClose(res));
 
-      if (text.length < SPEECH_CHUNK_CHARS) {
+      if (text.length < chunkChars) {
         const response = await this.ttsRequest(
           provider,
           ttsSchema,
@@ -343,7 +343,7 @@ class TTSService {
         return;
       }
 
-      const textChunks = splitTextIntoChunks(text, SPEECH_CHUNK_CHARS);
+      const textChunks = splitTextIntoChunks(text, chunkChars);
 
       for (const chunk of textChunks) {
         try {
@@ -409,85 +409,27 @@ class TTSService {
     const ttsSchema = appConfig?.speech?.tts?.[provider];
     const allowedAddresses = appConfig?.speech?.tts?.allowedAddresses;
     const voice = await this.getVoice(ttsSchema, req.body.voice);
-    const nextBudget = createSpeechBudget(appConfig, abortOnClose(res));
-
-    let shouldContinue = true;
-
-    req.on('close', () => {
-      logger.warn('[streamAudio] Audio Stream Request closed by client');
-      shouldContinue = false;
-    });
-
-    const processChunks = createChunkProcessor(
+    const signal = abortOnClose(res);
+    const nextBudget = createSpeechBudget(appConfig, signal);
+    const poll = createChunkProcessor(
       req.user.id,
       req.body.messageId,
       appConfig?.speech?.tts?.maxInputChars,
     );
 
-    try {
-      while (shouldContinue) {
-        const updates = await processChunks();
-        if (typeof updates === 'string') {
-          logger.error(`Error processing audio stream updates: ${updates}`);
-          return res.status(500).end();
-        }
-
-        if (updates.length === 0) {
-          await new Promise((resolve) => setTimeout(resolve, 1250));
-          continue;
-        }
-
-        for (const update of updates) {
-          try {
-            const response = await this.ttsRequest(
-              provider,
-              ttsSchema,
-              {
-                voice,
-                input: update.text,
-                stream: true,
-              },
-              allowedAddresses,
-              nextBudget(),
-            );
-
-            if (!shouldContinue) {
-              break;
-            }
-
-            logger.debug(`[streamAudio] user: ${req?.user?.id} | writing audio stream`);
-            await pipeSegment(response.data, res, { end: update.isFinished });
-
-            if (update.isFinished) {
-              shouldContinue = false;
-              break;
-            }
-          } catch (innerError) {
-            logAxiosError({
-              message: `[TTS] Error processing audio stream update: ${update?.text?.substring(0, 50)}...`,
-              error: innerError,
-            });
-            if (!res.headersSent) {
-              return res.status(500).end();
-            }
-            return;
-          }
-        }
-
-        if (!shouldContinue) {
-          break;
-        }
-      }
-
-      if (!res.headersSent) {
-        res.end();
-      }
-    } catch (error) {
-      logAxiosError({ message: '[TTS] Failed to fetch audio:', error });
-      if (!res.headersSent) {
-        res.status(500).end();
-      }
-    }
+    await streamSpeech({
+      res,
+      poll,
+      signal,
+      synthesize: (input) =>
+        this.ttsRequest(
+          provider,
+          ttsSchema,
+          { voice, input, stream: true },
+          allowedAddresses,
+          nextBudget(),
+        ).then((response) => response.data),
+    });
   }
 }
 

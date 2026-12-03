@@ -6,6 +6,7 @@ import {
   Alert,
   Button,
   IconButton,
+  InfoHoverCard,
   OGDialog,
   OGDialogContent,
   OGDialogHeader,
@@ -13,7 +14,6 @@ import {
   OGDialogDescription,
   OGDialogFooter,
   OGDialogClose,
-  InfoHoverCard,
   Spinner,
   TooltipAnchor,
 } from '@librechat/client';
@@ -21,7 +21,9 @@ import type { SlackWorkspace, SlackBotManager } from 'librechat-data-provider';
 import PeoplePickerSearchItem from '~/components/Sharing/PeoplePicker/PeoplePickerSearchItem';
 import { SearchPicker } from '~/components/Sharing/PeoplePicker/SearchPicker';
 import PrincipalAvatar from '~/components/Sharing/PrincipalAvatar';
+import { ErrorCard } from '~/components/ui';
 import { useLocalize } from '~/hooks';
+import Loading from './Loading';
 
 function ManagerSearch({
   workspaceId,
@@ -63,20 +65,17 @@ function ManagerSearch({
         minQueryLengthForNoResults={search.isError ? Infinity : 2}
       />
       {search.isError && (
-        <Alert variant="error">
-          <p>{localize('com_ui_slack_bot_managers_search_error')}</p>
-          <Button
-            type="button"
-            variant="outline"
-            disabled={search.isFetching}
-            onClick={() => {
+        <ErrorCard
+          message={localize('com_ui_slack_bot_managers_search_error')}
+          action={{
+            label: localize('com_ui_retry'),
+            disabled: search.isFetching,
+            onClick: () => {
               void search.refetch();
               inputRef.current?.focus();
-            }}
-          >
-            {localize('com_ui_retry')}
-          </Button>
-        </Alert>
+            },
+          }}
+        />
       )}
     </div>
   );
@@ -183,22 +182,19 @@ export default function BotManagers({
             <OGDialogDescription>{workspace.teamName}</OGDialogDescription>
           </OGDialogHeader>
           <div className="space-y-4 py-2 text-sm">
-            {query.isFetching && <Spinner className="size-5" />}
+            {query.isFetching && <Loading />}
             {(query.isError || mutation.isError) && (
-              <Alert variant="error">
-                <p>{localize('com_ui_slack_bot_managers_error')}</p>
-                <Button
-                  type="button"
-                  variant="outline"
-                  disabled={query.isFetching || mutation.isLoading}
-                  onClick={() => {
+              <ErrorCard
+                message={localize('com_ui_slack_bot_managers_error')}
+                action={{
+                  label: localize('com_ui_slack_bot_managers_reload'),
+                  disabled: query.isFetching || mutation.isLoading,
+                  onClick: () => {
                     mutation.reset();
                     void query.refetch();
-                  }}
-                >
-                  {localize('com_ui_slack_bot_managers_reload')}
-                </Button>
-              </Alert>
+                  },
+                }}
+              />
             )}
             {query.isSuccess && !query.isFetching && (
               <>
@@ -247,7 +243,7 @@ export default function BotManagers({
                         )
                       }
                     >
-                      {localize('com_nav_tool_remove')}
+                      {localize('com_ui_remove')}
                     </Button>
                   </div>
                 ))}
@@ -261,11 +257,7 @@ export default function BotManagers({
           </div>
           <OGDialogFooter className="sm:justify-between">
             <OGDialogClose asChild>
-              <Button
-                variant="outline"
-                aria-label={localize('com_ui_cancel')}
-                disabled={mutation.isLoading}
-              >
+              <Button variant="outline" disabled={mutation.isLoading}>
                 {localize('com_ui_cancel')}
               </Button>
             </OGDialogClose>

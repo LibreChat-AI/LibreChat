@@ -150,6 +150,11 @@ export function createFileStorageMethods(mongoose: typeof import('mongoose')): {
       {
         ...claimFilter(data),
         updatedAt: data.updatedAt ?? { $exists: false },
+        // An expiry-driven delete only goes ahead while the file is still dated as the deleter saw
+        // it and no holder has marked it since, so a hold that landed first keeps the file.
+        ...(data.expiredAt != null
+          ? { expiredAt: new Date(data.expiredAt), retentionHold: null }
+          : {}),
         'storageOperations.deleting': { $exists: false },
         'storageOperations.provisioning.0': { $exists: false },
       },

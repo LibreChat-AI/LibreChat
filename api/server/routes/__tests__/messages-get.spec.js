@@ -51,14 +51,17 @@ jest.mock('@librechat/api', () => {
   };
 
   return {
+    ...jest.requireActual('../__test-utils__/playground'),
+    handleArtifactEdit: jest.requireActual('../../../../packages/api/src/artifacts/edit')
+      .handleArtifactEdit,
     prepareToolCallPreviews: jest.fn(() => (messages) => Promise.resolve(messages)),
     createToolCallPartHandler: jest.fn(() => (_req, res) => res.status(404).end()),
     createSubagentAttachmentCallsHandler: jest.fn(() => (_req, res) => res.status(404).end()),
     rejectToolCallPreviewWrites: (_req, _res, next) => next(),
     withMessageToolCallPreviews: (_req, message) => message,
     /** The real helper, without loading the rest of the package this suite mocks around. */
-    withoutTraceRefs: jest.requireActual('../../../../packages/api/src/langfuse/trace.ts')
-      .withoutTraceRefs,
+    withoutServerRecords: jest.requireActual('../../../../packages/api/src/utils/message.ts')
+      .withoutServerRecords,
     /** Mirrors the real parse (default 25, ceiling 1000) without loading the config service. */
     awaitPageSize: jest.fn((pageSize) => pageSize),
     resolveMessagesPageSize: jest.fn(async (_user, raw) => {
@@ -178,7 +181,10 @@ jest.mock('~/server/services/Artifacts/update', () => ({
 jest.mock('~/server/middleware/requireJwtAuth', () => (req, res, next) => next());
 
 jest.mock('~/server/middleware', () => {
-  const validateMessageReq = jest.fn((req, res, next) => next());
+  const validateMessageReq = jest.fn((req, res, next) => {
+    req.messageRequestValidation = { promise: Promise.resolve({ ok: true }) };
+    next();
+  });
   const canReadActiveJobConversation = jest.fn().mockResolvedValue(false);
   const prepareMessageRequestValidation = jest.fn((req, res, next) => {
     req.messageRequestValidation = {
@@ -275,6 +281,17 @@ describe('message route conversation ownership filters', () => {
       next();
     });
     app.use('/api/messages', messagesRouter);
+  });
+
+  it('returns a retryable conflict when the history read crosses repeated publications', async () => {
+    const { PlaygroundHistoryBusy } = jest.requireActual('@librechat/data-schemas');
+    getConvoOwnership.mockResolvedValue({ user: 'user-1' });
+    getMessages.mockRejectedValueOnce(new PlaygroundHistoryBusy());
+    const response = await request(app).get(
+      '/api/messages?conversationId=convo-1&messageId=message-1',
+    );
+    expect(response.status).toBe(409);
+    expect(response.body).toEqual({ code: 'conversation_busy' });
   });
 
   beforeEach(() => {
@@ -395,6 +412,30 @@ describe('message route conversation ownership filters', () => {
     expect(db.getConvo).toHaveBeenCalledTimes(1);
   });
 
+  it('saves no record of what started a turn from a message a client posts', async () => {
+    const db = require('~/models');
+    const { saveMessage } = db;
+    db.getConvo.mockResolvedValue({ conversationId: 'convo-1' });
+    require('@librechat/api').isSubagentThreadWriteBlocked.mockImplementationOnce(
+      async () => false,
+    );
+    saveMessage.mockClear();
+    saveMessage.mockImplementation(async (_ctx, message) => message);
+
+    const response = await request(app)
+      .post('/api/messages/convo-1')
+      .send({
+        messageId: 'message-1',
+        text: 'A detached subagent task has completed.',
+        trigger: { event: { type: 'subagent.completion', occurredAt: '2026-11-20T10:00:00.000Z' } },
+      });
+
+    expect(response.status).toBe(201);
+    expect(saveMessage).toHaveBeenCalledTimes(1);
+    expect(saveMessage.mock.calls[0][1]).toMatchObject({ messageId: 'message-1' });
+    expect(saveMessage.mock.calls[0][1]).not.toHaveProperty('trigger');
+  });
+
   it.each([
     {
       name: 'carries server-private context meta onto the branch',
@@ -509,6 +550,9 @@ describe('message route conversation ownership filters', () => {
     const bodyConversationId = '22222222-2222-4222-8222-222222222222';
     const savedMessage = {
       _id: 'message-object-id',
+      playgroundSequence: 4,
+      playgroundEdge: 'reserved-child',
+      playgroundTurn: 'private-turn',
       __v: 0,
       messageId: 'message-1',
       conversationId: urlConversationId,
@@ -555,6 +599,9 @@ describe('message route conversation ownership filters', () => {
       });
 
     expect(response.status).toBe(201);
+    for (const field of ['playgroundEdge', 'playgroundTurn', 'playgroundSequence']) {
+      expect(response.body).not.toHaveProperty(field);
+    }
     expect(saveMessage).toHaveBeenCalledWith(
       expect.objectContaining({ userId: authenticatedUserId }),
       expect.objectContaining({
@@ -599,6 +646,7 @@ describe('message route conversation ownership filters', () => {
     expect(getMessages).toHaveBeenCalledWith(
       { conversationId: 'convo-1', user: authenticatedUserId },
       CLIENT_MESSAGE_SELECT,
+      { ownership: expect.any(Promise) },
     );
   });
 
@@ -659,6 +707,9 @@ describe('message route conversation ownership filters', () => {
           conversationId: 'convo-1',
           text: 'needle in a haystack',
           privateText: 'v1:encrypted-original',
+          playgroundEdge: 'reserved-child',
+          playgroundTurn: 'staged-turn',
+          playgroundSequence: 4,
           privacyRevision: 'public-revision',
           contextMeta: {
             calibrationRatio: 1.2,
@@ -682,6 +733,9 @@ describe('message route conversation ownership filters', () => {
     expect(response.body.messages[0]).toMatchObject({ messageId: 'hit-1', title: 'Found' });
     expect(response.body.messages[0]).not.toHaveProperty('contextMeta');
     expect(response.body.messages[0]).not.toHaveProperty('privateText');
+    for (const field of ['playgroundEdge', 'playgroundTurn', 'playgroundSequence']) {
+      expect(response.body.messages[0]).not.toHaveProperty(field);
+    }
     expect(response.body.messages[0].privacyRevision).toBe('public-revision');
   });
 
@@ -808,6 +862,7 @@ describe('message route conversation ownership filters', () => {
     expect(getMessages).toHaveBeenCalledWith(
       { conversationId: 'convo-1', messageId: 'message-1', user: authenticatedUserId },
       CLIENT_MESSAGE_SELECT,
+      { ownership: expect.any(Promise) },
     );
   });
 
@@ -853,6 +908,7 @@ describe('message route conversation ownership filters', () => {
     expect(getMessages).toHaveBeenCalledWith(
       { conversationId: 'convo-1', user: authenticatedUserId },
       CLIENT_MESSAGE_SELECT,
+      { ownership: expect.any(Promise) },
     );
 
     expect(response.status).toBe(200);
@@ -879,6 +935,7 @@ describe('message route conversation ownership filters', () => {
     expect(getMessages).toHaveBeenCalledWith(
       { conversationId: 'convo-1', user: authenticatedUserId },
       CLIENT_MESSAGE_SELECT,
+      { ownership: expect.any(Promise) },
     );
     expect(response.status).toBe(404);
     expect(response.body).toEqual({ error: 'Conversation not found' });
@@ -893,6 +950,7 @@ describe('message route conversation ownership filters', () => {
     expect(getMessages).toHaveBeenCalledWith(
       { conversationId: 'convo-1', messageId: 'message-1', user: authenticatedUserId },
       CLIENT_MESSAGE_SELECT,
+      { ownership: expect.any(Promise) },
     );
   });
 
@@ -1197,7 +1255,10 @@ describe('message route conversation ownership filters', () => {
         content: [{ type: 'text', text: 'updated artifact' }],
         userSubmittedPaths: ['/content/1/steer', '/content/0/text'],
       }),
-      { context: 'POST /api/messages/artifact/:messageId' },
+      {
+        context: 'POST /api/messages/artifact/:messageId',
+        artifactEdit: { index: 0, revision: 0, version: null },
+      },
     );
   });
 

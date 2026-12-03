@@ -26,8 +26,9 @@ test.describe('chat host config', () => {
     await sendMessageAndWaitForCompletion(page, replyPrompt(label));
     await expect(messagesView(page).getByText(replyText(label))).toBeVisible({ timeout: 20000 });
 
-    const thumbsUp = messagesView(page).getByRole('button', { name: 'Love this' }).last();
+    await messagesView(page).getByRole('button', { name: 'More options' }).last().click();
+    const thumbsUp = page.getByRole('menuitem', { name: 'Love this' });
     await expect(thumbsUp).toBeVisible();
-    await expect(thumbsUp).toHaveAttribute('aria-pressed', 'false');
+    await expect(thumbsUp).toHaveAttribute('aria-haspopup', 'menu');
   });
 });

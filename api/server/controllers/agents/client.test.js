@@ -30,6 +30,7 @@ const {
   clearToolApprovalHooks,
   getPluginHookSource,
   setPluginHookSource,
+  ATTACHMENT_ONLY_TEXT,
 } = require('@librechat/api');
 const BaseClient = require('~/app/clients/BaseClient');
 const AgentClient = require('./client');
@@ -2400,9 +2401,31 @@ describe('AgentClient - startup telemetry', () => {
     },
   );
 
-  it('refuses scheduled pause-capable runs before provider startup without Redis', async () => {
+  /**
+   * Starts a scheduled run and returns what the run was created with. One that could pause,
+   * on a deployment that cannot hold its pause, starts without the pause wiring, as a caller
+   * with no resume path does.
+   */
+  const startScheduledRun = async (client) => {
+    mockDeleteAgentCheckpoint.mockReset().mockResolvedValue(undefined);
+    const processStream = jest.fn().mockResolvedValue();
+    mockCreateRun.mockResolvedValueOnce({
+      Graph: null,
+      processStream,
+      getCalibrationRatio: jest.fn(() => 0),
+      getInterrupt: jest.fn(() => undefined),
+    });
+    const before = mockCreateRun.mock.calls.length;
+    client.recordCollectedUsage = jest.fn().mockResolvedValue();
+    client.checkpointNamespace = `${client.conversationId}-generation`;
+    await expect(client.chatCompletion({ payload: [] })).resolves.toBeUndefined();
+    expect(mockCreateRun).toHaveBeenCalledTimes(before + 1);
+    expect(processStream).toHaveBeenCalledTimes(1);
+    return mockCreateRun.mock.calls.at(-1)[0];
+  };
+
+  it('starts a scheduled run that could ask the user without its pause wiring where there is no Redis', async () => {
     mockIsHITLEnabled.mockReturnValue(false);
-    const createRunBefore = mockCreateRun.mock.calls.length;
     const client = new AgentClient({
       req: {
         user: { id: 'user-123' },
@@ -2429,15 +2452,104 @@ describe('AgentClient - startup telemetry', () => {
     client.responseMessageId = 'scheduled-hitl-response';
     client.parentMessageId = 'scheduled-hitl-parent';
 
-    await expect(client.chatCompletion({ payload: [] })).rejects.toMatchObject({
-      code: 'SCHEDULED_HITL_REQUIRES_SHARED_STORE',
-      message: expect.stringContaining('USE_REDIS_STREAMS=true'),
+    expect(await startScheduledRun(client)).toMatchObject({ hitlCapable: false });
+    // A checkpointer may exist without Redis, so what an earlier attempt left is still cleared.
+    expect(mockDeleteAgentCheckpoint).toHaveBeenCalledTimes(1);
+  });
+
+  it('starts a scheduled run without pruning where Redis is present and no durable checkpointer is', async () => {
+    mockIsHITLEnabled.mockReturnValue(false);
+    const isRedisSpy = jest.spyOn(GenerationJobManager, 'isRedis', 'get').mockReturnValue(true);
+    mockGetAgentCheckpointer.mockResolvedValueOnce(null);
+    const client = new AgentClient({
+      req: {
+        user: { id: 'user-123' },
+        body: {},
+        config: { endpoints: { [EModelEndpoint.agents]: {} } },
+        _isScheduledFire: true,
+        _resumableStreamId: 'scheduled-hitl-no-checkpointer',
+      },
+      res: {},
+      agent: {
+        id: 'agent-123',
+        endpoint: EModelEndpoint.openAI,
+        provider: EModelEndpoint.openAI,
+        model_parameters: { model: 'gpt-4' },
+        tools: [{ name: 'ask_user_question' }],
+      },
+      endpointTokenConfig: {},
+      eventHandlers: {},
+      contentParts: [],
+      collectedUsage: [],
+      artifactPromises: [],
     });
-    expect(mockCreateRun).toHaveBeenCalledTimes(createRunBefore);
+    client.conversationId = 'scheduled-hitl-no-checkpointer';
+    client.responseMessageId = 'scheduled-hitl-no-checkpointer-response';
+    client.parentMessageId = 'scheduled-hitl-no-checkpointer-parent';
+
+    try {
+      expect(await startScheduledRun(client)).toMatchObject({ hitlCapable: false });
+      // With no checkpointer there is nothing to prune, and the prune would fail the run.
+      expect(mockDeleteAgentCheckpoint).not.toHaveBeenCalled();
+    } finally {
+      isRedisSpy.mockRestore();
+    }
+  });
+
+  it('tells the run what a scheduled run that cannot pause is missing, and nothing where it can', async () => {
+    mockIsHITLEnabled.mockReturnValue(false);
+    const asker = (id) => {
+      const client = new AgentClient({
+        req: {
+          user: { id: 'user-123' },
+          body: {},
+          config: { endpoints: { [EModelEndpoint.agents]: {} } },
+          _isScheduledFire: true,
+          _resumableStreamId: id,
+        },
+        res: {},
+        agent: {
+          id: 'agent-123',
+          endpoint: EModelEndpoint.openAI,
+          provider: EModelEndpoint.openAI,
+          model_parameters: { model: 'gpt-4' },
+          tools: [{ name: 'ask_user_question' }],
+        },
+        endpointTokenConfig: {},
+        eventHandlers: {},
+        contentParts: [],
+        collectedUsage: [],
+        artifactPromises: [],
+      });
+      client.conversationId = id;
+      client.responseMessageId = `${id}-response`;
+      client.parentMessageId = `${id}-parent`;
+      return client;
+    };
+
+    expect(await startScheduledRun(asker('scheduled-gap-store'))).toMatchObject({
+      hitlCapable: false,
+      pauseGap: 'shared_store',
+    });
+
+    const isRedisSpy = jest.spyOn(GenerationJobManager, 'isRedis', 'get').mockReturnValue(true);
+    try {
+      mockGetAgentCheckpointer.mockResolvedValueOnce(null);
+      expect(await startScheduledRun(asker('scheduled-gap-checkpointer'))).toMatchObject({
+        hitlCapable: false,
+        pauseGap: 'durable_checkpointer',
+      });
+
+      mockGetAgentCheckpointer.mockResolvedValueOnce({});
+      const capable = await startScheduledRun(asker('scheduled-gap-none'));
+      expect(capable.hitlCapable).toBe(true);
+      expect(capable.pauseGap).toBeUndefined();
+    } finally {
+      isRedisSpy.mockRestore();
+    }
   });
 
   it('includes host-generated background tools in scheduled pause admission', async () => {
-    const createRunBefore = mockCreateRun.mock.calls.length;
     const client = new AgentClient({
       req: {
         user: { id: 'user-123' },
@@ -2475,10 +2587,7 @@ describe('AgentClient - startup telemetry', () => {
     client.responseMessageId = 'scheduled-background-response';
     client.parentMessageId = 'scheduled-background-parent';
 
-    await expect(client.chatCompletion({ payload: [] })).rejects.toMatchObject({
-      code: 'SCHEDULED_HITL_REQUIRES_SHARED_STORE',
-    });
-    expect(mockCreateRun).toHaveBeenCalledTimes(createRunBefore);
+    expect(await startScheduledRun(client)).toMatchObject({ hitlCapable: false });
   });
 
   it.each([
@@ -2636,9 +2745,8 @@ describe('AgentClient - startup telemetry', () => {
       ],
     },
   ])(
-    'rejects scheduled memory-store runs with a $name before provider execution',
+    'starts scheduled memory-store runs with a $name without the pause wiring',
     async (surface) => {
-      const createRunBefore = mockCreateRun.mock.calls.length;
       const client = new AgentClient({
         req: {
           user: { id: 'user-123' },
@@ -2670,10 +2778,7 @@ describe('AgentClient - startup telemetry', () => {
       client.conversationId = 'scheduled-agent-mode';
       client.responseMessageId = 'scheduled-agent-mode-response';
       client.parentMessageId = 'scheduled-agent-mode-parent';
-      await expect(client.chatCompletion({ payload: [] })).rejects.toMatchObject({
-        code: 'SCHEDULED_HITL_REQUIRES_SHARED_STORE',
-      });
-      expect(mockCreateRun).toHaveBeenCalledTimes(createRunBefore);
+      expect(await startScheduledRun(client)).toMatchObject({ hitlCapable: false });
     },
   );
 
@@ -2685,7 +2790,6 @@ describe('AgentClient - startup telemetry', () => {
       const unregister = registerToolApprovalHook(() => hook, {
         matcher: `^${prefix}_query_mcp_db$`,
       });
-      const createRunBefore = mockCreateRun.mock.calls.length;
       const client = new AgentClient({
         req: {
           user: { id: 'user-123' },
@@ -2723,10 +2827,7 @@ describe('AgentClient - startup telemetry', () => {
       client.responseMessageId = 'scheduled-legacy-hook-response';
       client.parentMessageId = 'scheduled-legacy-hook-parent';
       try {
-        await expect(client.chatCompletion({ payload: [] })).rejects.toMatchObject({
-          code: 'SCHEDULED_HITL_REQUIRES_SHARED_STORE',
-        });
-        expect(mockCreateRun).toHaveBeenCalledTimes(createRunBefore);
+        expect(await startScheduledRun(client)).toMatchObject({ hitlCapable: false });
         expect(hook).not.toHaveBeenCalled();
       } finally {
         unregister();
@@ -2826,9 +2927,7 @@ describe('AgentClient - startup telemetry', () => {
     client.parentMessageId = 'scheduled-deployment-parent';
 
     try {
-      await expect(client.chatCompletion({ payload: [] })).rejects.toMatchObject({
-        code: 'SCHEDULED_HITL_REQUIRES_SHARED_STORE',
-      });
+      expect(await startScheduledRun(client)).toMatchObject({ hitlCapable: false });
     } finally {
       setPluginHookSource(previousSource);
     }
@@ -3341,6 +3440,79 @@ describe('AgentClient - startup telemetry', () => {
     expect(client.contentParts).toEqual(
       expect.arrayContaining([expect.objectContaining({ type: ContentTypes.ERROR })]),
     );
+  });
+
+  describe('settles a Gemini output-budget truncation into the response', () => {
+    const think = { type: ContentTypes.THINK, [ContentTypes.THINK]: 'Reasoning so far' };
+    const code = JSON.stringify({ type: ErrorTypes.OUTPUT_BUDGET_EXHAUSTED });
+
+    const runTruncatedTurn = async ({ contentParts, ending, continued = false }) => {
+      jest.clearAllMocks();
+      mockCreateRun.mockResolvedValue({
+        Graph: null,
+        processStream: jest.fn().mockResolvedValue(undefined),
+        getCalibrationRatio: jest.fn(() => 0),
+      });
+      mockIsHITLEnabled.mockReturnValue(false);
+      const client = new AgentClient({
+        req: {
+          user: { id: 'user-123' },
+          body: { isContinued: continued },
+          /** A content policy withholds thrown error text; the settled part is code only. */
+          config: {
+            endpoints: { [EModelEndpoint.agents]: {} },
+            messageFilter: { pii: { enabled: true } },
+          },
+          _resumableStreamId: 'conversation-output-budget',
+        },
+        res: {},
+        agent: {
+          id: 'agent-123',
+          endpoint: EModelEndpoint.google,
+          provider: EModelEndpoint.google,
+          model_parameters: { model: 'gemini-3-pro' },
+          hide_sequential_outputs: false,
+        },
+        endpointTokenConfig: {},
+        eventHandlers: {},
+        contentParts,
+        collectedUsage: [],
+        artifactPromises: [],
+        truncationSink: { calls: { 'agent=agent-123': ending } },
+      });
+      client.conversationId = 'conversation-output-budget';
+      client.responseMessageId = 'response-output-budget';
+      client.parentMessageId = 'parent-output-budget';
+      client.recordCollectedUsage = jest.fn().mockResolvedValue();
+
+      await client.chatCompletion({ payload: [] });
+      return client;
+    };
+
+    it('keeps the reasoning and adds the code when the model answered with nothing', async () => {
+      const client = await runTruncatedTurn({ contentParts: [think], ending: 'exhausted' });
+
+      expect(client.contentParts).toEqual([think, { type: ContentTypes.ERROR, error: code }]);
+      expect(client.metadata).toBeUndefined();
+    });
+
+    it('keeps a partial answer and finishes it as length so Continue is offered', async () => {
+      const answer = { type: ContentTypes.TEXT, text: 'The first half' };
+      const client = await runTruncatedTurn({ contentParts: [think, answer], ending: 'partial' });
+
+      expect(client.contentParts).toEqual([think, answer]);
+      expect(client.metadata).toEqual({ finish_reason: 'length' });
+    });
+
+    it('finishes a completed continuation as stop', async () => {
+      const client = await runTruncatedTurn({
+        contentParts: [{ type: ContentTypes.TEXT, text: 'The rest' }],
+        ending: 'complete',
+        continued: true,
+      });
+
+      expect(client.metadata).toEqual({ finish_reason: 'stop' });
+    });
   });
 
   it('records collected usage as an abort when the run is stopped', async () => {
@@ -5731,6 +5903,86 @@ describe('AgentClient - titleConvo', () => {
       client.maxContextTokens = 4096;
     });
 
+    it('bounds admission and fallback estimates without changing stored history counts', async () => {
+      const getReqData = jest.fn();
+      const messages = [
+        {
+          messageId: 'old-user',
+          parentMessageId: Constants.NO_PARENT,
+          text: 'Old prompt',
+          isCreatedByUser: true,
+          tokenCount: 1000000,
+        },
+        {
+          messageId: 'old-answer',
+          parentMessageId: 'old-user',
+          text: 'Old answer',
+          isCreatedByUser: false,
+          tokenCount: 1277600,
+        },
+        {
+          messageId: 'new-user',
+          parentMessageId: 'old-answer',
+          text: 'Continue',
+          isCreatedByUser: true,
+          tokenCount: 30,
+        },
+      ];
+      client.maxContextTokens = 250000;
+
+      const built = await client.buildMessages(messages, 'new-user', {}, { getReqData });
+
+      expect(built.promptTokens).toBe(250000);
+      expect(getReqData).toHaveBeenCalledWith({ promptTokens: 250000 });
+      expect(built.tokenCountMap).toEqual({
+        'old-user': 1000000,
+        'old-answer': 1277600,
+        'new-user': 30,
+      });
+      expect(built.prompt).toHaveLength(3);
+    });
+
+    it.each([
+      ['the endpoint does not resend files', { resendFiles: false }],
+      ['every file of the turn is left out', { excludedFiles: ['upload-1'] }],
+    ])('keeps the stand-in for an attachment-only turn when %s', async (_case, fileOptions) => {
+      Object.assign(client.options, fileOptions);
+      const messages = [
+        {
+          messageId: 'upload-turn',
+          parentMessageId: Constants.NO_PARENT,
+          text: '',
+          isCreatedByUser: true,
+          files: [{ file_id: 'upload-1', filename: 'report.xlsx' }],
+        },
+        {
+          messageId: 'upload-answer',
+          parentMessageId: 'upload-turn',
+          text: 'The sheet lists three regions.',
+          isCreatedByUser: false,
+        },
+        {
+          messageId: 'follow-up',
+          parentMessageId: 'upload-answer',
+          text: 'Which region grew most?',
+          isCreatedByUser: true,
+        },
+      ];
+
+      const built = await client.buildMessages(
+        BaseClient.prototype.getModelBoundStoredMessages.call(client, messages),
+        'follow-up',
+        {},
+      );
+
+      expect(built.prompt.map((message) => message.content)).toEqual([
+        ATTACHMENT_ONLY_TEXT,
+        'The sheet lists three regions.',
+        'Which region grew most?',
+      ]);
+      expect(messages[0].text).toBe('');
+    });
+
     it('loads RAG, memory, attachment, and MCP context without serial waits', async () => {
       const ragContext = deferred();
       const memoryContext = deferred();
@@ -5913,13 +6165,11 @@ describe('AgentClient - titleConvo', () => {
       });
     });
 
-    it('should handle MCP instructions with ephemeral agent', async () => {
-      // Set specific return value for this test
+    it('should derive MCP instructions from loaded tools even when ephemeralAgent.mcp lists other servers', async () => {
       mockFormatInstructions.mockResolvedValue(
-        '# Ephemeral MCP Instructions\n\nSpecial ephemeral instructions',
+        '# Loaded MCP Instructions\n\nInstructions for loaded servers',
       );
 
-      // Set up ephemeral agent with MCP servers
       mockReq.body.ephemeralAgent = {
         mcp: ['ephemeral-server1', 'ephemeral-server2'],
       };
@@ -5939,19 +6189,36 @@ describe('AgentClient - titleConvo', () => {
         additional_instructions: null,
       });
 
-      // Verify formatInstructionsForContext was called with ephemeral server names
-      expect(mockFormatInstructions).toHaveBeenCalledWith(
-        ['ephemeral-server1', 'ephemeral-server2'],
-        {},
-        mockReq.user,
-      );
-
-      // Verify no [object Promise] in instructions
+      expect(mockFormatInstructions).toHaveBeenCalledWith(['server1', 'server2'], {}, mockReq.user);
       expect(client.options.agent.instructions).not.toContain('[object Promise]');
+      expect(client.options.agent.instructions).toContain('# Loaded MCP Instructions');
+      expect(client.options.agent.instructions).toContain('Instructions for loaded servers');
+    });
 
-      // Verify ephemeral MCP instructions are included
-      expect(client.options.agent.instructions).toContain('# Ephemeral MCP Instructions');
-      expect(client.options.agent.instructions).toContain('Special ephemeral instructions');
+    it('should not fetch MCP instructions from ephemeralAgent.mcp when no MCP tools loaded', async () => {
+      client.options.agent.tools = [];
+      client.options.agent.toolDefinitions = [];
+      mockReq.body.ephemeralAgent = {
+        mcp: ['ephemeral-server1', 'ephemeral-server2'],
+      };
+
+      const messages = [
+        {
+          messageId: 'msg-1',
+          parentMessageId: null,
+          sender: 'User',
+          text: 'Test ephemeral with no loaded tools',
+          isCreatedByUser: true,
+        },
+      ];
+
+      await client.buildMessages(messages, null, {
+        instructions: 'Ephemeral instructions',
+        additional_instructions: null,
+      });
+
+      expect(mockFormatInstructions).not.toHaveBeenCalled();
+      expect(client.options.agent.instructions).toBe('Base agent instructions');
     });
 
     it('should handle empty MCP instructions gracefully', async () => {
@@ -6567,8 +6834,11 @@ describe('AgentClient - titleConvo', () => {
         ];
       }
       const bedrockDocument = (name) => ({
-        type: 'document',
-        document: { name, format: 'pdf', source: { bytes: Buffer.from(name) } },
+        type: 'file',
+        source_type: 'base64',
+        mime_type: 'application/pdf',
+        data: Buffer.from(name).toString('base64'),
+        metadata: { name },
       });
       const firstQuestion = {
         messageId: 'user-first',
@@ -6601,13 +6871,13 @@ describe('AgentClient - titleConvo', () => {
       const names = result.prompt.flatMap((message) =>
         Array.isArray(message.content)
           ? message.content
-              .filter((part) => part?.type === 'document')
-              .map((part) => part.document.name)
+              .filter((part) => part?.type === 'file')
+              .map((part) => part.metadata.name)
           : [],
       );
       expect(names).toEqual(['Stripe fees', 'Stripe fees (2)']);
-      expect(firstQuestion.documents[0].document.name).toBe('Stripe fees');
-      expect(secondQuestion.documents[0].document.name).toBe('Stripe fees');
+      expect(firstQuestion.documents[0].metadata.name).toBe('Stripe fees');
+      expect(secondQuestion.documents[0].metadata.name).toBe('Stripe fees');
       expect(resolve).not.toHaveBeenCalled();
     });
 
@@ -7047,6 +7317,198 @@ describe('AgentClient - titleConvo', () => {
       });
       expect(client.addFileContextToMessage).not.toHaveBeenCalled();
       expect(client.processAttachments).not.toHaveBeenCalled();
+    });
+
+    /** A tool-routed file with extracted text reaches an agent that has no tool to read it as
+     *  text, from the transcript, unless it is one of the shared prompt files. A file the
+     *  conversation leaves out is no longer one of those, so it has to be kept out by name. */
+    describe('a left-out file with extracted text', () => {
+      const { resolveTurnDeliveryRouting } = require('@librechat/api');
+      const csv = {
+        ...makeUploadedFile('left-out-csv', 'figures.csv', 'text/csv'),
+        text: 'region,total',
+        llmDeliveryPath: 'none',
+        metadata: { destinationChosen: false },
+      };
+      const transcript = () => [
+        {
+          messageId: 'msg-1',
+          parentMessageId: null,
+          sender: 'User',
+          text: 'Use the figures.',
+          isCreatedByUser: true,
+          files: [{ file_id: csv.file_id }],
+        },
+      ];
+      const scopedIds = () =>
+        (client.options.agentContextAttachmentsByAgentId.get(mockAgent.id) ?? []).map(
+          ({ file_id }) => file_id,
+        );
+
+      beforeEach(() => {
+        client.options.resendFiles = true;
+        client.options.attachments = [];
+        client.authorizedHistoricalFiles = new Map([[csv.file_id, csv]]);
+        mockAgent.fileConsumers = { executeCode: false, fileSearch: false };
+        mockAgent.deliveryRouting = resolveTurnDeliveryRouting({
+          agent: { provider: 'openAI' },
+          config: {
+            fileConfig: {
+              endpoints: {
+                openAI: {
+                  defaultLLMDeliveryPath: { overrides: { 'text/csv': 'none' } },
+                  textFallbackWithoutTools: true,
+                },
+              },
+            },
+          },
+        });
+      });
+
+      it('reaches the agent as text while the conversation includes it', async () => {
+        await client.buildMessages(transcript(), 'msg-1', {});
+
+        expect(scopedIds()).toEqual([csv.file_id]);
+      });
+
+      it('does not reach the agent once the conversation leaves it out', async () => {
+        client.options.excludedFiles = [csv.file_id];
+
+        await client.buildMessages(transcript(), 'msg-1', {});
+
+        expect(scopedIds()).toEqual([]);
+      });
+    });
+
+    /** A file can be sent to the model and placed in the code environment at once (a screenshot
+     *  in a chat whose agent runs code). Agent setup primes every such file of the thread again
+     *  on each turn and hands it over with the request's own, so being in that list does not
+     *  make a file new: ten earlier screenshots and one new one is one new file. */
+    describe('earlier files that agent setup primed again', () => {
+      const screenshot = (id) => ({
+        ...makeUploadedFile(id, `${id}.png`, 'image/png'),
+        llmDeliveryPath: 'provider',
+        metadata: { codeEnvRef: { kind: 'user', id: 'user-123', file_id: `env-${id}` } },
+      });
+      const earlier = Array.from({ length: 10 }, (_, index) => screenshot(`earlier-${index}`));
+      const fresh = screenshot('fresh');
+      const thread = () =>
+        earlier.map((file, index) => ({
+          messageId: `msg-${index}`,
+          isCreatedByUser: true,
+          files: [{ file_id: file.file_id }],
+        }));
+
+      beforeEach(() => {
+        client.options.resendFiles = true;
+        mockReq.config.fileConfig = { endpoints: { openAI: { fileLimit: 10 } } };
+        require('~/models').getFiles.mockResolvedValue(earlier);
+        client.addFileContextToMessage = jest.fn();
+        client.processAttachments = jest.fn(async (_message, files) => files);
+      });
+
+      it('does not count them toward the limit on files new to the turn', async () => {
+        client.options.attachments = [fresh, ...earlier];
+        client.options.currentRequestAttachments = [fresh];
+
+        await expect(client.addPreviousAttachments(thread())).resolves.toHaveLength(10);
+        expect(client.turnHistoricalAttachmentIds).toEqual(
+          new Set(earlier.map(({ file_id }) => file_id)),
+        );
+        /** Handed over with the request's files, they are sent with it and not replayed twice. */
+        expect(client.processAttachments).not.toHaveBeenCalled();
+      });
+
+      /** The earlier-files set is worked out again once the prompt is built, from the same
+       *  mixed list, and the turn has to pass that admission as well as the replay's. */
+      it('lets the turn through the final admission once the prompt is built', async () => {
+        client.options.attachments = [fresh, ...earlier];
+        client.options.currentRequestAttachments = [fresh];
+        const history = thread().map((message, index) => ({
+          ...message,
+          parentMessageId: index === 0 ? null : `msg-${index - 1}`,
+          sender: 'User',
+          text: `screenshot ${index}`,
+        }));
+        const replayed = await client.addPreviousAttachments(history);
+
+        await expect(
+          client.buildMessages(
+            [
+              ...replayed,
+              {
+                messageId: 'msg-new',
+                parentMessageId: 'msg-9',
+                sender: 'User',
+                text: 'now these',
+                isCreatedByUser: true,
+              },
+            ],
+            'msg-new',
+            {},
+          ),
+        ).resolves.toEqual(expect.objectContaining({ prompt: expect.any(Array) }));
+        expect(client.turnHistoricalAttachmentIds).toEqual(
+          new Set(earlier.map(({ file_id }) => file_id)),
+        );
+      });
+
+      it('refuses eleven new files at the final admission as it does at the replay', async () => {
+        const many = Array.from({ length: 11 }, (_, index) => screenshot(`fresh-${index}`));
+        client.options.attachments = [...many, ...earlier];
+        client.options.currentRequestAttachments = many;
+        client.authorizedHistoricalFiles = new Map(earlier.map((file) => [file.file_id, file]));
+
+        await expect(
+          client.buildMessages(
+            [
+              {
+                messageId: 'msg-new',
+                parentMessageId: null,
+                sender: 'User',
+                text: 'now these',
+                isCreatedByUser: true,
+              },
+            ],
+            'msg-new',
+            {},
+          ),
+        ).rejects.toMatchObject({ limitType: 'count', observed: 11, limit: 10 });
+      });
+
+      it('still counts an earlier file the request names again', async () => {
+        mockReq.config.fileConfig = { endpoints: { openAI: { fileLimit: 1 } } };
+        client.options.attachments = [fresh, ...earlier];
+        client.options.currentRequestAttachments = [fresh, earlier[0]];
+
+        await expect(client.addPreviousAttachments(thread())).rejects.toMatchObject({
+          code: 'AGENT_ATTACHMENT_LIMIT_EXCEEDED',
+          limitType: 'count',
+          observed: 2,
+        });
+      });
+
+      it('refuses a turn whose own files are too many, whatever came before', async () => {
+        const many = Array.from({ length: 11 }, (_, index) => screenshot(`fresh-${index}`));
+        client.options.attachments = [...many, ...earlier];
+        client.options.currentRequestAttachments = many;
+
+        await expect(client.addPreviousAttachments(thread())).rejects.toMatchObject({
+          limitType: 'count',
+          observed: 11,
+          limit: 10,
+        });
+      });
+
+      it('counts as before for a caller that does not say which files the request named', async () => {
+        client.options.attachments = [fresh, ...earlier];
+        delete client.options.currentRequestAttachments;
+
+        await expect(client.addPreviousAttachments(thread())).rejects.toMatchObject({
+          limitType: 'count',
+          observed: 11,
+        });
+      });
     });
 
     it('rejects combined historical and scoped bytes before history is encoded', async () => {
@@ -7966,6 +8428,217 @@ describe('AgentClient - titleConvo', () => {
       expect(client.memoryPayload).toBeNull();
     });
 
+    describe('context updates', () => {
+      const history = () => [
+        {
+          messageId: 'msg-1',
+          parentMessageId: null,
+          sender: 'User',
+          text: 'First question',
+          isCreatedByUser: true,
+          createdAt: '2026-03-09T20:00:00.000Z',
+          tokenCount: 5,
+        },
+        {
+          messageId: 'msg-2',
+          parentMessageId: 'msg-1',
+          sender: 'Assistant',
+          text: 'First answer',
+          isCreatedByUser: false,
+          createdAt: '2026-03-09T20:00:10.000Z',
+          tokenCount: 5,
+        },
+        {
+          messageId: 'msg-3',
+          parentMessageId: 'msg-2',
+          sender: 'User',
+          text: 'Next question',
+          isCreatedByUser: true,
+        },
+      ];
+
+      beforeEach(() => {
+        mockReq.config.endpoints = {
+          [EModelEndpoint.agents]: { promptCache: { stableContext: true } },
+        };
+        mockReq.conversationCreatedAt = '2026-03-09T20:00:00.000Z';
+        mockReq.turnStartedAt = Date.parse('2026-03-10T09:00:00.000Z');
+        mockReq.body.timezone = 'UTC';
+        mockAgent.dynamicToolContextMap = { web_search: 'Conversation Date & Time: ...' };
+        require('@librechat/api').countFormattedMessageTokens.mockImplementation(({ content }) =>
+          String(content).includes('<context_update>') ? 90 : 10,
+        );
+      });
+
+      it('announces a later date in the prompt copy only, where the prompt states a date', async () => {
+        const result = await client.buildMessages(history(), 'msg-3', {});
+
+        expect(result.prompt[0].content).toBe('First question');
+        expect(result.prompt[2].content).toBe(
+          '<context_update>\nCurrent date changed to: 2026-03-10 (Tuesday)\n</context_update>\n\nNext question',
+        );
+        expect(result.tokenCountMap['msg-3']).toBe(10);
+        expect(client.indexTokenCountMap[2]).toBe(90);
+        expect(client.memoryPayload[2].content).toBe('Next question');
+
+        mockAgent.dynamicToolContextMap = {};
+        const withoutDate = await client.buildMessages(history(), 'msg-3', {});
+        expect(withoutDate.prompt[2].content).toBe('Next question');
+      });
+
+      it('reuses rows with no prompt-only content in the memory payload', async () => {
+        const { prompt } = await client.buildMessages(history(), 'msg-3', {});
+
+        expect(client.memoryPayload[0]).toBe(prompt[0]);
+        expect(client.memoryPayload[1]).toBe(prompt[1]);
+        expect(client.memoryPayload[2]).not.toBe(prompt[2]);
+      });
+
+      it('stamps every user message with its send time with promptMessageTimestamps', async () => {
+        mockReq.config.endpoints = { [EModelEndpoint.agents]: { promptMessageTimestamps: true } };
+
+        const result = await client.buildMessages(history(), 'msg-3', {});
+
+        expect(result.prompt[0].content).toBe(
+          '<context_update>\nMessage sent: 2026-03-09 20:00:00 +00:00 (Monday)\n</context_update>\n\nFirst question',
+        );
+        expect(result.prompt[2].content).toBe(
+          '<context_update>\nMessage sent: 2026-03-10 09:00:00 +00:00 (Tuesday)\n</context_update>\n\nNext question',
+        );
+        expect(client.memoryPayload[0].content).toBe('First question');
+      });
+
+      it('builds the prompt exactly as upstream without the settings', async () => {
+        mockReq.config.endpoints = {};
+        client.options.agent.additional_instructions = 'Agent context';
+
+        const result = await client.buildMessages(history(), 'msg-3', {});
+
+        expect({
+          prompt: result.prompt,
+          tokenCountMap: result.tokenCountMap,
+          indexTokenCountMap: client.indexTokenCountMap,
+          memoryPayload: client.memoryPayload,
+          instructions: client.options.agent.instructions,
+          additional_instructions: client.options.agent.additional_instructions,
+        }).toMatchInlineSnapshot(`
+          {
+            "additional_instructions": "Agent context",
+            "indexTokenCountMap": {
+              "0": 5,
+              "1": 5,
+              "2": 10,
+            },
+            "instructions": "Primary instructions",
+            "memoryPayload": null,
+            "prompt": [
+              {
+                "content": "First question",
+                "messageId": "msg-1",
+                "role": "user",
+              },
+              {
+                "content": "First answer",
+                "messageId": "msg-2",
+                "role": "assistant",
+              },
+              {
+                "content": "Next question",
+                "messageId": "msg-3",
+                "role": "user",
+              },
+            ],
+            "tokenCountMap": {
+              "msg-1": 5,
+              "msg-2": 5,
+              "msg-3": 10,
+            },
+          }
+        `);
+      });
+
+      it('compares the first message after a summary with the conversation start date', async () => {
+        const messages = history();
+        messages[1].content = [{ type: ContentTypes.SUMMARY, text: 'Earlier talk' }];
+        messages.splice(
+          1,
+          0,
+          {
+            messageId: 'msg-0a',
+            parentMessageId: 'msg-1',
+            sender: 'Assistant',
+            text: 'Old answer',
+            isCreatedByUser: false,
+            tokenCount: 5,
+          },
+          {
+            messageId: 'msg-0b',
+            parentMessageId: 'msg-0a',
+            sender: 'User',
+            text: 'Morning question',
+            isCreatedByUser: true,
+            createdAt: '2026-03-10T08:00:00.000Z',
+            tokenCount: 5,
+          },
+        );
+        messages[3].parentMessageId = 'msg-0b';
+
+        const result = await client.buildMessages(messages, 'msg-3', {});
+
+        expect(result.prompt[4].content).toBe(
+          '<context_update>\nCurrent date changed to: 2026-03-10 (Tuesday)\n</context_update>\n\nNext question',
+        );
+      });
+    });
+
+    it("gives the model a subscription's event after its prompt, recounted, and keeps it from memory", async () => {
+      const { countFormattedMessageTokens } = require('@librechat/api');
+      countFormattedMessageTokens.mockImplementation(({ content }) => {
+        const text = Array.isArray(content)
+          ? content.map((part) => part.text ?? part[ContentTypes.TEXT] ?? '').join('\n')
+          : String(content ?? '');
+        return text.includes('Event data (JSON)') ? 90 : 11;
+      });
+      const trigger = {
+        event: { type: 'github.issue_comment.created', occurredAt: '2025-11-24T16:00:00.000Z' },
+        subject: { kind: 'subscription', id: 'sub_1' },
+        detail: { repo: 'acme/widgets', number: 17, actor: 'octocat', text: 'OUTSIDE-TEXT' },
+      };
+
+      const result = await client.buildMessages(
+        [
+          {
+            messageId: 'msg-1',
+            parentMessageId: null,
+            sender: 'User',
+            text: 'Answer the comment.',
+            isCreatedByUser: true,
+            tokenCount: 5,
+            trigger,
+          },
+          {
+            messageId: 'msg-2',
+            parentMessageId: 'msg-1',
+            sender: 'Assistant',
+            text: 'Done.',
+            isCreatedByUser: false,
+            tokenCount: 3,
+          },
+        ],
+        'msg-2',
+        {},
+      );
+
+      const prompt = String(result.prompt[0].content);
+      expect(
+        prompt.startsWith('Answer the comment.\n\nThis turn was started by an event GitHub'),
+      ).toBe(true);
+      expect(prompt).toContain('"text": "OUTSIDE-TEXT"');
+      expect(result.tokenCountMap['msg-1']).toBe(90);
+      expect(JSON.stringify(client.memoryPayload)).not.toContain('OUTSIDE-TEXT');
+      expect(client.memoryPayload[0].content).toBe('Answer the comment.');
+    });
+
     it('does not duplicate a file that is both request context and scoped context', async () => {
       const sharedFile = makeTextFile('shared-file', 'shared.txt', 'Shared duplicate context');
 
@@ -8579,6 +9252,90 @@ describe('AgentClient - titleConvo', () => {
       expect(processedMessage.content).toContain('Response 3');
       expect(processedMessage.content).not.toContain('Message 1');
       expect(processedMessage.content).not.toContain('Response 1');
+    });
+
+    it('should keep user turns in the window when the history contains tool calls', async () => {
+      const {
+        AIMessage,
+        ToolMessage,
+        HumanMessage,
+      } = require('@librechat/agents/langchain/messages');
+      const toolCall = (id) =>
+        new AIMessage({ content: '', tool_calls: [{ id, name: 'get_query_status', args: {} }] });
+      const messages = [
+        new HumanMessage('Remember that I work on org 499'),
+        toolCall('1'),
+        new ToolMessage({ content: 'QUEUED', tool_call_id: '1' }),
+        toolCall('2'),
+        new ToolMessage({ content: 'FINISHED', tool_call_id: '2' }),
+        new AIMessage('Noted.'),
+      ];
+
+      // Window size is set to 3 in mockReq
+      await client.runMemory(messages);
+
+      expect(mockProcessMemory).toHaveBeenCalledTimes(1);
+      const [[processedMessage], inspectionMessages] = mockProcessMemory.mock.calls[0];
+      expect(processedMessage.content).toContain('Human: Remember that I work on org 499');
+      expect(processedMessage.content).toContain('AI: Noted.');
+      expect(processedMessage.content).not.toContain('get_query_status');
+      expect(processedMessage.content).not.toContain('Tool:');
+      expect(inspectionMessages).toHaveLength(2);
+    });
+
+    it('should hand the memory agent the newest turn after a formatted tool turn', async () => {
+      const { formatAgentMessages } = jest.requireActual('@librechat/agents');
+      const toolCall = (id, name, output) => ({
+        type: ContentTypes.TOOL_CALL,
+        tool_call: { id, name, args: '{}', output },
+      });
+      const { messages } = formatAgentMessages([
+        { role: 'user', content: 'How many rows for Canada?' },
+        {
+          role: 'assistant',
+          content: [
+            toolCall('1', 'submit_query', '{"query_id":"q1"}'),
+            toolCall('2', 'get_query_results', '[[95820092]]'),
+            { type: ContentTypes.TEXT, text: 'Canada has 95,820,092 rows.' },
+          ],
+        },
+        { role: 'user', content: 'Remember that I work on org 499' },
+      ]);
+
+      // Window size is set to 3 in mockReq; the tool exchange must not use any of it
+      await client.runMemory(messages);
+
+      expect(mockProcessMemory).toHaveBeenCalledTimes(1);
+      const [[processedMessage], inspectionMessages] = mockProcessMemory.mock.calls[0];
+      expect(processedMessage.content).toContain('Human: How many rows for Canada?');
+      expect(processedMessage.content).toContain('AI: Canada has 95,820,092 rows.');
+      expect(processedMessage.content).toContain('Human: Remember that I work on org 499');
+      expect(processedMessage.content).not.toContain('submit_query');
+      expect(processedMessage.content).not.toContain('Tool:');
+      expect(inspectionMessages).toHaveLength(3);
+    });
+
+    it('should not let skill primes take a place in the memory window', async () => {
+      const { AIMessage, HumanMessage } = require('@librechat/agents/langchain/messages');
+      const messages = [
+        new HumanMessage('Message 1'),
+        new AIMessage('Response 1'),
+        new HumanMessage('Message 2'),
+        new HumanMessage({
+          content: 'SKILL-BODY-INSTRUCTIONS',
+          additional_kwargs: { source: 'skill' },
+        }),
+      ];
+
+      // Window size is set to 3 in mockReq
+      await client.runMemory(messages);
+
+      expect(mockProcessMemory).toHaveBeenCalledTimes(1);
+      const [[processedMessage]] = mockProcessMemory.mock.calls[0];
+      expect(processedMessage.content).toContain('Human: Message 1');
+      expect(processedMessage.content).toContain('AI: Response 1');
+      expect(processedMessage.content).toContain('Human: Message 2');
+      expect(processedMessage.content).not.toContain('SKILL-BODY-INSTRUCTIONS');
     });
 
     it('should cap memory input tokens and preserve recent content', async () => {
@@ -9924,6 +10681,63 @@ describe('AgentClient - finalizeSubagentContent', () => {
     },
   );
 
+  it('keeps the child of a call made from inside a subagent, with who it ran as', async () => {
+    const nested = (phase, data) => ({
+      ...event(phase, data, 'call_nested'),
+      subagentRunId: 'grandchild-run',
+      subagentType: 'agent_ledger',
+      subagentKind: 'agent',
+      subagentAgentId: 'agent_ledger',
+    });
+    const buffer = await runSubagentEvents([
+      event('run_step', {
+        id: 'step_delegate',
+        index: 0,
+        stepDetails: {
+          type: 'tool_calls',
+          tool_calls: [{ id: 'call_nested', name: Constants.SUBAGENT, args: '{}' }],
+        },
+      }),
+      nested('run_step', {
+        id: 'step_answer',
+        index: 0,
+        stepDetails: { type: 'message_creation' },
+      }),
+      nested('message_delta', {
+        id: 'step_answer',
+        delta: { content: [{ type: 'text', text: 'The total is 4217.' }] },
+      }),
+      event('run_step_completed', {
+        id: 'step_delegate',
+        index: 0,
+        result: {
+          id: 'step_delegate',
+          type: 'tool_call',
+          tool_call: {
+            id: 'call_nested',
+            name: Constants.SUBAGENT,
+            output: 'The total is 4217.',
+            progress: 1,
+          },
+        },
+      }),
+    ]);
+
+    const client = makeClient(buffer);
+    client.contentParts = [
+      { type: 'tool_call', tool_call: { id: 'call_sub', name: Constants.SUBAGENT, args: '{}' } },
+    ];
+    client.finalizeSubagentContent();
+
+    const [delegated] = client.contentParts[0].tool_call.subagent_content;
+    expect(delegated.tool_call).toMatchObject({
+      id: 'call_nested',
+      subagentIdentity: { subagentKind: 'agent', subagentAgentId: 'agent_ledger' },
+      subagent_content: [expect.objectContaining({ type: 'text', text: 'The total is 4217.' })],
+    });
+    expect(buffer.size).toBe(0);
+  });
+
   it('attaches aggregated subagent_content to the matching subagent tool_call part', async () => {
     const buffer = await runSubagentEvents([
       event('run_step', {
@@ -10803,6 +11617,56 @@ describe('AgentClient - resumeCompletion content protection', () => {
     context.options.req.config.fileConfig = {
       endpoints: { agents: { fileLimit: 10 } },
     };
+
+    await expect(
+      AgentClient.prototype.resumeCompletion.call(context, { resumeValue: {} }),
+    ).resolves.toBeUndefined();
+    expect(resume).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not count history that agent setup primed again as new files on resume', async () => {
+    const historicalFiles = Array.from({ length: 11 }, (_, index) => ({
+      file_id: `resume-primed-${index}`,
+      filename: `screenshot-${index}.png`,
+      source: 'local',
+      type: 'image/png',
+      bytes: 10,
+      llmDeliveryPath: 'provider',
+      metadata: { codeEnvRef: { kind: 'user', id: 'user-123', file_id: `env-${index}` } },
+    }));
+    require('~/models').getMessages.mockResolvedValue(
+      historicalFiles.map((file, index) => ({
+        messageId: index === historicalFiles.length - 1 ? 'parent-123' : `history-${index}`,
+        parentMessageId: index === 0 ? Constants.NO_PARENT : `history-${index - 1}`,
+        isCreatedByUser: true,
+        role: 'user',
+        text: 'inspect file',
+        files: [{ file_id: file.file_id }],
+      })),
+    );
+    require('~/models').getFiles.mockResolvedValue(historicalFiles);
+    mockGetAgentCheckpointer.mockResolvedValue({
+      getTuple: jest.fn().mockResolvedValue({
+        checkpoint: {
+          channel_values: {
+            messages: historicalFiles.map((file) => ({
+              role: 'human',
+              files: [{ file_id: file.file_id }],
+            })),
+          },
+        },
+      }),
+    });
+    const resume = jest.fn().mockResolvedValue(undefined);
+    mockCreateRun.mockResolvedValue({ resume, getCalibrationRatio: jest.fn(() => 0) });
+    const context = makeContext(undefined);
+    context.options.req.body.isTemporary = false;
+    context.options.req.config.fileConfig = {
+      endpoints: { agents: { fileLimit: 10 } },
+    };
+    /** A resumed request names no file of its own; setup hands back the thread's. */
+    context.options.attachments = [...historicalFiles];
+    context.options.currentRequestAttachments = [];
 
     await expect(
       AgentClient.prototype.resumeCompletion.call(context, { resumeValue: {} }),

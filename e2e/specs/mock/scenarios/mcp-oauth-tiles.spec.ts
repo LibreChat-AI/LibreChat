@@ -62,7 +62,7 @@ test('the OAuth QR backdrop stays white in every mode @scenario:mcp-oauth-qr-til
   if ((await nav.getAttribute('aria-pressed')) !== 'true') {
     await nav.click();
   }
-  const card = page.getByLabel(new RegExp(`^${SERVER_TITLE} - `));
+  const card = page.getByRole('listitem').filter({ hasText: SERVER_TITLE });
   await card.hover();
   await card.getByRole('button', { name: 'Connect', exact: true }).click();
 

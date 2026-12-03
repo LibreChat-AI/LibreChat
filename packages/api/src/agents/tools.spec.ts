@@ -501,6 +501,39 @@ describe('buildHistoricalToolNames', () => {
     );
   });
 
+  it('resolves server-owned delimiter-bearing MCP tools under wildcards without trusting ambiguous names', () => {
+    const primary = {
+      id: 'primary',
+      accessibleMcpServerNames: ['bar', 'version_mcp_bar'],
+      toolDefinitions: [{ name: `${Constants.mcp_all}${Constants.mcp_delimiter}bar` }],
+      toolRegistry: new Map([
+        ['gitlab-get_mcp_server_version_mcp_bar', { mcpRawServerName: 'bar' }],
+        ['spoof_mcp_bar', { mcpRawServerName: 'unauthorized' }],
+      ]),
+      mcpAvailableTools: {
+        bar: {
+          deferred_mcp_query_mcp_bar: { function: {} },
+        },
+      },
+    };
+    const messages = [
+      {
+        tool_calls: [
+          { function: { name: 'gitlab-get_mcp_server_version_mcp_bar' } },
+          { function: { name: 'deferred_mcp_query_mcp_bar' } },
+          { function: { name: 'legacy_mcp_tool_mcp_bar' } },
+          { function: { name: 'spoof_mcp_bar' } },
+        ],
+      },
+    ];
+
+    const toolSet = buildRunToolSet(primary, null, null, messages);
+    expect(toolSet.has('gitlab-get_mcp_server_version_mcp_bar')).toBe(true);
+    expect(toolSet.has('deferred_mcp_query_mcp_bar')).toBe(true);
+    expect(toolSet.has('legacy_mcp_tool_mcp_bar')).toBe(false);
+    expect(toolSet.has('spoof_mcp_bar')).toBe(false);
+  });
+
   it('does not inspect history when the run has no MCP wildcard', () => {
     const message = {};
     Object.defineProperty(message, 'content', {
@@ -796,6 +829,24 @@ describe('registerCodeExecutionTools', () => {
     expect(bashDescription(false)).toContain(
       'temp files, and background processes are not durable',
     );
+  });
+
+  it('warns that background commands overlap later ones only when they are sent detached', () => {
+    const bashDescription = (workspaceDetachedCommands?: boolean): string | undefined =>
+      registerCodeExecutionTools({
+        toolRegistry: undefined,
+        toolDefinitions: [],
+        includeBash: true,
+        workspaceTools: true,
+        workspaceOperations: new Set(['execute_command']),
+        workspaceDetachedCommands,
+      }).toolDefinitions.find((def) => def.name === 'bash_tool')?.description;
+
+    const overlap =
+      'A run_in_background command runs alongside later commands in the same worktree; do not background one that later commands depend on finishing first (installs, git operations).';
+    expect(bashDescription(true)).toContain(overlap);
+    expect(bashDescription(false)).not.toContain('runs alongside');
+    expect(bashDescription()).toBe(bashDescription(false));
   });
 
   it.each([

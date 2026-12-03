@@ -71,6 +71,16 @@ export const RESOURCE_CONFIGS: Partial<Record<ResourceType, ResourceConfig>> = {
       `Manage permissions for ${name && name !== '' ? name : 'skill'}`,
     getCopyUrlMessage: () => 'Skill URL copied',
   },
+  [ResourceType.EVENT_CONNECTION]: {
+    resourceType: ResourceType.EVENT_CONNECTION,
+    defaultViewerRoleId: AccessRoleIds.EVENT_CONNECTION_VIEWER,
+    defaultEditorRoleId: AccessRoleIds.EVENT_CONNECTION_EDITOR,
+    defaultOwnerRoleId: AccessRoleIds.EVENT_CONNECTION_OWNER,
+    getResourceName: (name?: string) => name || 'event connection',
+    getShareMessage: (name?: string) => name || 'event connection',
+    getManageMessage: (name?: string) => `Manage access for ${name || 'event connection'}`,
+    getCopyUrlMessage: () => 'Connection copied',
+  },
   [ResourceType.SHARED_LINK]: {
     resourceType: ResourceType.SHARED_LINK,
     defaultViewerRoleId: AccessRoleIds.SHARED_LINK_VIEWER,

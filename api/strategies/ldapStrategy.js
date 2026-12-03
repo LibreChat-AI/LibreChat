@@ -13,7 +13,7 @@ const {
 } = require('@librechat/api');
 const {
   findUser,
-  updateUser,
+  updateProviderUser: updateUser,
   countUsers,
   findBalanceByUser,
   createUserIfAbsent,

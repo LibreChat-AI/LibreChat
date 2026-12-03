@@ -1,12 +1,13 @@
 import { memo, useEffect, useRef, useCallback } from 'react';
-import { useAtom } from 'jotai';
+import { useAtom, useStore } from 'jotai';
 import type { NamedExoticComponent, ReactElement, ReactNode } from 'react';
 import type { TMessage } from 'librechat-data-provider';
 import type { ThreadMessageProps } from '../../../react/messages/types';
-import { useRowMountWindow } from '../../../react/messages/useProgressiveRowMount';
+import { useRowMounted } from '../../../react/messages/useProgressiveRowMount';
 import { siblingIdxFamily, siblingKey } from '../../../react/thread';
 import { activityParentMessageIds } from '../../../core/activity';
 import { useMessagesHost } from '../../../react/messages/host';
+import { promotedSiblingIndex } from '../../../core/thread';
 import { hasParallelLanes } from '../../../core/lanes';
 import ThreadMessage from './Message';
 
@@ -28,8 +29,13 @@ function MultiMessage({
   setCurrentEditId,
 }: MultiMessageProps): ReactElement | null {
   const { renderActivity } = useMessagesHost();
+  const store = useStore();
   const [siblingIdx, setSiblingIdx] = useAtom(siblingIdxFamily(siblingKey(messageId)));
-  const mountWindow = useRowMountWindow();
+  /** Every message at this level sits at the same depth, whichever sibling is showing. A row
+   *  outside the progressive mount window renders nothing while the recursion continues, so
+   *  descendants keep their atoms, effects, and streaming spine; the window only ever widens,
+   *  so rows never unmount. */
+  const rowMounted = useRowMounted(messagesTree?.[0]?.depth ?? 0);
 
   const setSiblingIdxRev = useCallback(
     (value: number) => {
@@ -108,6 +114,28 @@ function MultiMessage({
     }
 
     const previous = displayedRef.current;
+    const removed =
+      previous.viewedId && !messagesTree.some((row) => row.messageId === previous.viewedId)
+        ? prevTree?.find((row) => row.messageId === previous.viewedId)
+        : undefined;
+    const restored = removed
+      ? messagesTree.find((row) =>
+          row.children?.some((child) => child.messageId === removed.messageId),
+        )
+      : undefined;
+    if (restored?.children && removed) {
+      const index = restored.children.findIndex((child) => child.messageId === removed.messageId);
+      store.set(siblingIdxFamily(restored.messageId), restored.children.length - 1 - index);
+    }
+    const promoted = removed
+      ? promotedSiblingIndex(
+          removed.messageId,
+          removed.children?.map((row) => row.messageId),
+          store.get(siblingIdxFamily(removed.messageId)),
+          messagesTree.map((row) => row.messageId),
+          restored?.messageId,
+        )
+      : null;
     /** An append means the last child is a NEW member (absent from the
      *  previous array) while the prior newest survived. A changed last id
      *  alone can also be a same-membership REORDER (sibling `createdAt` ties
@@ -120,7 +148,9 @@ function MultiMessage({
         !prevTree.some((message) => message?.messageId === newestId) &&
         messagesTree.some((message) => message?.messageId === previous.newestId));
     let nextSiblingIdx = currentIdx;
-    if (appendedNewest) {
+    if (promoted != null) {
+      nextSiblingIdx = promoted;
+    } else if (appendedNewest) {
       nextSiblingIdx = 0;
     } else if (currentIdx > 0 && previous.viewedId != null) {
       const viewedIndex = messagesTree.findIndex(
@@ -138,7 +168,7 @@ function MultiMessage({
       newestId,
       viewedId: messagesTree[length - nextSiblingIdx - 1]?.messageId,
     };
-  }, [messageId, messagesTree, siblingIdx, setSiblingIdx]);
+  }, [messageId, messagesTree, siblingIdx, setSiblingIdx, store]);
 
   if (!(messagesTree && messagesTree.length)) {
     return null;
@@ -173,13 +203,6 @@ function MultiMessage({
     siblingCount: messagesTree.length,
     setSiblingIdx: setSiblingIdxRev,
   };
-
-  /** A row outside the progressive mount window renders nothing while the
-   *  recursion continues, so descendants keep their atoms, effects, and
-   *  streaming spine; the window only ever widens, so rows never unmount. */
-  const rowMounted =
-    mountWindow == null ||
-    ((message.depth ?? 0) >= mountWindow.start && (message.depth ?? 0) <= mountWindow.end);
 
   const row: ReactNode = rowMounted ? <ThreadMessage {...sharedProps} /> : null;
   const activityIds = activityParentMessageIds(

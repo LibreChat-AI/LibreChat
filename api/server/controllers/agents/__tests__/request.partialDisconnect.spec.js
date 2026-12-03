@@ -49,11 +49,16 @@ jest.mock('@librechat/data-schemas', () => ({
 }));
 
 jest.mock('@librechat/api', () => ({
+  projectsAccessFor: () => async () => true,
   getTrustedNewConversationId: (...args) =>
     jest.requireActual('@librechat/api').getTrustedNewConversationId(...args),
   buildGenerationStartedResponse: (...args) =>
     jest.requireActual('@librechat/api').buildGenerationStartedResponse(...args),
+  describeCreatedTurn: (...args) =>
+    jest.requireActual('@librechat/api').describeCreatedTurn(...args),
+  admitTurnTitle: (...args) => jest.requireActual('@librechat/api').admitTurnTitle(...args),
   savePrivateTextMessage: (save, _req, ...args) => save(...args),
+  getTurnSaveMetadata: jest.requireActual('@librechat/api').getTurnSaveMetadata,
   savePrivateTextErrorTurn: (...args) =>
     jest.requireActual('@librechat/api').savePrivateTextErrorTurn(...args),
   getUserFacingGenerationError: (...args) =>
@@ -75,6 +80,9 @@ jest.mock('@librechat/api', () => ({
   persistedReasoningOverrideFields:
     jest.requireActual('@librechat/api').persistedReasoningOverrideFields,
   isScheduleFireRequest: jest.fn(() => false),
+  createTriggerExecutionContext: jest.fn(() => undefined),
+  toMessageTrigger: jest.fn(() => undefined),
+  stampMessageTrigger: (_req, message) => message,
   exemptFromConcurrencyLimiter: jest.fn(() => false),
   toPendingSteer: jest.fn((item) => item),
   isSteerPreemptSupported: jest.fn(() => true),
@@ -92,6 +100,8 @@ jest.mock('@librechat/api', () => ({
   createConvoPersistenceSignal: jest.requireActual('@librechat/api').createConvoPersistenceSignal,
   recoverTurnMessageReference: jest.requireActual('@librechat/api').recoverTurnMessageReference,
   resolveConversationAnchor: jest.requireActual('@librechat/api').resolveConversationAnchor,
+  getPromptAnchorMetadata: jest.requireActual('@librechat/api').getPromptAnchorMetadata,
+  attachConversationCreatedAt: jest.requireActual('@librechat/api').attachConversationCreatedAt,
   resolveRunCodeWorkspaces: jest.requireActual('@librechat/api').resolveRunCodeWorkspaces,
   shouldPersistCodeWorkspaceInitializationError:
     jest.requireActual('@librechat/api').shouldPersistCodeWorkspaceInitializationError,
@@ -116,6 +126,8 @@ jest.mock('@librechat/api', () => ({
     pending: new Map(),
     cleanupStarted: false,
   })),
+  createChatFinalization: (...args) =>
+    jest.requireActual('@librechat/api').createChatFinalization(...args),
   filterPersistableAbortContent: (...args) => mockFilterPersistableAbortContent(...args),
   cleanupMCPRequestContextForReq: jest.fn(),
   decrementPendingRequest: (...args) => mockDecrementPendingRequest(...args),
@@ -132,6 +144,8 @@ jest.mock('@librechat/api', () => ({
   parseAgentEventActorDetachedCompletion: jest.fn(() => undefined),
 }));
 
+// Settles a triggered run that is not a schedule's; these requests are neither.
+jest.mock('~/server/services/Events/settle', () => jest.fn(async () => true));
 jest.mock('~/server/cleanup', () => ({
   disposeClient: jest.fn(),
 }));
@@ -143,6 +157,8 @@ jest.mock('~/server/middleware', () => ({
 jest.mock('~/cache', () => ({
   logViolation: jest.fn(),
 }));
+
+jest.mock('~/server/services/Endpoints/agents/titles', () => require('~/test/helpers/titleTasks'));
 
 jest.mock('~/models', () => ({
   saveMessage: (...args) => mockSaveMessage(...args),
@@ -201,6 +217,7 @@ describe('ResumableAgentController tenant context', () => {
       conversationId: 'conversation-123',
       user: user.id,
       tenantId: user.tenantId,
+      messageHistoryRevision: 'observed-revision',
       createdAt: '2026-07-31T00:00:00.000Z',
     });
     let allSubscribersLeftHandler;
@@ -272,7 +289,7 @@ describe('ResumableAgentController tenant context', () => {
     expect(mockStampConvoLastResponse).not.toHaveBeenCalled();
 
     expect(mockSaveMessage).toHaveBeenCalledWith(
-      expect.any(Object),
+      expect.objectContaining({ messageHistoryRevision: 'observed-revision' }),
       expect.objectContaining({
         messageId: 'response-message',
         unfinished: true,

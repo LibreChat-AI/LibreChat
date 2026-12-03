@@ -3,6 +3,7 @@ export * from './Alert';
 export * from './AlertDialog';
 export * from './Button';
 export * from './Chip';
+export * from './FlowGraph';
 export * from './SeriesLabel';
 export * from './Checkbox';
 export * from './DisclosureChevron';
@@ -21,6 +22,7 @@ export * from './OriginalDialog';
 export * from './Slider';
 export * from './Separator';
 export * from './InputCombobox';
+export * from './Shimmer';
 export * from './Skeleton';
 export * from './Switch';
 export * from './Table';
@@ -38,6 +40,7 @@ export * from './InputOTP';
 export * from './IconButton';
 export * from './Resizable';
 export { default as Radio } from './Radio';
+export * from './ChoiceCards';
 export { default as Badge } from './Badge';
 export { default as Avatar } from './Avatar';
 export { default as Composer } from './Composer';
@@ -55,8 +58,13 @@ export { default as SplitText } from './SplitText';
 export { default as PixelCard } from './PixelCard';
 export { default as FileUpload } from './FileUpload';
 export { default as MultiSelect } from './MultiSelect';
-export { default as DropdownPopup } from './DropdownPopup';
+export {
+  default as DropdownPopup,
+  dropdownItemSpacing,
+  dropdownPanelClasses,
+} from './DropdownPopup';
 export { default as DelayedRender } from './DelayedRender';
+export { default as CustomIcon } from './CustomIcon';
 export { default as ThemeSelector } from './ThemeSelector';
 export { default as InfoHoverCard } from './InfoHoverCard';
 export { default as ControlCombobox } from './ControlCombobox';
@@ -85,3 +93,6 @@ export type {
   DataTableProps as VirtualizedDataTableProps,
 } from './DataTable/DataTable.types';
 export { floatingLabel } from './floating';
+
+export { IconMotion } from './IconMotion';
+export { ActionIcon } from './IconMotion/ActionIcon';

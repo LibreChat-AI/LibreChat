@@ -25,6 +25,7 @@ import type {
   Usage,
 } from './types';
 import type { UsageMetadata } from '~/stream/interfaces/IJobStore';
+import type { McpServerNameResolveContext } from '../mcpIdentity';
 import type { TextContentFragment } from '~/protection/types';
 import {
   writeDone,
@@ -52,6 +53,7 @@ import {
 } from './handlers';
 import { declaredClientToolNames, validateClientTools } from './clientTools';
 import { extractFileContent } from '~/protection/adapters/submissions';
+import { createMcpServerNameResolver } from '../mcpIdentity';
 import { aggregateCollectedUsage } from '../usage';
 
 interface ResponseUsageAccumulator {
@@ -112,7 +114,10 @@ function accumulateResponseUsage(
 /**
  * Validate a request body
  */
-export function validateResponseRequest(body: unknown): RequestValidationResult {
+export function validateResponseRequest(
+  body: unknown,
+  options: { deferStoredToolOutputs?: boolean } = {},
+): RequestValidationResult {
   if (!body || typeof body !== 'object') {
     return { valid: false, error: 'Request body is required' };
   }
@@ -152,6 +157,9 @@ export function validateResponseRequest(body: unknown): RequestValidationResult 
   if (request.stream !== undefined && typeof request.stream !== 'boolean') {
     return { valid: false, error: 'stream must be a boolean' };
   }
+  if (request.store !== undefined && typeof request.store !== 'boolean') {
+    return { valid: false, error: 'store must be a boolean' };
+  }
   if (request.background !== undefined && typeof request.background !== 'boolean') {
     return { valid: false, error: 'background must be a boolean' };
   }
@@ -159,16 +167,20 @@ export function validateResponseRequest(body: unknown): RequestValidationResult 
     return { valid: false, error: 'background responses require store: true' };
   }
 
-  if (request.temperature !== undefined) {
-    const temp = request.temperature as number;
-    if (typeof temp !== 'number' || temp < 0 || temp > 2) {
+  if (request.temperature != null) {
+    const temp = request.temperature;
+    if (typeof temp !== 'number' || !Number.isFinite(temp) || temp < 0 || temp > 2) {
       return { valid: false, error: 'temperature must be a number between 0 and 2' };
     }
   }
 
-  if (request.max_output_tokens !== undefined) {
-    if (typeof request.max_output_tokens !== 'number' || request.max_output_tokens < 1) {
-      return { valid: false, error: 'max_output_tokens must be a positive number' };
+  if (request.max_output_tokens != null) {
+    if (
+      typeof request.max_output_tokens !== 'number' ||
+      !Number.isInteger(request.max_output_tokens) ||
+      request.max_output_tokens < 1
+    ) {
+      return { valid: false, error: 'max_output_tokens must be a positive integer or null' };
     }
   }
 
@@ -185,9 +197,17 @@ export function validateResponseRequest(body: unknown): RequestValidationResult 
   }
 
   if (Array.isArray(request.input)) {
+    if (
+      request.input.some((item) => item == null || typeof item !== 'object' || Array.isArray(item))
+    ) {
+      return { valid: false, error: 'input items must be objects' };
+    }
     const toolExchangeError = validateInputToolExchanges(
       request.input as InputItem[],
       declaredClientToolNames(request.tools),
+      options.deferStoredToolOutputs === true &&
+        typeof request.previous_response_id === 'string' &&
+        request.previous_response_id.startsWith('resp_'),
     );
     if (toolExchangeError !== undefined) {
       return { valid: false, error: toolExchangeError };
@@ -242,25 +262,24 @@ function validateFunctionCallOutput(output: unknown): string | undefined {
 /**
  * Validates the replayed tool exchanges in `input`.
  *
- * A turn is persisted as text, so `previous_response_id` does not carry a tool
- * exchange: replaying the `function_call` together with its
- * `function_call_output` is the only supported continuation. For a tool the
- * caller executes, both halves are therefore required, and an unpaired half is
- * the caller's error rather than something to hand to the provider — an
+ * The execution payload must contain both the `function_call` and its
+ * `function_call_output`. Stored continuation admission can defer orphan-output
+ * checks until the owned pending calls have been resolved; it then revalidates
+ * the normalized payload strictly. For a tool the caller executes, an unpaired
+ * half is the caller's error rather than something to hand to the provider — an
  * unanswered tool call reaches the model as a malformed conversation and comes
  * back as an opaque upstream failure.
  *
- * A call to a tool the *server* owns is not held to that rule. The server emits
- * a `function_call` for its own tools but no `function_call_output`, so the
- * usual continuation — appending the previous response's `output` to the next
- * request's `input` — carries calls the caller cannot answer and never could.
- * Those are dropped in {@link convertInputToMessages} instead of refused here.
+ * A call to a tool the server owns is not held to that rule: older responses
+ * may contain its call without a result the caller can supply. Such unmatched
+ * server calls are dropped in {@link convertInputToMessages} instead of refused.
  *
  * @returns An error message, or `undefined` when every exchange is well formed.
  */
 export function validateInputToolExchanges(
   input: InputItem[],
   clientToolNames: ReadonlySet<string> = new Set<string>(),
+  deferStoredOutputs = false,
 ): string | undefined {
   const callIds = new Set<string>();
   const clientCallIds = new Set<string>();
@@ -315,7 +334,7 @@ export function validateInputToolExchanges(
   }
 
   for (const callId of outputCallIds) {
-    if (!callIds.has(callId)) {
+    if (!callIds.has(callId) && !deferStoredOutputs) {
       return `function_call_output ${callId} has no matching function_call in input`;
     }
   }
@@ -365,11 +384,12 @@ export interface InternalToolCallPart {
  * SystemMessage and breaks the conversation for providers that accept a system
  * message only in first position.
  */
-export interface InternalMessage {
+export type InternalMessage = {
   role: 'system' | 'user' | 'assistant';
   content: string | Array<InternalContentPart | InternalToolCallPart>;
   name?: string;
-}
+  clientToolOrigin?: { responseId: string; callIds: string[] };
+};
 
 /**
  * Convert Open Responses input to internal message format.
@@ -742,13 +762,26 @@ function createToolCallChunkResolver(): ToolCallChunkResolver {
  * Create LibreChat event handlers that emit Open Responses events
  */
 export function createResponsesEventHandlers(config: StreamHandlerConfig): {
-  handlers: Record<string, { handle: (event: string, data: unknown) => void }>;
+  handlers: Record<string, { handle: (event: string, data: unknown, metadata?: unknown) => void }>;
   state: StreamState;
   finalizeStream: (usage?: Usage, accounting?: ResponseAccounting, response?: Response) => void;
   prepareStreamResponse: (usage?: Usage, accounting?: ResponseAccounting) => Response;
   failStream: (failure: { message: string; code: string }) => void;
   emitClientToolDeferral: (callId: string, output: string) => void;
 } {
+  const resolveMcpServerName = config.agentToolContexts
+    ? createMcpServerNameResolver(config.agentToolContexts)
+    : null;
+  const resolveStepAgentId = (metadata: unknown): string | undefined => {
+    const meta = metadata as { agent_id?: unknown; agentId?: unknown } | null | undefined;
+    if (typeof meta?.agent_id === 'string') {
+      return meta.agent_id;
+    }
+    if (typeof meta?.agentId === 'string') {
+      return meta.agentId;
+    }
+    return config.defaultAgentId;
+  };
   const state: StreamState = {
     messageStarted: false,
     messageContentStarted: false,
@@ -960,7 +993,7 @@ export function createResponsesEventHandlers(config: StreamHandlerConfig): {
      * Handle run step (tool call initiation)
      */
     on_run_step: {
-      handle: (_event: string, data: unknown): void => {
+      handle: (_event: string, data: unknown, metadata?: unknown): void => {
         const stepData = data as {
           id?: string;
           stepDetails?: { type: string; tool_calls?: Array<{ id?: string; name?: string }> };
@@ -971,6 +1004,7 @@ export function createResponsesEventHandlers(config: StreamHandlerConfig): {
           // Close any open message/reasoning before tool calls
           closeOpenStreams();
 
+          const agentId = resolveMcpServerName ? resolveStepAgentId(metadata) : undefined;
           const stepCallIds: string[] = [];
           for (const tc of stepDetails.tool_calls) {
             const callId = tc.id ?? '';
@@ -980,13 +1014,21 @@ export function createResponsesEventHandlers(config: StreamHandlerConfig): {
               continue;
             }
 
+            const isClientTool = config.clientToolNames?.has(name) === true;
+            if (resolveMcpServerName && !isClientTool && name) {
+              const serverName = resolveMcpServerName(name, agentId);
+              if (serverName) {
+                config.tracker.mcpServerNames?.set(callId, serverName);
+              }
+            }
+
             stepCallIds.push(callId);
             if (!state.activeToolCalls.has(callId)) {
               state.activeToolCalls.add(callId);
               /* Recorded at announcement, while the name is in hand: the
                  terminating events are emitted much later, from finalization,
                  where only the call id is available. */
-              if (config.clientToolNames?.has(name) === true) {
+              if (isClientTool) {
                 state.clientToolCalls.add(callId);
               }
               emitFunctionCallItemAdded(config, callId, name);
@@ -1140,6 +1182,8 @@ export interface ResponseAggregator {
     }
   >;
   toolOutputs: Map<string, string>;
+  /** Server-resolved MCP server names by call_id for canonical persistence */
+  mcpServerNames: Map<string, string>;
   usage: {
     inputTokens: number;
     outputTokens: number;
@@ -1161,6 +1205,7 @@ export function createResponseAggregator(): ResponseAggregator {
     reasoningChunks: [],
     toolCalls: new Map(),
     toolOutputs: new Map(),
+    mcpServerNames: new Map(),
     usage: {
       inputTokens: 0,
       outputTokens: 0,
@@ -1307,17 +1352,39 @@ export function buildResponsesUsage(
   };
 }
 
+export interface AggregatorHandlerOptions {
+  agentToolContexts?: Map<string, McpServerNameResolveContext | undefined>;
+  defaultAgentId?: string;
+  clientToolNames?: ReadonlySet<string>;
+}
+
 /**
  * Create event handlers for non-streaming aggregation
  */
-export function createAggregatorEventHandlers(aggregator: ResponseAggregator): Record<
+export function createAggregatorEventHandlers(
+  aggregator: ResponseAggregator,
+  options?: AggregatorHandlerOptions,
+): Record<
   string,
   {
-    handle: (event: string, data: unknown) => void;
+    handle: (event: string, data: unknown, metadata?: unknown) => void;
   }
 > {
   const activeToolCalls = new Set<string>();
   const chunkResolver = createToolCallChunkResolver();
+  const resolveMcpServerName = options?.agentToolContexts
+    ? createMcpServerNameResolver(options.agentToolContexts)
+    : null;
+  const resolveStepAgentId = (metadata: unknown): string | undefined => {
+    const meta = metadata as { agent_id?: unknown; agentId?: unknown } | null | undefined;
+    if (typeof meta?.agent_id === 'string') {
+      return meta.agent_id;
+    }
+    if (typeof meta?.agentId === 'string') {
+      return meta.agentId;
+    }
+    return options?.defaultAgentId;
+  };
 
   return {
     on_message_delta: {
@@ -1354,7 +1421,7 @@ export function createAggregatorEventHandlers(aggregator: ResponseAggregator): R
     },
 
     on_run_step: {
-      handle: (_event: string, data: unknown): void => {
+      handle: (_event: string, data: unknown, metadata?: unknown): void => {
         const stepData = data as {
           id?: string;
           stepDetails?: {
@@ -1365,6 +1432,7 @@ export function createAggregatorEventHandlers(aggregator: ResponseAggregator): R
         const stepDetails = stepData?.stepDetails;
 
         if (stepDetails?.type === 'tool_calls' && stepDetails.tool_calls) {
+          const agentId = resolveMcpServerName ? resolveStepAgentId(metadata) : undefined;
           const stepCallIds: string[] = [];
           for (const tc of stepDetails.tool_calls) {
             const callId = tc.id ?? '';
@@ -1372,6 +1440,13 @@ export function createAggregatorEventHandlers(aggregator: ResponseAggregator): R
 
             if (!callId) {
               continue;
+            }
+
+            if (resolveMcpServerName && options?.clientToolNames?.has(name) !== true && name) {
+              const serverName = resolveMcpServerName(name, agentId);
+              if (serverName) {
+                aggregator.mcpServerNames?.set(callId, serverName);
+              }
             }
 
             stepCallIds.push(callId);

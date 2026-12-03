@@ -354,7 +354,7 @@ export const documentParserMimeTypes = [
   /^application\/vnd\.oasis\.opendocument\.text$/,
 ];
 
-export const defaultTextMimeTypes = [/^[\w.-]+\/[\w.-]+$/];
+export const defaultTextMimeTypes = [/^[\w.-]+\/[\w.+-]+$/];
 
 export const defaultSTTMimeTypes = [audioMimeTypes];
 
@@ -396,6 +396,7 @@ export const codeTypeMapping: { [key: string]: string } = {
   zip: 'application/zip', // .zip - ZIP archive
   txt: 'text/plain', // .txt - Plain text file
   log: 'text/plain', // .log - Log file
+  rst: 'text/plain', // .rst - reStructuredText document
   csv: 'text/csv', // .csv - Comma-separated values
   tsv: 'text/tab-separated-values', // .tsv - Tab-separated values
   parquet: 'application/x-parquet', // .parquet - Apache Parquet columnar storage
@@ -455,6 +456,7 @@ export const codeTypeMapping: { [key: string]: string } = {
   conf: 'text/plain', // .conf - Config file
   env: 'text/plain', // .env - Environment file
   properties: 'text/plain', // .properties - Java properties
+  csproj: 'text/plain', // .csproj - MSBuild project file
   graphql: 'text/plain', // .graphql - GraphQL schema/query
   gql: 'text/plain', // .gql - GraphQL schema/query
   proto: 'text/plain', // .proto - Protocol Buffers
@@ -470,6 +472,10 @@ export const codeTypeMapping: { [key: string]: string } = {
   psm1: 'text/plain', // .psm1 - PowerShell module
   bat: 'text/plain', // .bat - Batch script
   cmd: 'text/plain', // .cmd - Windows command script
+  ahk: 'text/plain', // .ahk - AutoHotkey script
+  vbs: 'text/plain', // .vbs - VBScript
+  vb: 'text/plain', // .vb - Visual Basic source
+  bas: 'text/plain', // .bas - BASIC source
   asm: 'text/plain', // .asm - Assembly source
   s: 'text/plain', // .s - Assembly source
   v: 'text/plain', // .v - V or Verilog source
@@ -479,6 +485,8 @@ export const codeTypeMapping: { [key: string]: string } = {
   d: 'text/plain', // .d - D source
   pas: 'text/plain', // .pas - Pascal source
   pp: 'text/plain', // .pp - Pascal/Puppet source
+  dpr: 'text/plain', // .dpr - Delphi project source
+  dfm: 'text/plain', // .dfm - Delphi form definition
   f90: 'text/plain', // .f90 - Fortran 90 source
   f95: 'text/plain', // .f95 - Fortran 95 source
   f03: 'text/plain', // .f03 - Fortran 2003 source
@@ -525,6 +533,16 @@ export const mimeTypeAliases: Readonly<Record<string, string>> = {
   'application/x-shellscript': 'application/x-sh',
   /** libmagic, i.e. `file --mime-type` */
   'text/x-shellscript': 'application/x-sh',
+  /** freedesktop shared-mime-info and Windows registries for .vbs, .vb, .bas */
+  'text/vbscript': 'text/plain',
+  'text/vbs': 'text/plain',
+  'text/x-vbscript': 'text/plain',
+  'application/x-vbscript': 'text/plain',
+  'text/x-vb': 'text/plain',
+  'text/x-basic': 'text/plain',
+  /** freedesktop shared-mime-info and IANA MIME types for .rst */
+  'text/x-rst': 'text/plain',
+  'text/prs.fallenstein.rst': 'text/plain',
 };
 
 /**
@@ -619,7 +637,7 @@ export const fileConfig = {
   },
 };
 
-const supportedMimeTypesSchema = z
+export const supportedMimeTypesSchema = z
   .array(
     z.string().superRefine((pattern, context) => {
       try {

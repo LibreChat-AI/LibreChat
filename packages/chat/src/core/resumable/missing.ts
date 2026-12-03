@@ -1,15 +1,17 @@
 import { Constants } from 'librechat-data-provider';
 import type { TMessage } from 'librechat-data-provider';
+import type { StreamStatusResponse } from './host';
 import type { TerminalContext } from './terminal';
 import {
   restoreLiveStatus,
   handoffToReplacement,
+  settleOptimisticConversation,
   clearPendingApprovalForTerminal,
   clearAttachedGenerationCreatedAt,
 } from './terminal';
 import { GENERATION_PROTOCOL_VERSION, supportsGenerationProtocolV2 } from '../protocol';
-import { isInitialNewConversation, keepLocalCodeApprovalMode } from './messages';
-import { getRecoverySteerId, toStartGenerationError } from './start';
+import { isInitialNewConversation } from './messages';
+import { getRecoverySteerId } from './start';
 
 /**
  * A 404 from the stream route: the job completed and was cleaned up, and its messages are
@@ -39,44 +41,15 @@ export async function recoverMissingStream(ctx: TerminalContext): Promise<void> 
       isInitialNewConversation(sub.submission),
   });
   host.events.clearStepMaps();
-  let persistedMessages: TMessage[] | undefined;
-  if (convoId) {
-    try {
-      await host.cache.invalidateMessages(convoId, 'none');
-      if (!sub.isCurrent()) {
-        return;
-      }
-      // The first stream can finish before CREATED mounts the saved-chat query.
-      const fetched = await host.cache.fetchMessages(convoId, true);
-      if (!sub.isCurrent()) {
-        return;
-      }
-      if (Array.isArray(fetched)) {
-        persistedMessages = fetched;
-      }
-    } catch (error) {
-      if (!sub.isCurrent()) {
-        return;
-      }
-      host.logger.warn('ResumableSSE', 'Could not reconcile persisted messages after 404', {
-        conversationId: convoId,
-        error,
-      });
-    }
-    host.cache.removeStreamStatus(convoId);
-  }
+  if (convoId) host.cache.removeStreamStatus(convoId);
   const recoveryConvoId = convoId ?? currentStreamId;
-  const reconciledIds = new Set(persistedMessages ? host.steers.appliedIds(persistedMessages) : []);
-  if (persistedMessages) {
-    host.steers.settleApplied(recoveryConvoId, persistedMessages);
-  }
-
   // The status replay is owner-gated and non-destructive; creating a
   // recovered follow-up consumes its exact source. Prefer these
   // authoritative leftovers over guessing from local chips.
+  let status: StreamStatusResponse | undefined;
   let confirmedV2Terminal = false;
   try {
-    const status = await host.fetchStatus(recoveryConvoId);
+    status = await host.fetchStatus(recoveryConvoId);
     if (!sub.isCurrent()) {
       return;
     }
@@ -131,6 +104,47 @@ export async function recoverMissingStream(ctx: TerminalContext): Promise<void> 
     confirmedV2Terminal =
       generationProtocolVersion === GENERATION_PROTOCOL_VERSION &&
       supportsGenerationProtocolV2(status);
+  } catch (error) {
+    if (!sub.isCurrent()) {
+      return;
+    }
+    host.logger.warn('ResumableSSE', 'Could not recover parked steers after 404', {
+      conversationId: recoveryConvoId,
+      error,
+    });
+  }
+
+  let persistedMessages: TMessage[] | undefined;
+  if (convoId) {
+    try {
+      await host.cache.invalidateMessages(convoId, 'none');
+      if (!sub.isCurrent()) {
+        return;
+      }
+      // The first stream can finish before CREATED mounts the saved-chat query.
+      const fetched = await host.cache.fetchMessages(convoId, true);
+      if (!sub.isCurrent()) {
+        return;
+      }
+      if (Array.isArray(fetched)) {
+        persistedMessages = fetched;
+      }
+    } catch (error) {
+      if (!sub.isCurrent()) {
+        return;
+      }
+      host.logger.warn('ResumableSSE', 'Could not reconcile persisted messages after 404', {
+        conversationId: convoId,
+        error,
+      });
+    }
+  }
+  const reconciledIds = new Set(persistedMessages ? host.steers.appliedIds(persistedMessages) : []);
+  if (persistedMessages) {
+    host.steers.settleApplied(recoveryConvoId, persistedMessages);
+  }
+
+  if (status != null) {
     const canRecoverTerminalSteers = generationProtocolVersion === 1 || confirmedV2Terminal;
     const unrecovered = canRecoverTerminalSteers ? (status.unrecoveredSteers ?? []) : [];
     if (unrecovered.length > 0) {
@@ -148,51 +162,13 @@ export async function recoverMissingStream(ctx: TerminalContext): Promise<void> 
         }
       }
     }
-  } catch (error) {
-    if (!sub.isCurrent()) {
-      return;
-    }
-    host.logger.warn('ResumableSSE', 'Could not recover parked steers after 404', {
-      conversationId: recoveryConvoId,
-      error,
-    });
   }
 
   host.cache.removeActiveJob(currentStreamId);
   clearAttachedGenerationCreatedAt(ctx);
   clearPendingApprovalForTerminal(ctx, recoveryConvoId);
-  if (!run.createdStreamIds.has(currentStreamId) && run.optimisticStreamIds.has(currentStreamId)) {
-    // Both fresh and resumed subscriptions can miss every event of a fast turn.
-    // A missing job proves neither that the conversation was saved nor that it failed.
-    try {
-      const persisted = await host.cache.fetchConversation(recoveryConvoId);
-      if (!sub.isCurrent()) return;
-      if (persisted?.conversationId === recoveryConvoId) {
-        host.cache.setConversation(recoveryConvoId, persisted);
-        host.cache.upsertConversation(persisted);
-        host.pane.updateConversation?.((current) => {
-          if (
-            current?.conversationId != null &&
-            current.conversationId !== Constants.NEW_CONVO &&
-            current.conversationId !== recoveryConvoId
-          )
-            return current;
-          return keepLocalCodeApprovalMode(
-            { ...current, ...persisted },
-            current,
-            current?.conversationId,
-          );
-        });
-      }
-    } catch (error) {
-      if (!sub.isCurrent()) return;
-      if (toStartGenerationError(error)?.response?.status === 404) {
-        host.cache.removeConversation(currentStreamId);
-      }
-    }
-    // An inconclusive read must not turn a saved chat into a phantom.
-    void host.cache.refreshConversationLists();
-    void host.cache.refreshPinnedConversations();
+  if (!(await settleOptimisticConversation(ctx, recoveryConvoId))) {
+    return;
   }
   if (persistedMessages) {
     host.messages.set(persistedMessages);
@@ -220,7 +196,10 @@ export async function recoverMissingStream(ctx: TerminalContext): Promise<void> 
   // may hold only the unfinished snapshot saved when the pane left, so a
   // marker that read leaves unresolved or stopped outlives this end for the
   // next visit, which reads history after the job is known to be done.
-  const detached = host.pane.resolveDetachedEnd(recoveryConvoId, persistedMessages);
+  const detached =
+    status?.active === false
+      ? host.pane.resolveDetachedEnd(recoveryConvoId, persistedMessages, status.terminalOutcome)
+      : { resolvable: true, end: null };
   const detachedResolvable = detached.resolvable;
   const detachedEnd = detached.end;
   host.pane.publishRunEnd(

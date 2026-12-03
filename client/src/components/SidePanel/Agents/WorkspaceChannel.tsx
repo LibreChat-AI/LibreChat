@@ -21,6 +21,7 @@ import type { AgentChannel, SlackWorkspaceRouteTarget } from 'librechat-data-pro
 import type { TranslationKeys } from '~/hooks';
 import { channelErrorLabel } from '~/utils/channelErrors';
 import { useLocalize, useDebounce } from '~/hooks';
+import { ErrorCard } from '~/components/ui';
 import ChannelStatus from './ChannelStatus';
 
 type Action =
@@ -254,26 +255,25 @@ export default function WorkspaceChannel({
             {workspace.data.workspace.appName && (
               <span className="text-text-secondary">{workspace.data.workspace.teamName}</span>
             )}
-            <a
-              href={`https://slack.com/app_redirect?app=${encodeURIComponent(workspace.data.workspace.appId)}&team=${encodeURIComponent(workspace.data.workspace.teamId)}`}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="text-text-secondary hover:text-text-primary inline-flex items-center gap-1 underline underline-offset-2"
-            >
-              {localize('com_ui_channels_workspace_open_bot')}
-              <ExternalLink className="size-3" aria-hidden="true" />
-            </a>
+            <Button asChild variant="inline-link" className="w-fit">
+              <a
+                href={`https://slack.com/app_redirect?app=${encodeURIComponent(workspace.data.workspace.appId)}&team=${encodeURIComponent(workspace.data.workspace.teamId)}`}
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                {localize('com_ui_channels_workspace_open_bot')}
+                <ExternalLink className="size-3.5" aria-hidden="true" />
+              </a>
+            </Button>
           </div>
         )}
 
         {workspace.isLoading && <p role="status">{localize('com_ui_channels_loading')}</p>}
         {workspace.isError && !unavailable && !accessDenied && (
-          <Alert variant="error">
-            <p>{localize('com_ui_channels_workspace_load_error')}</p>
-            <Button type="button" variant="outline" onClick={() => void workspace.refetch()}>
-              {localize('com_ui_retry')}
-            </Button>
-          </Alert>
+          <ErrorCard
+            message={localize('com_ui_channels_workspace_load_error')}
+            action={{ label: localize('com_ui_retry'), onClick: () => void workspace.refetch() }}
+          />
         )}
         {unavailable && (
           <Alert variant="warning">{localize('com_ui_channels_workspace_unavailable')}</Alert>
@@ -286,9 +286,9 @@ export default function WorkspaceChannel({
           <Alert variant="info">{localize('com_ui_channels_bot_access_required')}</Alert>
         )}
         {mutation.isError && (
-          <p role="alert">
+          <Alert variant="error">
             {localize(channelErrorLabel(mutation.error, 'com_ui_channels_workspace_route_error'))}
-          </p>
+          </Alert>
         )}
         {!editing && ownsChannel && available && (
           <section
@@ -307,12 +307,10 @@ export default function WorkspaceChannel({
             )}
             {routes.isLoading && <p role="status">{localize('com_ui_channels_loading')}</p>}
             {routes.isError && (
-              <div role="alert">
-                <p>{localize('com_ui_channels_workspace_route_error')}</p>
-                <Button type="button" variant="outline" onClick={() => void routes.refetch()}>
-                  {localize('com_ui_retry')}
-                </Button>
-              </div>
+              <ErrorCard
+                message={localize('com_ui_channels_workspace_route_error')}
+                action={{ label: localize('com_ui_retry'), onClick: () => void routes.refetch() }}
+              />
             )}
             {entries.map((entry) => (
               <div
@@ -365,7 +363,7 @@ export default function WorkspaceChannel({
                     setEditing(true);
                   }}
                 >
-                  <Plus className="size-4" aria-hidden="true" />
+                  <Plus className="size-theme-icon" aria-hidden="true" />
                   {localize(
                     channel.status === 'disabled' && entries.length > 0
                       ? 'com_ui_channels_activate'
@@ -428,23 +426,25 @@ export default function WorkspaceChannel({
                   maxLength={128}
                   autoComplete="off"
                   placeholder="C0123456789"
+                  aria-describedby={`${id}-channel-hint`}
                   disabled={busy}
                   onChange={(event) => {
                     setExternalChannel(event.target.value);
                   }}
                 />
+                <p id={`${id}-channel-hint`} className="text-text-secondary text-xs">
+                  {localize('com_ui_channels_workspace_channel_id_hint')}
+                </p>
               </div>
             )}
             {validTarget && target.isLoading && (
               <p role="status">{localize('com_ui_channels_loading')}</p>
             )}
             {settledInput && target.isError && (
-              <div role="alert">
-                <p>{localize('com_ui_channels_workspace_route_error')}</p>
-                <Button type="button" variant="outline" onClick={() => void target.refetch()}>
-                  {localize('com_ui_retry')}
-                </Button>
-              </div>
+              <ErrorCard
+                message={localize('com_ui_channels_workspace_route_error')}
+                action={{ label: localize('com_ui_retry'), onClick: () => void target.refetch() }}
+              />
             )}
             {blocked && (
               <Alert variant="warning">{localize('com_ui_channels_bot_access_required')}</Alert>

@@ -189,7 +189,8 @@ describe('HoverButtons edit affordance', () => {
       thread: [userMessage, errorMessage],
     });
 
-    expect(screen.queryByRole('button', { name: 'Open Fork Menu' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'More options' }));
+    expect(screen.queryByRole('menuitem', { name: 'Fork' })).toBeNull();
     expect(container.querySelector(`#edit-${errorMessage.messageId}`)).toBeNull();
   });
 
@@ -598,6 +599,7 @@ describe('HoverButtons submission state', () => {
 
   it('withholds and restores rerun on a settled row as a send starts and ends', () => {
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const regenerate = jest.fn();
     const buttons = (
       <HoverButtons
         index={0}
@@ -606,7 +608,7 @@ describe('HoverButtons submission state', () => {
         message={assistantMessage}
         conversation={conversation}
         enterEdit={jest.fn()}
-        regenerate={jest.fn()}
+        regenerate={regenerate}
         handleContinue={jest.fn()}
         copyToClipboard={jest.fn()}
         getCanCopy={() => true}
@@ -631,13 +633,31 @@ describe('HoverButtons submission state', () => {
       </QueryClientProvider>,
     );
 
-    expect(screen.getByTestId('regenerate-generation-button')).toBeInTheDocument();
+    const rerun = screen.getByTestId('regenerate-generation-button');
+    expect(rerun).not.toHaveAttribute('aria-hidden');
+    fireEvent.click(rerun);
+    expect(regenerate).toHaveBeenCalledTimes(1);
 
+    /** Withheld without leaving the row: the same button, out of sight and out of reach. A
+     *  run starts and ends on every row of the thread at once, and removing a button from each,
+     *  or disabling it, re-styles the whole thread both times. */
     act(() => setSubmitting(true));
-    expect(screen.queryByTestId('regenerate-generation-button')).toBeNull();
+    expect(screen.getByTestId('regenerate-generation-button')).toBe(rerun);
+    expect(rerun).toHaveAttribute('aria-hidden', 'true');
+    /** The marker the narrow-screen stylesheet exempts from its forced visibility. */
+    expect(rerun).toHaveAttribute('data-concealed', 'true');
+    expect(rerun).toHaveClass('lg:invisible', 'max-lg:hidden');
+    expect(rerun).not.toBeDisabled();
+    fireEvent.click(rerun);
+    expect(regenerate).toHaveBeenCalledTimes(1);
 
     act(() => setSubmitting(false));
-    expect(screen.getByTestId('regenerate-generation-button')).toBeInTheDocument();
+    expect(screen.getByTestId('regenerate-generation-button')).toBe(rerun);
+    expect(rerun).not.toHaveAttribute('aria-hidden');
+    expect(rerun).not.toHaveAttribute('data-concealed');
+    expect(rerun).not.toHaveClass('lg:invisible');
+    fireEvent.click(rerun);
+    expect(regenerate).toHaveBeenCalledTimes(2);
   });
 });
 
@@ -661,8 +681,9 @@ describe('HoverButtons feedback affordance', () => {
   it('offers feedback on a settled response when a handler is supplied', () => {
     renderSettledResponse(jest.fn());
 
-    expect(screen.getByTitle('Love this')).toBeInTheDocument();
-    expect(screen.getByTitle('Needs improvement')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'More options' }));
+    expect(screen.getByRole('menuitem', { name: 'Love this' })).toBeInTheDocument();
+    expect(screen.getByRole('menuitem', { name: 'Needs improvement' })).toBeInTheDocument();
   });
 
   /** `useMessageActions` withholds the handler when `interface.feedback` is false, so
@@ -670,8 +691,9 @@ describe('HoverButtons feedback affordance', () => {
   it('hides feedback when no handler is supplied', () => {
     renderSettledResponse();
 
-    expect(screen.queryByTitle('Love this')).toBeNull();
-    expect(screen.queryByTitle('Needs improvement')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'More options' }));
+    expect(screen.queryByRole('menuitem', { name: 'Love this' })).toBeNull();
+    expect(screen.queryByRole('menuitem', { name: 'Needs improvement' })).toBeNull();
     expect(screen.getByTestId('copy-response-button')).toBeInTheDocument();
   });
 });

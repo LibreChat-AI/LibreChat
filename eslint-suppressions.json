@@ -24,7 +24,7 @@
   },
   "client/src/components/Agents/SearchBar.tsx": {
     "shadcn/no-restyle": {
-      "count": 6
+      "count": 3
     }
   },
   "client/src/components/Artifacts/ArtifactCodeEditor.tsx": {
@@ -65,37 +65,9 @@
       "count": 1
     }
   },
-  "client/src/components/Chat/Input/CodeWorkspaceMenu.tsx": {
-    "design/disabled-recipe": {
-      "count": 2
-    }
-  },
   "client/src/components/Chat/Input/Composer/Files.tsx": {
     "design/disabled-recipe": {
       "count": 1
-    }
-  },
-  "client/src/components/Chat/Input/Files/MyFilesModal.tsx": {
-    "shadcn/no-restyle": {
-      "count": 2
-    }
-  },
-  "client/src/components/Chat/Input/Files/Table/ColumnVisibilityDropdown.tsx": {
-    "design/disabled-recipe": {
-      "count": 1
-    }
-  },
-  "client/src/components/Chat/Input/Files/Table/Columns.tsx": {
-    "shadcn/no-restyle": {
-      "count": 18
-    }
-  },
-  "client/src/components/Chat/Input/Files/Table/DataTable.tsx": {
-    "design/disabled-recipe": {
-      "count": 1
-    },
-    "shadcn/no-restyle": {
-      "count": 13
     }
   },
   "client/src/components/Chat/Input/MCPConfigDialog.tsx": {
@@ -109,11 +81,6 @@
     },
     "shadcn/require-static-classes": {
       "count": 3
-    }
-  },
-  "client/src/components/Chat/Input/chip.ts": {
-    "design/disabled-recipe": {
-      "count": 1
     }
   },
   "client/src/components/Chat/Landing.tsx": {
@@ -139,29 +106,6 @@
       "count": 21
     }
   },
-  "client/src/components/Chat/Messages/Content/ActivityPhaseGroup.tsx": {
-    "shadcn/no-arbitrary-values": {
-      "count": 2
-    },
-    "shadcn/no-inline-styles": {
-      "count": 2
-    }
-  },
-  "client/src/components/Chat/Messages/Content/AgentHandoff.tsx": {
-    "shadcn/no-inline-styles": {
-      "count": 1
-    }
-  },
-  "client/src/components/Chat/Messages/Content/AskUserQuestion.tsx": {
-    "shadcn/no-restyle": {
-      "count": 11
-    }
-  },
-  "client/src/components/Chat/Messages/Content/AskUserQuestionCall.tsx": {
-    "shadcn/no-inline-styles": {
-      "count": 1
-    }
-  },
   "client/src/components/Chat/Messages/Content/EditContentParts.tsx": {
     "design/disabled-recipe": {
       "count": 1
@@ -178,83 +122,9 @@
       "count": 9
     }
   },
-  "client/src/components/Chat/Messages/Content/Image.tsx": {
-    "shadcn/no-inline-styles": {
-      "count": 1
-    }
-  },
-  "client/src/components/Chat/Messages/Content/MemoryArtifacts.tsx": {
-    "shadcn/no-inline-styles": {
-      "count": 1
-    },
-    "shadcn/no-restyle": {
-      "count": 6
-    }
-  },
-  "client/src/components/Chat/Messages/Content/MessageContent.tsx": {
-    "shadcn/no-restyle": {
-      "count": 2
-    }
-  },
   "client/src/components/Chat/Messages/Content/Parts/ArtifactRow.tsx": {
     "shadcn/no-restyle": {
       "count": 7
-    }
-  },
-  "client/src/components/Chat/Messages/Content/Parts/Attachment.tsx": {
-    "shadcn/no-inline-styles": {
-      "count": 5
-    },
-    "shadcn/no-restyle": {
-      "count": 2
-    }
-  },
-  "client/src/components/Chat/Messages/Content/Parts/BashCall.tsx": {
-    "shadcn/no-inline-styles": {
-      "count": 1
-    }
-  },
-  "client/src/components/Chat/Messages/Content/Parts/ExecuteCode.tsx": {
-    "shadcn/no-inline-styles": {
-      "count": 1
-    }
-  },
-  "client/src/components/Chat/Messages/Content/Parts/FileAuthoringCall.tsx": {
-    "shadcn/no-inline-styles": {
-      "count": 1
-    }
-  },
-  "client/src/components/Chat/Messages/Content/Parts/MemoryCall.tsx": {
-    "shadcn/no-inline-styles": {
-      "count": 1
-    }
-  },
-  "client/src/components/Chat/Messages/Content/Parts/ReadFileCall.tsx": {
-    "shadcn/no-inline-styles": {
-      "count": 1
-    }
-  },
-  "client/src/components/Chat/Messages/Content/Parts/Reasoning.tsx": {
-    "shadcn/no-inline-styles": {
-      "count": 4
-    },
-    "shadcn/no-restyle": {
-      "count": 2
-    }
-  },
-  "client/src/components/Chat/Messages/Content/Parts/SkillCall.tsx": {
-    "shadcn/no-inline-styles": {
-      "count": 1
-    }
-  },
-  "client/src/components/Chat/Messages/Content/Parts/SubagentCall.tsx": {
-    "design/disabled-recipe": {
-      "count": 1
-    }
-  },
-  "client/src/components/Chat/Messages/Content/Parts/Thinking.tsx": {
-    "shadcn/no-inline-styles": {
-      "count": 1
     }
   },
   "client/src/components/Chat/Messages/Content/Parts/WorkspaceChanges.tsx": {
@@ -265,84 +135,12 @@
       "count": 5
     }
   },
-  "client/src/components/Chat/Messages/Content/RetrievalCall.tsx": {
-    "shadcn/no-inline-styles": {
-      "count": 1
-    }
-  },
-  "client/src/components/Chat/Messages/Content/SiblingHeader.tsx": {
-    "design/disabled-recipe": {
-      "count": 1
-    }
-  },
-  "client/src/components/Chat/Messages/Content/ToolApproval.tsx": {
-    "shadcn/no-restyle": {
-      "count": 26
-    }
-  },
-  "client/src/components/Chat/Messages/Content/ToolCall.tsx": {
-    "shadcn/no-inline-styles": {
-      "count": 1
-    },
-    "shadcn/no-restyle": {
-      "count": 2
-    }
-  },
-  "client/src/components/Chat/Messages/Content/ToolCallGroup.tsx": {
-    "shadcn/no-inline-styles": {
-      "count": 1
-    }
-  },
-  "client/src/components/Chat/Messages/Content/ToolCallInfo.tsx": {
-    "shadcn/no-inline-styles": {
-      "count": 1
-    }
-  },
-  "client/src/components/Chat/Messages/Content/ToolOutput/OutputRenderer.tsx": {
-    "shadcn/no-restyle": {
-      "count": 3
-    }
-  },
-  "client/src/components/Chat/Messages/Content/ToolOutput/ToolIcon.tsx": {
-    "shadcn/no-restyle": {
-      "count": 3
-    }
-  },
   "client/src/components/Chat/Messages/Content/UIResourceCarousel.tsx": {
     "shadcn/no-inline-styles": {
       "count": 1
     },
     "shadcn/no-restyle": {
       "count": 8
-    }
-  },
-  "client/src/components/Chat/Messages/Content/Wakeup.tsx": {
-    "shadcn/no-inline-styles": {
-      "count": 1
-    },
-    "shadcn/no-restyle": {
-      "count": 2
-    },
-    "shadcn/require-static-classes": {
-      "count": 1
-    }
-  },
-  "client/src/components/Chat/Messages/Content/WebSearch.tsx": {
-    "shadcn/no-inline-styles": {
-      "count": 1
-    },
-    "shadcn/no-restyle": {
-      "count": 12
-    }
-  },
-  "client/src/components/Chat/Messages/Content/animate.tsx": {
-    "shadcn/no-inline-styles": {
-      "count": 1
-    }
-  },
-  "client/src/components/Chat/Messages/Content/verticals.tsx": {
-    "shadcn/no-inline-styles": {
-      "count": 1
     }
   },
   "client/src/components/Chat/ProjectLandingChip.tsx": {
@@ -420,11 +218,6 @@
       "count": 1
     }
   },
-  "client/src/components/Endpoints/MessageEndpointIcon.tsx": {
-    "shadcn/no-restyle": {
-      "count": 3
-    }
-  },
   "client/src/components/Endpoints/MinimalIcon.tsx": {
     "shadcn/require-static-classes": {
       "count": 1
@@ -443,11 +236,6 @@
   "client/src/components/Endpoints/Settings/Examples.tsx": {
     "shadcn/no-restyle": {
       "count": 20
-    }
-  },
-  "client/src/components/Endpoints/URLIcon.tsx": {
-    "shadcn/no-inline-styles": {
-      "count": 4
     }
   },
   "client/src/components/Input/Generations/Regenerate.tsx": {
@@ -504,17 +292,6 @@
     },
     "shadcn/require-static-classes": {
       "count": 3
-    }
-  },
-  "client/src/components/Messages/Content/Error/parts.tsx": {
-    "shadcn/no-arbitrary-values": {
-      "count": 1
-    },
-    "shadcn/no-inline-styles": {
-      "count": 1
-    },
-    "shadcn/no-restyle": {
-      "count": 1
     }
   },
   "client/src/components/Messages/Content/Mermaid/Export.tsx": {
@@ -672,16 +449,6 @@
       "count": 1
     }
   },
-  "client/src/components/Prompts/buttons/AutoSendPrompt.tsx": {
-    "shadcn/no-restyle": {
-      "count": 3
-    }
-  },
-  "client/src/components/Prompts/dialogs/SharePrompt.tsx": {
-    "shadcn/no-restyle": {
-      "count": 1
-    }
-  },
   "client/src/components/Prompts/dialogs/VariableDialog.tsx": {
     "shadcn/no-restyle": {
       "count": 1
@@ -692,42 +459,9 @@
       "count": 1
     }
   },
-  "client/src/components/Prompts/editor/PromptEditor.tsx": {
-    "shadcn/no-restyle": {
-      "count": 11
-    }
-  },
   "client/src/components/Prompts/editor/VariablesDropdown.tsx": {
     "shadcn/no-restyle": {
       "count": 2
-    }
-  },
-  "client/src/components/Prompts/fields/Command.tsx": {
-    "shadcn/no-restyle": {
-      "count": 1
-    }
-  },
-  "client/src/components/Prompts/fields/Description.tsx": {
-    "shadcn/no-restyle": {
-      "count": 1
-    }
-  },
-  "client/src/components/Prompts/fields/PromptName.tsx": {
-    "shadcn/no-restyle": {
-      "count": 8
-    }
-  },
-  "client/src/components/Prompts/forms/CreatePromptForm.tsx": {
-    "shadcn/no-restyle": {
-      "count": 14
-    }
-  },
-  "client/src/components/Prompts/forms/PromptForm.tsx": {
-    "shadcn/no-inline-styles": {
-      "count": 3
-    },
-    "shadcn/no-restyle": {
-      "count": 8
     }
   },
   "client/src/components/Prompts/forms/VariableForm.tsx": {
@@ -827,11 +561,6 @@
       "count": 6
     }
   },
-  "client/src/components/SidePanel/Agents/AgentFooter.tsx": {
-    "shadcn/no-restyle": {
-      "count": 1
-    }
-  },
   "client/src/components/SidePanel/Agents/AgentSelect.tsx": {
     "shadcn/no-restyle": {
       "count": 5
@@ -845,9 +574,6 @@
   "client/src/components/SidePanel/Agents/FileContext.tsx": {
     "design/disabled-recipe": {
       "count": 1
-    },
-    "shadcn/no-restyle": {
-      "count": 14
     }
   },
   "client/src/components/SidePanel/Agents/MCPIcon.tsx": {
@@ -861,11 +587,8 @@
     }
   },
   "client/src/components/SidePanel/Agents/ModelPanel.tsx": {
-    "design/disabled-recipe": {
-      "count": 1
-    },
     "shadcn/no-restyle": {
-      "count": 9
+      "count": 4
     }
   },
   "client/src/components/SidePanel/Agents/OptionToggle.tsx": {
@@ -906,12 +629,12 @@
   },
   "client/src/components/SidePanel/Agents/Tools/SkillsDialog.tsx": {
     "shadcn/no-restyle": {
-      "count": 5
+      "count": 4
     }
   },
   "client/src/components/SidePanel/Agents/Tools/SkillsSection.tsx": {
     "shadcn/no-arbitrary-values": {
-      "count": 7
+      "count": 6
     }
   },
   "client/src/components/SidePanel/Agents/Tools/ToolRow.tsx": {
@@ -974,24 +697,9 @@
       "count": 1
     }
   },
-  "client/src/components/SidePanel/MCPBuilder/MCPServerDialog/index.tsx": {
-    "shadcn/no-restyle": {
-      "count": 1
-    }
-  },
   "client/src/components/SidePanel/MCPBuilder/MCPServerDialog/sections/AuthSection.tsx": {
     "shadcn/no-restyle": {
-      "count": 4
-    }
-  },
-  "client/src/components/SidePanel/MCPBuilder/MCPServerDialog/sections/BasicInfoSection.tsx": {
-    "shadcn/no-restyle": {
-      "count": 1
-    }
-  },
-  "client/src/components/SidePanel/MCPBuilder/MCPServerDialog/sections/ConnectionSection.tsx": {
-    "shadcn/no-restyle": {
-      "count": 1
+      "count": 2
     }
   },
   "client/src/components/SidePanel/MCPBuilder/MCPServerDialog/sections/TrustSection.tsx": {
@@ -1009,19 +717,9 @@
       "count": 3
     }
   },
-  "client/src/components/SidePanel/Memories/MemoryPanel.tsx": {
-    "shadcn/no-restyle": {
-      "count": 2
-    }
-  },
-  "client/src/components/SidePanel/Parameters/DynamicDropdown.tsx": {
-    "shadcn/no-restyle": {
-      "count": 1
-    }
-  },
   "client/src/components/SidePanel/Parameters/DynamicInput.tsx": {
     "shadcn/no-restyle": {
-      "count": 5
+      "count": 4
     }
   },
   "client/src/components/SidePanel/Parameters/DynamicSlider.tsx": {
@@ -1039,20 +737,10 @@
   },
   "client/src/components/SidePanel/Parameters/DynamicTextarea.tsx": {
     "shadcn/no-restyle": {
-      "count": 2
-    }
-  },
-  "client/src/components/SidePanel/Parameters/Panel.tsx": {
-    "shadcn/no-restyle": {
       "count": 1
     }
   },
-  "client/src/components/SidePanel/Schedules/ScheduleDialog.tsx": {
-    "shadcn/no-restyle": {
-      "count": 14
-    }
-  },
-  "client/src/components/Skills/buttons/ShareSkill.tsx": {
+  "client/src/components/SidePanel/Parameters/Panel.tsx": {
     "shadcn/no-restyle": {
       "count": 1
     }
@@ -1067,29 +755,9 @@
       "count": 1
     }
   },
-  "client/src/components/Skills/display/SkillDetail.tsx": {
-    "shadcn/no-restyle": {
-      "count": 1
-    }
-  },
   "client/src/components/Skills/display/SkillMarkdownRenderer.tsx": {
     "shadcn/no-arbitrary-values": {
       "count": 1
-    }
-  },
-  "client/src/components/Skills/forms/CreateSkillForm.tsx": {
-    "shadcn/no-restyle": {
-      "count": 5
-    }
-  },
-  "client/src/components/Skills/forms/SkillContentEditor.tsx": {
-    "shadcn/no-restyle": {
-      "count": 11
-    }
-  },
-  "client/src/components/Skills/forms/SkillForm.tsx": {
-    "shadcn/no-restyle": {
-      "count": 5
     }
   },
   "client/src/components/Skills/tree/SkillFileEditor.tsx": {
@@ -1116,11 +784,6 @@
   "client/src/components/Tools/ToolItem.tsx": {
     "shadcn/no-arbitrary-values": {
       "count": 3
-    }
-  },
-  "client/src/components/UnifiedSidebar/ExpandedPanel.tsx": {
-    "shadcn/no-restyle": {
-      "count": 2
     }
   },
   "client/src/components/UnifiedSidebar/Sidebar.tsx": {
@@ -1199,6 +862,16 @@
   "client/src/utils/index.ts": {
     "design/disabled-recipe": {
       "count": 1
+    }
+  },
+  "packages/chat/src/components/parts/OutputRenderer.tsx": {
+    "shadcn/no-restyle": {
+      "count": 3
+    }
+  },
+  "packages/chat/src/components/parts/ToolIcon.tsx": {
+    "shadcn/no-restyle": {
+      "count": 3
     }
   },
   "packages/client/src/components/Badge.tsx": {

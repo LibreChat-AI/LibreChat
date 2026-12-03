@@ -1,5 +1,6 @@
 import type {
   TEndpoint,
+  TGoogleEndpoint,
   FileStorage,
   TFileConfig,
   TAzureConfig,
@@ -95,14 +96,23 @@ export interface AppConfig {
   fileStrategy: FileStorage;
   /** File strategies configuration */
   fileStrategies?: TCustomConfig['fileStrategies'];
+  fileTrashRetentionDays?: TCustomConfig['fileTrashRetentionDays'];
+  fileTrashWriteConcurrency?: TCustomConfig['fileTrashWriteConcurrency'];
+  fileTrashPurgeLeaseHours?: TCustomConfig['fileTrashPurgeLeaseHours'];
+  fileTrashPurgeIntervalHours?: TCustomConfig['fileTrashPurgeIntervalHours'];
+  fileTrashBatchSize?: TCustomConfig['fileTrashBatchSize'];
   /** Maximum rows an explicitly limited GET /files request may return */
   fileListLimit?: TCustomConfig['fileListLimit'];
+  /** Maximum query length accepted by GET /files and GET /files/trash `search` parameters */
+  fileSearchMaxLength?: TCustomConfig['fileSearchMaxLength'];
   /** CloudFront CDN configuration */
   cloudfront?: CloudFrontConfig;
   /** Chat Projects limits resolved from the deployment configuration */
   projects?: TChatProjectsConfig;
   /** Registration configurations */
+  twoFactor?: TCustomConfig['twoFactor'];
   registration?: TCustomConfig['registration'];
+  nameChange?: TCustomConfig['nameChange'];
   /** Changing the registered email address */
   emailChange?: TCustomConfig['emailChange'];
   /** Passkey enrollment configuration */
@@ -154,7 +164,7 @@ export interface AppConfig {
     /** OpenAI endpoint configuration */
     openAI?: Partial<TEndpoint>;
     /** Google endpoint configuration */
-    google?: Partial<TEndpoint>;
+    google?: Partial<TGoogleEndpoint>;
     /** Bedrock endpoint configuration */
     bedrock?: Partial<TEndpoint> & { availableRegions?: string[] };
     /** Anthropic endpoint configuration with optional Vertex AI support */

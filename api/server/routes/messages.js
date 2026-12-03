@@ -1,14 +1,18 @@
 const express = require('express');
 const { v4: uuidv4 } = require('uuid');
 const { logger, CLIENT_MESSAGE_SELECT, MEILI_SEARCH_LIMIT } = require('@librechat/data-schemas');
+const { feedbackSchema, isAssistantsEndpoint } = require('librechat-data-provider');
 const {
-  ContentTypes,
-  feedbackSchema,
-  isAssistantsEndpoint,
-  stripReasoningLabelMetadata,
-} = require('librechat-data-provider');
-const {
-  unescapeLaTeX,
+  historyOwnership,
+  handleArtifactEdit,
+  handleDeleteMessage,
+  playgroundHandler,
+  createPlaygroundAuthor,
+  checkAccess,
+  requirePlayground,
+  sendHistoryReadError,
+  handleMessageEdit,
+  GenerationJobManager,
   countTokens,
   sendFeedbackScore,
   traceIdForMessage,
@@ -26,7 +30,7 @@ const {
   mergeUserSubmittedPaths,
   mergeUserSubmittedMessageFieldPaths,
   isContentFilterError,
-  withoutTraceRefs,
+  withoutServerRecords,
   createPrivateTextView,
   stripPrivateMessageFields,
   applyForcedRetention,
@@ -39,7 +43,7 @@ const {
   withMessageToolCallPreviews,
 } = require('@librechat/api');
 const subagentThreadTaskStore = require('~/server/services/Endpoints/agents/subagentThreadStore');
-const { getAppConfig } = require('~/server/services/Config');
+const { getAppConfig, getEndpointsConfig } = require('~/server/services/Config');
 const { findAllArtifacts, replaceArtifactContent } = require('~/server/services/Artifacts/update');
 const {
   requireJwtAuth,
@@ -89,6 +93,40 @@ const storedMessageMutationMiddleware = [
 ];
 
 router.use(requireJwtAuth);
+const playground = {
+  resolveAuthor: createPlaygroundAuthor({
+    checkAccess,
+    getRoleByName: db.getRoleByName,
+    getEndpointsConfig,
+    getModelsConfig: (...args) =>
+      require('~/server/controllers/ModelController').getModelsConfig(...args),
+    getAgentWithVersionCount: db.getAgentWithVersionCount,
+    checkPermission: (...args) =>
+      require('~/server/services/PermissionService').checkPermission(...args),
+  }),
+  retentionStore,
+  lease: db,
+  getPlayground: db.getPlayground,
+  changePlayground: db.changePlayground,
+  jobs: GenerationJobManager,
+  logger,
+};
+router.get(
+  '/playground/:conversationId',
+  configMiddleware,
+  requirePlayground,
+  validateMessageReq,
+  playgroundHandler(false, playground),
+);
+router.post(
+  '/playground/:conversationId',
+  configMiddleware,
+  requirePlayground,
+  validateMessageReq,
+  rejectToolCallPreviewWrites,
+  filterStoredMessageContent,
+  playgroundHandler(true, playground),
+);
 router.post(
   '/:conversationId/owner-text',
   createPrivateTextView({
@@ -97,7 +135,12 @@ router.post(
   }),
 );
 
-async function rejectSubagentThreadWrite(req, res, conversationId) {
+async function rejectSubagentThreadWrite(
+  req,
+  res,
+  conversationId,
+  reason = { error: CHILD_THREAD_READ_ONLY_ERROR },
+) {
   const blocked = await isSubagentThreadWriteBlocked(
     {
       getConvo: async (...args) => {
@@ -118,7 +161,7 @@ async function rejectSubagentThreadWrite(req, res, conversationId) {
   if (!blocked) {
     return false;
   }
-  res.status(409).json({ error: CHILD_THREAD_READ_ONLY_ERROR });
+  res.status(409).json(reason);
   return true;
 }
 
@@ -150,10 +193,19 @@ router.get('/', async (req, res) => {
       const pageSize = await awaitPageSize(pageSizeRead, ownershipRead);
       /** Client-facing reads never expose server-private fields such as `contextMeta`. */
       const messageRead = messageId
-        ? db.getMessages({ conversationId, messageId, user }, CLIENT_MESSAGE_SELECT)
+        ? db.getMessages({ conversationId, messageId, user }, CLIENT_MESSAGE_SELECT, {
+            ownership: ownershipRead,
+          })
         : db.getMessagesByCursor(
             { conversationId, user },
-            { sortField, sortOrder, limit: pageSize, cursor, select: CLIENT_MESSAGE_SELECT },
+            {
+              sortField,
+              sortOrder,
+              limit: pageSize,
+              cursor,
+              select: CLIENT_MESSAGE_SELECT,
+              ownership: ownershipRead,
+            },
           );
       scopedMessageRead = Promise.resolve(messageRead).then(
         (value) => ({ ok: true, value }),
@@ -254,8 +306,7 @@ router.get('/', async (req, res) => {
 
     res.status(200).json(response);
   } catch (error) {
-    logger.error('Error fetching messages:', error);
-    res.status(500).json({ error: 'Internal server error' });
+    return sendHistoryReadError(res, error, logger);
   }
 });
 
@@ -421,6 +472,7 @@ router.post('/branch', configMiddleware, async (req, res) => {
         interfaceConfig: req?.config?.interfaceConfig,
       },
       conversationId: sourceMessage.conversationId,
+      messageId: savedMessage.messageId,
     });
 
     res.status(201).json(withMessageToolCallPreviews(req, toClientMessage(savedMessage)));
@@ -428,125 +480,26 @@ router.post('/branch', configMiddleware, async (req, res) => {
     if (isContentFilterError(error)) {
       return res.status(error.statusCode).json(error.body);
     }
-    logger.error('Error creating branch message:', error);
-    res.status(500).json({ error: 'Internal server error' });
+    return sendHistoryReadError(res, error, logger, 'Error creating branch message:');
   }
 });
 
-router.post('/artifact/:messageId', configMiddleware, async (req, res) => {
-  try {
-    const { messageId } = req.params;
-    const { index, original, updated } = req.body;
-
-    if (typeof index !== 'number' || index < 0 || original == null || updated == null) {
-      return res.status(400).json({ error: 'Invalid request parameters' });
-    }
-
-    assertStoredMessageMutationAllowed(req.config?.filters, { original, updated });
-
-    const message = await db.getMessage({ user: req.user.id, messageId });
-    if (!message) {
-      return res.status(404).json({ error: 'Message not found' });
-    }
-
-    if (await rejectSubagentThreadWrite(req, res, message.conversationId)) {
-      return;
-    }
-
-    const artifacts = findAllArtifacts(message);
-    if (index >= artifacts.length) {
-      return res.status(400).json({ error: 'Artifact index out of bounds' });
-    }
-
-    // Unescape LaTeX preprocessing done by the frontend
-    // The frontend escapes $ signs for display, but the database has unescaped versions
-    const unescapedOriginal = unescapeLaTeX(original);
-    const unescapedUpdated = unescapeLaTeX(updated);
-
-    const targetArtifact = artifacts[index];
-    let updatedText = null;
-
-    if (targetArtifact.source === 'content') {
-      const part = message.content[targetArtifact.partIndex];
-      updatedText = replaceArtifactContent(
-        part.text,
-        targetArtifact,
-        unescapedOriginal,
-        unescapedUpdated,
-      );
-      if (updatedText) {
-        part.text = updatedText;
-      }
-    } else {
-      updatedText = replaceArtifactContent(
-        message.text,
-        targetArtifact,
-        unescapedOriginal,
-        unescapedUpdated,
-      );
-      if (updatedText) {
-        message.text = updatedText;
-      }
-    }
-
-    if (!updatedText) {
-      return res.status(400).json({ error: 'Original content not found in target artifact' });
-    }
-
-    const filteredArtifact =
-      targetArtifact.source === 'content'
-        ? { content: [{ text: updatedText }] }
-        : { text: updatedText };
-    assertStoredMessageMutationAllowed(req.config?.filters, filteredArtifact);
-
-    const reqCtx = {
-      userId: req?.user?.id,
-      isTemporary: message.isTemporary,
-      expiredAt: message.expiredAt,
-      interfaceConfig: req?.config?.interfaceConfig,
-    };
-    const context = 'POST /api/messages/artifact/:messageId';
-    const savedMessage = await db.saveMessage(
-      reqCtx,
-      {
-        messageId,
-        conversationId: message.conversationId,
-        text: message.text,
-        content: message.content,
-        userSubmittedPaths: mergeUserSubmittedPaths(
-          message.userSubmittedPaths,
-          targetArtifact.source === 'content'
-            ? `/content/${targetArtifact.partIndex}/text`
-            : '/text',
-        ),
-        user: req.user.id,
-      },
-      { context },
-    );
-    await applyForcedRetention(retentionStore, {
-      ctx: reqCtx,
-      conversationId: message.conversationId,
-    });
-
-    res.status(200).json(
-      withMessageToolCallPreviews(
-        req,
-        {
-          conversationId: savedMessage.conversationId,
-          content: savedMessage.content,
-          text: savedMessage.text,
-        },
-        message.attachments,
-      ),
-    );
-  } catch (error) {
-    if (isContentFilterError(error)) {
-      return res.status(error.statusCode).json(error.body);
-    }
-    logger.error('Error editing artifact:', error);
-    res.status(500).json({ error: 'Internal server error' });
-  }
-});
+const artifactEditDeps = {
+  getMessage: db.getMessage,
+  saveMessage: db.saveMessage,
+  rejectSubagentThreadWrite,
+  assertStoredMessageMutationAllowed,
+  findAllArtifacts,
+  replaceArtifactContent,
+  mergeUserSubmittedPaths,
+  applyForcedRetention,
+  retentionStore,
+  withMessageToolCallPreviews,
+  isContentFilterError,
+};
+router.post('/artifact/:messageId', configMiddleware, (req, res) =>
+  handleArtifactEdit(req, res, artifactEditDeps),
+);
 
 router.get('/:conversationId', prepareMessageRequestValidation, async (req, res) => {
   try {
@@ -556,10 +509,14 @@ router.get('/:conversationId', prepareMessageRequestValidation, async (req, res)
     // This intentionally starts a user-scoped read before validation resolves;
     // the response remains gated on validation success below.
     const messagesPromise = validation.shouldFetchMessages
-      ? db.getMessages({ conversationId, user: req.user.id }, CLIENT_MESSAGE_SELECT).then(
-          (messages) => ({ messages }),
-          (error) => ({ error }),
-        )
+      ? db
+          .getMessages({ conversationId, user: req.user.id }, CLIENT_MESSAGE_SELECT, {
+            ownership: historyOwnership(validation),
+          })
+          .then(
+            (messages) => ({ messages }),
+            (error) => ({ error }),
+          )
       : null;
 
     const validationResult = await validation.promise;
@@ -575,8 +532,7 @@ router.get('/:conversationId', prepareMessageRequestValidation, async (req, res)
     const messages = messagesResult?.messages ?? [];
     res.status(200).json(await previewToolCalls(messages));
   } catch (error) {
-    logger.error('Error fetching messages:', error);
-    res.status(500).json({ error: 'Internal server error' });
+    return sendHistoryReadError(res, error, logger);
   }
 });
 
@@ -585,8 +541,11 @@ router.post('/:conversationId', storedMessageMutationMiddleware, async (req, res
     if (await rejectSubagentThreadWrite(req, res, req.params.conversationId)) {
       return;
     }
-    /** Trace sampling fields are ownership claims only the server writes. */
-    const message = withoutTraceRefs({ ...req.body, conversationId: req.params.conversationId });
+    /** Trace sampling and what started a turn are records only the server writes. */
+    const message = withoutServerRecords({
+      ...req.body,
+      conversationId: req.params.conversationId,
+    });
     delete message.isUserSubmitted;
     delete message.userSubmittedPaths;
     delete message.userSubmittedMessageFieldPaths;
@@ -630,141 +589,37 @@ router.get('/:conversationId/:messageId', validateMessageReq, async (req, res) =
     const message = await db.getMessages(
       { conversationId, messageId, user: req.user.id },
       CLIENT_MESSAGE_SELECT,
+      { ownership: historyOwnership(req.messageRequestValidation) },
     );
     if (!message) {
       return res.status(404).json({ error: 'Message not found' });
     }
     res.status(200).json(message);
   } catch (error) {
-    logger.error('Error fetching message:', error);
-    res.status(500).json({ error: 'Internal server error' });
+    return sendHistoryReadError(res, error, logger);
   }
 });
 
 router.get('/:conversationId/:messageId/parts/:partIndex', readToolCallPart);
 router.get('/:conversationId/:messageId/subagent-calls', readSubagentAttachmentCalls);
 
-router.put('/:conversationId/:messageId', messageMutationMiddleware, async (req, res) => {
-  try {
-    const { conversationId, messageId } = req.params;
-    const message = (
-      await db.getMessages(
-        { messageId, user: req.user.id },
-        'conversationId content tokenCount quotes isCreatedByUser userSubmittedPaths',
-      )
-    )?.[0];
-    if (!message || message.conversationId !== conversationId) {
-      return res.status(404).json({ error: 'Message not found' });
-    }
-    if (await rejectSubagentThreadWrite(req, res, message.conversationId)) {
-      return;
-    }
-    const { text, index, model } = req.body;
-
-    if (index !== undefined && (typeof index !== 'number' || index < 0)) {
-      return res.status(400).json({ error: 'Invalid index' });
-    }
-    const reqCtx = { userId: req?.user?.id, interfaceConfig: req?.config?.interfaceConfig };
-
-    if (index === undefined) {
-      assertStoredMessageMutationAllowed(req.config?.filters, { text });
-
-      /** A user turn's persisted `quotes` are re-prepended into the prompt on
-       *  every send, but this edit only changes `text`. Count the merged
-       *  text+quotes so the stored `tokenCount` stays authoritative (matching the
-       *  send path); a plain text-only count under-reports by the quote block. */
-      const textToCount = mergeQuotedTextForCount(
-        text,
-        message.quotes,
-        message.isCreatedByUser === true,
-      );
-      assertChatMutationAllowed(req.config?.filters, {
-        text,
-        quotes: message.isCreatedByUser === true ? message.quotes : undefined,
-      });
-      const tokenCount = await countTokens(textToCount, model);
-      const result = await db.updateMessage(req?.user?.id, {
-        messageId,
-        text,
-        tokenCount,
-        userSubmittedPaths: mergeUserSubmittedPaths(message.userSubmittedPaths, '/text'),
-      });
-      await applyForcedRetention(retentionStore, {
-        ctx: reqCtx,
-        conversationId,
-        messageId,
-      });
-      return res.status(200).json(result);
-    }
-
-    const existingContent = message.content;
-    if (!Array.isArray(existingContent) || index >= existingContent.length) {
-      return res.status(400).json({ error: 'Invalid index' });
-    }
-
-    const updatedContent = [...existingContent];
-    if (!updatedContent[index]) {
-      return res.status(400).json({ error: 'Content part not found' });
-    }
-
-    const currentPartType = updatedContent[index].type;
-    if (currentPartType !== ContentTypes.TEXT && currentPartType !== ContentTypes.THINK) {
-      return res.status(400).json({ error: 'Cannot update non-text content' });
-    }
-
-    assertStoredMessageMutationAllowed(req.config?.filters, {
-      content: [{ [currentPartType]: text }],
-    });
-
-    /** A text part is `string | { value, annotations }`. The Assistants thread sync
-     *  persists the structured form with its file citations intact, and the editor
-     *  reads it through the same union, so an edit has to be written into `value`
-     *  rather than over the whole part. The same object is what gets counted below,
-     *  and the tokenizer measures `length`, which an object does not have. */
-    const currentPart = updatedContent[index];
-    const currentValue = currentPart[currentPartType];
-    const isStructuredValue = currentValue != null && typeof currentValue === 'object';
-    const oldText = isStructuredValue ? (currentValue.value ?? '') : currentValue;
-    const editedPart = {
-      ...currentPart,
-      [currentPartType]: isStructuredValue ? { ...currentValue, value: text } : text,
-    };
-    updatedContent[index] =
-      currentPartType === ContentTypes.THINK ? stripReasoningLabelMetadata(editedPart) : editedPart;
-    assertStoredMessageMutationAllowed(req.config?.filters, {
-      content: [updatedContent[index]],
-    });
-
-    let tokenCount = message.tokenCount;
-    if (tokenCount !== undefined) {
-      const oldTokenCount = await countTokens(oldText, model);
-      const newTokenCount = await countTokens(text, model);
-      tokenCount = Math.max(0, tokenCount - oldTokenCount) + newTokenCount;
-    }
-
-    const result = await db.updateMessage(req?.user?.id, {
-      messageId,
-      content: updatedContent,
-      tokenCount,
-      userSubmittedPaths: mergeUserSubmittedPaths(
-        message.userSubmittedPaths,
-        `/content/${index}/${currentPartType}`,
-      ),
-    });
-    await applyForcedRetention(retentionStore, {
-      ctx: reqCtx,
-      conversationId,
-      messageId,
-    });
-    return res.status(200).json(result);
-  } catch (error) {
-    if (isContentFilterError(error)) {
-      return res.status(error.statusCode).json(error.body);
-    }
-    logger.error('Error updating message:', error);
-    res.status(500).json({ error: 'Internal server error' });
-  }
-});
+const messageEditDeps = {
+  getMessages: db.getMessages,
+  updateMessage: db.updateMessage,
+  countTokens,
+  mergeQuotedTextForCount,
+  assertStoredMessageMutationAllowed,
+  assertChatMutationAllowed,
+  mergeUserSubmittedPaths,
+  applyForcedRetention,
+  rejectSubagentThreadWrite,
+  isContentFilterError,
+  logger,
+  retentionStore,
+};
+router.put('/:conversationId/:messageId', messageMutationMiddleware, (req, res) =>
+  handleMessageEdit(req, res, messageEditDeps),
+);
 
 router.put(
   '/:conversationId/:messageId/feedback',
@@ -833,18 +688,14 @@ router.put(
   },
 );
 
-router.delete('/:conversationId/:messageId', validateMessageReq, async (req, res) => {
-  try {
-    const { conversationId, messageId } = req.params;
-    if (await rejectSubagentThreadWrite(req, res, conversationId)) {
-      return;
-    }
-    await db.deleteMessages({ messageId, conversationId, user: req.user.id });
-    res.status(204).send();
-  } catch (error) {
-    logger.error('Error deleting message:', error);
-    res.status(500).json({ error: 'Internal server error' });
-  }
-});
+router.delete('/:conversationId/:messageId', validateMessageReq, (req, res) =>
+  handleDeleteMessage(req, res, {
+    rejectSubagentThreadWrite,
+    jobs: GenerationJobManager,
+    remove: db.deleteMessage,
+    lease: db,
+    logger,
+  }),
+);
 
 module.exports = router;

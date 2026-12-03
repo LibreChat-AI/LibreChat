@@ -48,6 +48,7 @@ export default function useTextarea({
   submitButtonRef,
   setIsScrollable,
   disabled = false,
+  playground = false,
   placeholder,
   allowSubmitWhileGenerating = false,
   onDuringRunModifier,
@@ -58,6 +59,7 @@ export default function useTextarea({
   submitButtonRef: React.RefObject<HTMLButtonElement>;
   setIsScrollable: React.Dispatch<React.SetStateAction<boolean>>;
   disabled?: boolean;
+  playground?: boolean;
   placeholder?: string;
   /** Lets Enter submit during a run (during-run steering/queuing routes it). */
   allowSubmitWhileGenerating?: boolean;
@@ -164,6 +166,12 @@ export default function useTextarea({
      * cancel request was in flight. Keep both messages distinct when the
      * composer already owns text; an empty composer receives the exact steer. */
     const currentText = textAreaRef.current?.value ?? '';
+    /* The words can reach this composer twice: handed over, and restored from the draft saved
+     * for the conversation. When it already holds exactly them, there is nothing to add. */
+    if (currentText === text) {
+      setPendingComposerText(undefined);
+      return;
+    }
     const handoffText = currentText.length > 0 ? `\n${text}` : text;
     if (!insertComposerText(handoffText)) {
       return;
@@ -179,6 +187,7 @@ export default function useTextarea({
     }
 
     const getPlaceholderText = () => {
+      if (playground) return localize('com_ui_playground_placeholder');
       if (disabled) {
         return localize('com_endpoint_config_placeholder');
       }
@@ -237,6 +246,7 @@ export default function useTextarea({
     isAgent,
     localize,
     disabled,
+    playground,
     getSender,
     agentsMap,
     entityName,

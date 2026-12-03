@@ -35,6 +35,8 @@ import {
   type AgentMethods,
 } from './agent';
 import { withCodeEnvironmentReference, withCodeEnvironmentReferences } from './codeEnvironment';
+import { adjustAgentFavoriteCounts, favoritedAgentIds } from '~/utils/favorites';
+import { backfillAgentFavoriteCounts } from '~/migrations/agentFavorites';
 import { tenantStorage, runAsSystem } from '~/config/tenantContext';
 import { createAclEntryMethods } from './aclEntry';
 import { createModels } from '~/models';
@@ -155,7 +157,7 @@ afterAll(async () => {
     }
   }
   await mongoose.disconnect();
-  await mongoServer.stop();
+  await mongoServer?.stop();
 });
 
 describe('Agent Methods', () => {
@@ -717,6 +719,30 @@ describe('Agent Methods', () => {
       expect(nodes[0]).not.toHaveProperty('_id');
     });
 
+    test('getAgentGraphNodes says whether each agent uses skills', async () => {
+      const authorId = new mongoose.Types.ObjectId();
+      const base = { provider: 'test', model: 'test-model', author: authorId };
+      const all = await createAgent({
+        ...base,
+        id: `agent_${uuidv4()}`,
+        skills_enabled: true,
+        skills_scope: SkillsScope.all,
+      });
+      const off = await createAgent({ ...base, id: `agent_${uuidv4()}`, skills_enabled: false });
+      const plain = await createAgent({ ...base, id: `agent_${uuidv4()}` });
+      const nodes = await methods.getAgentGraphNodes([all.id, off.id, plain.id]);
+      const byId = new Map(nodes.map((node) => [node.id, node]));
+      // As stored: the reader adds no reading of its own.
+      expect(byId.get(all.id)).toMatchObject({
+        skills_enabled: all.skills_enabled,
+        skills_scope: all.skills_scope,
+      });
+      expect(all).toMatchObject({ skills_enabled: true, skills_scope: SkillsScope.all });
+      expect(byId.get(off.id)).toMatchObject({ skills_enabled: false });
+      expect(byId.get(plain.id)).not.toHaveProperty('skills');
+      expect(byId.get(plain.id)).not.toHaveProperty('skills_scope');
+    });
+
     test('getAgentModelSummaries loads only the models list fields', async () => {
       const { agentId, authorId } = createTestIds();
       const agent = await createAgent({
@@ -942,6 +968,152 @@ describe('Agent Methods', () => {
 
       expect(updatedAgent!.mcpServerNames).toEqual(['authorizedServer']);
     });
+
+    test('an Action write cannot derive MCP access from a constructed tool key', async () => {
+      const { agentId, authorId } = createTestIds();
+      await createAgent({
+        id: agentId,
+        name: 'Action-only Agent',
+        provider: 'test',
+        model: 'test-model',
+        author: authorId,
+        tools: [],
+      });
+
+      const updated = await updateAgent(
+        { id: agentId },
+        { tools: ['lookup_action_x_mcp_private-server'] },
+        { preserveMCPAccess: true },
+      );
+
+      expect(updated!.mcpServerNames).toEqual([]);
+      expect(await methods.getAgentIdsByMCPServerName('private-server')).toEqual([]);
+    });
+
+    test('an Action write preserves existing MCP access without adding a new server', async () => {
+      const { agentId, authorId } = createTestIds();
+      const mcpTool = `get_action_version${Constants.mcp_delimiter}Google${Constants.mcp_delimiter}Workspace`;
+      const server = `Google${Constants.mcp_delimiter}Workspace`;
+      await createAgent({
+        id: agentId,
+        name: 'Mixed Agent',
+        provider: 'test',
+        model: 'test-model',
+        author: authorId,
+        tools: [mcpTool],
+        mcpServerNames: [server],
+      });
+
+      const updated = await updateAgent(
+        { id: agentId },
+        {
+          tools: [mcpTool, 'lookup_action_x_mcp_private-server'],
+          mcpServerNames: ['private-server'],
+        },
+        { preserveMCPAccess: true },
+      );
+
+      expect(updated!.mcpServerNames).toEqual([server]);
+      expect(await methods.getAgentIdsByMCPServerName('private-server')).toEqual([]);
+    });
+
+    test('an Action write fails closed for a legacy agent without an MCP index', async () => {
+      const { agentId, authorId } = createTestIds();
+      await createAgent({
+        id: agentId,
+        name: 'Legacy Action Agent',
+        provider: 'test',
+        model: 'test-model',
+        author: authorId,
+        tools: [],
+      });
+      await Agent.updateOne({ id: agentId }, { $unset: { mcpServerNames: 1 } });
+
+      const updated = await updateAgent(
+        { id: agentId },
+        { tools: ['lookup_action_x_mcp_private-server'] },
+        { preserveMCPAccess: true },
+      );
+
+      expect(updated!.mcpServerNames).toEqual([]);
+    });
+
+    test('an Action write drops existing MCP access when its last tool is removed', async () => {
+      const { agentId, authorId } = createTestIds();
+      await createAgent({
+        id: agentId,
+        name: 'Detached MCP Agent',
+        provider: 'test',
+        model: 'test-model',
+        author: authorId,
+        tools: ['search_mcp_existing-server'],
+        mcpServerNames: ['existing-server'],
+      });
+
+      const updated = await updateAgent(
+        { id: agentId },
+        { tools: ['lookup_action_api---example---com'] },
+        { preserveMCPAccess: true },
+      );
+
+      expect(updated!.mcpServerNames).toEqual([]);
+    });
+
+    test.each(['advanced', 'unchanged'])(
+      'an Action write cannot restore revoked MCP access with an %s timestamp',
+      async (revision) => {
+        const { agentId, authorId } = createTestIds();
+        const tools = ['search_mcp_existing-server'];
+        await createAgent({
+          id: agentId,
+          name: 'Concurrent Action Agent',
+          provider: 'test',
+          model: 'test-model',
+          author: authorId,
+          tools,
+          mcpServerNames: ['existing-server'],
+        });
+        const originalFindOne = Agent.findOne.bind(Agent);
+        const read = jest.spyOn(Agent, 'findOne').mockImplementationOnce((...args) => {
+          const query = originalFindOne(...args);
+          const originalExec = query.exec.bind(query);
+          jest.spyOn(query, 'exec').mockImplementationOnce(async () => {
+            const snapshot = await originalExec();
+            const snapshotRevision = snapshot?.get('updatedAt');
+            if (!(snapshotRevision instanceof Date)) {
+              throw new Error('Agent fixture has no revision');
+            }
+            await Agent.updateOne(
+              { id: agentId },
+              {
+                $set: {
+                  tools: [],
+                  mcpServerNames: [],
+                  updatedAt:
+                    revision === 'unchanged' ? snapshotRevision : new Date(Date.now() + 1000),
+                },
+              },
+              { timestamps: false },
+            );
+            return snapshot;
+          });
+          return query;
+        });
+
+        try {
+          await expect(
+            updateAgent(
+              { id: agentId },
+              { tools: [...tools, 'lookup_action_api---example---com'] },
+              { preserveMCPAccess: true },
+            ),
+          ).rejects.toThrow('Agent changed during Action update');
+        } finally {
+          read.mockRestore();
+        }
+        expect((await getAgent({ id: agentId }))!.mcpServerNames).toEqual([]);
+      },
+    );
 
     test('should prune nonexistent skill ids from the allowlist on create', async () => {
       const { agentId, authorId } = createTestIds();
@@ -1282,6 +1454,210 @@ describe('Agent Methods', () => {
         resourceId: agent._id,
       });
       expect(aclEntriesAfter).toHaveLength(0);
+    });
+
+    test.each([true, false])(
+      'removes deleted subagents from enabled=%s parents without changing history',
+      async (enabled) => {
+        const author = new mongoose.Types.ObjectId();
+        const childId = `agent_${uuidv4()}`;
+        const parentId = `agent_${uuidv4()}`;
+        const survivorId = `agent_${uuidv4()}`;
+        await createAgent({
+          id: childId,
+          name: 'Child',
+          provider: 'test',
+          model: 'test-model',
+          author,
+        });
+        const subagents = {
+          enabled,
+          allowSelf: false,
+          shareFiles: true,
+          agent_ids: [childId, survivorId],
+        };
+        await createAgent({
+          id: parentId,
+          name: 'Parent',
+          provider: 'test',
+          model: 'test-model',
+          author,
+          subagents,
+          agent_ids: [childId, survivorId],
+        });
+        const before = await getAgent({ id: parentId }, {});
+
+        await deleteAgent({ id: childId });
+
+        const parent = await getAgent({ id: parentId }, {});
+        expect(parent!.subagents).toEqual({ ...subagents, agent_ids: [survivorId] });
+        expect(parent!.agent_ids).toEqual([survivorId]);
+        expect(parent!.versions).toEqual(before!.versions);
+        const updated = await updateAgent(
+          { id: parentId },
+          { name: 'Renamed parent', subagents: parent!.subagents },
+        );
+        expect(updated!.name).toBe('Renamed parent');
+      },
+    );
+
+    test('preserves a concurrent subagent edit while retrying reference cleanup', async () => {
+      const author = new mongoose.Types.ObjectId();
+      const childId = `agent_${uuidv4()}`;
+      const parentId = `agent_${uuidv4()}`;
+      await createAgent({
+        id: childId,
+        name: 'Child',
+        provider: 'test',
+        model: 'test-model',
+        author,
+      });
+      await createAgent({
+        id: parentId,
+        name: 'Parent',
+        provider: 'test',
+        model: 'test-model',
+        author,
+        subagents: { enabled: true, agent_ids: [childId] },
+      });
+      const prototype = mongoose.mongo.Collection.prototype;
+      const bulkWrite = prototype.bulkWrite;
+      let edited = false;
+      prototype.bulkWrite = async function (this: mongoose.mongo.Collection, operations, options) {
+        if (!edited && this.collectionName === 'agents') {
+          edited = true;
+          await Agent.updateOne(
+            { id: parentId },
+            { $set: { 'subagents.shareFiles': true }, $push: { 'subagents.agent_ids': 'kept' } },
+          );
+        }
+        return bulkWrite.call(this, operations, options);
+      };
+      try {
+        await deleteAgent({ id: childId });
+      } finally {
+        prototype.bulkWrite = bulkWrite;
+      }
+      expect(edited).toBe(true);
+      const parent = await getAgent({ id: parentId });
+      expect(parent!.subagents).toEqual({ enabled: true, shareFiles: true, agent_ids: ['kept'] });
+    });
+
+    test.each([undefined, 'tenant-a'])(
+      'does not remove same-id subagent references outside tenant %s',
+      async (tenantId) => {
+        const author = new mongoose.Types.ObjectId();
+        const childId = `agent_${uuidv4()}`;
+        const parentId = `agent_${uuidv4()}`;
+        await Agent.collection.insertMany([
+          {
+            id: childId,
+            provider: 'test',
+            model: 'test-model',
+            author,
+            ...(tenantId != null && { tenantId }),
+          },
+          {
+            id: parentId,
+            provider: 'test',
+            model: 'test-model',
+            author,
+            ...(tenantId != null && { tenantId }),
+            subagents: { enabled: true, agent_ids: [childId] },
+          },
+          {
+            id: parentId,
+            provider: 'test',
+            model: 'test-model',
+            author,
+            tenantId: 'tenant-b',
+            subagents: { enabled: true, agent_ids: [childId] },
+          },
+        ]);
+
+        await runAsSystem(() => deleteAgent({ id: childId, tenantId: tenantId ?? null }));
+
+        const parent = await Agent.collection.findOne({ id: parentId, tenantId: tenantId ?? null });
+        expect(parent!.subagents.agent_ids).toEqual([]);
+        const other = await Agent.collection.findOne({ id: parentId, tenantId: 'tenant-b' });
+        expect(other!.subagents.agent_ids).toEqual([childId]);
+      },
+    );
+
+    test('removes affected saved teams instead of leaving an invalid topology', async () => {
+      const author = new mongoose.Types.ObjectId();
+      const childId = `agent_${uuidv4()}`;
+      const parentId = `agent_${uuidv4()}`;
+      const survivorId = `agent_${uuidv4()}`;
+      await createAgent({
+        id: childId,
+        name: 'Child',
+        provider: 'test',
+        model: 'test-model',
+        author,
+      });
+      const team = {
+        type: 'team',
+        name: 'Team',
+        description: 'Team',
+        agent_ids: [parentId, childId, survivorId],
+        edges: [
+          { from: parentId, to: childId, edgeType: 'direct' as const },
+          { from: childId, to: survivorId, edgeType: 'direct' as const },
+        ],
+        entry_agent_id: parentId,
+        result_agent_id: survivorId,
+      };
+      const unaffected = {
+        ...team,
+        type: 'unaffected',
+        agent_ids: [survivorId],
+        edges: [],
+        entry_agent_id: survivorId,
+        result_agent_id: survivorId,
+      };
+      await createAgent({
+        id: parentId,
+        name: 'Parent',
+        provider: 'test',
+        model: 'test-model',
+        author,
+        subagents: { enabled: true, agent_ids: [survivorId], graphs: [team, unaffected] },
+      });
+
+      await deleteAgent({ id: childId });
+
+      const parent = await getAgent({ id: parentId });
+      expect(parent!.subagents).toEqual({
+        enabled: true,
+        agent_ids: [survivorId],
+        graphs: [unaffected],
+      });
+    });
+
+    test('removes subagent references when deleting their owner account', async () => {
+      const author = new mongoose.Types.ObjectId();
+      const parentAuthor = new mongoose.Types.ObjectId();
+      const childIds = [`agent_${uuidv4()}`, `agent_${uuidv4()}`];
+      const parentId = `agent_${uuidv4()}`;
+      await Promise.all(
+        childIds.map((id) =>
+          createAgent({ id, name: 'Child', provider: 'test', model: 'test-model', author }),
+        ),
+      );
+      await createAgent({
+        id: parentId,
+        name: 'Parent',
+        provider: 'test',
+        model: 'test-model',
+        author: parentAuthor,
+        subagents: { enabled: true, agent_ids: childIds },
+      });
+
+      await deleteUserAgents(author.toString());
+
+      const parent = await getAgent({ id: parentId });
+      expect(parent!.subagents).toEqual({ enabled: true, agent_ids: [] });
     });
 
     test('should remove a deleted agent from scalar and array edge endpoints', async () => {
@@ -3327,6 +3703,24 @@ describe('Agent Methods', () => {
       expect((await getAgent({ id: agentId }))?.name).toBe('Concurrent');
     });
 
+    test('restores SDK bindings and removes them when reverting to a native version', async () => {
+      const id = `agent_${uuidv4()}`;
+      await createAgent({
+        id,
+        name: 'Native',
+        provider: 'test',
+        model: 'test-model',
+        author: new mongoose.Types.ObjectId(),
+      });
+      const binding = { id: 'advisor', protocolVersion: 1 };
+      await updateAgent({ id }, { sdk_runtime: binding });
+      expect((await getAgent({ id }))?.sdk_runtime).toEqual(binding);
+      await revertAgentVersion({ id }, 0);
+      expect((await getAgent({ id }))?.sdk_runtime).toBeUndefined();
+      await revertAgentVersion({ id }, 1);
+      expect((await getAgent({ id }))?.sdk_runtime).toEqual(binding);
+    });
+
     test('should unset a linked prompt-group instructions selection absent from the restored version', async () => {
       const agentId = `agent_${uuidv4()}`;
       const authorId = new mongoose.Types.ObjectId();
@@ -3451,6 +3845,23 @@ describe('Agent Methods', () => {
       expect(revertedAgent.skills).toEqual([]);
       expect(revertedAgent.skills_scope).toBeUndefined();
       expect(revertedAgent.skill_authoring_enabled).toBeUndefined();
+    });
+
+    test('clears the text-only switch when the restored version predates it', async () => {
+      const agentId = `agent_${uuidv4()}`;
+
+      await createAgent({
+        id: agentId,
+        name: 'Text-only Agent',
+        provider: 'test',
+        model: 'test-model',
+        author: new mongoose.Types.ObjectId(),
+      });
+      await updateAgent({ id: agentId }, { text_only: true });
+
+      const revertedAgent = await revertAgentVersion({ id: agentId }, 0);
+
+      expect(revertedAgent.text_only).toBeUndefined();
     });
 
     test('renews a code environment reference until the guarded write settles', async () => {
@@ -6003,7 +6414,8 @@ describe('Support Contact Field', () => {
         agent_ids: [agentA1.id],
         edges: [{ from: 'source', to: agentA1.id, prompt: 'Private routing prompt' }],
         subagents: {
-          enabled: true,
+          enabled: false,
+          graphsEnabled: true,
           agent_ids: [agentA1.id],
           graphs: [
             {
@@ -6025,6 +6437,7 @@ describe('Support Contact Field', () => {
       expect(defaultResult.data[0].tools).toBeUndefined();
       expect(defaultResult.data[0].code_workspace_id).toBeUndefined();
       expect(defaultResult.data[0].edges).toBeUndefined();
+      expect(defaultResult.data[0].subagents).toBeUndefined();
 
       const result = await getListAgentsByAccess({
         accessibleIds: [scopedAgent._id] as mongoose.Types.ObjectId[],
@@ -6040,7 +6453,8 @@ describe('Support Contact Field', () => {
         agent_ids: [agentA1.id],
         edges: [{ from: 'source', to: agentA1.id }],
         subagents: {
-          enabled: true,
+          enabled: false,
+          graphsEnabled: true,
           agent_ids: [agentA1.id],
           graphs: [{ agent_ids: [agentA1.id] }],
         },
@@ -6497,14 +6911,35 @@ describe('getListAgentsByAccess - Sort Modes and Mine Filter', () => {
   });
 
   describe('popular', () => {
-    async function createUserWithFavorites(favoriteAgentIds: string[]) {
-      return User.create({
+    /**
+     * Saves the favourites and moves the agents' stored counts the way the write path does. The
+     * rise is stamped as long ago by default, so a walk that follows is calm; `justNow` leaves
+     * the stamp the write path put there, for a rise that lands during a walk.
+     */
+    async function createUserWithFavorites(
+      favoriteAgentIds: string[],
+      tenantId?: string,
+      { justNow = false }: { justNow?: boolean } = {},
+    ) {
+      const user = await User.create({
         _id: new mongoose.Types.ObjectId(),
         name: `Fan ${uuidv4().slice(0, 8)}`,
         email: `fan-${uuidv4()}@example.com`,
         provider: 'local',
+        ...(tenantId ? { tenantId } : {}),
         favorites: favoriteAgentIds.map((agentId) => ({ agentId })),
       });
+      await adjustAgentFavoriteCounts(Agent, tenantId, {
+        before: new Set(),
+        after: favoritedAgentIds(user.favorites),
+      });
+      if (!justNow) {
+        await Agent.collection.updateMany(
+          { id: { $in: favoriteAgentIds } },
+          { $set: { favoriteRaisedAt: new Date(Date.now() - 60 * 60 * 1000) } },
+        );
+      }
+      return user;
     }
 
     test('orders by favorite count desc', async () => {
@@ -6565,24 +7000,9 @@ describe('getListAgentsByAccess - Sort Modes and Mine Filter', () => {
         tenantId: tenantB,
       });
 
-      await User.create({
-        _id: new mongoose.Types.ObjectId(),
-        name: 'Tenant A Fan',
-        email: `tenant-a-fan-${uuidv4()}@example.com`,
-        provider: 'local',
-        tenantId: tenantA,
-        favorites: [{ agentId: sharedId }, { agentId: sharedId }],
-      });
-      for (const tenantBFan of ['one', 'two']) {
-        await User.create({
-          _id: new mongoose.Types.ObjectId(),
-          name: `Tenant B Fan ${tenantBFan}`,
-          email: `tenant-b-fan-${tenantBFan}-${uuidv4()}@example.com`,
-          provider: 'local',
-          tenantId: tenantB,
-          favorites: [{ agentId: sharedId }],
-        });
-      }
+      await createUserWithFavorites([sharedId, sharedId], tenantA);
+      await createUserWithFavorites([sharedId], tenantB);
+      await createUserWithFavorites([sharedId], tenantB);
 
       const result = await getListAgentsByAccess({
         accessibleIds: [agentA._id, agentB._id] as mongoose.Types.ObjectId[],
@@ -6739,6 +7159,424 @@ describe('getListAgentsByAccess - Sort Modes and Mine Filter', () => {
         'First',
         'Second',
       ]);
+    });
+
+    describe('stored favourite count', () => {
+      async function createFavoriteAgents(count: number) {
+        const author = new mongoose.Types.ObjectId();
+        const agents = [];
+        for (let index = 0; index < count; index++) {
+          agents.push(
+            await createAgent({
+              id: `agent_${uuidv4().slice(0, 12)}`,
+              name: `Agent ${index}`,
+              provider: 'openai',
+              model: 'gpt-4',
+              author,
+            }),
+          );
+        }
+        return agents;
+      }
+
+      async function walk(accessibleIds: mongoose.Types.ObjectId[], limit: number) {
+        const seen: string[] = [];
+        let after: string | null = null;
+        for (let guard = 0; guard < 20; guard++) {
+          const page = await getListAgentsByAccess({
+            accessibleIds,
+            sort: 'popular',
+            limit,
+            after,
+          });
+          seen.push(...page.data.map((agent) => agent.id as string));
+          if (!page.has_more) {
+            break;
+          }
+          after = page.after;
+        }
+        return seen;
+      }
+
+      test('pages through the stored count without counting the users', async () => {
+        const agents = await createFavoriteAgents(4);
+        await createUserWithFavorites([agents[2].id, agents[1].id]);
+        await createUserWithFavorites([agents[2].id]);
+        await createUserWithFavorites([agents[2].id, agents[3].id, agents[1].id]);
+        const aggregate = jest.spyOn(User, 'aggregate');
+
+        const seen = await walk(
+          agents.map((agent) => agent._id as mongoose.Types.ObjectId),
+          2,
+        );
+
+        // Counts: agents[2] 3, agents[1] 2, agents[3] 1, agents[0] 0.
+        expect(seen).toEqual([agents[2].id, agents[1].id, agents[3].id, agents[0].id]);
+        expect(aggregate).not.toHaveBeenCalled();
+        aggregate.mockRestore();
+      });
+
+      test('breaks ties inside a count by _id and lists an unpaginated request whole', async () => {
+        const agents = await createFavoriteAgents(4);
+        await createUserWithFavorites([agents[3].id, agents[0].id]);
+        const accessibleIds = agents.map((agent) => agent._id as mongoose.Types.ObjectId);
+
+        expect(await walk(accessibleIds, 1)).toEqual([
+          agents[0].id,
+          agents[3].id,
+          agents[1].id,
+          agents[2].id,
+        ]);
+        const whole = await getListAgentsByAccess({ accessibleIds, sort: 'popular', limit: null });
+        expect(whole.data.map((agent) => agent.id)).toEqual([
+          agents[0].id,
+          agents[3].id,
+          agents[1].id,
+          agents[2].id,
+        ]);
+        expect(whole.has_more).toBe(false);
+      });
+
+      test('never returns the count, in a page or in its cursor', async () => {
+        const agents = await createFavoriteAgents(2);
+        await createUserWithFavorites([agents[0].id]);
+
+        const page = await getListAgentsByAccess({
+          accessibleIds: agents.map((agent) => agent._id as mongoose.Types.ObjectId),
+          sort: 'popular',
+          limit: 1,
+        });
+
+        expect(page.data[0]).not.toHaveProperty('favoriteCount');
+        const cursor = JSON.parse(Buffer.from(page.after as string, 'base64').toString());
+        expect(cursor).toMatchObject({ sort: 'popular', primary: '1' });
+      });
+
+      test('counts from the users while any agent in scope has no stored count', async () => {
+        const agents = await createFavoriteAgents(3);
+        // Seeded straight into the collection: nothing maintained a counter for these.
+        await User.create({
+          name: 'Early Fan',
+          email: `early-${uuidv4()}@example.com`,
+          provider: 'local',
+          favorites: [{ agentId: agents[1].id }],
+        });
+        await User.create({
+          name: 'Other Early Fan',
+          email: `early-${uuidv4()}@example.com`,
+          provider: 'local',
+          favorites: [{ agentId: agents[1].id }, { agentId: agents[2].id }],
+        });
+        await Agent.collection.updateOne({ _id: agents[2]._id }, { $unset: { favoriteCount: '' } });
+        const aggregate = jest.spyOn(User, 'aggregate');
+
+        const seen = await walk(
+          agents.map((agent) => agent._id as mongoose.Types.ObjectId),
+          2,
+        );
+
+        expect(seen).toEqual([agents[1].id, agents[2].id, agents[0].id]);
+        expect(aggregate).toHaveBeenCalled();
+        aggregate.mockRestore();
+      });
+
+      test('counts from the users while a stored count is negative', async () => {
+        const agents = await createFavoriteAgents(3);
+        await createUserWithFavorites([agents[2].id]);
+        await createUserWithFavorites([agents[2].id, agents[1].id]);
+        await Agent.collection.updateOne({ _id: agents[0]._id }, { $set: { favoriteCount: -1 } });
+        const aggregate = jest.spyOn(User, 'aggregate');
+
+        const seen = await walk(
+          agents.map((agent) => agent._id as mongoose.Types.ObjectId),
+          5,
+        );
+
+        expect(seen).toEqual([agents[2].id, agents[1].id, agents[0].id]);
+        expect(aggregate).toHaveBeenCalled();
+        aggregate.mockRestore();
+      });
+
+      test('an agent outside the caller scope does not hold the stored ranking back', async () => {
+        const agents = await createFavoriteAgents(3);
+        await createUserWithFavorites([agents[1].id]);
+        await Agent.collection.updateOne({ _id: agents[2]._id }, { $unset: { favoriteCount: '' } });
+        const aggregate = jest.spyOn(User, 'aggregate');
+
+        const seen = await walk([agents[0]._id, agents[1]._id] as mongoose.Types.ObjectId[], 5);
+
+        expect(seen).toEqual([agents[1].id, agents[0].id]);
+        expect(aggregate).not.toHaveBeenCalled();
+        aggregate.mockRestore();
+      });
+
+      describe('while the ranking moves under a walk', () => {
+        const cursorOf = (page: { after: string | null }) =>
+          JSON.parse(Buffer.from(page.after as string, 'base64').toString());
+        const encodeCursor = (cursor: Record<string, unknown>) =>
+          Buffer.from(JSON.stringify(cursor)).toString('base64');
+
+        test('serves an agent that gains favourites after the cursor, ahead of the rows that follow', async () => {
+          const agents = await createFavoriteAgents(4);
+          const accessibleIds = agents.map((agent) => agent._id as mongoose.Types.ObjectId);
+          await createUserWithFavorites([agents[2].id, agents[3].id]);
+          const first = await getListAgentsByAccess({ accessibleIds, sort: 'popular', limit: 1 });
+          expect(first.data.map((agent) => agent.id)).toEqual([agents[2].id]);
+
+          // agents[0] was not served yet, and its count now ties the cursor's with a lower _id.
+          await createUserWithFavorites([agents[0].id], undefined, { justNow: true });
+          const seen = [...first.data.map((agent) => agent.id)];
+          let after = first.after;
+          for (let guard = 0; after != null && guard < 10; guard++) {
+            const page = await getListAgentsByAccess({
+              accessibleIds,
+              sort: 'popular',
+              limit: 1,
+              after,
+            });
+            seen.push(...page.data.map((agent) => agent.id));
+            after = page.after;
+          }
+
+          expect(new Set(seen)).toEqual(new Set(agents.map((agent) => agent.id)));
+          expect(seen.indexOf(agents[0].id)).toBeLessThan(seen.indexOf(agents[3].id));
+          expect([...new Set(seen)]).toEqual([
+            agents[2].id,
+            agents[0].id,
+            agents[3].id,
+            agents[1].id,
+          ]);
+        });
+
+        test('finds an agent that climbs while the page itself is being read', async () => {
+          const agents = await createFavoriteAgents(4);
+          const accessibleIds = agents.map((agent) => agent._id as mongoose.Types.ObjectId);
+          await createUserWithFavorites([agents[2].id, agents[3].id]);
+          const first = await getListAgentsByAccess({ accessibleIds, sort: 'popular', limit: 1 });
+
+          // The rise lands right after the page's own query returns, before the climbers are read.
+          const exec = mongoose.Query.prototype.exec;
+          let raised = false;
+          const spy = jest.spyOn(mongoose.Query.prototype, 'exec').mockImplementation(function (
+            this: mongoose.Query<unknown, unknown>,
+            ...args: Parameters<typeof exec>
+          ) {
+            const result = exec.apply(this, args) as Promise<unknown>;
+            if (
+              raised ||
+              this.model !== Agent ||
+              (this as unknown as { op?: string }).op !== 'find'
+            ) {
+              return result;
+            }
+            raised = true;
+            return result.then(async (rows) => {
+              await createUserWithFavorites([agents[0].id], undefined, { justNow: true });
+              return rows;
+            });
+          } as never);
+          let second;
+          try {
+            second = await getListAgentsByAccess({
+              accessibleIds,
+              sort: 'popular',
+              limit: 1,
+              after: first.after,
+            });
+          } finally {
+            spy.mockRestore();
+          }
+
+          expect(raised).toBe(true);
+          expect(second.data.map((agent) => agent.id)).toEqual([agents[0].id, agents[3].id]);
+        });
+
+        test('does not serve again an agent that gained favourites but still ranks after the cursor', async () => {
+          const agents = await createFavoriteAgents(4);
+          const accessibleIds = agents.map((agent) => agent._id as mongoose.Types.ObjectId);
+          await createUserWithFavorites([agents[0].id]);
+          const first = await getListAgentsByAccess({ accessibleIds, sort: 'popular', limit: 1 });
+
+          await createUserWithFavorites([agents[3].id], undefined, { justNow: true });
+          const second = await getListAgentsByAccess({
+            accessibleIds,
+            sort: 'popular',
+            limit: 1,
+            after: first.after,
+          });
+
+          expect(second.data.map((agent) => agent.id)).toEqual([agents[3].id]);
+        });
+
+        test('leaves out an agent whose count rose long before the cursor was read', async () => {
+          const agents = await createFavoriteAgents(3);
+          const accessibleIds = agents.map((agent) => agent._id as mongoose.Types.ObjectId);
+          await createUserWithFavorites([agents[2].id]);
+          await createUserWithFavorites([agents[0].id]);
+          const first = await getListAgentsByAccess({ accessibleIds, sort: 'popular', limit: 1 });
+          expect(first.data.map((agent) => agent.id)).toEqual([agents[0].id]);
+
+          const second = await getListAgentsByAccess({
+            accessibleIds,
+            sort: 'popular',
+            limit: 1,
+            after: first.after,
+          });
+
+          expect(second.data.map((agent) => agent.id)).toEqual([agents[2].id]);
+        });
+
+        test('only serves agents the caller can access', async () => {
+          const agents = await createFavoriteAgents(3);
+          const scope = [agents[1]._id, agents[2]._id] as mongoose.Types.ObjectId[];
+          await createUserWithFavorites([agents[2].id]);
+          const first = await getListAgentsByAccess({
+            accessibleIds: scope,
+            sort: 'popular',
+            limit: 1,
+          });
+          await createUserWithFavorites([agents[0].id, agents[1].id], undefined, { justNow: true });
+
+          const second = await getListAgentsByAccess({
+            accessibleIds: scope,
+            sort: 'popular',
+            limit: 1,
+            after: first.after,
+          });
+
+          expect(second.data.map((agent) => agent.id)).toEqual([agents[1].id]);
+        });
+
+        test('gives a cursor that has no read time the walk it always had', async () => {
+          const agents = await createFavoriteAgents(4);
+          const accessibleIds = agents.map((agent) => agent._id as mongoose.Types.ObjectId);
+          await createUserWithFavorites([agents[2].id, agents[3].id]);
+          const first = await getListAgentsByAccess({ accessibleIds, sort: 'popular', limit: 1 });
+          const { readAt: _readAt, ...older } = cursorOf(first);
+          await createUserWithFavorites([agents[0].id], undefined, { justNow: true });
+
+          const second = await getListAgentsByAccess({
+            accessibleIds,
+            sort: 'popular',
+            limit: 1,
+            after: encodeCursor(older),
+          });
+
+          expect(second.data.map((agent) => agent.id)).toEqual([agents[3].id]);
+        });
+
+        test('hands out a cursor an older reader can still follow', async () => {
+          const agents = await createFavoriteAgents(2);
+          const before = Date.now();
+
+          const page = await getListAgentsByAccess({
+            accessibleIds: agents.map((agent) => agent._id as mongoose.Types.ObjectId),
+            sort: 'popular',
+            limit: 1,
+          });
+
+          const cursor = cursorOf(page);
+          expect(cursor).toMatchObject({ sort: 'popular', version: 1, primary: '0' });
+          expect(cursor.secondary).toBe(String(agents[0]._id));
+          expect(cursor.readAt).toBeGreaterThanOrEqual(before);
+          expect(cursor.readAt).toBeLessThanOrEqual(Date.now());
+        });
+
+        test('ignores a read time that is not a whole number of milliseconds', async () => {
+          const agents = await createFavoriteAgents(3);
+          const accessibleIds = agents.map((agent) => agent._id as mongoose.Types.ObjectId);
+          await createUserWithFavorites([agents[2].id]);
+          const first = await getListAgentsByAccess({ accessibleIds, sort: 'popular', limit: 1 });
+          await createUserWithFavorites([agents[0].id], undefined, { justNow: true });
+
+          for (const readAt of ['soon', 1.5, null, {}]) {
+            const second = await getListAgentsByAccess({
+              accessibleIds,
+              sort: 'popular',
+              limit: 1,
+              after: encodeCursor({ ...cursorOf(first), readAt }),
+            });
+            expect(second.data.map((agent) => agent.id)).toEqual([agents[1].id]);
+          }
+        });
+
+        test('restarts the walk when more agents climbed than a page can carry', async () => {
+          const author = new mongoose.Types.ObjectId();
+          const ids = Array.from({ length: 201 }, () => new mongoose.Types.ObjectId());
+          await Agent.insertMany(
+            ids.map((_id, index) => ({
+              _id,
+              id: `agent_${uuidv4().slice(0, 12)}`,
+              name: `Climber ${index}`,
+              provider: 'openai',
+              model: 'gpt-4',
+              author,
+              favoriteCount: 0,
+            })),
+          );
+          const last = ids.reduce((max, id) => (id > max ? id : max));
+          const readAt = Date.now();
+          await Agent.updateMany(
+            {},
+            { $inc: { favoriteCount: 1 }, $set: { favoriteRaisedAt: new Date() } },
+            { timestamps: false },
+          );
+
+          await expect(
+            getListAgentsByAccess({
+              accessibleIds: ids,
+              sort: 'popular',
+              limit: 5,
+              after: encodeCursor({
+                sort: 'popular',
+                version: 1,
+                primary: '0',
+                secondary: String(last),
+                readAt,
+              }),
+            }),
+          ).rejects.toMatchObject({ code: 'AGENT_SORT_CURSOR_INVALID' });
+        });
+      });
+
+      test('a walk begun before the backfill finishes on the stored count', async () => {
+        const agents = await createFavoriteAgents(4);
+        for (const agent of agents) {
+          await Agent.collection.updateOne({ _id: agent._id }, { $unset: { favoriteCount: '' } });
+        }
+        await User.create({
+          name: 'Early Fan',
+          email: `early-${uuidv4()}@example.com`,
+          provider: 'local',
+          favorites: [{ agentId: agents[3].id }, { agentId: agents[1].id }],
+        });
+        await User.create({
+          name: 'Other Early Fan',
+          email: `early-${uuidv4()}@example.com`,
+          provider: 'local',
+          favorites: [{ agentId: agents[3].id }],
+        });
+        const accessibleIds = agents.map((agent) => agent._id as mongoose.Types.ObjectId);
+
+        const first = await getListAgentsByAccess({ accessibleIds, sort: 'popular', limit: 2 });
+        await backfillAgentFavoriteCounts(mongoose.connection, { settleMs: 0 });
+        const aggregate = jest.spyOn(User, 'aggregate');
+        const second = await getListAgentsByAccess({
+          accessibleIds,
+          sort: 'popular',
+          limit: 2,
+          after: first.after,
+        });
+
+        expect([...first.data, ...second.data].map((agent) => agent.id)).toEqual([
+          agents[3].id,
+          agents[1].id,
+          agents[0].id,
+          agents[2].id,
+        ]);
+        expect(aggregate).not.toHaveBeenCalled();
+        aggregate.mockRestore();
+      });
     });
   });
 

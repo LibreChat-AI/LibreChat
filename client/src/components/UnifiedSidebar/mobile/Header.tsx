@@ -3,7 +3,9 @@ import { Button, Sidebar, Skeleton } from '@librechat/client';
 import type { NavLink } from '~/common';
 import { CLOSE_SIDEBAR_ID } from '~/components/Chat/Menus/OpenSidebar';
 import { useShortcutAriaKey } from '~/hooks/useKeyboardShortcuts';
+import SidebarIcon from '~/components/UnifiedSidebar/icons/Icon';
 import { lazyWithRecovery } from '~/lib/assets/lazy';
+import Credits from '~/components/Balance/Credits';
 import { useLocalize } from '~/hooks';
 import Switcher from './Switcher';
 import NewChat from './NewChat';
@@ -72,7 +74,7 @@ function Header({
         className="shrink-0"
         onClick={() => onClose()}
       >
-        <Sidebar className="icon-md rtl:-scale-x-100" aria-hidden="true" />
+        <SidebarIcon icon={Sidebar} className="icon-md rtl:-scale-x-100" />
       </Button>
       <Switcher
         links={links}
@@ -81,6 +83,7 @@ function Header({
         routeActiveId={routeActiveId}
       />
       <NewChat onNewChat={onNewChat} switchToHistory={switchToHistory} />
+      <Credits mobile />
       <Suspense fallback={<Skeleton className="size-9 rounded-lg" />}>
         <AccountSettings collapsed />
       </Suspense>

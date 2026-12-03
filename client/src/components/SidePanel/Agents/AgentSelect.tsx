@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useRef, useMemo } from 'react';
+import { memo, useCallback, useEffect, useRef, useMemo, useState } from 'react';
 import { atom, useAtom } from 'jotai';
 import { EarthIcon } from 'lucide-react';
 import { ControlCombobox } from '@librechat/client';
@@ -30,23 +30,27 @@ function AgentSelect({
   setCurrentAgentId,
   createMutation,
   defaultStatefulCodeEnvironment,
-  instructionsPromptReady = true,
+  formReady = true,
+  routed = false,
 }: {
   selectedAgentId: string | null;
   agentQuery: QueryObserverResult<Agent>;
   setCurrentAgentId: React.Dispatch<React.SetStateAction<string | undefined>>;
   createMutation: UseMutationResult<Agent, Error, AgentCreateParams>;
   defaultStatefulCodeEnvironment: StatefulCodeEnvironment;
-  /** Whether `agentQuery.data` is the expanded agent (the only source of
-   * `instructionsPrompt`) rather than the basic projection, which never carries it.
-   * `false` keeps the form's existing instructions-source/-prompt values instead of
-   * reading a linked agent as unlinked while the expanded query is still loading. */
-  instructionsPromptReady?: boolean;
+  /** Editors hydrate only once the expanded configuration is available. */
+  formReady?: boolean;
+  /** The route picked the agent, by id, from a list that may hold agents the viewer can only
+   *  see. This switcher lists the ones it may edit, so it must not drop the routed agent for
+   *  being absent from that narrower list. */
+  routed?: boolean;
 }) {
   const localize = useLocalize();
   const mineAtom = useMemo(() => atom(false), []);
   const [mine, setMine] = useAtom(mineAtom);
+  const [mounted, setMounted] = useState(false);
   const lastSelectedAgent = useRef<string | null>(null);
+  const loadedAgent = useRef<string>();
   const {
     control,
     getValues,
@@ -126,18 +130,7 @@ function AgentSelect({
         agentTools.push(tool);
       });
 
-      /** The basic projection never carries `instructionsPrompt`, so deriving from it
-       * here would read a linked agent as unlinked until the expanded query resolves.
-       * Keep whatever the form already has until then. */
-      let resolvedInstructionsPrompt: AgentForm['instructionsPrompt'];
-      let resolvedInstructionsSource: AgentForm['instructionsSource'];
-      if (instructionsPromptReady) {
-        resolvedInstructionsPrompt = fullAgent.instructionsPrompt ?? null;
-        resolvedInstructionsSource = resolvedInstructionsPrompt != null ? 'prompt' : 'inline';
-      } else {
-        resolvedInstructionsPrompt = getValues('instructionsPrompt');
-        resolvedInstructionsSource = getValues('instructionsSource');
-      }
+      const instructionsPrompt = fullAgent.instructionsPrompt ?? null;
 
       const formValues: Partial<AgentForm & TAgentCapabilities> = {
         ...capabilities,
@@ -158,9 +151,10 @@ function AgentSelect({
         code_environment_ids: fullAgent.code_environment_ids ?? [],
         repositoryInstructions: fullAgent.repositoryInstructions,
         code_workspace_id: fullAgent.code_workspace_id,
+        code_additional_workspace_ids: fullAgent.code_additional_workspace_ids,
         git_identity: fullAgent.git_identity,
-        instructionsSource: resolvedInstructionsSource,
-        instructionsPrompt: resolvedInstructionsPrompt,
+        instructionsSource: instructionsPrompt == null ? 'inline' : 'prompt',
+        instructionsPrompt,
       };
 
       Object.entries(fullAgent).forEach(([name, value]) => {
@@ -255,7 +249,7 @@ function AgentSelect({
         setValue('tools', mergedDirtyTools, { shouldDirty: true });
       }
     },
-    [getValues, reset, setValue, instructionsPromptReady],
+    [getValues, reset, setValue],
   );
 
   const onSelect = useCallback(
@@ -266,40 +260,35 @@ function AgentSelect({
 
       createMutation.reset();
       if (!agentExists) {
+        loadedAgent.current = undefined;
         setCurrentAgentId(undefined);
         return reset(getDefaultAgentFormValues(defaultStatefulCodeEnvironment));
       }
 
       setCurrentAgentId(selectedId);
-      const agent = agentQuery.data;
-      if (!agent) {
-        console.warn('Agent not found');
-        return;
-      }
-
-      resetAgentForm(agent);
     },
-    [
-      agents,
-      createMutation,
-      setCurrentAgentId,
-      agentQuery.data,
-      resetAgentForm,
-      reset,
-      defaultStatefulCodeEnvironment,
-    ],
+    [agents, createMutation, setCurrentAgentId, reset, defaultStatefulCodeEnvironment],
   );
 
+  // Cached data can be available before the parent form has subscribed to resets.
+  useEffect(() => setMounted(true), []);
+
   useEffect(() => {
-    if (agentQuery.data && agentQuery.isSuccess) {
-      resetAgentForm(agentQuery.data, true);
+    const agent = agentQuery.data;
+    if (!mounted || !formReady || !agent || !agentQuery.isSuccess) {
+      if (!agent) {
+        loadedAgent.current = undefined;
+      }
+      return;
     }
-  }, [agentQuery.data, agentQuery.isSuccess, resetAgentForm]);
+    resetAgentForm(agent, loadedAgent.current === agent.id);
+    loadedAgent.current = agent.id;
+  }, [agentQuery.data, agentQuery.isSuccess, formReady, mounted, resetAgentForm]);
 
   useEffect(() => {
     let timerId: NodeJS.Timeout | null = null;
 
-    if (selectedAgentId === lastSelectedAgent.current) {
+    if (routed || selectedAgentId === lastSelectedAgent.current) {
       return;
     }
 
@@ -315,7 +304,7 @@ function AgentSelect({
         clearTimeout(timerId);
       }
     };
-  }, [selectedAgentId, agents, onSelect]);
+  }, [routed, selectedAgentId, agents, onSelect]);
 
   const createAgent = localize('com_ui_create_new_agent');
 
@@ -368,7 +357,7 @@ const MemoizedAgentSelect = memo(
     prevProps.agentQuery.isSuccess === nextProps.agentQuery.isSuccess &&
     prevProps.createMutation.data?.id === nextProps.createMutation.data?.id &&
     prevProps.createMutation.isLoading === nextProps.createMutation.isLoading &&
-    prevProps.instructionsPromptReady === nextProps.instructionsPromptReady,
+    prevProps.formReady === nextProps.formReady,
 );
 MemoizedAgentSelect.displayName = 'AgentSelect';
 

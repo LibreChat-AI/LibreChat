@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
+import { Link2Off, RotateCw, Trash2 } from 'lucide-react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { Link2Off, RotateCw, SlackIcon, Trash2 } from 'lucide-react';
 import { MutationKeys, QueryKeys, dataService } from 'librechat-data-provider';
 import {
   Alert,
@@ -9,16 +9,19 @@ import {
   IconButton,
   OGDialog,
   OGDialogTemplate,
+  SlackIcon,
   Spinner,
   TooltipAnchor,
 } from '@librechat/client';
 import type { SlackWorkspace } from 'librechat-data-provider';
 import type { ReactNode } from 'react';
 import { watchOAuthSettlements } from '~/data-provider/PullRequest/signIn';
+import { ScrollSentinel, ErrorCard } from '~/components/ui';
 import { useSlackWorkspaces } from './useSlackWorkspaces';
 import { channelErrorLabel } from '~/utils/channelErrors';
 import { useAuthContext, useLocalize } from '~/hooks';
 import BotManagers from './BotManagers';
+import Loading from './Loading';
 import Apps from './Apps';
 
 function workspaceStatusLabel(workspace: SlackWorkspace, configured?: boolean) {
@@ -56,6 +59,7 @@ function OwnedWorkspaces({ principalKey }: { principalKey: string }) {
   const headingRef = useRef<HTMLHeadingElement | null>(null);
   const settingsRef = useRef<HTMLElement | null>(null);
   const attempt = useRef<ConnectionAttempt | null>(null);
+  const popupBlocked = useRef(false);
   const connectionTrigger = useRef<HTMLElement | null>(null);
   const deadline = useRef<ReturnType<typeof setTimeout>>();
   const mounted = useRef(true);
@@ -169,6 +173,7 @@ function OwnedWorkspaces({ principalKey }: { principalKey: string }) {
       cancelling: false,
     };
     attempt.current = current;
+    popupBlocked.current = !current.popup;
     if (!current.popup) {
       setConnection('failed');
       return;
@@ -384,12 +389,10 @@ function OwnedWorkspaces({ principalKey }: { principalKey: string }) {
         </Button>
       </div>
       {status.isError && (
-        <Alert variant="error">
-          <p>{localize('com_ui_slack_workspaces_error')}</p>
-          <Button variant="outline" onClick={() => void status.refetch()}>
-            {localize('com_ui_retry')}
-          </Button>
-        </Alert>
+        <ErrorCard
+          message={localize('com_ui_slack_workspaces_error')}
+          action={{ label: localize('com_ui_retry'), onClick: () => void status.refetch() }}
+        />
       )}
       <OGDialog open={open} onOpenChange={setOpen} triggerRef={manageRef}>
         <OGDialogTemplate
@@ -407,27 +410,23 @@ function OwnedWorkspaces({ principalKey }: { principalKey: string }) {
           }
           main={
             <div className="space-y-4">
-              {status.isLoading && <Spinner />}
+              {status.isLoading && <Loading />}
               {(status.isError || retire.isError) && (
-                <div role="alert" className="space-y-2">
-                  <p>
-                    {localize(
-                      channelErrorLabel(
-                        retire.error ?? status.error,
-                        'com_ui_slack_workspaces_error',
-                      ),
-                    )}
-                  </p>
-                  <Button
-                    variant="outline"
-                    onClick={() => {
+                <ErrorCard
+                  message={localize(
+                    channelErrorLabel(
+                      retire.error ?? status.error,
+                      'com_ui_slack_workspaces_error',
+                    ),
+                  )}
+                  action={{
+                    label: localize('com_ui_retry'),
+                    onClick: () => {
                       retire.reset();
                       void status.refetch();
-                    }}
-                  >
-                    {localize('com_ui_retry')}
-                  </Button>
-                </div>
+                    },
+                  }}
+                />
               )}
               {first && (
                 <Apps
@@ -446,20 +445,12 @@ function OwnedWorkspaces({ principalKey }: { principalKey: string }) {
                   {localize('com_ui_slack_workspaces_admin')}
                 </p>
               )}
-              {status.hasNextPage && (
-                <p className="text-text-secondary text-xs">
-                  {localize('com_ui_slack_more_description')}
-                </p>
-              )}
-              {status.hasNextPage && (
-                <Button
-                  variant="outline"
-                  disabled={status.isFetchingNextPage}
-                  onClick={() => void status.fetchNextPage()}
-                >
-                  {localize('com_ui_slack_workspaces_more')}
-                </Button>
-              )}
+              <ScrollSentinel
+                hasMore={status.hasNextPage === true}
+                loading={status.isFetchingNextPage}
+                disabled={status.isError}
+                onReach={() => void status.fetchNextPage({ cancelRefetch: false })}
+              />
             </div>
           }
         />
@@ -482,14 +473,16 @@ function OwnedWorkspaces({ principalKey }: { principalKey: string }) {
             }}
             main={
               connection === 'failed' ? (
-                <p role="alert" className="text-text-secondary text-sm">
+                <Alert variant="error">
                   {localize(
-                    channelErrorLabel(
-                      cancel.error ?? connect.error,
-                      'com_ui_slack_workspaces_error',
-                    ),
+                    popupBlocked.current
+                      ? 'com_ui_slack_popup_blocked'
+                      : channelErrorLabel(
+                          cancel.error ?? connect.error,
+                          'com_ui_slack_workspaces_error',
+                        ),
                   )}
-                </p>
+                </Alert>
               ) : (
                 <div role="status" className="text-text-secondary flex items-center gap-3 text-sm">
                   <Spinner className="size-5 shrink-0" aria-hidden="true" />

@@ -20,6 +20,7 @@ import {
   useGetPresetsQuery,
 } from '~/data-provider';
 import useGetConversation from '~/hooks/Conversations/useGetConversation';
+import { runPlaygroundAction } from '~/components/Chat/Playground/state';
 import useDefaultConvo from '~/hooks/Conversations/useDefaultConvo';
 import { importWithRecovery } from '~/lib/assets/lazy';
 import { useAuthContext } from '~/hooks/AuthContext';
@@ -42,6 +43,7 @@ export default function usePresets(index = 0) {
   const availableTools = useRecoilValue(store.availableTools);
   const setPresetModalVisible = useSetRecoilState(store.presetModalVisible);
   const [_defaultPreset, setDefaultPreset] = useRecoilState(store.defaultPreset);
+  const run = useSetAtom(runPlaygroundAction);
   const presetsQuery = useGetPresetsQuery({ enabled: !!user && isAuthenticated });
   const preset = useAtomValue(presetFamily(index));
   const setPreset = useSetAtom(presetFamily(index));
@@ -114,7 +116,7 @@ export default function usePresets(index = 0) {
       if (data.defaultPreset && data.presetId !== _defaultPreset?.presetId) {
         message = `${toastTitle} ${localize('com_endpoint_preset_default')}`;
         setDefaultPreset(data);
-        newConversation({ preset: data, disableParams: true });
+        newConversation({ preset: data, disableParams: true, retarget: true });
       } else if (preset.defaultPreset === false) {
         setDefaultPreset(null);
         message = `${toastTitle} ${localize('com_endpoint_preset_default_removed')}`;
@@ -223,7 +225,12 @@ export default function usePresets(index = 0) {
       return;
     }
 
-    newConversation({ preset: newPreset, keepAddedConvos: isModular, disableParams });
+    newConversation({
+      preset: newPreset,
+      keepAddedConvos: isModular,
+      disableParams,
+      retarget: true,
+    });
   };
 
   const onChangePreset = (preset: TPreset) => {
@@ -252,11 +259,15 @@ export default function usePresets(index = 0) {
       return;
     }
 
-    updatePreset.mutate(cleanupPreset({ preset }));
+    const submit = () => updatePreset.mutate(cleanupPreset({ preset }));
+    if (preset.defaultPreset && preset.presetId !== _defaultPreset?.presetId) run(submit);
+    else submit();
   };
 
   const onSetDefaultPreset = (preset: TPreset, remove = false) => {
-    updatePreset.mutate({ ...preset, defaultPreset: !remove });
+    const submit = () => updatePreset.mutate({ ...preset, defaultPreset: !remove });
+    if (remove || preset.presetId === _defaultPreset?.presetId) submit();
+    else run(submit);
   };
 
   const exportPreset = async () => {

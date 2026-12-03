@@ -96,6 +96,7 @@ jest.mock('~/cache', () => ({
 const {
   createAgent: createAgentHandler,
   getAgent: getAgentHandler,
+  getAgentExpanded,
   getAgentVersions: getAgentVersionsHandler,
   duplicateAgent: duplicateAgentHandler,
   revertAgentVersion: revertAgentVersionHandler,
@@ -1472,16 +1473,24 @@ describe('Agent Controllers - Mass Assignment Protection', () => {
   });
 
   describe('getAgentHandler', () => {
-    test('should return the safe Responses API flag in the basic VIEW response', async () => {
+    test('returns only safe VIEW fields when Express supplies a next callback', async () => {
       const agent = await Agent.create({
         id: `agent_${uuidv4()}`,
         name: 'Azure Agent',
         description: 'Uses Responses API',
+        instructions: 'Editor-only instructions',
+        tools: ['file_search', 'execute_code', 'custom_tool'],
+        tool_resources: { file_search: { file_ids: ['editor-only-file'] } },
         provider: 'azureOpenAI',
         model: 'gpt-5.5',
         author: mockReq.user.id,
         model_parameters: {
           useResponsesApi: true,
+          web_search: true,
+          thinking: false,
+          reasoning_effort: 'low',
+          thinkingLevel: 'private-value',
+          maxContextTokens: 4096,
           temperature: 0.7,
           apiKey: 'secret-value',
         },
@@ -1489,11 +1498,21 @@ describe('Agent Controllers - Mass Assignment Protection', () => {
 
       mockReq.params = { id: agent.id };
 
-      await getAgentHandler(mockReq, mockRes);
+      await getAgentHandler(mockReq, mockRes, jest.fn());
 
       expect(mockRes.status).toHaveBeenCalledWith(200);
       const response = mockRes.json.mock.calls[0][0];
-      expect(response.model_parameters).toEqual({ useResponsesApi: true });
+      expect(response.name).toBe('Azure Agent');
+      expect(response).not.toHaveProperty('instructions');
+      expect(response).not.toHaveProperty('tool_resources');
+      expect(response.tools).toEqual(['file_search', 'execute_code']);
+      expect(response.model_parameters).toEqual({
+        useResponsesApi: true,
+        web_search: true,
+        thinking: false,
+        reasoning_effort: 'low',
+        maxContextTokens: 4096,
+      });
       expect(response.model_parameters.temperature).toBeUndefined();
       expect(response.model_parameters.apiKey).toBeUndefined();
     });
@@ -1891,6 +1910,58 @@ describe('Agent Controllers - Mass Assignment Protection', () => {
       const agentInDb = await Agent.findOne({ id: existingAgentId });
       expect(agentInDb.code_environment_id).toBe('attached-vm');
       expect(agentInDb.code_workspace_id).toBe('project-a');
+    });
+
+    test('validates and persists additional defaults on the selected attached machine', async () => {
+      await Agent.updateOne(
+        { id: existingAgentId },
+        { code_environment_id: 'attached-vm', code_workspace_id: 'project-a' },
+      );
+      mockReq.user.id = existingAgentAuthorId.toString();
+      mockReq.params.id = existingAgentId;
+      const workspaces = { allowAdditionalWorkspaces: true };
+      mockReq.config = {
+        endpoints: {
+          agents: {
+            statefulCodeSessions: {
+              environments: [
+                {
+                  id: 'attached-vm',
+                  name: 'Attached VM',
+                  type: 'attached',
+                  baseURL: 'https://bridge.example.com/v1',
+                  configSchema: { workspaces },
+                },
+              ],
+            },
+          },
+        },
+      };
+
+      mockReq.body = { code_additional_workspace_ids: ['project-b'] };
+      await updateAgentHandler(mockReq, mockRes);
+      expect(mockRes.status).not.toHaveBeenCalledWith(400);
+      expect((await Agent.findOne({ id: existingAgentId })).code_additional_workspace_ids).toEqual([
+        'project-b',
+      ]);
+
+      mockReq.body = { code_additional_workspace_ids: ['project-a'] };
+      await updateAgentHandler(mockReq, mockRes);
+      expect(mockRes.status).toHaveBeenLastCalledWith(400);
+
+      workspaces.allowAdditionalWorkspaces = false;
+      mockReq.body = { code_additional_workspace_ids: ['project-c'] };
+      await updateAgentHandler(mockReq, mockRes);
+      expect(mockRes.status).toHaveBeenLastCalledWith(400);
+      expect((await Agent.findOne({ id: existingAgentId })).code_additional_workspace_ids).toEqual([
+        'project-b',
+      ]);
+
+      mockReq.body = { code_additional_workspace_ids: [] };
+      await updateAgentHandler(mockReq, mockRes);
+      expect((await Agent.findOne({ id: existingAgentId })).code_additional_workspace_ids).toEqual(
+        [],
+      );
     });
 
     test('rejects a workspace-only update without an attached environment', async () => {
@@ -4748,6 +4819,101 @@ describe('Agent Controllers - Mass Assignment Protection', () => {
       expect(refreshS3Url).toHaveBeenCalledTimes(25);
     });
 
+    describe('avatarRefresh limits', () => {
+      const createS3Agents = async (count) => {
+        const created = [];
+        for (let i = 0; i < count; i++) {
+          created.push(
+            await Agent.create({
+              id: `agent_${nanoid(12)}`,
+              name: `Agent ${i}`,
+              description: `Agent ${i} description`,
+              provider: 'openai',
+              model: 'gpt-4',
+              author: userA,
+              avatar: { source: FileSources.s3, filepath: `path${i}.jpg` },
+              versions: [
+                {
+                  name: `Agent ${i}`,
+                  description: `Agent ${i} description`,
+                  provider: 'openai',
+                  model: 'gpt-4',
+                  createdAt: new Date(),
+                  updatedAt: new Date(),
+                },
+              ],
+            }),
+          );
+        }
+        findAccessibleResources.mockResolvedValue(created.map((agent) => agent._id));
+        findPubliclyAccessibleResources.mockResolvedValue([]);
+        return created;
+      };
+
+      /** Signs after a macrotask, so the signings in flight at once are one batch's. */
+      const trackSignings = () => {
+        const state = { inFlight: 0, peak: 0 };
+        refreshS3Url.mockImplementation(async (avatar) => {
+          state.inFlight++;
+          state.peak = Math.max(state.peak, state.inFlight);
+          await new Promise((resolve) => setImmediate(resolve));
+          state.inFlight--;
+          return avatar.filepath.replace('.jpg', '-new.jpg');
+        });
+        return state;
+      };
+
+      const listAgents = async (config) => {
+        const mockReq = { user: { id: userA.toString(), role: 'USER' }, query: {}, config };
+        const mockRes = { status: jest.fn().mockReturnThis(), json: jest.fn().mockReturnThis() };
+        await getListAgentsHandler(mockReq, mockRes);
+        return mockRes;
+      };
+
+      test('applies the limits set under endpoints.agents.avatarRefresh', async () => {
+        await createS3Agents(3);
+        const signings = trackSignings();
+
+        const res = await listAgents({
+          endpoints: {
+            agents: {
+              avatarRefresh: {
+                maxAgents: 2,
+                batchSize: 1,
+                coverageTtlMs: 2 * 60 * 60 * 1000,
+                coverageLimit: 2,
+              },
+            },
+          },
+        });
+
+        expect(res.json).toHaveBeenCalled();
+        expect(refreshS3Url).toHaveBeenCalledTimes(2);
+        /* A two hour window signs again any URL that expires within four. */
+        expect(refreshS3Url).toHaveBeenCalledWith(expect.anything(), 4 * 60 * 60);
+        expect(signings.peak).toBe(1);
+        const [, entry, ttl] = mockCache.set.mock.calls[0];
+        expect(Object.keys(entry.coveredIds)).toHaveLength(2);
+        expect(ttl).toBeGreaterThan(2 * 60 * 60 * 1000 - 10_000);
+        expect(ttl).toBeLessThanOrEqual(2 * 60 * 60 * 1000);
+      });
+
+      test('keeps the limits the refresh ran under when none are configured', async () => {
+        await createS3Agents(25);
+        const signings = trackSignings();
+
+        await listAgents({ endpoints: { agents: {} } });
+
+        expect(refreshS3Url).toHaveBeenCalledTimes(25);
+        expect(refreshS3Url).toHaveBeenCalledWith(expect.anything(), 3600);
+        expect(signings.peak).toBe(20);
+        const [, entry, ttl] = mockCache.set.mock.calls[0];
+        expect(Object.keys(entry.coveredIds)).toHaveLength(25);
+        expect(ttl).toBeGreaterThan(30 * 60 * 1000 - 10_000);
+        expect(ttl).toBeLessThanOrEqual(30 * 60 * 1000);
+      });
+    });
+
     test('should skip agents without id or author', async () => {
       mockCache.get.mockResolvedValue(false);
 
@@ -4951,6 +5117,66 @@ describe('Agent Controllers - Mass Assignment Protection', () => {
       const response = mockRes.json.mock.calls[0][0];
       expect(response.agent_ids).toContain(targetAgent.id);
     });
+
+    test.each(['direct', 'team'])(
+      'allows a parent update after deleting its %s subagent',
+      async (kind) => {
+        const parentId = `agent_${nanoid()}`;
+        await Agent.create({
+          id: parentId,
+          author: mockReq.user.id,
+          name: 'Parent',
+          provider: 'openai',
+          model: 'gpt-4',
+          tools: [],
+          subagents: {
+            enabled: true,
+            allowSelf: false,
+            agent_ids: kind === 'direct' ? [targetAgent.id] : [],
+            graphs:
+              kind === 'team'
+                ? [
+                    {
+                      type: 'team',
+                      name: 'Team',
+                      description: 'Team',
+                      agent_ids: [targetAgent.id],
+                      edges: [],
+                      entry_agent_id: targetAgent.id,
+                      result_agent_id: targetAgent.id,
+                    },
+                  ]
+                : [],
+          },
+        });
+
+        await db.deleteAgent({ id: targetAgent.id });
+        const parent = await Agent.findOne({ id: parentId }).lean();
+        mockReq.config = { endpoints: { agents: { capabilities: ['subagents'] } } };
+        const app = express();
+        app.use(express.json());
+        app.use((req, _res, next) => {
+          req.user = mockReq.user;
+          req.config = mockReq.config;
+          next();
+        });
+        app.patch('/api/agents/:id', updateAgentHandler);
+        const response = await request(app)
+          .patch(`/api/agents/${parentId}`)
+          .send({ name: 'Renamed parent', subagents: parent.subagents });
+
+        expect(response.status).toBe(200);
+        expect(response.body.name).toBe('Renamed parent');
+        const saved = await Agent.findOne({ id: parentId }).lean();
+        expect(saved.name).toBe('Renamed parent');
+        expect(saved.subagents).toEqual({
+          enabled: true,
+          allowSelf: false,
+          agent_ids: [],
+          graphs: [],
+        });
+      },
+    );
 
     test('createAgentHandler should reject a missing graph-subagent member', async () => {
       const missingMemberId = 'agent_missing_graph_member';
@@ -6255,7 +6481,7 @@ describe('Agent Controllers - Mass Assignment Protection', () => {
 
         mockReq.params = { id: agent.id };
 
-        await getAgentHandler(mockReq, mockRes, true);
+        await getAgentExpanded(mockReq, mockRes, jest.fn());
 
         expect(mockRes.status).toHaveBeenCalledWith(200);
         const response = mockRes.json.mock.calls[0][0];
@@ -6282,7 +6508,7 @@ describe('Agent Controllers - Mass Assignment Protection', () => {
 
         mockReq.params = { id: agent.id };
 
-        await getAgentHandler(mockReq, mockRes, true);
+        await getAgentExpanded(mockReq, mockRes, jest.fn());
 
         const response = mockRes.json.mock.calls[0][0];
         expect(response.instructionsPrompt).toEqual(instructionsPrompt);
@@ -7859,7 +8085,7 @@ describe('Agent Controllers - Mass Assignment Protection', () => {
 
         mockReq.params = { id: agent.id };
 
-        await getAgentHandler(mockReq, mockRes, true);
+        await getAgentExpanded(mockReq, mockRes, jest.fn());
 
         expect(mockRes.status).toHaveBeenCalledWith(200);
         const response = mockRes.json.mock.calls[0][0];

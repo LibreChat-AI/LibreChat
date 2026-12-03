@@ -1,5 +1,11 @@
 import type { LocalizeFunction } from '~/common';
-import { getPromptErrorMessage, getPromptResolveErrorMessage } from '../promptErrors';
+import {
+  getPromptErrorMessage,
+  isFinalPromptContentError,
+  PromptContentBlockedError,
+  PromptRevisionNotFoundError,
+  getPromptResolveErrorMessage,
+} from '../promptErrors';
 
 /** The mock interpolates `{{0}}`-style i18next options by appending their values, so a test
  *  can assert that a localized line actually carried the HTTP status it was given. */
@@ -146,5 +152,25 @@ describe('getPromptErrorMessage', () => {
     expect(getPromptErrorMessage(new Error('boom'), localize)).toBe(
       'com_ui_langfuse_prompt_error_fallback',
     );
+  });
+});
+
+describe('isFinalPromptContentError', () => {
+  it.each([
+    ['a deleted native revision', new PromptRevisionNotFoundError()],
+    ['a blocked native revision', new PromptContentBlockedError()],
+    ['a Langfuse content-filter block', axiosError(400, { error: 'content_filter_block' })],
+    ['a Langfuse prompt that is gone', axiosError(404, { code: 'not_found' })],
+  ])('is true for %s', (_name, error) => {
+    expect(isFinalPromptContentError(error)).toBe(true);
+  });
+
+  it.each([
+    ['a network failure', new Error('down')],
+    ['a timeout', axiosError(504, { code: 'timeout' })],
+    ['an upstream failure', axiosError(502, { code: 'upstream', status: 500 })],
+    ['a rate limit', axiosError(429, { message: 'Too many requests' })],
+  ])('is false for %s, which Retry can fix', (_name, error) => {
+    expect(isFinalPromptContentError(error)).toBe(false);
   });
 });

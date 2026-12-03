@@ -18,6 +18,7 @@ import {
   useLocalize,
 } from '~/hooks';
 import { isMCPServerReadyForAgent } from '~/components/MCP/mcpServerUtils';
+import { useWorkspace } from '~/components/Workspace/presentation';
 import { useMCPRefresh } from '~/hooks/MCP/useMCPRefresh';
 import useRevealChat from '~/hooks/Nav/useRevealChat';
 import { Panel } from '~/common';
@@ -37,9 +38,11 @@ export function useAgentPanelContext() {
 export function AgentPanelProvider({
   children,
   observeToolAuthorization = true,
+  initialAgentId,
 }: {
   children: React.ReactNode;
   observeToolAuthorization?: boolean;
+  initialAgentId?: string;
 }) {
   const localize = useLocalize();
   const location = useLocation();
@@ -48,7 +51,8 @@ export function AgentPanelProvider({
    * drawer, or the insights route collapsing it), so only a visible form
    * releases the MCP catalogs ahead of the background warmup schedule */
   const sidebarExpanded = useRecoilValue(store.sidebarExpanded);
-  const panelVisible = sidebarExpanded && !location.pathname.startsWith('/insights');
+  const workspace = useWorkspace();
+  const panelVisible = workspace || (sidebarExpanded && !location.pathname.startsWith('/insights'));
   useEffect(() => {
     if (panelVisible) {
       activateCatalog('mcpServers');
@@ -60,9 +64,14 @@ export function AgentPanelProvider({
   const [mcps, setMcps] = useState<MCP[] | undefined>(undefined);
   const [action, setAction] = useState<Action | undefined>(undefined);
   const [activePanel, setActivePanel] = useState<Panel>(Panel.builder);
-  const [agent_id, setCurrentAgentId] = useState<string | undefined>(undefined);
-  const { availableMCPServers, isLoading, availableMCPServersMap, connectionStatus } =
-    useMCPServerManager({ observeToolAuthorization: observeVisibleToolAuthorization });
+  const [agent_id, setCurrentAgentId] = useState<string | undefined>(initialAgentId);
+  const {
+    availableMCPServers,
+    isLoading,
+    availableMCPServersMap,
+    connectionStatus,
+    connectionViews,
+  } = useMCPServerManager({ observeToolAuthorization: observeVisibleToolAuthorization });
   const { data: startupConfig } = useGetStartupConfig();
   const { data: actions } = useGetActionsQuery(EModelEndpoint.agents, {
     enabled: observeToolAuthorization,
@@ -141,6 +150,7 @@ export function AgentPanelProvider({
             serverStatus,
             serverConfig?.requestScoped === true,
             Object.keys(serverConfig?.customUserVars ?? {}).length > 0,
+            connectionViews?.[serverName],
           ),
           requestScoped: serverConfig?.requestScoped,
           metadata,
@@ -179,6 +189,7 @@ export function AgentPanelProvider({
           serverStatus,
           serverConfig?.requestScoped === true,
           Object.keys(serverConfig?.customUserVars ?? {}).length > 0,
+          connectionViews?.[mcpServerName],
         ),
         requestScoped: serverConfig?.requestScoped,
         consumeOnly: serverConfig?.consumeOnly,
@@ -186,7 +197,14 @@ export function AgentPanelProvider({
     }
 
     return serversMap;
-  }, [mcpData, localize, mcpServerNames, connectionStatus, availableMCPServersMap]);
+  }, [
+    mcpData,
+    localize,
+    mcpServerNames,
+    connectionStatus,
+    connectionViews,
+    availableMCPServersMap,
+  ]);
 
   const value: AgentPanelContextType = {
     revealChat,

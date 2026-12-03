@@ -17,6 +17,7 @@ const {
   encryptSensitiveValue,
   decryptSensitiveValue,
   validateActionOAuthMetadata,
+  assertActionSignInAttended,
 } = require('@librechat/api');
 const {
   Time,
@@ -180,8 +181,10 @@ async function loadActionSets(query) {
  * @param {{ oauth_client_id?: string; oauth_client_secret?: string; }} params.encrypted - The encrypted values for the action.
  * @param {string | null} [params.streamId] - The stream ID for resumable streams.
  * @param {number} [params.jobCreatedAt] - The generation epoch that owns emitted events.
+ * @param {boolean} [params.unattended] - Nobody can follow a sign-in prompt for this run; refuse to ask for one.
  * @param {boolean} [params.useSSRFProtection] - When true, uses SSRF-safe HTTP agents that validate resolved IPs at connect time.
  * @param {string[] | null} [params.allowedAddresses] - Optional admin exemption list of host:port pairs that bypass the SSRF private-IP block.
+ * @param {number} [params.maxResponseBytes] - Maximum decoded Action response size.
  * @param {number} [params.timeoutMs] - Milliseconds before an action HTTP call is abandoned.
  * @returns { Promise<typeof tool | { _call: (toolInput: Object | string) => unknown}> } An object with `_call` method to execute the tool input.
  */
@@ -196,8 +199,10 @@ async function createActionTool({
   encrypted,
   streamId = null,
   jobCreatedAt,
+  unattended,
   useSSRFProtection = false,
   allowedAddresses,
+  maxResponseBytes,
   timeoutMs,
 }) {
   const ssrfAgents = useSSRFProtection ? createSSRFSafeAgents(allowedAddresses) : undefined;
@@ -217,6 +222,7 @@ async function createActionTool({
             const action_id = action.action_id;
             const identifier = `${userId}:${action.action_id}`;
             const requestLogin = async () => {
+              assertActionSignInAttended(unattended);
               const { args: _args, stepId, ...toolCall } = config.toolCall ?? {};
               if (!stepId) {
                 throw new Error('Tool call is missing stepId');
@@ -421,6 +427,7 @@ async function createActionTool({
       }
 
       const response = await preparedExecutor.execute({
+        maxResponseBytes,
         ...ssrfAgents,
         timeout: timeoutMs,
         signal: config?.signal,

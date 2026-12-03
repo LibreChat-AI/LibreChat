@@ -3,6 +3,7 @@ import { ChevronDown } from 'lucide-react';
 import { useDrag, useDragLayer, useDrop } from 'react-dnd';
 import { Skeleton, useMediaQuery, useToastContext, buttonVariants } from '@librechat/client';
 import type { TConversation, TEndpointsConfig } from 'librechat-data-provider';
+import type { DropTargetMonitor } from 'react-dnd';
 import type {
   SelectEndpointHandler,
   SelectSpecHandler,
@@ -25,6 +26,7 @@ import {
 } from '~/data-provider';
 import useFavoritesData from '~/components/Nav/Favorites/useFavoritesData';
 import FavoriteItem from '~/components/Nav/Favorites/FavoriteItem';
+import SidebarIcon from '~/components/UnifiedSidebar/icons/Icon';
 import { useLocalize, useLocalStorage } from '~/hooks';
 import { getSpecAgentAvatarURL, cn } from '~/utils';
 import { NotificationSeverity } from '~/common';
@@ -108,6 +110,33 @@ const DraggablePinnedRow = ({
 }: DraggablePinnedRowProps) => {
   const ref = useRef<HTMLDivElement>(null);
   const hasHoverPointer = useMediaQuery('(hover: hover)');
+  const moveAtPointer = (
+    item: PinnedRowDragItem,
+    monitor: DropTargetMonitor<PinnedRowDragItem, unknown>,
+  ) => {
+    /* Record even the dragged row itself: returning to it ends an earlier
+     * external hover, despite having no effect on the order. */
+    markPinnedHover();
+    if (!item.key || item.key === entry.key || !ref.current) {
+      return;
+    }
+    const clientOffset = monitor.getClientOffset();
+    if (!clientOffset) {
+      return;
+    }
+    const rect = ref.current.getBoundingClientRect();
+    if (
+      shouldSwapOnHover({
+        dragIndex: indexOfKey(item.key),
+        hoverIndex: indexOfKey(entry.key),
+        pointerY: clientOffset.y,
+        hoverTop: rect.top,
+        hoverBottom: rect.bottom,
+      })
+    ) {
+      moveEntry(item.key, entry.key);
+    }
+  };
   const [{ handlerId }, drop] = useDrop<PinnedRowDragItem, unknown, { handlerId: unknown }>({
     /* A row only takes a drag of its own kind, so a pinned chat never shifts a
      * pinned agent or model out of the way — not even as a preview. The two
@@ -120,36 +149,17 @@ const DraggablePinnedRow = ({
      * itself in the drop result instead. Without that name, `end` below saw
      * `monitor.didDrop()` and read the release as a filing action, discarding
      * the arrangement: every pointer reorder snapped back on release. */
-    drop: () => PINNED_ROW_DROP_RESULT,
+    drop: (item, monitor) => {
+      // Hover runs before React DnD publishes its latest pointer offset, and
+      // the HTML5 backend batches it on RAF. A quick release may arrive first.
+      // Drop observes the final offset; settle it before end commits the order.
+      moveAtPointer(item, monitor);
+      return PINNED_ROW_DROP_RESULT;
+    },
     collect(monitor) {
       return { handlerId: monitor.getHandlerId() };
     },
-    hover(item, monitor) {
-      /* Recorded before any of the guards below, including the one for hovering
-       * the dragged row itself. Returning early there would leave an earlier
-       * external hover standing, and a drag that wandered onto a project and
-       * came back to its own position would be discarded as a filing action. */
-      markPinnedHover();
-      if (!item.key || item.key === entry.key || !ref.current) {
-        return;
-      }
-      const clientOffset = monitor.getClientOffset();
-      if (!clientOffset) {
-        return;
-      }
-      const rect = ref.current.getBoundingClientRect();
-      const swap = shouldSwapOnHover({
-        dragIndex: indexOfKey(item.key),
-        hoverIndex: indexOfKey(entry.key),
-        pointerY: clientOffset.y,
-        hoverTop: rect.top,
-        hoverBottom: rect.bottom,
-      });
-      if (!swap) {
-        return;
-      }
-      moveEntry(item.key, entry.key);
-    },
+    hover: moveAtPointer,
   });
 
   const [{ isDragging }, drag] = useDrag<PinnedRowDragItem, unknown, { isDragging: boolean }>({
@@ -705,7 +715,7 @@ const PinnedSection = ({
   return (
     <div
       ref={setSectionRef}
-      className="flex flex-col px-3 pt-3 text-sm"
+      className="group/section flex flex-col px-3 pt-3 text-sm"
       role="region"
       /** The focus handoff after an unpin must act only on rows in this list:
        *  `ConversationsSection` is also a labelled region and an ancestor of
@@ -726,13 +736,16 @@ const PinnedSection = ({
           aria-expanded={isExpanded}
         >
           <span className="truncate select-none">{localize('com_ui_pinned')}</span>
-          <ChevronDown
+          {/* The reveal and the turn sit on a wrapper: the icon owns its own motion. */}
+          <span
+            aria-hidden="true"
             className={cn(
-              'h-3 w-3 shrink-0 transition-transform duration-200',
+              'no-touch:opacity-0 no-touch:group-hover/section:opacity-100 no-touch:group-focus-within/section:opacity-100 flex shrink-0 transition-transform duration-200 motion-reduce:transition-none',
               isExpanded ? '' : '-rotate-90',
             )}
-            aria-hidden="true"
-          />
+          >
+            <SidebarIcon icon={ChevronDown} className="h-3 w-3" />
+          </span>
         </button>
       </div>
 
