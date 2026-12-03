@@ -60,6 +60,7 @@ export const themeAppearanceProperties: Readonly<
   elevationSurface: '--theme-elevation-surface',
   motionFast: '--theme-motion-fast',
   motionNormal: '--theme-motion-normal',
+  buttonRadius: '--theme-button-radius',
 });
 
 export const defaultAppearance: IThemeAppearance = Object.freeze({
@@ -74,6 +75,7 @@ export const defaultAppearance: IThemeAppearance = Object.freeze({
   elevationSurface: '0 10px 15px -3px rgb(0 0 0 / 0.1), 0 4px 6px -4px rgb(0 0 0 / 0.1)',
   motionFast: '150ms',
   motionNormal: '200ms',
+  buttonRadius: '0.5rem',
 });
 
 export const themeBrandTokens: readonly (keyof IThemeBrands)[] = Object.freeze([
@@ -217,6 +219,7 @@ const appearanceValidators: Record<keyof IThemeAppearance, (value: unknown) => b
     typeof value === 'string' && value.trim().length > 0 && !/[;{}]|url\s*\(/i.test(value),
   motionFast: isDuration,
   motionNormal: isDuration,
+  buttonRadius: isLength,
 };
 
 /** Shared by the theme-wide `brands` and each mode's override block. */

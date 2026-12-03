@@ -251,6 +251,7 @@ html {
   --radius: 0.5rem;
   --theme-control-radius: 0.75rem;
   --theme-round-control-radius: 9999px;
+  --theme-button-radius: 0.5rem;
   --theme-surface-radius: 1rem;
   --theme-large-surface-radius: 1.5rem;
   --theme-control-height: 2.25rem;
@@ -261,6 +262,18 @@ html {
   --theme-motion-fast: 150ms;
   --theme-motion-normal: 200ms;
   --switch-unchecked: 148 148 148;
+  /* Interactive accent roles: each restates the neutral it was split from. */
+  --surface-accent: var(--surface-inverted);
+  --surface-accent-hover: var(--surface-inverted-hover);
+  --text-on-accent: var(--text-inverted);
+  --text-accent: var(--text-primary);
+  --surface-selected: var(--surface-active-alt);
+  --composer-submit: var(--text-primary);
+  --ring-focus: var(--text-primary);
+  --border-focus: var(--border-light);
+  --surface-control-checked: var(--surface-accent);
+  --surface-tab-selected: var(--surface-tertiary);
+  --outline-focus: 0 0 0;
   --provider-openai: #19c37d;
   --provider-openai-gpt4: #ab68ff;
   --provider-openai-reasoning: #000000;
@@ -370,6 +383,17 @@ html {
   --surface-fixed-hover: var(--gray-100);
   --text-fixed: var(--gray-800);
   --switch-unchecked: 102 102 102;
+  --surface-accent: var(--surface-inverted);
+  --surface-accent-hover: var(--surface-inverted-hover);
+  --text-on-accent: var(--text-inverted);
+  --text-accent: var(--text-primary);
+  --surface-selected: var(--surface-active-alt);
+  --composer-submit: var(--text-primary);
+  --ring-focus: var(--text-primary);
+  --border-focus: var(--border-light);
+  --surface-control-checked: var(--surface-accent);
+  --surface-tab-selected: var(--surface-tertiary);
+  --outline-focus: 255 255 255;
   --provider-openai: #19c37d;
   --provider-openai-gpt4: #ab68ff;
   --provider-openai-reasoning: #000000;
@@ -2371,17 +2395,12 @@ html[data-input-modality='keyboard']
     ),
     textarea
   ):not(.lc-field):focus-visible {
-  outline: 2px solid rgb(var(--text-primary)) !important;
+  outline: 2px solid rgb(var(--ring-focus)) !important;
   outline-offset: 2px !important;
 }
 
 :focus-visible {
-  outline: 2px solid #000;
-  outline-offset: 2px;
-}
-
-.dark :focus-visible {
-  outline: 2px solid #fff;
+  outline: 2px solid rgb(var(--outline-focus));
   outline-offset: 2px;
 }
 
@@ -2425,7 +2444,7 @@ html[data-input-modality='keyboard']
 
 .popover-ui:focus-visible,
 .popover-ui[data-focus-visible] {
-  outline: 2px solid rgb(var(--text-primary));
+  outline: 2px solid rgb(var(--ring-focus));
   outline-offset: -1px;
 }
 

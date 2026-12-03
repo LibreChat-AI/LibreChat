@@ -13,6 +13,13 @@ import { darkTheme } from './dark';
 
 const KLIMA_BLUE_600 = '39 100 233';
 const KLIMA_BLUE_500 = '65 133 244';
+const KLIMA_BLUE_50 = '239 246 255';
+const KLIMA_BLUE_100 = '219 234 254';
+const KLIMA_BLUE_200 = '192 219 253';
+const KLIMA_BLUE_400 = '98 165 248';
+const KLIMA_BLUE_700 = '31 79 214';
+const KLIMA_BLUE_900 = '31 59 137';
+const KLIMA_BLUE_950 = '24 37 83';
 const modes: ThemeMode[] = ['light', 'dark'];
 
 const colorsFor = (mode: ThemeMode): IThemeRGB => klimaTheme.modes[mode]?.colors ?? {};
@@ -96,15 +103,59 @@ describe('klimaTheme', () => {
     expect(light['rgb-border-light']).not.toBe(light['rgb-presentation']);
   });
 
-  it.each(modes)('uses Be Vietnam Pro and a hairline elevation in %s mode', (mode) => {
-    const resolved = resolveTheme(klimaTheme, mode);
+  it.each(modes)('paints the interactive accent roles in Klima blue in %s mode', (mode) => {
+    const colors = colorsFor(mode);
 
-    expect(resolved.appearance).toEqual({
-      ...defaultAppearance,
-      fontFamily: '"Be Vietnam Pro", system-ui, sans-serif',
-      elevationSurface: '0 1px 2px rgb(0 0 0 / 0.05)',
-    });
+    /** Primary buttons and checked controls sit on blue-600 so a label clears AA. */
+    expect(colors['rgb-surface-accent']).toBe(KLIMA_BLUE_600);
+    expect(colors['rgb-surface-accent-hover']).toBe(KLIMA_BLUE_700);
+    expect(colors['rgb-text-on-accent']).toBe('245 245 245');
+    /** The send button carries only an icon, so it keeps the brand blue-500. */
+    expect(colors['rgb-composer-submit']).toBe(KLIMA_BLUE_500);
+    /** Checked controls carry only a tick or thumb, so they keep blue-500, which
+     *  clears 3:1 on both the light canvas and the dark neutral-800 panels. */
+    expect(colors['rgb-surface-control-checked']).toBe(KLIMA_BLUE_500);
   });
+
+  it('tints hover and selected surfaces blue while keeping the dark page on neutral-900', () => {
+    const light = colorsFor('light');
+    const dark = colorsFor('dark');
+
+    expect(light['rgb-surface-hover']).toBe(KLIMA_BLUE_50);
+    expect(light['rgb-surface-active-alt']).toBe(KLIMA_BLUE_50);
+    expect(light['rgb-surface-active']).toBe(KLIMA_BLUE_100);
+    expect(light['rgb-surface-selected']).toBe(KLIMA_BLUE_100);
+    expect(light['rgb-text-accent']).toBe(KLIMA_BLUE_700);
+    expect(light['rgb-ring-focus']).toBe(KLIMA_BLUE_600);
+    expect(light['rgb-border-focus']).toBe(KLIMA_BLUE_500);
+    expect(light['rgb-surface-tab-selected']).toBe(KLIMA_BLUE_100);
+    expect(light['rgb-outline-focus']).toBe(KLIMA_BLUE_600);
+
+    expect(dark['rgb-surface-hover']).toBe(KLIMA_BLUE_950);
+    expect(dark['rgb-surface-active-alt']).toBe(KLIMA_BLUE_950);
+    expect(dark['rgb-surface-active']).toBe(KLIMA_BLUE_900);
+    expect(dark['rgb-surface-selected']).toBe(KLIMA_BLUE_900);
+    expect(dark['rgb-text-accent']).toBe(KLIMA_BLUE_200);
+    expect(dark['rgb-ring-focus']).toBe(KLIMA_BLUE_400);
+    expect(dark['rgb-border-focus']).toBe(KLIMA_BLUE_400);
+    expect(dark['rgb-surface-tab-selected']).toBe(KLIMA_BLUE_900);
+    expect(dark['rgb-outline-focus']).toBe(KLIMA_BLUE_400);
+    expect(dark['rgb-presentation']).toBe('17 24 39');
+  });
+
+  it.each(modes)(
+    'uses Be Vietnam Pro, a hairline elevation and pill buttons in %s mode',
+    (mode) => {
+      const resolved = resolveTheme(klimaTheme, mode);
+
+      expect(resolved.appearance).toEqual({
+        ...defaultAppearance,
+        fontFamily: '"Be Vietnam Pro", system-ui, sans-serif',
+        elevationSurface: '0 1px 2px rgb(0 0 0 / 0.05)',
+        buttonRadius: '9999px',
+      });
+    },
+  );
 
   it.each(modes)('resolves %s mode without falling back to LibreChat colors', (mode) => {
     const resolved = resolveTheme(klimaTheme, mode);

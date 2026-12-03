@@ -20,6 +20,13 @@ module.exports = {
         'theme-control-touch': 'max(var(--theme-control-height, 2.25rem), 2.75rem)',
       },
       borderRadius: {
+        /**
+         * The shared Button's action corner. Keyed `button` rather than
+         * `theme-button` on purpose: Tailwind emits a plugin's utilities in
+         * class-name order, so this one lands before every stock radius and a
+         * caller's explicit `rounded-*` or `shape` still wins over it.
+         */
+        button: 'var(--theme-button-radius, 0.5rem)',
         'theme-control': 'var(--theme-control-radius, 0.75rem)',
         'theme-control-round': 'var(--theme-round-control-radius, 9999px)',
         'theme-surface': 'var(--theme-surface-radius, 1rem)',

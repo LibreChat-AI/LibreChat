@@ -58,6 +58,12 @@ const brandAction = {
 
 const KLIMA_FONT_FAMILY = values.light['brand.klima.font.family.base'];
 
+/** Klima blue tints for interactive surfaces, per mode. */
+const blueTint = {
+  hover: { light: 'brand.klima.blue.50', dark: 'brand.klima.blue.950' },
+  selected: { light: 'brand.klima.blue.100', dark: 'brand.klima.blue.900' },
+} as const satisfies Record<string, Record<Mode, TokenPath>>;
+
 /** Per-mode token paths for each slot; a single path applies to both modes. */
 type SlotSource = TokenPath | Readonly<Record<Mode, TokenPath>>;
 
@@ -112,11 +118,36 @@ const slotSources: Readonly<Partial<Record<keyof IThemeRGB, SlotSource>>> = {
   'rgb-chart-widget-stroke': perMode('color.border.default', 'color.neutral.600'),
   'rgb-presentation': perMode('color.background.canvas', 'color.neutral.900'),
 
-  'rgb-surface-hover': perMode('color.neutral.100', 'color.neutral.800'),
-  'rgb-surface-hover-alt': perMode('color.neutral.200', 'color.neutral.700'),
-  'rgb-surface-composer-hover': perMode('color.neutral.100', 'color.neutral.700'),
-  'rgb-surface-active': perMode('color.neutral.100', 'color.neutral.800'),
-  'rgb-surface-active-alt': perMode('color.neutral.200', 'color.neutral.700'),
+  /**
+   * Hover and selection read as Klima blue rather than grey: the lightest tint
+   * (blue-50 / blue-950) for hover, one step deeper (blue-100 / blue-900) for
+   * pressed and selected. The dark page stays neutral-900; only the tints change.
+   */
+  'rgb-surface-hover': perMode(blueTint.hover.light, blueTint.hover.dark),
+  'rgb-surface-hover-alt': perMode(blueTint.selected.light, blueTint.selected.dark),
+  'rgb-surface-composer-hover': perMode(blueTint.hover.light, blueTint.hover.dark),
+  'rgb-surface-active': perMode(blueTint.selected.light, blueTint.selected.dark),
+  'rgb-surface-active-alt': perMode(blueTint.hover.light, blueTint.hover.dark),
+  'rgb-surface-selected': perMode(blueTint.selected.light, blueTint.selected.dark),
+  'rgb-text-accent': perMode('brand.klima.blue.700', 'brand.klima.blue.200'),
+
+  /**
+   * Text-bearing accent fills (primary button, checked controls) sit one step
+   * above the brand default, on blue-600, because the white-100 label only
+   * reaches 3.27:1 on blue-500. The send button carries an icon alone, so it
+   * keeps the brand blue-500 at the 3:1 mark floor.
+   */
+  'rgb-surface-accent': brandAction.hover,
+  'rgb-surface-accent-hover': 'brand.klima.blue.700',
+  'rgb-text-on-accent': brandAction.foreground,
+  'rgb-composer-submit': brandAction.default,
+  'rgb-ring-focus': perMode('brand.klima.blue.600', 'brand.klima.blue.400'),
+  'rgb-border-focus': perMode('brand.klima.blue.500', 'brand.klima.blue.400'),
+  'rgb-outline-focus': perMode('brand.klima.blue.600', 'brand.klima.blue.400'),
+  'rgb-surface-tab-selected': perMode(blueTint.selected.light, blueTint.selected.dark),
+  /** Checked controls carry a tick or thumb, not a label, so they keep the brand
+   *  blue-500: 3.57:1 on the light canvas and 4.11:1 on the dark neutral-800 panels. */
+  'rgb-surface-control-checked': brandAction.default,
 
   'rgb-surface-submit': brandAction.default,
   'rgb-surface-submit-hover': brandAction.hover,
@@ -183,11 +214,15 @@ function buildKlimaColors(mode: Mode): IThemeRGB {
   return colors;
 }
 
-/** Klima favours visible borders over elevation, so surfaces carry only a hairline shadow. */
+/**
+ * Klima favours visible borders over elevation, so surfaces carry only a hairline
+ * shadow, and its buttons are pills (Figma DS button set, node 1:1508).
+ */
 const klimaAppearance = Object.freeze({
   ...defaultAppearance,
   fontFamily: KLIMA_FONT_FAMILY,
   elevationSurface: '0 1px 2px rgb(0 0 0 / 0.05)',
+  buttonRadius: '9999px',
 });
 
 /** Klima Design System theme, built from `@klima-ds/tokens` with the `klima` brand applied. */

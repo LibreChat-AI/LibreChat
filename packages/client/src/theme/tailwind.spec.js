@@ -30,6 +30,13 @@ describe('LibreChat Tailwind preset', () => {
     expect(resolved.theme.spacing['theme-control-touch']).toBe(
       `max(var(--theme-control-height, ${defaultAppearance.controlHeight}), 2.75rem)`,
     );
+    /** Keyed `button`, not `theme-button`: Tailwind emits a plugin's utilities in
+     *  class-name order, and this one has to come before every stock radius so a
+     *  caller's explicit `rounded-*` still wins over the shared button corner. */
+    expect(resolved.theme.borderRadius.button).toBe(
+      `var(--theme-button-radius, ${defaultAppearance.buttonRadius})`,
+    );
+    expect(defaultAppearance.buttonRadius).toBe('0.5rem');
     expect(resolved.theme.borderRadius['theme-control']).toBe(
       `var(--theme-control-radius, ${defaultAppearance.controlRadius})`,
     );
