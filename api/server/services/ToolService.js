@@ -859,6 +859,7 @@ async function loadToolDefinitionsWrapper({
   attachedEnvironmentOptOut,
   accessibleMcpServerNames,
   signal,
+  prefetchRepositoryInstructions = createRepositoryInstructionSource,
   upstreamTokenProvider: suppliedUpstreamTokenProvider,
   upstreamTokenProviderResolver,
 }) {
@@ -920,6 +921,17 @@ async function loadToolDefinitionsWrapper({
     persistedSelections: req.resolvedConversation?.codeWorkspaces,
     environments: req.config?.endpoints?.agents?.statefulCodeSessions?.environments,
     getAppConfig,
+  });
+  const repositoryInstructionSource = prefetchRepositoryInstructions({
+    loader: repositoryInstructionLoader,
+    enabled: codeExecutionEnabled,
+    context: resolvedCodeExecutionContext,
+    mode: agent.repositoryInstructions,
+    config: req.config?.endpoints?.agents?.repositoryInstructions,
+    signal,
+    principalId: JSON.stringify([getTenantId(), req.user.id]),
+    codeApiMaxRetryWaitMs: req.config?.endpoints?.agents?.codeApiMaxRetryWaitMs,
+    getAuthHeaders: (workerId) => getCodeApiAuthHeaders(req, workerId),
   });
   const hasMCPTools = agent.tools?.some((tool) => tool?.includes(Constants.mcp_delimiter));
   const mcpPermissionContext = createMCPPermissionContext(req);
@@ -1613,14 +1625,7 @@ async function loadToolDefinitionsWrapper({
     codeContextEntries,
     oauthActionToolNames,
     codeExecutionContext: resolvedCodeExecutionContext,
-    repositoryInstructionSource: createRepositoryInstructionSource({
-      load: repositoryInstructionLoader,
-      enabled: codeExecutionEnabled,
-      context: resolvedCodeExecutionContext,
-      principalId: JSON.stringify([getTenantId(), req.user.id]),
-      codeApiMaxRetryWaitMs: req.config?.endpoints?.agents?.codeApiMaxRetryWaitMs,
-      getAuthHeaders: (workerId) => getCodeApiAuthHeaders(req, workerId),
-    }),
+    repositoryInstructionSource,
   };
 }
 
@@ -1659,6 +1664,7 @@ async function loadAgentTools({
   codeExecutionContext: providedCodeExecutionContext,
   attachedEnvironmentOptOut,
   accessibleMcpServerNames,
+  prefetchRepositoryInstructions = createRepositoryInstructionSource,
   upstreamTokenProvider,
   upstreamTokenProviderResolver,
 }) {
@@ -1678,6 +1684,7 @@ async function loadAgentTools({
         attachedEnvironmentOptOut,
         accessibleMcpServerNames,
         signal,
+        prefetchRepositoryInstructions,
         upstreamTokenProvider,
         upstreamTokenProviderResolver,
       });
@@ -1818,10 +1825,13 @@ async function loadAgentTools({
     getAppConfig,
   });
 
-  const repositoryInstructionSource = createRepositoryInstructionSource({
-    load: repositoryInstructionLoader,
+  const repositoryInstructionSource = prefetchRepositoryInstructions({
+    loader: repositoryInstructionLoader,
     enabled: codeExecutionEnabled,
     context: codeExecutionContext,
+    mode: agent.repositoryInstructions,
+    config: req.config?.endpoints?.agents?.repositoryInstructions,
+    signal,
     principalId: JSON.stringify([getTenantId(), req.user.id]),
     codeApiMaxRetryWaitMs: req.config?.endpoints?.agents?.codeApiMaxRetryWaitMs,
     getAuthHeaders: (workerId) => getCodeApiAuthHeaders(req, workerId),

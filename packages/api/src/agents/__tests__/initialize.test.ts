@@ -36,7 +36,10 @@ jest.mock('@librechat/agents', () => ({
 import { Providers } from '@librechat/agents';
 import { createHash } from 'node:crypto';
 import { logger } from '@librechat/data-schemas';
-import { createRepositoryInstructionLoader } from '../../code/instructions';
+import {
+  createRepositoryInstructionLoader,
+  createRepositoryInstructionSource,
+} from '../../code/instructions';
 import {
   Tools,
   Constants,
@@ -340,14 +343,19 @@ describe('initializeAgent — execution context', () => {
       );
       loadTools.mockResolvedValue({
         toolDefinitions: [],
-        repositoryInstructionSource: {
-          load: createRepositoryInstructionLoader(),
+        repositoryInstructionSource: createRepositoryInstructionSource({
+          // Built without the mode, like a tool loader that drops it: initialization enforces it.
+          loader: createRepositoryInstructionLoader(),
           enabled: true,
           principalId: `test-${mode}`,
           context: {
             environmentType: 'attached',
             baseUrl: 'https://code.example/v1',
+            codeSessionKey: 'session',
+            executionProfile: 'stateful',
+            statefulSessions: true,
             codeWorkspace: {
+              environmentId: 'machine',
               workspaceId: 'primary',
               operations: ['read_file'],
               instructions: [
@@ -360,8 +368,8 @@ describe('initializeAgent — execution context', () => {
               ],
             },
           },
-          authHeaders,
-        },
+          getAuthHeaders: authHeaders,
+        }),
       });
       const result = await initializeAgent(
         {
@@ -375,10 +383,11 @@ describe('initializeAgent — execution context', () => {
         },
         db,
       );
+      expect(loadTools).toHaveBeenCalledWith(
+        expect.objectContaining({ repositoryInstructions: mode }),
+      );
       if (mode === 'off') {
         expect(result.instructions).toBe('Agent conventions');
-        expect(authHeaders).not.toHaveBeenCalled();
-        expect(fetchSpy).not.toHaveBeenCalled();
       } else {
         expect(result.instructions).toContain('Repository conventions');
         expect(result.instructions).toMatch(/^Agent conventions\n\nRepository-provided/);
@@ -3881,6 +3890,11 @@ describe('initializeAgent — skill `allowed-tools` union (Phase 6)', () => {
     expect(loadTools).toHaveBeenCalledTimes(2);
     expect(loadTools.mock.calls[0][0].tools).toEqual(['web_search', 'mcp__broken__tool']);
     expect(loadTools.mock.calls[1][0].tools).toEqual(['web_search']);
+
+    expect(loadTools.mock.calls[0][0].prefetchRepositoryInstructions).toEqual(expect.any(Function));
+    expect(loadTools.mock.calls[1][0].prefetchRepositoryInstructions).toBe(
+      loadTools.mock.calls[0][0].prefetchRepositoryInstructions,
+    );
 
     /* Agent's own tool survives; the broken extra is silently dropped. */
     const definedNames = result.toolDefinitions?.map((d) => d.name) ?? [];

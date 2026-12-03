@@ -31,6 +31,7 @@ import type {
   Agent,
   TUser,
   TurnFileConsumers,
+  RepositoryInstructionMode,
 } from 'librechat-data-provider';
 import type { GenericTool, LCToolRegistry, ToolMap, LCTool } from '@librechat/agents';
 import type { AppConfig, IMongoFile, FileOwnerScope } from '@librechat/data-schemas';
@@ -61,11 +62,14 @@ import type {
   EndpointTokenConfig,
   InitializeResultBase,
 } from '~/types';
+import type {
+  RepositoryInstructionPrefetch,
+  RepositoryInstructionSource,
+} from '../code/instructions';
 import type { ResolveLinkedInstructions, LinkedInstructionsFacts } from './instructions/linked';
 import type { LCAvailableTools, RequestScopedMCPConnectionStore } from '../mcp/types';
 import type { ContentTraversalLimitError } from '../protection/adapters/nested';
 import type { SkillContentInput } from '../protection/adapters/submissions';
-import type { RepositoryInstructionSource } from '../code/instructions';
 import type { ResolvedChatProjectContext } from '../projects/context';
 import type { TextContentFragment } from '../protection/types';
 import type { CheckAccessParams } from '../middleware/access';
@@ -134,6 +138,7 @@ import { selectCodeFileGenerations, planCodeSnapshotMounts } from '~/files/code/
 import { createConfiguredContentInspector, inspectContent } from '../protection/runtime';
 import { assertAgentAttachmentLimits, isModelBoundAttachmentFile } from './attachments';
 import { assertModelBoundContent } from '../middleware/modelBoundContent';
+import { createRepositoryInstructionPrefetch } from '~/code/instructions';
 import { resolveAttachedWorkspaceReadFileLines } from '~/code/workspace';
 import { getPromptTime, isStableContextEnabled } from './promptCache';
 import { isValidInstructionsPromptLink } from './instructions/linked';
@@ -1010,6 +1015,9 @@ export interface InitializeAgentParams {
     model: string | null;
     tool_options: AgentToolOptions | undefined;
     tool_resources: AgentToolResources | undefined;
+    /** The agent's saved preference; `off` lets the loader skip reading the instructions. */
+    repositoryInstructions?: RepositoryInstructionMode;
+    prefetchRepositoryInstructions?: RepositoryInstructionPrefetch;
     requestBody?: RequestBody;
     /** Trusted endpoint/profile resolved for this agent before any code-file priming. */
     codeExecutionContext: CodeExecutionContext;
@@ -2385,6 +2393,7 @@ export async function initializeAgent(
    * the retry-without-extras also fails, propagate / fall through with
    * the empty fallback — the agent's own tools are the problem.
    */
+  const prefetchRepositoryInstructions = createRepositoryInstructionPrefetch();
   const callLoadTools = async (tools: string[]) =>
     loadTools?.({
       provider,
@@ -2394,6 +2403,8 @@ export async function initializeAgent(
       model: agent.model,
       tool_options: agent.tool_options,
       tool_resources: runtimeToolResources,
+      repositoryInstructions: agent.repositoryInstructions,
+      prefetchRepositoryInstructions,
       requestBody,
       codeExecutionContext,
       attachedEnvironmentOptOut,
@@ -2840,10 +2851,8 @@ export async function initializeAgent(
 
   const repositoryInstructionBlock = repositoryInstructionSource
     ? await repositoryInstructionSource.load({
-        ...repositoryInstructionSource,
         mode: agent.repositoryInstructions,
         signal: params.signal,
-        timeoutMs: appConfig?.endpoints?.agents?.repositoryInstructions?.timeoutMs,
         assertContent: (content) =>
           assertModelBoundContent({
             filters: appConfig?.filters,
