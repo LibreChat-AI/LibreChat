@@ -1870,6 +1870,7 @@ const BINARY_EXTENSIONS_NEVER_READABLE = new Set([
   '.xls',
   '.xlsx',
   '.xlsm',
+  '.xlsb',
   '.ppt',
   '.pptx',
   '.potx',

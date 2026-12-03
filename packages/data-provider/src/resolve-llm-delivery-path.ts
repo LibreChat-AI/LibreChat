@@ -109,6 +109,9 @@ const TEXT_RECOVERABLE_MIME_TYPES: RegExp[] = [
    * fall through to the permissive text matcher and be decoded as ZIP bytes. */
   /^application\/vnd\.openxmlformats-officedocument\.wordprocessingml\.document$/,
   /^application\/vnd\.oasis\.opendocument\.(text|spreadsheet)$/,
+  /* All Excel-like MIME types, including XLSM and XLSB, kept in sync with file-config.ts by
+   * importing the shared pattern instead of hand-duplicating the alternation (the
+   * DOCX regex above is split out since excelMimeTypes already covers XLSX). */
   excelMimeTypes,
   /^message\/rfc822$/,
 ];

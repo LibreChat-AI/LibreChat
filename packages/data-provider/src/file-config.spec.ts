@@ -313,6 +313,15 @@ describe('inferMimeType', () => {
   ])('passes through already-accepted browser MIME type for %s (%s)', (fileName, browserType) => {
     expect(inferMimeType(fileName, browserType)).toBe(browserType);
   });
+
+  it('normalizes the mixed-case IANA/Windows XLSB MIME type to canonical lowercase', () => {
+    const normalized = inferMimeType(
+      'workbook.xlsb',
+      'application/vnd.ms-excel.sheet.binary.macroEnabled.12',
+    );
+    expect(normalized).toBe('application/vnd.ms-excel.sheet.binary.macroenabled.12');
+    expect(baseFileConfig.checkType(normalized)).toBe(true);
+  });
 });
 
 describe('applicationMimeTypes', () => {
@@ -411,6 +420,8 @@ describe('documentParserMimeTypes', () => {
     'application/pdf',
     'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
     'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    'application/vnd.ms-excel.sheet.binary.macroenabled.12',
+    'application/vnd.ms-excel.sheet.binary.macroEnabled.12',
     'application/vnd.ms-excel',
     'application/msexcel',
     'application/x-msexcel',
@@ -1769,6 +1780,20 @@ describe('getConfiguredMimeAccept', () => {
     expect(accept).toEqual(new Set(['.potx', templateMime]));
   });
 
+  it('translates an XLSB allowlist to the xlsb extension and MIME', () => {
+    const xlsbMime = 'application/vnd.ms-excel.sheet.binary.macroenabled.12';
+    const accept = toSet(
+      getConfiguredMimeAccept(
+        convertStringsToRegex([
+          '^application/vnd\\.ms-excel\\.sheet\\.binary\\.macroenabled\\.12$',
+        ]),
+        IMAGE_DOC,
+      ),
+    );
+
+    expect(accept).toEqual(new Set(['.xlsb', xlsbMime]));
+  });
+
   it('emits image/* for an image-only allowlist', () => {
     const accept = toSet(getConfiguredMimeAccept([/^image\/(jpeg|png)$/], IMAGE_DOC));
     expect(accept.has('image/*')).toBe(true);
@@ -2339,6 +2364,8 @@ describe('getDocumentFileExtension', () => {
     ['application/vnd.ms-excel.sheet.macroEnabled.12', '.xlsm'],
     ['application/vnd.ms-excel.sheet.macroenabled.12', '.xlsm'],
     [' application/vnd.ms-excel.sheet.macroEnabled.12; charset=binary', '.xlsm'],
+    ['application/vnd.ms-excel.sheet.binary.macroenabled.12', '.xlsb'],
+    ['application/vnd.ms-excel.sheet.binary.macroEnabled.12', '.xlsb'],
     ['application/vnd.oasis.opendocument.spreadsheet', '.ods'],
     ['application/vnd.openxmlformats-officedocument.presentationml.presentation', '.pptx'],
     ['application/vnd.openxmlformats-officedocument.presentationml.template', '.potx'],

@@ -203,15 +203,25 @@ describe('resolveDefaultLLMDeliveryPath', () => {
       'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
       'application/vnd.ms-excel',
       'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-      /* XLSB — regression test for the fix that replaced a hand-duplicated Excel MIME
-       * alternation (missing XLSB) with the shared `excelMimeTypes` pattern. Before that
-       * fix, this type silently fell through to 'none': the upload succeeded with no
-       * error, but the model never received any content. */
+      /* XLSB regression test: uses the shared excelMimeTypes pattern rather than
+       * a hand-duplicated Excel alternation so XLSB resolves to 'text' instead of 'none'. */
       'application/vnd.ms-excel.sheet.binary.macroenabled.12',
+      'application/vnd.ms-excel.sheet.binary.macroEnabled.12',
       'message/rfc822',
     ]) {
       expect(resolveDefaultLLMDeliveryPath(mimeType, undefined, undefined, 'openAI')).toBe('text');
     }
+  });
+
+  it.each(['openAI', 'anthropic', 'google', 'bedrock'])('routes XLSB to text on %s', (endpoint) => {
+    expect(
+      resolveDefaultLLMDeliveryPath(
+        'application/vnd.ms-excel.sheet.binary.macroenabled.12',
+        undefined,
+        undefined,
+        endpoint,
+      ),
+    ).toBe('text');
   });
 
   it('still honors an explicit override for an unparsable type', () => {

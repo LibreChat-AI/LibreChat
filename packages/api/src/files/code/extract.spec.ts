@@ -204,6 +204,7 @@ describe('extractCodeArtifactText', () => {
         ['report.docx', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'],
         ['data.xlsx', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'],
         ['legacy.xls', 'application/vnd.ms-excel'],
+        ['workbook.xlsb', 'application/vnd.ms-excel.sheet.binary.macroenabled.12'],
         ['sheet.ods', 'application/vnd.oasis.opendocument.spreadsheet'],
       ];
       for (const [name, mime] of cases) {
@@ -585,6 +586,24 @@ describe('extractCodeArtifactInspectionText', () => {
     });
   });
 
+  it('remaps .xlsb to canonical XLSB MIME for document inspection when sniffed as zip', async () => {
+    jest.mocked(parseDocument).mockClear();
+    const result = await extractCodeArtifactInspectionText(
+      Buffer.from('PK'),
+      'workbook.xlsb',
+      'application/zip',
+      'document',
+    );
+
+    expect(result).toEqual({
+      text: docxText,
+      complete: true,
+    });
+    expect(jest.mocked(parseDocument).mock.calls[0]?.[0]?.file?.mimetype).toBe(
+      'application/vnd.ms-excel.sheet.binary.macroenabled.12',
+    );
+  });
+
   it('marks parsed document text incomplete when the derived output exceeds the inspection limit', async () => {
     const suffix = 'BLOCK-DOCUMENT-SUFFIX';
     const text = `${'a'.repeat(MAX_TEXT_EXTRACT_BYTES + 1)}${suffix}`;
@@ -655,6 +674,7 @@ describe('getExtractedTextFormat', () => {
     ['workbook.xlsx', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'],
     ['macros.xlsm', 'application/vnd.ms-excel.sheet.macroEnabled.12'],
     ['legacy.xls', 'application/vnd.ms-excel'],
+    ['workbook.xlsb', 'application/vnd.ms-excel.sheet.binary.macroenabled.12'],
     ['sheet.ods', 'application/vnd.oasis.opendocument.spreadsheet'],
     ['slides.pptx', 'application/vnd.openxmlformats-officedocument.presentationml.presentation'],
   ])('returns "html" for office path %s (%s)', (name, mime) => {
@@ -675,6 +695,16 @@ describe('getExtractedTextFormat', () => {
      * XLS upload with a legacy MIME ever lands on the HTML bucket
      * without `textFormat: 'html'`. */
     expect(getExtractedTextFormat(name, mime, text)).toBe('html');
+  });
+
+  it('returns "html" for an extensionless XLSB MIME', () => {
+    expect(
+      getExtractedTextFormat(
+        'noext',
+        'application/vnd.ms-excel.sheet.binary.macroenabled.12',
+        '<table></table>',
+      ),
+    ).toBe('html');
   });
 
   it('returns "text" for plain UTF-8 outputs (notes, source code, JSON)', () => {

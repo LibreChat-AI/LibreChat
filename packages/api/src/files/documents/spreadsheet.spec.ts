@@ -116,6 +116,8 @@ describe('spreadsheet parser regressions', () => {
   it.each([
     ['xlsx', false, '1900-01-01'],
     ['xlsx', true, '1904-01-02'],
+    ['xlsb', false, '1900-01-01'],
+    ['xlsb', true, '1904-01-02'],
     ['xls', false, '1900-01-01'],
     ['xls', true, '1904-01-02'],
   ] as const)('preserves %s dates with date1904=%s', async (bookType, date1904, expected) => {

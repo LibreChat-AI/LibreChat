@@ -824,6 +824,7 @@ describe('Office HTML producers', () => {
       ['noext', 'application/vnd.ms-excel.sheet.macroEnabled.12', 'spreadsheet'],
       ['noext', 'application/vnd.ms-excel.sheet.macroenabled.12', 'spreadsheet'],
       ['noext', 'application/vnd.ms-excel', 'spreadsheet'],
+      ['noext', 'application/vnd.ms-excel.sheet.binary.macroenabled.12', 'spreadsheet'],
       ['noext', 'application/vnd.oasis.opendocument.spreadsheet', 'spreadsheet'],
       ['deck.pptx', '', 'presentation'],
       ['template.potx', '', 'presentation'],

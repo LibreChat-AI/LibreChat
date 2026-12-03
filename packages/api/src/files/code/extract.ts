@@ -170,6 +170,8 @@ const documentMimeFromExtension = (name: string): string | null => {
       return 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
     case '.xlsm':
       return 'application/vnd.ms-excel.sheet.macroEnabled.12';
+    case '.xlsb':
+      return 'application/vnd.ms-excel.sheet.binary.macroenabled.12';
     case '.xls':
       return 'application/vnd.ms-excel';
     case '.ods':
