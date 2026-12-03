@@ -1,5 +1,6 @@
 import { Tools, isUsableSummaryPart } from 'librechat-data-provider';
 import type { ReusedUserMessage } from '~/messages/history';
+import type { ContextEntry } from './turnContext/registry';
 import type { PromptCacheConfig } from './promptCache';
 import { getPromptTime, isStableContextEnabled } from './promptCache';
 
@@ -28,14 +29,21 @@ function getRetainedFromMessageId(part: unknown): string | undefined {
   return typeof id === 'string' && id.trim() !== '' ? id.trim() : undefined;
 }
 
+/** Where the latest usable summary splits a branch. */
+export interface SummarySegment {
+  /** Index of the message carrying the summary; -1 when there is none. */
+  carrier: number;
+  /** First message the model still sees. */
+  visibleFrom: number;
+}
+
 /**
- * Index of the first message the model still sees once the latest usable
- * summary replaces the history it covers; 0 when there is no summary. Mirrors
- * the agents SDK formatter: a summary that names `coverage.retainedFromMessageId`
- * (an earlier or the same message) keeps history from that message, any other
- * summary keeps history from the message that carries it.
+ * Locates the latest usable summary of a branch. Mirrors the agents SDK
+ * formatter: a summary that names `coverage.retainedFromMessageId` (an earlier
+ * or the same message) keeps history from that message, any other summary
+ * keeps history from the message that carries it.
  */
-export function findSummaryBoundaryIndex(messages: readonly ContextUpdateMessage[]): number {
+export function findSummarySegment(messages: readonly ContextUpdateMessage[]): SummarySegment {
   for (let i = messages.length - 1; i >= 0; i--) {
     const { content } = messages[i];
     if (!Array.isArray(content)) {
@@ -49,13 +57,21 @@ export function findSummaryBoundaryIndex(messages: readonly ContextUpdateMessage
       const retained = getRetainedFromMessageId(part);
       if (retained != null) {
         for (let k = i; k >= 0; k--) {
-          if (messages[k].messageId === retained) return k;
+          if (messages[k].messageId === retained) return { carrier: i, visibleFrom: k };
         }
       }
-      return i;
+      return { carrier: i, visibleFrom: i };
     }
   }
-  return 0;
+  return { carrier: -1, visibleFrom: 0 };
+}
+
+/**
+ * Index of the first message the model still sees once the latest usable
+ * summary replaces the history it covers; 0 when there is no summary.
+ */
+export function findSummaryBoundaryIndex(messages: readonly ContextUpdateMessage[]): number {
+  return findSummarySegment(messages).visibleFrom;
 }
 
 /** `dynamicToolContextMap` key of agent instructions resolved from temporal special variables. */
@@ -157,9 +173,16 @@ export function selectReusedUserMessage(
   return { id };
 }
 
+/** The context changes a turn's user message announced, set on the request by the turn context. */
+export interface TurnContextUpdates {
+  messageId: string;
+  entries: ContextEntry[];
+}
+
 type TurnTimestampRequest = {
   turnStartedAt?: number;
   config?: PromptCacheConfig & PromptTimestampConfig;
+  turnContextUpdates?: TurnContextUpdates;
 };
 
 /**
@@ -184,13 +207,23 @@ function getTurnUserMessageCreatedAt(req?: TurnTimestampRequest | null): Date | 
 export function getTurnSaveMetadata(
   req: TurnTimestampRequest | null | undefined,
   context: string,
-  message?: { isCreatedByUser?: boolean },
-): { context: string; createdAtOnInsert?: Date } {
-  const createdAtOnInsert =
-    message == null || message.isCreatedByUser === true
-      ? getTurnUserMessageCreatedAt(req)
+  message?: { isCreatedByUser?: boolean; messageId?: string | null },
+): { context: string; createdAtOnInsert?: Date; contextUpdates?: ContextEntry[] } {
+  if (message != null && message.isCreatedByUser !== true) {
+    return { context };
+  }
+  const createdAtOnInsert = getTurnUserMessageCreatedAt(req);
+  const updates = req?.turnContextUpdates;
+  /** Only the user message the turn context announced the changes on stores them. */
+  const contextUpdates =
+    updates != null && (message?.messageId == null || message.messageId === updates.messageId)
+      ? updates.entries
       : undefined;
-  return createdAtOnInsert == null ? { context } : { context, createdAtOnInsert };
+  return {
+    context,
+    ...(createdAtOnInsert != null && { createdAtOnInsert }),
+    ...(contextUpdates != null && { contextUpdates }),
+  };
 }
 
 /** Epoch milliseconds of a stored or request time, or `undefined` when it is missing or invalid. */
@@ -276,10 +309,22 @@ export function formatRunDateContext(clock?: PromptClock): string | undefined {
   }
 }
 
+/** The turn context's part of the history pass (see `turnContext`). */
+export interface HistoryLedger {
+  segment: SummarySegment;
+  /** Lines of a visible user message's update; called once per message, in order. */
+  lines: (message: ContextUpdateMessage, i: number) => string[] | undefined;
+  /** The message whose update is rendered after the history pass, once retrieval is done. */
+  deferredIndex?: number;
+  /** Context retrieved for the deferred message (RAG), set before its update is rendered. */
+  setRetrievedContext?: (rag: string | undefined) => void;
+}
+
 export interface HistoryContextInput {
   req: PromptClock & { config?: PromptCacheConfig & PromptTimestampConfig };
   messages: readonly ContextUpdateMessage[];
   agents: Iterable<{ dynamicToolContextMap?: Record<string, unknown> } | null | undefined>;
+  ledger?: HistoryLedger;
 }
 
 /**
@@ -294,6 +339,8 @@ export interface HistoryContextInput {
  *   comparison restarts from the conversation start.
  * - With `promptMessageTimestamps`: every visible user message states when it was sent.
  *
+ * - With a turn context (`ledger`): its lines follow, in one block per message.
+ *
  * Notes are rendered in the request's timezone, so a user who switches timezones
  * mid-conversation re-renders earlier notes once (one prefix-cache miss).
  */
@@ -301,39 +348,43 @@ export function createHistoryContextNote({
   req,
   messages,
   agents,
+  ledger,
 }: HistoryContextInput):
   | ((message: ContextUpdateMessage, i: number) => string | undefined)
   | undefined {
   const trackDateChanges = isStableContextEnabled(req.config) && hasConversationDateContext(agents);
   const includeTimestamps = isPromptMessageTimestampsEnabled(req.config);
-  if (!trackDateChanges && !includeTimestamps) {
+  if (!trackDateChanges && !includeTimestamps && ledger == null) {
     return;
   }
 
-  const localTime = createLocalTime(req.body?.timezone);
+  const localTime =
+    trackDateChanges || includeTimestamps ? createLocalTime(req.body?.timezone) : undefined;
   const anchor = trackDateChanges ? toTime(getPromptTime(req.config, req)) : undefined;
-  let lastSeenDay = anchor != null ? localTime(anchor).day : undefined;
+  let lastSeenDay = anchor != null ? localTime?.(anchor).day : undefined;
   const lastIndex = messages.length - 1;
-  const boundary = findSummaryBoundaryIndex(messages);
+  const boundary = ledger?.segment.visibleFrom ?? findSummaryBoundaryIndex(messages);
   return (message, i) => {
     if (i < boundary || message.isCreatedByUser !== true) {
       return;
     }
     const sentAt = toTime(message.createdAt ?? (i === lastIndex ? req.turnStartedAt : undefined));
-    if (sentAt == null) {
-      return;
-    }
-
-    const local = localTime(sentAt);
     const lines: string[] = [];
-    if (trackDateChanges) {
-      if (lastSeenDay != null && local.day !== lastSeenDay) {
-        lines.push(`Current date changed to: ${local.date}`);
+    if (sentAt != null && localTime != null) {
+      const local = localTime(sentAt);
+      if (trackDateChanges) {
+        if (lastSeenDay != null && local.day !== lastSeenDay) {
+          lines.push(`Current date changed to: ${local.date}`);
+        }
+        lastSeenDay = local.day;
       }
-      lastSeenDay = local.day;
+      if (includeTimestamps) {
+        lines.push(`Message sent: ${local.datetime}`);
+      }
     }
-    if (includeTimestamps) {
-      lines.push(`Message sent: ${local.datetime}`);
+    const ledgerLines = ledger?.lines(message, i);
+    if (ledgerLines != null) {
+      lines.push(...ledgerLines);
     }
     return lines.length > 0 ? formatContextUpdate(lines) : undefined;
   };

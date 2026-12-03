@@ -68,6 +68,7 @@ const {
   resolveFailedTurnContent,
   savePrivateTextMessage,
   getTurnSaveMetadata,
+  withContextAnchorSelect,
   savePrivateTextErrorTurn,
   getUserFacingGenerationError,
   stampPreliminaryPrivateTextMessage,
@@ -169,11 +170,20 @@ function getInitializationFailure(error) {
   };
 }
 
-function resolveConversationCreatedAt({ userId, conversationId, isNewConvo, conversation }) {
+function resolveConversationCreatedAt({
+  userId,
+  conversationId,
+  isNewConvo,
+  conversation,
+  config,
+}) {
   return resolveConversationAnchor({
     isNewConversation: isNewConvo,
+    /** The document becomes `req.resolvedConversation`, which carries the turn context anchor. */
     loadConversation: () =>
-      conversation !== undefined ? Promise.resolve(conversation) : getConvo(userId, conversationId),
+      conversation !== undefined
+        ? Promise.resolve(conversation)
+        : getConvo(userId, conversationId, withContextAnchorSelect(config)),
     onLoadError: (error) => {
       logger.warn('[AgentController] Failed to resolve conversation timestamp anchor', {
         conversationId,
@@ -965,6 +975,7 @@ const ResumableAgentController = async (req, res, next, initializeClient, genera
     conversation: Object.prototype.hasOwnProperty.call(req, 'resolvedConversation')
       ? req.resolvedConversation
       : undefined,
+    config: req.config,
   });
   // Resolve the authoritative project context while idempotency and admission
   // gates proceed below. The promise is awaited before createJob, so rejected

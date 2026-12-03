@@ -2036,6 +2036,7 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle)
           authoredSkills: job.metadata?.authoredSkills,
           // The branch's earlier skills (captured at pause), re-primed with the paused turn's.
           invokedSkills: job.metadata?.invokedSkills,
+          turnContextAnchor: job.metadata?.turnContextAnchor,
           activityPhaseSnapshot: job.metadata?.activityPhaseSnapshot,
           compactionSemanticIndex: job.metadata?.compactionSemanticIndex,
         });

@@ -357,6 +357,49 @@ describe('loadHistoryRows', () => {
     expect(reused.createdAt).toBe(createdAt);
   });
 
+  it('restores the turn context of the regenerated user message, read only with stableContext', async () => {
+    const contextUpdates = [{ key: 'artifacts', value: 'default' }];
+    const row = { ...stored('u1', NO_PARENT, true), contextUpdates };
+    /** `contextUpdates` is not selected by default. */
+    const read = (_filter: unknown, select: string) =>
+      Promise.resolve([select.includes('contextUpdates') ? row : stored('u1', NO_PARENT, true)]);
+    const config = { endpoints: { agents: { promptCache: { stableContext: true } } } };
+    for (const [request, select, restored] of [
+      [{ config }, 'messageId isCreatedByUser createdAt contextUpdates', contextUpdates],
+      [{}, 'messageId isCreatedByUser createdAt', undefined],
+    ] as const) {
+      const getMessages = jest.fn(read);
+      const reused: ReusedUserMessage = { id: 'u1' };
+      await loadHistoryRows({
+        getMessages,
+        user: USER,
+        conversationId: CONVERSATION,
+        parentMessageId: NO_PARENT,
+        request,
+        reusedUserMessage: reused,
+      });
+      expect(getMessages).toHaveBeenCalledWith(expect.anything(), select);
+      expect(reused.contextUpdates).toEqual(restored);
+    }
+
+    const reused: ReusedUserMessage = { id: 'u1' };
+    const getMessages = jest.fn(read);
+    const rows = await loadHistoryRows({
+      getMessages,
+      user: USER,
+      conversationId: CONVERSATION,
+      parentMessageId: 'u1',
+      request: { config },
+      reusedUserMessage: reused,
+    });
+    indexHistoryRows(rows, reused);
+    expect(getMessages).toHaveBeenCalledWith(
+      expect.anything(),
+      `${SELECT} +contextUpdates +contextAnchor`,
+    );
+    expect(reused.contextUpdates).toBe(contextUpdates);
+  });
+
   it('returns the rows the reader returned, and an empty list for none', async () => {
     const result = [stored('u1', NO_PARENT, true)];
 
