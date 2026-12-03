@@ -86,8 +86,10 @@ import { OAuthLifecycleRelay } from './oauth/pending';
 import { getMCPAgentConnectionKey } from './utils';
 import { isOwnedAbortError } from '~/utils/errors';
 import { markMCPToolResultError } from './status';
+import { withMCPAgentContext } from './request';
 import { withMCPRequestSignal } from './signal';
 import { MCPConnection } from './connection';
+import { isEnabled } from '~/utils/common';
 import { mcpConfig } from './mcpConfig';
 
 function createOboToolCallErrorMessage(
@@ -990,6 +992,123 @@ export class MCPManager extends UserConnectionManager {
   }
 
   /**
+   * Resolves live `initialize` instructions for a user- or request-scoped server
+   * whose `serverInstructions` flag is enabled without populating the shared registry.
+   * Request-scoped and scheduled-bearer configs read only from `requestScopedConnections`
+   * under the active agent key and never fall back to durable user connections.
+   */
+  private async resolveLiveConnectionInstructions(
+    serverName: string,
+    config: t.ParsedServerConfig,
+    userId: string,
+    options?: t.MCPInstructionsOptions,
+  ): Promise<string | undefined> {
+    if (config.inspectionFailed) {
+      return undefined;
+    }
+
+    const requestScopedConnections =
+      options?.requestScopedConnections &&
+      !options.requestScopedConnections.cleanupStarted &&
+      !options.requestScopedConnections.quiesceStarted
+        ? options.requestScopedConnections
+        : undefined;
+    const isRequestScoped =
+      requiresScheduledMCPBearerConnection(options?.requestScopedConnections, config) ||
+      requiresEphemeralUserConnection(config);
+    const profiles: readonly MCPClientCapabilityProfile[] = options?.capabilityProfile
+      ? [options.capabilityProfile]
+      : [STANDARD_MCP_CAPABILITY_PROFILE, MCP_APPS_CAPABILITY_PROFILE];
+    const agentBody = withMCPAgentContext(undefined, options?.agentId);
+    const userConnections = isRequestScoped ? undefined : this.userConnections.get(userId);
+    let effectiveConfigGeneration: string | null | undefined;
+    let publicationGenerationCheck:
+      | { status: 'ok'; generation: string | undefined }
+      | { status: 'failed' }
+      | undefined;
+
+    for (const profile of profiles) {
+      const candidates: Array<{ connection: MCPConnection; durable: boolean }> = [];
+      if (requestScopedConnections) {
+        const requestKey = getMCPAgentConnectionKey(
+          getMCPUserConnectionPoolKey(userId, serverName, profile),
+          config,
+          agentBody,
+        );
+        const requestConnection = requestScopedConnections.connections.get(requestKey) as
+          | MCPConnection
+          | undefined;
+        if (requestConnection) {
+          candidates.push({ connection: requestConnection, durable: false });
+        }
+      }
+      if (userConnections) {
+        const durableConnection = userConnections.get(getMCPConnectionPoolKey(serverName, profile));
+        if (durableConnection) {
+          candidates.push({ connection: durableConnection, durable: true });
+        }
+      }
+
+      for (const { connection, durable } of candidates) {
+        if (config.updatedAt && connection.isStale?.(config.updatedAt)) {
+          continue;
+        }
+        const state = connection.getConnectionState?.();
+        if (state != null && state !== 'connected') {
+          continue;
+        }
+        if (durable && this.hasLostToolPublicationLease(connection)) {
+          continue;
+        }
+        const connectionConfigGeneration = this.getToolConfigGeneration(connection);
+        if (connectionConfigGeneration != null) {
+          if (effectiveConfigGeneration === undefined) {
+            try {
+              effectiveConfigGeneration = getMCPAppToolsPublicationGeneration(config);
+            } catch {
+              effectiveConfigGeneration = null;
+            }
+          }
+          if (
+            effectiveConfigGeneration == null ||
+            connectionConfigGeneration !== effectiveConfigGeneration
+          ) {
+            continue;
+          }
+        }
+        if (durable) {
+          const publicationGeneration = this.getToolPublicationGeneration(connection);
+          if (publicationGeneration != null) {
+            if (publicationGenerationCheck === undefined) {
+              try {
+                publicationGenerationCheck = {
+                  status: 'ok',
+                  generation: await getMCPToolsChangedGeneration({ userId, serverName }),
+                };
+              } catch {
+                publicationGenerationCheck = { status: 'failed' };
+              }
+            }
+            if (
+              publicationGenerationCheck.status === 'failed' ||
+              (publicationGenerationCheck.generation != null &&
+                publicationGeneration !== publicationGenerationCheck.generation)
+            ) {
+              continue;
+            }
+          }
+        }
+        const liveInstructions = connection.client?.getInstructions();
+        if (liveInstructions) {
+          return liveInstructions;
+        }
+      }
+    }
+
+    return undefined;
+  }
+
+  /**
    * Get instructions for MCP servers
    * @param serverNames Optional array of server names. If not provided or empty, returns all servers.
    * @param user The acting user: a librechat.yaml server hidden from them contributes nothing,
@@ -1000,6 +1119,7 @@ export class MCPManager extends UserConnectionManager {
     serverNames?: string[],
     configServers?: Record<string, t.ParsedServerConfig>,
     user?: t.MCPLookupUser,
+    options?: t.MCPInstructionsOptions,
   ): Promise<Record<string, string>> {
     const instructions: Record<string, string> = {};
     const registry = MCPServersRegistry.getInstance();
@@ -1007,11 +1127,28 @@ export class MCPManager extends UserConnectionManager {
       registry.getAllServerConfigs(undefined, configServers),
       registry.getUserHiddenServerNames(user),
     ]);
-    for (const [serverName, config] of Object.entries(configs)) {
-      if (hidden.has(serverName) && !isUserSourced(config)) {
-        continue;
-      }
-      const resolved = resolveServerInstructions(config);
+    const requestedServers = serverNames ? new Set(serverNames) : null;
+    const entries = Object.entries(configs).filter(
+      ([serverName, config]) =>
+        (!requestedServers || requestedServers.has(serverName)) &&
+        (!hidden.has(serverName) || isUserSourced(config)),
+    );
+    const resolvedEntries = await Promise.all(
+      entries.map(async ([serverName, config]) => {
+        const resolved = resolveServerInstructions(config);
+        if (resolved != null) {
+          return [serverName, resolved] as const;
+        }
+        if (user?.id && isEnabled(config.serverInstructions)) {
+          return [
+            serverName,
+            await this.resolveLiveConnectionInstructions(serverName, config, user.id, options),
+          ] as const;
+        }
+        return [serverName, undefined] as const;
+      }),
+    );
+    for (const [serverName, resolved] of resolvedEntries) {
       if (resolved != null) {
         instructions[serverName] = resolved;
       }
@@ -1030,8 +1167,14 @@ export class MCPManager extends UserConnectionManager {
     serverNames?: string[],
     configServers?: Record<string, t.ParsedServerConfig>,
     user?: t.MCPLookupUser,
+    options?: t.MCPInstructionsOptions,
   ): Promise<string> {
-    const instructionsToInclude = await this.getInstructions(serverNames, configServers, user);
+    const instructionsToInclude = await this.getInstructions(
+      serverNames,
+      configServers,
+      user,
+      options,
+    );
 
     if (Object.keys(instructionsToInclude).length === 0) {
       return '';

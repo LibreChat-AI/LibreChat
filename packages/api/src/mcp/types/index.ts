@@ -335,6 +335,12 @@ export interface RequestScopedMCPConnectionStore {
   quiesceStarted?: boolean;
 }
 
+export interface MCPInstructionsOptions {
+  requestScopedConnections?: RequestScopedMCPConnectionStore;
+  agentId?: string;
+  capabilityProfile?: import('../capabilities').MCPClientCapabilityProfile;
+}
+
 export interface OAuthStartOptions {
   expiresAt?: number;
   /** Call after the prompt URL is durable, before awaiting authorization completion. */
