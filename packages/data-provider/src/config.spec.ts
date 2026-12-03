@@ -4212,3 +4212,92 @@ describe('custom endpoint freeOfCharge schema', () => {
     }
   });
 });
+
+describe('speech.stt.openai language and extraParams schema', () => {
+  const baseOpenAI = {
+    apiKey: 'sk-test',
+    model: 'whisper-1',
+  };
+
+  const parseOpenAI = (overrides: Record<string, unknown> = {}) =>
+    configSchema.safeParse({
+      version: '1.0',
+      speech: {
+        stt: {
+          openai: { ...baseOpenAI, ...overrides },
+        },
+      },
+    });
+
+  it('works without optional language and extraParams fields', () => {
+    const result = parseOpenAI();
+    expect(result.success).toBe(true);
+    if (result.success) {
+      expect(result.data.speech?.stt?.openai?.language).toBeUndefined();
+      expect(result.data.speech?.stt?.openai?.extraParams).toBeUndefined();
+    }
+  });
+
+  it.each(['pl', 'en', 'en-us', 'en-US', 'EN-US', 'pt-br', 'zh-CN'])(
+    'accepts valid language code %p',
+    (language) => {
+      const result = parseOpenAI({ language });
+      expect(result.success).toBe(true);
+      if (result.success) {
+        expect(result.data.speech?.stt?.openai?.language).toBe(language);
+      }
+    },
+  );
+
+  it.each(['', ' ', 'Polish', 'xyz123', 'e', 'en_US', 'en-USA', 'en-US-x', '12'])(
+    'rejects invalid language code %p',
+    (language) => {
+      expect(parseOpenAI({ language }).success).toBe(false);
+    },
+  );
+
+  it('accepts primitive string, finite number, and boolean extraParams including falsy values', () => {
+    const extraParams = {
+      vad_filter: true,
+      word_timestamps: false,
+      beam_size: 5,
+      temperature: 0,
+      prompt: '',
+      response_format: 'verbose_json',
+    };
+    const result = parseOpenAI({ extraParams });
+    expect(result.success).toBe(true);
+    if (result.success) {
+      expect(result.data.speech?.stt?.openai?.extraParams).toEqual(extraParams);
+    }
+  });
+
+  it.each([
+    { desc: 'null value', extraParams: { bad: null } },
+    { desc: 'nested object', extraParams: { nested: { a: 1 } } },
+    { desc: 'array value', extraParams: { list: ['a'] } },
+    { desc: 'Infinity value', extraParams: { temp: Number.POSITIVE_INFINITY } },
+    { desc: 'NaN value', extraParams: { temp: Number.NaN } },
+    { desc: 'empty key', extraParams: { '': 'value' } },
+  ])('rejects extraParams with $desc', ({ extraParams }) => {
+    expect(parseOpenAI({ extraParams }).success).toBe(false);
+  });
+
+  it.each(['file', 'model', 'language', 'constructor', 'prototype'])(
+    'rejects reserved extraParams key %p',
+    (key) => {
+      expect(parseOpenAI({ extraParams: { [key]: 'bad', vad_filter: true } }).success).toBe(false);
+    },
+  );
+
+  it('strips __proto__ as an own key in extraParams without polluting Object.prototype', () => {
+    const extraParams = JSON.parse('{"__proto__":"bad","vad_filter":true}');
+    const result = parseOpenAI({ extraParams });
+    expect(result.success).toBe(true);
+    if (result.success) {
+      const parsed = result.data.speech?.stt?.openai?.extraParams;
+      expect(parsed).toEqual({ vad_filter: true });
+      expect(Object.prototype.hasOwnProperty.call(parsed, '__proto__')).toBe(false);
+    }
+  });
+});
