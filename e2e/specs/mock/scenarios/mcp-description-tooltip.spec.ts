@@ -5,7 +5,7 @@ import { expect, test } from '../fixtures';
 import { openPanel } from './panels';
 
 const LONG_DESC =
-  'Erlaubt das Durchsuchen der Uni-Webseite, der Personensuche, des Vorlesungsverzeichnisses und der internen Dokumentationen fuer alle Fachbereiche';
+  'Erlaubt das Durchsuchen der Uni-Webseite, der Personensuche, des Vorlesungsverzeichnisses, der Bibliotheksbestaende, der Raumbelegung und der internen Dokumentationen fuer alle Fachbereiche, Institute und zentralen Einrichtungen der Universitaet';
 const SHORT_DESC = 'Local notes';
 
 async function stubMcpServers(page: Page, effectivePermissions = 0) {
@@ -40,6 +40,19 @@ async function stubMcpServers(page: Page, effectivePermissions = 0) {
     });
   });
 
+  if (effectivePermissions > 0) {
+    await page.route('**/api/permissions/*/effective/all', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          'e2e-uni-search': effectivePermissions,
+          'e2e-quick-notes': effectivePermissions,
+        }),
+      });
+    });
+  }
+
   await page.route('**/api/mcp/connection/status', async (route) => {
     await route.fulfill({
       status: 200,
@@ -56,6 +69,7 @@ async function stubMcpServers(page: Page, effectivePermissions = 0) {
 }
 
 async function hoverElement(page: Page, locator: Locator) {
+  await locator.hover();
   const box = await locator.boundingBox();
   if (!box) {
     throw new Error('Expected element to have a bounding box');
@@ -91,7 +105,7 @@ test.describe('MCP server description tooltips and wrapping', () => {
     await hoverElement(page, longDesc);
     await expect(page.getByRole('tooltip')).toHaveText(LONG_DESC, { timeout: 5000 });
 
-    await page.mouse.move(10, 10);
+    await page.mouse.move(640, 400);
     await expect(page.getByRole('tooltip')).toHaveCount(0, { timeout: 5000 });
 
     await page.keyboard.press('Tab');
@@ -168,6 +182,11 @@ test.describe('MCP server description tooltips and wrapping', () => {
       () => window.matchMedia('(max-width: 767px), (pointer: coarse)').matches,
     );
     if (!isMobilePalette) {
+      await palette.evaluate((el) =>
+        Promise.all(
+          el.getAnimations({ subtree: true }).map((a) => a.finished.catch(() => undefined)),
+        ),
+      );
       await hoverElement(page, longDesc);
       await expect(page.getByRole('tooltip')).toHaveText(LONG_DESC, { timeout: 5000 });
     } else {
