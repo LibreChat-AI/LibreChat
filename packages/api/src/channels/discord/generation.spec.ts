@@ -126,4 +126,49 @@ describe.each([false, true])('Discord answer visibility public=%s', (visible) =>
     expect(next.conversationId).not.toBe(first.conversationId);
     expect(dispatch.mock.calls[2][0].input).toEqual('second');
   });
+  it('treats a replaced replay as not deliverable and hands off the conversation link', async () => {
+    const dispatch = jest.fn(async (envelope) => ({
+      mode: 'fire' as const,
+      status: 'replaced' as const,
+      conversationId: envelope.run.conversationId,
+      streamId: envelope.run.conversationId,
+      generationCreatedAt: 99,
+      responseMessageId: 'later-web-reply',
+    }));
+    const host = createDiscordAskGeneration({ dispatch, job, message, stop, resume });
+    const event: AdmittedInteraction = {
+      applicationId: '123',
+      eventId: '456',
+      actorId: '8',
+      channelId: '7',
+      guildId: '9',
+      token: 'mock',
+      command: 'ask',
+      ask: { prompt: 'first', public: visible },
+      applicationRevision: randomUUID(),
+      installationId: randomUUID(),
+      installationRevision: randomUUID(),
+      bindingRevision: randomUUID(),
+      registrationGeneration: randomUUID(),
+      askOwner: { userId: 'owner', revision: randomUUID() },
+    };
+    const saved = await host.start(event, 'agent', Buffer.alloc(32, 1));
+    expect(saved).toEqual({
+      conversationId: saved.conversationId,
+      agentId: 'agent',
+      replaced: true,
+    });
+    expect(saved.streamId).toBeUndefined();
+    expect(saved.generationCreatedAt).toBeUndefined();
+    expect(saved.responseMessageId).toBeUndefined();
+    const expectedUrl = 'https://chat.test/c/' + saved.conversationId;
+    expect(await host.answer(saved, 'owner', 'https://chat.test', false)).toEqual({
+      content: 'Continuing in LibreChat: <' + expectedUrl + '>',
+    });
+    await host.stop(saved, 'owner');
+    expect(job).not.toHaveBeenCalled();
+    expect(resume).not.toHaveBeenCalled();
+    expect(message).not.toHaveBeenCalled();
+    expect(stop).not.toHaveBeenCalled();
+  });
 });

@@ -11,6 +11,7 @@ interface Receipt {
   streamId?: string;
   responseMessageId?: string;
   generationCreatedAt?: number;
+  replaced?: true;
   agentId: string;
 }
 export const discordAskReceipt: z.ZodType<Receipt> = z.object({
@@ -18,6 +19,7 @@ export const discordAskReceipt: z.ZodType<Receipt> = z.object({
   streamId: z.string().optional(),
   responseMessageId: z.string().optional(),
   generationCreatedAt: z.number().int().optional(),
+  replaced: z.literal(true).optional(),
   agentId: z.string(),
 });
 type Job = {
@@ -137,7 +139,15 @@ export function createDiscordAskGeneration(deps: {
       );
       if (result.mode !== 'fire' || result.conversationId !== conversationId)
         throw new Error('Unexpected Discord generation identity');
-      return discordAskReceipt.parse({ ...result, agentId });
+      if (result.status === 'replaced')
+        return discordAskReceipt.parse({ conversationId, agentId, replaced: true });
+      return discordAskReceipt.parse({
+        conversationId: result.conversationId,
+        streamId: result.streamId,
+        responseMessageId: result.responseMessageId,
+        generationCreatedAt: result.generationCreatedAt,
+        agentId,
+      });
     },
     async stop(receipt: Receipt, owner: string): Promise<void> {
       const job = await current(receipt, owner);
@@ -153,6 +163,7 @@ export function createDiscordAskGeneration(deps: {
     ): Promise<ReturnType<typeof discordAskAnswer> | null> {
       const link = new URL(webBase);
       link.pathname = link.pathname.replace(/\/$/, '') + '/c/' + receipt.conversationId;
+      if (receipt.replaced) return discordAskAnswer('', link, true);
       const job = await current(receipt, owner);
       if (job?.status === 'error' || job?.status === 'aborted')
         return { content: copy.stoppedAnswer };
