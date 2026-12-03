@@ -1,7 +1,7 @@
 import { useMemo, useCallback } from 'react';
 import { v4 } from 'uuid';
 import { useQueryClient } from '@tanstack/react-query';
-import { Constants, QueryKeys, dataService } from 'librechat-data-provider';
+import { Constants, QueryKeys } from 'librechat-data-provider';
 import {
   getOptimisticMessages,
   isInitialNewConversation,
@@ -25,7 +25,7 @@ import {
   adoptDraftApproval,
   applyDraftApproval,
   forgetDraftApproval,
-  mergeDraftApproval,
+  fetchConversationRecord,
   refreshDraftApproval,
 } from '~/utils/draftApproval';
 import {
@@ -171,10 +171,9 @@ export default function useResumableCache(
       fetchConversation: async (id, draft) => {
         if (draft != null) adoptDraftApproval(queryClient, draft, id);
         try {
-          return await fetchConvoSnapshot(queryClient, id, async () => {
-            const record = await dataService.getConversationById(id);
-            return record && mergeDraftApproval(queryClient, record, draft != null);
-          });
+          return await fetchConvoSnapshot(queryClient, id, () =>
+            fetchConversationRecord(queryClient, id, undefined, draft != null),
+          );
         } catch (error) {
           if (draft != null && isNotFoundError(error)) forgetDraftApproval(queryClient, draft, id);
           throw error;

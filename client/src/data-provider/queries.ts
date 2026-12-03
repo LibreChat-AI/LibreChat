@@ -37,7 +37,11 @@ import {
   isNotFoundError,
   toSidebarConversation,
 } from '~/utils';
-import { applyDraftApproval, mergeDraftApproval } from '~/utils/draftApproval';
+import {
+  applyDraftApproval,
+  mergeDraftApproval,
+  fetchConversationRecord,
+} from '~/utils/draftApproval';
 
 export const useGetPresetsQuery = (
   config?: UseQueryOptions<TPreset[]>,
@@ -59,7 +63,7 @@ export const useGetConvoIdQuery = (
 
   return useQuery<t.TConversation>(
     [QueryKeys.conversation, id],
-    async () => {
+    (request) => {
       // Try to find in all fetched infinite pages
       const convosQuery = queryClient.getQueryData<InfiniteData<ConversationCursorData>>(
         [QueryKeys.allConversations],
@@ -71,8 +75,7 @@ export const useGetConvoIdQuery = (
         return applyDraftApproval(queryClient, found);
       }
       // Otherwise, fetch from API
-      const record = await dataService.getConversationById(id);
-      return mergeDraftApproval(queryClient, record);
+      return fetchConversationRecord(queryClient, id, request);
     },
     {
       refetchOnWindowFocus: false,
@@ -153,7 +156,12 @@ export const useRunningConversationsQuery = (
           }
           const conversationKey = [QueryKeys.conversation, conversationId];
           if (queryClient.getQueryData(conversationKey) === undefined) {
-            queryClient.setQueryData(conversationKey, conversation);
+            queryClient.setQueryData(
+              conversationKey,
+              conversation.conversationId === conversationId
+                ? mergeDraftApproval(queryClient, conversation)
+                : conversation,
+            );
           }
         },
         staleTime: RUNNING_CONVERSATION_REFRESH_MS,

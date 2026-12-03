@@ -1,3 +1,4 @@
+import { dataService } from 'librechat-data-provider';
 import { hasConcreteConversationId } from '@librechat/chat';
 import type { TConversation, TSubmission, CodeApprovalMode } from 'librechat-data-provider';
 import type { QueryClient } from '@tanstack/react-query';
@@ -88,7 +89,8 @@ export function refreshDraftApproval(client: QueryClient, id: string): void {
   }
 }
 
-export function applyDraftApproval(client: QueryClient, record: TConversation): TConversation {
+/** Project a pending pick onto a cache or pane record. This is never evidence of persistence. */
+export function applyDraftApproval<T extends TConversation>(client: QueryClient, record: T): T {
   const id = record.conversationId;
   const mode = id == null ? undefined : assigned.get(client)?.get(id)?.mode;
   return mode == null || mode === record.codeApprovalMode
@@ -96,13 +98,13 @@ export function applyDraftApproval(client: QueryClient, record: TConversation): 
     : { ...record, codeApprovalMode: mode };
 }
 
-/** Reconcile against the raw server decision before overlaying the local field. */
-export function mergeDraftApproval(
+/** Only an accepted raw server snapshot can acknowledge or replace a pending pick. */
+export function mergeDraftApproval<T extends TConversation>(
   client: QueryClient,
-  record: TConversation,
+  record: T,
   settled = false,
-): TConversation {
-  const id = record.conversationId;
+): T {
+  const id = record?.conversationId;
   if (id == null) return record;
   const picks = assigned.get(client);
   const pick = picks?.get(id);
@@ -118,6 +120,10 @@ export function mergeDraftApproval(
     picks?.delete(id);
     // A later callback for this same launch must not re-publish a superseded choice.
     pick.mode = undefined;
+    pick.baseline = {
+      mode: record.codeApprovalMode,
+      response: response ?? (settled ? null : baseline?.response),
+    };
     return record;
   }
   if (baseline?.response === undefined) {
@@ -128,6 +134,19 @@ export function mergeDraftApproval(
     };
   }
   return applyDraftApproval(client, record);
+}
+
+/** The detail query can be shared by observers, navigation, and Open Beside. */
+export async function fetchConversationRecord(
+  client: QueryClient,
+  id: string,
+  request?: { readonly signal?: AbortSignal },
+  settled = false,
+) {
+  const record = await dataService.getConversationById(id);
+  // Let an unobserved read finish warming the cache, but not an explicitly canceled one.
+  request?.signal?.throwIfAborted();
+  return record?.conversationId === id ? mergeDraftApproval(client, record, settled) : record;
 }
 
 export function forgetDraftApproval(
