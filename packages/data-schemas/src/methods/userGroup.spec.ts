@@ -238,8 +238,32 @@ describe('userGroup methods', () => {
         memberIds: ['other-user'],
       });
 
-      const { group: updatedGroup } = await methods.removeUserFromGroup(user._id, group._id);
+      const { group: updatedGroup, changed } = await methods.removeUserFromGroup(
+        user._id,
+        group._id,
+      );
+      expect(changed).toBe(false);
       expect(updatedGroup!.memberIds).toEqual(['other-user']);
+    });
+
+    it('removes all mixed identifiers and reports changed accurately', async () => {
+      const user = await createTestUser({
+        email: 'mixed@example.com',
+        idOnTheSource: 'mixed-ext-1',
+      });
+      const group = await Group.create({
+        name: 'Mixed Team',
+        source: 'local',
+        memberIds: [user._id.toString(), 'mixed-ext-1', 'mixed@example.com', 'other-user'],
+      });
+
+      const first = await methods.removeUserFromGroup(user._id, group._id);
+      expect(first.changed).toBe(true);
+      expect(first.group!.memberIds).toEqual(['other-user']);
+
+      const second = await methods.removeUserFromGroup(user._id, group._id);
+      expect(second.changed).toBe(false);
+      expect(second.group!.memberIds).toEqual(['other-user']);
     });
   });
 
@@ -290,6 +314,20 @@ describe('userGroup methods', () => {
       await expect(
         methods.removeUserFromAllGroups(new Types.ObjectId().toString()),
       ).resolves.not.toThrow();
+    });
+
+    it('removes a raw non-ObjectId member string without throwing CastError', async () => {
+      await Group.create({
+        name: 'External Group',
+        source: 'entra',
+        idOnTheSource: 'entra-grp-1',
+        memberIds: ['raw-external-id', 'other'],
+      });
+
+      await expect(methods.removeUserFromAllGroups('raw-external-id')).resolves.toBeUndefined();
+
+      const group = await Group.findOne({ name: 'External Group' });
+      expect(group!.memberIds).toEqual(['other']);
     });
   });
 
