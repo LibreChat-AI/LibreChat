@@ -720,9 +720,16 @@ describe('isNativelyReadableText', () => {
   });
 
   it('rejects types whose bytes are not text', () => {
-    for (const mimeType of ['application/zip', 'application/pdf', 'image/png']) {
+    for (const mimeType of [
+      'application/zip',
+      'application/pdf',
+      'image/png',
+      'application/vnd.ms-outlook',
+    ]) {
       expect(isNativelyReadableText(mimeType)).toBe(false);
     }
+    expect(hasTextExtractionPath('application/vnd.ms-outlook')).toBe(false);
+    expect(resolveDefaultLLMDeliveryPath('application/vnd.ms-outlook')).toBe('none');
   });
 
   it('ignores parameters and case, as browsers send both', () => {
