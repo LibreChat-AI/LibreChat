@@ -636,6 +636,64 @@ describe('buildEndpointOption - defaultParamsEndpoint parsing', () => {
     expect(next).toHaveBeenCalledTimes(1);
   });
 
+  it('blocks a filtered LIBRECHAT_USER_* value substituted into a non-agent promptPrefix', async () => {
+    mockGetEndpointsConfig.mockResolvedValue({});
+
+    const req = createReq(
+      {
+        endpoint: EModelEndpoint.assistants,
+        spec: 'guarded-assistant',
+        assistant_id: 'asst_123',
+      },
+      {
+        filters: {
+          prompts: {
+            pii: {
+              fields: ['preset_text'],
+              starterPatterns: [],
+              customPatterns: [
+                {
+                  id: 'submitted-content',
+                  label: 'submitted content',
+                  regex: 'BLOCK-[A-Z]+',
+                },
+              ],
+            },
+          },
+        },
+        modelSpecs: {
+          enforce: false,
+          list: [
+            {
+              name: 'guarded-assistant',
+              preset: {
+                endpoint: EModelEndpoint.assistants,
+                assistant_id: 'asst_123',
+                promptPrefix: 'User={{LIBRECHAT_USER_USERNAME}} ID={{LIBRECHAT_USER_ID}}',
+              },
+            },
+          ],
+        },
+      },
+    );
+    req.user = { _id: 'u-1', name: 'Ada', username: 'BLOCK-USER' };
+    const res = createRes();
+    const next = jest.fn();
+
+    await buildEndpointOption(req, res, next);
+
+    expect(res.status).toHaveBeenCalledWith(400);
+    expect(res.json).toHaveBeenCalledWith(
+      expect.objectContaining({
+        error: 'content_filter_block',
+        source: 'prompt',
+        field: 'preset_text',
+      }),
+    );
+    expect(mockBuildOptions).not.toHaveBeenCalled();
+    expect(next).not.toHaveBeenCalled();
+  });
+
   it('should leave restored agent promptPrefix variables for agent initialization', async () => {
     mockGetEndpointsConfig.mockResolvedValue({});
 
