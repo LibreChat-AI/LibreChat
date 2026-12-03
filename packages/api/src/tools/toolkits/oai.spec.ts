@@ -1,4 +1,10 @@
-import { oaiToolkit, getImageData, IMAGE_SIZE_PATTERN } from './oai';
+import { Agent, request } from 'undici';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import type { Dispatcher } from 'undici';
+import type { DispatcherTimeoutOptions } from '~/utils/proxy';
+import { oaiToolkit, getImageData, IMAGE_SIZE_PATTERN, getImageGenClientOptions } from './oai';
+import { DEFAULT_OUTBOUND_TIMEOUTS_MS } from '~/utils/timeouts';
 
 const sizeSchemas = [
   ['image_gen_oai', oaiToolkit.image_gen_oai.schema.properties?.size],
@@ -99,5 +105,83 @@ describe('getImageData', () => {
     ['no response', undefined],
   ])('returns undefined for %s', (_label, response) => {
     expect(getImageData(response)).toBeUndefined();
+  });
+});
+
+describe('getImageGenClientOptions', () => {
+  const defaultMs = DEFAULT_OUTBOUND_TIMEOUTS_MS.imageGenerationMs;
+
+  it('defaults to the imageGenerationMs budget and passes matching transport timeouts to the dispatcher factory', () => {
+    const dispatcher = {} as Dispatcher;
+    const getDispatcher = jest.fn((_options: DispatcherTimeoutOptions) => dispatcher);
+
+    const options = getImageGenClientOptions(undefined, getDispatcher);
+
+    expect(options).toEqual({
+      timeout: defaultMs,
+      fetchOptions: { dispatcher },
+    });
+    expect(getDispatcher).toHaveBeenCalledWith({
+      headersTimeout: defaultMs,
+      bodyTimeout: defaultMs,
+    });
+  });
+
+  it('uses timeouts.imageGenerationMs when set', () => {
+    const dispatcher = {} as Dispatcher;
+    const getDispatcher = jest.fn((_options: DispatcherTimeoutOptions) => dispatcher);
+
+    const options = getImageGenClientOptions(
+      { timeouts: { imageGenerationMs: 1_800_000 } },
+      getDispatcher,
+    );
+
+    expect(options).toEqual({
+      timeout: 1_800_000,
+      fetchOptions: { dispatcher },
+    });
+    expect(getDispatcher).toHaveBeenCalledWith({
+      headersTimeout: 1_800_000,
+      bodyTimeout: 1_800_000,
+    });
+  });
+
+  it('enforces the configured headersTimeout on slow responses and completes within budget', async () => {
+    const agents: Agent[] = [];
+    const createAgent = (options: DispatcherTimeoutOptions): Dispatcher => {
+      const agent = new Agent(options);
+      agents.push(agent);
+      return agent;
+    };
+
+    const server = createServer((req, res) => {
+      if (req.url === '/hang') {
+        return;
+      }
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: true }));
+    });
+
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+
+    try {
+      const tight = getImageGenClientOptions({ timeouts: { imageGenerationMs: 100 } }, createAgent);
+      await expect(
+        request(`${baseUrl}/hang`, { dispatcher: tight.fetchOptions.dispatcher }),
+      ).rejects.toMatchObject({ code: 'UND_ERR_HEADERS_TIMEOUT' });
+
+      const generous = getImageGenClientOptions(
+        { timeouts: { imageGenerationMs: 5_000 } },
+        createAgent,
+      );
+      const res = await request(`${baseUrl}/ok`, { dispatcher: generous.fetchOptions.dispatcher });
+      expect(res.statusCode).toBe(200);
+      await res.body.dump();
+    } finally {
+      await Promise.all(agents.map((agent) => agent.close()));
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
   });
 });
