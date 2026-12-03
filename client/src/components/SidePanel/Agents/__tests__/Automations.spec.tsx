@@ -11,6 +11,7 @@ const mockRetry = jest.fn();
 const mockEventSubscriptions = jest.fn();
 const mockEventConnections = jest.fn();
 const mockEventSetupAccess = jest.fn();
+let mockCanReadConnections = false;
 const mockSchedulesQuery = jest.fn();
 /** The first schedule's latest run and when the list was read, as a poll changes them. */
 let mockLastRun: Record<string, string> | undefined;
@@ -19,6 +20,7 @@ const mockInvalidate = jest.fn();
 
 jest.mock('~/hooks', () => ({
   useLocalize: () => (key: string) => key,
+  useClockFormat: () => true,
 }));
 jest.mock('~/data-provider', () => ({
   useSchedulesQuery: (options: { enabled?: boolean }) => {
@@ -83,7 +85,7 @@ jest.mock('~/data-provider/Events', () => ({
   useEventPlaceholders: () => false,
   useEventSetupAccess: (enabled: boolean) => {
     mockEventSetupAccess(enabled);
-    return {};
+    return { data: enabled && mockCanReadConnections ? { read: true, manage: false } : undefined };
   },
   useEventsRecorded: () => true,
   useEventSubscriptions: (agent?: string) => {
@@ -122,6 +124,7 @@ function renderSection(props: Partial<Parameters<typeof Automations>[0]> = {}) {
 
 beforeEach(() => {
   mockSchedulesFail = false;
+  mockCanReadConnections = false;
   mockCreateProps = undefined;
   mockRetry.mockClear();
   mockEventSubscriptions.mockClear();
@@ -179,6 +182,18 @@ describe('the agent builder’s Automations section', () => {
     renderSection({ agentId: undefined });
     expect(screen.getByText('com_ui_automations_save_first')).toBeInTheDocument();
     expect(mockCreateProps).toBeUndefined();
+  });
+
+  it('keeps one connection settings control when switching from a saved agent to a new agent', () => {
+    mockCanReadConnections = true;
+    const { rerender } = renderSection();
+    const controls = () =>
+      screen.getAllByRole('button', { name: 'com_ui_events_connections_manage' });
+    expect(controls()).toHaveLength(1);
+
+    rerender(section({ agentId: undefined }));
+    expect(controls()).toHaveLength(1);
+    expect(screen.queryByTestId('automations-create')).not.toBeInTheDocument();
   });
 
   it('puts the chat of a run that settles while the builder stays open in the sidebar', () => {

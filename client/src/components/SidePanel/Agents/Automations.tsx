@@ -117,7 +117,11 @@ export default function Automations({
         </div>
         <div className="ms-auto flex items-center gap-1">
           {showSettings && (
-            <ConnectionSettings key={agentId} access={access} labelled={disconnected} />
+            <ConnectionSettings
+              key={`connections:${agentId ?? ''}`}
+              access={access}
+              labelled={disconnected}
+            />
           )}
           <GuardedLink
             to="/automations"
@@ -130,7 +134,7 @@ export default function Automations({
           {/* Keyed by the agent, so a dialog opened for one agent never stays open on the next. */}
           {agentId != null && (
             <Create
-              key={agentId}
+              key={`create:${agentId}`}
               agents={[]}
               agent={agentId}
               compact={true}
