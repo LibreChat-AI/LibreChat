@@ -73,8 +73,13 @@ jest.mock('~/server/services/Config', () => ({
 
 const mockLoadToolDefinitions = jest.fn();
 const mockGetUserMCPAuthMap = jest.fn();
+const mockCreateRepositoryInstructionSource = jest.fn();
 jest.mock('@librechat/api', () => ({
   ...jest.requireActual('@librechat/api'),
+  createRepositoryInstructionSource: (...args) => {
+    mockCreateRepositoryInstructionSource(...args);
+    return jest.requireActual('@librechat/api').createRepositoryInstructionSource(...args);
+  },
   AGENT_EXPECTED_MCP_TOOLS_UNAVAILABLE: 'AGENT_EXPECTED_MCP_TOOLS_UNAVAILABLE',
   isFatalAgentInitializationError: (error, { signal } = {}) =>
     (signal?.aborted === true && (error === signal.reason || error?.name === 'AbortError')) ||
@@ -814,7 +819,7 @@ describe('ToolService - Action Capability Gating', () => {
   });
 
   it.each([true, false])(
-    'passes the Code API retry limit to repository instructions (definitionsOnly=%s)',
+    'starts repository instructions with the agent preference and endpoint limits (definitionsOnly=%s)',
     async (definitionsOnly) => {
       const capabilities = [
         AgentCapabilities.tools,
@@ -822,27 +827,39 @@ describe('ToolService - Action Capability Gating', () => {
         AgentCapabilities.stateful_code_sessions,
       ];
       const req = createMockReq(capabilities);
+      const repositoryInstructions = { timeoutMs: 500, maxBytes: 4096 };
       req.config.endpoints[EModelEndpoint.agents].codeApiMaxRetryWaitMs = 0;
+      req.config.endpoints[EModelEndpoint.agents].repositoryInstructions = repositoryInstructions;
       req.config.endpoints[EModelEndpoint.agents].statefulCodeSessions = {
         environments: [attachedEnvironment()],
       };
       mockGetEndpointsConfig.mockResolvedValue(createEndpointsConfig(capabilities));
+      const signal = new AbortController().signal;
 
       const result = await loadAgentTools({
         req,
         res: {},
+        signal,
         agent: {
           id: 'attached-agent',
           tools: [Tools.execute_code],
           stateful_code_sessions: true,
           code_environment_id: 'personal-machine',
+          repositoryInstructions: 'defer',
         },
         definitionsOnly,
       });
 
-      expect(result.repositoryInstructionSource).toEqual(
-        expect.objectContaining({ codeApiMaxRetryWaitMs: 0 }),
+      expect(mockCreateRepositoryInstructionSource).toHaveBeenCalledTimes(1);
+      expect(mockCreateRepositoryInstructionSource).toHaveBeenCalledWith(
+        expect.objectContaining({
+          codeApiMaxRetryWaitMs: 0,
+          mode: 'defer',
+          config: repositoryInstructions,
+          signal,
+        }),
       );
+      expect(result.repositoryInstructionSource).toEqual({ load: expect.any(Function) });
     },
   );
 

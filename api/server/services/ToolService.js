@@ -921,6 +921,17 @@ async function loadToolDefinitionsWrapper({
     environments: req.config?.endpoints?.agents?.statefulCodeSessions?.environments,
     getAppConfig,
   });
+  const repositoryInstructionSource = createRepositoryInstructionSource({
+    loader: repositoryInstructionLoader,
+    enabled: codeExecutionEnabled,
+    context: resolvedCodeExecutionContext,
+    mode: agent.repositoryInstructions,
+    config: req.config?.endpoints?.agents?.repositoryInstructions,
+    signal,
+    principalId: JSON.stringify([getTenantId(), req.user.id]),
+    codeApiMaxRetryWaitMs: req.config?.endpoints?.agents?.codeApiMaxRetryWaitMs,
+    getAuthHeaders: (workerId) => getCodeApiAuthHeaders(req, workerId),
+  });
   const hasMCPTools = agent.tools?.some((tool) => tool?.includes(Constants.mcp_delimiter));
   const mcpPermissionContext = createMCPPermissionContext(req);
   const canUseMCP = hasMCPTools ? await mcpPermissionContext.canUseServers(req.user) : true;
@@ -1613,14 +1624,7 @@ async function loadToolDefinitionsWrapper({
     codeContextEntries,
     oauthActionToolNames,
     codeExecutionContext: resolvedCodeExecutionContext,
-    repositoryInstructionSource: createRepositoryInstructionSource({
-      load: repositoryInstructionLoader,
-      enabled: codeExecutionEnabled,
-      context: resolvedCodeExecutionContext,
-      principalId: JSON.stringify([getTenantId(), req.user.id]),
-      codeApiMaxRetryWaitMs: req.config?.endpoints?.agents?.codeApiMaxRetryWaitMs,
-      getAuthHeaders: (workerId) => getCodeApiAuthHeaders(req, workerId),
-    }),
+    repositoryInstructionSource,
   };
 }
 
@@ -1819,9 +1823,12 @@ async function loadAgentTools({
   });
 
   const repositoryInstructionSource = createRepositoryInstructionSource({
-    load: repositoryInstructionLoader,
+    loader: repositoryInstructionLoader,
     enabled: codeExecutionEnabled,
     context: codeExecutionContext,
+    mode: agent.repositoryInstructions,
+    config: req.config?.endpoints?.agents?.repositoryInstructions,
+    signal,
     principalId: JSON.stringify([getTenantId(), req.user.id]),
     codeApiMaxRetryWaitMs: req.config?.endpoints?.agents?.codeApiMaxRetryWaitMs,
     getAuthHeaders: (workerId) => getCodeApiAuthHeaders(req, workerId),
