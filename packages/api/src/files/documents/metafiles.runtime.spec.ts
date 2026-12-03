@@ -113,4 +113,58 @@ describe('pptx iframe metafile swap (runtime)', () => {
     expect(document.getElementById('png')?.getAttribute('src')).toBe(PNG);
     expect(document.getElementById('lc-fallback')?.hasAttribute('hidden')).toBe(true);
   });
+
+  test('swaps metafiles on late slides appended after the safety-net timer settles', async () => {
+    const emf = buildEmf();
+    const emfB64 = emf.toString('base64');
+    const html = await pptxToHtml(await buildPptx({ 'ppt/media/image1.emf': emf }));
+    const doc = html.replace(/<script[^>]*src=[^>]*><\/script>/g, '');
+    let fireSafetyNet: (() => void) | undefined;
+    let resolvePreview: ((value: { slides: unknown[] }) => void) | undefined;
+    let renderBox: HTMLElement | undefined;
+
+    const dom = new JSDOM(doc, {
+      runScripts: 'dangerously',
+      beforeParse(window) {
+        const origSetTimeout = window.setTimeout.bind(window);
+        window.setTimeout = ((fn: () => void, ms?: number) => {
+          if (ms === 8000) {
+            fireSafetyNet = fn;
+            return 1;
+          }
+          return origSetTimeout(fn, ms);
+        }) as unknown as typeof window.setTimeout;
+        (window as unknown as Record<string, unknown>).pptxPreview = {
+          init: (container: HTMLElement) => ({
+            preview: () =>
+              new Promise<{ slides: unknown[] }>((resolve) => {
+                resolvePreview = resolve;
+                renderBox = container;
+                const first = window.document.createElement('div');
+                first.className = 'pptx-preview-slide-wrapper';
+                first.textContent = 'Slide 1';
+                container.appendChild(first);
+              }),
+          }),
+        };
+      },
+    });
+    doms.push(dom);
+
+    expect(fireSafetyNet).toBeDefined();
+    fireSafetyNet!();
+    expect(dom.window.document.querySelectorAll('.lc-slide-wrap')).toHaveLength(1);
+
+    const late = dom.window.document.createElement('div');
+    late.className = 'pptx-preview-slide-wrapper';
+    late.innerHTML = `<img id="late-emf" src="data:image/x-emf;base64,${emfB64}">`;
+    renderBox!.appendChild(late);
+    resolvePreview!({ slides: [{}, {}] });
+
+    await new Promise((r) => setTimeout(r, 20));
+    expect(dom.window.document.querySelectorAll('.lc-slide-wrap')).toHaveLength(2);
+    expect(dom.window.document.getElementById('late-emf')?.getAttribute('src')).toMatch(
+      /^data:image\/svg\+xml;base64,/,
+    );
+  });
 });

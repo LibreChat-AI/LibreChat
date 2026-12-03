@@ -1430,7 +1430,10 @@ ${metafileBlock}<script>
        * before the promise resolved without duplicating observers or
        * letting a fallback state resurrect the render container. */
       if (settled) {
-        if (rendered) { wrapSlides(); }
+        if (rendered) {
+          wrapSlides();
+          swapMetafiles();
+        }
         return;
       }
       wrapSlides();
