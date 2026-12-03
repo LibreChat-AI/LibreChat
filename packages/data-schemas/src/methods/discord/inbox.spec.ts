@@ -130,9 +130,12 @@ describe.each(['standalone', 'replica set'])('Discord durable inbox on %s', (top
       );
       expect(results).toContainEqual({ ok: true, duplicate: false });
       expect(results).toContainEqual({ ok: false, code: 'capacity' });
-      const later = item.expiresAt;
+      await createDiscordInboxModel(db).collection.updateOne(
+        { applicationId: item.applicationId, applicationSlot: { $exists: true } },
+        { $set: { expiresAt: new Date(now.getTime() - 1000) } },
+      );
       await expect(
-        scope(() => store.submit({ ...make(later), eventId: '123456789012345684' }, later)),
+        scope(() => store.submit({ ...make(now), eventId: '123456789012345684' }, now)),
       ).resolves.toEqual({ ok: true, duplicate: false });
       const row = await createDiscordInboxModel(db).collection.findOne({ state: 'expired' });
       expect(row).toBeTruthy();
