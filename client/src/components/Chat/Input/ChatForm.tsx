@@ -662,6 +662,7 @@ const ChatForm = memo(function ChatForm({
         <Suspense fallback={null}>
           <CodeApprovalMenu
             conversation={conversation}
+            index={index}
             addedConversation={addedConvo}
             codeEnvironmentMode={codeWorkspace.mode}
             setConversation={setConversation}

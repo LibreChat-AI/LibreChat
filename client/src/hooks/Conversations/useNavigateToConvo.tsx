@@ -28,6 +28,7 @@ import {
   updateConvoInAllQueries,
   logger,
 } from '~/utils';
+import { applyDraftApproval, mergeDraftApproval } from '~/utils/draftApproval';
 import { guardPlaygroundNavigation } from '~/components/Chat/Playground/state';
 import { navigationGenerationAtom } from '~/store/navigation';
 import { useApplyModelSpecEffects } from '~/hooks/Agents';
@@ -131,15 +132,15 @@ const useNavigateToConvo = (index = 0) => {
   );
 
   const applyConversation = (conversation: TConversation) => {
-    const target = { ...conversation };
+    const target = { ...applyDraftApproval(queryClient, conversation) };
     clearModelForNonEphemeralAgent(target);
     setConversation(target);
     requestChatFocus();
   };
 
   const fetchConversationRecord = (conversationId: string) =>
-    queryClient.fetchQuery([QueryKeys.conversation, conversationId], () =>
-      dataService.getConversationById(conversationId),
+    queryClient.fetchQuery([QueryKeys.conversation, conversationId], async () =>
+      mergeDraftApproval(queryClient, await dataService.getConversationById(conversationId)),
     );
 
   /**
@@ -181,6 +182,7 @@ const useNavigateToConvo = (index = 0) => {
           !endpoints[stored.endpoint];
         data = keepTarget ? { ...stored, ...conversationTarget(cached) } : stored;
       }
+      data = mergeDraftApproval(queryClient, data);
       queryClient.setQueryData(key, data);
       logger.log('conversation', 'Refreshed cached conversation record', data);
       // Refresh only the routing fields so a stale row cannot undo a target change
