@@ -34,6 +34,11 @@ module.exports = createSubscriptionHost({
   findUser: (id) => methods.findUser({ _id: id }),
   getRoleByName: methods.getRoleByName,
   access: resolveAgentFireAccess,
+  projects: {
+    getConvo: methods.getConvo,
+    getChatProject: methods.getChatProject,
+    getProjectFiles: methods.getProjectFiles,
+  },
   usable: (connection, user) => require('./sharing').usable(connection, user),
   runs: createTriggerRuns(mongoose),
   usage: subscriptions,

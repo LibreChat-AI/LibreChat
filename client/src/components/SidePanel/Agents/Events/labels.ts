@@ -264,6 +264,7 @@ export const skipLabels: Record<string, TranslationKeys> = {
 
 export const reasonLabels: Record<string, TranslationKeys> = {
   binding_mismatch: 'com_ui_events_reason_changed',
+  project_unavailable: 'com_ui_events_project_unavailable',
   provider_missing: 'com_ui_events_reason_connection',
   rbac_denied: 'com_ui_events_reason_access',
   dependency_unavailable: 'com_ui_events_reason_unavailable',
@@ -278,6 +279,8 @@ const errorLabels: Record<string, TranslationKeys> = {
   subscription_placeholder: 'com_ui_events_error_placeholder',
   subscription_not_found: 'com_ui_events_error_not_found',
   subscription_conflict: 'com_ui_events_error_conflict',
+  project_unavailable: 'com_ui_events_project_unavailable',
+  project_selection_unavailable: 'com_ui_events_project_selection_unavailable',
   agent_unavailable: 'com_ui_events_error_agent',
   connection_not_found: 'com_ui_events_error_connection',
   subscription_repositories: 'com_ui_events_error_repositories',

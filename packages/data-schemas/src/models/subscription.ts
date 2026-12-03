@@ -104,6 +104,7 @@ export function createAgentEventSubscriptionModel(
         default: undefined,
         validate: within(subscriptionCodeWorkspacesSchema),
       },
+      chatProjectId: { type: String, match: /^[a-f0-9]{24}$/ },
       enabled: { type: Boolean, required: true },
       /** Absent on a subscription stored before watching existed, which reads as `false`. */
       watch: Boolean,

@@ -38,6 +38,8 @@ const {
   getChatProjectTurnFailure,
   resolveConversationAnchor,
   attachConversationCreatedAt,
+  getConversationWriteContext,
+  isExistingEventProjectTurn,
   getPromptAnchorMetadata,
   getAgentStartupTelemetry,
   acceptAgentStartupTelemetry,
@@ -62,7 +64,7 @@ const {
   logAgentMemorySnapshot,
   getCodeWorkspaceSelectionErrorDetails,
   getAgentErrorMetadata,
-  shouldPersistCodeWorkspaceInitializationError,
+  shouldPersistEventInitializationError,
   resolvePersistableCodeEnvironmentDecision,
   getFailedTurnTraceFields,
   resolveFailedTurnContent,
@@ -469,15 +471,8 @@ async function saveErrorTurn(
 
     const userId = req.user.id;
     const reqCtx = {
+      ...getConversationWriteContext(req),
       messageHistoryRevision: req.observedHistory?.revision,
-      userId,
-      isTemporary:
-        req?._agentEventBindingRetention?.isTemporary ??
-        req?.resolvedConversation?.isTemporary ??
-        req?.body?.isTemporary,
-      expiredAt:
-        req?._agentEventBindingRetention?.expiredAt ?? req?.resolvedConversation?.expiredAt,
-      interfaceConfig: req?.config?.interfaceConfig,
     };
     /** The existing-row settlement (which row a failed turn settles, and
      *  whether its error row may be written at all) lives in @librechat/api;
@@ -598,6 +593,7 @@ async function saveErrorTurn(
       seedConvo
         ? {
             context,
+            noUpsert: isExistingEventProjectTurn(req, conversationId),
             initialAgentId:
               typeof initialAgentId === 'string' && !isEphemeralAgentId(initialAgentId)
                 ? initialAgentId
@@ -3588,7 +3584,7 @@ const ResumableAgentController = async (req, res, next, initializeClient, genera
       const initializationError = initializationFailure
         ? JSON.stringify(initializationFailure)
         : getUserFacingGenerationError(error, req.config, 'Failed to start generation');
-      const persistInitializationError = shouldPersistCodeWorkspaceInitializationError({
+      const persistInitializationError = shouldPersistEventInitializationError(req, {
         streamStarted,
         isNewConversation: isNewConvo,
         failureCode: initializationFailure?.code,

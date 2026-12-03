@@ -2493,11 +2493,19 @@ export function createConversationMethods(
       isTemporary,
       expiredAt,
       interfaceConfig,
+      initialProject,
     }: {
       userId: string;
       isTemporary?: boolean;
       expiredAt?: Date;
       interfaceConfig?: AppConfig['interfaceConfig'];
+      /** An admitted event turn must not insert a chat without this project. */
+      initialProject?: {
+        id: string;
+        conversationId: string;
+        tenantId: string | null;
+        verify: () => Promise<boolean>;
+      };
     },
     {
       conversationId,
@@ -2524,6 +2532,11 @@ export function createConversationMethods(
       replyMessageId?: string;
     },
   ) {
+    const strictProject =
+      initialProject?.conversationId === (newConversationId ?? conversationId) &&
+      metadata?.noUpsert !== true
+        ? initialProject
+        : undefined;
     try {
       const Conversation = mongoose.models.Conversation as Model<IConversation>;
       const { getMessages } = getMessageMethods();
@@ -2589,10 +2602,10 @@ export function createConversationMethods(
       stripFields(unsetFields, ['retentionAligned', 'retentionTags', 'retentionDeadline']);
       let chatProjectIdOnInsert: string | undefined;
       // Turn saves may seed a new conversation, never move or detach an existing one.
-      const candidate = update.chatProjectId;
+      const candidate = strictProject?.id ?? update.chatProjectId;
       delete update.chatProjectId;
       delete unsetFields.chatProjectId;
-      if (metadata?.noUpsert !== true && typeof candidate === 'string') {
+      if (strictProject == null && metadata?.noUpsert !== true && typeof candidate === 'string') {
         if (isValidObjectIdString(candidate)) {
           const ChatProject = mongoose.models.ChatProject as Model<IChatProjectDocument>;
           const project = await ChatProject.exists({
@@ -2823,6 +2836,23 @@ export function createConversationMethods(
           session: deps?.saveSession,
           ...timestampOptions,
         }) as unknown as Promise<ConversationUpdateResult>;
+
+      // Keep the verification next to the upsert, after other awaited write preparation.
+      if (strictProject != null) {
+        if (!isValidObjectIdString(strictProject.id))
+          throw new Error('Project context unavailable');
+        const ChatProject = mongoose.models.ChatProject as Model<IChatProjectDocument>;
+        const [project, verified] = await Promise.all([
+          ChatProject.exists({
+            _id: new mongoose.Types.ObjectId(strictProject.id),
+            user: userId,
+            tenantId: strictProject.tenantId,
+          }).session(deps?.saveSession ?? null),
+          strictProject.verify(),
+        ]);
+        if (project == null || !verified) throw new Error('Project context unavailable');
+        chatProjectIdOnInsert = strictProject.id;
+      }
 
       let conversationResult: ConversationUpdateResult;
       if (update.isArchived === true) {
@@ -3074,7 +3104,7 @@ export function createConversationMethods(
 
       return conversation.toObject();
     } catch (error) {
-      if (deps?.saveSession) throw error;
+      if (deps?.saveSession || strictProject != null) throw error;
       logger.error('[saveConvo] Error saving conversation', error);
       if (metadata?.context) {
         logger.info(`[saveConvo] ${metadata.context}`);
