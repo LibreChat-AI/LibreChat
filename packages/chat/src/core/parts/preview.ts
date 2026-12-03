@@ -51,30 +51,37 @@ export function isExtractedTextPreviewLoading(
   return !isError && (isInitialLoading || status === 'pending');
 }
 
-/** Matches `xml`, `xml-dtd` and `+xml` suffixed subtypes. OOXML office types
- *  (`vnd.openxmlformats-officedocument.*`) contain "xml" too, but are ZIP archives. */
-const XML_SUBTYPE = /(^|\+)xml($|-)/;
+/** Matches `xml`, `xml-*` (such as `xml-dtd`), and `*+xml` structured subtypes.
+ *  OOXML types (`vnd.openxmlformats-officedocument.*`) contain "xml" too, but are ZIP archives. */
+const XML_SUBTYPE = /^(?:xml(?:-\S+)?|[^+\s]\S*\+xml)$/i;
 
-function isXmlMime(mime: string): boolean {
-  const subtype = mime.split(';')[0].split('/')[1]?.trim() ?? '';
-  return XML_SUBTYPE.test(subtype);
+export function isXmlMime(mime: string): boolean {
+  const [mediaType] = mime.split(';', 1);
+  const parts = mediaType.split('/');
+  if (parts.length !== 2) {
+    return false;
+  }
+  const type = parts[0].trim();
+  const subtype = parts[1].trim();
+  return type.length > 0 && !/\s/.test(type) && XML_SUBTYPE.test(subtype);
 }
 
 function getPreviewKindByMime(mime?: string): PreviewKind {
   if (!mime) {
     return false;
   }
-  if (mime.includes('pdf')) {
+  const normalized = mime.trim().toLowerCase();
+  if (normalized.includes('pdf')) {
     return 'pdf';
   }
   if (
-    mime.startsWith('text/') ||
-    mime.includes('json') ||
-    isXmlMime(mime) ||
-    mime.includes('javascript') ||
-    mime.includes('typescript') ||
-    mime.includes('yaml') ||
-    mime.includes('csv')
+    normalized.startsWith('text/') ||
+    normalized.includes('json') ||
+    isXmlMime(normalized) ||
+    normalized.includes('javascript') ||
+    normalized.includes('typescript') ||
+    normalized.includes('yaml') ||
+    normalized.includes('csv')
   ) {
     return 'text';
   }

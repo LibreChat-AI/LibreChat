@@ -1,7 +1,7 @@
 import React from 'react';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type { TFilePreview } from 'librechat-data-provider';
-import FilePreviewDialog from '../FilePreviewDialog';
+import FilePreviewDialog, { getDisplayType } from '../FilePreviewDialog';
 
 let mockFileMap: Record<string, { llmDeliveryPath: 'text' }> = {};
 let mockShareId: string | undefined;
@@ -228,6 +228,12 @@ describe('FilePreviewDialog lifecycle', () => {
     expect(screen.queryByText('com_ui_loading')).toBeNull();
     expect(screen.getByText('com_ui_preview_unavailable')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'com_ui_download deck.pptx' })).toBeInTheDocument();
+  });
+
+  it('labels only XML subtypes as XML in the display type', () => {
+    const localize = ((key: string) => key) as Parameters<typeof getDisplayType>[0];
+    expect(getDisplayType(localize, 'application/atom+xml', 'feed')).toBe('XML');
+    expect(getDisplayType(localize, 'application/vnd.sun.xml.writer', 'legacy.sxw')).toBe('SXW');
   });
 
   it('handles pending, polling failure, retry, and empty success', () => {
