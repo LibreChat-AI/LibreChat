@@ -37,6 +37,7 @@ const {
   getConversationWriteContext,
   savePrivateTextMessage,
   getTurnSaveMetadata,
+  storePendingContextAnchor,
   stampPrivateTextMessage,
   deferPrivateTextStart,
   requirePrivateTextPersistence,
@@ -475,6 +476,7 @@ class BaseClient {
     );
     this.currentMessages = (await this.loadHistory(conversationId, head, reusedUserMessage)) ?? [];
     this.conversationId = conversationId;
+    this.reusedUserMessage = reusedUserMessage;
 
     if (isEdited && !isContinued) {
       responseMessageId = opts.preallocatedResponseMessageId ?? crypto.randomUUID();
@@ -1427,6 +1429,12 @@ class BaseClient {
     if (initialized) {
       this.fetchedConvo = true;
     }
+    /** The anchor this turn opened a segment with stays pending until its conversation exists. */
+    this.pendingContextAnchor = await storePendingContextAnchor({
+      pending: this.pendingContextAnchor,
+      userId: this.options?.req?.user?.id ?? user,
+      db,
+    });
 
     return { message: savedMessage, conversation };
   }

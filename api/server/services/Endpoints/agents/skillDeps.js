@@ -25,6 +25,7 @@ const {
   createSkillStorageResolver,
   isDeploymentSkillFileSource,
   getDeploymentSkillDownloadStream,
+  bindToolPlan,
 } = require('@librechat/api');
 const {
   Permissions,
@@ -233,7 +234,7 @@ function buildSkillPrimedIdsByName(manualSkillPrimes, alwaysApplySkillPrimes) {
  * @returns {object}
  */
 function buildAgentToolContext({ agent, config }) {
-  return {
+  const context = {
     agent,
     fileEncodingAgent: {
       provider: config.provider,
@@ -248,7 +249,6 @@ function buildAgentToolContext({ agent, config }) {
      *  pure subagents pruned from `agentConfigs` — so usage can be priced with
      *  the producing agent's config in multi-endpoint graphs. */
     endpointTokenConfig: config.endpointTokenConfig,
-    toolRegistry: config.toolRegistry,
     backgroundToolNames: config.backgroundToolNames,
     intentToolNames: config.intentToolNames,
     mcpAvailableTools: config.mcpAvailableTools,
@@ -267,6 +267,7 @@ function buildAgentToolContext({ agent, config }) {
       buildSkillPrimedIdsByName(config.manualSkillPrimes, config.alwaysApplySkillPrimes) ?? {},
     provisionState: config.provisionState,
   };
+  return bindToolPlan(context, config);
 }
 
 /** Resolves the full run-level gate used to expose inline memory tools. */

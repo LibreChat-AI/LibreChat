@@ -21,6 +21,7 @@ export * from './runSteps';
 export * from './parts';
 export * from './reasoning';
 export * from './toolTiming';
+export * from './toolDispatch';
 export * from './tracking';
 /* artifacts  */
 export * from './artifacts';

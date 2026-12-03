@@ -150,7 +150,8 @@ import { resolveConfigHeaders, resolveModelHeaders, mergeHeaders } from '~/utils
 import { createSdkAgentRun, resolveSdkAgentBinding, SdkAgentRuntimeError } from './sdk';
 import { interruptToolHandler, supportsRunInterruption } from '~/agents/steering/tools';
 import { getLLMConfig as getAnthropicLLMConfig } from '~/endpoints/anthropic/llm';
-import { formatRunDateContext, splitConversationContext } from './contextUpdates';
+import { formatRunDateContext, hasConversationDateContext } from './contextUpdates';
+import { assembleSystemPrompt, sdkCachesConversationBlock } from './systemParts';
 import { hasModelBoundContentProtection } from '../middleware/modelBoundContent';
 import { reportSubagentResolutionFailure } from '~/agents/failures/subagent';
 import { CREATE_FILE_TOOL_NAME, EDIT_FILE_TOOL_NAME } from '~/agents/tools';
@@ -175,6 +176,7 @@ import { limitToolSurfaceForModel } from '~/tools/clamp';
 import { buildLangfuseConfig } from '~/langfuse/config';
 import { getCustomEndpointConfig } from '~/app/config';
 import { isStableContextEnabled } from './promptCache';
+import { getToolDispatch } from './turnContext/tools';
 import { applyTestRunHook } from '~/agents/testHook';
 import { frameDynamicInstructions } from './tail';
 import { isUserProvided } from '~/utils/common';
@@ -514,6 +516,13 @@ type RunAgent = Omit<Agent, 'tools'> & {
   vision?: boolean;
   toolContextMap?: Record<string, unknown>;
   dynamicToolContextMap?: Record<string, unknown>;
+  /** Text of each contributed system prompt part, by key (see `systemParts`). */
+  contextParts?: Readonly<Record<string, string>>;
+  /** Set by `applyTurnContext`: the turn context delivers the runtime context. */
+  runtimeInLedger?: boolean;
+  /** Set by the turn context's tool plan: binds the SDK's dispatcher tool. */
+  toolDispatch?: boolean;
+  liveTools?: { toolDefinitions?: LCTool[]; toolRegistry?: LCToolRegistry };
   toolRegistry?: LCToolRegistry;
   /** Serializable tool definitions for event-driven execution */
   toolDefinitions?: LCTool[];
@@ -2780,7 +2789,13 @@ export async function createRun({
     enqueueSubagentChildren(agent, pendingCodeFileAgents, visitedCodeFileAgents, false, false);
   }
   for (const agent of codeFileAgents.values()) {
-    prepareQueuedCodeFileContext(agent, codeFileAgents.values(), user?.id);
+    /** The turn context already announced the paths planned at initialization in the message. */
+    prepareQueuedCodeFileContext(
+      agent,
+      codeFileAgents.values(),
+      user?.id,
+      agent.runtimeInLedger === true,
+    );
   }
 
   const preparedCodeFileAgents = new WeakSet(codeFileAgents.values());
@@ -2876,34 +2891,26 @@ export async function createRun({
       modelCallbacks,
     );
 
-    const joinInstructionMap = (map?: Record<string, unknown>) =>
-      Object.values(map ?? {})
-        .filter((value): value is string => typeof value === 'string' && value !== '')
-        .join('\n')
-        .trim();
-
-    const toolInstructions = joinInstructionMap(agent.toolContextMap);
-    const { conversation: conversationInstructions, dynamic: dynamicToolContext } =
-      splitConversationContext(agent.dynamicToolContextMap, stableContext);
-    const dynamicToolInstructions = joinInstructionMap(dynamicToolContext);
-
-    let systemContent = [toolInstructions, agent.instructions ?? ''].join('\n').trim();
+    /**
+     * With `stableContext` and a provider that caches the conversation block, only the per-turn
+     * parts (memory, RAG, this turn's queued files) stay dynamic; the rest of the conversation's
+     * context is a cached block right after the instructions, followed by a compaction summary.
+     * Subagent runs are isolated and keep the split.
+     */
+    const conversationBlock =
+      stableContext && !isSubagent && sdkCachesConversationBlock(provider, llmConfig);
+    const assembled = assembleSystemPrompt(agent, { stableContext, conversationBlock });
+    const conversationInstructions = assembled.conversation_instructions;
+    let systemContent = assembled.instructions;
     if (!isSubagent && grantExecution?.instructions != null) {
       systemContent = systemContent
         ? `${systemContent}\n${grantExecution.instructions}`
         : grantExecution.instructions;
     }
 
-    /** With `stableContext` the one-turn context follows the agent's own additional
-     *  instructions, so a provider cache keeps those. */
-    let additionalInstructions = (
-      stableContext
-        ? [agent.additional_instructions ?? '', dynamicToolInstructions]
-        : [dynamicToolInstructions, agent.additional_instructions ?? '']
-    )
-      .join('\n')
-      .trim();
-    if (conversationInstructions !== '') {
+    let additionalInstructions = assembled.additional_instructions;
+    /** The turn context carries the dated runtime context in its own block. */
+    if (stableContext && hasConversationDateContext([agent])) {
       runDate ??= formatRunDateContext(promptClock) ?? '';
       if (runDate !== '') {
         additionalInstructions = additionalInstructions
@@ -2945,9 +2952,13 @@ export async function createRun({
      * has to gate the whole block (clearing fields post-return can't
      * undo registry writes).
      */
-    let toolDefinitions = agent.toolDefinitions ?? [];
-    let toolRegistry = agent.toolRegistry;
-    if (!isSubagent && discoveredTools.size > 0 && agent.toolRegistry) {
+    /** Isolated children see none of the turn context's announcements: they bind the tools as loaded. */
+    const loaded = isSubagent ? agent.liveTools : undefined;
+    let toolDefinitions = (loaded ? loaded.toolDefinitions : agent.toolDefinitions) ?? [];
+    let toolRegistry = loaded ? loaded.toolRegistry : agent.toolRegistry;
+    /** With the dispatcher, found tools stay deferred and are called through it. */
+    const toolDispatch = isSubagent ? undefined : getToolDispatch(agent);
+    if (toolDispatch == null && !isSubagent && discoveredTools.size > 0 && agent.toolRegistry) {
       overrideDeferLoadingForDiscoveredTools(agent.toolRegistry, discoveredTools);
 
       /** Add discovered tools' definitions so the LLM can see their schemas */
@@ -2961,7 +2972,7 @@ export async function createRun({
           toolDefinitions = [...toolDefinitions, toolDef];
         }
       }
-    } else if (isSubagent && agent.toolRegistry) {
+    } else if (isSubagent && toolRegistry) {
       /**
        * Subagent children: hand the child a deep-enough clone of the
        * registry so later parent-graph builds (e.g. when the same
@@ -2972,7 +2983,7 @@ export async function createRun({
        * through to the tool object itself, so a shallow Map copy
        * alone wouldn't isolate the flag.
        */
-      const childSurface = cloneSubagentToolSurface(agent.toolRegistry, toolDefinitions);
+      const childSurface = cloneSubagentToolSurface(toolRegistry, toolDefinitions);
       toolRegistry = childSurface.toolRegistry;
       toolDefinitions = childSurface.toolDefinitions;
     }
@@ -2996,6 +3007,8 @@ export async function createRun({
     let tools = agent.tools;
     let graphTools: GenericTool[] | undefined;
     if (agentRequestsAskUserQuestion(agent)) {
+      /** The turn context's plan: a tool it switched off stays bound and refuses calls. */
+      const planned = toolDefinitions.find((def) => def.name === ASK_USER_QUESTION_TOOL_NAME);
       tools = tools?.filter(
         (tool) => (tool as { name?: string } | undefined)?.name !== ASK_USER_QUESTION_TOOL_NAME,
       );
@@ -3004,10 +3017,17 @@ export async function createRun({
         toolRegistry = new Map(toolRegistry);
         toolRegistry.delete(ASK_USER_QUESTION_TOOL_NAME);
       }
-      if (hitlCapable && !isSubagent && !askToolAdminDisabled) {
+      if (hitlCapable && !isSubagent && !askToolAdminDisabled && planned?.defer_loading !== true) {
         graphTools = [
           createAskUserQuestionTool(toolInputValidationErrors) as unknown as GenericTool,
         ];
+        if (planned?.disabled != null) {
+          toolRegistry = new Map(toolRegistry ?? []);
+          toolRegistry.set(ASK_USER_QUESTION_TOOL_NAME, {
+            name: ASK_USER_QUESTION_TOOL_NAME,
+            disabled: planned.disabled,
+          });
+        }
       }
     }
 
@@ -3076,6 +3096,8 @@ export async function createRun({
       maxToolResultChars: agent.maxToolResultChars,
       initialSessions: buildAgentInitialToolSessions(agent, initialSessions),
       codeSessionKey: agent.codeSessionKey,
+      /** Only tools the turn context declared as deferred are reachable through the dispatcher. */
+      ...(toolDispatch != null && { toolDispatch }),
     };
     if (runFilesActive && runFiles != null && (isSubagent || agent.subagents?.enabled === true)) {
       graphTools = [...(graphTools ?? []), ...createRunFileTools(runFiles, agent.id, signal)];
