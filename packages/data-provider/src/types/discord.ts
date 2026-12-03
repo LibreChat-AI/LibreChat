@@ -60,6 +60,11 @@ export interface DiscordBindingChange extends DiscordBindingTarget {
   expectedRevision?: string;
 }
 export interface DiscordBindingStatus {
+  inspection?: {
+    applicationRevision: string;
+    installationRevision: string;
+    canAssign: boolean;
+  };
   revision?: string;
   occupied: boolean;
   assignedToThisAgent: boolean;

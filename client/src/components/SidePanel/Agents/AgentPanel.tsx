@@ -1128,6 +1128,7 @@ export default function AgentPanel() {
   const channelsSection =
     showChannels && user?.id ? (
       <Channels
+        discord={agentsConfig?.channels?.discord?.enabled === true}
         agentId={isPersistedAgent ? current_agent_id! : undefined}
         userId={user.id}
         tenantId={user.tenantId}
