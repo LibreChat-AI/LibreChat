@@ -1739,6 +1739,7 @@ function narrowOpenRouterEfforts(
  * `modelReasoning` is the provider-reported effort set for the model on an OpenRouter
  * endpoint: `undefined` while it is unknown (the generic list is kept), `null` when the
  * provider reports no reasoning for the model, otherwise the efforts to offer.
+ * `webSearch` selects the web-search route policy when enabled.
  */
 export function applyModelAwareDefaults(
   settings: SettingsConfiguration,
@@ -1746,8 +1747,15 @@ export function applyModelAwareDefaults(
   model?: string,
   responsesApiRouting?: ResponsesApiRouting,
   modelReasoning?: TModelReasoning | null,
+  webSearch?: boolean | null,
 ): SettingsConfiguration {
-  const resolved = applyModelFamilyDefaults(settings, endpoint, model, responsesApiRouting);
+  const resolved = applyModelFamilyDefaults(
+    settings,
+    endpoint,
+    model,
+    responsesApiRouting,
+    webSearch,
+  );
   return model && endpoint === Providers.OPENROUTER && modelReasoning !== undefined
     ? narrowOpenRouterEfforts(resolved, modelReasoning)
     : resolved;
@@ -1758,6 +1766,7 @@ function applyModelFamilyDefaults(
   endpoint: string,
   model?: string,
   responsesApiRouting?: ResponsesApiRouting,
+  webSearch?: boolean | null,
 ): SettingsConfiguration {
   if (!model) {
     return settings;
@@ -1799,6 +1808,7 @@ function applyModelFamilyDefaults(
               model,
               routing: responsesApiRouting,
               value,
+              webSearch,
             });
           return {
             ...setting,
@@ -1836,7 +1846,13 @@ function applyModelFamilyDefaults(
        * settings. Explicit false still overrides this rendered default. */
       if (setting.key === 'useResponsesApi') {
         const route = (value?: boolean) =>
-          resolveEffectiveUseResponsesApi({ endpoint, model, routing: responsesApiRouting, value });
+          resolveEffectiveUseResponsesApi({
+            endpoint,
+            model,
+            routing: responsesApiRouting,
+            value,
+            webSearch,
+          });
         return {
           ...setting,
           default: route() ?? false,
