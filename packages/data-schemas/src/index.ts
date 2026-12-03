@@ -133,6 +133,7 @@ export {
   premiumTokenValues,
   defaultRate,
   createTxMethods,
+  getEndpointTokenConfigEntry,
   permissionBitSupersets,
   PERM_BITS_WRITE_ATTEMPTS,
   partitionIssues,

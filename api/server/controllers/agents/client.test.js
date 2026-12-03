@@ -4772,7 +4772,49 @@ describe('AgentClient - titleConvo', () => {
           enabled: true,
         },
         messageId: 'response-123',
+        endpointTokenConfig: undefined,
+        crossEndpoint: true,
       });
+    });
+
+    it('should forward the title endpoint token config with crossEndpoint: true when titleEndpoint is freeOfCharge', async () => {
+      mockReq.config = {
+        endpoints: {
+          [EModelEndpoint.openAI]: {
+            titleEndpoint: 'FreeTitles',
+            titleModel: 'llama3-small',
+          },
+          [EModelEndpoint.custom]: [
+            {
+              name: 'FreeTitles',
+              apiKey: 'ollama',
+              baseURL: 'http://localhost:11434/v1',
+              models: { default: ['llama3-small'] },
+              freeOfCharge: true,
+            },
+          ],
+        },
+      };
+
+      const text = 'Test conversation text';
+      const abortController = new AbortController();
+
+      await client.titleConvo({ text, abortController });
+
+      expect(client.recordCollectedUsage).toHaveBeenCalledWith(
+        expect.objectContaining({
+          context: 'title',
+          crossEndpoint: true,
+          endpointTokenConfig: expect.objectContaining({
+            '*': expect.objectContaining({
+              prompt: 0,
+              completion: 0,
+              write: 0,
+              read: 0,
+            }),
+          }),
+        }),
+      );
     });
 
     it('should return the generated title', async () => {

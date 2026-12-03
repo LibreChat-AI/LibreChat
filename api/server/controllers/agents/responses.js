@@ -2,6 +2,7 @@ const { nanoid } = require('nanoid');
 const { logger } = require('@librechat/data-schemas');
 const { Callback } = require('@librechat/agents');
 const {
+  CacheKeys,
   hasSubagentCapability,
   EModelEndpoint,
   ResourceType,
@@ -9,6 +10,7 @@ const {
   hasPermissions,
   AgentCapabilities,
 } = require('librechat-data-provider');
+const { getLogStores } = require('~/cache');
 const {
   createRun,
   applyContextToAgent,
@@ -34,7 +36,7 @@ const {
   recordCollectedUsage,
   createSubagentUsageSink,
   getTransactionsConfig,
-  resolveAgentTokenConfig,
+  createAgentTokenConfigResolver,
   resolveSubagentGraphs,
   inspectContent,
   extractAgentContent,
@@ -876,16 +878,15 @@ const executeResponse = async (envelope, { req, res }) => {
       }
 
       primaryConfig.edges = discoveredEdges;
-      const endpointTokenConfigByAgentId = new Map();
-      for (const [agentId, context] of agentToolContexts) {
-        endpointTokenConfigByAgentId.set(agentId, context.endpointTokenConfig);
-      }
-      const resolveEndpointTokenConfig = (usage) =>
-        resolveAgentTokenConfig({
-          agentId: usage?.agentId,
-          byAgentId: endpointTokenConfigByAgentId,
-          fallback: primaryConfig.endpointTokenConfig,
-        });
+      const { resolveEndpointTokenConfig } = await createAgentTokenConfigResolver({
+        agentToolContexts,
+        fallback: primaryConfig.endpointTokenConfig,
+        appConfig,
+        primaryEndpoint: primaryConfig.endpoint,
+        userId: req.user?.id,
+        tenantId: req.user?.tenantId,
+        tokenConfigStore: getLogStores(CacheKeys.TOKEN_CONFIG),
+      });
       const runAgents = [primaryConfig, ...handoffAgentConfigs.values()];
       const initialSessions = buildInitialToolSessions({ agents: runAgents });
       const modelBoundAgentsById = new Map();

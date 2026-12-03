@@ -3350,6 +3350,146 @@ describe('vendor-prefixed pricing keys', () => {
   });
 });
 
+describe('endpointTokenConfig wildcard fallback - getMultiplier', () => {
+  it('should prefer model-specific rate over wildcard', () => {
+    const endpointTokenConfig = {
+      'my-model': { prompt: 0.001, completion: 0.002 },
+      '*': { prompt: 0, completion: 0 },
+    };
+    expect(getMultiplier({ model: 'my-model', tokenType: 'prompt', endpointTokenConfig })).toBe(
+      0.001,
+    );
+    expect(getMultiplier({ model: 'my-model', tokenType: 'completion', endpointTokenConfig })).toBe(
+      0.002,
+    );
+  });
+
+  it('should prefer an explicit model-specific zero rate over a non-zero wildcard', () => {
+    const endpointTokenConfig = {
+      'free-model': { prompt: 0, completion: 0 },
+      '*': { prompt: 5, completion: 15 },
+    };
+    expect(getMultiplier({ model: 'free-model', tokenType: 'prompt', endpointTokenConfig })).toBe(
+      0,
+    );
+    expect(
+      getMultiplier({ model: 'free-model', tokenType: 'completion', endpointTokenConfig }),
+    ).toBe(0);
+  });
+
+  it('should fall back to wildcard when model is not listed', () => {
+    const endpointTokenConfig = { '*': { prompt: 0, completion: 0 } };
+    expect(
+      getMultiplier({ model: 'unknown-model', tokenType: 'prompt', endpointTokenConfig }),
+    ).toBe(0);
+    expect(
+      getMultiplier({ model: 'unknown-model', tokenType: 'completion', endpointTokenConfig }),
+    ).toBe(0);
+  });
+
+  it('should override built-in and long-context premium rates via wildcard', () => {
+    const endpointTokenConfig = { '*': { prompt: 0, completion: 0 } };
+    expect(
+      getMultiplier({
+        model: 'gpt-6-cyber',
+        tokenType: 'prompt',
+        inputTokenCount: 500000,
+        endpointTokenConfig,
+      }),
+    ).toBe(0);
+    expect(
+      getMultiplier({
+        model: 'claude-sonnet-5-5',
+        tokenType: 'completion',
+        inputTokenCount: 500000,
+        endpointTokenConfig,
+      }),
+    ).toBe(0);
+  });
+
+  it('should ignore inherited Object.prototype keys when resolving overrides', () => {
+    const endpointTokenConfig = { '*': { prompt: 0, completion: 0 } };
+    expect(getMultiplier({ model: 'toString', tokenType: 'prompt', endpointTokenConfig })).toBe(0);
+    expect(
+      getMultiplier({ model: 'constructor', tokenType: 'completion', endpointTokenConfig }),
+    ).toBe(0);
+  });
+
+  it('should fall back to wildcard when an explicit model entry is nullish', () => {
+    const endpointTokenConfig = {
+      'nullish-model': undefined as unknown as Record<string, number>,
+      '*': { prompt: 0, completion: 0 },
+    };
+    expect(
+      getMultiplier({ model: 'nullish-model', tokenType: 'prompt', endpointTokenConfig }),
+    ).toBe(0);
+  });
+});
+
+describe('endpointTokenConfig wildcard fallback - getCacheMultiplier', () => {
+  it('should use wildcard cache rates when model is not listed', () => {
+    const endpointTokenConfig = { '*': { write: 0, read: 0, write1h: 0, write12h: 0 } };
+    expect(
+      getCacheMultiplier({ model: 'unknown-model', cacheType: 'write', endpointTokenConfig }),
+    ).toBe(0);
+    expect(
+      getCacheMultiplier({ model: 'unknown-model', cacheType: 'read', endpointTokenConfig }),
+    ).toBe(0);
+    expect(
+      getCacheMultiplier({ model: 'claude-sonnet-5-5', cacheType: 'write1h', endpointTokenConfig }),
+    ).toBe(0);
+    expect(
+      getCacheMultiplier({ model: 'gpt-6-cyber', cacheType: 'write1h', endpointTokenConfig }),
+    ).toBe(0);
+    expect(
+      getCacheMultiplier({ model: 'gpt-6-cyber', cacheType: 'write12h', endpointTokenConfig }),
+    ).toBe(0);
+  });
+
+  it('should not leak built-in cache rates when wildcard omits cache keys', () => {
+    const endpointTokenConfig = { '*': { prompt: 0, completion: 0 } };
+    expect(
+      getCacheMultiplier({ model: 'claude-sonnet-5-5', cacheType: 'write', endpointTokenConfig }),
+    ).toBeNull();
+    expect(
+      getCacheMultiplier({ model: 'claude-sonnet-5-5', cacheType: 'read', endpointTokenConfig }),
+    ).toBeNull();
+    expect(
+      getCacheMultiplier({ model: 'claude-sonnet-5-5', cacheType: 'write1h', endpointTokenConfig }),
+    ).toBe(0);
+    expect(
+      getCacheMultiplier({ model: 'gpt-6-cyber', cacheType: 'write12h', endpointTokenConfig }),
+    ).toBeNull();
+  });
+
+  it('should prefer model-specific cache rates and not mix wildcard write1h into a listed model', () => {
+    const endpointTokenConfig = {
+      'listed-model': { prompt: 3, completion: 15, write: 3.75, read: 0.3 },
+      'listed-ttl': { prompt: 2, completion: 10, write1h: 4.5, write12h: 6 },
+      '*': { prompt: 0, completion: 0, write: 0, read: 0, write1h: 0, write12h: 0 },
+    };
+    expect(
+      getCacheMultiplier({ model: 'listed-model', cacheType: 'write', endpointTokenConfig }),
+    ).toBe(3.75);
+    expect(
+      getCacheMultiplier({ model: 'listed-model', cacheType: 'write1h', endpointTokenConfig }),
+    ).toBe(3 * ONE_HOUR_CACHE_WRITE_FACTOR);
+    expect(
+      getCacheMultiplier({ model: 'listed-ttl', cacheType: 'write1h', endpointTokenConfig }),
+    ).toBe(4.5);
+    expect(
+      getCacheMultiplier({ model: 'listed-ttl', cacheType: 'write12h', endpointTokenConfig }),
+    ).toBe(6);
+  });
+
+  it('should return null when neither model nor wildcard are configured', () => {
+    const endpointTokenConfig = { 'other-model': { write: 1, read: 0.1 } };
+    expect(
+      getCacheMultiplier({ model: 'unknown-model', cacheType: 'write', endpointTokenConfig }),
+    ).toBeNull();
+  });
+});
+
 // Cross-package sync validation tests (tokens.ts ↔ tx.ts) moved to
 // packages/api tests since they require maxTokensMap from @librechat/api.
 
