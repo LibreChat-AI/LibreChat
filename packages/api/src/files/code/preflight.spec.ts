@@ -141,6 +141,20 @@ describe('preflightCodeOutputBatch', () => {
     expect(result.every((entry) => entry.downloadFallback === true)).toBe(true);
   });
 
+  it('still enforces the aggregate byte ceiling for uninspected batches above 10 files', async () => {
+    const prepare = jest.fn(async (input: PrepareCodeOutputInput) => prepared(input));
+
+    const result = await preflightCodeOutputBatch({
+      artifact: artifact(12),
+      limits: { ...limits, fileLimit: 12, totalSizeLimit: 40 },
+      prepare,
+    });
+
+    expect(prepare).toHaveBeenCalledTimes(10);
+    expect(result.slice(0, 10).every((entry) => entry.preparedBuffer?.length === 4)).toBe(true);
+    expect(result.slice(10).every((entry) => entry.downloadFallback === true)).toBe(true);
+  });
+
   it('stops default-off downloads at the aggregate budget and falls back without retrying', async () => {
     const prepare = jest.fn(async (input: PrepareCodeOutputInput) =>
       prepared(input, { buffer: Buffer.alloc(4) }),
@@ -596,6 +610,21 @@ describe('preflightCodeOutputBatch', () => {
       });
 
       expect(peak().open).toBe(2);
+    });
+
+    it('prefetches uninspected batches above 10 files when fileLimit allows it', async () => {
+      const sizes = Array.from({ length: 12 }, () => 200 * 1024);
+      const { prepare, peak } = sizedPrepare(sizes);
+
+      const result = await preflightCodeOutputBatch({
+        artifact: artifact(sizes.length),
+        limits: { ...largeLimits, fileLimit: 12 },
+        prepare,
+      });
+
+      expect(outcome(result)).toEqual(sizes);
+      expect(prepare).toHaveBeenCalledTimes(sizes.length);
+      expect(peak().open).toBe(DEFAULT_LOOKUP_CONCURRENCY.codeOutputDownloads);
     });
   });
 });
