@@ -37,6 +37,7 @@ function build(
     subscriptions,
     connections,
     access: async () => 'ok',
+    visible: async (ids) => new Set(ids),
     grants: () => ({}) as unknown as RunGrantService<SubscriptionIdentity>,
     ...(record && { runs: record }),
   });

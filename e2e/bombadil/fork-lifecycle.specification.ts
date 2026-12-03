@@ -121,7 +121,7 @@ const ui = extract((state: State) => ({
     undefined,
     true,
   ),
-  forkMenu: target(state, '[role="menuitem"]', 'Open fork menu', 'Open Fork Menu'),
+  forkMenu: target(state, '[role="menuitem"]', 'Open fork menu', 'Fork'),
   forkVisible: target(state, 'button', 'Fork visible messages', 'Visible messages only', true),
 }));
 

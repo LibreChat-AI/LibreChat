@@ -1,8 +1,17 @@
-import React, { useMemo, useCallback, useEffect, useRef, useState } from 'react';
-import { Plus } from 'lucide-react';
+import React, { useMemo, useCallback, useEffect, useRef, useState, useId } from 'react';
+import { useAtom } from 'jotai';
 import isEqual from 'lodash/isEqual';
-import { Button, useToastContext } from '@librechat/client';
 import { useWatch, useForm, FormProvider } from 'react-hook-form';
+import { LockKeyhole, PanelRightClose, PanelRightOpen, Plus } from 'lucide-react';
+import {
+  Button,
+  OGDialog,
+  EmptyState,
+  OGDialogTitle,
+  OGDialogContent,
+  TooltipAnchor,
+  useToastContext,
+} from '@librechat/client';
 import {
   MemoryScope,
   SystemRoles,
@@ -23,6 +32,7 @@ import type { InstructionsPromptStatus } from './Instructions';
 import type { TranslationKeys } from '~/hooks/useLocalize';
 import type { AgentParameterConfig } from './parameters';
 import type { AgentForm, StringOption } from '~/common';
+import type { SaveState } from './Page/Status';
 import {
   useCreateAgentMutation,
   useUpdateAgentMutation,
@@ -31,25 +41,39 @@ import {
   useUploadAgentAvatarMutation,
 } from '~/data-provider';
 import {
+  createProviderOption,
+  getAvailableAgentSelection,
+  getDefaultAgentFormValues,
+  getApiErrorAgentIds,
+  getApiErrorMessage,
+} from '~/utils';
+import {
   isRestrictedInstructionsPrompt,
   getInstructionsPromptErrorCode,
   instructionsPromptErrorKeys,
 } from './instructionsPromptUtils';
-import {
-  createProviderOption,
-  getAvailableAgentSelection,
-  getDefaultAgentFormValues,
-} from '~/utils';
 import { pruneAgentModelParameters, resolveAgentParameterSettings } from './parameters';
+import { WorkspaceActions, useWorkspace } from '~/components/Workspace/presentation';
 import { useSelectAgent, useLocalize, useAuthContext, useHasAccess } from '~/hooks';
 import { schedulesEnabled } from '~/components/SidePanel/Schedules/enabled';
 import { useResourcePermissions } from '~/hooks/useResourcePermissions';
 import { useAgentPanelContext } from '~/Providers/AgentPanelContext';
 import { resolveCapabilityTools } from './Tools/items/capabilities';
+import { useSaveShortcut } from '~/components/Workspace/Page/guard';
 import { useModelCatalog } from '~/data-provider/Endpoints/models';
 import ResetApprovals from '~/components/Agents/ResetApprovals';
+import { Section } from '~/components/Workspace/Page/Section';
+import Failed from '~/components/Workspace/Page/Failed';
 import { LoadError } from './InstructionsPromptFields';
 import AgentPanelSkeleton from './AgentPanelSkeleton';
+import { agentHistoryOpenAtom } from './Page/state';
+import VersionPanel from './Version/VersionPanel';
+import { hasUnsavedEdits } from './Page/unsaved';
+import useQueuedSave from './Page/queue';
+import PageLoading from './Page/Loading';
+import Back from './Page/Back';
+import '~/components/Workspace/Page/page.css';
+import './Page/page.css';
 import AdvancedPanel from './Advanced/AdvancedPanel';
 import { Panel, isEphemeralAgent } from '~/common';
 import AgentConfig from './AgentConfig';
@@ -60,6 +84,26 @@ import ModelPanel from './ModelPanel';
 import Channels from './Channels';
 
 /* Helpers */
+function getSaveErrorToastMessage(
+  err: unknown,
+  baseKey: 'com_agents_update_error' | 'com_agents_create_error',
+  localize: (key: TranslationKeys, vars?: Record<string, unknown>) => string,
+): string {
+  const instructionsPromptErrorCode = getInstructionsPromptErrorCode(err);
+  if (instructionsPromptErrorCode) {
+    return localize(instructionsPromptErrorKeys[instructionsPromptErrorCode]);
+  }
+  const fallback =
+    err != null && typeof err === 'object' && 'message' in err && typeof err.message === 'string'
+      ? err.message.trim()
+      : '';
+  const detail = getApiErrorMessage(err, fallback);
+  const agentIds = getApiErrorAgentIds(err);
+  return `${localize(baseKey)}${
+    detail ? ` ${localize('com_ui_error')}: ${detail}` : ''
+  }${agentIds ? ` (${agentIds.join(', ')})` : ''}`;
+}
+
 function getUpdateToastMessage(
   noVersionChange: boolean,
   avatarActionState: AgentForm['avatar_action'],
@@ -168,6 +212,7 @@ export function composeAgentUpdatePayload(
     code_environment_ids,
     repositoryInstructions,
     code_workspace_id,
+    code_additional_workspace_ids,
     git_identity,
     recursion_limit,
     category,
@@ -259,6 +304,7 @@ export function composeAgentUpdatePayload(
           : code_environment_ids,
       repositoryInstructions,
       code_workspace_id,
+      code_additional_workspace_ids,
       git_identity: normalizedGitIdentity,
       recursion_limit,
       category,
@@ -470,7 +516,12 @@ export const mayHavePersistedChange = (
   return fields.some((field) => !isEqual(previous[field], updated[field]));
 };
 
+/** What a submit did: started a save that reports back, finished one, or saved nothing. */
+type SubmitOutcome = 'pending' | 'saved' | 'stopped';
+
 export default function AgentPanel() {
+  const workspace = useWorkspace();
+  const formId = useId();
   const localize = useLocalize();
   const { user } = useAuthContext();
   const canUseAgents = useHasAccess({
@@ -599,7 +650,7 @@ export default function AgentPanel() {
     getValues,
     setValue,
     resetField,
-    formState: { dirtyFields },
+    formState: { dirtyFields, errors, isSubmitted },
   } = methods;
   const providerOption = useWatch({ control, name: 'provider' });
   const selectedProvider = String(
@@ -662,6 +713,8 @@ export default function AgentPanel() {
   const uploadAvatarMutation = useUploadAgentAvatarMutation({
     onSuccess: (updatedAgent) => {
       showToast({ message: localize('com_ui_upload_agent_avatar') });
+      /* The stored avatar, written back: not an edit made while a queued save waits. */
+      afterSave.quietly();
 
       setValue('avatar_preview', updatedAgent.avatar?.filepath ?? '', { shouldDirty: false });
       setValue('avatar_file', null, { shouldDirty: false });
@@ -708,6 +761,11 @@ export default function AgentPanel() {
   const basicFailed = basicAgentQuery.isError && !basicAgentQuery.data;
   const selectionFailed = !selectionReady && (basicFailed || instructionsPromptStatus === 'error');
   const selectionLoading = !selectionReady && !selectionFailed;
+  /** What to do once the next save has landed, such as opening a chat with what was
+   *  just stored. Cleared when that save fails or never starts, and skipped when a field
+   *  was edited while it ran. */
+  const afterSave = useQueuedSave(methods.watch);
+  const runAfterSave = afterSave.run;
   const previousVersionRef = useRef<number | undefined>();
   const submittedDirtyRef = useRef(false);
   const submittedRef = useRef<{ payload?: AgentUpdateParams; previous?: Agent }>({});
@@ -810,6 +868,7 @@ export default function AgentPanel() {
       submittedRef.current = { payload: variables.data, previous: expandedAgentQuery.data };
     },
     onSuccess: async (data) => {
+      afterSave.land();
       const avatarActionState = getValues('avatar_action');
       /** An update whose result matches the newest version is written without recording a
        *  version entry, so an unchanged count no longer means the save was a no-op. Only
@@ -840,9 +899,12 @@ export default function AgentPanel() {
         setValue('agent', { ...agentOption, ...data }, { shouldDirty: false });
       }
 
+      /* A failed upload leaves its file pending, so a queued leave or chat waits for a retry. */
+      let avatarFailed = false;
       try {
         await handleAvatarUpload(data.id ?? agent_id);
       } catch (error) {
+        avatarFailed = true;
         console.error('[AgentPanel] Avatar upload failed after update', error);
         showToast({
           message: localize('com_agents_avatar_upload_error'),
@@ -851,6 +913,7 @@ export default function AgentPanel() {
       }
 
       if (avatarActionState === 'reset') {
+        afterSave.quietly();
         setValue('avatar_action', null, { shouldDirty: false });
         setValue('avatar_file', null, { shouldDirty: false });
         setValue('avatar_preview', '', { shouldDirty: false });
@@ -860,21 +923,16 @@ export default function AgentPanel() {
       previousVersionRef.current = undefined;
       submittedDirtyRef.current = false;
       submittedRef.current = {};
-    },
-    onError: (err) => {
-      const instructionsPromptErrorCode = getInstructionsPromptErrorCode(err);
-      if (instructionsPromptErrorCode) {
-        showToast({
-          message: localize(instructionsPromptErrorKeys[instructionsPromptErrorCode]),
-          status: 'error',
-        });
+      if (avatarFailed) {
+        afterSave.drop();
         return;
       }
-      const error = err as Error;
+      runAfterSave(data.id ?? agent_id);
+    },
+    onError: (err) => {
+      afterSave.drop();
       showToast({
-        message: `${localize('com_agents_update_error')}${
-          error.message ? ` ${localize('com_ui_error')}: ${error.message}` : ''
-        }`,
+        message: getSaveErrorToastMessage(err, 'com_agents_update_error', localize),
         status: 'error',
       });
     },
@@ -882,6 +940,7 @@ export default function AgentPanel() {
 
   const create = useCreateAgentMutation({
     onSuccess: async (data) => {
+      afterSave.land();
       syncSavedInstructions(data);
       syncSavedStarters(data);
       setCurrentAgentId(data.id);
@@ -891,39 +950,36 @@ export default function AgentPanel() {
         }`,
       });
 
+      let avatarFailed = false;
       try {
         await handleAvatarUpload(data.id);
       } catch (error) {
+        avatarFailed = true;
         console.error('[AgentPanel] Avatar upload failed after create', error);
         showToast({
           message: localize('com_agents_avatar_upload_error'),
           status: 'error',
         });
       }
-    },
-    onError: (err) => {
-      const instructionsPromptErrorCode = getInstructionsPromptErrorCode(err);
-      if (instructionsPromptErrorCode) {
-        showToast({
-          message: localize(instructionsPromptErrorKeys[instructionsPromptErrorCode]),
-          status: 'error',
-        });
+      if (avatarFailed) {
+        afterSave.drop();
         return;
       }
-      const error = err as Error;
+      runAfterSave(data.id);
+    },
+    onError: (err) => {
+      afterSave.drop();
       showToast({
-        message: `${localize('com_agents_create_error')}${
-          error.message ? ` ${localize('com_ui_error')}: ${error.message}` : ''
-        }`,
+        message: getSaveErrorToastMessage(err, 'com_agents_create_error', localize),
         status: 'error',
       });
     },
   });
 
   const onSubmit = useCallback(
-    async (data: AgentForm) => {
+    async (data: AgentForm): Promise<SubmitOutcome> => {
       if (!selectionReady) {
-        return;
+        return 'stopped';
       }
       const tools = Array.from(new Set([...(data.tools ?? []), ...resolveCapabilityTools(data)]));
 
@@ -954,12 +1010,13 @@ export default function AgentPanel() {
         if (data.avatar_action === 'upload' && isAvatarUploadOnlyDirty(dirtyFields)) {
           try {
             const uploaded = await handleAvatarUpload(agent_id);
-            if (!uploaded) {
-              showToast({
-                message: localize('com_agents_avatar_upload_error'),
-                status: 'error',
-              });
+            if (uploaded) {
+              return 'saved';
             }
+            showToast({
+              message: localize('com_agents_avatar_upload_error'),
+              status: 'error',
+            });
           } catch (error) {
             console.error('[AgentPanel] Avatar upload failed for avatar-only submission', error);
             showToast({
@@ -967,7 +1024,7 @@ export default function AgentPanel() {
               status: 'error',
             });
           }
-          return;
+          return 'stopped';
         }
         submittedInstructionsRef.current =
           'instructionsPrompt' in basePayload
@@ -975,32 +1032,36 @@ export default function AgentPanel() {
             : null;
         submittedStartersRef.current = { agentId: agent_id, starters: data.conversation_starters };
         update.mutate({ agent_id, data: { ...basePayload, tools } });
-        return;
+        return 'pending';
       }
 
       if (!provider || !model) {
-        return showToast({
+        showToast({
           message: localize('com_agents_missing_provider_model'),
           status: 'error',
         });
+        return 'stopped';
       }
       if (!isProviderReady(provider)) {
-        return showToast({
+        showToast({
           message: localize('com_error_models_not_loaded'),
           status: 'error',
         });
+        return 'stopped';
       }
       if (!(models[resolveModelCatalogKey(provider, models)] ?? []).includes(model)) {
-        return showToast({
+        showToast({
           message: localize('com_error_model_not_found'),
           status: 'error',
         });
+        return 'stopped';
       }
       if (!data.name) {
-        return showToast({
+        showToast({
           message: localize('com_agents_missing_name'),
           status: 'error',
         });
+        return 'stopped';
       }
 
       submittedInstructionsRef.current = {
@@ -1017,6 +1078,7 @@ export default function AgentPanel() {
         tools,
         provider,
       });
+      return 'pending';
     },
     [
       agent_id,
@@ -1052,7 +1114,7 @@ export default function AgentPanel() {
   }, [agentQuery.data?.id, hasEditorAccess]);
 
   const showChannels =
-    activePanel === Panel.builder &&
+    (activePanel === Panel.builder || workspace) &&
     !agentQuery.isInitialLoading &&
     Boolean(user?.id) &&
     agentsConfig?.channels?.enabled === true &&
@@ -1092,31 +1154,319 @@ export default function AgentPanel() {
       />
     ) : null;
 
+  const formRef = useRef<HTMLFormElement>(null);
+  const agentName = useWatch({ control, name: 'name' });
+  const loading = agentQuery.isInitialLoading;
+  const selectionError = selectionFailed ? (
+    <LoadError
+      messageKey="com_agents_error_title"
+      onRetry={basicFailed ? () => void basicAgentQuery.refetch() : retryInstructionsPrompt}
+      retrying={basicFailed ? basicAgentQuery.isFetching : expandedAgentQuery.isFetching}
+    />
+  ) : null;
+  const isSaving =
+    create.isLoading ||
+    update.isLoading ||
+    isAvatarUploadInFlight ||
+    uploadAvatarMutation.isLoading;
+  const saveFailed = create.isError || update.isError;
+  const canChat = isPersistedAgent && !loading;
+  /** Only a saved agent has a history to show beside the form. */
+  const hasHistory = canEditAgent && isPersistedAgent && !loading;
+  const [historyOpen, setHistoryOpen] = useAtom(agentHistoryOpenAtom);
+  const historyId = useId();
+  const historyLabel = localize(
+    historyOpen ? 'com_ui_agent_version_history_hide' : 'com_ui_agent_version_history_show',
+  );
+  /* Only where the history has a pane of its own; a narrow page keeps it in the form. */
+  const historyToggle = hasHistory ? (
+    <span data-agent-preview-toggle="">
+      <TooltipAnchor
+        description={historyLabel}
+        side="bottom"
+        render={
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-xs"
+            aria-label={historyLabel}
+            aria-expanded={historyOpen}
+            aria-controls={historyId}
+            onClick={() => setHistoryOpen(!historyOpen)}
+          >
+            {historyOpen ? (
+              <PanelRightClose className="size-4" aria-hidden="true" />
+            ) : (
+              <PanelRightOpen className="size-4" aria-hidden="true" />
+            )}
+          </Button>
+        }
+      />
+    </span>
+  ) : undefined;
+
+  /** Whether edits are pending is left to the parts that show it, which follow the form
+   *  as it is typed; this panel would otherwise re-render on every keystroke. */
+  let saveState: SaveState = 'saved';
+  if (!canEditAgent) {
+    saveState = 'view';
+  } else if (isSaving) {
+    saveState = 'saving';
+  } else if (saveFailed) {
+    saveState = 'failed';
+  } else if (isSubmitted && Object.keys(errors).length > 0) {
+    saveState = 'invalid';
+  } else if (!agent_id) {
+    saveState = 'new';
+  }
+
+  useSaveShortcut(formRef, workspace && canEditAgent, create.isLoading || update.isLoading);
+
+  const openChat = useCallback(
+    (id: string) => revealChat(() => onSelectAgent(id)),
+    [onSelectAgent, revealChat],
+  );
+  /** Saves, then runs `action` with the stored agent's id once the save has landed. A chat
+   *  only ever runs what is stored, so this is how unsaved edits reach one. */
+  const saveThen = useCallback(
+    (action: (agentId: string) => void) => {
+      /* A save is already running: another request would store a second agent, and this
+         action would replace the one queued with it. The running save settles first. */
+      if (create.isLoading || update.isLoading) {
+        return;
+      }
+      afterSave.queue(action);
+      void handleSubmit(
+        async (data) => {
+          const outcome = await onSubmit(data);
+          /* An avatar-only save uploads on its own and starts no agent write to wait for; a
+             save that never started keeps the editor open and forgets what was queued. */
+          if (outcome === 'saved') {
+            runAfterSave(agent_id);
+          } else if (outcome === 'stopped') {
+            afterSave.drop();
+          }
+        },
+        () => {
+          afterSave.drop();
+        },
+      )();
+    },
+    [afterSave, agent_id, create.isLoading, handleSubmit, onSubmit, runAfterSave, update.isLoading],
+  );
+  const startChat = useCallback(() => {
+    const { dirtyFields: dirty, defaultValues } = methods.formState;
+    if (canEditAgent && hasUnsavedEdits(dirty, getValues(), defaultValues)) {
+      saveThen(openChat);
+      return;
+    }
+    if (agent_id) {
+      openChat(agent_id);
+    }
+  }, [agent_id, canEditAgent, getValues, methods, openChat, saveThen]);
+
+  const agentSelect = (
+    <AgentSelect
+      createMutation={create}
+      agentQuery={agentQuery}
+      setCurrentAgentId={setCurrentAgentId}
+      selectedAgentId={agentQuery.isInitialLoading ? null : (current_agent_id ?? null)}
+      defaultStatefulCodeEnvironment={defaultStatefulCodeEnvironment}
+      formReady={!permissionsLoading && instructionsPromptStatus === 'ready'}
+      routed={workspace}
+    />
+  );
+  const modelPanel = (
+    <>
+      <ModelPanel
+        providers={providers}
+        modelsError={modelsError}
+        modelsReady={modelsReady}
+        setActivePanel={setActivePanel}
+      />
+      {providerEndpoints.map((endpoint) => {
+        const query = modelsQuery.endpointQueries[endpoint];
+        if (!query?.isError) {
+          return null;
+        }
+        return (
+          <Button
+            key={endpoint}
+            type="button"
+            variant="outline"
+            disabled={query.isFetching}
+            onClick={() => {
+              void query.refetch();
+            }}
+          >
+            {localize('com_ui_retry')} ({endpoint})
+          </Button>
+        );
+      })}
+    </>
+  );
+  const footer = canEditAgent && selectionReady && !agentQuery.isInitialLoading && (
+    <AgentFooter
+      formId={formId}
+      save={saveState}
+      version={agentQuery.data?.version}
+      onStartChat={workspace && canChat ? startChat : undefined}
+      createMutation={create}
+      updateMutation={update}
+      isAvatarUploading={isAvatarUploadInFlight || uploadAvatarMutation.isLoading}
+      activePanel={activePanel}
+      setActivePanel={setActivePanel}
+      setCurrentAgentId={setCurrentAgentId}
+    />
+  );
+
+  if (workspace) {
+    const editable = canEditAgent && selectionReady && !loading;
+    /* One page, two panes. The form is the build pane; the preview beside it mirrors what
+       is typed and hands off to a real chat. The banners sit above both, so neither pane's
+       first line moves when one appears. */
+    return (
+      <FormProvider {...methods}>
+        <Back name={agentName ?? ''} onSaveAndLeave={saveThen} />
+        <div
+          data-workspace-wide=""
+          data-page=""
+          data-agent-page=""
+          data-preview={hasHistory ? 'open' : 'closed'}
+          data-history={historyOpen ? 'open' : 'closed'}
+        >
+          {editable && saveFailed && (
+            <Failed
+              formId={formId}
+              onDismiss={() => {
+                create.reset();
+                update.reset();
+              }}
+            />
+          )}
+          <div data-page-panes="">
+            <form
+              ref={formRef}
+              id={formId}
+              /* Fields validate through the form and say so beside their label; the
+                 browser's own bubble would cover that message. */
+              noValidate={true}
+              onSubmit={handleSubmit(onSubmit)}
+              aria-label="Agent configuration form"
+              data-page-form=""
+            >
+              {/* A page reaches other agents through its list, so the switcher stays only for
+                the form state it loads. */}
+              <div className="hidden">{agentSelect}</div>
+              {(loading || selectionLoading) && <PageLoading />}
+              {selectionError}
+              {!canEditAgent && !loading && (
+                <div data-agent-columns="">
+                  <div className="col-span-full flex flex-col items-center gap-4 py-8">
+                    <EmptyState
+                      icon={LockKeyhole}
+                      title={localize('com_agents_editor_view_only')}
+                      description={localize('com_agents_editor_view_only_desc')}
+                    />
+                    {agentQuery.data?.id && <ResetApprovals agentId={agentQuery.data.id} />}
+                    {channelsSection != null && (
+                      <div className="w-full max-w-md">{channelsSection}</div>
+                    )}
+                    {eventsSection != null && (
+                      <div className="w-full max-w-md">{eventsSection}</div>
+                    )}
+                  </div>
+                </div>
+              )}
+              {editable && (
+                <AgentConfig
+                  instructionsPromptStatus={instructionsPromptStatus}
+                  onRetryInstructionsPrompt={retryInstructionsPrompt}
+                  channels={channelsSection}
+                  events={eventsSection}
+                  providers={providers}
+                  capabilitiesAction={historyToggle}
+                />
+              )}
+              {!canEditAgent && !loading && (
+                <WorkspaceActions>
+                  <span className="text-text-secondary flex items-center gap-2 text-sm max-sm:hidden">
+                    <LockKeyhole className="size-4" aria-hidden="true" />
+                    {localize('com_agents_editor_view_only')}
+                  </span>
+                  {canChat && (
+                    <span data-agent-start="">
+                      <Button type="button" variant="outline" size="sm" onClick={startChat}>
+                        {localize('com_agents_start_chat')}
+                      </Button>
+                    </span>
+                  )}
+                </WorkspaceActions>
+              )}
+              {footer}
+            </form>
+            {/* A saved agent's history sits beside the form on a wide screen; on a narrow one it
+              stays a row inside the form instead. */}
+            {hasHistory && (
+              <aside
+                id={historyId}
+                data-agent-preview=""
+                aria-label={localize('com_ui_agent_version_history')}
+                /* Put away, it slides out of reach of the keyboard and screen readers too. */
+                inert={!historyOpen ? '' : undefined}
+              >
+                {/* The same section heading as the form's, so the three columns line up. */}
+                <Section title={localize('com_ui_agent_version_history')}>
+                  <VersionPanel />
+                </Section>
+              </aside>
+            )}
+          </div>
+        </div>
+        {/* The model and its parameters are one step inside the editor, so on a page they
+          open over it instead of replacing it. */}
+        <OGDialog
+          open={editable && activePanel === Panel.model}
+          onOpenChange={(open) => {
+            if (!open) {
+              setActivePanel(Panel.builder);
+            }
+          }}
+        >
+          {/* The view's own title line carries the way out, level with its title. */}
+          <OGDialogContent
+            showCloseButton={false}
+            className="max-h-[85dvh] w-11/12 max-w-5xl overflow-y-auto"
+          >
+            <OGDialogTitle className="sr-only">{localize('com_ui_model_parameters')}</OGDialogTitle>
+            {modelPanel}
+          </OGDialogContent>
+        </OGDialog>
+      </FormProvider>
+    );
+  }
+
   return (
     <FormProvider {...methods}>
       <form
+        id={formId}
         onSubmit={handleSubmit(onSubmit)}
         className="flex flex-1 scrollbar-gutter-stable flex-col ps-3 pe-1 pt-2 pb-3"
         aria-label="Agent configuration form"
+        data-workspace-editor=""
       >
         <div className="flex-1">
           <div className="flex w-full flex-wrap gap-2">
-            <div className="w-full">
-              <AgentSelect
-                createMutation={create}
-                agentQuery={agentQuery}
-                setCurrentAgentId={setCurrentAgentId}
-                selectedAgentId={agentQuery.isInitialLoading ? null : (current_agent_id ?? null)}
-                defaultStatefulCodeEnvironment={defaultStatefulCodeEnvironment}
-                formReady={!permissionsLoading && instructionsPromptStatus === 'ready'}
-              />
-            </div>
+            <div className="w-full">{agentSelect}</div>
             {agent_id && (
               <div className="flex w-full gap-2">
+                {/* The sidebar plays a short gesture on the icons of its controls. This button
+                  appears in place as an agent is picked, so its plus stays still. */}
                 <Button
                   type="button"
                   variant="outline"
                   className="w-full justify-center"
+                  data-icon-motion="off"
                   onClick={() => {
                     reset(getDefaultAgentFormValues(defaultStatefulCodeEnvironment));
                     setCurrentAgentId(undefined);
@@ -1144,13 +1494,7 @@ export default function AgentPanel() {
             )}
           </div>
           {(agentQuery.isInitialLoading || selectionLoading) && <AgentPanelSkeleton />}
-          {selectionFailed && (
-            <LoadError
-              messageKey="com_agents_error_title"
-              onRetry={basicFailed ? () => void basicAgentQuery.refetch() : retryInstructionsPrompt}
-              retrying={basicFailed ? basicAgentQuery.isFetching : expandedAgentQuery.isFetching}
-            />
-          )}
+          {selectionError}
           {!canEditAgent && !agentQuery.isInitialLoading && (
             <div
               className={
@@ -1175,36 +1519,8 @@ export default function AgentPanel() {
           {canEditAgent &&
             selectionReady &&
             !agentQuery.isInitialLoading &&
-            activePanel === Panel.model && (
-              <>
-                <ModelPanel
-                  models={models}
-                  providers={providers}
-                  modelsError={modelsError}
-                  modelsReady={modelsReady}
-                  setActivePanel={setActivePanel}
-                />
-                {providerEndpoints.map((endpoint) => {
-                  const query = modelsQuery.endpointQueries[endpoint];
-                  if (!query?.isError) {
-                    return null;
-                  }
-                  return (
-                    <Button
-                      key={endpoint}
-                      type="button"
-                      variant="outline"
-                      disabled={query.isFetching}
-                      onClick={() => {
-                        void query.refetch();
-                      }}
-                    >
-                      {localize('com_ui_retry')} ({endpoint})
-                    </Button>
-                  );
-                })}
-              </>
-            )}
+            activePanel === Panel.model &&
+            modelPanel}
           {canEditAgent &&
             selectionReady &&
             !agentQuery.isInitialLoading &&
@@ -1214,6 +1530,7 @@ export default function AgentPanel() {
                 onRetryInstructionsPrompt={retryInstructionsPrompt}
                 channels={channelsSection}
                 events={eventsSection}
+                providers={providers}
               />
             )}
           {/* Without the editor the builder is not drawn, so a sharer still gets the section here. */}
@@ -1224,16 +1541,7 @@ export default function AgentPanel() {
             !agentQuery.isInitialLoading &&
             activePanel === Panel.advanced && <AdvancedPanel />}
         </div>
-        {canEditAgent && selectionReady && !agentQuery.isInitialLoading && (
-          <AgentFooter
-            createMutation={create}
-            updateMutation={update}
-            isAvatarUploading={isAvatarUploadInFlight || uploadAvatarMutation.isLoading}
-            activePanel={activePanel}
-            setActivePanel={setActivePanel}
-            setCurrentAgentId={setCurrentAgentId}
-          />
-        )}
+        {footer}
       </form>
     </FormProvider>
   );

@@ -103,6 +103,8 @@ export interface ConnectionSharing {
   migrate: () => Promise<number>;
   /** Whether the user may use the connection: subscribe or watch through it, or run from it. */
   usable: (connection: Pick<Connection, 'resourceId'>, user: SharingUser) => Promise<boolean>;
+  /** Which connection ACL resources the caller can read now, without the execution cache. */
+  visible: (resourceIds: string[], user: SharingUser) => Promise<ReadonlySet<string>>;
   /**
    * What the user may do with each connection, with its owner, in list order: `null` for one
    * not shared with them, which a list leaves out. A holder of `manage:events` holds all.
@@ -286,6 +288,44 @@ export function createConnectionSharing(deps: ConnectionSharingDeps): Connection
     return allowed;
   }
 
+  async function permissions(resourceIds: string[], user: SharingUser) {
+    if (resourceIds.length === 0 || !user.id) return new Map<string, number>();
+    const resourceType = ResourceType.EVENT_CONNECTION;
+    const capability = ResourceCapabilityMap[resourceType];
+    const [manager, bits] = await Promise.all([
+      deps.hasCapability(user, capability).catch(() => false),
+      deps.permissionsMap?.({ userId: user.id, role: user.role, resourceType, resourceIds }) ??
+        Promise.resolve(new Map<string, number>()),
+    ]);
+    return manager ? new Map(resourceIds.map((id) => [id, ALL])) : bits;
+  }
+
+  async function visible(resourceIds: string[], user: SharingUser): Promise<ReadonlySet<string>> {
+    if (!user.id) return new Set();
+    const bits = await permissions(resourceIds, user);
+    const allowed = new Set<string>();
+    const denied: string[] = [];
+    for (const id of resourceIds) {
+      if (((bits.get(id) ?? 0) & PermissionBits.VIEW) !== 0) allowed.add(id);
+      else denied.push(id);
+    }
+    if (denied.length === 0) return allowed;
+
+    // Older replicas can still create connections without grants during a rolling upgrade.
+    const items = await deps.unowned(denied);
+    if (items.length === 0) return allowed;
+    for (const item of items)
+      await tenantStorage.run({ tenantId: item.tenantId }, () => grants(item));
+    const refreshed = await permissions(
+      items.map(({ resourceId }) => resourceId),
+      user,
+    );
+    for (const [id, permission] of refreshed) {
+      if ((permission & PermissionBits.VIEW) !== 0) allowed.add(id);
+    }
+    return allowed;
+  }
+
   async function describe(
     connections: Array<Pick<Connection, 'resourceId' | 'createdBy'>>,
     user: SharingUser,
@@ -293,26 +333,14 @@ export function createConnectionSharing(deps: ConnectionSharingDeps): Connection
     const ids = connections.flatMap((connection) =>
       connection.resourceId ? [connection.resourceId] : [],
     );
-    const capability = ResourceCapabilityMap[ResourceType.EVENT_CONNECTION];
-    const [manager, bits, owners] = await Promise.all([
-      deps.hasCapability(user, capability).catch(() => false),
-      ids.length > 0 && deps.permissionsMap
-        ? deps.permissionsMap({
-            userId: user.id,
-            role: user.role,
-            resourceType: ResourceType.EVENT_CONNECTION,
-            resourceIds: ids,
-          })
-        : Promise.resolve(new Map<string, number>()),
-      deps.owners(ids),
-    ]);
+    const [bits, owners] = await Promise.all([permissions(ids, user), deps.owners(ids)]);
     const names =
       deps.names && owners.size > 0
         ? await deps.names([...new Set(owners.values())]).catch(() => new Map<string, string>())
         : new Map<string, string>();
     return connections.map((connection) => {
       if (!connection.resourceId) return null;
-      const permissions = manager ? ALL : (bits.get(connection.resourceId) ?? 0);
+      const permissions = bits.get(connection.resourceId) ?? 0;
       if ((permissions & PermissionBits.VIEW) === 0) return null;
       // The owner is whoever the ACL says owns it now, which a transfer changes; none is named
       // for a connection its owner was deleted from.
@@ -326,5 +354,5 @@ export function createConnectionSharing(deps: ConnectionSharingDeps): Connection
     });
   }
 
-  return { adopt, welcome, forget, migrate, usable, describe };
+  return { adopt, welcome, forget, migrate, usable, visible, describe };
 }

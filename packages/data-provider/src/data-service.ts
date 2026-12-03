@@ -69,6 +69,7 @@ import type {
 } from './types/channelIdentity';
 import type { TInsightsAccessResponse, TInsightsParams, TInsightsResponse } from './types/insights';
 import type { CodeSetupAttempt, CodeSetupApprovalRequest } from './codeSetup';
+import type { PlaygroundChange, PlaygroundState } from './playground';
 import type { RunGrantView, ConfirmRunGrant } from './types/runGrant';
 import type { WatchesResponse } from './types/watches';
 import type { TFileConfig } from './file-config';
@@ -931,8 +932,37 @@ export const getToolCalls = (params: q.GetToolCallParams): Promise<q.ToolCallRes
 
 /* Files */
 
-export const getTrashedFiles = (cursor?: string): Promise<f.FilePage<f.TrashedFile>> =>
-  request.get(endpoints.fileTrash(), cursor ? { params: { cursor } } : undefined);
+export const getTrashedFiles = (
+  cursorOrParams?: string | f.TrashListQueryParams,
+  signal?: AbortSignal,
+): Promise<f.TrashPage> => {
+  const params: Record<string, string | number> = {};
+  if (typeof cursorOrParams === 'string') {
+    if (cursorOrParams) {
+      params.cursor = cursorOrParams;
+    }
+  } else if (cursorOrParams) {
+    for (const [key, value] of Object.entries(cursorOrParams)) {
+      if (key === 'paged') {
+        if (value === true) {
+          params.paged = 'true';
+        }
+        continue;
+      }
+      if (value !== undefined && value !== '') {
+        params[key] = value as string | number;
+      }
+    }
+  }
+  const config: { params?: Record<string, string | number>; signal?: AbortSignal } = {};
+  if (Object.keys(params).length > 0) {
+    config.params = params;
+  }
+  if (signal) {
+    config.signal = signal;
+  }
+  return request.get(endpoints.fileTrash(), Object.keys(config).length > 0 ? config : undefined);
+};
 export const trashFile = (id: string): Promise<void> => request.post(endpoints.trashedFile(id));
 export const restoreFile = (id: string): Promise<void> => request.post(endpoints.restoreFile(id));
 async function changeFileTrash(path: string, fileIds: string[]): Promise<f.FileTrashResult> {
@@ -984,6 +1014,19 @@ export const getFiles = (params?: { limit?: number }): Promise<f.TFile[]> => {
     endpoints.files(),
     params?.limit != null ? { params: { limit: params.limit } } : undefined,
   );
+};
+
+export const getFilesPage = (
+  params: f.FileListQueryParams = {},
+  signal?: AbortSignal,
+): Promise<f.FileListPage> => {
+  const query: Record<string, string | number> = { paged: 'true' };
+  for (const [key, value] of Object.entries(params)) {
+    if (value !== undefined && value !== '') {
+      query[key] = value;
+    }
+  }
+  return request.get(endpoints.files(), { params: query, signal });
 };
 
 /**
@@ -1574,6 +1617,17 @@ export const branchMessage = async (
 ): Promise<m.TBranchMessageResponse> => {
   return request.post(withToolCallPreviews(endpoints.messagesBranch()), payload);
 };
+
+export function getPlayground(conversationId: string): Promise<PlaygroundState> {
+  return request.get(endpoints.playground(conversationId));
+}
+
+export function changePlayground(
+  conversationId: string,
+  change: PlaygroundChange,
+): Promise<{ messageId: string }> {
+  return request.post(endpoints.playground(conversationId), change);
+}
 
 export function deleteMessage(payload: {
   conversationId: string;

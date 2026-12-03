@@ -28,7 +28,7 @@ const {
   getResponse,
   listModels,
 } = require('~/server/controllers/agents/responses');
-const { configMiddleware, requireTermsAcceptance } = require('~/server/middleware');
+const { checkBan, configMiddleware, requireTermsAcceptance } = require('~/server/middleware');
 const {
   createBackgroundResponseHandlers,
   authenticateBackgroundResponses,
@@ -52,6 +52,7 @@ const continueTools = createStoredToolContinuation({
 
 router.use(preAuthTenantMiddleware);
 router.use(authenticateBackgroundResponses(requireRemoteAgentAuth));
+router.use(checkBan);
 router.use(requireTermsAcceptance);
 router.use(configMiddleware);
 router.use(checkRemoteAgentsFeature);

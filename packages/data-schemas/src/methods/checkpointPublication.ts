@@ -76,10 +76,11 @@ export function createCheckpointWriter<
       const owned = { _id: id, 'checkpointReservation.token': token };
       try {
         const conversation = await Conversation.findOne(scope)
-          .select('messageHistoryRevision +messageDeletionInProgress')
+          .select('messageHistoryRevision +messageDeletionInProgress +playgroundPublication')
           .lean<IConversation>();
         if (
           conversation?.messageDeletionInProgress ||
+          conversation?.playgroundPublication ||
           conversation?.messageHistoryRevision !== ctx.messageHistoryRevision
         )
           return null;

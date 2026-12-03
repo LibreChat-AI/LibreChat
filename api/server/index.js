@@ -85,6 +85,7 @@ const { connectDb, indexSync } = require('~/db');
 const {
   updateAccessPermissions,
   sweepOrphanedPreviews,
+  startPlaygroundRecovery,
   markRoleMigration,
   getPartitionRole,
   getRoleByName,
@@ -288,6 +289,13 @@ const startServer = async () => {
   await initializeFavorites(await loadCustomConfig(false, { storageSelection: true }));
   registerShutdownTask('favorites persistence', closeFavorites, { priority: -100 });
   const appConfig = await getAppConfig({ baseOnly: true });
+  registerShutdownTask(
+    'playground history recovery',
+    startPlaygroundRecovery(
+      appConfig?.config?.messages?.playgroundRepairBatchSize,
+      appConfig?.interfaceConfig?.playground,
+    ),
+  );
   /* One ceiling for every idle recovery loop below; each keeps its own default while it is unset. */
   const idleCeilingMs = appConfig?.endpoints?.agents?.eventDriven?.idlePolling?.maxIntervalMs;
   startCodeEnvironmentLifecycleReconciler({ mongoose, idleCeilingMs });

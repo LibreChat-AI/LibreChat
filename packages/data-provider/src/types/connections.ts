@@ -298,6 +298,11 @@ export interface AdminConnections {
    * allows the `github_token` kind. Absent from a server that predates it.
    */
   tokens?: boolean;
+  /**
+   * Where a GitHub account connection starts a sign-in with GitHub, when the deployment offers
+   * one; pasting a token stays the other way. Absent where sign-in is not offered.
+   */
+  tokenSignIn?: string;
 }
 
 /** Which provider's install to start; GitHub when absent. */

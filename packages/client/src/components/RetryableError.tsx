@@ -1,7 +1,8 @@
-import { useId } from 'react';
+import { useId, useState } from 'react';
 import { JSX } from 'react/jsx-runtime';
 import { RotateCw } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
+import type { ReactNode } from 'react';
 import useAutoRetry from '~/hooks/useAutoRetry';
 import { LoadingDots } from './LoadingDots';
 import { Button } from './Button';
@@ -40,6 +41,26 @@ export interface RetryableErrorProps {
 }
 
 /**
+ * Auto-height reveal (grid rows 0fr to 1fr) so the card grows and shrinks smoothly as
+ * the countdown and reload rows come and go. Closed content stays mounted for the tween,
+ * hidden from assistive technology; callers keep any control in it out of the tab order.
+ */
+function Reveal({ open, children }: { open: boolean; children: ReactNode }): JSX.Element {
+  return (
+    <div
+      aria-hidden={!open || undefined}
+      data-state={open ? 'open' : 'closed'}
+      className={cn(
+        'grid w-full transition-[grid-template-rows,opacity] duration-300 ease-out motion-reduce:transition-none',
+        open ? 'grid-rows-[1fr] opacity-100' : 'grid-rows-[0fr] opacity-0',
+      )}
+    >
+      <div className="min-h-0 overflow-hidden">{children}</div>
+    </div>
+  );
+}
+
+/**
  * A centred failure state that recovers on its own: bounded automatic retries
  * with a visible countdown, an immediate attempt when connectivity or focus
  * returns, and a reload once the attempts are spent.
@@ -68,6 +89,12 @@ export function RetryableError({
     delaysMs: retryDelaysMs,
   });
   const isWaiting = isRetrying || countdown != null;
+  const showReload = isExhausted && !isRetrying && labels.reload != null;
+  /* Keeps the last second on screen while the countdown row collapses away. */
+  const [shownCountdown, setShownCountdown] = useState(countdown);
+  if (countdown != null && countdown !== shownCountdown) {
+    setShownCountdown(countdown);
+  }
 
   return (
     <div
@@ -101,13 +128,14 @@ export function RetryableError({
       </div>
 
       {onRetry && (
-        <div className="flex flex-col items-center gap-2">
+        <div className="flex flex-col items-center">
           <Button
             onClick={() => {
               if (!isRetrying) {
                 retryManually();
               }
             }}
+            variant="outline"
             size="sm"
             aria-disabled={isRetrying || undefined}
             aria-busy={isRetrying}
@@ -127,22 +155,29 @@ export function RetryableError({
             )}
           </Button>
 
-          {isExhausted && !isRetrying && labels.reload != null && (
-            <Button variant="link" size="sm" onClick={() => window.location.reload()}>
-              {labels.reload}
-            </Button>
-          )}
+          <Reveal open={showReload}>
+            <div className="pt-2">
+              <Button
+                variant="link"
+                size="sm"
+                tabIndex={showReload ? undefined : -1}
+                onClick={() => window.location.reload()}
+              >
+                {labels.reload}
+              </Button>
+            </div>
+          </Reveal>
 
           {/* Ticks every second, so it stays out of the alert's announcement. */}
-          {countdown != null && (
+          <Reveal open={countdown != null}>
             <p
-              className="text-text-tertiary mt-1.5 flex items-center gap-1.5 text-xs"
+              className="text-text-tertiary flex items-center justify-center gap-1.5 pt-3.5 text-xs"
               aria-hidden="true"
             >
-              {labels.countdown(countdown)}
+              {shownCountdown != null && labels.countdown(shownCountdown)}
               <LoadingDots />
             </p>
-          )}
+          </Reveal>
         </div>
       )}
 

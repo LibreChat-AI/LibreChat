@@ -99,6 +99,7 @@ interface Sent {
     agent_id: string;
     clientRequestId: string;
     conversationId?: string;
+    newConversationId?: string;
     parentMessageId?: string;
     agentTrigger?: { detail?: Told };
     agentEvent?: { detail?: Told };
@@ -548,6 +549,9 @@ describe('the first burst of a grouped conversation', () => {
     const turns = sent.filter((request) => request.body.agentEvent != null);
     expect(starts.map(carried)).toEqual([['review at 1']]);
     expect(turns.map(carried)).toEqual([['comment at 2', 'note at 3']]);
+    const [claim] = await mongoose.models.AgentEventWatch.find({}).lean<Watch[]>();
+    expect(starts[0].body.newConversationId).toBe(claim.conversationId);
+    expect(turns[0].body.conversationId).toBe(claim.conversationId);
   });
 });
 

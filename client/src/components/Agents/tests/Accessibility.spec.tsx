@@ -51,7 +51,6 @@ const mockLocalize = jest.fn((key: string, options?: any) => {
     com_agents_category_tab_label: `${options?.category} category, ${options?.position} of ${options?.total}`,
     com_agents_search_instructions: 'Type to search agents by name or description',
     com_agents_search_aria: 'Search agents',
-    com_agents_clear_search: 'Clear search',
     com_agents_agent_card_label: `${options?.name} agent. ${options?.description}`,
     com_agents_grid_announcement: `Showing ${options?.count} agents in ${options?.category} category`,
     com_agents_load_more_label: `Load more agents from ${options?.category} category`,
@@ -288,14 +287,14 @@ describe('Accessibility Improvements', () => {
     it('provides accessible clear button', () => {
       render(<SearchBar value="test" onSearch={jest.fn()} />);
 
-      const clearButton = screen.getByRole('button', { name: 'Clear search' });
+      const clearButton = screen.getByRole('button', { name: 'com_ui_clear_search' });
       expect(clearButton).toBeInTheDocument();
-      expect(clearButton).toHaveAttribute('aria-label', 'Clear search');
+      expect(clearButton).toHaveAttribute('aria-label', 'com_ui_clear_search');
     });
 
     it('hides the decorative clear icon from screen readers', () => {
       render(<SearchBar value="test" onSearch={jest.fn()} />);
-      const clearButton = screen.getByRole('button', { name: 'Clear search' });
+      const clearButton = screen.getByRole('button', { name: 'com_ui_clear_search' });
       expect(clearButton.querySelector('svg')).toHaveAttribute('aria-hidden', 'true');
     });
   });

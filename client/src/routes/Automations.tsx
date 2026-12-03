@@ -1,19 +1,9 @@
 import { Navigate, useLocation } from 'react-router-dom';
 import AutomationsBody from '~/components/Automations/Page';
-import { useLocalize } from '~/hooks';
 
 /** Automations: everything that runs an agent with nobody at the keyboard, in one place. */
 export default function Automations() {
-  const localize = useLocalize();
-  return (
-    <div className="bg-presentation text-text-primary h-full overflow-y-auto">
-      <div className="mx-auto flex max-w-3xl flex-col gap-4 px-4 py-6 sm:px-6">
-        <h1 className="text-xl font-semibold">{localize('com_ui_automations')}</h1>
-        <p className="text-text-secondary text-sm">{localize('com_ui_automations_description')}</p>
-        <AutomationsBody />
-      </div>
-    </div>
-  );
+  return <AutomationsBody />;
 }
 
 /**

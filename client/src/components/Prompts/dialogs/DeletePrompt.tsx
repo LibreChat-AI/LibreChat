@@ -1,64 +1,81 @@
-import React, { useCallback } from 'react';
-import { Trash2 } from 'lucide-react';
-import {
-  Button,
-  OGDialog,
-  OGDialogTrigger,
-  TooltipAnchor,
-  OGDialogTemplate,
-  useToastContext,
-} from '@librechat/client';
+import { OGDialog, OGDialogTemplate, useToastContext } from '@librechat/client';
+import type { RefObject } from 'react';
 import { getPromptMutationErrorKey } from '~/utils';
 import { useDeletePrompt } from '~/data-provider';
 import { useLocalize } from '~/hooks';
 
-const DeleteConfirmDialog = ({
-  name,
-  disabled,
-  selectHandler,
-}: {
-  name: string;
-  disabled?: boolean;
-  selectHandler: () => void;
-}) => {
+interface DeletePromptProps {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  /** The menu item that opened the dialog, so focus has somewhere to return to. */
+  triggerRef?: RefObject<HTMLElement | null>;
+  /** The version to delete. */
+  promptId?: string;
+  groupId: string;
+  promptName: string;
+  /** The number the version is listed under, as the history shows it. */
+  versionNumber?: number;
+  /** Whether the version is the one the prompt is used with. */
+  isLive?: boolean;
+  /** Called once the version is gone, whether or not the prompt went with it. */
+  onDelete?: () => void;
+}
+
+/** Asks before one version of a prompt is deleted. The caller owns the trigger, so this
+ *  renders the dialog alone. */
+export default function DeletePrompt({
+  open,
+  onOpenChange,
+  triggerRef,
+  promptId,
+  groupId,
+  promptName,
+  versionNumber,
+  isLive = false,
+  onDelete,
+}: DeletePromptProps) {
   const localize = useLocalize();
+  const { showToast } = useToastContext();
+  const deletePromptMutation = useDeletePrompt({
+    onSuccess: () => {
+      onOpenChange(false);
+      onDelete?.();
+    },
+    onError: (error) => {
+      showToast({
+        status: 'error',
+        message: localize(getPromptMutationErrorKey(error, 'com_ui_prompt_delete_error')),
+      });
+    },
+  });
+
+  if (!promptId) {
+    return null;
+  }
 
   return (
-    <OGDialog>
-      <OGDialogTrigger asChild>
-        <TooltipAnchor
-          description={localize('com_ui_delete')}
-          side="bottom"
-          render={
-            <Button
-              variant="destructive-soft"
-              size="icon"
-              aria-label={localize('com_ui_delete')}
-              disabled={disabled}
-              onClick={(e) => {
-                e.stopPropagation();
-              }}
-            >
-              <Trash2 className="size-5" aria-hidden="true" />
-            </Button>
-          }
-        />
-      </OGDialogTrigger>
+    <OGDialog open={open} onOpenChange={onOpenChange} triggerRef={triggerRef}>
       <OGDialogTemplate
         showCloseButton={false}
-        title={localize('com_ui_delete_prompt')}
+        title={localize('com_ui_prompt_delete_version_title')}
         className="max-w-[28.125rem]"
         main={
-          <div className="flex w-full flex-col items-center gap-2">
-            <div className="grid w-full items-center gap-2">
-              <p className="text-text-primary text-start text-sm">
-                {localize('com_ui_delete_confirm_prompt_version_var', { 0: name })}
-              </p>
-            </div>
+          <div className="text-text-primary flex flex-col gap-2 text-start text-sm">
+            <p>
+              {localize('com_ui_delete_confirm_prompt_version_var', {
+                0: versionNumber ?? '',
+                1: promptName,
+              })}
+            </p>
+            {isLive && <p>{localize('com_ui_delete_prompt_version_live')}</p>}
           </div>
         }
         selection={{
-          selectHandler,
+          selectHandler: () => {
+            if (!deletePromptMutation.isLoading) {
+              deletePromptMutation.mutate({ _id: promptId, groupId });
+            }
+          },
           selectClasses:
             'bg-surface-destructive hover:bg-surface-destructive-hover transition-colors duration-200 text-text-on-status',
           selectText: localize('com_ui_delete'),
@@ -66,52 +83,4 @@ const DeleteConfirmDialog = ({
       />
     </OGDialog>
   );
-};
-
-interface DeletePromptProps {
-  promptId?: string;
-  groupId: string;
-  promptName: string;
-  disabled: boolean;
 }
-
-const DeletePrompt = React.memo(
-  ({ promptId, groupId, promptName, disabled }: DeletePromptProps) => {
-    const localize = useLocalize();
-    const { showToast } = useToastContext();
-    const deletePromptMutation = useDeletePrompt({
-      onError: (error) => {
-        showToast({
-          status: 'error',
-          message: localize(getPromptMutationErrorKey(error, 'com_ui_prompt_delete_error')),
-        });
-      },
-    });
-
-    const handleDelete = useCallback(() => {
-      if (!promptId) {
-        return;
-      }
-      deletePromptMutation.mutate({
-        _id: promptId,
-        groupId,
-      });
-    }, [promptId, groupId, deletePromptMutation]);
-
-    if (!promptId) {
-      return null;
-    }
-
-    return (
-      <DeleteConfirmDialog
-        name={promptName}
-        disabled={disabled || !promptId}
-        selectHandler={handleDelete}
-      />
-    );
-  },
-);
-
-DeletePrompt.displayName = 'DeletePrompt';
-
-export default DeletePrompt;

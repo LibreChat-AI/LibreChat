@@ -1,10 +1,55 @@
 import { useId } from 'react';
 import type { TSetOption, TConversation, TPreset } from 'librechat-data-provider';
 import type { ParameterSection } from './groups';
+import type { TranslationKeys } from '~/hooks';
 import { countModified, isWideParameter } from './groups';
 import { componentMapping } from './components';
 import { useLocalize } from '~/hooks';
 import { cn } from '~/utils';
+
+/** A section's name and how many of its parameters this conversation has set, which is
+ *  what the owner scans for before reaching for Reset. Shared by every layout of the
+ *  parameters so a section reads the same wherever it is drawn. */
+export function SectionHeading({
+  id,
+  label,
+  changed,
+  className,
+}: {
+  id: string;
+  label: TranslationKeys;
+  changed: number;
+  className?: string;
+}) {
+  const localize = useLocalize();
+  return (
+    <h3
+      id={id}
+      className={cn(
+        'text-text-secondary flex items-center gap-1.5 text-xs font-semibold tracking-wide uppercase',
+        className,
+      )}
+    >
+      <span className="truncate">{localize(label)}</span>
+      {changed > 0 && (
+        <>
+          <span
+            aria-hidden="true"
+            className="bg-surface-tertiary text-text-primary shrink-0 rounded-full px-1.5 text-xs font-normal tracking-normal normal-case tabular-nums"
+          >
+            {changed}
+          </span>
+          <span className="sr-only">
+            {localize(
+              changed === 1 ? 'com_ui_params_changed_count_one' : 'com_ui_params_changed_count',
+              { count: changed },
+            )}
+          </span>
+        </>
+      )}
+    </h3>
+  );
+}
 
 /**
  * The grouped parameter grid shared by the chat panel and the agent builder, so a
@@ -20,7 +65,6 @@ export default function Sections({
   conversation: Partial<TConversation> | Partial<TPreset> | null;
 }) {
   const panelId = useId();
-  const localize = useLocalize();
 
   return (
     <>
@@ -34,32 +78,12 @@ export default function Sections({
 
         return (
           <section key={section.id} aria-labelledby={headingId} className="pt-4 first:pt-0">
-            <h3
+            <SectionHeading
               id={headingId}
-              className="text-text-secondary mb-2 flex items-center gap-1.5 text-xs font-semibold tracking-wide uppercase"
-            >
-              <span className="truncate">{localize(section.label)}</span>
-              {/* Where this conversation's own answers are, which is what the owner
-                  scans for before reaching for Reset. */}
-              {changed > 0 && (
-                <>
-                  <span
-                    aria-hidden="true"
-                    className="bg-surface-tertiary text-text-primary shrink-0 rounded-full px-1.5 text-xs font-normal tracking-normal normal-case tabular-nums"
-                  >
-                    {changed}
-                  </span>
-                  <span className="sr-only">
-                    {localize(
-                      changed === 1
-                        ? 'com_ui_params_changed_count_one'
-                        : 'com_ui_params_changed_count',
-                      { count: changed },
-                    )}
-                  </span>
-                </>
-              )}
-            </h3>
+              label={section.label}
+              changed={changed}
+              className="mb-2"
+            />
             <div className="grid grid-cols-2 gap-x-3 gap-y-2.5">
               {section.settings.map((setting) => {
                 const Component = componentMapping[setting.component];

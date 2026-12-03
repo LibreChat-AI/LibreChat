@@ -1,5 +1,6 @@
 import React from 'react';
 import type { ReactNode } from 'react';
+import { useWorkspace } from '~/components/Workspace/presentation';
 import { useLocalize, useScrollFade } from '~/hooks';
 import { cn } from '~/utils';
 
@@ -25,6 +26,7 @@ const PanelContent = React.forwardRef<
   }
 >(({ isLoading, isEmpty, skeleton, empty, children, className }, ref) => {
   const localize = useLocalize();
+  const workspace = useWorkspace();
   const { attach, hasMore } = useScrollFade<HTMLDivElement>();
 
   /** The caller's ref and the fade's both need the same node. */
@@ -63,7 +65,12 @@ const PanelContent = React.forwardRef<
       <div
         ref={setNode}
         aria-busy={isLoading}
-        className={cn('min-h-0 flex-1 overflow-y-auto', className)}
+        className={cn(
+          'min-h-0 flex-1 overflow-y-auto',
+          className,
+          /* The page column already sets the inset a narrow sidebar adds per panel. */
+          workspace && 'px-0',
+        )}
       >
         {renderContent()}
       </div>
@@ -72,7 +79,8 @@ const PanelContent = React.forwardRef<
       <div
         aria-hidden="true"
         className={cn(
-          'from-surface-sidebar pointer-events-none absolute inset-x-0 bottom-0 h-8 bg-gradient-to-t to-transparent transition-opacity duration-200 motion-reduce:transition-none',
+          'pointer-events-none absolute inset-x-0 bottom-0 h-8 bg-gradient-to-t to-transparent transition-opacity duration-200 motion-reduce:transition-none',
+          workspace ? 'from-surface-primary-alt' : 'from-surface-sidebar',
           hasMore ? 'opacity-100' : 'opacity-0',
         )}
       />

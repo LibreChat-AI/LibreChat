@@ -13,6 +13,7 @@ describe('connection sharing wiring', () => {
       forget: expect.any(Function),
       migrate: expect.any(Function),
       usable: expect.any(Function),
+      visible: expect.any(Function),
       describe: expect.any(Function),
     });
   });

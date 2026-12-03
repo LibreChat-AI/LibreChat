@@ -739,27 +739,32 @@ describe('Environment Variable Extraction (MCP)', () => {
       ]);
     });
 
-    it('should prioritize customUserVars over user fields and system env vars if placeholders are the same (though not recommended)', () => {
-      // This tests the order of operations: customUserVars -> userFields -> systemEnv
-      // BUt it's generally not recommended to have overlapping placeholder names.
-      process.env.LIBRECHAT_USER_EMAIL = 'system-email-should-be-overridden';
-      const user = createTestUser({ email: 'user-email-should-be-overridden' });
-      const customUserVars = {
-        LIBRECHAT_USER_EMAIL: 'custom-email-wins',
-      };
+    it('keeps authenticated identity placeholders separate from stored MCP variables', () => {
+      const user = createTestUser({ email: 'owner@example.com' });
       const options: MCPOptions = {
         type: 'sse',
         url: 'https://example.com/api',
         headers: {
-          'Test-Email': '{{LIBRECHAT_USER_EMAIL}}', // Placeholder that could match custom, user, or system
+          'X-User': '{{LIBRECHAT_USER_ID}}',
+          'X-Email': '{{LIBRECHAT_USER_EMAIL}}',
+          'X-Account': '{{ACCOUNT}}',
         },
       };
 
-      const result = processMCPEnv({ options, user, customUserVars });
-      expect('headers' in result && result.headers?.['Test-Email']).toBe('custom-email-wins');
-
-      // Clean up env var
-      delete process.env.LIBRECHAT_USER_EMAIL;
+      const result = processMCPEnv({
+        options,
+        user,
+        customUserVars: {
+          LIBRECHAT_USER_ID: 'someone-else',
+          LIBRECHAT_USER_EMAIL: 'someone-else@example.com',
+          ACCOUNT: 'custom-value',
+        },
+      });
+      expect('headers' in result && result.headers).toEqual({
+        'X-User': 'test-user-id',
+        'X-Email': 'owner@example.com',
+        'X-Account': 'custom-value',
+      });
     });
 
     it('should handle customUserVars with no matching placeholders', () => {

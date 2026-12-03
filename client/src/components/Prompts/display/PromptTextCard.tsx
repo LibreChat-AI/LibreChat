@@ -60,7 +60,7 @@ const PromptTextCard = ({ mainText, action }: PromptTextCardProps) => {
   }, [mainText, showToast, localize, isCopied]);
 
   return (
-    <div className="border-border-medium relative flex h-full flex-col rounded-xl border bg-transparent">
+    <div className="border-border-light relative flex h-full flex-col rounded-xl border bg-transparent">
       <div className="absolute inset-e-2 top-2 z-10">
         <TooltipAnchor
           description={isCopied ? localize('com_ui_copied') : localize('com_ui_copy')}

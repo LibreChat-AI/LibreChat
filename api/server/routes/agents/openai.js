@@ -31,6 +31,7 @@ const {
   GetModelController,
 } = require('~/server/controllers/agents/openai');
 const {
+  checkBan,
   configMiddleware,
   agentEventUserLimiter,
   requireTermsAcceptance,
@@ -64,6 +65,7 @@ const eventBindingHandlers = createAgentEventBindingHandlers({
 
 router.use(preAuthTenantMiddleware);
 router.use(requireRemoteAgentAuth);
+router.use(checkBan);
 router.use(requireTermsAcceptance);
 router.use(configMiddleware);
 router.use(checkRemoteAgentsFeature);

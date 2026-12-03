@@ -101,6 +101,7 @@ export interface TwoFactorAccount extends TokenRetirementSignals {
   totpSecret?: string;
   backupCodes?: TwoFactorBackupCode[];
   pendingTotpSecret?: string;
+  twoFactorSetupCancelledAt?: Date | null;
   pendingBackupCodes?: TwoFactorBackupCode[];
   twoFactorAcknowledgementNonceHash?: string | null;
   twoFactorFinalizationNonceHash?: string | null;
@@ -151,8 +152,10 @@ export type TwoFactorEnrollmentRequest = Request & {
   twoFactorEnrollmentAuthMethod?: AuthMethod;
   twoFactorSetupIssuedAt?: number;
   twoFactorSetupIssuedAtMs?: number;
-  /** Set when the setup token was honored past its own expiry, which only a sign-out may do. */
+  twoFactorSetupCancelledAt?: Date | null;
+  /** Set when a sign-out may end the browser session without changing enrollment state. */
   twoFactorSetupExpired?: boolean;
+  twoFactorSetupSignOut?: boolean;
 };
 
 export type TwoFactorSetupUser = Pick<
@@ -642,7 +645,12 @@ export function verifyTwoFactorSetupToken(
 }
 
 export interface BlockRetiredSetupTokenDependencies {
-  getUserById: (userId: string, projection: string) => Promise<TokenRetirementSignals | null>;
+  getUserById: (
+    userId: string,
+    projection: string,
+  ) => Promise<
+    (TokenRetirementSignals & Pick<TwoFactorAccount, 'twoFactorSetupCancelledAt'>) | null
+  >;
 }
 
 /**
@@ -665,25 +673,26 @@ export function createBlockRetiredSetupToken(deps: BlockRetiredSetupTokenDepende
         return res.status(401).json({ message: 'Invalid or expired two-factor setup token' });
       }
 
-      const user = await deps.getUserById(userId, TOKEN_RETIREMENT_FIELDS);
+      const user = await deps.getUserById(
+        userId,
+        `${TOKEN_RETIREMENT_FIELDS} +twoFactorSetupCancelledAt`,
+      );
       if (!user) {
         return res.status(401).json({ message: 'Invalid or expired two-factor setup token' });
       }
 
-      if (
-        isTokenRetired(
-          {
-            issuedAt: setupRequest.twoFactorSetupIssuedAt,
-            issuedAtMs: setupRequest.twoFactorSetupIssuedAtMs,
-          },
-          user,
-        )
-      ) {
-        logger.warn(
-          `[blockRetiredSetupToken] Setup token predates enrollment or password reset: userId=${userId}`,
-        );
+      const issuance = {
+        issuedAt: setupRequest.twoFactorSetupIssuedAt,
+        issuedAtMs: setupRequest.twoFactorSetupIssuedAtMs,
+      };
+      const cancelled = isTokenIssuedBefore(issuance, user.twoFactorSetupCancelledAt, true);
+      if (isTokenRetired(issuance, user) || (cancelled && !setupRequest.twoFactorSetupSignOut)) {
+        logger.warn(`[blockRetiredSetupToken] Setup token retired: userId=${userId}`);
         return res.status(401).json({ message: 'Invalid or expired two-factor setup token' });
       }
+      // A repeat sign-out can still finish deleting its own browser session.
+      if (cancelled) setupRequest.twoFactorSetupExpired = true;
+      setupRequest.twoFactorSetupCancelledAt = user.twoFactorSetupCancelledAt ?? null;
 
       next();
     } catch (err) {
@@ -733,6 +742,7 @@ function createRequireTwoFactorSetupToken(allowExpiredForSignOut = false): Setup
     setupRequest.twoFactorSetupIssuedAt = credential.issuedAt;
     setupRequest.twoFactorSetupIssuedAtMs = credential.issuedAtMs;
     setupRequest.twoFactorSetupExpired = expired;
+    setupRequest.twoFactorSetupSignOut = allowExpiredForSignOut;
     setupRequest.twoFactorEnrollmentAuthMethod = credential.authMethod;
     next();
   };
@@ -835,6 +845,7 @@ export async function confirmTwoFactorSetup(
   userId: string,
   token: string | undefined,
   deps: TwoFactorEnrollmentDependencies,
+  cancelledAt?: Date | null,
 ): Promise<TwoFactorConfirmResult> {
   const user = await deps.getUserById(userId, TWO_FACTOR_ENROLLMENT_PROJECTION);
   if (!user || user.twoFactorEnabled || !isTwoFactorSetupEligible(user)) {
@@ -864,6 +875,7 @@ export async function confirmTwoFactorSetup(
   const updatedUser = await deps.updateTwoFactorEnrollment(
     userId,
     {
+      ...(cancelledAt !== undefined && { twoFactorSetupCancelledAt: cancelledAt }),
       pendingTotpSecret: user.pendingTotpSecret,
       pendingBackupCodes: user.pendingBackupCodes,
     },

@@ -906,7 +906,7 @@ describe('the tools a run loads under a grant', () => {
         loadAuthorization: fixture.loadAuthorization,
         requiresGrant,
         ...(coversTools && { coversTools }),
-      }).resolve(fixture.identity, 'invoke');
+      }).resolve(fixture.identity, 'invoke', { principal: fixture.principal });
     const mcp = [{ name: 'query_mcp_warehouse', serverName: 'warehouse', toolType: 'mcp' }];
     const decide = (execution: typeof fixture.execution, toolName: string) =>
       createRunPolicy(execution, [{ id: 'root', toolDefinitions: mcp }]).hook(
@@ -928,7 +928,24 @@ describe('the tools a run loads under a grant', () => {
     expect(requiresGrant).toHaveBeenCalledTimes(1);
 
     required = false;
-    expect(await decide((await build(true))!, 'web_search')).toEqual({});
+    const exempt = (await build(true))!;
+    expect(await decide(exempt, 'web_search')).toEqual({});
+    required = true;
+    expect(await decide(exempt, 'web_search')).toMatchObject({ decision: 'deny' });
+    const call = {
+      user: { id: fixture.identity.ownerId },
+      serverName: 'warehouse',
+      serverConfig: fixture.config,
+      toolName: 'query',
+      loadTools: async () => catalog(),
+    };
+    const invocation = exempt.bind('root', 'query');
+    required = false;
+    await expect(invocation.authorize(call)).resolves.toBeUndefined();
+    required = true;
+    await expect(invocation.authorize(call)).rejects.toMatchObject({
+      failure: { reason: 'consent_missing' },
+    });
     // A lookup that fails is not permission.
     requiresGrant.mockRejectedValueOnce(new Error('PRIVATE store detail'));
     const failed = await decide((await build(true))!, 'web_search');

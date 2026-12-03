@@ -194,6 +194,8 @@ export {
   useMessagesHost,
   createMessagesHost,
   MessagesHostProvider,
+  PlaygroundGapProvider,
+  PlaygroundEditingContext,
   setDefaultMessagesHost,
   setDefaultMessageIcon,
   MessageIconSlot,

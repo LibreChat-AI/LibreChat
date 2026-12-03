@@ -5,8 +5,8 @@ export type EventOrigin = {
   /** The event's type id, such as `github.pull_request_review.submitted`. */
   type: string;
   /**
-   * What the event is about, as it is shown: a pull request's `owner/name#123`, or another
-   * provider's item as that provider spells it, such as `ENG-123`.
+   * What the event is about, as it is shown: a pull request's or GitHub issue's `owner/name#123`,
+   * or another provider's item as that provider spells it, such as `ENG-123`.
    */
   item: string;
   /** True when the item is a pull request. */
@@ -46,8 +46,9 @@ export function parseEventOrigin(
   const trigger = message.trigger;
   const detail = trigger?.detail;
   if (detail == null || trigger?.subject?.kind !== 'subscription') return null;
-  const pull = detail.repo != null && detail.number != null;
-  const item = pull ? `${detail.repo}#${detail.number}` : detail.item;
+  const numbered = detail.repo != null && detail.number != null;
+  const pull = numbered && detail.kind !== 'issue';
+  const item = numbered ? `${detail.repo}#${detail.number}` : detail.item;
   if (item == null) return null;
   const url = web(detail.url);
   const more = Array.isArray(detail.more) ? detail.more.length : 0;

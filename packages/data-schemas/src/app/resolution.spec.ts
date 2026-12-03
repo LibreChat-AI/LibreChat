@@ -362,6 +362,26 @@ describe('mergeConfigOverrides', () => {
     });
   });
 
+  it('keeps the librechat.yaml Langfuse privacy policy when the base principal stores a connection', () => {
+    const privacy = { mode: 'metricsOnly', redactionText: '[private]' };
+    const base = { ...baseConfig, langfuse: { privacy } } as AppConfig;
+    const connection = fakeConfig(
+      { langfuse: { enabled: true, destination: 'eu', publicKey: 'pk-base' } },
+      10,
+      undefined,
+      BASE_CONFIG_PRINCIPAL_ID,
+    );
+
+    const result = mergeConfigOverrides(base, [connection]);
+
+    expect(result.langfuse).toEqual({
+      enabled: true,
+      destination: 'eu',
+      publicKey: 'pk-base',
+      privacy,
+    });
+  });
+
   it('ignores tenant-wide Langfuse tombstones outside the base principal', () => {
     const base = {
       ...baseConfig,

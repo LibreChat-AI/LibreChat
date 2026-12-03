@@ -84,7 +84,7 @@ export type EventLogs = {
    */
   list: (
     scope: EventLogScope,
-    page: { before?: EventLogCursor; limit: number },
+    page: { before?: EventLogCursor; limit: number; connections?: readonly string[] },
   ) => Promise<EventLogEntry[]>;
   /** Removes one owner's subscription's entries, as the subscription itself is removed. */
   forget: (subscription: string, owner: string) => Promise<void>;
@@ -230,9 +230,10 @@ export function createEventLogs(mongoose: typeof import('mongoose')): EventLogs 
 
   async function list(
     scope: EventLogScope,
-    page: { before?: EventLogCursor; limit: number },
+    page: { before?: EventLogCursor; limit: number; connections?: readonly string[] },
   ): Promise<EventLogEntry[]> {
-    const { before } = page;
+    const { before, connections } = page;
+    if (connections?.length === 0) return [];
     const scoped: FilterQuery<EventLogRecord> =
       'tenant' in scope
         ? tenantPartitionFilter('eventLog.list')
@@ -251,6 +252,7 @@ export function createEventLogs(mongoose: typeof import('mongoose')): EventLogs 
               { $or: [{ at: { $lt: before.at } }, { at: before.at, key: { $lt: before.key } }] },
             ],
           };
+    if (connections != null) filter.connection = { $in: connections };
     const rows = await Model.find(filter)
       .sort({ at: -1, key: -1 })
       .limit(page.limit)

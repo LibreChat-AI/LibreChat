@@ -5,9 +5,9 @@ import type { GitHubSettings } from './settings';
 import { entries, read as readEvent } from './catalog';
 import { gitHubKey, resolveGitHub } from './settings';
 import { CONNECTION_ID, openGitHub } from './source';
+import { isId, parseItemKey } from '../item';
 import { pullRequestLabel } from './watch';
 import { gitHubCallback } from './setup';
-import { isId } from '../item';
 
 /** `sha256=` and the 64 hex digits of an HMAC-SHA256, which is all GitHub sends there. */
 const SIGNATURE = /^sha256=([0-9a-f]{64})$/i;
@@ -180,6 +180,16 @@ export const github: GitHub = {
     by === 'repository' && occurrence.repo != null
       ? { key: `github:repo:${occurrence.repo.id}`, label: occurrence.repo.name }
       : null,
+  replyDestination: ({ item, thread }) => {
+    const target = parseItemKey(item);
+    if (target == null || (thread != null && !isId(Number(thread)))) return;
+    if (target.kind === 'issue') {
+      return thread == null ? 'a comment on the GitHub issue that triggered this run' : undefined;
+    }
+    return thread == null
+      ? 'a comment on the GitHub pull request that triggered this run'
+      : 'a reply in the GitHub pull request review thread that triggered this run';
+  },
   installs: { of: installationOf, read: installation },
   addressed: true,
   verify,
