@@ -16,6 +16,8 @@ import {
   collectFileIds,
   collectTurnHistoricalIds,
   partitionRequestAttachments,
+  splitCarriedAttachments,
+  withoutFilesIn,
   collectHistoricalAttachmentIds,
   admitSteerAttachmentHistory,
   rollbackSteerAttachmentHistory,
@@ -238,6 +240,31 @@ describe('agent attachment helpers', () => {
     expect(
       collectTurnHistoricalIds({ historical: earlier, attachments: handed, requested: undefined }),
     ).toEqual(new Set());
+  });
+
+  it('leaves a file an earlier message carries to that message, in one split', () => {
+    const doc = { file_id: 'doc' };
+    const own = { file_id: 'own' };
+    const fresh = { file_id: 'fresh' };
+    const attachments = [doc, own, fresh];
+
+    const split = splitCarriedAttachments({
+      attachments,
+      modelBound: [doc, fresh],
+      messageFiles: { m1: [doc], m3: [own] },
+      latestMessageId: 'm3',
+    });
+
+    expect(split).toEqual({ turn: [own, fresh], turnModelBound: [fresh], carried: [doc] });
+    expect(
+      splitCarriedAttachments({
+        attachments,
+        modelBound: attachments,
+        messageFiles: { m3: [own] },
+        latestMessageId: 'm3',
+      }).turn,
+    ).toBe(attachments);
+    expect(withoutFilesIn([doc, fresh, null], [doc])).toEqual([fresh, null]);
   });
 
   it('reads a request that named no file as bringing none', () => {
