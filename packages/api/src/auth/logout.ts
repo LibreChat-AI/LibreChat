@@ -81,9 +81,21 @@ const SESSION_COOKIES = [
   EXPRESS_SESSION_COOKIE,
 ] as const;
 
-/** True for a `Set-Cookie` value that sets a withdrawn cookie to a value rather than clearing it. */
-const reissues = (cookie: string): boolean =>
-  SESSION_COOKIES.some((name) => cookie.startsWith(`${name}=`) && !cookie.startsWith(`${name}=;`));
+type SessionCookie = (typeof SESSION_COOKIES)[number];
+
+/**
+ * True for a `Set-Cookie` value the logout response may send. A value for a withdrawn cookie
+ * passes only when it clears a cookie the browser sent: a value that sets it again would restore
+ * the session, and a clear of a cookie the browser does not hold only adds header bytes.
+ *
+ * The session cookies are host-only on path `/`, and the clears match only that cookie. The
+ * browser sends such a cookie with every same-origin request, so the logout request shows
+ * whether there is one to clear.
+ */
+const isSendable = (cookie: string, held: ReadonlySet<SessionCookie>): boolean => {
+  const name = SESSION_COOKIES.find((withdrawn) => cookie.startsWith(`${withdrawn}=`));
+  return name == null || (held.has(name) && cookie.startsWith(`${name}=;`));
+};
 
 /**
  * Keeps only the last copy of each identical `Set-Cookie` value. The browser applies the values
@@ -100,16 +112,17 @@ const keepLastCopies = (cookies: readonly string[]): string[] =>
  * restore the session cookie the logout cleared.
  *
  * The early clears and the controller's clears overlap, so this also sends each identical value
- * once. Without it, a signed CDN cookie logout doubles its headers past common proxy buffers.
+ * once, and drops the controller's clears of session cookies the browser did not send. Without
+ * it, a signed CDN cookie logout grows its headers past common proxy buffers.
  */
-const keepWithdrawn = (res: Response): void => {
+const keepWithdrawn = (res: Response, held: ReadonlySet<SessionCookie>): void => {
   const setHeader = res.setHeader.bind(res);
   res.setHeader = ((name: string, value: number | string | readonly string[]) => {
     if (name.toLowerCase() !== 'set-cookie') {
       return setHeader(name, value);
     }
     const values: readonly string[] = Array.isArray(value) ? value : [String(value)];
-    return setHeader(name, keepLastCopies(values.filter((cookie) => !reissues(cookie))));
+    return setHeader(name, keepLastCopies(values.filter((cookie) => isSendable(cookie, held))));
   }) as Response['setHeader'];
 };
 
@@ -128,22 +141,19 @@ interface LogoutCookieDependencies {
  * selects which paths to clear on the sender's own browser. The request is marked so that the CDN
  * cookie refresh at the end of authentication does not set them again on this response.
  *
- * Clearing the express-session cookie only changes the response: the session middleware already
- * loaded `req.session` from the request, so the controller can still tear it down. Later
- * `Set-Cookie` writes on this response cannot set a cleared cookie again.
+ * It clears only the session cookies the request carries, and later `Set-Cookie` writes on this
+ * response cannot set a session cookie again or clear one the browser did not send. Clearing the
+ * express-session cookie only changes the response: the session middleware already loaded
+ * `req.session` from the request, so the controller can still tear it down.
  */
 export function createLogoutCookieClearing(deps: LogoutCookieDependencies): RequestHandler {
   return (req, res, next) => {
     const cookies = req.cookies as Record<string, string> | undefined;
-    for (const name of SESSION_COOKIES) {
-      /** The browser sends its host-only session cookie with this request, so a request
-       * without one has nothing to clear; skipping the line keeps the response small. */
-      if (name === EXPRESS_SESSION_COOKIE && cookies?.[name] == null) {
-        continue;
-      }
+    const held = new Set(SESSION_COOKIES.filter((name) => cookies?.[name] != null));
+    for (const name of held) {
       res.clearCookie(name);
     }
-    keepWithdrawn(res);
+    keepWithdrawn(res, held);
     const scope = parseCloudFrontCookieScope(cookies?.[CLOUDFRONT_SCOPE_COOKIE]);
     (req as CloudFrontAuthCookieRefreshRequest).cloudFrontCookiesWithdrawn = true;
     deps.clearCloudFrontCookies(res, {

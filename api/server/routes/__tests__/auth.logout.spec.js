@@ -34,9 +34,9 @@ const clearedCookies = (response) =>
     .filter((cookie) => /Expires=Thu, 01 Jan 1970/.test(cookie))
     .map((cookie) => cookie.split('=')[0]);
 
-const expectSessionCookiesCleared = (response) => {
+const expectSessionCookiesCleared = (response, names = SESSION_COOKIES) => {
   const cleared = clearedCookies(response);
-  for (const name of SESSION_COOKIES) {
+  for (const name of names) {
     expect(cleared).toContain(name);
   }
 };
@@ -54,10 +54,22 @@ const isExpired = (cookie) => /Expires=Thu, 01 Jan 1970/.test(cookie);
 const finalCookie = (response, name) =>
   (response.headers['set-cookie'] ?? []).filter((cookie) => cookie.startsWith(`${name}=`)).pop();
 
-const logout = () =>
-  request(app)
-    .post('/api/auth/logout')
-    .set('Cookie', 'refreshToken=stale-refresh; token_provider=librechat');
+/** A browser that holds every session cookie sends each one with the logout request. */
+const heldCookies = SESSION_COOKIES.map((name) =>
+  name === 'refreshToken' ? 'refreshToken=stale-refresh' : `${name}=stale`,
+).join('; ');
+
+const logout = () => request(app).post('/api/auth/logout').set('Cookie', heldCookies);
+
+/** Bytes of the status line and headers as they cross the wire, as a proxy buffers them. */
+const headerBytes = (response) => {
+  const { httpVersion, statusCode, statusMessage, rawHeaders } = response.res;
+  let wire = `HTTP/${httpVersion} ${statusCode} ${statusMessage}\r\n`;
+  for (let i = 0; i < rawHeaders.length; i += 2) {
+    wire += `${rawHeaders[i]}: ${rawHeaders[i + 1]}\r\n`;
+  }
+  return Buffer.byteLength(`${wire}\r\n`);
+};
 
 describe('POST /api/auth/logout', () => {
   beforeAll(async () => {
@@ -229,7 +241,7 @@ describe('POST /api/auth/logout', () => {
 
       const response = await request(app)
         .post('/api/auth/logout')
-        .set('Cookie', `refreshToken=stale-refresh; token_provider=openid; ${sessionCookie}`)
+        .set('Cookie', `${heldCookies}; ${sessionCookie}`)
         .set('Authorization', bearer(openidUser));
 
       expect(step()).toHaveBeenCalledTimes(1);
@@ -240,23 +252,57 @@ describe('POST /api/auth/logout', () => {
     },
   );
 
-  it('ends the local session and clears the cookies', async () => {
+  it('ends the local session and clears only the cookies the browser sent', async () => {
     const { refreshToken } = await schemas.runAsSystem(() =>
       models.createSession(localUser._id.toString()),
     );
 
     const response = await request(app)
       .post('/api/auth/logout')
-      .set('Cookie', `refreshToken=${refreshToken}`)
+      .set('Cookie', `refreshToken=${refreshToken}; token_provider=librechat`)
       .set('Authorization', bearer(localUser));
 
     expect(response.status).toBe(200);
     expect(response.body).toEqual({ message: 'Logout successful' });
-    expectSessionCookiesCleared(response);
+    expect(clearedCookies(response).filter((name) => SESSION_COOKIES.includes(name))).toEqual([
+      'refreshToken',
+      'token_provider',
+    ]);
     const remaining = await schemas.runAsSystem(() =>
       models.findSession({ refreshToken }, { lean: true }),
     );
     expect(remaining).toBeNull();
+  });
+
+  it('keeps an OpenID logout with signed CDN cookies within a 4 KiB proxy buffer', async () => {
+    const seeded = await request(app).post('/test/openid-session');
+    const sessionCookie = finalCookie(seeded, 'connect.sid').split(';')[0];
+    const userId = openidUser._id.toString();
+    const scope = Buffer.from(JSON.stringify({ userId }), 'utf8').toString('base64url');
+    /** The cookies an OpenID sign-in with token reuse leaves in the browser: the tokens stay
+     * in the server session, so there are no `openid_access_token` or `openid_id_token`. */
+    const held = ['refreshToken', 'token_provider', 'openid_user_id', 'session_hint'];
+
+    const response = await request(app)
+      .post('/api/auth/logout')
+      .set(
+        'Cookie',
+        [
+          ...held.map((name) => `${name}=held`),
+          sessionCookie,
+          `LibreChat-CloudFront-Scope=${scope}`,
+        ].join('; '),
+      )
+      .set('Authorization', bearer(openidUser));
+
+    expect(response.status).toBe(200);
+    const sent = response.headers['set-cookie'] ?? [];
+    expect(sent.every(isExpired)).toBe(true);
+    expectSessionCookiesCleared(response, [...held, 'connect.sid']);
+    expect(clearedCookies(response)).not.toContain('openid_access_token');
+    expect(clearedCookies(response)).not.toContain('openid_id_token');
+    expect(sent.some((cookie) => cookie.includes(`Path=/images/${userId}`))).toBe(true);
+    expect(headerBytes(response)).toBeLessThan(4096);
   });
 
   describe('after a password sign-in with signed CDN cookies', () => {

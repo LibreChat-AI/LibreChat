@@ -38,8 +38,20 @@ describe('createLogoutCookieClearing', () => {
     mockGetCloudFrontConfig.mockReturnValue(undefined);
   });
 
+  /** A browser that holds every session cookie sends each one with the logout request. */
+  const everySessionCookie = {
+    refreshToken: 'refresh',
+    token_provider: 'openid',
+    openid_access_token: 'access',
+    openid_id_token: 'id',
+    openid_user_id: 'marker',
+    session_hint: 'hint',
+    'connect.sid': 's%3Aold',
+  };
+  const expiry = 'Path=/; Expires=Thu, 01 Jan 1970 00:00:00 GMT';
+
   it('clears every session cookie and continues', () => {
-    const { res, next } = run({ 'connect.sid': 's%3Aold' });
+    const { res, next } = run(everySessionCookie);
 
     const cleared = (res.clearCookie as jest.Mock).mock.calls.map(([name]) => name);
     expect(cleared).toEqual([
@@ -54,13 +66,29 @@ describe('createLogoutCookieClearing', () => {
     expect(next).toHaveBeenCalledTimes(1);
   });
 
-  it('skips the session cookie clear when the request has no session cookie', () => {
-    const { res, next } = run({});
+  it('clears only the session cookies the browser sent', () => {
+    const { res } = run({ refreshToken: 'refresh', session_hint: '' });
 
     const cleared = (res.clearCookie as jest.Mock).mock.calls.map(([name]) => name);
-    expect(cleared).toContain('refreshToken');
-    expect(cleared).not.toContain('connect.sid');
-    expect(next).toHaveBeenCalledTimes(1);
+    expect(cleared).toEqual(['refreshToken', 'session_hint']);
+  });
+
+  it('drops a later clear of a session cookie the browser did not send', () => {
+    const { res, setHeader } = run({ refreshToken: 'refresh', 'connect.sid': 's%3Aold' });
+
+    res.setHeader('Set-Cookie', [
+      `refreshToken=; ${expiry}`,
+      `openid_access_token=; ${expiry}`,
+      `openid_id_token=; ${expiry}`,
+      `connect.sid=; ${expiry}`,
+      `CloudFront-Policy=; Domain=.example.com; ${expiry}`,
+    ]);
+
+    expect(setHeader).toHaveBeenLastCalledWith('Set-Cookie', [
+      `refreshToken=; ${expiry}`,
+      `connect.sid=; ${expiry}`,
+      `CloudFront-Policy=; Domain=.example.com; ${expiry}`,
+    ]);
   });
 
   it('still blocks a session cookie write when the request had none', () => {
@@ -98,7 +126,7 @@ describe('createLogoutCookieClearing', () => {
   });
 
   it('drops a later Set-Cookie value that sets a cleared cookie again', () => {
-    const { res, setHeader } = run({});
+    const { res, setHeader } = run({ 'connect.sid': 's%3Aold' });
     const cleared = 'connect.sid=; Path=/; Expires=Thu, 01 Jan 1970 00:00:00 GMT';
 
     res.setHeader('Set-Cookie', [cleared, 'connect.sid=s%3Anew; Path=/; HttpOnly', 'theme=dark']);
