@@ -1686,11 +1686,12 @@ export async function initializeAgent(
   const modelKwargs = llmConfig?.modelKwargs as
     | { max_output_tokens?: number; max_completion_tokens?: number }
     | undefined;
+  const useResponsesApi = llmConfig?.useResponsesApi === true;
   const maxOutputTokens = optionalChainWithEmptyCheck(
     llmConfig?.maxOutputTokens as number | undefined,
     llmConfig?.maxTokens as number | undefined,
-    modelKwargs?.max_output_tokens,
-    modelKwargs?.max_completion_tokens,
+    useResponsesApi ? modelKwargs?.max_output_tokens : modelKwargs?.max_completion_tokens,
+    useResponsesApi ? modelKwargs?.max_completion_tokens : modelKwargs?.max_output_tokens,
     0,
   );
   const modelContextTokens = getModelMaxTokens(

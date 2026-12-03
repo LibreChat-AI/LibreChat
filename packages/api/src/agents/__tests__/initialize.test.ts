@@ -154,6 +154,7 @@ jest.mock('../../middleware/modelBoundContent', () => {
 });
 
 import { initializeAgent } from '../initialize';
+import { getOpenAILLMConfig } from '~/endpoints/openai/llm';
 import { createProvisionFilesCallback } from '~/files/provision/callback';
 import { createFileProvisionRecovery } from '~/files/operations';
 import { selectCodeFiles } from '~/files/code/priming';
@@ -3205,7 +3206,7 @@ describe('initializeAgent — maxContextTokens', () => {
   describe('output limit moved into modelKwargs (GPT-5+ OpenAI configs)', () => {
     const modelDefault = 263000;
 
-    async function getBaseContextTokens(llmConfig: Record<string, unknown>) {
+    async function getContextBudgets(llmConfig: Record<string, unknown>) {
       const { agent, req, res, loadTools, db } = createMocks({
         maxContextTokens: undefined,
         modelDefault,
@@ -3229,36 +3230,90 @@ describe('initializeAgent — maxContextTokens', () => {
         },
         db,
       );
-      return result.baseContextTokens;
+      return {
+        baseContextTokens: result.baseContextTokens,
+        maxContextTokens: result.maxContextTokens,
+      };
     }
 
     it('reserves modelKwargs.max_output_tokens (Responses API)', async () => {
-      const baseContextTokens = await getBaseContextTokens({
+      const { baseContextTokens, maxContextTokens } = await getContextBudgets({
         useResponsesApi: true,
         modelKwargs: { max_output_tokens: 128000 },
       });
       expect(baseContextTokens).toBe(modelDefault - 128000);
+      expect(maxContextTokens).toBe(Math.round((modelDefault - 128000) * 0.95));
     });
 
     it('reserves modelKwargs.max_completion_tokens (Chat Completions)', async () => {
-      const baseContextTokens = await getBaseContextTokens({
+      const { baseContextTokens, maxContextTokens } = await getContextBudgets({
         modelKwargs: { max_completion_tokens: 128000 },
       });
       expect(baseContextTokens).toBe(modelDefault - 128000);
+      expect(maxContextTokens).toBe(Math.round((modelDefault - 128000) * 0.95));
+    });
+
+    it('prefers the nested field matching useResponsesApi when both are present', async () => {
+      const responses = await getContextBudgets({
+        useResponsesApi: true,
+        modelKwargs: { max_output_tokens: 64000, max_completion_tokens: 128000 },
+      });
+      expect(responses.baseContextTokens).toBe(modelDefault - 64000);
+
+      const chat = await getContextBudgets({
+        useResponsesApi: false,
+        modelKwargs: { max_output_tokens: 64000, max_completion_tokens: 128000 },
+      });
+      expect(chat.baseContextTokens).toBe(modelDefault - 128000);
     });
 
     it('prefers top-level output limits over modelKwargs', async () => {
-      const baseContextTokens = await getBaseContextTokens({
+      const withMaxTokens = await getContextBudgets({
         maxTokens: 4096,
         modelKwargs: { max_completion_tokens: 128000 },
       });
-      expect(baseContextTokens).toBe(modelDefault - 4096);
+      expect(withMaxTokens.baseContextTokens).toBe(modelDefault - 4096);
+
+      const withMaxOutputTokens = await getContextBudgets({
+        maxOutputTokens: 8192,
+        modelKwargs: { max_output_tokens: 128000 },
+      });
+      expect(withMaxOutputTokens.baseContextTokens).toBe(modelDefault - 8192);
     });
 
-    it('reserves nothing when no output limit is set', async () => {
-      const baseContextTokens = await getBaseContextTokens({ modelKwargs: {} });
-      expect(baseContextTokens).toBe(modelDefault);
+    it('reserves nothing when no output limit is set or when nested limit is null', async () => {
+      const empty = await getContextBudgets({ modelKwargs: {} });
+      expect(empty.baseContextTokens).toBe(modelDefault);
+
+      const nullable = await getContextBudgets({
+        useResponsesApi: true,
+        modelKwargs: { max_output_tokens: null },
+      });
+      expect(nullable.baseContextTokens).toBe(modelDefault);
     });
+
+    it.each([
+      { label: 'Responses API', useResponsesApi: true },
+      { label: 'Chat Completions', useResponsesApi: false },
+    ])(
+      'reserves normalized GPT-5 output limit from getOpenAILLMConfig ($label)',
+      async ({ useResponsesApi }) => {
+        const { llmConfig } = getOpenAILLMConfig({
+          apiKey: 'test-key',
+          streaming: true,
+          modelOptions: {
+            model: 'gpt-5',
+            max_tokens: 128000,
+            useResponsesApi,
+          },
+        });
+        const { baseContextTokens, maxContextTokens } = await getContextBudgets(
+          llmConfig as Record<string, unknown>,
+        );
+        expect(baseContextTokens).toBe(modelDefault - 128000);
+        expect(maxContextTokens).toBe(Math.round((modelDefault - 128000) * 0.95));
+      },
+    );
   });
 });
 
