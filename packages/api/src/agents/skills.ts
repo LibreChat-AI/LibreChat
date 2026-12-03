@@ -908,10 +908,21 @@ export async function injectSkillCatalog(
   };
 }
 
-const SKILL_CODE_FILE_LOCATIONS: readonly CodeFileLocation[] = ['sandbox', 'programmatic'];
+export type SkillInstructionLocation = CodeFileLocation | 'mixed';
 
-function buildSkillInstructionsPrefix(name: string, location: CodeFileLocation): string {
-  const directory = `${CODE_FILE_CONTEXT_ROOTS[location]}/${SKILL_FILE_PREFIX}${name}`;
+const SKILL_INSTRUCTION_ROOTS: Record<SkillInstructionLocation, string> = {
+  ...CODE_FILE_CONTEXT_ROOTS,
+  mixed: '${LIBRECHAT_CODE_DATA_DIR:-/mnt/data}',
+};
+
+const SKILL_INSTRUCTION_LOCATIONS: readonly SkillInstructionLocation[] = [
+  'sandbox',
+  'programmatic',
+  'mixed',
+];
+
+function buildSkillInstructionsPrefix(name: string, location: SkillInstructionLocation): string {
+  const directory = `${SKILL_INSTRUCTION_ROOTS[location]}/${SKILL_FILE_PREFIX}${name}`;
   return (
     `Skill base directory: ${directory}\n` +
     `When bundled files are available in the code environment, resolve relative paths in this skill ` +
@@ -929,13 +940,13 @@ function buildSkillInstructionsPrefix(name: string, location: CodeFileLocation):
  */
 export function formatSkillInstructions(
   skill: { name: string; body: string },
-  location?: CodeFileLocation,
+  location?: SkillInstructionLocation,
 ): string {
   const name = skill.name.trim();
   if (!skill.body || !name) {
     return skill.body;
   }
-  for (const candidate of SKILL_CODE_FILE_LOCATIONS) {
+  for (const candidate of SKILL_INSTRUCTION_LOCATIONS) {
     const existingPrefix = buildSkillInstructionsPrefix(name, candidate);
     if (skill.body.startsWith(existingPrefix)) {
       if (location == null || location === candidate) {
@@ -961,7 +972,7 @@ export function formatSkillInstructions(
  */
 export function buildSkillPrimeMessage(
   skill: { name: string; body: string },
-  location: CodeFileLocation = 'sandbox',
+  location: SkillInstructionLocation = 'sandbox',
 ): InjectedMessage {
   return {
     role: 'user',

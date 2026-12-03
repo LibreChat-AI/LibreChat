@@ -77,8 +77,9 @@ Change their upstream source instead. Browser routes keep their existing behavio
 ## Runtime file paths
 
 Bundled Skill files use `/mnt/data/skills/{name}/{relativePath}` in the sandbox code environment,
-or `$LIBRECHAT_CODE_DATA_DIR/skills/{name}/{relativePath}` for programmatic Bash in an attached
-workspace. LibreChat adds the active execution route's base-directory context to Skill instructions
+`$LIBRECHAT_CODE_DATA_DIR/skills/{name}/{relativePath}` for programmatic Bash in an attached
+workspace, or `${LIBRECHAT_CODE_DATA_DIR:-/mnt/data}/skills/{name}/{relativePath}` when shared
+history spans both routes. LibreChat adds the active execution route's base-directory context to
 for model invocation, manual and always-apply priming, event-actor overlays, and history
 reconstruction. Relative paths in a Skill body refer to that Skill's directory, not the shell's
 working directory. Invoke bundled scripts with absolute paths and specify input and output paths

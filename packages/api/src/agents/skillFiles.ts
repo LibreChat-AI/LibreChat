@@ -9,7 +9,7 @@ import {
 } from 'librechat-data-provider';
 import type { CodeEnvFile, ToolSessionMap, CodeSessionContext } from '@librechat/agents';
 import type { Types } from 'mongoose';
-import type { CodeFileLocation } from '~/files/code/priming';
+import type { SkillInstructionLocation } from './skills';
 import type { ServerRequest } from '~/types';
 import {
   extractFileContent,
@@ -731,7 +731,7 @@ export interface PrimeInvokedSkillsDeps {
   codeExecutionContext?: PrimeSkillFilesParams['codeExecutionContext'] &
     Pick<CodeExecutionContext, 'environmentType' | 'codeWorkspace'>;
   /** Explicit code-file root used when formatting skill bodies across multi-profile priming. */
-  skillInstructionLocation?: CodeFileLocation;
+  skillInstructionLocation?: SkillInstructionLocation;
   rateLimitBudget?: CodeApiRateLimitBudget;
 }
 
@@ -1029,9 +1029,11 @@ export async function primeInvokedSkillsForProfiles(
     deps.req.config?.endpoints?.agents?.codeApiMaxRetryWaitMs,
   );
 
-  const skillInstructionLocation = getCodeFileLocation(
-    deps.executionProfiles[0]?.codeExecutionContext,
+  const locations = new Set(
+    deps.executionProfiles.map((profile) => getCodeFileLocation(profile.codeExecutionContext)),
   );
+  const skillInstructionLocation: SkillInstructionLocation =
+    locations.size > 1 ? 'mixed' : (locations.values().next().value ?? 'sandbox');
   const profileResults = await Promise.all(
     deps.executionProfiles.map(async (profile) => ({
       profile,

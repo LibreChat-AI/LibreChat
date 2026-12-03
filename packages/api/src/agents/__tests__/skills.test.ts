@@ -1647,6 +1647,13 @@ describe('buildSkillPrimeMessage', () => {
       expect(formatSkillInstructions({ name: skill.name, body: expected }, 'sandbox')).toBe(
         formatSkillInstructions(skill, 'sandbox'),
       );
+      const mixed = formatSkillInstructions(skill, 'mixed');
+      expect(mixed).toContain(
+        'Skill base directory: ${LIBRECHAT_CODE_DATA_DIR:-/mnt/data}/skills/docx',
+      );
+      expect(formatSkillInstructions({ name: skill.name, body: mixed }, 'programmatic')).toBe(
+        expected,
+      );
 
       const overlay = buildAgentEventActorSkillMessages(
         new Map([[skill.name, skill.body]]),

@@ -907,7 +907,7 @@ describe('primeInvokedSkillsForProfiles', () => {
     ]);
   });
 
-  it('formats primed skill bodies under $LIBRECHAT_CODE_DATA_DIR for an attached workspace without failing mixed profiles', async () => {
+  it('formats primed skill bodies under $LIBRECHAT_CODE_DATA_DIR when all profiles use attached workspaces', async () => {
     const baseDeps = makeDeps({
       codeEnvAvailable: true,
       listSkillFiles: jest.fn().mockResolvedValue([]),
@@ -930,15 +930,6 @@ describe('primeInvokedSkillsForProfiles', () => {
           },
           codeSessionKeys: ['execute_code:attached'],
         },
-        {
-          codeExecutionContext: {
-            baseUrl: 'https://code.example.com/v1',
-            codeSessionKey: 'execute_code',
-            executionProfile: 'default',
-            statefulSessions: false,
-          },
-          codeSessionKeys: ['execute_code'],
-        },
       ],
     });
 
@@ -948,6 +939,56 @@ describe('primeInvokedSkillsForProfiles', () => {
     );
     expect(result.skills?.get('brand-guidelines')).toContain(
       'Skill base directory: $LIBRECHAT_CODE_DATA_DIR/skills/brand-guidelines',
+    );
+  });
+
+  it('uses the route-portable ${LIBRECHAT_CODE_DATA_DIR:-/mnt/data} base directory for mixed attached and sandbox profiles regardless of order', async () => {
+    const baseDeps = makeDeps({
+      codeEnvAvailable: true,
+      listSkillFiles: jest.fn().mockResolvedValue([]),
+    });
+    const attachedProfile = {
+      codeExecutionContext: {
+        baseUrl: 'https://attached.example.com/v1',
+        codeSessionKey: 'execute_code:attached',
+        executionProfile: 'stateful' as const,
+        statefulSessions: true,
+        environmentType: 'attached' as const,
+        codeWorkspace: {
+          environmentId: 'env-1',
+          workspaceId: 'ws-1',
+          operations: ['execute_command' as const],
+        },
+      },
+      codeSessionKeys: ['execute_code:attached'],
+    };
+    const sandboxProfile = {
+      codeExecutionContext: {
+        baseUrl: 'https://code.example.com/v1',
+        codeSessionKey: 'execute_code',
+        executionProfile: 'default' as const,
+        statefulSessions: false,
+      },
+      codeSessionKeys: ['execute_code'],
+    };
+
+    const attachedFirst = await primeInvokedSkillsForProfiles({
+      ...baseDeps,
+      executionProfiles: [attachedProfile, sandboxProfile],
+    });
+    const sandboxFirst = await primeInvokedSkillsForProfiles({
+      ...baseDeps,
+      executionProfiles: [sandboxProfile, attachedProfile],
+    });
+
+    const expected = buildSkillPrimeMessage(
+      { name: 'brand-guidelines', body: 'skill body' },
+      'mixed',
+    ).content;
+    expect(attachedFirst.skills?.get('brand-guidelines')).toBe(expected);
+    expect(sandboxFirst.skills?.get('brand-guidelines')).toBe(expected);
+    expect(expected).toContain(
+      'Skill base directory: ${LIBRECHAT_CODE_DATA_DIR:-/mnt/data}/skills/brand-guidelines',
     );
   });
 });
