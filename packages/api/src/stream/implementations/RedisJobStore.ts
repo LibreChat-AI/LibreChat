@@ -67,6 +67,7 @@ import {
 import { parseScheduleMCPCompletion } from '~/schedules/authorization/continuation';
 import { instrumentIORedisClient, RedisUseCases } from '~/cache/redisTelemetry';
 import { RecoveredSteerPayloadMismatchError } from '~/stream/SteerRecovery';
+import { recordPayload, isMemoryTelemetryActive } from '~/telemetry/memory';
 import { SCHEDULE_MCP_FAILURE_PATCH_LUA } from '../scheduleFailure';
 import { parseTerminalPersistenceOwner } from '~/stream/metadata';
 import { createCheckpointNamespace } from '~/stream/checkpoints';
@@ -5771,15 +5772,23 @@ export class RedisJobStore implements IJobStoreV2 {
     runSteps: Agents.RunStep[],
     expectedCreatedAt?: number,
   ): Promise<void> {
-    await this.redis.eval(
-      RUNSTEPS_SAVE_LUA,
-      2,
-      KEYS.runSteps(streamId),
-      KEYS.job(streamId),
-      JSON.stringify(runSteps),
-      String(this.runningStorageTtlSeconds()),
-      expectedCreatedAt != null ? String(expectedCreatedAt) : '',
-    );
+    const started = isMemoryTelemetryActive() ? performance.now() : undefined;
+    const json = JSON.stringify(runSteps);
+    try {
+      await this.redis.eval(
+        RUNSTEPS_SAVE_LUA,
+        2,
+        KEYS.runSteps(streamId),
+        KEYS.job(streamId),
+        json,
+        String(this.runningStorageTtlSeconds()),
+        expectedCreatedAt != null ? String(expectedCreatedAt) : '',
+      );
+    } finally {
+      if (started != null) {
+        recordPayload('run_step_snapshot', Buffer.byteLength(json), performance.now() - started);
+      }
+    }
   }
 
   // ===== Consumer Group Methods =====

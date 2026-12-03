@@ -16,6 +16,7 @@ import type { CodeBridgeFetch } from './bridge';
 import { executeDurableWorkspaceRequest, WorkspaceResponseTransportError } from './requests';
 import { CODE_API_RATE_LIMIT_WAIT_DEFAULT_MS } from './limits';
 import { WORKSPACE_EDIT_MATCH_STRATEGIES } from './edits';
+import { recordPayload } from '~/telemetry/memory';
 
 const WORKSPACE_TOOL_TIMEOUT_MS = 30_000;
 const MAX_PATH_LENGTH = 4096;
@@ -777,6 +778,7 @@ async function readBoundedJson(
   response: Response,
   signal?: AbortSignal,
   recoverTransport = false,
+  onBytes?: (bytes: number) => void,
 ): Promise<unknown> {
   const declaredLength = Number(response.headers.get('content-length'));
   if (Number.isFinite(declaredLength) && declaredLength > MAX_RESPONSE_BYTES) {
@@ -787,6 +789,7 @@ async function readBoundedJson(
   if (!response.body) {
     throw new WorkspaceToolHttpError('invalid');
   }
+  const started = performance.now();
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
   let byteLength = 0;
@@ -826,6 +829,8 @@ async function readBoundedJson(
     throw new WorkspaceToolHttpError('invalid');
   } finally {
     reader.releaseLock();
+    onBytes?.(byteLength);
+    recordPayload('workspace_response', byteLength, performance.now() - started);
   }
 }
 
@@ -1417,6 +1422,12 @@ export async function executeWorkspaceTool({
   let transport = policy.durableRequests === true ? 'durable' : 'synchronous';
   let httpRequests = 0;
   let durableReads = 0;
+  let responseBytes = 0;
+  let largestResponseBytes = 0;
+  const onBytes = (bytes: number): void => {
+    responseBytes += bytes;
+    largestResponseBytes = Math.max(largestResponseBytes, bytes);
+  };
   const span = trace.getTracer('librechat.workspace').startSpan('workspace.tool', {
     attributes: {
       'workspace.operation': wireRequest.operation,
@@ -1461,7 +1472,8 @@ export async function executeWorkspaceTool({
           ? {}
           : { resubmissionWindowMs: policy.resubmissionWindowMs }),
         rateLimitWaitMs: codeApiMaxRetryWaitMs,
-        readJson: (response, requestSignal) => readBoundedJson(response, requestSignal, true),
+        readJson: (response, requestSignal) =>
+          readBoundedJson(response, requestSignal, true, onBytes),
         validateResult: isValidResult,
         rejected: async (response, requestSignal, attempt) => {
           const error = await readErrorBody(response, requestSignal);
@@ -1646,7 +1658,7 @@ export async function executeWorkspaceTool({
         }
         continue;
       }
-      const result = await readBoundedJson(response, requestSignal);
+      const result = await readBoundedJson(response, requestSignal, false, onBytes);
       if (!isValidResult(wireRequest, result)) {
         throw new WorkspaceToolHttpError('invalid');
       }
@@ -1699,6 +1711,10 @@ export async function executeWorkspaceTool({
       'workspace.rate_limit_rejections': rateLimitRejections,
       'workspace.client_retry_wait_ms': retryWaitMs,
       'workspace.rate_limit_wait_ms': rateLimitWaitedMs,
+    });
+    span.setAttributes({
+      'workspace.response_bytes_total': responseBytes,
+      'workspace.response_bytes_max': largestResponseBytes,
     });
     span.end();
     logger.debug('[WorkspaceAdmission] outcome', diagnostics);

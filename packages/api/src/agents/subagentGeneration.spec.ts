@@ -6,6 +6,7 @@ import { InMemoryEventTransport } from '~/stream/implementations/InMemoryEventTr
 import { createChildGenerationHost, mergeDeltaFrames } from './subagentGeneration';
 import { InMemoryJobStore } from '~/stream/implementations/InMemoryJobStore';
 import { GenerationJobManagerClass } from '~/stream/GenerationJobManager';
+import * as memory from '~/telemetry/memory';
 
 jest.spyOn(console, 'log').mockImplementation();
 
@@ -127,6 +128,8 @@ describe('child generation host', () => {
   });
 
   it('merges deltas that queue behind a slow write and loses none of the text', async () => {
+    const backlog = jest.spyOn(memory, 'recordChildBacklog');
+    jest.spyOn(memory, 'isMemoryTelemetryActive').mockReturnValue(true);
     let release: (() => void) | undefined;
     const written: ServerSentEvent[] = [];
     const slow: ChildGenerationManager = {
@@ -161,6 +164,8 @@ describe('child generation host', () => {
     expect(deltas).toHaveLength(1);
     expect(JSON.stringify(deltas[0])).toContain('abcd');
     expect(JSON.stringify(generation?.content())).toContain('abcd');
+    await generation?.settle(false, async () => final);
+    expect(backlog).toHaveBeenCalledWith(4, 1, 'settlement');
   });
 
   it('publishes the final event only after the caller has persisted', async () => {

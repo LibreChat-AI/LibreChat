@@ -626,6 +626,16 @@ test.each(['completed', 'failed', 'discovery', 'fallback', 'cancelled'])(
           'workspace.transport': scenario === 'fallback' ? 'synchronous' : 'durable',
         }),
       );
+      const bytes = (value: object): number => Buffer.byteLength(JSON.stringify(value));
+      if (scenario === 'fallback' || scenario === 'discovery') {
+        const size = bytes(scenario === 'fallback' ? result : { unsupported: true });
+        expect(attributes).toHaveBeenCalledWith(
+          expect.objectContaining({
+            'workspace.response_bytes_total': size,
+            'workspace.response_bytes_max': size,
+          }),
+        );
+      }
       expect(
         log.mock.calls.filter(([message]) => String(message) === '[WorkspaceAdmission] outcome'),
       ).toHaveLength(1);
