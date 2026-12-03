@@ -981,7 +981,6 @@ const executeResponse = async (envelope, { req, res }) => {
         handoffAgentConfigs.values(),
         undefined,
         allMessages,
-        true,
       );
       const formatted = formatResponseMessages(
         stripUnusableSummaryParts(stripActivityLabelParts(allMessages)),
@@ -1070,6 +1069,8 @@ const executeResponse = async (envelope, { req, res }) => {
           /* The run terminates a caller-executed call's item itself: the server
              never executes one, so `on_tool_end` cannot. */
           clientToolNames: clientTools.clientToolNames,
+          agentToolContexts,
+          defaultAgentId: primaryConfig.id,
         };
 
         // Emit response.created then response.in_progress per Open Responses spec
@@ -1302,6 +1303,7 @@ const executeResponse = async (envelope, { req, res }) => {
             messages: inputChain.messages,
             parentMessageId,
             visibleOutputTokens: tracker.usage.outputTokens,
+            mcpServerNames: tracker.mcpServerNames,
             transport: {
               type: 'stream',
               response: res,
@@ -1331,7 +1333,11 @@ const executeResponse = async (envelope, { req, res }) => {
           artifactWritesCovered = true;
         }
       } else {
-        const aggregatorHandlers = createAggregatorEventHandlers(aggregator);
+        const aggregatorHandlers = createAggregatorEventHandlers(aggregator, {
+          agentToolContexts,
+          defaultAgentId: primaryConfig.id,
+          clientToolNames: clientTools.clientToolNames,
+        });
 
         // Collect usage for balance tracking
 
@@ -1556,6 +1562,7 @@ const executeResponse = async (envelope, { req, res }) => {
             messages: inputChain.messages,
             parentMessageId,
             visibleOutputTokens: aggregator.usage.outputTokens,
+            mcpServerNames: aggregator.mcpServerNames,
             transport: { type: 'json', response: res },
           },
           {
