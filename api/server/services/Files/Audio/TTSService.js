@@ -3,6 +3,7 @@ const { logger } = require('@librechat/data-schemas');
 const {
   genAzureEndpoint,
   logAxiosError,
+  addConfiguredHeaders,
   applyAxiosProxyConfig,
   resolveConfigSecret,
   applySSRFSafeAgentIfDirect,
@@ -264,6 +265,7 @@ class TTSService {
    * @param {string} options.input - The input text.
    * @param {string} options.voice - The voice to use.
    * @param {boolean} [options.stream=true] - Whether to use streaming.
+   * @param {IUser} [options.user] - The requesting user, for resolving config header placeholders.
    * @param {string[]} [allowedAddresses] - Section-level SSRF exemption list of host:port pairs.
    * @param {import('axios').AxiosRequestConfig} [requestOptions] - Timeout and abort options for the request.
    * @returns {Promise<Object>} The axios response object.
@@ -272,7 +274,7 @@ class TTSService {
   async ttsRequest(
     provider,
     ttsSchema,
-    { input, voice, stream = true },
+    { input, voice, stream = true, user },
     allowedAddresses,
     requestOptions,
   ) {
@@ -285,7 +287,11 @@ class TTSService {
 
     [data, headers].forEach(this.removeUndefined.bind(this));
 
-    const options = { headers, responseType: stream ? 'stream' : 'arraybuffer', ...requestOptions };
+    const options = {
+      headers: addConfiguredHeaders(headers, ttsSchema.headers, user),
+      responseType: stream ? 'stream' : 'arraybuffer',
+      ...requestOptions,
+    };
 
     applyAxiosProxyConfig(options, url);
     applySSRFSafeAgentIfDirect(options, url, allowedAddresses);
@@ -331,7 +337,7 @@ class TTSService {
         const response = await this.ttsRequest(
           provider,
           ttsSchema,
-          { input: text, voice },
+          { input: text, voice, user: req.user },
           allowedAddresses,
           nextBudget(),
         );
@@ -352,6 +358,7 @@ class TTSService {
               voice,
               input: chunk.text,
               stream: true,
+              user: req.user,
             },
             allowedAddresses,
             nextBudget(),
@@ -423,7 +430,7 @@ class TTSService {
         this.ttsRequest(
           provider,
           ttsSchema,
-          { voice, input, stream: true },
+          { voice, input, stream: true, user: req.user },
           allowedAddresses,
           nextBudget(),
         ).then((response) => response.data),
