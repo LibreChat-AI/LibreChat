@@ -25,6 +25,8 @@ import {
   REPOSITORY_ID,
   INSTALLATION_ID,
   reviewSubmitted,
+  pullRequest,
+  pullRequestClosed,
   checkSuiteCompleted,
   plainIssueCommentCreated,
   issueCommentCreated,
@@ -382,6 +384,33 @@ describe('receive', () => {
     expect(row.tenantId).toBe('tenant-a');
     expect(row.envelope.principal).toEqual({ userId: OWNER, tenantId: 'tenant-a' });
     expect(row.envelope.event.source).toEqual({ type: 'subscription', id: subscription.id });
+  });
+
+  it('routes a close delivery with a reopened snapshot only as an unmerged close', async () => {
+    const connection = await bind();
+    const events: Subscription['events'] = ['github.pull_request.closed'];
+    const subscription = await subscribe(connection, { events });
+    await subscribe(connection, {
+      events,
+      when: { match: 'all', rules: [{ field: 'outcome', op: 'is', value: 'merged' }] },
+    });
+    const updatedAt = '2026-11-20T12:00:03Z';
+    const body = set(pullRequestClosed(), 'pull_request', {
+      ...pullRequest(),
+      merged: false,
+      updated_at: updatedAt,
+    });
+    const result = await createReceive(deps())(settings(), 'github', signed('pull_request', body));
+    expect(result).toEqual({
+      status: 202,
+      body: { code: 'routed', enqueued: 1, duplicates: 0, skipped: { condition: 1 } },
+    });
+    const rows = await queued();
+    expect(rows).toHaveLength(1);
+    expect(rows[0].envelope.event).toMatchObject({
+      source: { id: subscription.id },
+      payload: { state: 'closed', occurredAt: Date.parse(updatedAt) },
+    });
   });
 
   it('continues a triage chat from a human issue comment without waking PR subscriptions or replying to itself', async () => {
