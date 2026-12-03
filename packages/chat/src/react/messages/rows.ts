@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef } from 'react';
+import { useContext, useEffect, useMemo, useRef } from 'react';
 import { useStore } from 'jotai';
 import type { TFile, TMessage } from 'librechat-data-provider';
 import type { ThreadIndex, ThreadRow } from '../../core/thread';
@@ -11,6 +11,7 @@ import {
   resolveThreadRows,
 } from '../../core/thread';
 import { siblingIdxFamily, siblingKey, useSiblingIndexes } from '../thread';
+import { PlaygroundEditingContext } from './host';
 
 const EMPTY_KEYS: string[] = [];
 
@@ -30,6 +31,9 @@ export default function useThreadRows(
   fileMap?: Record<string, TFile>,
 ): ThreadRow[] | null {
   const jotaiStore = useStore();
+  /** An open playground draft keeps the branch it sits on while siblings are appended. */
+  const holding = useRef(false);
+  holding.current = useContext(PlaygroundEditingContext);
   const rootSiblingKey = siblingKey(rootKey);
   const index = useMemo(
     () => (messages ? buildThreadIndex(messages, fileMap) : null),
@@ -91,14 +95,16 @@ export default function useThreadRows(
             restoredParent,
           )
         : null;
+      const next = index.children.get(key) ?? [];
+      const held =
+        holding.current && viewed && next.includes(viewed)
+          ? next.length - next.indexOf(viewed) - 1
+          : null;
       const nextIdx =
+        held ??
         promoted ??
-        reconcileSiblingIdx(
-          previousIndex?.children.get(key),
-          index.children.get(key) ?? [],
-          jotaiStore.get(atom),
-        );
-      if (nextIdx != null) {
+        reconcileSiblingIdx(previousIndex?.children.get(key), next, jotaiStore.get(atom));
+      if (nextIdx != null && nextIdx !== jotaiStore.get(atom)) {
         jotaiStore.set(atom, nextIdx);
       }
     }

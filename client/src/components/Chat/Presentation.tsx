@@ -12,7 +12,9 @@ import {
   activeRunFamily,
   activeSubagentPanel,
   SideChatHostProvider,
+  PlaygroundGapProvider,
   ParentSubagentsProvider,
+  PlaygroundEditingContext,
 } from '@librechat/chat/react';
 import type { ActiveSubagentPanel, SideChat } from '@librechat/chat/react';
 import useArtifactsRegistryLifetime from '~/hooks/Artifacts/useArtifactsRegistryLifetime';
@@ -254,22 +256,27 @@ export default function Presentation({
     const { conversationId: sideConversationId, endpoint, agent_id } = sideChat.conversation;
     return (
       <SideChatHostProvider host={appSideChatHost}>
-        {/* Children the side conversation's agent dispatches are its own, not the main one's. */}
-        <ParentSubagentsProvider
-          conversationId={sideConversationId ?? ''}
-          enabled={endpoint === EModelEndpoint.agents && agent_id != null}
-          isSubmitting={isSideChatSubmitting}
-        >
-          <Suspense fallback={null}>
-            <SideChatPanel
-              key={sideConversationId}
-              chat={sideChat}
-              onClose={closeSideChat}
-              onHandedTextTaken={takeSideChatText}
-              onDraftTaken={takeSideChatDraft}
-            />
-          </Suspense>
-        </ParentSubagentsProvider>
+        {/* Playground mode belongs to the main conversation, not to the one beside it. */}
+        <PlaygroundGapProvider value={undefined}>
+          <PlaygroundEditingContext.Provider value={false}>
+            {/* Children the side conversation's agent dispatches are its own, not the main one's. */}
+            <ParentSubagentsProvider
+              conversationId={sideConversationId ?? ''}
+              enabled={endpoint === EModelEndpoint.agents && agent_id != null}
+              isSubmitting={isSideChatSubmitting}
+            >
+              <Suspense fallback={null}>
+                <SideChatPanel
+                  key={sideConversationId}
+                  chat={sideChat}
+                  onClose={closeSideChat}
+                  onHandedTextTaken={takeSideChatText}
+                  onDraftTaken={takeSideChatDraft}
+                />
+              </Suspense>
+            </ParentSubagentsProvider>
+          </PlaygroundEditingContext.Provider>
+        </PlaygroundGapProvider>
       </SideChatHostProvider>
     );
   }, [closeSideChat, isSideChatSubmitting, sideChat, takeSideChatDraft, takeSideChatText]);
