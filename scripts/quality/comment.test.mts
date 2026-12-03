@@ -99,6 +99,8 @@ class GitHub implements API {
   runs = new Map<number, ReturnType<typeof run>>([[55, run()]]);
   head = head;
   state = 'open';
+  baseRef = 'dev';
+  baseTip = base;
   comments: Comment[] = [];
   statuses: { sha: string; state: string; description: string }[] = [];
   calls: { method: string; path: string; body?: object }[] = [];
@@ -113,7 +115,14 @@ class GitHub implements API {
     let result: object;
     if (path.endsWith('/permission')) result = { permission: this.permission };
     else if (path === 'pulls/1')
-      result = { number: 1, state: this.state, head: { sha: this.head }, base: { sha: base } };
+      result = {
+        number: 1,
+        state: this.state,
+        head: { sha: this.head },
+        base: { ref: this.baseRef, sha: base },
+      };
+    else if (method === 'GET' && path === `branches/${encodeURIComponent(this.baseRef)}`)
+      result = { commit: { sha: this.baseTip } };
     else if (method === 'GET' && path.startsWith('issues/1/comments?')) {
       const page = Number(new URLSearchParams(path.split('?')[1]).get('page'));
       result = this.comments.slice((page - 1) * 100, page * 100);
@@ -243,6 +252,34 @@ async function accept(api: GitHub, ctx: Context, pr: number, comment: Comment) {
   if (result) await refreshPull(api, ctx, pr);
   return result;
 }
+
+test('pins the live base tip for a new request and keeps it when Actions reruns it', async () => {
+  const api = new GitHub();
+  api.baseRef = 'release/canary';
+  api.baseTip = 'd'.repeat(40);
+  const first = await acceptRequest(api, context, 1, command());
+  assert.equal(first?.request.base, api.baseTip);
+  assert.equal(readRequest(api.comments[0])?.base, api.baseTip);
+  api.baseTip = 'e'.repeat(40);
+  const rerun = await acceptRequest(api, { ...context, attempt: 2 }, 1, command());
+  assert.equal(rerun?.request.base, first?.request.base);
+  assert.equal(api.calls.filter(({ path }) => path === 'branches/release%2Fcanary').length, 1);
+});
+
+test('does not replace an active request when the live base tip cannot be validated', async () => {
+  const api = new GitHub();
+  running(api);
+  const original = api.comments[0].body;
+  api.baseTip = 'not-a-commit';
+  await assert.rejects(
+    acceptRequest(api, { ...context, run: 56 }, 1, command(11, '/quality both static=on')),
+    /Invalid PR commit/,
+  );
+  assert.equal(api.comments.length, 1);
+  assert.equal(api.comments[0].body, original);
+  assert.equal(api.statuses.length, 0);
+  assert.equal(cancellations(api).length, 0);
+});
 
 test('trusted bots start exact-head requests without collaborator permissions and publish completion', async () => {
   const api = new GitHub();
