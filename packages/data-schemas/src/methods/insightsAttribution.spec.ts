@@ -2,7 +2,12 @@ import mongoose from 'mongoose';
 import { MongoServerError } from 'mongodb';
 import { RetentionMode } from 'librechat-data-provider';
 import { MongoMemoryReplSet } from 'mongodb-memory-server';
-import { resolveInsightsAttributions, insightsIdentityKey } from './insightsAttribution';
+import {
+  includeInInsights,
+  excludeFromInsights,
+  insightsIdentityKey,
+  resolveInsightsAttributions,
+} from './insightsAttribution';
 import { createInsightsExclusionModel } from '../models/insightsExclusion';
 import { createTransactionModel } from '../models/transaction';
 import { createConversationMethods } from './conversation';
@@ -705,6 +710,21 @@ describe('within a turn', () => {
     expect(Math.max(...filters.map(([filter]) => filter.$or.length))).toBeLessThanOrEqual(1000);
     expect(JSON.stringify(aggregate.mock.calls)).not.toContain('$nor');
     [writes, aggregate].forEach((spy) => spy.mockRestore());
+  });
+
+  it('keeps the marker another request is still converting with when this conversion fails', async () => {
+    await runTurn(async () => {
+      await reply('reply');
+    });
+    const identity = { conversationId, user: userId };
+    const conversion = failConversion(async () => {
+      await excludeFromInsights(mongoose, identity);
+    });
+    await expect(convert()).rejects.toThrow('unavailable');
+    conversion.mockRestore();
+    expect(await exclusions().countDocuments({ conversationId, user: userId })).toBe(1);
+    await includeInInsights(mongoose, identity);
+    expect(await exclusions().countDocuments({ conversationId, user: userId })).toBe(0);
   });
 
   it('keeps the marker when another request converted the chat before this write failed', async () => {

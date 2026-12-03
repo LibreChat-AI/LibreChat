@@ -311,16 +311,19 @@ export async function excludeFromInsights(
   chat: ExcludedChat,
   session?: ClientSession,
 ): Promise<boolean> {
+  const Exclusion = createInsightsExclusionModel(mongoose);
+  const hold = { $inc: { holders: 1 } };
   try {
-    const { upsertedCount } = await createInsightsExclusionModel(mongoose).updateOne(
+    const { upsertedCount } = await Exclusion.updateOne(
       exclusionOf(chat),
-      { $setOnInsert: { createdAt: new Date() } },
+      { ...hold, $setOnInsert: { createdAt: new Date() } },
       { upsert: true, session },
     );
     return upsertedCount > 0;
   } catch (error) {
-    if (error instanceof MongoServerError && error.code === 11000) return false;
-    throw error;
+    if (!(error instanceof MongoServerError) || error.code !== 11000) throw error;
+    await Exclusion.updateOne(exclusionOf(chat), hold, { session });
+    return false;
   }
 }
 
@@ -329,6 +332,12 @@ export async function includeInInsights(
   chat: ExcludedChat,
   session?: ClientSession,
 ): Promise<void> {
+  const Exclusion = createInsightsExclusionModel(mongoose);
+  await Exclusion.updateOne(
+    { ...exclusionOf(chat), holders: { $gt: 0 } },
+    { $inc: { holders: -1 } },
+    { session },
+  );
   const converted = await (mongoose.models.Conversation as Model<IConversation>)
     .exists({
       conversationId: chat.conversationId,
@@ -338,7 +347,7 @@ export async function includeInInsights(
     })
     .session(session ?? null);
   if (converted) return;
-  await createInsightsExclusionModel(mongoose).deleteOne(exclusionOf(chat), { session });
+  await Exclusion.deleteOne({ ...exclusionOf(chat), holders: { $lte: 0 } }, { session });
 }
 
 const exclusionBatchSize = 1000;

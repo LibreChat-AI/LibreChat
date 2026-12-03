@@ -6,6 +6,7 @@ export interface InsightsExclusion {
   user: string;
   tenantId?: string;
   createdAt: Date;
+  holders?: number;
 }
 
 export function createInsightsExclusionModel(
@@ -20,6 +21,7 @@ export function createInsightsExclusionModel(
       user: { type: String, required: true },
       tenantId: { type: String },
       createdAt: { type: Date, required: true },
+      holders: { type: Number },
     },
     { versionKey: false },
   );

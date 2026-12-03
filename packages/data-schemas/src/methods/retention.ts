@@ -63,9 +63,9 @@ export function createConversationRetention(
   ): Promise<boolean> {
     const Conversation = mongoose.models.Conversation as Model<IConversation>;
     const identity = { ...chat, user: userId };
-    const excluded = await excludeFromInsights(mongoose, identity, session);
+    await excludeFromInsights(mongoose, identity, session);
     const restore = async () => {
-      if (excluded && !session) await includeInInsights(mongoose, identity);
+      if (!session) await includeInInsights(mongoose, identity);
     };
     let replaced: Pick<IConversation, 'tags'> | null;
     try {
