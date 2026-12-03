@@ -7054,6 +7054,85 @@ describe('createToolExecuteHandler', () => {
       expect(writeSandboxFile.mock.calls[1][0].files).toEqual(mounted);
     });
 
+    it('preserves existing non-user identity when an echoed ref omits kind and resource_id', async () => {
+      const skillRef = {
+        id: 'skill-file-1',
+        resource_id: 'skill-1',
+        name: 'SKILL.md',
+        kind: 'skill' as const,
+        version: 7,
+        storage_session_id: 'store-skill',
+      };
+      const agentRef = {
+        id: 'agent-file-1',
+        resource_id: 'agent-1',
+        name: 'shared.csv',
+        kind: 'agent' as const,
+        storage_session_id: 'store-agent',
+      };
+      const readSandboxFile = jest.fn(async (_params: SandboxIoParams) => {
+        throw new Error('cat: /mnt/data/out.md: No such file or directory');
+      });
+      const writeSandboxFile = jest.fn(async (_params: SandboxIoParams) => ({
+        stdout: 'WROTE 2 bytes to /mnt/data/out.md\n',
+        session_id: 'sess-exec',
+        files: [
+          {
+            id: 'skill-file-1',
+            name: 'SKILL.md',
+            storage_session_id: 'store-skill',
+            inherited: true as const,
+          },
+          {
+            id: 'agent-file-1',
+            name: 'shared.csv',
+            storage_session_id: 'store-agent',
+            inherited: true as const,
+          },
+          { id: 'file-empty-res', name: 'out.md', kind: 'user' as const, resource_id: '' },
+          { id: 'orphan-agent-file', name: 'orphan.csv', kind: 'agent' as const },
+        ],
+      }));
+      const handler = makeSandboxAuthoringHandler({ readSandboxFile, writeSandboxFile });
+      const codeSessionContext = {
+        session_id: 'sess-prev',
+        files: [skillRef, agentRef],
+      };
+
+      await invokeHandler(handler, [
+        {
+          id: 'call_echo_1',
+          name: 'create_file',
+          args: { path: '/mnt/data/out.md', content: 'hi' },
+          codeSessionContext,
+        } as unknown as ToolCallRequest,
+        {
+          id: 'call_echo_2',
+          name: 'create_file',
+          args: { path: '/mnt/data/out.md', content: 'hi again', overwrite: true },
+          codeSessionContext,
+        } as unknown as ToolCallRequest,
+      ]);
+
+      expect(readSandboxFile.mock.calls[1][0].files).toEqual([
+        { ...skillRef, inherited: true },
+        { ...agentRef, inherited: true },
+        {
+          id: 'file-empty-res',
+          resource_id: 'file-empty-res',
+          name: 'out.md',
+          kind: 'user',
+          storage_session_id: 'sess-exec',
+        },
+        {
+          id: 'orphan-agent-file',
+          name: 'orphan.csv',
+          kind: 'agent',
+          storage_session_id: 'sess-exec',
+        },
+      ]);
+    });
+
     it('creates a file atomically in an attached workspace', async () => {
       const writeWorkspaceFile = jest.fn(async () => ({
         protocolVersion: 1 as const,
