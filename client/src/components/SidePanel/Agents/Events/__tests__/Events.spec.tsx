@@ -20,14 +20,19 @@ import {
   filtersFrom,
   offeredRules,
 } from '../EventDialog';
+import Automations from '../../Automations';
 import { eventsFocusAtom } from '../focus';
 import { runLabels } from '../labels';
-import Events from '../Events';
 
 jest.mock('~/hooks', () => ({
   useLocalize: () => (key: string, values?: Record<string, string>) =>
     values ? `${key}:${Object.values(values).join(',')}` : key,
   useClockFormat: () => true,
+  useHasAccess: () => true,
+}));
+jest.mock('~/data-provider', () => ({
+  ...jest.requireActual('~/data-provider'),
+  useGetStartupConfig: () => ({ data: {} }),
 }));
 jest.mock('librechat-data-provider', () => ({
   ...jest.requireActual('librechat-data-provider'),
@@ -78,6 +83,13 @@ const newClient = () =>
     logger: { log: () => {}, warn: () => {}, error: () => {} },
   });
 
+async function addEvent(provider = 'github') {
+  await userEvent.click(await screen.findByTestId('automations-new'));
+  await userEvent.click(
+    await screen.findByRole('menuitem', { name: `com_ui_events_provider_${provider}` }),
+  );
+}
+
 function renderEvents(
   agentId = 'agent-1',
   canCreate = true,
@@ -94,7 +106,12 @@ function renderEvents(
             onAgentSave();
           }}
         >
-          <Events agentId={agentId || undefined} canCreate={canCreate} />
+          <Automations
+            agentId={agentId || undefined}
+            canEvents
+            canCreateEvents={canCreate}
+            canSchedules={false}
+          />
         </form>
       </QueryClientProvider>
     </MemoryRouter>,
@@ -140,6 +157,7 @@ describe('Events opened from a turn an event started', () => {
     store.set(eventsFocusAtom, { agentId: 'agent-1', subscription: 'sub_1' });
     renderEvents();
     const card = await screen.findByTestId('event-card');
+    expect(screen.getByRole('region', { name: 'com_ui_automations' })).toContainElement(card);
     await waitFor(() => expect(card).toHaveFocus());
     expect(scroll).toHaveBeenCalled();
     expect(scroll.mock.contexts.at(-1)).toBe(card);
@@ -149,7 +167,7 @@ describe('Events opened from a turn an event started', () => {
   it('brings the section into view when the subscription is no longer listed', async () => {
     store.set(eventsFocusAtom, { agentId: 'agent-1', subscription: 'sub_gone' });
     renderEvents();
-    const section = await screen.findByRole('region', { name: 'com_ui_events_title' });
+    const section = await screen.findByRole('region', { name: 'com_ui_automations' });
     await waitFor(() => expect(section).toHaveFocus());
     expect(store.get(eventsFocusAtom)).toBeNull();
   });
@@ -162,7 +180,7 @@ describe('Events opened from a turn an event started', () => {
     render(
       <MemoryRouter>
         <QueryClientProvider client={newClient()}>
-          <Events agentId="agent-1" canCreate />
+          <Automations agentId="agent-1" canEvents canCreateEvents canSchedules={false} />
         </QueryClientProvider>
       </MemoryRouter>,
       { container: drawer },
@@ -247,9 +265,10 @@ describe('the subscription as its pipeline', () => {
 describe('Events', () => {
   it('asks for the agent to be saved first, and reads nothing until it is', () => {
     renderEvents('');
-    expect(screen.getByText('com_ui_events_save_first')).toBeInTheDocument();
+    expect(screen.getByText('com_ui_automations_save_first')).toBeInTheDocument();
     expect(service.getAgentEventSubscriptions).not.toHaveBeenCalled();
-    expect(screen.getByRole('button', { name: 'com_ui_events_add' })).toBeDisabled();
+    expect(service.getAgentEventConnections).not.toHaveBeenCalled();
+    expect(screen.queryByTestId('automations-new')).not.toBeInTheDocument();
   });
 
   it('shows that it is loading', () => {
@@ -263,7 +282,7 @@ describe('Events', () => {
     service.getAgentEventSubscriptions.mockResolvedValue({ subscriptions: [] });
     renderEvents();
     expect(await screen.findByText('com_ui_events_no_connection')).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: 'com_ui_events_add' })).not.toBeInTheDocument();
+    expect(screen.queryByTestId('automations-new')).not.toBeInTheDocument();
     expect(screen.queryByText('com_ui_events_empty')).not.toBeInTheDocument();
   });
 
@@ -338,13 +357,14 @@ describe('Events', () => {
     service.getAgentEventSubscriptions.mockResolvedValue({ subscriptions: [] });
     renderEvents();
     expect(await screen.findByText('com_ui_events_empty')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'com_ui_events_add' })).toBeEnabled();
+    expect(screen.getByTestId('automations-new')).toBeEnabled();
   });
 
   it('shows a failed read with a retry that reads again', async () => {
     service.getAgentEventSubscriptions.mockRejectedValueOnce(new Error('down'));
     renderEvents();
     expect(await screen.findByText('com_ui_events_list_error')).toBeInTheDocument();
+    expect(screen.queryByTestId('automations-new')).not.toBeInTheDocument();
     await userEvent.click(screen.getByRole('button', { name: 'com_ui_retry' }));
     expect(await screen.findByTestId('event-card')).toBeInTheDocument();
     expect(service.getAgentEventSubscriptions).toHaveBeenCalledTimes(2);
@@ -418,7 +438,7 @@ describe('Events', () => {
   it('offers no write to a role that may only use subscriptions', async () => {
     renderEvents('agent-1', false);
     const card = await screen.findByTestId('event-card');
-    expect(screen.queryByRole('button', { name: 'com_ui_events_add' })).not.toBeInTheDocument();
+    expect(screen.queryByTestId('automations-new')).not.toBeInTheDocument();
     expect(within(card).getByRole('switch')).toBeDisabled();
     await userEvent.click(within(card).getByRole('button', { name: /com_ui_events_options/ }));
     expect(await screen.findByRole('menuitem', { name: 'com_ui_delete' })).toBeInTheDocument();
@@ -430,7 +450,7 @@ describe('Events', () => {
     service.createAgentEventSubscription.mockResolvedValue(subscription);
     const onAgentSave = jest.fn();
     renderEvents('agent-1', true, onAgentSave);
-    await userEvent.click(await screen.findByRole('button', { name: 'com_ui_events_add' }));
+    await addEvent();
     const dialog = await screen.findByRole('dialog');
     const save = within(dialog).getByRole('button', { name: 'com_ui_save' });
     expect(save).toBeDisabled();
@@ -455,10 +475,50 @@ describe('Events', () => {
         watch: false,
       }),
     );
+    expect(
+      service.getAgentEventSubscriptions.mock.calls.every(([agent]) => agent === 'agent-1'),
+    ).toBe(true);
     // Saving the subscription is not saving the agent around it.
     expect(onAgentSave).not.toHaveBeenCalled();
     // This server says nothing about grouping, so nothing about it is shown or sent.
     expect(within(dialog).queryByTestId('event-group')).not.toBeInTheDocument();
+  });
+
+  it('keeps a failed creation draft open when the subscription list also fails to refresh', async () => {
+    service.getAgentEventSubscriptions.mockResolvedValue({ subscriptions: [] });
+    service.createAgentEventSubscription
+      .mockImplementationOnce(async () => {
+        service.getAgentEventSubscriptions.mockRejectedValue(
+          new Error('Subscription list unavailable'),
+        );
+        throw new Error('Save unavailable');
+      })
+      .mockResolvedValueOnce(subscription);
+    renderEvents();
+    await addEvent();
+    const dialog = await screen.findByRole('dialog', { name: 'com_ui_events_add' });
+    const prompt = within(dialog).getByLabelText('com_ui_events_prompt');
+    const branches = within(dialog).getByLabelText('com_ui_events_filter_branches');
+    const save = within(dialog).getByRole('button', { name: 'com_ui_save' });
+    await userEvent.click(
+      within(dialog).getByRole('checkbox', { name: 'com_ui_events_type_checks' }),
+    );
+    await userEvent.type(prompt, 'Fix the build.');
+    await userEvent.type(branches, 'dev');
+    await userEvent.click(save);
+
+    await screen.findByText('com_ui_events_list_error');
+    expect(dialog).toBeInTheDocument();
+    expect(within(dialog).getByRole('alert')).toHaveTextContent('com_ui_events_error');
+    expect(prompt).toHaveValue('Fix the build.');
+    expect(branches).toHaveValue('dev');
+    await userEvent.click(save);
+    await waitFor(() => expect(dialog).not.toBeInTheDocument());
+    expect(service.createAgentEventSubscription).toHaveBeenCalledTimes(2);
+    expect(service.createAgentEventSubscription.mock.calls[1]).toEqual(
+      service.createAgentEventSubscription.mock.calls[0],
+    );
+    expect(screen.getByTestId('automations-new')).toHaveAttribute('aria-disabled', 'true');
   });
 
   describe('grouping runs into conversations', () => {
@@ -474,7 +534,7 @@ describe('Events', () => {
         await userEvent.click(await screen.findByRole('button', { name: /com_ui_events_options/ }));
         await userEvent.click(await screen.findByRole('menuitem', { name: 'com_ui_edit' }));
       } else {
-        await userEvent.click(await screen.findByRole('button', { name: 'com_ui_events_add' }));
+        await addEvent();
       }
       const dialog = await screen.findByRole('dialog');
       return { dialog, group: within(dialog).getByTestId('event-group') };
@@ -526,11 +586,11 @@ describe('Events', () => {
 
     it('says where a connection has nowhere to reply to, and offers nothing', async () => {
       service.getAgentEventConnections.mockResolvedValue({
-        connections: [{ ...connection, shape: SUBSCRIPTION_SHAPES.webhook }],
+        connections: [{ ...connection, provider: 'webhook', shape: SUBSCRIPTION_SHAPES.webhook }],
       });
       service.getAgentEventSubscriptions.mockResolvedValue({ subscriptions: [] });
       renderEvents();
-      await userEvent.click(await screen.findByRole('button', { name: 'com_ui_events_add' }));
+      await addEvent('webhook');
       const after = within(await screen.findByRole('dialog')).getByTestId('event-after');
       expect(within(after).getByRole('checkbox', { name: 'com_ui_events_reply' })).toBeDisabled();
       expect(after).toHaveAccessibleDescription('com_ui_events_reply_unavailable');
@@ -588,7 +648,7 @@ describe('Events', () => {
     service.getAgentEventSubscriptions.mockResolvedValue({ subscriptions: [] });
     service.createAgentEventSubscription.mockResolvedValue(subscription);
     renderEvents();
-    await userEvent.click(await screen.findByRole('button', { name: 'com_ui_events_add' }));
+    await addEvent();
     const dialog = await screen.findByRole('dialog');
     const save = within(dialog).getByRole('button', { name: 'com_ui_save' });
     await userEvent.click(
@@ -627,7 +687,7 @@ describe('Events', () => {
     service.getAgentEventSubscriptions.mockResolvedValue({ subscriptions: [] });
     service.createAgentEventSubscription.mockResolvedValue(subscription);
     renderEvents();
-    await userEvent.click(await screen.findByRole('button', { name: 'com_ui_events_add' }));
+    await addEvent();
     const dialog = within(await screen.findByRole('dialog'));
     await userEvent.click(dialog.getByRole('checkbox', { name: 'com_ui_events_type_review' }));
     await userEvent.type(dialog.getByLabelText('com_ui_events_prompt'), 'Sync.');
@@ -744,7 +804,7 @@ describe('who can start a run', () => {
     service.getAgentEventSubscriptions.mockResolvedValue({ subscriptions: [], ...answer });
     service.createAgentEventSubscription.mockResolvedValue(subscription);
     renderEvents();
-    await userEvent.click(await screen.findByRole('button', { name: 'com_ui_events_add' }));
+    await addEvent();
     return screen.findByRole('dialog');
   }
 
@@ -1351,7 +1411,7 @@ describe('a subscription on a connection whose provider says what it may set', (
     });
     service.createAgentEventSubscription.mockResolvedValue(sourced);
     renderEvents();
-    await userEvent.click(await screen.findByRole('button', { name: 'com_ui_events_add' }));
+    await addEvent('webhook');
     const dialog = await screen.findByRole('dialog');
     expect(within(dialog).getByLabelText('com_ui_events_filter_types')).toBeInTheDocument();
     for (const hidden of [
@@ -1437,7 +1497,7 @@ describe('a subscription on a connection whose provider says what it may set', (
       actors: ['write', 'any'],
     });
     renderEvents();
-    await userEvent.click(await screen.findByRole('button', { name: 'com_ui_events_add' }));
+    await addEvent();
     const dialog = await screen.findByRole('dialog');
     for (const shown of [
       'com_ui_events_filter_repositories',
@@ -1457,19 +1517,28 @@ describe('a subscription on a connection whose provider says what it may set', (
     expect(within(dialog).getByRole('radio', { name: 'com_ui_events_actors_write' })).toBeChecked();
   });
 
-  it('moves a rule the owner picked for one connection to one the next connection accepts', async () => {
-    service.getAgentEventConnections.mockResolvedValue({ connections: [host, source] });
+  it('filters connections by provider and updates the actor rule for the next connection', async () => {
+    service.getAgentEventConnections.mockResolvedValue({
+      connections: [
+        host,
+        source,
+        { ...source, id: 'conn_other', provider: 'github', account: 'Other account' },
+      ],
+    });
     service.getAgentEventSubscriptions.mockResolvedValue({
       subscriptions: [],
       actors: ['write', 'any'],
     });
     service.createAgentEventSubscription.mockResolvedValue(sourced);
     renderEvents();
-    await userEvent.click(await screen.findByRole('button', { name: 'com_ui_events_add' }));
+    await addEvent();
     const dialog = await screen.findByRole('dialog');
     const picker = () => within(dialog).getByRole('combobox', { name: 'com_ui_events_connection' });
     const pick = async (account: string) => {
       await userEvent.click(picker());
+      expect(
+        within(dialog).queryByRole('option', { name: /Billing alerts/ }),
+      ).not.toBeInTheDocument();
       // Each option names its provider and its account.
       await userEvent.click(
         await within(dialog).findByRole('option', { name: (name) => name.endsWith(`,${account}`) }),
@@ -1480,16 +1549,16 @@ describe('a subscription on a connection whose provider says what it may set', (
     await userEvent.click(
       within(dialog).getByRole('radio', { name: 'com_ui_events_actors_write' }),
     );
-    await pick('Billing alerts');
+    await pick('Other account');
     expect(within(dialog).getByRole('radio', { name: 'com_ui_events_actors_any' })).toBeChecked();
     await userEvent.click(
-      within(dialog).getByRole('checkbox', { name: 'com_ui_events_type_webhook' }),
+      within(dialog).getByRole('checkbox', { name: 'com_ui_events_type_review' }),
     );
     await userEvent.type(within(dialog).getByLabelText('com_ui_events_prompt'), 'Triage it.');
     await userEvent.click(within(dialog).getByRole('button', { name: 'com_ui_save' }));
     await waitFor(() =>
       expect(service.createAgentEventSubscription).toHaveBeenCalledWith(
-        expect.objectContaining({ connection: 'conn_hook', actors: 'any' }),
+        expect.objectContaining({ connection: 'conn_other', actors: 'any' }),
       ),
     );
   });
@@ -1547,7 +1616,7 @@ describe('a subscription on a Linear connection', () => {
     });
     service.createAgentEventSubscription.mockResolvedValue(issues);
     renderEvents();
-    await userEvent.click(await screen.findByRole('button', { name: 'com_ui_events_add' }));
+    await addEvent('linear');
     const dialog = await screen.findByRole('dialog');
     const write = within(dialog).queryByRole('radio', { name: 'com_ui_events_actors_write' });
     if (SUBSCRIPTION_SHAPES.linear.actors.includes('write')) {
@@ -1592,7 +1661,7 @@ describe('placeholders in the instructions', () => {
     });
     service.createAgentEventSubscription.mockResolvedValue(subscription);
     renderEvents();
-    await userEvent.click(await screen.findByRole('button', { name: 'com_ui_events_add' }));
+    await addEvent();
     return screen.findByRole('dialog');
   };
   const typed = (dialog: HTMLElement, value: string) =>
