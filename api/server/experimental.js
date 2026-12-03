@@ -71,6 +71,7 @@ const {
   keyvRedisClient,
   ioredisClient,
   createProductTrackingMiddleware,
+  getAgentCheckpointer,
 } = require('@librechat/api');
 const { connectDb, indexSync } = require('~/db');
 const initializeOAuthReconnectManager = require('./services/initializeOAuthReconnectManager');
@@ -817,6 +818,7 @@ if (cluster.isMaster) {
             appConfig?.endpoints?.agents?.eventDriven?.queuedTurnUnconfirmedAfterMinutes,
           idleCeilingMs,
         });
+        await getAgentCheckpointer(appConfig?.endpoints?.agents?.checkpointer);
         await initializeChannelFeedback();
         registerShutdownTask('channel feedback export', stopChannelFeedback, { priority: 100 });
         registerShutdownTask('channel authority cleanup', stopChannelCleanup, { priority: 100 });

@@ -80,6 +80,7 @@ const {
   createSdkFileHost,
   createRequestSanitizer,
   reportEndpointOverrides,
+  getAgentCheckpointer,
 } = require('@librechat/api');
 const { connectDb, indexSync } = require('~/db');
 const {
@@ -642,6 +643,7 @@ const startServer = async () => {
           appConfig?.endpoints?.agents?.eventDriven?.queuedTurnUnconfirmedAfterMinutes,
         idleCeilingMs,
       });
+      await getAgentCheckpointer(appConfig?.endpoints?.agents?.checkpointer);
       const scheduleEngineArmed = (await initializeScheduleEngine({ idleCeilingMs })) != null;
       subscriptionRuns.initialize();
       registerShutdownTask('subscription runs', subscriptionRuns.stop, { priority: 100 });
