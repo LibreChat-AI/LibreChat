@@ -38,6 +38,7 @@ export function createHistoryPrompt({
   req,
   messages,
   agents,
+  ledger,
   encoding,
   countTokens,
   userName,
@@ -62,8 +63,11 @@ export function createHistoryPrompt({
     recounted: boolean;
   };
   memory: (prompt: PromptRow[]) => PromptRow[] | null;
+  /** Renders the update `ledger` deferred until retrieval; returns the prompt tokens it adds. */
+  complete: (prompt: PromptRow[], counts: Record<number, number>, rag?: string) => number;
 } {
-  const note = createHistoryContextNote({ req, messages, agents });
+  const note = createHistoryContextNote({ req, messages, agents, ledger });
+  const deferred = ledger?.deferredIndex;
   const original: Array<PromptRow['content']> = [];
   const copies: PromptRow[] = [];
   const rebuild: Array<{ row: HistoryRow; files: TMessage['files'] }> = [];
@@ -93,12 +97,12 @@ export function createHistoryPrompt({
       const event = appendEvent(message, row.trigger);
       applyAttachmentOnlyText(message, files);
 
-      const context = note?.(row, i);
+      const context = i === deferred ? undefined : note?.(row, i);
       const before = message.content;
       prependContextText(message, context, '\n\n');
       const dropped = dropUnusableSummaryParts(message);
       const differs = hasFile || dropped || context != null;
-      needsMemory ||= hasFile || event.memoryCopy || context != null;
+      needsMemory ||= hasFile || event.memoryCopy || context != null || i === deferred;
 
       const db = positiveCount(Number(row.tokenCount));
       const recounted =
@@ -136,10 +140,26 @@ export function createHistoryPrompt({
         if (copies[i] != null) return copies[i];
         const entry = rebuild[i];
         if (entry != null) return canonical(entry.row, entry.files);
-        return i in original && original[i] !== message.content
+        return i in original && (i === deferred || original[i] !== message.content)
           ? { ...message, content: original[i] }
           : message;
       });
+    },
+    complete(prompt, counts, rag) {
+      const message = deferred != null ? prompt[deferred] : undefined;
+      if (deferred == null || message == null || note == null) {
+        return 0;
+      }
+      ledger?.setRetrievedContext?.(rag);
+      const context = note(messages[deferred], deferred);
+      if (context == null) {
+        return 0;
+      }
+      const before = countTokens(message, encoding);
+      prependContextText(message, context, '\n\n');
+      const added = positiveCount(countTokens(message, encoding) - before);
+      counts[deferred] = (counts[deferred] ?? 0) + added;
+      return added;
     },
   };
 }

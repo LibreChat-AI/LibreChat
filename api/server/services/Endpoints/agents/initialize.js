@@ -66,6 +66,7 @@ const {
   createSubagentCodeRouting,
   hasEntityEmbeddings,
   isStableContextEnabled,
+  withContextAnchorSelect,
   AgentNotFoundError,
 } = require('@librechat/api');
 const {
@@ -273,7 +274,8 @@ const initializeClientWithProvider = async ({
   const requestConversationPromise = resolveRunConversation({
     request: req,
     conversationId,
-    loadConversation: (conversationId) => db.getConvo(req.user.id, conversationId),
+    loadConversation: (conversationId) =>
+      db.getConvo(req.user.id, conversationId, withContextAnchorSelect(req.config)),
   });
   const startupTelemetry = getAgentStartupTelemetry(req);
 
