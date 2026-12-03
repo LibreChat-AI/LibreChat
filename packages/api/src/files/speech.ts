@@ -2,9 +2,10 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { logger, scopedCacheKey } from '@librechat/data-schemas';
 import { Time, getSpeechText, findLastSeparatorIndex } from 'librechat-data-provider';
 import type { TMessage } from 'librechat-data-provider';
+import type { IUser } from '@librechat/data-schemas';
 import type { Readable } from 'node:stream';
 import type { Response } from 'express';
-import { logAxiosError, pipeSegment } from '~/utils';
+import { logAxiosError, pipeSegment, resolveHeaders } from '~/utils';
 
 const MAX_NOT_FOUND_COUNT = 6;
 const MAX_NO_CHANGE_COUNT = 10;
@@ -203,4 +204,22 @@ export function capSpeechInput(input: unknown, ttsConfig?: { maxInputChars?: num
   }
   warnSpeechCapped(input.length, maxInputChars);
   return input.slice(0, maxInputChars);
+}
+
+/**
+ * Headers of a speech provider request: the provider strategy's headers plus the `headers` set
+ * for the provider in `librechat.yaml`, with user placeholders resolved. Configured headers win.
+ */
+export function getSpeechRequestHeaders<T extends Record<string, unknown>>(
+  headers: T,
+  providerConfig?: { headers?: Record<string, string> },
+  user?: Partial<IUser>,
+): T {
+  if (providerConfig?.headers == null) {
+    return headers;
+  }
+  return {
+    ...headers,
+    ...resolveHeaders({ headers: providerConfig.headers, user, stripUnresolved: true }),
+  };
 }

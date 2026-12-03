@@ -10,7 +10,7 @@ const {
   abortOnClose,
   pipeToResponse,
   streamSpeech,
-  resolveHeaders,
+  getSpeechRequestHeaders,
   capSpeechInput,
   createSpeechBudget,
 } = require('@librechat/api');
@@ -285,13 +285,13 @@ class TTSService {
 
     const [url, data, headers] = strategy.call(this, ttsSchema, input, voice, stream);
 
-    Object.assign(
-      headers,
-      resolveHeaders({ headers: ttsSchema?.headers, user, stripUnresolved: true }),
-    );
     [data, headers].forEach(this.removeUndefined.bind(this));
 
-    const options = { headers, responseType: stream ? 'stream' : 'arraybuffer', ...requestOptions };
+    const options = {
+      headers: getSpeechRequestHeaders(headers, ttsSchema, user),
+      responseType: stream ? 'stream' : 'arraybuffer',
+      ...requestOptions,
+    };
 
     applyAxiosProxyConfig(options, url);
     applySSRFSafeAgentIfDirect(options, url, allowedAddresses);

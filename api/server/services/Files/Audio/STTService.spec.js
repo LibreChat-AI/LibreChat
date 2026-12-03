@@ -36,7 +36,7 @@ jest.mock('@librechat/api', () => ({
   })),
   applyAxiosProxyConfig: jest.fn(),
   resolveConfigSecret: jest.fn((value) => value),
-  resolveHeaders: jest.fn(({ headers }) => ({ ...headers })),
+  getSpeechRequestHeaders: jest.fn((headers, schema) => ({ ...headers, ...schema?.headers })),
   applySSRFSafeAgentIfDirect: jest.fn(),
   contentFilterBlockResponse: jest.fn((finding) => ({
     error: 'content_filter_block',
@@ -68,7 +68,7 @@ const {
   inspectContent,
   extractFileContent,
   getSafeErrorMetadata,
-  resolveHeaders,
+  getSpeechRequestHeaders,
   contentFilterBlockResponse,
   contentFilterUninspectableResponse,
   getBlockedUninspectableFileField,
@@ -508,10 +508,14 @@ describe('STT transcript content filtering', () => {
     expect(JSON.stringify(logger.error.mock.calls)).not.toContain(rawProviderDetail);
   });
 
-  it('merges resolved schema headers into the provider request', async () => {
+  it('sends the schema headers resolved for the requesting user', async () => {
     const service = new STTService();
     const user = { id: 'u1', email: 'user@example.com' };
-    service.providerStrategies.test = () => ['https://provider.test/stt', Buffer.from('audio'), {}];
+    service.providerStrategies.test = () => [
+      'https://provider.test/stt',
+      Buffer.from('audio'),
+      { Authorization: 'Bearer key' },
+    ];
     axios.post.mockResolvedValueOnce({ status: 200, data: { text: 'hi' } });
 
     await service.sttRequest(
@@ -525,12 +529,13 @@ describe('STT transcript content filtering', () => {
       },
     );
 
-    expect(resolveHeaders).toHaveBeenCalledWith({
-      headers: { 'x-end-user': '{{LIBRECHAT_USER_EMAIL}}' },
+    expect(getSpeechRequestHeaders).toHaveBeenCalledWith(
+      { Authorization: 'Bearer key' },
+      { headers: { 'x-end-user': '{{LIBRECHAT_USER_EMAIL}}' } },
       user,
-      stripUnresolved: true,
-    });
+    );
     expect(axios.post.mock.calls.at(-1)[2].headers).toEqual({
+      Authorization: 'Bearer key',
       'x-end-user': '{{LIBRECHAT_USER_EMAIL}}',
     });
   });

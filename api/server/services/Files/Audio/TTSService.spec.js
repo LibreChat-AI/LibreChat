@@ -8,7 +8,7 @@ jest.mock('@librechat/api', () => ({
   applyAxiosProxyConfig: jest.fn(),
   applySSRFSafeAgentIfDirect: jest.fn(),
   resolveConfigSecret: jest.fn(),
-  resolveHeaders: jest.fn(({ headers }) => ({ ...headers })),
+  getSpeechRequestHeaders: jest.fn((headers, schema) => ({ ...headers, ...schema?.headers })),
   capSpeechInput: jest.requireActual('@librechat/api').capSpeechInput,
   pipeSegment: jest.fn(),
   pipeToResponse: jest.fn(),
@@ -37,7 +37,7 @@ jest.mock('./streamAudio', () => ({
 jest.mock('~/server/services/Config', () => ({ getAppConfig: jest.fn() }));
 
 const axios = require('axios');
-const { resolveConfigSecret, resolveHeaders } = require('@librechat/api');
+const { resolveConfigSecret, getSpeechRequestHeaders } = require('@librechat/api');
 const { TTSService, getProvider } = require('./TTSService');
 
 describe('TTSService provider header construction with an undecryptable apiKey', () => {
@@ -87,21 +87,28 @@ describe('TTSService provider header construction with an undecryptable apiKey',
 });
 
 describe('TTSService schema headers', () => {
-  it('merges resolved schema headers into the provider request', async () => {
+  it('sends the schema headers resolved for the requesting user', async () => {
     const service = new TTSService();
     const user = { id: 'u1', email: 'user@example.com' };
     const schema = { headers: { 'x-end-user': '{{LIBRECHAT_USER_EMAIL}}' } };
-    service.providerStrategies.test = () => ['https://provider.test/tts', {}, {}];
+    service.providerStrategies.test = () => [
+      'https://provider.test/tts',
+      {},
+      { Authorization: 'Bearer key', 'xi-api-key': undefined },
+    ];
     axios.post.mockResolvedValueOnce({ data: {} });
 
     await service.ttsRequest('test', schema, { input: 'hi', voice: 'alloy', user });
 
-    expect(resolveHeaders).toHaveBeenCalledWith({
-      headers: schema.headers,
+    expect(getSpeechRequestHeaders).toHaveBeenCalledWith(
+      { Authorization: 'Bearer key' },
+      schema,
       user,
-      stripUnresolved: true,
+    );
+    expect(axios.post.mock.calls.at(-1)[2].headers).toEqual({
+      Authorization: 'Bearer key',
+      ...schema.headers,
     });
-    expect(axios.post.mock.calls.at(-1)[2].headers).toEqual(schema.headers);
   });
 });
 
