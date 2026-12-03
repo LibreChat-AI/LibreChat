@@ -154,16 +154,13 @@ test.describe('automations', () => {
     await page.goto('/events?tab=activity');
     await expect(page).toHaveURL(/\/automations\?tab=activity$/);
 
-    /**
-     * The agent builder holds both kinds in one Automations section: the schedule as its
-     * pipeline, and the subscription in its Events part.
-     */
     await page.goto('/c/new');
-    const events = await openEvents(page, staged.agent.name);
-    const section = page.getByTestId('agent-automations');
-    await expect(section.getByRole('heading', { name: 'Automations' })).toBeVisible();
-    await expect(section.locator(`[data-schedule="${schedule.id}"]`)).toBeVisible();
-    await expect(events.locator(`[data-subscription="${subscription.id}"]`)).toBeVisible();
-    await expect(section.getByTestId('automations-new')).toBeVisible();
+    const section = await openEvents(page, staged.agent.name);
+    await expect(section.getByRole('heading', { name: 'Automations', exact: true })).toHaveCount(1);
+    await expect(section.getByRole('heading', { name: 'Events', exact: true })).toHaveCount(0);
+    const list = section.getByTestId('agent-automation-list');
+    await expect(list.locator(`[data-schedule="${schedule.id}"]`)).toBeVisible();
+    await expect(list.locator(`[data-subscription="${subscription.id}"]`)).toBeVisible();
+    await expect(section.getByTestId('automations-new')).toHaveCount(1);
   });
 });

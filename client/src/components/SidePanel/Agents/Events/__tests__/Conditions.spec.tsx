@@ -12,12 +12,17 @@ import {
 import type { ConnectionChoice, Subscription, RunGrantView } from 'librechat-data-provider';
 import { draftFrom, ruleFrom, whenFrom } from '../Conditions';
 import { fieldLabels, valueLabels } from '../labels';
-import Events from '../Events';
+import Automations from '../../Automations';
 
 jest.mock('~/hooks', () => ({
   useLocalize: () => (key: string, values?: Record<string, string>) =>
     values ? `${key}:${Object.values(values).join(',')}` : key,
   useClockFormat: () => true,
+  useHasAccess: () => true,
+}));
+jest.mock('~/data-provider', () => ({
+  ...jest.requireActual('~/data-provider'),
+  useGetStartupConfig: () => ({ data: {} }),
 }));
 jest.mock('librechat-data-provider', () => ({
   ...jest.requireActual('librechat-data-provider'),
@@ -61,6 +66,13 @@ const subscription: Subscription = {
   revision: 3,
 };
 
+async function addEvent() {
+  await userEvent.click(await screen.findByTestId('automations-new'));
+  await userEvent.click(
+    await screen.findByRole('menuitem', { name: 'com_ui_events_provider_github' }),
+  );
+}
+
 function renderEvents() {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
@@ -69,7 +81,7 @@ function renderEvents() {
   return render(
     <MemoryRouter>
       <QueryClientProvider client={client}>
-        <Events agentId="agent-1" canCreate={true} />
+        <Automations agentId="agent-1" canEvents canCreateEvents canSchedules={false} />
       </QueryClientProvider>
     </MemoryRouter>,
   );
@@ -165,7 +177,7 @@ describe('the Conditions section', () => {
   it('adds a condition on a field of the chosen events and saves it with the subscription', async () => {
     service.createAgentEventSubscription.mockResolvedValue(subscription);
     renderEvents();
-    await userEvent.click(await screen.findByRole('button', { name: 'com_ui_events_add' }));
+    await addEvent();
     const dialog = await screen.findByRole('dialog');
     const add = within(dialog).getByRole('button', { name: 'com_ui_events_condition_add' });
     // Nothing to test until an event is chosen.
@@ -197,7 +209,7 @@ describe('the Conditions section', () => {
   it('removes a condition, and sends none when none is left', async () => {
     service.createAgentEventSubscription.mockResolvedValue(subscription);
     renderEvents();
-    await userEvent.click(await screen.findByRole('button', { name: 'com_ui_events_add' }));
+    await addEvent();
     const dialog = await screen.findByRole('dialog');
     await userEvent.click(
       within(dialog).getByRole('checkbox', { name: 'com_ui_events_type_review' }),
@@ -277,7 +289,7 @@ describe('the Conditions section', () => {
     });
     service.createAgentEventSubscription.mockResolvedValue(subscription);
     renderEvents();
-    await userEvent.click(await screen.findByRole('button', { name: 'com_ui_events_add' }));
+    await addEvent();
     const dialog = await screen.findByRole('dialog');
     expect(within(dialog).queryByText('com_ui_events_conditions')).not.toBeInTheDocument();
     await userEvent.click(
