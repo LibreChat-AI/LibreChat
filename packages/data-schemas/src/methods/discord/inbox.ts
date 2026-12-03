@@ -6,6 +6,7 @@ import { SYSTEM_TENANT_ID, tenantStorage } from '~/config/tenantContext';
 import { createDiscordInboxModel } from '~/models/discord/inbox';
 import { createChannelIndexGate } from '../channelIndexes';
 import { digest } from '../channelProtocol';
+import { readServerTime } from './clock';
 import { tenant } from './authority';
 
 export interface DiscordInboxSubmission {
@@ -65,25 +66,6 @@ function free(used: number[], limit: number): number | undefined {
     if (rank === 0) return slot;
     rank--;
   }
-}
-
-async function readServerTime(db: typeof import('mongoose')): Promise<Date> {
-  // $currentDate works on DocumentDB and FerretDB without update pipelines, $$NOW, or admin privileges.
-  const clocks = db.connection.collection<{ _id: string; now: Date }>('discordInboxClocks');
-  const query = { _id: 'admission' };
-  const update = { $currentDate: { now: true as const } };
-  let clock: { _id: string; now: Date } | null;
-  try {
-    clock = await clocks.findOneAndUpdate(query, update, {
-      upsert: true,
-      returnDocument: 'after',
-    });
-  } catch (error) {
-    if (!(error instanceof db.mongo.MongoServerError) || error.code !== 11000) throw error;
-    clock = await clocks.findOneAndUpdate(query, update, { returnDocument: 'after' });
-  }
-  if (!clock) throw new Error('Discord inbox database clock unavailable');
-  return clock.now;
 }
 
 /** Enqueue and quota reservation share a single document and its unique indexes. */
