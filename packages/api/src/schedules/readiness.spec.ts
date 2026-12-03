@@ -1,4 +1,5 @@
-import type { Request, Response } from 'express';
+import express from 'express';
+import type { Response } from 'express';
 import type { ScheduleEngineState } from './readiness';
 import {
   createScheduleWriteGate,
@@ -93,15 +94,17 @@ describe('createScheduleWriteGate', () => {
 });
 
 describe('rejectClusteredScheduleWrites', () => {
+  function makeReq(method: string, unavailable?: 'clustered') {
+    const app = express();
+    app.locals.automationsUnavailable = unavailable;
+    return Object.assign(app.request, { method });
+  }
+
   it.each(['GET', 'HEAD', 'OPTIONS', 'DELETE', 'POST', 'PATCH'])(
     'leaves %s unchanged on standard servers',
     (method) => {
       const next = jest.fn();
-      rejectClusteredScheduleWrites(
-        { method, app: { locals: {} } } as Request,
-        makeRes() as unknown as Response,
-        next,
-      );
+      rejectClusteredScheduleWrites(makeReq(method), makeRes() as unknown as Response, next);
       expect(next).toHaveBeenCalledTimes(1);
     },
   );
@@ -114,7 +117,7 @@ describe('rejectClusteredScheduleWrites', () => {
     ['POST', false],
     ['PATCH', false],
   ])('allows only engine-independent methods in clustered mode: %s', (method, allowed) => {
-    const req = { method, app: { locals: { automationsUnavailable: 'clustered' } } } as Request;
+    const req = makeReq(method, 'clustered');
     const res = makeRes();
     const next = jest.fn();
     rejectClusteredScheduleWrites(req, res as unknown as Response, next);
