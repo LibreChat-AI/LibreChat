@@ -3082,6 +3082,24 @@ describe('Agent Methods', () => {
       expect((await revertAgentVersion({ id: agentId }, 0))?.code_workspace_id).toBeUndefined();
     });
 
+    test('version restore removes additional workspace defaults absent from the saved version', async () => {
+      const id = `agent_${uuidv4()}`;
+      await createAgent({
+        id,
+        provider: 'test',
+        model: 'test-model',
+        author: new mongoose.Types.ObjectId(),
+      });
+      await updateAgent({ id }, { code_additional_workspace_ids: ['librechat'] });
+      await updateAgent({ id }, { code_additional_workspace_ids: [] });
+
+      await revertAgentVersion({ id }, 1);
+      expect((await getAgent({ id }))?.code_additional_workspace_ids).toEqual(['librechat']);
+
+      await revertAgentVersion({ id }, 0);
+      expect((await getAgent({ id }))?.code_additional_workspace_ids).toBeUndefined();
+    });
+
     test('restores machine selection opt-in and clears it when restoring an older version', async () => {
       const agentId = `agent_${uuidv4()}`;
       await createAgent({
