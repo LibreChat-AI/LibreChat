@@ -25,6 +25,7 @@ import { mainTextareaId, NotificationSeverity } from '~/common';
 import useSidebarToggle from '~/hooks/Nav/useSidebarToggle';
 import { showFilesDialogAtom } from '~/store/filesDialog';
 import useNewChat from '~/hooks/Conversations/useNewChat';
+import { prepareTextCopy } from '~/utils/clipboard';
 import { useHasAccess, useLocalize } from '~/hooks';
 import store from '~/store';
 
@@ -621,21 +622,26 @@ export function useShortcutActions(): ShortcutAction[] {
   }, []);
 
   const handleCopyLastCode = useCallback(() => {
-    const copyLast = () => {
+    const readLast = () => {
       const blocks = document.querySelectorAll('.agent-turn pre code');
-      const text = blocks[blocks.length - 1]?.textContent?.trim() ?? '';
-      return text !== '' && copy(text, { format: 'text/plain' });
+      return blocks[blocks.length - 1]?.textContent?.trim() ?? '';
     };
-    /**
-     * A long thread mounts in steps, and the last block has to be looked for among all of its
-     * rows. One that opened at its start (auto-scroll off) still has its latest rows to come,
-     * so they come in first. One that opened at its end has them already: a block among the
-     * rows in is the last one, and only with none there is the rest of the thread brought in.
-     * Either way it happens within this key press, so the shortcut claims the press only for a
-     * real copy and makes it while the browser still allows one.
-     */
-    finishProgressiveRowMounts('later');
-    return copyLast() || (finishProgressiveRowMounts() && copyLast());
+    let finish: ReturnType<typeof prepareTextCopy>;
+    let text = '';
+    const beforeMount = () => {
+      finish ??= prepareTextCopy();
+    };
+    try {
+      // If the thread opened at its start, its latest rows may not be mounted yet.
+      finishProgressiveRowMounts('later', beforeMount);
+      text = readLast();
+      if (!text && finishProgressiveRowMounts('all', beforeMount)) {
+        text = readLast();
+      }
+      return text !== '' && (finish != null || copy(text, { format: 'text/plain' }));
+    } finally {
+      finish?.(text);
+    }
   }, []);
 
   const handleStopGenerating = useCallback(() => {
