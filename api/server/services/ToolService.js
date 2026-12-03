@@ -21,6 +21,8 @@ const {
   resolveActionDomains,
   buildWebSearchContext,
   buildImageToolContext,
+  hasOpenAIImageEditTool,
+  hasImageEditResourceTool,
   buildToolClassification,
   supportsProgrammaticCodeExecution,
   getCodeFileLocation,
@@ -166,10 +168,7 @@ const getActiveToolResources = (toolResources, tools) => {
   if (tools.includes(Tools.file_search) && toolResources[EToolResources.file_search] != null) {
     activeResources[EToolResources.file_search] = toolResources[EToolResources.file_search];
   }
-  if (
-    (tools.includes('image_gen_oai') || tools.includes('gemini_image_gen')) &&
-    toolResources[EToolResources.image_edit] != null
-  ) {
+  if (hasImageEditResourceTool(tools) && toolResources[EToolResources.image_edit] != null) {
     activeResources[EToolResources.image_edit] = toolResources[EToolResources.image_edit];
   }
 
@@ -1571,10 +1570,10 @@ async function loadToolDefinitionsWrapper({
 
   const imageFiles = tool_resources?.[EToolResources.image_edit]?.files ?? [];
   if (imageFiles.length > 0) {
-    const hasOaiImageGen = filteredTools.includes('image_gen_oai');
+    const hasOaiImageEdit = hasOpenAIImageEditTool(filteredTools);
     const hasGeminiImageGen = filteredTools.includes('gemini_image_gen');
 
-    if (hasOaiImageGen) {
+    if (hasOaiImageEdit) {
       const toolContext = buildImageToolContext({
         imageFiles,
         toolName: `${EToolResources.image_edit}_oai`,

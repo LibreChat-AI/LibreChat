@@ -1,3 +1,18 @@
+import type { TFile } from 'librechat-data-provider';
+
+/** Whether a file record represents an image with dimensions usable by image-edit tools. */
+export function isEditableImageFile(
+  file: Pick<TFile, 'file_id' | 'type' | 'height' | 'width'> | null | undefined,
+): file is TFile {
+  return (
+    file != null &&
+    typeof file.file_id === 'string' &&
+    typeof file.type === 'string' &&
+    file.type.startsWith('image') &&
+    Boolean(file.height && file.width)
+  );
+}
+
 /**
  * Builds tool context string for image generation tools based on available image files.
  * @param params - The parameters for building image context
