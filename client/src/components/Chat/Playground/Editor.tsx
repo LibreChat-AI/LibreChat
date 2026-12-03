@@ -15,7 +15,15 @@ type Props = {
   onCancel: () => void;
 };
 
-export default function Editor({ draft, saving, reason, notice, onChange, onSave, onCancel }: Props) {
+export default function Editor({
+  draft,
+  saving,
+  reason,
+  notice,
+  onChange,
+  onSave,
+  onCancel,
+}: Props) {
   const localize = useLocalize();
   const roleId = useId();
   const reasonId = useId();
