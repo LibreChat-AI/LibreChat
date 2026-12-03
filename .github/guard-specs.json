@@ -78,6 +78,7 @@
     "packages/api/src/channels/deployment.spec.ts": [".env.example"],
     "packages/api/src/code/agent.spec.ts": ["api/", "packages/api/src/"],
     "packages/api/src/code/setup/bridge.spec.ts": ["vendor/code/"],
+    "packages/api/src/files/documents/crud.spec.ts": ["packages/api/src/files/documents/"],
     "packages/api/src/files/documents/html.spec.ts": ["packages/api/src/files/documents/"],
     "packages/api/src/files/documents/libreoffice.spec.ts": ["packages/api/src/files/documents/"],
     "packages/api/src/files/documents/spreadsheet.spec.ts": ["packages/api/src/files/documents/"],
