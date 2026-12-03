@@ -5,14 +5,19 @@ import React from 'react';
 import remarkGfm from 'remark-gfm';
 import ReactMarkdown from 'react-markdown';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
-import type { TAttachment, TUser } from 'librechat-data-provider';
+import type { TAttachment, TMessage, TUser } from 'librechat-data-provider';
 import type { MessagePartsHost } from '../../../react/host';
 import { createMessagePartsHost } from '../../../__fixtures__/partsHost';
 import { markdownElements, markdownPreviewElements } from '../elements';
 import { CodeBlockProvider } from '../../../react/parts/codeIndex';
 import { MessagePartsHostProvider } from '../../../react/host';
-import { buildAttachmentsByName } from '../../../core/media';
-import { MediaContext } from '../../../react/parts/media';
+import {
+  buildFilesByName,
+  sandboxUrlTransform,
+  buildAttachmentsByName,
+  buildConversationFilesByName,
+} from '../../../core/media';
+import { ConversationFilesContext, MediaContext } from '../../../react/parts/media';
 import { triggerDownload } from '../../../core/download';
 import { initEnglish } from '../../../__fixtures__/i18n';
 
@@ -31,6 +36,28 @@ beforeAll(() => {
 });
 
 type Elements = typeof markdownElements;
+
+function drawSandboxLink(
+  href: string,
+  turnFiles: TAttachment[] = [],
+  conversationFiles: TAttachment[] = [],
+  overrides: Partial<MessagePartsHost> = {},
+) {
+  const conversation = buildConversationFilesByName([
+    { attachments: conversationFiles } as unknown as TMessage,
+  ]);
+  return render(
+    <MessagePartsHostProvider host={createMessagePartsHost(overrides)}>
+      <ConversationFilesContext.Provider value={conversation}>
+        <MediaContext.Provider value={{ filesByName: buildFilesByName(turnFiles) }}>
+          <ReactMarkdown components={markdownElements} urlTransform={sandboxUrlTransform}>
+            {`[link text](${href})`}
+          </ReactMarkdown>
+        </MediaContext.Provider>
+      </ConversationFilesContext.Provider>
+    </MessagePartsHostProvider>,
+  );
+}
 
 function draw(
   text: string,
@@ -239,5 +266,69 @@ describe('markdown images, blocks and tables', () => {
     const frame = container.querySelector('.markdown-table-wrapper');
     expect(frame).toHaveAttribute('dir', 'rtl');
     expect(frame?.querySelector('table')).not.toBeNull();
+  });
+});
+
+describe('markdown sandbox links', () => {
+  const deck = {
+    filename: 'deck.pptx',
+    filepath: '/api/files/code/download/sess/abc/deck.pptx',
+    conversationId: 'c1',
+  } as unknown as TAttachment;
+  const variant = (file_id: string) =>
+    ({
+      ...deck,
+      file_id,
+      filepath: `/api/files/code/download/sess/${file_id}/deck.pptx`,
+    }) as unknown as TAttachment;
+
+  it('links the attachment a sandbox path names, as an ordinary link without a host renderer', () => {
+    drawSandboxLink('/mnt/data/deck.pptx', [deck]);
+    expect(screen.getByRole('link', { name: 'link text' })).toHaveAttribute('href', deck.filepath);
+  });
+
+  it('resolves the sandbox: scheme the same way', () => {
+    drawSandboxLink('sandbox:/mnt/data/deck.pptx', [deck]);
+    expect(screen.getByRole('link', { name: 'link text' })).toHaveAttribute('href', deck.filepath);
+  });
+
+  it('hands the file to the host renderer for its own download', () => {
+    const renderFileLink = jest.fn(({ children }) => <button type="button">{children}</button>);
+    drawSandboxLink('/mnt/data/deck.pptx', [deck], [], { renderFileLink });
+    expect(screen.getByRole('button', { name: 'link text' })).toBeInTheDocument();
+    expect(renderFileLink).toHaveBeenCalledWith(
+      expect.objectContaining({ href: deck.filepath, filename: 'deck.pptx' }),
+    );
+  });
+
+  it('renders plain text for a sandbox path nothing matches', () => {
+    const { container } = drawSandboxLink('/mnt/data/missing.pptx', [deck]);
+    expect(container.querySelector('a')).toBeNull();
+    expect(screen.getByText('link text')).toBeInTheDocument();
+  });
+
+  it('falls back to a file an earlier turn produced', () => {
+    drawSandboxLink('/mnt/data/deck.pptx', [], [deck]);
+    expect(screen.getByRole('link', { name: 'link text' })).toHaveAttribute('href', deck.filepath);
+  });
+
+  it("prefers the turn's own file over the conversation's", () => {
+    drawSandboxLink('/mnt/data/deck.pptx', [deck], [variant('old')]);
+    expect(screen.getByRole('link', { name: 'link text' })).toHaveAttribute('href', deck.filepath);
+  });
+
+  it('renders plain text when neither the turn nor the conversation has the file', () => {
+    const { container } = drawSandboxLink('/mnt/data/deck.pptx');
+    expect(container.querySelector('a')).toBeNull();
+    expect(screen.getByText('link text')).toBeInTheDocument();
+  });
+
+  it("does not fall back when the turn's own files name the basename ambiguously", () => {
+    const { container } = drawSandboxLink(
+      '/mnt/data/deck.pptx',
+      [variant('first'), variant('other')],
+      [variant('third')],
+    );
+    expect(container.querySelector('a')).toBeNull();
   });
 });

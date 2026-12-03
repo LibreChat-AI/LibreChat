@@ -1,10 +1,11 @@
-import React, { memo, useMemo, useRef, useEffect } from 'react';
+import React, { memo, useMemo, useRef, useEffect, useContext } from 'react';
 import { useLocalize } from '@librechat/client';
 import { apiBaseUrl } from 'librechat-data-provider';
+import type { TFile } from 'librechat-data-provider';
 import type { Element, ElementContent } from 'hast';
-import { resolveInlineMedia, toAbsoluteFilePath } from '../../core/media';
+import { resolveInlineMedia, resolveSandboxLink, toAbsoluteFilePath } from '../../core/media';
 import { useCodeBlockContext } from '../../react/parts/codeIndex';
-import { useMediaContext } from '../../react/parts/media';
+import { ConversationFilesContext, useMediaContext } from '../../react/parts/media';
 import { strongDirection } from '../../core/direction';
 import { useMessagePartsHost } from '../../react/host';
 import { triggerDownload } from '../../core/download';
@@ -116,10 +117,18 @@ type TAnchorProps = {
 };
 
 export const a: React.ElementType = memo(function MarkdownAnchor({ href, children }: TAnchorProps) {
-  const { useUser, useToast, useFileDownload = useNoDownload } = useMessagePartsHost();
+  const {
+    useUser,
+    useToast,
+    renderFileLink,
+    useFileDownload = useNoDownload,
+  } = useMessagePartsHost();
   const user = useUser();
   const showToast = useToast();
   const localize = useLocalize();
+  const { filesByName } = useMediaContext();
+  const conversationFiles = useContext(ConversationFilesContext);
+  const sandbox = resolveSandboxLink(href, filesByName, conversationFiles);
 
   const {
     file_id = '',
@@ -140,6 +149,31 @@ export const a: React.ElementType = memo(function MarkdownAnchor({ href, childre
 
   const downloadFile = useFileDownload(file_id);
   const props: { target?: string; onClick?: React.MouseEventHandler } = { target: '_blank' };
+
+  /** `/mnt/data/…` exists only inside the sandbox, so the browser would request
+   *  it from this app and land on the SPA's 404. Link the attachment the run
+   *  produced, or leave plain text when there is none. */
+  if (sandbox.isSandboxPath) {
+    const { attachment } = sandbox;
+    if (!attachment?.filepath) {
+      return <span>{children}</span>;
+    }
+    const file = attachment as TFile;
+    const link = {
+      href: attachment.filepath,
+      filename: attachment.filename ?? '',
+      file_id: file.file_id,
+      user: file.user,
+      source: file.source,
+    };
+    return renderFileLink ? (
+      <>{renderFileLink({ ...link, children })}</>
+    ) : (
+      <a href={link.href} {...props}>
+        {children}
+      </a>
+    );
+  }
 
   if (!file_id || !filename || useFileDownload === useNoDownload) {
     return (

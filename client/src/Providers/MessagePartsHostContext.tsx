@@ -223,6 +223,7 @@ export const appMessagePartsHost: MessagePartsHost = {
   useToolCallChrome: useAppToolCallChrome,
   renderCodeBlock: (props) => getAppMarkdownSlots()?.renderCodeBlock(props) ?? null,
   renderMermaid: (props) => getAppMarkdownSlots()?.renderMermaid(props) ?? null,
+  renderFileLink: (props) => getAppMarkdownSlots()?.renderFileLink(props) ?? null,
   useFileDownload: useAppFileDownload,
   onBoundaryError: (boundary, error) => reportBoundaryError(boundary, error),
   markdownExtensions: getAppMarkdownExtensions,

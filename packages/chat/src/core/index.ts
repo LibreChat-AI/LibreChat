@@ -35,10 +35,14 @@ export * from './activity';
 export * from './code';
 export * from './markdown';
 export {
+  buildFilesByName,
   resolveInlineMedia,
+  resolveSandboxLink,
+  sandboxUrlTransform,
   toAbsoluteFilePath,
   attachmentRenderKey,
   buildAttachmentsByName,
+  buildConversationFilesByName,
 } from './media';
 export {
   triggerDownload,
