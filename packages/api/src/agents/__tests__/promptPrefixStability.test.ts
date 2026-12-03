@@ -21,12 +21,15 @@
  * `additional_instructions` into a message before the newest user message,
  * and that position shifts every turn. `createRun` merges the conversation-
  * stable part into `instructions` instead, so the history comparison is strict.
+ * The SDK drops the own breakpoint of the conversation block (the conversation
+ * date) once the history takes the others (a request keeps four), so system
+ * prompts are compared without cache markers.
  * Per-turn parts (memory and RAG context, contributed as `turn` parts) stay in
  * `additional_instructions` and is moved on purpose; merging it would change
  * the system prompt every turn and uncache the whole history.
  *
  * The history goes through the same helpers `AgentClient.buildMessages` uses
- * (`planTurnContext` and `buildHistoryContextUpdates`), and the per-chat
+ * (`planTurnContext` and `createHistoryContextNote`), and the per-chat
  * system context through the same builders as agent initialization, so a
  * change to any of them that moves bytes inside a cached prefix fails here.
  */
@@ -34,7 +37,7 @@ import { tool } from '@langchain/core/tools';
 import { replaceSpecialVars } from 'librechat-data-provider';
 import { formatAgentMessages, formatMessage, Providers } from '@librechat/agents';
 import type { ContextEntry, TurnContextMessage } from '../turnContext';
-import { buildHistoryContextUpdates, AGENT_TEMPORAL_INSTRUCTIONS_KEY } from '../contextUpdates';
+import { createHistoryContextNote, AGENT_TEMPORAL_INSTRUCTIONS_KEY } from '../contextUpdates';
 import { buildWebSearchContext, buildWebSearchDynamicContext } from '~/tools/toolkits/web';
 import { ContextPartKeys, contributeContext } from '../systemParts';
 import { planTurnContext } from '../turnContext';
@@ -79,8 +82,8 @@ const appConfigFor = (stableContext: boolean, includeTimestamps = false) => ({
 });
 
 /**
- * Plays the turns up to `turn`. With `stableContext`, through the turn context ledger, storing
- * each turn's entries; without it, through the send-time notes only.
+ * Plays the turns up to `turn` through the history pass. With `stableContext` the turn context
+ * ledger renders with the date notes, storing each turn's entries.
  */
 function buildHistory(
   conversation: Conversation,
@@ -90,7 +93,7 @@ function buildHistory(
 ) {
   const rows: Array<Record<string, unknown> & TurnContextMessage> = [];
   let anchor: ContextEntry[] | undefined;
-  let updates: ReadonlyMap<number, string> = new Map();
+  let updates: Array<string | undefined> = [];
   for (let i = 0; i < turn; i++) {
     rows.push({
       messageId: `u${i + 1}`,
@@ -99,22 +102,29 @@ function buildHistory(
       text: `Question ${i + 1}`,
       createdAt: conversation.turnStarts[i],
     });
-    if (stableContext) {
-      const plan = planTurnContext({
-        messages: rows,
-        conversationAnchor: anchor,
-        currentIndex: rows.length - 1,
-        snapshot: {
-          agent: {},
-          turnStartedAt: conversation.turnStarts[i],
-          timezone: TIMEZONE,
-          dateContext: true,
-          messageTimestamps: includeTimestamps,
-        },
-      });
+    const plan = stableContext
+      ? planTurnContext({
+          messages: rows,
+          conversationAnchor: anchor,
+          currentIndex: rows.length - 1,
+          snapshot: { agent: {} },
+        })
+      : undefined;
+    const note = createHistoryContextNote({
+      req: {
+        conversationCreatedAt: conversation.startedAt,
+        turnStartedAt: Date.parse(conversation.turnStarts[i]),
+        body: { timezone: TIMEZONE },
+        config: appConfigFor(stableContext, includeTimestamps),
+      },
+      messages: rows,
+      agents: [{ dynamicToolContextMap: { web_search: 'stated' } }],
+      ledger: plan,
+    });
+    updates = rows.map((message, index) => note?.(message, index));
+    if (plan != null) {
       rows[rows.length - 1].contextUpdates = plan.currentEntries;
       anchor ??= plan.anchor;
-      updates = plan.updates;
     }
     if (i < turn - 1) {
       rows.push({
@@ -126,21 +136,9 @@ function buildHistory(
       });
     }
   }
-  if (!stableContext) {
-    updates = buildHistoryContextUpdates({
-      req: {
-        conversationCreatedAt: conversation.startedAt,
-        turnStartedAt: Date.parse(conversation.turnStarts[turn - 1]),
-        body: { timezone: TIMEZONE },
-        config: appConfigFor(false, includeTimestamps),
-      },
-      messages: rows,
-      agents: [{ dynamicToolContextMap: { web_search: 'stated' } }],
-    });
-  }
   const formatted = rows.map((message, index) => {
     const formattedMessage = formatMessage({ message: message as never });
-    prependContextText(formattedMessage as never, updates.get(index), '\n\n');
+    prependContextText(formattedMessage as never, updates[index], '\n\n');
     return formattedMessage;
   });
   return formatAgentMessages(formatted as never, {}).messages;
@@ -424,7 +422,7 @@ describe('prompt prefix stability', () => {
       it('keeps tools and system identical across the turns of a conversation', () => {
         for (const turn of turns.slice(1)) {
           expect(JSON.stringify(turn.tools)).toBe(JSON.stringify(turns[0].tools));
-          expect(JSON.stringify(turn.system)).toBe(JSON.stringify(turns[0].system));
+          expect(serialize(turn.system)).toBe(serialize(turns[0].system));
         }
         expect(JSON.stringify(turns[0].tools)).toContain('lookup_order');
         for (const turn of turns) {
@@ -531,7 +529,7 @@ describe('per-turn context in additional_instructions', () => {
 
       it('sends every turn its own memory and RAG context and keeps tools identical', () => {
         turns.forEach((turn, index) => {
-          expect(JSON.stringify(turn.tools)).toBe(JSON.stringify(turns[0].tools));
+          expect(serialize(turn.tools)).toBe(serialize(turns[0].tools));
           for (const text of perTurn(index)) {
             expect(JSON.stringify([turn.system, turn.messages])).toContain(text);
           }
@@ -560,7 +558,7 @@ describe('per-turn context in additional_instructions', () => {
 
       it('keeps the system prompt byte-identical, without the memory and RAG context', () => {
         turns.forEach((turn, index) => {
-          expect(JSON.stringify(turn.system)).toBe(JSON.stringify(turns[0].system));
+          expect(serialize(turn.system)).toBe(serialize(turns[0].system));
           expect(JSON.stringify(turn.system)).toContain(RUNTIME_CONTEXT_MARKER);
           for (const text of perTurn(index)) {
             expect(JSON.stringify(turn.system)).not.toContain(text);
@@ -600,8 +598,8 @@ describe('per-turn context in additional_instructions', () => {
     (_name, providerCase) => {
       it('keeps system byte-identical when queued files appear on one turn and are gone on the next', async () => {
         const turns = await playConversation(providerCase, { queuedAtTurn: 2 });
-        expect(JSON.stringify(turns[1].system)).toBe(JSON.stringify(turns[0].system));
-        expect(JSON.stringify(turns[2].system)).toBe(JSON.stringify(turns[0].system));
+        expect(serialize(turns[1].system)).toBe(serialize(turns[0].system));
+        expect(serialize(turns[2].system)).toBe(serialize(turns[0].system));
         expect(JSON.stringify(turns[1].system)).not.toContain(QUEUED_CONTEXT);
         expect(JSON.stringify(turns[1].messages)).toContain(QUEUED_CONTEXT);
         expect(JSON.stringify(turns[0].messages)).not.toContain(QUEUED_CONTEXT);

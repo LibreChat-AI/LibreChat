@@ -258,6 +258,8 @@ class RequestConfig {
   ) {}
 }
 
+const DEFAULT_ACTION_RESPONSE_BYTES = 8 * 1024 * 1024;
+
 /**
  * The abort signal for one action call: `timeout` alone only fires on an idle socket, so a
  * deadline signal caps the whole exchange, combined with the caller's own `signal`.
@@ -397,6 +399,7 @@ class RequestExecutor {
     httpsAgent?: unknown;
     /** Milliseconds before the request is abandoned; unset waits indefinitely. */
     timeout?: number;
+    maxResponseBytes?: number;
     /** Aborts the request, for example when the run that called the action is stopped. */
     signal?: AbortSignal;
   }) {
@@ -422,6 +425,7 @@ class RequestExecutor {
      */
     const axios = _axios.create({
       maxRedirects: 0,
+      maxContentLength: options?.maxResponseBytes ?? DEFAULT_ACTION_RESPONSE_BYTES,
       validateStatus: (status) => status >= 200 && status < 400,
       ...(options?.httpAgent != null ? { httpAgent: options.httpAgent } : {}),
       ...(options?.httpsAgent != null ? { httpsAgent: options.httpsAgent } : {}),

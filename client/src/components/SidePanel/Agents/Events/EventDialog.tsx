@@ -30,6 +30,7 @@ import type {
   SubscriptionAction,
   SubscriptionWhen,
   ConnectionChoice,
+  CodeWorkspaceSelection,
   AgentEventType,
   Subscription,
 } from 'librechat-data-provider';
@@ -49,6 +50,7 @@ import { useEventSubscriptionMutations, useEventRuleLimit } from '~/data-provide
 import Conditions, { draftFrom, whenFrom } from './Conditions';
 import { STEPS, stepTitles } from './steps';
 import Placeholders from './Placeholders';
+import Workspaces from './Workspaces';
 import { useLocalize } from '~/hooks';
 
 /**
@@ -164,6 +166,7 @@ export function acceptedRules(
 type Fields = Pick<Subscription, 'events' | 'prompt' | 'actors' | 'bots' | 'watch'> & {
   filters: SubscriptionFilters | null;
   window: SubscriptionWindow | null;
+  codeWorkspaces?: CodeWorkspaceSelection[] | null;
   when: SubscriptionWhen | null;
   group?: SubscriptionGroup | null;
   /** Absent where the server offers no reply: then it is neither shown nor sent. */
@@ -256,6 +259,9 @@ export function changes(current: Subscription, next: Fields): Partial<Fields> | 
   if (current.watch !== next.watch) patch.watch = next.watch;
   if (!same(ordered(current.filters), ordered(next.filters))) patch.filters = next.filters;
   if (!same(current.window, next.window)) patch.window = next.window;
+  if (next.codeWorkspaces !== undefined && !same(current.codeWorkspaces, next.codeWorkspaces)) {
+    patch.codeWorkspaces = next.codeWorkspaces;
+  }
   if (!same(canonical(current.when), canonical(next.when))) patch.when = next.when;
   // A stored subscription with no grouping has one conversation per event, and the dialog
   // shows it as such: saving that unchanged writes nothing.
@@ -344,6 +350,8 @@ export default function EventDialog({
   const [bots, setBots] = useState(subscription?.bots ?? false);
   const [watch, setWatch] = useState(subscription?.watch ?? false);
   const [wait, setWait] = useState(() => seconds(subscription?.window));
+  const [workspaces, setWorkspaces] = useState(subscription?.codeWorkspaces ?? null);
+  const [choosing, setChoosing] = useState(false);
   const [conditions, setConditions] = useState(() => draftFrom(subscription?.when));
   const limit = useEventRuleLimit(agentId);
   const [by, setBy] = useState<SubscriptionGroupBy | undefined>();
@@ -408,7 +416,8 @@ export default function EventDialog({
     prompt.trim() !== '' &&
     span !== undefined &&
     !refused &&
-    when !== undefined;
+    when !== undefined &&
+    !choosing;
 
   /** Puts a placeholder where the caret is, or over the selection, and keeps the caret after it. */
   const insert = (placeholder: string) => {
@@ -438,6 +447,7 @@ export default function EventDialog({
         ...fields,
         filters: filtersFrom(filters, shape.filters, subscription.filters),
         window: span,
+        ...(shape.codeWorkspaces === true && { codeWorkspaces: workspaces }),
         when,
         group,
         after,
@@ -460,6 +470,7 @@ export default function EventDialog({
         agentId,
         ...(chosen && { filters: chosen }),
         ...(span && { window: span }),
+        ...(shape.codeWorkspaces === true && workspaces != null && { codeWorkspaces: workspaces }),
         ...(when && { when }),
         ...(group != null && { group }),
         ...(after != null && { after }),
@@ -656,6 +667,55 @@ export default function EventDialog({
               </div>
             </Section>
             <Section id={id} step="conversation">
+              {shape.codeWorkspaces === true && (
+                <div className="space-y-2">
+                  <h4 className="text-sm font-medium">{localize('com_ui_events_workspaces')}</h4>
+                  <p className="text-text-secondary text-xs">
+                    {localize('com_ui_events_workspaces_note')}
+                  </p>
+                  {workspaces != null && (
+                    <p className="text-text-secondary text-xs break-words">
+                      {workspaces
+                        .map(({ workspaceId, additionalWorkspaceIds }) =>
+                          [workspaceId, ...(additionalWorkspaceIds ?? [])].join(', '),
+                        )
+                        .join('; ')}
+                    </p>
+                  )}
+                  {choosing ? (
+                    <Workspaces
+                      agentId={agentId}
+                      selections={workspaces}
+                      onApply={(next) => {
+                        setWorkspaces(next);
+                        setChoosing(false);
+                      }}
+                      onCancel={() => setChoosing(false)}
+                    />
+                  ) : (
+                    <div className="flex flex-wrap gap-2">
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        onClick={() => setChoosing(true)}
+                      >
+                        {localize('com_ui_code_workspace_choose')}
+                      </Button>
+                      {workspaces != null && (
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="sm"
+                          onClick={() => setWorkspaces(null)}
+                        >
+                          {localize('com_ui_clear')}
+                        </Button>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
               {shape.watch && (
                 <div className="flex items-center gap-2">
                   <Checkbox

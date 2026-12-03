@@ -136,7 +136,14 @@ const rgb = (triplet: string | undefined) => `rgb(${(triplet ?? '').split(' ').j
 
 test.describe('theme checkbox', () => {
   test.beforeEach(async ({ page }) => {
-    await page.route('**/api/files', (route) => route.fulfill({ json: files }));
+    await page.route('**/api/files*', (route) => {
+      const url = new URL(route.request().url());
+      if (url.pathname !== '/api/files') return route.fallback();
+      if (url.searchParams.get('paged') === 'true') {
+        return route.fulfill({ json: { files, nextCursor: null, total: files.length } });
+      }
+      return route.fulfill({ json: files });
+    });
     await installThemeBridge(page);
   });
 

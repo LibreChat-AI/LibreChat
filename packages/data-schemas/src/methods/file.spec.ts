@@ -112,12 +112,9 @@ describe('File Methods', () => {
     }
     const first = await fileMethods.listTrashedFiles(scope, now);
     expect(first.files.map((file) => file.file_id)).toEqual(['c', 'b']);
-    const [time, id] = first.nextCursor!.split('.');
+    expect(first.nextCursor).toMatch(/^[A-Za-z0-9_-]+$/);
     await fileMethods.restoreFile({ ...scope, fileId: 'b' }, now);
-    const second = await fileMethods.listTrashedFiles(
-      { ...scope, before: { time: Number(time), id } },
-      now,
-    );
+    const second = await fileMethods.listTrashedFiles({ ...scope, cursor: first.nextCursor! }, now);
     expect(second.files.map((file) => file.file_id)).toEqual(['a']);
     expect(second.nextCursor).toBeNull();
   });

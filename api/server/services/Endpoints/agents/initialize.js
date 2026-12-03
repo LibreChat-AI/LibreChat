@@ -58,6 +58,7 @@ const {
   initializeWithAuthority,
   retainScheduleMCPCompletion,
   scheduleExecution,
+  grantExecution,
   scheduleSubject,
   subscriptionSubject,
   keySubject,
@@ -65,6 +66,7 @@ const {
   createSubagentCodeRouting,
   hasEntityEmbeddings,
   isStableContextEnabled,
+  withContextAnchorSelect,
   AgentNotFoundError,
 } = require('@librechat/api');
 const {
@@ -273,11 +275,7 @@ const initializeClientWithProvider = async ({
     request: req,
     conversationId,
     loadConversation: (conversationId) =>
-      db.getConvo(
-        req.user.id,
-        conversationId,
-        isStableContextEnabled(req.config) ? '+contextAnchor' : undefined,
-      ),
+      db.getConvo(req.user.id, conversationId, withContextAnchorSelect(req.config)),
   });
   const startupTelemetry = getAgentStartupTelemetry(req);
 
@@ -715,6 +713,7 @@ const initializeClientWithProvider = async ({
       conversationId,
       requestedMode: runtimeRequestBody?.codeEnvironmentMode,
       requestedSelections: runtimeRequestBody?.codeWorkspaces,
+      defaultSelections: grantExecution(getMCPRequestContext(req, res))?.codeWorkspaces,
       readDecision: (id) => db.readAdmittedConvoCodeEnvironmentDecision(req.user.id, id),
     });
   req.resolvedConversation = admittedConversation;

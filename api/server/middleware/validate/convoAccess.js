@@ -1,4 +1,4 @@
-const { isEnabled, isStableContextEnabled } = require('@librechat/api');
+const { isEnabled, withContextAnchorSelect } = require('@librechat/api');
 const { logger } = require('@librechat/data-schemas');
 const { Constants, ViolationTypes, Time } = require('librechat-data-provider');
 const denyRequest = require('~/server/middleware/denyRequest');
@@ -64,7 +64,7 @@ const validateConvoAccess = async (req, res, next) => {
     const conversation = await searchConversation(
       conversationId,
       /** The turn context anchor is read with the conversation instead of in a read of its own. */
-      isStableContextEnabled(req.config) ? '-messages +contextAnchor' : '-messages',
+      withContextAnchorSelect(req.config, '-messages'),
     );
 
     if (!conversation) {

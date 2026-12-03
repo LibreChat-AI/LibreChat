@@ -10,6 +10,7 @@ jest.mock('@librechat/agents', () => ({
 }));
 
 jest.mock('@librechat/api', () => ({
+  ...jest.requireActual('../__test-utils__/playground'),
   handleDeleteMessage: jest.requireActual('@librechat/api').handleDeleteMessage,
   GenerationJobManager: {
     getCleanupBlockingJobIdsForConversations: jest.fn().mockResolvedValue([]),

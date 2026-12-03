@@ -2422,6 +2422,7 @@ export function createAgentMethods(
       projection.stateful_code_sessions = 1;
       projection.code_environment_id = 1;
       projection.code_workspace_id = 1;
+      projection.code_additional_workspace_ids = 1;
       projection.code_environment_ids = 1;
       projection.repositoryInstructions = 1;
       projection.agent_ids = 1;
@@ -3283,6 +3284,7 @@ export function createAgentMethods(
       'sdk_runtime',
       'code_environment_id',
       'code_workspace_id',
+      'code_additional_workspace_ids',
       'code_environment_ids',
       'repositoryInstructions',
       'git_identity',

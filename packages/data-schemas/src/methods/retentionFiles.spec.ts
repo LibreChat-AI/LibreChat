@@ -1,7 +1,7 @@
 import mongoose from 'mongoose';
 import { randomUUID } from 'node:crypto';
-import { RetentionMode } from 'librechat-data-provider';
 import { MongoMemoryServer } from 'mongodb-memory-server';
+import { FileContext, RetentionMode } from 'librechat-data-provider';
 import type {
   IConversation,
   IMessage,
@@ -227,6 +227,24 @@ describe('files kept by a permanent holder', () => {
     expect(await expiry(file)).toEqual(deadline);
     expect((await SharedLink.findById(link._id).lean())?.expiredAt).toEqual(deadline);
     expect(await hold(file)).toBeNull();
+  });
+
+  it('leaves a skill_file upload undated and unmarked when its chat converts', async () => {
+    const user = objectId();
+    const [skill, plain] = [randomUUID(), randomUUID()];
+    const original = await chat(user, [skill, plain]);
+    await upload(user, skill, { conversationId: original, context: FileContext.skill_file });
+    await upload(user, plain, { conversationId: original });
+
+    const deadline = await methods.stampForcedRetention(
+      { userId: user, interfaceConfig: ephemeral },
+      { conversationId: original },
+    );
+
+    expect(deadline).toBeInstanceOf(Date);
+    expect(await expiry(plain)).toEqual(deadline);
+    expect(await expiry(skill)).toBeNull();
+    expect(await hold(skill)).toBeNull();
   });
 
   it('does not date a file a holder took after the conversion read the holders @scenario:conversion-keeps-a-hold-taken-after-the-scan', async () => {

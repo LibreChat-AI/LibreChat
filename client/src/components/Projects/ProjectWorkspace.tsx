@@ -1,4 +1,5 @@
 import { useCallback, useId, useMemo, useRef, useState } from 'react';
+import { useSetAtom } from 'jotai';
 import { useRecoilValue } from 'recoil';
 import * as Ariakit from '@ariakit/react';
 import { useQueryClient } from '@tanstack/react-query';
@@ -33,6 +34,7 @@ import {
   useGetStartupConfig,
   useProjectQuery,
 } from '~/data-provider';
+import { runPlaygroundAction } from '~/components/Chat/Playground/state';
 import ProjectInstructionsDialog from './ProjectInstructionsDialog';
 import { useElementSize, useLocalize, useNewConvo } from '~/hooks';
 import useDocumentDirection from '~/hooks/useDocumentDirection';
@@ -69,6 +71,7 @@ const DETAILS_PANEL_HANDLE_ALLOWANCE = 1;
 
 export default function ProjectWorkspace() {
   const localize = useLocalize();
+  const run = useSetAtom(runPlaygroundAction);
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const { projectId = '' } = useParams();
@@ -189,11 +192,13 @@ export default function ProjectWorkspace() {
     if (!activeProjectId) {
       return;
     }
-    clearMessagesCache(queryClient, conversation?.conversationId);
-    queryClient.invalidateQueries([QueryKeys.messages]);
-    navigate(`/c/${Constants.NEW_CONVO}?projectId=${encodeURIComponent(activeProjectId)}`);
-    newConversation({ template: { chatProjectId: activeProjectId } });
-  }, [activeProjectId, conversation?.conversationId, navigate, newConversation, queryClient]);
+    run(() => {
+      clearMessagesCache(queryClient, conversation?.conversationId);
+      queryClient.invalidateQueries([QueryKeys.messages]);
+      navigate(`/c/${Constants.NEW_CONVO}?projectId=${encodeURIComponent(activeProjectId)}`);
+      newConversation({ template: { chatProjectId: activeProjectId } });
+    });
+  }, [run, activeProjectId, conversation?.conversationId, navigate, newConversation, queryClient]);
 
   if (isProjectLoading) {
     return (
@@ -464,7 +469,7 @@ export default function ProjectWorkspace() {
           <Button
             type="button"
             size="sm"
-            shape="round"
+            shape="default"
             className="ms-auto shrink-0"
             variant="default"
             onClick={startProjectChat}

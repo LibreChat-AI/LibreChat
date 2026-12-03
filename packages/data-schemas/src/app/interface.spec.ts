@@ -548,6 +548,20 @@ describe('loadDefaultInterface', () => {
   });
 });
 
+describe('playground deployment gate', () => {
+  it.each([
+    [undefined, false],
+    [false, false],
+    [true, true],
+  ])('resolves playground %s to %s', async (configured, expected) => {
+    const loaded = await loadDefaultInterface({
+      config: { interface: configured === undefined ? {} : { playground: configured } },
+      configDefaults: getConfigDefaults(),
+    });
+    expect(loaded?.playground).toBe(expected);
+  });
+});
+
 describe('running chat rename deployment fence', () => {
   it.each([
     [undefined, true],
@@ -564,6 +578,28 @@ describe('running chat rename deployment fence', () => {
 });
 
 describe('welcome screen heading and footer', () => {
+  it.each([undefined, 'panel', 'workspace'] as const)(
+    'passes through section presentation %s',
+    async (sidebarPresentation) => {
+      const config = await loadDefaultInterface({
+        config: { interface: { sidebarPresentation } },
+        configDefaults: getConfigDefaults(),
+      });
+      expect(config?.sidebarPresentation).toBe(sidebarPresentation);
+    },
+  );
+
+  it.each([undefined, false, true])(
+    'preserves an omitted or enforced sidebar labels setting: %s',
+    async (sidebarLabels) => {
+      const interfaceConfig = await loadDefaultInterface({
+        config: { interface: { sidebarLabels } },
+        configDefaults: getConfigDefaults(),
+      });
+      expect(interfaceConfig?.sidebarLabels).toBe(sidebarLabels);
+    },
+  );
+
   it('keeps the entity heading and the full footer by default', async () => {
     const interfaceConfig = await loadDefaultInterface({
       config: {},

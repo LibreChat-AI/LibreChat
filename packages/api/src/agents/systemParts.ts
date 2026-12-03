@@ -1,7 +1,7 @@
 import { Providers } from '@librechat/agents';
 import { Tools } from 'librechat-data-provider';
 import { logger } from '@librechat/data-schemas';
-import { AGENT_TEMPORAL_INSTRUCTIONS_KEY } from './contextUpdates';
+import { AGENT_TEMPORAL_INSTRUCTIONS_KEY, splitConversationContext } from './contextUpdates';
 
 /**
  * How long a system prompt part keeps its text:
@@ -245,10 +245,11 @@ function currentTail(agent: ContextAgent): string {
  *
  * - Without `stableContext` the prompt is built as before: tool runtime context
  *   ahead of the tail, everything in `additional_instructions`.
- * - With it, the tail comes first and the runtime context last, and with
- *   `moveTurnPartsOnly` every part but the per-turn ones joins `instructions`: the SDK
- *   relocates a non-empty `additional_instructions` next to the newest user message for
- *   some providers, and only text that changes every turn belongs there.
+ * - With it, the runtime context dated by the conversation start is `conversation_instructions`
+ *   (unless the turn context carries it), the tail comes first and the rest of the runtime
+ *   context last, and with `moveTurnPartsOnly` every part but the per-turn ones joins
+ *   `instructions`: the SDK relocates a non-empty `additional_instructions` next to the newest
+ *   user message for some providers, and only text that changes every turn belongs there.
  */
 export function assembleSystemPrompt(
   agent: ContextAgent,
@@ -258,9 +259,16 @@ export function assembleSystemPrompt(
   }: { stableContext?: boolean; moveTurnPartsOnly?: boolean } = {},
 ): {
   instructions: string;
+  conversation_instructions: string;
   additional_instructions: string;
 } {
-  const parts = listContextParts(agent).filter(({ text }) => text !== '');
+  const { conversation, dynamic } = splitConversationContext(
+    agent.dynamicToolContextMap,
+    stableContext && agent.runtimeInLedger !== true,
+  );
+  const parts = listContextParts({ ...agent, dynamicToolContextMap: dynamic }).filter(
+    ({ text }) => text !== '',
+  );
   const mapText = (prefix: string, include: (part: ContextPart) => boolean = () => true) =>
     parts
       .filter((part) => part.key.startsWith(prefix) && include(part))
@@ -274,12 +282,17 @@ export function assembleSystemPrompt(
   if (!stableContext) {
     return {
       instructions,
+      conversation_instructions: '',
       additional_instructions: [mapText(ContextPartKeys.runtimePrefix), tail].join('\n').trim(),
     };
   }
   const additional = [tail, mapText(ContextPartKeys.runtimePrefix)].join('\n').trim();
   if (!moveTurnPartsOnly || additional === '') {
-    return { instructions, additional_instructions: additional };
+    return {
+      instructions,
+      conversation_instructions: conversation,
+      additional_instructions: additional,
+    };
   }
 
   const isStable = (part: ContextPart) => !isTurnPart(part);
@@ -291,6 +304,7 @@ export function assembleSystemPrompt(
     .trim();
   return {
     instructions: joinBlocks([instructions, stable]),
+    conversation_instructions: conversation,
     additional_instructions: joinBlocks([
       assembleAdditionalInstructions(agent, isTurnPart)?.trim() ?? '',
       mapText(ContextPartKeys.runtimePrefix, isTurnPart),

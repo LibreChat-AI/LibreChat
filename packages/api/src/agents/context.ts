@@ -132,7 +132,7 @@ export interface AgentRunContext {
  * @param {Agent} params.agent - The agent to update
  * @param {AgentRunContext} [params.runContext] - Request-scoped context for the system tail
  * @param {MCPManager} params.mcpManager - MCP manager instance
- * @param {Object} [params.ephemeralAgent] - Ephemeral agent config (for MCP override)
+ * @param {Object} [params.ephemeralAgent] - Retained for caller compatibility; MCP instruction selection follows loaded tools only
  * @param {string} [params.agentId] - Agent ID for logging
  * @param {Logger} [params.logger] - Optional logger instance
  * @param {MCPLookupUser} [params.user] - The acting user, whose hidden MCP servers contribute no instructions
@@ -142,7 +142,6 @@ export async function applyContextToAgent({
   agent,
   runContext = {},
   mcpManager,
-  ephemeralAgent,
   agentId,
   logger,
   configServers,
@@ -163,7 +162,7 @@ export async function applyContextToAgent({
   contributeContext(agent, ContextPartKeys.agentFiles, runContext.agentFiles);
 
   try {
-    const mcpServers = ephemeralAgent?.mcp?.length ? ephemeralAgent.mcp : extractMCPServers(agent);
+    const mcpServers = extractMCPServers(agent);
     const mcpInstructions = await getMCPInstructionsForServers(
       mcpServers,
       mcpManager,

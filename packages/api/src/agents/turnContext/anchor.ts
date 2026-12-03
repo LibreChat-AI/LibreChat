@@ -64,19 +64,6 @@ export function applyTurnContext(agent: TurnContextAgent, plan: { block: string 
 }
 
 /**
- * The agents whose run reads the conversation, so the sent message carries the retrieved
- * context for them; isolated subagents still take it in their system prompt. Empty without a
- * turn context.
- */
-export function getConversationAgents<T extends object>(
-  plan: unknown,
-  primary: T,
-  others: Iterable<T> = [],
-): Set<T> {
-  return new Set(plan != null ? [primary, ...others] : []);
-}
-
-/**
  * Gives an agent that reads the conversation without being the primary one (a handoff target) the
  * segment's anchored memory in its conversation block, where it stays byte-identical until the
  * next compaction. The memory changes announced on the history messages reach it as they reach
@@ -86,22 +73,4 @@ export function getConversationAgents<T extends object>(
  */
 export function applyTurnMemoryToAgent(agent: ContextAgent, plan: { memoryBlock: string }): void {
   contributeContext(agent, ContextPartKeys.conversation, plan.memoryBlock);
-}
-
-/**
- * Renders the primary agent from the plan and records the memory and retrieved texts the
- * request now carries, for the content inspection of the model-bound context.
- */
-export function applyTurnContextToRuntime(
-  agent: TurnContextAgent,
-  plan: {
-    block: string;
-    memoryTexts: readonly string[];
-    ragTexts: readonly string[];
-  },
-  sinks: { memories?: Set<string>; files?: Set<string> } = {},
-): void {
-  applyTurnContext(agent, plan);
-  plan.memoryTexts.forEach((text) => sinks.memories?.add(text));
-  plan.ragTexts.forEach((text) => sinks.files?.add(text));
 }

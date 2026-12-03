@@ -7,6 +7,7 @@ import { ToolMessage } from '@librechat/agents/langchain/messages';
 import { createModels, createMethods, tenantStorage, runAsSystem } from '@librechat/data-schemas';
 import type { Response } from './types';
 import {
+  createResponsePersistence,
   createResponseTerminal,
   projectStoredResponseMessage,
   saveForegroundResponseInputs,
@@ -751,4 +752,73 @@ it('keeps foreground storage inside the account-erasure cleanup barrier', () =>
       await Promise.allSettled([run, cleanup ?? Promise.resolve()]);
       await manager.destroy();
     }
+  }));
+
+it('persists mcpServerName on stored responses and turn intents without leaking it over GET', () =>
+  scoped(async () => {
+    const toolName = 'gitlab-get_mcp_server_version_mcp_bar';
+    const context = createResponseContext(
+      { model: 'agent', input: 'input', store: true },
+      responseId,
+    );
+    const aggregator = createResponseAggregator();
+    aggregator.toolCalls.set('call_mcp', { id: 'call_mcp', name: toolName, arguments: '{}' });
+    aggregator.toolOutputs.set('call_mcp', '17.0');
+    const response = buildAggregatedResponse(context, aggregator);
+    const chain = buildResponseInputChain(
+      [{ role: 'user' as const, content: 'input' }],
+      '00000000-0000-0000-0000-000000000000',
+    );
+    const persistence = createResponsePersistence(
+      {
+        request: { user: { id: owner.userId } },
+        conversationId,
+        agentId: 'agent',
+        agent: { id: 'agent', name: 'Agent' },
+        messages: chain.messages,
+        parentMessageId: chain.parentMessageId,
+        mcpIdentityRoots: [{ accessibleMcpServerNames: ['bar', 'version_mcp_bar'] }],
+        mcpServerNames: new Map([['call_mcp', 'bar']]),
+      },
+      {
+        saveConvo: db.saveConvo,
+        saveMessage: async (ctx, msg, opts) => {
+          const saved = await db.saveMessage(ctx, msg, opts);
+          return saved
+            ? { conversationId: saved.conversationId, messageId: saved.messageId }
+            : null;
+        },
+        announceReply: jest.fn().mockResolvedValue(undefined),
+        resolveTitle: () => 'Title',
+        traceFields: jest.fn().mockResolvedValue({}),
+      },
+    );
+
+    const turnIntent = JSON.parse(await persistence.prepare(response));
+    expect(turnIntent.mcpServerNames).toEqual({ call_mcp: 'bar' });
+
+    await persistence.saveConversation();
+    await persistence.saveInput();
+    await persistence.saveOutput(response);
+
+    const history = await loadForegroundResponseHistory(
+      { conversationId, userId: owner.userId, previousResponseId: responseId },
+      db,
+    );
+    expect(history[1].content).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          tool_call: expect.objectContaining({
+            id: 'call_mcp',
+            name: toolName,
+            mcpServerName: 'bar',
+          }),
+        }),
+      ]),
+    );
+
+    const read = await request(appFor())
+      .get('/' + responseId)
+      .expect(200);
+    expect(read.body.output[0]).not.toHaveProperty('mcpServerName');
   }));

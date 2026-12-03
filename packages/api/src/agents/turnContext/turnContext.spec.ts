@@ -3,13 +3,12 @@ import type { ContextEntry, SendSnapshot, TurnContextAgent } from './registry';
 import type { TurnContextMessage } from './anchor';
 import type { TurnPlan } from './ledger';
 import { assembleSystemPrompt, contributeContext, ContextPartKeys } from '../systemParts';
+import { formatContextUpdate } from '../contextUpdates';
 import { generateArtifactsPrompt } from '~/prompts';
 import { formatMemoryContext } from '../memory';
 import { applyTurnContext } from './anchor';
 import { planTurnContext } from './ledger';
 
-const TIMEZONE = 'Africa/Nairobi';
-/** 23:00 on Monday 2026-03-09 in Nairobi (UTC+3). */
 const START = '2026-03-09T20:00:00.000Z';
 const minutes = (n: number) => new Date(Date.parse(START) + n * 60_000).toISOString();
 const ARTIFACTS = generateArtifactsPrompt({
@@ -27,8 +26,6 @@ interface State {
   webSearch?: boolean;
   files?: string;
   queued?: string;
-  timestamps?: boolean;
-  timezone?: string;
   rag?: string;
 }
 
@@ -59,16 +56,19 @@ function buildAgent(state: State): TurnContextAgent {
   return agent;
 }
 
-function snapshotOf(state: State, at: string): SendSnapshot {
-  return {
-    agent: buildAgent(state),
-    turnStartedAt: at,
-    timezone: state.timezone ?? TIMEZONE,
-    dateContext: state.webSearch === true,
-    messageTimestamps: state.timestamps === true,
-    memory: state.memory,
-    rag: state.rag,
-  };
+function snapshotOf(state: State): SendSnapshot {
+  return { agent: buildAgent(state), memory: state.memory, rag: state.rag };
+}
+
+/** What the history pass prepends to each message: one call per visible user message, in order. */
+function renderUpdates(plan: TurnPlan, messages: TurnContextMessage[]): Array<string | undefined> {
+  return messages.map((message, i) => {
+    if (i < plan.segment.visibleFrom || message.isCreatedByUser !== true) {
+      return undefined;
+    }
+    const lines = plan.lines(message, i);
+    return lines ? formatContextUpdate(lines) : undefined;
+  });
 }
 
 interface Row extends TurnContextMessage {
@@ -100,22 +100,23 @@ class Conversation {
   /** Sends a user message after `parentId` (the last message by default) and stores the turn. */
   send(
     state: State,
-    at: string,
+    _at: string,
     {
       parentId = this.rows[this.rows.length - 1]?.messageId ?? null,
       reuseId,
       summary,
     }: { parentId?: string | null; reuseId?: string; summary?: boolean } = {},
-  ): { plan: TurnPlan; messages: Row[]; texts: Array<string | undefined> } {
+  ): { plan: TurnPlan & { block: string }; messages: Row[]; texts: Array<string | undefined> } {
     const userId = reuseId ?? `u${++this.count}`;
     const user: Row = { messageId: userId, parentMessageId: parentId, isCreatedByUser: true };
     const messages = [...this.branch(parentId), user];
     const plan = planTurnContext({
       messages,
       conversationAnchor: this.anchor,
-      snapshot: snapshotOf(state, at),
+      snapshot: snapshotOf(state),
       currentIndex: messages.length - 1,
     });
+    const texts = renderUpdates(plan, messages);
     this.store(plan, user);
     const reply: Row = {
       messageId: `a-${userId}-${this.count}`,
@@ -124,7 +125,7 @@ class Conversation {
       content: summary ? [summaryPart()] : [{ type: ContentTypes.TEXT, text: 'Answer' }],
     };
     this.rows.push(reply);
-    return { plan, messages, texts: messages.map((_m, i) => plan.updates.get(i)) };
+    return { plan, messages, texts };
   }
 
   private store(plan: TurnPlan, user: Row) {
@@ -157,19 +158,9 @@ describe('planTurnContext', () => {
     const convo = new Conversation();
     const { plan, texts } = convo.send(base, minutes(0));
     expect(plan.anchorTarget).toEqual({ messageId: null });
-    expect(plan.anchor.map(({ key }) => key)).toEqual([
-      'project',
-      'runtime:web_search',
-      'date',
-      'memory',
-    ]);
+    expect(plan.anchor.map(({ key }) => key)).toEqual(['project', 'runtime:web_search', 'memory']);
     expect(plan.block).toBe(
-      [
-        'Quote prices in EUR.',
-        WEB_SEARCH_RUNTIME,
-        'Current date: 2026-03-09 (Monday)',
-        'Likes tea.',
-      ].join('\n\n'),
+      ['Quote prices in EUR.', WEB_SEARCH_RUNTIME, 'Likes tea.'].join('\n\n'),
     );
     expect(plan.currentEntries).toEqual([]);
     expect(texts).toEqual([undefined]);
@@ -210,7 +201,9 @@ describe('planTurnContext', () => {
       const flapped = new Conversation();
       flapped.send(base, minutes(0));
       const result = flapped.send({ ...base, artifacts: false }, minutes(1));
-      expect(result.plan).toEqual(untouched.plan);
+      expect(result.plan.anchor).toEqual(untouched.plan.anchor);
+      expect(result.plan.block).toBe(untouched.plan.block);
+      expect(result.texts).toEqual(untouched.texts);
       expect(result.plan.currentEntries).toEqual([]);
     });
   });
@@ -234,9 +227,9 @@ describe('planTurnContext', () => {
   describe('compaction', () => {
     function compacted() {
       const convo = new Conversation();
-      convo.send({ ...base, timestamps: true }, minutes(0));
-      convo.send({ ...base, artifacts: true, timestamps: true }, minutes(1));
-      convo.send({ ...base, artifacts: true, project: 'P2', timestamps: true }, minutes(2), {
+      convo.send(base, minutes(0));
+      convo.send({ ...base, artifacts: true }, minutes(1));
+      convo.send({ ...base, artifacts: true, project: 'P2' }, minutes(2), {
         summary: true,
       });
       return convo;
@@ -253,15 +246,10 @@ describe('planTurnContext', () => {
       expect(plan.anchor).toEqual([
         { key: 'project', value: 'P2' },
         { key: 'runtime:web_search', value: WEB_SEARCH_RUNTIME },
-        { key: 'date', value: '2026-03-09 (Monday)' },
         { key: 'artifacts', value: 'default' },
         { key: 'skills', value: 'S' },
       ]);
-      expect(plan.block).toBe(
-        ['P2', WEB_SEARCH_RUNTIME, 'Current date: 2026-03-09 (Monday)', ARTIFACTS, 'S'].join(
-          '\n\n',
-        ),
-      );
+      expect(plan.block).toBe(['P2', WEB_SEARCH_RUNTIME, ARTIFACTS, 'S'].join('\n\n'));
       expect(plan.currentEntries).toEqual([]);
       expect(texts.every((text) => text == null)).toBe(true);
     });
@@ -326,19 +314,28 @@ describe('planTurnContext', () => {
     });
   });
 
-  describe('date', () => {
-    it('announces the first message after local midnight once', () => {
-      const convo = new Conversation();
-      convo.send(base, minutes(0));
-      const before = convo.send(base, minutes(59));
-      const after = convo.send(base, minutes(61));
-      expect(last(before.texts)).toBeUndefined();
-      expect(last(after.texts)).toBe(
-        '<context_update>\nCurrent date changed to: 2026-03-10 (Tuesday)\n</context_update>',
-      );
-      const later = convo.send(base, minutes(120));
-      expect(later.texts.filter(Boolean)).toHaveLength(1);
-    });
+  it('drops stored entries of sources it no longer has, such as the dates of earlier versions', () => {
+    const convo = new Conversation();
+    convo.anchor = [
+      { key: 'project', value: 'Quote prices in EUR.' },
+      { key: 'date', value: '2026-03-09 (Monday)' },
+    ];
+    convo.rows.push(
+      {
+        messageId: 'old',
+        parentMessageId: null,
+        isCreatedByUser: true,
+        contextUpdates: [
+          { key: 'date', value: '2026-03-10 (Tuesday)' },
+          { key: 'message_time', value: '2026-03-10 09:00:00 +03:00 (Tuesday)' },
+        ],
+      },
+      { messageId: 'old-reply', parentMessageId: 'old', isCreatedByUser: false },
+    );
+    const { plan, texts } = convo.send({ project: 'Quote prices in EUR.' }, minutes(0));
+    expect(plan.anchor).toEqual([{ key: 'project', value: 'Quote prices in EUR.' }]);
+    expect(plan.block).toBe('Quote prices in EUR.');
+    expect(texts).toEqual([undefined, undefined, undefined]);
   });
 
   it('shows queued upload files with their own message only', () => {
@@ -396,6 +393,7 @@ describe('applyTurnContext', () => {
     expect(agent.additional_instructions).toBe('Own guidance.\n\nAgent files.\n\nAnchored block.');
     expect(assembleSystemPrompt(agent)).toEqual({
       instructions: 'Search instructions.\nBase.',
+      conversation_instructions: '',
       additional_instructions: 'Own guidance.\n\nAgent files.\n\nAnchored block.',
     });
   });
@@ -406,6 +404,7 @@ describe('applyTurnContext', () => {
     expect(assembleSystemPrompt(agent, { stableContext: true, moveTurnPartsOnly: true })).toEqual({
       instructions:
         'Search instructions.\nBase.\n\nOwn guidance.\n\nAgent files.\n\nAnchored block.',
+      conversation_instructions: '',
       additional_instructions: '',
     });
   });

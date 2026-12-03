@@ -1,4 +1,5 @@
 import { useMemo } from 'react';
+import { useAtomValue } from 'jotai';
 import { useRecoilValue } from 'recoil';
 import { BarChart3, MessagesSquare } from 'lucide-react';
 import { useLocation, useNavigate } from 'react-router-dom';
@@ -7,17 +8,31 @@ import { getConfigDefaults, getEndpointField } from 'librechat-data-provider';
 import type { TEndpointsConfig } from 'librechat-data-provider';
 import type { NavLink } from '~/common';
 import { useGetEndpointsQuery, useGetStartupConfig, useInsightsAccessQuery } from '~/data-provider';
+import { sidebarPresentationAtom, resolveSidebarPresentation } from '~/store/sidebarPresentation';
 import ConversationsSection from '~/components/UnifiedSidebar/ConversationsSection';
+import { leaveGuardAtom } from '~/components/Workspace/Page/guard';
+import { toPanelLinks, toWorkspaceLinks } from './workspaceLinks';
 import useSideNavLinks from '~/hooks/Nav/useSideNavLinks';
+import { lazyWithRecovery } from '~/lib/assets/lazy';
 import { getRoutePanelLinks } from './routePanels';
 import { useAuthContext } from '~/hooks';
 import store from '~/store';
+
+const WorkspaceChats = lazyWithRecovery(() => import('~/components/Workspace/Chats'));
+const WorkspaceAgents = lazyWithRecovery(() => import('~/components/Workspace/Agents'));
+const workspaceTitles: Record<string, NavLink['title']> = {
+  agents: 'com_ui_agents',
+  conversations: 'com_ui_chats',
+  'mcp-builder': 'com_ui_mcp_servers',
+};
 
 const defaultInterface = getConfigDefaults().interface;
 
 export default function useUnifiedSidebarLinks() {
   const navigate = useNavigate();
+  const presentationPreference = useAtomValue(sidebarPresentationAtom);
   const location = useLocation();
+  const guard = useAtomValue(leaveGuardAtom);
   const { user } = useAuthContext();
   /** Selector instead of the full conversation atom: the links only depend on
    * the endpoint, so parameter edits and other conversation writes stay out. */
@@ -28,6 +43,10 @@ export default function useUnifiedSidebarLinks() {
   const interfaceConfig = useMemo(
     () => startupConfig?.interface ?? defaultInterface,
     [startupConfig],
+  );
+  const presentation = resolveSidebarPresentation(
+    presentationPreference,
+    interfaceConfig.sidebarPresentation,
   );
   const insightsFeatureEnabled = startupConfig?.insightsEnabled === true;
   const isInsightsRoute = location.pathname.startsWith('/insights');
@@ -62,10 +81,14 @@ export default function useUnifiedSidebarLinks() {
     interfaceConfig,
     endpointsConfig,
     includeHidePanel: false,
+    workspace: presentation === 'workspace',
   });
   const sideNavLinks = useMemo(
-    () => getRoutePanelLinks(location.pathname, allSideNavLinks),
-    [location.pathname, allSideNavLinks],
+    () =>
+      presentation === 'workspace'
+        ? allSideNavLinks
+        : getRoutePanelLinks(location.pathname, allSideNavLinks),
+    [location.pathname, allSideNavLinks, presentation],
   );
 
   const links = useMemo(() => {
@@ -74,7 +97,7 @@ export default function useUnifiedSidebarLinks() {
       label: '',
       icon: MessagesSquare,
       id: 'conversations',
-      Component: ConversationsSection,
+      Component: presentation === 'workspace' ? WorkspaceChats : ConversationsSection,
     };
 
     if (
@@ -90,6 +113,7 @@ export default function useUnifiedSidebarLinks() {
       icon: BarChart3,
       id: 'insights',
       disabled: !isInsightsRoute && isInsightsAccessLoading,
+      navigates: true,
       onClick: () => {
         if (!location.pathname.startsWith('/insights')) {
           navigate('/insights');
@@ -109,7 +133,23 @@ export default function useUnifiedSidebarLinks() {
     location.pathname,
     navigate,
     sideNavLinks,
+    presentation,
   ]);
 
-  return links;
+  return useMemo(() => {
+    if (presentation !== 'workspace') {
+      return toPanelLinks(links, guard);
+    }
+    return toWorkspaceLinks(links, {
+      guard,
+      pathname: location.pathname,
+      search: location.search,
+      navigate,
+      section: (link) => ({
+        ...link,
+        title: workspaceTitles[link.id] ?? link.title,
+        Component: link.id === 'agents' ? WorkspaceAgents : link.Component,
+      }),
+    });
+  }, [guard, links, presentation, location.pathname, location.search, navigate]);
 }

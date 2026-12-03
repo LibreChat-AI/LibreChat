@@ -538,7 +538,8 @@ describe('createRun instructions with prompt caching', () => {
     'merges the stable part into instructions for %s and leaves the memory and RAG part',
     async (provider) => {
       const input = await agentInput(provider, true, withParts());
-      expect(input.instructions).toBe(`Base instructions.\n\n${STATIC}\n${RUNTIME}`);
+      expect(input.instructions).toBe(`Base instructions.\n\n${STATIC}`);
+      expect(input.conversation_instructions).toBe(RUNTIME);
       expect(input.additional_instructions).toBe(
         frameDynamicInstructions({ instructions: VOLATILE, provider, promptCache: true }),
       );
@@ -554,7 +555,8 @@ describe('createRun instructions with prompt caching', () => {
   ])('keeps the split for %s (promptCache %s)', async (provider, promptCache) => {
     const input = await agentInput(provider, promptCache, withParts());
     expect(input.instructions).toBe('Base instructions.');
-    expect(input.additional_instructions).toBe(`${STATIC}\n\n${VOLATILE}\n${RUNTIME}`);
+    expect(input.additional_instructions).toBe(`${STATIC}\n\n${VOLATILE}`);
+    expect(input.conversation_instructions).toBe(RUNTIME);
   });
 
   const queuedFiles = () => ({
@@ -584,7 +586,7 @@ describe('createRun instructions with prompt caching', () => {
       ...withParts(),
       ...queuedFiles(),
     });
-    expect(input.instructions).toBe(`Base instructions.\n\n${STATIC}\n${RUNTIME}`);
+    expect(input.instructions).toBe(`Base instructions.\n\n${STATIC}`);
     expect(input.additional_instructions.indexOf(`${VOLATILE}\n\n`)).toBeGreaterThan(0);
     expect(input.additional_instructions.indexOf('report.csv')).toBeGreaterThan(
       input.additional_instructions.indexOf(VOLATILE),

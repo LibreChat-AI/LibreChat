@@ -225,6 +225,25 @@ describe('resolveConfigHeaders', () => {
     });
   });
 
+  it.each(['tenant$$one', 'A$&B', 'x$`y', "x$'y", '$1'])(
+    'keeps literal dollar sequences in the model tenant %j',
+    (tenantId) => {
+      const llmConfig = {
+        configuration: {
+          defaultHeaders: {
+            'X-Tenant-ID': 'pre-{{LIBRECHAT_USER_TENANT_ID}}-{{LIBRECHAT_USER_TENANTID}}-post',
+          },
+        },
+      } as unknown as RunLLMConfig;
+
+      resolveConfigHeaders({ llmConfig, user, tenantId, body });
+
+      expect(llmConfig.configuration?.defaultHeaders).toEqual({
+        'X-Tenant-ID': `pre-${tenantId}-${tenantId}-post`,
+      });
+    },
+  );
+
   it('blanks model tenant placeholders when the run has no tenant', () => {
     const llmConfig = {
       configuration: {

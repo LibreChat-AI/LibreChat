@@ -1,7 +1,9 @@
 import { z } from 'zod';
 import type { ConnectionProvider, ConnectionKind } from './connections';
+import type { CodeWorkspaceSelection } from '../code/workspace';
 import type { SubscriptionWhen } from '../events/fields';
 import type { ScheduleRunStatus } from './schedules';
+import { isCodeWorkspaceSelections, MAX_AGENT_CODE_ENVIRONMENT_CHOICES } from '../code/workspace';
 import { subscriptionWhenSchema } from '../events/fields';
 import { partialWithoutDefaults } from '../zod';
 
@@ -130,6 +132,8 @@ export interface SubscriptionShape {
   actors: SubscriptionActors[];
   bots: boolean;
   window: boolean;
+  /** This server stores workspace choices for new chats started by an automation. */
+  codeWorkspaces?: boolean;
   watch: boolean;
   /**
    * Whether a subscription may hold conditions (`when`). Absent from a server that does not
@@ -157,6 +161,7 @@ export const SUBSCRIPTION_SHAPES: Readonly<Record<ConnectionProvider, Subscripti
     actors: [...subscriptionActors],
     bots: true,
     window: true,
+    codeWorkspaces: true,
     watch: true,
     conditions: true,
     reply: true,
@@ -167,6 +172,7 @@ export const SUBSCRIPTION_SHAPES: Readonly<Record<ConnectionProvider, Subscripti
     actors: ['any'],
     bots: false,
     window: false,
+    codeWorkspaces: true,
     watch: false,
     conditions: true,
     reply: false,
@@ -180,6 +186,7 @@ export const SUBSCRIPTION_SHAPES: Readonly<Record<ConnectionProvider, Subscripti
     actors: ['write', 'any'],
     bots: true,
     window: false,
+    codeWorkspaces: true,
     watch: false,
     conditions: true,
     reply: true,
@@ -267,6 +274,13 @@ export const subscriptionAfterSchema = z
   .max(subscriptionActionKinds.length)
   .refine((actions) => new Set(actions.map((action) => action.kind)).size === actions.length);
 
+export const subscriptionCodeWorkspacesSchema = z.custom<CodeWorkspaceSelection[]>(
+  (value) =>
+    isCodeWorkspaceSelections(value) &&
+    value.length > 0 &&
+    value.length <= MAX_AGENT_CODE_ENVIRONMENT_CHOICES,
+);
+
 export const subscriptionCreateSchema = z
   .object({
     connection: z.string().trim().min(1).max(SUBSCRIPTION_ID_MAX_LENGTH),
@@ -292,6 +306,7 @@ export const subscriptionCreateSchema = z
     bots: z.boolean().default(false),
     cap: subscriptionCapSchema.optional(),
     window: subscriptionWindowSchema.optional(),
+    codeWorkspaces: subscriptionCodeWorkspacesSchema.optional(),
     enabled: z.boolean().default(true),
     /** Whether the agent may follow a pull request from a conversation under this subscription. */
     watch: z.boolean().default(false),
@@ -317,6 +332,7 @@ export const subscriptionUpdateSchema = partialWithoutDefaults(
     after: subscriptionAfterSchema.nullable().optional(),
     cap: subscriptionCapSchema.nullable().optional(),
     window: subscriptionWindowSchema.nullable().optional(),
+    codeWorkspaces: subscriptionCodeWorkspacesSchema.nullable().optional(),
     /** The revision the edit was made from. A newer one on the server refuses the edit. */
     expectedRevision: z.number().int().min(0).optional(),
   })
@@ -362,6 +378,8 @@ export interface Subscription {
   bots: boolean;
   cap?: SubscriptionCap;
   window?: SubscriptionWindow;
+  /** The owner’s initial workspace choices; a chat’s existing decision takes precedence. */
+  codeWorkspaces?: CodeWorkspaceSelection[];
   enabled: boolean;
   /** Whether the agent may follow a pull request from a conversation under this subscription. */
   watch: boolean;

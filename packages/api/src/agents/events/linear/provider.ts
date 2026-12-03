@@ -7,7 +7,7 @@ export { TOLERANCE_MS } from './settings';
 import { linearKey, resolveLinear, TOLERANCE_MS } from './settings';
 import { linearCallback } from './setup';
 import { openLinear } from './source';
-import { isUuid } from './item';
+import { isUuid, parseItemKey } from './item';
 
 /** What a delivery's signed time is judged against: the system clock and tolerance when absent. */
 export interface Clock {
@@ -189,6 +189,13 @@ export const linear: Linear = {
   title: 'Linear',
   accepted: 200,
   entries,
+  replyDestination: ({ item }) => {
+    const target = parseItemKey(item);
+    if (target == null) return;
+    return target.kind === 'session'
+      ? 'a response in the Linear agent session that triggered this run'
+      : 'a comment on the Linear issue that triggered this run';
+  },
   installs: { of: workspaceOf, read: workspace },
   verify,
   read,

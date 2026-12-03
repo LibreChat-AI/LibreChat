@@ -5,8 +5,8 @@ import { NAV_CLEARANCE } from '@librechat/chat/components';
 import type { UIResource } from 'librechat-data-provider';
 import UIResourceRenderer, { isSupportedUIResource } from '~/components/MCPUIResource/Renderer';
 import { useMessagePartsHost } from '~/Providers/MessagePartsHostContext';
-import { cn, handleUIAction } from '~/utils';
 import { useLocalize } from '~/hooks';
+import { cn } from '~/utils';
 
 interface UIResourceCarouselProps {
   uiResources: UIResource[];
@@ -69,7 +69,7 @@ const UIResourceCarousel: React.FC<UIResourceCarouselProps> = React.memo(({ uiRe
     return (
       <UIResourceRenderer
         resource={supportedUIResources[0]}
-        onUIAction={async (result) => handleUIAction(result, ask)}
+        onSubmit={ask}
         htmlProps={{
           autoResizeIframe: { width: true, height: true },
         }}
@@ -130,7 +130,7 @@ const UIResourceCarousel: React.FC<UIResourceCarouselProps> = React.memo(({ uiRe
               <div className="flex h-full flex-col">
                 <UIResourceRenderer
                   resource={uiResource}
-                  onUIAction={async (result) => handleUIAction(result, ask)}
+                  onSubmit={ask}
                   htmlProps={{
                     autoResizeIframe: { width: true, height: true },
                   }}

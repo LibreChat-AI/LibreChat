@@ -2897,6 +2897,14 @@
               }
             ]
           },
+          "code_additional_workspace_ids": {
+            "maxItems": 8,
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
+            }
+          },
           "repositoryInstructions": {
             "type": "string",
             "enum": [
@@ -3396,6 +3404,14 @@
                 "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
               }
             ]
+          },
+          "code_additional_workspace_ids": {
+            "maxItems": 8,
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
+            }
           },
           "repositoryInstructions": {
             "type": "string",
@@ -3927,6 +3943,14 @@
                 "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
               }
             ]
+          },
+          "code_additional_workspace_ids": {
+            "maxItems": 8,
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
+            }
           },
           "repositoryInstructions": {
             "type": "string",

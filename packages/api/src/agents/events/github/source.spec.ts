@@ -135,6 +135,29 @@ describe('the GitHub source posting a reply', () => {
     ]);
   });
 
+  it('posts an answer on an issue as a comment, and takes no review thread there', async () => {
+    const posted: string[] = [];
+    const { source } = open('123456', (url, init) => {
+      posted.push(`${url} ${init?.body}`);
+      return Response.json({ id: 1 }, { status: 201 });
+    });
+    await expect(
+      source.reply?.post('4400', { item: 'github:issue:7001#57' }, 'Triaged.', 'k', 'answer'),
+    ).resolves.toEqual({ ok: true });
+    await expect(
+      source.reply?.post(
+        '4400',
+        { item: 'github:issue:7001#57', thread: '3200' },
+        'x',
+        'k',
+        'answer',
+      ),
+    ).resolves.toEqual({ ok: false, code: 'invalid' });
+    expect(posted).toEqual([
+      'https://api.github.com/repositories/7001/issues/57/comments {"body":"Triaged."}',
+    ]);
+  });
+
   it('reads a missing write permission as forbidden, and an outage as unavailable', async () => {
     const forbidden = open('123456', () => Response.json({}, { status: 403 }));
     await expect(
