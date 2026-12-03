@@ -63,6 +63,7 @@ export * from './mcp/context';
 export * from './utils';
 export { default as Tokenizer, countTokens } from './utils/tokenizer';
 export type { EncodingName } from './utils/tokenizer';
+export * from './db/connect';
 export * from './db/utils';
 export * from './db/migration';
 /* HTML */

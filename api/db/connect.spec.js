@@ -1,114 +1,84 @@
 const { MongoMemoryServer } = require('mongodb-memory-server');
-const { buildMongoConnectionOptions } = require('./connect');
 
-describe('buildMongoConnectionOptions', () => {
-  test('applies resilience defaults when no relevant env vars are set', () => {
-    const options = buildMongoConnectionOptions({});
-
-    expect(options).toEqual({
-      bufferCommands: false,
-      maxIdleTimeMS: 60000,
-      heartbeatFrequencyMS: 10000,
-    });
-  });
-
-  test('respects explicit overrides for both new tunables', () => {
-    const options = buildMongoConnectionOptions({
-      MONGO_MAX_IDLE_TIME_MS: '120000',
-      MONGO_HEARTBEAT_FREQUENCY_MS: '5000',
-    });
-
-    expect(options).toMatchObject({
-      maxIdleTimeMS: 120000,
-      heartbeatFrequencyMS: 5000,
-    });
-  });
-
-  test('falls back to defaults for non-numeric values instead of NaN', () => {
-    const options = buildMongoConnectionOptions({
-      MONGO_MAX_IDLE_TIME_MS: 'not-a-number',
-    });
-
-    expect(options.maxIdleTimeMS).toBe(60000);
-  });
-
-  test('respects an explicit 0 rather than treating it as unset', () => {
-    const options = buildMongoConnectionOptions({
-      MONGO_MAX_IDLE_TIME_MS: '0',
-    });
-
-    expect(options.maxIdleTimeMS).toBe(0);
-  });
-
-  test('keeps existing pool tunables absent when unset (unchanged behavior)', () => {
-    const options = buildMongoConnectionOptions({});
-
-    expect(options).not.toHaveProperty('maxPoolSize');
-    expect(options).not.toHaveProperty('minPoolSize');
-    expect(options).not.toHaveProperty('maxConnecting');
-    expect(options).not.toHaveProperty('waitQueueTimeoutMS');
-    expect(options).not.toHaveProperty('autoIndex');
-    expect(options).not.toHaveProperty('autoCreate');
-  });
-
-  test('still includes existing pool tunables when explicitly set (unchanged behavior)', () => {
-    const options = buildMongoConnectionOptions({
-      MONGO_MAX_POOL_SIZE: '10',
-      MONGO_AUTO_INDEX: 'false',
-    });
-
-    expect(options.maxPoolSize).toBe(10);
-    expect(options.autoIndex).toBe(false);
-  });
-});
-
-describe('connectDb connection event listeners', () => {
+describe('api/db/connect CJS wiring', () => {
   let mongoServer;
   let mongoose;
   let logger;
   let connectDb;
+  let buildMongoConnectionOptions;
+  let originalUri;
 
   beforeAll(async () => {
+    originalUri = process.env.MONGO_URI;
     mongoServer = await MongoMemoryServer.create();
     process.env.MONGO_URI = mongoServer.getUri();
+    delete global.mongoose;
 
     jest.resetModules();
     mongoose = require('mongoose');
     ({ logger } = require('@librechat/data-schemas'));
     jest.spyOn(logger, 'warn').mockImplementation(() => {});
     jest.spyOn(logger, 'info').mockImplementation(() => {});
-    ({ connectDb } = require('./connect'));
+    ({ connectDb, buildMongoConnectionOptions } = require('./connect'));
   });
 
   afterAll(async () => {
     await mongoose.disconnect();
     await mongoServer.stop();
+    delete global.mongoose;
+    if (originalUri === undefined) {
+      delete process.env.MONGO_URI;
+    } else {
+      process.env.MONGO_URI = originalUri;
+    }
   });
 
   beforeEach(() => {
     jest.clearAllMocks();
   });
 
-  test('connectDb establishes a real connection using the tuned options', async () => {
-    const conn = await connectDb();
-    expect(conn.readyState).toBe(1);
+  test('re-exports buildMongoConnectionOptions with the maxIdleTimeMS default', () => {
+    expect(buildMongoConnectionOptions({})).toEqual({
+      bufferCommands: false,
+      maxIdleTimeMS: 60000,
+    });
   });
 
-  test('logs a warning when the connection emits "disconnected"', () => {
+  test('throws at module load when MONGO_URI is unset', () => {
+    const saved = process.env.MONGO_URI;
+    process.env.MONGO_URI = '';
+    try {
+      jest.isolateModules(() => {
+        expect(() => require('./connect')).toThrow(
+          'Please define the MONGO_URI environment variable',
+        );
+      });
+    } finally {
+      process.env.MONGO_URI = saved;
+    }
+  });
+
+  test('establishes a real connection, returns mongoose.connection, and reuses the cache', async () => {
+    const connectSpy = jest.spyOn(mongoose, 'connect');
+
+    const first = await connectDb();
+    const second = await connectDb();
+
+    expect(first).toBe(mongoose.connection);
+    expect(second).toBe(first);
+    expect(first.readyState).toBe(1);
+    expect(connectSpy).toHaveBeenCalledTimes(1);
+  });
+
+  test('logs connection lifecycle events on mongoose.connection', () => {
     mongoose.connection.emit('disconnected');
-    expect(logger.warn).toHaveBeenCalledWith(
-      '[connectDb] MongoDB connection lost (disconnected)',
-    );
-  });
+    expect(logger.warn).toHaveBeenCalledWith('[connectDb] MongoDB connection lost (disconnected)');
 
-  test('logs info when the connection emits "reconnected"', () => {
     mongoose.connection.emit('reconnected');
     expect(logger.info).toHaveBeenCalledWith(
       '[connectDb] MongoDB connection restored (reconnected)',
     );
-  });
 
-  test('logs info when the connection emits "close"', () => {
     mongoose.connection.emit('close');
     expect(logger.info).toHaveBeenCalledWith('[connectDb] MongoDB connection closed');
   });
