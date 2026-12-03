@@ -8616,6 +8616,7 @@ describe('initializeAgent: conversation image fallback for image-edit tools', ()
       { ...db, getFiles, getMessages },
     );
 
+    expect(getMessages).not.toHaveBeenCalled();
     expect(lastPrimedArg(primeResources).conversationImageFiles).toBeUndefined();
   });
 
@@ -8669,8 +8670,101 @@ describe('initializeAgent: conversation image fallback for image-edit tools', ()
     );
 
     const primedArg = lastPrimedArg(primeResources);
-    expect(primedArg.conversationImageFiles.map((f: IMongoFile) => f.file_id)).toEqual([
-      allowed.file_id,
-    ]);
+    const screened = primedArg.screenConversationImageFiles(
+      primedArg.conversationImageFiles,
+    ) as IMongoFile[];
+    expect(screened.map((f) => f.file_id)).toEqual([allowed.file_id]);
+  });
+
+  it('shares the totalSizeLimit budget across persistent files, fallback conversation images, and project files', async () => {
+    const { primeResources } = jest.requireMock('../resources') as { primeResources: jest.Mock };
+    const { filterFilesByEndpointRuntimeConfig } = jest.requireMock('~/files') as {
+      filterFilesByEndpointRuntimeConfig: jest.Mock;
+    };
+    const { agent, req, res, loadTools, db } = setup();
+    agent.tools = ['image_edit_oai', EToolResources.file_search];
+    req.config = {
+      ...req.config,
+      endpoints: {
+        agents: {
+          capabilities: [AgentCapabilities.file_search],
+        },
+      },
+    } as typeof req.config;
+    const projectFile: ProjectFileRecord = {
+      _id: '507f1f77bcf86cd799439012',
+      file_id: 'project-doc',
+      filename: 'proj.txt',
+      filepath: '/uploads/proj.txt',
+      object: 'file',
+      type: 'text/plain',
+      bytes: 4096,
+      usage: 0,
+      user: 'user-1',
+      embedded: true,
+      context: FileContext.message_attachment,
+      expiredAt: undefined,
+      createdAt: new Date('2020-01-01'),
+      updatedAt: new Date('2020-01-01'),
+    };
+    req.chatProjectContext = {
+      projectId: 'project-1',
+      contextRevision: 1,
+      instructions: '',
+      file_ids: [projectFile.file_id],
+      resources: [toCanonicalProjectResource(projectFile)],
+    } as unknown as ServerRequest['chatProjectContext'];
+
+    const persistentDoc = {
+      file_id: 'persistent-doc',
+      filename: 'guide.pdf',
+      type: 'application/pdf',
+      bytes: 8000,
+      user: 'user-1',
+    } as unknown as IMongoFile;
+    const convImage = {
+      ...makeImage('img-conv', 'conv.png'),
+      bytes: 5000,
+    } as unknown as IMongoFile;
+
+    (db.getConvoFiles as jest.Mock).mockResolvedValueOnce([convImage.file_id]);
+    const getFiles = jest.fn().mockResolvedValue([convImage]);
+    const getProjectFiles = jest.fn().mockResolvedValue([projectFile]);
+
+    primeResources.mockImplementationOnce(
+      async (args: {
+        screenPersistentFiles?: (files: unknown[]) => unknown[];
+        screenConversationImageFiles?: (files: unknown[]) => unknown[];
+        conversationImageFiles?: unknown[];
+      }) => {
+        args.screenPersistentFiles?.([persistentDoc]);
+        args.screenConversationImageFiles?.(args.conversationImageFiles ?? []);
+        return { attachments: [], tool_resources: {} };
+      },
+    );
+
+    await initializeAgent(
+      {
+        req,
+        res,
+        agent,
+        loadTools,
+        conversationId: 'conv-1',
+        endpointOption: { endpoint: EModelEndpoint.agents },
+        allowedProviders: new Set([Providers.OPENAI]),
+        isInitialAgent: true,
+        fileSearchAvailable: true,
+        useChatProjectContext: true,
+      },
+      { ...db, getFiles, getProjectFiles },
+    );
+
+    const calls = filterFilesByEndpointRuntimeConfig.mock.calls.map(
+      (call: unknown[]) => call[1] as { files: Array<{ file_id: string }>; consumedBytes?: number },
+    );
+    const convCall = calls.find((c) => c.files.some((f) => f.file_id === convImage.file_id));
+    const projectCall = calls.find((c) => c.files.some((f) => f.file_id === projectFile.file_id));
+    expect(convCall?.consumedBytes).toBe(8000);
+    expect(projectCall?.consumedBytes).toBe(13000);
   });
 });

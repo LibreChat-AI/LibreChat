@@ -3938,4 +3938,27 @@ describe('primeResources: conversation image fallback for image-edit', () => {
 
     expect(result.tool_resources?.[EToolResources.image_edit]).toBeUndefined();
   });
+
+  it('screens accessible conversation images through screenConversationImageFiles before priming', async () => {
+    const blocked: TFile = { ...imageFile, file_id: 'blocked-image' };
+    const screenConversationImageFiles = jest.fn((files: TFile[]) =>
+      files.filter((file) => file.file_id !== blocked.file_id),
+    );
+
+    const result = await primeResources({
+      principal,
+      appConfig: mockAppConfig,
+      getFiles: mockGetFiles,
+      filterFiles: mockFilterFiles,
+      requestFileSet: new Set(),
+      attachments: undefined,
+      tool_resources: {},
+      agentId: 'agent_edit',
+      conversationImageFiles: [blocked, imageFile],
+      screenConversationImageFiles,
+    });
+
+    expect(screenConversationImageFiles).toHaveBeenCalledWith([blocked, imageFile]);
+    expect(result.tool_resources?.[EToolResources.image_edit]?.files).toEqual([imageFile]);
+  });
 });

@@ -1817,7 +1817,8 @@ export async function initializeAgent(
     fileSearch: wantsSearchFiles,
   };
   const wantsProvisioning = wantsCodeFiles || wantsSearchFiles;
-  const wantsImageEdit = hasImageEditResourceTool(resourceToolNames);
+  const wantsImageEdit =
+    hasImageEditResourceTool(resourceToolNames) && !sentRequestFiles.some(isEditableImageFile);
   let conversationImageFileIds: string[] = [];
   let conversationImageFiles: IMongoFile[] = [];
 
@@ -2157,30 +2158,6 @@ export async function initializeAgent(
   if (hasCurrentRequestImage) {
     conversationImageFiles = [];
   }
-  if (conversationImageFiles.length > 0) {
-    const committedBase = [...(currentFiles ?? []), ...deferredProvisionFiles];
-    const { committed, pending } = partitionCommittedFiles(conversationImageFiles, committedBase);
-    conversationImageFiles = committed.concat(
-      filterFilesByEndpointRuntimeConfig(appConfig, {
-        files: pending,
-        endpoint: agent.endpoint ?? '',
-        endpointType: endpointFileType,
-        consumedBytes: sumUniqueBytes(committedBase),
-      }) as IMongoFile[],
-    );
-    conversationImageFiles = conversationImageFiles.filter((file) => {
-      try {
-        assertModelBoundContent({ filters: appConfig?.filters, files: [file] });
-        return true;
-      } catch (error) {
-        logger.warn(
-          `[initializeAgent] Skipping conversation image "${file.filename}" (${file.file_id}): content policy`,
-          getSafeErrorMetadata(error),
-        );
-        return false;
-      }
-    });
-  }
 
   const canUseProjectFileSearch =
     shouldUseChatProjectContext &&
@@ -2248,7 +2225,40 @@ export async function initializeAgent(
     runtimeToolResources = { ...runtimeToolResources };
     delete runtimeToolResources[EToolResources.execute_code];
   }
+  const screenHistoricalFiles = (
+    files: TFile[],
+    committedFiles: Array<{ file_id?: string; bytes: number }>,
+    label: string,
+  ): TFile[] => {
+    const { committed, pending } = partitionCommittedFiles(files, committedFiles);
+    const withinPolicy = filterFilesByEndpointRuntimeConfig(appConfig, {
+      files: pending as unknown as IMongoFile[],
+      endpoint: agent.endpoint ?? '',
+      endpointType: endpointFileType,
+      consumedBytes: sumUniqueBytes(committedFiles),
+    }) as unknown as TFile[];
+
+    /* Dropped rather than fatal, matching deferred candidates: these were not attached
+     * by this request, so refusing the conversation over a historical record would be
+     * harsher than leaving it out. */
+    return committed.concat(withinPolicy).filter((file) => {
+      try {
+        assertModelBoundContent({
+          filters: appConfig?.filters,
+          files: [file] as unknown as IMongoFile[],
+        });
+        return true;
+      } catch (error) {
+        logger.warn(
+          `[initializeAgent] Skipping ${label} "${file.filename}" (${file.file_id}): content policy`,
+          getSafeErrorMetadata(error),
+        );
+        return false;
+      }
+    });
+  };
   let admittedPersistentFiles: TFile[] = [];
+  let admittedConversationImages: TFile[] = [];
   const {
     attachments: primedAttachments,
     requestAttachments: primedRequestAttachments,
@@ -2290,34 +2300,23 @@ export async function initializeAgent(
        * endpoint policy under the remainder of the one total-size allowance the current
        * and deferred sets have already drawn on, and the same content policy, which can
        * have changed since the file was attached. */
-      const committedFiles = [...(currentFiles ?? []), ...deferredProvisionFiles];
-      const { committed, pending } = partitionCommittedFiles(files, committedFiles);
-      const withinPolicy = filterFilesByEndpointRuntimeConfig(appConfig, {
-        files: pending as unknown as IMongoFile[],
-        endpoint: agent.endpoint ?? '',
-        endpointType: endpointFileType,
-        consumedBytes: sumUniqueBytes(committedFiles),
-      }) as unknown as TFile[];
-
-      /* Dropped rather than fatal, matching the deferred candidates: these were not
-       * attached by this request, so refusing the conversation over a historical record
-       * would be harsher than leaving it out. */
-      admittedPersistentFiles = committed.concat(withinPolicy).filter((file) => {
-        try {
-          assertModelBoundContent({
-            filters: appConfig?.filters,
-            files: [file] as unknown as IMongoFile[],
-          });
-          return true;
-        } catch (error) {
-          logger.warn(
-            `[initializeAgent] Skipping persistent agent file "${file.filename}" (${file.file_id}): content policy`,
-            error,
-          );
-          return false;
-        }
-      });
+      admittedPersistentFiles = screenHistoricalFiles(
+        files,
+        [...(currentFiles ?? []), ...deferredProvisionFiles],
+        'persistent agent file',
+      );
       return admittedPersistentFiles;
+    },
+    screenConversationImageFiles: (files) => {
+      /* Fallback conversation images run only when no image is already primed, and spend
+       * the remainder of the same total-size allowance after current, deferred, and
+       * persistent agent files so these sets cannot spend the limit twice. */
+      admittedConversationImages = screenHistoricalFiles(
+        files,
+        [...(currentFiles ?? []), ...deferredProvisionFiles, ...admittedPersistentFiles],
+        'conversation image',
+      );
+      return admittedConversationImages;
     },
   });
   if (projectRuntimeFiles.length > 0) {
@@ -2327,6 +2326,7 @@ export async function initializeAgent(
       ...(currentFiles ?? []),
       ...deferredProvisionFiles,
       ...admittedPersistentFiles,
+      ...admittedConversationImages,
     ];
     const { committed, pending } = partitionCommittedFiles(projectRuntimeFiles, committedFiles);
     projectRuntimeFiles = committed.concat(

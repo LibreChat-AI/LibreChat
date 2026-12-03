@@ -813,6 +813,7 @@ export const primeResources = async ({
   codeExecutionProfile,
   codeBridgeWorkerId,
   conversationImageFiles,
+  screenConversationImageFiles,
 }: {
   req?: ServerRequest;
   principal?: Pick<IUser, 'id' | 'role'>;
@@ -856,10 +857,13 @@ export const primeResources = async ({
    *  its uploads and executions do, so a worker-bound route gets a worker-bound bearer. */
   codeExecutionProfile?: CodeExecutionContext['executionProfile'];
   codeBridgeWorkerId?: string;
-  /** Earlier-turn images from the active conversation thread, already hydrated and screened
-   *  by the caller. Used only as an `image_edit` fallback when no image is already primed,
-   *  and never added to `attachments` or `requestAttachments`. */
+  /** Earlier-turn images from the active conversation thread, hydrated by the caller.
+   *  Used only as an `image_edit` fallback when no image is already primed, and never
+   *  added to `attachments` or `requestAttachments`. */
   conversationImageFiles?: Array<TFile | null>;
+  /** Applies endpoint and content policies to fallback conversation images against the
+   *  remaining shared size budget after current, deferred, and persistent files. */
+  screenConversationImageFiles?: (files: Array<TFile>) => Array<TFile>;
 }): Promise<{
   attachments: Array<TFile | undefined> | undefined;
   requestAttachments: Array<TFile | undefined> | undefined;
@@ -1154,6 +1158,9 @@ export const primeResources = async ({
           role: resourcePrincipal.role,
           agentId,
         });
+      }
+      if (screenConversationImageFiles && images.length > 0) {
+        images = screenConversationImageFiles(images);
       }
       for (const file of images) {
         addFileToResource({
