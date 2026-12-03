@@ -1,10 +1,10 @@
 import { useState } from 'react';
-import { Provider } from 'jotai';
+import { Provider, useSetAtom } from 'jotai';
 import { MemoryRouter } from 'react-router-dom';
 import { RecoilRoot, useSetRecoilState } from 'recoil';
 import { act, renderHook } from '@testing-library/react';
-import { useEventHandlers } from '@librechat/chat/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { submissionByIndex, useEventHandlers } from '@librechat/chat/react';
 import { Constants, EModelEndpoint, QueryKeys, LocalStorageKeys } from 'librechat-data-provider';
 import type {
   ChatCreatedFrame,
@@ -21,6 +21,7 @@ import {
 } from '~/utils/drafts';
 import { setFileSearchChoice, getFileSearchChoice, clearFileSearchChoices } from '~/utils/choices';
 import { beginFileSearchUpload, completeFileSearchUpload } from '~/hooks/Files/search';
+import { pickDraftApproval, mergeDraftApproval } from '~/utils/draftApproval';
 import useCodeWorkspace from '~/hooks/Agents/useCodeWorkspace';
 import { StreamHostTestProvider } from 'test/streamHost';
 import store from '~/store';
@@ -93,13 +94,16 @@ function setup(
       </Provider>
     </QueryClientProvider>
   );
+  const newConversation = jest.fn();
   const hook = renderHook(
     () => {
       const [conversation, setConversation] = useState<TConversation | null>(current);
+      const setSubmission = useSetAtom(submissionByIndex(0));
       const setActiveConversation = useSetRecoilState(store.conversationByIndex(0));
       const handlers = useEventHandlers({
         isAddedRequest,
         setConversation,
+        newConversation,
         setMessages: jest.fn(),
         getMessages: () => currentMessages,
         setCompleted: jest.fn(),
@@ -110,6 +114,7 @@ function setup(
         conversation,
         setConversation,
         setActiveConversation,
+        setSubmission,
         workspace: useCodeWorkspace(conversation),
         ...handlers,
       };
@@ -146,7 +151,7 @@ function setup(
     created: true,
     message: submission.userMessage,
   };
-  return { ...hook, submission, createdData, queryClient };
+  return { ...hook, submission, createdData, queryClient, newConversation };
 }
 
 describe('created composer identity', () => {
@@ -389,6 +394,67 @@ describe('created composer identity', () => {
     expect(getActiveComposerDraftId(0, 'saved-chat')).toBe('pending');
     release();
     unmount();
+  });
+});
+
+describe('draft approval recovery', () => {
+  beforeEach(() => {
+    mockStatus.mockReturnValue([]);
+    mockStartupConfig.mockReturnValue({});
+  });
+
+  it.each(['error', 'abort'] as const)('keeps the no-id pick through %s recovery', async (path) => {
+    const { result, submission, queryClient, newConversation } = setup();
+    submission.conversation = { ...submission.conversation, conversationId: undefined };
+    const id = 'saved-chat';
+    const saved = {
+      ...initialConversation,
+      conversationId: id,
+      title: 'Saved title',
+      messages: ['saved-turn'],
+    };
+    const key = [QueryKeys.conversation, id];
+    queryClient.setQueryData(key, saved);
+    act(() => result.current.setSubmission(submission));
+    pickDraftApproval(queryClient, submission, 'fullAccess');
+    pickDraftApproval(queryClient, submission, 'acceptEdits');
+    await act(async () => {
+      if (path === 'error') {
+        result.current.errorHandler({ submission });
+      } else {
+        await result.current.abortConversation(id, submission, []);
+      }
+    });
+
+    expect(newConversation).toHaveBeenCalledWith(
+      expect.objectContaining({
+        template: expect.objectContaining({ conversationId: id, codeApprovalMode: 'acceptEdits' }),
+        preset: expect.objectContaining({ codeApprovalMode: 'acceptEdits' }),
+      }),
+    );
+    expect(queryClient.getQueryData(key)).toEqual({ ...saved, codeApprovalMode: 'acceptEdits' });
+    expect(mergeDraftApproval(queryClient, saved)).toEqual({
+      ...saved,
+      codeApprovalMode: 'acceptEdits',
+    });
+  });
+
+  it('does not recover a departed run into another chat', async () => {
+    const { result, submission, queryClient, newConversation } = setup();
+    const other = {
+      ...initialConversation,
+      conversationId: 'other-chat',
+      codeApprovalMode: 'ask',
+    } as TConversation;
+    queryClient.setQueryData([QueryKeys.conversation, 'other-chat'], other);
+    act(() => result.current.setSubmission(submission));
+    pickDraftApproval(queryClient, submission, 'acceptEdits');
+    act(() => result.current.setSubmission({ ...submission, conversation: other }));
+    await act(() => result.current.abortConversation('saved-chat', submission, []));
+
+    expect(newConversation).not.toHaveBeenCalled();
+    expect(queryClient.getQueryData([QueryKeys.conversation, 'saved-chat'])).toBeUndefined();
+    expect(queryClient.getQueryData([QueryKeys.conversation, 'other-chat'])).toBe(other);
   });
 });
 

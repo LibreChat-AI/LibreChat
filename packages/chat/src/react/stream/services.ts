@@ -7,6 +7,7 @@ import type {
   PartMetadata,
   TConversation,
   EventSubmission,
+  CodeApprovalMode,
 } from 'librechat-data-provider';
 import type { AnnounceOptions, ConvoTitleState } from '../../core';
 import type { ChatContract } from '../chat/contract';
@@ -63,6 +64,11 @@ export type TitleServices = {
 
 /** The composer's stored drafts and the launch that ties a send to its conversation. */
 export type DraftServices = {
+  /** Promotes this draft launch’s approval pick, or returns false once the pane leaves it. */
+  recoverApproval?: (
+    submission: EventSubmission,
+    conversationId: string,
+  ) => CodeApprovalMode | false | undefined;
   /** Stores (or clears, when empty) the composer text for a draft id. */
   save: (draft: { id: string; value?: string }) => void;
   /** The draft id a pane uses for a conversation, the pane's new-chat id when it has none. */

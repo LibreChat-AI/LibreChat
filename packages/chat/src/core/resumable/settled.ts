@@ -1,8 +1,11 @@
-import { Constants } from 'librechat-data-provider';
 import type { TConversation } from 'librechat-data-provider';
 import type { StartGenerationResult } from './start';
 import type { MountContext } from './host';
-import { isInitialNewConversation, keepLocalCodeApprovalMode } from './messages';
+import {
+  hasConcreteConversationId,
+  isInitialNewConversation,
+  keepLocalCodeApprovalMode,
+} from './messages';
 import { toStartGenerationError } from './start';
 
 /**
@@ -37,24 +40,40 @@ export async function settleStart(
     });
   }
 
+  const ownsPane = () => host.pane.ownsSubmission?.(submission) !== false;
+  const draftMode =
+    persistedConversation != null && startedAsNewConvo
+      ? host.cache.adoptDraftApproval?.(submission, settledConversationId)
+      : undefined;
   if (persistedConversation != null) {
     /** The persisted copy carries the mode the settled turn started
      *  with; a pick made while the start was pending is newer. The
      *  live conversation still holds the new-chat id here because no
      *  stream event ran for this turn. */
-    const settledCopy = persistedConversation;
-    const localConversationId = startedAsNewConvo ? Constants.NEW_CONVO : settledConversationId;
+    const settledCopy =
+      draftMode == null
+        ? persistedConversation
+        : { ...persistedConversation, codeApprovalMode: draftMode };
     const conversationRecord = keepLocalCodeApprovalMode(
       settledCopy,
-      host.cache.getConversation(settledConversationId),
+      draftMode == null ? host.cache.getConversation(settledConversationId) : undefined,
       settledConversationId,
     );
     host.cache.setConversation(settledConversationId, conversationRecord);
     host.cache.upsertConversation(conversationRecord);
-    host.pane.setConversation?.((current) =>
-      keepLocalCodeApprovalMode(settledCopy, current, localConversationId),
-    );
-    if (startedAsNewConvo) {
+    if (!startedAsNewConvo || ownsPane()) {
+      host.pane.setConversation?.((current) => {
+        if (!startedAsNewConvo) {
+          return keepLocalCodeApprovalMode(settledCopy, current, settledConversationId);
+        }
+        const id = current?.conversationId;
+        if (hasConcreteConversationId(id) && id !== settledConversationId) return current;
+        return draftMode == null
+          ? keepLocalCodeApprovalMode(settledCopy, current, id)
+          : conversationRecord;
+      });
+    }
+    if (startedAsNewConvo && ownsPane()) {
       host.pane.replaceNewConversationUrl(settledConversationId);
     }
   }
@@ -76,6 +95,7 @@ export async function settleStart(
     if (!isCurrent()) {
       return;
     }
+    if (draftMode != null) host.cache.refreshDraftApproval?.(settledConversationId);
   } catch (error) {
     if (!isCurrent()) {
       return;
@@ -86,6 +106,7 @@ export async function settleStart(
     });
   }
 
+  const stillOwnsPane = !startedAsNewConvo || ownsPane();
   if (conversationLookup === 'not_found' && startedAsNewConvo) {
     /** A failed/early-aborted first turn can settle without ever
      * creating a conversation. Never mint A's optimistic rows here:
@@ -93,8 +114,9 @@ export async function settleStart(
      * leaving a phantom chat/URL. */
     host.cache.removeConversation(settledConversationId);
     host.cache.removeConversationQueries(settledConversationId);
-    host.pane.startNewConversation?.();
+    if (stillOwnsPane) host.pane.startNewConversation?.();
   }
+  if (!stillOwnsPane) return;
   if (conversationLookup === 'inconclusive') {
     /** A network/5xx lookup cannot prove the conversation is absent.
      * Preserve its optimistic/cache state for a later refetch and do

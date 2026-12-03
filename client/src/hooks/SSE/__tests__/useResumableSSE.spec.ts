@@ -4,6 +4,7 @@ import { QueryClient } from '@tanstack/react-query';
 import { renderHook as renderBareHook, act, waitFor } from '@testing-library/react';
 import {
   Constants,
+  EModelEndpoint,
   ErrorTypes,
   ContentTypes,
   LocalStorageKeys,
@@ -12,8 +13,8 @@ import {
   StepTypes,
   request,
 } from 'librechat-data-provider';
+import type { TConversation, TMessage, TSubmission } from 'librechat-data-provider';
 import type { RenderHookOptions, RenderHookResult } from '@testing-library/react';
-import type { TMessage, TSubmission } from 'librechat-data-provider';
 import type { Query, QueryKey } from '@tanstack/react-query';
 import type { ReactNode } from 'react';
 import {
@@ -23,6 +24,7 @@ import {
   removeUsageAtoms,
 } from '~/components/Chat/Input/TokenUsage/store';
 import { registerComposerDraft, captureComposerDraft, bindComposerLaunch } from '~/utils/drafts';
+import { mergeDraftApproval, pickDraftApproval } from '~/utils/draftApproval';
 
 type SSEEventListener = (e: Partial<MessageEvent> & { responseCode?: number }) => void;
 
@@ -320,6 +322,7 @@ import { ChatTransportContext, defaultChatTransport } from '~/Providers/ChatTran
 import {
   useResumableSSE,
   StreamHostProvider,
+  submissionByIndex,
   recoveryDispositionsFamily,
   queuedMessagesByConvoId,
   stopRequestedByConvoId,
@@ -346,7 +349,7 @@ function renderHook<Result, Props>(
 const CONV_ID = 'conv-abc-123';
 
 type PartialSubmission = {
-  conversation: { conversationId?: string; agent_id?: string };
+  conversation: Partial<TConversation>;
   addedConvo?: { conversationId?: string; agent_id?: string };
   isRegenerate?: boolean;
   compact?: boolean;
@@ -2230,6 +2233,71 @@ describe('useResumableSSE', () => {
     unmount();
   });
 
+  it('settles a new-chat pick into the real query cache without replacing server history', async () => {
+    const id = 'settled-new-approval';
+    const key = [QueryKeys.conversation, id];
+    const persisted = {
+      conversationId: id,
+      endpoint: 'agents',
+      title: 'Server title',
+      messages: ['saved-request', 'saved-response'],
+      lastResponseMessageId: 'saved-response',
+      codeApprovalMode: 'ask',
+    } as TConversation;
+    const client = mockBackingQueryClient;
+    const read = jest.fn(async () =>
+      mergeDraftApproval(mockQueryClient as unknown as QueryClient, persisted),
+    );
+    client.setQueryDefaults(key, { queryFn: read });
+    client.setQueryData([QueryKeys.allConversations], {
+      pages: [{ conversations: [], nextCursor: null }],
+      pageParams: [undefined],
+    });
+    mockSetQueryData.mockImplementation(client.setQueryData.bind(client));
+    mockGetQueryData.mockImplementation(client.getQueryData.bind(client));
+    mockInvalidateQueries.mockImplementation(client.invalidateQueries.bind(client));
+    mockFindAll.mockImplementation(client.getQueryCache().findAll.bind(client.getQueryCache()));
+    mockGetConversationById.mockResolvedValue(persisted);
+    let finish!: (value: unknown) => void;
+    (request.post as jest.Mock).mockReturnValueOnce(
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+    );
+    const submission = buildSubmission({ conversation: { endpoint: EModelEndpoint.agents } });
+    const jotai = getDefaultStore();
+    jotai.set(submissionByIndex(0), submission);
+    let pane = { endpoint: 'agents', title: 'Draft title' } as TConversation;
+    const chat = buildChatHelpers();
+    chat.setConversation.mockImplementation((update) => {
+      pane = update(pane);
+    });
+    const { unmount } = renderHook(() => useResumableSSE(submission, chat));
+    try {
+      expect(client.getQueryData(key)).toBeUndefined();
+      pickDraftApproval(mockQueryClient as unknown as QueryClient, submission, 'fullAccess');
+      pickDraftApproval(mockQueryClient as unknown as QueryClient, submission, 'acceptEdits');
+      await act(async () =>
+        finish({ conversationId: id, status: 'settled', generationProtocolVersion: 2 }),
+      );
+      await waitFor(() => expect(mockSetSubmission).toHaveBeenCalledWith(null));
+      const expected = { ...persisted, codeApprovalMode: 'acceptEdits' };
+      expect(pane).toMatchObject(expected);
+      expect(client.getQueryData(key)).toMatchObject(expected);
+      expect(client.getQueryData([QueryKeys.allConversations])).toMatchObject({
+        pages: [{ conversations: [expected] }],
+      });
+      expect(read).toHaveBeenCalled();
+      expect(await client.fetchQuery(key)).toMatchObject(expected);
+      expect(persisted.codeApprovalMode).toBe('ask');
+    } finally {
+      unmount();
+      jotai.set(submissionByIndex(0), null);
+      mockSetQueryData.mockReset();
+      mockInvalidateQueries.mockReset();
+    }
+  });
+
   it.each(['settled', 'replaced'] as const)(
     'rejects an unnegotiated %s start control response',
     async (status) => {
@@ -2269,6 +2337,7 @@ describe('useResumableSSE', () => {
         parentMessageId: Constants.NO_PARENT,
       },
     });
+    getDefaultStore().set(submissionByIndex(0), submission);
     const chatHelpers = buildChatHelpers();
 
     const { unmount } = renderHook(() => useResumableSSE(submission, chatHelpers));
@@ -2288,6 +2357,7 @@ describe('useResumableSSE', () => {
       expect.objectContaining({ conversationId: CONV_ID, outcome: 'aborted' }),
     );
     unmount();
+    getDefaultStore().set(submissionByIndex(0), null);
   });
 
   it('preserves a settled first turn when conversation lookup fails transiently', async () => {
@@ -2298,6 +2368,7 @@ describe('useResumableSSE', () => {
     });
     mockGetConversationById.mockRejectedValueOnce({ response: { status: 503 } });
     const submission = buildSubmission({ conversation: {} });
+    getDefaultStore().set(submissionByIndex(0), submission);
     const chatHelpers = buildChatHelpers();
 
     const { unmount } = renderHook(() => useResumableSSE(submission, chatHelpers));
@@ -2323,6 +2394,7 @@ describe('useResumableSSE', () => {
       expect.objectContaining({ conversationId: CONV_ID, outcome: 'error' }),
     );
     unmount();
+    getDefaultStore().set(submissionByIndex(0), null);
   });
 
   it('drops an awaited settled-start callback after conversation B starts', async () => {

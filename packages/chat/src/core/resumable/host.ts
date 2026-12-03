@@ -3,6 +3,7 @@ import type {
   TMessage,
   TSubmission,
   TConversation,
+  CodeApprovalMode,
   TPendingSteer,
   TPromotedSteer,
   TAttachment,
@@ -185,6 +186,13 @@ export interface ResumableCache {
   removeActiveJob: (streamId: string) => void;
   /** Reads the conversation's saved record; rejects with the HTTP failure, a 404 included. */
   fetchConversation: (conversationId: string) => Promise<TConversation | undefined>;
+  /** Promotes a local approval pick from this launch to its saved conversation. */
+  adoptDraftApproval?: (
+    submission: TSubmission,
+    conversationId: string,
+  ) => CodeApprovalMode | undefined;
+  /** Reapplies the local field after the saved conversations are refreshed. */
+  refreshDraftApproval?: (conversationId: string) => void;
   setConversation: (conversationId: string, conversation: TConversation) => void;
   /** Places the conversation's snapshot into every conversation list. */
   upsertConversation: (conversation: TConversation) => void;
@@ -266,6 +274,8 @@ export interface ResumablePane {
     earlyAbort: boolean;
     startedAsNewConvo: boolean;
   }) => { conversationId: string; startedAsNewConvo: boolean };
+  /** Reads whether the pane still owns this submission, before a navigation re-renders. */
+  ownsSubmission?: (submission: TSubmission) => boolean;
   /** Sets the pane's conversation, whatever response the pane adds. */
   setConversation?: (update: (current: TConversation | null) => TConversation | null) => void;
   /** Resets the pane to a fresh new chat. */

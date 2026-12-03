@@ -21,6 +21,13 @@ import {
   invalidateConversationLists,
 } from '~/utils';
 import {
+  adoptDraftApproval,
+  applyDraftApproval,
+  forgetDraftApproval,
+  mergeDraftApproval,
+  refreshDraftApproval,
+} from '~/utils/draftApproval';
+import {
   queueTitleGeneration,
   streamStatusQueryKey,
   fetchConversationMessages,
@@ -84,7 +91,12 @@ export default function useResumableCache(
         return currentSubmission;
       }
 
-      const optimisticConversation = buildOptimisticConversation(currentSubmission, conversationId);
+      const hydrated = hydrateSubmissionMessages(currentSubmission, conversationId);
+      adoptDraftApproval(queryClient, currentSubmission, conversationId, hydrated);
+      const optimisticConversation = applyDraftApproval(
+        queryClient,
+        buildOptimisticConversation(currentSubmission, conversationId),
+      );
       const optimisticMessages = getOptimisticMessages(
         currentSubmission,
         conversationId,
@@ -105,7 +117,6 @@ export default function useResumableCache(
       );
       upsertConvoInAllQueries(queryClient, optimisticConversation);
 
-      const hydrated = hydrateSubmissionMessages(currentSubmission, conversationId);
       if (
         adoptComposerConversation(
           currentSubmission.conversation,
@@ -156,10 +167,14 @@ export default function useResumableCache(
         queryClient.invalidateQueries({ queryKey: streamStatusQueryKey(conversationId) }),
       addActiveJob: addJob,
       removeActiveJob: removeJob,
-      fetchConversation: (conversationId) =>
-        fetchConvoSnapshot(queryClient, conversationId, () =>
+      fetchConversation: async (conversationId) => {
+        const record = await fetchConvoSnapshot(queryClient, conversationId, () =>
           dataService.getConversationById(conversationId),
-        ),
+        );
+        return record && mergeDraftApproval(queryClient, record);
+      },
+      adoptDraftApproval: (submission, id) => adoptDraftApproval(queryClient, submission, id),
+      refreshDraftApproval: (id) => refreshDraftApproval(queryClient, id),
       setConversation: (conversationId, conversation) =>
         queryClient.setQueryData([QueryKeys.conversation, conversationId], conversation),
       upsertConversation: (conversation) =>
@@ -169,6 +184,7 @@ export default function useResumableCache(
       getConversation: (conversationId) =>
         queryClient.getQueryData<TConversation>([QueryKeys.conversation, conversationId]),
       removeConversationQueries: (conversationId) => {
+        forgetDraftApproval(queryClient, conversationId);
         queryClient.removeQueries({ queryKey: [QueryKeys.conversation, conversationId] });
         queryClient.removeQueries({ queryKey: [QueryKeys.messages, conversationId] });
       },

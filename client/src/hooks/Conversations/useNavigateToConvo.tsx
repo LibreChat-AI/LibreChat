@@ -28,6 +28,7 @@ import {
   updateConvoInAllQueries,
   logger,
 } from '~/utils';
+import { applyDraftApproval, mergeDraftApproval } from '~/utils/draftApproval';
 import { guardPlaygroundNavigation } from '~/components/Chat/Playground/state';
 import { navigationGenerationAtom } from '~/store/navigation';
 import { useApplyModelSpecEffects } from '~/hooks/Agents';
@@ -131,15 +132,15 @@ const useNavigateToConvo = (index = 0) => {
   );
 
   const applyConversation = (conversation: TConversation) => {
-    const target = { ...conversation };
+    const target = { ...applyDraftApproval(queryClient, conversation) };
     clearModelForNonEphemeralAgent(target);
     setConversation(target);
     requestChatFocus();
   };
 
   const fetchConversationRecord = (conversationId: string) =>
-    queryClient.fetchQuery([QueryKeys.conversation, conversationId], () =>
-      dataService.getConversationById(conversationId),
+    queryClient.fetchQuery([QueryKeys.conversation, conversationId], async () =>
+      mergeDraftApproval(queryClient, await dataService.getConversationById(conversationId)),
     );
 
   /**
@@ -168,9 +169,9 @@ const useNavigateToConvo = (index = 0) => {
       if (queryClient.getQueryData<TConversation>(key) !== cached) {
         return;
       }
-      let data: TConversation = response;
+      let data = mergeDraftApproval(queryClient, response);
       if (response.targetResolutionFailed) {
-        const { targetResolutionFailed: _, ...stored } = response;
+        const { targetResolutionFailed: _, ...stored } = data;
         const endpoints = queryClient.getQueryData<TEndpointsConfig>([QueryKeys.endpoints]);
         const keepTarget =
           stored.spec &&
