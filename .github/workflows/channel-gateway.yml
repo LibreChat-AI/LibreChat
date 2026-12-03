@@ -13,6 +13,9 @@ on:
       - 'docker-compose.channels.yml'
       - 'docker-compose.slack-workspaces.yml'
       - 'docker-compose.channels-build.yml'
+      - 'docker-compose.discord.yml'
+      - 'docker-compose.discord-build.yml'
+      - 'e2e/discord/**'
       - '.github/scripts/test-channel-compose.mjs'
       - '.github/scripts/test-channel-release.mjs'
       - '.github/workflows/tag-images.yml'
@@ -37,6 +40,9 @@ on:
       - 'docker-compose.channels.yml'
       - 'docker-compose.slack-workspaces.yml'
       - 'docker-compose.channels-build.yml'
+      - 'docker-compose.discord.yml'
+      - 'docker-compose.discord-build.yml'
+      - 'e2e/discord/**'
       - '.github/scripts/test-channel-compose.mjs'
       - '.github/scripts/test-channel-release.mjs'
       - '.github/workflows/tag-images.yml'
@@ -131,6 +137,10 @@ jobs:
             if(db.getSiblingDB("replica_test").canary.countDocuments()!==2)throw new Error("Restart lost data");'
       - name: Build standalone image
         run: docker build -f packages/channel-gateway/Dockerfile -t channel-gateway:ci .
+      - name: Verify Discord signed gateway Compose deployment
+        env:
+          DISCORD_TEST_GATEWAY_IMAGE: channel-gateway:ci
+        run: node --test e2e/discord/compose.mjs
       - name: Verify standalone image and fail-closed startup
         shell: bash
         run: |
