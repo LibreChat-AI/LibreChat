@@ -7,6 +7,7 @@ import { createConsentModel } from '~/models/discord/consent';
 import { createChannelIndexGate } from '../channelIndexes';
 import { finishDiscordConfirmation } from './confirmation';
 import { active, tenant } from './authority';
+import { readServerTime } from './clock';
 
 const destination = z.strictObject({
   applicationId: channelSnowflakeSchema,
@@ -35,11 +36,12 @@ interface Worker {
   eventId: string;
   leaseUntil: Date;
 }
-function lease(fence: Worker) {
-  channelSnowflakeSchema.parse(fence.eventId);
-  return { $gt: [z.date().parse(fence.leaseUntil), '$$NOW'] };
+function parseWorker(fence: Worker): { eventId: string; leaseUntil: Date } {
+  return {
+    eventId: channelSnowflakeSchema.parse(fence.eventId),
+    leaseUntil: z.date().parse(fence.leaseUntil),
+  };
 }
-const live = { $gt: ['$expiresAt', '$$NOW'] };
 const majority = { w: 'majority', j: true } as const;
 
 export function createDiscordConsentStorage(db: typeof import('mongoose')) {
@@ -53,33 +55,39 @@ export function createDiscordConsentStorage(db: typeof import('mongoose')) {
   return {
     async actor(value: DiscordConsentDestination): Promise<ConsentRecord | null> {
       const { registrationGeneration, ...key } = locate(value);
-      const row = await model
-        .findOne({
-          ...key,
-          $or: [
-            { state: 'active' },
-            { state: { $in: ['pending', 'accepted'] }, registrationGeneration },
-          ],
-          $expr: live,
-        })
-        .read('primary')
-        .lean();
-      return row && (!row.userId || (await active(db, row.userId, tenant()))) ? row : null;
+      const [row, now] = await Promise.all([
+        model
+          .findOne({
+            ...key,
+            $or: [
+              { state: 'active' },
+              { state: { $in: ['pending', 'accepted'] }, registrationGeneration },
+            ],
+          })
+          .read('primary')
+          .lean(),
+        readServerTime(db),
+      ]);
+      return row && row.expiresAt > now && (!row.userId || (await active(db, row.userId, tenant())))
+        ? row
+        : null;
     },
     async ticket(
       ticketHash: string,
       current: (row: ConsentRecord) => Promise<boolean>,
     ): Promise<ConsentRecord | null> {
-      const row = await model
-        .findOne({
-          ...scope(),
-          ticketHash: digest.parse(ticketHash),
-          state: { $in: ['pending', 'accepted', 'staged'] },
-          $expr: live,
-        })
-        .read('primary')
-        .lean();
-      return row && (await current(row)) ? row : null;
+      const [row, now] = await Promise.all([
+        model
+          .findOne({
+            ...scope(),
+            ticketHash: digest.parse(ticketHash),
+            state: { $in: ['pending', 'accepted', 'staged'] },
+          })
+          .read('primary')
+          .lean(),
+        readServerTime(db),
+      ]);
+      return row && row.expiresAt > now && (await current(row)) ? row : null;
     },
     async issue(
       value: DiscordConsentDestination,
@@ -88,6 +96,7 @@ export function createDiscordConsentStorage(db: typeof import('mongoose')) {
     ): Promise<ConsentRecord | null> {
       const current = locate(value);
       const { bindingRevision, registrationGeneration, ...key } = current;
+      const worker = parseWorker(fence);
       const ticketHash = digest.parse(input.ticketHash);
       const linkId = z.uuid().parse(input.linkId);
       const expiresAt = z.date().parse(input.expiresAt);
@@ -104,7 +113,7 @@ export function createDiscordConsentStorage(db: typeof import('mongoose')) {
               state: 'empty',
               ticketHash,
               revision: randomUUID(),
-              issuedBy: fence.eventId,
+              issuedBy: worker.eventId,
               expiresAt,
             },
           },
@@ -113,19 +122,22 @@ export function createDiscordConsentStorage(db: typeof import('mongoose')) {
       } catch (error) {
         if (!(error instanceof db.mongo.MongoServerError) || error.code !== 11000) throw error;
       }
-      const row = await model
-        .findOne({
-          ...key,
-          $or: [{ issuedBy: { $ne: fence.eventId } }, { $expr: { $and: [live, lease(fence)] } }],
-        })
-        .read('primary')
-        .lean();
-      if (!row || BigInt(row.issuedBy) > BigInt(fence.eventId)) return null;
-      const [applicationOwner, installationOwner] = await Promise.all([
+      const [row, readNow] = await Promise.all([
+        model.findOne(key).read('primary').lean(),
+        readServerTime(db),
+      ]);
+      if (!row || BigInt(row.issuedBy) > BigInt(worker.eventId)) return null;
+      if (
+        row.issuedBy === worker.eventId &&
+        !(row.expiresAt > readNow && worker.leaseUntil > readNow)
+      )
+        return null;
+      const [applicationOwner, installationOwner, publishNow] = await Promise.all([
         active(db, value.applicationOwner, tenant()),
         value.applicationOwner === value.installationOwner
           ? true
           : active(db, value.installationOwner, tenant()),
+        readServerTime(db),
       ]);
       if (!applicationOwner || !installationOwner) {
         if (row.state === 'empty')
@@ -135,23 +147,23 @@ export function createDiscordConsentStorage(db: typeof import('mongoose')) {
           );
         return null;
       }
-      if (row.issuedBy === fence.eventId && row.state !== 'empty')
+      if (row.issuedBy === worker.eventId && row.state !== 'empty')
         return row.bindingRevision === bindingRevision &&
           row.registrationGeneration === registrationGeneration &&
           row.state !== 'revoked'
           ? row
           : null;
+      if (!(worker.leaseUntil > publishNow && expiresAt > publishNow)) return null;
       return model
         .findOneAndUpdate(
           {
             ...key,
             revision: row.revision,
-            $expr: { $and: [lease(fence), { $gt: [expiresAt, '$$NOW'] }] },
             $or: [
               { state: { $in: ['empty', 'pending', 'revoked'] } },
               { bindingRevision: { $ne: bindingRevision } },
               { state: { $ne: 'active' }, registrationGeneration: { $ne: registrationGeneration } },
-              { $expr: { $lte: ['$expiresAt', '$$NOW'] } },
+              { expiresAt: { $lte: publishNow } },
             ],
           },
           {
@@ -160,7 +172,7 @@ export function createDiscordConsentStorage(db: typeof import('mongoose')) {
               bindingRevision,
               registrationGeneration,
               ticketHash,
-              issuedBy: fence.eventId,
+              issuedBy: worker.eventId,
               expiresAt,
               revision: randomUUID(),
             },
@@ -194,32 +206,38 @@ export function createDiscordConsentStorage(db: typeof import('mongoose')) {
       if (!db.isValidObjectId(input.userId)) return null;
       const confirmationHash = digest.parse(input.confirmationHash);
       const label = z.string().min(1).max(200).parse(input.label);
+      const stageNow = await readServerTime(db);
       const stage = await model
         .findOneAndUpdate(
           {
             ...key,
             state: { $in: ['pending', 'staged'] },
             $or: [{ state: 'pending' }, { userId: input.userId }],
-            $expr: live,
+            expiresAt: { $gt: stageNow },
           },
           { $set: { state: 'staged', userId: input.userId } },
           { returnDocument: 'after', writeConcern: majority },
         )
         .lean();
       if (!stage) {
-        const accepted = await model
-          .findOne({
-            ...scope(),
-            ticketHash: key.ticketHash,
-            acceptedFrom: key.revision,
-            userId: input.userId,
-            confirmationHash,
-            state: 'accepted',
-            $expr: live,
-          })
-          .read('primary')
-          .lean();
-        return accepted && (await active(db, input.userId, tenant())) && (await permitted(accepted))
+        const [accepted, retryNow] = await Promise.all([
+          model
+            .findOne({
+              ...scope(),
+              ticketHash: key.ticketHash,
+              acceptedFrom: key.revision,
+              userId: input.userId,
+              confirmationHash,
+              state: 'accepted',
+            })
+            .read('primary')
+            .lean(),
+          readServerTime(db),
+        ]);
+        return accepted &&
+          accepted.expiresAt > retryNow &&
+          (await active(db, input.userId, tenant())) &&
+          (await permitted(accepted))
           ? accepted
           : null;
       }
@@ -232,9 +250,10 @@ export function createDiscordConsentStorage(db: typeof import('mongoose')) {
         );
       try {
         if ((await active(db, input.userId, tenant())) && (await permitted(stage))) {
+          const acceptNow = await readServerTime(db);
           return await model
             .findOneAndUpdate(
-              { ...staged, $expr: live },
+              { ...staged, expiresAt: { $gt: acceptNow } },
               {
                 $set: {
                   state: 'accepted',
@@ -265,13 +284,23 @@ export function createDiscordConsentStorage(db: typeof import('mongoose')) {
       input: { referenceHash: string; revision: string; expiresAt: Date },
     ): Promise<ConsentRecord | null> {
       const current = locate(value);
+      const worker = parseWorker(fence);
       const referenceHash = digest.parse(input.referenceHash);
-      const row = await model
-        .findOne({ ...current, confirmationHash: referenceHash, $expr: live })
-        .read('primary')
-        .lean();
-      if (!row?.userId || !(await active(db, row.userId, tenant()))) return null;
-      if (row.state === 'active' && row.confirmedBy === fence.eventId) return row;
+      const [row, readNow] = await Promise.all([
+        model
+          .findOne({ ...current, confirmationHash: referenceHash })
+          .read('primary')
+          .lean(),
+        readServerTime(db),
+      ]);
+      if (
+        !row ||
+        !(row.expiresAt > readNow) ||
+        !row.userId ||
+        !(await active(db, row.userId, tenant()))
+      )
+        return null;
+      if (row.state === 'active' && row.confirmedBy === worker.eventId) return row;
       if (row.state !== 'accepted' || row.revision !== z.uuid().parse(input.revision)) return null;
       const applications = createApplicationModel(db);
       const partition = { ...scope(), _id: current.applicationId };
@@ -280,8 +309,8 @@ export function createDiscordConsentStorage(db: typeof import('mongoose')) {
         linkId: row.linkId,
         generation: current.registrationGeneration,
         revision: row.revision,
-        eventId: fence.eventId,
-        leaseUntil: fence.leaseUntil,
+        eventId: worker.eventId,
+        leaseUntil: worker.leaseUntil,
         expiresAt: z.date().parse(input.expiresAt),
       };
       const filter = {
@@ -291,7 +320,6 @@ export function createDiscordConsentStorage(db: typeof import('mongoose')) {
         'registration.status.state': 'registered',
         $expr: {
           $and: [
-            lease(fence),
             { $eq: ['$registration.revision', '$revision'] },
             {
               $eq: [
@@ -303,6 +331,8 @@ export function createDiscordConsentStorage(db: typeof import('mongoose')) {
         },
       };
       for (;;) {
+        const loopNow = await readServerTime(db);
+        if (!(worker.leaseUntil > loopNow)) return null;
         const admitted = await applications.updateOne(
           { ...filter, confirmation: { $exists: false } },
           { $set: { confirmation: receipt } },
@@ -321,17 +351,20 @@ export function createDiscordConsentStorage(db: typeof import('mongoose')) {
         if (previous.confirmation)
           await finishDiscordConfirmation(db, partition, previous.confirmation);
       }
-      return model
-        .findOne({
-          ...current,
-          linkId: row.linkId,
-          userId: row.userId,
-          state: 'active',
-          confirmedBy: fence.eventId,
-          $expr: live,
-        })
-        .read('primary')
-        .lean();
+      const [confirmed, finalNow] = await Promise.all([
+        model
+          .findOne({
+            ...current,
+            linkId: row.linkId,
+            userId: row.userId,
+            state: 'active',
+            confirmedBy: worker.eventId,
+          })
+          .read('primary')
+          .lean(),
+        readServerTime(db),
+      ]);
+      return confirmed && confirmed.expiresAt > finalNow ? confirmed : null;
     },
     async revoke(userId: string, linkId: string, revision: string): Promise<boolean> {
       const result = await model.updateOne(
