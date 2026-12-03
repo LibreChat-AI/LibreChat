@@ -6,6 +6,7 @@ const {
   isEnabled,
   createResetPasswordController,
   createAuthIdentityContext,
+  confirmOpenIdEmailBinding,
   createOpenIDRefreshOwnershipError,
   createOpenIDResponseDelivery,
   isOpenIDRefreshOwnershipError,
@@ -367,6 +368,13 @@ const refreshController = async (req, res) => {
               resolvedUserId: user._id.toString(),
             },
           );
+          clearSessionHintCookie(res);
+          return res.status(401).redirect('/login');
+        }
+
+        if (
+          !(await confirmOpenIdEmailBinding(refreshResult, claims.sub, openidIssuer, updateUser))
+        ) {
           clearSessionHintCookie(res);
           return res.status(401).redirect('/login');
         }
