@@ -229,15 +229,12 @@ export function createMCPOAuthCallbackHandler(
         hasError: !!oauthError,
       });
 
-      const input = oauthError
+      const { providerError, authorizationCode } = oauthError
         ? { providerError: String(oauthError), authorizationCode: null }
-        : typeof code === 'string' && code
-          ? { providerError: null, authorizationCode: code }
-          : null;
-      if (!input) {
+        : { providerError: null, authorizationCode: typeof code === 'string' ? code : '' };
+      if (providerError === null && !authorizationCode) {
         return res.redirect(`${basePath}/oauth/error?error=missing_code`);
       }
-      const { providerError, authorizationCode } = input;
       if (providerError !== null) {
         logger.error('[MCP OAuth] OAuth error received');
       }
