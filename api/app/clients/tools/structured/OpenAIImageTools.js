@@ -137,7 +137,7 @@ function createOpenAIImageTools(fields = {}) {
         ...getImageGenClientOptions(req?.config, getOutboundDispatcher),
       });
       const output_format = resolveImageOutputFormat(background, imageOutputType);
-      if (output_format !== imageOutputType) {
+      if (background === 'transparent' && output_format !== imageOutputType.toLowerCase()) {
         logger.warn(
           '[ImageGenOAI] Transparent background requires PNG or WebP format, defaulting to PNG',
         );

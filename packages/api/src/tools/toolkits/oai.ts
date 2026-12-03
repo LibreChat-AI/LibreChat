@@ -1,3 +1,4 @@
+import { EImageOutputType } from 'librechat-data-provider';
 import type { AppConfig } from '@librechat/data-schemas';
 import type { Dispatcher } from 'undici';
 import type FormData from 'form-data';
@@ -94,24 +95,34 @@ const imageQualitySchema: ExtendedJsonSchema = {
     : 'The quality of the image. One of auto (default), high, medium, or low.',
 };
 
-export const resolveImageOutputFormat = (background: string, outputFormat: string): string => {
-  if (background === 'transparent' && outputFormat !== 'png' && outputFormat !== 'webp') {
-    return 'png';
+export const resolveImageOutputFormat = (
+  background: string | null | undefined,
+  outputFormat: string | null | undefined,
+): string => {
+  const normalized = outputFormat?.trim().toLowerCase() || EImageOutputType.PNG;
+  if (
+    background?.trim().toLowerCase() === 'transparent' &&
+    normalized !== EImageOutputType.PNG &&
+    normalized !== EImageOutputType.WEBP
+  ) {
+    return EImageOutputType.PNG;
   }
-  return outputFormat;
+  return normalized;
 };
 
 export const appendImageEditOptions = (
   formData: FormData,
   options: {
-    background?: string;
-    configuredOutputFormat: string;
-    quality?: string;
-    size?: string;
+    background?: string | null;
+    configuredOutputFormat?: string | null;
+    quality?: string | null;
+    size?: string | null;
   },
 ): string => {
-  const { background = 'auto', configuredOutputFormat, quality = 'auto', size = 'auto' } = options;
-  const outputFormat = resolveImageOutputFormat(background, configuredOutputFormat);
+  const background = options.background?.trim().toLowerCase() || 'auto';
+  const quality = options.quality?.trim() || 'auto';
+  const size = options.size?.trim() || 'auto';
+  const outputFormat = resolveImageOutputFormat(background, options.configuredOutputFormat);
 
   if (background !== 'auto') {
     formData.append('background', background);

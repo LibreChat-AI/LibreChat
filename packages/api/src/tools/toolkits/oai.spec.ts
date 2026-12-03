@@ -206,16 +206,24 @@ describe('OpenAI image toolkit background schema', () => {
 });
 
 describe('resolveImageOutputFormat', () => {
-  it.each(['png', 'webp'])('preserves %s for transparent backgrounds', (outputFormat) => {
-    expect(resolveImageOutputFormat('transparent', outputFormat)).toBe(outputFormat);
+  it.each([
+    ['png', 'png'],
+    ['webp', 'webp'],
+    ['PNG', 'png'],
+    ['WEBP', 'webp'],
+  ])('preserves %s as %s for transparent backgrounds', (outputFormat, expected) => {
+    expect(resolveImageOutputFormat('transparent', outputFormat)).toBe(expected);
   });
 
-  it('defaults transparent backgrounds to PNG for incompatible output formats', () => {
-    expect(resolveImageOutputFormat('transparent', 'jpeg')).toBe('png');
-  });
+  it.each(['jpeg', 'JPEG', '', undefined, null])(
+    'defaults transparent backgrounds to PNG for incompatible or missing output format %j',
+    (outputFormat) => {
+      expect(resolveImageOutputFormat('transparent', outputFormat)).toBe('png');
+    },
+  );
 
-  it.each(['auto', 'opaque'])(
-    'preserves the configured output format for %s backgrounds',
+  it.each(['auto', 'opaque', undefined, null])(
+    'preserves the configured output format for %j backgrounds',
     (background) => {
       expect(resolveImageOutputFormat(background, 'jpeg')).toBe('jpeg');
     },
@@ -239,16 +247,40 @@ describe('appendImageEditOptions', () => {
     expect(body).toMatch(/name="size"[\s\S]*?auto/);
   });
 
-  it('omits the default background and preserves the configured output format', () => {
+  it('sends an opaque background and custom quality and size with configured format', () => {
     const formData = new FormData();
 
     const outputFormat = appendImageEditOptions(formData, {
-      configuredOutputFormat: 'webp',
+      background: 'opaque',
+      configuredOutputFormat: 'jpeg',
+      quality: 'high',
+      size: '1536x1024',
     });
 
     const body = formData.getBuffer().toString('utf8');
-    expect(outputFormat).toBe('webp');
-    expect(body).not.toContain('name="background"');
-    expect(body).toMatch(/name="output_format"[\s\S]*?webp/);
+    expect(outputFormat).toBe('jpeg');
+    expect(body).toMatch(/name="background"[\s\S]*?opaque/);
+    expect(body).toMatch(/name="output_format"[\s\S]*?jpeg/);
+    expect(body).toMatch(/name="quality"[\s\S]*?high/);
+    expect(body).toMatch(/name="size"[\s\S]*?1536x1024/);
   });
+
+  it.each([undefined, null, '', '   ', 'auto', 'AUTO'])(
+    'omits background for %j and preserves the configured output format',
+    (background) => {
+      const formData = new FormData();
+
+      const outputFormat = appendImageEditOptions(formData, {
+        background,
+        configuredOutputFormat: 'webp',
+      });
+
+      const body = formData.getBuffer().toString('utf8');
+      expect(outputFormat).toBe('webp');
+      expect(body).not.toContain('name="background"');
+      expect(body).toMatch(/name="output_format"[\s\S]*?webp/);
+      expect(body).toMatch(/name="quality"[\s\S]*?auto/);
+      expect(body).toMatch(/name="size"[\s\S]*?auto/);
+    },
+  );
 });

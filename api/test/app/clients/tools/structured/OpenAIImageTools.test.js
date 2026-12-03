@@ -3,7 +3,6 @@ const OpenAI = require('openai');
 const FormData = require('form-data');
 const { Readable } = require('stream');
 const createOpenAIImageTools = require('~/app/clients/tools/structured/OpenAIImageTools');
-const { appendImageEditOptions } = require('@librechat/api');
 const { getStrategyFunctions } = require('~/server/services/Files/strategies');
 
 jest.mock('axios');
@@ -39,34 +38,8 @@ jest.mock('@librechat/api', () => ({
   getOutboundDispatcher: jest.requireActual('@librechat/api').getOutboundDispatcher,
   configuredRequestBudget: jest.requireActual('@librechat/api').configuredRequestBudget,
   getImageGenClientOptions: jest.requireActual('@librechat/api').getImageGenClientOptions,
-  resolveImageOutputFormat: jest.fn((background, outputFormat) => {
-    if (background === 'transparent' && outputFormat !== 'png' && outputFormat !== 'webp') {
-      return 'png';
-    }
-    return outputFormat;
-  }),
-  appendImageEditOptions: jest.fn(
-    (
-      formData,
-      { background = 'auto', configuredOutputFormat, quality = 'auto', size = 'auto' },
-    ) => {
-      const outputFormat =
-        background === 'transparent' &&
-        configuredOutputFormat !== 'png' &&
-        configuredOutputFormat !== 'webp'
-          ? 'png'
-          : configuredOutputFormat;
-
-      if (background !== 'auto') {
-        formData.append('background', background);
-      }
-      formData.append('output_format', outputFormat);
-      formData.append('quality', quality);
-      formData.append('size', size);
-
-      return outputFormat;
-    },
-  ),
+  resolveImageOutputFormat: jest.requireActual('@librechat/api').resolveImageOutputFormat,
+  appendImageEditOptions: jest.requireActual('@librechat/api').appendImageEditOptions,
 }));
 
 jest.mock('~/server/services/Files/strategies', () => ({
@@ -642,6 +615,7 @@ describe('OpenAIImageTools - client timeout', () => {
 });
 
 describe('OpenAIImageTools - image editing output options', () => {
+  const { logger } = require('@librechat/data-schemas');
   let originalEnv;
 
   beforeEach(() => {
@@ -649,6 +623,9 @@ describe('OpenAIImageTools - image editing output options', () => {
     originalEnv = { ...process.env };
 
     process.env.IMAGE_GEN_OAI_API_KEY = 'test-api-key';
+    delete process.env.IMAGE_GEN_OAI_BASEURL;
+    delete process.env.IMAGE_GEN_OAI_AZURE_API_VERSION;
+
     axios.post.mockResolvedValue({
       data: {
         data: [
@@ -658,16 +635,28 @@ describe('OpenAIImageTools - image editing output options', () => {
         ],
       },
     });
+    OpenAI.mockImplementation(() => ({
+      images: {
+        generate: jest.fn().mockResolvedValue({
+          data: [
+            {
+              b64_json: 'base64-encoded-image-data',
+            },
+          ],
+        }),
+      },
+    }));
     getStrategyFunctions.mockReturnValue({
       getDownloadStream: jest.fn().mockResolvedValue(Readable.from(Buffer.from('image'))),
     });
   });
 
   afterEach(() => {
+    jest.restoreAllMocks();
     process.env = originalEnv;
   });
 
-  const buildEditTool = (imageOutputType) =>
+  const buildTools = (imageOutputType) =>
     createOpenAIImageTools({
       isAgent: true,
       req: { user: { id: 'test-user' } },
@@ -681,10 +670,11 @@ describe('OpenAIImageTools - image editing output options', () => {
           source: 'local',
         },
       ],
-    })[1];
+    });
 
   it('sends transparent background options and returns the resolved output MIME type', async () => {
-    const imageEditTool = buildEditTool('jpeg');
+    const append = jest.spyOn(FormData.prototype, 'append');
+    const [, imageEditTool] = buildTools('jpeg');
 
     const result = await imageEditTool.func({
       prompt: 'remove the background',
@@ -692,41 +682,90 @@ describe('OpenAIImageTools - image editing output options', () => {
       background: 'transparent',
     });
 
-    expect(appendImageEditOptions).toHaveBeenCalledWith(expect.anything(), {
-      background: 'transparent',
-      configuredOutputFormat: 'jpeg',
-      quality: 'auto',
-      size: 'auto',
-    });
-    const [, formData] = axios.post.mock.calls[0];
-    const formBody = formData._streams.filter((part) => typeof part === 'string').join('');
-    expect(formBody).toContain('name="background"');
-    expect(formBody).toMatch(/name="background"[\s\S]*?transparent/);
-    expect(formBody).toContain('name="output_format"');
-    expect(formBody).toMatch(/name="output_format"[\s\S]*?png/);
+    expect(append).toHaveBeenCalledWith('background', 'transparent');
+    expect(append).toHaveBeenCalledWith('output_format', 'png');
+    expect(append).toHaveBeenCalledWith('quality', 'auto');
+    expect(append).toHaveBeenCalledWith('size', 'auto');
     expect(result[1].content[0].image_url.url).toBe(
       'data:image/png;base64,base64-encoded-image-data',
     );
   });
 
-  it('sends the configured output format when background is omitted', async () => {
-    const imageEditTool = buildEditTool('webp');
+  it('preserves webp output format for transparent background edits', async () => {
+    const append = jest.spyOn(FormData.prototype, 'append');
+    const [, imageEditTool] = buildTools('webp');
 
-    await imageEditTool.func({
+    const result = await imageEditTool.func({
+      prompt: 'remove the background',
+      image_ids: ['image-1'],
+      background: 'transparent',
+    });
+
+    expect(append).toHaveBeenCalledWith('background', 'transparent');
+    expect(append).toHaveBeenCalledWith('output_format', 'webp');
+    expect(result[1].content[0].image_url.url).toBe(
+      'data:image/webp;base64,base64-encoded-image-data',
+    );
+  });
+
+  it('forwards opaque background and configured jpeg format on edits', async () => {
+    const append = jest.spyOn(FormData.prototype, 'append');
+    const [, imageEditTool] = buildTools('jpeg');
+
+    const result = await imageEditTool.func({
+      prompt: 'make the background solid white',
+      image_ids: ['image-1'],
+      background: 'opaque',
+    });
+
+    expect(append).toHaveBeenCalledWith('background', 'opaque');
+    expect(append).toHaveBeenCalledWith('output_format', 'jpeg');
+    expect(result[1].content[0].image_url.url).toBe(
+      'data:image/jpeg;base64,base64-encoded-image-data',
+    );
+  });
+
+  it('sends the configured output format and omits background when background is omitted', async () => {
+    const append = jest.spyOn(FormData.prototype, 'append');
+    const [, imageEditTool] = buildTools('webp');
+
+    const result = await imageEditTool.func({
       prompt: 'adjust the lighting',
       image_ids: ['image-1'],
     });
 
-    expect(appendImageEditOptions).toHaveBeenCalledWith(expect.anything(), {
-      background: 'auto',
-      configuredOutputFormat: 'webp',
-      quality: 'auto',
-      size: 'auto',
+    expect(append).not.toHaveBeenCalledWith('background', expect.anything());
+    expect(append).toHaveBeenCalledWith('output_format', 'webp');
+    expect(result[1].content[0].image_url.url).toBe(
+      'data:image/webp;base64,base64-encoded-image-data',
+    );
+  });
+
+  it('falls back to PNG and logs a warning for transparent image generation with jpeg configured', async () => {
+    const generate = jest.fn().mockResolvedValue({
+      data: [{ b64_json: 'base64-encoded-image-data' }],
     });
-    const [, formData] = axios.post.mock.calls[0];
-    const formBody = formData._streams.filter((part) => typeof part === 'string').join('');
-    expect(formBody).not.toContain('name="background"');
-    expect(formBody).toContain('name="output_format"');
-    expect(formBody).toMatch(/name="output_format"[\s\S]*?webp/);
+    OpenAI.mockImplementation(() => ({ images: { generate } }));
+    const [imageGenTool] = buildTools('jpeg');
+
+    const result = await imageGenTool.func({
+      prompt: 'a transparent sticker',
+      background: 'transparent',
+    });
+
+    expect(logger.warn).toHaveBeenCalledWith(
+      '[ImageGenOAI] Transparent background requires PNG or WebP format, defaulting to PNG',
+    );
+    expect(generate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        background: 'transparent',
+        output_format: 'png',
+        output_compression: undefined,
+      }),
+      expect.any(Object),
+    );
+    expect(result[1].content[0].image_url.url).toBe(
+      'data:image/png;base64,base64-encoded-image-data',
+    );
   });
 });
