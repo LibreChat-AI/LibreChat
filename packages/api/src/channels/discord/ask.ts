@@ -1,9 +1,14 @@
 import { createHmac } from 'node:crypto';
 import type { RunTrigger } from '~/agents/authority/trigger';
+import { readRunTrigger } from '~/agents/authority/trigger';
 
 export interface DiscordTriggerRequest {
   _isAgentTrigger?: boolean;
-  body?: { agentTrigger?: { event?: { type?: string; source?: { type?: string } } } };
+  body?: {
+    agentTrigger?: { event?: { type?: string; source?: { type?: string } } };
+    agentCompletion?: { trigger?: unknown };
+    agentEventDelivery?: { trigger?: unknown };
+  };
 }
 export function isDiscordAsk(req: DiscordTriggerRequest): boolean {
   const event = req.body?.agentTrigger?.event;
@@ -13,24 +18,37 @@ export function isDiscordAsk(req: DiscordTriggerRequest): boolean {
     event.source?.type === 'discord'
   );
 }
+function isDiscordAskTrigger(trigger?: RunTrigger): boolean {
+  return (
+    trigger?.delivery?.event.type === 'discord.ask' ||
+    trigger?.origin?.delivery?.event.type === 'discord.ask'
+  );
+}
+function hasInheritedDiscordAsk(body: DiscordTriggerRequest['body']): boolean {
+  for (const holder of [body?.agentCompletion, body?.agentEventDelivery]) {
+    try {
+      if (isDiscordAskTrigger(readRunTrigger(holder))) return true;
+    } catch {
+      // Malformed trigger markers are refused by downstream authority parsing.
+    }
+  }
+  return false;
+}
 export function discordAskTitle(prompt: string): string {
   const words = prompt.trim().split(/\s+/u).slice(0, 8).join(' ');
   return 'Discord: ' + Array.from(words).slice(0, 64).join('');
 }
 /** Apply the standard user memory opt-out only to this authenticated trigger request. */
 export function applyDiscordAskMemoryPolicy(
-  req: {
-    _isAgentTrigger?: boolean;
-    body?: { agentTrigger?: { event?: { type?: string; source?: { type?: string } } } };
+  req: DiscordTriggerRequest & {
     user?: { personalization?: { memories?: boolean } };
   },
   restored?: RunTrigger,
 ): void {
   const admitted = isDiscordAsk(req);
-  const resumed =
-    restored?.delivery?.event.type === 'discord.ask' ||
-    restored?.origin?.delivery?.event.type === 'discord.ask';
-  if ((!admitted && !resumed) || !req.user) return;
+  const completed = req._isAgentTrigger === true && hasInheritedDiscordAsk(req.body);
+  const resumed = isDiscordAskTrigger(restored);
+  if ((!admitted && !completed && !resumed) || !req.user) return;
   req.user = { ...req.user, personalization: { ...req.user.personalization, memories: false } };
 }
 

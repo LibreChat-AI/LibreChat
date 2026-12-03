@@ -121,4 +121,49 @@ describe('Discord request-local memory policy', () => {
       expect(user.personalization.memories).toBe(true);
     },
   );
+  it.each(['agentCompletion', 'agentEventDelivery'] as const)(
+    'preserves the memory opt-out for verified %s turns carrying an inherited Discord trigger',
+    (field) => {
+      const inherited = {
+        origin: {
+          agentId: 'agent',
+          delivery: { event: { id: 'opaque', type: 'discord.ask', occurredAt: 1 } },
+        },
+      };
+      const untrusted = {
+        _isAgentTrigger: false,
+        user: { personalization: { memories: true } },
+        body: { [field]: { trigger: inherited } },
+      };
+      applyDiscordAskMemoryPolicy(untrusted);
+      expect(untrusted.user.personalization.memories).toBe(true);
+
+      const user = { personalization: { memories: true } };
+      const trusted = {
+        _isAgentTrigger: true,
+        user,
+        body: { [field]: { trigger: inherited } },
+      };
+      applyDiscordAskMemoryPolicy(trusted);
+      expect(trusted.user.personalization.memories).toBe(false);
+      expect(user.personalization.memories).toBe(true);
+
+      const unrelated = {
+        _isAgentTrigger: true,
+        user: { personalization: { memories: true } },
+        body: {
+          [field]: {
+            trigger: {
+              origin: {
+                agentId: 'agent',
+                delivery: { event: { id: 'opaque', type: 'schedule.tick', occurredAt: 1 } },
+              },
+            },
+          },
+        },
+      };
+      applyDiscordAskMemoryPolicy(unrelated);
+      expect(unrelated.user.personalization.memories).toBe(true);
+    },
+  );
 });

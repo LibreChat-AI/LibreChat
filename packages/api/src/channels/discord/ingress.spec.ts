@@ -1,6 +1,7 @@
 import express from 'express';
 import request from 'supertest';
 import mongoose from 'mongoose';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { MongoMemoryReplSet, MongoMemoryServer } from 'mongodb-memory-server';
 import { createHash, generateKeyPairSync, randomUUID, sign } from 'node:crypto';
 import {
@@ -56,6 +57,12 @@ describe.each(['standalone', 'replica set'])('signed Discord ingress on %s', (to
   let enabled = true;
   let delayReads = false;
   let delayMs = 200;
+  const askPhase = new AsyncLocalStorage<'askOwner'>();
+  let simulatedRttMs = 0;
+  let clockBase = 0;
+  let virtualElapsedMs = 0;
+  let waveCount = 0;
+  let openWave: Promise<void> | null = null;
   const askOwner = jest.fn();
   const revision = randomUUID();
   const registrationGeneration = randomUUID();
@@ -94,6 +101,24 @@ describe.each(['standalone', 'replica set'])('signed Discord ingress on %s', (to
     await db.connect(mongo.getUri(), { autoIndex: false });
     db.plugin((schema) => {
       schema.pre(/^(find|count|distinct|update|save)/, async () => {
+        if (simulatedRttMs > 0) {
+          if (askPhase.getStore() === 'askOwner') {
+            await new Promise((resolve) => setTimeout(resolve, simulatedRttMs));
+            return;
+          }
+          if (!openWave) {
+            waveCount++;
+            openWave = new Promise<void>((resolve) => {
+              setTimeout(() => {
+                openWave = null;
+                virtualElapsedMs += simulatedRttMs;
+                resolve();
+              }, 15);
+            });
+          }
+          await openWave;
+          return;
+        }
         if (delayReads) await new Promise((resolve) => setTimeout(resolve, delayMs));
       });
     });
@@ -144,6 +169,7 @@ describe.each(['standalone', 'replica set'])('signed Discord ingress on %s', (to
     });
     const runtime = createDiscordIngressRuntime({
       askOwner,
+      now: () => (simulatedRttMs > 0 ? clockBase + virtualElapsedMs : Date.now()),
       readSettings: async () => discordChannelConfigSchema.parse({ enabled }),
       serviceToken: () => discord,
       slackToken: () => slack,
@@ -546,17 +572,28 @@ describe.each(['standalone', 'replica set'])('signed Discord ingress on %s', (to
         expiresAt: new Date(Date.now() + 60000),
       });
     });
-    askOwner.mockImplementation(
-      createDiscordAskOwner({
-        security: createDiscordApplicationLookup(db),
-        admission: createDiscordAdmissionLookup(db),
-        bindings,
-        consent,
-        canUse: createDiscordAgentAccess({
-          access: methods,
-          findUser: (filter) => createModels(db).User.findOne(filter).lean(),
-        }),
+    const resolveAskOwner = createDiscordAskOwner({
+      security: createDiscordApplicationLookup(db),
+      admission: createDiscordAdmissionLookup(db),
+      bindings,
+      consent,
+      canUse: createDiscordAgentAccess({
+        access: methods,
+        findUser: (filter) => createModels(db).User.findOne(filter).lean(),
       }),
+    });
+    let preAskWaves = 0;
+    let pendingAsk: Promise<unknown> | undefined;
+    askOwner.mockImplementation(
+      (
+        interaction: Parameters<typeof resolveAskOwner>[0],
+        admitted?: Parameters<typeof resolveAskOwner>[1],
+      ) => {
+        if (simulatedRttMs > 0) preAskWaves = waveCount;
+        const run = askPhase.run('askOwner', () => resolveAskOwner(interaction, admitted));
+        pendingAsk = run;
+        return run;
+      },
     );
     const send = () =>
       submit(
@@ -576,12 +613,27 @@ describe.each(['standalone', 'replica set'])('signed Discord ingress on %s', (to
       );
     try {
       await send().expect(200, { type: 5, data: { flags: 0 } });
-      delayMs = 250;
-      delayReads = true;
-      const start = Date.now();
+      const rttMs = 250;
+      const budgetMs = discordChannelConfigSchema.parse({}).ingress.interactionTimeoutMs;
+      const publicCheckBudgetMs = Math.floor(budgetMs * 0.6);
+      clockBase = Date.now();
+      virtualElapsedMs = 0;
+      waveCount = 0;
+      preAskWaves = 0;
+      openWave = null;
+      simulatedRttMs = rttMs;
       await send().expect(200, { type: 5, data: { flags: 64 } });
-      expect(Date.now() - start).toBeLessThan(2200);
+      const totalWaves = waveCount;
+      const postAskWaves = totalWaves - preAskWaves;
+      const simulatedAckMs =
+        Math.max(preAskWaves * rttMs, publicCheckBudgetMs) + postAskWaves * rttMs;
+      expect(preAskWaves).toBeGreaterThan(0);
+      expect(totalWaves).toBeLessThanOrEqual(8);
+      expect(simulatedAckMs).toBeLessThan(budgetMs);
     } finally {
+      simulatedRttMs = 0;
+      openWave = null;
+      await pendingAsk?.catch(() => undefined);
       askOwner.mockReset();
       delayReads = false;
       delayMs = 200;

@@ -26,9 +26,12 @@ export function createDiscordIngressRuntime(deps: {
     event: AdmittedInteraction,
     admitted: DiscordConsentAuthority | null,
   ) => Promise<AdmittedInteraction['askOwner'] | null>;
+  now?: () => number;
 }): ReturnType<typeof createDiscordControl> {
+  const clock = deps.now ?? Date.now;
   let inbox: ReturnType<typeof createDiscordInboxStorage> | undefined;
   return createDiscordControl({
+    now: deps.now,
     serviceToken: deps.serviceToken,
     slackToken: deps.slackToken,
     security: deps.security,
@@ -40,7 +43,7 @@ export function createDiscordIngressRuntime(deps: {
     },
     submit: (event, security, bodyHash, publicCheckDeadline) =>
       tenantStorage.run({ tenantId: security.tenantId }, async () => {
-        const now = new Date();
+        const now = new Date(clock());
         const expiresAt = new Date(
           Math.min(Number(BigInt(event.eventId) >> BigInt(22)) + 1420070400000, now.getTime()) +
             900000,
@@ -67,7 +70,7 @@ export function createDiscordIngressRuntime(deps: {
         let askOwner: AdmittedInteraction['askOwner'] | null;
         if (
           event.ask?.public &&
-          Date.now() < publicCheckDeadline &&
+          clock() < publicCheckDeadline &&
           admission.askAgentId &&
           admission.bindingRevision &&
           admission.registrationGeneration
@@ -90,10 +93,7 @@ export function createDiscordIngressRuntime(deps: {
                 },
               }),
               new Promise<null>((resolve) => {
-                timer = setTimeout(
-                  () => resolve(null),
-                  Math.max(0, publicCheckDeadline - Date.now()),
-                );
+                timer = setTimeout(() => resolve(null), Math.max(0, publicCheckDeadline - clock()));
               }),
             ]);
           } catch {
