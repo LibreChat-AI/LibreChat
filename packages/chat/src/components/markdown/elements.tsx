@@ -4,8 +4,8 @@ import { apiBaseUrl } from 'librechat-data-provider';
 import type { TFile } from 'librechat-data-provider';
 import type { Element, ElementContent } from 'hast';
 import { resolveInlineMedia, resolveSandboxLink, toAbsoluteFilePath } from '../../core/media';
-import { useCodeBlockContext } from '../../react/parts/codeIndex';
 import { ConversationFilesContext, useMediaContext } from '../../react/parts/media';
+import { useCodeBlockContext } from '../../react/parts/codeIndex';
 import { strongDirection } from '../../core/direction';
 import { useMessagePartsHost } from '../../react/host';
 import { triggerDownload } from '../../core/download';
@@ -136,7 +136,7 @@ export const a: React.ElementType = memo(function MarkdownAnchor({ href, childre
     filepath,
   } = useMemo(() => {
     const pattern = new RegExp(`(?:files|outputs)/${user?.id}/([^\\s]+)`);
-    const match = href.match(pattern);
+    const match = (href ?? '').match(pattern);
     if (match && match[0]) {
       const path = match[0];
       const parts = path.split('/');
@@ -150,7 +150,7 @@ export const a: React.ElementType = memo(function MarkdownAnchor({ href, childre
   const downloadFile = useFileDownload(file_id);
   const props: { target?: string; onClick?: React.MouseEventHandler } = { target: '_blank' };
 
-  /** `/mnt/data/…` exists only inside the sandbox, so the browser would request
+  /** `/mnt/data/...` exists only inside the sandbox, so the browser would request
    *  it from this app and land on the SPA's 404. Link the attachment the run
    *  produced, or leave plain text when there is none. */
   if (sandbox.isSandboxPath) {
@@ -166,10 +166,12 @@ export const a: React.ElementType = memo(function MarkdownAnchor({ href, childre
       user: file.user,
       source: file.source,
     };
-    return renderFileLink ? (
-      <>{renderFileLink({ ...link, children })}</>
-    ) : (
-      <a href={link.href} {...props}>
+    const customLink = renderFileLink?.({ ...link, children });
+    if (customLink != null) {
+      return <>{customLink}</>;
+    }
+    return (
+      <a href={toAbsoluteFilePath(link.href, apiBaseUrl())} rel="noopener noreferrer" {...props}>
         {children}
       </a>
     );

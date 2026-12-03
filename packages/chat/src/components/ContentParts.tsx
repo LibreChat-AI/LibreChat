@@ -48,10 +48,10 @@ import {
   toolGroupOccurrences,
   groupSequentialToolCalls,
 } from '../core/parts/groups';
+import { attachmentRenderKey, buildAttachmentsByName, buildFilesByName } from '../core/media';
 import { PreviewedToolCallPart, isPreviewedToolCallPart } from './parts/hydration';
 import { mapAttachments, partitionWorkspaceChanges } from '../core/attachments';
 import MemoryArtifacts, { hasMemoryArtifacts } from './parts/MemoryArtifacts';
-import { attachmentRenderKey, buildAttachmentsByName, buildFilesByName } from '../core/media';
 import { hasParallelLanes, parallelLaneGroups } from '../core/lanes';
 import { getPartKeyIndex, isEmptyTextPart } from '../core/content';
 import { advanceRenderIdentity } from '../core/parts/identity';

@@ -7,7 +7,7 @@ import type { MarkdownSplitter } from '../../core/parts/splitMarkdown';
 import { createMarkdownSplitter } from '../../core/parts/splitMarkdown';
 import { ArtifactProvider } from '../../react/parts/artifactIndex';
 import { CodeBlockProvider } from '../../react/parts/codeIndex';
-import { sandboxUrlTransform } from '../../core/media';
+import { sandboxUrlTransform } from './url';
 import { createFadePlugin } from '../fade';
 
 type SharedProps = {

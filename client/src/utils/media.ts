@@ -3,7 +3,7 @@ export {
   resolveInlineMedia,
   attachmentIdentity,
   resolveSandboxLink,
-  sandboxUrlTransform,
+  stripSandboxScheme,
   toAbsoluteFilePath,
   attachmentRenderKey,
   buildAttachmentsByName,

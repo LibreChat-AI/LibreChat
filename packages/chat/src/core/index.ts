@@ -38,7 +38,7 @@ export {
   buildFilesByName,
   resolveInlineMedia,
   resolveSandboxLink,
-  sandboxUrlTransform,
+  stripSandboxScheme,
   toAbsoluteFilePath,
   attachmentRenderKey,
   buildAttachmentsByName,

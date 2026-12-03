@@ -1,4 +1,3 @@
-import { defaultUrlTransform } from 'react-markdown';
 import { imageExtRegex } from 'librechat-data-provider';
 import type { TAttachment, TMessage } from 'librechat-data-provider';
 import { attachmentIdentity, attachmentFileKey } from './attachments';
@@ -136,19 +135,15 @@ export function buildConversationFilesByName(
       continue;
     }
     const own = buildFilesByName(attachments);
-    const named = new Set<string>();
-    for (const attachment of attachments) {
-      const key = attachment?.filepath ? mediaNameKey(attachment.filename ?? '') : '';
-      if (!key || decided.has(key)) {
+    for (const [key, resolved] of own) {
+      if (decided.has(key)) {
         continue;
       }
-      named.add(key);
-      const resolved = own.get(key);
+      decided.add(key);
       if (resolved) {
         byName.set(key, resolved);
       }
     }
-    named.forEach((key) => decided.add(key));
   }
   return byName.size === 0 ? EMPTY_ATTACHMENTS_BY_NAME : byName;
 }
@@ -255,24 +250,23 @@ export function resolveInlineMedia(
 }
 
 const SANDBOX_PATH_PREFIX = '/mnt/data/';
-const SANDBOX_SCHEME = 'sandbox:';
+const SANDBOX_SCHEME_PATTERN = /^sandbox:(?:\/\/)?(?=\/mnt\/data\/)/i;
 
 /**
- * react-markdown's `urlTransform` for chat messages. The default allows only
- * http/https/irc/mailto/xmpp and blanks anything else, so a
- * `sandbox:/mnt/data/…` destination would reach the renderer as `""`. Reducing
- * it to the bare path lets the anchor and image components resolve it like a
- * `/mnt/data/…` reference; every other URL gets the default screening.
+ * Strips the `sandbox:` scheme (and optional empty `//` authority) when it
+ * wraps a `/mnt/data/...` path, returning the bare path, or `undefined` for
+ * any other URL. Kept pure here so the core entry stays free of `react-markdown`.
  */
-export function sandboxUrlTransform(url: string): string {
-  return url.startsWith(`${SANDBOX_SCHEME}${SANDBOX_PATH_PREFIX}`)
-    ? url.slice(SANDBOX_SCHEME.length)
-    : defaultUrlTransform(url);
+export function stripSandboxScheme(url: string): string | undefined {
+  const trimmed = url.trim();
+  return SANDBOX_SCHEME_PATTERN.test(trimmed)
+    ? trimmed.replace(SANDBOX_SCHEME_PATTERN, '')
+    : undefined;
 }
 
 /**
  * Classifies a markdown link destination against the code sandbox. A
- * `/mnt/data/…` path is where the interpreter wrote the file, never an address
+ * `/mnt/data/...` path is where the interpreter wrote the file, never an address
  * the browser can load, so `isSandboxPath` tells the caller not to emit a raw
  * anchor; `attachment` is the file it names, when there is one: the turn's own
  * first, then the conversation's (`fallback`), which is not consulted when the
@@ -285,16 +279,18 @@ export function resolveSandboxLink(
   fallback?: ReadonlyMap<string, TAttachment>,
 ): { isSandboxPath: boolean; attachment?: TAttachment } {
   const trimmed = href?.trim() ?? '';
-  let decoded = trimmed;
+  const normalized = stripSandboxScheme(trimmed) ?? trimmed;
+  const pathOnly = normalized.split(/[?#]/, 1)[0];
+  let decoded = pathOnly;
   try {
-    decoded = decodeURIComponent(trimmed);
+    decoded = decodeURIComponent(pathOnly);
   } catch {
     /* Match the raw form, as `mediaKeyFromSource` does. */
   }
   if (!decoded.startsWith(SANDBOX_PATH_PREFIX)) {
     return { isSandboxPath: false };
   }
-  const key = mediaNameKey(decoded.split(/[?#]/, 1)[0]);
+  const key = mediaNameKey(decoded);
   if (!key) {
     return { isSandboxPath: true };
   }

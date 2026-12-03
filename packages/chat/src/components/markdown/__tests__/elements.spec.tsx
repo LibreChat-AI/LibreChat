@@ -7,19 +7,21 @@ import ReactMarkdown from 'react-markdown';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type { TAttachment, TMessage, TUser } from 'librechat-data-provider';
 import type { MessagePartsHost } from '../../../react/host';
-import { createMessagePartsHost } from '../../../__fixtures__/partsHost';
-import { markdownElements, markdownPreviewElements } from '../elements';
-import { CodeBlockProvider } from '../../../react/parts/codeIndex';
-import { MessagePartsHostProvider } from '../../../react/host';
 import {
   buildFilesByName,
-  sandboxUrlTransform,
   buildAttachmentsByName,
   buildConversationFilesByName,
 } from '../../../core/media';
 import { ConversationFilesContext, MediaContext } from '../../../react/parts/media';
+import { createMessagePartsHost } from '../../../__fixtures__/partsHost';
+import { markdownElements, markdownPreviewElements } from '../elements';
+import { CodeBlockProvider } from '../../../react/parts/codeIndex';
+import { MessagePartsHostProvider } from '../../../react/host';
 import { triggerDownload } from '../../../core/download';
 import { initEnglish } from '../../../__fixtures__/i18n';
+import MarkdownErrorBoundary from '../Boundary';
+import { sandboxUrlTransform } from '../url';
+import MarkdownLite from '../Lite';
 
 beforeAll(initEnglish);
 
@@ -330,5 +332,87 @@ describe('markdown sandbox links', () => {
       [variant('third')],
     );
     expect(container.querySelector('a')).toBeNull();
+  });
+
+  it('resolves sandbox:/// and mixed-case SANDBOX: links', () => {
+    drawSandboxLink('SANDBOX:///mnt/data/deck.pptx', [deck]);
+    expect(screen.getByRole('link', { name: 'link text' })).toHaveAttribute('href', deck.filepath);
+  });
+
+  it('falls back to a plain link when renderFileLink returns null', () => {
+    const renderFileLink = jest.fn(() => null);
+    drawSandboxLink('/mnt/data/deck.pptx', [deck], [], { renderFileLink });
+    expect(renderFileLink).toHaveBeenCalledTimes(1);
+    const link = screen.getByRole('link', { name: 'link text' });
+    expect(link).toHaveAttribute('href', deck.filepath);
+    expect(link).toHaveAttribute('rel', 'noopener noreferrer');
+  });
+
+  it('resolves sandbox:/mnt/data/ images through sandboxUrlTransform', () => {
+    const chart = {
+      filename: 'chart.png',
+      filepath: '/api/files/code/download/sess/img/chart.png',
+      conversationId: 'c1',
+    } as unknown as TAttachment;
+    render(
+      <MessagePartsHostProvider host={createMessagePartsHost()}>
+        <MediaContext.Provider value={{ attachmentsByName: buildAttachmentsByName([chart]) }}>
+          <ReactMarkdown components={markdownElements} urlTransform={sandboxUrlTransform}>
+            {'![Chart](sandbox:/mnt/data/chart.png)'}
+          </ReactMarkdown>
+        </MediaContext.Provider>
+      </MessagePartsHostProvider>,
+    );
+    expect(screen.getByRole('img', { name: 'Chart' })).toHaveAttribute('src', chart.filepath);
+  });
+
+  it('resolves sandbox: links inside MarkdownLite', () => {
+    render(
+      <MessagePartsHostProvider host={createMessagePartsHost()}>
+        <MediaContext.Provider value={{ filesByName: buildFilesByName([deck]) }}>
+          <MarkdownLite content="[lite deck](sandbox:/mnt/data/deck.pptx)" />
+        </MediaContext.Provider>
+      </MessagePartsHostProvider>,
+    );
+    expect(screen.getByRole('link', { name: 'lite deck' })).toHaveAttribute('href', deck.filepath);
+  });
+
+  it('resolves sandbox: links in MarkdownErrorBoundary recovery', () => {
+    const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+    const Boom = () => {
+      throw new Error('boom');
+    };
+    try {
+      render(
+        <MessagePartsHostProvider host={createMessagePartsHost()}>
+          <MediaContext.Provider value={{ filesByName: buildFilesByName([deck]) }}>
+            <MarkdownErrorBoundary content="[recovered deck](sandbox:/mnt/data/deck.pptx)">
+              <Boom />
+            </MarkdownErrorBoundary>
+          </MediaContext.Provider>
+        </MessagePartsHostProvider>,
+      );
+      expect(screen.getByRole('link', { name: 'recovered deck' })).toHaveAttribute(
+        'href',
+        deck.filepath,
+      );
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
+});
+
+describe('sandboxUrlTransform', () => {
+  it.each([
+    ['sandbox:/mnt/data/deck.pptx', '/mnt/data/deck.pptx'],
+    ['sandbox:///mnt/data/deck.pptx', '/mnt/data/deck.pptx'],
+    ['SANDBOX:/mnt/data/deck.pptx', '/mnt/data/deck.pptx'],
+    ['https://example.com/a', 'https://example.com/a'],
+    ['/mnt/data/deck.pptx', '/mnt/data/deck.pptx'],
+    ['sandbox:/etc/passwd', ''],
+    ['sandbox://evil.com/mnt/data/deck.pptx', ''],
+    ['javascript:alert(1)', ''],
+  ])('transforms %s to %s', (url, expected) => {
+    expect(sandboxUrlTransform(url)).toBe(expected);
   });
 });

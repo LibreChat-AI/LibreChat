@@ -193,8 +193,7 @@ export type MessagePartsImageProps = {
   height?: number;
 };
 
-/** What a part asks the host's file preview dialog to show for an attached file. */
-/** A link to a file the run produced, which a markdown `/mnt/data/…` reference resolved to. */
+/** A link to a file the run produced, which a markdown `/mnt/data/...` reference resolved to. */
 export type MessagePartsFileLinkProps = {
   href: string;
   filename: string;
@@ -204,6 +203,7 @@ export type MessagePartsFileLinkProps = {
   children: ReactNode;
 };
 
+/** What a part asks the host's file preview dialog to show for an attached file. */
 export type MessagePartsFilePreviewProps = {
   open: boolean;
   onOpenChange: (open: boolean) => void;

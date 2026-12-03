@@ -4,9 +4,9 @@ import {
   buildAttachmentsByName,
   buildFilesByName,
   resolveSandboxLink,
+  stripSandboxScheme,
   buildConversationFilesByName,
   resolveInlineMedia,
-  sandboxUrlTransform,
   toAbsoluteFilePath,
 } from '../media';
 import { attachmentIdentity } from '../attachments';
@@ -319,6 +319,30 @@ describe('resolveSandboxLink', () => {
     });
   });
 
+  it('resolves sandbox: scheme and query/fragment suffixes', () => {
+    expect(resolveSandboxLink('sandbox:/mnt/data/deck.pptx?download=1#page=2', byName)).toEqual({
+      isSandboxPath: true,
+      attachment: deck,
+    });
+    expect(resolveSandboxLink('SANDBOX:///mnt/data/deck.pptx', byName)).toEqual({
+      isSandboxPath: true,
+      attachment: deck,
+    });
+  });
+
+  it('preserves percent-encoded query and fragment characters in the filename', () => {
+    const qFile = attachment({
+      filename: 'what?.txt',
+      filepath: '/api/files/code/download/s/q/what.txt',
+    });
+    expect(
+      resolveSandboxLink('/mnt/data/what%3F.txt?download=1', buildFilesByName([qFile])),
+    ).toEqual({
+      isSandboxPath: true,
+      attachment: qFile,
+    });
+  });
+
   it.each([
     '/api/files/x/deck.pptx',
     'https://example.com/mnt/data/deck.pptx',
@@ -439,17 +463,23 @@ describe('buildConversationFilesByName', () => {
   });
 });
 
-describe('sandboxUrlTransform', () => {
-  it('reduces a sandbox:/mnt/data/ URL to its path', () => {
-    expect(sandboxUrlTransform('sandbox:/mnt/data/deck.pptx')).toBe('/mnt/data/deck.pptx');
+describe('stripSandboxScheme', () => {
+  it.each([
+    ['sandbox:/mnt/data/deck.pptx', '/mnt/data/deck.pptx'],
+    ['sandbox:///mnt/data/deck.pptx', '/mnt/data/deck.pptx'],
+    ['SANDBOX:/mnt/data/sub/deck.pptx', '/mnt/data/sub/deck.pptx'],
+    ['  sandbox:/mnt/data/deck.pptx  ', '/mnt/data/deck.pptx'],
+  ])('reduces %s to %s', (url, expected) => {
+    expect(stripSandboxScheme(url)).toBe(expected);
   });
 
   it.each([
-    ['https://example.com/a', 'https://example.com/a'],
-    ['/mnt/data/deck.pptx', '/mnt/data/deck.pptx'],
-    ['sandbox:/etc/passwd', ''],
-    ['javascript:alert(1)', ''],
-  ])('screens %s like the default transform', (url, expected) => {
-    expect(sandboxUrlTransform(url)).toBe(expected);
+    'https://example.com/a',
+    '/mnt/data/deck.pptx',
+    'sandbox:/etc/passwd',
+    'sandbox://evil.com/mnt/data/deck.pptx',
+    'javascript:alert(1)',
+  ])('ignores non-sandbox URL %s', (url) => {
+    expect(stripSandboxScheme(url)).toBeUndefined();
   });
 });
