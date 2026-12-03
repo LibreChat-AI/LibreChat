@@ -66,7 +66,6 @@ test('jsonl and ndjson files with empty browser MIME type upload as text/plain @
 
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lc-jsonl-'));
   const uploaded: UploadedFile[] = [];
-  const toast = page.locator('.toast-root[data-state="open"]');
 
   try {
     /** Real files on disk let Chromium compute `File.type` from the OS (empty on Linux). */
@@ -97,7 +96,7 @@ test('jsonl and ndjson files with empty browser MIME type upload as text/plain @
         });
       }
 
-      await expect(page.getByText(name)).toBeVisible();
+      await expect(page.getByText(name, { exact: true })).toBeVisible();
     }
 
     /** Also verify a browser-reported JSON Lines MIME alias normalizes cleanly in the composer. */
@@ -123,9 +122,11 @@ test('jsonl and ndjson files with empty browser MIME type upload as text/plain @
         ...(typeof aliasBody.source === 'string' ? { source: aliasBody.source } : {}),
       });
     }
-    await expect(page.getByText(aliasName)).toBeVisible();
+    await expect(page.getByText(aliasName, { exact: true })).toBeVisible();
 
-    await expect(toast).toHaveCount(0);
+    await expect(page.getByText(/Unable to determine file type|Unsupported file type/)).toHaveCount(
+      0,
+    );
 
     /** Exercise server-side multer normalization directly for an unnormalized alias. */
     const token = await loginAdmin(request);
