@@ -14,6 +14,7 @@ import {
 import { scopedCacheKey, SYSTEM_TENANT_ID } from '~/config/tenantContext';
 import { isValidObjectIdString } from '~/utils/objectId';
 import { runAfterTransaction } from '~/utils/postCommit';
+import { currentTenantScope } from '~/tenant/policy';
 import { escapeRegExp } from '~/utils/string';
 
 export interface UserGroupDeps {
@@ -38,6 +39,10 @@ const DEFAULT_STALE_EVICTION_DELAY_MS = 3000;
 
 const isCachedGroupId = (value: unknown): value is string =>
   typeof value === 'string' && isValidObjectIdString(value);
+
+const TENANTLESS_GROUP_FILTER: FilterQuery<IGroup> = {
+  $or: [{ tenantId: { $exists: false } }, { tenantId: { $in: [null, ''] } }],
+};
 
 /** Extracts member ids referenced by a group update; indeterminate when they cannot be enumerated. */
 function collectMemberIdsFromGroupUpdate(update: Record<string, unknown>): {
@@ -684,9 +689,51 @@ export function createUserGroupMethods(
   }
 
   /**
+   * Collect every identifier that may appear in Group.memberIds for a user.
+   * memberIds historically mixes idOnTheSource, ObjectId strings, and emails.
+   */
+  function collectMemberIdsForUser(user: {
+    _id: Types.ObjectId;
+    idOnTheSource?: string;
+    email?: string;
+  }): string[] {
+    const identifiers: string[] = [];
+    const seen = new Set<string>();
+
+    const add = (value?: string | null) => {
+      if (typeof value !== 'string') {
+        return;
+      }
+
+      const trimmed = value.trim();
+      if (!trimmed) {
+        return;
+      }
+
+      if (!seen.has(value)) {
+        seen.add(value);
+        identifiers.push(value);
+      }
+
+      if (!seen.has(trimmed)) {
+        seen.add(trimmed);
+        identifiers.push(trimmed);
+      }
+    };
+
+    add(user._id.toString());
+    add(user.idOnTheSource);
+    add(user.email);
+    add(user.email ? user.email.trim().toLowerCase() : null);
+
+    return identifiers;
+  }
+
+  /**
    * Remove a user from a group
    * Only updates Group.memberIds (one-way relationship)
-   * Note: memberIds stores idOnTheSource values, not ObjectIds
+   * Pulls all known identifiers (_id, idOnTheSource, email) so mixed membership
+   * representations cannot leave the user as a member after a successful remove.
    *
    * @param userId - The user ID
    * @param groupId - The group ID to remove
@@ -703,24 +750,25 @@ export function createUserGroupMethods(
 
     const options = { new: true, ...(session ? { session } : {}) };
 
-    const user = await User.findById(userId, 'idOnTheSource', options).lean<{
+    const user = await User.findById(userId, 'idOnTheSource email', options).lean<{
       idOnTheSource?: string;
+      email?: string;
       _id: Types.ObjectId;
     }>();
     if (!user) {
       throw new Error(`User not found: ${userId}`);
     }
 
-    const userIdOnTheSource = user.idOnTheSource || userId.toString();
+    const memberIds = collectMemberIdsForUser(user);
     const changedGroup = await Group.findOneAndUpdate(
-      { _id: groupId, memberIds: userIdOnTheSource },
-      { $pullAll: { memberIds: [userIdOnTheSource] } },
+      { _id: groupId, memberIds: { $in: memberIds } },
+      { $pullAll: { memberIds } },
       options,
     ).lean<IGroup>();
     const updatedGroup =
       changedGroup ??
       (await Group.findById(groupId, null, session ? { session } : {}).lean<IGroup>());
-    await runAfterTransaction(session, () => invalidateMemberGroupsCache([userIdOnTheSource]));
+    await runAfterTransaction(session, () => invalidateMemberGroupsCache(memberIds));
 
     return { user: user as IUser, group: updatedGroup, changed: changedGroup != null };
   }
@@ -995,6 +1043,8 @@ export function createUserGroupMethods(
 
   /**
    * Removes a user from all groups they belong to.
+   * Resolves the same member keys the write path may have stored
+   * (`idOnTheSource`, ObjectId string, or email) before the user document is deleted.
    * @param userId - The user ID (or ObjectId) of the member to remove
    * @param tenantId - The member's tenant, for cache eviction outside its tenant context
    */
@@ -1002,9 +1052,76 @@ export function createUserGroupMethods(
     userId: string | Types.ObjectId,
     tenantId?: string,
   ): Promise<void> {
+    const User = mongoose.models.User as Model<IUser> | undefined;
     const Group = mongoose.models.Group as Model<IGroup>;
-    await Group.updateMany({ memberIds: userId }, { $pullAll: { memberIds: [userId] } });
-    await invalidateMemberGroupsCache([userId], tenantId);
+    const userIdStr = userId.toString();
+    const isObjectId = userId instanceof Types.ObjectId || isValidObjectIdString(userIdStr);
+
+    const user =
+      User && isObjectId
+        ? await User.findById(userId, 'idOnTheSource email tenantId').lean<{
+            idOnTheSource?: string;
+            email?: string;
+            tenantId?: string;
+            _id: Types.ObjectId;
+          }>()
+        : null;
+
+    const memberIds = user ? collectMemberIdsForUser(user) : [userIdStr];
+    const scope = currentTenantScope();
+    const argTenantId = tenantId && tenantId !== SYSTEM_TENANT_ID ? tenantId : undefined;
+    const userTenantId =
+      user?.tenantId && user.tenantId !== SYSTEM_TENANT_ID ? user.tenantId : undefined;
+    const effectiveTenantId = userTenantId ?? argTenantId;
+
+    if (scope.kind === 'scoped') {
+      await Group.updateMany({ memberIds: { $in: memberIds } }, { $pullAll: { memberIds } });
+    } else if (isObjectId && memberIds.length === 1 && memberIds[0] === userIdStr) {
+      await Group.updateMany({ memberIds: userIdStr }, { $pullAll: { memberIds: [userIdStr] } });
+    } else if (effectiveTenantId != null) {
+      /**
+       * Outside a tenant-scoped ALS context (e.g. `runAsSystem` or non-strict unscoped),
+       * `idOnTheSource` and `email` are only unique within a tenant, so pull all identifiers
+       * from the user's tenant and restrict cross-partition cleanup to the globally unique ObjectId string.
+       */
+      const writes: Array<Promise<unknown>> = [
+        Group.updateMany(
+          { tenantId: effectiveTenantId, memberIds: { $in: memberIds } },
+          { $pullAll: { memberIds } },
+        ),
+      ];
+      if (isObjectId) {
+        writes.push(
+          Group.updateMany(
+            { tenantId: { $ne: effectiveTenantId }, memberIds: userIdStr },
+            { $pullAll: { memberIds: [userIdStr] } },
+          ),
+        );
+      }
+      await Promise.all(writes);
+    } else {
+      /**
+       * System or unscoped deletion of a tenantless user: pull non-unique identifiers only from
+       * tenantless groups so tenant-stamped groups with colliding external IDs or emails stay intact.
+       */
+      const writes: Array<Promise<unknown>> = [
+        Group.updateMany(
+          { ...TENANTLESS_GROUP_FILTER, memberIds: { $in: memberIds } },
+          { $pullAll: { memberIds } },
+        ),
+      ];
+      if (isObjectId) {
+        writes.push(
+          Group.updateMany(
+            { tenantId: { $exists: true, $nin: [null, ''] }, memberIds: userIdStr },
+            { $pullAll: { memberIds: [userIdStr] } },
+          ),
+        );
+      }
+      await Promise.all(writes);
+    }
+
+    await invalidateMemberGroupsCache(memberIds, effectiveTenantId);
   }
 
   /**

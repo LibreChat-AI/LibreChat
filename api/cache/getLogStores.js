@@ -52,6 +52,7 @@ const namespaces = {
   }),
 
   [CacheKeys.OPENID_SESSION]: sessionCache(CacheKeys.OPENID_SESSION),
+  [CacheKeys.SAML_REQUEST]: standardCache(CacheKeys.SAML_REQUEST, Time.TEN_MINUTES),
   [CacheKeys.SAML_SESSION]: sessionCache(CacheKeys.SAML_SESSION),
 
   [CacheKeys.ROLES]: createRegionalRoleCache({

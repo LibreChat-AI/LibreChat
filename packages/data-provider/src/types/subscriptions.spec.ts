@@ -346,6 +346,7 @@ describe('what each provider lets a subscription set', () => {
       actors: ['any'],
       bots: false,
       window: false,
+      codeWorkspaces: true,
       watch: false,
       conditions: true,
       // A delivery came from no item, so there is nowhere to post an answer back.
@@ -360,6 +361,7 @@ describe('what each provider lets a subscription set', () => {
       actors: ['write', 'any'],
       bots: true,
       window: false,
+      codeWorkspaces: true,
       watch: false,
       conditions: true,
       reply: true,

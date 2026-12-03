@@ -3301,6 +3301,7 @@ class GenerationJobManagerClass {
         isNewConversation: jobData.isNewConversation,
         retentionExpiresAt: jobData.retentionExpiresAt,
         messageHistoryRevision: jobData.messageHistoryRevision,
+        conversationCreatedAt: jobData.conversationCreatedAt,
         agentEventDeliveryKey: jobData.agentEventDeliveryKey,
         agentEventInvocationKey: jobData.agentEventInvocationKey,
         agentEventInvocationGenerationCreatedAt: jobData.agentEventInvocationGenerationCreatedAt,
@@ -3328,6 +3329,7 @@ class GenerationJobManagerClass {
         invokedSkills: jobData.invokedSkills,
         activityPhaseSnapshot: jobData.activityPhaseSnapshot,
         compactionSemanticIndex: jobData.compactionSemanticIndex,
+        turnContextAnchor: jobData.turnContextAnchor,
         contextMeta: jobData.contextMeta,
         // Surface the owning replica's seal capability so the steer route can
         // honour it instead of probing its own (possibly older) SDK.

@@ -45,7 +45,10 @@ jest.mock('~/server/services/Files/Code/process', () => ({
   writeSandboxFile: jest.fn(),
 }));
 
+const mockBindToolPlan = jest.fn((context) => context);
+
 jest.mock('@librechat/api', () => ({
+  bindToolPlan: (...args) => mockBindToolPlan(...args),
   checkAccess: jest.fn(),
   createDeploymentSkillMethods: (...args) => mockCreateDeploymentSkillMethods(...args),
   createSkillFileSaver: (...args) => mockCreateSkillFileSaver(...args),
@@ -102,12 +105,10 @@ const {
 } = require('./skillDeps');
 
 describe('buildAgentToolContext', () => {
-  it('gives tool_search the registry of the tool plan applied after initialization', () => {
-    const config = { toolRegistry: new Map([['lookup', { name: 'lookup' }]]) };
+  it('reads the tool plan applied after initialization through the agent config', () => {
+    const config = { toolRegistry: new Map() };
     const context = buildAgentToolContext({ agent: config, config });
-    const planned = new Map([['lookup', { name: 'lookup', defer_loading: true }]]);
-    config.toolRegistry = planned;
-    expect(context.toolRegistry).toBe(planned);
+    expect(mockBindToolPlan).toHaveBeenCalledWith(context, config);
   });
 });
 

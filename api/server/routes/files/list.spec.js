@@ -8,13 +8,13 @@ jest.mock('@librechat/data-schemas', () => ({
   SystemCapabilities: {},
 }));
 
-const mockHandleFileListRequest = jest.fn();
+const mockSendFileList = jest.fn();
 const mockRefreshS3FileUrls = jest.fn();
 jest.mock('@librechat/api', () => ({
   sendFileCatalog: jest.requireActual('@librechat/api').sendFileCatalog,
   createTrashHandlers: jest.requireActual('@librechat/api').createTrashHandlers,
   checkTrashedCodeOutput: jest.requireActual('@librechat/api').checkTrashedCodeOutput,
-  handleFileListRequest: (...args) => mockHandleFileListRequest(...args),
+  sendFileList: (...args) => mockSendFileList(...args),
   refreshS3FileUrls: (...args) => mockRefreshS3FileUrls(...args),
   resolveUploadErrorMessage: jest.fn(),
   verifyAgentUploadPermission: jest.fn(),
@@ -24,6 +24,7 @@ jest.mock('~/models', () => ({
   findFileById: jest.fn(),
   getFiles: jest.fn(),
   listCatalogFiles: jest.fn(),
+  listFilesPage: jest.fn(),
   updateFile: jest.fn(),
   getAgents: jest.fn().mockResolvedValue([]),
   batchUpdateFiles: jest.fn(),
@@ -77,48 +78,35 @@ function buildApp(config = { fileStrategy: FileSources.local, fileListLimit: 100
 
 describe('GET /files wiring', () => {
   beforeEach(() => {
-    mockHandleFileListRequest.mockReset();
+    mockSendFileList.mockReset();
     mockGetLogStores.mockReset();
   });
 
-  it('sends the list returned by the shared policy and threads request configuration', async () => {
+  it('delegates GET /files directly to sendFileList with storage dependencies', async () => {
     const files = [{ file_id: 'f1' }];
-    mockHandleFileListRequest.mockResolvedValue(files);
+    mockSendFileList.mockImplementation((_req, res) => res.status(200).send(files));
     const config = { fileStrategy: FileSources.s3, fileListLimit: 250 };
 
     const res = await request(buildApp(config)).get('/files?limit=12');
 
     expect(res.status).toBe(200);
     expect(res.body).toEqual(files);
-    expect(mockHandleFileListRequest).toHaveBeenCalledWith(
+    expect(mockSendFileList).toHaveBeenCalledWith(
       expect.objectContaining({
-        userId: 'user-123',
-        rawLimit: '12',
-        fileStrategy: FileSources.s3,
-        maxLimit: 250,
+        user: expect.objectContaining({ id: 'user-123' }),
+        config,
+        query: expect.objectContaining({ limit: '12' }),
       }),
-    );
-    expect(mockHandleFileListRequest.mock.calls[0][0].dependencies).toEqual(
+      expect.any(Object),
       expect.objectContaining({
         getFiles: expect.any(Function),
+        listFilesPage: expect.any(Function),
         batchUpdateFiles: expect.any(Function),
         refreshS3FileUrls: expect.any(Function),
         getLogStores: expect.any(Function),
         logger: expect.any(Object),
       }),
     );
-  });
-
-  it('keeps the route error response when the shared policy rejects', async () => {
-    mockHandleFileListRequest.mockRejectedValue(new Error('database unavailable'));
-
-    const res = await request(buildApp()).get('/files');
-
-    expect(res.status).toBe(400);
-    expect(res.body).toEqual({
-      message: 'Error in request',
-      error: 'database unavailable',
-    });
   });
 });
 

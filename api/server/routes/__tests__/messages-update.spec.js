@@ -7,6 +7,7 @@ jest.mock('@librechat/agents', () => ({
 }));
 
 jest.mock('@librechat/api', () => ({
+  ...jest.requireActual('../__test-utils__/playground'),
   prepareToolCallPreviews: jest.fn(() => (messages) => Promise.resolve(messages)),
   createToolCallPartHandler: jest.fn(() => (_req, res) => res.status(404).end()),
   createSubagentAttachmentCallsHandler: jest.fn(() => (_req, res) => res.status(404).end()),

@@ -11,6 +11,7 @@ import {
   Switch,
   OGDialog,
   DropdownPopup,
+  TooltipAnchor,
   OGDialogTitle,
   OGDialogHeader,
   OGDialogFooter,
@@ -56,6 +57,8 @@ export interface AdminSettingsDialogProps {
   descriptionKey?: TranslationKeys;
   /** Custom trigger element. If not provided, uses default button with icon and text */
   trigger?: React.ReactNode;
+  /** Render the trigger as a compact icon button, for a panel header's action row */
+  iconOnly?: boolean;
   /** Additional className for the dialog content */
   dialogContentClassName?: string;
 }
@@ -100,6 +103,7 @@ const AdminSettingsDialog: React.FC<AdminSettingsDialogProps> = ({
   mutation,
   descriptionKey,
   trigger,
+  iconOnly = false,
   dialogContentClassName,
 }) => {
   const localize = useLocalize();
@@ -199,7 +203,22 @@ const AdminSettingsDialog: React.FC<AdminSettingsDialogProps> = ({
     setLockoutConfirmText('');
   };
 
-  const defaultTrigger = (
+  const defaultTrigger = iconOnly ? (
+    <TooltipAnchor
+      description={localize('com_ui_admin_settings')}
+      side="bottom"
+      render={
+        <Button
+          variant="ghost"
+          size="icon-button-sm"
+          className="shrink-0"
+          aria-label={localize('com_ui_admin_settings')}
+        >
+          <ShieldEllipsis className="size-4" aria-hidden="true" />
+        </Button>
+      }
+    />
+  ) : (
     <Button
       size="sm"
       variant="outline"

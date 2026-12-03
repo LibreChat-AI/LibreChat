@@ -135,3 +135,4 @@ export * from './codeSetup';
 export * from './agents/references';
 
 export * from './compactionHistory';
+export * from './playground';

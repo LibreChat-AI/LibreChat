@@ -421,6 +421,16 @@ function writeRuntimeMockConfig() {
     .replace('# __E2E_MCP_APPS_SETTING__', mcpAppsConfig.setting)
     .replace('# __E2E_MCP_APPS_ALLOWED_DOMAIN__', mcpAppsConfig.allowedDomain)
     .replace('# __E2E_MCP_APPS_SERVER__', mcpAppsConfig.server)
+    .replace(
+      '# __E2E_MCP_ALLOWED_ADDRESSES__',
+      [
+        ...(enableDynamicMcp ? ['127.0.0.1:8766'] : []),
+        ...(enableMcpApps ? [`127.0.0.1:${MCP_APP_PORT}`] : []),
+        ...(process.env.E2E_MCP_CONNECTION_STATUS === 'true' ? ['127.0.0.1:28769'] : []),
+      ]
+        .map((address) => `- ${address}`)
+        .join('\n    '),
+    )
     .replace('# __E2E_MCP_APP_RATE_LIMITS__', mcpAppsRateLimits);
   const codeBridgeURL = process.env.E2E_CODE_BRIDGE_URL;
   const codeBridgePairing = process.env.E2E_CODE_BRIDGE_ADMIN_TOKEN

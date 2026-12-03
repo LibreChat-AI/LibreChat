@@ -26,6 +26,7 @@ import {
 } from '~/data-provider';
 import useFavoritesData from '~/components/Nav/Favorites/useFavoritesData';
 import FavoriteItem from '~/components/Nav/Favorites/FavoriteItem';
+import SidebarIcon from '~/components/UnifiedSidebar/icons/Icon';
 import { useLocalize, useLocalStorage } from '~/hooks';
 import { getSpecAgentAvatarURL, cn } from '~/utils';
 import { NotificationSeverity } from '~/common';
@@ -714,7 +715,7 @@ const PinnedSection = ({
   return (
     <div
       ref={setSectionRef}
-      className="flex flex-col px-3 pt-3 text-sm"
+      className="group/section flex flex-col px-3 pt-3 text-sm"
       role="region"
       /** The focus handoff after an unpin must act only on rows in this list:
        *  `ConversationsSection` is also a labelled region and an ancestor of
@@ -735,13 +736,16 @@ const PinnedSection = ({
           aria-expanded={isExpanded}
         >
           <span className="truncate select-none">{localize('com_ui_pinned')}</span>
-          <ChevronDown
+          {/* The reveal and the turn sit on a wrapper: the icon owns its own motion. */}
+          <span
+            aria-hidden="true"
             className={cn(
-              'h-3 w-3 shrink-0 transition-transform duration-200',
+              'no-touch:opacity-0 no-touch:group-hover/section:opacity-100 no-touch:group-focus-within/section:opacity-100 flex shrink-0 transition-transform duration-200 motion-reduce:transition-none',
               isExpanded ? '' : '-rotate-90',
             )}
-            aria-hidden="true"
-          />
+          >
+            <SidebarIcon icon={ChevronDown} className="h-3 w-3" />
+          </span>
         </button>
       </div>
 

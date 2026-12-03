@@ -169,11 +169,14 @@ export async function selectMockModel(page: Page, clickBackToBuilder = false) {
   await form.locator('label[for="provider"] + button').click();
   await expect(form.getByText('Model Parameters', { exact: true })).toBeVisible();
 
-  await form.getByRole('combobox', { name: 'Provider' }).click();
+  /** One selector lists each provider with its models, the one the chat header uses. */
+  await form.locator('#provider').click();
   await page.getByRole('option', { name: MOCK_ENDPOINTS[0].label }).click();
-
-  await form.getByRole('combobox', { name: 'Model' }).click();
-  await page.getByRole('option', { name: MOCK_ENDPOINTS[0].model, exact: true }).click();
+  /** A model kept from an earlier pick is announced as selected, so its name carries that. */
+  await page
+    .getByRole('option', { name: new RegExp(`^${MOCK_ENDPOINTS[0].model}(?: selected)?$`) })
+    .click();
+  await expect(form.locator('#provider')).toContainText(MOCK_ENDPOINTS[0].model);
 
   if (clickBackToBuilder) {
     await form.getByRole('button', { name: 'Back to builder' }).click();

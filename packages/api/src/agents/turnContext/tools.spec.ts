@@ -4,11 +4,17 @@ import type { ContextEntry, SendSnapshot, TurnContextAgent } from './registry';
 import type { LiveToolGroups } from './tools';
 import type { TurnContextMessage } from './anchor';
 import type { TurnPlan } from './ledger';
-import { collectToolGroups, getToolDispatch, getToolGroupKey, isToolGroupKey } from './tools';
+import {
+  bindToolPlan,
+  getToolDispatch,
+  getToolGroupKey,
+  isToolGroupKey,
+  collectToolGroups,
+} from './tools';
+import { formatContextUpdate } from '../contextUpdates';
 import { applyTurnContext } from './anchor';
 import { planTurnContext } from './ledger';
 
-const AT = '2026-03-09T20:00:00.000Z';
 const INSTRUCTIONS: Record<string, string> = {
   alpha: 'Alpha answers in French.',
   beta: 'Beta needs an order id.',
@@ -127,13 +133,20 @@ async function snapshotOf(state: ToolState): Promise<SendSnapshot> {
       Object.fromEntries(servers.filter((s) => INSTRUCTIONS[s]).map((s) => [s, INSTRUCTIONS[s]])),
     getHidden: async () => state.hidden ?? [],
   });
-  return {
-    agent,
-    turnStartedAt: AT,
-    dateContext: false,
-    messageTimestamps: false,
-    toolGroups,
-  };
+  return { agent, toolGroups };
+}
+
+/** The history pass of `AgentClient.buildMessages`: renders every visible user message. */
+function render(plan: ReturnType<typeof planTurnContext>, messages: readonly TurnContextMessage[]) {
+  const updates = new Map<number, string>();
+  for (let i = plan.segment.visibleFrom; i < messages.length; i++) {
+    const lines = messages[i].isCreatedByUser === true ? plan.lines(messages[i], i) : undefined;
+    if (lines != null) {
+      updates.set(i, formatContextUpdate(lines));
+    }
+  }
+  const tools = plan.planTools();
+  return { plan: { ...plan, updates, tools }, tools };
 }
 
 interface Row extends TurnContextMessage {
@@ -150,12 +163,15 @@ class Conversation {
     const user: Row = { messageId: `u${this.rows.length}`, isCreatedByUser: true };
     const messages = [...this.rows, user];
     const snapshot = await snapshotOf(state);
-    const plan = planTurnContext({
+    const { plan, tools } = render(
+      planTurnContext({
+        messages,
+        conversationAnchor: this.anchor,
+        snapshot,
+        currentIndex: messages.length - 1,
+      }),
       messages,
-      conversationAnchor: this.anchor,
-      snapshot,
-      currentIndex: messages.length - 1,
-    });
+    );
     this.rows.push({ ...user, contextUpdates: plan.currentEntries });
     this.rows.push({
       messageId: `a${this.rows.length}`,
@@ -172,12 +188,12 @@ class Conversation {
     });
     this.store(plan);
     const agent = snapshot.agent;
-    applyTurnContext(agent, plan);
+    applyTurnContext(agent, { block: plan.block, tools });
     return { plan, agent, update: plan.updates.get(messages.length - 1) };
   }
 
   /** Stores the anchor where the server would: write-once. */
-  store(plan: TurnPlan) {
+  store(plan: Pick<TurnPlan, 'anchorTarget' | 'anchor'>) {
     if (plan.anchorTarget?.messageId === null) {
       this.anchor ??= plan.anchor;
     } else if (plan.anchorTarget != null) {
@@ -193,13 +209,12 @@ class Conversation {
     const index = this.rows.length - 2;
     const messages = this.rows.slice(0, index + 1);
     const snapshot = await snapshotOf(state);
-    const plan = planTurnContext({
+    const { plan, tools } = render(
+      planTurnContext({ messages, conversationAnchor: this.anchor, snapshot }),
       messages,
-      conversationAnchor: this.anchor,
-      snapshot,
-    });
+    );
     this.store(plan);
-    applyTurnContext(snapshot.agent, plan);
+    applyTurnContext(snapshot.agent, { block: plan.block, tools });
     return { plan, agent: snapshot.agent, update: plan.updates.get(index) };
   }
 
@@ -579,7 +594,7 @@ describe('applying a tool plan', () => {
       snapshot,
       currentIndex: 0,
     });
-    applyTurnContext(agent, plan);
+    applyTurnContext(agent, { block: '', tools: plan.planTools() });
     expect(agent.instructions).toBe(
       `Be brief.\n\n# MCP Server Instructions\n\nThe following MCP servers are available with their specific instructions:\n\n## alpha MCP Server Instructions\n\n${INSTRUCTIONS.alpha}\n\nPlease follow these instructions when using tools from the respective MCP servers.`,
     );
@@ -599,5 +614,20 @@ describe('the dispatcher policy', () => {
     expect(policy?.canDispatch?.('bound_tool')).toBe(false);
     expect(policy?.canDispatch?.('unknown_tool')).toBe(false);
     expect(getToolDispatch({ toolDefinitions })).toBeUndefined();
+  });
+});
+
+describe('bindToolPlan', () => {
+  it('gives tool search the registry and dispatcher policy of the plan applied after initialization', () => {
+    const agent: Parameters<typeof bindToolPlan>[1] = { toolRegistry: new Map() };
+    const context = bindToolPlan({ agentId: 'a' }, agent);
+    const planned = new Map([['lookup', { name: 'lookup', defer_loading: true }]]);
+    agent.toolRegistry = planned;
+    expect(context.toolRegistry).toBe(planned);
+    expect(context.toolDispatch).toBeUndefined();
+    agent.toolDispatch = true;
+    agent.toolDefinitions = [...planned.values()];
+    expect(context.toolDispatch?.canDispatch?.('lookup')).toBe(true);
+    expect(context.agentId).toBe('a');
   });
 });

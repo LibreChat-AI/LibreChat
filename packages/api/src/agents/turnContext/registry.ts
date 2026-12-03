@@ -1,15 +1,13 @@
 import { createHash } from 'node:crypto';
 import { canonicalJson } from './canonical';
 import { isMemoryAgentEnabled } from '@librechat/data-schemas';
-import { EModelEndpoint, replaceSpecialVars } from 'librechat-data-provider';
 import type { ContextAgent } from '../systemParts';
-import { AGENT_TEMPORAL_INSTRUCTIONS_KEY, hasConversationDateContext } from '../contextUpdates';
 import { agentHasInlineMemoryTools, formatMemoryContext, memoryInstructions } from '../memory';
+import { AGENT_TEMPORAL_INSTRUCTIONS_KEY } from '../contextUpdates';
+import type { AgentContentInput } from '~/protection/adapters/submissions';
 import type { LiveToolGroups, ToolPlanAgent } from './tools';
 import { generateArtifactsPrompt } from '~/prompts';
 import { toolGroupSource } from './tools';
-
-type Instant = string | number | Date;
 
 /** One source state; `value` null means the source is switched off. */
 export interface ContextEntry {
@@ -23,7 +21,7 @@ export interface TurnContextAgent extends ContextAgent, ToolPlanAgent {
   endpoint?: string | null;
   model?: string | null;
   model_parameters?: { model?: unknown; promptCache?: unknown } | null;
-  artifacts?: unknown;
+  artifacts?: string;
   /** Provider tools (plain objects) and tool instances. */
   tools?: unknown[];
   memoryToolsRegistered?: boolean;
@@ -33,17 +31,12 @@ export interface TurnContextAgent extends ContextAgent, ToolPlanAgent {
   subagentAgentConfigs?: {
     values(): Iterable<{ id?: string; name?: string | null; description?: string | null }>;
   };
-  edges?: unknown;
+  edges?: AgentContentInput['edges'];
 }
 
 /** What the sources read, sampled once when the user sends the message. */
 export interface SendSnapshot {
   agent: TurnContextAgent;
-  turnStartedAt?: Instant | null;
-  timezone?: string;
-  /** Whether a system prompt of the run states the conversation date. */
-  dateContext: boolean;
-  messageTimestamps: boolean;
   /** Formatted memory the agent may see; undefined while memory is unavailable. */
   memory?: string;
   /** Context retrieved for the text of the sent message (RAG). */
@@ -101,29 +94,21 @@ export interface ContextSource {
 
 /** The request fields a send-time snapshot reads. */
 export interface SnapshotRequest {
-  turnStartedAt?: number;
-  body?: { timezone?: string } | null;
-  config?: {
-    endpoints?: { [EModelEndpoint.agents]?: { promptMessageTimestamps?: boolean } };
-    memory?: Parameters<typeof isMemoryAgentEnabled>[0];
-  } | null;
+  config?: { memory?: Parameters<typeof isMemoryAgentEnabled>[0] } | null;
 }
 
 /**
  * Samples the primary agent's sources when the user sends a message.
- * @param agents - every agent of the run: any of them stating the date tracks it
  * @param memories - the primary agent's formatted memories; undefined while unavailable
  */
 export function createSendSnapshot({
   agent,
-  agents,
   req,
   memories,
   rag,
   toolGroups,
 }: {
   agent: TurnContextAgent;
-  agents: Iterable<{ dynamicToolContextMap?: Record<string, unknown> } | null | undefined>;
   req: SnapshotRequest;
   memories?: { withKeys?: string; withoutKeys?: string } | null;
   rag?: string | null;
@@ -131,11 +116,6 @@ export function createSendSnapshot({
 }): SendSnapshot {
   return {
     agent,
-    turnStartedAt: req.turnStartedAt,
-    timezone: req.body?.timezone,
-    dateContext: hasConversationDateContext(agents),
-    messageTimestamps:
-      req.config?.endpoints?.[EModelEndpoint.agents]?.promptMessageTimestamps === true,
     memory:
       memories != null
         ? formatMemoryContext(
@@ -158,8 +138,6 @@ export const ContextSourceKeys = {
   skills: 'skills',
   project: 'project',
   runtimePrefix: 'runtime:',
-  date: 'date',
-  messageTime: 'message_time',
   memory: 'memory',
   rag: 'rag',
   queuedCodeFiles: 'queued_code_files',
@@ -176,9 +154,6 @@ export const LEDGER_PART_KEYS: readonly string[] = [
   ContextSourceKeys.memory,
   ContextSourceKeys.rag,
 ];
-
-const formatDate = (now: Instant, timezone?: string) =>
-  replaceSpecialVars({ text: '{{current_date}}', now, timezone });
 
 function contributedPart(key: string) {
   return ({ agent }: SendSnapshot): Array<[string, string]> => {
@@ -413,33 +388,6 @@ const SOURCES: ContextSource[] = [
         ? 'Agent instructions'
         : `Runtime context for the \`${runtimeName(key)}\` tool`,
     ),
-  },
-  {
-    key: ContextSourceKeys.date,
-    kind: 'state',
-    whenOff: 'silent',
-    collect: ({ dateContext, turnStartedAt, timezone }) =>
-      dateContext && turnStartedAt != null
-        ? [[ContextSourceKeys.date, formatDate(turnStartedAt, timezone)]]
-        : [],
-    /** Dates the segment: the runtime context states when the conversation started, not today. */
-    renderAnchor: (_key, value) => `Current date: ${value}`,
-    renderUpdate: (_key, value, previous) =>
-      previous == null ? `Current date: ${value}` : `Current date changed to: ${value}`,
-  },
-  {
-    key: ContextSourceKeys.messageTime,
-    kind: 'message',
-    collect: ({ messageTimestamps, turnStartedAt, timezone }) =>
-      messageTimestamps && turnStartedAt != null
-        ? [
-            [
-              ContextSourceKeys.messageTime,
-              replaceSpecialVars({ text: '{{current_datetime}}', now: turnStartedAt, timezone }),
-            ],
-          ]
-        : [],
-    renderUpdate: (_key, value) => `Message sent: ${value}`,
   },
   {
     key: ContextSourceKeys.memory,

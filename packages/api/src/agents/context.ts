@@ -122,6 +122,8 @@ export interface AgentRunContext {
   memory?: string;
   /** Extracted text of the agent's own context files. */
   agentFiles?: string;
+  /** Servers whose instructions to add; `[]` when the turn context renders them from its anchor. */
+  mcpServers?: string[];
 }
 
 /**
@@ -132,7 +134,7 @@ export interface AgentRunContext {
  * @param {Agent} params.agent - The agent to update
  * @param {AgentRunContext} [params.runContext] - Request-scoped context for the system tail
  * @param {MCPManager} params.mcpManager - MCP manager instance
- * @param {Object} [params.ephemeralAgent] - Ephemeral agent config (for MCP override)
+ * @param {Object} [params.ephemeralAgent] - Retained for caller compatibility; MCP instruction selection follows loaded tools only
  * @param {string} [params.agentId] - Agent ID for logging
  * @param {Logger} [params.logger] - Optional logger instance
  * @param {MCPLookupUser} [params.user] - The acting user, whose hidden MCP servers contribute no instructions
@@ -142,12 +144,10 @@ export async function applyContextToAgent({
   agent,
   runContext = {},
   mcpManager,
-  ephemeralAgent,
   agentId,
   logger,
   configServers,
   user,
-  mcpServers: fixedMcpServers,
 }: {
   agent: AgentWithTools;
   runContext?: AgentRunContext;
@@ -157,8 +157,6 @@ export async function applyContextToAgent({
   logger?: Logger;
   configServers?: Record<string, ParsedServerConfig>;
   user?: MCPLookupUser;
-  /** Servers whose instructions to add; `[]` when the turn context renders them from its anchor. */
-  mcpServers?: string[];
 }): Promise<void> {
   const baseInstructions = agent.instructions || '';
   contributeContext(agent, ContextPartKeys.rag, runContext.rag);
@@ -166,9 +164,7 @@ export async function applyContextToAgent({
   contributeContext(agent, ContextPartKeys.agentFiles, runContext.agentFiles);
 
   try {
-    const mcpServers =
-      fixedMcpServers ??
-      (ephemeralAgent?.mcp?.length ? ephemeralAgent.mcp : extractMCPServers(agent));
+    const mcpServers = runContext.mcpServers ?? extractMCPServers(agent);
     const mcpInstructions = await getMCPInstructionsForServers(
       mcpServers,
       mcpManager,

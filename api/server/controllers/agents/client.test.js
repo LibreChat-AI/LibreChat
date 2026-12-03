@@ -6166,13 +6166,11 @@ describe('AgentClient - titleConvo', () => {
       });
     });
 
-    it('should handle MCP instructions with ephemeral agent', async () => {
-      // Set specific return value for this test
+    it('should derive MCP instructions from loaded tools even when ephemeralAgent.mcp lists other servers', async () => {
       mockFormatInstructions.mockResolvedValue(
-        '# Ephemeral MCP Instructions\n\nSpecial ephemeral instructions',
+        '# Loaded MCP Instructions\n\nInstructions for loaded servers',
       );
 
-      // Set up ephemeral agent with MCP servers
       mockReq.body.ephemeralAgent = {
         mcp: ['ephemeral-server1', 'ephemeral-server2'],
       };
@@ -6192,19 +6190,36 @@ describe('AgentClient - titleConvo', () => {
         additional_instructions: null,
       });
 
-      // Verify formatInstructionsForContext was called with ephemeral server names
-      expect(mockFormatInstructions).toHaveBeenCalledWith(
-        ['ephemeral-server1', 'ephemeral-server2'],
-        {},
-        mockReq.user,
-      );
-
-      // Verify no [object Promise] in instructions
+      expect(mockFormatInstructions).toHaveBeenCalledWith(['server1', 'server2'], {}, mockReq.user);
       expect(client.options.agent.instructions).not.toContain('[object Promise]');
+      expect(client.options.agent.instructions).toContain('# Loaded MCP Instructions');
+      expect(client.options.agent.instructions).toContain('Instructions for loaded servers');
+    });
 
-      // Verify ephemeral MCP instructions are included
-      expect(client.options.agent.instructions).toContain('# Ephemeral MCP Instructions');
-      expect(client.options.agent.instructions).toContain('Special ephemeral instructions');
+    it('should not fetch MCP instructions from ephemeralAgent.mcp when no MCP tools loaded', async () => {
+      client.options.agent.tools = [];
+      client.options.agent.toolDefinitions = [];
+      mockReq.body.ephemeralAgent = {
+        mcp: ['ephemeral-server1', 'ephemeral-server2'],
+      };
+
+      const messages = [
+        {
+          messageId: 'msg-1',
+          parentMessageId: null,
+          sender: 'User',
+          text: 'Test ephemeral with no loaded tools',
+          isCreatedByUser: true,
+        },
+      ];
+
+      await client.buildMessages(messages, null, {
+        instructions: 'Ephemeral instructions',
+        additional_instructions: null,
+      });
+
+      expect(mockFormatInstructions).not.toHaveBeenCalled();
+      expect(client.options.agent.instructions).toBe('Base agent instructions');
     });
 
     it('should handle empty MCP instructions gracefully', async () => {
@@ -8414,16 +8429,8 @@ describe('AgentClient - titleConvo', () => {
       expect(client.memoryPayload).toBeNull();
     });
 
-    describe('turn context', () => {
-      const models = () => require('~/models');
-      const api = () => jest.requireActual('@librechat/api');
-      const WEB_SEARCH = '# `web_search` Runtime Context\nConversation started: 2026-03-09';
-      const PROJECT = 'Project guidance: quote prices in EUR.';
-      const ANCHOR = [
-        { key: 'runtime:web_search', value: WEB_SEARCH },
-        { key: 'date', value: '2026-03-09 (Monday)' },
-      ];
-      const conversationHistory = ({ firstUpdates, currentUpdates, summary } = {}) => [
+    describe('context updates', () => {
+      const history = () => [
         {
           messageId: 'msg-1',
           parentMessageId: null,
@@ -8432,7 +8439,6 @@ describe('AgentClient - titleConvo', () => {
           isCreatedByUser: true,
           createdAt: '2026-03-09T20:00:00.000Z',
           tokenCount: 5,
-          ...(firstUpdates && { contextUpdates: firstUpdates }),
         },
         {
           messageId: 'msg-2',
@@ -8442,17 +8448,6 @@ describe('AgentClient - titleConvo', () => {
           isCreatedByUser: false,
           createdAt: '2026-03-09T20:00:10.000Z',
           tokenCount: 5,
-          ...(summary && {
-            content: [
-              {
-                type: ContentTypes.SUMMARY,
-                content: [{ type: ContentTypes.TEXT, text: 'Summary of the first turn.' }],
-                boundary: { messageId: 'msg-2', contentIndex: 0 },
-                tokenCount: 5,
-              },
-              { type: ContentTypes.TEXT, text: 'First answer' },
-            ],
-          }),
         },
         {
           messageId: 'msg-3',
@@ -8460,46 +8455,24 @@ describe('AgentClient - titleConvo', () => {
           sender: 'User',
           text: 'Next question',
           isCreatedByUser: true,
-          ...(currentUpdates && { contextUpdates: currentUpdates }),
         },
       ];
-      const promptText = (message) =>
-        Array.isArray(message.content)
-          ? message.content.map((part) => part.text ?? '').join('')
-          : message.content;
-      const toggleArtifacts = () => {
-        const prompt = api().generateArtifactsPrompt({
-          endpoint: mockAgent.provider,
-          artifacts: 'default',
-        });
-        mockAgent.artifacts = 'default';
-        api().contributeContext(mockAgent, 'artifacts', prompt);
-        return prompt;
-      };
 
       beforeEach(() => {
-        mockReq.conversationCreatedAt = '2026-03-09T20:00:00.000Z';
-        mockReq.turnStartedAt = Date.parse('2026-03-10T09:00:00.000Z');
-        mockReq.body.timezone = 'UTC';
         mockReq.config.endpoints = {
           [EModelEndpoint.agents]: { promptCache: { stableContext: true } },
         };
-        mockAgent.dynamicToolContextMap = { web_search: WEB_SEARCH };
-        models().getConvoContextAnchor.mockReset().mockResolvedValue(ANCHOR);
-        require('@librechat/api').countFormattedMessageTokens.mockImplementation(({ content }) => {
-          const text = Array.isArray(content)
-            ? content.map((part) => part.text ?? '').join('\n')
-            : String(content ?? '');
-          return text.includes('<context_update>') ? 90 : 10;
-        });
+        mockReq.conversationCreatedAt = '2026-03-09T20:00:00.000Z';
+        mockReq.turnStartedAt = Date.parse('2026-03-10T09:00:00.000Z');
+        mockReq.body.timezone = 'UTC';
+        mockAgent.dynamicToolContextMap = { web_search: 'Conversation Date & Time: ...' };
+        require('@librechat/api').countFormattedMessageTokens.mockImplementation(({ content }) =>
+          String(content).includes('<context_update>') ? 90 : 10,
+        );
       });
 
-      afterEach(() => {
-        models().getConvoContextAnchor.mockReset();
-      });
-
-      it('prepends a date change to the prompt copy only, counts it for the prompt and stores it', async () => {
-        const result = await client.buildMessages(conversationHistory(), 'msg-3', {});
+      it('announces a later date in the prompt copy only, where the prompt states a date', async () => {
+        const result = await client.buildMessages(history(), 'msg-3', {});
 
         expect(result.prompt[0].content).toBe('First question');
         expect(result.prompt[2].content).toBe(
@@ -8507,303 +8480,51 @@ describe('AgentClient - titleConvo', () => {
         );
         expect(result.tokenCountMap['msg-3']).toBe(10);
         expect(client.indexTokenCountMap[2]).toBe(90);
-        /** Stored counts 5 + 5, the sent message 10, and the 80 the block adds. */
-        expect(result.promptTokens).toBe(100);
         expect(client.memoryPayload[2].content).toBe('Next question');
-        expect(mockReq.turnContextUpdates).toEqual({
-          messageId: 'msg-3',
-          entries: [{ key: 'date', value: '2026-03-10 (Tuesday)' }],
-        });
-        expect(client.pendingContextAnchor).toBeUndefined();
-        expect(mockAgent.additional_instructions).toBe(
-          `${WEB_SEARCH}\n\nCurrent date: 2026-03-09 (Monday)`,
-        );
+
+        mockAgent.dynamicToolContextMap = {};
+        const withoutDate = await client.buildMessages(history(), 'msg-3', {});
+        expect(withoutDate.prompt[2].content).toBe('Next question');
       });
 
-      it('binds the anchored MCP tools and instructions, and defers a server selected since', async () => {
-        const mcpTool = (server) => ({
-          name: `query_mcp_${server}`,
-          description: `Queries ${server}.`,
-          parameters: { type: 'object', properties: {} },
-          serverName: server,
-        });
-        mockAgent.toolDefinitions = [mcpTool('beta'), mcpTool('alpha')];
-        mockAgent.toolRegistry = new Map(mockAgent.toolDefinitions.map((d) => [d.name, d]));
-        mockAgent.selectedToolNames = ['sys__all__sys_mcp_alpha', 'sys__all__sys_mcp_beta'];
-        const { MCPServersRegistry } = jest.requireActual('@librechat/api');
-        const registrySpy = jest.spyOn(MCPServersRegistry, 'getInstance').mockReturnValue({
-          getAllServerConfigs: async () => ({
-            alpha: { serverInstructions: 'Alpha rule.' },
-            beta: { serverInstructions: 'Beta rule.' },
-          }),
-          getUserHiddenServerNames: async () => new Set(),
-        });
-        models().getConvoContextAnchor.mockResolvedValue([
-          ...ANCHOR,
-          {
-            key: 'tool:mcp:alpha',
-            value: JSON.stringify({
-              instructions: 'Alpha rule.',
-              tools: [
-                {
-                  name: 'query_mcp_alpha',
-                  description: 'Queries alpha.',
-                  parameters: { type: 'object', properties: {} },
-                },
-              ],
-            }),
-          },
-        ]);
+      it('reuses rows with no prompt-only content in the memory payload', async () => {
+        const { prompt } = await client.buildMessages(history(), 'msg-3', {});
 
-        let result;
-        try {
-          result = await client.buildMessages(conversationHistory(), 'msg-3', {});
-        } finally {
-          registrySpy.mockRestore();
-        }
-
-        expect(promptText(result.prompt[2])).toContain(
-          'Tools of MCP server `beta` are now available.',
-        );
-        expect(promptText(result.prompt[2])).toContain('Beta rule.');
-        expect(mockReq.turnContextUpdates.entries.map(({ key }) => key)).toEqual([
-          'tool:mcp:beta',
-          'date',
-        ]);
-        expect(mockAgent.toolDispatch).toBe(true);
-        expect(
-          mockAgent.toolDefinitions.map(({ name, defer_loading }) => [name, defer_loading]),
-        ).toEqual([
-          ['query_mcp_beta', true],
-          ['query_mcp_alpha', undefined],
-        ]);
-        expect(mockAgent.instructions).toContain('Alpha rule.');
-        expect(mockAgent.instructions).not.toContain('Beta rule.');
-        expect(mockFormatInstructions).not.toHaveBeenCalled();
+        expect(client.memoryPayload[0]).toBe(prompt[0]);
+        expect(client.memoryPayload[1]).toBe(prompt[1]);
+        expect(client.memoryPayload[2]).not.toBe(prompt[2]);
       });
 
-      it('stamps the sent message and replays stored send times when timestamps are on', async () => {
-        mockReq.config.endpoints = {
-          [EModelEndpoint.agents]: {
-            promptMessageTimestamps: true,
-            promptCache: { stableContext: true },
-          },
-        };
-        const history = conversationHistory({
-          firstUpdates: [{ key: 'message_time', value: '2026-03-09 20:00:00 +00:00 (Monday)' }],
-        });
+      it('stamps every user message with its send time with promptMessageTimestamps', async () => {
+        mockReq.config.endpoints = { [EModelEndpoint.agents]: { promptMessageTimestamps: true } };
 
-        const result = await client.buildMessages(history, 'msg-3', {});
+        const result = await client.buildMessages(history(), 'msg-3', {});
 
         expect(result.prompt[0].content).toBe(
           '<context_update>\nMessage sent: 2026-03-09 20:00:00 +00:00 (Monday)\n</context_update>\n\nFirst question',
         );
         expect(result.prompt[2].content).toBe(
-          '<context_update>\nCurrent date changed to: 2026-03-10 (Tuesday)\nMessage sent: 2026-03-10 09:00:00 +00:00 (Tuesday)\n</context_update>\n\nNext question',
+          '<context_update>\nMessage sent: 2026-03-10 09:00:00 +00:00 (Tuesday)\n</context_update>\n\nNext question',
         );
         expect(client.memoryPayload[0].content).toBe('First question');
       });
 
-      it('anchors a conversation without an anchor to this turn and keeps it for the next save', async () => {
-        models().getConvoContextAnchor.mockResolvedValue(null);
-        api().contributeContext(mockAgent, 'project', PROJECT);
-
-        const result = await client.buildMessages(conversationHistory(), 'msg-3', {});
-
-        expect(client.pendingContextAnchor).toEqual({
-          messageId: null,
-          conversationId: 'convo-123',
-          anchor: [
-            { key: 'project', value: PROJECT },
-            { key: 'runtime:web_search', value: WEB_SEARCH },
-            { key: 'date', value: '2026-03-10 (Tuesday)' },
-            { key: 'segment:model', value: JSON.stringify(['openAI', 'openAI', 'gpt-4']) },
-            { key: 'segment:agent', value: expect.any(String) },
-            { key: 'segment:provider_tools', value: '[]' },
-          ],
-        });
-        expect(result.prompt[2].content).toBe('Next question');
-        expect(mockAgent.additional_instructions).toBe(
-          `${PROJECT}\n\n${WEB_SEARCH}\n\nCurrent date: 2026-03-10 (Tuesday)`,
-        );
-      });
-
-      it('reports the reset on the reply when the provider has a prompt cache', async () => {
-        mockAgent.provider = 'anthropic';
-        mockAgent.model_parameters = { model: 'claude-sonnet-4-5', promptCache: true };
-        models().getConvoContextAnchor.mockResolvedValue([
-          ...ANCHOR,
-          { key: 'segment:model', value: JSON.stringify(['anthropic', 'anthropic', 'claude-old']) },
-        ]);
-
-        await client.buildMessages(conversationHistory(), 'msg-3', {});
-
-        expect(client.buildResponseMetadata()).toEqual({ promptCacheReset: ['model'] });
-      });
-
-      it('keeps the anchored system prompt and announces toggles in the sent message', async () => {
-        models().getConvoContextAnchor.mockResolvedValue([
-          { key: 'project', value: PROJECT },
-          ...ANCHOR,
-        ]);
-        mockReq.turnStartedAt = Date.parse('2026-03-09T21:00:00.000Z');
-        const artifactsPrompt = toggleArtifacts();
-
-        const result = await client.buildMessages(conversationHistory(), 'msg-3', {});
-
-        expect(mockAgent.additional_instructions).toContain(PROJECT);
-        expect(mockAgent.additional_instructions).not.toContain(artifactsPrompt);
-        expect(promptText(result.prompt[2])).toBe(
-          `<context_update>\nArtifacts instructions:\n${artifactsPrompt}\nProject guidance no longer applies.\n</context_update>\n\nNext question`,
-        );
-        expect(mockReq.turnContextUpdates.entries).toEqual([
-          { key: 'artifacts', value: 'default' },
-          { key: 'project', value: null },
-        ]);
-        expect(client.indexTokenCountMap[2]).toBe(90);
-        expect(result.tokenCountMap['msg-3']).toBe(10);
-      });
-
-      it('announces changed memory as a snapshot, keeping it out of the system prompt and the memory copy', async () => {
-        const anchoredMemory = api().formatMemoryContext('tea: yes');
-        models().getConvoContextAnchor.mockResolvedValue([
-          ...ANCHOR,
-          { key: 'memory', value: anchoredMemory },
-        ]);
-        mockReq.turnStartedAt = Date.parse('2026-03-09T21:00:00.000Z');
-        client.useMemory = jest.fn().mockResolvedValue({ withoutKeys: 'tea: no' });
-
-        const result = await client.buildMessages(conversationHistory(), 'msg-3', {});
-
-        expect(mockAgent.additional_instructions).toContain('tea: yes');
-        expect(mockAgent.additional_instructions).not.toContain('tea: no');
-        expect(promptText(result.prompt[2])).toContain('Memory about the user changed:');
-        expect(promptText(result.prompt[2])).toContain('Added:\ntea: no');
-        expect(promptText(result.prompt[2])).toContain('Removed:\ntea: yes');
-        expect(client.memoryPayload[2].content).toBe('Next question');
-        expect(client.modelBoundMemoryContexts).toEqual(
-          expect.arrayContaining([anchoredMemory, expect.stringContaining('tea: no')]),
-        );
-      });
-
-      it('re-anchors the first turn after a compaction on the message carrying the summary', async () => {
-        mockReq.turnStartedAt = Date.parse('2026-03-09T21:00:00.000Z');
-        const artifactsPrompt = toggleArtifacts();
-
-        const result = await client.buildMessages(
-          conversationHistory({
-            firstUpdates: [{ key: 'artifacts', value: 'default' }],
-            summary: true,
-          }),
-          'msg-3',
-          {},
-        );
-
-        expect(client.pendingContextAnchor).toEqual({
-          messageId: 'msg-2',
-          conversationId: 'convo-123',
-          anchor: [
-            ...ANCHOR,
-            { key: 'artifacts', value: 'default' },
-            { key: 'segment:model', value: JSON.stringify(['openAI', 'openAI', 'gpt-4']) },
-            { key: 'segment:agent', value: expect.any(String) },
-            { key: 'segment:provider_tools', value: '[]' },
-          ],
-        });
-        expect(mockAgent.additional_instructions).toContain(artifactsPrompt);
-        expect(JSON.stringify(result.prompt)).not.toContain('<context_update>');
-        expect(mockReq.turnContextUpdates).toBeUndefined();
-      });
-
-      it('binds the retrieved context to the sent message for every agent reading the conversation', async () => {
-        mockReq.turnStartedAt = Date.parse('2026-03-09T21:00:00.000Z');
-        client.contextHandlers = { createContext: jest.fn().mockResolvedValue('Passage 7919') };
-        const handoffAgent = {
-          id: 'handoff-agent',
-          endpoint: EModelEndpoint.openAI,
-          provider: EModelEndpoint.openAI,
-          instructions: 'Handoff instructions',
-          model_parameters: { model: 'gpt-4' },
-          tools: [],
-        };
-        client.agentConfigs = new Map([[handoffAgent.id, handoffAgent]]);
-        const history = conversationHistory({ firstUpdates: [{ key: 'rag', value: 'Passage 1' }] });
-
-        const result = await client.buildMessages(history, 'msg-3', {});
-
-        expect(promptText(result.prompt[0])).toBe(
-          '<context_update>\nPassage 1\n</context_update>\n\nFirst question',
-        );
-        expect(promptText(result.prompt[2])).toBe(
-          '<context_update>\nPassage 7919\n</context_update>\n\nNext question',
-        );
-        expect(mockReq.turnContextUpdates.entries).toEqual([{ key: 'rag', value: 'Passage 7919' }]);
-        for (const agent of [mockAgent, handoffAgent]) {
-          expect(agent.additional_instructions ?? '').not.toContain('Passage');
-        }
-        expect(client.modelBoundFileContexts).toEqual(
-          expect.arrayContaining(['Passage 1', 'Passage 7919']),
-        );
-        expect(client.memoryPayload[2].content).toBe('Next question');
-      });
-
-      it('gives a handoff target on the primary memory partition the anchored memory, not a live per-turn copy', async () => {
-        mockReq.turnStartedAt = Date.parse('2026-03-09T21:00:00.000Z');
-        mockReq.config.memory = {
-          agent: { enabled: true, provider: EModelEndpoint.openAI, model: 'gpt-4' },
-        };
-        client.useMemory = jest.fn().mockResolvedValue({ withoutKeys: 'tea: yes\n' });
-        models().getConvoContextAnchor.mockResolvedValue([
-          ...ANCHOR,
-          { key: 'memory', value: 'Anchored memory.' },
-        ]);
-        const handoffAgent = {
-          id: 'handoff-agent',
-          endpoint: EModelEndpoint.openAI,
-          provider: EModelEndpoint.openAI,
-          instructions: 'Handoff instructions',
-          model_parameters: { model: 'gpt-4' },
-          tools: [],
-        };
-        client.agentConfigs = new Map([[handoffAgent.id, handoffAgent]]);
-
-        await client.buildMessages(conversationHistory(), 'msg-3', {});
-
-        expect(handoffAgent.additional_instructions).toBe('Anchored memory.');
-        expect(handoffAgent.additional_instructions).not.toContain('tea: yes');
-      });
-
-      it('keeps the prompt live and reads no anchor without stableContext', async () => {
-        mockReq.config.endpoints = { [EModelEndpoint.agents]: {} };
-        const artifactsPrompt = toggleArtifacts();
-        client.useMemory = jest.fn().mockResolvedValue({ withoutKeys: 'tea: no' });
-
-        const result = await client.buildMessages(conversationHistory(), 'msg-3', {});
-
-        expect(models().getConvoContextAnchor).not.toHaveBeenCalled();
-        expect(mockReq.turnContextUpdates).toBeUndefined();
-        expect(client.pendingContextAnchor).toBeUndefined();
-        expect(mockAgent.additional_instructions).toContain(artifactsPrompt);
-        expect(mockAgent.additional_instructions).toContain('tea: no');
-        expect(result.prompt[2].content).toBe('Next question');
-      });
-
       it('builds the prompt exactly as upstream without the settings', async () => {
         mockReq.config.endpoints = {};
-        mockAgent.additional_instructions = 'Agent context';
+        client.options.agent.additional_instructions = 'Agent context';
         client.contextHandlers = { createContext: jest.fn().mockResolvedValue('Passage 7919') };
         client.useMemory = jest.fn().mockResolvedValue({ withoutKeys: 'tea: no' });
 
-        const result = await client.buildMessages(conversationHistory(), 'msg-3', {});
+        const result = await client.buildMessages(history(), 'msg-3', {});
 
         expect({
           prompt: result.prompt,
           tokenCountMap: result.tokenCountMap,
           indexTokenCountMap: client.indexTokenCountMap,
           memoryPayload: client.memoryPayload,
-          instructions: mockAgent.instructions,
-          additional_instructions: mockAgent.additional_instructions,
-          dynamicToolContextMap: mockAgent.dynamicToolContextMap,
+          instructions: client.options.agent.instructions,
+          additional_instructions: client.options.agent.additional_instructions,
+          dynamicToolContextMap: client.options.agent.dynamicToolContextMap,
         }).toMatchInlineSnapshot(`
           {
             "additional_instructions": "Agent context
@@ -8815,8 +8536,7 @@ describe('AgentClient - titleConvo', () => {
           # Existing memory about the user:
           tea: no",
             "dynamicToolContextMap": {
-              "web_search": "# \`web_search\` Runtime Context
-          Conversation started: 2026-03-09",
+              "web_search": "Conversation Date & Time: ...",
             },
             "indexTokenCountMap": {
               "0": 5,
@@ -8849,6 +8569,406 @@ describe('AgentClient - titleConvo', () => {
             },
           }
         `);
+      });
+
+      describe('turn context', () => {
+        const models = () => require('~/models');
+        const api = () => jest.requireActual('@librechat/api');
+        const WEB_SEARCH = '# `web_search` Runtime Context\nConversation started: 2026-03-09';
+        const PROJECT = 'Project guidance: quote prices in EUR.';
+        const ANCHOR = [{ key: 'runtime:web_search', value: WEB_SEARCH }];
+        const conversationHistory = ({ firstUpdates, currentUpdates, summary } = {}) => {
+          const messages = history();
+          if (firstUpdates) {
+            messages[0].contextUpdates = firstUpdates;
+          }
+          if (summary) {
+            messages[1].content = [
+              {
+                type: ContentTypes.SUMMARY,
+                content: [{ type: ContentTypes.TEXT, text: 'Summary of the first turn.' }],
+                boundary: { messageId: 'msg-2', contentIndex: 0 },
+                tokenCount: 5,
+              },
+              { type: ContentTypes.TEXT, text: 'First answer' },
+            ];
+          }
+          if (currentUpdates) {
+            messages[2].contextUpdates = currentUpdates;
+          }
+          return messages;
+        };
+        const promptText = (message) =>
+          Array.isArray(message.content)
+            ? message.content.map((part) => part.text ?? '').join('')
+            : message.content;
+        const toggleArtifacts = () => {
+          const prompt = api().generateArtifactsPrompt({
+            endpoint: mockAgent.provider,
+            artifacts: 'default',
+          });
+          mockAgent.artifacts = 'default';
+          api().contributeContext(mockAgent, 'artifacts', prompt);
+          return prompt;
+        };
+        const handoff = () => ({
+          id: 'handoff-agent',
+          endpoint: EModelEndpoint.openAI,
+          provider: EModelEndpoint.openAI,
+          instructions: 'Handoff instructions',
+          model_parameters: { model: 'gpt-4' },
+          tools: [],
+        });
+
+        beforeEach(() => {
+          mockReq.turnStartedAt = Date.parse('2026-03-09T21:00:00.000Z');
+          mockAgent.dynamicToolContextMap = { web_search: WEB_SEARCH };
+          models().getConvoContextAnchor.mockReset().mockResolvedValue(ANCHOR);
+          require('@librechat/api').countFormattedMessageTokens.mockImplementation(({ content }) =>
+            promptText({ content }).includes('<context_update>') ? 90 : 10,
+          );
+        });
+
+        afterEach(() => {
+          models().getConvoContextAnchor.mockReset();
+        });
+
+        it('anchors a conversation without an anchor to this turn and keeps it for the next save', async () => {
+          models().getConvoContextAnchor.mockResolvedValue(null);
+          api().contributeContext(mockAgent, 'project', PROJECT);
+
+          const result = await client.buildMessages(history(), 'msg-3', {});
+
+          expect(client.pendingContextAnchor).toEqual({
+            messageId: null,
+            conversationId: 'convo-123',
+            anchor: [
+              { key: 'project', value: PROJECT },
+              { key: 'runtime:web_search', value: WEB_SEARCH },
+              { key: 'segment:model', value: JSON.stringify(['openAI', 'openAI', 'gpt-4']) },
+              { key: 'segment:agent', value: expect.any(String) },
+              { key: 'segment:provider_tools', value: '[]' },
+            ],
+          });
+          expect(client.turnContextPin).toEqual({
+            messageId: null,
+            withheld: ['memory'],
+            anchor: client.pendingContextAnchor.anchor,
+          });
+          expect(result.prompt[2].content).toBe('Next question');
+          expect(mockAgent.additional_instructions).toBe(`${PROJECT}\n\n${WEB_SEARCH}`);
+        });
+
+        it('reports the reset on the reply when the provider has a prompt cache', async () => {
+          mockAgent.provider = 'anthropic';
+          mockAgent.model_parameters = { model: 'claude-sonnet-4-5', promptCache: true };
+          models().getConvoContextAnchor.mockResolvedValue([
+            ...ANCHOR,
+            {
+              key: 'segment:model',
+              value: JSON.stringify(['anthropic', 'anthropic', 'claude-old']),
+            },
+          ]);
+
+          await client.buildMessages(history(), 'msg-3', {});
+
+          expect(client.buildResponseMetadata()).toEqual({ promptCacheReset: ['model'] });
+          expect(client.turnContextPin.messageId).toBe('msg-3');
+        });
+
+        it('binds the anchored MCP tools and instructions, and defers a server selected since', async () => {
+          const mcpTool = (server) => ({
+            name: `query_mcp_${server}`,
+            description: `Queries ${server}.`,
+            parameters: { type: 'object', properties: {} },
+            serverName: server,
+          });
+          mockAgent.toolDefinitions = [mcpTool('beta'), mcpTool('alpha')];
+          mockAgent.toolRegistry = new Map(mockAgent.toolDefinitions.map((d) => [d.name, d]));
+          mockAgent.selectedToolNames = ['sys__all__sys_mcp_alpha', 'sys__all__sys_mcp_beta'];
+          const { MCPServersRegistry } = jest.requireActual('@librechat/api');
+          const registrySpy = jest.spyOn(MCPServersRegistry, 'getInstance').mockReturnValue({
+            getAllServerConfigs: async () => ({
+              alpha: { serverInstructions: 'Alpha rule.' },
+              beta: { serverInstructions: 'Beta rule.' },
+            }),
+            getUserHiddenServerNames: async () => new Set(),
+          });
+          models().getConvoContextAnchor.mockResolvedValue([
+            ...ANCHOR,
+            {
+              key: 'tool:mcp:alpha',
+              value: JSON.stringify({
+                instructions: 'Alpha rule.',
+                tools: [
+                  {
+                    name: 'query_mcp_alpha',
+                    description: 'Queries alpha.',
+                    parameters: { type: 'object', properties: {} },
+                  },
+                ],
+              }),
+            },
+          ]);
+
+          let result;
+          try {
+            result = await client.buildMessages(history(), 'msg-3', {});
+          } finally {
+            registrySpy.mockRestore();
+          }
+
+          expect(promptText(result.prompt[2])).toContain(
+            'Tools of MCP server `beta` are now available.',
+          );
+          expect(promptText(result.prompt[2])).toContain('Beta rule.');
+          expect(mockReq.turnContextUpdates.entries.map(({ key }) => key)).toEqual([
+            'tool:mcp:beta',
+          ]);
+          expect(mockAgent.toolDispatch).toBe(true);
+          expect(
+            mockAgent.toolDefinitions.map(({ name, defer_loading }) => [name, defer_loading]),
+          ).toEqual([
+            ['query_mcp_beta', true],
+            ['query_mcp_alpha', undefined],
+          ]);
+          expect(mockAgent.instructions).toContain('Alpha rule.');
+          expect(mockAgent.instructions).not.toContain('Beta rule.');
+          expect(mockFormatInstructions).not.toHaveBeenCalled();
+          expect(client.turnContextPin.dispatch).toBe(true);
+        });
+
+        it('keeps the anchored system prompt and announces toggles in the sent message', async () => {
+          models().getConvoContextAnchor.mockResolvedValue([
+            { key: 'project', value: PROJECT },
+            ...ANCHOR,
+          ]);
+          const artifactsPrompt = toggleArtifacts();
+
+          const result = await client.buildMessages(history(), 'msg-3', {});
+
+          expect(mockAgent.additional_instructions).toContain(PROJECT);
+          expect(mockAgent.additional_instructions).not.toContain(artifactsPrompt);
+          expect(promptText(result.prompt[2])).toBe(
+            `<context_update>\nArtifacts instructions:\n${artifactsPrompt}\nProject guidance no longer applies.\n</context_update>\n\nNext question`,
+          );
+          expect(mockReq.turnContextUpdates.entries).toEqual([
+            { key: 'artifacts', value: 'default' },
+            { key: 'project', value: null },
+          ]);
+          expect(client.indexTokenCountMap[2]).toBe(90);
+          expect(result.tokenCountMap['msg-3']).toBe(10);
+          expect(client.memoryPayload[2].content).toBe('Next question');
+        });
+
+        it('renders the same bytes when a later turn is regenerated and stores nothing', async () => {
+          const artifactsPrompt = toggleArtifacts();
+          const sent = await client.buildMessages(history(), 'msg-3', {});
+          const { entries } = mockReq.turnContextUpdates;
+          const sentText = promptText(sent.prompt[2]);
+          const sentInstructions = mockAgent.additional_instructions;
+          delete mockReq.turnContextUpdates;
+          client.reusedUserMessage = { id: 'msg-3', contextUpdates: entries };
+
+          const regenerated = await client.buildMessages(
+            history(),
+            'msg-3',
+            {},
+            { isRegenerate: true },
+          );
+
+          expect(sentText).toContain(artifactsPrompt);
+          expect(promptText(regenerated.prompt[2])).toBe(sentText);
+          expect(mockAgent.additional_instructions).toBe(sentInstructions);
+          expect(mockReq.turnContextUpdates).toBeUndefined();
+          expect(client.pendingContextAnchor).toBeUndefined();
+        });
+
+        it('keeps the segment and reports no reset when a turn is regenerated on another model', async () => {
+          mockAgent.provider = 'anthropic';
+          mockAgent.model_parameters = { model: 'claude-sonnet-4-5', promptCache: true };
+          models().getConvoContextAnchor.mockResolvedValue([
+            ...ANCHOR,
+            {
+              key: 'segment:model',
+              value: JSON.stringify(['anthropic', 'anthropic', 'claude-old']),
+            },
+          ]);
+
+          await client.buildMessages(history(), 'msg-3', {}, { isRegenerate: true });
+
+          expect(client.buildResponseMetadata()).toBeUndefined();
+          expect(client.pendingContextAnchor).toBeUndefined();
+          expect(client.turnContextPin.messageId).toBeNull();
+        });
+
+        it('keeps the anchor of the first turn when the first message is regenerated', async () => {
+          models().getConvoContextAnchor.mockResolvedValue(null);
+          api().contributeContext(mockAgent, 'project', PROJECT);
+          const first = history().slice(0, 1);
+          await client.buildMessages(first, 'msg-1', {});
+          const { anchor } = client.pendingContextAnchor;
+          const sentInstructions = mockAgent.additional_instructions;
+          models().getConvoContextAnchor.mockResolvedValue(anchor);
+          api().contributeContext(mockAgent, 'project', 'Edited project.');
+
+          const regenerated = await client.buildMessages(
+            first,
+            'msg-1',
+            {},
+            { isRegenerate: true },
+          );
+
+          expect(mockAgent.additional_instructions).toBe(sentInstructions);
+          expect(promptText(regenerated.prompt[0])).toBe('First question');
+          expect(client.pendingContextAnchor).toBeUndefined();
+          expect(mockReq.turnContextUpdates).toBeUndefined();
+        });
+
+        it('re-anchors the first turn after a compaction on the message carrying the summary', async () => {
+          const artifactsPrompt = toggleArtifacts();
+
+          const result = await client.buildMessages(
+            conversationHistory({
+              firstUpdates: [{ key: 'artifacts', value: 'default' }],
+              summary: true,
+            }),
+            'msg-3',
+            {},
+          );
+
+          expect(client.pendingContextAnchor).toEqual({
+            messageId: 'msg-2',
+            conversationId: 'convo-123',
+            anchor: [
+              ...ANCHOR,
+              { key: 'artifacts', value: 'default' },
+              { key: 'segment:model', value: JSON.stringify(['openAI', 'openAI', 'gpt-4']) },
+              { key: 'segment:agent', value: expect.any(String) },
+              { key: 'segment:provider_tools', value: '[]' },
+            ],
+          });
+          expect(mockAgent.additional_instructions).toContain(artifactsPrompt);
+          expect(JSON.stringify(result.prompt)).not.toContain('<context_update>');
+          expect(mockReq.turnContextUpdates).toBeUndefined();
+        });
+
+        it('announces changed memory as a snapshot, keeping it out of the system prompt and the memory copy', async () => {
+          const anchoredMemory = api().formatMemoryContext('tea: yes');
+          models().getConvoContextAnchor.mockResolvedValue([
+            ...ANCHOR,
+            { key: 'memory', value: anchoredMemory },
+          ]);
+          client.useMemory = jest.fn().mockResolvedValue({ withoutKeys: 'tea: no' });
+
+          const result = await client.buildMessages(history(), 'msg-3', {});
+
+          expect(mockAgent.additional_instructions).toContain('tea: yes');
+          expect(mockAgent.additional_instructions).not.toContain('tea: no');
+          expect(promptText(result.prompt[2])).toContain('Memory about the user changed:');
+          expect(promptText(result.prompt[2])).toContain('Added:\ntea: no');
+          expect(promptText(result.prompt[2])).toContain('Removed:\ntea: yes');
+          expect(client.memoryPayload[2].content).toBe('Next question');
+          expect(client.modelBoundMemoryContexts).toEqual(
+            expect.arrayContaining([anchoredMemory, expect.stringContaining('tea: no')]),
+          );
+        });
+
+        it('binds the retrieved context to the sent message, counted once, for every agent reading the conversation', async () => {
+          client.contextHandlers = { createContext: jest.fn().mockResolvedValue('Passage 7919') };
+          const handoffAgent = handoff();
+          client.agentConfigs = new Map([[handoffAgent.id, handoffAgent]]);
+
+          const result = await client.buildMessages(
+            conversationHistory({ firstUpdates: [{ key: 'rag', value: 'Passage 1' }] }),
+            'msg-3',
+            {},
+          );
+
+          expect(promptText(result.prompt[0])).toBe(
+            '<context_update>\nPassage 1\n</context_update>\n\nFirst question',
+          );
+          expect(promptText(result.prompt[2])).toBe(
+            '<context_update>\nPassage 7919\n</context_update>\n\nNext question',
+          );
+          expect(client.indexTokenCountMap[2]).toBe(90);
+          expect(mockReq.turnContextUpdates.entries).toEqual([
+            { key: 'rag', value: 'Passage 7919' },
+          ]);
+          for (const agent of [mockAgent, handoffAgent]) {
+            expect(agent.additional_instructions ?? '').not.toContain('Passage');
+          }
+          expect(client.modelBoundFileContexts).toEqual(
+            expect.arrayContaining(['Passage 1', 'Passage 7919']),
+          );
+          expect(client.memoryPayload[2].content).toBe('Next question');
+        });
+
+        it('gives a handoff target on the primary memory partition the anchored memory, not a live per-turn copy', async () => {
+          mockReq.config.memory = {
+            agent: { enabled: true, provider: EModelEndpoint.openAI, model: 'gpt-4' },
+          };
+          client.useMemory = jest.fn().mockResolvedValue({ withoutKeys: 'tea: yes\n' });
+          models().getConvoContextAnchor.mockResolvedValue([
+            ...ANCHOR,
+            { key: 'memory', value: 'Anchored memory.' },
+          ]);
+          const handoffAgent = handoff();
+          client.agentConfigs = new Map([[handoffAgent.id, handoffAgent]]);
+
+          await client.buildMessages(history(), 'msg-3', {});
+
+          expect(handoffAgent.additional_instructions).toBe('Anchored memory.');
+        });
+
+        it('keeps the prompt live and reads no anchor without stableContext', async () => {
+          mockReq.config.endpoints = { [EModelEndpoint.agents]: {} };
+          const artifactsPrompt = toggleArtifacts();
+          client.useMemory = jest.fn().mockResolvedValue({ withoutKeys: 'tea: no' });
+
+          const result = await client.buildMessages(history(), 'msg-3', {});
+
+          expect(models().getConvoContextAnchor).not.toHaveBeenCalled();
+          expect(mockReq.turnContextUpdates).toBeUndefined();
+          expect(client.pendingContextAnchor).toBeUndefined();
+          expect(client.turnContextPin).toBeUndefined();
+          expect(mockAgent.additional_instructions).toContain(artifactsPrompt);
+          expect(mockAgent.additional_instructions).toContain('tea: no');
+          expect(result.prompt[2].content).toBe('Next question');
+        });
+      });
+
+      it('compares the first message after a summary with the conversation start date', async () => {
+        const messages = history();
+        messages[1].content = [{ type: ContentTypes.SUMMARY, text: 'Earlier talk' }];
+        messages.splice(
+          1,
+          0,
+          {
+            messageId: 'msg-0a',
+            parentMessageId: 'msg-1',
+            sender: 'Assistant',
+            text: 'Old answer',
+            isCreatedByUser: false,
+            tokenCount: 5,
+          },
+          {
+            messageId: 'msg-0b',
+            parentMessageId: 'msg-0a',
+            sender: 'User',
+            text: 'Morning question',
+            isCreatedByUser: true,
+            createdAt: '2026-03-10T08:00:00.000Z',
+            tokenCount: 5,
+          },
+        );
+        messages[3].parentMessageId = 'msg-0b';
+
+        const result = await client.buildMessages(messages, 'msg-3', {});
+
+        expect(result.prompt[4].content).toBe(
+          '<context_update>\nCurrent date changed to: 2026-03-10 (Tuesday)\n</context_update>\n\nNext question',
+        );
       });
     });
 
@@ -11518,32 +11638,93 @@ describe('AgentClient - resumeCompletion content protection', () => {
     expect(mockCreateRun).not.toHaveBeenCalled();
   });
 
-  it('renders the resumed system prompt from the anchor of the paused turn', async () => {
-    const api = jest.requireActual('@librechat/api');
-    mockGetAgentCheckpointer.mockResolvedValue({
-      getTuple: jest.fn().mockResolvedValue({ checkpoint: { channel_values: { messages: [] } } }),
-    });
-    require('~/models')
-      .getConvoContextAnchor.mockReset()
-      .mockResolvedValue([{ key: 'project', value: 'Anchored project.' }]);
-    mockCreateRun.mockResolvedValue({
-      resume: jest.fn().mockResolvedValue(undefined),
-      getCalibrationRatio: jest.fn(() => 0),
-    });
-    const context = makeContext();
-    context.options.req.config.endpoints[EModelEndpoint.agents].promptCache = {
-      stableContext: true,
+  describe('turn context', () => {
+    const api = () => jest.requireActual('@librechat/api');
+    const models = () => require('~/models');
+    const resumeWith = async (turnContextAnchor) => {
+      mockGetAgentCheckpointer.mockResolvedValue({
+        getTuple: jest.fn().mockResolvedValue({ checkpoint: { channel_values: { messages: [] } } }),
+      });
+      mockCreateRun.mockResolvedValue({
+        resume: jest.fn().mockResolvedValue(undefined),
+        getCalibrationRatio: jest.fn(() => 0),
+      });
+      const context = makeContext();
+      context.options.req.config.endpoints[EModelEndpoint.agents].promptCache = {
+        stableContext: true,
+      };
+      context.useMemory = jest.fn().mockResolvedValue(undefined);
+      api().contributeContext(context.options.agent, 'project', 'Live project.');
+      api().contributeContext(context.options.agent, 'artifacts', 'Live artifacts.');
+      await AgentClient.prototype.resumeCompletion.call(context, {
+        resumeValue: {},
+        turnContextAnchor,
+      });
+      expect(mockCreateRun).toHaveBeenCalledTimes(1);
+      return { context, primary: mockCreateRun.mock.calls[0][0].agents[0] };
     };
-    context.useMemory = jest.fn().mockResolvedValue(undefined);
-    api.contributeContext(context.options.agent, 'project', 'Live project.');
-    api.contributeContext(context.options.agent, 'artifacts', 'Live artifacts.');
 
-    await AgentClient.prototype.resumeCompletion.call(context, { resumeValue: {} });
+    beforeEach(() => {
+      models().getConvoContextAnchor.mockReset();
+      models().getMessages.mockReset().mockResolvedValue([]);
+    });
 
-    expect(mockCreateRun).toHaveBeenCalledTimes(1);
-    const [primary] = mockCreateRun.mock.calls[0][0].agents;
-    expect(primary.additional_instructions).toBe('Anchored project.');
-    require('~/models').getConvoContextAnchor.mockReset();
+    it('renders the resumed system prompt from the anchor pinned at the pause, with no read', async () => {
+      const anchor = [{ key: 'project', value: 'Anchored project.' }];
+      const { context, primary } = await resumeWith({ messageId: null, withheld: [], anchor });
+
+      expect(primary.additional_instructions).toBe('Anchored project.');
+      expect(models().getConvoContextAnchor).not.toHaveBeenCalled();
+      expect(models().getMessages).not.toHaveBeenCalledWith(
+        expect.anything(),
+        expect.stringContaining('contextAnchor'),
+      );
+      /** The paused turn opened the segment; its save stores the anchor. */
+      expect(context.pendingContextAnchor).toEqual({
+        messageId: null,
+        conversationId: 'conversation-123',
+        anchor,
+      });
+    });
+
+    it('binds the tools of the pinned anchor through the dispatcher on resume', async () => {
+      const { MCPServersRegistry } = jest.requireActual('@librechat/api');
+      const registrySpy = jest.spyOn(MCPServersRegistry, 'getInstance').mockReturnValue({
+        getAllServerConfigs: async () => ({ alpha: { serverInstructions: 'Alpha rule.' } }),
+        getUserHiddenServerNames: async () => new Set(),
+      });
+      const tool = {
+        name: 'query_mcp_alpha',
+        description: 'Queries alpha.',
+        parameters: { type: 'object', properties: {} },
+      };
+      const anchor = [
+        {
+          key: 'tool:mcp:alpha',
+          value: JSON.stringify({ instructions: 'Alpha rule.', tools: [tool] }),
+        },
+      ];
+      let primary;
+      try {
+        ({ primary } = await resumeWith({ messageId: null, withheld: [], anchor, dispatch: true }));
+      } finally {
+        registrySpy.mockRestore();
+      }
+
+      expect(primary.toolDispatch).toBe(true);
+      expect(primary.instructions).toContain('Alpha rule.');
+      expect(models().getConvoContextAnchor).not.toHaveBeenCalled();
+    });
+
+    it('reads the stored anchor of the pinned segment once', async () => {
+      models().getConvoContextAnchor.mockResolvedValue([
+        { key: 'project', value: 'Stored project.' },
+      ]);
+      const { primary } = await resumeWith({ messageId: null, withheld: [] });
+
+      expect(primary.additional_instructions).toBe('Stored project.');
+      expect(models().getConvoContextAnchor).toHaveBeenCalledTimes(1);
+    });
   });
 
   it('allows unmarked model prose and ignores a marked sibling branch on resume', async () => {

@@ -1,17 +1,19 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Button, Radio } from '@librechat/client';
 import { ChevronRight, Plus, X } from 'lucide-react';
 import { useFormContext, useWatch } from 'react-hook-form';
 import { SkillsScope, resolveAgentSkillsScope } from 'librechat-data-provider';
 import type { TSkillSummary } from 'librechat-data-provider';
-import type { ReactNode } from 'react';
 import type { TranslationKeys } from '~/hooks/useLocalize';
 import type { AgentItem } from './items/types';
 import type { AgentForm } from '~/common';
 import { useLocalize, useAuthContext, useSkillActiveState } from '~/hooks';
+import { AddButton, RowHead } from '~/components/Workspace/Page/Section';
+import { useWorkspace } from '~/components/Workspace/presentation';
 import { useSkillsInfiniteQuery } from '~/data-provider';
 import { buildSkillItems } from './items/catalog';
 import { getIconForItem } from './items/icons';
+import { Collapse } from '~/components/ui';
 import { cn } from '~/utils';
 
 interface Props {
@@ -32,7 +34,9 @@ const MODE_LABELS: Record<SkillsScope, TranslationKeys> = {
 };
 
 const ROW = 'flex items-center gap-2.5 px-3 py-2.5';
-const CHIP = 'flex size-[26px] shrink-0 items-center justify-center rounded-md';
+/** A tool row's anatomy (`ToolRow`), so a page's two lists share one rhythm. */
+const PAGE_ROW = 'flex items-center gap-2.5 rounded-lg px-2 py-1.5';
+const CHIP = 'flex size-7 shrink-0 items-center justify-center rounded-md';
 
 /**
  * Which count phrasing the header row uses.
@@ -62,63 +66,9 @@ function SkillIcon({ item }: { item: AgentItem }) {
   );
 }
 
-/**
- * Height-morphing reveal. `Collapse` tweens `grid-template-rows` between `0fr`
- * and `1fr`, which animates opening and closing but snaps whenever the content
- * itself changes size — so swapping All for Selected jumped straight to the new
- * height. Measuring the content and driving an explicit height makes every
- * change a single tween, including a mode swap and the available-skills expand.
- */
-/** `offsetHeight` rounds to a whole pixel, and rounding down clips the content's last pixel, such
- *  as a bottom border, under the clipping box. The fractional height rounds up instead. */
-const measure = (el: HTMLElement): number => Math.ceil(el.getBoundingClientRect().height);
-
-function MorphHeight({ open, children }: { open: boolean; children: ReactNode }) {
-  const contentRef = useRef<HTMLDivElement | null>(null);
-  const [height, setHeight] = useState(0);
-  /** Held off for one frame so a section that mounts already open lands at its
-   *  height instead of animating up from zero. */
-  const [animate, setAnimate] = useState(false);
-
-  useLayoutEffect(() => {
-    const el = contentRef.current;
-    if (el == null) {
-      return;
-    }
-    setHeight(measure(el));
-    const frame = requestAnimationFrame(() => setAnimate(true));
-    if (typeof ResizeObserver === 'undefined') {
-      return () => cancelAnimationFrame(frame);
-    }
-    const observer = new ResizeObserver(() => setHeight(measure(el)));
-    observer.observe(el);
-    return () => {
-      cancelAnimationFrame(frame);
-      observer.disconnect();
-    };
-  }, []);
-
-  return (
-    <div
-      aria-hidden={!open || undefined}
-      inert={!open ? '' : undefined}
-      style={{ height: open ? height : 0 }}
-      className={cn(
-        'overflow-hidden',
-        animate &&
-          'transition-[height] duration-(--resize-dur) ease-(--resize-ease) motion-reduce:transition-none',
-      )}
-    >
-      {/** Spacing lives inside the measured box so it collapses away with it. */}
-      <div ref={contentRef} className="pt-2">
-        {children}
-      </div>
-    </div>
-  );
-}
-
 export default function SkillsSection({ items, onInfo, onRemove, onAdd }: Props) {
   const localize = useLocalize();
+  const workspace = useWorkspace();
   const { user } = useAuthContext();
   /** The count is only as trustworthy as the per-user overrides behind it:
    *  until they resolve the hook reports every skill active, which would list
@@ -267,10 +217,28 @@ export default function SkillsSection({ items, onInfo, onRemove, onAdd }: Props)
   const showAddInHeader = mode === SkillsScope.selected && items.length > 0;
 
   return (
-    <div className="mb-3 flex w-full flex-col">
-      <div className="flex items-center justify-between gap-3">
-        <span
+    <div className={workspace ? 'flex w-full flex-col pb-2' : 'mb-3 flex w-full flex-col'}>
+      {workspace && (
+        <RowHead
           id="skills-mode-label"
+          label={localize('com_ui_skills')}
+          info={localize('com_ui_skills_info')}
+        >
+          {showAddInHeader && (
+            <AddButton label={localize('com_ui_skills_add_row')} onClick={onAdd} />
+          )}
+          <Radio
+            options={modeOptions}
+            value={mode}
+            onChange={handleModeChange}
+            size="sm"
+            aria-labelledby="skills-mode-label"
+          />
+        </RowHead>
+      )}
+      <div className={workspace ? 'hidden' : 'flex items-center justify-between gap-3'}>
+        <span
+          id={workspace ? undefined : 'skills-mode-label'}
           className="text-text-secondary block text-xs font-medium tracking-wide uppercase"
         >
           {localize('com_ui_skills')}
@@ -299,136 +267,157 @@ export default function SkillsSection({ items, onInfo, onRemove, onAdd }: Props)
       {/** One animator for the whole body: opening from Off, swapping All for
        *   Selected, and expanding the available list all tween the same
        *   measured height. */}
-      <MorphHeight open={mode !== SkillsScope.none}>
-        {bodyMode === SkillsScope.all && catalogError && (
-          <>
-            {/** A failed catalog request must not read as an empty catalog: the
-             *  agent still uses every skill it can reach at runtime, so report
-             *  the failure and offer a retry instead of a count derived from
-             *  missing data. Mirrors the picker's alert. */}
-            <div
-              role="alert"
-              className={cn(
-                ROW,
-                'border-border-light text-text-secondary justify-between rounded-lg border-[0.5px] text-sm',
-              )}
-            >
-              <span className="truncate">{localize('com_ui_skills_load_error')}</span>
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                onClick={handleRetry}
-                className="shrink-0"
-              >
-                {localize('com_ui_retry')}
-              </Button>
-            </div>
-          </>
-        )}
-        {bodyMode === SkillsScope.all && !catalogError && (
-          <div className="border-border-light overflow-hidden rounded-lg border-[0.5px]">
-            <button
-              type="button"
-              onClick={() => setAllExpanded((prev) => !prev)}
-              aria-expanded={allExpanded}
-              aria-controls="skills-all-list"
-              className={cn(
-                ROW,
-                'hover:bg-surface-secondary focus-visible:ring-ring-primary w-full text-start transition-colors focus:outline-hidden focus-visible:ring-2 focus-visible:ring-inset',
-              )}
-            >
-              <ChevronRight
+      <Collapse open={mode !== SkillsScope.none}>
+        {/* A page's row heading already leaves the room; the tools list starts right under its own. */}
+        <div className={workspace ? undefined : 'pt-2'}>
+          {bodyMode === SkillsScope.all && catalogError && (
+            <>
+              {/** A failed catalog request must not read as an empty catalog: the
+               *  agent still uses every skill it can reach at runtime, so report
+               *  the failure and offer a retry instead of a count derived from
+               *  missing data. Mirrors the picker's alert. */}
+              <div
+                role="alert"
                 className={cn(
-                  'text-text-secondary size-4 shrink-0 transition-transform rtl:-scale-x-100',
-                  allExpanded && 'rotate-90 rtl:-rotate-90',
+                  ROW,
+                  'border-border-light text-text-secondary justify-between rounded-lg border-[0.5px] text-sm',
                 )}
-                aria-hidden="true"
-              />
-              <span className="text-text-primary truncate text-sm">{countLabel}</span>
-            </button>
-            {/** Mounted only while expanded: an always-present wrapper left the
-             *   container's divider stacked on its bottom border. */}
-            {allExpanded && (
-              <ul
-                id="skills-all-list"
-                className="divide-border-light border-border-light divide-y-[0.5px] border-t-[0.5px]"
               >
-                {availableSkills.map((item) => (
-                  <li key={item.id}>
-                    <button
-                      type="button"
-                      onClick={() => onInfo(item)}
-                      className={cn(
-                        ROW,
-                        // `transition-none` beats the global `all` transition, so
-                        // the highlight lands on the frame the pointer enters.
-                        'hover:bg-surface-secondary focus-visible:ring-ring-primary w-full text-start transition-none focus:outline-hidden focus-visible:ring-2 focus-visible:ring-inset',
-                      )}
-                    >
-                      <SkillIcon item={item} />
-                      <span className="text-text-secondary truncate text-sm">{item.name}</span>
-                    </button>
-                  </li>
-                ))}
-              </ul>
-            )}
-          </div>
-        )}
-        {bodyMode !== SkillsScope.all && (
-          <div className="flex flex-col gap-1.5">
-            {/** Rows own their hover so the whole item highlights, not just the
-             *   name. `has-[...]` drops it while the remove button is hovered,
-             *   leaving only that button lit. */}
-            {items.length > 0 && (
-              <ul className="divide-border-light border-border-light divide-y-[0.5px] overflow-hidden rounded-lg border-[0.5px]">
-                {items.map((item) => (
-                  <li
-                    key={item.id}
-                    className="hover:bg-surface-secondary flex items-center transition-colors has-[[data-skill-remove]:hover]:bg-transparent"
-                  >
-                    <button
-                      type="button"
-                      onClick={() => onInfo(item)}
-                      className={cn(
-                        ROW,
-                        'focus-visible:ring-ring-primary min-w-0 flex-1 text-start focus:outline-hidden focus-visible:ring-2 focus-visible:ring-inset',
-                      )}
-                    >
-                      <SkillIcon item={item} />
-                      <span className="text-text-primary truncate text-sm">{item.name}</span>
-                    </button>
-                    <button
-                      type="button"
-                      data-skill-remove=""
-                      onClick={() => onRemove(item)}
-                      aria-label={localize('com_ui_skills_remove', { name: item.name })}
-                      className="text-text-secondary hover:bg-surface-tertiary hover:text-text-primary focus-visible:ring-ring-primary me-2 flex size-6 shrink-0 items-center justify-center rounded-md transition-colors focus:outline-hidden focus-visible:ring-2"
-                    >
-                      <X className="size-3.5" aria-hidden="true" />
-                    </button>
-                  </li>
-                ))}
-              </ul>
-            )}
-            {/** Same dashed card `dev` and `main` use for "No skills yet". Only
-             *   the empty state: once rows exist, Add lives in the header. */}
-            {items.length === 0 && (
+                <span className="truncate">{localize('com_ui_skills_load_error')}</span>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={handleRetry}
+                  className="shrink-0"
+                >
+                  {localize('com_ui_retry')}
+                </Button>
+              </div>
+            </>
+          )}
+          {bodyMode === SkillsScope.all && !catalogError && (
+            <div className="border-border-light overflow-hidden rounded-lg border-[0.5px]">
               <button
                 type="button"
-                onClick={onAdd}
-                className="border-border-medium text-text-secondary hover:border-border-heavy hover:bg-surface-secondary hover:text-text-primary focus-visible:ring-ring-primary flex w-full flex-col items-center gap-1 rounded-xl border border-dashed px-2 py-4 transition-colors focus:outline-hidden focus-visible:ring-2"
+                onClick={() => setAllExpanded((prev) => !prev)}
+                aria-expanded={allExpanded}
+                aria-controls="skills-all-list"
+                className={cn(
+                  ROW,
+                  'hover:bg-surface-secondary focus-visible:ring-ring-primary w-full text-start transition-colors focus:outline-hidden focus-visible:ring-2 focus-visible:ring-inset',
+                )}
               >
-                <Plus className="h-4 w-4" aria-hidden="true" />
-                <span className="text-xs">{localize('com_ui_skills_add_row')}</span>
-                <span className="text-text-secondary text-2xs">
-                  {localize('com_ui_skills_empty_hint')}
-                </span>
+                <ChevronRight
+                  className={cn(
+                    'text-text-secondary size-4 shrink-0 transition-transform rtl:-scale-x-100',
+                    allExpanded && 'rotate-90 rtl:-rotate-90',
+                  )}
+                  aria-hidden="true"
+                />
+                <span className="text-text-primary truncate text-sm">{countLabel}</span>
               </button>
-            )}
-          </div>
-        )}
-      </MorphHeight>
+              {/** Mounted only while expanded: an always-present wrapper left the
+               *   container's divider stacked on its bottom border. */}
+              {allExpanded && (
+                <ul
+                  id="skills-all-list"
+                  className="divide-border-light border-border-light divide-y-[0.5px] border-t-[0.5px]"
+                >
+                  {availableSkills.map((item) => (
+                    <li key={item.id}>
+                      <button
+                        type="button"
+                        onClick={() => onInfo(item)}
+                        className={cn(
+                          ROW,
+                          // `transition-none` beats the global `all` transition, so
+                          // the highlight lands on the frame the pointer enters.
+                          'hover:bg-surface-secondary focus-visible:ring-ring-primary w-full text-start transition-none focus:outline-hidden focus-visible:ring-2 focus-visible:ring-inset',
+                        )}
+                      >
+                        <SkillIcon item={item} />
+                        <span className="text-text-secondary truncate text-sm">{item.name}</span>
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          )}
+          {bodyMode !== SkillsScope.all && (
+            <div className="flex flex-col gap-1.5">
+              {/** Rows own their hover so the whole item highlights, not just the
+               *   name. `has-[...]` drops it while the remove button is hovered,
+               *   leaving only that button lit. */}
+              {items.length > 0 && (
+                /* On a page the picked skills read as the same list as the tools above:
+                   no frame, the tool row's padding, and its weight for the name. */
+                <ul
+                  className={
+                    workspace
+                      ? '-mx-2 flex flex-col'
+                      : 'divide-border-light border-border-light divide-y-[0.5px] overflow-hidden rounded-lg border-[0.5px]'
+                  }
+                >
+                  {items.map((item) => (
+                    <li
+                      key={item.id}
+                      className={cn(
+                        'hover:bg-surface-secondary flex items-center transition-colors has-[[data-skill-remove]:hover]:bg-transparent',
+                        workspace && 'rounded-lg',
+                      )}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => onInfo(item)}
+                        className={cn(
+                          workspace ? PAGE_ROW : ROW,
+                          'focus-visible:ring-ring-primary min-w-0 flex-1 text-start focus:outline-hidden focus-visible:ring-2 focus-visible:ring-inset',
+                        )}
+                      >
+                        <SkillIcon item={item} />
+                        <span
+                          className={cn(
+                            'text-text-primary truncate text-sm',
+                            workspace && 'font-medium',
+                          )}
+                        >
+                          {item.name}
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        data-skill-remove=""
+                        onClick={() => onRemove(item)}
+                        aria-label={localize('com_ui_skills_remove', { name: item.name })}
+                        className="text-text-secondary hover:bg-surface-tertiary hover:text-text-primary focus-visible:ring-ring-primary me-2 flex size-6 shrink-0 items-center justify-center rounded-md transition-colors focus:outline-hidden focus-visible:ring-2"
+                      >
+                        <X className="size-3.5" aria-hidden="true" />
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+              {/** Same dashed card `dev` and `main` use for "No skills yet". Only
+               *   the empty state: once rows exist, Add lives in the header. */}
+              {items.length === 0 && (
+                <button
+                  type="button"
+                  onClick={onAdd}
+                  className="border-border-medium text-text-secondary hover:border-border-heavy hover:bg-surface-secondary hover:text-text-primary focus-visible:ring-ring-primary flex w-full flex-col items-center gap-1 rounded-xl border border-dashed px-2 py-4 transition-colors focus:outline-hidden focus-visible:ring-2"
+                >
+                  <Plus className="h-4 w-4" aria-hidden="true" />
+                  <span className="text-xs">{localize('com_ui_skills_add_row')}</span>
+                  <span className="text-text-secondary text-2xs">
+                    {localize('com_ui_skills_empty_hint')}
+                  </span>
+                </button>
+              )}
+            </div>
+          )}
+        </div>
+      </Collapse>
     </div>
   );
 }

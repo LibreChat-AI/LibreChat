@@ -464,12 +464,27 @@ export function getToolDispatch(
   if (agent.toolDispatch !== true) {
     return undefined;
   }
-  const dispatchable = new Set(
-    (agent.toolDefinitions ?? [])
-      .filter((def) => def.defer_loading === true)
-      .map((def) => def.name),
-  );
+  const dispatchable = new Set<string>();
+  for (const def of agent.toolDefinitions ?? []) {
+    if (def.defer_loading === true) {
+      dispatchable.add(def.name);
+    }
+  }
   return { canDispatch: (name: string) => dispatchable.has(name) };
+}
+
+/**
+ * Makes a tool execution context read the agent's tool registry and dispatcher policy when
+ * a tool runs: the turn context's tool plan replaces both after initialization.
+ */
+export function bindToolPlan<T extends object>(
+  context: T,
+  agent: Pick<ToolPlanAgent, 'toolDispatch' | 'toolDefinitions' | 'toolRegistry'>,
+): T & { readonly toolRegistry?: LCToolRegistry; readonly toolDispatch?: ToolDispatchOptions } {
+  return Object.defineProperties(context, {
+    toolRegistry: { enumerable: true, get: () => agent.toolRegistry },
+    toolDispatch: { enumerable: true, get: () => getToolDispatch(agent) },
+  });
 }
 
 /** Applies a tool plan to the agent the run is built from, keeping the loaded tools aside. */

@@ -1,3 +1,6 @@
+import type { ConversationAnchorSource } from './conversation';
+import type { GenerationJobMetadata } from '~/types';
+import { toValidISOString } from './conversation';
 import { sortNames } from '~/mcp/utils';
 
 /** The part of the app config that holds the agents prompt-cache settings. */
@@ -45,4 +48,30 @@ export function getPromptTime(
   return isStableContextEnabled(config)
     ? (times?.conversationCreatedAt ?? times?.turnStartedAt)
     : times?.turnStartedAt;
+}
+
+/** Pin the exact timestamp used for generation, including before a new conversation is saved. */
+export function getPromptAnchorMetadata(
+  config: PromptCacheConfig | undefined,
+  createdAt: string,
+): Pick<GenerationJobMetadata, 'conversationCreatedAt'> | undefined {
+  return isStableContextEnabled(config) ? { conversationCreatedAt: createdAt } : undefined;
+}
+
+/** Use trusted job metadata or the conversation already reloaded after the resume claim. */
+export function restorePromptTimes(
+  req: {
+    config?: PromptCacheConfig;
+    turnStartedAt?: number;
+    conversationCreatedAt?: string;
+    resolvedConversation?: ConversationAnchorSource | null;
+  },
+  job: { createdAt: number; metadata?: Pick<GenerationJobMetadata, 'conversationCreatedAt'> },
+): void {
+  req.turnStartedAt = job.createdAt;
+  if (isStableContextEnabled(req.config)) {
+    req.conversationCreatedAt =
+      toValidISOString(job.metadata?.conversationCreatedAt) ??
+      toValidISOString(req.resolvedConversation?.createdAt);
+  }
 }

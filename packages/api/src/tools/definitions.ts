@@ -19,14 +19,16 @@ import type { LCToolRegistry, JsonSchemaType, LCTool, GenericTool } from '@libre
 import type { AgentToolOptions } from 'librechat-data-provider';
 import type { CodeEnvironmentConfig, CodeExecutionContext } from '~/agents/execution';
 import type { CodeCapabilityConfigLoader } from '~/code/capabilities';
+import type { PromptCacheConfig } from '~/agents/promptCache';
 import type { MCPToolAlias, ToolDefinition } from './classification';
 import { resolveJsonSchemaRefs, normalizeJsonSchema, sanitizeGeminiSchema } from '~/mcp/zod';
 import { DEFAULT_LOOKUP_CONCURRENCY } from '~/utils/concurrency';
 import { mapWithConcurrency } from '~/utils/promise';
 import { buildToolClassification } from './classification';
 import { getToolDefinition } from './registry/definitions';
-import { toolkitExpansion } from './toolkits/mapping';
-import { isMCPAllPlaceholder, sortNames } from '~/mcp/utils';
+import { toolkitExpansion, toolkitParent } from './toolkits/mapping';
+import { isMCPAllPlaceholder } from '~/mcp/utils';
+import { orderNames } from '~/agents/promptCache';
 
 export interface MCPServerTool {
   function?: {
@@ -78,8 +80,8 @@ export interface LoadToolDefinitionsParams {
    * alias, or the aliased server's definitions would be emitted under the
    * unavailable server's names.
    */
-  /** Orders the tools of an `mcp_all` server by name (`promptCache.stableContext`). */
-  sortMcpTools?: boolean;
+  /** With `promptCache.stableContext` the tools of an `mcp_all` server are ordered by name. */
+  config?: PromptCacheConfig;
   accessibleServerNames?: readonly string[];
   /**
    * Upper bound on MCP server catalog lookups in flight at once: the deployment's
@@ -244,7 +246,7 @@ export async function loadToolDefinitions(
     rawServerNames,
     accessibleServerNames,
     mcpCatalogLookups = DEFAULT_LOOKUP_CONCURRENCY.mcpCatalogLookups,
-    sortMcpTools = false,
+    config,
   } = params;
   const {
     getOrFetchMCPServerTools,
@@ -360,27 +362,36 @@ export async function loadToolDefinitions(
   const mcpServerLookupOrder = Array.from(new Set(catalogs.flatMap((catalog) => catalog.lookups)));
   /** Keys whose first tool has been handled: their catalog is settled for the rest of the load. */
   const builtKeys = new Set<string>();
+  const seenBuiltInNames = new Set<string>();
 
   for (const { toolName, serverKey: parsed } of selectedTools) {
     if (parsed == null) {
-      if (!isBuiltInTool(toolName)) {
+      const parentTool = toolkitParent[toolName];
+      if (!isBuiltInTool(toolName) && !(parentTool && isBuiltInTool(parentTool))) {
         continue;
       }
       const registryDef = getToolDefinition(toolName);
       if (!registryDef) {
         continue;
       }
-      builtInToolDefs.push({
-        name: toolName,
-        description: registryDef.description,
-        parameters: registryDef.schema as JsonSchemaType | undefined,
-      });
+      if (!seenBuiltInNames.has(toolName)) {
+        seenBuiltInNames.add(toolName);
+        builtInToolDefs.push({
+          name: toolName,
+          description: registryDef.description,
+          parameters: registryDef.schema as JsonSchemaType | undefined,
+        });
+      }
 
       const extraTools = toolkitExpansion[toolName as keyof typeof toolkitExpansion];
       if (extraTools) {
         for (const extra of extraTools) {
+          if (seenBuiltInNames.has(extra)) {
+            continue;
+          }
           const extraDef = getToolDefinition(extra);
           if (extraDef) {
+            seenBuiltInNames.add(extra);
             builtInToolDefs.push({
               name: extra,
               description: extraDef.description,
@@ -452,7 +463,7 @@ export async function loadToolDefinitions(
 
     if (isMCPAllPlaceholder(toolName)) {
       const toolNames = Object.keys(serverTools);
-      for (const actualToolName of sortMcpTools ? sortNames(toolNames) : toolNames) {
+      for (const actualToolName of orderNames(config, toolNames)) {
         const toolDef = serverTools[actualToolName];
         if (toolDef?.function) {
           mcpToolDefs.push(

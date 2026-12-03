@@ -5365,4 +5365,64 @@ describe('ToolService - Action Capability Gating', () => {
       expect(callArgs.tools).toEqual(['calculator']);
     });
   });
+
+  describe('loadAgentTools: direct image_edit_oai selection', () => {
+    const capabilities = [AgentCapabilities.tools];
+
+    beforeEach(() => {
+      mockGetEndpointsConfig.mockResolvedValue(createEndpointsConfig(capabilities));
+    });
+
+    it('builds dynamicToolContextMap.image_edit_oai in definitions-only mode when image_edit_oai is selected directly', async () => {
+      const result = await loadAgentTools({
+        req: createMockReq(capabilities),
+        res: {},
+        agent: { id: 'agent_edit', tools: ['image_edit_oai'] },
+        tool_resources: {
+          [EToolResources.image_edit]: {
+            files: [{ file_id: 'img-1', filename: 'photo.png', type: 'image/png' }],
+          },
+        },
+        definitionsOnly: true,
+      });
+
+      expect(result.dynamicToolContextMap?.image_edit_oai).toContain('img-1');
+      expect(result.dynamicToolContextMap?.image_edit_oai).toContain('image_edit_oai');
+    });
+
+    it('enforces content filters on image_edit tool_resources when image_edit_oai is selected directly', async () => {
+      const req = createMockReq(capabilities);
+      req.config = {
+        ...req.config,
+        filters: {
+          files: {
+            pii: {
+              starterPatterns: [],
+              customPatterns: [
+                {
+                  id: 'classified',
+                  label: 'classified',
+                  regex: 'CLASSIFIED-[A-Z]+',
+                },
+              ],
+            },
+          },
+        },
+      };
+
+      await expect(
+        loadAgentTools({
+          req,
+          res: {},
+          agent: { id: 'agent_edit', tools: ['image_edit_oai'] },
+          tool_resources: {
+            [EToolResources.image_edit]: {
+              files: [{ file_id: 'img-1', filename: 'CLASSIFIED-IMG.png', type: 'image/png' }],
+            },
+          },
+          definitionsOnly: true,
+        }),
+      ).rejects.toThrow();
+    });
+  });
 });

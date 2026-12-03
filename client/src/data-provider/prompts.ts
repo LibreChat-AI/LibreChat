@@ -1,4 +1,5 @@
 import { useCallback } from 'react';
+import { useAtomValue } from 'jotai';
 import { useRecoilValue } from 'recoil';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { dataService, QueryKeys, ResourceType } from 'librechat-data-provider';
@@ -14,6 +15,7 @@ import {
   deletePromptGroup,
   removeGroupFromAll,
 } from '~/utils';
+import { promptsCategoryAtom } from '~/components/Prompts/store';
 import store from '~/store';
 
 export const useUpdatePromptGroup = (
@@ -28,7 +30,7 @@ export const useUpdatePromptGroup = (
   const queryClient = useQueryClient();
   const name = useRecoilValue(store.promptsName);
   const pageSize = useRecoilValue(store.promptsPageSize);
-  const category = useRecoilValue(store.promptsCategory);
+  const category = useAtomValue(promptsCategoryAtom);
 
   return useMutation({
     mutationFn: (variables: t.TUpdatePromptGroupVariables) =>
@@ -101,7 +103,7 @@ export const useCreatePrompt = (
   const { onSuccess, ...rest } = options || {};
   const name = useRecoilValue(store.promptsName);
   const pageSize = useRecoilValue(store.promptsPageSize);
-  const category = useRecoilValue(store.promptsCategory);
+  const category = useAtomValue(promptsCategoryAtom);
 
   return useMutation({
     mutationFn: (payload: t.TCreatePrompt) => dataService.createPrompt(payload),
@@ -180,7 +182,7 @@ export const useDeletePrompt = (
   const { onSuccess, ...rest } = options || {};
   const name = useRecoilValue(store.promptsName);
   const pageSize = useRecoilValue(store.promptsPageSize);
-  const category = useRecoilValue(store.promptsCategory);
+  const category = useAtomValue(promptsCategoryAtom);
 
   return useMutation({
     mutationFn: (payload: t.TDeletePromptVariables) => dataService.deletePrompt(payload),
@@ -239,7 +241,7 @@ export const useDeletePromptGroup = (
   const { onSuccess, ...rest } = options || {};
   const name = useRecoilValue(store.promptsName);
   const pageSize = useRecoilValue(store.promptsPageSize);
-  const category = useRecoilValue(store.promptsCategory);
+  const category = useAtomValue(promptsCategoryAtom);
 
   return useMutation({
     mutationFn: (variables: t.TDeletePromptGroupRequest) =>
@@ -270,7 +272,7 @@ export const useMakePromptProduction = (options?: t.MakePromptProductionOptions)
   const { onSuccess, onError, onMutate } = options || {};
   const name = useRecoilValue(store.promptsName);
   const pageSize = useRecoilValue(store.promptsPageSize);
-  const category = useRecoilValue(store.promptsCategory);
+  const category = useAtomValue(promptsCategoryAtom);
 
   return useMutation({
     mutationFn: (variables: t.TMakePromptProductionRequest) =>
@@ -351,7 +353,7 @@ export const useRecordPromptUsage = (): UseMutationResult<
 > => {
   const queryClient = useQueryClient();
   const name = useRecoilValue(store.promptsName);
-  const category = useRecoilValue(store.promptsCategory);
+  const category = useAtomValue(promptsCategoryAtom);
   const pageSize = useRecoilValue(store.promptsPageSize);
 
   return useMutation({

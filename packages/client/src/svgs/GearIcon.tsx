@@ -7,6 +7,7 @@ interface GearIconProps {
 const GearIcon: React.FC<GearIconProps> = ({ className = '' }) => {
   return (
     <svg
+      data-icon-motion="custom-gear"
       className={className}
       width="17"
       height="16"

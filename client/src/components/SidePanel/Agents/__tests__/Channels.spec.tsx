@@ -591,7 +591,7 @@ test('manifest failure in Manage can retry without hiding connection controls', 
   await screen.findByText('com_ui_channels_manifest_error');
   expect(screen.getByRole('button', { name: 'com_ui_channels_disable' })).toBeEnabled();
   expect(screen.queryByText('private-error')).not.toBeInTheDocument();
-  await user.click(screen.getByRole('button', { name: 'com_ui_channels_retry' }));
+  await user.click(screen.getByRole('button', { name: 'com_ui_retry' }));
   expect(await screen.findByLabelText('com_ui_channels_manifest')).toHaveValue(
     JSON.stringify(manifest, null, 2),
   );
@@ -723,9 +723,9 @@ test('list/manifest/activation errors can retry without exposing backend details
     .mockRejectedValueOnce(new Error('private-error'))
     .mockResolvedValue({ ...pending, status: 'active' });
   renderChannels();
-  await user.click(await screen.findByRole('button', { name: 'com_ui_channels_retry' }));
+  await user.click(await screen.findByRole('button', { name: 'com_ui_retry' }));
   await openConnection(user);
-  await user.click(await screen.findByRole('button', { name: 'com_ui_channels_retry' }));
+  await user.click(await screen.findByRole('button', { name: 'com_ui_retry' }));
   await screen.findByRole('button', { name: 'com_ui_channels_manifest_fallback' });
   await next(user);
   await user.type(screen.getByLabelText('com_ui_channels_app_id'), 'A123');
@@ -841,7 +841,7 @@ describe('asynchronous deletion refresh', () => {
     expect(screen.getByRole('button', { name: 'com_ui_channels_manage' })).toBeDisabled();
     await advance(10000);
     expect(dataService.listAgentChannels).toHaveBeenCalledTimes(2);
-    await user.click(screen.getByRole('button', { name: 'com_ui_channels_retry' }));
+    await user.click(screen.getByRole('button', { name: 'com_ui_retry' }));
     await waitFor(() => expect(dataService.listAgentChannels).toHaveBeenCalledTimes(3));
     await advance(2000);
     await waitFor(() =>
@@ -1969,7 +1969,7 @@ describe('organization workspace connections', () => {
       expect(dataService.createAgentChannel).not.toHaveBeenCalled();
     },
   );
-  test('loading another page keeps the selected picker visible while creation waits', async () => {
+  test('opening the picker loads the remaining bots while creation waits', async () => {
     let finish!: (value: Awaited<ReturnType<typeof dataService.getSlackWorkspaces>>) => void;
     jest.mocked(dataService.getSlackWorkspaces).mockImplementation(async (cursor) => {
       if (cursor)
@@ -1983,12 +1983,12 @@ describe('organization workspace connections', () => {
     await openAdd(user);
     await chooseBot(user);
     const picker = screen.getByRole('combobox', { name: 'com_ui_channels_slack_bot' });
-    const more = screen.getByRole('button', { name: 'com_ui_slack_workspaces_more' });
-    await user.click(more);
+    await user.click(picker);
+    await waitFor(() =>
+      expect(jest.mocked(dataService.getSlackWorkspaces)).toHaveBeenCalledWith('page-2'),
+    );
+    await user.keyboard('{Escape}');
     expect(picker).toBeInTheDocument();
-    expect(picker).toBeDisabled();
-    expect(more).toBeInTheDocument();
-    expect(more).toBeDisabled();
     expect(screen.getByRole('button', { name: 'com_ui_continue' })).toBeDisabled();
     await act(async () => finish({ configured: true, canManage: true, workspaces: [] }));
     await waitFor(() => expect(picker).toBeEnabled());

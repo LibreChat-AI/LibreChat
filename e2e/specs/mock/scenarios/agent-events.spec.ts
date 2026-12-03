@@ -87,6 +87,12 @@ test.describe('agent events', () => {
     const adding = page.getByRole('dialog', { name: 'Add event subscription' });
     await adding.getByRole('combobox', { name: 'Connection' }).click();
     await adding.getByRole('option', { name: `GitHub · ${ACCOUNT}` }).click();
+    await expect(
+      adding.getByRole('checkbox', { name: 'A comment is posted on an issue', exact: true }),
+    ).toBeVisible();
+    await expect(
+      adding.getByRole('checkbox', { name: 'A comment is posted on a pull request', exact: true }),
+    ).toBeVisible();
     await adding.getByRole('checkbox', { name: reviews }).check();
     await adding.getByLabel('Instructions').fill('Say what changed on this pull request.');
     await adding.getByRole('button', { name: 'Save' }).click();
@@ -105,7 +111,7 @@ test.describe('agent events', () => {
       group: { by: 'item' },
     });
     await expect(card.locator('[data-step="conversation"]')).toContainText(
-      'One chat per pull request',
+      'One chat per pull request or issue',
     );
 
     /**

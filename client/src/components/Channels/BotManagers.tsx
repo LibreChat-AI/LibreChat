@@ -21,6 +21,7 @@ import type { SlackWorkspace, SlackBotManager } from 'librechat-data-provider';
 import PeoplePickerSearchItem from '~/components/Sharing/PeoplePicker/PeoplePickerSearchItem';
 import { SearchPicker } from '~/components/Sharing/PeoplePicker/SearchPicker';
 import PrincipalAvatar from '~/components/Sharing/PrincipalAvatar';
+import { ErrorCard } from '~/components/ui';
 import { useLocalize } from '~/hooks';
 import Loading from './Loading';
 
@@ -64,20 +65,17 @@ function ManagerSearch({
         minQueryLengthForNoResults={search.isError ? Infinity : 2}
       />
       {search.isError && (
-        <Alert variant="error">
-          <p>{localize('com_ui_slack_bot_managers_search_error')}</p>
-          <Button
-            type="button"
-            variant="outline"
-            disabled={search.isFetching}
-            onClick={() => {
+        <ErrorCard
+          message={localize('com_ui_slack_bot_managers_search_error')}
+          action={{
+            label: localize('com_ui_retry'),
+            disabled: search.isFetching,
+            onClick: () => {
               void search.refetch();
               inputRef.current?.focus();
-            }}
-          >
-            {localize('com_ui_retry')}
-          </Button>
-        </Alert>
+            },
+          }}
+        />
       )}
     </div>
   );
@@ -186,20 +184,17 @@ export default function BotManagers({
           <div className="space-y-4 py-2 text-sm">
             {query.isFetching && <Loading />}
             {(query.isError || mutation.isError) && (
-              <Alert variant="error">
-                <p>{localize('com_ui_slack_bot_managers_error')}</p>
-                <Button
-                  type="button"
-                  variant="outline"
-                  disabled={query.isFetching || mutation.isLoading}
-                  onClick={() => {
+              <ErrorCard
+                message={localize('com_ui_slack_bot_managers_error')}
+                action={{
+                  label: localize('com_ui_slack_bot_managers_reload'),
+                  disabled: query.isFetching || mutation.isLoading,
+                  onClick: () => {
                     mutation.reset();
                     void query.refetch();
-                  }}
-                >
-                  {localize('com_ui_slack_bot_managers_reload')}
-                </Button>
-              </Alert>
+                  },
+                }}
+              />
             )}
             {query.isSuccess && !query.isFetching && (
               <>

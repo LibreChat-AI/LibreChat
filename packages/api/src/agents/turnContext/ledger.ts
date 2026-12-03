@@ -1,4 +1,6 @@
-import type { ContextEntry, ContextSource, SendSnapshot } from './registry';
+import type { ContextEntry, ContextSource, SendSnapshot, TurnContextAgent } from './registry';
+import type { SummarySegment } from '../contextUpdates';
+import type { LiveToolGroups, ToolPlan } from './tools';
 import type { TurnContextMessage } from './anchor';
 import {
   ContextSourceKeys,
@@ -8,34 +10,84 @@ import {
   compareContextKeys,
   collectLiveContext,
 } from './registry';
-import type { LiveToolGroups, ToolPlan } from './tools';
-import { findSummarySegment, formatContextUpdate } from '../contextUpdates';
 import { findToolResets, isToolGroupKey, planTools } from './tools';
 import { createAnchor, reanchor, readEntries } from './anchor';
+import { summarySegmentAt } from '../contextUpdates';
+
+/** A branch's last segment. */
+export interface Segment extends SummarySegment {
+  /** The first message whose stored changes the anchor does not include. */
+  eventsFrom: number;
+}
 
 export interface TurnPlan {
   /** What the model knows from the system prompt in this segment, in system order. */
   anchor: ContextEntry[];
+  /** Whether this turn opened the segment, so `anchor` is not stored yet. */
+  opened: boolean;
   /** Set when this turn opened the segment: where to store `anchor` (null: the conversation). */
   anchorTarget?: { messageId: string | null };
   /** Why this turn re-anchored a segment without a compaction (a declared reset). */
   reset?: string[];
-  /** The `<context_update>` block of each user message that has one, by message index. */
-  updates: Map<number, string>;
-  /** Entries to store on the user message sent this turn; undefined when none is sent. */
-  currentEntries?: ContextEntry[];
+  segment: Segment;
   /** Keys whose text reaches the model nowhere this turn. */
   withheld: Set<string>;
-  /** System prompt text of the anchor. */
-  block: string;
-  /** System prompt text of the anchored memory; empty when the segment has none or it is withheld. */
-  memoryBlock: string;
-  /** Memory texts the request carries, for content inspection. */
+  /** Memory texts the request carries, for content inspection; grows as `lines` renders. */
   memoryTexts: string[];
-  /** Retrieved file context the request carries, for content inspection. */
+  /** Retrieved file context the request carries, for content inspection; grows as `lines` renders. */
   ragTexts: string[];
-  /** The tools this turn binds; undefined when the snapshot sampled no tool groups. */
-  tools?: ToolPlan;
+  /**
+   * The update lines of a visible user message. Call once per user message from
+   * `segment.visibleFrom`, in order: each line depends on what the earlier ones announced.
+   */
+  lines: (message: TurnContextMessage, i: number) => string[] | undefined;
+  /** Context retrieved for the message sent this turn (RAG); set before rendering it. */
+  setRetrievedContext: (rag: string | undefined) => void;
+  /** Entries the message sent this turn announced, once rendered; undefined when none is sent. */
+  currentEntries?: ContextEntry[];
+  /**
+   * Whether the branch has used tool groups, in the anchor or a rendered update: from then on
+   * deferred tools are reached through the dispatcher, so `tools` stays fixed.
+   */
+  dispatch: boolean;
+  /** The tools this turn binds, once the history pass rendered; undefined leaves them as loaded. */
+  planTools: () => ToolPlan | undefined;
+}
+
+/** The system prompt text of a segment's anchor. */
+export interface RenderedAnchor {
+  block: string;
+  /** Text of the anchored memory; empty when the segment has none or it is withheld. */
+  memoryBlock: string;
+  /** The anchored memory, for content inspection. */
+  memoryTexts: string[];
+}
+
+/** Renders an anchor for the system prompt, leaving out the withheld keys. */
+export function renderAnchor(
+  anchor: readonly ContextEntry[],
+  withheld: ReadonlySet<string>,
+  agent: TurnContextAgent,
+): RenderedAnchor {
+  const blocks: string[] = [];
+  let memory: string | undefined;
+  for (const { key, value } of anchor) {
+    if (value == null || withheld.has(key)) {
+      continue;
+    }
+    if (key === ContextSourceKeys.memory) {
+      memory = value;
+    }
+    const text = renderAnchorText(key, value, agent);
+    if (text !== '') {
+      blocks.push(text);
+    }
+  }
+  return {
+    block: blocks.join('\n\n'),
+    memoryBlock: memory != null ? renderAnchorText(ContextSourceKeys.memory, memory, agent) : '',
+    memoryTexts: memory != null ? [memory] : [],
+  };
 }
 
 function diffLive(
@@ -76,27 +128,29 @@ function diffLive(
   return entries;
 }
 
-interface Segment {
-  /** The message that stores the segment's anchor; -1 when the conversation does. */
-  carrier: number;
-  /** The first message whose stored changes the anchor does not include. */
-  eventsFrom: number;
-  /** The first message the model sees. */
-  visibleFrom: number;
-}
-
 /**
- * The segment the branch ends in. A compaction opens one after its summary; a
- * declared reset opens one on the user message that stores its anchor.
+ * The segment the branch ends in, in one walk back from its end. A compaction opens one after
+ * its summary; a declared reset opens one on the user message that stores its anchor.
  */
-function findSegment(messages: readonly TurnContextMessage[]): Segment {
-  const { carrier, visibleFrom } = findSummarySegment(messages);
-  for (let i = messages.length - 1; i > carrier; i--) {
-    if (messages[i].isCreatedByUser === true && messages[i].contextAnchor != null) {
-      return { carrier: i, eventsFrom: i, visibleFrom };
+export function findSegment(
+  messages: readonly TurnContextMessage[],
+  end: number = messages.length,
+): Segment {
+  let reset = -1;
+  for (let i = end - 1; i >= 0; i--) {
+    const summary = summarySegmentAt(messages, i);
+    if (summary != null) {
+      return reset >= 0
+        ? { carrier: reset, eventsFrom: reset, visibleFrom: summary.visibleFrom }
+        : { ...summary, eventsFrom: summary.carrier + 1 };
+    }
+    if (reset < 0 && messages[i].isCreatedByUser === true && messages[i].contextAnchor != null) {
+      reset = i;
     }
   }
-  return { carrier, eventsFrom: carrier + 1, visibleFrom };
+  return reset >= 0
+    ? { carrier: reset, eventsFrom: reset, visibleFrom: 0 }
+    : { carrier: -1, eventsFrom: 0, visibleFrom: 0 };
 }
 
 /** The anchor the segment before `carrier` started from, which orders a new one. */
@@ -105,7 +159,7 @@ function previousAnchor(
   carrier: number,
   conversationAnchor: readonly ContextEntry[] | null | undefined,
 ): readonly ContextEntry[] | null | undefined {
-  const earlier = findSegment(messages.slice(0, carrier)).carrier;
+  const earlier = findSegment(messages, carrier).carrier;
   return earlier >= 0 ? messages[earlier].contextAnchor : conversationAnchor;
 }
 
@@ -118,14 +172,17 @@ function findResets(
   live: ReadonlyMap<string, string>,
   toolGroups: LiveToolGroups | undefined,
 ): string[] {
-  const reasons = anchor
-    .filter(
-      ({ key, value }) =>
-        findContextSource(key)?.resets === true && (live.get(key) ?? null) !== value,
-    )
-    .map(({ key }) => key.slice(ContextSourceKeys.segmentPrefix.length));
-  return [...reasons, ...(toolGroups != null ? findToolResets(anchor, toolGroups) : [])];
+  const reasons: string[] = [];
+  for (const { key, value } of anchor) {
+    if (findContextSource(key)?.resets === true && (live.get(key) ?? null) !== value) {
+      reasons.push(key.slice(ContextSourceKeys.segmentPrefix.length));
+    }
+  }
+  return toolGroups != null ? [...reasons, ...findToolResets(anchor, toolGroups)] : reasons;
 }
+
+const hasToolGroups = (entries: readonly ContextEntry[] | null | undefined) =>
+  entries?.some(({ key }) => isToolGroupKey(key)) === true;
 
 interface Fold {
   known: Map<string, string>;
@@ -193,48 +250,43 @@ function renderEntry(
  * the conversation's first turn, the first turn after a compaction (keeping
  * the previous anchor's order), or the first turn of a conversation started
  * before anchors existed. A sent message whose live state breaks the prefix
- * anyway (another model, agent setup or provider tools, a schema-profile
- * option, a tool group the dispatcher cannot reach) re-anchors the segment on
- * itself the same way, and the plan reports why.
+ * anyway (another model, agent setup or provider tools, a tool group the
+ * dispatcher cannot reach) re-anchors the segment on itself the same way, and
+ * the plan reports why. The anchor renders here; the message updates render
+ * in the caller's history pass (`lines`).
  */
 export function planTurnContext({
   messages,
+  segment = findSegment(messages),
   conversationAnchor,
   snapshot,
   currentIndex,
 }: {
   messages: readonly TurnContextMessage[];
+  segment?: Segment;
   conversationAnchor?: readonly ContextEntry[] | null;
   snapshot: SendSnapshot;
   currentIndex?: number;
-}): TurnPlan {
-  const segment = findSegment(messages);
-  const { visibleFrom } = segment;
-  let { carrier, eventsFrom } = segment;
+}): TurnPlan & RenderedAnchor {
+  let { carrier } = segment;
   const stored = carrier >= 0 ? messages[carrier].contextAnchor : conversationAnchor;
-  const storedAnchor = stored != null ? readEntries(stored) : undefined;
-  const sendSnapshot: SendSnapshot = {
-    ...snapshot,
-    dateContext:
-      snapshot.dateContext ||
-      (storedAnchor?.some(({ key }) => key === ContextSourceKeys.date) ?? false),
-  };
-  const live = collectLiveContext(sendSnapshot);
+  const live = collectLiveContext(snapshot);
 
   let anchor: ContextEntry[];
   let anchorTarget: TurnPlan['anchorTarget'];
   let reset: string[] | undefined;
+  const storedAnchor = stored != null ? readEntries(stored) : undefined;
   const resets =
     storedAnchor != null && currentIndex != null
       ? findResets(storedAnchor, live, snapshot.toolGroups)
       : [];
   const currentId = currentIndex != null ? messages[currentIndex]?.messageId : undefined;
-  if (resets.length > 0 && typeof currentId === 'string' && currentId !== '') {
+  if (storedAnchor != null && resets.length > 0 && typeof currentId === 'string' && currentId) {
     anchor = reanchor(storedAnchor, live);
     anchorTarget = { messageId: currentId };
     reset = resets;
     carrier = currentIndex as number;
-    eventsFrom = carrier;
+    segment = { ...segment, carrier, eventsFrom: carrier };
   } else if (storedAnchor != null) {
     anchor = storedAnchor;
   } else if (carrier < 0) {
@@ -254,87 +306,71 @@ export function planTurnContext({
     }
   }
   const withheld = getWithheldKeys(live, known.keys());
+  const rendered = renderAnchor(anchor, withheld, snapshot.agent);
   const fold: Fold = {
     known,
     lastSeen: new Map(known),
     withheld,
-    snapshot: sendSnapshot,
-    memoryTexts: [],
+    snapshot,
+    memoryTexts: rendered.memoryTexts,
     ragTexts: [],
   };
-  const anchorMemory = known.get(ContextSourceKeys.memory);
-  if (anchorMemory != null && !withheld.has(ContextSourceKeys.memory)) {
-    fold.memoryTexts.push(anchorMemory);
-  }
-  const memoryBlock =
-    anchorMemory != null && !withheld.has(ContextSourceKeys.memory)
-      ? renderAnchorText(ContextSourceKeys.memory, anchorMemory, sendSnapshot.agent)
-      : '';
-  const block = anchor
-    .filter(({ key, value }) => value != null && !withheld.has(key))
-    .map(({ key, value }) => renderAnchorText(key, value as string, sendSnapshot.agent))
-    .filter((text) => text !== '')
-    .join('\n\n');
 
-  const updates = new Map<number, string>();
-  let currentEntries: ContextEntry[] | undefined;
-  for (let i = visibleFrom; i < messages.length; i++) {
-    const message = messages[i];
-    if (message.isCreatedByUser !== true) {
-      continue;
-    }
-    let entries: ContextEntry[];
-    if (i === currentIndex) {
-      currentEntries = diffLive(
-        known,
-        live,
-        withheld,
-        snapshot.toolGroups?.unavailable ?? new Set(),
-      );
-      entries = currentEntries;
-    } else {
-      entries = readEntries(message.contextUpdates);
-    }
-    const lines: string[] = [];
-    for (const entry of [...entries].sort((a, b) => compareContextKeys(a.key, b.key))) {
-      const line = renderEntry(
-        fold,
-        findContextSource(entry.key) as ContextSource,
-        entry,
-        i >= eventsFrom,
-      );
-      if (line) {
-        lines.push(line);
-      }
-    }
-    if (lines.length > 0) {
-      updates.set(i, formatContextUpdate(lines));
-    }
-  }
-
-  /** Bound once the branch has used tool groups, so `tools` stays fixed from then on. */
-  const hasToolGroups = (entries: readonly ContextEntry[] | null | undefined) =>
-    entries?.some(({ key }) => isToolGroupKey(key)) === true;
-  const dispatch =
-    hasToolGroups(anchor) ||
-    hasToolGroups(currentEntries) ||
-    messages.some(({ contextUpdates }, i) => i !== currentIndex && hasToolGroups(contextUpdates));
-
-  return {
+  const unavailable = snapshot.toolGroups?.unavailable ?? new Set<string>();
+  let tools: ToolPlan | undefined;
+  const { eventsFrom } = segment;
+  const plan: TurnPlan & RenderedAnchor = {
+    ...rendered,
     anchor,
+    opened: anchorTarget != null || stored == null,
     anchorTarget,
     ...(reset != null && { reset }),
-    updates,
-    currentEntries,
+    segment,
     withheld,
-    block,
-    memoryBlock,
-    memoryTexts: fold.memoryTexts,
-    ragTexts: fold.ragTexts,
+    dispatch: hasToolGroups(anchor),
     /** Without any group, now or earlier in the branch, the tools stay as loaded. */
-    tools:
-      snapshot.toolGroups != null && (dispatch || snapshot.toolGroups.groups.size > 0)
-        ? planTools({ agent: snapshot.agent, anchor, toolGroups: snapshot.toolGroups, dispatch })
-        : undefined,
+    planTools: () => {
+      const groups = snapshot.toolGroups;
+      tools ??=
+        groups != null && (plan.dispatch || groups.groups.size > 0)
+          ? planTools({
+              agent: snapshot.agent,
+              anchor,
+              toolGroups: groups,
+              dispatch: plan.dispatch,
+            })
+          : undefined;
+      return tools;
+    },
+    ragTexts: fold.ragTexts,
+    setRetrievedContext: (rag) => {
+      const text = rag?.trim();
+      if (text) {
+        live.set(ContextSourceKeys.rag, text);
+      } else {
+        live.delete(ContextSourceKeys.rag);
+      }
+    },
+    lines: (message, i) => {
+      const entries =
+        i === currentIndex
+          ? (plan.currentEntries = diffLive(known, live, withheld, unavailable))
+          : readEntries(message.contextUpdates).sort((a, b) => compareContextKeys(a.key, b.key));
+      const lines: string[] = [];
+      for (const entry of entries) {
+        plan.dispatch ||= isToolGroupKey(entry.key);
+        const line = renderEntry(
+          fold,
+          findContextSource(entry.key) as ContextSource,
+          entry,
+          i >= eventsFrom,
+        );
+        if (line) {
+          lines.push(line);
+        }
+      }
+      return lines.length > 0 ? lines : undefined;
+    },
   };
+  return plan;
 }

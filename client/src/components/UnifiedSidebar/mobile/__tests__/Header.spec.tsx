@@ -238,7 +238,7 @@ describe('mobile drawer header', () => {
     const toggle = screen.getByTestId('close-sidebar-button');
     expect(container.firstElementChild?.firstElementChild).toBe(toggle);
     expect(toggle).toHaveAttribute('variant', 'header-action');
-    expect(toggle.querySelector('[data-testid="sidebar-icon"]')).not.toBeNull();
+    expect(toggle.querySelector('svg')).toHaveAttribute('aria-hidden', 'true');
   });
 
   /** New chat took the marketplace icon's slot. It belongs beside the panel

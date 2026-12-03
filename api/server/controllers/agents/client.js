@@ -138,7 +138,6 @@ const {
   settlePendingLabelFills,
   stripActivityLabelParts,
   stripUnusableSummaryParts,
-  dropUnusableSummaryParts,
   getLatestEventActorSummary,
   createAgentEventActorSummary,
   normalizeAgentEventActorSummary,
@@ -151,17 +150,13 @@ const {
   createMultiAgentMapper,
   filterMalformedContentParts,
   countFormattedMessageTokens,
-  prependFileContext,
-  prependQuotes,
-  appendEvent,
-  applyAttachmentOnlyText,
+  createHistoryPrompt,
   hydrateMissingIndexTokenCounts,
-  planSendContext,
+  prepareTurnContext,
+  scopeRunContext,
+  applyTurnContextToAgents,
   prepareResumedTurnContext,
-  readConversationAnchor,
-  applyTurnContextToRuntime,
-  applyTurnMemoryToAgent,
-  getConversationAgents,
+  applyResumedTurnContext,
   injectSkillPrimes,
   buildAgentEventActorSkillMessages,
   collectFreshSkillPrimeNames,
@@ -218,6 +213,7 @@ const {
   getDynamicToolContexts,
   getSafeErrorMetadata,
   createInitializedAgentContextFingerprint,
+  getTemporalAgentInstructions,
   createSkillContentDigest,
   normalizeAgentEventActorDiscoveredTools,
   createCompactionSemanticIndexProjection,
@@ -247,7 +243,6 @@ const {
   Callback,
   Providers,
   TitleMethod,
-  formatMessage,
   formatAgentMessages,
   createMetadataAggregator,
 } = require('@librechat/agents');
@@ -725,6 +720,7 @@ class AgentClient extends BaseClient {
         model: agent.model ?? agent.model_parameters?.model,
         instructions: agent.instructions,
         additional_instructions: agent.additional_instructions,
+        conversationInstructions: getTemporalAgentInstructions(agent.dynamicToolContextMap),
         model_parameters: JSON.parse(JSON.stringify(agent.model_parameters ?? {})),
         toolDefinitions: JSON.parse(JSON.stringify(agent.toolDefinitions ?? [])),
         toolRegistryDefinitions: JSON.parse(
@@ -2330,14 +2326,14 @@ class AgentClient extends BaseClient {
     this.loadedHistoryRows = rows;
   }
 
-  async loadHistory(conversationId, parentMessageId = null) {
+  async loadHistory(conversationId, ...args) {
     if (this.eventActorContinuation === 'warm') {
       logger.debug('[AgentClient] Skipping durable history for compatible event actor', {
         conversationId,
       });
       return [];
     }
-    return super.loadHistory(conversationId, parentMessageId);
+    return super.loadHistory(conversationId, ...args);
   }
 
   async buildMessages(messages, parentMessageId, _buildOptions, opts) {
@@ -2445,16 +2441,6 @@ class AgentClient extends BaseClient {
       resolveConfigServers(this.options.req),
     ]);
     void earlySharedContextPromise.catch(() => {});
-    /** A warm event actor continues from its checkpoint, not from the rendered history. */
-    const contextAnchorPromise =
-      this.eventActorContinuation === 'warm'
-        ? undefined
-        : readConversationAnchor({
-            req: this.options.req,
-            conversationId: this.conversationId,
-            db,
-          });
-    void contextAnchorPromise?.catch(() => {});
     assertModelBoundContent({
       onTraversalFailure: reportLocatorTraversalFailure,
       filters: this.options.req.config?.filters,
@@ -2612,134 +2598,44 @@ class AgentClient extends BaseClient {
     const indexTokenCountMap = {};
     /** @type {Record<string, number>} */
     const tokenCountMap = {};
-    const memoryPayload = [];
-    let hasFileContext = false;
-    /** Some row's model copy holds text the memory agent must not read (`appendEvent`). */
-    let needsMemoryCopy = false;
     let promptTokenTotal = 0;
     const encoding = this.getEncoding();
-    /**
-     * Rebuilds the memory-side copy of one source row: the same formatting and
-     * per-message merges as the prompt copy, minus the fileContext prepend.
-     * Only materialized when something actually consumes it — the canonical
-     * recount of a fileContext row, or the memory payload once any row proves
-     * to carry fileContext — instead of unconditionally formatting every row
-     * twice per turn.
-     */
-    const buildMemoryFormattedMessage = (message) => {
-      const memoryFormattedMessage = formatMessage({
-        message,
-        userName: this.options?.name,
-        assistantName: this.options?.modelLabel,
-      });
-      const sourceMessageId = message.messageId ?? message.id;
-      if (typeof sourceMessageId === 'string' && sourceMessageId.length > 0) {
-        memoryFormattedMessage.messageId = sourceMessageId;
-      }
-      if (Array.isArray(message.quotes) && message.quotes.length > 0) {
-        prependQuotes(memoryFormattedMessage, message.quotes);
-      }
-      const turnFiles = this.message_file_map?.[message.messageId] ?? message.files;
-      applyAttachmentOnlyText(memoryFormattedMessage, turnFiles);
-      return memoryFormattedMessage;
-    };
-    /** Memory copies built for canonical recounts, reused by the memory payload pass. */
-    const memoryFormattedMessages = [];
+    const turnContextSource = prepareTurnContext({
+      req: this.options.req,
+      agent: this.options.agent,
+      agents: this.agentConfigs?.values(),
+      messages: orderedMessages,
+      opts,
+      reusedUserMessage: this.reusedUserMessage,
+      shared: earlySharedContextPromise,
+      conversationId: this.conversationId,
+      continuation: this.eventActorContinuation,
+      deferCurrent: this.contextHandlers != null,
+      db,
+    });
+    const turnContext = turnContextSource ? await turnContextSource : undefined;
+    this.pendingContextAnchor = turnContext?.pending;
+    this.turnContextPin = turnContext?.pin;
+    this.turnContextMetadata = turnContext?.metadata;
+    const history = createHistoryPrompt({
+      req: this.options.req,
+      messages: orderedMessages,
+      ledger: turnContext?.ledger,
+      agents: agentsById.values(),
+      encoding,
+      countTokens: countFormattedMessageTokens,
+      userName: this.options?.name,
+      assistantName: this.options?.modelLabel,
+      isVisionModel: this.isVisionModel,
+    });
 
     const formattedMessages = orderedMessages.map((message, i) => {
-      const formattedMessage = formatMessage({
-        message,
-        userName: this.options?.name,
-        assistantName: this.options?.modelLabel,
-      });
-      const sourceMessageId = message.messageId ?? message.id;
-      if (typeof sourceMessageId === 'string' && sourceMessageId.length > 0) {
-        formattedMessage.messageId = sourceMessageId;
-      }
-
-      /**
-       * Bind file context to the message it belongs to. Historical attachments
-       * are resent inline, so the current turn's text attachment must be inline
-       * too instead of living only in the dynamic system tail.
-       */
-      if (message.fileContext) {
-        /** Historical file context is deliberately not added to the run-wide
-         * preflight set. The provider callback selects its owner-resolved file
-         * only when this source row survives SDK pruning. Current-turn files
-         * were already added and inspected from `this.options.attachments`. */
-        hasFileContext = true;
-        prependFileContext(formattedMessage, message.fileContext);
-      }
-
-      /**
-       * Durably re-merge quoted excerpts into every user turn that carries them
-       * (current and historical) so the model receives the referenced context on
-       * every prompt and the token count matches what was persisted. Applied to
-       * the memory copy too so the canonical per-message count includes them.
-       */
-      if (Array.isArray(message.quotes) && message.quotes.length > 0) {
-        prependQuotes(formattedMessage, message.quotes);
-      }
-
-      const added = appendEvent(formattedMessage, message.trigger);
-      needsMemoryCopy ||= added.memoryCopy;
-
-      /**
-       * An attachment-only turn whose files reach the model out-of-band (file
-       * search, code environment) leaves nothing in the content itself, and
-       * providers such as Anthropic reject an empty user message outright.
-       * Applied after the context and quote merges so a turn that already
-       * gained inline content keeps it. The current turn is not carrying
-       * `files` yet (BaseClient assigns them after this returns), so the
-       * resolved attachments come from `message_file_map`.
-       */
-      const turnFiles = this.message_file_map?.[message.messageId] ?? message.files;
-      applyAttachmentOnlyText(formattedMessage, turnFiles);
-
-      /**
-       * A summarize round that errored or was cut off never reaches the model:
-       * the formatter would take its partial text as the history boundary and
-       * drop everything older. Dropped from the prompt copy here, ahead of the
-       * counts, so the per-index count, the prompt total admission checks, and
-       * the steer-media adjustments below all describe what is actually sent.
-       * The stored message keeps the part — the renderer labels it — so a
-       * canonical recount reads an unstripped surface instead.
-       */
-      const droppedPromptSummary = dropUnusableSummaryParts(formattedMessage);
-
-      const dbTokenCount = Number(orderedMessages[i].tokenCount);
-      const hasDbTokenCount = Number.isFinite(dbTokenCount) && dbTokenCount > 0;
-      /**
-       * Force a recount when the message carries quotes: a plain text-only
-       * "Save" edit recomputes `tokenCount` from `text` alone while leaving
-       * `message.quotes` persisted, so the stored count would undercount the
-       * quote block this turn prepends. Recounting from the quote-merged memory
-       * copy keeps context accounting accurate (and self-heals stale counts).
-       */
-      const needsCanonicalTokenCount =
-        !hasDbTokenCount ||
-        (this.isVisionModel && (message.image_urls || message.files)) ||
-        (Array.isArray(message.quotes) && message.quotes.length > 0) ||
-        added.recount;
-
-      let canonicalTokenCount = hasDbTokenCount ? dbTokenCount : 0;
-      if (needsCanonicalTokenCount) {
-        /** Without fileContext the memory copy is content-identical to the
-         *  prompt copy, so the prompt copy is the counting surface; with it (or
-         *  with a dropped summary), the canonical count must be taken from the
-         *  message as stored. */
-        let countSurface = formattedMessage;
-        if (message.fileContext || droppedPromptSummary) {
-          memoryFormattedMessages[i] = buildMemoryFormattedMessage(message);
-          countSurface = memoryFormattedMessages[i];
-        }
-        canonicalTokenCount = countFormattedMessageTokens(countSurface, encoding);
-      }
-
-      const promptMessageTokenCount =
-        message.fileContext || droppedPromptSummary
-          ? countFormattedMessageTokens(formattedMessage, encoding)
-          : canonicalTokenCount;
+      const {
+        message: formattedMessage,
+        stored,
+        prompt,
+        recounted,
+      } = history.format(message, i, this.message_file_map?.[message.messageId] ?? message.files);
 
       /* If message has files, calculate image token cost */
       if (this.message_file_map && this.message_file_map[message.messageId]) {
@@ -2756,19 +2652,12 @@ class AgentClient extends BaseClient {
         }
       }
 
-      const normalizedCanonicalTokenCount =
-        Number.isFinite(canonicalTokenCount) && canonicalTokenCount > 0 ? canonicalTokenCount : 0;
-      const normalizedPromptTokenCount =
-        Number.isFinite(promptMessageTokenCount) && promptMessageTokenCount > 0
-          ? promptMessageTokenCount
-          : 0;
-
-      orderedMessages[i].tokenCount = normalizedCanonicalTokenCount;
-      indexTokenCountMap[i] = normalizedPromptTokenCount;
-      promptTokenTotal += normalizedPromptTokenCount;
+      message.tokenCount = stored;
+      indexTokenCountMap[i] = prompt;
+      promptTokenTotal += prompt;
 
       if (message.messageId) {
-        tokenCountMap[message.messageId] = normalizedCanonicalTokenCount;
+        tokenCountMap[message.messageId] = stored;
       }
 
       if (isEnabled(process.env.AGENT_DEBUG_LOGGING)) {
@@ -2777,10 +2666,10 @@ class AgentClient extends BaseClient {
           Array.isArray(message.content) && message.content.some((p) => p && p.type === 'summary');
         const suffix = hasSummary ? '[S]' : '';
         const id = (message.messageId ?? message.id ?? '').slice(-8);
-        const recalced = needsCanonicalTokenCount ? normalizedCanonicalTokenCount : null;
-        const promptRecalced = message.fileContext ? normalizedPromptTokenCount : null;
+        const recalced = recounted ? stored : null;
+        const promptRecalced = message.fileContext ? prompt : null;
         logger.debug(
-          `[AgentClient] msg[${i}] ${role}${suffix} id=…${id} db=${dbTokenCount} needsRecount=${needsCanonicalTokenCount} recalced=${recalced} promptRecalced=${promptRecalced} tokens=${normalizedPromptTokenCount}`,
+          `[AgentClient] msg[${i}] ${role}${suffix} id=…${id} needsRecount=${recounted} recalced=${recalced} promptRecalced=${promptRecalced} tokens=${prompt}`,
         );
       }
 
@@ -2900,59 +2789,8 @@ class AgentClient extends BaseClient {
     }
     /** After the steer stamp, which adds replayed steers' documents of its own. */
     dedupeDocumentNames(payload, agentsById.values());
-    messages = orderedMessages;
-    promptTokens = promptTokenTotal;
-
-    /**
-     * Build shared run context - applies to ALL agents in the run.
-     * Request attachment file context is already bound inline to the latest
-     * user message above; only side-channel context belongs here.
-     * Memory context is handled separately and applied per-agent based on config.
-     */
-    const [augmentedPrompt, [memories, configServers], agentScopedContext] = await Promise.all([
-      this.contextHandlers?.createContext(),
-      earlySharedContextPromise,
-      agentScopedContextPromise,
-    ]);
-
-    this.retainedAnswers = await retainedAnswersPromise;
-    promptTokens = getAgentPromptTokenEstimate(
-      promptTokens + this.retainedAnswers.tokenCount,
-      this.maxContextTokens,
-    );
-
-    /** Context changes since the segment's anchor, prepended to the prompt copy only and
-     *  counted for the prompt. Planned here, once memory has loaded. */
-    const {
-      prepared: preparedTurnContext,
-      addedTokens,
-      applied,
-    } = await planSendContext({
-      req: this.options.req,
-      agent: this.options.agent,
-      allAgents,
-      orderedMessages,
-      opts,
-      memories,
-      rag: augmentedPrompt,
-      conversationId: this.conversationId,
-      anchorPromise: contextAnchorPromise,
-      configServers,
-      formattedMessages,
-      indexTokenCountMap,
-      countTokens: (message) => countFormattedMessageTokens(message, encoding),
-    });
-    const turnContext = preparedTurnContext?.plan ?? null;
-    this.pendingContextAnchor = preparedTurnContext?.pending;
-    this.promptCacheReset = preparedTurnContext?.promptCacheReset;
-    promptTokens += addedTokens;
-    const hasPromptOnlyContext = hasFileContext || needsMemoryCopy || applied;
-    if (hasPromptOnlyContext) {
-      for (let i = 0; i < orderedMessages.length; i++) {
-        memoryPayload.push(
-          memoryFormattedMessages[i] ?? buildMemoryFormattedMessage(orderedMessages[i]),
-        );
-      }
+    const memoryPayload = history.memory(payload);
+    if (memoryPayload != null) {
       /** The memory copy feeds `processMemory` through the same
        *  `formatAgentMessages` replay, which reads `part.media`/`part.steer`
        *  and ignores `part.quotes` — so a steer whose substance lives in its
@@ -2973,7 +2811,28 @@ class AgentClient extends BaseClient {
         });
       }
     }
-    this.memoryPayload = hasPromptOnlyContext ? memoryPayload : null;
+    this.memoryPayload = memoryPayload;
+    messages = orderedMessages;
+    promptTokens = promptTokenTotal;
+
+    /**
+     * Build shared run context - applies to ALL agents in the run.
+     * Request attachment file context is already bound inline to the latest
+     * user message above; only side-channel context belongs here.
+     * Memory context is handled separately and applied per-agent based on config.
+     */
+    const [augmentedPrompt, [memories, configServers], agentScopedContext] = await Promise.all([
+      this.contextHandlers?.createContext(),
+      earlySharedContextPromise,
+      agentScopedContextPromise,
+    ]);
+    promptTokens += history.complete(payload, indexTokenCountMap, augmentedPrompt);
+
+    this.retainedAnswers = await retainedAnswersPromise;
+    promptTokens = getAgentPromptTokenEstimate(
+      promptTokens + this.retainedAnswers.tokenCount,
+      this.maxContextTokens,
+    );
 
     /** Augmented prompt from RAG/context handlers */
     this.augmentedPrompt = augmentedPrompt;
@@ -3098,23 +2957,6 @@ class AgentClient extends BaseClient {
      */
     const ephemeralAgent = this.options.req.body.ephemeralAgent;
     const mcpManager = getMCPManager();
-    /** With a turn context the sent message carries the retrieved context for every agent that
-     *  reads the conversation; isolated subagents still take it in their system prompt. */
-    const conversationAgents = getConversationAgents(
-      turnContext,
-      this.options.agent,
-      this.agentConfigs?.values(),
-    );
-
-    /** A handoff target on the primary agent's memory partition reads the memory the turn context
-     *  anchors, as the primary does, rather than a live copy in its per-turn tail. */
-    const sharesTurnMemory = (agent) =>
-      turnContext != null &&
-      agent !== this.options.agent &&
-      conversationAgents.has(agent) &&
-      (memoryAgentEnabled || agentHasInlineMemoryTools(agent)) &&
-      getMemoryAgentId(agent) === loadedMemoryAgentId &&
-      agentHasInlineMemoryTools(agent) === agentHasInlineMemoryTools(this.options.agent);
 
     const prepareRuntimeAgent = async (
       { agent, agentId },
@@ -3122,15 +2964,10 @@ class AgentClient extends BaseClient {
       assertLateBoundContent = false,
     ) => {
       normalizeInstructions(agent);
-      const runContext = {
-        rag: conversationAgents.has(agent) ? undefined : this.augmentedPrompt,
-      };
+      const runContext = { rag: this.augmentedPrompt };
       const agentMemoryContexts = [];
       const agentHasMemory = agentHasInlineMemoryTools(agent);
-      if (
-        !sharesTurnMemory(agent) &&
-        (agentId === this.options.agent.id || memoryAgentEnabled || agentHasMemory)
-      ) {
+      if (agentId === this.options.agent.id || memoryAgentEnabled || agentHasMemory) {
         const partitionMemories = await getAgentPartitionMemories(agent);
         const canonicalMemories =
           partitionMemories != null ? await getCanonicalAgentMemories(agent) : undefined;
@@ -3165,10 +3002,8 @@ class AgentClient extends BaseClient {
         mcpManager,
         configServers,
         user: this.options.req.user,
-        runContext,
+        runContext: scopeRunContext(turnContext, agent, runContext),
         ephemeralAgent: agentId === this.options.agent.id ? ephemeralAgent : undefined,
-        /** The anchor's MCP instructions are added by `applyTurnContext`. */
-        ...(agent === this.options.agent && turnContext?.tools != null && { mcpServers: [] }),
       });
       if (assertLateBoundContent) {
         assertModelBoundContent({
@@ -3198,17 +3033,10 @@ class AgentClient extends BaseClient {
         prepareRuntimeAgentOnce(agent, agentScopedContext.get(agentId)),
       ),
     );
-    if (turnContext != null) {
-      applyTurnContextToRuntime(this.options.agent, turnContext, {
-        memories: modelBoundMemoryContexts,
-        files: modelBoundFileContexts,
-      });
-      for (const agent of conversationAgents) {
-        if (sharesTurnMemory(agent)) {
-          applyTurnMemoryToAgent(agent, turnContext);
-        }
-      }
-    }
+    applyTurnContextToAgents(turnContext, {
+      memories: modelBoundMemoryContexts,
+      files: modelBoundFileContexts,
+    });
     this.modelBoundMemoryContexts = [...modelBoundMemoryContexts];
     this.modelBoundFileContexts = [...modelBoundFileContexts];
     assertModelBoundContent({
@@ -3831,9 +3659,7 @@ class AgentClient extends BaseClient {
     if (usage) {
       metadata.usage = usage;
     }
-    if (this.promptCacheReset?.length > 0) {
-      metadata.promptCacheReset = this.promptCacheReset;
-    }
+    Object.assign(metadata, this.turnContextMetadata);
     return Object.keys(metadata).length > 0 ? metadata : undefined;
   }
 
@@ -4276,6 +4102,7 @@ class AgentClient extends BaseClient {
       ...(staged.discoveredTools.length > 0 ? { discoveredTools: staged.discoveredTools } : {}),
       authoredSkills: staged.authoredSkills,
       invokedSkills: staged.invokedSkills,
+      turnContextAnchor: staged.turnContextAnchor,
       ...(staged.activityPhaseSnapshot == null
         ? {}
         : { activityPhaseSnapshot: staged.activityPhaseSnapshot }),
@@ -4581,6 +4408,7 @@ class AgentClient extends BaseClient {
         this.options.eventHandlers?.[GraphEvents.ON_TOOL_EXECUTE],
       ),
       invokedSkills: this.invokedSkillNames,
+      turnContextAnchor: this.turnContextPin,
       activityPhaseSnapshot: this.activityPhaseWiring?.snapshot?.(),
       compactionSemanticIndex: createCompactionSemanticIndexProjection(
         this.compactionSemanticIndexSnapshot,
@@ -5162,6 +4990,7 @@ class AgentClient extends BaseClient {
            *  parent slot before the text step reaches the normal handlers. */
           customHandlers: reasoningLabel?.handlers(activityHandlers) ?? activityHandlers,
           requestBody: config.configurable.requestBody,
+          promptClock: this.options.req,
           codeApprovalMode,
           user: createSafeUser(this.options.req?.user),
           traceContext: buildTraceContext(this.options),
@@ -5487,6 +5316,7 @@ class AgentClient extends BaseClient {
    * @param {Array} [params.seedContent] - content aggregated before the pause
    * @param {Array<import('@librechat/agents').RunStep>} [params.runSteps] - run steps emitted before the pause
    * @param {string[]} [params.invokedSkills] - skills the branch had invoked before the paused turn
+   * @param {import('@librechat/api').TurnContextPin} [params.turnContextAnchor] - the paused turn's context anchor
    * @param {import('@librechat/api').ActivityPhaseSnapshot} [params.activityPhaseSnapshot]
    * @param {import('@librechat/data-schemas').ICompactionSemanticIndexProjection} [params.compactionSemanticIndex]
    * @param {Array} [params.storedMessages] - persisted user messages restored for the resume
@@ -5505,6 +5335,7 @@ class AgentClient extends BaseClient {
     discoveredToolNames,
     authoredSkills,
     invokedSkills,
+    turnContextAnchor,
     activityPhaseSnapshot,
     compactionSemanticIndex,
   }) {
@@ -5514,6 +5345,7 @@ class AgentClient extends BaseClient {
     );
     /** Carried into a re-pause, so a later resume still primes the branch's earlier skills. */
     this.invokedSkillNames = invokedSkills;
+    this.turnContextPin = turnContextAnchor;
     /** The seeded state is on the job before the run is rebuilt, so a Stop
      * during rebuild still persists it onto the stopped response. */
     await this.publishRunContextMeta?.();
@@ -5694,10 +5526,8 @@ class AgentClient extends BaseClient {
         req: this.options.req,
         agent: this.options.agent,
         conversationId: this.conversationId,
-        pausedMessageId: this.parentMessageId,
+        pin: turnContextAnchor,
         db,
-        getBranch: AgentClient.getMessagesForConversation,
-        loadMemories: () => AgentClient.prototype.getSharedMemoryContext.call(this),
         configServers: resumeConfigServersPromise,
       });
       const [resumeScopedContext, resumeConfigServers, resumedTurnContext] = await Promise.all([
@@ -5757,11 +5587,9 @@ class AgentClient extends BaseClient {
               mcpManager: resumeMcpManager,
               configServers: resumeConfigServers,
               user: this.options.req.user,
-              runContext: { agentFiles: scopedContext },
+              runContext: scopeRunContext(resumedTurnContext, agent, { agentFiles: scopedContext }),
               ephemeralAgent:
                 agent === this.options.agent ? this.options.req.body.ephemeralAgent : undefined,
-              ...(agent === this.options.agent &&
-                resumedTurnContext?.plan.tools != null && { mcpServers: [] }),
             });
             assertModelBoundContent({
               onTraversalFailure: reportLocatorTraversalFailure,
@@ -5773,17 +5601,11 @@ class AgentClient extends BaseClient {
           }),
       );
       /** The resumed run continues the paused turn: same anchor, not the live state. */
-      if (resumedTurnContext != null) {
-        applyTurnContextToRuntime(this.options.agent, resumedTurnContext.plan);
-        this.pendingContextAnchor = resumedTurnContext.pending;
-        assertModelBoundContent({
-          onTraversalFailure: reportLocatorTraversalFailure,
-          filters: this.options.req.config?.filters,
-          legacyPii: this.options.req.config?.messageFilter?.pii,
-          agents: [this.options.agent],
-          memories: resumedTurnContext.plan.memoryTexts,
-        });
-      }
+      this.pendingContextAnchor = applyResumedTurnContext(
+        resumedTurnContext,
+        this.options.req,
+        reportLocatorTraversalFailure,
+      );
       const wrappedResumeLazyDescriptors = new WeakSet();
       const validatedResumeAgents = new WeakSet(agents.filter((agent) => agent != null));
       const wrapResumeLazyAttachmentValidation = (configs) => {
@@ -6011,6 +5833,7 @@ class AgentClient extends BaseClient {
         // steer parts spliced in while the resumed segment streams.
         customHandlers: reasoningLabel?.handlers(activityHandlers) ?? activityHandlers,
         requestBody: config.configurable.requestBody,
+        promptClock: this.options.req,
         codeApprovalMode: this.options.req.body.codeApprovalMode,
         user: createSafeUser(this.options.req?.user),
         traceContext: buildTraceContext(this.options),

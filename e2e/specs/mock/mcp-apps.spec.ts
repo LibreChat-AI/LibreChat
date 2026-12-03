@@ -277,11 +277,10 @@ async function expectConnectedApp(
   await expect(view).toBeVisible({ timeout: 30_000 });
   const open = view.getByRole('button', { name: 'Open app' });
   if (await open.count()) {
-    // Pre-scroll before clicking a sibling View: Chrome can drop Playwright's first click when
-    // scrolling past an active sandbox iframe and dispatch it to the old focused frame.
+    // Activate the host button by keyboard so an active sandbox frame cannot intercept
+    // a coordinate click while the browser scrolls the conversation after a reload.
     await open.scrollIntoViewIfNeeded();
-    await open.boundingBox();
-    await open.click();
+    await open.press('Enter');
     await expect(view.getByRole('button', { name: 'Close app' })).toBeVisible();
   }
   const app = appFrame(page, toolName, occurrence);
@@ -725,13 +724,24 @@ test.describe('MCP Apps full integration', () => {
     await expect(legacyFrameElement).toHaveCSS('height', '120px');
 
     await expect(page.getByTestId('stop-generation-button')).toHaveCount(0);
+    await legacyFrame.getByTestId('legacy-action').click();
+    await expect(
+      messagesView(page).getByText('Review the message requested by this embedded app'),
+    ).toBeVisible();
+    await expect(
+      messagesView(page).getByText('Requested tool: legacy_action', { exact: false }),
+    ).toBeVisible();
+    expect(
+      (await readEvents(page)).filter((event) => event.method === 'tools/call:legacy_action'),
+    ).toHaveLength(0);
+
     const legacyActionGeneration = page.waitForResponse(
       (response) =>
         response.request().method() === 'POST' &&
         /^\/api\/(agents|ask)\//.test(new URL(response.url()).pathname),
       { timeout: 30_000 },
     );
-    await legacyFrame.getByTestId('legacy-action').click();
+    await messagesView(page).getByRole('button', { name: 'Send as new message' }).click();
     expect((await legacyActionGeneration).ok()).toBeTruthy();
     await expect(legacyFrame.getByTestId('legacy-expanded')).toBeVisible();
     await expect(legacyFrameElement).toHaveCSS('height', '360px');

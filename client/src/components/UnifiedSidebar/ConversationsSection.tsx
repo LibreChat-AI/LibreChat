@@ -198,7 +198,7 @@ const ConversationsSection = memo(() => {
     search.isTyping ||
     (!!search.query && (isLoading || (isFetching && conversations.length === 0)));
 
-  /** Projects, Pinned and Chats share one scroll container so the sidebar scrolls
+  /** Pinned, Projects and Chats share one scroll container so the sidebar scrolls
    *  as a single surface: the chats list is virtualized against this viewport
    *  rather than scrolling inside a pane of its own. */
   const [scrollViewport, setScrollViewport] = useState<HTMLDivElement | null>(null);
@@ -249,9 +249,6 @@ const ConversationsSection = memo(() => {
             {/* `min-h-full` keeps the sections filling a tall sidebar, so the chats
             list still claims the space below them when there is little to show. */}
             <div ref={setScrollContent} className="flex min-h-full flex-col">
-              {!search.query && !projectsOff && (
-                <ProjectsSection toggleNav={toggleNav} isAuthenticated={isAuthenticated} />
-              )}
               {!search.query && (
                 <PinnedSection
                   conversations={pinnedConversations}
@@ -265,6 +262,9 @@ const ConversationsSection = memo(() => {
                  enough to prune the stored order against. */
                   membershipUpdatedAt={pinnedUpdatedAt}
                 />
+              )}
+              {!search.query && !projectsOff && (
+                <ProjectsSection toggleNav={toggleNav} isAuthenticated={isAuthenticated} />
               )}
               <Conversations
                 conversations={conversations}

@@ -102,3 +102,10 @@ html.high-contrast .popover-ui {
   opacity: 1;
   scale: 1;
 }
+
+@media (prefers-reduced-motion: reduce) {
+  .popover-ui {
+    transition: none;
+    scale: 1;
+  }
+}

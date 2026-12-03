@@ -501,6 +501,39 @@ describe('buildHistoricalToolNames', () => {
     );
   });
 
+  it('resolves server-owned delimiter-bearing MCP tools under wildcards without trusting ambiguous names', () => {
+    const primary = {
+      id: 'primary',
+      accessibleMcpServerNames: ['bar', 'version_mcp_bar'],
+      toolDefinitions: [{ name: `${Constants.mcp_all}${Constants.mcp_delimiter}bar` }],
+      toolRegistry: new Map([
+        ['gitlab-get_mcp_server_version_mcp_bar', { mcpRawServerName: 'bar' }],
+        ['spoof_mcp_bar', { mcpRawServerName: 'unauthorized' }],
+      ]),
+      mcpAvailableTools: {
+        bar: {
+          deferred_mcp_query_mcp_bar: { function: {} },
+        },
+      },
+    };
+    const messages = [
+      {
+        tool_calls: [
+          { function: { name: 'gitlab-get_mcp_server_version_mcp_bar' } },
+          { function: { name: 'deferred_mcp_query_mcp_bar' } },
+          { function: { name: 'legacy_mcp_tool_mcp_bar' } },
+          { function: { name: 'spoof_mcp_bar' } },
+        ],
+      },
+    ];
+
+    const toolSet = buildRunToolSet(primary, null, null, messages);
+    expect(toolSet.has('gitlab-get_mcp_server_version_mcp_bar')).toBe(true);
+    expect(toolSet.has('deferred_mcp_query_mcp_bar')).toBe(true);
+    expect(toolSet.has('legacy_mcp_tool_mcp_bar')).toBe(false);
+    expect(toolSet.has('spoof_mcp_bar')).toBe(false);
+  });
+
   it('does not inspect history when the run has no MCP wildcard', () => {
     const message = {};
     Object.defineProperty(message, 'content', {

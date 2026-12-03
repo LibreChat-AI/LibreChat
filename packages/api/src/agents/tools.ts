@@ -25,6 +25,7 @@ import type {
   GraphEdge,
 } from 'librechat-data-provider';
 import type { LCTool, LCToolRegistry } from '@librechat/agents';
+import type { McpIdentityAgent } from './mcpIdentity';
 import type { ReachableAgent } from './traversal';
 import {
   buildAttachedWorkspaceBashSchema,
@@ -34,6 +35,7 @@ import { TOOL_SELECTION_WILDCARD, resolveToolOption } from './selection';
 import { toolkitExpansion } from '~/tools/toolkits/mapping';
 import { normalizeAgentToolKeys } from '~/mcp/utils';
 import { collectReachableAgents } from './traversal';
+import { buildMcpIdentityMaps } from './mcpIdentity';
 import { isDeferrableToolName } from './deferral';
 
 export const CREATE_FILE_TOOL_NAME = 'create_file';
@@ -318,6 +320,8 @@ export interface RunToolSetConfig extends BuildToolSetConfig, ReachableAgent<Run
   readonly edges?: readonly GraphEdge[];
   readonly accessibleMcpServerNames?: readonly string[];
   readonly historicalMcpServerNames?: readonly string[];
+  readonly toolRegistry?: McpIdentityAgent['toolRegistry'];
+  readonly mcpAvailableTools?: McpIdentityAgent['mcpAvailableTools'];
 }
 
 interface HistoricalToolCallIdentity {
@@ -424,13 +428,19 @@ export function buildRunToolSet(
 
   if (wildcardServerNames.size > 0) {
     /** A wildcard authorizes every callable under one exact normalized server identity.
-     * Resolve the longest known boundary so delimiter-bearing tool names remain valid
-     * while a distinct longer server identity cannot masquerade as a selected suffix. */
+     * Prefer persisted or server-owned MCP metadata, then resolve the longest known
+     * boundary so delimiter-bearing tool names remain valid while a distinct longer
+     * server identity cannot masquerade as a selected suffix. */
+    const { serverByToolName, knownNames } = buildMcpIdentityMaps(agents);
+    for (const name of knownNames) {
+      knownServerNames.add(name);
+    }
     const boundaryNames = [...knownServerNames];
     for (const call of collectHistoricalToolCalls(historicalMessages)) {
       const { name, mcpServerName } = call;
-      if (mcpServerName != null) {
-        if (wildcardServerNames.has(normalizeServerName(mcpServerName))) {
+      const resolvedServerName = mcpServerName ?? serverByToolName.get(name);
+      if (resolvedServerName != null) {
+        if (wildcardServerNames.has(normalizeServerName(resolvedServerName))) {
           toolSet.add(name);
         }
         continue;
