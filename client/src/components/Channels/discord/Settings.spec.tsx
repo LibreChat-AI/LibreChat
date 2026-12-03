@@ -12,6 +12,7 @@ jest.mock('librechat-data-provider', () => {
     dataService: {
       ...actual.dataService,
       getDiscordGuilds: jest.fn(),
+      disconnectDiscordGuild: jest.fn(),
       getDiscordCommands: jest.fn(),
       registerDiscordCommands: jest.fn(),
       getDiscordApplications: jest.fn(),
@@ -23,8 +24,14 @@ jest.mock('~/hooks/AuthContext', () => ({
   useAuthContext: () => ({ user: { id: 'manager', tenantId: 'tenant' } }),
 }));
 const copiedTexts: string[] = [];
+let mockDiscordEnabled = true;
 jest.mock('~/hooks', () => ({
   useLocalize: () => (key: string) => key,
+  useGetAgentsConfig: () => ({
+    agentsConfig: {
+      channels: { enabled: mockDiscordEnabled, discord: { enabled: mockDiscordEnabled } },
+    },
+  }),
   useCopyToClipboard:
     ({ text }: { text?: string }) =>
     (setCopied: (copied: boolean) => void) => {
@@ -55,6 +62,7 @@ function page() {
 }
 beforeEach(() => {
   copiedTexts.length = 0;
+  mockDiscordEnabled = true;
   jest.spyOn(dataService, 'getDiscordApplications').mockResolvedValue({
     applications: [app],
     setup: { oauthCallbackUrl: 'https://chat.test/oauth' },
@@ -175,4 +183,51 @@ it('displays and copies the OAuth redirect URL with setup instructions before in
     .setup()
     .click(screen.getByRole('button', { name: 'com_ui_discord_copy_callback' }));
   expect(copiedTexts).toEqual(['https://chat.test/api/channels/discord/oauth/callback']);
+});
+
+it('keeps stored servers and disconnect accessible while gating setup actions when Discord is disabled', async () => {
+  mockDiscordEnabled = false;
+  const disconnect = jest.spyOn(dataService, 'disconnectDiscordGuild').mockResolvedValue({
+    installationId: 'inst-1',
+    applicationId: '123',
+    guildId: '456',
+    name: 'Engineering',
+    revision: 'rev-2',
+    state: 'disconnected',
+  });
+  jest.spyOn(dataService, 'getDiscordGuilds').mockResolvedValue({
+    guilds: [
+      {
+        installationId: 'inst-1',
+        applicationId: '123',
+        guildId: '456',
+        name: 'Engineering',
+        revision: 'rev-1',
+        state: 'active',
+      },
+      {
+        installationId: 'inst-2',
+        applicationId: '123',
+        guildId: '789',
+        name: 'Archive',
+        revision: 'rev-2',
+        state: 'disconnected',
+      },
+    ],
+  });
+  page();
+  const user = userEvent.setup();
+  expect(await screen.findByText('Engineering')).toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: 'com_ui_discord_add_app' })).not.toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: 'com_ui_discord_rotate' })).not.toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: 'com_ui_discord_commands' })).not.toBeInTheDocument();
+  expect(screen.queryByRole('link', { name: 'com_ui_discord_install' })).not.toBeInTheDocument();
+  expect(
+    screen.queryByRole('link', { name: 'com_ui_slack_reconnect_named' }),
+  ).not.toBeInTheDocument();
+  expect(screen.queryByLabelText('com_ui_discord_oauth_callback')).not.toBeInTheDocument();
+  await user.click(screen.getByRole('button', { name: 'com_ui_discord_disconnect' }));
+  const buttons = screen.getAllByRole('button', { name: 'com_ui_discord_disconnect' });
+  await user.click(buttons[buttons.length - 1]);
+  await waitFor(() => expect(disconnect).toHaveBeenCalledWith('inst-1', 'rev-1'));
 });

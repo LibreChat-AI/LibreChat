@@ -9,15 +9,19 @@ type LegacyProviderUser = Omit<TUser, 'provider'> & { provider?: string | null }
 let mockUser: LegacyProviderUser | undefined;
 let mockStartup: Partial<TStartupConfig> | undefined;
 let mockConnection: TPullRequestConnection | undefined;
+let mockAgentsConfig:
+  | { capabilities: string[]; channels?: { enabled?: boolean; discord?: { enabled?: boolean } } }
+  | undefined;
+let mockDiscordApps = { available: false, hasApplications: false };
 
 jest.mock('~/components/Channels/discord/queries', () => ({
-  useDiscordApplications: (enabled: boolean) => ({ available: enabled }),
+  useDiscordApplications: () => mockDiscordApps,
 }));
 
 jest.mock('~/hooks', () => ({
   useAuthContext: () => ({ user: mockUser }),
   useHasAccess: () => false,
-  useGetAgentsConfig: () => ({ agentsConfig: undefined }),
+  useGetAgentsConfig: () => ({ agentsConfig: mockAgentsConfig }),
 }));
 
 jest.mock('~/hooks/usePersonalizationAccess', () => () => ({
@@ -147,4 +151,50 @@ describe('useSettingsContext session rail auto-open', () => {
       expect(allowed()).toBe(false);
     },
   );
+});
+
+describe('useSettingsContext discord management', () => {
+  afterEach(() => {
+    mockAgentsConfig = undefined;
+    mockDiscordApps = { available: false, hasApplications: false };
+  });
+
+  const canManage = (): boolean =>
+    renderHook(() => useSettingsContext(), { wrapper }).result.current.discordManagement === true;
+
+  it('shows management when Discord is enabled and the applications lookup is authorized', () => {
+    mockAgentsConfig = {
+      capabilities: [],
+      channels: { enabled: true, discord: { enabled: true } },
+    };
+    mockDiscordApps = { available: true, hasApplications: false };
+    expect(canManage()).toBe(true);
+  });
+
+  it('keeps management visible for cleanup when Discord is disabled but stored applications exist', () => {
+    mockAgentsConfig = {
+      capabilities: [],
+      channels: { enabled: false, discord: { enabled: false } },
+    };
+    mockDiscordApps = { available: true, hasApplications: true };
+    expect(canManage()).toBe(true);
+  });
+
+  it('hides management when Discord is disabled and no stored applications exist', () => {
+    mockAgentsConfig = {
+      capabilities: [],
+      channels: { enabled: false, discord: { enabled: false } },
+    };
+    mockDiscordApps = { available: true, hasApplications: false };
+    expect(canManage()).toBe(false);
+  });
+
+  it('hides management when the applications lookup is unauthorized', () => {
+    mockAgentsConfig = {
+      capabilities: [],
+      channels: { enabled: true, discord: { enabled: true } },
+    };
+    mockDiscordApps = { available: false, hasApplications: true };
+    expect(canManage()).toBe(false);
+  });
 });

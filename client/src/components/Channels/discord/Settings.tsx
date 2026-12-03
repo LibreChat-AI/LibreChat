@@ -19,23 +19,30 @@ import {
   AlertDialogTitle,
 } from '@librechat/client';
 import type { DiscordGuildSummary, DiscordApplicationSummary } from 'librechat-data-provider';
-import { useCopyToClipboard, useLocalize } from '~/hooks';
+import { useCopyToClipboard, useGetAgentsConfig, useLocalize } from '~/hooks';
 import { useDiscordApplications } from './queries';
 import Application from './Application';
 import Commands from './Commands';
 
 export default function DiscordSettings() {
-  const { query, principal, available } = useDiscordApplications();
-  if (!available) return null;
-  return <Management key={principal} query={query} principal={principal} />;
+  const { agentsConfig } = useGetAgentsConfig();
+  const discordEnabled =
+    agentsConfig?.channels?.enabled === true && agentsConfig.channels.discord?.enabled === true;
+  const { query, principal, available, hasApplications } = useDiscordApplications();
+  if (!available || (!discordEnabled && !hasApplications)) return null;
+  return (
+    <Management key={principal} query={query} principal={principal} enabled={discordEnabled} />
+  );
 }
 
 function Management({
   query,
   principal,
+  enabled,
 }: {
   query: ReturnType<typeof useDiscordApplications>['query'];
   principal: string;
+  enabled: boolean;
 }) {
   const localize = useLocalize();
   const client = useQueryClient();
@@ -101,9 +108,9 @@ function Management({
     <section className="space-y-4" aria-label={localize('com_ui_discord_applications')}>
       <h3 className="font-semibold">{localize('com_ui_discord_applications')}</h3>
       <p className="text-text-secondary text-sm">{localize('com_ui_discord_dedicated')}</p>
-      {callback && <Callback url={callback} />}
+      {enabled && callback && <Callback url={callback} />}
       {conflict && <Alert variant="error">{localize('com_ui_discord_review_current')}</Alert>}
-      {!form && (
+      {enabled && !form && (
         <Button
           id="discord-add-app"
           type="button"
@@ -116,7 +123,7 @@ function Management({
           {localize('com_ui_discord_add_app')}
         </Button>
       )}
-      {form && (
+      {enabled && form && (
         <Application
           key={form === 'new' ? 'new' : form.revision}
           app={form === 'new' ? undefined : form}
@@ -143,42 +150,46 @@ function Management({
           <p className="text-text-secondary text-sm">
             {localize('com_ui_discord_app_id')}: {app.applicationId}
           </p>
-          <div className="flex flex-wrap gap-2">
-            <Button
-              id={'discord-edit-' + app.applicationId}
-              disabled={form !== null}
-              type="button"
-              variant="outline"
-              onClick={() => {
-                opener.current = 'discord-edit-' + app.applicationId;
-                setConflict(false);
-                setForm(app);
-              }}
-            >
-              {localize('com_ui_discord_rotate')}
-            </Button>
-            <Button
-              type="button"
-              variant="outline"
-              aria-controls={'discord-commands-' + app.applicationId}
-              aria-expanded={commands === app.applicationId}
-              onClick={() =>
-                setCommands(commands === app.applicationId ? undefined : app.applicationId)
-              }
-            >
-              {localize('com_ui_discord_commands')}
-            </Button>
-            <Link
-              className="text-text-primary underline"
-              to={
-                '/channels/discord/install?' +
-                new URLSearchParams({ applicationId: app.applicationId })
-              }
-            >
-              {localize('com_ui_discord_install')}
-            </Link>
-          </div>
-          {commands === app.applicationId && <Commands app={app} principal={principal} />}
+          {enabled && (
+            <div className="flex flex-wrap gap-2">
+              <Button
+                id={'discord-edit-' + app.applicationId}
+                disabled={form !== null}
+                type="button"
+                variant="outline"
+                onClick={() => {
+                  opener.current = 'discord-edit-' + app.applicationId;
+                  setConflict(false);
+                  setForm(app);
+                }}
+              >
+                {localize('com_ui_discord_rotate')}
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                aria-controls={'discord-commands-' + app.applicationId}
+                aria-expanded={commands === app.applicationId}
+                onClick={() =>
+                  setCommands(commands === app.applicationId ? undefined : app.applicationId)
+                }
+              >
+                {localize('com_ui_discord_commands')}
+              </Button>
+              <Link
+                className="text-text-primary underline"
+                to={
+                  '/channels/discord/install?' +
+                  new URLSearchParams({ applicationId: app.applicationId })
+                }
+              >
+                {localize('com_ui_discord_install')}
+              </Link>
+            </div>
+          )}
+          {enabled && commands === app.applicationId && (
+            <Commands app={app} principal={principal} />
+          )}
         </section>
       ))}
       {query.hasNextPage && (
@@ -231,18 +242,20 @@ function Management({
                 ) : (
                   <>
                     <span>{localize('com_ui_slack_workspaces_disconnected')}</span>
-                    <Link
-                      className="text-text-primary underline"
-                      to={
-                        '/channels/discord/install?' +
-                        new URLSearchParams({
-                          applicationId: guild.applicationId,
-                          installationId: guild.installationId,
-                        })
-                      }
-                    >
-                      {localize('com_ui_slack_reconnect_named', { 0: guild.name })}
-                    </Link>
+                    {enabled && (
+                      <Link
+                        className="text-text-primary underline"
+                        to={
+                          '/channels/discord/install?' +
+                          new URLSearchParams({
+                            applicationId: guild.applicationId,
+                            installationId: guild.installationId,
+                          })
+                        }
+                      >
+                        {localize('com_ui_slack_reconnect_named', { 0: guild.name })}
+                      </Link>
+                    )}
                   </>
                 )}
               </div>
