@@ -655,6 +655,9 @@ export const DEFAULT_PPTX_METAFILE_LIMITS = {
   maxSvgBytes: 256 * 1024,
   maxTotalSvgBytes: 384 * 1024,
   maxConvertMs: 1000,
+  maxStartupMs: 10_000,
+  maxIdleWorkers: 1,
+  idleWorkerMs: 30_000,
 } as const;
 
 export const fileConfig = {
@@ -765,6 +768,9 @@ export const pptxMetafileConfigSchema = z.object({
   maxSvgBytes: z.number().int().positive().optional(),
   maxTotalSvgBytes: z.number().int().positive().optional(),
   maxConvertMs: z.number().int().positive().optional(),
+  maxStartupMs: z.number().int().positive().optional(),
+  maxIdleWorkers: z.number().int().min(0).optional(),
+  idleWorkerMs: z.number().int().min(0).optional(),
 });
 
 export type TPptxMetafileConfig = z.infer<typeof pptxMetafileConfigSchema>;

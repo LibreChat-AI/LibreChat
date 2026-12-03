@@ -1851,6 +1851,9 @@ endpoints:
 #     maxSvgBytes: 262144
 #     maxTotalSvgBytes: 393216
 #     maxConvertMs: 1000
+#     maxStartupMs: 10000
+#     maxIdleWorkers: 1
+#     idleWorkerMs: 30000
 #   # Store best-effort text for inferred tool-routed message attachments. On each turn,
 #   # deliver it only if no available tool can read the type. Off by default; also configurable
 #   # under endpoints.default or a provider/custom endpoint name. Explicit destinations stand.
