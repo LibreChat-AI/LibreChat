@@ -14,7 +14,9 @@ import type {
   TUpdateFeedbackResponse,
 } from 'librechat-data-provider';
 import type {
+  Context,
   Dispatch,
+  Provider,
   ReactNode,
   MouseEvent,
   RefObject,
@@ -404,6 +406,15 @@ let defaultMessageIcon: ((props: MessageIconProps) => ReactNode) | null = null;
  */
 export function setDefaultMessageIcon(render: (props: MessageIconProps) => ReactNode): void {
   defaultMessageIcon = render;
+}
+
+export const PlaygroundEditingContext: Context<boolean> = createContext(false);
+type PlaygroundGap = (message: TMessage) => ReactNode;
+const PlaygroundContext = createContext<PlaygroundGap | undefined>(undefined);
+export const PlaygroundGapProvider: Provider<PlaygroundGap | undefined> =
+  PlaygroundContext.Provider;
+export function usePlaygroundGap(): PlaygroundGap | undefined {
+  return useContext(PlaygroundContext);
 }
 
 let defaultHost: MessagesHost = fallbackHost;

@@ -8,8 +8,8 @@ import {
   RowReachProvider,
   OFFSCREEN_ROW_CLASSES,
 } from '../../react/messages/offscreen';
+import { useMessagesHost, usePlaygroundGap } from '../../react/messages/host';
 import { useWidenedRow } from '../../react/messages/useProgressiveRowMount';
-import { useMessagesHost } from '../../react/messages/host';
 import MessageTimestamp from './MessageTimestamp';
 import { getMessageRowWidthClass } from './width';
 import { NAV_CLEARANCE } from '../parts/rows';
@@ -112,6 +112,7 @@ export default function MessageRow({
   outlined = false,
 }: MessageRowProps): ReactElement {
   const { renderFiles } = useMessagesHost();
+  const renderPlaygroundGap = usePlaygroundGap();
   const { rowRef, reach } = useOffscreenRow(useWidenedRow());
   // Same column as ChatForm: max-width plus `sm:px-2`, so the body lines
   // up with the composer surface rather than the form's outer box.
@@ -231,6 +232,7 @@ export default function MessageRow({
           <div className={cn('w-full', isUserSide && ['flex justify-end', NAV_CLEARANCE.pad])}>
             <RowReachProvider reach={reach}>{footer}</RowReachProvider>
           </div>
+          {message && renderPlaygroundGap?.(message)}
         </div>
       </div>
     </div>

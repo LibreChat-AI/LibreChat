@@ -1,15 +1,17 @@
 import React from 'react';
 import { createStore, Provider } from 'jotai';
 import userEvent from '@testing-library/user-event';
-import { render, screen, waitFor } from '@testing-library/react';
 import { dataService, EModelEndpoint } from 'librechat-data-provider';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { render, renderHook, screen, waitFor } from '@testing-library/react';
 import type { Subscription } from 'librechat-data-provider';
 import { eventsFocusAtom } from '~/components/SidePanel/Agents/Events/focus';
+import { playgroundSession } from '~/components/Chat/Playground/state';
 import { sidebarPresentationAtom } from '~/store/sidebarPresentation';
+import { appMessagesHost } from '~/Providers/MessagesHostContext';
 import { activePanelAtom } from '~/Providers/ActivePanelContext';
-import EventSubscription from '../EventSubscription';
 
+const mockFork = jest.fn();
 let mockAccess = true;
 let mockEndpoints: Record<string, unknown> | undefined = { [EModelEndpoint.agents]: {} };
 const mockSetSidebarOpen = jest.fn();
@@ -17,8 +19,10 @@ const mockSetSidebarOpen = jest.fn();
 jest.mock('~/hooks', () => ({
   useLocalize: () => (key: string) => key,
   useHasAccess: () => mockAccess,
+  useNavigateToConvo: () => ({ navigateToConvo: jest.fn() }),
 }));
 jest.mock('~/data-provider', () => ({
+  useForkConvoMutation: () => ({ mutate: mockFork }),
   useGetEndpointsQuery: () => ({ data: mockEndpoints }),
   useGetStartupConfig: () => ({ data: undefined }),
 }));
@@ -56,7 +60,7 @@ function renderLink(agentId: string | null = 'agent_1', workspace = false) {
     <Provider store={store}>
       <QueryClientProvider client={client}>
         <span data-testid="line">
-          <EventSubscription subscription="sub_1" agentId={agentId} />
+          {appMessagesHost.renderEventSubscription?.({ subscription: 'sub_1', agentId })}
         </span>
       </QueryClientProvider>
     </Provider>,
@@ -81,6 +85,17 @@ describe('EventSubscription', () => {
     });
     expect(button).toHaveTextContent('com_ui_events_open_subscription');
     expect(service.getAgentEventSubscriptions).toHaveBeenCalledWith('agent_1');
+    const fork = renderHook(appMessagesHost.useForkConversation, {
+      wrapper: ({ children }) => <Provider store={store}>{children}</Provider>,
+    });
+    store.set(playgroundSession, { conversationId: 'event-chat', saving: true });
+    const request = { conversationId: 'event-chat', messageId: 'event-turn' };
+    const callbacks = { onSuccess: jest.fn(), onError: jest.fn() };
+    fork.result.current?.(request, callbacks);
+    expect(mockFork).not.toHaveBeenCalled();
+    store.set(playgroundSession, null);
+    fork.result.current?.(request, callbacks);
+    expect(mockFork).toHaveBeenCalledWith(request);
     await userEvent.click(button);
     expect(store.get(eventsFocusAtom)).toEqual({ agentId: 'agent_1', subscription: 'sub_1' });
     expect(store.get(activePanelAtom)).toBe(EModelEndpoint.agents);

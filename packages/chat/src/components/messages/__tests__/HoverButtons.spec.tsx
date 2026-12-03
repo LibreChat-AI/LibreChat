@@ -5,10 +5,15 @@ import { useState } from 'react';
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import { coveredByCompaction, EModelEndpoint } from 'librechat-data-provider';
 import type { TConversation, TMessage } from 'librechat-data-provider';
+import type { PropsWithChildren } from 'react';
 import type { MessageAudioProps, MessagesHost } from '../../../react/messages/host';
 import type { ChatContract } from '../../../react/chat/contract';
+import {
+  MessagesHostProvider,
+  PlaygroundEditingContext,
+  PlaygroundGapProvider,
+} from '../../../react/messages/host';
 import { createMessagesHost } from '../../../__fixtures__/messagesHost';
-import { MessagesHostProvider } from '../../../react/messages/host';
 import { ChatContext } from '../../../react/chat/context';
 import { initEnglish } from '../../../__fixtures__/i18n';
 import HoverButtons from '../HoverButtons';
@@ -44,6 +49,7 @@ function renderButtons(
   readOnly = false,
   message = answer,
   displayed: typeof conversation & { messageDeletionLocked?: boolean } = conversation,
+  wrapper?: React.ComponentType<PropsWithChildren>,
 ) {
   const chat = { index: 0, isSubmitting, readOnly } as ChatContract;
   return render(
@@ -64,6 +70,7 @@ function renderButtons(
         />
       </MessagesHostProvider>
     </ChatContext.Provider>,
+    { wrapper },
   );
 }
 
@@ -74,6 +81,45 @@ const deleteItem = () => {
 };
 
 describe('HoverButtons', () => {
+  it('protects the editor and refreshes generation controls after a parent role correction', () => {
+    let rows = [question, answer];
+    const getMessages = () => rows;
+    let toggle: (active: boolean) => void;
+    function Wrapper({ children }: PropsWithChildren) {
+      const [active, setActive] = useState(false);
+      toggle = setActive;
+      return (
+        <PlaygroundEditingContext.Provider value={active}>
+          <PlaygroundGapProvider value={active ? () => null : undefined}>
+            {children}
+          </PlaygroundGapProvider>
+        </PlaygroundEditingContext.Provider>
+      );
+    }
+    renderButtons(
+      { useGetMessages: () => getMessages, renderDeleteDialog: () => <div role="dialog" /> },
+      false,
+      false,
+      answer,
+      conversation,
+      Wrapper,
+    );
+    const regenerate = () => screen.queryByTestId('regenerate-generation-button');
+    expect(regenerate()).toBeEnabled();
+    fireEvent.click(deleteItem());
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+    act(() => toggle(true));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    rows = [{ ...question, isCreatedByUser: false }, answer];
+    act(() => toggle(false));
+    expect(regenerate()).toBeNull();
+    act(() => toggle(true));
+    rows = [question, answer];
+    act(() => toggle(false));
+    expect(regenerate()).toBeEnabled();
+    expect(deleteItem()).toBeEnabled();
+  });
+
   it('disables a summarized ancestor but allows a later turn on the path', () => {
     const checkpoint = { ...answer, summary: 'Saved context' };
     const later = { ...question, parentMessageId: answer.messageId, messageId: 'later' };
