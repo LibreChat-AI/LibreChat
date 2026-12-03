@@ -2,9 +2,9 @@ import axios from 'axios';
 import { MemoryRouter } from 'react-router-dom';
 import { useAtomValue, useSetAtom } from 'jotai';
 import { ToastContext } from '@librechat/client';
-import { QueryKeys } from 'librechat-data-provider';
 import { act, renderHook } from '@testing-library/react';
 import { filesFamily, presetFamily } from '@librechat/chat/react';
+import { EModelEndpoint, QueryKeys } from 'librechat-data-provider';
 import { RecoilRoot, useRecoilValue, useSetRecoilState } from 'recoil';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { TConversation, TPreset, TStartupConfig } from 'librechat-data-provider';
@@ -203,5 +203,80 @@ describe('onSelectPreset', () => {
       } as TPreset);
     });
     expect(result.current.conversation?.spec).toBeUndefined();
+  });
+
+  it('clears a previous model spec greeting when switching an existing conversation to a plain preset', async () => {
+    const { result } = renderHook(
+      () => ({
+        presets: usePresets(),
+        conversation: useRecoilValue(store.conversationByIndex(0)),
+        setConversation: useSetRecoilState(store.conversationByIndex(0)),
+      }),
+      {
+        wrapper: wrapper((client) => {
+          client.setQueryData([QueryKeys.endpoints], { [EModelEndpoint.openAI]: { order: 0 } });
+        }),
+      },
+    );
+
+    act(() => {
+      result.current.setConversation({
+        conversationId: 'convo-1',
+        endpoint: EModelEndpoint.openAI,
+        model: 'gpt-4o',
+        spec: 'greeting-spec',
+        iconURL: '/spec.png',
+        modelLabel: 'Greeting Spec',
+        greeting: 'This greeting belongs to Greeting Spec only.',
+      } as TConversation);
+    });
+
+    await act(async () => {
+      result.current.presets.onSelectPreset({
+        title: 'Plain preset',
+        endpoint: EModelEndpoint.openAI,
+        model: 'gpt-4o',
+      } as TPreset);
+    });
+
+    expect(result.current.conversation?.spec).toBeNull();
+    expect(result.current.conversation?.greeting).toBeUndefined();
+  });
+
+  it('replaces a previous model spec greeting with the selected preset greeting', async () => {
+    const { result } = renderHook(
+      () => ({
+        presets: usePresets(),
+        conversation: useRecoilValue(store.conversationByIndex(0)),
+        setConversation: useSetRecoilState(store.conversationByIndex(0)),
+      }),
+      {
+        wrapper: wrapper((client) => {
+          client.setQueryData([QueryKeys.endpoints], { [EModelEndpoint.openAI]: { order: 0 } });
+        }),
+      },
+    );
+
+    act(() => {
+      result.current.setConversation({
+        conversationId: 'convo-1',
+        endpoint: EModelEndpoint.openAI,
+        model: 'gpt-4o',
+        spec: 'greeting-spec',
+        greeting: 'Old spec greeting',
+      } as TConversation);
+    });
+
+    await act(async () => {
+      result.current.presets.onSelectPreset({
+        title: 'Greeting preset',
+        endpoint: EModelEndpoint.openAI,
+        model: 'gpt-4o',
+        greeting: 'Welcome from preset!',
+      } as TPreset);
+    });
+
+    expect(result.current.conversation?.spec).toBeNull();
+    expect(result.current.conversation?.greeting).toBe('Welcome from preset!');
   });
 });

@@ -156,7 +156,6 @@ export default function useSelectMention({
       newConversation({
         template: {
           ...(template as Partial<TConversation>),
-          greeting: preset.greeting ?? undefined,
           chatProjectId: routeChatProjectId ?? conversation?.chatProjectId ?? null,
         },
         preset,
@@ -290,18 +289,14 @@ export default function useSelectMention({
       const disableParams = newPreset.defaultPreset === true;
       if (switchesInPlace(logic)) {
         template.endpointType = newEndpointType as EModelEndpoint | undefined;
-        template.spec = null;
-        template.iconURL = null;
-        template.modelLabel = null;
-        template.greeting = newPreset.greeting ?? undefined;
+        Object.assign(template, specDisplayFieldReset);
+        template.greeting = newPreset.greeting;
         const currentConvo = getDefaultConversation({
           /* target endpointType is necessary to avoid endpoint mixing */
           conversation: {
             ...(conversation ?? {}),
-            spec: null,
-            iconURL: null,
-            modelLabel: null,
-            greeting: newPreset.greeting ?? undefined,
+            ...specDisplayFieldReset,
+            greeting: newPreset.greeting,
             endpointType: template.endpointType,
           },
           preset: template,
