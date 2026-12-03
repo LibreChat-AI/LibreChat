@@ -28,24 +28,49 @@ export interface RemoteCommand extends Definition {
   id: string;
   application_id: string;
 }
+const localizations = z
+  .record(z.string(), z.string())
+  .nullable()
+  .optional()
+  .transform((value) => (value && Object.keys(value).length > 0 ? value : null));
 const definition = z.object({
   name: z.string(),
-  type: z.number(),
-  description: z.string(),
-  options: z.array(z.unknown()).default([]),
+  type: z
+    .number()
+    .nullable()
+    .optional()
+    .transform((value) => value ?? 1),
+  description: z
+    .string()
+    .nullable()
+    .optional()
+    .transform((value) => value ?? ''),
+  options: z
+    .array(z.unknown())
+    .nullable()
+    .optional()
+    .transform((value) => value ?? []),
   contexts: z.array(z.number()).nullable().optional(),
   integration_types: z.array(z.number()).nullable().optional(),
-  nsfw: z.boolean().default(false),
+  nsfw: z
+    .boolean()
+    .nullable()
+    .optional()
+    .transform((value) => value ?? false),
   default_member_permissions: z.string().nullable().default(null),
-  default_permission: z.boolean().default(true),
-  name_localizations: z.record(z.string(), z.string()).nullable().default(null),
-  description_localizations: z.record(z.string(), z.string()).nullable().default(null),
+  default_permission: z
+    .boolean()
+    .nullable()
+    .optional()
+    .transform((value) => value ?? true),
+  name_localizations: localizations,
+  description_localizations: localizations,
 });
 const remote = definition.extend({
   id: channelSnowflakeSchema,
   application_id: channelSnowflakeSchema,
 });
-export const remoteCommands: z.ZodType<RemoteCommand[]> = z.array(remote);
+export const remoteCommands: z.ZodType<RemoteCommand[], unknown> = z.array(remote);
 
 export function desired(name: CommandName): Definition {
   return definition.parse({
