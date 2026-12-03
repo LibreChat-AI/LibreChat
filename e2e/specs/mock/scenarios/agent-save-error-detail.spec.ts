@@ -1,13 +1,29 @@
-import { expect, test } from '@playwright/test';
-import {
-  cleanupAgent,
-  createAgent,
-  openAgentBuilder,
-  selectMockModel,
-  uniqueAgentName,
-} from '../agents.helpers';
-import { getAccessToken } from '../helpers';
-import { unroute } from '../fixtures';
+import type { Page } from '@playwright/test';
+import { cleanupAgent, createAgent, openAgentBuilder, uniqueAgentName } from '../agents.helpers';
+import { MOCK_ENDPOINTS, getAccessToken } from '../helpers';
+import { expect, test, unroute } from '../fixtures';
+
+async function pickMockModel(page: Page) {
+  const form = page.getByRole('form', { name: 'Agent configuration form' });
+  await form.locator('label[for="provider"] + button').click();
+  await expect(form.getByText('Model Parameters', { exact: true })).toBeVisible();
+
+  await form.locator('#provider').click();
+  await page.getByRole('option', { name: MOCK_ENDPOINTS[0].label }).click();
+
+  /** On mobile the pin button stays visible inside the option, so its accessible
+   *  name is `"<model> Pin"`; match by prefix and click the model text itself. */
+  const modelOption = page
+    .getByRole('option', {
+      name: new RegExp(`^${MOCK_ENDPOINTS[0].model}(?:\\b|$)`),
+    })
+    .first();
+  await modelOption.getByText(MOCK_ENDPOINTS[0].model, { exact: true }).click();
+  await expect(form.locator('#provider')).toContainText(MOCK_ENDPOINTS[0].model);
+
+  await form.getByRole('button', { name: 'Back to builder' }).click();
+  await expect(form).toBeVisible();
+}
 
 /**
  * When saving an agent fails with a validation or content-filter response, the
@@ -22,6 +38,7 @@ test.describe('agent save error details', () => {
     const name = uniqueAgentName('E2E Save Error Update');
     const serverError = 'One or more agents referenced in subagents do not exist';
     const offendingIds = ['agent_deleted_1', 'agent_deleted_2'];
+
     await page.goto('/c/new', { timeout: 10000 });
     const token = await getAccessToken(page);
     const agent = await createAgent(page, token, name);
@@ -57,8 +74,10 @@ test.describe('agent save error details', () => {
       await expect(toast).toContainText(`(${offendingIds.join(', ')})`);
       await expect(toast).not.toContainText('Request failed with status code 400');
     } finally {
-      await unroute(page, patchPattern);
-      await cleanupAgent(page, agentId);
+      if (!page.isClosed()) {
+        await unroute(page, patchPattern);
+        await cleanupAgent(page, agentId);
+      }
     }
   });
 
@@ -97,7 +116,7 @@ test.describe('agent save error details', () => {
       await form
         .getByRole('textbox', { name: 'Instructions', exact: true })
         .fill('Answer with the mock model.');
-      await selectMockModel(page, true);
+      await pickMockModel(page);
 
       await form.getByRole('button', { name: 'Create', exact: true }).click();
 
@@ -106,7 +125,9 @@ test.describe('agent save error details', () => {
       await expect(toast).not.toContainText('content_filter_block');
       await expect(toast).not.toContainText('Request failed with status code 400');
     } finally {
-      await unroute(page, postPattern);
+      if (!page.isClosed()) {
+        await unroute(page, postPattern);
+      }
     }
   });
 });
