@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { createHmac, randomInt } from 'node:crypto';
 import { channelSnowflakeSchema, discordChannelConfigSchema } from 'librechat-data-provider';
 import type { DiscordChannelConfig } from 'librechat-data-provider';
+import { SYSTEM_TENANT_ID, tenantStorage } from '~/config/tenantContext';
 import { createDiscordInboxModel } from '~/models/discord/inbox';
 import { createChannelIndexGate } from '../channelIndexes';
 import { digest } from '../channelProtocol';
@@ -105,6 +106,32 @@ export function createDiscordInboxStorage(
         if (row.state === 'expired' || row.expiresAt <= now) return { ok: false, code: 'expired' };
         return { ok: true, duplicate: true };
       };
+      const resolveEventCollision = async (): Promise<Outcome> => {
+        // On a lagging multi-member replica set, a duplicate-key error can arrive before the
+        // winning insert is majority-committed. Retry bounded majority reads before returning
+        // `busy`, reserving `event_conflict` for a confirmed fingerprint or tenant mismatch.
+        for (let retry = 0; retry < 5; retry++) {
+          const winner = await previous();
+          if (winner) return winner;
+          const owner = await tenantStorage.run({ tenantId: SYSTEM_TENANT_ID }, () =>
+            model
+              .findOne({ applicationId: parsed.applicationId, eventId: parsed.eventId })
+              .select('tenantId')
+              .readConcern('majority')
+              .read('primary')
+              .lean()
+              .exec(),
+          );
+          if (owner) {
+            if ((owner.tenantId ?? null) !== (partition ?? null))
+              return { ok: false, code: 'event_conflict' };
+            const visible = await previous();
+            if (visible) return visible;
+          }
+          if (retry < 4) await new Promise((resolve) => setTimeout(resolve, 10 * (retry + 1)));
+        }
+        return { ok: false, code: 'busy' };
+      };
       const stored = await previous();
       if (stored) return stored;
       await model.updateMany(
@@ -153,9 +180,9 @@ export function createDiscordInboxStorage(
           return { ok: true, duplicate: false };
         } catch (error) {
           if (!(error instanceof db.mongo.MongoServerError) || error.code !== 11000) throw error;
+          if ('eventId' in (error.keyPattern ?? {})) return resolveEventCollision();
           const winner = await previous();
           if (winner) return winner;
-          if ('eventId' in (error.keyPattern ?? {})) return { ok: false, code: 'event_conflict' };
         }
       }
       return { ok: false, code: 'busy' };

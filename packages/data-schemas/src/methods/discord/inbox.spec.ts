@@ -141,4 +141,62 @@ describe.each(['standalone', 'replica set'])('Discord durable inbox on %s', (top
       expect(row).not.toHaveProperty('applicationSlot');
     },
   );
+
+  it('retries duplicate event lookups until majority-visible and returns busy when visibility lags past the retry budget', async () => {
+    const now = new Date();
+    const item = make(now);
+    const store = createDiscordInboxStorage(db, routingKey);
+    await expect(scope(() => store.submit(item, now))).resolves.toEqual({
+      ok: true,
+      duplicate: false,
+    });
+
+    const model = createDiscordInboxModel(db);
+    const originalFindOne = model.findOne.bind(model);
+    interface HiddenQuery {
+      select: () => HiddenQuery;
+      readConcern: (level: string) => HiddenQuery;
+      read: () => HiddenQuery;
+      lean: () => Promise<null> & { exec: () => Promise<null> };
+    }
+    const readConcerns: string[] = [];
+    const hiddenQuery = (): ReturnType<typeof model.findOne> => {
+      const chain: HiddenQuery = {
+        select: () => chain,
+        readConcern: (level: string) => {
+          readConcerns.push(level);
+          return chain;
+        },
+        read: () => chain,
+        lean: () => Object.assign(Promise.resolve(null), { exec: async () => null }),
+      };
+      return chain as unknown as ReturnType<typeof model.findOne>;
+    };
+
+    // Hide initial lookup plus the first collision retry, then expose the committed row.
+    let remainingHidden = 3;
+    const spy = jest.spyOn(model, 'findOne').mockImplementation((...args) => {
+      if (remainingHidden > 0) {
+        remainingHidden--;
+        return hiddenQuery();
+      }
+      return originalFindOne(...(args as Parameters<typeof model.findOne>));
+    });
+    try {
+      await expect(scope(() => store.submit(item, now))).resolves.toEqual({
+        ok: true,
+        duplicate: true,
+      });
+      expect(readConcerns).toEqual(['majority', 'majority', 'majority']);
+
+      // When the winning insert never becomes majority-visible within the retry budget, return busy.
+      remainingHidden = Number.POSITIVE_INFINITY;
+      await expect(scope(() => store.submit(item, now))).resolves.toEqual({
+        ok: false,
+        code: 'busy',
+      });
+    } finally {
+      spy.mockRestore();
+    }
+  });
 });
