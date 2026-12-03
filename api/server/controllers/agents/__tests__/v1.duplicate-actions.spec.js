@@ -12,9 +12,8 @@ jest.mock('~/server/services/Config', () => ({
 
 const mongoose = require('mongoose');
 const { actionDelimiter } = require('librechat-data-provider');
-const { agentSchema, actionSchema } = require('@librechat/data-schemas');
+const { agentSchema, actionSchema, fileSchema } = require('@librechat/data-schemas');
 const { MongoMemoryServer } = require('mongodb-memory-server');
-const { fileSchema } = require('@librechat/data-schemas');
 const { duplicateAgent } = require('../v1');
 
 let mongoServer;
@@ -208,7 +207,7 @@ describe('duplicateAgentHandler — action domain extraction', () => {
   });
 });
 
-describe('duplicateAgentHandler — tool_resources preservation', () => {
+describe('duplicateAgentHandler - tool_resources preservation', () => {
   it('preserves execute_code file_ids when duplicating an agent', async () => {
     const userId = new mongoose.Types.ObjectId();
     const originalAgentId = 'agent_code_files';
@@ -484,5 +483,171 @@ describe('duplicateAgentHandler — tool_resources preservation', () => {
     expect(newAgent.tool_resources.context).toBeDefined();
     expect(newAgent.tool_resources.context.file_ids).toEqual(['ocr-file-1']);
     expect(newAgent.tool_resources.ocr).toBeUndefined();
+  });
+
+  it('merges context and legacy ocr file_ids without losing context entries', async () => {
+    const userId = new mongoose.Types.ObjectId();
+    const originalAgentId = 'agent_context_and_ocr';
+
+    await mongoose.models.Agent.create({
+      id: originalAgentId,
+      name: 'Combined Context OCR Agent',
+      author: userId.toString(),
+      provider: 'openai',
+      model: 'gpt-4',
+      tools: [],
+      tool_resources: {
+        context: { file_ids: ['ctx-file-1'] },
+        ocr: { file_ids: ['ocr-file-1'] },
+      },
+      versions: [
+        { name: 'Combined Context OCR Agent', createdAt: new Date(), updatedAt: new Date() },
+      ],
+    });
+
+    for (const fileId of ['ctx-file-1', 'ocr-file-1']) {
+      await mongoose.models.File.create({
+        file_id: fileId,
+        user: userId,
+        filename: fileId + '.txt',
+        filepath: '/tmp/' + fileId,
+        type: 'text/plain',
+        bytes: 100,
+      });
+    }
+
+    const req = {
+      params: { id: originalAgentId },
+      user: { id: userId.toString(), role: 'user' },
+    };
+    const res = {
+      status: jest.fn().mockReturnThis(),
+      json: jest.fn(),
+    };
+
+    await duplicateAgent(req, res);
+
+    expect(res.status).toHaveBeenCalledWith(201);
+    const { agent: newAgent } = res.json.mock.calls[0][0];
+
+    expect(newAgent.tool_resources.context.file_ids).toEqual(['ctx-file-1', 'ocr-file-1']);
+    expect(newAgent.tool_resources.ocr).toBeUndefined();
+  });
+
+  it('prunes unowned and missing file_ids across all tool_resources partitions', async () => {
+    const sourceOwnerId = new mongoose.Types.ObjectId();
+    const clonerId = new mongoose.Types.ObjectId();
+    const originalAgentId = 'agent_shared_resources';
+
+    await mongoose.models.Agent.create({
+      id: originalAgentId,
+      name: 'Shared Agent',
+      author: sourceOwnerId.toString(),
+      provider: 'openai',
+      model: 'gpt-4',
+      tools: [],
+      tool_resources: {
+        execute_code: { file_ids: ['owner-code', 'cloner-code', 'missing-code'] },
+        file_search: { file_ids: ['owner-search', 'cloner-search'] },
+        image_edit: { file_ids: ['owner-image'] },
+        context: { file_ids: ['owner-ctx', 'cloner-ctx'] },
+      },
+      versions: [{ name: 'Shared Agent', createdAt: new Date(), updatedAt: new Date() }],
+    });
+
+    const ownedBySource = ['owner-code', 'owner-search', 'owner-image', 'owner-ctx'];
+    const ownedByCloner = ['cloner-code', 'cloner-search', 'cloner-ctx'];
+    for (const fileId of ownedBySource) {
+      await mongoose.models.File.create({
+        file_id: fileId,
+        user: sourceOwnerId,
+        filename: fileId + '.txt',
+        filepath: '/tmp/' + fileId,
+        type: 'text/plain',
+        bytes: 100,
+      });
+    }
+    for (const fileId of ownedByCloner) {
+      await mongoose.models.File.create({
+        file_id: fileId,
+        user: clonerId,
+        filename: fileId + '.txt',
+        filepath: '/tmp/' + fileId,
+        type: 'text/plain',
+        bytes: 100,
+      });
+    }
+
+    const req = {
+      params: { id: originalAgentId },
+      user: { id: clonerId.toString(), role: 'user' },
+    };
+    const res = {
+      status: jest.fn().mockReturnThis(),
+      json: jest.fn(),
+    };
+
+    await duplicateAgent(req, res);
+
+    expect(res.status).toHaveBeenCalledWith(201);
+    const { agent: newAgent } = res.json.mock.calls[0][0];
+
+    expect(newAgent.tool_resources.execute_code.file_ids).toEqual(['cloner-code']);
+    expect(newAgent.tool_resources.file_search.file_ids).toEqual(['cloner-search']);
+    expect(newAgent.tool_resources.image_edit.file_ids).toEqual([]);
+    expect(newAgent.tool_resources.context.file_ids).toEqual(['cloner-ctx']);
+
+    const persistedSource = await mongoose.models.Agent.findOne({ id: originalAgentId }).lean();
+    expect(persistedSource.tool_resources.execute_code.file_ids).toEqual([
+      'owner-code',
+      'cloner-code',
+      'missing-code',
+    ]);
+  });
+
+  it('normalizes hydrated files in execute_code and strips untrusted payloads', async () => {
+    const userId = new mongoose.Types.ObjectId();
+    const originalAgentId = 'agent_hydrated_code';
+
+    await mongoose.models.Agent.create({
+      id: originalAgentId,
+      name: 'Hydrated Code Agent',
+      author: userId.toString(),
+      provider: 'openai',
+      model: 'gpt-4',
+      tools: [],
+      tool_resources: {
+        execute_code: {
+          files: [{ file_id: 'hydrated-code-1', filename: 'UNTRUSTED-NAME' }],
+        },
+      },
+      versions: [{ name: 'Hydrated Code Agent', createdAt: new Date(), updatedAt: new Date() }],
+    });
+
+    await mongoose.models.File.create({
+      file_id: 'hydrated-code-1',
+      user: userId,
+      filename: 'hydrated-code-1.py',
+      filepath: '/tmp/hydrated-code-1',
+      type: 'text/plain',
+      bytes: 100,
+    });
+
+    const req = {
+      params: { id: originalAgentId },
+      user: { id: userId.toString(), role: 'user' },
+    };
+    const res = {
+      status: jest.fn().mockReturnThis(),
+      json: jest.fn(),
+    };
+
+    await duplicateAgent(req, res);
+
+    expect(res.status).toHaveBeenCalledWith(201);
+    const { agent: newAgent } = res.json.mock.calls[0][0];
+
+    expect(newAgent.tool_resources.execute_code.file_ids).toEqual(['hydrated-code-1']);
+    expect(newAgent.tool_resources.execute_code.files).toBeUndefined();
   });
 });

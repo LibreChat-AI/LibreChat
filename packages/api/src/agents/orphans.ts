@@ -120,16 +120,24 @@ export function stripFileIdsFromToolResources(
 export function resolveDuplicateToolResources(
   tool_resources: AgentToolResources | undefined | null,
 ): AgentToolResources | undefined {
-  if (!tool_resources) {
+  if (!tool_resources || typeof tool_resources !== 'object' || Array.isArray(tool_resources)) {
     return undefined;
   }
   const duplicate: AgentToolResources = {};
   for (const key of TOOL_RESOURCE_KEYS) {
     const resource = tool_resources[key];
-    if (!resource) {
+    if (!resource || typeof resource !== 'object' || Array.isArray(resource)) {
       continue;
     }
-    duplicate[key] = { ...resource };
+    duplicate[key] = {
+      ...resource,
+      ...(Array.isArray(resource.file_ids) && { file_ids: [...resource.file_ids] }),
+      ...(Array.isArray(resource.files) && { files: [...resource.files] }),
+      ...('vector_store_ids' in resource &&
+        Array.isArray(resource.vector_store_ids) && {
+          vector_store_ids: [...resource.vector_store_ids],
+        }),
+    };
   }
   if (Object.keys(duplicate).length === 0) {
     return undefined;
