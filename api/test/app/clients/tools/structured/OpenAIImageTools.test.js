@@ -35,6 +35,7 @@ jest.mock('@librechat/api', () => ({
   },
   extractBaseURL: jest.fn((url) => url),
   applyAxiosProxyConfig: jest.fn(),
+  getOutboundDispatcher: jest.requireActual('@librechat/api').getOutboundDispatcher,
   configuredRequestBudget: jest.requireActual('@librechat/api').configuredRequestBudget,
   getImageGenClientOptions: jest.requireActual('@librechat/api').getImageGenClientOptions,
 }));

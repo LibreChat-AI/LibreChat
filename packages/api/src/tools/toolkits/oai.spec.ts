@@ -1,8 +1,9 @@
-import { request } from 'undici';
+import { Agent, request } from 'undici';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
+import type { Dispatcher } from 'undici';
+import type { DispatcherTimeoutOptions } from '~/utils/proxy';
 import { oaiToolkit, getImageData, IMAGE_SIZE_PATTERN, getImageGenClientOptions } from './oai';
-import { getDirectDispatcher, getEnvProxyDispatcher } from '~/utils/proxy';
 import { DEFAULT_OUTBOUND_TIMEOUTS_MS } from '~/utils/timeouts';
 
 const sizeSchemas = [
@@ -108,38 +109,51 @@ describe('getImageData', () => {
 });
 
 describe('getImageGenClientOptions', () => {
-  const originalEnv = process.env;
-  const transport = (ms: number) => ({ headersTimeout: ms, bodyTimeout: ms });
   const defaultMs = DEFAULT_OUTBOUND_TIMEOUTS_MS.imageGenerationMs;
 
-  beforeEach(() => {
-    process.env = {};
-  });
+  it('defaults to the imageGenerationMs budget and passes matching transport timeouts to the dispatcher factory', () => {
+    const dispatcher = {} as Dispatcher;
+    const getDispatcher = jest.fn((_options: DispatcherTimeoutOptions) => dispatcher);
 
-  afterEach(() => {
-    process.env = originalEnv;
-  });
+    const options = getImageGenClientOptions(undefined, getDispatcher);
 
-  it('defaults to the imageGenerationMs budget, with matching undici timeouts on the dispatcher', () => {
-    const options = getImageGenClientOptions();
-    expect(options.timeout).toBe(defaultMs);
-    expect(options.fetchOptions.dispatcher).toBe(getDirectDispatcher(transport(defaultMs)));
+    expect(options).toEqual({
+      timeout: defaultMs,
+      fetchOptions: { dispatcher },
+    });
+    expect(getDispatcher).toHaveBeenCalledWith({
+      headersTimeout: defaultMs,
+      bodyTimeout: defaultMs,
+    });
   });
 
   it('uses timeouts.imageGenerationMs when set', () => {
-    const options = getImageGenClientOptions({ timeouts: { imageGenerationMs: 1800000 } });
-    expect(options.timeout).toBe(1800000);
-    expect(options.fetchOptions.dispatcher).toBe(getDirectDispatcher(transport(1800000)));
-  });
+    const dispatcher = {} as Dispatcher;
+    const getDispatcher = jest.fn((_options: DispatcherTimeoutOptions) => dispatcher);
 
-  it('routes through the proxy dispatcher with the same timeouts', () => {
-    process.env = { PROXY: 'http://proxy.test:8080' };
-    expect(getImageGenClientOptions().fetchOptions.dispatcher).toBe(
-      getEnvProxyDispatcher(transport(defaultMs)),
+    const options = getImageGenClientOptions(
+      { timeouts: { imageGenerationMs: 1_800_000 } },
+      getDispatcher,
     );
+
+    expect(options).toEqual({
+      timeout: 1_800_000,
+      fetchOptions: { dispatcher },
+    });
+    expect(getDispatcher).toHaveBeenCalledWith({
+      headersTimeout: 1_800_000,
+      bodyTimeout: 1_800_000,
+    });
   });
 
   it('enforces the configured headersTimeout on slow responses and completes within budget', async () => {
+    const agents: Agent[] = [];
+    const createAgent = (options: DispatcherTimeoutOptions): Dispatcher => {
+      const agent = new Agent(options);
+      agents.push(agent);
+      return agent;
+    };
+
     const server = createServer((req, res) => {
       if (req.url === '/hang') {
         return;
@@ -152,16 +166,20 @@ describe('getImageGenClientOptions', () => {
     const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
 
     try {
-      const tight = getImageGenClientOptions({ timeouts: { imageGenerationMs: 100 } });
+      const tight = getImageGenClientOptions({ timeouts: { imageGenerationMs: 100 } }, createAgent);
       await expect(
         request(`${baseUrl}/hang`, { dispatcher: tight.fetchOptions.dispatcher }),
       ).rejects.toMatchObject({ code: 'UND_ERR_HEADERS_TIMEOUT' });
 
-      const generous = getImageGenClientOptions({ timeouts: { imageGenerationMs: 5_000 } });
+      const generous = getImageGenClientOptions(
+        { timeouts: { imageGenerationMs: 5_000 } },
+        createAgent,
+      );
       const res = await request(`${baseUrl}/ok`, { dispatcher: generous.fetchOptions.dispatcher });
       expect(res.statusCode).toBe(200);
       await res.body.dump();
     } finally {
+      await Promise.all(agents.map((agent) => agent.close()));
       server.closeAllConnections();
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }

@@ -1,7 +1,7 @@
 import type { AppConfig } from '@librechat/data-schemas';
 import type { Dispatcher } from 'undici';
+import type { DispatcherTimeoutOptions } from '~/utils/proxy';
 import type { ExtendedJsonSchema } from '../registry/schema';
-import { getDirectDispatcher, getEnvProxyDispatcher } from '~/utils/proxy';
 import { getOutboundTimeoutMs } from '~/utils/timeouts';
 
 /** Default descriptions for image generation tool  */
@@ -189,6 +189,8 @@ export function getImageData(
   return response?.data?.[0]?.b64_json ?? undefined;
 }
 
+export type ImageGenDispatcherFactory = (options: DispatcherTimeoutOptions) => Dispatcher;
+
 export type ImageGenClientOptions = {
   timeout: number;
   fetchOptions: { dispatcher: Dispatcher };
@@ -196,15 +198,15 @@ export type ImageGenClientOptions = {
 
 /** OpenAI client options for `image_gen_oai`, bounded by `timeouts.imageGenerationMs`. */
 export function getImageGenClientOptions(
-  appConfig?: Pick<AppConfig, 'timeouts'> | null,
+  appConfig: Pick<AppConfig, 'timeouts'> | null | undefined,
+  getDispatcher: ImageGenDispatcherFactory,
 ): ImageGenClientOptions {
   const timeout = getOutboundTimeoutMs(appConfig, 'imageGenerationMs');
   /** undici's default 300 s headers/body timeouts would otherwise end a longer request first */
-  const transport = { headersTimeout: timeout, bodyTimeout: timeout };
   return {
     timeout,
     fetchOptions: {
-      dispatcher: getEnvProxyDispatcher(transport) ?? getDirectDispatcher(transport),
+      dispatcher: getDispatcher({ headersTimeout: timeout, bodyTimeout: timeout }),
     },
   };
 }

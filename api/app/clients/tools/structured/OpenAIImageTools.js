@@ -13,6 +13,7 @@ const {
   extractBaseURL,
   EMPTY_IMAGE_MESSAGE,
   applyAxiosProxyConfig,
+  getOutboundDispatcher,
   configuredRequestBudget,
   getImageGenClientOptions,
 } = require('@librechat/api');
@@ -129,7 +130,10 @@ function createOpenAIImageTools(fields = {}) {
     ) => {
       assertImagePrompt(prompt);
       /** @type {OpenAI} */
-      const openai = new OpenAI({ ...closureConfig, ...getImageGenClientOptions(req?.config) });
+      const openai = new OpenAI({
+        ...closureConfig,
+        ...getImageGenClientOptions(req?.config, getOutboundDispatcher),
+      });
       let output_format = imageOutputType;
       if (
         background === 'transparent' &&
