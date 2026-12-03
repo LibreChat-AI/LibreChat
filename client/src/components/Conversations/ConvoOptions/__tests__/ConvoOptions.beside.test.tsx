@@ -10,6 +10,7 @@ import {
   applyDraftApproval,
   mergeDraftApproval,
   pickDraftApproval,
+  fetchConversationRecord,
 } from '~/utils/draftApproval';
 import { act, render, screen, waitFor, fireEvent } from 'test/layout-test-utils';
 import { ChatContext } from '~/Providers/ChatContext';
@@ -140,6 +141,36 @@ describe('ConvoOptions open beside', () => {
     expect(applyDraftApproval(client, baseline)).toBe(baseline);
     expect(applyDraftApproval(client, other)).toEqual({ ...other, codeApprovalMode: 'fullAccess' });
     expect(mockGetConversation).toHaveBeenCalledTimes(1);
+  });
+
+  it('projects a pending pick onto a sign-in view without treating it as saved detail', async () => {
+    const { client, store } = setup();
+    const submission = pending(client, 'conversation-2');
+    mockGetConversation.mockResolvedValueOnce(record);
+
+    fireEvent.click(await openBeside());
+
+    await waitFor(() =>
+      expect(store.get(sideChatAtom)).toEqual({
+        conversation: { ...record, codeApprovalMode: 'fullAccess' },
+      }),
+    );
+    mockGetConversation.mockResolvedValueOnce(baseline);
+    await expect(fetchConversationRecord(client, 'conversation-2')).resolves.toEqual({
+      ...baseline,
+      codeApprovalMode: 'fullAccess',
+    });
+    mockGetConversation.mockResolvedValueOnce(record);
+    await expect(fetchConversationRecord(client, 'conversation-2')).resolves.toEqual({
+      ...record,
+      codeApprovalMode: 'fullAccess',
+    });
+    expect(adoptDraftApproval(client, submission, 'conversation-2')).toBe('fullAccess');
+
+    const saved = { ...record, messages: [] };
+    mockGetConversation.mockResolvedValueOnce(saved);
+    await expect(fetchConversationRecord(client, 'conversation-2')).resolves.toEqual(saved);
+    expect(adoptDraftApproval(client, submission, 'conversation-2')).toBeUndefined();
   });
 
   it.each(['same-run read', 'cache hit'])(

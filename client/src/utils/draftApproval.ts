@@ -129,8 +129,12 @@ export function mergeDraftApproval<T extends TConversation>(
   const picks = assigned.get(client);
   const pick = picks?.get(id);
   if (pick == null) return record;
-  const baseline = pick.baseline;
   const response = record.lastResponseMessageId;
+  // A first-turn sign-in view has no saved settings or history to reconcile.
+  if (record.codeApprovalMode == null && response == null && record.messages == null) {
+    return applyDraftApproval(client, record);
+  }
+  const baseline = pick.baseline;
   if (
     record.codeApprovalMode === pick.mode ||
     (baseline != null &&
