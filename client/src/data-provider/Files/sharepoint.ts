@@ -1,7 +1,6 @@
 import { useMutation } from '@tanstack/react-query';
-import { getClientLimit } from 'librechat-data-provider';
+import { getClientLimit, inferMimeType } from 'librechat-data-provider';
 import type { UseMutationResult } from '@tanstack/react-query';
-import { inferMimeType } from 'librechat-data-provider';
 
 export interface SharePointFile {
   id: string;
@@ -124,13 +123,45 @@ export const useSharePointBatchDownload = (): UseMutationResult<
 
 export const GENERIC_MIME_TYPE = 'application/octet-stream';
 
+const MIME_TYPES: Readonly<Record<string, string>> = {
+  // Documents
+  pdf: 'application/pdf',
+  doc: 'application/msword',
+  docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  xls: 'application/vnd.ms-excel',
+  xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  ppt: 'application/vnd.ms-powerpoint',
+  pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+  potx: 'application/vnd.openxmlformats-officedocument.presentationml.template',
+  txt: 'text/plain',
+  csv: 'text/csv',
+
+  // Images
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  png: 'image/png',
+  gif: 'image/gif',
+  bmp: 'image/bmp',
+  svg: 'image/svg+xml',
+  webp: 'image/webp',
+
+  // Archives
+  zip: 'application/zip',
+  rar: 'application/x-rar-compressed',
+
+  // Media
+  mp4: 'video/mp4',
+  mp3: 'audio/mpeg',
+  wav: 'audio/wav',
+};
+
 export function resolveSharePointContentType(
   headerContentType: string | null | undefined,
   fileName: string,
 ): string {
   const header = headerContentType?.split(';')[0].trim().toLowerCase() ?? '';
   if (header && header !== GENERIC_MIME_TYPE) {
-    return header;
+    return inferMimeType(fileName, header);
   }
   const byName = getMimeTypeFromFileName(fileName);
   if (byName !== GENERIC_MIME_TYPE) {
@@ -140,39 +171,13 @@ export function resolveSharePointContentType(
 }
 
 export function getMimeTypeFromFileName(fileName: string): string {
-  const extension = fileName.split('.').pop()?.toLowerCase();
-
-  const mimeTypes: Record<string, string> = {
-    // Documents
-    pdf: 'application/pdf',
-    doc: 'application/msword',
-    docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-    xls: 'application/vnd.ms-excel',
-    xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-    ppt: 'application/vnd.ms-powerpoint',
-    pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
-    potx: 'application/vnd.openxmlformats-officedocument.presentationml.template',
-    txt: 'text/plain',
-    csv: 'text/csv',
-
-    // Images
-    jpg: 'image/jpeg',
-    jpeg: 'image/jpeg',
-    png: 'image/png',
-    gif: 'image/gif',
-    bmp: 'image/bmp',
-    svg: 'image/svg+xml',
-    webp: 'image/webp',
-
-    // Archives
-    zip: 'application/zip',
-    rar: 'application/x-rar-compressed',
-
-    // Media
-    mp4: 'video/mp4',
-    mp3: 'audio/mpeg',
-    wav: 'audio/wav',
-  };
-
-  return mimeTypes[extension || ''] || 'application/octet-stream';
+  const name = (fileName ?? '').split(/[\\/]/).pop() ?? '';
+  const dot = name.lastIndexOf('.');
+  if (dot <= 0) {
+    return GENERIC_MIME_TYPE;
+  }
+  const extension = name.slice(dot + 1).toLowerCase();
+  return Object.prototype.hasOwnProperty.call(MIME_TYPES, extension)
+    ? MIME_TYPES[extension]
+    : GENERIC_MIME_TYPE;
 }
