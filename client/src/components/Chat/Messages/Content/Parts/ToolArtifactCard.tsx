@@ -34,14 +34,14 @@ interface ToolArtifactCardProps {
  *     this card's version is at least as new (`lastUpdateTime`). The
  *     panel's `useArtifacts` hook resets `artifactsState` on close, so
  *     this re-fires deterministically once the slice transitions back
- *     to `undefined` — without the no-deps render-loop pattern. A
+ *     to `undefined` without the no-deps render-loop pattern. A
  *     strictly newer version always wins regardless of mount order;
  *     when two versions share a `lastUpdateTime` (no timestamp signal),
- *     the tie breaks on a SEPARATE global "latest mount" claim kept
- *     only for this purpose — today's semantics, scoped to the id alone
- *     so it survives across messages. That single-writer tie-break is
- *     what stops two cards for the same file from observing each
- *     other's write and trading overwrites in a loop.
+ *     the tie breaks on a separate global "latest mount" claim kept
+ *     only for this purpose, scoped to the id alone so it survives
+ *     across messages. That single-writer tie-break stops two cards for
+ *     the same file from observing each other's write and trading
+ *     overwrites in a loop.
  *
  *  3. **Focus + open on ownership change** (deps: artifact.id, artifact.type, ownerMessageId) —
  *     gated on this message's `isSubmitting` captured on mount AND
@@ -80,10 +80,10 @@ const ToolArtifactCard = memo(({ attachment, artifact }: ToolArtifactCardProps) 
     consumeJustResolved,
   } = useArtifactPanel(artifact.id);
   const { isMyClaim: canRender, claimKey } = useToolArtifactClaim(artifact.id);
-  // Global (message-independent) claim — used only as the registration
+  // Global (message-independent) claim, used only as the registration
   // tie-break below, never for the render-null gate. Reuses the same
   // `claimKey` as the display claim above so the two never fight over the
-  // SAME atom entry in the no-message fallback, where both keys collapse
+  // same atom entry in the no-message fallback, where both keys collapse
   // to `toolArtifactClaim(artifact.id)`.
   const [globalClaim, setGlobalClaim] = useGlobalClaim(artifact.id);
   const isMyGlobalClaim = globalClaim === claimKey;
@@ -99,9 +99,9 @@ const ToolArtifactCard = memo(({ attachment, artifact }: ToolArtifactCardProps) 
   }
 
   useLayoutEffect(() => {
-    // Always (re)claim the global slot on mount — keeps today's
-    // latest-mount semantics as the tie-break input for the registration
-    // effect below, independent of which message a card renders under.
+    // Always (re)claim the global slot on mount to keep latest-mount
+    // semantics as the tie-break input for the registration effect below,
+    // independent of which message a card renders under.
     setGlobalClaim(claimKey);
     return () => {
       // Only release when the claim is still ours; if a sibling already
@@ -191,8 +191,8 @@ const ToolArtifactCard = memo(({ attachment, artifact }: ToolArtifactCardProps) 
     open(artifact.id);
   };
 
-  // Another card holds the message-scoped display claim for this file —
-  // render nothing here, that row is the canonical trigger for this file.
+  // Another card holds the message-scoped display claim for this file;
+  // render nothing here so that row stays the canonical trigger.
   if (!canRender) {
     return null;
   }

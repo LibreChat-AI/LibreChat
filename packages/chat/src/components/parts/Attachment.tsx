@@ -17,8 +17,8 @@ import {
 import { ARTIFACT_ROW_NAV_SPACING, NAV_CLEARANCE, ROW_GLYPH_SLOT, TOOL_ROW_CLASSES } from './rows';
 import { renderImage as defaultRenderImage } from '../renderers';
 import FileContainer from '../composer/files/FileContainer';
+import { attachmentFileKey } from '../../core/attachments';
 import { useMessagePartsHost } from '../../react/host';
-import { fileIdentity } from '../../core/attachments';
 import useExpandCollapse from './useExpandCollapse';
 import { useFilesHost } from '../../react/files';
 import { useVisibleAttachments } from './media';
@@ -172,16 +172,16 @@ const FileAttachmentGroup = memo(({ attachments }: { attachments: TAttachment[] 
   const [isExpanded, setIsExpanded] = useState(false);
   const { ref: expandRef } = useExpandCollapse(isExpanded);
   const visibleAttachments = useMemo(() => {
-    // Same file identity can arrive twice (e.g. two tool calls touching
-    // one file in a message) — keep the last occurrence so the folded
-    // row lists it once instead of listing the same name twice.
+    // Same file identity can arrive twice (e.g. two tool calls touching one
+    // file in a message); keep the last occurrence so the folded row lists it
+    // once instead of repeating the same filename.
     const byIdentity = new Map<string, TAttachment>();
     let unidentifiedCount = 0;
     for (const attachment of attachments) {
       if (!attachment.filepath) {
         continue;
       }
-      const key = fileIdentity(attachment) ?? `__unidentified-${unidentifiedCount++}`;
+      const key = attachmentFileKey(attachment) || `__unidentified-${unidentifiedCount++}`;
       byIdentity.delete(key);
       byIdentity.set(key, attachment);
     }

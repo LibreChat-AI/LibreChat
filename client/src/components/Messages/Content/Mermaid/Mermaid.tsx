@@ -83,15 +83,16 @@ const Mermaid: React.FC<MermaidProps> = memo((props) => {
   const artifactId = `mermaid-artifact-${artifactScope}-${id || instanceId}`;
   const artifact = useMemo<Artifact>(() => {
     if (artifactProp != null) {
-      /* Unlike the no-`artifactProp` branch below, `content` is NOT forced
-       * to `children` here: `ToolMermaidArtifact` may hand this a newer
-       * sibling's content (via `newestToolArtifactFamily`) so opening THIS
-       * card registers that newer version, while `children` below (the
-       * inline diagram) keeps rendering this message's own source. */
+      /* Unlike the no-`artifactProp` branch below, `content` preserves
+       * `artifactProp.content` when provided: `ToolMermaidArtifact` may pass
+       * a newer sibling's artifact (via `newestToolArtifactsAtom`) so opening
+       * this card registers that newer version while `children` keeps
+       * rendering this message's own inline diagram. */
       return {
         ...artifactProp,
         type: artifactProp.type ?? MERMAID_ARTIFACT_TYPE,
         title: artifactProp.title ?? defaultTitle,
+        content: artifactProp.content ?? children,
         messageId: artifactProp.messageId ?? messageId,
       };
     }
@@ -120,10 +121,9 @@ const Mermaid: React.FC<MermaidProps> = memo((props) => {
       ) {
         return previousArtifacts;
       }
-      // Never downgrade an already-registered version that's strictly
-      // newer than what this instance is about to write — protects
-      // against a stale self-heal re-fire racing a sibling card's newer
-      // write for the same file identity.
+      // Never downgrade an already-registered version that is strictly newer
+      // than what this instance is about to write, protecting against a stale
+      // self-heal re-fire racing a sibling card's newer write.
       if (existingArtifact != null && isStrictlyNewer(existingArtifact, artifact)) {
         return previousArtifacts;
       }

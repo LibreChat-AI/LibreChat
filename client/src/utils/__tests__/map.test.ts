@@ -168,4 +168,21 @@ describe('mapAttachments', () => {
     expect(map['call_0']).toBeUndefined();
     expect(map['call_1']).toEqual([second]);
   });
+
+  it('keeps synthetic background status markers with the same file_id across repeated steps', () => {
+    const first = att({
+      toolCallId: 'call_0',
+      file_id: 'bg-call_0',
+      type: 'background_task_status',
+      stepId: 'step-1',
+    });
+    const second = att({
+      toolCallId: 'call_0',
+      file_id: 'bg-call_0',
+      type: 'background_task_status',
+      stepId: 'step-2',
+    });
+    const map = mapAttachments([first, second]);
+    expect(map['call_0']).toEqual([first, second]);
+  });
 });

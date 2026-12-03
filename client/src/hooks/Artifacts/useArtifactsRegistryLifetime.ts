@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef } from 'react';
 import { useSetAtom } from 'jotai';
 import { useResetRecoilState } from 'recoil';
 import { artifactsActiveTab, artifactsOpenedArtifactId } from '~/components/Artifacts/state';
+import { newestToolArtifactsAtom } from '~/components/Chat/Messages/Content/Parts/claim';
 import store from '~/store';
 
 /**
@@ -31,6 +32,7 @@ export default function useArtifactsRegistryLifetime(
   const resetCurrentArtifactId = useResetRecoilState(store.currentArtifactId);
   const setActiveTab = useSetAtom(artifactsActiveTab);
   const setOpenedArtifactId = useSetAtom(artifactsOpenedArtifactId);
+  const setNewestToolArtifacts = useSetAtom(newestToolArtifactsAtom);
   const prevConversationIdRef = useRef<string | null>(null);
 
   /** The pane's view state belongs to the session the registry belongs to. */
@@ -39,7 +41,14 @@ export default function useArtifactsRegistryLifetime(
     resetCurrentArtifactId();
     setActiveTab('preview');
     setOpenedArtifactId(null);
-  }, [resetArtifacts, resetCurrentArtifactId, setActiveTab, setOpenedArtifactId]);
+    setNewestToolArtifacts({});
+  }, [
+    resetArtifacts,
+    resetCurrentArtifactId,
+    setActiveTab,
+    setOpenedArtifactId,
+    setNewestToolArtifacts,
+  ]);
 
   useEffect(() => {
     /* An absent id is a host that has nothing to report yet, not a different

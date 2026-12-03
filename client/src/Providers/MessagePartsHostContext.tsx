@@ -99,7 +99,14 @@ function useAppArtifactPanel(artifactId: string): MessagePartArtifactPanel {
   const currentArtifactId = useRecoilValue(store.currentArtifactId);
   const registered = useRecoilValue(store.artifactByIdSelector(artifactId));
   const register = useCallback(
-    (artifact: Artifact) => setArtifacts((prev) => ({ ...(prev ?? {}), [artifact.id]: artifact })),
+    (artifact: Artifact) =>
+      setArtifacts((prev) => {
+        const existing = prev?.[artifact.id];
+        if (existing != null && existing.lastUpdateTime > artifact.lastUpdateTime) {
+          return prev;
+        }
+        return { ...(prev ?? {}), [artifact.id]: artifact };
+      }),
     [setArtifacts],
   );
   const open = useCallback(

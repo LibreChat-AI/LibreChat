@@ -1,10 +1,9 @@
 import { memo, useLayoutEffect, useMemo, useState } from 'react';
-import { useAtom } from 'jotai';
 import { Download } from 'lucide-react';
 import { NAV_CLEARANCE } from '@librechat/chat/components';
 import type { TAttachment, TFile, TAttachmentMetadata } from 'librechat-data-provider';
-import useToolArtifactClaim, { isStrictlyNewer, newestToolArtifactFamily } from './claim';
 import { fileToArtifact, TOOL_ARTIFACT_TYPES, toolArtifactKey } from '~/utils/artifacts';
+import useToolArtifactClaim, { isStrictlyNewer, useNewestToolArtifact } from './claim';
 import Mermaid from '~/components/Messages/Content/Mermaid/Mermaid';
 import { displayFilename } from './attachmentTypes';
 import { useAttachmentLink } from './LogLink';
@@ -26,13 +25,13 @@ interface ToolMermaidArtifactProps {
  * one card total where no message is known).
  *
  * A diagram remade in a later turn (same file identity, newer
- * `lastUpdateTime`) must still open the newest version from an EARLIER
+ * `lastUpdateTime`) must still open the newest version from an earlier
  * message's card. Every mount offers this instance's own artifact to
- * `newestToolArtifactFamily`, keyed by file identity; the artifact
- * handed to `Mermaid` (which is what gets registered once opened) is
- * upgraded to that newest entry when it's ahead of this instance's own
- * version, while the inline diagram below keeps rendering `text` — this
- * message's own source — unchanged.
+ * `newestToolArtifactsAtom`, keyed by file identity; the artifact handed to
+ * `Mermaid` (which is what gets registered once opened) is upgraded to that
+ * newest entry when it is ahead of this instance's own version, while the
+ * inline diagram below keeps rendering `text` (this message's own source)
+ * unchanged.
  */
 const ToolMermaidArtifact = memo(({ attachment, text }: ToolMermaidArtifactProps) => {
   const localize = useLocalize();
@@ -56,16 +55,14 @@ const ToolMermaidArtifact = memo(({ attachment, text }: ToolMermaidArtifactProps
       fileToArtifact({ ...attachment, text }, { preClassifiedType: TOOL_ARTIFACT_TYPES.MERMAID }),
     [attachment, text],
   );
-  const [newestArtifact, setNewestArtifact] = useAtom(newestToolArtifactFamily(fileKey));
+  const [newestArtifact, offerNewestArtifact] = useNewestToolArtifact(fileKey);
 
   useLayoutEffect(() => {
     if (artifact == null) {
       return;
     }
-    setNewestArtifact((current) =>
-      current == null || isStrictlyNewer(artifact, current) ? artifact : current,
-    );
-  }, [artifact, setNewestArtifact]);
+    offerNewestArtifact(artifact);
+  }, [artifact, offerNewestArtifact]);
 
   if (!isMyClaim) {
     return null;

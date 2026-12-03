@@ -1,4 +1,6 @@
+import { Tools } from 'librechat-data-provider';
 import type { TAttachment, TFile, WorkspaceChange } from 'librechat-data-provider';
+import { BACKGROUND_STATUS_ATTACHMENT_TYPE } from './parts/handle';
 
 /** The file an attachment stands for: its `file_id`, else its `filepath`. */
 export function attachmentFileKey(attachment: TAttachment): string | undefined {
@@ -179,20 +181,29 @@ export function mergeAttachments(
   return liveOnly.length > 0 ? [...merged, ...liveOnly] : merged;
 }
 
-/**
- * Identity for a file-backed attachment (one with a `file_id` or a
- * `filepath`), or `null` for anything else (e.g. web search results), which
- * is never collapsed. Matches the artifact card's key (`file_id` → `filepath`
- * → `filename`) for file-backed rows, so an id-less file keys by its unique
- * per-session filepath rather than a display name two different files can
- * share. An attachment with only a `filename` is not treated as a file here.
- */
-export function fileIdentity(attachment: TAttachment): string | null {
-  const file = attachment as Partial<TFile>;
-  return file.file_id ?? file.filepath ?? null;
+function isNonFileAttachmentType(type: string | undefined): boolean {
+  if (type == null) {
+    return false;
+  }
+  return (
+    type === BACKGROUND_STATUS_ATTACHMENT_TYPE ||
+    type === Tools.web_search ||
+    type === Tools.ui_resources ||
+    type === Tools.file_search ||
+    type === Tools.memory
+  );
 }
 
-/** `updatedAt ?? createdAt`, parsed to ms; missing or unparseable → 0. */
+function dedupFileKey(attachment: TAttachment): string | undefined {
+  const { type } = attachment as { type?: string };
+  if (isNonFileAttachmentType(type)) {
+    return undefined;
+  }
+  const key = attachmentFileKey(attachment);
+  return key && key.length > 0 ? key : undefined;
+}
+
+/** `updatedAt ?? createdAt`, parsed to ms; missing or unparseable returns 0. */
 function writeTimeMs(attachment: TAttachment): number {
   const file = attachment as Partial<TFile>;
   const value = file.updatedAt ?? file.createdAt;
@@ -205,15 +216,16 @@ function writeTimeMs(attachment: TAttachment): number {
 
 /**
  * Maps Attachments by `toolCallId` for quick lookup. Attachments are assumed
- * to belong to one message: when the same file repeats — e.g. a tool call
- * rewrites the file it produced earlier in the message — only the copy with
+ * to belong to one message: when the same file repeats (e.g. a tool call
+ * rewrites the file it produced earlier in the message), only the copy with
  * the newest write time survives (ties keep the higher array index), so a
- * message never shows the same file twice. Array order isn't chronological
- * (a background-run harvest can append an older copy after a newer
- * foreground rewrite), so only entries that will actually be grouped
+ * message never shows the same file twice. Array order is not guaranteed to be
+ * chronological (a background-run harvest can append an older copy after a
+ * newer foreground rewrite), so only entries that will actually be grouped
  * (non-empty `toolCallId`) compete for survivorship; an unlinked duplicate
- * is dropped as always but never hides a linked copy. Non-file attachments
- * (no `file_id`/`filepath`) never collapse.
+ * is dropped as always and never hides a linked copy. Non-file attachments
+ * (synthetic status markers, web search, MCP UI resources, or entries without
+ * `file_id`/`filepath`) never collapse.
  */
 export function mapAttachments(
   attachments: Array<TAttachment | null | undefined>,
@@ -221,7 +233,7 @@ export function mapAttachments(
   const attachmentMap: Record<string, TAttachment[] | undefined> = {};
 
   const identities = attachments.map((attachment) =>
-    attachment == null ? null : fileIdentity(attachment),
+    attachment == null ? undefined : dedupFileKey(attachment),
   );
   const survivorByIdentity = new Map<string, { index: number; time: number }>();
   attachments.forEach((attachment, index) => {
