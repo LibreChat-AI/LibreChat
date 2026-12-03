@@ -157,7 +157,7 @@ export function createDiscordEffectStorage(
             eventId: row.eventId,
             leaseId,
             stage,
-            leaseUntil: candidate.leaseUntil,
+            leaseUntil,
             encryptedPayload: row.encryptedPayload,
             encryptedReply: row.encryptedReply,
           };
