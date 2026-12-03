@@ -171,4 +171,52 @@ describe.each([false, true])('Discord answer visibility public=%s', (visible) =>
     expect(message).not.toHaveBeenCalled();
     expect(stop).not.toHaveBeenCalled();
   });
+
+  it('hands off settled replay receipts with the conversation link instead of an empty answer', async () => {
+    const job = jest.fn();
+    const resume = jest.fn();
+    const message = jest.fn();
+    const stop = jest.fn();
+    const dispatch = jest.fn(async (envelope) => ({
+      mode: 'fire' as const,
+      status: 'settled' as const,
+      conversationId: envelope.run.conversationId!,
+      generationCreatedAt: 77,
+    }));
+    const host = createDiscordAskGeneration({ dispatch, job, message, stop, resume });
+    const event: AdmittedInteraction = {
+      applicationId: '123',
+      eventId: '456',
+      actorId: '8',
+      channelId: '7',
+      guildId: '9',
+      token: 'mock',
+      command: 'ask',
+      ask: { prompt: 'first', public: false },
+      applicationRevision: randomUUID(),
+      installationId: randomUUID(),
+      installationRevision: randomUUID(),
+      bindingRevision: randomUUID(),
+      registrationGeneration: randomUUID(),
+      askOwner: { userId: 'owner', revision: randomUUID() },
+    };
+    const saved = await host.start(event, 'agent', Buffer.alloc(32, 1));
+    expect(saved).toEqual({
+      conversationId: saved.conversationId,
+      agentId: 'agent',
+      settled: true,
+    });
+    expect(saved.streamId).toBeUndefined();
+    expect(saved.generationCreatedAt).toBeUndefined();
+    expect(saved.responseMessageId).toBeUndefined();
+    const expectedUrl = 'https://chat.test/c/' + saved.conversationId;
+    expect(await host.answer(saved, 'owner', 'https://chat.test', false)).toEqual({
+      content: 'Continuing in LibreChat: <' + expectedUrl + '>',
+    });
+    await host.stop(saved, 'owner');
+    expect(job).not.toHaveBeenCalled();
+    expect(resume).not.toHaveBeenCalled();
+    expect(message).not.toHaveBeenCalled();
+    expect(stop).not.toHaveBeenCalled();
+  });
 });
