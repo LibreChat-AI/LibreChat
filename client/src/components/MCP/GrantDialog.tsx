@@ -47,6 +47,7 @@ const messageKeys = {
  */
 export default function GrantDialog({
   canConfirm = true,
+  blocked = false,
   longest = false,
   source,
   copy,
@@ -57,6 +58,8 @@ export default function GrantDialog({
   triggerRef,
 }: {
   canConfirm?: boolean;
+  /** The caller is editing settings that invalidate this grant. */
+  blocked?: boolean;
   /**
    * Start the lifetime at the longest the operator allows, for a grant whose subject runs for
    * as long as it exists, like a schedule. Otherwise it starts at one hour.
@@ -84,6 +87,7 @@ export default function GrantDialog({
             <Grant
               key={subjectKey}
               canConfirm={canConfirm}
+              blocked={blocked}
               longest={longest}
               source={source}
               copy={copy}
@@ -98,11 +102,13 @@ export default function GrantDialog({
 /** One subject's grant and the owner's choices for it. */
 function Grant({
   canConfirm,
+  blocked,
   longest,
   source,
   copy,
 }: {
   canConfirm: boolean;
+  blocked: boolean;
   longest: boolean;
   source: GrantSource;
   copy: GrantCopy;
@@ -116,12 +122,12 @@ function Grant({
   const [typed, setHours] = useState<number | null>(null);
   const hours = typed ?? (longest ? query.data?.offer?.maxLifetimeHours : undefined) ?? 1;
   const [message, setMessage] = useState<'success' | 'revoked' | 'error' | null>(null);
-  const busy = confirm.isLoading || revoke.isLoading || query.isFetching;
+  const busy = blocked || confirm.isLoading || revoke.isLoading || query.isFetching;
   const data: RunGrantView | undefined = query.data;
   const choosing = canConfirm && data?.offer != null;
   const state = useGrantChoice(data);
   const commit = () => {
-    if (!data?.offer || !state.some) return;
+    if (busy || !data?.offer || !state.some) return;
     setMessage(null);
     confirm.mutate(
       {
@@ -140,7 +146,7 @@ function Grant({
     );
   };
   const withdraw = () => {
-    if (!data?.revision) return;
+    if (busy || !data?.revision) return;
     setMessage(null);
     revoke.mutate(data.revision, {
       onSuccess: () => setMessage('revoked'),

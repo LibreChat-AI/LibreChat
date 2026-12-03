@@ -49,9 +49,9 @@ import {
 import { ConnectionLabel, ProviderIcon, useConnectionText } from '~/components/Events/Provider';
 import { useEventSubscriptionMutations, useEventRuleLimit } from '~/data-provider/Events';
 import Conditions, { draftFrom, whenFrom } from './Conditions';
+import { WorkspaceFields } from './Workspaces';
 import { STEPS, stepTitles } from './steps';
 import Placeholders from './Placeholders';
-import Workspaces from './Workspaces';
 import { useLocalize } from '~/hooks';
 
 /**
@@ -681,53 +681,16 @@ export default function EventDialog({
             </Section>
             <Section id={id} step="conversation">
               {shape.codeWorkspaces === true && (
-                <div className="space-y-2">
-                  <h4 className="text-sm font-medium">{localize('com_ui_events_workspaces')}</h4>
-                  <p className="text-text-secondary text-xs">
-                    {localize('com_ui_events_workspaces_note')}
-                  </p>
-                  {workspaces != null && (
-                    <p className="text-text-secondary text-xs break-words">
-                      {workspaces
-                        .map(({ workspaceId, additionalWorkspaceIds }) =>
-                          [workspaceId, ...(additionalWorkspaceIds ?? [])].join(', '),
-                        )
-                        .join('; ')}
-                    </p>
-                  )}
-                  {choosing ? (
-                    <Workspaces
-                      agentId={agentId}
-                      selections={workspaces}
-                      onApply={(next) => {
-                        setWorkspaces(next);
-                        setChoosing(false);
-                      }}
-                      onCancel={() => setChoosing(false)}
-                    />
-                  ) : (
-                    <div className="flex flex-wrap gap-2">
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="sm"
-                        onClick={() => setChoosing(true)}
-                      >
-                        {localize('com_ui_code_workspace_choose')}
-                      </Button>
-                      {workspaces != null && (
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="sm"
-                          onClick={() => setWorkspaces(null)}
-                        >
-                          {localize('com_ui_clear')}
-                        </Button>
-                      )}
-                    </div>
-                  )}
-                </div>
+                <WorkspaceFields
+                  agentId={agentId}
+                  selections={workspaces}
+                  editing={choosing}
+                  onEdit={setChoosing}
+                  onChange={(next) => {
+                    setWorkspaces(next);
+                    setChoosing(false);
+                  }}
+                />
               )}
               {shape.watch && (
                 <div className="flex items-center gap-2">
