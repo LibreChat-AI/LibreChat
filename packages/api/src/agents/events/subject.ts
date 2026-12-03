@@ -36,6 +36,7 @@ import type { ReplyDeps } from './reply';
 import { replyInstructions, deliverReply, replies, replyTarget } from './reply';
 import { createRunGrantExecution } from '~/agents/authority/execution';
 import { createRunGrantService } from '~/agents/authority/service';
+import { admitEventProject, restoreEventProject } from './project';
 import { RunGrantPolicyError } from '~/agents/authority/policy';
 import { createPreflight } from '~/agents/authority/preflight';
 import { createRunGrantOffer } from '~/agents/authority/offer';
@@ -43,7 +44,6 @@ import { createReadyCache } from '~/agents/authority/ready';
 import { getAppConfigOptionsFromUser } from '~/app/service';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { checkAccess } from '~/middleware/access';
-import { admitEventProject } from './project';
 import { runSettings } from './settings';
 
 /** A subscription's wording. Both strings are read outside this code: by the model and the client. */
@@ -232,6 +232,10 @@ export interface JobSource {
 }
 
 export interface SubscriptionHost extends Pick<Adapter, 'resolve'> {
+  restoreEventProject: (
+    job: Parameters<typeof restoreEventProject>[0],
+  ) => ReturnType<typeof restoreEventProject>;
+
   /**
    * Records how a turn of a subscription's run ended, on the row of the generation the turn
    * ran in: the request that started the run, or one that resumes it, on any replica.
@@ -341,6 +345,11 @@ export function createSubscriptionHost(deps: {
     if (!user || (user.tenantId ?? null) !== identity.tenantId) return null;
     user.id = identity.ownerId;
     return user;
+  };
+  const verification = {
+    getSubscription: deps.getSubscription,
+    getRoleByName: deps.getRoleByName,
+    loadOwner,
   };
   /** Whether the owner's role still allows event subscriptions, and they may run the agent. */
   const canUseAgent = async (agentId: string, user: IUser): Promise<boolean> => {
@@ -819,6 +828,7 @@ export function createSubscriptionHost(deps: {
   }
 
   return {
+    restoreEventProject: (job) => restoreEventProject(job, verification),
     service,
     execution,
     ...(preflight && { preflight }),
@@ -896,9 +906,7 @@ export function createSubscriptionHost(deps: {
             identity,
             deps.projects && {
               ...deps.projects,
-              getRoleByName: deps.getRoleByName,
-              getSubscription: deps.getSubscription,
-              loadOwner,
+              ...verification,
             },
           );
           if (reason != null) return refuse(reason, subscription);

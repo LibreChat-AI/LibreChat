@@ -62,6 +62,7 @@ const {
   getMessages,
   saveMessage,
   saveConvo,
+  getConvo,
   getPersistedPrivateTextId,
   getPrivateMessageTexts,
 } = require('~/models');
@@ -737,6 +738,9 @@ router.post('/chat/abort', chatConfigMiddleware, async (req, res, next) => {
           jobs: GenerationJobManager,
           messages: { getMessages, saveMessage, getPersistedPrivateTextId, getPrivateMessageTexts },
           saveConvo,
+          getConvo,
+          restoreEventProject: (job) =>
+            require('~/server/services/Events/subject').restoreEventProject(job),
           checkpoints: {
             capture: captureAgentCheckpointGeneration,
             remove: deleteAgentCheckpoint,

@@ -35,6 +35,7 @@ const {
   announceReply,
   needsRetentionConversation,
   getConversationWriteContext,
+  ensureEventTurnConversation,
   savePrivateTextMessage,
   getTurnSaveMetadata,
   stampPrivateTextMessage,
@@ -1357,6 +1358,13 @@ class BaseClient {
     if (needsRetentionConversation(req)) {
       req.resolvedConversation = await db.getConvo(req.user.id, message.conversationId);
     }
+    const conversationFields = this.getTurnConversationFields(
+      options,
+      message.conversationId,
+      endpointOptions,
+      'api/app/clients/BaseClient.js - saveMessageToDatabase #saveConvo',
+    );
+    await ensureEventTurnConversation(db, conversationFields);
     const reqCtx = getConversationWriteContext(req);
     const savedMessage = await savePrivateTextMessage(
       db.saveMessage,
@@ -1406,12 +1414,7 @@ class BaseClient {
     }
 
     const { conversation, initialized } = await saveTurnConversation(db, {
-      ...this.getTurnConversationFields(
-        options,
-        message.conversationId,
-        endpointOptions,
-        'api/app/clients/BaseClient.js - saveMessageToDatabase #saveConvo',
-      ),
+      ...conversationFields,
       ctx: reqCtx,
       initialized: this.fetchedConvo === true,
       savedMessageId: savedMessage?._id,

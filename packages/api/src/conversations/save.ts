@@ -26,7 +26,9 @@ export interface TurnConversationRequest {
   /** `null` once looked up and absent; unset until something has read it. */
   resolvedConversation?: Partial<IConversation> | null;
   _agentEventBindingRetention?: { isTemporary?: boolean; expiredAt?: Date };
-  _eventChatProject?: ConversationWriteContext['initialProject'];
+  _eventChatProject?: NonNullable<ConversationWriteContext['initialProject']> & {
+    revision: number;
+  };
   /** Set for subagent threads, whose rows only their parent run may create. */
   _agentEventBindingParentConversationId?: string;
 }
@@ -224,6 +226,35 @@ async function writeConversation(
     req.resolvedConversation = conversation;
   }
   return { conversation, initialized: existing != null };
+}
+
+/** Gate the first event message on the same insert fence used by Stop. */
+export async function ensureEventTurnConversation(
+  deps: ConversationStore,
+  fields: TurnConversationFields,
+): Promise<void> {
+  const { req, conversationId } = fields;
+  if (
+    req?._eventChatProject?.conversationId !== conversationId ||
+    req.resolvedConversation != null
+  ) {
+    return;
+  }
+  // Stop on another replica may have completed the first write while this request was in flight.
+  const existing = await deps.getConvo(getConversationWriteContext(req).userId, conversationId);
+  if (existing != null) {
+    req.resolvedConversation = existing;
+    return;
+  }
+  const { conversation } = await writeConversation(
+    deps,
+    { ...fields, ctx: getConversationWriteContext(req) },
+    null,
+    [],
+  );
+  if (conversation == null || !('conversationId' in conversation)) {
+    throw new Error('Event automation conversation could not be persisted');
+  }
 }
 
 /** Writes the conversation row for a turn's message save. */

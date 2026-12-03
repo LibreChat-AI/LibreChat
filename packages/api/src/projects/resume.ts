@@ -5,6 +5,7 @@ import type {
   ResolvedChatProjectContext,
   ResolveChatProjectContextDeps,
 } from './context';
+import type { GenerationJobMetadata } from '~/types/stream';
 import type { ProjectLogger } from './turn';
 import {
   getChatProjectTenantId,
@@ -13,6 +14,7 @@ import {
   CHAT_PROJECT_CONTEXT_UNAVAILABLE,
 } from './context';
 import { getSafeErrorMetadata } from '../utils/errors';
+import { isListedChatJob } from '~/stream/metadata';
 
 export const PROJECT_CONTEXT_CHANGED_REASON: string =
   'Project context changed before approval could be resumed';
@@ -61,13 +63,13 @@ export async function resolveResumeProjectContext(
     req.chatProjectContextResourcesPromise = undefined;
     req.chatProjectFiles = undefined;
     req.chatProjectFilesPromise = undefined;
-    req.resolvedConversation = refreshedConversation ?? null;
   } catch (error) {
     if (!(error instanceof Error) || error.message !== CHAT_PROJECT_CONTEXT_UNAVAILABLE) {
       throw error;
     }
     context = null;
   }
+  req.resolvedConversation = refreshedConversation ?? null;
   req.chatProjectContext = context;
   return context;
 }
@@ -83,14 +85,23 @@ export async function hasResumeProjectContextChanged(
     req,
     conversationId,
     expectedKey,
+    job,
   }: {
     req: ResumeProjectContextRequest;
     conversationId: string;
     expectedKey: string | null | undefined;
+    job?: Pick<GenerationJobMetadata, 'trigger' | 'agentEventBindingId' | 'subagentTaskId'>;
   },
   deps: ResolveChatProjectContextDeps & { logger: ProjectLogger },
 ): Promise<boolean> {
   let context = await resolveResumeProjectContext(req, conversationId, false, deps);
+  if (
+    job?.trigger?.subject?.kind === 'subscription' &&
+    isListedChatJob(job) &&
+    req.resolvedConversation == null
+  ) {
+    return true;
+  }
   let currentKey = getChatProjectContextKey(context);
   if (typeof expectedKey !== 'string') {
     if (context != null && (context.instructions.trim() !== '' || context.file_ids.length > 0)) {
@@ -119,6 +130,7 @@ export async function rejectChangedResumeProjectContext(
     req: ResumeProjectContextRequest;
     conversationId: string;
     expectedKey: string | null | undefined;
+    job?: Parameters<typeof hasResumeProjectContextChanged>[0]['job'];
   },
   deps: ResolveChatProjectContextDeps & {
     logger: ProjectLogger;
