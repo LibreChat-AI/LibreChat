@@ -396,6 +396,7 @@ export const codeTypeMapping: { [key: string]: string } = {
   zip: 'application/zip', // .zip - ZIP archive
   txt: 'text/plain', // .txt - Plain text file
   log: 'text/plain', // .log - Log file
+  rst: 'text/plain', // .rst - reStructuredText document
   csv: 'text/csv', // .csv - Comma-separated values
   tsv: 'text/tab-separated-values', // .tsv - Tab-separated values
   parquet: 'application/x-parquet', // .parquet - Apache Parquet columnar storage
@@ -539,6 +540,9 @@ export const mimeTypeAliases: Readonly<Record<string, string>> = {
   'application/x-vbscript': 'text/plain',
   'text/x-vb': 'text/plain',
   'text/x-basic': 'text/plain',
+  /** freedesktop shared-mime-info and IANA MIME types for .rst */
+  'text/x-rst': 'text/plain',
+  'text/prs.fallenstein.rst': 'text/plain',
 };
 
 /**
