@@ -1,3 +1,6 @@
+import { request } from 'undici';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { oaiToolkit, getImageData, IMAGE_SIZE_PATTERN, getImageGenClientOptions } from './oai';
 import { getDirectDispatcher, getEnvProxyDispatcher } from '~/utils/proxy';
 import { DEFAULT_OUTBOUND_TIMEOUTS_MS } from '~/utils/timeouts';
@@ -134,5 +137,33 @@ describe('getImageGenClientOptions', () => {
     expect(getImageGenClientOptions().fetchOptions.dispatcher).toBe(
       getEnvProxyDispatcher(transport(defaultMs)),
     );
+  });
+
+  it('enforces the configured headersTimeout on slow responses and completes within budget', async () => {
+    const server = createServer((req, res) => {
+      if (req.url === '/hang') {
+        return;
+      }
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: true }));
+    });
+
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+
+    try {
+      const tight = getImageGenClientOptions({ timeouts: { imageGenerationMs: 100 } });
+      await expect(
+        request(`${baseUrl}/hang`, { dispatcher: tight.fetchOptions.dispatcher }),
+      ).rejects.toMatchObject({ code: 'UND_ERR_HEADERS_TIMEOUT' });
+
+      const generous = getImageGenClientOptions({ timeouts: { imageGenerationMs: 5_000 } });
+      const res = await request(`${baseUrl}/ok`, { dispatcher: generous.fetchOptions.dispatcher });
+      expect(res.statusCode).toBe(200);
+      await res.body.dump();
+    } finally {
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
   });
 });

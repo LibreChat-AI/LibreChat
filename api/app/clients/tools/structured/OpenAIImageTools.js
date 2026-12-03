@@ -11,9 +11,9 @@ const {
   assertImagePrompt,
   getImageData,
   extractBaseURL,
-  getProxyDispatcher,
   EMPTY_IMAGE_MESSAGE,
   applyAxiosProxyConfig,
+  configuredRequestBudget,
   getImageGenClientOptions,
 } = require('@librechat/api');
 const { getStrategyFunctions } = require('~/server/services/Files/strategies');
@@ -223,14 +223,6 @@ function createOpenAIImageTools(fields = {}) {
     async ({ prompt, image_ids, quality = 'auto', size = 'auto' }, runnableConfig) => {
       assertImagePrompt(prompt);
 
-      const clientConfig = { ...closureConfig };
-      const proxyDispatcher = getProxyDispatcher();
-      if (proxyDispatcher) {
-        clientConfig.fetchOptions = {
-          dispatcher: proxyDispatcher,
-        };
-      }
-
       const formData = new FormData();
       formData.append('model', imageModel);
       formData.append('prompt', replaceUnwantedChars(prompt));
@@ -320,8 +312,8 @@ function createOpenAIImageTools(fields = {}) {
         headers['Authorization'] = `Bearer ${apiKey}`;
       }
 
-      /** @type {AbortSignal} */
-      let derivedSignal = null;
+      /** @type {AbortSignal | undefined} */
+      let derivedSignal;
       /** @type {() => void} */
       let abortHandler = null;
 
@@ -335,8 +327,8 @@ function createOpenAIImageTools(fields = {}) {
         /** @type {import('axios').AxiosRequestConfig} */
         const axiosConfig = {
           headers,
-          ...clientConfig,
-          signal: derivedSignal,
+          ...closureConfig,
+          ...configuredRequestBudget(req?.config, 'imageGenerationMs', derivedSignal),
           baseURL,
         };
 

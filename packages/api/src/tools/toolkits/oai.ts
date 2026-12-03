@@ -189,7 +189,7 @@ export function getImageData(
   return response?.data?.[0]?.b64_json ?? undefined;
 }
 
-type ImageGenClientOptions = {
+export type ImageGenClientOptions = {
   timeout: number;
   fetchOptions: { dispatcher: Dispatcher };
 };

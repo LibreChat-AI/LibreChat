@@ -34,8 +34,8 @@ jest.mock('@librechat/api', () => ({
     },
   },
   extractBaseURL: jest.fn((url) => url),
-  getProxyDispatcher: jest.fn(() => undefined),
   applyAxiosProxyConfig: jest.fn(),
+  configuredRequestBudget: jest.requireActual('@librechat/api').configuredRequestBudget,
   getImageGenClientOptions: jest.requireActual('@librechat/api').getImageGenClientOptions,
 }));
 
@@ -519,20 +519,48 @@ describe('OpenAIImageTools - client timeout', () => {
         }),
       },
     }));
+    axios.post.mockResolvedValue({
+      data: { data: [{ b64_json: 'base64-encoded-image-data' }] },
+    });
+    getStrategyFunctions.mockReturnValue({
+      getDownloadStream: jest.fn(async () => Readable.from([Buffer.from('image-data')])),
+    });
   });
 
   afterEach(() => {
     process.env = originalEnv;
   });
 
-  const generate = async (config) => {
-    const [imageGenTool] = createOpenAIImageTools({
+  const createTools = (config) =>
+    createOpenAIImageTools({
       isAgent: true,
       override: false,
       req: { user: { id: 'test-user' }, config },
+      imageFiles: [
+        {
+          file_id: 'source-image',
+          source: 'local',
+          filepath: 'source-image.png',
+          filename: 'source-image.png',
+          type: 'image/png',
+        },
+      ],
     });
+
+  const generate = async (config) => {
+    const [imageGenTool] = createTools(config);
     await imageGenTool.func({ prompt: 'test prompt' });
     return OpenAI.mock.calls[0][0];
+  };
+
+  const edit = async (config, runnableConfig) => {
+    const [, imageEditTool] = createTools(config);
+    await imageEditTool.func(
+      { prompt: 'test prompt', image_ids: ['source-image'] },
+      undefined,
+      runnableConfig,
+    );
+    return axios.post.mock.calls[0][2];
   };
 
   it('should pass timeouts.imageGenerationMs to the OpenAI client', async () => {
@@ -544,9 +572,41 @@ describe('OpenAIImageTools - client timeout', () => {
     });
   });
 
-  it('should use the default budget when unset', async () => {
+  it('should use the default budget for generation when unset', async () => {
     const clientConfig = await generate(undefined);
 
     expect(clientConfig.timeout).toBe(300000);
+  });
+
+  it('should pass timeouts.imageGenerationMs to image_edit_oai requests', async () => {
+    const axiosConfig = await edit({ timeouts: { imageGenerationMs: 1800000 } });
+
+    expect(axiosConfig).toMatchObject({
+      timeout: 1800000,
+      timeoutErrorMessage: expect.stringContaining('timeouts.imageGenerationMs (1800000 ms)'),
+      signal: expect.any(AbortSignal),
+    });
+    expect(axiosConfig.signal.aborted).toBe(false);
+  });
+
+  it('should use the default budget for image_edit_oai when unset', async () => {
+    const axiosConfig = await edit(undefined);
+
+    expect(axiosConfig).toMatchObject({
+      timeout: 300000,
+      signal: expect.any(AbortSignal),
+    });
+  });
+
+  it('should propagate caller cancellation to the image_edit_oai budget signal', async () => {
+    const controller = new AbortController();
+    const axiosConfig = await edit(
+      { timeouts: { imageGenerationMs: 1800000 } },
+      { signal: controller.signal },
+    );
+
+    expect(axiosConfig.signal.aborted).toBe(false);
+    controller.abort();
+    expect(axiosConfig.signal.aborted).toBe(true);
   });
 });
