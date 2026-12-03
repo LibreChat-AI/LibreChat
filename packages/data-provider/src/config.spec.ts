@@ -3575,6 +3575,15 @@ it.each([{ baseMs: 1 }, { maxMs: 600001 }, { baseMs: 1000, maxMs: 500 }])(
   },
 );
 
+describe('conversation playground', () => {
+  it('requires an explicit deployment opt-in', () => {
+    expect(interfaceSchema.parse(undefined).playground).toBe(false);
+    expect(interfaceSchema.parse({}).playground).toBe(false);
+    expect(interfaceSchema.parse({ playground: true }).playground).toBe(true);
+    expect(interfaceSchema.safeParse({ playground: 'true' }).success).toBe(false);
+  });
+});
+
 describe('conversation title ownership rollout', () => {
   it('defaults running rename on when the option is omitted', () => {
     expect(interfaceSchema.parse({}).runningChatRename).toBe(true);

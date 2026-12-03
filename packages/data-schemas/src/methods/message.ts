@@ -9,7 +9,12 @@ import {
 import type { ClientSession, DeleteResult, FilterQuery, Model, Types, UpdateQuery } from 'mongoose';
 import type { UserSubmittedMessageFieldPath } from 'librechat-data-provider';
 import type { SearchParams } from 'meilisearch';
-import type { PlaygroundHistory, PublicationView, RowWitness } from './playgroundHistory';
+import type {
+  PlaygroundHistory,
+  PublicationRead,
+  PublicationView,
+  RowWitness,
+} from './playgroundHistory';
 import type { SchemaWithMeiliMethods } from '~/models/plugins/mongoMeili';
 import type { ISubagentContentChunk } from '~/models/subagentContent';
 import type { CheckpointReservation } from './checkpointPublication';
@@ -601,8 +606,7 @@ function observe(row: Partial<IMessage>, witness: RowWitness) {
   for (const key of privateMarkers) delete row[key];
 }
 
-interface MessageQueryOptions {
-  ownership?: Promise<PublicationView | null>;
+interface MessageQueryOptions extends PublicationRead {
   limit?: number;
   sort?: Record<string, 1 | -1> | false;
 }
@@ -991,7 +995,7 @@ export interface MessageMethods {
   updateMessage(
     userId: string,
     message: Partial<IMessage> & { newMessageId?: string },
-    metadata?: { context?: string },
+    metadata?: { context?: string; editPublishedTurn?: boolean },
   ): Promise<Partial<IMessage>>;
   claimSubagentTaskResult(params: {
     userId: string;
@@ -1038,7 +1042,10 @@ export interface MessageMethods {
     from?: Date;
     to?: Date;
   }): Promise<Pick<IMessage, 'text' | 'content'> | null>;
-  getBranchLinks(params: { user: string; conversationId: string }): Promise<BranchLinkRow[]>;
+  getBranchLinks(
+    params: { user: string; conversationId: string },
+    options?: PublicationRead,
+  ): Promise<BranchLinkRow[]>;
   getMessagesByCursor(
     filter: FilterQuery<IMessage>,
     options?: {
@@ -1533,6 +1540,8 @@ export function createMessageMethods(
             'checkpointReservation.until': { $gt: new Date() },
           }
         : { messageId: params.messageId, user: userId };
+      if (metadata?.artifactEdit) identity.playgroundTurn = null;
+      else identity.playgroundOrigin = { $ne: true };
       if (reservation?.fresh) {
         update.expiredAt ??= retentionOnInsert?.expiredAt ?? null;
         if (retentionOnInsert) update.isTemporary = false;
@@ -1735,6 +1744,7 @@ export function createMessageMethods(
       );
       const bulkOps = messages.map((message) => {
         const normalizedMessage = sanitizeMessageUpdate(message);
+        delete normalizedMessage.playgroundOrigin;
         delete normalizedMessage.snapshotOwner;
         delete normalizedMessage.privateText;
         delete normalizedMessage.privacyRevision;
@@ -1775,6 +1785,7 @@ export function createMessageMethods(
           updateOne: {
             filter: {
               messageId: message.messageId,
+              playgroundOrigin: { $ne: true },
               ...(message.user != null ? { user: message.user } : {}),
             },
             update: {
@@ -2873,7 +2884,7 @@ export function createMessageMethods(
   async function updateMessage(
     userId: string,
     message: { messageId: string; [key: string]: unknown },
-    metadata?: { context?: string },
+    metadata?: { context?: string; editPublishedTurn?: boolean },
   ) {
     try {
       const { messageId, ...update } = message;
@@ -2886,10 +2897,25 @@ export function createMessageMethods(
       delete update.privateText;
       delete update.privacyRevision;
       delete update.privateTextTokens;
-      const updatedMessage = await writeMessage({ messageId, user: userId }, update, {
-        upsert: false,
-        unsetPrivateText: Object.prototype.hasOwnProperty.call(update, 'text'),
-      });
+      const protectedFields = ['text', 'content', 'isCreatedByUser', 'sender', 'parentMessageId'];
+      const changesHistory = protectedFields.some((field) =>
+        Object.prototype.hasOwnProperty.call(update, field),
+      );
+      const updatedMessage = await writeMessage(
+        {
+          messageId,
+          user: userId,
+          ...(changesHistory &&
+            (metadata?.editPublishedTurn
+              ? { playgroundTurn: null }
+              : { playgroundOrigin: { $ne: true } })),
+        },
+        update,
+        {
+          upsert: false,
+          unsetPrivateText: Object.prototype.hasOwnProperty.call(update, 'text'),
+        },
+      );
 
       if (!updatedMessage) {
         throw new Error('Message not found or user not authorized.');
@@ -5161,7 +5187,7 @@ export function createMessageMethods(
   function readHistory<T>(
     filter: FilterQuery<IMessage>,
     load: (witness?: RowWitness) => Promise<T>,
-    ownership?: Promise<PublicationView | null>,
+    options?: PublicationRead,
   ): Promise<T> {
     if (
       !deps.readPlaygroundHistory ||
@@ -5172,7 +5198,7 @@ export function createMessageMethods(
     return deps.readPlaygroundHistory(
       { user: filter.user, conversationId: filter.conversationId },
       load,
-      { ownership },
+      options ?? {},
     );
   }
 
@@ -5194,11 +5220,7 @@ export function createMessageMethods(
     claimSubagentTaskResult,
     releaseSubagentTaskResultClaim,
     getMessages: (filter, select, options) =>
-      readHistory(
-        filter,
-        (witness) => getMessages(filter, select, options, witness),
-        options?.ownership,
-      ),
+      readHistory(filter, (witness) => getMessages(filter, select, options, witness), options),
     getConversationTraceRefs,
     hasSampledTraceMessage,
     getMessagesForSubagentThreadView,
@@ -5208,13 +5230,10 @@ export function createMessageMethods(
         ? deps.readPlaygroundMessage(identity, (witness) => getMessage(identity, witness))
         : getMessage(identity),
     getRunAnswer,
-    getBranchLinks: (scope) => readHistory(scope, (witness) => getBranchLinks(scope, witness)),
+    getBranchLinks: (scope, options) =>
+      readHistory(scope, (witness) => getBranchLinks(scope, witness), options),
     getMessagesByCursor: (filter, options) =>
-      readHistory(
-        filter,
-        (witness) => getMessagesByCursor(filter, options, witness),
-        options?.ownership,
-      ),
+      readHistory(filter, (witness) => getMessagesByCursor(filter, options, witness), options),
     searchMessages,
     deleteMessages,
     deleteMessage,

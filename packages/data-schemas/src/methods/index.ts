@@ -1,4 +1,5 @@
 import { createPermissionPrincipalMethods, type PermissionPrincipalStorage } from './provisioning';
+import { createPlaygroundMethods } from './playground';
 import { settleWrites } from '~/utils/writes';
 export type {
   PermissionPrincipalStorage,
@@ -365,6 +366,7 @@ export type AllMethods = {
   PresetMethods &
   ConversationTagMethods &
   ConversationImportMethods &
+  ReturnType<typeof createPlaygroundMethods> &
   MessageMethods &
   ConversationMethods &
   ConversationMetadataMethods &
@@ -436,7 +438,10 @@ export function createMethods(
     createStructuredTransaction: transactionMethods.createStructuredTransaction,
   });
 
+  const playground = createPlaygroundMethods(mongoose);
   const messageMethods = createMessageMethods(mongoose, {
+    readPlaygroundHistory: playground.readPlaygroundHistory,
+    readPlaygroundMessage: playground.readPlaygroundMessage,
     getMCPAppMessageBudget: deps.getMCPAppMessageBudget,
   });
 
@@ -633,6 +638,7 @@ export function createMethods(
     ...createConversationTagMethods(mongoose),
     ...createConversationImportMethods(mongoose),
     ...messageMethods,
+    ...playground,
     ...conversationMethods,
     ...createConversationMetadataMethods(mongoose),
     ...createChatProjectMethods(mongoose),

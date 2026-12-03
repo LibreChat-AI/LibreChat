@@ -51,9 +51,7 @@ jest.mock('@librechat/api', () => {
   };
 
   return {
-    historyOwnership: jest.requireActual(
-      '../../../../packages/api/src/middleware/messageValidation',
-    ).historyOwnership,
+    ...jest.requireActual('../__test-utils__/playground'),
     handleArtifactEdit: jest.requireActual('../../../../packages/api/src/artifacts/edit')
       .handleArtifactEdit,
     prepareToolCallPreviews: jest.fn(() => (messages) => Promise.resolve(messages)),
@@ -283,6 +281,17 @@ describe('message route conversation ownership filters', () => {
       next();
     });
     app.use('/api/messages', messagesRouter);
+  });
+
+  it('returns a retryable conflict when the history read crosses repeated publications', async () => {
+    const { PlaygroundHistoryBusy } = jest.requireActual('@librechat/data-schemas');
+    getConvoOwnership.mockResolvedValue({ user: 'user-1' });
+    getMessages.mockRejectedValueOnce(new PlaygroundHistoryBusy());
+    const response = await request(app).get(
+      '/api/messages?conversationId=convo-1&messageId=message-1',
+    );
+    expect(response.status).toBe(409);
+    expect(response.body).toEqual({ code: 'conversation_busy' });
   });
 
   beforeEach(() => {

@@ -548,6 +548,20 @@ describe('loadDefaultInterface', () => {
   });
 });
 
+describe('playground deployment gate', () => {
+  it.each([
+    [undefined, false],
+    [false, false],
+    [true, true],
+  ])('resolves playground %s to %s', async (configured, expected) => {
+    const loaded = await loadDefaultInterface({
+      config: { interface: configured === undefined ? {} : { playground: configured } },
+      configDefaults: getConfigDefaults(),
+    });
+    expect(loaded?.playground).toBe(expected);
+  });
+});
+
 describe('running chat rename deployment fence', () => {
   it.each([
     [undefined, true],

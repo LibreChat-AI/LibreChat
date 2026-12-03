@@ -256,6 +256,9 @@ interface:
   # sidebarLabels: true
   # Open sections as full pages instead of side panels (default: panel).
   # sidebarPresentation: workspace
+  # Allow conversation owners to insert user or assistant text without sending a model request.
+  # Each conversation opens with playground mode off.
+  # playground: false
   customWelcome: 'Welcome to LibreChat! Enjoy your experience.'
   # What heads the welcome screen when an agent, assistant or model spec is selected (default: entity).
   # 'entity' shows its name and icon; 'greeting' shows the time-of-day greeting (or customWelcome) with

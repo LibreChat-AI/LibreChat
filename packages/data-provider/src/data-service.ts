@@ -69,6 +69,7 @@ import type {
 } from './types/channelIdentity';
 import type { TInsightsAccessResponse, TInsightsParams, TInsightsResponse } from './types/insights';
 import type { CodeSetupAttempt, CodeSetupApprovalRequest } from './codeSetup';
+import type { PlaygroundChange, PlaygroundState } from './playground';
 import type { RunGrantView, ConfirmRunGrant } from './types/runGrant';
 import type { WatchesResponse } from './types/watches';
 import type { TFileConfig } from './file-config';
@@ -1574,6 +1575,17 @@ export const branchMessage = async (
 ): Promise<m.TBranchMessageResponse> => {
   return request.post(withToolCallPreviews(endpoints.messagesBranch()), payload);
 };
+
+export function getPlayground(conversationId: string): Promise<PlaygroundState> {
+  return request.get(endpoints.playground(conversationId));
+}
+
+export function changePlayground(
+  conversationId: string,
+  change: PlaygroundChange,
+): Promise<{ messageId: string }> {
+  return request.post(endpoints.playground(conversationId), change);
+}
 
 export function deleteMessage(payload: {
   conversationId: string;
