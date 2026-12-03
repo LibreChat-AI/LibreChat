@@ -185,4 +185,14 @@ describe('mapAttachments', () => {
     const map = mapAttachments([first, second]);
     expect(map['call_0']).toEqual([first, second]);
   });
+
+  it('retains distinct step-scoped and agent-scoped files under a reused toolCallId', () => {
+    const stepA = att({ toolCallId: 'call_0', file_id: 'shared', stepId: 'step-a' });
+    const stepB = att({ toolCallId: 'call_0', file_id: 'shared', stepId: 'step-b' });
+    expect(mapAttachments([stepA, stepB])['call_0']).toEqual([stepA, stepB]);
+
+    const agentA = att({ toolCallId: 'call_0', file_id: 'shared', agentId: 'agent-a' });
+    const agentB = att({ toolCallId: 'call_0', file_id: 'shared', agentId: 'agent-b' });
+    expect(mapAttachments([agentA, agentB])['call_0']).toEqual([agentA, agentB]);
+  });
 });

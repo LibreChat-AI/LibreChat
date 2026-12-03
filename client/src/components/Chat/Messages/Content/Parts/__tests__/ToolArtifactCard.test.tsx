@@ -3,13 +3,14 @@ import { RecoilRoot, useRecoilValue } from 'recoil';
 import { FilesHostProvider } from '@librechat/chat/react';
 import { ContentTypes, Tools } from 'librechat-data-provider';
 import { createStore, Provider as JotaiProvider } from 'jotai';
-import { render as renderRtl, screen, fireEvent } from '@testing-library/react';
+import { render as renderRtl, screen, fireEvent, act } from '@testing-library/react';
 import type { TAttachment, TMessage, TMessageContentParts } from 'librechat-data-provider';
 import type { RenderOptions } from '@testing-library/react';
 import type { FilesHost } from '@librechat/chat/react';
 import type { Artifact } from '~/common';
 import { classifyAttachment, renderAttachmentArtifact } from '../attachmentHost';
 import SearchContent from '~/components/Chat/Messages/Content/SearchContent';
+import { newestToolArtifactsAtom } from '~/components/Artifacts/state';
 import { AttachmentGroup } from '../Attachment';
 import { MessageContext } from '~/Providers';
 import '~/Providers/MessagePartsHostContext';
@@ -246,6 +247,60 @@ describe('ToolArtifactCard message-scoped dedup and newest-version selection', (
     );
     expect(content).toBe('<h1>v2 (newer)</h1>');
   });
+
+  it('advances registered lastUpdateTime when a newer card has identical content', () => {
+    const t100 = baseAttachment({
+      file_id: 'same-content-ts',
+      filename: 'report.html',
+      text: '<h1>A</h1>',
+      updatedAt: '2024-01-01T00:00:00.000Z',
+    });
+    const t300 = baseAttachment({
+      file_id: 'same-content-ts',
+      filename: 'report.html',
+      text: '<h1>A</h1>',
+      updatedAt: '2024-01-03T00:00:00.000Z',
+    });
+    const t200 = baseAttachment({
+      file_id: 'same-content-ts',
+      filename: 'report.html',
+      text: '<h1>B</h1>',
+      updatedAt: '2024-01-02T00:00:00.000Z',
+    });
+    let content: string | null = null;
+    const onSnapshot = ({ artifacts }: { artifacts: Record<string, Artifact | undefined> }) => {
+      content = artifacts['tool-artifact-same-content-ts']?.content ?? null;
+    };
+    const { rerender } = renderWithHost(
+      <RecoilRoot>
+        <ArtifactsProbe onSnapshot={onSnapshot} />
+        <InMessage id="m1">
+          <AttachmentGroup attachments={[t100]} />
+        </InMessage>
+      </RecoilRoot>,
+    );
+    expect(content).toBe('<h1>A</h1>');
+
+    rerender(
+      <RecoilRoot>
+        <ArtifactsProbe onSnapshot={onSnapshot} />
+        <InMessage id="m2">
+          <AttachmentGroup attachments={[t300]} />
+        </InMessage>
+      </RecoilRoot>,
+    );
+    expect(content).toBe('<h1>A</h1>');
+
+    rerender(
+      <RecoilRoot>
+        <ArtifactsProbe onSnapshot={onSnapshot} />
+        <InMessage id="m3">
+          <AttachmentGroup attachments={[t200]} />
+        </InMessage>
+      </RecoilRoot>,
+    );
+    expect(content).toBe('<h1>A</h1>');
+  });
 });
 
 describe('ToolArtifactCard file identity for id-less attachments', () => {
@@ -424,6 +479,92 @@ describe('ToolMermaidArtifact message-scoped dedup and newest-version selection'
     renderPair();
     mermaidCards().forEach((card) =>
       expect(card).toHaveAttribute('data-artifact-content', settled as string),
+    );
+  });
+
+  it('repopulates newest diagram version after a conversation reset clears newestToolArtifactsAtom', () => {
+    const jotaiStore = createStore();
+    const older = mmd('diagram-reset', 'graph TD\nA-->B', '2024-01-01T00:00:00.000Z');
+    const newer = mmd('diagram-reset', 'graph TD\nA-->C', '2024-01-02T00:00:00.000Z');
+    renderWithHost(
+      <RecoilRoot>
+        <InMessage id="m1">
+          <AttachmentGroup attachments={[older]} />
+        </InMessage>
+        <InMessage id="m2">
+          <AttachmentGroup attachments={[newer]} />
+        </InMessage>
+      </RecoilRoot>,
+      { jotaiStore },
+    );
+    mermaidCards().forEach((card) =>
+      expect(card).toHaveAttribute('data-artifact-content', 'graph TD\nA-->C'),
+    );
+
+    act(() => {
+      jotaiStore.set(newestToolArtifactsAtom, {});
+    });
+
+    mermaidCards().forEach((card) =>
+      expect(card).toHaveAttribute('data-artifact-content', 'graph TD\nA-->C'),
+    );
+  });
+
+  it('lets a mounted diagram update its own cached version on a tied timestamp', () => {
+    const jotaiStore = createStore();
+    const { rerender } = renderWithHost(
+      <RecoilRoot>
+        <InMessage id="m1">
+          <AttachmentGroup attachments={[mmd('diagram-live', 'graph TD\nA-->B')]} />
+        </InMessage>
+      </RecoilRoot>,
+      { jotaiStore },
+    );
+    expect(screen.getByTestId('mermaid-render')).toHaveAttribute(
+      'data-artifact-content',
+      'graph TD\nA-->B',
+    );
+
+    rerender(
+      <RecoilRoot>
+        <InMessage id="m1">
+          <AttachmentGroup attachments={[mmd('diagram-live', 'graph TD\nA-->UPDATED')]} />
+        </InMessage>
+      </RecoilRoot>,
+    );
+    expect(screen.getByTestId('mermaid-render')).toHaveAttribute(
+      'data-artifact-content',
+      'graph TD\nA-->UPDATED',
+    );
+  });
+
+  it('transfers tied ownership when a diagram remounts or a later message supplies updated content', () => {
+    const jotaiStore = createStore();
+    const { unmount } = renderWithHost(
+      <RecoilRoot>
+        <InMessage id="m1">
+          <AttachmentGroup attachments={[mmd('diagram-remount-tie', 'graph TD\nA-->OLD')]} />
+        </InMessage>
+      </RecoilRoot>,
+      { jotaiStore },
+    );
+    expect(screen.getByTestId('mermaid-render')).toHaveAttribute(
+      'data-artifact-content',
+      'graph TD\nA-->OLD',
+    );
+    unmount();
+
+    renderWithHost(
+      <RecoilRoot>
+        <InMessage id="m2">
+          <AttachmentGroup attachments={[mmd('diagram-remount-tie', 'graph TD\nA-->NEW')]} />
+        </InMessage>
+      </RecoilRoot>,
+      { jotaiStore },
+    );
+    expect(screen.getByTestId('mermaid-render')).toHaveAttribute(
+      'data-artifact-content',
+      'graph TD\nA-->NEW',
     );
   });
 });

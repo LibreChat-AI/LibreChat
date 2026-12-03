@@ -117,19 +117,17 @@ const ToolArtifactCard = memo(({ attachment, artifact }: ToolArtifactCardProps) 
       existingEntry.type === artifact.type &&
       existingEntry.title === artifact.title
     );
-    if (!contentDrifted) {
-      return;
-    }
-    // A strictly newer version always wins, regardless of mount order.
-    // When two versions share a `lastUpdateTime` (no timestamp signal to
-    // order them), fall back to the global "latest mount" claim so a
-    // ping-ponging pair still converges on ONE writer instead of trading
-    // overwrites in a loop.
-    const isNewerOrTied =
+    // Always register when absent or strictly newer (even if content matches,
+    // so `lastUpdateTime` advances and older intermediate cards cannot later
+    // overwrite this version). On a timestamp tie, fall back to the global
+    // "latest mount" claim so sibling cards converge on a single writer.
+    const shouldRegister =
       existingEntry == null ||
       isStrictlyNewer(artifact, existingEntry) ||
-      (artifact.lastUpdateTime === existingEntry.lastUpdateTime && isMyGlobalClaim);
-    if (!isNewerOrTied) {
+      (contentDrifted &&
+        artifact.lastUpdateTime === existingEntry.lastUpdateTime &&
+        isMyGlobalClaim);
+    if (!shouldRegister) {
       return;
     }
     register(artifact);

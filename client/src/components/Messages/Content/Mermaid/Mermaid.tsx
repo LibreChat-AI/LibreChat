@@ -117,7 +117,8 @@ const Mermaid: React.FC<MermaidProps> = memo((props) => {
         existingArtifact != null &&
         existingArtifact.content === artifact.content &&
         existingArtifact.type === artifact.type &&
-        existingArtifact.title === artifact.title
+        existingArtifact.title === artifact.title &&
+        !isStrictlyNewer(artifact, existingArtifact)
       ) {
         return previousArtifacts;
       }

@@ -4,6 +4,7 @@ import { NAV_CLEARANCE } from '@librechat/chat/components';
 import type { TAttachment, TFile, TAttachmentMetadata } from 'librechat-data-provider';
 import { fileToArtifact, TOOL_ARTIFACT_TYPES, toolArtifactKey } from '~/utils/artifacts';
 import useToolArtifactClaim, { isStrictlyNewer, useNewestToolArtifact } from './claim';
+import { useMessagePartsHost } from '~/Providers/MessagePartsHostContext';
 import Mermaid from '~/components/Messages/Content/Mermaid/Mermaid';
 import { displayFilename } from './attachmentTypes';
 import { useAttachmentLink } from './LogLink';
@@ -37,11 +38,21 @@ const ToolMermaidArtifact = memo(({ attachment, text }: ToolMermaidArtifactProps
   const localize = useLocalize();
   const file = attachment as TFile & TAttachmentMetadata;
   const fileKey = toolArtifactKey(file);
-  const { isMyClaim } = useToolArtifactClaim(fileKey);
+  const { useToolArtifactClaim: useGlobalClaim } = useMessagePartsHost();
+  const { isMyClaim, claimKey } = useToolArtifactClaim(fileKey);
+  const [globalClaim, setGlobalClaim] = useGlobalClaim(fileKey);
+  const isMyGlobalClaim = globalClaim === claimKey;
   /* Once the diagram collapses into its trigger row, that row carries the
    * filename and the download itself, so this header would repeat both
    * beside it. */
   const [isRowMode, setIsRowMode] = useState(false);
+
+  useLayoutEffect(() => {
+    setGlobalClaim(claimKey);
+    return () => {
+      setGlobalClaim((prev) => (prev === claimKey ? null : prev));
+    };
+  }, [claimKey, setGlobalClaim]);
 
   const { handleDownload } = useAttachmentLink({
     href: attachment.filepath ?? '',
@@ -61,8 +72,21 @@ const ToolMermaidArtifact = memo(({ attachment, text }: ToolMermaidArtifactProps
     if (artifact == null) {
       return;
     }
-    offerNewestArtifact(artifact);
-  }, [artifact, offerNewestArtifact]);
+    const contentDrifted =
+      newestArtifact == null ||
+      newestArtifact.content !== artifact.content ||
+      newestArtifact.type !== artifact.type ||
+      newestArtifact.title !== artifact.title;
+    const shouldOffer =
+      newestArtifact == null ||
+      isStrictlyNewer(artifact, newestArtifact) ||
+      (contentDrifted &&
+        artifact.lastUpdateTime === newestArtifact.lastUpdateTime &&
+        isMyGlobalClaim);
+    if (shouldOffer) {
+      offerNewestArtifact(artifact, isMyGlobalClaim);
+    }
+  }, [artifact, isMyGlobalClaim, newestArtifact, offerNewestArtifact]);
 
   if (!isMyClaim) {
     return null;

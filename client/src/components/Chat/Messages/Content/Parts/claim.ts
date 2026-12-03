@@ -1,17 +1,20 @@
 import { useCallback, useId, useLayoutEffect, useMemo } from 'react';
 import { atom, useAtomValue, useSetAtom } from 'jotai';
 import type { Artifact } from '~/common';
+import { isStrictlyNewer, newestToolArtifactsAtom } from '~/components/Artifacts/state';
 import { useMessagePartsHost } from '~/Providers/MessagePartsHostContext';
+
+export { isStrictlyNewer, newestToolArtifactsAtom };
 
 interface ToolArtifactClaim {
   /** False only while another mounted instance holds this display key. */
   isMyClaim: boolean;
   /**
-   * This instance's stable claim key. `ToolArtifactCard` reuses it to also
-   * claim the id-only (message-independent) `toolArtifactClaim(id)` atom for
-   * its registration tie-break, so that claim and this hook's display claim
-   * never fight over the same atom entry in the no-message fallback, where
-   * both keys collapse to the bare `id`.
+   * This instance's stable claim key. `ToolArtifactCard` and
+   * `ToolMermaidArtifact` reuse it to also claim the id-only
+   * (message-independent) slot for their registration tie-break, so that
+   * claim and this hook's display claim never fight over the same entry in
+   * the no-message fallback, where both keys collapse to the bare `id`.
    */
   claimKey: string;
 }
@@ -47,32 +50,31 @@ export default function useToolArtifactClaim(id: string): ToolArtifactClaim {
 }
 
 /**
- * Per-file-identity "newest version seen" map for tool-diagram artifacts.
- * Every mounted `ToolMermaidArtifact` offers its own artifact here on mount,
- * keeping whichever entry has the larger `lastUpdateTime` (ties keep the
- * current entry so equal-time offers do not drift). Stored as a single map
- * atom so `useArtifactsRegistryLifetime` can reset it on conversation switch
- * or host unmount without leaving stale entries behind across conversations.
- */
-export const newestToolArtifactsAtom = atom<Record<string, Artifact>>({});
-
-/**
  * Subscribes only to `id`'s slice of `newestToolArtifactsAtom` and returns an
- * offer callback that upgrades the entry only when the candidate is strictly
- * newer (or no entry exists yet).
+ * offer callback that upgrades the entry when absent, strictly newer, or a
+ * tie-break update from the global latest-mount claim holder.
  */
 export function useNewestToolArtifact(
   id: string,
-): [Artifact | null, (candidate: Artifact) => void] {
+): [Artifact | null, (candidate: Artifact, allowTie?: boolean) => void] {
   const sliceAtom = useMemo(() => atom((get) => get(newestToolArtifactsAtom)[id] ?? null), [id]);
   const newest = useAtomValue(sliceAtom);
   const setMap = useSetAtom(newestToolArtifactsAtom);
   const offer = useCallback(
-    (candidate: Artifact) => {
+    (candidate: Artifact, allowTie = false) => {
       setMap((prev) => {
         const current = prev[id];
-        if (current != null && !isStrictlyNewer(candidate, current)) {
-          return prev;
+        if (current != null) {
+          const isNewer = isStrictlyNewer(candidate, current);
+          const isTieUpdate =
+            allowTie &&
+            candidate.lastUpdateTime === current.lastUpdateTime &&
+            (candidate.content !== current.content ||
+              candidate.type !== current.type ||
+              candidate.title !== current.title);
+          if (!isNewer && !isTieUpdate) {
+            return prev;
+          }
         }
         return { ...prev, [id]: candidate };
       });
@@ -80,16 +82,4 @@ export function useNewestToolArtifact(
     [id, setMap],
   );
   return [newest, offer];
-}
-
-/**
- * Shared by `ToolArtifactCard`'s self-heal registration and
- * `ToolMermaidArtifact`/`Mermaid`'s newest-version handling so both apply the
- * same "is `candidate` strictly newer than `other`" rule.
- */
-export function isStrictlyNewer(
-  candidate: Pick<Artifact, 'lastUpdateTime'>,
-  other: Pick<Artifact, 'lastUpdateTime'> | null | undefined,
-): boolean {
-  return other != null && candidate.lastUpdateTime > other.lastUpdateTime;
 }

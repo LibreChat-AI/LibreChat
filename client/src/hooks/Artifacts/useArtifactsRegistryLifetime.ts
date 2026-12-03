@@ -1,8 +1,11 @@
 import { useCallback, useEffect, useRef } from 'react';
 import { useSetAtom } from 'jotai';
 import { useResetRecoilState } from 'recoil';
-import { artifactsActiveTab, artifactsOpenedArtifactId } from '~/components/Artifacts/state';
-import { newestToolArtifactsAtom } from '~/components/Chat/Messages/Content/Parts/claim';
+import {
+  artifactsActiveTab,
+  newestToolArtifactsAtom,
+  artifactsOpenedArtifactId,
+} from '~/components/Artifacts/state';
 import store from '~/store';
 
 /**

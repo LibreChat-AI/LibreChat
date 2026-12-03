@@ -214,18 +214,34 @@ function writeTimeMs(attachment: TAttachment): number {
   return Number.isFinite(ms) ? ms : 0;
 }
 
+function distinctReusedCallOwners(left: TAttachment, right: TAttachment): boolean {
+  if (left.toolCallId !== right.toolCallId) {
+    return false;
+  }
+  const leftStep = left.stepId;
+  const rightStep = right.stepId;
+  if (leftStep != null && rightStep != null && leftStep !== rightStep) {
+    return true;
+  }
+  const leftAgent = agentIdOf(left);
+  const rightAgent = agentIdOf(right);
+  return leftAgent != null && rightAgent != null && leftAgent !== rightAgent;
+}
+
 /**
  * Maps Attachments by `toolCallId` for quick lookup. Attachments are assumed
  * to belong to one message: when the same file repeats (e.g. a tool call
  * rewrites the file it produced earlier in the message), only the copy with
  * the newest write time survives (ties keep the higher array index), so a
- * message never shows the same file twice. Array order is not guaranteed to be
- * chronological (a background-run harvest can append an older copy after a
- * newer foreground rewrite), so only entries that will actually be grouped
- * (non-empty `toolCallId`) compete for survivorship; an unlinked duplicate
- * is dropped as always and never hides a linked copy. Non-file attachments
- * (synthetic status markers, web search, MCP UI resources, or entries without
- * `file_id`/`filepath`) never collapse.
+ * message never shows the same file twice. Two executions that reuse the same
+ * provider `toolCallId` under distinct `stepId` or `agentId` owners stay
+ * separate so `filterAttachmentsForPart` can route each step's own output.
+ * Array order is not guaranteed to be chronological (a background-run harvest
+ * can append an older copy after a newer foreground rewrite), so only entries
+ * that will actually be grouped (non-empty `toolCallId`) compete for
+ * survivorship; an unlinked duplicate is dropped as always and never hides a
+ * linked copy. Non-file attachments (synthetic status markers, web search,
+ * MCP UI resources, or entries without `file_id`/`filepath`) never collapse.
  */
 export function mapAttachments(
   attachments: Array<TAttachment | null | undefined>,
@@ -235,7 +251,10 @@ export function mapAttachments(
   const identities = attachments.map((attachment) =>
     attachment == null ? undefined : dedupFileKey(attachment),
   );
-  const survivorByIdentity = new Map<string, { index: number; time: number }>();
+  const survivorsByIdentity = new Map<
+    string,
+    Array<{ index: number; time: number; attachment: TAttachment }>
+  >();
   attachments.forEach((attachment, index) => {
     if (attachment == null) {
       return;
@@ -245,22 +264,44 @@ export function mapAttachments(
       return;
     }
     const time = writeTimeMs(attachment);
-    const current = survivorByIdentity.get(identity);
-    if (!current || time > current.time || (time === current.time && index > current.index)) {
-      survivorByIdentity.set(identity, { index, time });
+    const group = survivorsByIdentity.get(identity);
+    if (!group) {
+      survivorsByIdentity.set(identity, [{ index, time, attachment }]);
+      return;
     }
+    const kept: Array<{ index: number; time: number; attachment: TAttachment }> = [];
+    let candidateWins = true;
+    for (const current of group) {
+      if (distinctReusedCallOwners(current.attachment, attachment)) {
+        kept.push(current);
+        continue;
+      }
+      if (time > current.time || (time === current.time && index > current.index)) {
+        continue;
+      }
+      candidateWins = false;
+      kept.push(current);
+    }
+    if (candidateWins) {
+      kept.push({ index, time, attachment });
+    }
+    survivorsByIdentity.set(identity, kept);
   });
+
+  const survivingIndices = new Set<number>();
+  for (const group of survivorsByIdentity.values()) {
+    for (const entry of group) {
+      survivingIndices.add(entry.index);
+    }
+  }
 
   attachments.forEach((attachment, index) => {
     if (attachment === null || attachment === undefined) {
       return;
     }
     const identity = identities[index];
-    if (identity != null) {
-      const survivor = survivorByIdentity.get(identity);
-      if (survivor && survivor.index !== index) {
-        return;
-      }
+    if (identity != null && !survivingIndices.has(index)) {
+      return;
     }
     const key = attachment.toolCallId || '';
     if (key.length === 0) {

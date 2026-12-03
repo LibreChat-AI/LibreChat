@@ -5,8 +5,11 @@ import { RecoilRoot, useRecoilCallback } from 'recoil';
 import type { TConversation } from 'librechat-data-provider';
 import type { MutableSnapshot } from 'recoil';
 import type { Artifact } from '~/common';
-import { artifactsActiveTab, artifactsOpenedArtifactId } from '~/components/Artifacts/state';
-import { newestToolArtifactsAtom } from '~/components/Chat/Messages/Content/Parts/claim';
+import {
+  artifactsActiveTab,
+  newestToolArtifactsAtom,
+  artifactsOpenedArtifactId,
+} from '~/components/Artifacts/state';
 import useArtifactsRegistryLifetime from '../useArtifactsRegistryLifetime';
 import store from '~/store';
 
