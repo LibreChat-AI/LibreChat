@@ -1,4 +1,4 @@
-import { projectArtifactPayload } from '@librechat/agents';
+import { isGoogleLike, projectArtifactPayload } from '@librechat/agents';
 import { CallToolResultSchema } from '@modelcontextprotocol/sdk/types.js';
 import { isMcpAppMimeType, MCP_APP_MIME_TYPE } from 'librechat-data-provider';
 import { AIMessage, HumanMessage, ToolMessage } from '@langchain/core/messages';
@@ -450,6 +450,44 @@ describe('formatToolContent', () => {
         { type: 'image_url', image_url: { url: 'data:image/png;base64,iVBORw0KGgo=' } },
       ]);
       expect(artifacts?.imageAttachments).toBeUndefined();
+    });
+
+    it('should preserve screenshot-sized Vertex AI images through @librechat/agents artifact projection', () => {
+      const screenshotBase64 = Buffer.alloc(614_833, 0x41).toString('base64');
+      const result: t.MCPToolCallResponse = {
+        content: [
+          { type: 'text', text: 'Viewport captured' },
+          { type: 'image', data: screenshotBase64, mimeType: 'image/png' },
+        ],
+      };
+      const [content, artifacts] = formatToolContent(result, 'vertexai');
+      const expectedUrl = `data:image/png;base64,${screenshotBase64}`;
+      expect(content).toBe('Viewport captured');
+      expect(content).not.toContain(screenshotBase64.slice(0, 32));
+      expect(artifacts).toEqual({
+        content: [{ type: 'image_url', image_url: { url: expectedUrl } }],
+      });
+      expect(isGoogleLike('vertexai')).toBe(true);
+
+      const aiCall = new AIMessage({
+        content: '',
+        tool_calls: [{ id: 'call_vertex_shot_1', name: 'browser_take_screenshot', args: {} }],
+      });
+      const toolMessage = new ToolMessage({
+        content,
+        tool_call_id: 'call_vertex_shot_1',
+        name: 'browser_take_screenshot',
+        artifact: artifacts,
+      });
+      const projected = projectArtifactPayload([aiCall, toolMessage], 400_000);
+      const humanMessage = projected[projected.length - 1];
+      expect(humanMessage).toBeInstanceOf(HumanMessage);
+      expect(humanMessage.content).toEqual(
+        expect.arrayContaining([
+          { type: 'text', text: 'Viewport captured' },
+          { type: 'image_url', image_url: { url: expectedUrl } },
+        ]),
+      );
     });
 
     it('should reject oversized base64 image data before creating artifacts', () => {
