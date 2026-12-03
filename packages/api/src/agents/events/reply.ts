@@ -23,7 +23,13 @@ export function replies(subscription: Pick<Subscription, 'after'>): boolean {
  */
 export function replyTarget(detail: unknown): ReplyTarget | null {
   if (detail == null || typeof detail !== 'object') return null;
-  const { item, thread } = detail as { item?: unknown; thread?: unknown };
+  const { item, thread, groupWindow } = detail as {
+    item?: unknown;
+    thread?: unknown;
+    groupWindow?: unknown;
+  };
+  // This follows the queued run even if a later edit enables replies again.
+  if (groupWindow === true) return null;
   const key =
     item != null && typeof item === 'object' ? (item as { key?: unknown }).key : undefined;
   if (typeof key !== 'string' || key.length === 0 || key.length > 256) return null;

@@ -15,6 +15,7 @@ import {
 import {
   SUBSCRIPTION_WINDOW_MAX_MS,
   subscriptionFilterKeys,
+  supportsGroupWindow,
   refusedPlaceholders,
   subscriptionActors,
   AGENT_EVENT_TYPES,
@@ -272,6 +273,11 @@ export function changes(current: Subscription, next: Fields): Partial<Fields> | 
   return Object.keys(patch).length ? patch : null;
 }
 
+function replyNote(offered: boolean, across: boolean): TranslationKeys {
+  if (!offered) return 'com_ui_events_reply_unavailable';
+  return across ? 'com_ui_events_reply_group_window' : 'com_ui_events_reply_note';
+}
+
 /** The steps the dialog edits, in pipeline order; tool access has a dialog of its own. */
 const DIALOG_STEPS: readonly Step[] = STEPS.filter((step) => step !== 'tools');
 
@@ -350,6 +356,7 @@ export default function EventDialog({
   const [bots, setBots] = useState(subscription?.bots ?? false);
   const [watch, setWatch] = useState(subscription?.watch ?? false);
   const [wait, setWait] = useState(() => seconds(subscription?.window));
+  const [across, setAcross] = useState(subscription?.window?.scope === 'group');
   const [workspaces, setWorkspaces] = useState(subscription?.codeWorkspaces ?? null);
   const [choosing, setChoosing] = useState(false);
   const [conditions, setConditions] = useState(() => draftFrom(subscription?.when));
@@ -396,7 +403,7 @@ export default function EventDialog({
   const undecided = decided != null && !decided.includes(actors);
   // A setting the provider refuses is neither shown nor sent: a new subscription leaves it
   // off, and an edit leaves what is stored.
-  const span = shape.window
+  const interval = shape.window
     ? windowFrom(wait, subscription?.window)
     : (subscription?.window ?? null);
   // Instructions that place a text field are refused by a server that fills fields in.
@@ -408,8 +415,14 @@ export default function EventDialog({
   // A server that offers no grouping predates it: nothing about it is shown or sent.
   const groups = shape.groups;
   const group = groupFrom(groups, by, only, subscription);
+  const canGather = shape.groupWindow === true && supportsGroupWindow(group?.by);
+  const groupWindow = canGather && across && interval != null && interval.ms > 0;
+  const span: SubscriptionWindow | null | undefined =
+    interval != null && shape.groupWindow === true
+      ? { ms: interval.ms, ...(groupWindow && { scope: 'group' }) }
+      : interval;
   // A server that posts no replies says nothing of them: nothing is shown or sent.
-  const after = afterFrom(shape.reply, reply, subscription);
+  const after = afterFrom(shape.reply, !groupWindow && reply, subscription);
   const ready =
     connection !== '' &&
     events.length > 0 &&
@@ -781,7 +794,7 @@ export default function EventDialog({
                       value={wait}
                       className="w-28"
                       onChange={(event) => setWait(event.target.value)}
-                      aria-invalid={span === undefined}
+                      aria-invalid={interval === undefined}
                       aria-describedby={`${id}-window-unit ${id}-window-note`}
                     />
                     <span id={`${id}-window-unit`} className="text-text-secondary text-sm">
@@ -789,8 +802,31 @@ export default function EventDialog({
                     </span>
                   </div>
                   <p id={`${id}-window-note`} className="text-text-secondary text-xs">
-                    {localize('com_ui_events_window_note')}
+                    {localize(
+                      groupWindow ? 'com_ui_events_window_group_note' : 'com_ui_events_window_note',
+                    )}
                   </p>
+                  {canGather && (
+                    <div className="flex items-center gap-2">
+                      <Checkbox
+                        id={`${id}-group-window`}
+                        aria-labelledby={`${id}-group-window-label`}
+                        checked={groupWindow}
+                        disabled={interval == null || interval.ms === 0}
+                        onCheckedChange={(checked) => {
+                          setAcross(checked === true);
+                          if (checked === true) setReply(false);
+                        }}
+                      />
+                      <Label
+                        id={`${id}-group-window-label`}
+                        htmlFor={`${id}-group-window`}
+                        className="text-sm"
+                      >
+                        {localize('com_ui_events_window_group')}
+                      </Label>
+                    </div>
+                  )}
                 </div>
               )}
             </Section>
@@ -804,8 +840,8 @@ export default function EventDialog({
                   <div className="flex items-center gap-2">
                     <Checkbox
                       id={`${id}-reply`}
-                      checked={shape.reply && reply}
-                      disabled={!shape.reply}
+                      checked={shape.reply && !groupWindow && reply}
+                      disabled={!shape.reply || groupWindow}
                       aria-labelledby={`${id}-reply-label`}
                       onCheckedChange={(checked) => setReply(checked === true)}
                     />
@@ -814,9 +850,7 @@ export default function EventDialog({
                     </Label>
                   </div>
                   <p id={`${id}-reply-note`} className="text-text-secondary text-xs">
-                    {localize(
-                      shape.reply ? 'com_ui_events_reply_note' : 'com_ui_events_reply_unavailable',
-                    )}
+                    {localize(replyNote(shape.reply, groupWindow))}
                   </p>
                   {shape.reply && provider === 'linear' && (
                     <p className="text-text-secondary text-xs">

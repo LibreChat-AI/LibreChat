@@ -1405,10 +1405,16 @@ describe("a subscription's runs on record", () => {
     async function delivered(
       subscription: Subscription,
       target: { item: string; thread?: string } = TARGET,
+      groupWindow = false,
     ) {
       const req = delivery(subscription.id);
       Object.assign(req.body?.agentTrigger as object, {
-        detail: { item: { key: target.item }, thread: target.thread, title: 'Untrusted title' },
+        detail: {
+          item: { key: target.item },
+          thread: target.thread,
+          title: 'Untrusted title',
+          ...(groupWindow && { groupWindow: true }),
+        },
       });
       jobStore.set(String(req.body?.conversationId), { status: 'running', createdAt: Date.now() });
       const input = inputFor(req);
@@ -1516,6 +1522,27 @@ describe("a subscription's runs on record", () => {
       await settled(input);
       await new Promise((resolve) => setTimeout(resolve, 50));
       expect(post).not.toHaveBeenCalled();
+    });
+
+    it('does not give a queued group-window delivery a reply target after replies are enabled', async () => {
+      replying();
+      const subscription = await subscriptions.create(OWNER, {
+        ...draft,
+        connection: connectionId,
+        group: { by: 'single' },
+        window: { ms: 5000, scope: 'group' },
+      });
+      const edit = await subscriptions.update(subscription.id, OWNER, {
+        window: null,
+        after: [{ kind: 'reply' }],
+      });
+      expect(edit.ok).toBe(true);
+
+      const { req, input } = await delivered(subscription, TARGET, true);
+      const row = await reply(subscription, req);
+      expect(row).not.toBeNull();
+      expect(row?.reply).toBeUndefined();
+      expect(grantExecution(input.context)?.instructions).toBeUndefined();
     });
 
     it.each([

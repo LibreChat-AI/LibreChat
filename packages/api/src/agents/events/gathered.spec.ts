@@ -8,6 +8,7 @@ import {
   createMethods,
   createWatches,
   createTriggerRuns,
+  createEventLogs,
   createConnections,
   createSubscriptions,
   createSubscriptionGrantStorage,
@@ -38,6 +39,7 @@ import {
   REPOSITORY_ID,
   INSTALLATION_ID,
   reviewSubmitted,
+  pullRequestClosed,
   issueCommentCreated,
   reviewCommentCreated,
 } from './fixtures.helper';
@@ -51,6 +53,7 @@ import { createDeadLetters } from '~/agents/triggers/dead';
 import { createWatchContinueResolver } from './watch';
 import { getMCPRequestContext } from '~/mcp/request';
 import { placeRun } from '~/agents/authority/host';
+import { describeEvent, toDetail } from './turn';
 import { createRoute } from './route';
 import { normalize } from './catalog';
 import { itemKey } from './item';
@@ -202,11 +205,12 @@ const route = (running: AgentTriggerService) =>
   } satisfies RouteDeps);
 
 /** The router as ingress wires it for a subscription that groups: claims and the join-only enqueue. */
-const grouping = (running: AgentTriggerService, join = true) =>
+const grouping = (running: AgentTriggerService, join = true, log?: RouteDeps['log']) =>
   createRoute({
     match: subscriptions.match,
     enqueue: (envelope, options) => running.enqueue(envelope, options),
     ...(join && { join: (envelope, options) => running.join(envelope, options) }),
+    ...(log && { log }),
     access: async () => 'write',
     watches: {
       following: watches.following,
@@ -389,6 +393,7 @@ beforeEach(async () => {
       'AgentEventWatch',
       'AgentEventSubscription',
       'AgentEventConnection',
+      'AgentEventLog',
       'AgentTriggerDelivery',
       'AgentTriggerLaneSequence',
       'ScheduleRun',
@@ -530,6 +535,70 @@ describe('the first burst of a grouped conversation', () => {
     await idle();
     expect(sent).toHaveLength(1);
   });
+
+  it.each(['single', 'repository'] as const)(
+    'runs three dev merges once when gathering by %s',
+    async (by) => {
+      const running = await run();
+      const connection = await bind();
+      const subscription = await subscribe(connection, {
+        events: ['github.pull_request.closed'],
+        group: { by },
+        window: { ms: WINDOW.defaultMs, scope: 'group' },
+        prompt: 'Sync after PRs {{number}}.',
+        when: {
+          match: 'all',
+          rules: [
+            { field: 'base', op: 'is', value: 'dev' },
+            { field: 'outcome', op: 'is', value: 'merged' },
+          ],
+        },
+      });
+      const send = grouping(running, true, createEventLogs(mongoose));
+      const merge = (number: number) => {
+        const body = set(pullRequestClosed(), 'pull_request.number', number);
+        set(body, 'pull_request.base.ref', 'dev');
+        set(body, 'pull_request.closed_at', at(number - 40));
+        return send({
+          verified: { digest: number.toString(16).padStart(64, '0') },
+          occurrences: read('pull_request', body),
+          connection,
+          window: WINDOW,
+          watch: { ttlMs: MINUTE * 60 },
+        });
+      };
+      for (const number of [41, 42, 43]) {
+        expect((await merge(number)).enqueued).toBe(1);
+      }
+      close();
+      const all = await ended();
+      expect(await merge(42)).toMatchObject({ enqueued: 0, duplicates: 1 });
+      expect(all).toHaveLength(3);
+      expect(all.filter((row) => row.batchRootId == null)).toHaveLength(1);
+      expect(sent).toHaveLength(1);
+      expect(await recorded()).toHaveLength(1);
+      expect(await hourly(subscription.id)).toBe(1);
+      expect(sent[0].body.text).toBe('Sync after PRs 41, 42, 43.');
+      const detail = toDetail(sent[0].body.agentTrigger?.detail);
+      const block = describeEvent({
+        event: { type: 'github.pull_request.closed', occurredAt: at(0) },
+        detail,
+      });
+      expect(block).toContain('sent about several items');
+      const data = JSON.parse(block!.split('Event data (JSON):\n')[1]);
+      expect(
+        data.events.map((event: { pull_request: number }) => event.pull_request).sort(),
+      ).toEqual([41, 42, 43]);
+      expect(data.events).toEqual(
+        Array(3).fill(
+          expect.objectContaining({
+            repository: 'example-org/widgets',
+            state: 'merged',
+          }),
+        ),
+      );
+    },
+  );
 
   it('continues the conversation in a turn of its own where the join-only enqueue is absent', async () => {
     const running = await run();
