@@ -111,6 +111,8 @@ const mockGetThreadData = jest.fn();
 jest.mock('~/utils', () => ({
   createCodeApiRateLimitBudget: (...args: unknown[]) =>
     jest.requireActual('~/utils').createCodeApiRateLimitBudget(...args),
+  getSafeErrorMetadata: (...args: unknown[]) =>
+    jest.requireActual('~/utils').getSafeErrorMetadata(...args),
   extractLibreChatParams: (...args: unknown[]) => mockExtractLibreChatParams(...args),
   getModelMaxTokens: (...args: unknown[]) => mockGetModelMaxTokens(...args),
   optionalChainWithEmptyCheck: (...args: unknown[]) => mockOptionalChainWithEmptyCheck(...args),
@@ -8370,5 +8372,305 @@ describe('initializeAgent: image input declarations', () => {
     const result = await initializeOn({ name: 'LiteLLM', models: { default: ['qwen3'] } });
 
     expect(result).not.toHaveProperty('vision');
+  });
+});
+
+describe('initializeAgent: conversation image fallback for image-edit tools', () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+    mockExtractLibreChatParams.mockReset();
+    mockGetThreadData.mockReset();
+  });
+
+  const setup = () => {
+    const mocks = createMocks();
+    mockExtractLibreChatParams.mockReturnValue({
+      resendFiles: false,
+      maxContextTokens: undefined,
+      modelOptions: { model: 'test-model' },
+    });
+    const { filterFilesByEndpointRuntimeConfig } = jest.requireMock('~/files') as {
+      filterFilesByEndpointRuntimeConfig: jest.Mock;
+    };
+    filterFilesByEndpointRuntimeConfig.mockImplementation(
+      (_appConfig: unknown, { files }: { files: IMongoFile[] }) => files ?? [],
+    );
+    return mocks;
+  };
+
+  const makeImage = (file_id: string, filename = `${file_id}.png`): IMongoFile =>
+    ({
+      file_id,
+      filename,
+      filepath: `/uploads/${filename}`,
+      type: 'image/png',
+      bytes: 1024,
+      width: 640,
+      height: 480,
+      user: 'user-1',
+    }) as unknown as IMongoFile;
+
+  const lastPrimedArg = (primeResources: jest.Mock) =>
+    primeResources.mock.calls[primeResources.mock.calls.length - 1]?.[0];
+
+  it('primes active-branch uploaded and generated images for image_edit_oai in a single hydration query', async () => {
+    const realUtils = jest.requireActual('~/utils') as typeof import('~/utils');
+    mockGetThreadData.mockImplementationOnce(realUtils.getThreadData);
+
+    const { primeResources } = jest.requireMock('../resources') as { primeResources: jest.Mock };
+    const { agent, req, res, loadTools, db } = setup();
+    agent.tools = ['image_edit_oai'];
+
+    const uploaded = makeImage('img-upload');
+    const generated = makeImage('img-generated');
+    const sibling = makeImage('img-sibling');
+    const excluded = makeImage('img-excluded');
+    const doc = {
+      file_id: 'doc-1',
+      filename: 'notes.pdf',
+      type: 'application/pdf',
+      bytes: 512,
+      user: 'user-1',
+    } as unknown as IMongoFile;
+
+    const allFiles = new Map<string, IMongoFile>(
+      [uploaded, generated, sibling, excluded, doc].map((file) => [file.file_id, file]),
+    );
+    const getFiles = jest
+      .fn()
+      .mockImplementation(async (filter: { file_id: { $in: string[] } }) =>
+        filter.file_id.$in.map((id) => allFiles.get(id)).filter((file) => file != null),
+      );
+    const getMessages = jest.fn().mockResolvedValue([
+      {
+        messageId: 'm1',
+        parentMessageId: Constants.NO_PARENT,
+        files: [
+          { file_id: uploaded.file_id },
+          { file_id: excluded.file_id },
+          { file_id: doc.file_id },
+        ],
+      },
+      {
+        messageId: 'm2',
+        parentMessageId: 'm1',
+        attachments: [{ file_id: generated.file_id }],
+      },
+      {
+        messageId: 'm-sibling',
+        parentMessageId: 'm1',
+        files: [{ file_id: sibling.file_id }],
+      },
+    ]);
+    const getConvoExcludedFiles = jest.fn().mockResolvedValue([excluded.file_id]);
+
+    await initializeAgent(
+      {
+        req,
+        res,
+        agent,
+        loadTools,
+        conversationId: 'conv-1',
+        parentMessageId: 'm2',
+        endpointOption: { endpoint: EModelEndpoint.agents },
+        allowedProviders: new Set([Providers.OPENAI]),
+        isInitialAgent: true,
+      },
+      { ...db, getFiles, getMessages, getConvoExcludedFiles },
+    );
+
+    expect(getMessages).toHaveBeenCalledWith(
+      { conversationId: 'conv-1' },
+      'messageId parentMessageId files attachments',
+    );
+    expect(getFiles).toHaveBeenCalledTimes(1);
+    const primedArg = lastPrimedArg(primeResources);
+    expect(primedArg.conversationImageFiles.map((f: IMongoFile) => f.file_id)).toEqual([
+      generated.file_id,
+      uploaded.file_id,
+    ]);
+  });
+
+  it('does not prime conversation images on a root turn, for an isolated run, or without an image-edit tool', async () => {
+    const { primeResources } = jest.requireMock('../resources') as { primeResources: jest.Mock };
+    const uploaded = makeImage('img-upload');
+
+    // Root turn
+    {
+      const { agent, req, res, loadTools, db } = setup();
+      agent.tools = ['image_edit_oai'];
+      (db.getConvoFiles as jest.Mock).mockResolvedValueOnce([uploaded.file_id]);
+      const getMessages = jest.fn().mockResolvedValue([]);
+
+      await initializeAgent(
+        {
+          req,
+          res,
+          agent,
+          loadTools,
+          conversationId: 'conv-1',
+          parentMessageId: String(Constants.NO_PARENT),
+          endpointOption: { endpoint: EModelEndpoint.agents },
+          allowedProviders: new Set([Providers.OPENAI]),
+          isInitialAgent: true,
+        },
+        { ...db, getMessages },
+      );
+
+      expect(getMessages).not.toHaveBeenCalled();
+      expect(lastPrimedArg(primeResources).conversationImageFiles).toBeUndefined();
+    }
+
+    // Isolated run with authorizedRunFiles
+    {
+      const { agent, req, res, loadTools, db } = setup();
+      agent.tools = ['image_edit_oai'];
+      const getMessages = jest.fn().mockResolvedValue([]);
+
+      await initializeAgent(
+        {
+          req,
+          res,
+          agent,
+          loadTools,
+          conversationId: 'conv-1',
+          parentMessageId: 'm2',
+          authorizedRunFiles: [],
+          endpointOption: { endpoint: EModelEndpoint.agents },
+          allowedProviders: new Set([Providers.OPENAI]),
+          isInitialAgent: true,
+        },
+        { ...db, getMessages },
+      );
+
+      expect(getMessages).not.toHaveBeenCalled();
+      expect(lastPrimedArg(primeResources).conversationImageFiles).toBeUndefined();
+    }
+
+    // Agent without any image-edit tool
+    {
+      const { agent, req, res, loadTools, db } = setup();
+      agent.tools = ['calculator'];
+      const getMessages = jest.fn().mockResolvedValue([]);
+
+      await initializeAgent(
+        {
+          req,
+          res,
+          agent,
+          loadTools,
+          conversationId: 'conv-1',
+          parentMessageId: 'm2',
+          endpointOption: { endpoint: EModelEndpoint.agents },
+          allowedProviders: new Set([Providers.OPENAI]),
+          isInitialAgent: true,
+        },
+        { ...db, getMessages },
+      );
+
+      expect(getMessages).not.toHaveBeenCalled();
+      expect(lastPrimedArg(primeResources).conversationImageFiles).toBeUndefined();
+    }
+  });
+
+  it('skips conversation image fallback when the current request already attaches an image', async () => {
+    const realUtils = jest.requireActual('~/utils') as typeof import('~/utils');
+    mockGetThreadData.mockImplementationOnce(realUtils.getThreadData);
+
+    const { primeResources } = jest.requireMock('../resources') as { primeResources: jest.Mock };
+    const { agent, req, res, loadTools, db } = setup();
+    agent.tools = ['image_edit_oai'];
+
+    const prior = makeImage('img-prior');
+    const current = makeImage('img-current');
+    const allFiles = new Map([
+      [prior.file_id, prior],
+      [current.file_id, current],
+    ]);
+    const getFiles = jest
+      .fn()
+      .mockImplementation(async (filter: { file_id: { $in: string[] } }) =>
+        filter.file_id.$in.map((id) => allFiles.get(id)).filter((file) => file != null),
+      );
+    const getMessages = jest.fn().mockResolvedValue([
+      {
+        messageId: 'm1',
+        parentMessageId: Constants.NO_PARENT,
+        files: [{ file_id: prior.file_id }],
+      },
+    ]);
+
+    await initializeAgent(
+      {
+        req,
+        res,
+        agent,
+        loadTools,
+        conversationId: 'conv-1',
+        parentMessageId: 'm1',
+        requestFiles: [current],
+        endpointOption: { endpoint: EModelEndpoint.agents },
+        allowedProviders: new Set([Providers.OPENAI]),
+        isInitialAgent: true,
+      },
+      { ...db, getFiles, getMessages },
+    );
+
+    expect(lastPrimedArg(primeResources).conversationImageFiles).toBeUndefined();
+  });
+
+  it('drops conversation images rejected by endpoint file config or content policy without failing the turn', async () => {
+    const { primeResources } = jest.requireMock('../resources') as { primeResources: jest.Mock };
+    const { agent, req, res, loadTools, db } = setup();
+    agent.tools = ['gemini_image_gen'];
+    req.config = {
+      ...req.config,
+      filters: {
+        files: {
+          pii: {
+            starterPatterns: [],
+            customPatterns: [
+              {
+                id: 'secret',
+                label: 'secret value',
+                regex: 'SECRET-[A-Z]+',
+              },
+            ],
+          },
+        },
+      },
+    } as typeof req.config;
+
+    const blocked = makeImage('img-secret', 'SECRET-DIAGRAM.png');
+    const allowed = makeImage('img-ok', 'ok.png');
+    (db.getConvoFiles as jest.Mock).mockResolvedValueOnce([blocked.file_id, allowed.file_id]);
+    const byId = new Map([
+      [blocked.file_id, blocked],
+      [allowed.file_id, allowed],
+    ]);
+    const getFiles = jest
+      .fn()
+      .mockImplementation(async (filter: { file_id: { $in: string[] } }) =>
+        filter.file_id.$in.map((id) => byId.get(id)).filter((file) => file != null),
+      );
+
+    await initializeAgent(
+      {
+        req,
+        res,
+        agent,
+        loadTools,
+        conversationId: 'conv-1',
+        endpointOption: { endpoint: EModelEndpoint.agents },
+        allowedProviders: new Set([Providers.OPENAI]),
+        isInitialAgent: true,
+      },
+      { ...db, getFiles },
+    );
+
+    const primedArg = lastPrimedArg(primeResources);
+    expect(primedArg.conversationImageFiles.map((f: IMongoFile) => f.file_id)).toEqual([
+      allowed.file_id,
+    ]);
   });
 });

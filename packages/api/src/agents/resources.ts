@@ -26,6 +26,7 @@ import {
   planCodeSnapshotMounts,
 } from '~/files/code/destinations';
 import { getCodeEnvScope, isCodeRefInScope } from '~/files/code/scope';
+import { isEditableImageFile } from '~/tools/toolkits/imageContext';
 import { getSnapshotReceipt } from '~/files/code/receipt';
 import { allowsFileResource } from '~/files/consumers';
 import { getSafeErrorMetadata } from '~/utils/errors';
@@ -811,6 +812,7 @@ export const primeResources = async ({
   codeBaseUrl,
   codeExecutionProfile,
   codeBridgeWorkerId,
+  conversationImageFiles,
 }: {
   req?: ServerRequest;
   principal?: Pick<IUser, 'id' | 'role'>;
@@ -854,6 +856,10 @@ export const primeResources = async ({
    *  its uploads and executions do, so a worker-bound route gets a worker-bound bearer. */
   codeExecutionProfile?: CodeExecutionContext['executionProfile'];
   codeBridgeWorkerId?: string;
+  /** Earlier-turn images from the active conversation thread, already hydrated and screened
+   *  by the caller. Used only as an `image_edit` fallback when no image is already primed,
+   *  and never added to `attachments` or `requestAttachments`. */
+  conversationImageFiles?: Array<TFile | null>;
 }): Promise<{
   attachments: Array<TFile | undefined> | undefined;
   requestAttachments: Array<TFile | undefined> | undefined;
@@ -1122,9 +1128,47 @@ export const primeResources = async ({
       }
     }
 
+    /**
+     * An image-edit tool acts on a `file_id`, and edits commonly target an image from an
+     * earlier turn in the active thread. When no image is primed yet from this request or
+     * from persisted agent resources, prime the caller's pre-hydrated thread images under
+     * `image_edit` (after agent access filtering) without re-attaching them to the turn.
+     */
+    const applyConversationImageEditFallback = async (): Promise<void> => {
+      if (!conversationImageFiles || conversationImageFiles.length === 0) {
+        return;
+      }
+      if ((tool_resources[EToolResources.image_edit]?.files ?? []).length > 0) {
+        return;
+      }
+      let images = conversationImageFiles.filter((file): file is TFile =>
+        isEditableImageFile(file),
+      );
+      if (images.length === 0) {
+        return;
+      }
+      if (filterFiles && resourcePrincipal?.id && agentId) {
+        images = await filterFiles({
+          files: images,
+          userId: resourcePrincipal.id,
+          role: resourcePrincipal.role,
+          agentId,
+        });
+      }
+      for (const file of images) {
+        addFileToResource({
+          file,
+          resourceType: EToolResources.image_edit,
+          tool_resources,
+          processedResourceFiles,
+        });
+      }
+    };
+
     if (!_attachments) {
       /** Persistent agent context files are already collected above; queue them for
        *  provisioning here too, so a turn with no new attachment still primes them. */
+      await applyConversationImageEditFallback();
       const contextProvisionState = await computeProvisionState({
         req,
         attachments: withDeferredCandidates(attachments, [
@@ -1195,6 +1239,8 @@ export const primeResources = async ({
         requestAttachmentFileIds.add(file.file_id);
       }
     }
+
+    await applyConversationImageEditFallback();
 
     const provisionState = await computeProvisionState({
       req,

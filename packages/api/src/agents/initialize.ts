@@ -139,6 +139,8 @@ import { isValidInstructionsPromptLink } from './instructions/linked';
 import { PARTIAL_RESOLVED_CONVERSATION } from './conversationSymbols';
 import { registerMemoryTools, memoryToolUsageGuard } from './memory';
 import { isImplicitStatefulCodeRouteAvailable } from '~/code/config';
+import { isEditableImageFile } from '~/tools/toolkits/imageContext';
+import { hasImageEditResourceTool } from '~/tools/toolkits/mapping';
 import { AGENT_TEMPORAL_INSTRUCTIONS_KEY } from './contextUpdates';
 import { applyIntentLabels, sanitizeIntentLabels } from './intent';
 import { prepareQueuedCodeFileContext } from '~/files/code/queued';
@@ -1815,11 +1817,14 @@ export async function initializeAgent(
     fileSearch: wantsSearchFiles,
   };
   const wantsProvisioning = wantsCodeFiles || wantsSearchFiles;
+  const wantsImageEdit = hasImageEditResourceTool(resourceToolNames);
+  let conversationImageFileIds: string[] = [];
+  let conversationImageFiles: IMongoFile[] = [];
 
   if (
     authorizedRunFiles === undefined &&
     conversationId != null &&
-    (resendFiles || wantsProvisioning)
+    (resendFiles || wantsProvisioning || wantsImageEdit)
   ) {
     const getThreadMessages = db.getMessages;
     /** Falsy anchors cannot match a parent chain, so they get no walk. */
@@ -1829,9 +1834,10 @@ export async function initializeAgent(
      * belong to sibling roots (an edited first message, or one retried without its files),
      * so a root turn takes none of them, unlike a continuation that names no anchor. */
     const isRootTurn = parentMessageId === Constants.NO_PARENT;
-    /* Either provisioning resource needs the anchor: deferred attachments for
-     * file_search are found by thread file ids just as code files are. */
-    const needsThreadWalk = wantsProvisioning && threadAnchor != null && getThreadMessages != null;
+    /* Provisioning and image-edit fallback both follow the active branch when anchored so
+     * sibling branches do not leak files into the turn. */
+    const needsThreadWalk =
+      (wantsProvisioning || wantsImageEdit) && threadAnchor != null && getThreadMessages != null;
 
     /**
      * The conversation's file refs and the thread walk share no inputs, so they resolve
@@ -1880,7 +1886,13 @@ export async function initializeAgent(
     /* Conversation.files can omit a previous turn's embedded upload. Follow the same
      * parent chain for provisioned tool files so search restores it without loading a
      * sibling branch; unanchored continuations retain the conversation-level list. */
-    const replayToolFileIds = needsThreadWalk ? (threadFileIds ?? []) : fileIds;
+    const replayToolFileIds =
+      wantsProvisioning && threadAnchor != null && getThreadMessages != null
+        ? (threadFileIds ?? [])
+        : fileIds;
+    if (wantsImageEdit && requestFileOwnerScope) {
+      conversationImageFileIds = provisionFileIds;
+    }
 
     /**
      * Retrieve execute_code files filtered to the current thread.
@@ -1967,7 +1979,14 @@ export async function initializeAgent(
    * keep this exact snapshot authoritative for inspection, priming, and the
    * later usage update to avoid a post-inspection re-read.
    */
-  const snapshotFileIds = [...requestFileIds, ...toolFileIds, ...deferredProvisionFileIds];
+  const snapshotFileIds = [
+    ...new Set([
+      ...requestFileIds,
+      ...toolFileIds,
+      ...deferredProvisionFileIds,
+      ...conversationImageFileIds,
+    ]),
+  ];
   let requestUsageFiles: IMongoFile[] = [];
   let toolUsageFiles: IMongoFile[] = [];
   if (authorizedRunFiles === undefined && requestFileOwnerScope && snapshotFileIds.length > 0) {
@@ -1997,6 +2016,9 @@ export async function initializeAgent(
     deferredProvisionFiles = deferredProvisionFileIds
       .map((fileId) => hydratedFilesById.get(fileId))
       .filter((file): file is IMongoFile => file != null);
+    conversationImageFiles = conversationImageFileIds
+      .map((fileId) => hydratedFilesById.get(fileId))
+      .filter((file): file is IMongoFile => isEditableImageFile(file));
   }
   if (authorizedRunFiles !== undefined) {
     for (const file of authorizedRunFiles) {
@@ -2126,6 +2148,40 @@ export async function initializeAgent(
     });
   }
 
+  const requestFileSet = new Set(
+    (authorizedRunFiles ?? sentRequestFiles).map((file) => file.file_id),
+  );
+  const hasCurrentRequestImage = (currentFiles ?? []).some(
+    (file) => requestFileSet.has(file.file_id) && isEditableImageFile(file),
+  );
+  if (hasCurrentRequestImage) {
+    conversationImageFiles = [];
+  }
+  if (conversationImageFiles.length > 0) {
+    const committedBase = [...(currentFiles ?? []), ...deferredProvisionFiles];
+    const { committed, pending } = partitionCommittedFiles(conversationImageFiles, committedBase);
+    conversationImageFiles = committed.concat(
+      filterFilesByEndpointRuntimeConfig(appConfig, {
+        files: pending,
+        endpoint: agent.endpoint ?? '',
+        endpointType: endpointFileType,
+        consumedBytes: sumUniqueBytes(committedBase),
+      }) as IMongoFile[],
+    );
+    conversationImageFiles = conversationImageFiles.filter((file) => {
+      try {
+        assertModelBoundContent({ filters: appConfig?.filters, files: [file] });
+        return true;
+      } catch (error) {
+        logger.warn(
+          `[initializeAgent] Skipping conversation image "${file.filename}" (${file.file_id}): content policy`,
+          getSafeErrorMetadata(error),
+        );
+        return false;
+      }
+    });
+  }
+
   const canUseProjectFileSearch =
     shouldUseChatProjectContext &&
     runtime.chatProjectContext != null &&
@@ -2211,13 +2267,17 @@ export async function initializeAgent(
       ? (Promise.resolve(currentFiles) as unknown as Promise<TFile[]>)
       : undefined,
     tool_resources: runtimeToolResources,
-    requestFileSet: new Set((authorizedRunFiles ?? sentRequestFiles).map((file) => file.file_id)),
+    requestFileSet,
     enabledToolResources: toolResourceSet,
     checkSessionsAlive: db.checkSessionsAlive,
     loadCodeApiKey: db.loadCodeApiKey,
     adoptLegacySearchEmbeddings: db.adoptLegacySearchEmbeddings,
     hasEntityEmbeddings: db.hasEntityEmbeddings,
     provisionCandidates: deferredProvisionFiles as unknown as TFile[],
+    conversationImageFiles:
+      conversationImageFiles.length > 0
+        ? (conversationImageFiles as unknown as TFile[])
+        : undefined,
     excludedCodeFileIds,
     codeSnapshotMounts,
     codeRouteKey: codeExecutionContext.executionRouteKey ?? codeExecutionContext.executionProfile,
