@@ -373,6 +373,20 @@ export type ConversationTitleState = Pick<
   'title' | 'titleSetByUser' | 'titleRevision'
 >;
 
+type SaveConversationContext = {
+  userId: string;
+  isTemporary?: boolean;
+  expiredAt?: Date;
+  interfaceConfig?: AppConfig['interfaceConfig'];
+  /** A subscription fire must still be current at the first write, with this destination. */
+  initialProject?: {
+    id: string | null;
+    conversationId: string;
+    tenantId: string | null;
+    verify: () => Promise<boolean>;
+  };
+};
+
 export interface ConversationMethods {
   getConvoFiles(conversationId: string): Promise<string[]>;
   searchConversation(
@@ -380,12 +394,7 @@ export interface ConversationMethods {
     fieldsToSelect?: string | null,
   ): Promise<IConversation | null>;
   saveConvo(
-    ctx: {
-      userId: string;
-      isTemporary?: boolean;
-      expiredAt?: Date;
-      interfaceConfig?: AppConfig['interfaceConfig'];
-    },
+    ctx: SaveConversationContext,
     data: { conversationId: string; newConversationId?: string; [key: string]: unknown },
     metadata?: {
       context?: string;
@@ -2488,25 +2497,7 @@ export function createConversationMethods(
    * Saves a conversation to the database.
    */
   async function saveConvo(
-    {
-      userId,
-      isTemporary,
-      expiredAt,
-      interfaceConfig,
-      initialProject,
-    }: {
-      userId: string;
-      isTemporary?: boolean;
-      expiredAt?: Date;
-      interfaceConfig?: AppConfig['interfaceConfig'];
-      /** A subscription fire must still be current at the first write, with this destination. */
-      initialProject?: {
-        id: string | null;
-        conversationId: string;
-        tenantId: string | null;
-        verify: () => Promise<boolean>;
-      };
-    },
+    { userId, isTemporary, expiredAt, interfaceConfig, initialProject }: SaveConversationContext,
     {
       conversationId,
       newConversationId,

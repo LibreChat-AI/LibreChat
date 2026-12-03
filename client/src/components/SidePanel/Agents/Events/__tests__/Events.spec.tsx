@@ -552,7 +552,7 @@ describe('Events', () => {
 
     it('offers the owner’s projects and saves the choice on create', async () => {
       service.getAgentEventConnections.mockResolvedValue({ connections: [supported] });
-      service.listProjects.mockResolvedValue({ projects: [project] });
+      service.listProjects.mockResolvedValue({ projects: [project], nextCursor: null });
       service.createAgentEventSubscription.mockResolvedValue(subscription);
       renderEvents();
       await addEvent();
@@ -574,7 +574,7 @@ describe('Events', () => {
       service.getAgentEventSubscriptions.mockResolvedValue({
         subscriptions: [{ ...subscription, chatProjectId: project._id }],
       });
-      service.listProjects.mockResolvedValue({ projects: [] });
+      service.listProjects.mockResolvedValue({ projects: [], nextCursor: null });
       service.getProjectById.mockRejectedValue(new Error('unavailable'));
       service.updateAgentEventSubscription.mockResolvedValue(subscription);
       renderEvents();

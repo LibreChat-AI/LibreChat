@@ -2,7 +2,7 @@ import { Permissions } from 'librechat-data-provider';
 import type { Subscription, SubscriptionIdentity } from 'librechat-data-provider';
 import type { AppConfig, IUser } from '@librechat/data-schemas';
 import type { AgentProjectContextRequest, ResolveChatProjectContextDeps } from '~/projects/context';
-import type { ConversationWriteContext } from '~/conversations/save';
+import type { TurnConversationRequest } from '~/conversations/save';
 import type { ProjectsAccessDeps } from '~/projects/access';
 import {
   resolveChatProjectContext,
@@ -29,10 +29,10 @@ export interface EventProjectRequest
     'resolvedConversation' | 'chatProjectContext' | 'chatProjectContextEnabled'
   > {
   _isAgentTrigger?: boolean;
-  body?: Record<string, unknown>;
-  config?: Pick<AppConfig, 'projects' | 'filters'>;
+  body?: TurnConversationRequest['body'] & Record<string, unknown>;
+  config?: Pick<AppConfig, 'projects' | 'filters' | 'interfaceConfig'>;
   /** Server-authorized membership required if this turn inserts its conversation. */
-  _eventChatProject?: ConversationWriteContext['initialProject'];
+  _eventChatProject?: TurnConversationRequest['_eventChatProject'];
   _codeEnvironmentDecision?: object;
 }
 

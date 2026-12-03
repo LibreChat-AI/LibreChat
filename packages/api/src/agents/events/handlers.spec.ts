@@ -2,7 +2,12 @@ import express from 'express';
 import mongoose from 'mongoose';
 import request from 'supertest';
 import { MongoMemoryServer } from 'mongodb-memory-server';
-import { Permissions, PermissionTypes, SUBSCRIPTION_SHAPES } from 'librechat-data-provider';
+import {
+  FileSources,
+  Permissions,
+  PermissionTypes,
+  SUBSCRIPTION_SHAPES,
+} from 'librechat-data-provider';
 import {
   tenantStorage,
   createConnections,
@@ -164,7 +169,12 @@ describe('choosing a chat project', () => {
     getRoleByName.mockClear();
     app = build(undefined, undefined, {
       projects: { getChatProject, getRoleByName },
-      getAppConfig: async () => ({ endpoints: { agents: { events: { projectSelection: true } } } }),
+      getAppConfig: async () => ({
+        config: {},
+        fileStrategy: FileSources.local,
+        imageOutputType: 'png',
+        endpoints: { agents: { events: { enabled: true, projectSelection: true } } },
+      }),
     });
   });
 
