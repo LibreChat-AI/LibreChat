@@ -1,10 +1,13 @@
 import path from 'node:path';
 import { Worker } from 'node:worker_threads';
-import type { MetafileConvertOptions, MetafileConverter } from './metafiles';
+import { DEFAULT_PPTX_METAFILE_LIMITS } from 'librechat-data-provider';
+import type {
+  MetafileConvertOptions,
+  MetafileConverter,
+  MetafileConverterSession,
+  MetafileSessionOptions,
+} from './metafiles';
 import type { EmfWorkerJob, EmfWorkerMessage } from './emf-worker';
-
-const IDLE_WORKER_TIMEOUT_MS = 30_000;
-const MAX_IDLE_WORKERS = 1;
 
 interface EmfWorkerSlot {
   worker: Worker;
@@ -13,41 +16,34 @@ interface EmfWorkerSlot {
   isReady: boolean;
   active: boolean;
   dead: boolean;
+  startupWaiters: number;
   idleTimer?: ReturnType<typeof setTimeout>;
 }
 
-export interface WorkerMetafileConverter extends MetafileConverter {
-  prepare(): Promise<boolean>;
-  close(): Promise<void>;
+export interface WorkerMetafileConverterOptions {
+  maxStartupMs?: number;
+  maxIdleWorkers?: number;
+  idleWorkerMs?: number;
 }
 
-function waitForReady(slot: EmfWorkerSlot, signal?: AbortSignal): Promise<boolean> {
-  if (slot.isReady) {
-    return Promise.resolve(true);
-  }
-  if (slot.dead || signal?.aborted) {
-    return Promise.resolve(false);
-  }
-  if (!signal) {
-    return slot.ready;
-  }
-  return new Promise<boolean>((resolve) => {
-    const onAbort = (): void => resolve(false);
-    signal.addEventListener('abort', onAbort, { once: true });
-    void slot.ready.then((ok) => {
-      signal.removeEventListener('abort', onAbort);
-      resolve(ok && !signal.aborted);
-    });
-  });
+export interface WorkerMetafileConverter extends MetafileConverter {
+  openSession(options?: MetafileSessionOptions): Promise<MetafileConverterSession | null>;
+  close(): Promise<void>;
 }
 
 /**
  * Runs EMF/WMF-to-SVG conversion in a reusable, terminable worker thread so
  * synchronous CPU work inside `emf-converter` cannot overrun `options.timeoutMs`
- * or block the API event loop. Worker startup and module loading complete before
- * the conversion timer starts, and healthy idle workers stay warm for reuse.
+ * or block the API event loop. Worker startup is bounded separately from
+ * `options.timeoutMs`, and idle worker retention follows the configured limits.
  */
-export function createWorkerMetafileConverter(workerPath: string): WorkerMetafileConverter {
+export function createWorkerMetafileConverter(
+  workerPath: string,
+  defaults: WorkerMetafileConverterOptions = {},
+): WorkerMetafileConverter {
+  const defaultStartupMs = defaults.maxStartupMs ?? DEFAULT_PPTX_METAFILE_LIMITS.maxStartupMs;
+  const defaultMaxIdle = defaults.maxIdleWorkers ?? DEFAULT_PPTX_METAFILE_LIMITS.maxIdleWorkers;
+  const defaultIdleMs = defaults.idleWorkerMs ?? DEFAULT_PPTX_METAFILE_LIMITS.idleWorkerMs;
   const slots = new Set<EmfWorkerSlot>();
   let closed = false;
 
@@ -70,21 +66,26 @@ export function createWorkerMetafileConverter(workerPath: string): WorkerMetafil
       .catch(() => undefined);
   };
 
-  const park = (slot: EmfWorkerSlot): void => {
-    if (closed || slot.dead) {
-      void terminateSlot(slot);
-      return;
-    }
-    let idleReadyCount = 0;
-    for (const other of slots) {
-      if (other !== slot && !other.active && !other.dead && other.isReady) {
-        idleReadyCount++;
+  const trimIdle = (maxIdle: number, keep?: EmfWorkerSlot): void => {
+    let retained = 0;
+    for (const slot of [...slots]) {
+      if (slot === keep || slot.active || slot.dead || !slot.isReady) {
+        continue;
       }
-    }
-    if (idleReadyCount >= MAX_IDLE_WORKERS) {
+      if (retained < maxIdle) {
+        retained++;
+        continue;
+      }
       void terminateSlot(slot);
-      return;
     }
+  };
+
+  const park = (slot: EmfWorkerSlot, maxIdle: number, idleMs: number): Promise<void> => {
+    if (closed || slot.dead || maxIdle <= 0 || idleMs <= 0) {
+      trimIdle(Math.max(0, maxIdle), slot);
+      return terminateSlot(slot);
+    }
+    trimIdle(maxIdle - 1, slot);
     slot.active = false;
     slot.worker.unref();
     slot.idleTimer = setTimeout(() => {
@@ -92,8 +93,9 @@ export function createWorkerMetafileConverter(workerPath: string): WorkerMetafil
         return;
       }
       void terminateSlot(slot);
-    }, IDLE_WORKER_TIMEOUT_MS);
+    }, idleMs);
     slot.idleTimer.unref?.();
+    return Promise.resolve();
   };
 
   const spawn = (active: boolean): EmfWorkerSlot | null => {
@@ -132,6 +134,7 @@ export function createWorkerMetafileConverter(workerPath: string): WorkerMetafil
       isReady: false,
       active,
       dead: false,
+      startupWaiters: 0,
     };
     worker.on('message', onReadyMessage);
     worker.on('error', () => remove(slot));
@@ -171,117 +174,216 @@ export function createWorkerMetafileConverter(workerPath: string): WorkerMetafil
     return spawn(true);
   };
 
+  const waitForReady = async (
+    slot: EmfWorkerSlot,
+    timeoutMs: number,
+    signal?: AbortSignal,
+  ): Promise<boolean> => {
+    if (slot.isReady) {
+      return !closed && !signal?.aborted;
+    }
+    if (slot.dead || closed || signal?.aborted || timeoutMs <= 0) {
+      return false;
+    }
+    slot.startupWaiters++;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let onAbort: (() => void) | undefined;
+    try {
+      return await new Promise<boolean>((resolve) => {
+        let done = false;
+        const finish = (ok: boolean): void => {
+          if (done) {
+            return;
+          }
+          done = true;
+          resolve(ok);
+        };
+        timer = setTimeout(() => finish(false), Math.max(1, Math.floor(timeoutMs)));
+        timer.unref?.();
+        if (signal) {
+          onAbort = () => finish(false);
+          signal.addEventListener('abort', onAbort, { once: true });
+        }
+        void slot.ready.then((ok) => finish(ok && !closed && !signal?.aborted));
+      });
+    } finally {
+      if (timer !== undefined) {
+        clearTimeout(timer);
+      }
+      if (signal && onAbort) {
+        signal.removeEventListener('abort', onAbort);
+      }
+      slot.startupWaiters--;
+    }
+  };
+
+  const acquireReadySlot = async (
+    startupMs: number,
+    maxIdle: number,
+    idleMs: number,
+    signal?: AbortSignal,
+  ): Promise<EmfWorkerSlot | null> => {
+    if (closed || signal?.aborted || startupMs <= 0) {
+      return null;
+    }
+    const slot = acquire();
+    if (!slot) {
+      return null;
+    }
+    if (!slot.isReady) {
+      const ready = await waitForReady(slot, startupMs, signal);
+      if (!ready || closed || slot.dead || signal?.aborted) {
+        if (!slot.dead) {
+          if (closed || (!slot.isReady && slot.startupWaiters === 0)) {
+            await terminateSlot(slot);
+          } else if (slot.isReady) {
+            await park(slot, maxIdle, idleMs);
+          } else {
+            slot.active = false;
+            slot.worker.unref();
+          }
+        }
+        return null;
+      }
+    }
+    return slot;
+  };
+
+  const runOnSlot = (
+    slot: EmfWorkerSlot,
+    bytes: ArrayBuffer,
+    options: MetafileConvertOptions,
+    keepSlot: boolean,
+    maxIdle: number,
+    idleMs: number,
+  ): Promise<string | null> => {
+    const timeoutMs = Math.max(1, Math.floor(options.timeoutMs));
+    return new Promise<string | null>((resolve) => {
+      let settled = false;
+      const cleanupListeners = (): void => {
+        slot.worker.off('message', onMessage);
+        slot.worker.off('error', onError);
+        slot.worker.off('exit', onExit);
+        options.signal?.removeEventListener('abort', onAbort);
+      };
+      const finish = (svg: string | null, terminate: boolean): void => {
+        if (settled) {
+          return;
+        }
+        settled = true;
+        clearTimeout(timer);
+        cleanupListeners();
+        if (terminate || closed || slot.dead) {
+          void terminateSlot(slot).finally(() => resolve(svg));
+          return;
+        }
+        if (keepSlot) {
+          resolve(svg);
+          return;
+        }
+        void park(slot, maxIdle, idleMs).finally(() => resolve(svg));
+      };
+
+      const onMessage = (msg: EmfWorkerMessage): void => {
+        if ('ready' in msg) {
+          return;
+        }
+        finish(msg.ok ? msg.svg : null, false);
+      };
+      const onError = (): void => finish(null, true);
+      const onExit = (): void => finish(null, true);
+      const onAbort = (): void => finish(null, true);
+
+      const timer = setTimeout(() => finish(null, true), timeoutMs);
+      timer.unref?.();
+
+      slot.worker.on('message', onMessage);
+      slot.worker.once('error', onError);
+      slot.worker.once('exit', onExit);
+      options.signal?.addEventListener('abort', onAbort, { once: true });
+
+      if (options.signal?.aborted) {
+        finish(null, true);
+        return;
+      }
+
+      try {
+        const copy = bytes.slice(0);
+        const job: EmfWorkerJob = {
+          bytes: copy,
+          idPrefix: options.idPrefix,
+          maxRecords: options.maxRecords,
+          maxCanvasDimension: options.maxCanvasDimension,
+        };
+        slot.worker.postMessage(job, [copy]);
+      } catch {
+        finish(null, true);
+      }
+    });
+  };
+
   return {
-    async prepare(): Promise<boolean> {
-      if (closed) {
-        return false;
-      }
-      const existing = findIdleSlot();
-      if (existing) {
-        return (await existing.ready) && !closed;
-      }
-      const slot = spawn(false);
+    async openSession(options?: MetafileSessionOptions): Promise<MetafileConverterSession | null> {
+      const startupMs = options?.timeoutMs ?? defaultStartupMs;
+      const maxIdle = options?.maxIdleWorkers ?? defaultMaxIdle;
+      const idleMs = options?.idleWorkerMs ?? defaultIdleMs;
+      const slot = await acquireReadySlot(startupMs, maxIdle, idleMs, options?.signal);
       if (!slot) {
-        return false;
+        return null;
       }
-      const ok = await slot.ready;
-      if (ok && !slot.active && !slot.dead && slot.idleTimer === undefined) {
-        park(slot);
-      }
-      return ok && !closed;
+      let current: EmfWorkerSlot | null = slot;
+      let sessionClosed = false;
+
+      return {
+        get alive(): boolean {
+          return !sessionClosed && !closed && current !== null && !current.dead;
+        },
+
+        async toSvg(
+          bytes: ArrayBuffer,
+          convertOptions: MetafileConvertOptions,
+        ): Promise<string | null> {
+          if (sessionClosed || closed || convertOptions.signal?.aborted) {
+            return null;
+          }
+          if (!current || current.dead) {
+            return null;
+          }
+          const activeSlot = current;
+          const svg = await runOnSlot(activeSlot, bytes, convertOptions, true, maxIdle, idleMs);
+          if (activeSlot.dead) {
+            current = null;
+          }
+          return svg;
+        },
+
+        async close(): Promise<void> {
+          if (sessionClosed) {
+            return;
+          }
+          sessionClosed = true;
+          const held = current;
+          current = null;
+          if (!held || held.dead) {
+            if (maxIdle <= 0 || idleMs <= 0) {
+              trimIdle(0);
+            }
+            return;
+          }
+          await park(held, maxIdle, idleMs);
+        },
+      };
     },
 
     async toSvg(bytes: ArrayBuffer, options: MetafileConvertOptions): Promise<string | null> {
-      if (closed || options.signal?.aborted) {
-        return null;
-      }
-      const timeoutMs = Math.max(1, Math.floor(options.timeoutMs));
-      const slot = acquire();
+      const startupMs = options.startupTimeoutMs ?? defaultStartupMs;
+      const maxIdle = options.maxIdleWorkers ?? defaultMaxIdle;
+      const idleMs = options.idleWorkerMs ?? defaultIdleMs;
+      const slot = await acquireReadySlot(startupMs, maxIdle, idleMs, options.signal);
       if (!slot) {
         return null;
       }
-
-      if (!slot.isReady) {
-        const ready = await waitForReady(slot, options.signal);
-        if (!ready || closed || slot.dead || options.signal?.aborted) {
-          if (!slot.dead) {
-            if (closed || (!ready && !options.signal?.aborted)) {
-              await terminateSlot(slot);
-            } else if (slot.isReady) {
-              park(slot);
-            } else {
-              slot.active = false;
-              slot.worker.unref();
-              void slot.ready.then((ok) => {
-                if (ok && !slot.active && !slot.dead && slot.idleTimer === undefined) {
-                  park(slot);
-                }
-              });
-            }
-          }
-          return null;
-        }
-      }
-
-      return await new Promise<string | null>((resolve) => {
-        let settled = false;
-        const cleanupListeners = (): void => {
-          slot.worker.off('message', onMessage);
-          slot.worker.off('error', onError);
-          slot.worker.off('exit', onExit);
-          options.signal?.removeEventListener('abort', onAbort);
-        };
-        const finish = (svg: string | null, terminate: boolean): void => {
-          if (settled) {
-            return;
-          }
-          settled = true;
-          clearTimeout(timer);
-          cleanupListeners();
-          if (terminate || closed || slot.dead) {
-            void terminateSlot(slot).finally(() => resolve(svg));
-            return;
-          }
-          park(slot);
-          resolve(svg);
-        };
-
-        const onMessage = (msg: EmfWorkerMessage): void => {
-          if ('ready' in msg) {
-            return;
-          }
-          finish(msg.ok ? msg.svg : null, false);
-        };
-        const onError = (): void => finish(null, true);
-        const onExit = (): void => finish(null, true);
-        const onAbort = (): void => finish(null, true);
-
-        const timer = setTimeout(() => finish(null, true), timeoutMs);
-        timer.unref?.();
-
-        slot.worker.on('message', onMessage);
-        slot.worker.once('error', onError);
-        slot.worker.once('exit', onExit);
-        options.signal?.addEventListener('abort', onAbort, { once: true });
-
-        if (options.signal?.aborted) {
-          finish(null, true);
-          return;
-        }
-
-        try {
-          const copy = bytes.slice(0);
-          const job: EmfWorkerJob = {
-            bytes: copy,
-            idPrefix: options.idPrefix,
-            maxRecords: options.maxRecords,
-            maxCanvasDimension: options.maxCanvasDimension,
-          };
-          slot.worker.postMessage(job, [copy]);
-        } catch {
-          finish(null, true);
-        }
-      });
+      return runOnSlot(slot, bytes, options, false, maxIdle, idleMs);
     },
 
     async close(): Promise<void> {
@@ -302,6 +404,6 @@ function getDefaultConverter(): WorkerMetafileConverter {
 
 /** Default `emf-converter` adapter implementing {@link MetafileConverter} on a terminable worker. */
 export const emfMetafileConverter: MetafileConverter = {
-  prepare: () => getDefaultConverter().prepare(),
+  openSession: (options) => getDefaultConverter().openSession(options),
   toSvg: (bytes, options) => getDefaultConverter().toSvg(bytes, options),
 };

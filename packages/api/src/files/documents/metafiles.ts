@@ -7,19 +7,40 @@ import type { TPptxMetafileConfig } from 'librechat-data-provider';
  * broken. We convert on the server and let the iframe swap them in. */
 const METAFILE_NAME = /^ppt\/media\/image[^/]*\.(emf|wmf)$/i;
 
+export interface MetafileSessionOptions {
+  timeoutMs?: number;
+  signal?: AbortSignal;
+  maxIdleWorkers?: number;
+  idleWorkerMs?: number;
+}
+
+export interface MetafileConverterSession {
+  toSvg(bytes: ArrayBuffer, options: MetafileConvertOptions): Promise<string | null>;
+  close(): Promise<void>;
+  /** False once the session's worker exited/crashed and needs replacement before the next entry. */
+  readonly alive?: boolean;
+}
+
 export interface MetafileConvertOptions {
   idPrefix: string;
   maxRecords: number;
   maxCanvasDimension: number;
   timeoutMs: number;
   signal?: AbortSignal;
+  startupTimeoutMs?: number;
+  maxIdleWorkers?: number;
+  idleWorkerMs?: number;
 }
 
 /** Caller-supplied EMF/WMF-to-SVG converter interface. */
 export interface MetafileConverter {
   toSvg(bytes: ArrayBuffer, options: MetafileConvertOptions): Promise<string | null>;
-  /** Optional one-time runtime preparation excluded from the per-file `maxConvertMs` budget. */
-  prepare?(): Promise<boolean>;
+  /**
+   * Optional per-extraction session acquisition bounded separately by `maxStartupMs`
+   * so cold runtime startup is excluded from `maxConvertMs` even when idle retention
+   * is disabled or multiple extractions run concurrently.
+   */
+  openSession?(options?: MetafileSessionOptions): Promise<MetafileConverterSession | null>;
 }
 
 export interface ResolvedPptxMetafileLimits {
@@ -31,6 +52,9 @@ export interface ResolvedPptxMetafileLimits {
   maxSvgBytes: number;
   maxTotalSvgBytes: number;
   maxConvertMs: number;
+  maxStartupMs: number;
+  maxIdleWorkers: number;
+  idleWorkerMs: number;
 }
 
 export interface ExtractPptxMetafileOptions {
@@ -53,6 +77,9 @@ export function resolvePptxMetafileLimits(
     maxSvgBytes: limits?.maxSvgBytes ?? DEFAULT_PPTX_METAFILE_LIMITS.maxSvgBytes,
     maxTotalSvgBytes: limits?.maxTotalSvgBytes ?? DEFAULT_PPTX_METAFILE_LIMITS.maxTotalSvgBytes,
     maxConvertMs: limits?.maxConvertMs ?? DEFAULT_PPTX_METAFILE_LIMITS.maxConvertMs,
+    maxStartupMs: limits?.maxStartupMs ?? DEFAULT_PPTX_METAFILE_LIMITS.maxStartupMs,
+    maxIdleWorkers: limits?.maxIdleWorkers ?? DEFAULT_PPTX_METAFILE_LIMITS.maxIdleWorkers,
+    idleWorkerMs: limits?.idleWorkerMs ?? DEFAULT_PPTX_METAFILE_LIMITS.idleWorkerMs,
   };
 }
 
@@ -141,10 +168,66 @@ export function withinRecordBudget(
   return true;
 }
 
+async function openConverterSession(
+  converter: MetafileConverter,
+  limits: ResolvedPptxMetafileLimits,
+  timeoutMs: number,
+): Promise<MetafileConverterSession | null> {
+  if (!converter.openSession) {
+    return null;
+  }
+  if (timeoutMs <= 0) {
+    return null;
+  }
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let timedOut = false;
+  const controller = new AbortController();
+  try {
+    const timeoutPromise = new Promise<null>((resolve) => {
+      timer = setTimeout(() => {
+        timedOut = true;
+        controller.abort();
+        resolve(null);
+      }, timeoutMs);
+      timer.unref?.();
+    });
+    const openPromise = Promise.resolve()
+      .then(() =>
+        converter.openSession!({
+          timeoutMs,
+          signal: controller.signal,
+          maxIdleWorkers: limits.maxIdleWorkers,
+          idleWorkerMs: limits.idleWorkerMs,
+        }),
+      )
+      .then((session) => {
+        if (timedOut && session) {
+          void session.close().catch(() => undefined);
+          return null;
+        }
+        return session;
+      })
+      .catch((err) => {
+        logger.debug(`[pptx] metafile converter startup failed: ${(err as Error).message}`);
+        return null;
+      });
+    const session = await Promise.race([openPromise, timeoutPromise]);
+    if (timedOut) {
+      logger.debug('[pptx] skipping metafiles after exceeding converter startup budget');
+      return null;
+    }
+    return session;
+  } finally {
+    if (timer !== undefined) {
+      clearTimeout(timer);
+    }
+  }
+}
+
 async function convertToDataUri(
   bytes: Buffer,
   index: number,
-  converter: MetafileConverter,
+  converter: Pick<MetafileConverter, 'toSvg'>,
   limits: ResolvedPptxMetafileLimits,
   remainingMs: number,
 ): Promise<{ uri: string | null; timedOut: boolean }> {
@@ -172,6 +255,9 @@ async function convertToDataUri(
           maxCanvasDimension: limits.maxCanvasDimension,
           timeoutMs: remainingMs,
           signal: controller.signal,
+          startupTimeoutMs: limits.maxStartupMs,
+          maxIdleWorkers: limits.maxIdleWorkers,
+          idleWorkerMs: limits.idleWorkerMs,
         }),
       )
       .catch((err) => {
@@ -223,7 +309,8 @@ export function extractPptxMetafileSvgs(
       let considered = 0;
       let totalSvgBytes = 0;
       let totalMetafileBytes = 0;
-      let prepared = false;
+      let startupSpentMs = 0;
+      let session: MetafileConverterSession | null = null;
       let startedAt: number | undefined;
       let settled = false;
       const finish = () => {
@@ -235,6 +322,15 @@ export function extractPptxMetafileSvgs(
           zipfile.close();
         } catch {
           /* best-effort, as in extractPptxSlideXml */
+        }
+        const activeSession = session;
+        session = null;
+        if (activeSession) {
+          void activeSession
+            .close()
+            .catch(() => undefined)
+            .finally(() => resolve(result));
+          return;
         }
         resolve(result);
       };
@@ -267,24 +363,46 @@ export function extractPptxMetafileSvgs(
               if (!withinRecordBudget(bytes, limits.maxRecords)) {
                 logger.debug('[pptx] skipping metafile over the record budget');
               } else {
-                if (!prepared) {
-                  prepared = true;
-                  if (converter.prepare) {
-                    const ready = await converter.prepare().catch(() => false);
+                if (converter.openSession && (!session || session.alive === false)) {
+                  const startupRemainingMs = limits.maxStartupMs - startupSpentMs;
+                  if (startupRemainingMs <= 0) {
+                    return finish();
+                  }
+                  const startupBegin = now();
+                  if (session) {
+                    const deadSession = session;
+                    session = null;
+                    await deadSession.close().catch(() => undefined);
                     if (settled) {
                       return;
                     }
-                    if (!ready) {
-                      return finish();
-                    }
                   }
+                  const opened = await openConverterSession(converter, limits, startupRemainingMs);
+                  const startupElapsed = Math.max(0, now() - startupBegin);
+                  startupSpentMs += startupElapsed;
+                  if (settled) {
+                    if (opened) {
+                      void opened.close().catch(() => undefined);
+                    }
+                    return;
+                  }
+                  if (!opened) {
+                    return finish();
+                  }
+                  session = opened;
+                  if (startedAt === undefined) {
+                    startedAt = now();
+                  } else {
+                    startedAt += startupElapsed;
+                  }
+                } else if (startedAt === undefined) {
                   startedAt = now();
                 }
                 const convertRemainingMs = limits.maxConvertMs - (now() - startedAt!);
                 const { uri, timedOut } = await convertToDataUri(
                   bytes,
                   index,
-                  converter,
+                  session ?? converter,
                   limits,
                   convertRemainingMs,
                 );

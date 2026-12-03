@@ -85,10 +85,30 @@ describe('metafiles', () => {
     const ok = buildEmfWithRecords(100);
     expect(withinRecordBudget(hostile)).toBe(false);
     expect(withinRecordBudget(ok)).toBe(true);
-    const toSvg = jest.fn(emfMetafileConverter.toSvg);
+    const toSvg = jest.fn<
+      ReturnType<MetafileConverter['toSvg']>,
+      Parameters<MetafileConverter['toSvg']>
+    >();
     const map = await extractPptxMetafileSvgs(
       await buildZip({ 'ppt/media/image1.emf': hostile, 'ppt/media/image2.emf': ok }),
-      { converter: { prepare: emfMetafileConverter.prepare, toSvg } },
+      {
+        converter: {
+          openSession: async (opts) => {
+            const session = await emfMetafileConverter.openSession!(opts);
+            if (!session) {
+              return null;
+            }
+            return {
+              close: () => session.close(),
+              toSvg: (bytes, convertOpts) => {
+                toSvg(bytes, convertOpts);
+                return session.toSvg(bytes, convertOpts);
+              },
+            };
+          },
+          toSvg: emfMetafileConverter.toSvg,
+        },
+      },
     );
     expect(toSvg).toHaveBeenCalledTimes(1);
     expect(Object.keys(map)).toEqual([metafileKey(ok.toString('base64'))]);
@@ -135,6 +155,9 @@ describe('metafiles', () => {
       maxCanvasDimension: 1024,
       timeoutMs: expect.any(Number),
       signal: expect.any(AbortSignal),
+      startupTimeoutMs: 10_000,
+      maxIdleWorkers: 1,
+      idleWorkerMs: 30_000,
     });
     expect(Object.keys(map)).toEqual([metafileKey(emf.toString('base64'))]);
     expect(
@@ -169,25 +192,73 @@ describe('metafiles', () => {
     expect(Object.keys(map)).toEqual([metafileKey(emf.toString('base64'))]);
   });
 
-  test('excludes converter.prepare() duration from the maxConvertMs budget', async () => {
+  test('excludes converter.openSession() duration from the maxConvertMs budget', async () => {
     const pptx = await buildZip({ 'ppt/media/image1.emf': emf });
     let clock = 0;
-    const prepare = jest.fn(async () => {
-      clock = 10_000;
-      return true;
-    });
     const toSvg = jest.fn(async () => '<svg xmlns="http://www.w3.org/2000/svg"><rect/></svg>');
+    const close = jest.fn(async () => undefined);
+    const openSession = jest.fn(async () => {
+      clock = 10_000;
+      return { toSvg, close };
+    });
     const map = await extractPptxMetafileSvgs(pptx, {
-      converter: { prepare, toSvg },
+      converter: { openSession, toSvg },
       limits: { maxConvertMs: 1000 },
       now: () => clock,
     });
-    expect(prepare).toHaveBeenCalledTimes(1);
+    expect(openSession).toHaveBeenCalledTimes(1);
     expect(toSvg).toHaveBeenCalledWith(
       expect.any(ArrayBuffer),
       expect.objectContaining({ timeoutMs: 1000 }),
     );
+    expect(close).toHaveBeenCalledTimes(1);
     expect(Object.keys(map)).toEqual([metafileKey(emf.toString('base64'))]);
+  });
+
+  test('excludes replacement session startup from maxConvertMs while bounding total startup by maxStartupMs', async () => {
+    const blue = Buffer.from(emf);
+    blue.writeInt32LE(0x000000ff, 108 + 16);
+    const pptx = await buildZip({ 'ppt/media/image1.emf': emf, 'ppt/media/image2.emf': blue });
+    let clock = 0;
+    let call = 0;
+    const openSession = jest.fn(async (opts?: { timeoutMs?: number }) => {
+      call++;
+      if (call === 1) {
+        expect(opts?.timeoutMs).toBe(5000);
+        clock += 2000;
+        let alive = true;
+        return {
+          get alive() {
+            return alive;
+          },
+          toSvg: async () => {
+            clock += 100;
+            alive = false;
+            return null;
+          },
+          close: async (): Promise<void> => undefined,
+        };
+      }
+      /* Replacement sees only the remaining startup budget (5000 - 2000 = 3000 ms). */
+      expect(opts?.timeoutMs).toBe(3000);
+      clock += 2000;
+      return {
+        alive: true,
+        toSvg: async (_b: ArrayBuffer, convertOpts: { timeoutMs: number }) => {
+          /* Conversion budget still has 1000 - 100 = 900 ms (replacement startup excluded). */
+          expect(convertOpts.timeoutMs).toBe(900);
+          return '<svg xmlns="http://www.w3.org/2000/svg"><rect/></svg>';
+        },
+        close: async (): Promise<void> => undefined,
+      };
+    });
+    const map = await extractPptxMetafileSvgs(pptx, {
+      converter: { openSession, toSvg: jest.fn(async () => null) },
+      limits: { maxConvertMs: 1000, maxStartupMs: 5000 },
+      now: () => clock,
+    });
+    expect(openSession).toHaveBeenCalledTimes(2);
+    expect(Object.keys(map)).toEqual([metafileKey(blue.toString('base64'))]);
   });
 
   test('aborts a stalled async converter when maxConvertMs expires', async () => {
@@ -219,6 +290,75 @@ describe('metafiles', () => {
     }
   });
 
+  test('aborts stalled converter.openSession() when maxStartupMs expires', async () => {
+    jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate'] });
+    const pptx = await buildZip({ 'ppt/media/image1.emf': emf });
+    let capturedSignal: AbortSignal | undefined;
+    let markStarted!: () => void;
+    const started = new Promise<void>((resolve) => {
+      markStarted = resolve;
+    });
+    const toSvg = jest.fn(async () => '<svg/>');
+    const openSession = jest.fn((opts?: { signal?: AbortSignal }) => {
+      capturedSignal = opts?.signal;
+      markStarted();
+      return new Promise<null>(() => undefined);
+    });
+    try {
+      const pending = extractPptxMetafileSvgs(pptx, {
+        converter: { openSession, toSvg },
+        limits: { maxStartupMs: 80 },
+      });
+      await started;
+      jest.advanceTimersByTime(80);
+      await expect(pending).resolves.toEqual({});
+      expect(capturedSignal?.aborted).toBe(true);
+      expect(toSvg).not.toHaveBeenCalled();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  test('excludes cold worker startup from maxConvertMs even when maxIdleWorkers is 0', async () => {
+    jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate'] });
+    const gate = new BroadcastChannel('lc-emf-test-hold-ready');
+    const booted = waitForChannelMessage(gate, 'booted');
+    const converter = createWorkerMetafileConverter(holdReadyWorkerPath);
+    const pptx = await buildZip({ 'ppt/media/image1.emf': emf });
+    try {
+      const pending = extractPptxMetafileSvgs(pptx, {
+        converter,
+        limits: { maxConvertMs: 50, maxStartupMs: 10_000, maxIdleWorkers: 0 },
+      });
+      await booted;
+      /* Advance well past maxConvertMs (50 ms) while still within maxStartupMs (10 000 ms). */
+      jest.advanceTimersByTime(5_000);
+      await Promise.resolve();
+      gate.postMessage('release');
+      const map = await pending;
+      expect(Object.keys(map)).toEqual([metafileKey(emf.toString('base64'))]);
+    } finally {
+      gate.close();
+      await converter.close();
+      jest.useRealTimers();
+    }
+  });
+
+  test('runs concurrent extractions with isolated sessions and trims surplus idle workers', async () => {
+    const converter = createWorkerMetafileConverter(fixtureWorkerPath);
+    const pptx = await buildZip({ 'ppt/media/image1.emf': emf });
+    try {
+      const [first, second] = await Promise.all([
+        extractPptxMetafileSvgs(pptx, { converter, limits: { maxIdleWorkers: 1 } }),
+        extractPptxMetafileSvgs(pptx, { converter, limits: { maxIdleWorkers: 1 } }),
+      ]);
+      expect(Object.keys(first)).toEqual([metafileKey(emf.toString('base64'))]);
+      expect(Object.keys(second)).toEqual([metafileKey(emf.toString('base64'))]);
+    } finally {
+      await converter.close();
+    }
+  });
+
   test('excludes cold worker startup from options.timeoutMs', async () => {
     jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate'] });
     const gate = new BroadcastChannel('lc-emf-test-hold-ready');
@@ -230,15 +370,69 @@ describe('metafiles', () => {
         maxRecords: 100,
         maxCanvasDimension: 2048,
         timeoutMs: 50,
+        startupTimeoutMs: 10_000,
       });
       await booted;
-      /* Advance well past timeoutMs while the worker is still booting. */
-      jest.advanceTimersByTime(10_000);
+      /* Advance well past timeoutMs (50 ms) while still within startupTimeoutMs (10 000 ms). */
+      jest.advanceTimersByTime(5_000);
       await Promise.resolve();
       gate.postMessage('release');
       await expect(pending).resolves.toBe('<svg data-n="1"/>');
     } finally {
       gate.close();
+      await converter.close();
+      jest.useRealTimers();
+    }
+  });
+
+  test('terminates a worker whose startup exceeds startupTimeoutMs', async () => {
+    jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate'] });
+    const gate = new BroadcastChannel('lc-emf-test-hold-ready');
+    const booted = waitForChannelMessage(gate, 'booted');
+    const converter = createWorkerMetafileConverter(holdReadyWorkerPath);
+    try {
+      const pending = converter.openSession({ timeoutMs: 200 });
+      await booted;
+      jest.advanceTimersByTime(200);
+      await expect(pending).resolves.toBeNull();
+    } finally {
+      gate.close();
+      await converter.close();
+      jest.useRealTimers();
+    }
+  });
+
+  test('respects configured maxIdleWorkers and idleWorkerMs retention limits', async () => {
+    jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate'] });
+    const converter = createWorkerMetafileConverter(fixtureWorkerPath);
+    try {
+      const opts = {
+        idPrefix: 'ok-',
+        maxRecords: 100,
+        maxCanvasDimension: 2048,
+        timeoutMs: 5000,
+      };
+      /* maxIdleWorkers: 0 tears down after every conversion (fresh worker each time). */
+      await expect(
+        converter.toSvg(toArrayBuffer(emf), { ...opts, maxIdleWorkers: 0 }),
+      ).resolves.toBe('<svg data-n="1"/>');
+      await expect(
+        converter.toSvg(toArrayBuffer(emf), { ...opts, maxIdleWorkers: 0 }),
+      ).resolves.toBe('<svg data-n="1"/>');
+
+      /* Retained idle worker is reused within idleWorkerMs and reaped once it expires. */
+      await expect(
+        converter.toSvg(toArrayBuffer(emf), { ...opts, maxIdleWorkers: 1, idleWorkerMs: 100 }),
+      ).resolves.toBe('<svg data-n="1"/>');
+      await expect(
+        converter.toSvg(toArrayBuffer(emf), { ...opts, maxIdleWorkers: 1, idleWorkerMs: 100 }),
+      ).resolves.toBe('<svg data-n="2"/>');
+      jest.advanceTimersByTime(100);
+      await Promise.resolve();
+      await expect(
+        converter.toSvg(toArrayBuffer(emf), { ...opts, maxIdleWorkers: 1, idleWorkerMs: 100 }),
+      ).resolves.toBe('<svg data-n="1"/>');
+    } finally {
       await converter.close();
       jest.useRealTimers();
     }
@@ -268,7 +462,7 @@ describe('metafiles', () => {
   test('fails cleanly when the worker crashes during startup', async () => {
     const converter = createWorkerMetafileConverter(crashBootWorkerPath);
     try {
-      await expect(converter.prepare()).resolves.toBe(false);
+      await expect(converter.openSession()).resolves.toBeNull();
       await expect(
         extractPptxMetafileSvgs(await buildZip({ 'ppt/media/image1.emf': emf }), { converter }),
       ).resolves.toEqual({});
