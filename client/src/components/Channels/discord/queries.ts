@@ -18,5 +18,6 @@ export function useDiscordApplications(enabled = true) {
   );
   const denied =
     axios.isAxiosError(query.error) && [403, 404].includes(query.error.response?.status ?? 0);
-  return { query, principal, available: enabled && !!user && !denied };
+  const hasApplications = query.data?.pages.some((page) => page.applications.length > 0) ?? false;
+  return { query, principal, available: enabled && !!user && !denied, hasApplications };
 }

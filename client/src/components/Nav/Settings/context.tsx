@@ -21,7 +21,10 @@ export function useSettingsContext(): SettingsContextValue {
   const { agentsConfig } = useGetAgentsConfig();
   const discordEnabled =
     agentsConfig?.channels?.enabled === true && agentsConfig.channels.discord?.enabled === true;
-  const { available: discordManagement } = useDiscordApplications(discordEnabled);
+  /** Keep management visible while stored applications outlive a disabled integration for cleanup. */
+  const { available: discordAvailable, hasApplications: hasDiscordApplications } =
+    useDiscordApplications();
+  const discordManagement = discordAvailable && (discordEnabled || hasDiscordApplications);
   const pullRequestConnection = usePullRequestConnectionStatus();
   const { hasAnyPersonalizationFeature, hasMemoryOptOut } = usePersonalizationAccess();
 
