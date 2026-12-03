@@ -1175,9 +1175,17 @@ ${PPTX_SLIDE_LIST_CSS}
 <script>
 (function () {
   var settled = false;
+  var safetyTimer = null;
+  function clearSafetyTimer() {
+    if (safetyTimer !== null) {
+      clearTimeout(safetyTimer);
+      safetyTimer = null;
+    }
+  }
   function showFallback(reason) {
     if (settled) { return; }
     settled = true;
+    clearSafetyTimer();
     var loading = document.querySelector('.lc-pptx-loading');
     if (loading) { loading.remove(); }
     var container = document.getElementById('lc-render');
@@ -1207,7 +1215,10 @@ ${PPTX_SLIDE_LIST_CSS}
       console.error('[pptx-preview] fallback fired:', reasonText);
     }
   }
-  function markSuccess() { settled = true; }
+  function markSuccess() {
+    settled = true;
+    clearSafetyTimer();
+  }
   function renderedSlideCount() {
     return container ? container.querySelectorAll('.pptx-preview-slide-wrapper').length : 0;
   }
@@ -1295,6 +1306,9 @@ ${PPTX_SLIDE_LIST_CSS}
       var slides = Array.prototype.slice.call(container.querySelectorAll('.pptx-preview-slide-wrapper'));
       for (var i = 0; i < slides.length; i++) {
         var slide = slides[i];
+        if (!slide.parentNode || (slide.parentNode.classList && slide.parentNode.classList.contains('lc-slide-wrap'))) {
+          continue;
+        }
         /* Cache the slides actual rendered size BEFORE applying any
          * transform — measurements after a CSS scale no longer reflect
          * native pixels and would feed back into wrong sizing on
@@ -1404,14 +1418,17 @@ ${PPTX_SLIDE_LIST_CSS}
     /* Safety net: if 8 seconds in the preview promise hasnt resolved,
      * accept whatever pptx-preview managed to render and apply the
      * wrap+scale to it. Empty container → fallback. */
-    setTimeout(function () {
-      if (settled) { return; }
-      if (renderedSlideCount() > 0) {
-        finalize();
-        return;
-      }
-      showFallback('renderer-timeout');
-    }, 8000);
+    if (!settled) {
+      safetyTimer = setTimeout(function () {
+        safetyTimer = null;
+        if (settled) { return; }
+        if (renderedSlideCount() > 0) {
+          finalize();
+          return;
+        }
+        showFallback('renderer-timeout');
+      }, 8000);
+    }
   } catch (err) {
     showFallback(err && err.message);
   }

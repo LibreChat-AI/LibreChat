@@ -39,7 +39,17 @@ interface RenderPptxLayoutResult {
   setRenderSlotWidth: (width: number) => void;
   /** Fires the captured 8s safety-net timer (only valid when `captureSafetyNet: true`). */
   fireSafetyNet: () => void;
+  /** Whether the captured 8s safety-net timer was cancelled via `clearTimeout`. */
+  isSafetyNetCleared: () => boolean;
 }
+
+const openWindows: DOMWindow[] = [];
+
+afterEach(() => {
+  while (openWindows.length > 0) {
+    openWindows.pop()?.close();
+  }
+});
 
 /**
  * Runs the actual `<script>` `pptxToHtmlViaCdn` emits inside JSDOM, against
@@ -71,6 +81,7 @@ async function renderPptxLayout(
   let initializationOptions: FakePptxPreviewInitOptions | undefined;
   let currentRenderSlotWidth = renderSlotWidth;
   let safetyNetCallback: (() => void) | undefined;
+  let safetyNetCleared = false;
 
   const { window } = new JSDOM(html, {
     runScripts: 'dangerously',
@@ -108,8 +119,18 @@ async function renderPptxLayout(
           value: (handler: () => void, timeout?: number) => {
             if (timeout === 8000) {
               safetyNetCallback = handler;
+              return 42;
             }
             return 0;
+          },
+        });
+        Object.defineProperty(parsedWindow, 'clearTimeout', {
+          configurable: true,
+          writable: true,
+          value: (id?: number) => {
+            if (id === 42) {
+              safetyNetCleared = true;
+            }
           },
         });
       }
@@ -162,6 +183,7 @@ async function renderPptxLayout(
       });
     },
   });
+  openWindows.push(window);
 
   // Flushes the `previewer.preview(...).then(finalize)` microtask queued
   // by the synchronous script execution above.
@@ -184,6 +206,7 @@ async function renderPptxLayout(
       }
       safetyNetCallback();
     },
+    isSafetyNetCleared: () => safetyNetCleared,
   };
 }
 
@@ -283,6 +306,7 @@ describe('pptx CDN bootstrap — slide layout', () => {
         });
       },
     });
+    openWindows.push(window);
 
     if (!safetyNetCallback) {
       throw new Error('safety-net setTimeout was not captured');
@@ -302,6 +326,11 @@ describe('pptx CDN bootstrap — slide layout', () => {
     const wraps = Array.from(window.document.querySelectorAll('.lc-slide-wrap'));
     expect(wraps).toHaveLength(1);
     expect(window.document.querySelectorAll('.lc-slide-wrap .lc-slide-wrap')).toHaveLength(0);
+  });
+
+  test('cancels the 8s safety-net timer once preview settles', async () => {
+    const { isSafetyNetCleared } = await renderPptxLayout(2, 768, { captureSafetyNet: true });
+    expect(isSafetyNetCleared()).toBe(true);
   });
 });
 
@@ -491,6 +520,7 @@ describe('pptx CDN bootstrap — reserves the scrollbar gutter', () => {
       '<ol class="lc-pptx-list"><li>fallback</li></ol>',
     );
     const { window } = new JSDOM(html);
+    openWindows.push(window);
     const gutter = window
       .getComputedStyle(window.document.documentElement)
       .getPropertyValue('scrollbar-gutter');
