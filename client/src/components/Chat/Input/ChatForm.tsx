@@ -68,10 +68,12 @@ import { handedComposerFilesFamily } from '~/store/handoff';
 import { chatDirectionAtom } from '~/store/chatDirection';
 import { DraftField, DraftHints } from './Composer/Draft';
 import { sessionWorkspaceSlot } from '../Session/state';
+import { activePlayground } from '../Playground/state';
 import ProjectLandingChip from '../ProjectLandingChip';
 import useHasAccess from '~/hooks/Roles/useHasAccess';
 import useDictation from '~/hooks/Input/useDictation';
 import { lazyWithRecovery } from '~/lib/assets/lazy';
+import PlaygroundChip from '../Playground/Bar';
 import TextareaHeader from './TextareaHeader';
 import { composerTextareaId } from '~/common';
 import AutoPlayAudio from './AutoPlayAudio';
@@ -263,7 +265,9 @@ const ChatForm = memo(function ChatForm({
    */
   const quotesEnabled = useMemo(() => !isAssistantsEndpoint(endpoint), [endpoint]);
 
-  const disableInputs = !!requiresKey;
+  const playgroundId = useAtomValue(activePlayground);
+  const playground = !!conversationId && conversationId === playgroundId;
+  const disableInputs = !!requiresKey || playground;
 
   /** Skipped on touchscreens so a tap does not raise the keyboard. */
   const focusTextArea = useCallback(() => {
@@ -272,6 +276,19 @@ const ChatForm = memo(function ChatForm({
     }
     textAreaRef.current?.focus();
   }, []);
+
+  const previousPlayground = useRef(playgroundId);
+  useEffect(() => {
+    if (
+      previousPlayground.current &&
+      previousPlayground.current === conversationId &&
+      !playground &&
+      document.activeElement === document.body
+    ) {
+      focusTextArea();
+    }
+    previousPlayground.current = playgroundId;
+  }, [playground, playgroundId, conversationId, focusTextArea]);
 
   /** The welcome screen hands the composer its focus once the greeting has finished
    * landing, so the caret arrives as the screen settles rather than before it. The cue
@@ -489,7 +506,8 @@ const ChatForm = memo(function ChatForm({
     submitButtonRef,
     setIsScrollable,
     /* Only picks the missing-key placeholder; preparation and answer holds live on the textarea. */
-    disabled: disableInputs,
+    disabled: !!requiresKey,
+    playground,
     // The composer IS the free-form answer box while a question pause is live.
     placeholder: composerReserved ? answerPlaceholder : placeholder,
     // Enter stays live during a run when it can steer/queue instead of send.
@@ -547,12 +565,13 @@ const ChatForm = memo(function ChatForm({
    * than start a turn the paused run would drop. */
   const dictationAsk = useCallback<TAskFunction>(
     (props) => {
+      if (playground) return;
       if (dictationAnswerModeActive && submitAnswerText(props.text)) {
         return;
       }
       return submitMessage({ text: props.text });
     },
-    [dictationAnswerModeActive, submitAnswerText, submitMessage],
+    [dictationAnswerModeActive, submitAnswerText, submitMessage, playground],
   );
   const dictation = useDictation({
     ask: dictationAsk,
@@ -679,7 +698,7 @@ const ChatForm = memo(function ChatForm({
    *  for typed, dictated, and shortcut-bound submissions. */
   const submitComposerText = useCallback(
     (data: { text: string }): false | void =>
-      !target.ready || routePending
+      playground || !target.ready || routePending
         ? false
         : submitFromComposer(
             {
@@ -696,7 +715,7 @@ const ChatForm = memo(function ChatForm({
             },
             data,
           ),
-    [answerMode, steering, submitMessage, methods, index, target.ready, routePending],
+    [answerMode, steering, submitMessage, methods, index, target.ready, routePending, playground],
   );
 
   return (
@@ -828,7 +847,9 @@ const ChatForm = memo(function ChatForm({
         />
       }
     >
-      <TextareaHeader addedConvo={addedConvo} setAddedConvo={setAddedConvo} />
+      <TextareaHeader addedConvo={addedConvo} setAddedConvo={setAddedConvo}>
+        {playground && <PlaygroundChip conversationId={conversationId} />}
+      </TextareaHeader>
       <Tray
         items={composerItems}
         focusComposer={focusTextArea}

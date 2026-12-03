@@ -5,6 +5,7 @@ import { MESSAGE_HIGHLIGHT, getLoadedRehypeModules } from '../../react/parts/reh
 import { markdownElements, markdownPreviewElements } from './elements';
 import { CodeBlockProvider } from '../../react/parts/codeIndex';
 import { useMessagePartsHost } from '../../react/host';
+import { sandboxUrlTransform } from './url';
 import { BASE_REMARK } from './plugins';
 
 interface BoundaryState {
@@ -65,6 +66,7 @@ class Boundary extends React.Component<BoundaryProps, BoundaryState> {
           remarkPlugins={BASE_REMARK}
           rehypePlugins={rehypePlugins}
           components={codeExecution ? markdownElements : markdownPreviewElements}
+          urlTransform={sandboxUrlTransform}
         >
           {content}
         </ReactMarkdown>

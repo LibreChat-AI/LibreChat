@@ -20,4 +20,22 @@ describe('MemoryTile', () => {
     );
     expect(screen.getByText(value)).toHaveAttribute('title', value);
   });
+
+  it('shows the agent a memory belongs to beside its date, not in the title row', () => {
+    render(
+      <MemoryTile
+        memory={
+          {
+            key: 'style',
+            value,
+            agentId: 'a1',
+            agentName: 'Lia',
+            updated_at: '2026-01-01',
+          } as unknown as TUserMemory
+        }
+        hasUpdateAccess={false}
+      />,
+    );
+    expect(screen.getByText('today').parentElement).toContainElement(screen.getByText('Lia'));
+  });
 });

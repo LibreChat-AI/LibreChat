@@ -7,6 +7,8 @@ import {
   KnownEndpoints,
   EModelEndpoint,
   defaultModels,
+  MAX_MODEL_FETCH_TIMEOUT_MS,
+  DEFAULT_MODEL_FETCH_TIMEOUT_MS,
 } from 'librechat-data-provider';
 import type { AxiosRequestConfig, AxiosResponse } from 'axios';
 import type { TEndpoint } from 'librechat-data-provider';
@@ -94,6 +96,25 @@ export interface FetchModelsParams extends CatalogDiscoveryOptions {
   userObject?: Partial<IUser>;
   /** Skip MODEL_QUERIES cache (e.g., for user-provided keys) */
   skipCache?: boolean;
+  /** Optional request timeout in milliseconds (defaults to 5000, max 300000) */
+  timeout?: number;
+}
+
+/**
+ * Resolves a model discovery request timeout in milliseconds.
+ * Falls back to `DEFAULT_MODEL_FETCH_TIMEOUT_MS` for missing or non-positive values
+ * so axios never receives `timeout: 0` (which disables timeouts), and caps at
+ * `MAX_MODEL_FETCH_TIMEOUT_MS`.
+ */
+export function resolveModelFetchTimeout(timeout?: number): number {
+  if (typeof timeout !== 'number' || !Number.isFinite(timeout)) {
+    return DEFAULT_MODEL_FETCH_TIMEOUT_MS;
+  }
+  const ms = Math.trunc(timeout);
+  if (ms < 1) {
+    return DEFAULT_MODEL_FETCH_TIMEOUT_MS;
+  }
+  return Math.min(ms, MAX_MODEL_FETCH_TIMEOUT_MS);
 }
 
 function applyUserProvidedBaseURLProtection(
@@ -125,6 +146,7 @@ async function fetchOllamaModels(
     headers?: Record<string, string> | null;
     ssrfAgents?: SSRFSafeAgents;
     user?: Partial<IUser>;
+    timeout?: number;
   } = {},
 ): Promise<string[]> {
   if (!baseURL) {
@@ -144,7 +166,7 @@ async function fetchOllamaModels(
     timeout: number;
   } = {
     headers: resolvedHeaders,
-    timeout: 5000,
+    timeout: resolveModelFetchTimeout(options.timeout),
   };
   applyUserProvidedBaseURLProtection(requestOptions, options.ssrfAgents);
 
@@ -228,6 +250,7 @@ export async function fetchModels({
   userObject,
   skipCache = false,
   strictDiscovery = false,
+  timeout,
 }: FetchModelsParams): Promise<string[]> {
   let models: string[] = [];
   const isCustomAnthropic = provider === EModelEndpoint.anthropic;
@@ -263,6 +286,9 @@ export async function fetchModels({
   const hasUserScopedHeaders = !!headers && Object.keys(headers).length > 0 && !!userObject;
   const shouldCache = !skipCache && !(userIdQuery && user) && !hasUserScopedHeaders;
   const cacheKey = shouldCache ? modelsCacheKey(baseURL ?? '', apiKey, provider) : '';
+  const requestTimeout = resolveModelFetchTimeout(timeout);
+  /** Include effective timeout so concurrent callers with different budgets do not starve each other. */
+  const inFlightKey = cacheKey ? `${cacheKey}:${requestTimeout}` : '';
   const modelsCache = shouldCache ? standardCache(CacheKeys.MODEL_QUERIES) : null;
   if (modelsCache && cacheKey) {
     try {
@@ -290,11 +316,12 @@ export async function fetchModels({
   if (!isCustomAnthropic && name && name.toLowerCase().startsWith(KnownEndpoints.ollama)) {
     let ollamaModels: string[] | null = null;
     try {
-      ollamaModels = await shareInFlight(ollamaRequests, cacheKey, () =>
+      ollamaModels = await shareInFlight(ollamaRequests, inFlightKey, () =>
         fetchOllamaModels(baseURL ?? '', {
           headers,
           ssrfAgents,
           user: userObject,
+          timeout: requestTimeout,
         }),
       );
     } catch (ollamaError) {
@@ -327,7 +354,7 @@ export async function fetchModels({
       headers: {
         ...resolvedHeaders,
       },
-      timeout: 5000,
+      timeout: requestTimeout,
     };
 
     if (isCustomAnthropic || name === EModelEndpoint.anthropic) {
@@ -362,7 +389,7 @@ export async function fetchModels({
     applyAxiosProxyConfig(options, url);
     applyUserProvidedBaseURLProtection(options, ssrfAgents);
     /** Only the request is shared: each caller still derives and stores its own token config. */
-    const res = await shareInFlight(modelsRequests, cacheKey, async () =>
+    const res = await shareInFlight(modelsRequests, inFlightKey, async () =>
       axios.get(url.toString(), options),
     );
 

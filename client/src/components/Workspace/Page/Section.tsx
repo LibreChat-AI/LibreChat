@@ -92,9 +92,9 @@ export function Disclosure({
   );
 }
 
-/** The rows of one section, separated by a hairline. */
+/** The rows of one section. */
 export function Rows({ children }: { children: ReactNode }) {
-  return <div className="divide-border-light flex flex-col divide-y">{children}</div>;
+  return <div className="flex flex-col">{children}</div>;
 }
 
 /** The head of one row: what it is, an info button for what it does, and one control. The

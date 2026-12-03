@@ -23,21 +23,40 @@ describe('bcrypt hash pool', () => {
     await expect(pool.compare('legacy', hashSync('legacy', 4))).resolves.toBe(true);
   });
 
-  it('keeps the event loop responsive while several hashes run', async () => {
-    let worstLagMs = 0;
-    let last = Date.now();
-    const timer = setInterval(() => {
-      const now = Date.now();
-      worstLagMs = Math.max(worstLagMs, now - last - 5);
-      last = now;
-    }, 5);
+  it('hashes concurrent secrets on its workers without falling back to the main thread', async () => {
+    const warn = jest.spyOn(logger, 'warn').mockImplementation(() => logger);
+    const fresh = createHashPool(workerPath, 2);
     try {
-      await Promise.all(Array.from({ length: 4 }, (_, i) => pool.hash(`secret-${i}`, 10)));
+      const secrets = Array.from({ length: 4 }, (_, i) => `secret-${i}`);
+      const hashes = await Promise.all(secrets.map((secret) => fresh.hash(secret, 4)));
+
+      await expect(
+        Promise.all(secrets.map((secret, i) => fresh.compare(secret, hashes[i]))),
+      ).resolves.toEqual([true, true, true, true]);
+      /* A fallback to the main thread always warns first. */
+      expect(warn).not.toHaveBeenCalled();
     } finally {
-      clearInterval(timer);
+      await fresh.close();
     }
-    /* A single cost-10 bcryptjs hash holds the main thread for roughly 70 ms or more. */
-    expect(worstLagMs).toBeLessThan(50);
+  });
+
+  it('keeps the main thread free while a worker holds several hashes', async () => {
+    const held = createHashPool(path.join(__dirname, '__fixtures__', 'held-hash-worker.cjs'), 1);
+    try {
+      const secrets = Array.from({ length: 4 }, (_, i) => `secret-${i}`);
+      let settled = false;
+      const hashes = Promise.all(secrets.map((secret) => held.hash(secret, 10))).finally(() => {
+        settled = true;
+      });
+      /* The worker holds every job until released, so this turn runs with all four in flight. */
+      await new Promise<void>((resolve) => setTimeout(resolve, 0));
+      expect(settled).toBe(false);
+
+      await held.hash('release', 10);
+      await expect(hashes).resolves.toEqual(secrets);
+    } finally {
+      await held.close();
+    }
   });
 
   it('finishes a job on the main thread when its worker dies, warning once', async () => {

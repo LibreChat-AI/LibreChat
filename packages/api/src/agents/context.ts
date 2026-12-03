@@ -137,7 +137,7 @@ export function buildAgentAdditionalInstructions({
  * @param {Agent} params.agent - The agent to update
  * @param {string} params.sharedRunContext - Run-level shared context
  * @param {MCPManager} params.mcpManager - MCP manager instance
- * @param {Object} [params.ephemeralAgent] - Ephemeral agent config (for MCP override)
+ * @param {Object} [params.ephemeralAgent] - Retained for caller compatibility; MCP instruction selection follows loaded tools only
  * @param {string} [params.agentId] - Agent ID for logging
  * @param {Logger} [params.logger] - Optional logger instance
  * @param {MCPLookupUser} [params.user] - The acting user, whose hidden MCP servers contribute no instructions
@@ -147,7 +147,6 @@ export async function applyContextToAgent({
   agent,
   sharedRunContext,
   mcpManager,
-  ephemeralAgent,
   agentId,
   logger,
   configServers,
@@ -166,7 +165,7 @@ export async function applyContextToAgent({
   const additionalInstructions = agent.additional_instructions || '';
 
   try {
-    const mcpServers = ephemeralAgent?.mcp?.length ? ephemeralAgent.mcp : extractMCPServers(agent);
+    const mcpServers = extractMCPServers(agent);
     const mcpInstructions = await getMCPInstructionsForServers(
       mcpServers,
       mcpManager,

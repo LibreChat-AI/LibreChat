@@ -1,4 +1,7 @@
 import { Constants } from 'librechat-data-provider';
+import { PlaygroundHistoryBusy } from '@librechat/data-schemas';
+import type { Response } from 'express';
+import { getSafeErrorMetadata } from '../utils/errors';
 
 /**
  * Fields the history read selects beyond the default projection. `trigger` is read so a model
@@ -37,7 +40,23 @@ export interface BranchLinks {
 
 /** The part of a request the history read consumes. */
 export interface BranchLinksCarrier {
+  config?: { interfaceConfig?: { playground?: boolean } };
+  user?: { id?: string };
   branchLinks?: BranchLinks;
+}
+
+export function requestHistoryOptions(
+  request?: Pick<BranchLinksCarrier, 'config'> | null,
+): { enabled: boolean } | undefined {
+  const enabled = request?.config?.interfaceConfig?.playground;
+  return enabled == null ? undefined : { enabled };
+}
+
+export function historyOwner(
+  request?: { user?: { id?: string } } | null,
+  fallback?: string | null,
+): string | null | undefined {
+  return request?.user?.id ?? fallback;
 }
 
 export interface HistoryFilter {
@@ -154,19 +173,24 @@ function selectBranchIds(
  */
 export async function loadHistoryRows<T extends StoredRow>({
   getMessages,
-  user,
+  user: fallback,
   conversationId,
   parentMessageId,
   request,
   reusedUserMessage,
 }: {
-  getMessages: (filter: HistoryFilter, select: string) => Promise<T[] | null | undefined>;
+  getMessages: (
+    filter: HistoryFilter,
+    select: string,
+    options?: { enabled: boolean },
+  ) => Promise<T[] | null | undefined>;
   user?: string | null;
   conversationId: string;
   parentMessageId?: string | null;
   request?: BranchLinksCarrier | null;
   reusedUserMessage?: ReusedUserMessage;
 }): Promise<T[]> {
+  const user = fallback ?? request?.user?.id;
   const links = request?.branchLinks;
   if (request != null) {
     delete request.branchLinks;
@@ -187,5 +211,22 @@ export async function loadHistoryRows<T extends StoredRow>({
   }
   const filter: HistoryFilter =
     ids == null ? { conversationId, user } : { conversationId, user, messageId: { $in: ids } };
-  return (await getMessages(filter, HISTORY_SELECT)) ?? [];
+  const options = requestHistoryOptions(request);
+  const rows = options
+    ? await getMessages(filter, HISTORY_SELECT, options)
+    : await getMessages(filter, HISTORY_SELECT);
+  return rows ?? [];
+}
+
+export function sendHistoryReadError(
+  res: Response,
+  error: unknown,
+  logger: { error: (message: string, metadata: ReturnType<typeof getSafeErrorMetadata>) => void },
+  operation = 'Error fetching messages',
+): Response {
+  if (error instanceof PlaygroundHistoryBusy) {
+    return res.status(409).json({ code: 'conversation_busy' });
+  }
+  logger.error(operation, getSafeErrorMetadata(error));
+  return res.status(500).json({ error: 'Internal server error' });
 }

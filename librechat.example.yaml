@@ -167,6 +167,8 @@ projects:
 # fileStrategy: "s3"
 # Maximum rows returned when GET /files receives an explicit `limit` query parameter.
 # fileListLimit: 100
+# Maximum query length accepted by GET /files and GET /files/trash `search` parameters.
+# fileSearchMaxLength: 500
 
 # Granular file storage strategies (new format - recommended)
 # Allows different storage strategies for different file types
@@ -271,6 +273,9 @@ interface:
   # sidebarLabels: true
   # Open sections as full pages instead of side panels (default: panel).
   # sidebarPresentation: workspace
+  # Allow conversation owners to insert user or assistant text without sending a model request.
+  # Each conversation opens with playground mode off.
+  # playground: false
   customWelcome: 'Welcome to LibreChat! Enjoy your experience.'
   # What heads the welcome screen when an agent, assistant or model spec is selected (default: entity).
   # 'entity' shows its name and icon; 'greeting' shows the time-of-day greeting (or customWelcome) with
@@ -701,7 +706,7 @@ registration:
 #   fileFetchMs: 300000 # reading a stored document, audio or video file to encode it for a provider
 #   toolsMs: 60000 # each call a built-in tool makes to its API (weather, Wolfram, web search)
 #   speechMs: 300000 # each text-to-speech or speech-to-text provider request
-#   imageGenerationMs: 300000 # each Stable Diffusion image generation request
+#   imageGenerationMs: 300000 # each Stable Diffusion, image_gen_oai, or image_edit_oai request
 
 # Newest violations kept per user in the general violation log.
 # violationLog:
@@ -710,6 +715,7 @@ registration:
 # Largest pageSize accepted when reading a conversation's messages.
 # messages:
 #   maxPageSize: 1000 # default: 1000
+#   playgroundRepairBatchSize: 32 # operations per recovery batch (1-1000)
 
 # Upper bounds on independent lookups a request runs at once (1 to 32). Each omitted key keeps the default shown.
 # concurrency:
@@ -1604,11 +1610,8 @@ endpoints:
       baseURL: 'https://api.groq.com/openai/v1/'
       models:
         default:
-          - 'llama3-70b-8192'
-          - 'llama3-8b-8192'
-          - 'llama2-70b-4096'
-          - 'mixtral-8x7b-32768'
-          - 'gemma-7b-it'
+          - 'openai/gpt-oss-120b'
+          - 'openai/gpt-oss-20b'
           # (optional) A model entry can declare its own `vision`, which overrides
           # the endpoint's:
           # - name: 'your-vision-model'
@@ -1621,7 +1624,7 @@ endpoints:
       # model's entry, then the endpoint.
       vision: false
       titleConvo: true
-      titleModel: 'mixtral-8x7b-32768'
+      titleModel: 'openai/gpt-oss-20b'
       modelDisplayLabel: 'groq'
 
     # Mistral AI Example
@@ -1746,8 +1749,8 @@ endpoints:
 #       #   agent_ids: []
 #
 #     # Example 2: Nested under a custom endpoint (grouped with groq endpoint)
-#     - name: "llama3-70b-8192"
-#       label: "Llama 3 70B"
+#     - name: "gpt-oss-120b"
+#       label: "GPT-OSS 120B"
 #       description: "Fastest inference available - great for quick responses"
 #       group: "groq"  # String value matching your custom endpoint name from endpoints.custom
 #       # Text-only model: the spec's agent gets a short note in place of each image.
@@ -1755,7 +1758,7 @@ endpoints:
 #       vision: false
 #       preset:
 #         endpoint: "groq"
-#         model: "llama3-70b-8192"
+#         model: "openai/gpt-oss-120b"
 #
 #     # Example 3: Custom group with icon (creates a separate collapsible section)
 #     - name: "coding-assistant"
@@ -1786,7 +1789,7 @@ endpoints:
 #       groupIcon: "groq"  # Uses the built-in Groq icon
 #       preset:
 #         endpoint: "groq"
-#         model: "llama3-8b-8192"
+#         model: "openai/gpt-oss-20b"
 #
 #     # Example 5: Standalone (no group - appears at top level)
 #     - name: "general-assistant"
@@ -1885,6 +1888,8 @@ endpoints:
 #   jinaApiUrl: '${JINA_API_URL}'  # Custom Jina API URL (optional, defaults to https://api.jina.ai/v1/rerank)
 #   # Other rerankers
 #   cohereApiKey: '${COHERE_API_KEY}'
+#   # Rerank request timeout in milliseconds, applied per page (default: 10000)
+#   rerankerTimeout: 10000
 #   # Search providers
 #   serperApiKey: '${SERPER_API_KEY}'
 #   searxngInstanceUrl: '${SEARXNG_INSTANCE_URL}'

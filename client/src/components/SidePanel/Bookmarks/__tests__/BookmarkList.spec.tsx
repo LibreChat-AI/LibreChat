@@ -82,13 +82,13 @@ describe.each([true, false])('BookmarkList (workspace: %s)', (workspace) => {
     );
   });
 
-  it('cannot move the first bookmark earlier or the last later', () => {
+  it('offers no move that is not possible instead of a disabled one', () => {
     renderList(workspace);
     const earlier = screen.getAllByRole('button', { name: 'com_ui_bookmarks_move_earlier' });
     const later = screen.getAllByRole('button', { name: 'com_ui_bookmarks_move_later' });
-    expect(earlier[0]).toBeDisabled();
-    expect(later[2]).toBeDisabled();
-    expect(earlier[1]).toBeEnabled();
+    expect(earlier).toHaveLength(2);
+    expect(later).toHaveLength(2);
+    earlier.concat(later).forEach((button) => expect(button).toBeEnabled());
   });
 });
 

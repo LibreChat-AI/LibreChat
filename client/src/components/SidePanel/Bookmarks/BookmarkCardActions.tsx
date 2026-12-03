@@ -60,39 +60,41 @@ export default function BookmarkCardActions({
 
   return (
     <div className={rowActionSlotClasses({ open: pinned || editOpen || deleteOpen })}>
-      {/* Move buttons */}
-      <TooltipAnchor
-        description={localize('com_ui_bookmarks_move_earlier')}
-        side="top"
-        render={
-          <Button
-            type="button"
-            variant="row-action-reveal"
-            size="icon-xs"
-            aria-label={localize('com_ui_bookmarks_move_earlier')}
-            disabled={onMoveEarlier == null}
-            onClick={onMoveEarlier}
-          >
-            <ArrowUp className="size-4" aria-hidden="true" />
-          </Button>
-        }
-      />
-      <TooltipAnchor
-        description={localize('com_ui_bookmarks_move_later')}
-        side="top"
-        render={
-          <Button
-            type="button"
-            variant="row-action-reveal"
-            size="icon-xs"
-            aria-label={localize('com_ui_bookmarks_move_later')}
-            disabled={onMoveLater == null}
-            onClick={onMoveLater}
-          >
-            <ArrowDown className="size-4" aria-hidden="true" />
-          </Button>
-        }
-      />
+      {/* Move buttons: only where the bookmark can go that way, never greyed out. */}
+      {onMoveEarlier != null && (
+        <TooltipAnchor
+          description={localize('com_ui_bookmarks_move_earlier')}
+          side="top"
+          render={
+            <Button
+              type="button"
+              variant="row-action-reveal"
+              size="icon-xs"
+              aria-label={localize('com_ui_bookmarks_move_earlier')}
+              onClick={onMoveEarlier}
+            >
+              <ArrowUp className="size-4" aria-hidden="true" />
+            </Button>
+          }
+        />
+      )}
+      {onMoveLater != null && (
+        <TooltipAnchor
+          description={localize('com_ui_bookmarks_move_later')}
+          side="top"
+          render={
+            <Button
+              type="button"
+              variant="row-action-reveal"
+              size="icon-xs"
+              aria-label={localize('com_ui_bookmarks_move_later')}
+              onClick={onMoveLater}
+            >
+              <ArrowDown className="size-4" aria-hidden="true" />
+            </Button>
+          }
+        />
+      )}
 
       {/* Edit button */}
       <BookmarkEditDialog

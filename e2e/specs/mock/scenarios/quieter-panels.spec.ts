@@ -357,7 +357,14 @@ test.describe('quieter management panels', () => {
       createdAt: '2026-09-01T00:00:00.000Z',
       updatedAt: '2026-09-01T00:00:00.000Z',
     }));
-    await page.route('**/api/files', (route) => route.fulfill({ json: files }));
+    await page.route('**/api/files*', (route) => {
+      const url = new URL(route.request().url());
+      if (url.pathname !== '/api/files') return route.fallback();
+      if (url.searchParams.get('paged') === 'true') {
+        return route.fulfill({ json: { files, nextCursor: null, total: files.length } });
+      }
+      return route.fulfill({ json: files });
+    });
     await page.goto('/c/new');
     await page.getByTestId('nav-user').click();
     await page

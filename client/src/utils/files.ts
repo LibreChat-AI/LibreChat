@@ -96,7 +96,9 @@ export const isRecentFilesQueryKey = (queryKey: readonly unknown[]): boolean =>
 export const invalidateRecentFiles = (queryClient: QueryClient): void => {
   queryClient.invalidateQueries({
     predicate: (query) =>
-      isRecentFilesQueryKey(query.queryKey) || query.queryKey[0] === QueryKeys.fileCatalog,
+      isRecentFilesQueryKey(query.queryKey) ||
+      query.queryKey[0] === QueryKeys.fileCatalog ||
+      query.queryKey[0] === QueryKeys.filesPage,
   });
 };
 
@@ -174,6 +176,29 @@ const getFileSignature = (
 const getFileSizeLimit = ({ fileSizeLimit }: EndpointFileConfig): number | null =>
   fileSizeLimit != null && fileSizeLimit > 0 ? fileSizeLimit : null;
 
+/** The allowlist a file's MIME type is checked against: the endpoint's list, or the text/OCR/STT
+ * routes when the upload targets the context tool resource. Falls back to `defaultFileConfig` when
+ * the server config has not loaded yet, matching `getEndpointFileConfig`. */
+const getMimeTypesToCheck = ({
+  supportedMimeTypes,
+  fileConfig,
+  toolResource,
+}: {
+  supportedMimeTypes?: RegexLike[];
+  fileConfig: FileConfig | null;
+  toolResource?: string;
+}): RegexLike[] | undefined => {
+  if (toolResource === EToolResources.context) {
+    const config = fileConfig ?? defaultFileConfig;
+    return [
+      ...(config.text?.supportedMimeTypes || []),
+      ...(config.ocr?.supportedMimeTypes || []),
+      ...(config.stt?.supportedMimeTypes || []),
+    ];
+  }
+  return supportedMimeTypes;
+};
+
 export const validateFileSizes = ({
   files,
   fileList,
@@ -221,7 +246,7 @@ export const validateFileLimit = ({
   return true;
 };
 
-export type UploadSkipReason = 'duplicate' | 'fileSize';
+export type UploadSkipReason = 'duplicate' | 'fileSize' | 'unsupportedType';
 
 export type SkippedUpload = {
   /** Position in the `fileList` handed to `partitionUploads`, so callers can map back to their own parallel arrays */
@@ -238,22 +263,33 @@ export type UploadPartition = {
 /**
  * Splits a selection into the files that may be uploaded and the ones that cannot, so a single
  * offender no longer rejects everything picked alongside it. Duplicates are matched against files
- * already attached and against earlier entries in the same selection. Only per-file rules belong
- * here: `totalSizeLimit` is a property of the batch as a whole, so callers still run
- * `validateFileSizes` over whatever survives.
+ * already attached and against earlier entries in the same selection. Unsupported types are a
+ * per-file verdict too: they drop out here under the `unsupportedType` reason instead of failing
+ * the whole batch in `validateFiles`. Only per-file rules belong here: `totalSizeLimit` is a
+ * property of the batch as a whole, so callers still run `validateFileSizes` over whatever
+ * survives.
  */
 export const partitionUploads = ({
   files,
   fileList,
   endpointFileConfig,
+  fileConfig = null,
+  toolResource,
   skipSizeValidation = false,
 }: {
   fileList: File[];
   files: Map<string, ExtendedFile>;
   endpointFileConfig: EndpointFileConfig;
+  fileConfig?: FileConfig | null;
+  toolResource?: string;
   skipSizeValidation?: boolean;
 }): UploadPartition => {
   const fileSizeLimit = skipSizeValidation ? null : getFileSizeLimit(endpointFileConfig);
+  const mimeTypesToCheck = getMimeTypesToCheck({
+    supportedMimeTypes: endpointFileConfig.supportedMimeTypes,
+    fileConfig,
+    toolResource,
+  });
   const keptIndices: number[] = [];
   const skipped: SkippedUpload[] = [];
 
@@ -270,7 +306,13 @@ export const partitionUploads = ({
 
   for (let i = 0; i < fileList.length; i++) {
     const file = fileList[i];
-    const signature = getFileSignature(file.name, file.size, file.type);
+    const fileType = inferMimeType(file.name, file.type);
+    if (!fileType || !checkType(fileType, mimeTypesToCheck)) {
+      skipped.push({ index: i, file, reason: 'unsupportedType' });
+      continue;
+    }
+
+    const signature = getFileSignature(file.name, file.size, fileType);
     if (signatures.has(signature)) {
       skipped.push({ index: i, file, reason: 'duplicate' });
       continue;
@@ -356,6 +398,16 @@ export const validateFiles = ({
     return false;
   }
 
+  /* Unified mode routes by MIME type but does not widen what may be uploaded: the
+   * endpoint allowlist is the same ceiling the server enforces in `filterFile`, so
+   * accepting extraction-capable types beyond it only turns a preflight message into
+   * a failed request. */
+  const mimeTypesToCheck = getMimeTypesToCheck({
+    supportedMimeTypes,
+    fileConfig,
+    toolResource,
+  });
+
   for (let i = 0; i < fileList.length; i++) {
     let originalFile = fileList[i];
     const fileType = inferMimeType(originalFile.name, originalFile.type);
@@ -371,19 +423,6 @@ export const validateFiles = ({
       const newFile = new File([originalFile], originalFile.name, { type: fileType });
       originalFile = newFile;
       fileList[i] = newFile;
-    }
-
-    /* Unified mode routes by MIME type but does not widen what may be uploaded: the
-     * endpoint allowlist is the same ceiling the server enforces in `filterFile`, so
-     * accepting extraction-capable types beyond it only turns a preflight message into
-     * a failed request. */
-    let mimeTypesToCheck = supportedMimeTypes;
-    if (toolResource === EToolResources.context) {
-      mimeTypesToCheck = [
-        ...(fileConfig?.text?.supportedMimeTypes || []),
-        ...(fileConfig?.ocr?.supportedMimeTypes || []),
-        ...(fileConfig?.stt?.supportedMimeTypes || []),
-      ];
     }
 
     if (!checkType(originalFile.type, mimeTypesToCheck)) {

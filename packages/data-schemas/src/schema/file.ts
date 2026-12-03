@@ -292,6 +292,13 @@ file.index(
   },
 );
 file.index({ user: 1, tenantId: 1, trashedAt: 1, updatedAt: -1, _id: -1 });
+file.index({ user: 1, tenantId: 1, trashedAt: 1, originalName: 1, filename: 1, _id: 1 });
+file.index({ user: 1, tenantId: 1, trashedAt: 1, bytes: -1, _id: -1 });
+file.index({ user: 1, tenantId: 1, trashedAt: 1, context: 1, source: 1 });
+file.index(
+  { user: 1, tenantId: 1, trashedAt: 1, originalName: 1, _id: 1 },
+  { partialFilterExpression: { originalName: { $type: 'string' } } },
+);
 file.index({ createdAt: 1, updatedAt: 1 });
 file.index(
   { filename: 1, conversationId: 1, context: 1, tenantId: 1 },
