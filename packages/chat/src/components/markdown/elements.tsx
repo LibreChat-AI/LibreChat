@@ -120,15 +120,17 @@ export const a: React.ElementType = memo(function MarkdownAnchor({ href, childre
   const {
     useUser,
     useToast,
+    useMessage,
     renderFileLink,
     useFileDownload = useNoDownload,
   } = useMessagePartsHost();
   const user = useUser();
   const showToast = useToast();
   const localize = useLocalize();
+  const { messageId } = useMessage();
   const { filesByName } = useMediaContext();
   const conversationFiles = useContext(ConversationFilesContext);
-  const sandbox = resolveSandboxLink(href, filesByName, conversationFiles);
+  const sandbox = resolveSandboxLink(href, filesByName, conversationFiles, messageId);
 
   const {
     file_id = '',

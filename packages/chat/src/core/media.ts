@@ -108,6 +108,21 @@ export function buildFilesByName(
   return indexByName(attachments, () => true, true);
 }
 
+export type ConversationFilesIndex = {
+  /** Conversation-wide fallback map (newest message wins), used when no parent chain is present. */
+  byName: ReadonlyMap<string, TAttachment>;
+  /** Parent message id for each message carrying a parent link, for walking active ancestry. */
+  parentById: ReadonlyMap<string, string>;
+  /** Per-message file maps (only for messages carrying file attachments). */
+  filesByMessageId: ReadonlyMap<string, ReadonlyMap<string, TAttachment | undefined>>;
+};
+
+const EMPTY_CONVERSATION_FILES_INDEX: ConversationFilesIndex = {
+  byName: EMPTY_ATTACHMENTS_BY_NAME,
+  parentById: new Map<string, string>(),
+  filesByMessageId: new Map<string, ReadonlyMap<string, TAttachment | undefined>>(),
+};
+
 /**
  * Conversation-wide counterpart of `buildFilesByName`, for a link that names a
  * file an earlier turn produced. The newest message that attached a file under
@@ -115,14 +130,6 @@ export function buildFilesByName(
  * stored file seen again keeps the later record, two different stored files
  * leave the name unresolved. An older message never fills in a name a newer
  * one left ambiguous.
- *
- * Two limits follow from working on the messages cache. The cache holds every
- * sibling branch, so a file from a branch that is not on screen can win. And a
- * link in an older message can resolve to a same-basename file a later message
- * produced. Both matter only when the colliding files are different stored
- * files (different directories, `run_artifact` publications); ordinary
- * `execute_code` outputs reuse one `file_id` per path and conversation through
- * the unique index in `packages/data-schemas/src/schema/file.ts`.
  */
 export function buildConversationFilesByName(
   messages: ReadonlyArray<TMessage> | null | undefined,
@@ -146,6 +153,78 @@ export function buildConversationFilesByName(
     }
   }
   return byName.size === 0 ? EMPTY_ATTACHMENTS_BY_NAME : byName;
+}
+
+/**
+ * Builds an ancestry-aware conversation file index from the messages cache.
+ * When a referencing message carries a `parentMessageId` chain, lookups walk
+ * only its ancestors (nearest first) so later messages and inactive sibling
+ * branches cannot replace its target. Falls back to `byName` when no parent
+ * chain is present.
+ */
+export function buildConversationFilesIndex(
+  messages: ReadonlyArray<TMessage> | null | undefined,
+): ConversationFilesIndex {
+  if (!messages?.length) {
+    return EMPTY_CONVERSATION_FILES_INDEX;
+  }
+  const byName = buildConversationFilesByName(messages);
+  const parentById = new Map<string, string>();
+  const filesByMessageId = new Map<string, ReadonlyMap<string, TAttachment | undefined>>();
+
+  for (const message of messages) {
+    if (!message?.messageId) {
+      continue;
+    }
+    if (typeof message.parentMessageId === 'string' && message.parentMessageId.length > 0) {
+      parentById.set(message.messageId, message.parentMessageId);
+    }
+    if (message.attachments?.length) {
+      const own = buildFilesByName(message.attachments);
+      if (own.size > 0) {
+        filesByMessageId.set(message.messageId, own);
+      }
+    }
+  }
+
+  if (byName.size === 0 && parentById.size === 0 && filesByMessageId.size === 0) {
+    return EMPTY_CONVERSATION_FILES_INDEX;
+  }
+
+  return { byName, parentById, filesByMessageId };
+}
+
+function isConversationFilesIndex(
+  fallback: ConversationFilesIndex | ReadonlyMap<string, TAttachment>,
+): fallback is ConversationFilesIndex {
+  return 'byName' in fallback && 'parentById' in fallback && 'filesByMessageId' in fallback;
+}
+
+function resolveFromFallback(
+  fallback: ConversationFilesIndex | ReadonlyMap<string, TAttachment> | undefined,
+  key: string,
+  messageId?: string,
+): TAttachment | undefined {
+  if (!fallback || !key) {
+    return undefined;
+  }
+  if (!isConversationFilesIndex(fallback)) {
+    return fallback.get(key);
+  }
+  if (messageId && fallback.parentById.has(messageId)) {
+    let cursor: string | undefined = fallback.parentById.get(messageId);
+    const visited = new Set<string>([messageId]);
+    while (cursor && !visited.has(cursor)) {
+      visited.add(cursor);
+      const files = fallback.filesByMessageId.get(cursor);
+      if (files?.has(key)) {
+        return files.get(key);
+      }
+      cursor = fallback.parentById.get(cursor);
+    }
+    return undefined;
+  }
+  return fallback.byName.get(key);
 }
 
 function indexByName(
@@ -276,7 +355,8 @@ export function stripSandboxScheme(url: string): string | undefined {
 export function resolveSandboxLink(
   href: string | undefined,
   byName: ReadonlyMap<string, TAttachment | undefined> | undefined,
-  fallback?: ReadonlyMap<string, TAttachment>,
+  fallback?: ConversationFilesIndex | ReadonlyMap<string, TAttachment>,
+  messageId?: string,
 ): { isSandboxPath: boolean; attachment?: TAttachment } {
   const trimmed = href?.trim() ?? '';
   const normalized = stripSandboxScheme(trimmed) ?? trimmed;
@@ -296,6 +376,6 @@ export function resolveSandboxLink(
   }
   return {
     isSandboxPath: true,
-    attachment: byName?.has(key) ? byName.get(key) : fallback?.get(key),
+    attachment: byName?.has(key) ? byName.get(key) : resolveFromFallback(fallback, key, messageId),
   };
 }

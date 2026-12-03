@@ -76,7 +76,8 @@ describe('ShareMessagesProvider', () => {
   it('publishes conversation files from shared messages', () => {
     function Probe() {
       const files = useContext(ConversationFilesContext);
-      return <div data-testid="shared-files">{[...(files?.keys() ?? [])].join(',')}</div>;
+      const map = files && 'byName' in files ? files.byName : files;
+      return <div data-testid="shared-files">{[...(map?.keys() ?? [])].join(',')}</div>;
     }
 
     const messages = [

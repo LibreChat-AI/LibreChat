@@ -8,11 +8,15 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type { TAttachment, TMessage, TUser } from 'librechat-data-provider';
 import type { MessagePartsHost } from '../../../react/host';
 import {
+  ConversationFilesContext,
+  ConversationFilesProvider,
+  MediaContext,
+} from '../../../react/parts/media';
+import {
   buildFilesByName,
   buildAttachmentsByName,
   buildConversationFilesByName,
 } from '../../../core/media';
-import { ConversationFilesContext, MediaContext } from '../../../react/parts/media';
 import { createMessagePartsHost } from '../../../__fixtures__/partsHost';
 import { markdownElements, markdownPreviewElements } from '../elements';
 import { CodeBlockProvider } from '../../../react/parts/codeIndex';
@@ -346,6 +350,35 @@ describe('markdown sandbox links', () => {
     const link = screen.getByRole('link', { name: 'link text' });
     expect(link).toHaveAttribute('href', deck.filepath);
     expect(link).toHaveAttribute('rel', 'noopener noreferrer');
+  });
+
+  it('resolves cross-turn links from the referencing message ancestry rather than later messages or sibling branches', () => {
+    const ROOT = '00000000-0000-0000-0000-000000000000';
+    const v1 = variant('v1');
+    const v2 = variant('v2');
+    const sibling = variant('sibling');
+    const messages = [
+      { messageId: 'm1', parentMessageId: ROOT, attachments: [v1] },
+      { messageId: 'm2', parentMessageId: 'm1', attachments: [] },
+      { messageId: 'm3', parentMessageId: 'm2', attachments: [v2] },
+      { messageId: 'm2-branch', parentMessageId: 'm1', attachments: [sibling] },
+    ] as unknown as TMessage[];
+
+    render(
+      <MessagePartsHostProvider
+        host={createMessagePartsHost({ useMessage: () => ({ messageId: 'm2' }) })}
+      >
+        <ConversationFilesProvider messages={messages}>
+          <MediaContext.Provider value={{ filesByName: buildFilesByName([]) }}>
+            <ReactMarkdown components={markdownElements} urlTransform={sandboxUrlTransform}>
+              {'[earlier deck](/mnt/data/deck.pptx)'}
+            </ReactMarkdown>
+          </MediaContext.Provider>
+        </ConversationFilesProvider>
+      </MessagePartsHostProvider>,
+    );
+
+    expect(screen.getByRole('link', { name: 'earlier deck' })).toHaveAttribute('href', v1.filepath);
   });
 
   it('resolves sandbox:/mnt/data/ images through sandboxUrlTransform', () => {

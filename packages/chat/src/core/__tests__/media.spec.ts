@@ -5,6 +5,7 @@ import {
   buildFilesByName,
   resolveSandboxLink,
   stripSandboxScheme,
+  buildConversationFilesIndex,
   buildConversationFilesByName,
   resolveInlineMedia,
   toAbsoluteFilePath,
@@ -460,6 +461,58 @@ describe('buildConversationFilesByName', () => {
     expect(map.size).toBe(0);
     expect(buildConversationFilesByName(undefined)).toBe(buildConversationFilesByName([]));
     expect(map).toBe(buildConversationFilesByName([]));
+  });
+});
+
+describe('buildConversationFilesIndex ancestry resolution', () => {
+  const ROOT = '00000000-0000-0000-0000-000000000000';
+  const file = (filename: string, file_id: string) =>
+    ({
+      filename,
+      file_id,
+      filepath: `/api/files/${file_id}/${filename}`,
+    }) as unknown as TAttachment;
+  const msg = (messageId: string, parentMessageId: string, attachments?: TAttachment[]) =>
+    ({ messageId, parentMessageId, attachments }) as unknown as TMessage;
+
+  it('resolves from an earlier ancestor and ignores later descendants and sibling branches', () => {
+    const v1 = file('report.csv', 'v1');
+    const v2 = file('report.csv', 'v2');
+    const branchFile = file('report.csv', 'branch');
+    const siblingOnly = file('other.csv', 'sib');
+    const index = buildConversationFilesIndex([
+      msg('m1', ROOT, [v1]),
+      msg('m2', 'm1'),
+      msg('m3', 'm2', [v2]),
+      msg('m2-alt', 'm1', [branchFile, siblingOnly]),
+    ]);
+
+    expect(resolveSandboxLink('/mnt/data/report.csv', undefined, index, 'm2').attachment).toBe(v1);
+    expect(resolveSandboxLink('/mnt/data/other.csv', undefined, index, 'm2').attachment).toBe(
+      undefined,
+    );
+    expect(resolveSandboxLink('/mnt/data/report.csv', undefined, index, 'm3').attachment).toBe(v1);
+  });
+
+  it('stops at a nearer ancestor that left the basename ambiguous', () => {
+    const index = buildConversationFilesIndex([
+      msg('m1', ROOT, [file('x.csv', 'old')]),
+      msg('m2', 'm1', [file('x.csv', 'a'), file('x.csv', 'b')]),
+      msg('m3', 'm2'),
+    ]);
+
+    expect(resolveSandboxLink('/mnt/data/x.csv', undefined, index, 'm3')).toEqual({
+      isSandboxPath: true,
+      attachment: undefined,
+    });
+  });
+
+  it('guards against cycles in parentMessageId links', () => {
+    const index = buildConversationFilesIndex([msg('m1', 'm2'), msg('m2', 'm1')]);
+    expect(resolveSandboxLink('/mnt/data/missing.csv', undefined, index, 'm1')).toEqual({
+      isSandboxPath: true,
+      attachment: undefined,
+    });
   });
 });
 

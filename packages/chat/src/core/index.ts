@@ -42,8 +42,10 @@ export {
   toAbsoluteFilePath,
   attachmentRenderKey,
   buildAttachmentsByName,
+  buildConversationFilesIndex,
   buildConversationFilesByName,
 } from './media';
+export type { ConversationFilesIndex } from './media';
 export {
   triggerDownload,
   getDownloadFilename,

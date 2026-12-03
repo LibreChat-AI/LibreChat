@@ -86,8 +86,12 @@ jest.mock('../Messages/load', () => {
   const { useContext } = jest.requireActual('react');
   const { ConversationFilesContext } = jest.requireActual('~/Providers/MediaContext');
   function ConversationFilesProbe() {
-    const files = useContext(ConversationFilesContext) as ReadonlyMap<string, unknown> | undefined;
-    return <div data-testid="conversation-files">{[...(files?.keys() ?? [])].join(',')}</div>;
+    const files = useContext(ConversationFilesContext) as
+      | { byName?: ReadonlyMap<string, unknown> }
+      | ReadonlyMap<string, unknown>
+      | undefined;
+    const map = files && 'byName' in files ? files.byName : (files as ReadonlyMap<string, unknown>);
+    return <div data-testid="conversation-files">{[...(map?.keys() ?? [])].join(',')}</div>;
   }
   return {
     ...jest.requireActual('../Messages/load'),
