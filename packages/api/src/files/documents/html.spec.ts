@@ -12,9 +12,9 @@ import {
   sanitizeOfficeHtml,
   wordDocToHtml,
 } from './html';
+import { buildEmf } from './__tests__/emf.helper';
 import { ZipBombError } from './zipSafety';
 import * as metafiles from './metafiles';
-import { buildEmf } from './__tests__/emf.helper';
 
 const fixturesDir = __dirname;
 const readFixture = (name: string): Buffer => fs.readFileSync(path.join(fixturesDir, name));
@@ -454,15 +454,17 @@ describe('Office HTML producers', () => {
         expect(html).toContain('\\u003c/script>');
       });
 
-      test('omits the block when there are no metafiles', async () => {
+      test('omits the block and skips metafile extraction when there are no metafiles', async () => {
+        const extractSpy = jest.spyOn(metafiles, 'extractPptxMetafileSvgs');
         const html = await pptxToHtml(await buildPptx([{ title: 'T' }]));
         expect(html).not.toContain('id="lc-metafiles"');
+        expect(extractSpy).not.toHaveBeenCalled();
       });
 
       test('drops the map, keeping the CDN doc, when it would exceed the output cap', async () => {
         const huge = { k: 'a'.repeat(_internal.OFFICE_HTML_OUTPUT_CAP) };
         jest.spyOn(metafiles, 'extractPptxMetafileSvgs').mockResolvedValue(huge);
-        const html = await pptxToHtml(await buildPptx([{ title: 'T' }]));
+        const html = await pptxToHtml(await withEmf());
         expect(html).toContain('cdn.jsdelivr.net/npm/pptx-preview@');
         expect(html).not.toContain('id="lc-metafiles"');
       });

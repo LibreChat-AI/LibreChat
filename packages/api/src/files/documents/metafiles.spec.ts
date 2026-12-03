@@ -1,12 +1,18 @@
 import JSZip from 'jszip';
 import { convertMetafileToSvg } from 'emf-converter';
-import { buildEmf, buildWmf, buildEmfWithRecords } from './__tests__/emf.helper';
 import {
-  extractPptxMetafileSvgs,
-  metafileKey,
   METAFILE_KEY_JS,
+  extractPptxMetafileSvgs,
+  isPptxMetafileEntry,
+  metafileKey,
   withinRecordBudget,
 } from './metafiles';
+import {
+  buildEmf,
+  buildEmfWithRecords,
+  buildWmf,
+  buildWmfWithRecords,
+} from './__tests__/emf.helper';
 
 const buildZip = async (files: Record<string, Buffer | string>): Promise<Buffer> => {
   const zip = new JSZip();
@@ -58,6 +64,20 @@ describe('metafiles', () => {
     );
     expect(Object.keys(map)).toEqual([metafileKey(ok.toString('base64'))]);
     expect(Date.now() - started).toBeLessThan(2000);
+  });
+
+  test('counts 6-byte WMF records accurately against the record budget', () => {
+    expect(withinRecordBudget(buildWmfWithRecords(10_000))).toBe(true);
+    expect(withinRecordBudget(buildWmfWithRecords(10_001))).toBe(false);
+  });
+
+  test('identifies pptx metafile entry paths case-insensitively', () => {
+    expect(isPptxMetafileEntry('ppt/media/image1.emf')).toBe(true);
+    expect(isPptxMetafileEntry('ppt/media/image2.WMF')).toBe(true);
+    expect(isPptxMetafileEntry('ppt/media/image3.EMF')).toBe(true);
+    expect(isPptxMetafileEntry('ppt/media/logo.emf')).toBe(false);
+    expect(isPptxMetafileEntry('ppt/media/image1.png')).toBe(false);
+    expect(isPptxMetafileEntry('ppt/media/image1.emf/')).toBe(false);
   });
 
   test('skips a metafile over the per-file byte cap', async () => {

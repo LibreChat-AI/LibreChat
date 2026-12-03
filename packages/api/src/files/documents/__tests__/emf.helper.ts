@@ -80,3 +80,25 @@ export function buildEmfWithRecords(n: number): Buffer {
   out.writeUInt32LE(out.length, 48);
   return out;
 }
+
+/** Placeable WMF with `n` 6-byte records (header + `n` records). */
+export function buildWmfWithRecords(n: number): Buffer {
+  const placeable = Buffer.alloc(22);
+  placeable.writeUInt32LE(0x9ac6cdd7, 0);
+  placeable.writeInt16LE(99, 10);
+  placeable.writeInt16LE(49, 12);
+  placeable.writeUInt16LE(1440, 14);
+  const header = Buffer.alloc(18);
+  header.writeUInt16LE(1, 0);
+  header.writeUInt16LE(9, 2);
+  header.writeUInt16LE(0x300, 4);
+  const nop = Buffer.alloc(6);
+  nop.writeUInt32LE(3, 0); /* 3 words = 6 bytes */
+  nop.writeUInt16LE(0x001e, 4); /* META_SAVEDC */
+  const eof = Buffer.alloc(6);
+  eof.writeUInt32LE(3, 0);
+  eof.writeUInt16LE(0, 4);
+  const body = Buffer.concat([...Array(Math.max(0, n - 1)).fill(nop), eof]);
+  header.writeUInt32LE((18 + body.length) / 2, 6);
+  return Buffer.concat([placeable, header, body]);
+}

@@ -1,7 +1,7 @@
 import yauzl from 'yauzl';
 import { excelMimeTypes, megabyte } from 'librechat-data-provider';
+import { METAFILE_KEY_JS, extractPptxMetafileSvgs, isPptxMetafileEntry } from './metafiles';
 import { tryLibreOfficePreview } from './libreoffice';
-import { METAFILE_KEY_JS, extractPptxMetafileSvgs } from './metafiles';
 import { assertSafeZipSize } from './zipSafety';
 
 /**
@@ -1397,11 +1397,22 @@ ${metafileBlock}<script>
 
     function swapMetafiles() {
       try {
-        var m = JSON.parse(document.getElementById('lc-metafiles').textContent);
-        container.querySelectorAll('img[src^="data:image/x-emf;"],img[src^="data:image/x-wmf;"]').forEach(function (i) {
-          var u = m[metafileKey(i.getAttribute('src').split(',')[1])];
-          if (u) { i.src = u; }
-        });
+        var el = document.getElementById('lc-metafiles');
+        if (!el) { return; }
+        var m = JSON.parse(el.textContent || '{}');
+        container
+          .querySelectorAll(
+            'img[src^="data:image/x-emf;"],img[src^="data:image/x-wmf;"],img[src^="data:image/*;"]',
+          )
+          .forEach(function (i) {
+            var src = i.getAttribute('src') || '';
+            var comma = src.indexOf(',');
+            if (comma < 0) { return; }
+            var key = metafileKey(src.slice(comma + 1));
+            if (Object.prototype.hasOwnProperty.call(m, key) && m[key]) {
+              i.src = m[key];
+            }
+          });
       } catch (e) {}
     }
 
@@ -1507,7 +1518,15 @@ async function pptxToHtmlViaCdn(
  * rejected before either renderer touches it.
  */
 export async function pptxToHtml(buffer: Buffer): Promise<string> {
-  await assertSafeZipSize(buffer, { name: 'pptx' });
+  let hasMetafiles = false;
+  await assertSafeZipSize(buffer, {
+    name: 'pptx',
+    onEntry: (name) => {
+      if (isPptxMetafileEntry(name)) {
+        hasMetafiles = true;
+      }
+    },
+  });
   /* Opt-in LibreOffice path: PDF rendering of slides preserves layout,
    * fonts, charts, and embedded objects far better than the slide-list
    * fallback or even pptx-preview's canvas approach. Falls through on
@@ -1526,19 +1545,18 @@ export async function pptxToHtml(buffer: Buffer): Promise<string> {
    * the empty-render case and reveals this slide-list fallback so the
    * user always gets readable content. Manual e2e on PR #12934. */
   const slideListBody = await renderPptxSlidesBodyForBuffer(buffer);
-  const metafileSvgs = await extractPptxMetafileSvgs(buffer);
+  const metafileSvgs = hasMetafiles ? await extractPptxMetafileSvgs(buffer) : {};
   const cdnDoc = await pptxToHtmlViaCdn(buffer, slideListBody, metafileSvgs);
   /* Combined size budget: if base64 binary + slide-list fallback +
    * wrapper would exceed the cache cap, drop CDN entirely and ship
    * the slide-list standalone. Same pattern as the DOCX dispatcher's
    * size budget. */
   if (Buffer.byteLength(cdnDoc, 'utf-8') > OFFICE_HTML_OUTPUT_CAP) {
-    const plainDoc = await pptxToHtmlViaCdn(buffer, slideListBody);
-    if (
-      Object.keys(metafileSvgs).length > 0 &&
-      Buffer.byteLength(plainDoc, 'utf-8') <= OFFICE_HTML_OUTPUT_CAP
-    ) {
-      return plainDoc;
+    if (Object.keys(metafileSvgs).length > 0) {
+      const plainDoc = await pptxToHtmlViaCdn(buffer, slideListBody);
+      if (Buffer.byteLength(plainDoc, 'utf-8') <= OFFICE_HTML_OUTPUT_CAP) {
+        return plainDoc;
+      }
     }
     return pptxToSlideListHtmlInternal(buffer);
   }

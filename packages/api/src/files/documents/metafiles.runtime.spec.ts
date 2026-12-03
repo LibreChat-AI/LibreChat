@@ -1,11 +1,11 @@
 import JSZip from 'jszip';
 import { JSDOM } from 'jsdom';
+import { buildEmf, buildWmf } from './__tests__/emf.helper';
 import { pptxToHtml } from './html';
-import { buildEmf } from './__tests__/emf.helper';
 
 const PNG = 'data:image/png;base64,iVBORw0KGgo=';
 
-const buildPptx = async (withEmf: boolean): Promise<Buffer> => {
+const buildPptx = async (media: Record<string, Buffer> = {}): Promise<Buffer> => {
   const zip = new JSZip();
   zip.file(
     '[Content_Types].xml',
@@ -15,8 +15,8 @@ const buildPptx = async (withEmf: boolean): Promise<Buffer> => {
     'ppt/slides/slide1.xml',
     '<p:sld xmlns:p="p" xmlns:a="a"><a:p><a:r><a:t>Title</a:t></a:r></a:p></p:sld>',
   );
-  if (withEmf) {
-    zip.file('ppt/media/image1.emf', buildEmf());
+  for (const [name, data] of Object.entries(media)) {
+    zip.file(name, data);
   }
   return zip.generateAsync({ type: 'nodebuffer' });
 };
@@ -28,7 +28,7 @@ const buildPptx = async (withEmf: boolean): Promise<Buffer> => {
  */
 const doms: JSDOM[] = [];
 
-async function runIframe(html: string): Promise<Document> {
+async function runIframe(html: string, innerHtml?: string): Promise<Document> {
   const emfB64 = buildEmf().toString('base64');
   const doc = html.replace(/<script[^>]*src=[^>]*><\/script>/g, '');
   const dom = new JSDOM(doc, {
@@ -40,8 +40,9 @@ async function runIframe(html: string): Promise<Document> {
             const wrapper = window.document.createElement('div');
             wrapper.className = 'pptx-preview-slide-wrapper';
             wrapper.innerHTML =
+              innerHtml ??
               `<img id="emf" src="data:image/x-emf;base64,${emfB64}">` +
-              `<img id="png" src="${PNG}">`;
+                `<img id="png" src="${PNG}">`;
             container.appendChild(wrapper);
             return { slides: [{}] };
           },
@@ -63,7 +64,7 @@ describe('pptx iframe metafile swap (runtime)', () => {
   afterEach(() => doms.splice(0).forEach((d) => d.window.close()));
 
   test('replaces the x-emf img src with the converted SVG and leaves other images alone', async () => {
-    const html = await pptxToHtml(await buildPptx(true));
+    const html = await pptxToHtml(await buildPptx({ 'ppt/media/image1.emf': buildEmf() }));
     expect(html).toContain('id="lc-metafiles"');
     const document = await runIframe(html);
     expect(document.getElementById('emf')?.getAttribute('src')).toMatch(
@@ -73,8 +74,37 @@ describe('pptx iframe metafile swap (runtime)', () => {
     expect(document.getElementById('lc-fallback')?.hasAttribute('hidden')).toBe(true);
   });
 
+  test('swaps x-wmf and uppercase image/* entries and ignores malformed src without aborting', async () => {
+    const emf = buildEmf();
+    const wmf = buildWmf();
+    const html = await pptxToHtml(
+      await buildPptx({
+        'ppt/media/image1.EMF': emf,
+        'ppt/media/image2.wmf': wmf,
+      }),
+    );
+    const document = await runIframe(
+      html,
+      `<img id="bad" src="data:image/x-emf;malformed-no-comma">` +
+        `<img id="upper-emf" src="data:image/*;base64,${emf.toString('base64')}">` +
+        `<img id="wmf" src="data:image/x-wmf;base64,${wmf.toString('base64')}">` +
+        `<img id="png" src="${PNG}">`,
+    );
+    expect(document.getElementById('bad')?.getAttribute('src')).toBe(
+      'data:image/x-emf;malformed-no-comma',
+    );
+    expect(document.getElementById('upper-emf')?.getAttribute('src')).toMatch(
+      /^data:image\/svg\+xml;base64,/,
+    );
+    expect(document.getElementById('wmf')?.getAttribute('src')).toMatch(
+      /^data:image\/svg\+xml;base64,/,
+    );
+    expect(document.getElementById('png')?.getAttribute('src')).toBe(PNG);
+    expect(document.getElementById('lc-fallback')?.hasAttribute('hidden')).toBe(true);
+  });
+
   test('without a metafile map the emf src is unchanged and the fallback stays hidden', async () => {
-    const html = await pptxToHtml(await buildPptx(false));
+    const html = await pptxToHtml(await buildPptx());
     expect(html).not.toContain('id="lc-metafiles"');
     const document = await runIframe(html);
     expect(document.getElementById('emf')?.getAttribute('src')).toMatch(
