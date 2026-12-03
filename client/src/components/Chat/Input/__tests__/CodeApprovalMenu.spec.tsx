@@ -99,8 +99,8 @@ describe('CodeApprovalMenu', () => {
   });
 
   test('captures a choice made during a send before the pane has any conversation id', async () => {
-    const draft = { ...conversation, conversationId: undefined };
-    const submission = { conversation: { ...draft } } as TSubmission;
+    const draft = { ...conversation, conversationId: null };
+    const submission = { conversation: { ...draft, conversationId: undefined } } as TSubmission;
     const jotai = getDefaultStore();
     const atom = submissionByIndex(19);
     jotai.set(atom, submission);

@@ -169,9 +169,9 @@ const useNavigateToConvo = (index = 0) => {
       if (queryClient.getQueryData<TConversation>(key) !== cached) {
         return;
       }
-      let data = mergeDraftApproval(queryClient, response);
+      let data: TConversation = response;
       if (response.targetResolutionFailed) {
-        const { targetResolutionFailed: _, ...stored } = data;
+        const { targetResolutionFailed: _, ...stored } = response;
         const endpoints = queryClient.getQueryData<TEndpointsConfig>([QueryKeys.endpoints]);
         const keepTarget =
           stored.spec &&
@@ -182,6 +182,7 @@ const useNavigateToConvo = (index = 0) => {
           !endpoints[stored.endpoint];
         data = keepTarget ? { ...stored, ...conversationTarget(cached) } : stored;
       }
+      data = mergeDraftApproval(queryClient, data);
       queryClient.setQueryData(key, data);
       logger.log('conversation', 'Refreshed cached conversation record', data);
       // Refresh only the routing fields so a stale row cannot undo a target change
