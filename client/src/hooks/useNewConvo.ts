@@ -61,6 +61,7 @@ import { supersedeNavigation } from './Conversations/useNavigateToConvo';
 import useGetConversation from './Conversations/useGetConversation';
 import { useChatSettings } from '~/Providers/ChatSettingsContext';
 import { clearUploadRecovery } from './Files/useFileHandling';
+import { getCachedVisibleAgentMap } from './Agents/specs';
 import { useApplyModelSpecEffects } from './Agents';
 import { usePauseGlobalAudio } from './Audio';
 import { useHasAccess } from '~/hooks';
@@ -190,9 +191,12 @@ const useNewConvo = (index = 0, { routed = true }: { routed?: boolean } = {}) =>
           'chatProjectId',
         );
         const explicitChatProjectId = conversation.chatProjectId;
+        const pinnedAgentsMap = defaultPreset?.presetId
+          ? getCachedVisibleAgentMap(queryClient, defaultPreset.agent_id)
+          : undefined;
         const pinnedDefault =
           !preset && buildDefaultConversation && !hasModelSelection(conversation)
-            ? getPinnedNewChatPreset(defaultPreset, startupConfig)
+            ? getPinnedNewChatPreset(defaultPreset, startupConfig, pinnedAgentsMap)
             : undefined;
         const activePreset =
           pinnedDefault && (pinnedDefault.endpoint === endpoint || !endpoint)
@@ -434,11 +438,14 @@ const useNewConvo = (index = 0, { routed = true }: { routed?: boolean } = {}) =>
       };
 
       /** A bare new chat starts from the user's pinned preset before any spec default. */
+      const pinnedAgentsMap = defaultPreset?.presetId
+        ? getCachedVisibleAgentMap(queryClient, defaultPreset.agent_id)
+        : undefined;
       let preset =
         _preset ??
         (hasModelSelection(_template)
           ? undefined
-          : getPinnedNewChatPreset(defaultPreset, startupConfig));
+          : getPinnedNewChatPreset(defaultPreset, startupConfig, pinnedAgentsMap));
       const result = getDefaultModelSpec(startupConfig, endpointsConfig, agentsMap);
       const defaultModelSpec = result?.default ?? result?.last ?? result?.softDefault;
       const shouldApplyModelSpec =
@@ -619,6 +626,7 @@ const useNewConvo = (index = 0, { routed = true }: { routed?: boolean } = {}) =>
       mutateAsync,
       defaultPreset,
       startupConfig,
+      queryClient,
       endpointsConfig,
       getConversation,
       pauseGlobalAudio,

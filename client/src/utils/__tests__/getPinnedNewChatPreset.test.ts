@@ -1,5 +1,11 @@
 import { EModelEndpoint } from 'librechat-data-provider';
-import type { TModelSpec, TPreset, TStartupConfig } from 'librechat-data-provider';
+import type {
+  Agent,
+  TAgentsMap,
+  TModelSpec,
+  TPreset,
+  TStartupConfig,
+} from 'librechat-data-provider';
 import { getPinnedNewChatPreset } from '../endpoints';
 
 const list = [
@@ -13,6 +19,11 @@ const list = [
     name: 'large-chat',
     label: 'Large Chat',
     preset: { endpoint: EModelEndpoint.openAI, model: 'gpt-large' },
+  },
+  {
+    name: 'support',
+    label: 'Support',
+    preset: { endpoint: EModelEndpoint.agents, agent_id: 'agent_support' },
   },
 ] as TModelSpec[];
 
@@ -91,5 +102,20 @@ describe('getPinnedNewChatPreset', () => {
     expect(getPinnedNewChatPreset(pinned({ spec: null }), {} as TStartupConfig)).toEqual(
       pinned({ spec: null }),
     );
+  });
+
+  it('rejects a pinned saved-agent preset once agentsMap confirms the agent is unavailable', () => {
+    const agentPin = pinned({
+      endpoint: EModelEndpoint.agents,
+      model: undefined,
+      agent_id: 'agent_support',
+      spec: 'support',
+    });
+    const present = { agent_support: { id: 'agent_support' } as Agent } as TAgentsMap;
+    const absent = {} as TAgentsMap;
+
+    expect(getPinnedNewChatPreset(agentPin, config(), undefined)).toEqual(agentPin);
+    expect(getPinnedNewChatPreset(agentPin, config(), present)).toEqual(agentPin);
+    expect(getPinnedNewChatPreset(agentPin, config(), absent)).toBeUndefined();
   });
 });

@@ -4,7 +4,13 @@ import { renderHook, act } from '@testing-library/react';
 import { filesFamily, isSubmittingFamily } from '@librechat/chat/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { StreamHostProvider, useEventHandlers } from '@librechat/chat/react';
-import { Constants, LocalStorageKeys, EModelEndpoint } from 'librechat-data-provider';
+import {
+  Constants,
+  QueryKeys,
+  PermissionBits,
+  LocalStorageKeys,
+  EModelEndpoint,
+} from 'librechat-data-provider';
 import type {
   EventSubmission,
   TConversation,
@@ -2316,6 +2322,51 @@ describe('remembered New Chat identity', () => {
 
       const selected = await open();
       expect(selected.model).not.toBe('gpt-large');
+      expect(selected.disableParams).not.toBe(true);
+    });
+
+    it('falls back to the default spec when the complete VIEW catalog confirms the pinned agent is unavailable', async () => {
+      const client = new QueryClient();
+      client.setQueryData([QueryKeys.agents, { requiredPermission: PermissionBits.VIEW }], {
+        pages: [{ object: 'list', data: [{ id: 'agent_other' }], has_more: false }],
+        pageParams: [undefined],
+      });
+      mockDefaultPreset = {
+        presetId: 'pinned-agent',
+        title: 'Support Pin',
+        defaultPreset: true,
+        endpoint: EModelEndpoint.agents,
+        agent_id: 'agent_removed',
+        spec: 'support',
+      } as TPreset;
+      mockStartup = {
+        interface: { modelSelect: true, presets: true },
+        modelSpecs: {
+          prioritize: true,
+          list: [
+            {
+              name: 'fast-chat',
+              label: 'Fast Chat',
+              default: true,
+              preset: { endpoint: EModelEndpoint.openAI, model: 'gpt-fast' },
+            },
+            {
+              name: 'support',
+              label: 'Support',
+              preset: { endpoint: EModelEndpoint.agents, agent_id: 'agent_removed' },
+            },
+          ],
+        },
+      } as Partial<TStartupConfig>;
+
+      const wrapper = ({ children }: { children: React.ReactNode }) =>
+        React.createElement(QueryClientProvider, { client }, children);
+      const hook = renderHook(() => useNewConvo(0), { wrapper });
+      await act(async () => hook.result.current.newConversation({ disableFocus: true }));
+      const selected = mockSetConversation.mock.calls.at(-1)?.[0] as TConversation;
+
+      expect(selected.spec).toBe('fast-chat');
+      expect(selected.model).toBe('gpt-fast');
       expect(selected.disableParams).not.toBe(true);
     });
   });

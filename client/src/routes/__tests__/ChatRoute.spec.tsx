@@ -31,6 +31,15 @@ let mockPresetsQuery: { data?: TPreset[]; isFetched: boolean; isError: boolean }
   isFetched: true,
   isError: false,
 };
+let mockAgentByIdQuery: (id?: string | null) => {
+  data?: { id: string };
+  isFetched: boolean;
+  isError: boolean;
+  error?: unknown;
+} = () => ({
+  isFetched: true,
+  isError: false,
+});
 let mockProcessValidSettings = (_params: Record<string, string>): Record<string, string> => ({});
 const mockRoles = { USER: {} };
 let mockAssistantListMap = {};
@@ -68,7 +77,7 @@ jest.mock('~/data-provider', () => ({
     mockPrefetchMessages(id, enabled),
   useGetStartupConfig: () => mockStartupQuery,
   useGetEndpointsQuery: () => mockEndpointsQuery,
-  useGetAgentByIdQuery: () => ({ isFetched: true }),
+  useGetAgentByIdQuery: (id?: string | null) => mockAgentByIdQuery(id),
   useGetPresetsQuery: () => mockPresetsQuery,
   useListAgentsQuery: () => ({}),
   useProjectQuery: () => ({}),
@@ -157,6 +166,7 @@ beforeEach(() => {
     refetch: mockRefetchEndpoints,
   };
   mockPresetsQuery = { data: [], isFetched: true, isError: false };
+  mockAgentByIdQuery = () => ({ isFetched: true, isError: false });
   mockProcessValidSettings = () => ({});
   mockConversation = { conversationId: 'chat-a' };
   mockHasSetConversation.current = true;
@@ -560,6 +570,56 @@ describe('pinned preset on a new chat', () => {
       isError: false,
       refetch: mockRefetchStartup,
     };
+    setup(['/c/new']);
+
+    await waitFor(() => expect(mockNewConversation).toHaveBeenCalledTimes(1));
+    const options = mockNewConversation.mock.calls[0][0] as { preset?: Partial<TPreset> };
+    expect(options.preset).toEqual(
+      expect.objectContaining({ endpoint: 'openAI', model: 'gpt-fast', spec: 'fast-chat' }),
+    );
+    expect(options).not.toHaveProperty('disableParams');
+  });
+
+  it('falls back to the default spec when a pinned agent preset is confirmed unavailable', async () => {
+    const agentSpecs = {
+      prioritize: true,
+      list: [
+        ...modelSpecs.list,
+        {
+          name: 'support',
+          label: 'Support',
+          preset: { endpoint: 'agents', agent_id: 'agent_gone' },
+        },
+      ],
+    };
+    mockStartupQuery = {
+      data: { interface: { presets: true, modelSelect: true }, modelSpecs: agentSpecs },
+      isError: false,
+      refetch: mockRefetchStartup,
+    };
+    mockPresetsQuery = {
+      data: [
+        {
+          presetId: 'pinned-agent',
+          title: 'Support Pin',
+          defaultPreset: true,
+          endpoint: 'agents',
+          agent_id: 'agent_gone',
+          spec: 'support',
+        } as TPreset,
+      ],
+      isFetched: true,
+      isError: false,
+    };
+    mockAgentByIdQuery = (id) =>
+      id === 'agent_gone'
+        ? {
+            isFetched: true,
+            isError: true,
+            error: Object.assign(new Error('forbidden'), { status: 403 }),
+          }
+        : { isFetched: true, isError: false };
+
     setup(['/c/new']);
 
     await waitFor(() => expect(mockNewConversation).toHaveBeenCalledTimes(1));

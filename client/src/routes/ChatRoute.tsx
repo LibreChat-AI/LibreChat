@@ -4,7 +4,6 @@ import { useQueryClient } from '@tanstack/react-query';
 import { submissionByIndex } from '@librechat/chat/react';
 import { useRecoilCallback, useRecoilValue } from 'recoil';
 import { Button, Spinner, useToastContext } from '@librechat/client';
-import { Constants, isForcedTemporaryRetention } from 'librechat-data-provider';
 import {
   useParams,
   useLocation,
@@ -12,6 +11,12 @@ import {
   useSearchParams,
   useNavigationType,
 } from 'react-router-dom';
+import {
+  Constants,
+  isAgentsEndpoint,
+  isEphemeralAgentId,
+  isForcedTemporaryRetention,
+} from 'librechat-data-provider';
 import type { TPreset, TAgentsMap, TSubmission } from 'librechat-data-provider';
 import {
   defaultSpecAwaitsAgents,
@@ -43,6 +48,7 @@ import {
   useIdChangeEffect,
   useProjectsAccess,
 } from '~/hooks';
+import { getCachedVisibleAgentMap, isUnavailableAgentError } from '~/hooks/Agents/specs';
 import { hasRetiredSavedSpec } from '~/utils/convos';
 import { ToolCallsMapProvider } from '~/Providers';
 import ChatView from '~/components/Chat/ChatView';
@@ -198,6 +204,21 @@ export default function ChatRoute() {
   const presetsQuery = useGetPresetsQuery({
     enabled: isAuthenticated && (startupConfig == null || pinsEnabled),
   });
+  const rawPinnedPreset = pinsEnabled
+    ? presetsQuery.data?.find((preset) => preset.defaultPreset === true)
+    : undefined;
+  const pinnedAgentId =
+    rawPinnedPreset?.presetId &&
+    isAgentsEndpoint(rawPinnedPreset.endpoint ?? '') &&
+    rawPinnedPreset.agent_id &&
+    !isEphemeralAgentId(rawPinnedPreset.agent_id)
+      ? rawPinnedPreset.agent_id
+      : undefined;
+  const pinnedAgentQuery = useGetAgentByIdQuery(pinnedAgentId, {
+    enabled: isAuthenticated && pinsEnabled && Boolean(pinnedAgentId),
+  });
+  const pinnedAgentUnavailable =
+    pinnedAgentQuery.isError && isUnavailableAgentError(pinnedAgentQuery.error);
 
   const isTemporaryChat = isTemporaryConversation(conversation);
   const forceTemporaryChat = isForcedTemporaryRetention(startupConfig?.interface?.retentionMode);
@@ -267,15 +288,37 @@ export default function ChatRoute() {
     const bareNewConvo = isNewConvo && bareSettings;
     const presetsPending =
       presetsQuery.data == null && !presetsQuery.isFetched && !presetsQuery.isError;
-    if ((bareNewConvo || (notFoundConvo && bareSettings)) && pinsEnabled && presetsPending) {
+    const pinnedAgentPending =
+      Boolean(pinnedAgentId) &&
+      pinnedAgentQuery.data == null &&
+      !pinnedAgentQuery.isFetched &&
+      !pinnedAgentQuery.isError;
+    if (
+      (bareNewConvo || (notFoundConvo && bareSettings)) &&
+      pinsEnabled &&
+      (presetsPending || pinnedAgentPending)
+    ) {
       return;
     }
+    const pinnedAgentsMap: TAgentsMap | undefined = (() => {
+      if (!pinnedAgentId) {
+        return undefined;
+      }
+      if (pinnedAgentUnavailable) {
+        return {};
+      }
+      const cached = getCachedVisibleAgentMap(queryClient, pinnedAgentId);
+      if (cached != null) {
+        return cached;
+      }
+      if (pinnedAgentQuery.data) {
+        return { [pinnedAgentQuery.data.id]: pinnedAgentQuery.data };
+      }
+      return undefined;
+    })();
     const pinnedPreset =
       pinsEnabled && bareSettings
-        ? getPinnedNewChatPreset(
-            presetsQuery.data?.find((preset) => preset.defaultPreset === true),
-            startupConfig,
-          )
+        ? getPinnedNewChatPreset(rawPinnedPreset, startupConfig, pinnedAgentsMap)
         : undefined;
     const newConvoPinnedPreset = isNewConvo ? pinnedPreset : undefined;
 
@@ -376,6 +419,11 @@ export default function ChatRoute() {
     presetsQuery.data,
     presetsQuery.isFetched,
     presetsQuery.isError,
+    pinnedAgentId,
+    pinnedAgentUnavailable,
+    pinnedAgentQuery.data,
+    pinnedAgentQuery.isFetched,
+    pinnedAgentQuery.isError,
     startupConfig,
     initialConvoQuery.data,
     initialConvoQuery.isError,
