@@ -90,6 +90,14 @@ function uriHasQueryParam(uri: string | undefined, paramName: string): boolean {
 /**
  * Builds MongoDB driver connection options from environment variables.
  * Pure function with no I/O so defaults and overrides can be unit tested directly.
+ *
+ * All `MONGO_*` connection options (including `MONGO_MAX_IDLE_TIME_MS` and
+ * `MONGO_HEARTBEAT_FREQUENCY_MS`) are intentionally env-only rather than
+ * `configSchema` (`librechat.yaml`) fields: `connectDb()` runs during server
+ * bootstrap (`api/server/index.js`, `api/server/experimental.js`) before
+ * `getAppConfig()` loads `librechat.yaml` and DB-backed config overrides, and
+ * standalone CLI/E2E scripts (`config/connect.js`, `api/recover-skill-upload.js`,
+ * `e2e/setup/cleanupUser.ts`) connect without loading app config.
  */
 export function buildMongoConnectionOptions(
   env: NodeJS.ProcessEnv = process.env,
