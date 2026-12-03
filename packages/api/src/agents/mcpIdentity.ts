@@ -34,34 +34,11 @@ export interface StampMcpServerIdentitiesParams {
   roots: readonly (McpIdentityAgent | null | undefined)[];
 }
 
-export interface StampMcpServerIdentitiesOnMessagesParams<T = unknown> {
-  messages?: Iterable<T> | null;
-  roots: readonly (McpIdentityAgent | null | undefined)[];
-  /**
-   * Whether to preserve existing `mcpServerName` fields on incoming messages.
-   * Keep `true` for server-stored history; pass `false` for caller-supplied
-   * requests (such as OpenAI `/v1/chat/completions`) so untrusted callers
-   * cannot spoof MCP server identity.
-   */
-  trustExisting?: boolean;
-  /** Caller-declared tool names that must never be stamped as MCP tools. */
-  excludeToolNames?: ReadonlySet<string>;
-}
-
 export interface McpServerNameResolveContext {
   toolRegistry?: {
     get?: (toolName: string) => McpRegisteredToolLike | undefined;
   };
   mcpAvailableTools?: Record<string, Record<string, { function?: unknown } | undefined>>;
-}
-
-export interface McpRunStepHandler {
-  handle: (event: string, data: unknown, metadata?: unknown, ...rest: unknown[]) => unknown;
-}
-
-export interface McpRunStepRecorder {
-  recorded: ReadonlyMap<string, string>;
-  wrapRunStep: (handler?: McpRunStepHandler | null) => McpRunStepHandler;
 }
 
 export interface ResolveResponseMcpServerNamesParams {
@@ -79,14 +56,6 @@ export interface ResolveInputMcpServerNamesParams {
   excludeToolNames?: ReadonlySet<string>;
 }
 
-interface ResolvableToolCall {
-  id?: string;
-  name?: string;
-  mcpServerName?: string;
-  function?: { name?: string };
-  subagent_content?: PersistedMcpContentPart[];
-}
-
 function iterToolRegistry(
   registry: McpIdentityAgent['toolRegistry'],
 ): Iterable<readonly [string, unknown]> {
@@ -99,7 +68,7 @@ function iterToolRegistry(
   return Object.entries(registry as Record<string, unknown>);
 }
 
-function buildMcpIdentityMaps(roots: readonly (McpIdentityAgent | null | undefined)[]): {
+export function buildMcpIdentityMaps(roots: readonly (McpIdentityAgent | null | undefined)[]): {
   serverByToolName: Map<string, string>;
   knownNames: string[];
 } {
@@ -192,151 +161,6 @@ export function stampMcpServerIdentities({
 }
 
 /**
- * Stamps server-owned MCP identities onto message history used by
- * OpenAI-compatible and Responses runs without mutating inputs.
- *
- * Only authoritative server metadata (`toolRegistry`, `toolDefinitions`,
- * `mcpAvailableTools`) is used to assign missing identities; ambiguous
- * delimiter-bearing names without identity are never guessed, preserving
- * `buildRunToolSet`'s strict default.
- */
-export function stampMcpServerIdentitiesOnMessages<T = unknown>({
-  messages,
-  roots,
-  trustExisting = true,
-  excludeToolNames,
-}: StampMcpServerIdentitiesOnMessagesParams<T>): T[] {
-  if (messages == null) {
-    return [];
-  }
-
-  const { serverByToolName } = buildMcpIdentityMaps(roots);
-
-  const mapToolCall = (value: unknown): unknown => {
-    if (value == null || typeof value !== 'object') {
-      return value;
-    }
-    const call = value as ResolvableToolCall & Record<string, unknown>;
-    const name = call.name ?? call.function?.name;
-    const excluded = typeof name === 'string' && excludeToolNames?.has(name) === true;
-
-    let resolved: string | undefined;
-    if (!excluded && typeof name === 'string') {
-      const existing =
-        trustExisting && typeof call.mcpServerName === 'string' && call.mcpServerName.length > 0
-          ? call.mcpServerName
-          : undefined;
-      const raw = existing ?? serverByToolName.get(name);
-      if (typeof raw === 'string' && raw.length > 0) {
-        resolved = normalizeServerName(raw);
-      }
-    }
-
-    const nested = Array.isArray(call.subagent_content)
-      ? mapContentParts(call.subagent_content)
-      : call.subagent_content;
-    const nestedChanged = nested !== call.subagent_content;
-
-    if (resolved == null) {
-      if (!('mcpServerName' in call) && !nestedChanged) {
-        return value;
-      }
-      const next: Record<string, unknown> = { ...call };
-      delete next.mcpServerName;
-      if (nestedChanged) {
-        next.subagent_content = nested;
-      }
-      return next;
-    }
-
-    if (call.mcpServerName === resolved && !nestedChanged) {
-      return value;
-    }
-    return {
-      ...call,
-      mcpServerName: resolved,
-      ...(nestedChanged ? { subagent_content: nested } : {}),
-    };
-  };
-
-  const mapContentParts = (parts: unknown[]): unknown[] => {
-    let changed = false;
-    const mapped = parts.map((part) => {
-      if (part == null || typeof part !== 'object' || !('tool_call' in part)) {
-        return part;
-      }
-      const record = part as { tool_call?: unknown } & Record<string, unknown>;
-      const nextCall = mapToolCall(record.tool_call);
-      if (nextCall === record.tool_call) {
-        return part;
-      }
-      changed = true;
-      return { ...record, tool_call: nextCall };
-    });
-    return changed ? mapped : parts;
-  };
-
-  const mapCallsArray = (calls: unknown[]): unknown[] => {
-    let changed = false;
-    const mapped = calls.map((entry) => {
-      const next = mapToolCall(entry);
-      if (next !== entry) {
-        changed = true;
-      }
-      return next;
-    });
-    return changed ? mapped : calls;
-  };
-
-  const result: T[] = [];
-  for (const value of messages) {
-    if (value == null || typeof value !== 'object') {
-      result.push(value);
-      continue;
-    }
-    const message = value as {
-      content?: unknown;
-      tool_calls?: unknown;
-      additional_kwargs?: { tool_calls?: unknown } & Record<string, unknown>;
-    } & Record<string, unknown>;
-
-    const nextContent = Array.isArray(message.content)
-      ? mapContentParts(message.content)
-      : message.content;
-    const nextToolCalls = Array.isArray(message.tool_calls)
-      ? mapCallsArray(message.tool_calls)
-      : message.tool_calls;
-    const nextAdditionalToolCalls = Array.isArray(message.additional_kwargs?.tool_calls)
-      ? mapCallsArray(message.additional_kwargs.tool_calls)
-      : message.additional_kwargs?.tool_calls;
-
-    const contentChanged = nextContent !== message.content;
-    const toolCallsChanged = nextToolCalls !== message.tool_calls;
-    const additionalChanged = nextAdditionalToolCalls !== message.additional_kwargs?.tool_calls;
-
-    if (!contentChanged && !toolCallsChanged && !additionalChanged) {
-      result.push(value);
-      continue;
-    }
-
-    result.push({
-      ...message,
-      ...(contentChanged ? { content: nextContent } : {}),
-      ...(toolCallsChanged ? { tool_calls: nextToolCalls } : {}),
-      ...(additionalChanged
-        ? {
-            additional_kwargs: {
-              ...message.additional_kwargs,
-              tool_calls: nextAdditionalToolCalls,
-            },
-          }
-        : {}),
-    } as T);
-  }
-  return result;
-}
-
-/**
  * Resolves an MCP server name from a per-agent tool context map, matching the
  * chat path lookup in `initialize.js` / `callbacks.js`.
  */
@@ -358,75 +182,6 @@ export function createMcpServerNameResolver(
       }
     }
     return undefined;
-  };
-}
-
-/**
- * Stamps `mcpServerName` onto live run-step / subagent tool calls using a
- * host-resolved name callback (parity with `getDefaultHandlers` in callbacks).
- */
-export function stampLiveMcpToolCallIdentities(
-  toolCalls: Iterable<ResolvableToolCall | null | undefined> | null | undefined,
-  resolveMcpServerName: ((toolName: string, agentId?: string) => string | undefined) | null,
-  agentId?: string,
-  recorded?: Map<string, string>,
-): void {
-  if (resolveMcpServerName == null || toolCalls == null) {
-    return;
-  }
-  for (const toolCall of toolCalls) {
-    if (toolCall == null) {
-      continue;
-    }
-    const toolName = toolCall.name ?? toolCall.function?.name;
-    if (typeof toolName !== 'string') {
-      continue;
-    }
-    const serverName = resolveMcpServerName(toolName, agentId);
-    if (serverName) {
-      toolCall.mcpServerName = serverName;
-      if (recorded && typeof toolCall.id === 'string' && toolCall.id.length > 0) {
-        recorded.set(toolCall.id, serverName);
-      }
-    }
-  }
-}
-
-/**
- * Wraps a Responses `on_run_step` handler to capture exact per-call MCP server
- * identities from `agentToolContexts` while keeping the public wire output clean.
- */
-export function createMcpRunStepRecorder(
-  agentToolContexts: Map<string, McpServerNameResolveContext | undefined>,
-  defaultAgentId?: string,
-): McpRunStepRecorder {
-  const resolveMcpServerName = createMcpServerNameResolver(agentToolContexts);
-  const recorded = new Map<string, string>();
-  return {
-    recorded,
-    wrapRunStep: (handler) => ({
-      handle: (event, data, metadata, ...rest) => {
-        const stepData = data as {
-          stepDetails?: { tool_calls?: Iterable<ResolvableToolCall | null | undefined> };
-        } | null;
-        const meta = metadata as { agent_id?: unknown; agentId?: unknown } | null | undefined;
-        let agentId = defaultAgentId;
-        if (typeof meta?.agent_id === 'string') {
-          agentId = meta.agent_id;
-        } else if (typeof meta?.agentId === 'string') {
-          agentId = meta.agentId;
-        }
-        stampLiveMcpToolCallIdentities(
-          stepData?.stepDetails?.tool_calls,
-          resolveMcpServerName,
-          agentId,
-          recorded,
-        );
-        return typeof handler?.handle === 'function'
-          ? handler.handle(event, data, metadata, ...rest)
-          : undefined;
-      },
-    }),
   };
 }
 

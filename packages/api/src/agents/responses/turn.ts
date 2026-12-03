@@ -68,10 +68,18 @@ export async function stageResponseTurn(
   deps: ResponsePersistenceDependencies,
 ): Promise<void> {
   const visibleOutputTokens = input.visibleOutputTokens ?? input.response.usage?.output_tokens ?? 0;
+  const clientToolNames =
+    input.clientToolNames ??
+    new Set(
+      input.response.tools?.flatMap((tool): string[] =>
+        tool.type === 'function' && typeof tool.name === 'string' ? [tool.name] : [],
+      ) ?? [],
+    );
   const persistence = createResponsePersistence(
     {
       ...input,
       mcpIdentityRoots: input.mcpIdentityRoots ?? agents,
+      clientToolNames,
       visibleOutputTokens: runtime.visibleOutputTokens(visibleOutputTokens),
     },
     deps,

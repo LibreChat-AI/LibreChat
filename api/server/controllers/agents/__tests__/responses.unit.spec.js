@@ -306,12 +306,6 @@ jest.mock('@librechat/api', () => ({
   buildInitialToolSessions: jest.fn().mockReturnValue(mockInitialSessions),
   applyContextToAgent: (...args) => mockApplyContextToAgent(...args),
   buildRunToolSet: jest.fn().mockReturnValue(new Set()),
-  stampMcpServerIdentitiesOnMessages: jest.fn((...args) =>
-    jest.requireActual('@librechat/api').stampMcpServerIdentitiesOnMessages(...args),
-  ),
-  createMcpRunStepRecorder: jest.fn((...args) =>
-    jest.requireActual('@librechat/api').createMcpRunStepRecorder(...args),
-  ),
   /** No fixture declares a caller-executed tool, so the handoff stays inert. */
   createClientToolHandoff: jest.fn(({ agentDefinitions }) => ({
     toolDefinitions: agentDefinitions,
@@ -3973,22 +3967,30 @@ describe('createResponse controller', () => {
 
   describe('MCP server identity stamping', () => {
     it('stamps history without the permissive flag and forwards live on_run_step MCP identities to persistence', async () => {
+      const { Constants } = require('librechat-data-provider');
       const {
         initializeAgent,
         buildRunToolSet,
         createRun,
         validateResponseRequest,
         buildAggregatedResponse,
+        createResponseAggregator,
+        createAggregatorEventHandlers,
       } = require('@librechat/api');
+      const actualApi = jest.requireActual('@librechat/api');
       const { saveMessage } = require('~/models');
       const toolName = 'gitlab-get_mcp_server_version_mcp_bar';
+      createResponseAggregator.mockImplementationOnce(() => actualApi.createResponseAggregator());
+      createAggregatorEventHandlers.mockImplementationOnce((...args) =>
+        actualApi.createAggregatorEventHandlers(...args),
+      );
       initializeAgent.mockResolvedValueOnce({
         id: 'agent-123',
         provider: 'openAI',
         model: 'gpt-4',
         accessibleMcpServerNames: ['bar', 'version_mcp_bar'],
         toolRegistry: new Map([[toolName, { mcpRawServerName: 'bar' }]]),
-        toolDefinitions: [{ name: 'sys__mcp_all__mcp_bar' }],
+        toolDefinitions: [{ name: `${Constants.mcp_all}${Constants.mcp_delimiter}bar` }],
       });
       validateResponseRequest.mockReturnValueOnce({
         request: { model: 'agent-123', input: 'Hello', stream: false, store: true },

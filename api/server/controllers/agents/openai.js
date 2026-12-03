@@ -18,7 +18,7 @@ const {
   createChatCompletionToolProjection,
   applyContextToAgent,
   buildRunToolSet,
-  stampMcpServerIdentitiesOnMessages,
+  convertMessages,
   buildInitialToolSessions,
   buildAgentScopedContext,
   buildInlineMemoryContext,
@@ -172,47 +172,6 @@ function createToolLoader({ req, res, signal, unattended, definitionsOnly = true
       logger.error('Error loading tools for agent ' + agentId, getSafeErrorMetadata(error));
     }
   };
-}
-
-/**
- * Convert content part to internal format
- * @param {Object} part - Content part
- * @returns {Object} Converted part
- */
-function convertContentPart(part) {
-  if (part.type === 'text') {
-    return { type: 'text', text: part.text };
-  }
-  if (part.type === 'image_url') {
-    return { type: 'image_url', image_url: part.image_url };
-  }
-  return part;
-}
-
-/**
- * Convert OpenAI messages to internal format
- * @param {Array} messages - OpenAI format messages
- * @returns {Array} Internal format messages
- */
-function convertMessages(messages) {
-  return messages.map((msg) => {
-    let content;
-    if (typeof msg.content === 'string') {
-      content = msg.content;
-    } else if (msg.content) {
-      content = msg.content.map(convertContentPart);
-    } else {
-      content = '';
-    }
-
-    return {
-      role: msg.role,
-      content,
-      ...(msg.name && { name: msg.name }),
-      ...(msg.tool_calls && { tool_calls: msg.tool_calls }),
-      ...(msg.tool_call_id && { tool_call_id: msg.tool_call_id }),
-    };
-  });
 }
 
 /**
@@ -926,11 +885,7 @@ const executeOpenAIChatCompletion = async (envelope, { req, res }) => {
 
       const summarizationConfig = appConfig?.summarization;
 
-      const openaiMessages = stampMcpServerIdentitiesOnMessages({
-        messages: convertMessages(request.messages),
-        roots: [primaryConfig, ...handoffAgentConfigs.values()],
-        trustExisting: false,
-      });
+      const openaiMessages = convertMessages(request.messages);
 
       const toolSet = buildRunToolSet(
         primaryConfig,

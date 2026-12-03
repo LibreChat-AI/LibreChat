@@ -1,15 +1,11 @@
-import { Constants } from 'librechat-data-provider';
 import type { PersistedMcpContentPart } from './mcpIdentity';
 import {
-  createMcpRunStepRecorder,
+  buildMcpIdentityMaps,
   createMcpServerNameResolver,
   resolveInputMcpServerNames,
   resolveResponseMcpServerNames,
-  stampLiveMcpToolCallIdentities,
   stampMcpServerIdentities,
-  stampMcpServerIdentitiesOnMessages,
 } from './mcpIdentity';
-import { buildRunToolSet } from './tools';
 
 describe('stampMcpServerIdentities', () => {
   it('preserves exact nested execution identity over an ambiguous parsed boundary', () => {
@@ -37,10 +33,11 @@ describe('stampMcpServerIdentities', () => {
     expect(contentParts[0].tool_call.subagent_content?.[0].tool_call.mcpServerName).toBe('bar');
   });
 
-  it('uses resolved tool definitions and mcpAvailableTools before parsing a legacy tool key', () => {
+  it('uses resolved tool definitions, mcpAvailableTools, and plain-object toolRegistry before parsing a legacy tool key', () => {
     const contentParts: PersistedMcpContentPart[] = [
       { tool_call: { name: 'gitlab-get_mcp_server_version_mcp_bar' } },
       { tool_call: { name: 'deferred_mcp_info_mcp_bar' } },
+      { tool_call: { name: 'registry_mcp_info_mcp_bar' } },
     ];
 
     stampMcpServerIdentities({
@@ -59,128 +56,22 @@ describe('stampMcpServerIdentities', () => {
               deferred_mcp_info_mcp_bar: { function: {} },
             },
           },
+          toolRegistry: {
+            registry_mcp_info_mcp_bar: { mcpRawServerName: 'bar' },
+          },
         },
       ],
     });
 
     expect(contentParts[0]?.tool_call?.mcpServerName).toBe('bar');
     expect(contentParts[1]?.tool_call?.mcpServerName).toBe('bar');
-  });
-});
-
-describe('stampMcpServerIdentitiesOnMessages', () => {
-  it('stamps server-owned identities without mutating input messages or forging ambiguous names', () => {
-    const messages = [
-      {
-        tool_calls: [
-          {
-            id: 'call_known',
-            type: 'function',
-            function: { name: 'gitlab-get_mcp_server_version_mcp_bar', arguments: '{}' },
-          },
-          {
-            id: 'call_ambiguous',
-            type: 'function',
-            function: { name: 'legacy_mcp_tool_mcp_bar', arguments: '{}' },
-          },
-        ],
-      },
-      {
-        content: [{ tool_call: { id: 'call_deferred', name: 'deferred_mcp_query_mcp_bar' } }],
-      },
-      {
-        additional_kwargs: {
-          tool_calls: [{ function: { name: 'legacy_mcp_Connector__Company' } }],
-        },
-      },
-    ];
-    const primary = {
-      id: 'primary',
-      accessibleMcpServerNames: ['bar', 'version_mcp_bar', 'Connector: Company'],
-      toolDefinitions: [
-        { name: `${Constants.mcp_all}${Constants.mcp_delimiter}bar` },
-        {
-          name: 'gitlab-get_mcp_server_version_mcp_bar',
-          serverName: 'bar',
-        },
-        {
-          name: 'legacy_mcp_Connector__Company',
-          serverName: 'Connector: Company',
-        },
-      ],
-      mcpAvailableTools: {
-        bar: {
-          deferred_mcp_query_mcp_bar: { function: {} },
-        },
-      },
-    };
-
-    const stamped = stampMcpServerIdentitiesOnMessages({
-      messages,
-      roots: [primary],
-    });
-
-    expect(messages[0].tool_calls?.[0]).not.toHaveProperty('mcpServerName');
-    expect(messages[0].tool_calls?.[0]).not.toHaveProperty('name');
-    expect(stamped[0].tool_calls?.[0]).toEqual({
-      id: 'call_known',
-      type: 'function',
-      function: { name: 'gitlab-get_mcp_server_version_mcp_bar', arguments: '{}' },
-      mcpServerName: 'bar',
-    });
-    expect(stamped[0].tool_calls?.[1]).not.toHaveProperty('mcpServerName');
-    expect(stamped[1].content?.[0].tool_call).toMatchObject({ mcpServerName: 'bar' });
-    expect(stamped[2].additional_kwargs?.tool_calls?.[0]).toEqual({
-      function: { name: 'legacy_mcp_Connector__Company' },
-      mcpServerName: 'Connector__Company',
-    });
-
-    const toolSet = buildRunToolSet(primary, null, null, stamped);
-    expect(toolSet.has('gitlab-get_mcp_server_version_mcp_bar')).toBe(true);
-    expect(toolSet.has('deferred_mcp_query_mcp_bar')).toBe(true);
-    expect(toolSet.has('legacy_mcp_tool_mcp_bar')).toBe(false);
+    expect(contentParts[2]?.tool_call?.mcpServerName).toBe('bar');
   });
 
-  it('strips spoofed caller mcpServerName when trustExisting is false and skips excluded client tools', () => {
-    const messages = [
-      {
-        tool_calls: [
-          {
-            id: 'call_spoof',
-            type: 'function',
-            function: { name: 'legacy_mcp_tool_mcp_bar', arguments: '{}' },
-            mcpServerName: 'bar',
-          },
-        ],
-      },
-      {
-        content: [
-          {
-            tool_call: {
-              id: 'call_client',
-              name: 'client_tool_mcp_bar',
-              mcpServerName: 'bar',
-            },
-          },
-        ],
-      },
-    ];
-
-    const stamped = stampMcpServerIdentitiesOnMessages({
-      messages,
-      roots: [
-        {
-          accessibleMcpServerNames: ['bar'],
-          toolDefinitions: [{ name: 'client_tool_mcp_bar', serverName: 'bar' }],
-        },
-      ],
-      trustExisting: false,
-      excludeToolNames: new Set(['client_tool_mcp_bar']),
-    });
-
-    expect(stamped[0].tool_calls?.[0]).not.toHaveProperty('mcpServerName');
-    expect(stamped[1].content?.[0].tool_call).not.toHaveProperty('mcpServerName');
-    expect(messages[0].tool_calls?.[0].mcpServerName).toBe('bar');
+  it('tolerates empty plain-object toolRegistry snapshots in buildMcpIdentityMaps', () => {
+    const maps = buildMcpIdentityMaps([{ toolRegistry: {} }]);
+    expect(maps.serverByToolName.size).toBe(0);
+    expect(maps.knownNames).toEqual([]);
   });
 });
 
@@ -208,87 +99,6 @@ describe('createMcpServerNameResolver', () => {
     expect(resolve('lookup_mcp_bar', 'agent-a')).toBe('bar');
     expect(resolve('search_mcp_Connector__Company', 'agent-a')).toBe('Connector__Company');
     expect(resolve('lookup_mcp_bar', 'missing')).toBeUndefined();
-  });
-});
-
-describe('stampLiveMcpToolCallIdentities and createMcpRunStepRecorder', () => {
-  it('stamps function-shaped run-step tool calls without mutating name', () => {
-    const resolve = jest.fn(() => 'server');
-    const recorded = new Map<string, string>();
-    const toolCalls = [
-      {
-        id: 'call-1',
-        function: { name: 'lookup_mcp_server', arguments: '{}' },
-      },
-    ];
-
-    stampLiveMcpToolCallIdentities(toolCalls, resolve, 'lazy-agent', recorded);
-
-    expect(resolve).toHaveBeenCalledWith('lookup_mcp_server', 'lazy-agent');
-    expect(toolCalls[0]).toEqual({
-      id: 'call-1',
-      function: { name: 'lookup_mcp_server', arguments: '{}' },
-      mcpServerName: 'server',
-    });
-    expect(recorded.get('call-1')).toBe('server');
-  });
-
-  it('captures per-agent live MCP identities across on_run_step calls and delegates all arguments', () => {
-    const recorder = createMcpRunStepRecorder(
-      new Map([
-        [
-          'primary',
-          {
-            toolRegistry: {
-              get: (name: string) =>
-                name === 'gitlab-get_mcp_server_version_mcp_bar'
-                  ? { mcpRawServerName: 'bar' }
-                  : undefined,
-            },
-          },
-        ],
-        [
-          'handoff',
-          {
-            mcpAvailableTools: {
-              'Connector: Company': {
-                query_mcp_Connector__Company: { function: {} },
-              },
-            },
-          },
-        ],
-      ]),
-      'primary',
-    );
-    const delegate = { handle: jest.fn() };
-    const wrapped = recorder.wrapRunStep(delegate);
-
-    const stepA = {
-      stepDetails: {
-        type: 'tool_calls',
-        tool_calls: [{ id: 'call_a', name: 'gitlab-get_mcp_server_version_mcp_bar' }],
-      },
-    };
-    const stepB = {
-      stepDetails: {
-        type: 'tool_calls',
-        tool_calls: [{ id: 'call_b', name: 'query_mcp_Connector__Company' }],
-      },
-    };
-    const graph = { id: 'g1' };
-
-    wrapped.handle('on_run_step', stepA, undefined, graph);
-    wrapped.handle('on_run_step', stepB, { agent_id: 'handoff' }, graph);
-
-    expect(recorder.recorded.get('call_a')).toBe('bar');
-    expect(recorder.recorded.get('call_b')).toBe('Connector__Company');
-    expect(delegate.handle).toHaveBeenCalledWith('on_run_step', stepA, undefined, graph);
-    expect(delegate.handle).toHaveBeenCalledWith(
-      'on_run_step',
-      stepB,
-      { agent_id: 'handoff' },
-      graph,
-    );
   });
 });
 

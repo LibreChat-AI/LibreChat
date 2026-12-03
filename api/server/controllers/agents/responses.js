@@ -16,8 +16,6 @@ const {
   getRemoteRunKeyId,
   buildInitialToolSessions,
   buildRunToolSet,
-  stampMcpServerIdentitiesOnMessages,
-  createMcpRunStepRecorder,
   AgentRunEnvelopeError,
   createAgentRunEnvelope,
   createAgentExecutionContext,
@@ -978,21 +976,14 @@ const executeResponse = async (envelope, { req, res }) => {
       primaryConfig.toolDefinitions = clientTools.toolDefinitions;
       context.tools = clientTools.appliedTools;
 
-      const stampedMessages = stampMcpServerIdentitiesOnMessages({
-        messages: allMessages,
-        roots: runAgents,
-        excludeToolNames: clientTools.clientToolNames,
-      });
-      const mcpRecorder = createMcpRunStepRecorder(agentToolContexts, primaryConfig.id);
-
       const toolSet = buildRunToolSet(
         primaryConfig,
         handoffAgentConfigs.values(),
         undefined,
-        stampedMessages,
+        allMessages,
       );
       const formatted = formatResponseMessages(
-        stripUnusableSummaryParts(stripActivityLabelParts(stampedMessages)),
+        stripUnusableSummaryParts(stripActivityLabelParts(allMessages)),
         toolSet,
       );
       const formattedMessages = formatted.messages;
@@ -1078,6 +1069,8 @@ const executeResponse = async (envelope, { req, res }) => {
           /* The run terminates a caller-executed call's item itself: the server
              never executes one, so `on_tool_end` cannot. */
           clientToolNames: clientTools.clientToolNames,
+          agentToolContexts,
+          defaultAgentId: primaryConfig.id,
         };
 
         // Emit response.created then response.in_progress per Open Responses spec
@@ -1164,9 +1157,7 @@ const executeResponse = async (envelope, { req, res }) => {
         const handlers = {
           on_message_delta: responsesHandlers.on_message_delta,
           on_reasoning_delta: responsesHandlers.on_reasoning_delta,
-          on_run_step: clientTools.wrapRunStep(
-            mcpRecorder.wrapRunStep(responsesHandlers.on_run_step),
-          ),
+          on_run_step: clientTools.wrapRunStep(responsesHandlers.on_run_step),
           on_run_step_delta: responsesHandlers.on_run_step_delta,
           on_chat_model_end: {
             handle: (event, data, metadata, graph) => {
@@ -1312,8 +1303,7 @@ const executeResponse = async (envelope, { req, res }) => {
             messages: inputChain.messages,
             parentMessageId,
             visibleOutputTokens: tracker.usage.outputTokens,
-            mcpServerNames: mcpRecorder.recorded,
-            clientToolNames: clientTools.clientToolNames,
+            mcpServerNames: tracker.mcpServerNames,
             transport: {
               type: 'stream',
               response: res,
@@ -1343,7 +1333,11 @@ const executeResponse = async (envelope, { req, res }) => {
           artifactWritesCovered = true;
         }
       } else {
-        const aggregatorHandlers = createAggregatorEventHandlers(aggregator);
+        const aggregatorHandlers = createAggregatorEventHandlers(aggregator, {
+          agentToolContexts,
+          defaultAgentId: primaryConfig.id,
+          clientToolNames: clientTools.clientToolNames,
+        });
 
         // Collect usage for balance tracking
 
@@ -1412,9 +1406,7 @@ const executeResponse = async (envelope, { req, res }) => {
         const handlers = {
           on_message_delta: aggregatorHandlers.on_message_delta,
           on_reasoning_delta: aggregatorHandlers.on_reasoning_delta,
-          on_run_step: clientTools.wrapRunStep(
-            mcpRecorder.wrapRunStep(aggregatorHandlers.on_run_step),
-          ),
+          on_run_step: clientTools.wrapRunStep(aggregatorHandlers.on_run_step),
           on_run_step_delta: aggregatorHandlers.on_run_step_delta,
           on_chat_model_end: {
             handle: (event, data, metadata, graph) => {
@@ -1570,8 +1562,7 @@ const executeResponse = async (envelope, { req, res }) => {
             messages: inputChain.messages,
             parentMessageId,
             visibleOutputTokens: aggregator.usage.outputTokens,
-            mcpServerNames: mcpRecorder.recorded,
-            clientToolNames: clientTools.clientToolNames,
+            mcpServerNames: aggregator.mcpServerNames,
             transport: { type: 'json', response: res },
           },
           {
