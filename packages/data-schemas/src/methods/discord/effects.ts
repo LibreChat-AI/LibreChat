@@ -5,10 +5,11 @@ import type { DiscordChannelConfig } from 'librechat-data-provider';
 import { discordInboxCiphertext, discordInboxRelease } from './inbox';
 import { createDiscordInboxModel } from '~/models/discord/inbox';
 import { createChannelIndexGate } from '../channelIndexes';
+import { readServerTime } from './clock';
 import { tenant } from './authority';
 
 interface Candidate {
-  leaseUntil: Date;
+  expiresAt: Date;
   eventId: string;
   state: 'queued' | 'processing' | 'reply';
 }
@@ -24,6 +25,16 @@ export interface DiscordEffectClaim extends DiscordEffectLease {
   encryptedReply?: string;
 }
 
+function due(now: Date) {
+  return {
+    expiresAt: { $gt: now },
+    $and: [
+      { $or: [{ availableAt: null }, { availableAt: { $lte: now } }] },
+      { $or: [{ leaseUntil: null }, { leaseUntil: { $lte: now } }] },
+    ],
+  };
+}
+
 /** Serialize uncommitted effects for one actor and destination. Prepared replies recover separately. */
 export function createDiscordEffectStorage(
   db: typeof import('mongoose'),
@@ -31,13 +42,14 @@ export function createDiscordEffectStorage(
 ) {
   const model = createDiscordInboxModel(db);
   const ready = createChannelIndexGate(() => [model]);
-  function owned(fence: DiscordEffectLease) {
+  function owned(fence: DiscordEffectLease, now: Date) {
     return {
       tenantId: tenant() ?? null,
       applicationId: channelSnowflakeSchema.parse(fence.applicationId),
       eventId: channelSnowflakeSchema.parse(fence.eventId),
       leaseId: z.uuid().parse(fence.leaseId),
-      $expr: { $and: [{ $gt: ['$leaseUntil', '$$NOW'] }, { $gt: ['$expiresAt', '$$NOW'] }] },
+      leaseUntil: { $gt: now },
+      expiresAt: { $gt: now },
     };
   }
   return {
@@ -48,24 +60,16 @@ export function createDiscordEffectStorage(
       };
       const policy = discordChannelConfigSchema.shape.inbox.parse(await readPolicy());
       await ready();
+      const now = await readServerTime(db);
       await model.updateMany(
         {
           ...partition,
-          $expr: { $lte: ['$expiresAt', '$$NOW'] },
+          expiresAt: { $lte: now },
           applicationSlot: { $exists: true },
           state: { $in: ['queued', 'processing', 'reply'] },
         },
         { $set: { state: 'expired' }, $unset: discordInboxRelease },
       );
-      const due = {
-        $expr: {
-          $and: [
-            { $gt: ['$expiresAt', '$$NOW'] },
-            { $lte: [{ $ifNull: ['$availableAt', new Date(0)] }, '$$NOW'] },
-            { $lte: [{ $ifNull: ['$leaseUntil', new Date(0)] }, '$$NOW'] },
-          ],
-        },
-      };
       // Pick the head of every effect lane before excluding delayed heads. Each prepared reply
       // is independent. Busy lanes never consume the scan budget for eligible work.
       const candidates = await model
@@ -74,7 +78,7 @@ export function createDiscordEffectStorage(
             $match: {
               ...partition,
               state: { $in: ['queued', 'processing', 'reply'] },
-              $expr: { $gt: ['$expiresAt', '$$NOW'] },
+              expiresAt: { $gt: now },
             },
           },
           {
@@ -104,20 +108,25 @@ export function createDiscordEffectStorage(
             },
           },
           { $replaceRoot: { newRoot: '$head' } },
-          { $match: due },
+          { $match: due(now) },
           { $sort: { createdAt: 1, _id: 1 } },
           { $limit: policy.scanLimit },
           {
             $project: {
               eventId: 1,
               state: 1,
+              expiresAt: 1,
               _id: 0,
-              leaseUntil: { $min: ['$expiresAt', { $add: ['$$NOW', policy.leaseMs] }] },
             },
           },
         ])
         .read('primary');
       for (const candidate of candidates) {
+        const claimNow = await readServerTime(db);
+        const leaseUntil = new Date(
+          Math.min(candidate.expiresAt.getTime(), claimNow.getTime() + policy.leaseMs),
+        );
+        if (leaseUntil <= claimNow) continue;
         const stage = candidate.state === 'reply' ? 'reply' : 'processing';
         const leaseId = randomUUID();
         try {
@@ -125,11 +134,11 @@ export function createDiscordEffectStorage(
             .findOneAndUpdate(
               {
                 ...partition,
-                $expr: { $and: [...due.$expr.$and, { $gt: [candidate.leaseUntil, '$$NOW'] }] },
+                ...due(claimNow),
                 eventId: candidate.eventId,
                 state: candidate.state,
               },
-              { $set: { state: stage, leaseId, leaseUntil: candidate.leaseUntil } },
+              { $set: { state: stage, leaseId, leaseUntil } },
               { returnDocument: 'after' },
             )
             .select('+encryptedPayload +encryptedReply')
@@ -157,28 +166,33 @@ export function createDiscordEffectStorage(
       return null;
     },
     async prepare(fence: DiscordEffectLease, encryptedReply: string): Promise<boolean> {
+      const ciphertext = discordInboxCiphertext.parse(encryptedReply);
+      const now = await readServerTime(db);
       const result = await model.updateOne(
-        { ...owned(fence), state: 'processing' },
+        { ...owned(fence, now), state: 'processing' },
         {
-          $set: { state: 'reply', encryptedReply: discordInboxCiphertext.parse(encryptedReply) },
+          $set: { state: 'reply', encryptedReply: ciphertext },
           $unset: { leaseUntil: '', leaseId: '', availableAt: '' },
         },
       );
       return result.modifiedCount === 1;
     },
     async defer(fence: DiscordEffectLease, availableAt: Date): Promise<boolean> {
+      const nextAvailableAt = z.date().parse(availableAt);
+      const now = await readServerTime(db);
       const result = await model.updateOne(
-        { ...owned(fence), state: { $in: ['processing', 'reply'] } },
+        { ...owned(fence, now), state: { $in: ['processing', 'reply'] } },
         {
-          $set: { availableAt: z.date().parse(availableAt) },
+          $set: { availableAt: nextAvailableAt },
           $unset: { leaseId: '', leaseUntil: '' },
         },
       );
       return result.modifiedCount === 1;
     },
     async finish(fence: DiscordEffectLease): Promise<boolean> {
+      const now = await readServerTime(db);
       const result = await model.updateOne(
-        { ...owned(fence), state: 'reply' },
+        { ...owned(fence, now), state: 'reply' },
         { $set: { state: 'completed' }, $unset: discordInboxRelease },
       );
       return result.modifiedCount === 1;
