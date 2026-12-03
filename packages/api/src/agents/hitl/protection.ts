@@ -929,7 +929,7 @@ async function assertResumeModelBoundContentAllowed(
     resolvedFiles: contentInspection.hydratedFiles,
     sourceMessages: contentInspection.originalStoredMessages,
     checkpointMessages,
-    historyLoaded: true,
+    historyLoaded: contentInspection.historyLoaded,
   };
 }
 
