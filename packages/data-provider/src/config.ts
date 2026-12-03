@@ -5696,6 +5696,8 @@ export const configSchema = z.object({
   fileTrashRetentionDays: z.number().int().min(1).max(3650).default(30),
   /** Maximum rows an explicitly limited GET /files request may return. */
   fileListLimit: z.number().int().positive().default(100),
+  /** Maximum query length accepted by GET /files and GET /files/trash `search` parameters. */
+  fileSearchMaxLength: z.number().int().positive().default(500),
   fileStrategy: fileStorageSchema.default(FileSources.local),
   fileStrategies: fileStrategiesSchema,
   cloudfront: cloudfrontConfigSchema,

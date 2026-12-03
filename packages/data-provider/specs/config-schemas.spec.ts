@@ -1389,6 +1389,25 @@ describe('configSchema fileListLimit', () => {
   });
 });
 
+describe('configSchema fileSearchMaxLength', () => {
+  it('defaults fileSearchMaxLength to 500 for existing configurations', () => {
+    const result = configSchema.parse({ version: '1.3.7' });
+    expect(result.fileSearchMaxLength).toBe(500);
+  });
+
+  it('accepts a positive integer override', () => {
+    const result = configSchema.safeParse({ version: '1.3.7', fileSearchMaxLength: 1000 });
+    expect(result.success).toBe(true);
+    if (result.success) {
+      expect(result.data.fileSearchMaxLength).toBe(1000);
+    }
+  });
+
+  it.each([0, -1, 1.5])('rejects invalid fileSearchMaxLength %p', (fileSearchMaxLength) => {
+    expect(configSchema.safeParse({ version: '1.3.7', fileSearchMaxLength }).success).toBe(false);
+  });
+});
+
 describe('configSchema skillSync', () => {
   it('accepts a GitHub skill sync source with explicit paths and credential key', () => {
     const result = configSchema.safeParse({
