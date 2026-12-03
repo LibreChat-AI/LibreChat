@@ -21,6 +21,7 @@ jest.mock('@librechat/agents', () => ({
 }));
 
 jest.mock('@librechat/api', () => ({
+  historyOwnership: jest.requireActual('@librechat/api').historyOwnership,
   prepareToolCallPreviews: jest.fn(() => (messages) => Promise.resolve(messages)),
   createToolCallPartHandler: jest.fn(() => (_req, res) => res.status(404).end()),
   createSubagentAttachmentCallsHandler: jest.fn(() => (_req, res) => res.status(404).end()),
@@ -179,6 +180,7 @@ describe('GET /api/messages/:conversationId with real validation middleware', ()
     expect(getMessages).toHaveBeenCalledWith(
       { conversationId: 'convo-1', user: authenticatedUserId },
       CLIENT_MESSAGE_SELECT,
+      { ownership: expect.any(Promise) },
     );
     expect(response.status).toBe(200);
     expect(response.body).toEqual([{ messageId: 'message-1', conversationId: 'convo-1' }]);

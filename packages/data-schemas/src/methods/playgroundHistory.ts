@@ -29,16 +29,34 @@ function requestDigest(turn: StagedTurn): string {
 
 type Scope = { conversationId: string; user: string };
 type Result = { messageId: string } | { code: 'playground_stale' };
+export type PublicationView = Pick<
+  IConversation,
+  'messageHistoryRevision' | 'playgroundPublication' | 'playgroundSequence'
+>;
+export type RowWitness = {
+  sequence: number;
+  pending: boolean;
+  parallel?: boolean;
+  observed?: boolean;
+};
+export type PublicationRead = {
+  enabled?: boolean;
+  ownership?: Promise<PublicationView | null>;
+};
 export interface PlaygroundHistory {
   write(
     scope: Scope,
     turn: StagedTurn,
     guard: (children: string[]) => Promise<void>,
   ): Promise<Result>;
-  read<T>(scope: Scope, load: () => Promise<T>): Promise<T>;
+  read<T>(
+    scope: Scope,
+    load: (witness?: RowWitness) => Promise<T>,
+    options?: PublicationRead,
+  ): Promise<T>;
   readMessage<T extends Pick<IMessage, 'conversationId'>>(
     identity: { user: string; messageId: string },
-    load: () => Promise<T | null>,
+    load: (witness?: RowWitness) => Promise<T | null>,
   ): Promise<T | null>;
   repair(limit: number): Promise<number>;
 }
@@ -63,7 +81,9 @@ export function playgroundHistory(
   const publication = playgroundPublication(Conversation);
   const state = (scope: Scope) =>
     Conversation.findOne(scope)
-      .select('messageHistoryRevision +playgroundPublication +playgroundReceipt')
+      .select(
+        'messageHistoryRevision +playgroundPublication +playgroundReceipt +playgroundSequence',
+      )
       .lean();
 
   async function finish(scope: Scope, operation: string, turn: StagedTurn) {
@@ -263,18 +283,50 @@ export function playgroundHistory(
     return saved ? { messageId: turn.messageId } : { code: 'playground_stale' };
   }
 
-  async function read<T>(scope: Scope, load: () => Promise<T>): Promise<T> {
-    let before = await state(scope);
-    for (let attempt = 0; attempt < 2; attempt++) {
+  async function read<T>(
+    scope: Scope,
+    load: (witness?: RowWitness) => Promise<T>,
+    options?: PublicationRead,
+  ): Promise<T> {
+    let before: PublicationView | null;
+    if (options && !options.enabled) {
+      const witness: RowWitness = { sequence: 0, pending: false, parallel: true };
+      const value = await load(witness);
+      const owner = await options.ownership;
+      if (
+        !owner?.playgroundPublication &&
+        !owner?.playgroundSequence &&
+        !witness.pending &&
+        !witness.sequence
+      )
+        return value;
+      // The ownership projection raced the cursor. Start the fence after both finish.
+      before = await state(scope);
+    } else {
+      before = options?.ownership ? await options.ownership : await state(scope);
+    }
+    for (let attempt = 0; attempt < 3; attempt++) {
       const active = before?.playgroundPublication;
       if (active?.published) {
         const turn = await stage.read(scope, active.operation);
         if (turn) await finish(scope, active.operation, turn);
       }
-      const value = await load();
+      const witness = { sequence: 0, pending: false };
+      const value = await load(witness);
+      if (
+        options?.enabled &&
+        !active &&
+        !before?.playgroundSequence &&
+        !witness.sequence &&
+        !witness.pending
+      )
+        return value;
       const after = await state(scope);
       if (
         before?.messageHistoryRevision === after?.messageHistoryRevision &&
+        before?.playgroundSequence === after?.playgroundSequence &&
+        active?.operation === after?.playgroundPublication?.operation &&
+        active?.published === after?.playgroundPublication?.published &&
         (before == null) === (after == null)
       )
         return value;
@@ -328,22 +380,36 @@ export function playgroundHistory(
   }
   async function readMessage<T extends Pick<IMessage, 'conversationId'>>(
     identity: { user: string; messageId: string },
-    load: () => Promise<T | null>,
+    load: (witness?: RowWitness) => Promise<T | null>,
   ) {
-    const row = await load();
-    const conversationId =
-      row?.conversationId ??
-      (
-        await Conversation.findOne({
-          user: identity.user,
-          'playgroundReceipt.messageId': identity.messageId,
-          'playgroundPublication.published': true,
-        })
-          .select('conversationId')
-          .lean()
-      )?.conversationId;
-    if (!conversationId) return row;
-    return read({ conversationId, user: identity.user }, load);
+    const witness: RowWitness = { sequence: 0, pending: false };
+    const row = await load(witness);
+    if (row && witness.observed && !witness.sequence && !witness.pending) return row;
+    const current = await Conversation.findOne(
+      row?.conversationId
+        ? { user: identity.user, conversationId: row.conversationId }
+        : {
+            user: identity.user,
+            'playgroundReceipt.messageId': identity.messageId,
+            // The receipt index is partial on this predicate; a settled publication has a row.
+            'playgroundPublication.published': true,
+          },
+    )
+      .select('conversationId messageHistoryRevision +playgroundPublication +playgroundSequence')
+      .lean();
+    if (!current) {
+      if (row) return null;
+      // A newer publication may have replaced the receipt after the requested row materialized.
+      const materialized = await load();
+      return materialized
+        ? read({ user: identity.user, conversationId: materialized.conversationId }, load)
+        : null;
+    }
+    if (row && !current.playgroundSequence && !current.playgroundPublication) return row;
+    return read({ user: identity.user, conversationId: current.conversationId }, load, {
+      enabled: true,
+      ownership: Promise.resolve(current),
+    });
   }
   return { write, read, readMessage, repair };
 }
