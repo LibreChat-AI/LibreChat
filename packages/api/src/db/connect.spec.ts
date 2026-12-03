@@ -266,6 +266,21 @@ describe('createMongoConnector', () => {
     expect(connect).toHaveBeenCalledTimes(2);
   });
 
+  test.each([2, 3])('does not reopen a cached connection in readyState %i', async (state) => {
+    const { mongoose, connection, connect } = createFakeMongoose();
+    const connectDb = createMongoConnector({
+      mongoose,
+      uri: 'mongodb://127.0.0.1:27017/test',
+      env: {},
+    });
+
+    await connectDb();
+    connection.readyState = state;
+
+    await expect(connectDb()).resolves.toBe(connection);
+    expect(connect).toHaveBeenCalledTimes(1);
+  });
+
   test('attaches lifecycle logging listeners once per connection instance', () => {
     const { mongoose, connection } = createFakeMongoose();
     createMongoConnector({ mongoose, uri: 'mongodb://127.0.0.1:27017/test', env: {} });
