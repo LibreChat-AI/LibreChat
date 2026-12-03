@@ -12,6 +12,7 @@ import { getDefaultStore } from 'jotai';
 import { useNavigate } from 'react-router-dom';
 import { useRecoilState, useSetRecoilState } from 'recoil';
 import {
+  request,
   apiBaseUrl,
   ErrorTypes,
   dataService,
@@ -83,6 +84,8 @@ const endSessionClientState = (): void => {
   void clearTTSCache();
 };
 const retryPendingLogout = (): void => retryLogout((signal) => dataService.logout({ signal }));
+/** The share page recovers a 401 without a bearer; a pending logout must stop that refresh. */
+request.setLogoutPendingCheck(isLogoutPending);
 /** `document.prerendering` is not yet part of TypeScript's DOM types. */
 const isPrerendering = (): boolean =>
   (document as Document & { prerendering?: boolean }).prerendering === true;

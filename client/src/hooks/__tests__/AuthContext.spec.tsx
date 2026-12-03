@@ -1640,6 +1640,16 @@ describe('AuthContextProvider: logout that did not reach the server', () => {
     window.history.replaceState({}, '', '/');
   });
 
+  it('lets the share page interceptor see a pending logout', () => {
+    const state = (
+      window as Window & { __librechatAuthRecovery?: { logoutPending?: () => boolean } }
+    ).__librechatAuthRecovery;
+
+    expect(state?.logoutPending?.()).toBe(false);
+    markLogoutPending();
+    expect(state?.logoutPending?.()).toBe(true);
+  });
+
   it('marks the logout pending when the logout request fails', () => {
     renderProvider();
 
