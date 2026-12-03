@@ -30,6 +30,7 @@ export * from './mcp/connection';
 export * from './mcp/toolsChanged';
 export * from './mcp/defer';
 export * from './mcp/oauth';
+export * from './mcp/oauth/routes';
 export * from './mcp/auth';
 export * from './mcp/zod';
 export * from './mcp/errors';
