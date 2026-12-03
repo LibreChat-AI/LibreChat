@@ -335,6 +335,22 @@ describe('project admission for event chats', () => {
     expect(await deps.getConvo(OWNER, req.body?.conversationId as string)).toBeNull();
   });
 
+  it('does not file an unscoped fire if a project is selected after admission', async () => {
+    const { project, deps } = await setup();
+    const subscription = await made();
+    const req = versioned(subscription, subscription.revision);
+    await place(inputFor(req));
+    expect(
+      (
+        await subscriptions.update(subscription.id, OWNER, {
+          chatProjectId: project._id.toString(),
+        })
+      ).ok,
+    ).toBe(true);
+    await expect(write(req, deps)).rejects.toThrow('Event automation changed');
+    expect(await deps.getConvo(OWNER, req.body?.conversationId as string)).toBeNull();
+  });
+
   it('does not persist a new chat if its owner changes tenant after admission', async () => {
     const { subscription, deps } = await setup();
     const req = versioned(subscription, subscription.revision);
@@ -366,7 +382,7 @@ describe('project admission for event chats', () => {
     ).rejects.toMatchObject({ refusal: 'binding_mismatch' });
     const legacy = versioned(subscription);
     await expect(place(inputFor(legacy))).resolves.toBeUndefined();
-    expect(legacy).not.toHaveProperty('_eventChatProject');
+    expect(legacy._eventChatProject?.id).toBeNull();
   });
 
   it('does not redirect an existing group chat or a followed conversation', async () => {

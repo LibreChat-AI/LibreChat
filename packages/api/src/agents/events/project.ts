@@ -4,7 +4,11 @@ import type { AppConfig, IUser } from '@librechat/data-schemas';
 import type { AgentProjectContextRequest, ResolveChatProjectContextDeps } from '~/projects/context';
 import type { ConversationWriteContext } from '~/conversations/save';
 import type { ProjectsAccessDeps } from '~/projects/access';
-import { resolveChatProjectContext, CHAT_PROJECT_CONTEXT_UNAVAILABLE } from '~/projects/context';
+import {
+  resolveChatProjectContext,
+  isSameChatProjectTenant,
+  CHAT_PROJECT_CONTEXT_UNAVAILABLE,
+} from '~/projects/context';
 import { shouldPersistCodeWorkspaceInitializationError } from '~/code/errors';
 import { canUseProjects, projectsAccessFor } from '~/projects/access';
 import { SUBSCRIPTION_SOURCE } from '~/agents/authority/context';
@@ -79,11 +83,42 @@ export async function admitEventProject(
       : undefined;
   // A legacy delivery without a revision can only start a chat with no selected project.
   const current = expected === revision || (expected === undefined && chatProjectId == null);
-  if (current && chatProjectId == null) return;
-
   const conversationId = req.body?.conversationId;
   if (typeof conversationId !== 'string' || conversationId === '' || conversationId === 'new')
     return 'binding_mismatch';
+
+  const fence = (id: string | null, deps: EventProjectDeps) => {
+    req._eventChatProject = {
+      id,
+      conversationId,
+      tenantId: identity.tenantId,
+      verify: async () => {
+        const [latest, allowed] = await Promise.all([
+          deps.getSubscription(identity.subscriptionId, identity.ownerId),
+          deps
+            .loadOwner(identity)
+            .then((user) =>
+              id == null ? user != null : canUseProjects(user, Permissions.USE, deps),
+            ),
+        ]);
+        return (
+          allowed &&
+          latest != null &&
+          latest.enabled &&
+          latest.user === identity.ownerId &&
+          isSameChatProjectTenant(latest.tenantId, identity.tenantId) &&
+          latest.agentId === identity.agentId &&
+          latest.revision === revision &&
+          (latest.chatProjectId ?? null) === id
+        );
+      },
+    };
+  };
+  if (current && chatProjectId == null) {
+    if (deps != null) fence(null, deps);
+    return;
+  }
+
   const conversation = await deps?.getConvo(owner.id, conversationId);
   if (conversation == null && !current) return 'binding_mismatch';
   if (deps == null) return 'project_unavailable';
@@ -109,30 +144,7 @@ export async function admitEventProject(
     req.resolvedConversation = conversation ?? null;
     req.chatProjectContext = context;
     req.chatProjectContextEnabled = true;
-    if (conversation == null && context != null) {
-      const id = context.projectId;
-      req._eventChatProject = {
-        id,
-        conversationId,
-        tenantId: identity.tenantId,
-        verify: async () => {
-          const [latest, allowed] = await Promise.all([
-            deps.getSubscription(identity.subscriptionId, identity.ownerId),
-            deps.loadOwner(identity).then((user) => canUseProjects(user, Permissions.USE, deps)),
-          ]);
-          return (
-            allowed &&
-            latest != null &&
-            latest.enabled &&
-            latest.user === identity.ownerId &&
-            isSameChatProjectTenant(latest.tenantId, identity.tenantId) &&
-            latest.agentId === identity.agentId &&
-            latest.revision === revision &&
-            latest.chatProjectId === id
-          );
-        },
-      };
-    }
+    if (conversation == null && context != null) fence(context.projectId, deps);
   } catch (error) {
     if (error instanceof Error && error.message === CHAT_PROJECT_CONTEXT_UNAVAILABLE)
       return 'project_unavailable';

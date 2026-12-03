@@ -2499,9 +2499,9 @@ export function createConversationMethods(
       isTemporary?: boolean;
       expiredAt?: Date;
       interfaceConfig?: AppConfig['interfaceConfig'];
-      /** An admitted event turn must not insert a chat without this project. */
+      /** A subscription fire must still be current at the first write, with this destination. */
       initialProject?: {
-        id: string;
+        id: string | null;
         conversationId: string;
         tenantId: string | null;
         verify: () => Promise<boolean>;
@@ -2839,19 +2839,23 @@ export function createConversationMethods(
 
       // Keep the verification next to the upsert, after other awaited write preparation.
       if (strictProject != null) {
-        if (!isValidObjectIdString(strictProject.id))
-          throw new Error('Project context unavailable');
-        const ChatProject = mongoose.models.ChatProject as Model<IChatProjectDocument>;
-        const [project, verified] = await Promise.all([
-          ChatProject.exists({
-            _id: new mongoose.Types.ObjectId(strictProject.id),
-            user: userId,
-            tenantId: strictProject.tenantId,
-          }).session(deps?.saveSession ?? null),
-          strictProject.verify(),
-        ]);
-        if (project == null || !verified) throw new Error('Project context unavailable');
-        chatProjectIdOnInsert = strictProject.id;
+        const id = strictProject.id;
+        if (id == null) {
+          if (!(await strictProject.verify())) throw new Error('Event automation changed');
+        } else {
+          if (!isValidObjectIdString(id)) throw new Error('Project context unavailable');
+          const ChatProject = mongoose.models.ChatProject as Model<IChatProjectDocument>;
+          const [project, verified] = await Promise.all([
+            ChatProject.exists({
+              _id: new mongoose.Types.ObjectId(id),
+              user: userId,
+              tenantId: strictProject.tenantId,
+            }).session(deps?.saveSession ?? null),
+            strictProject.verify(),
+          ]);
+          if (project == null || !verified) throw new Error('Project context unavailable');
+          chatProjectIdOnInsert = id;
+        }
       }
 
       let conversationResult: ConversationUpdateResult;

@@ -212,7 +212,8 @@ async function writeConversation(
           : {},
       noUpsert:
         req?._agentEventBindingParentConversationId != null ||
-        isExistingEventProjectTurn(req, conversationId),
+        isExistingEventProjectTurn(req, conversationId) ||
+        (!inserting && ctx.initialProject?.conversationId === conversationId),
       initialAgentId: agentOwned ? (write.agentId ?? null) : null,
       createdAtOnInsert: inserting ? getCreatedAtOnInsert(req) : undefined,
       ...(appendMessageIds != null ? { appendMessageIds } : {}),
