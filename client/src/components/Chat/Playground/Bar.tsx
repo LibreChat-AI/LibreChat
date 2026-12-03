@@ -1,10 +1,12 @@
-import { memo, useCallback } from 'react';
+import { memo, useCallback, useEffect, useRef } from 'react';
+import { FlaskConical } from 'lucide-react';
 import { useAtom, useStore, useSetAtom } from 'jotai';
 import { useBlocker, useBeforeUnload } from 'react-router-dom';
-import { Alert, Button, OGDialog, OGDialogTemplate, useLocalize } from '@librechat/client';
+import { Button, OGDialog, OGDialogTemplate, useLocalize } from '@librechat/client';
 import { playgroundSession, exitPlayground, hasUnsavedChanges } from './state';
 import { playgroundReason, usePlaygroundState } from './usePlayground';
-import Reveal from './Reveal';
+import { useLiveAnnouncer } from '~/Providers';
+import HeaderChip from '../Input/HeaderChip';
 
 function Bar({ conversationId }: { conversationId?: string | null }) {
   const localize = useLocalize();
@@ -12,33 +14,39 @@ function Bar({ conversationId }: { conversationId?: string | null }) {
   const exit = useSetAtom(exitPlayground);
   const open = !!session && session.conversationId === conversationId;
   const { data, isError, refetch } = usePlaygroundState(conversationId, open);
+  const closeRef = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (open && document.activeElement === document.body) closeRef.current?.focus();
+  }, [open]);
+  const { announcePolite } = useLiveAnnouncer();
+  useEffect(() => {
+    if (open)
+      announcePolite({
+        message: localize(data?.reason ? playgroundReason(data.reason) : 'com_ui_playground'),
+        isStatus: true,
+      });
+  }, [announcePolite, data?.reason, localize, open]);
+  if (!open) return null;
   return (
     <>
-      <Reveal>
-        {open ? (
-          <Alert role="status" variant="neutral" icon={false}>
-            <div className="flex items-center justify-between gap-2">
-              {data?.reason
-                ? localize(playgroundReason(data.reason))
-                : localize('com_ui_playground')}
-              {(isError || data?.reason === 'conversation_busy') && (
-                <Button type="button" variant="outline" size="sm" onClick={() => void refetch()}>
-                  {localize('com_ui_retry')}
-                </Button>
-              )}
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                disabled={session?.saving}
-                onClick={exit}
-              >
-                {localize('com_ui_playground_exit')}
-              </Button>
-            </div>
-          </Alert>
-        ) : null}
-      </Reveal>
+      <HeaderChip
+        icon={<FlaskConical size={16} aria-hidden="true" />}
+        label={localize('com_ui_playground')}
+        closeRef={closeRef}
+        closeLabel={localize('com_ui_playground_exit')}
+        disabled={session?.saving}
+        onClose={exit}
+      />
+      {(data?.reason || isError) && (
+        <div className="flex items-center justify-between gap-2 px-3 py-2">
+          {data?.reason && <span>{localize(playgroundReason(data.reason))}</span>}
+          {(isError || data?.reason === 'conversation_busy') && (
+            <Button type="button" variant="outline" size="sm" onClick={() => void refetch()}>
+              {localize('com_ui_retry')}
+            </Button>
+          )}
+        </div>
+      )}
       {open && (session.saving || hasUnsavedChanges(session)) && <Discard />}
     </>
   );
