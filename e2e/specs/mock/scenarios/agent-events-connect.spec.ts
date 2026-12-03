@@ -49,16 +49,14 @@ async function dismissFailedDeliveries(request: APIRequestContext, token: string
 
 /**
  * Setting events up from the app itself: whoever holds the events grants connects a provider
- * account from the agent builder, leaves for the provider in the same tab, and comes back
- * through the app's own Callback URL. GitHub is the lane's fake app; its install page, which is
- * not a page the fake serves, is answered here the way GitHub answers an install: by returning
- * to the Callback URL with a code, the installation and the state it was handed.
+ * account from Automations, leaves for the provider in the same tab, and lands back in
+ * Connections. The fake install page returns a code, installation and state to the callback.
  */
 test.describe('connecting an account for agent events from the app', () => {
   test.use({ actionTimeout: 15_000 });
   const undo = undoAfterEach();
 
-  test('a manager connects from the Events section, returns through the callback, and removes it again @scenario:event-connection-from-the-app', async ({
+  test('a manager connects in Automations, returns to Connections, and removes it again @scenario:event-connection-from-the-app', async ({
     page,
     request,
     baseURL,
@@ -89,6 +87,12 @@ test.describe('connecting an account for agent events from the app', () => {
 
     /** GitHub's side of an install: back to the Callback URL with what it was handed. */
     const left: string[] = [];
+    let binds = 0;
+    page.on('request', (req) => {
+      if (req.method() === 'POST' && new URL(req.url()).pathname === `${SETUP}/connections`) {
+        binds++;
+      }
+    });
     await page.route(/^https:\/\/localhost:\d+\/github-apps\//, async (route) => {
       const url = new URL(route.request().url());
       left.push(url.pathname);
@@ -115,47 +119,46 @@ test.describe('connecting an account for agent events from the app', () => {
     await expect(page.getByRole('menuitem', { name: 'Schedule' })).toBeVisible();
     await expect(page.getByRole('menuitem', { name: 'GitHub' })).toHaveCount(0);
     await page.keyboard.press('Escape');
-    await region.getByRole('button', { name: 'Manage connections' }).click();
-    const dialog = page.getByRole('dialog', { name: 'Connections' });
-    await expect(dialog.getByText('Nothing is connected yet.')).toBeVisible();
-    await expect(dialog.getByText('No delivery has failed for good.')).toBeVisible();
-    /** The addresses an operator registers sit behind the app's setup details. */
-    await dialog.getByText('Setup details for administrators').click();
-    await expect(dialog.getByText(`${baseURL}/events/connect/github`)).toBeVisible();
-    const started = new URL(page.url());
+    const agentPath = new URL(page.url());
+    const path = '/automations?tab=connections';
+    await page.goto(path);
+    const panel = page.getByRole('tabpanel', { name: 'Connections' });
+    const github = panel.getByRole('button', { name: /^GitHub / });
+    await expect(github).toHaveAccessibleName(/Not connected/);
+    await github.click();
+    await expect(panel.getByText('Nothing is connected yet.')).toBeVisible();
+    await expect(panel.getByText('No delivery has failed for good.')).toBeVisible();
+    /** Operators still register the provider-facing Callback URL. */
+    await panel.getByText('Setup details for administrators').click();
+    await expect(panel.getByText(`${baseURL}/events/connect/github`)).toBeVisible();
 
-    /** Leaving for the provider in this tab, and landing on the connect page it returns to. */
-    await dialog.getByRole('button', { name: 'Connect GitHub' }).click();
-    await expect(
-      page.getByText(`${ACCOUNT} is connected. Its events can now start agent runs.`),
-    ).toBeVisible({ timeout: 30_000 });
+    await panel.getByRole('button', { name: 'Connect GitHub' }).click();
+    const confirmation = `${ACCOUNT} is connected. Its events can now start agent runs.`;
+    await expect(page.getByText(confirmation, { exact: true }).first()).toBeVisible({
+      timeout: 30_000,
+    });
+    await expect(page).toHaveURL(new URL(path, baseURL).href);
+    await expect(page.getByRole('tab', { name: 'Connections', selected: true })).toBeVisible();
     expect(left).toHaveLength(1);
     expect(left[0]).toMatch(/\/installations\/new$/);
-    const landed = new URL(page.url());
-    expect(landed.pathname).toBe('/events/connect/github');
-    expect(landed.search).toBe('');
-    await expect(page.getByTestId('event-connection')).toContainText(ACCOUNT);
-    await expect(page.getByTestId('event-connection')).toContainText('Active');
+    await github.click();
+    await expect(panel.getByTestId('event-connection')).toContainText(ACCOUNT);
+    await expect(panel.getByTestId('event-connection')).toContainText('Active');
     const bound = await connections(request, token);
     expect(bound.connections.map((entry) => entry.installation)).toEqual([String(INSTALLATION)]);
-    /** The callback is spent: nothing of it is on the address or kept in the tab. */
-    expect(page.url()).not.toContain(CODE);
+    expect(binds).toBe(1);
     expect(
       await page.evaluate(() => window.sessionStorage.getItem('events_connect_pending')),
     ).toBeNull();
-    const back = `${started.pathname}${started.search}`;
-    await expect(page.getByRole('link', { name: 'Back to where you were' })).toHaveAttribute(
-      'href',
-      back,
-    );
-    /** A reload of the connect page binds nothing again: it is the list alone. */
-    await page.reload();
-    await expect(page.getByTestId('event-connection')).toContainText(ACCOUNT);
-    await expect(page.getByText(`${ACCOUNT} is connected`)).toHaveCount(0);
-    expect((await connections(request, token)).connections).toHaveLength(1);
 
-    /** Back where the manager left from, the agent can now be subscribed. */
-    await page.goto(back);
+    await page.reload();
+    await github.click();
+    await expect(panel.getByTestId('event-connection')).toContainText(ACCOUNT);
+    await expect(page.getByText(confirmation, { exact: true })).toHaveCount(0);
+    expect(binds).toBe(1);
+
+    /** The agent can now be subscribed. */
+    await page.goto(`${agentPath.pathname}${agentPath.search}`);
     const again = await openEvents(page, name);
     await page.getByTestId('agent-automations').getByTestId('automations-new').click();
     await expect(page.getByRole('menuitem', { name: 'GitHub' })).toBeVisible();
@@ -164,6 +167,7 @@ test.describe('connecting an account for agent events from the app', () => {
 
     /** Removing asks first, and says what would stop. */
     await again.getByRole('button', { name: 'Manage connections' }).click();
+    const dialog = page.getByRole('dialog', { name: 'Connections' });
     await expect(dialog.getByTestId('event-connection')).toContainText(ACCOUNT);
     await dialog.getByRole('button', { name: `Connection options: ${ACCOUNT}` }).click();
     await page.getByRole('menuitem', { name: 'Remove' }).click();

@@ -1,4 +1,4 @@
-import { createBrowserRouter, Navigate, Outlet } from 'react-router-dom';
+import { createBrowserRouter, matchRoutes, Navigate, Outlet } from 'react-router-dom';
 import {
   Login,
   VerifyEmail,
@@ -12,6 +12,7 @@ import { OAuthSuccess, OAuthError } from '~/components/OAuth';
 import { AuthContextProvider } from '~/hooks/AuthContext';
 import { importWithRecovery } from '~/lib/assets/lazy';
 import RouteErrorBoundary from './RouteErrorBoundary';
+import { stage } from '~/components/Events/pending';
 import ChannelLinkRoute from './ChannelLinkRoute';
 import StartupLayout from './Layouts/Startup';
 import { codeSetupRoute } from './CodeSetup';
@@ -89,6 +90,15 @@ const loadMarketplace = () =>
 const baseEl = document.querySelector('base');
 const baseHref = baseEl?.getAttribute('href') || '/';
 
+const eventsConnectPath = 'events/connect/:provider?';
+if (window.location.search || window.location.hash) {
+  const [match] =
+    matchRoutes([{ path: eventsConnectPath }], window.location.pathname, baseHref) ?? [];
+  if (match != null) {
+    stage(match.params.provider);
+  }
+}
+
 export const router = createBrowserRouter(
   [
     {
@@ -97,7 +107,7 @@ export const router = createBrowserRouter(
       errorElement: <RouteErrorBoundary />,
     },
     {
-      path: 'events/connect/:provider?',
+      path: eventsConnectPath,
       lazy: loadEventsConnect,
       errorElement: <RouteErrorBoundary />,
     },
