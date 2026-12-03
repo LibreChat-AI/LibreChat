@@ -3,9 +3,9 @@ import { Provider, useSetAtom } from 'jotai';
 import { MemoryRouter } from 'react-router-dom';
 import { RecoilRoot, useSetRecoilState } from 'recoil';
 import { act, renderHook } from '@testing-library/react';
-import { hydrateSubmissionMessages } from '@librechat/chat';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { submissionByIndex, useEventHandlers } from '@librechat/chat/react';
+import { hydrateSubmissionMessages, buildResumeEventSubmission } from '@librechat/chat';
 import { Constants, EModelEndpoint, QueryKeys, LocalStorageKeys } from 'librechat-data-provider';
 import type {
   ChatCreatedFrame,
@@ -441,12 +441,15 @@ describe('draft approval recovery', () => {
   });
 
   it.each([
-    ['same reply', 'ask', 'response-1', 'fullAccess'],
-    ['newer mode', 'acceptEdits', 'response-1', 'acceptEdits'],
-    ['newer reply', 'ask', 'response-2', 'ask'],
+    ['direct final', 'same reply', 'ask', 'response-1', 'fullAccess'],
+    ['direct final', 'newer mode', 'acceptEdits', 'response-1', 'acceptEdits'],
+    ['direct final', 'newer reply', 'ask', 'response-2', 'ask'],
+    ['reconnect', 'same reply', 'ask', 'response-1', 'fullAccess'],
+    ['reconnect', 'newer mode', 'acceptEdits', 'response-1', 'acceptEdits'],
+    ['reconnect', 'newer reply', 'ask', 'response-2', 'ask'],
   ] as const)(
-    'reconciles %s against the original saved final frame',
-    (_, mode, reply, expected) => {
+    '%s reconciles %s against the original saved final frame',
+    (source, _, mode, reply, expected) => {
       const messages: TMessage[] = [];
       const { result, submission, queryClient } = setup(initialConversation, false, messages);
       submission.conversation = {
@@ -469,16 +472,24 @@ describe('draft approval recovery', () => {
         initialResponse: response,
       };
       adoptDraftApproval(queryClient, submission, id, hydrated);
-      messages.push(hydrated.userMessage, response);
+      const final =
+        source === 'reconnect'
+          ? buildResumeEventSubmission(hydrated, hydrated.userMessage, {
+              conversationId: id,
+              responseMessageId: response.messageId,
+              runSteps: [],
+            })
+          : hydrated;
+      messages.push(final.userMessage, response);
       act(() => result.current.setConversation({ ...saved, codeApprovalMode: 'fullAccess' }));
       act(() =>
         result.current.finalHandler(
           {
             conversation: saved,
-            requestMessage: hydrated.userMessage,
+            requestMessage: final.userMessage,
             responseMessage: { ...response, text: 'Finished reply' },
           },
-          hydrated,
+          final,
         ),
       );
       expect(result.current.conversation?.codeApprovalMode).toBe('fullAccess');
