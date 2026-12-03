@@ -149,7 +149,7 @@ export interface IThemeRGB {
    * beside it, which every bundled theme still restates, so only a brand
    * theme that sets them changes how the control looks.
    */
-  /** Primary button fill and the checked Switch/Checkbox (was `surface-inverted`). */
+  /** Primary button fill (was `surface-inverted`). */
   'rgb-surface-accent'?: string;
   /** Primary button hover (was `surface-inverted-hover`). */
   'rgb-surface-accent-hover'?: string;
@@ -161,7 +161,14 @@ export interface IThemeRGB {
   'rgb-surface-selected'?: string;
   /** Composer send/stop fill while enabled (was `text-primary`). */
   'rgb-composer-submit'?: string;
-  /** Keyboard focus ring and outline (was `text-primary`). */
+  /**
+   * Three focus roles, each drawing a different indicator: `ring-focus` is the
+   * `focus-visible:ring-*` ring components draw themselves; `outline-focus` is
+   * the global `:focus-visible` outline for elements without one (defaults to
+   * the former literal black / white); `border-focus` is the focused composer's
+   * border.
+   */
+  /** Keyboard focus ring drawn by components (was `text-primary`). */
   'rgb-ring-focus'?: string;
   /** Border of a focused composer surface (was `border-light`). */
   'rgb-border-focus'?: string;

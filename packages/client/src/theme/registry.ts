@@ -46,6 +46,51 @@ export const MARK_NEIGHBOURHOOD: readonly (keyof IThemeRGB)[] = Object.freeze([
   'rgb-surface-tertiary',
 ]);
 
+/**
+ * The accent, selection and focus roles were split from these neutrals, and
+ * every bundled theme still names each role explicitly. A stored theme written
+ * before the split repaints the neutral but cannot name the role, so the role
+ * follows its own neutral instead of dropping to the bundled base.
+ * `rgb-outline-focus` is absent: it replaced a literal black/white outline, not
+ * a token, so there is no neutral to follow and the base value stands.
+ */
+const ACCENT_ROLE_SOURCES: readonly (readonly [keyof IThemeRGB, keyof IThemeRGB])[] = Object.freeze(
+  [
+    ['rgb-surface-accent', 'rgb-surface-inverted'],
+    ['rgb-surface-accent-hover', 'rgb-surface-inverted-hover'],
+    ['rgb-text-on-accent', 'rgb-text-inverted'],
+    ['rgb-text-accent', 'rgb-text-primary'],
+    ['rgb-surface-selected', 'rgb-surface-active-alt'],
+    ['rgb-composer-submit', 'rgb-text-primary'],
+    ['rgb-ring-focus', 'rgb-text-primary'],
+    ['rgb-border-focus', 'rgb-border-light'],
+    ['rgb-surface-tab-selected', 'rgb-surface-tertiary'],
+  ] as const,
+);
+
+/**
+ * Fills each split role the custom colors omit from the neutral they do name.
+ * Checked controls were split from the accent in turn, so they follow the
+ * accent the theme names or the one derived for it here.
+ */
+function deriveAccentRoles(customColors?: IThemeRGB): IThemeRGB {
+  if (!customColors) {
+    return {};
+  }
+  const derived: IThemeRGB = {};
+  for (const [role, source] of ACCENT_ROLE_SOURCES) {
+    const value = customColors[source];
+    if (customColors[role] === undefined && value !== undefined) {
+      derived[role] = value;
+    }
+  }
+  const accent = customColors['rgb-surface-accent'] ?? derived['rgb-surface-accent'];
+  if (customColors['rgb-surface-control-checked'] === undefined && accent !== undefined) {
+    derived['rgb-surface-control-checked'] = accent;
+  }
+  return derived;
+}
+
 export const themeAppearanceProperties: Readonly<
   Record<keyof IThemeAppearance, `--theme-${string}`>
 > = Object.freeze({
@@ -468,6 +513,7 @@ export function resolveTheme(theme: ThemeDefinition, mode: ThemeMode): ResolvedT
       ...chartWidgetStrokeFallback,
       ...seriesEightFallback,
       ...verifiedFallback,
+      ...deriveAccentRoles(customColors),
     } as Required<IThemeRGB>,
     appearance: { ...defaultAppearance, ...definition?.appearance },
     /** Mode last: a mode override is more specific than the theme-wide set. */

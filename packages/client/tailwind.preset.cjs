@@ -21,10 +21,11 @@ module.exports = {
       },
       borderRadius: {
         /**
-         * The shared Button's action corner. Keyed `button` rather than
-         * `theme-button` on purpose: Tailwind emits a plugin's utilities in
-         * class-name order, so this one lands before every stock radius and a
-         * caller's explicit `rounded-*` or `shape` still wins over it.
+         * The shared Button's action corner. CSS order alone does not let a
+         * caller's radius win: Tailwind sorts `rounded-2xl`, `rounded-3xl` and
+         * arbitrary `rounded-[..]` ahead of it. A caller's `rounded-*` replaces
+         * it because `cn` registers this key in tailwind-merge's rounded group
+         * (`src/utils/utils.ts`); keep the two in step when renaming it.
          */
         button: 'var(--theme-button-radius, 0.5rem)',
         'theme-control': 'var(--theme-control-radius, 0.75rem)',

@@ -40,9 +40,11 @@ type ButtonVariantOptions =
 const buttonVariantRecipe = cva(
   /**
    * No corner here: each variant carries its own. The action variants share
-   * `rounded-button`, the theme's button corner, which Tailwind emits before
-   * every stock radius so a caller's `rounded-*` or an explicit `shape` still
-   * overrides it; the quieter variants keep their fixed corners.
+   * `rounded-button`, the theme's button corner, which `cn` merges as a radius
+   * so a caller's stock or arbitrary `rounded-*` replaces it. The theme shapes
+   * (`rounded-theme-control*`) are unknown to the merge, so they sit beside it
+   * and win by CSS order, which emits them after it. The quieter variants keep
+   * their fixed corners.
    */
   'inline-flex items-center justify-center gap-2 whitespace-nowrap text-sm font-medium ring-offset-surface-primary transition-colors duration-theme-fast focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring-focus focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50',
   {

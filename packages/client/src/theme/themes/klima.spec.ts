@@ -106,7 +106,7 @@ describe('klimaTheme', () => {
   it.each(modes)('paints the interactive accent roles in Klima blue in %s mode', (mode) => {
     const colors = colorsFor(mode);
 
-    /** Primary buttons and checked controls sit on blue-600 so a label clears AA. */
+    /** Primary buttons carry a label, so they sit on blue-600 to clear AA. */
     expect(colors['rgb-surface-accent']).toBe(KLIMA_BLUE_600);
     expect(colors['rgb-surface-accent-hover']).toBe(KLIMA_BLUE_700);
     expect(colors['rgb-text-on-accent']).toBe('245 245 245');

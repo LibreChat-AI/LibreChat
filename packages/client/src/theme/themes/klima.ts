@@ -132,10 +132,10 @@ const slotSources: Readonly<Partial<Record<keyof IThemeRGB, SlotSource>>> = {
   'rgb-text-accent': perMode('brand.klima.blue.700', 'brand.klima.blue.200'),
 
   /**
-   * Text-bearing accent fills (primary button, checked controls) sit one step
-   * above the brand default, on blue-600, because the white-100 label only
-   * reaches 3.27:1 on blue-500. The send button carries an icon alone, so it
-   * keeps the brand blue-500 at the 3:1 mark floor.
+   * The text-bearing accent fill (the primary button) sits one step above the
+   * brand default, on blue-600, because the white-100 label only reaches
+   * 3.27:1 on blue-500. The send button and checked controls carry an icon or
+   * mark alone, so they keep the brand blue-500 at the 3:1 mark floor.
    */
   'rgb-surface-accent': brandAction.hover,
   'rgb-surface-accent-hover': 'brand.klima.blue.700',

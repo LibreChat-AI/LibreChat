@@ -59,6 +59,33 @@ describe('Button', () => {
     );
   });
 
+  it.each(['rounded-2xl', 'rounded-3xl', 'rounded-[12px]', 'rounded-full'])(
+    'lets a caller %s replace the action corner',
+    (radius) => {
+      (['default', 'destructive', 'outline', 'secondary', 'submit'] as const).forEach((variant) => {
+        render(
+          <Button variant={variant} className={`h-12 w-full ${radius}`}>
+            {`${variant} ${radius}`}
+          </Button>,
+        );
+
+        const button = screen.getByRole('button', { name: `${variant} ${radius}` });
+        expect(button).toHaveClass(radius);
+        expect(button).not.toHaveClass('rounded-button');
+      });
+    },
+  );
+
+  it('keeps the action corner when the caller passes no radius', () => {
+    render(
+      <Button variant="submit" className="h-12 w-full">
+        Continue
+      </Button>,
+    );
+
+    expect(screen.getByRole('button', { name: 'Continue' })).toHaveClass('rounded-button');
+  });
+
   it('exposes theme-owned shape and density recipes', () => {
     render(
       <Button size="theme" shape="theme">
