@@ -1531,25 +1531,199 @@ describe('getAnthropicModels', () => {
 
 describe('getGoogleModels', () => {
   let originalEnv: NodeJS.ProcessEnv;
+  const defaults = defaultModels[EModelEndpoint.google];
+  const listing = (...ids: string[]) => ({
+    data: { data: ids.map((id) => ({ id: `models/${id}` })) },
+  });
 
   beforeEach(() => {
     originalEnv = { ...process.env };
+    delete process.env.GOOGLE_MODELS;
+    delete process.env.GOOGLE_REVERSE_PROXY;
+    process.env.GOOGLE_KEY = 'test-google-key';
+    mockedAxios.get.mockReset();
   });
 
   afterEach(() => {
     process.env = originalEnv;
   });
 
-  it('returns default models when GOOGLE_MODELS is not set', () => {
-    delete process.env.GOOGLE_MODELS;
-    const models = getGoogleModels();
-    expect(models).toEqual(defaultModels[EModelEndpoint.google]);
+  it('returns default models without discovery unless fetch is enabled', async () => {
+    await expect(getGoogleModels()).resolves.toEqual(defaults);
+    expect(mockedAxios.get).not.toHaveBeenCalled();
   });
 
-  it('returns models from GOOGLE_MODELS when set', () => {
+  it('returns models from GOOGLE_MODELS even when fetch is enabled', async () => {
     process.env.GOOGLE_MODELS = 'gemini-pro, bard ';
-    const models = getGoogleModels();
-    expect(models).toEqual(['gemini-pro', 'bard']);
+    await expect(getGoogleModels({ fetch: true })).resolves.toEqual(['gemini-pro', 'bard']);
+    expect(mockedAxios.get).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['no GOOGLE_KEY', { GOOGLE_KEY: '' }],
+    ['a user-provided key', { GOOGLE_KEY: 'user_provided' }],
+    ['GOOGLE_REVERSE_PROXY', { GOOGLE_REVERSE_PROXY: 'https://proxy.example.com' }],
+  ])('returns default models without discovery with %s', async (_label, env) => {
+    Object.assign(process.env, env);
+    await expect(getGoogleModels({ fetch: true })).resolves.toEqual(defaults);
+    expect(mockedAxios.get).not.toHaveBeenCalled();
+  });
+
+  it('appends discovered versioned Gemini chat models to the defaults', async () => {
+    process.env.OPENAI_ORGANIZATION = 'org-openai-only';
+    mockedAxios.get.mockResolvedValueOnce(
+      listing(
+        'gemini-2.5-flash',
+        'gemini-2.5-flash-preview-tts',
+        'gemini-2.5-computer-use-preview-10-2025',
+        'gemini-3.1-pro-preview-customtools',
+        'gemini-3.1-flash-image',
+        'gemini-3.5-live-translate-preview',
+        'gemini-3.8-live',
+        'gemini-embedding-2',
+        'gemini-flash-latest',
+        'gemini-omni-1.2-flash',
+        'gemini-4-argon',
+        'gemini-4-xenon',
+        'gemini-4-xenon',
+        'gemma-4-31b-it',
+      ),
+    );
+    // Unlisted defaults stay: Vertex agents validate against this same catalog.
+    await expect(getGoogleModels({ fetch: true })).resolves.toEqual([
+      ...defaults,
+      'gemini-4-xenon',
+    ]);
+    expect(mockedAxios.get).toHaveBeenCalledWith(
+      'https://generativelanguage.googleapis.com/v1beta/openai/models',
+      expect.objectContaining({
+        headers: expect.objectContaining({ Authorization: 'Bearer test-google-key' }),
+      }),
+    );
+    expect(mockedAxios.get.mock.calls[0]?.[1]?.headers).not.toHaveProperty('OpenAI-Organization');
+  });
+
+  it('falls back to default models when discovery fails', async () => {
+    mockedAxios.get.mockRejectedValueOnce(new Error('network down'));
+    await expect(getGoogleModels({ fetch: true })).resolves.toEqual(defaults);
+  });
+
+  it('returns default models when no listed model can chat', async () => {
+    mockedAxios.get.mockResolvedValueOnce(
+      listing(
+        'gemini-embedding-2',
+        'gemini-2.5-embedding',
+        'gemini-2.5-flash-TTS',
+        'gemma-4-31b-it',
+      ),
+    );
+    await expect(getGoogleModels({ fetch: true })).resolves.toEqual(defaults);
+  });
+
+  it('ignores non-string entries in malformed listings without losing default models', async () => {
+    mockedAxios.get.mockResolvedValueOnce({
+      data: { data: [{ id: null }, {}, { id: 'models/gemini-4-xenon' }] },
+    });
+    await expect(getGoogleModels({ fetch: true })).resolves.toEqual([
+      ...defaults,
+      'gemini-4-xenon',
+    ]);
+  });
+
+  it('treats whitespace-only GOOGLE_REVERSE_PROXY as unset', async () => {
+    process.env.GOOGLE_REVERSE_PROXY = '   ';
+    mockedAxios.get.mockResolvedValueOnce(listing('gemini-4-xenon'));
+    await expect(getGoogleModels({ fetch: true })).resolves.toEqual([
+      ...defaults,
+      'gemini-4-xenon',
+    ]);
+  });
+
+  it('uses caller-supplied discovery config and fetch client without reading process.env', async () => {
+    process.env.GOOGLE_MODELS = 'env-should-not-win';
+    process.env.GOOGLE_KEY = 'env-key';
+    process.env.GOOGLE_REVERSE_PROXY = 'https://env-proxy.example.com';
+    const customFetch = jest.fn().mockResolvedValue(['models/gemini-4-xenon']);
+
+    await expect(
+      getGoogleModels({
+        fetch: true,
+        apiKey: 'injected-key',
+        reverseProxyUrl: undefined,
+        envModels: undefined,
+        fetchModels: customFetch,
+      }),
+    ).resolves.toEqual([...defaults, 'gemini-4-xenon']);
+
+    expect(customFetch).toHaveBeenCalledWith({
+      apiKey: 'injected-key',
+      baseURL: 'https://generativelanguage.googleapis.com/v1beta/openai',
+      name: EModelEndpoint.google,
+      createTokenConfig: false,
+    });
+    expect(mockedAxios.get).not.toHaveBeenCalled();
+
+    // Explicit undefined apiKey suppresses discovery even when process.env.GOOGLE_KEY is set.
+    customFetch.mockClear();
+    await expect(
+      getGoogleModels({
+        fetch: true,
+        apiKey: undefined,
+        reverseProxyUrl: undefined,
+        envModels: undefined,
+        fetchModels: customFetch,
+      }),
+    ).resolves.toEqual(defaults);
+    expect(customFetch).not.toHaveBeenCalled();
+  });
+
+  it('propagates discovery outages under strictDiscovery and preserves saved Google models', async () => {
+    const config: AppConfig = {
+      config: {},
+      fileStrategy: FileSources.local,
+      imageOutputType: 'png',
+      endpoints: { google: { fetch: true } },
+      modelSpecs: {
+        list: [
+          {
+            name: 'google-spec',
+            preset: { endpoint: EModelEndpoint.google, model: 'gemini-2.5-flash' },
+          },
+        ],
+      },
+    };
+    const getAppConfig = async () => config;
+    const modelService = createModelsService({
+      getAppConfig,
+      loadDefaultModels: async () => ({}),
+      loadConfigModels: async () => ({}),
+      defaultEndpointsConfig: {},
+      loadAsyncEndpoints: async () => ({}),
+    });
+    const resolve = createSavedSpecTargetResolver({
+      getAppConfig,
+      getEndpointsConfig: async () => ({ [EModelEndpoint.google]: { order: 0 } }),
+      getEndpointModelsConfig: modelService.getEndpointModelsConfig,
+    });
+    const stored = {
+      endpoint: 'retired-endpoint',
+      spec: 'google-spec',
+      model: 'gemini-4-xenon',
+    };
+    const outage = new Error('Gemini timed out');
+
+    mockedAxios.get.mockRejectedValueOnce(outage);
+    await expect(resolve({ config, user: { id: 'owner' } } as ServerRequest, stored)).rejects.toBe(
+      outage,
+    );
+
+    mockedAxios.get.mockResolvedValueOnce(listing('gemini-4-xenon'));
+    await expect(
+      resolve({ config, user: { id: 'owner' } } as ServerRequest, stored),
+    ).resolves.toMatchObject({
+      endpoint: EModelEndpoint.google,
+      model: 'gemini-4-xenon',
+    });
   });
 });
 
@@ -1760,6 +1934,13 @@ describe('configured model lists skip provider discovery', () => {
   it('returns the configured Anthropic list without requesting /models', async () => {
     const models = await getAnthropicModels({ user: 'user-1', configuredModels: ['claude-a'] });
     expect(models).toEqual(['claude-a']);
+    expect(mockedAxios.get).not.toHaveBeenCalled();
+  });
+
+  it('returns the configured Google list without requesting /models', async () => {
+    process.env.GOOGLE_KEY = 'test-google-key';
+    const models = await getGoogleModels({ configuredModels: ['gemini-a'], fetch: true });
+    expect(models).toEqual(['gemini-a']);
     expect(mockedAxios.get).not.toHaveBeenCalled();
   });
 
