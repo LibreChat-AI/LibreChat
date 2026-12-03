@@ -7,7 +7,6 @@ import type { MCPManager } from '~/mcp/MCPManager';
 import type { AgentWithTools } from './context';
 import {
   extractMCPServers,
-  resolveInstructionMCPServers,
   getMCPInstructionsForServers,
   buildAgentInstructions,
   buildAgentAdditionalInstructions,
@@ -123,81 +122,50 @@ describe('Agent Context Utilities', () => {
 
       expect(result).toEqual([]);
     });
-  });
 
-  describe('resolveInstructionMCPServers', () => {
-    it('should follow loaded tools when the request list names extra servers', () => {
+    it('should extract unique MCP server names from toolDefinitions including deferred and programmatic tools', () => {
+      const agent: AgentWithTools = {
+        id: 'test-agent',
+        tools: [],
+        toolDefinitions: [
+          {
+            name: `inspect${Constants.mcp_delimiter}server-a`,
+            serverName: 'server-a',
+            defer_loading: true,
+          } as LCTool,
+          {
+            name: `query${Constants.mcp_delimiter}server-b`,
+            serverName: 'Connector: Server B',
+            allowed_callers: ['code_execution'],
+          } as LCTool,
+          { name: 'web_search' } as LCTool,
+        ],
+      };
+
+      expect(extractMCPServers(agent)).toEqual(['server-a', 'Connector: Server B']);
+    });
+
+    it('should prefer mcpRawServerName on tool instances and deduplicate across tools and toolDefinitions', () => {
       const tool = new DynamicStructuredTool({
-        name: `inspect${Constants.mcp_delimiter}server-a`,
+        name: `inspect${Constants.mcp_delimiter}server_a`,
         description: 'Loaded tool',
         schema: testSchema,
         func: async () => 'result',
       });
+      (tool as unknown as { mcpRawServerName?: string }).mcpRawServerName = 'Server: A';
 
-      const result = resolveInstructionMCPServers(
-        { id: 'test-agent', tools: [tool] },
-        { mcp: ['server-a', 'server-b'] },
-      );
+      const agent: AgentWithTools = {
+        id: 'test-agent',
+        tools: [tool],
+        toolDefinitions: [
+          {
+            name: `inspect${Constants.mcp_delimiter}server_a`,
+            serverName: 'Server: A',
+          } as LCTool,
+        ],
+      };
 
-      expect(result).toEqual(['server-a']);
-    });
-
-    it('should keep loaded servers omitted from the request MCP list', () => {
-      const tool = new DynamicStructuredTool({
-        name: `inspect${Constants.mcp_delimiter}server-a`,
-        description: 'Loaded tool',
-        schema: testSchema,
-        func: async () => 'result',
-      });
-
-      const result = resolveInstructionMCPServers(
-        { id: 'test-agent', tools: [tool] },
-        { mcp: ['server-b'] },
-      );
-
-      expect(result).toEqual(['server-a']);
-    });
-
-    it('should retain a server when only some of its tools loaded', () => {
-      const loaded = new DynamicStructuredTool({
-        name: `inspect${Constants.mcp_delimiter}server-a`,
-        description: 'Loaded tool',
-        schema: testSchema,
-        func: async () => 'result',
-      });
-
-      const result = resolveInstructionMCPServers(
-        { id: 'test-agent', tools: [loaded] },
-        { mcp: ['server-a'] },
-      );
-
-      expect(result).toEqual(['server-a']);
-    });
-
-    it('should follow loaded tool definitions rather than the request list', () => {
-      const result = resolveInstructionMCPServers(
-        {
-          id: 'test-agent',
-          tools: [],
-          toolDefinitions: [{ name: `inspect${Constants.mcp_delimiter}server-a` } as LCTool],
-        },
-        { mcp: ['server-a', 'server-b'] },
-      );
-
-      expect(result).toEqual(['server-a']);
-    });
-
-    it('should fall back to the request list only when no MCP tools have loaded', () => {
-      const result = resolveInstructionMCPServers(
-        { id: 'test-agent', tools: [] },
-        { mcp: ['ephemeral-server'] },
-      );
-
-      expect(result).toEqual(['ephemeral-server']);
-    });
-
-    it('should return an empty array when neither loaded tools nor a request list exist', () => {
-      expect(resolveInstructionMCPServers({ id: 'test-agent', tools: [] })).toEqual([]);
+      expect(extractMCPServers(agent)).toEqual(['Server: A']);
     });
   });
 
@@ -449,6 +417,42 @@ describe('Agent Context Utilities', () => {
       expect(mockMCPManager.formatInstructionsForContext).toHaveBeenCalledWith(
         ['server-a'],
         undefined,
+        undefined,
+      );
+      expect(agent.instructions).toBe('Base instructions\n\nserver-a MCP');
+      expect(agent.additional_instructions).toBe('Context');
+    });
+
+    it('should follow loaded toolDefinitions rather than the request MCP list and forward user', async () => {
+      const agent: AgentWithTools = {
+        id: 'test-agent',
+        instructions: 'Base instructions',
+        tools: [],
+        toolDefinitions: [
+          {
+            name: `inspect${Constants.mcp_delimiter}server-a`,
+            serverName: 'server-a',
+          } as LCTool,
+        ],
+      };
+
+      mockMCPManager.formatInstructionsForContext.mockResolvedValue('server-a MCP');
+
+      const user = { id: 'user-1', role: 'USER', idOnTheSource: null };
+      await applyContextToAgent({
+        agent,
+        sharedRunContext: 'Context',
+        mcpManager: mockMCPManager,
+        ephemeralAgent: { mcp: ['server-a', 'server-b'] },
+        logger: mockLogger,
+        user,
+      });
+
+      /** The acting user reaches the lookup, which leaves out servers hidden from them. */
+      expect(mockMCPManager.formatInstructionsForContext).toHaveBeenCalledWith(
+        ['server-a'],
+        undefined,
+        user,
       );
       expect(agent.instructions).toBe('Base instructions\n\nserver-a MCP');
       expect(agent.additional_instructions).toBe('Context');
@@ -481,15 +485,17 @@ describe('Agent Context Utilities', () => {
       expect(mockMCPManager.formatInstructionsForContext).toHaveBeenCalledWith(
         ['server-a'],
         undefined,
+        undefined,
       );
       expect(agent.instructions).toBe('Base instructions\n\nserver-a MCP');
     });
 
-    it('should fall back to the request MCP list only when no tools have loaded', async () => {
+    it('should not inject instructions from ephemeralAgent.mcp when no MCP tools loaded', async () => {
       const agent: AgentWithTools = {
         id: 'test-agent',
         instructions: 'Base instructions',
         tools: [],
+        toolDefinitions: [{ name: 'web_search' } as LCTool],
       };
 
       mockMCPManager.formatInstructionsForContext.mockResolvedValue('Ephemeral MCP');
@@ -504,13 +510,8 @@ describe('Agent Context Utilities', () => {
         user,
       });
 
-      /** The acting user reaches the lookup, which leaves out servers hidden from them. */
-      expect(mockMCPManager.formatInstructionsForContext).toHaveBeenCalledWith(
-        ['ephemeral-server'],
-        undefined,
-        user,
-      );
-      expect(agent.instructions).toBe('Base instructions\n\nEphemeral MCP');
+      expect(mockMCPManager.formatInstructionsForContext).not.toHaveBeenCalled();
+      expect(agent.instructions).toBe('Base instructions');
       expect(agent.additional_instructions).toBe('Context');
     });
 
