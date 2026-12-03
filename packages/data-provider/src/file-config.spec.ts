@@ -1188,6 +1188,39 @@ describe('getEndpointFileConfig', () => {
       expect(merged.skills?.fileSizeLimit).toBe(50 * 1024 * 1024);
     });
 
+    it('defaults pptxMetafile conversion limits and preserves configured overrides', () => {
+      const defaults = mergeFileConfig(undefined).pptxMetafile;
+      expect(defaults).toEqual({
+        maxEntries: 64,
+        maxEntryBytes: 512 * 1024,
+        maxTotalBytes: 8 * 1024 * 1024,
+        maxRecords: 10_000,
+        maxCanvasDimension: 2048,
+        maxSvgBytes: 256 * 1024,
+        maxTotalSvgBytes: 384 * 1024,
+        maxConvertMs: 1000,
+      });
+
+      const parsed = fileConfigSchema.parse({
+        pptxMetafile: {
+          maxEntries: 0,
+          maxConvertMs: 2500,
+          maxRecords: 20_000,
+        },
+      });
+      const merged = mergeFileConfig(parsed);
+      expect(merged.pptxMetafile).toEqual({
+        ...defaults,
+        maxEntries: 0,
+        maxConvertMs: 2500,
+        maxRecords: 20_000,
+      });
+
+      expect(fileConfigSchema.safeParse({ pptxMetafile: { maxEntries: -1 } }).success).toBe(false);
+      expect(fileConfigSchema.safeParse({ pptxMetafile: { maxConvertMs: 0 } }).success).toBe(false);
+      expect(fileConfigSchema.safeParse({ pptxMetafile: { maxRecords: 1.5 } }).success).toBe(false);
+    });
+
     it('should preserve disabled: false in merged config', () => {
       const dynamicConfig = {
         endpoints: {

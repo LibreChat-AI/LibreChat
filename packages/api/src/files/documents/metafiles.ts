@@ -1,24 +1,55 @@
 import yauzl from 'yauzl';
 import { logger } from '@librechat/data-schemas';
-import { megabyte } from 'librechat-data-provider';
-import { convertMetafileToSvg } from 'emf-converter';
+import { DEFAULT_PPTX_METAFILE_LIMITS } from 'librechat-data-provider';
+import type { TPptxMetafileConfig } from 'librechat-data-provider';
 
 /* Browsers cannot decode EMF/WMF, so pptx-preview's `<img>` for them is
  * broken. We convert on the server and let the iframe swap them in. */
 const METAFILE_NAME = /^ppt\/media\/image[^/]*\.(emf|wmf)$/i;
-const MAX_METAFILES = 64;
-const MAX_METAFILE_BYTES = 512 * 1024;
-const MAX_SVG_BYTES = 256 * 1024;
-const MAX_TOTAL_SVG_BYTES = 384 * 1024;
-/* Conversion is synchronous CPU work on the event loop; these bound a hostile
- * deck. The time budget is only checked between entries, so a single entry is
- * bounded up front by its byte size and by walking its record headers (cheap)
- * against MAX_METAFILE_RECORDS: ~0.85 s worst measured for either limit. Real
- * template logos are tens of KB and convert in a few ms. */
-const MAX_METAFILE_RECORDS = 10_000;
-const MAX_CANVAS_DIMENSION = 2048;
-const MAX_TOTAL_METAFILE_BYTES = 8 * megabyte;
-const MAX_CONVERT_MS = 1000;
+
+export interface MetafileConvertOptions {
+  idPrefix: string;
+  maxRecords: number;
+  maxCanvasDimension: number;
+}
+
+/** Caller-supplied EMF/WMF-to-SVG converter interface. */
+export interface MetafileConverter {
+  toSvg(bytes: ArrayBuffer, options: MetafileConvertOptions): Promise<string | null>;
+}
+
+export interface ResolvedPptxMetafileLimits {
+  maxEntries: number;
+  maxEntryBytes: number;
+  maxTotalBytes: number;
+  maxRecords: number;
+  maxCanvasDimension: number;
+  maxSvgBytes: number;
+  maxTotalSvgBytes: number;
+  maxConvertMs: number;
+}
+
+export interface ExtractPptxMetafileOptions {
+  converter: MetafileConverter;
+  limits?: TPptxMetafileConfig;
+}
+
+/** Resolve optional deployment limits against safe built-in defaults. */
+export function resolvePptxMetafileLimits(
+  limits?: TPptxMetafileConfig,
+): ResolvedPptxMetafileLimits {
+  return {
+    maxEntries: limits?.maxEntries ?? DEFAULT_PPTX_METAFILE_LIMITS.maxEntries,
+    maxEntryBytes: limits?.maxEntryBytes ?? DEFAULT_PPTX_METAFILE_LIMITS.maxEntryBytes,
+    maxTotalBytes: limits?.maxTotalBytes ?? DEFAULT_PPTX_METAFILE_LIMITS.maxTotalBytes,
+    maxRecords: limits?.maxRecords ?? DEFAULT_PPTX_METAFILE_LIMITS.maxRecords,
+    maxCanvasDimension:
+      limits?.maxCanvasDimension ?? DEFAULT_PPTX_METAFILE_LIMITS.maxCanvasDimension,
+    maxSvgBytes: limits?.maxSvgBytes ?? DEFAULT_PPTX_METAFILE_LIMITS.maxSvgBytes,
+    maxTotalSvgBytes: limits?.maxTotalSvgBytes ?? DEFAULT_PPTX_METAFILE_LIMITS.maxTotalSvgBytes,
+    maxConvertMs: limits?.maxConvertMs ?? DEFAULT_PPTX_METAFILE_LIMITS.maxConvertMs,
+  };
+}
 
 /** True when a ZIP entry name is a PPTX media metafile pptx-preview will load. */
 export function isPptxMetafileEntry(fileName: string): boolean {
@@ -77,8 +108,11 @@ function readEntryBuffer(
   });
 }
 
-/** True when the EMF/WMF record chain is walkable and has at most MAX_METAFILE_RECORDS. */
-export function withinRecordBudget(b: Buffer): boolean {
+/** True when the EMF/WMF record chain is walkable and has at most `maxRecords`. */
+export function withinRecordBudget(
+  b: Buffer,
+  maxRecords: number = DEFAULT_PPTX_METAFILE_LIMITS.maxRecords,
+): boolean {
   const isEmf = b.length >= 44 && b.readUInt32LE(0) === 1 && b.readUInt32LE(40) === 0x464d4520;
   let offset = 0;
   if (!isEmf) {
@@ -91,7 +125,7 @@ export function withinRecordBudget(b: Buffer): boolean {
   let count = 0;
   while (offset + minRecordBytes <= b.length) {
     const size = isEmf ? b.readUInt32LE(offset + 4) : b.readUInt32LE(offset) * 2;
-    if (++count > MAX_METAFILE_RECORDS) {
+    if (++count > maxRecords) {
       return false;
     }
     if (size < minRecordBytes) {
@@ -102,20 +136,25 @@ export function withinRecordBudget(b: Buffer): boolean {
   return true;
 }
 
-async function convertToDataUri(bytes: Buffer, index: number): Promise<string | null> {
-  if (!withinRecordBudget(bytes)) {
+async function convertToDataUri(
+  bytes: Buffer,
+  index: number,
+  converter: MetafileConverter,
+  limits: ResolvedPptxMetafileLimits,
+): Promise<string | null> {
+  if (!withinRecordBudget(bytes, limits.maxRecords)) {
     logger.debug('[pptx] skipping metafile over the record budget');
     return null;
   }
   try {
     const ab = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
-    const svg = await convertMetafileToSvg(ab as ArrayBuffer, {
+    const svg = await converter.toSvg(ab as ArrayBuffer, {
       idPrefix: `lc-mf${index}-`,
-      maxRecords: MAX_METAFILE_RECORDS,
-      maxCanvasDimension: MAX_CANVAS_DIMENSION,
+      maxRecords: limits.maxRecords,
+      maxCanvasDimension: limits.maxCanvasDimension,
     });
     const svgBytes = svg ? Buffer.from(svg, 'utf-8') : null;
-    if (!svgBytes || svgBytes.length > MAX_SVG_BYTES) {
+    if (!svgBytes || svgBytes.length > limits.maxSvgBytes) {
       return null;
     }
     return 'data:image/svg+xml;base64,' + svgBytes.toString('base64');
@@ -130,7 +169,16 @@ async function convertToDataUri(bytes: Buffer, index: number): Promise<string | 
  * `metafileKey` of the entry's base64 (what pptx-preview puts in `img.src`).
  * Never rejects; unreadable zips and corrupt metafiles yield fewer entries.
  */
-export function extractPptxMetafileSvgs(buffer: Buffer): Promise<Record<string, string>> {
+export function extractPptxMetafileSvgs(
+  buffer: Buffer,
+  options: ExtractPptxMetafileOptions,
+): Promise<Record<string, string>> {
+  const limits = resolvePptxMetafileLimits(options.limits);
+  if (limits.maxEntries <= 0) {
+    return Promise.resolve({});
+  }
+  const { converter } = options;
+
   return new Promise((resolve) => {
     yauzl.fromBuffer(buffer, { lazyEntries: true }, (err, zipfile) => {
       if (err || !zipfile) {
@@ -159,22 +207,22 @@ export function extractPptxMetafileSvgs(buffer: Buffer): Promise<Record<string, 
         try {
           if (
             isPptxMetafileEntry(entry.fileName) &&
-            considered < MAX_METAFILES &&
-            entry.uncompressedSize <= MAX_METAFILE_BYTES
+            considered < limits.maxEntries &&
+            entry.uncompressedSize <= limits.maxEntryBytes
           ) {
-            const remainingBytes = MAX_TOTAL_METAFILE_BYTES - totalMetafileBytes;
-            if (remainingBytes <= 0 || Date.now() - startedAt > MAX_CONVERT_MS) {
+            const remainingBytes = limits.maxTotalBytes - totalMetafileBytes;
+            if (remainingBytes <= 0 || Date.now() - startedAt > limits.maxConvertMs) {
               return finish();
             }
             const index = considered++;
-            const maxEntryBytes = Math.min(MAX_METAFILE_BYTES, remainingBytes);
+            const maxEntryBytes = Math.min(limits.maxEntryBytes, remainingBytes);
             const { bytes, readBytes } = await readEntryBuffer(zipfile, entry, maxEntryBytes);
             totalMetafileBytes += readBytes;
-            if (totalMetafileBytes > MAX_TOTAL_METAFILE_BYTES) {
+            if (totalMetafileBytes > limits.maxTotalBytes) {
               return finish();
             }
-            const uri = bytes && (await convertToDataUri(bytes, index));
-            if (bytes && uri && totalSvgBytes + uri.length <= MAX_TOTAL_SVG_BYTES) {
+            const uri = bytes && (await convertToDataUri(bytes, index, converter, limits));
+            if (bytes && uri && totalSvgBytes + uri.length <= limits.maxTotalSvgBytes) {
               totalSvgBytes += uri.length;
               result[metafileKey(bytes.toString('base64'))] = uri;
             }

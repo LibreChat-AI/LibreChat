@@ -1,5 +1,5 @@
 import JSZip from 'jszip';
-import { convertMetafileToSvg } from 'emf-converter';
+import type { MetafileConverter } from './metafiles';
 import {
   METAFILE_KEY_JS,
   extractPptxMetafileSvgs,
@@ -13,6 +13,7 @@ import {
   buildWmf,
   buildWmfWithRecords,
 } from './__tests__/emf.helper';
+import { emfMetafileConverter } from './emf';
 
 const buildZip = async (files: Record<string, Buffer | string>): Promise<Buffer> => {
   const zip = new JSZip();
@@ -25,9 +26,13 @@ const buildZip = async (files: Record<string, Buffer | string>): Promise<Buffer>
 describe('metafiles', () => {
   const emf = buildEmf();
 
-  test('fixture converts with emf-converter', async () => {
+  test('fixture converts with emfMetafileConverter', async () => {
     const ab = emf.buffer.slice(emf.byteOffset, emf.byteOffset + emf.byteLength);
-    const svg = await convertMetafileToSvg(ab as ArrayBuffer, { idPrefix: 'x-' });
+    const svg = await emfMetafileConverter.toSvg(ab as ArrayBuffer, {
+      idPrefix: 'x-',
+      maxRecords: 10_000,
+      maxCanvasDimension: 2048,
+    });
     expect(svg).toContain('<svg');
   });
 
@@ -38,7 +43,7 @@ describe('metafiles', () => {
       'ppt/media/logo.emf': emf,
       'ppt/media/image3.emf': Buffer.from('garbage bytes that are not an emf'),
     });
-    const map = await extractPptxMetafileSvgs(pptx);
+    const map = await extractPptxMetafileSvgs(pptx, { converter: emfMetafileConverter });
     expect(Object.keys(map)).toEqual([metafileKey(emf.toString('base64'))]);
     const value = Object.values(map)[0];
     expect(value.startsWith('data:image/svg+xml;base64,')).toBe(true);
@@ -49,7 +54,9 @@ describe('metafiles', () => {
 
   test('converts a .wmf entry', async () => {
     const wmf = buildWmf();
-    const map = await extractPptxMetafileSvgs(await buildZip({ 'ppt/media/image1.wmf': wmf }));
+    const map = await extractPptxMetafileSvgs(await buildZip({ 'ppt/media/image1.wmf': wmf }), {
+      converter: emfMetafileConverter,
+    });
     expect(Object.keys(map)).toEqual([metafileKey(wmf.toString('base64'))]);
   });
 
@@ -61,6 +68,7 @@ describe('metafiles', () => {
     const started = Date.now();
     const map = await extractPptxMetafileSvgs(
       await buildZip({ 'ppt/media/image1.emf': hostile, 'ppt/media/image2.emf': ok }),
+      { converter: emfMetafileConverter },
     );
     expect(Object.keys(map)).toEqual([metafileKey(ok.toString('base64'))]);
     expect(Date.now() - started).toBeLessThan(2000);
@@ -86,12 +94,40 @@ describe('metafiles', () => {
       'ppt/media/image2.wmf': wmf,
       'ppt/media/image9.emf': Buffer.alloc(512 * 1024 + 1),
     });
-    const map = await extractPptxMetafileSvgs(pptx);
+    const map = await extractPptxMetafileSvgs(pptx, { converter: emfMetafileConverter });
     expect(Object.keys(map)).toEqual([metafileKey(wmf.toString('base64'))]);
   });
 
+  test('uses caller-supplied converter and configured limits', async () => {
+    const customSvg = '<svg xmlns="http://www.w3.org/2000/svg"><rect/></svg>';
+    const toSvg = jest.fn<
+      ReturnType<MetafileConverter['toSvg']>,
+      Parameters<MetafileConverter['toSvg']>
+    >(async () => customSvg);
+    const pptx = await buildZip({ 'ppt/media/image1.emf': emf });
+    const map = await extractPptxMetafileSvgs(pptx, {
+      converter: { toSvg },
+      limits: { maxRecords: 500, maxCanvasDimension: 1024 },
+    });
+    expect(toSvg).toHaveBeenCalledWith(expect.any(ArrayBuffer), {
+      idPrefix: 'lc-mf0-',
+      maxRecords: 500,
+      maxCanvasDimension: 1024,
+    });
+    expect(Object.keys(map)).toEqual([metafileKey(emf.toString('base64'))]);
+    expect(
+      await extractPptxMetafileSvgs(pptx, {
+        converter: { toSvg },
+        limits: { maxEntries: 0 },
+      }),
+    ).toEqual({});
+    expect(toSvg).toHaveBeenCalledTimes(1);
+  });
+
   test('resolves {} for a non-zip buffer', async () => {
-    await expect(extractPptxMetafileSvgs(Buffer.from('not a zip'))).resolves.toEqual({});
+    await expect(
+      extractPptxMetafileSvgs(Buffer.from('not a zip'), { converter: emfMetafileConverter }),
+    ).resolves.toEqual({});
   });
 
   test('stops converting once the time budget is spent', async () => {
@@ -101,7 +137,7 @@ describe('metafiles', () => {
     const now = jest.spyOn(Date, 'now');
     now.mockReturnValueOnce(0).mockReturnValueOnce(0).mockReturnValue(10_000);
     try {
-      const map = await extractPptxMetafileSvgs(pptx);
+      const map = await extractPptxMetafileSvgs(pptx, { converter: emfMetafileConverter });
       expect(Object.keys(map)).toEqual([metafileKey(emf.toString('base64'))]);
     } finally {
       now.mockRestore();

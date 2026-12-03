@@ -468,6 +468,28 @@ describe('Office HTML producers', () => {
         expect(html).toContain('cdn.jsdelivr.net/npm/pptx-preview@');
         expect(html).not.toContain('id="lc-metafiles"');
       });
+
+      test('forwards injected converter and configured metafile limits', async () => {
+        const toSvg = jest.fn(async () => '<svg><circle/></svg>');
+        const pptx = await withEmf();
+        const html = await pptxToHtml(pptx, {
+          metafileConverter: { toSvg },
+          metafileLimits: { maxCanvasDimension: 512, maxRecords: 250 },
+        });
+        expect(toSvg).toHaveBeenCalledWith(expect.any(ArrayBuffer), {
+          idPrefix: 'lc-mf0-',
+          maxRecords: 250,
+          maxCanvasDimension: 512,
+        });
+        expect(html).toContain('id="lc-metafiles"');
+
+        const disabledHtml = await pptxToHtml(pptx, {
+          metafileConverter: { toSvg },
+          metafileLimits: { maxEntries: 0 },
+        });
+        expect(disabledHtml).not.toContain('id="lc-metafiles"');
+        expect(toSvg).toHaveBeenCalledTimes(1);
+      });
     });
 
     test('routes a small pptx (≤ cap) through the CDN-rendered path', async () => {

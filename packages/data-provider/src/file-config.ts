@@ -628,6 +628,18 @@ const assistantsFileConfig = {
   disabled: false,
 };
 
+/** Default limits for server-side PPTX EMF/WMF metafile SVG conversion. */
+export const DEFAULT_PPTX_METAFILE_LIMITS = {
+  maxEntries: 64,
+  maxEntryBytes: 512 * 1024,
+  maxTotalBytes: 8 * megabyte,
+  maxRecords: 10_000,
+  maxCanvasDimension: 2048,
+  maxSvgBytes: 256 * 1024,
+  maxTotalSvgBytes: 384 * 1024,
+  maxConvertMs: 1000,
+} as const;
+
 export const fileConfig = {
   retainedFileCleanup: false,
   deletionRetryLimit: 5,
@@ -655,6 +667,9 @@ export const fileConfig = {
     fileSizeLimit: defaultSkillImportSizeLimit,
     importCleanupConcurrency: DEFAULT_SKILL_IMPORT_CLEANUP_CONCURRENCY,
     deletionCleanupConcurrency: DEFAULT_SKILL_DELETION_CLEANUP_CONCURRENCY,
+  },
+  pptxMetafile: {
+    ...DEFAULT_PPTX_METAFILE_LIMITS,
   },
   serverFileSizeLimit: defaultSizeLimit,
   avatarSizeLimit: mbToBytes(2),
@@ -724,6 +739,19 @@ const skillFileConfigSchema = z.object({
   deletionCleanupConcurrency: z.number().int().positive().optional(),
 });
 
+export const pptxMetafileConfigSchema = z.object({
+  maxEntries: z.number().int().min(0).optional(),
+  maxEntryBytes: z.number().int().positive().optional(),
+  maxTotalBytes: z.number().int().positive().optional(),
+  maxRecords: z.number().int().positive().optional(),
+  maxCanvasDimension: z.number().int().positive().optional(),
+  maxSvgBytes: z.number().int().positive().optional(),
+  maxTotalSvgBytes: z.number().int().positive().optional(),
+  maxConvertMs: z.number().int().positive().optional(),
+});
+
+export type TPptxMetafileConfig = z.infer<typeof pptxMetafileConfigSchema>;
+
 export const fileConfigSchema = z.object({
   /** Enable only after every replica and rollback target reads retained file destinations. */
   retainedFileCleanup: z.boolean().optional(),
@@ -734,6 +762,7 @@ export const fileConfigSchema = z.object({
   vectorDeletionConcurrency: z.number().int().min(1).max(16).optional(),
   endpoints: z.record(z.string(), endpointFileConfigSchema).optional(),
   skills: skillFileConfigSchema.optional(),
+  pptxMetafile: pptxMetafileConfigSchema.optional(),
   serverFileSizeLimit: z.number().min(0).optional(),
   avatarSizeLimit: z.number().min(0).optional(),
   fileTokenLimit: z.number().min(0).optional(),
@@ -1334,6 +1363,9 @@ function buildMergedFileConfig(dynamic: DynamicFileConfig | undefined): FileConf
     skills: {
       ...fileConfig.skills,
     },
+    pptxMetafile: {
+      ...fileConfig.pptxMetafile,
+    },
     ocr: {
       ...fileConfig.ocr,
       supportedMimeTypes: fileConfig.ocr?.supportedMimeTypes || [],
@@ -1416,6 +1448,13 @@ function buildMergedFileConfig(dynamic: DynamicFileConfig | undefined): FileConf
     mergedConfig.skills = {
       ...mergedConfig.skills,
       fileSizeLimit: mbToBytes(dynamic.skills.fileSizeLimit),
+    };
+  }
+
+  if (dynamic.pptxMetafile !== undefined) {
+    mergedConfig.pptxMetafile = {
+      ...mergedConfig.pptxMetafile,
+      ...dynamic.pptxMetafile,
     };
   }
 
