@@ -6164,6 +6164,13 @@ export class RedisJobStore implements IJobStoreV2 {
       providerAbortReady:
         data.providerAbortReady != null ? data.providerAbortReady === '1' : undefined,
       providerExecutionId: data.providerExecutionId || undefined,
+      queuedCompaction:
+        data.queuedCompaction === 'open' ||
+        data.queuedCompaction === 'queued' ||
+        data.queuedCompaction === 'claimed' ||
+        data.queuedCompaction === 'closed'
+          ? data.queuedCompaction
+          : undefined,
       providerExecutionStartedId: data.providerExecutionStartedId || undefined,
       providerExecutionOwnerId: data.providerExecutionOwnerId || undefined,
       providerDrained: data.providerDrained != null ? data.providerDrained === '1' : undefined,

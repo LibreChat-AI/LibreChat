@@ -253,6 +253,11 @@ export interface ResumablePane {
     generationProtocolVersion?: GenerationProtocolVersion,
   ) => boolean;
   setPendingAction: (conversationId: string, action: Agents.PendingAction | null) => void;
+  recordCompaction?: (
+    conversationId: string,
+    generationCreatedAt: number,
+    phase: 'queued' | 'started',
+  ) => void;
   /** Drops the composer drafts the finished run consumed. */
   clearComposerDrafts: (
     conversationId: string | null | undefined,
