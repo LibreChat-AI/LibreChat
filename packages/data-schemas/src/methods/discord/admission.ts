@@ -25,10 +25,16 @@ export function createDiscordAdmissionLookup(db: typeof import('mongoose')) {
     const tenantId = tenant();
     if (tenantId !== app.tenantId) return null;
     const scope = { tenantId: tenantId ?? null, generation: app.generation };
+    const appScope = {
+      tenantId: tenantId ?? null,
+      // Registry-only installations used their initial revision as the generation.
+      generation:
+        app.generation === app.revision ? { $in: [null, app.generation] } : app.generation,
+    };
     const [current, guild] = await Promise.all([
       applications
         .exists({
-          ...scope,
+          ...appScope,
           _id: event.applicationId,
           revision: app.revision,
           pendingUntil: { $exists: false },
@@ -85,7 +91,7 @@ export function createDiscordAdmissionLookup(db: typeof import('mongoose')) {
         .exists({ ...scope, _id: guild._id, revision: guild.revision, state: 'active' })
         .read('primary'),
       applications
-        .exists({ ...scope, _id: event.applicationId, revision: app.revision })
+        .exists({ ...appScope, _id: event.applicationId, revision: app.revision })
         .read('primary'),
     ]);
     if (!installation || !application) return null;
