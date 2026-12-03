@@ -348,15 +348,56 @@
             return false;
           }
         }
-        /* A mismatched chunk can load successfully and still fail while evaluating because
-         * the current build renamed or removed a binding it references. */
-        function isStaleChunkError(message) {
+        var EXTENSION_SOURCE = /(?:chrome|moz|safari(?:-web)?)-extension:|webkit-masked-url:/i;
+        function isExtensionSource(filename, stack) {
+          if (typeof filename === 'string' && EXTENSION_SOURCE.test(filename)) {
+            return true;
+          }
+          if (typeof stack !== 'string') {
+            return false;
+          }
+          var lines = stack.split('\n');
+          for (var i = 0; i < lines.length; i++) {
+            var line = lines[i].trim();
+            if (!line || /^(?:Uncaught\s+)?ReferenceError\b/.test(line)) {
+              continue;
+            }
+            return EXTENSION_SOURCE.test(line);
+          }
+          return false;
+        }
+        /* A mismatched chunk can load with HTTP 200 and fail while evaluating because the
+         * live build renamed, removed, or reordered a binding it references. Only match
+         * engine-generated ReferenceError shapes so application errors never trigger reloads. */
+        function isChunkReferenceMessage(text) {
           return (
-            typeof message === 'string' &&
-            (/ is not defined/.test(message) ||
-              message.indexOf("Can't find variable") !== -1 ||
-              message.indexOf('before initialization') !== -1)
+            /^[\w$]+ is not defined$/.test(text) ||
+            /^Can't find variable: [\w$]+$/.test(text) ||
+            /^(?:Cannot access '[\w$]+'|can't access lexical declaration ['`][\w$]+['`]) before initialization\.?$/.test(
+              text,
+            ) ||
+            /^Cannot access uninitialized variable\.?$/.test(text)
           );
+        }
+        function isChunkReferenceError(error, fallbackMessage, filename) {
+          if (error != null) {
+            if (
+              typeof error !== 'object' ||
+              error.name !== 'ReferenceError' ||
+              typeof error.message !== 'string'
+            ) {
+              return false;
+            }
+            return (
+              !isExtensionSource(filename, error.stack) &&
+              isChunkReferenceMessage(error.message.trim())
+            );
+          }
+          if (typeof fallbackMessage !== 'string' || isExtensionSource(filename)) {
+            return false;
+          }
+          var match = /^(?:Uncaught\s+)?ReferenceError:\s*(.+)$/.exec(fallbackMessage.trim());
+          return Boolean(match && isChunkReferenceMessage(match[1]));
         }
         /* Every caller in this page shares one recovery: once a reload is underway, later
          * chunk failures (Vite preload, unhandled rejection, error boundary) join it instead
@@ -412,8 +453,7 @@
           function (event) {
             var el = event.target;
             if (!el || !el.tagName) {
-              var message = event.message || (event.error && event.error.message);
-              if (isStaleChunkError(message)) {
+              if (isChunkReferenceError(event.error, event.message, event.filename)) {
                 window.__lcRumPush('chunk-reference-error');
                 window.__lcRecoverStaleAssets();
               }
@@ -440,16 +480,19 @@
           true,
         );
         window.addEventListener('unhandledrejection', function (event) {
-          var message =
-            typeof event.reason === 'string' ? event.reason : event.reason && event.reason.message;
+          var reason = event.reason;
+          var message = typeof reason === 'string' ? reason : reason && reason.message;
           var isDynamicImportError =
             typeof message === 'string' &&
             (message.indexOf('dynamically imported module') !== -1 ||
               message.indexOf('Importing a module script failed') !== -1);
-          if (isDynamicImportError || isStaleChunkError(message)) {
-            window.__lcRumPush(
-              isDynamicImportError ? 'dynamic-import-error' : 'chunk-reference-error',
-            );
+          if (isDynamicImportError) {
+            window.__lcRumPush('dynamic-import-error');
+            window.__lcRecoverStaleAssets();
+            return;
+          }
+          if (isChunkReferenceError(typeof reason === 'string' ? null : reason, message)) {
+            window.__lcRumPush('chunk-reference-error');
             window.__lcRecoverStaleAssets();
           }
         });
