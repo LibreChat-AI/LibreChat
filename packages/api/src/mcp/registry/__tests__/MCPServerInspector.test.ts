@@ -695,5 +695,95 @@ describe('MCPServerInspector', () => {
         'Incomplete tools/list snapshot for MCP server my_server',
       );
     });
+
+    describe('toolFilter', () => {
+      beforeEach(() => {
+        mockConnection.fetchOrderedToolsSnapshot = jest.fn().mockResolvedValue({
+          complete: true,
+          tools: [
+            { name: 'searchJira', description: '', inputSchema: { type: 'object' } },
+            { name: 'createJiraIssue', description: '', inputSchema: { type: 'object' } },
+            { name: 'lookupJiraAccountId', description: '', inputSchema: { type: 'object' } },
+            { name: 'searchConfluence', description: '', inputSchema: { type: 'object' } },
+          ],
+        });
+      });
+
+      it('keeps only tools matching the include allowlist', async () => {
+        const { tools: result } = await MCPServerInspector.getToolCatalog(
+          'atlassian',
+          mockConnection,
+          undefined,
+          undefined,
+          { include: ['searchConfluence'] },
+        );
+
+        expect(Object.keys(result)).toEqual(['searchConfluence_mcp_atlassian']);
+      });
+
+      it('supports regex include patterns', async () => {
+        const { tools: result } = await MCPServerInspector.getToolCatalog(
+          'atlassian',
+          mockConnection,
+          undefined,
+          undefined,
+          { include: [{ regex: '.*Jira.*' }] },
+        );
+
+        expect(Object.keys(result).sort()).toEqual([
+          'createJiraIssue_mcp_atlassian',
+          'lookupJiraAccountId_mcp_atlassian',
+          'searchJira_mcp_atlassian',
+        ]);
+      });
+
+      it('removes tools matching the exclude blocklist', async () => {
+        const { tools: result } = await MCPServerInspector.getToolCatalog(
+          'atlassian',
+          mockConnection,
+          undefined,
+          undefined,
+          { exclude: ['lookupJiraAccountId'] },
+        );
+
+        expect(Object.keys(result)).not.toContain('lookupJiraAccountId_mcp_atlassian');
+        expect(Object.keys(result)).toHaveLength(3);
+      });
+
+      it('applies include before exclude', async () => {
+        const { tools: result } = await MCPServerInspector.getToolCatalog(
+          'atlassian',
+          mockConnection,
+          undefined,
+          undefined,
+          {
+            include: [{ regex: '.*Jira.*' }],
+            exclude: ['lookupJiraAccountId'],
+          },
+        );
+
+        expect(Object.keys(result).sort()).toEqual([
+          'createJiraIssue_mcp_atlassian',
+          'searchJira_mcp_atlassian',
+        ]);
+      });
+
+      it('exposes all tools when filter is undefined or empty', async () => {
+        const { tools: noFilter } = await MCPServerInspector.getToolCatalog(
+          'atlassian',
+          mockConnection,
+        );
+        const { tools: emptyFilter } = await MCPServerInspector.getToolCatalog(
+          'atlassian',
+          mockConnection,
+          undefined,
+          undefined,
+          { include: [], exclude: [] },
+        );
+
+        expect(Object.keys(noFilter)).toHaveLength(4);
+        expect(Object.keys(emptyFilter)).toHaveLength(4);
+      });
+    });
   });
 });

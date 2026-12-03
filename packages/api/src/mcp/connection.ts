@@ -64,7 +64,7 @@ import { isAddressAllowed } from '~/auth/domain';
 import { awaitOboOperation } from './oauth/obo';
 import { withTimeout } from '~/utils/promise';
 import { RESOURCE_MIME_TYPE } from './apps';
-import { isOAuthServer } from './utils';
+import { isOAuthServer, isToolAllowed } from './utils';
 import { mcpConfig } from './mcpConfig';
 
 type FetchLike = (url: string | URL, init?: RequestInit) => Promise<Response>;
@@ -1341,6 +1341,11 @@ export class MCPConnection extends EventEmitter {
     );
 
     this.setupEventListeners();
+  }
+
+  /** Optional include/exclude tool filter configured for this server. */
+  public get toolFilter(): t.MCPOptions['toolFilter'] {
+    return this.options.toolFilter;
   }
 
   /** Helper to generate consistent log prefixes */
@@ -2929,6 +2934,9 @@ export class MCPConnection extends EventEmitter {
       }
 
       for (const tool of result.tools) {
+        if (!isToolAllowed(tool.name, this.options.toolFilter)) {
+          continue;
+        }
         if (allTools.length >= maxTools) {
           this.warnToolsListBudgetExceeded('tool count', allTools.length);
           return snapshot(true);
