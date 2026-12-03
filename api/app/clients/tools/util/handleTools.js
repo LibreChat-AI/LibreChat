@@ -26,7 +26,7 @@ const {
   createAskUserQuestionTool,
   ASK_USER_QUESTION_TOOL_NAME,
   resolveWebSearchSSRFAgents,
-  resolveHeaders,
+  resolveWebSearchHeaders,
   buildWebSearchDynamicContext,
   codeExecutionAuthHeaders,
   getCodeFileLocation,
@@ -415,19 +415,12 @@ const loadTools = async ({
         result.authResult,
         webSearch?.allowedAddresses,
       );
-      const resolveUserHeaders = (headers) =>
-        resolveHeaders({ headers, user: options.req?.user, stripUnresolved: true });
-      const { searxngSearchOptions } = result.authResult;
       requestedTools[tool] = async () => {
         toolContextMap[tool] = buildWebSearchContext();
         dynamicToolContextMap[tool] = buildWebSearchDynamicContext(options.req?.turnStartedAt);
         return createSearchTool({
           ...result.authResult,
-          rerankerHeaders: resolveUserHeaders(webSearch?.rerankerHeaders),
-          searxngSearchOptions: searxngSearchOptions && {
-            ...searxngSearchOptions,
-            headers: resolveUserHeaders(searxngSearchOptions.headers),
-          },
+          ...resolveWebSearchHeaders(result.authResult, webSearch, options.req?.user),
           httpAgent,
           httpsAgent,
           onSearchResults,
