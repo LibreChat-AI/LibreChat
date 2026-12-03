@@ -103,14 +103,6 @@ async function validateDockerRunning() {
   }
 
   if (docker) {
-    console.purple('Pruning all LibreChat Docker images...');
-
-    const imageName = singleCompose ? 'librechat_single' : 'librechat';
-    try {
-      execSync(`${sudo}docker rmi ${imageName}:latest`, { stdio: 'inherit' });
-    } catch (_error) {
-      console.purple('Failed to remove Docker image librechat:latest. It might not exist.');
-    }
     console.purple('Pulling latest Docker images...');
     const pullCommand = `${sudo}docker compose ${
       singleCompose ? '-f ./docs/dev/single-compose.yml ' : ''
@@ -123,6 +115,14 @@ async function validateDockerRunning() {
     }down`;
     console.orange(downCommand);
     execSync(downCommand, { stdio: 'inherit' });
+    console.purple('Pruning all LibreChat Docker images...');
+
+    const imageName = singleCompose ? 'librechat_single' : 'librechat';
+    try {
+      execSync(`${sudo}docker rmi ${imageName}:latest`, { stdio: 'inherit' });
+    } catch (_error) {
+      console.purple('Failed to remove Docker image librechat:latest. It might not exist.');
+    }
     console.purple('Removing all unused dangling Docker images...');
     execSync(`${sudo}docker image prune -f`, { stdio: 'inherit' });
     console.purple('Building new LibreChat image...');

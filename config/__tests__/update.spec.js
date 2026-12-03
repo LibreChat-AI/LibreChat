@@ -70,31 +70,51 @@ function runUpdater(
 
 describe('Docker updater', () => {
   it.each([
-    ['default compose', ['-d', '-g'], 'docker compose'],
-    ['sudo', ['-d', '-g', '--sudo'], 'sudo docker compose'],
-    ['single compose', ['-s', '-g'], 'docker compose -f ./docs/dev/single-compose.yml'],
+    ['default compose', ['-d', '-g'], 'docker compose', 'librechat', ['y', 'y']],
+    ['sudo', ['-d', '-g', '--sudo'], 'sudo docker compose', 'librechat', ['y', 'y']],
+    [
+      'single compose',
+      ['-s', '-g'],
+      'docker compose -f ./docs/dev/single-compose.yml',
+      'librechat_single',
+      ['y', 'y'],
+    ],
     [
       'single compose with sudo',
       ['-s', '-g', '--sudo'],
       'sudo docker compose -f ./docs/dev/single-compose.yml',
+      'librechat_single',
+      ['y', 'y'],
     ],
-    ['wizard', ['-g'], 'docker compose'],
-  ])('pulls registry images and retains local builds: %s', async (_name, args, compose) => {
-    const { commands, messages, completion } = runUpdater(args, { answers: ['y', 'y'] });
-    await completion;
+    ['wizard', ['-g'], 'docker compose', 'librechat', ['y', 'y']],
+    [
+      'wizard single compose',
+      ['-g'],
+      'docker compose -f ./docs/dev/single-compose.yml',
+      'librechat_single',
+      ['y', 'n'],
+    ],
+  ])(
+    'pulls registry images and retains local builds: %s',
+    async (_name, args, compose, imageName, answers) => {
+      const { commands, messages, completion } = runUpdater(args, { answers });
+      await completion;
 
-    const sudo = args.includes('--sudo') ? 'sudo ' : '';
-    expect(commands.slice(0, 2)).toEqual(['docker info', `${sudo}docker compose pull --help`]);
-    const composeCommands = commands.filter((command) => command.startsWith(`${compose} `));
-    expect(composeCommands.filter((command) => !command.endsWith(' --help'))).toEqual([
-      `${compose} pull --ignore-buildable`,
-      `${compose} down`,
-      `${compose} build --no-cache`,
-    ]);
-    expect(commands.some((command) => command.startsWith('git '))).toBe(false);
-    expect(messages.some((message) => message.includes(`${compose} up`))).toBe(true);
-    expect(messages.some((message) => message.includes('now up to date!'))).toBe(true);
-  });
+      const sudo = args.includes('--sudo') ? 'sudo ' : '';
+      expect(commands).toEqual([
+        'docker info',
+        `${sudo}docker compose pull --help`,
+        `${compose} pull --ignore-buildable`,
+        `${compose} down`,
+        `${sudo}docker rmi ${imageName}:latest`,
+        `${sudo}docker image prune -f`,
+        `${compose} build --no-cache`,
+      ]);
+      expect(commands.some((command) => command.startsWith('git '))).toBe(false);
+      expect(messages.some((message) => message.includes(`${compose} up`))).toBe(true);
+      expect(messages.some((message) => message.includes('now up to date!'))).toBe(true);
+    },
+  );
 
   it('refreshes images after updating the checkout', async () => {
     const { commands, completion } = runUpdater(['-d']);
@@ -143,13 +163,14 @@ describe('Docker updater', () => {
     expect(messages.join('\n')).not.toContain('now up to date!');
   });
 
-  it('does not stop the stack, build, or report success after a pull failure', async () => {
+  it('does not stop the stack, remove images, build, or report success after a pull failure', async () => {
     const { commands, messages, completion } = runUpdater(['-d', '-g'], {
       failCommand: 'docker compose pull --ignore-buildable',
     });
 
     await expect(completion).rejects.toThrow('Command failed: docker compose pull');
     expect(commands).not.toContain('docker compose down');
+    expect(commands).not.toContain('docker rmi librechat:latest');
     expect(commands).not.toContain('docker image prune -f');
     expect(commands).not.toContain('docker compose build --no-cache');
     expect(messages.some((message) => message.includes('now up to date!'))).toBe(false);
@@ -161,9 +182,13 @@ describe('Docker updater', () => {
     });
     await completion;
 
-    expect(commands.indexOf('docker rmi librechat:latest')).toBeLessThan(
-      commands.indexOf('docker compose pull --ignore-buildable'),
+    expect(commands.indexOf('docker compose pull --ignore-buildable')).toBeLessThan(
+      commands.indexOf('docker compose down'),
     );
+    expect(commands.indexOf('docker compose down')).toBeLessThan(
+      commands.indexOf('docker rmi librechat:latest'),
+    );
+    expect(commands).toContain('docker image prune -f');
     expect(commands).toContain('docker compose build --no-cache');
   });
 
