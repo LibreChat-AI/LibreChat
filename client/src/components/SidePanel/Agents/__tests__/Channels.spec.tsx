@@ -1,11 +1,13 @@
 import React from 'react';
 import axios from 'axios';
+import { createStore, Provider } from 'jotai';
 import userEvent from '@testing-library/user-event';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import { dataService, request, QueryKeys, MutationKeys } from 'librechat-data-provider';
 import { SLACK_CHANNEL_BOT_SCOPES, SLACK_CHANNEL_BOT_EVENTS } from 'librechat-data-provider';
 import type { AgentChannel, SlackChannelManifest, SlackWorkspace } from 'librechat-data-provider';
+import { settingsOpenAtom } from '~/components/Nav/Settings';
 import Channels from '../Channels';
 
 jest.mock('~/hooks', () => ({
@@ -31,6 +33,8 @@ jest.mock('librechat-data-provider', () => ({
     deleteAgentChannel: jest.fn(),
     changeAgentChannelMode: jest.fn(),
     getDiscordApplications: jest.fn(),
+    getDiscordGuilds: jest.fn(),
+    getDiscordAgentBindings: jest.fn(),
   },
 }));
 const pending: AgentChannel = {
@@ -2045,5 +2049,38 @@ describe('organization workspace connections', () => {
     expect(
       await within(library).findByRole('button', { name: /com_ui_discord_name/ }),
     ).toBeVisible();
+  });
+  test('unmounts Radix channel dialogs before handing off from Discord setup recovery to Settings', async () => {
+    jest.mocked(dataService.getDiscordApplications).mockResolvedValueOnce({
+      applications: [],
+      setup: { oauthCallbackUrl: '/callback' },
+    });
+    jest.mocked(dataService.getDiscordGuilds).mockResolvedValue({ guilds: [] });
+    jest.mocked(dataService.getDiscordAgentBindings).mockResolvedValue({ bindings: [] });
+    const store = createStore();
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+      logger: { log: () => {}, warn: () => {}, error: () => {} },
+    });
+    const user = userEvent.setup();
+    render(
+      <Provider store={store}>
+        <QueryClientProvider client={client}>
+          <Channels agentId="agent-1" userId="admin-1" tenantId="tenant-a" discord />
+        </QueryClientProvider>
+      </Provider>,
+    );
+    const add = await screen.findByRole('button', { name: 'com_ui_channels_add' });
+    await waitFor(() => expect(add).toBeEnabled());
+    await user.click(add);
+    const library = await screen.findByRole('dialog', { name: 'com_ui_channels_title' });
+    await user.click(await within(library).findByRole('button', { name: /com_ui_discord_name/ }));
+    const recovery = await screen.findByRole('button', { name: 'com_ui_discord_take_me_there' });
+    await user.click(recovery);
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    const escape = new KeyboardEvent('keydown', { key: 'Escape', cancelable: true });
+    document.dispatchEvent(escape);
+    expect(escape.defaultPrevented).toBe(false);
+    await waitFor(() => expect(store.get(settingsOpenAtom)).toBe(true));
   });
 });

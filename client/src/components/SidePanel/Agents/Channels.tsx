@@ -490,6 +490,25 @@ function OwnedChannels({
     setContentElement(element);
   }, []);
   const showSettings = useSetAtom(openSettingsAtom);
+  const [handoff, setHandoff] = useState<{
+    epoch: number;
+    trigger: HTMLButtonElement | null;
+  }>({ epoch: 0, trigger: null });
+  useEffect(() => {
+    if (handoff.epoch === 0) return;
+    // Remounting both Radix dialogs via `handoff.epoch` immediately tears down their
+    // capture-phase Escape listeners and scroll locks; yielding one macrotask lets
+    // Radix FocusScope's own setTimeout(0) unmount cleanup drain before Settings opens.
+    const timer = window.setTimeout(() => {
+      restoreFocusRef.current = true;
+      showSettings({
+        tab: SettingsTabValues.ACCOUNT,
+        section: 'connections',
+        trigger: handoff.trigger,
+      });
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, [handoff, showSettings]);
   const [dialog, setDialog] = useState<string | null>(null);
   const [newWorkspaceConnection, setNewWorkspaceConnection] = useState<string | null>(null);
   const [credentialMode, setCredentialMode] = useState<AgentChannel['credentialMode']>('per_user');
@@ -728,6 +747,7 @@ function OwnedChannels({
         triggerRef={rowDeleteRef}
       />
       <ChannelsDialog
+        key={`library-${handoff.epoch}`}
         discord={canBindDiscord}
         open={libraryOpen}
         onOpenChange={setLibraryOpen}
@@ -744,6 +764,7 @@ function OwnedChannels({
         }}
       />
       <OGDialog
+        key={`channel-${handoff.epoch}`}
         open={dialog !== null}
         onOpenChange={(open) => {
           if (!open && !create.isLoading) setDialog(null);
@@ -804,15 +825,12 @@ function OwnedChannels({
                   portal={contentElement}
                   openSettings={() => {
                     restoreFocusRef.current = false;
-                    const trigger = triggerRef.current;
+                    setLibraryOpen(false);
                     setDialog(null);
-                    requestAnimationFrame(() =>
-                      showSettings({
-                        tab: SettingsTabValues.ACCOUNT,
-                        section: 'connections',
-                        trigger,
-                      }),
-                    );
+                    setHandoff((current) => ({
+                      epoch: current.epoch + 1,
+                      trigger: triggerRef.current,
+                    }));
                   }}
                 />
               )}
