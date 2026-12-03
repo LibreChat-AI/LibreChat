@@ -1,10 +1,11 @@
 import { useEffect, useState } from 'react';
-import { Alert, Button, Spinner } from '@librechat/client';
 import { buildLoginRedirectUrl } from 'librechat-data-provider';
+import { Alert, Button, Spinner, useToastContext } from '@librechat/client';
 import { Navigate, useLocation, useNavigate, useParams } from 'react-router-dom';
+import type { AdminConnection } from 'librechat-data-provider';
 import type { Pending } from '~/components/Events/pending';
+import { isProvider, providerLabels, returnPath, take } from '~/components/Events/pending';
 import { useAuthContext, useClockFormat, useLocalize } from '~/hooks';
-import { isProvider, take } from '~/components/Events/pending';
 import { useEventSetupAccess } from '~/data-provider/Events';
 import { AuthContextProvider } from '~/hooks/AuthContext';
 import Connections from '~/components/Events/Connections';
@@ -27,6 +28,8 @@ function Page({ pending, unknown }: { pending?: Pending; unknown: boolean }) {
   const hour12 = useClockFormat();
   const location = useLocation();
   const { isAuthenticated, isAuthReady } = useAuthContext();
+  const navigate = useNavigate();
+  const { showToast } = useToastContext();
   const access = useEventSetupAccess(isAuthReady && isAuthenticated);
   if (!isAuthReady) {
     return <Loading />;
@@ -53,10 +56,37 @@ function Page({ pending, unknown }: { pending?: Pending; unknown: boolean }) {
       </div>
     );
   }
+  if (pending != null) {
+    const back = returnPath();
+    const provider = pending.provider;
+    function onBound(connection: AdminConnection) {
+      const active = connection.status === 'active';
+      showToast({
+        message: active
+          ? localize('com_ui_events_connect_done', { 0: connection.account.name })
+          : localize('com_ui_events_connect_done_suspended', {
+              0: connection.account.name,
+              1: localize(providerLabels[provider]),
+            }),
+        status: active ? 'success' : 'warning',
+        duration: 8000,
+      });
+      navigate('/automations?tab=connections', { replace: true });
+    }
+    return (
+      <>
+        <Callback pending={pending} access={access.data} onBound={onBound} />
+        {back != null && (
+          <a className="text-text-primary text-sm underline" href={back}>
+            {localize('com_ui_events_connect_back')}
+          </a>
+        )}
+      </>
+    );
+  }
   return (
     <>
       {unknown && <Alert variant="warning">{localize('com_ui_events_connect_unknown')}</Alert>}
-      {pending != null && <Callback pending={pending} access={access.data} />}
       <Connections access={access.data} />
       <Sources access={access.data} />
       <Letters access={access.data} hour12={hour12} />
@@ -65,9 +95,7 @@ function Page({ pending, unknown }: { pending?: Pending; unknown: boolean }) {
 }
 
 /**
- * Where a provider returns after an install, and where whoever holds the events grants manages
- * this tenant's connections. A callback's code and state are taken off the address before
- * sign-in, the router or anything else can read it.
+ * Finishes provider returns before handing off to Automations. Direct setup links still work.
  */
 export default function EventsConnect() {
   const localize = useLocalize();
@@ -75,7 +103,7 @@ export default function EventsConnect() {
   const location = useLocation();
   const navigate = useNavigate();
   const known = isProvider(provider);
-  const [pending] = useState(() => (known ? take(provider) : undefined));
+  const [pending] = useState(() => take(provider));
   useEffect(() => {
     if (!location.search && !location.hash) {
       return;
