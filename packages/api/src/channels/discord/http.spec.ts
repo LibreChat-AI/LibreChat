@@ -864,6 +864,16 @@ describe.each(['standalone', 'replica set'])('Discord install HTTP on %s', (topo
       .query({ cursor: 'invalid' })
       .expect(400);
     expect(providerFetch).not.toHaveBeenCalled();
+    expect((await inspect()).body).toMatchObject({
+      assignedToThisAgent: true,
+      revision: bound.body.revision,
+      inspection: {
+        applicationRevision: application.revision,
+        installationRevision: guild.revision,
+        canAssign: false,
+      },
+    });
+    expect(providerFetch).not.toHaveBeenCalled();
     expect((await get(path).query(target).expect(200)).body).toMatchObject({
       assignedToThisAgent: true,
       revision: bound.body.revision,

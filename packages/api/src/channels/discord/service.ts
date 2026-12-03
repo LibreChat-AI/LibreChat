@@ -205,7 +205,7 @@ export function createDiscordManagementService(deps: {
           if (!app) return failure('application_changed');
           const active = found.guild.state === 'active' && (await settings()).enabled;
           let canAssign = false;
-          if (active && outgoing !== false) {
+          if (active && outgoing !== false && grant?.agentId !== agentId) {
             const checked = await deps.provider.inspectChannel({
               application: { ...app, name: app.name ?? '' },
               guildId: found.guild.guildId,
