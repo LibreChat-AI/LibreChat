@@ -5,6 +5,7 @@ import { PermissionTypes, Permissions } from 'librechat-data-provider';
 import {
   Button,
   OGDialog,
+  buttonVariants,
   DropdownPopup,
   ControlCombobox,
   OGDialogTemplate,
@@ -34,6 +35,7 @@ export default function Create({
   agents,
   agent,
   compact = false,
+  onSchedule,
 }: {
   /** The agents an event subscription can be made on, by id and name. */
   agents: { id: string; name: string }[];
@@ -41,6 +43,8 @@ export default function Create({
   agent?: string;
   /** The side panel's small "Add" button rather than the page's. */
   compact?: boolean;
+  /** Where the schedule's page has room, a new schedule opens it instead of the dialog. */
+  onSchedule?: () => void;
 }) {
   const localize = useLocalize();
   const { data: startupConfig } = useGetStartupConfig();
@@ -106,12 +110,13 @@ export default function Create({
       ),
     // At the limit the schedule entry stays visible but cannot be chosen, and says why.
     disabled: trigger === 'schedule' && atLimit,
-    ariaHasPopup: 'dialog' as const,
+    ariaHasPopup: trigger === 'schedule' && onSchedule ? undefined : ('dialog' as const),
     hideOnClick: false,
     render: (props: React.ButtonHTMLAttributes<HTMLButtonElement>) => <button {...props} />,
     onClick: () => {
       setMenuOpen(false);
-      setPicked(trigger);
+      if (trigger === 'schedule' && onSchedule) onSchedule();
+      else setPicked(trigger);
     },
   }));
   const choices = (connections.data ?? []).filter((choice) => choice.provider === picked);
@@ -133,7 +138,7 @@ export default function Create({
             data-testid="automations-new"
             className={
               compact
-                ? 'text-text-secondary hover:bg-surface-hover hover:text-text-primary focus-visible:ring-text-primary inline-flex h-7 items-center gap-1 rounded-md px-2 text-xs font-medium focus-visible:ring-2 focus-visible:outline-hidden'
+                ? buttonVariants({ variant: 'section-add' })
                 : 'border-border-medium text-text-primary hover:bg-surface-hover focus-visible:ring-text-primary inline-flex h-9 items-center gap-1.5 rounded-lg border px-3 text-sm font-medium focus-visible:ring-2 focus-visible:outline-hidden'
             }
           >

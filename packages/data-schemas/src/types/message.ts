@@ -47,6 +47,7 @@ type MessageTriggerFields = {
 export type MessageTriggerDetail = MessageTriggerFields & {
   repo?: string;
   number?: number;
+  kind?: 'issue';
   item?: string;
   more?: Array<MessageTriggerEvent & MessageTriggerFields>;
 };
@@ -112,6 +113,10 @@ export interface IMessage extends Document {
   userSubmittedMessageFieldPaths?: UserSubmittedMessageFieldPath[];
   isTemporary?: boolean;
   unfinished?: boolean;
+  playgroundEdge?: string;
+  playgroundSequence?: number;
+  playgroundTurn?: string;
+  playgroundOrigin?: boolean;
   checkpointReservation?: { token: string; scope: string; until: Date };
   snapshotOwner?: { streamId: string; createdAt: number; version: number };
   error?: boolean;

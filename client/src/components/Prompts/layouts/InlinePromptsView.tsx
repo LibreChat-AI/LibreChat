@@ -2,11 +2,16 @@ import { Button, Spinner } from '@librechat/client';
 import { useParams, Navigate } from 'react-router-dom';
 import { PermissionTypes, Permissions } from 'librechat-data-provider';
 import { useHasAccess, useAuthContext, useLocalize } from '~/hooks';
-import PromptForm from '../forms/PromptForm';
 import { useGetRole } from '~/data-provider';
+import { promptHref } from '../utils/links';
 import { isNotFoundError } from '~/utils';
 
-export default function InlinePromptsView() {
+/**
+ * The prompt deep link `/prompts/:promptId`. Beside the sidebar it opens the prompt in the
+ * editor dialog over a new chat, and on a workspace page inside the Prompts section instead. The
+ * host says which.
+ */
+export default function InlinePromptsView({ workspace }: { workspace: boolean }) {
   const { promptId } = useParams();
   const localize = useLocalize();
   const { user, roles } = useAuthContext();
@@ -49,13 +54,13 @@ export default function InlinePromptsView() {
     );
   }
 
-  if (!hasAccess) {
+  if (!hasAccess || !promptId) {
     return <Navigate to="/c/new" replace />;
   }
 
-  return (
-    <div className="bg-surface-primary-alt flex h-full w-full flex-col overflow-y-auto">
-      <PromptForm promptId={promptId} />
-    </div>
-  );
+  if (workspace) {
+    return <Navigate to={promptHref(true, promptId)} replace />;
+  }
+
+  return <Navigate to={`/c/new${promptHref(false, promptId)}`} replace />;
 }

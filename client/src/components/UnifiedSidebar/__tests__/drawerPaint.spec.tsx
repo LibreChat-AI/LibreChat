@@ -19,10 +19,12 @@ import UnifiedSidebar from '../UnifiedSidebar';
  */
 
 const mockSidebarState = { isSmallScreen: true, expanded: false, setExpanded: jest.fn() };
+const mockDesktopSidebar = jest.fn();
 
 jest.mock('@librechat/client', () => ({
   useMediaQuery: () => false,
   useRemScale: () => 1,
+  pxToRem: (value: number) => `${value / 16}rem`,
 }));
 
 jest.mock('~/hooks/Nav/useSidebarState', () => ({
@@ -68,7 +70,10 @@ jest.mock('../mobile', () => ({
 
 jest.mock('../Sidebar', () => ({
   __esModule: true,
-  default: () => <div data-testid="desktop-sidebar" />,
+  default: (props: object) => {
+    mockDesktopSidebar(props);
+    return <div data-testid="desktop-sidebar" />;
+  },
 }));
 
 const drawerVisibility = (expanded: boolean, isSliding: boolean): string => {
@@ -88,6 +93,9 @@ const drawerVisibility = (expanded: boolean, isSliding: boolean): string => {
 };
 
 describe('mobile drawer painting', () => {
+  beforeEach(() => {
+    mockSidebarState.isSmallScreen = true;
+  });
   it('is not painted once closed and settled', () => {
     expect(drawerVisibility(false, false)).toBe(DRAWER_UNPAINTED);
   });
@@ -101,5 +109,71 @@ describe('mobile drawer painting', () => {
 
   it('is painted while open', () => {
     expect(drawerVisibility(true, false)).toBe('');
+  });
+});
+
+describe('desktop navigation labels sizing', () => {
+  beforeEach(() => {
+    localStorage.clear();
+    mockSidebarState.isSmallScreen = false;
+    mockSidebarState.expanded = true;
+    mockDesktopSidebar.mockClear();
+  });
+
+  afterEach(() => {
+    mockSidebarState.isSmallScreen = true;
+  });
+
+  it('adds label space without overwriting the stored panel width', () => {
+    localStorage.setItem('side:width', '380');
+    const sidebar = (showLabels: boolean) => (
+      <MemoryRouter>
+        <UnifiedSidebar switchToHistory showLabels={showLabels} />
+      </MemoryRouter>
+    );
+    const { container, rerender } = render(sidebar(false));
+    const aside = container.querySelector('aside');
+    expect(aside).toHaveStyle({ width: '23.75rem' });
+    rerender(sidebar(true));
+    expect(aside).toHaveStyle({ width: '34.5rem' });
+    expect(mockDesktopSidebar).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        width: 552,
+        minWidth: 534,
+        showLabels: true,
+      }),
+    );
+    expect(localStorage.getItem('side:width')).toBe('380');
+    rerender(sidebar(false));
+    expect(aside).toHaveStyle({ width: '23.75rem' });
+  });
+
+  it('keeps labels available when the content panel is collapsed', () => {
+    mockSidebarState.expanded = false;
+    const { container } = render(
+      <MemoryRouter>
+        <UnifiedSidebar switchToHistory showLabels />
+      </MemoryRouter>,
+    );
+    expect(container.querySelector('aside')).toHaveStyle({ width: '14rem' });
+    expect(mockDesktopSidebar).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        width: 224,
+        minWidth: 224,
+        maxWidth: 224,
+      }),
+    );
+  });
+
+  it('does not change the mobile drawer when labels are enabled', () => {
+    mockSidebarState.isSmallScreen = true;
+    const { container } = render(
+      <MemoryRouter>
+        <UnifiedSidebar switchToHistory showLabels />
+      </MemoryRouter>,
+    );
+    expect(container.querySelector('aside')).toBeNull();
+    expect(document.getElementById(MOBILE_DRAWER_ID)).toBeInTheDocument();
+    expect(mockDesktopSidebar).not.toHaveBeenCalled();
   });
 });

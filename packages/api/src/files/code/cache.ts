@@ -17,6 +17,8 @@ export interface CodeOutputBufferRef extends CodeOutputRoute {
 export interface CachedCodeOutputBufferInput extends CodeOutputBufferRef {
   readonly name: string;
   readonly buffer: unknown;
+  /** Configured file count limit; defaults to and never falls below `CODE_OUTPUT_PREFLIGHT_MAX_COUNT`. */
+  readonly maxCount?: number;
 }
 
 export interface SandboxArtifactRef {
@@ -97,7 +99,14 @@ function deleteEntry(cache: RequestCache, key: string): CachedBuffer | undefined
   return cached;
 }
 
-/** Keeps a preflight buffer for the request, within the preflight count and byte ceilings. */
+function getCacheCountLimit(maxCount: number | undefined): number {
+  if (typeof maxCount !== 'number' || !Number.isFinite(maxCount)) {
+    return CODE_OUTPUT_PREFLIGHT_MAX_COUNT;
+  }
+  return Math.max(CODE_OUTPUT_PREFLIGHT_MAX_COUNT, Math.floor(maxCount));
+}
+
+/** Keeps a preflight buffer for the request, within the configured count and preflight byte ceilings. */
 export function cachePreparedCodeOutputBuffer(input: CachedCodeOutputBufferInput): void {
   const { req, id, name, session_id, buffer } = input;
   if (
@@ -118,8 +127,9 @@ export function cachePreparedCodeOutputBuffer(input: CachedCodeOutputBufferInput
   if (buffer.length > CODE_OUTPUT_PREFLIGHT_MAX_BYTES) {
     return;
   }
+  const maxCount = getCacheCountLimit(input.maxCount);
   while (
-    cache.buffers.size >= CODE_OUTPUT_PREFLIGHT_MAX_COUNT ||
+    cache.buffers.size >= maxCount ||
     cache.totalBytes + buffer.length > CODE_OUTPUT_PREFLIGHT_MAX_BYTES
   ) {
     const oldestKey = cache.buffers.keys().next().value;

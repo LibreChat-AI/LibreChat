@@ -4,13 +4,16 @@ import { EToolResources, FileContext, FileSources, getCodeEnvRefs } from 'librec
 import type {
   TFile,
   FilePage,
+  FileListPage,
+  FileListFacets,
+  FileListFilter,
   FilePageOptions,
   FileCatalogFilter,
   CodeEnvRef,
   TFileWorkspaceImport,
   TFileWorkspaceImports,
 } from 'librechat-data-provider';
-import type { FilterQuery, SortOrder, Model } from 'mongoose';
+import type { FilterQuery, PipelineStage, SortOrder, Model } from 'mongoose';
 import type {
   IMongoFile,
   RunArtifactFile,
@@ -28,6 +31,7 @@ import type {
 } from '~/types/file';
 import type { ReleaseResult } from './retentionFiles';
 import type { IChatProjectDocument } from '~/types';
+import { buildCursorPredicate, decodeFileCursor, encodeFileCursor } from './fileCursor';
 import { fileContentUpdate, writesFileContent } from './fileContent';
 import { tenantSafeBulkWrite } from '~/utils/tenantBulkWrite';
 import { readResponseArtifactCatalog } from './artifacts';
@@ -417,6 +421,80 @@ function serializeRunArtifact(
   return { ...fields, user: user.toString(), ...(_id == null ? {} : { _id: String(_id) }) };
 }
 
+const KNOWN_FILE_SOURCES: readonly string[] = Object.values(FileSources);
+
+const LEGACY_IMAGE_GEN_SORT_EXPR = {
+  $let: {
+    vars: {
+      rawFile: {
+        $cond: [{ $eq: [{ $type: '$filename' }, 'string'] }, '$filename', ''],
+      },
+      rawId: {
+        $cond: [{ $eq: [{ $type: '$file_id' }, 'string'] }, '$file_id', ''],
+      },
+    },
+    in: {
+      $let: {
+        vars: { prefix: { $concat: ['$$rawId', '-'] } },
+        in: {
+          $cond: [
+            {
+              $and: [
+                { $gt: [{ $strLenCP: '$$rawId' }, 0] },
+                { $eq: [{ $indexOfCP: ['$$rawFile', '$$prefix'] }, 0] },
+                { $gt: [{ $strLenCP: '$$rawFile' }, { $strLenCP: '$$prefix' }] },
+              ],
+            },
+            {
+              $substrCP: [
+                '$$rawFile',
+                { $strLenCP: '$$prefix' },
+                { $subtract: [{ $strLenCP: '$$rawFile' }, { $strLenCP: '$$prefix' }] },
+              ],
+            },
+            '$filename',
+          ],
+        },
+      },
+    },
+  },
+};
+
+function compareFilenameSortKey(
+  aVal: string | null,
+  aId: string,
+  bVal: string | null,
+  bId: string,
+  direction: 1 | -1,
+): number {
+  let cmp = 0;
+  if (aVal === null && bVal === null) {
+    cmp = 0;
+  } else if (aVal === null) {
+    cmp = -1;
+  } else if (bVal === null) {
+    cmp = 1;
+  } else if (aVal !== bVal) {
+    cmp = Buffer.compare(Buffer.from(aVal, 'utf8'), Buffer.from(bVal, 'utf8'));
+  }
+  if (cmp === 0 && aId !== bId) {
+    cmp = aId < bId ? -1 : 1;
+  }
+  return cmp * direction;
+}
+const KNOWN_FILE_CONTEXTS: readonly string[] = Object.values(FileContext).filter(
+  (value) => value !== FileContext.unknown,
+);
+
+export type ListFilesPageOptions = FileListFilter & {
+  userId: string;
+  tenantId?: string | null;
+  limit: number;
+  cursor?: string;
+  includeFacets?: boolean;
+  includeTotal?: boolean;
+};
+
 type CatalogOptions = FileCatalogFilter &
   FilePageOptions & {
     userId: string;
@@ -448,6 +526,7 @@ export function createFileMethods(mongoose: typeof import('mongoose')): ReturnTy
   ) => Promise<ResponseArtifactFile[] | null>;
   findFileById: (file_id: string, options?: Record<string, unknown>) => Promise<IMongoFile | null>;
   listCatalogFiles: (options: CatalogOptions) => Promise<FilePage<TFile>>;
+  listFilesPage: (options: ListFilesPageOptions) => Promise<FileListPage>;
   getFiles: (
     filter: FilterQuery<IMongoFile>,
     _sortOptions?: Record<string, SortOrder> | null,
@@ -773,6 +852,257 @@ export function createFileMethods(mongoose: typeof import('mongoose')): ReturnTy
     return {
       files: files.map((file) => ({ ...file, _id: String(file._id), user: String(file.user) })),
       nextCursor: more ? `${last.updatedAt?.getTime() ?? -1}.${last._id}` : null,
+    };
+  }
+
+  async function listFilesPage({
+    userId,
+    tenantId,
+    limit,
+    cursor,
+    search,
+    source,
+    context,
+    sortBy = 'updatedAt',
+    sortOrder = 'desc',
+    includeFacets = !cursor,
+    includeTotal = !cursor,
+  }: ListFilesPageOptions): Promise<FileListPage> {
+    const decoded = cursor ? decodeFileCursor(cursor, { sortBy, sortOrder }) : null;
+    const ownerBase: Record<string, unknown> = {
+      user: userId,
+      tenantId: tenantId || null,
+      trashedAt: null,
+    };
+    const filterClauses: Record<string, unknown>[] = [];
+
+    if (search) {
+      const pattern = new RegExp(escapeRegExp(search), 'i');
+      filterClauses.push({ $or: [{ filename: pattern }, { originalName: pattern }] });
+    }
+    if (source === 'unknown') {
+      filterClauses.push({
+        $or: [{ source: null }, { source: { $nin: KNOWN_FILE_SOURCES } }],
+      });
+    } else if (source) {
+      ownerBase.source = source;
+    }
+    if (context === FileContext.unknown) {
+      filterClauses.push({
+        $or: [
+          { context: null },
+          { context: FileContext.unknown },
+          { context: { $nin: KNOWN_FILE_CONTEXTS } },
+        ],
+      });
+    } else if (context) {
+      ownerBase.context = context;
+    }
+
+    const baseFilter: FilterQuery<IMongoFile> =
+      filterClauses.length > 0 ? { $and: [ownerBase, ...filterClauses] } : ownerBase;
+    const pageFilter: FilterQuery<IMongoFile> = decoded
+      ? { $and: [ownerBase, ...filterClauses, buildCursorPredicate(decoded)] }
+      : baseFilter;
+
+    const direction: 1 | -1 = sortOrder === 'asc' ? 1 : -1;
+    const sortSpec: Record<string, SortOrder> = { [sortBy]: direction, _id: direction };
+    const File = mongoose.models.File as Model<IMongoFile>;
+
+    const castUserId = Types.ObjectId.isValid(userId) ? new Types.ObjectId(userId) : userId;
+    const facetsMatch = {
+      user: castUserId,
+      tenantId: tenantId || null,
+      trashedAt: null,
+    };
+
+    const fetchRows = async (): Promise<Array<CatalogRecord & { _sortName?: string | null }>> => {
+      if (sortBy !== 'filename') {
+        return File.find(pageFilter)
+          .select({ text: 0 })
+          .sort(sortSpec)
+          .limit(limit + 1)
+          .lean<CatalogRecord[]>();
+      }
+
+      // Start all disjoint index-backed partitions in parallel with zero serial probes:
+      // plain files (originalName: null / '') use the compound filename index, originalName-bearing
+      // files use the partial originalName index, and legacy prefix-only image_generation files
+      // match only the narrow image_generation subset.
+      const excludeLegacyImageGen = { context: { $ne: FileContext.image_generation } };
+      const filenameCursorClause = decoded ? [buildCursorPredicate(decoded)] : [];
+
+      const fetchPlainNull =
+        context === FileContext.image_generation
+          ? Promise.resolve<CatalogRecord[]>([])
+          : File.find({
+              $and: [
+                ownerBase,
+                ...filterClauses,
+                { originalName: null },
+                excludeLegacyImageGen,
+                ...filenameCursorClause,
+              ],
+            })
+              .select({ text: 0 })
+              .sort({ filename: direction, _id: direction })
+              .limit(limit + 1)
+              .lean<CatalogRecord[]>();
+
+      const fetchPlainEmpty =
+        context === FileContext.image_generation
+          ? Promise.resolve<CatalogRecord[]>([])
+          : File.find({
+              $and: [
+                ownerBase,
+                ...filterClauses,
+                { originalName: '' },
+                excludeLegacyImageGen,
+                ...filenameCursorClause,
+              ],
+            })
+              .select({ text: 0 })
+              .sort({ filename: direction, _id: direction })
+              .limit(limit + 1)
+              .lean<CatalogRecord[]>();
+
+      const skipOriginalName = decoded !== null && decoded.value === null && sortOrder === 'desc';
+      const originalNameCursorClause =
+        decoded && decoded.value !== null
+          ? [buildCursorPredicate(decoded, { field: 'originalName', nullableField: false })]
+          : [];
+      const fetchOriginalName = skipOriginalName
+        ? Promise.resolve<CatalogRecord[]>([])
+        : File.find({
+            $and: [
+              ownerBase,
+              ...filterClauses,
+              { originalName: { $type: 'string', $gt: '' } },
+              ...originalNameCursorClause,
+            ],
+          })
+            .select({ text: 0 })
+            .sort({ originalName: direction, _id: direction })
+            .limit(limit + 1)
+            .lean<CatalogRecord[]>();
+
+      const fetchLegacyImageGen = (() => {
+        if (context && context !== FileContext.image_generation) {
+          return Promise.resolve<Array<CatalogRecord & { _sortName?: string | null }>>([]);
+        }
+        const aggOwnerBase: Record<string, unknown> = {
+          ...ownerBase,
+          user: castUserId,
+        };
+        const pipeline: PipelineStage[] = [
+          {
+            $match: {
+              $and: [
+                aggOwnerBase,
+                ...filterClauses,
+                { context: FileContext.image_generation, originalName: { $in: [null, ''] } },
+              ],
+            },
+          },
+          { $addFields: { _sortName: LEGACY_IMAGE_GEN_SORT_EXPR } },
+        ];
+        if (decoded) {
+          pipeline.push({ $match: buildCursorPredicate(decoded, { field: '_sortName' }) });
+        }
+        pipeline.push(
+          { $sort: { _sortName: direction, _id: direction } },
+          { $limit: limit + 1 },
+          { $project: { text: 0 } },
+        );
+        return File.aggregate<CatalogRecord & { _sortName?: string | null }>(pipeline);
+      })();
+
+      const [plainNullRows, plainEmptyRows, origRows, legacyRows] = await Promise.all([
+        fetchPlainNull,
+        fetchPlainEmpty,
+        fetchOriginalName,
+        fetchLegacyImageGen,
+      ]);
+
+      if (plainEmptyRows.length === 0 && origRows.length === 0 && legacyRows.length === 0) {
+        return plainNullRows;
+      }
+
+      const tagged: Array<CatalogRecord & { _sortName?: string | null }> = [
+        ...plainNullRows.map((row) => ({ ...row, _sortName: row.filename ?? null })),
+        ...plainEmptyRows.map((row) => ({ ...row, _sortName: row.filename ?? null })),
+        ...origRows.map((row) => ({ ...row, _sortName: row.originalName ?? null })),
+        ...legacyRows,
+      ];
+      tagged.sort((a, b) =>
+        compareFilenameSortKey(
+          a._sortName ?? null,
+          String(a._id),
+          b._sortName ?? null,
+          String(b._id),
+          direction,
+        ),
+      );
+      return tagged.slice(0, limit + 1);
+    };
+
+    const [rows, total, facetRows] = await Promise.all([
+      fetchRows(),
+      includeTotal ? File.countDocuments(baseFilter) : Promise.resolve(undefined),
+      includeFacets
+        ? File.aggregate<FileListFacets>([
+            { $match: facetsMatch },
+            {
+              $group: {
+                _id: null,
+                sources: { $addToSet: { $ifNull: ['$source', null] } },
+                contexts: { $addToSet: { $ifNull: ['$context', null] } },
+              },
+            },
+          ])
+        : Promise.resolve(undefined),
+    ]);
+
+    const more = rows.length > limit;
+    if (more) {
+      rows.pop();
+    }
+    const last = rows[rows.length - 1];
+    let nextCursor: string | null = null;
+    if (more && last) {
+      let value: Date | string | number | null;
+      if (sortBy === 'updatedAt') {
+        value = last.updatedAt ?? null;
+      } else if (sortBy === 'bytes') {
+        value = last.bytes ?? null;
+      } else {
+        value = '_sortName' in last ? (last._sortName ?? null) : (last.filename ?? null);
+      }
+      nextCursor = encodeFileCursor({
+        sortBy,
+        sortOrder,
+        value,
+        id: String(last._id),
+      });
+    }
+
+    const facets =
+      facetRows !== undefined
+        ? {
+            sources: facetRows[0]?.sources ?? [],
+            contexts: facetRows[0]?.contexts ?? [],
+          }
+        : undefined;
+
+    return {
+      files: rows.map(({ _sortName: _ignored, ...file }) => ({
+        ...file,
+        _id: String(file._id),
+        user: String(file.user),
+      })),
+      nextCursor,
+      ...(total !== undefined ? { total } : {}),
+      ...(facets !== undefined ? { facets } : {}),
     };
   }
 
@@ -2116,6 +2446,7 @@ export function createFileMethods(mongoose: typeof import('mongoose')): ReturnTy
     findFileById,
     getFiles,
     listCatalogFiles,
+    listFilesPage,
     getProjectFiles,
     getAvailableProjectFiles,
     getExpiredFiles,

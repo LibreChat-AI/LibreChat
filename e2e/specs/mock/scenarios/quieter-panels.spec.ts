@@ -146,6 +146,16 @@ test.describe('quieter management panels', () => {
       };
 
       await expect(panel.getByTestId('schedule-card')).toHaveCount(count);
+      const viewport = page.viewportSize();
+      await page.setViewportSize({ width: 1024, height: 320 });
+      const main = page.getByRole('main');
+      await main.evaluate((element) => {
+        element.scrollTop = element.scrollHeight;
+      });
+      await expect(quota).toBeInViewport();
+      await expect(newAutomation(page)).toBeInViewport();
+      if (viewport != null) await page.setViewportSize(viewport);
+
       await filter.fill(schedule.name);
       await expect(panel.getByTestId('schedule-card')).toHaveCount(1);
       await expect(panel.getByText('1 result found', { exact: true })).toBeAttached();
@@ -173,9 +183,11 @@ test.describe('quieter management panels', () => {
       await expect(menu).toBeFocused();
       await menu.press('Enter');
       await page.getByRole('menuitem', { name: 'Edit', exact: true }).click();
-      await expect(page.getByRole('dialog', { name: 'Edit schedule' })).toBeVisible();
-      await page.keyboard.press('Escape');
-      await expect(page.getByRole('dialog', { name: 'Edit schedule' })).toBeHidden();
+      // Editing opens the schedule's page, and its back control returns to the list.
+      await expect(page.getByRole('form', { name: 'Edit schedule' })).toBeVisible();
+      await expect(page).toHaveURL(/[?&]schedule=/);
+      await page.getByRole('button', { name: 'Back to automations' }).click();
+      await expect(page.getByRole('form', { name: 'Edit schedule' })).toBeHidden();
 
       await page.reload();
       await openAutomations(page);
@@ -323,7 +335,7 @@ test.describe('quieter management panels', () => {
     await expect(file).toHaveCount(0);
     await disclosure.press('Enter');
     await file.click();
-    await expect(page).toHaveURL(/\/skills\/[^?]+\?file=guide.txt$/);
+    await expect(page).toHaveURL(/[?&]skill=[^&]+&file=guide\.txt$/);
     await expect(page.getByText('deployment skill file fixture', { exact: true })).toBeVisible();
   });
 
@@ -345,7 +357,14 @@ test.describe('quieter management panels', () => {
       createdAt: '2026-09-01T00:00:00.000Z',
       updatedAt: '2026-09-01T00:00:00.000Z',
     }));
-    await page.route('**/api/files', (route) => route.fulfill({ json: files }));
+    await page.route('**/api/files*', (route) => {
+      const url = new URL(route.request().url());
+      if (url.pathname !== '/api/files') return route.fallback();
+      if (url.searchParams.get('paged') === 'true') {
+        return route.fulfill({ json: { files, nextCursor: null, total: files.length } });
+      }
+      return route.fulfill({ json: files });
+    });
     await page.goto('/c/new');
     await page.getByTestId('nav-user').click();
     await page

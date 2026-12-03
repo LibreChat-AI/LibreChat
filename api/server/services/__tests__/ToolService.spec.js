@@ -1237,6 +1237,46 @@ describe('ToolService - Action Capability Gating', () => {
       expect(callArgs.tools).not.toContain(actionToolName);
     });
 
+    it('dates the web search context by the turn start as upstream without stableContext', async () => {
+      const capabilities = [AgentCapabilities.tools, AgentCapabilities.web_search];
+      const req = createMockReq(capabilities);
+      req.conversationCreatedAt = '2026-08-25T10:00:00.000Z';
+      req.turnStartedAt = Date.parse('2026-08-31T06:20:00.000Z');
+      mockGetEndpointsConfig.mockResolvedValue(createEndpointsConfig(capabilities));
+
+      const result = await loadAgentTools({
+        req,
+        res: {},
+        agent: { id: 'agent_123', tools: [Tools.web_search] },
+        definitionsOnly: true,
+      });
+
+      expect(result.dynamicToolContextMap).toMatchInlineSnapshot(`
+        {
+          "web_search": "# \`web_search\` Runtime Context
+        Conversation Date & Time: 2026-08-31T06:20:00.000Z",
+        }
+      `);
+    });
+
+    it('dates the web search context by the conversation start with stableContext', async () => {
+      const capabilities = [AgentCapabilities.tools, AgentCapabilities.web_search];
+      const req = createMockReq(capabilities);
+      req.config.endpoints[EModelEndpoint.agents].promptCache = { stableContext: true };
+      req.conversationCreatedAt = '2026-08-25T10:00:00.000Z';
+      req.turnStartedAt = Date.parse('2026-08-31T06:20:00.000Z');
+      mockGetEndpointsConfig.mockResolvedValue(createEndpointsConfig(capabilities));
+
+      const result = await loadAgentTools({
+        req,
+        res: {},
+        agent: { id: 'agent_123', tools: [Tools.web_search] },
+        definitionsOnly: true,
+      });
+
+      expect(result.dynamicToolContextMap[Tools.web_search]).toContain('2026-08-25T10:00:00.000Z');
+    });
+
     it('should include action tools in definitions when actions capability is enabled', async () => {
       const capabilities = [AgentCapabilities.tools, AgentCapabilities.actions];
       const req = createMockReq(capabilities);
@@ -5279,6 +5319,66 @@ describe('ToolService - Action Capability Gating', () => {
       expect(mockGetRoleByName).not.toHaveBeenCalled();
       const [callArgs] = mockLoadToolDefinitions.mock.calls[0];
       expect(callArgs.tools).toEqual(['calculator']);
+    });
+  });
+
+  describe('loadAgentTools: direct image_edit_oai selection', () => {
+    const capabilities = [AgentCapabilities.tools];
+
+    beforeEach(() => {
+      mockGetEndpointsConfig.mockResolvedValue(createEndpointsConfig(capabilities));
+    });
+
+    it('builds dynamicToolContextMap.image_edit_oai in definitions-only mode when image_edit_oai is selected directly', async () => {
+      const result = await loadAgentTools({
+        req: createMockReq(capabilities),
+        res: {},
+        agent: { id: 'agent_edit', tools: ['image_edit_oai'] },
+        tool_resources: {
+          [EToolResources.image_edit]: {
+            files: [{ file_id: 'img-1', filename: 'photo.png', type: 'image/png' }],
+          },
+        },
+        definitionsOnly: true,
+      });
+
+      expect(result.dynamicToolContextMap?.image_edit_oai).toContain('img-1');
+      expect(result.dynamicToolContextMap?.image_edit_oai).toContain('image_edit_oai');
+    });
+
+    it('enforces content filters on image_edit tool_resources when image_edit_oai is selected directly', async () => {
+      const req = createMockReq(capabilities);
+      req.config = {
+        ...req.config,
+        filters: {
+          files: {
+            pii: {
+              starterPatterns: [],
+              customPatterns: [
+                {
+                  id: 'classified',
+                  label: 'classified',
+                  regex: 'CLASSIFIED-[A-Z]+',
+                },
+              ],
+            },
+          },
+        },
+      };
+
+      await expect(
+        loadAgentTools({
+          req,
+          res: {},
+          agent: { id: 'agent_edit', tools: ['image_edit_oai'] },
+          tool_resources: {
+            [EToolResources.image_edit]: {
+              files: [{ file_id: 'img-1', filename: 'CLASSIFIED-IMG.png', type: 'image/png' }],
+            },
+          },
+          definitionsOnly: true,
+        }),
+      ).rejects.toThrow();
     });
   });
 });

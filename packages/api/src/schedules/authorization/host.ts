@@ -96,6 +96,9 @@ export function createScheduleMCPConsentHost(deps: {
       return {
         enabled: limits.enabled && limits.mcpConsent?.enabled === true,
         maxLifetimeHours: limits.mcpConsent?.maxLifetimeHours ?? DEFAULT_RUN_GRANT_LIFETIME_HOURS,
+        ...(limits.mcpConsent?.declaredServers && {
+          declaredServers: limits.mcpConsent.declaredServers,
+        }),
         ...(limits.mcpConsent?.requireAfterMs != null && {
           requireAfterMs: limits.mcpConsent.requireAfterMs,
         }),

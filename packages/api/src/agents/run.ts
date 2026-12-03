@@ -83,6 +83,7 @@ import type { SubagentUsageEvent } from '~/agents/usage';
 import type { ProvisionState } from '~/agents/resources';
 import type { SdkModelHost } from './remoteSdk/builder';
 import type { RunFileSession } from './files/session';
+import type { PromptClock } from './contextUpdates';
 import type { SdkAgentRuntimeLoader } from './sdk';
 import type { RunFadingTiers } from './fading';
 import type * as t from '~/types';
@@ -149,6 +150,7 @@ import { resolveConfigHeaders, resolveModelHeaders, mergeHeaders } from '~/utils
 import { createSdkAgentRun, resolveSdkAgentBinding, SdkAgentRuntimeError } from './sdk';
 import { interruptToolHandler, supportsRunInterruption } from '~/agents/steering/tools';
 import { getLLMConfig as getAnthropicLLMConfig } from '~/endpoints/anthropic/llm';
+import { formatRunDateContext, splitConversationContext } from './contextUpdates';
 import { hasModelBoundContentProtection } from '../middleware/modelBoundContent';
 import { reportSubagentResolutionFailure } from '~/agents/failures/subagent';
 import { CREATE_FILE_TOOL_NAME, EDIT_FILE_TOOL_NAME } from '~/agents/tools';
@@ -172,6 +174,7 @@ import { createRunPolicy } from '~/agents/authority/run';
 import { limitToolSurfaceForModel } from '~/tools/clamp';
 import { buildLangfuseConfig } from '~/langfuse/config';
 import { getCustomEndpointConfig } from '~/app/config';
+import { isStableContextEnabled } from './promptCache';
 import { applyTestRunHook } from '~/agents/testHook';
 import { frameDynamicInstructions } from './tail';
 import { isUserProvided } from '~/utils/common';
@@ -2444,6 +2447,7 @@ export async function createRun({
   messages,
   discoveredToolNames,
   requestBody,
+  promptClock,
   codeApprovalMode: requestedCodeApprovalMode,
   user,
   tenantId,
@@ -2504,6 +2508,8 @@ export async function createRun({
   /** Host-owned execution policy; observed Chat results require post-acceptance execution. */
   eagerToolExecution?: boolean;
   requestBody?: t.RequestBody;
+  /** Trusted chat timestamps, restored from the original turn on resume. */
+  promptClock?: PromptClock;
   codeApprovalMode?: CodeApprovalMode;
   user?: IUser;
   tenantId?: string;
@@ -2669,6 +2675,8 @@ export async function createRun({
     ...agent,
     subagents: resolveSubagents(agent.subagents, appConfig?.endpoints?.agents?.capabilities),
   }));
+  const stableContext = isStableContextEnabled(appConfig);
+  let runDate: string | undefined;
   const resolvedRunId = runId ?? randomUUID();
   const registration = resolveSdkAgentBinding(
     agents,
@@ -2875,13 +2883,34 @@ export async function createRun({
         .trim();
 
     const toolInstructions = joinInstructionMap(agent.toolContextMap);
-    const dynamicToolInstructions = joinInstructionMap(agent.dynamicToolContextMap);
+    const { conversation: conversationInstructions, dynamic: dynamicToolContext } =
+      splitConversationContext(agent.dynamicToolContextMap, stableContext);
+    const dynamicToolInstructions = joinInstructionMap(dynamicToolContext);
 
-    const systemContent = [toolInstructions, agent.instructions ?? ''].join('\n').trim();
+    let systemContent = [toolInstructions, agent.instructions ?? ''].join('\n').trim();
+    if (!isSubagent && grantExecution?.instructions != null) {
+      systemContent = systemContent
+        ? `${systemContent}\n${grantExecution.instructions}`
+        : grantExecution.instructions;
+    }
 
-    let additionalInstructions = [dynamicToolInstructions, agent.additional_instructions ?? '']
+    /** With `stableContext` the one-turn context follows the agent's own additional
+     *  instructions, so a provider cache keeps those. */
+    let additionalInstructions = (
+      stableContext
+        ? [agent.additional_instructions ?? '', dynamicToolInstructions]
+        : [dynamicToolInstructions, agent.additional_instructions ?? '']
+    )
       .join('\n')
       .trim();
+    if (conversationInstructions !== '') {
+      runDate ??= formatRunDateContext(promptClock) ?? '';
+      if (runDate !== '') {
+        additionalInstructions = additionalInstructions
+          ? `${additionalInstructions}\n\n${runDate}`
+          : runDate;
+      }
+    }
     if (isSubagent && agent.alwaysApplySkillPrimes?.length) {
       const skillInstructions = agent.alwaysApplySkillPrimes
         .map((prime) => `# Always-apply skill: ${prime.name}\n${prime.body}`)
@@ -3025,6 +3054,7 @@ export async function createRun({
       tools,
       clientOptions: llmConfig,
       instructions: systemContent,
+      conversation_instructions: conversationInstructions || undefined,
       additional_instructions:
         frameDynamicInstructions({
           instructions: additionalInstructions,

@@ -57,6 +57,7 @@ const {
   PROJECT_CONTEXT_CHANGED_REASON,
   PROJECT_CONTEXT_CHANGED_RESPONSE,
   restoreExecutionContext,
+  restorePromptTimes,
   collectApprovedToolCalls,
   asksEveryUse,
   recoverTurnMessageReference,
@@ -1945,7 +1946,7 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle)
       );
       resumeAcknowledged = true;
 
-      req.turnStartedAt = job.createdAt;
+      restorePromptTimes(req, job);
 
       await applyResumeRetention(
         req,

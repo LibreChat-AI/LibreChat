@@ -119,6 +119,7 @@ export default function DeleteDialog({ conversation, messageId, onClose, trigger
       await Promise.all(
         [
           key,
+          [QueryKeys.playground, conversationId],
           [QueryKeys.searchResults],
           [QueryKeys.searchConversations],
           [QueryKeys.sharedLinks],

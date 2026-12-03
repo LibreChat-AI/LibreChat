@@ -2745,13 +2745,16 @@ function mergeSandboxSessionArtifact(
       continue;
     }
     /* Carry the ref whole: the Code API reads fields this host never
-     * inspects, so a copy is a downgrade. Only the storage session is
-     * defaulted, and it resolves exactly as `getPreparedCodeOutputBuffer`
-     * resolves it — the legacy per-file `session_id` outranks the execution
-     * session, or an older Code API response would be remounted against the
-     * bucket that merely produced it. */
+     * inspects, so a copy is a downgrade. The storage session resolves
+     * exactly as `getPreparedCodeOutputBuffer` resolves it: the legacy
+     * per-file `session_id` outranks the execution session, or an older Code
+     * API response would be remounted against the bucket that merely
+     * produced it. */
     const merged: SandboxFileRef = { ...ref };
-    merged.storage_session_id ??= ref.session_id ?? execSessionId;
+    const storageSessionId = ref.storage_session_id ?? ref.session_id ?? execSessionId;
+    if (storageSessionId !== undefined) {
+      merged.storage_session_id = storageSessionId;
+    }
 
     /* One artifact can name the same stored file twice. Fold the repeat into
      * the entry already collected rather than mounting it again: codeapi
@@ -2780,6 +2783,17 @@ function mergeSandboxSessionArtifact(
     }
     if (!incomingNames.has(existing.name)) {
       retained.push(existing);
+    }
+  }
+  /* Default resource identity after folding repeats and existing refs so an
+   * echoed skill or agent ref without `kind`/`resource_id` preserves its own
+   * identity instead of being rewritten as a user ref. For `kind: 'user'`,
+   * codeapi only requires a non-empty `resource_id` to be present, so the
+   * storage id stands in, matching ToolNode before a code call mounts refs. */
+  for (const entry of incoming) {
+    entry.kind ??= 'user';
+    if (entry.kind === 'user' && (entry.resource_id == null || entry.resource_id === '')) {
+      entry.resource_id = entry.id;
     }
   }
   context.files = [...retained, ...incoming];

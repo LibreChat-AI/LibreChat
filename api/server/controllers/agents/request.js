@@ -38,6 +38,7 @@ const {
   getChatProjectTurnFailure,
   resolveConversationAnchor,
   attachConversationCreatedAt,
+  getPromptAnchorMetadata,
   getAgentStartupTelemetry,
   acceptAgentStartupTelemetry,
   isSteerPreemptSupported,
@@ -66,6 +67,7 @@ const {
   getFailedTurnTraceFields,
   resolveFailedTurnContent,
   savePrivateTextMessage,
+  getTurnSaveMetadata,
   savePrivateTextErrorTurn,
   getUserFacingGenerationError,
   stampPreliminaryPrivateTextMessage,
@@ -80,6 +82,7 @@ const {
   describeCreatedTurn,
 
   admitTurnTitle,
+  settleStoppedTurn,
 } = require('@librechat/api');
 const { disposeClient } = require('~/server/cleanup');
 const {
@@ -526,7 +529,7 @@ async function saveErrorTurn(
           error: false,
           unfinished: false,
         },
-        { context },
+        getTurnSaveMetadata(req, context),
       );
       if (!savedUserMessage) {
         throw new Error('Failed user message could not be persisted');
@@ -1664,10 +1667,11 @@ const ResumableAgentController = async (req, res, next, initializeClient, genera
   req._agentEventTriggerProjection = getAgentEventTriggerProjection(agentEventDelivery);
 
   try {
-    assertChatProjectInstructions({
-      context: await chatProjectContextPromise,
-      filters: req.config?.filters,
-    });
+    const [context, anchor] = await Promise.all([
+      chatProjectContextPromise,
+      conversationAnchorPromise,
+    ]);
+    assertChatProjectInstructions({ context, filters: req.config?.filters });
     const mcpRequestBody = createMCPRuntimeRequestBody({
       messageId: preallocatedResponseMessageId,
       conversationId: effectiveConversationId,
@@ -1715,6 +1719,7 @@ const ResumableAgentController = async (req, res, next, initializeClient, genera
         idempotencyClaimToken: ownedIdempotencyClaim.claimToken,
       }),
       initialMetadata: {
+        ...getPromptAnchorMetadata(req.config, anchor.createdAt),
         messageHistoryRevision: req.resolvedConversation?.messageHistoryRevision,
         conversationId,
         isNewConversation: isNewConvo,
@@ -2461,6 +2466,7 @@ const ResumableAgentController = async (req, res, next, initializeClient, genera
           userMCPAuthMap: result.userMCPAuthMap,
           responseMessageId: editedResponseMessageId,
           preallocatedUserMessageId,
+          recoveredSteerId,
           preallocatedResponseMessageId,
           progressOptions: {
             res: {
@@ -2827,10 +2833,10 @@ const ResumableAgentController = async (req, res, next, initializeClient, genera
                       interfaceConfig: req?.config?.interfaceConfig,
                     },
                     userMessage,
-                    {
-                      context:
-                        'api/server/controllers/agents/request.js - user message before HITL pause',
-                    },
+                    getTurnSaveMetadata(
+                      req,
+                      'api/server/controllers/agents/request.js - user message before HITL pause',
+                    ),
                   );
                   if (!savedUserMessage) {
                     throw new Error('User message could not be persisted before HITL pause');
@@ -3011,6 +3017,12 @@ const ResumableAgentController = async (req, res, next, initializeClient, genera
               reconciliationError,
             );
           }
+          await settleStoppedTurn(settleTriggeredRun, req, {
+            aborted: job.abortController.signal.aborted,
+            current: () => GenerationJobManager.getJob(streamId),
+            conversationId,
+            jobCreatedAt,
+          });
           /** This controller lost terminal persistence ownership, so it cannot
            * prove the winning Stop/replacement has written the unfinished
            * response yet. Keep the conversation fence closed; a HITL resume
@@ -3064,9 +3076,10 @@ const ResumableAgentController = async (req, res, next, initializeClient, genera
             req,
             reqCtx,
             userMessage,
-            {
-              context: 'api/server/controllers/agents/request.js - resumable user message',
-            },
+            getTurnSaveMetadata(
+              req,
+              'api/server/controllers/agents/request.js - resumable user message',
+            ),
           );
           if (!savedUserMessage) {
             throw new Error('User message could not be persisted before terminal publication');

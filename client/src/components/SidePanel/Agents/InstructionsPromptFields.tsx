@@ -1,6 +1,6 @@
 import { useMemo } from 'react';
+import { Label, ControlCombobox } from '@librechat/client';
 import { Controller, useFormContext } from 'react-hook-form';
-import { Button, Label, ControlCombobox } from '@librechat/client';
 import type {
   TPromptGroup,
   PromptSelection,
@@ -24,6 +24,7 @@ import {
 import { useGetAllPromptGroups, useGetPromptGroupRevisions } from '~/data-provider';
 import { useAgentPanelContext } from '~/Providers/AgentPanelContext';
 import { PromptSourceBadge } from '~/components/Prompts/display';
+import { ErrorCard } from '~/components/ui';
 import { useLocalize } from '~/hooks';
 import Preview from './Preview';
 
@@ -51,27 +52,24 @@ export function LoadError({
   // Retrying a permission failure cannot succeed.
   const showRetry = resolvedKey !== 'com_agents_instructions_prompt_forbidden';
   return (
-    <div className="border-border-light bg-surface-secondary text-text-secondary flex flex-col gap-1.5 rounded-lg border px-3 py-2 text-sm">
-      <span role="alert">{localize(resolvedKey)}</span>
-      {showRetry && (
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          className="w-fit"
-          onClick={() => {
-            // aria-disabled, not disabled: keeps focus on the button while a retry is in flight.
-            if (retrying) {
-              return;
+    <ErrorCard
+      message={localize(resolvedKey)}
+      action={
+        showRetry
+          ? {
+              label: localize('com_ui_retry'),
+              onClick: () => {
+                // aria-disabled, not disabled: keeps focus on the button while a retry is in flight.
+                if (retrying) {
+                  return;
+                }
+                onRetry();
+              },
+              'aria-disabled': retrying,
             }
-            onRetry();
-          }}
-          aria-disabled={retrying}
-        >
-          {localize('com_ui_retry')}
-        </Button>
-      )}
-    </div>
+          : undefined
+      }
+    />
   );
 }
 

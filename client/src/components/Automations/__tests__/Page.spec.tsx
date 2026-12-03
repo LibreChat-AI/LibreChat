@@ -193,9 +193,27 @@ jest.mock('~/components/SidePanel/Schedules/useScheduleProjects', () => ({
 }));
 jest.mock('~/components/SidePanel/Schedules/ScheduleCard', () => ({
   __esModule: true,
-  default: ({ schedule: row, pipeline }: { schedule: TSchedule; pipeline: boolean }) => (
+  default: ({
+    schedule: row,
+    pipeline,
+    onEdit,
+  }: {
+    schedule: TSchedule;
+    pipeline: boolean;
+    onEdit?: (schedule: TSchedule) => void;
+  }) => (
     <div data-testid="schedule-row" data-pipeline={pipeline}>
       {row.name}
+      <button type="button" aria-label="edit-schedule" onClick={() => onEdit?.(row)} />
+    </div>
+  ),
+}));
+jest.mock('../Schedule', () => ({
+  __esModule: true,
+  NEW_SCHEDULE: 'new',
+  default: ({ id, onLeave }: { id: string; onLeave: () => void }) => (
+    <div data-testid="schedule-page" data-id={id}>
+      <button type="button" aria-label="leave-schedule" onClick={onLeave} />
     </div>
   ),
 }));
@@ -400,17 +418,36 @@ describe('Automations', () => {
     expect(screen.getByTestId('subscription-row')).toHaveAttribute('data-can-write', 'false');
   });
 
-  it('starts a schedule from New automation', async () => {
+  it('starts a schedule from New automation as a page of its own', async () => {
     renderPage();
     await userEvent.click(screen.getByTestId('automations-new'));
     await userEvent.click(
       await screen.findByRole('menuitem', { name: 'com_ui_automations_trigger_schedule' }),
     );
-    // Focus goes back to New automation, which stays, not to a menu item that unmounted.
-    expect(await screen.findByTestId('schedule-dialog')).toHaveAttribute(
-      'data-returns-to',
-      'automations-new',
+    expect(await screen.findByTestId('schedule-page')).toHaveAttribute('data-id', 'new');
+    expect(screen.queryByTestId('schedule-dialog')).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'leave-schedule' }));
+    expect(await screen.findByTestId('automations-new')).toBeInTheDocument();
+    expect(screen.queryByTestId('schedule-page')).not.toBeInTheDocument();
+  });
+
+  it('opens a schedule from its row on its page and returns to the list', async () => {
+    renderPage();
+    const row = screen
+      .getAllByTestId('schedule-row')
+      .find((item) => item.textContent?.includes(mockSchedule.name));
+    await userEvent.click(
+      within(row as HTMLElement).getByRole('button', { name: 'edit-schedule' }),
     );
+    expect(await screen.findByTestId('schedule-page')).toHaveAttribute('data-id', mockSchedule.id);
+    await userEvent.click(screen.getByRole('button', { name: 'leave-schedule' }));
+    expect((await screen.findAllByTestId('schedule-row')).length).toBeGreaterThan(0);
+    expect(screen.queryByTestId('schedule-page')).not.toBeInTheDocument();
+  });
+
+  it('opens the schedule page from the address', async () => {
+    renderPage('/automations?schedule=sch_1');
+    expect(await screen.findByTestId('schedule-page')).toHaveAttribute('data-id', 'sch_1');
   });
 
   it('offers no schedule where the deployment does not run schedules', async () => {

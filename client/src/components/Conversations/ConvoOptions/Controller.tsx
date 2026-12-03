@@ -14,6 +14,7 @@ import {
   useMarkConversationUnreadMutation,
 } from '~/data-provider';
 import useOpenConversationId from '~/hooks/Conversations/useOpenConversationId';
+import { runPlaygroundAction } from '~/components/Chat/Playground/state';
 import { useChatContext, useLiveAnnouncer } from '~/Providers';
 import { useLocalize, useNewConvo } from '~/hooks';
 import { NotificationSeverity } from '~/common';
@@ -59,6 +60,7 @@ function ConvoMenuController({
   onLoadingChange: (loading: ConvoMenuLoading) => void;
 }) {
   const localize = useLocalize();
+  const run = useSetAtom(runPlaygroundAction);
   const queryClient = useQueryClient();
   const { setConversation } = useChatContext();
   const { showToast } = useToastContext();
@@ -109,9 +111,13 @@ function ConvoMenuController({
       const messages = queryClient.getQueryData<TMessage[]>([QueryKeys.messages, convoId]);
       const thread_id = messages?.[messages.length - 1]?.thread_id;
       const endpoint = messages?.[messages.length - 1]?.endpoint;
-      deleteMutation.mutate({ conversationId: convoId, thread_id, endpoint, source: 'button' });
+      run(
+        () =>
+          deleteMutation.mutate({ conversationId: convoId, thread_id, endpoint, source: 'button' }),
+        convoId,
+      );
     },
-    [conversationId, deleteMutation, queryClient],
+    [conversationId, deleteMutation, queryClient, run],
   );
 
   const archive = useCallback(
@@ -122,38 +128,42 @@ function ConvoMenuController({
         return;
       }
 
-      archiveConvoMutation.mutate(
-        { conversationId: convoId, isArchived: !isArchived },
-        {
-          onSuccess: () => {
-            /* The request outlives the row: by the time it resolves the user may have opened
+      const submit = () =>
+        archiveConvoMutation.mutate(
+          { conversationId: convoId, isArchived: !isArchived },
+          {
+            onSuccess: () => {
+              /* The request outlives the row: by the time it resolves the user may have opened
                another chat, so the open conversation is identified at commit time rather than
                from the one this callback closed over. */
-            setConversation((prev) =>
-              prev?.conversationId === convoId ? { ...prev, isArchived: !isArchived } : prev,
-            );
-            announcePolite({
-              message: localize(isArchived ? 'com_ui_convo_unarchived' : 'com_ui_convo_archived'),
-              isStatus: true,
-            });
-            if (!isArchived && getOpenConversationId() === convoId) {
-              newConversation();
-              navigate('/c/new', { replace: true });
-            }
-            retainView();
-            setIsPopoverActive(false);
+              setConversation((prev) =>
+                prev?.conversationId === convoId ? { ...prev, isArchived: !isArchived } : prev,
+              );
+              announcePolite({
+                message: localize(isArchived ? 'com_ui_convo_unarchived' : 'com_ui_convo_archived'),
+                isStatus: true,
+              });
+              if (!isArchived && getOpenConversationId() === convoId) {
+                newConversation();
+                navigate('/c/new', { replace: true });
+              }
+              retainView();
+              setIsPopoverActive(false);
+            },
+            onError: () => {
+              showToast({
+                message: localize(isArchived ? 'com_ui_unarchive_error' : 'com_ui_archive_error'),
+                severity: NotificationSeverity.ERROR,
+                showIcon: true,
+              });
+            },
           },
-          onError: () => {
-            showToast({
-              message: localize(isArchived ? 'com_ui_unarchive_error' : 'com_ui_archive_error'),
-              severity: NotificationSeverity.ERROR,
-              showIcon: true,
-            });
-          },
-        },
-      );
+        );
+      if (isArchived) submit();
+      else run(submit, convoId);
     },
     [
+      run,
       conversationId,
       isArchived,
       setConversation,

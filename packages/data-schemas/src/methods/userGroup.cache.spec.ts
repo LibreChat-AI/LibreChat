@@ -113,4 +113,121 @@ describe('group membership cache eviction outside the member tenant context', ()
     expect(cache.delete).toHaveBeenCalledWith(userId);
     expect(cache.delete).not.toHaveBeenCalledWith(`${userId}:${SYSTEM_TENANT_ID}`);
   });
+
+  it('scopes external and email member removal and cache eviction to the target tenant under runAsSystem', async () => {
+    const sharedExtId = 'shared-entra-oid';
+    const sharedEmail = 'shared@test.com';
+    const otherTenant = 'tenant-b';
+
+    const userA = await User.create({
+      name: 'User A',
+      email: sharedEmail,
+      provider: 'openid',
+      idOnTheSource: sharedExtId,
+      role: SystemRoles.USER,
+      tenantId: TENANT,
+    });
+    await User.create({
+      name: 'User B',
+      email: sharedEmail,
+      provider: 'openid',
+      idOnTheSource: sharedExtId,
+      role: SystemRoles.USER,
+      tenantId: otherTenant,
+    });
+
+    const groupA = await Group.create({
+      name: 'Tenant A Team',
+      source: 'local',
+      tenantId: TENANT,
+      memberIds: [sharedExtId, sharedEmail, userA._id.toString(), 'keep-a'],
+    });
+    const groupB = await Group.create({
+      name: 'Tenant B Team',
+      source: 'local',
+      tenantId: otherTenant,
+      memberIds: [sharedExtId, sharedEmail, 'keep-b'],
+    });
+
+    const cache = createFakeCache();
+    cache.store.set(`${sharedExtId}:${TENANT}`, [groupA._id.toString()]);
+    cache.store.set(`${sharedExtId}:${otherTenant}`, [groupB._id.toString()]);
+    const methods = createUserGroupMethods(mongoose, { getCache: jest.fn(() => cache) });
+
+    await runAsSystem(() => methods.removeUserFromAllGroups(userA._id.toString(), TENANT));
+
+    const updatedA = await Group.findById(groupA._id).lean();
+    const updatedB = await Group.findById(groupB._id).lean();
+    expect(updatedA!.memberIds).toEqual(['keep-a']);
+    expect(updatedB!.memberIds).toEqual([sharedExtId, sharedEmail, 'keep-b']);
+    expect(cache.store.has(`${sharedExtId}:${TENANT}`)).toBe(false);
+    expect(cache.store.has(`${sharedExtId}:${otherTenant}`)).toBe(true);
+  });
+
+  it('keeps tenant-stamped groups intact when deleting a tenantless external user under runAsSystem', async () => {
+    const sharedExtId = 'tenantless-entra-oid';
+    const sharedEmail = 'tenantless@test.com';
+
+    const legacyUser = await User.create({
+      name: 'Legacy User',
+      email: sharedEmail,
+      provider: 'openid',
+      idOnTheSource: sharedExtId,
+      role: SystemRoles.USER,
+    });
+
+    const legacyGroup = await Group.create({
+      name: 'Legacy Team',
+      source: 'local',
+      memberIds: [sharedExtId, sharedEmail, 'keep-legacy'],
+    });
+    const tenantGroup = await Group.create({
+      name: 'Tenant Team',
+      source: 'local',
+      tenantId: TENANT,
+      memberIds: [sharedExtId, sharedEmail, 'keep-tenant'],
+    });
+
+    const methods = createUserGroupMethods(mongoose);
+    await runAsSystem(() => methods.removeUserFromAllGroups(legacyUser._id.toString()));
+
+    const updatedLegacy = await Group.findById(legacyGroup._id).lean();
+    const updatedTenant = await Group.findById(tenantGroup._id).lean();
+    expect(updatedLegacy!.memberIds).toEqual(['keep-legacy']);
+    expect(updatedTenant!.memberIds).toEqual([sharedExtId, sharedEmail, 'keep-tenant']);
+  });
+
+  it('keeps tenant-stamped external and email members intact when deleting a tenantless user in an unscoped context', async () => {
+    const sharedExtId = 'unscoped-entra-oid';
+    const sharedEmail = 'unscoped@test.com';
+
+    const legacyUser = await User.create({
+      name: 'Unscoped Legacy User',
+      email: sharedEmail,
+      provider: 'openid',
+      idOnTheSource: sharedExtId,
+      role: SystemRoles.USER,
+    });
+    const userId = legacyUser._id.toString();
+
+    const legacyGroup = await Group.create({
+      name: 'Unscoped Legacy Team',
+      source: 'local',
+      memberIds: [sharedExtId, sharedEmail, userId, 'keep-legacy'],
+    });
+    const tenantGroup = await Group.create({
+      name: 'Unscoped Tenant Team',
+      source: 'local',
+      tenantId: TENANT,
+      memberIds: [sharedExtId, sharedEmail, userId, 'keep-tenant'],
+    });
+
+    const methods = createUserGroupMethods(mongoose);
+    await methods.removeUserFromAllGroups(userId);
+
+    const updatedLegacy = await Group.findById(legacyGroup._id).lean();
+    const updatedTenant = await Group.findById(tenantGroup._id).lean();
+    expect(updatedLegacy!.memberIds).toEqual(['keep-legacy']);
+    expect(updatedTenant!.memberIds).toEqual([sharedExtId, sharedEmail, 'keep-tenant']);
+  });
 });

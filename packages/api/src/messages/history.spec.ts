@@ -1,7 +1,7 @@
 import { Constants, ContentTypes } from 'librechat-data-provider';
-import type { BranchLinks, BranchLinksCarrier, HistoryFilter } from './history';
+import type { ReusedUserMessage, BranchLinks, BranchLinksCarrier, HistoryFilter } from './history';
 import { orderConversationBranch, prepareRetainedAnswers } from '~/agents/hitl/answers';
-import { loadHistoryRows, walkBranch } from './history';
+import { indexHistoryRows, loadHistoryRows, walkBranch } from './history';
 
 jest.mock('@librechat/data-schemas', () => ({
   logger: { warn: jest.fn(), debug: jest.fn(), error: jest.fn(), info: jest.fn() },
@@ -124,6 +124,24 @@ describe('walkBranch', () => {
 });
 
 describe('loadHistoryRows', () => {
+  it.each([false, true])(
+    'passes the resolved playground setting (%s) to generation history',
+    async (enabled) => {
+      const getMessages = jest.fn().mockResolvedValue([]);
+      await loadHistoryRows({
+        getMessages,
+        user: USER,
+        conversationId: CONVERSATION,
+        request: { config: { interfaceConfig: { playground: enabled } } },
+      });
+      expect(getMessages).toHaveBeenCalledWith(
+        { user: USER, conversationId: CONVERSATION },
+        SELECT,
+        { enabled },
+      );
+    },
+  );
+
   it('reads the whole conversation when the request carries no links', async () => {
     const store = createStore(branched());
 
@@ -314,6 +332,30 @@ describe('loadHistoryRows', () => {
       expect('branchLinks' in request).toBe(false);
     },
   );
+
+  it('includes the reused user outside a narrowed branch without an extra read', async () => {
+    const createdAt = new Date('2026-03-09T20:00:00.000Z');
+    const rows = [
+      ...linear(),
+      { ...stored('reused', 'a1', true), createdAt },
+      ...Array.from({ length: 20 }, (_, i) => stored(`other-${i}`, 'a1', true)),
+    ];
+    const store = createStore(rows);
+    const reused: ReusedUserMessage = { id: 'reused' };
+    const loaded = await loadHistoryRows({
+      getMessages: store.getMessages,
+      user: USER,
+      conversationId: CONVERSATION,
+      parentMessageId: 'a1',
+      request: requestOf(readLinks(rows, 'a1')),
+      reusedUserMessage: reused,
+    });
+    indexHistoryRows(loaded, reused);
+
+    expect(store.getMessages).toHaveBeenCalledTimes(1);
+    expect(issuedFilter(store).messageId).toEqual({ $in: ['a1', 'u1', 'reused'] });
+    expect(reused.createdAt).toBe(createdAt);
+  });
 
   it('returns the rows the reader returned, and an empty list for none', async () => {
     const result = [stored('u1', NO_PARENT, true)];

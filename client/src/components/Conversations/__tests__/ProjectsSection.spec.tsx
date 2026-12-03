@@ -265,7 +265,7 @@ describe('sidebar project editing', () => {
   );
   const edit = (row: number) => {
     fireEvent.click(screen.getAllByRole('button', { name: 'com_ui_more_options' })[row]);
-    fireEvent.click(screen.getByRole('menuitem', { name: 'com_ui_edit_project' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'com_ui_edit' }));
   };
 
   it('focuses the mounted workspace draft for the same project @scenario:focus-draft', async () => {

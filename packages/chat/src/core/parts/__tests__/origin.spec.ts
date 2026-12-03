@@ -40,6 +40,19 @@ describe('parseEventOrigin', () => {
     });
   });
 
+  it('reads a GitHub issue by its number in the repository, not as a pull request', () => {
+    const trigger = {
+      event: { type: 'github.issues.opened', occurredAt: '2026-12-02T10:00:00.000Z' },
+      subject: { kind: 'subscription', id: 'sub_1' },
+      detail: { ...detail, number: 57, kind: 'issue' as const },
+    };
+    expect(parseEventOrigin(row({ trigger }))).toMatchObject({
+      type: 'github.issues.opened',
+      item: 'acme/widgets#57',
+      pull: false,
+    });
+  });
+
   it("reads another provider's item as that provider spells it", () => {
     const trigger = {
       event: { type: 'linear.issue.create', occurredAt: '2026-11-30T10:00:00.000Z' },

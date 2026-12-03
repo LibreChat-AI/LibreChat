@@ -361,16 +361,36 @@ describe('the app’s own activity', () => {
 describe('outsider text in a Linear event', () => {
   it('cuts text to the deployment’s bound', () => {
     const long = 'word '.repeat(2000);
-    const limits = { ...LIMITS, excerpt: 120 };
-    for (const event of [
-      one(issueCreated({ description: long }), limits),
-      one(commentCreated({ body: long }), limits),
-      one(sessionCreated({}, { promptContext: long }), limits),
-      one(sessionPrompted({ content: { type: 'prompt', body: long } }), limits),
-    ]) {
-      expect(event.text?.length).toBeLessThanOrEqual(120);
+    const limits = { ...LIMITS, excerpt: 120, linearSessionPrompt: 200 };
+    for (const [event, max] of [
+      [one(issueCreated({ description: long }), limits), limits.excerpt],
+      [one(commentCreated({ body: long }), limits), limits.excerpt],
+      [
+        one(sessionCreated({ issue: null, comment: null }, { promptContext: long }), limits),
+        limits.linearSessionPrompt,
+      ],
+      [
+        one(sessionPrompted({ content: { type: 'prompt', body: long } }), limits),
+        limits.linearSessionPrompt,
+      ],
+    ] as const) {
+      expect(event.text?.length).toBeLessThanOrEqual(max);
       expect(event.text?.endsWith('…')).toBe(true);
     }
+  });
+
+  it('keeps a long session prompt without enlarging ordinary comment excerpts', () => {
+    const body = `${'Background. '.repeat(220)}Run the accessibility checks.`;
+    expect(one(sessionCreated({}, { promptContext: body })).text).toBe(body);
+    expect(one(sessionPrompted({ content: { type: 'prompt', body } })).text).toBe(body);
+    expect(one(commentCreated({ body })).text).not.toContain('Run the accessibility checks.');
+  });
+
+  it('keeps the delegated issue description when assembled context is too long', () => {
+    const context = 'Background. '.repeat(1000);
+    expect(one(sessionCreated({ comment: null }, { promptContext: context })).text).toBe(
+      'Make it screen-reader friendly.',
+    );
   });
 
   it('removes Linear’s credential shapes and the shared ones', () => {

@@ -32,6 +32,8 @@ export default function EmptyState({
 }: EmptyStateProps): JSX.Element {
   return (
     <div
+      /* Lets a page give every empty state the same place, without each caller sizing it. */
+      data-empty-state=""
       className={cn(
         'flex flex-col items-center justify-center bg-transparent px-6 py-10 text-center',
         className,

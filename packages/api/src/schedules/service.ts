@@ -547,6 +547,9 @@ export function createScheduleLimitsResolver(
       ...(config.mcpConsent && {
         mcpConsent: {
           enabled: config.mcpConsent.enabled === true,
+          ...(config.mcpConsent.resources && {
+            declaredServers: Object.keys(config.mcpConsent.resources),
+          }),
           maxLifetimeHours: config.mcpConsent.maxLifetimeHours ?? DEFAULT_RUN_GRANT_LIFETIME_HOURS,
           ...(config.mcpConsent.requireAfter != null && {
             requireAfterMs: Date.parse(config.mcpConsent.requireAfter),

@@ -30,6 +30,7 @@ interface RadioProps {
   /** `raised` lightens the track one step and the selected pill with it, for a group on a raised
    *  surface such as a popover, where the default track would blend into the surface behind it. */
   tone?: 'default' | 'raised';
+  'aria-label'?: string;
   'aria-labelledby'?: string;
 }
 
@@ -55,6 +56,7 @@ const Radio: React.NamedExoticComponent<RadioProps> = memo(function Radio({
   wrap = false,
   size = 'default',
   tone = 'default',
+  'aria-label': ariaLabel,
   'aria-labelledby': ariaLabelledBy,
 }: RadioProps) {
   const localize = useLocalize();
@@ -184,11 +186,12 @@ const Radio: React.NamedExoticComponent<RadioProps> = memo(function Radio({
         wrap ? 'flex-wrap' : ''
       } ${toneClasses[tone].track} items-center rounded-lg px-0.75 ${className}`}
       role="radiogroup"
+      aria-label={ariaLabel}
       aria-labelledby={ariaLabelledBy}
     >
       {selectedIndex >= 0 && isMounted && (
         <div
-          className={`${toneClasses[tone].pill} pointer-events-none absolute left-0 rounded-md shadow-xs transition-all duration-300 ease-out ${
+          className={`${toneClasses[tone].pill} pointer-events-none absolute left-0 rounded-md shadow-xs transition-all duration-300 ease-out motion-reduce:transition-none ${
             wrap ? 'top-0' : 'inset-y-0.75'
           }`}
           style={backgroundStyle}
@@ -207,7 +210,7 @@ const Radio: React.NamedExoticComponent<RadioProps> = memo(function Radio({
           onClick={() => handleChange(option.value)}
           onKeyDown={(event) => handleKeyDown(event, index)}
           disabled={disabled}
-          className={`focus-visible:ring-focus-control relative z-10 flex items-center justify-center gap-2 rounded-md font-medium ${segmentSizeClasses[size]} transition-colors duration-150 focus-visible:ring-2 focus-visible:outline-hidden ${
+          className={`focus-visible:ring-focus-control relative z-10 flex items-center justify-center gap-2 rounded-md font-medium ${segmentSizeClasses[size]} transition-colors duration-150 focus-visible:ring-2 focus-visible:outline-hidden motion-reduce:transition-none ${
             currentValue === option.value ? 'text-text-primary' : 'text-text-secondary'
           } ${disabled ? 'cursor-not-allowed opacity-50' : ''} ${disabledInkClasses} ${fullWidth ? 'flex-1' : ''} ${buttonClassName}`}
         >

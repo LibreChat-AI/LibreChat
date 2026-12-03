@@ -273,6 +273,7 @@ jest.mock('@librechat/api', () => ({
     '../../../../../packages/api/src/utils/message',
   ).getPreliminaryResponseMessageId,
   savePrivateTextMessage: (save, _req, ...args) => save(...args),
+  getTurnSaveMetadata: jest.requireActual('@librechat/api').getTurnSaveMetadata,
   savePrivateTextErrorTurn: (...args) =>
     jest.requireActual('@librechat/api').savePrivateTextErrorTurn(...args),
   getUserFacingGenerationError: (...args) =>
@@ -284,6 +285,7 @@ jest.mock('@librechat/api', () => ({
   getAgentErrorMetadata: (...args) =>
     jest.requireActual('@librechat/api').getAgentErrorMetadata(...args),
   applyForcedTemporaryRequest: jest.fn(),
+  settleStoppedTurn: (...args) => jest.requireActual('@librechat/api').settleStoppedTurn(...args),
   resolveResumableRetention: jest.requireActual('@librechat/api').resolveResumableRetention,
   planDisconnectSnapshot: (...args) =>
     jest.requireActual('@librechat/api').planDisconnectSnapshot(...args),
@@ -331,6 +333,7 @@ jest.mock('@librechat/api', () => ({
   createConvoPersistenceSignal: jest.requireActual('@librechat/api').createConvoPersistenceSignal,
   recoverTurnMessageReference: jest.requireActual('@librechat/api').recoverTurnMessageReference,
   resolveConversationAnchor: jest.requireActual('@librechat/api').resolveConversationAnchor,
+  getPromptAnchorMetadata: jest.requireActual('@librechat/api').getPromptAnchorMetadata,
   attachConversationCreatedAt: jest.requireActual('@librechat/api').attachConversationCreatedAt,
   resolveRunCodeWorkspaces: jest.requireActual('@librechat/api').resolveRunCodeWorkspaces,
   AttachmentStorageError: jest.requireActual('@librechat/api').AttachmentStorageError,
@@ -1148,6 +1151,32 @@ describe('ResumableAgentController resume metadata', () => {
     );
     expect(mockAcceptAgentStartupTelemetry).toHaveBeenCalledWith(req, conversationId);
     expect(mockStartupTelemetry.end).toHaveBeenCalledWith('error', expect.any(Error));
+  });
+
+  it('pins the same temporal anchor in the durable job and agent request', async () => {
+    const conversationId = 'temporal-conversation';
+    const createdAt = new Date('2026-03-09T20:00:00.000Z');
+    const req = {
+      user: { id: 'user-123' },
+      body: {
+        text: 'Check the calendar.',
+        parentMessageId: 'original-response',
+        conversationId,
+        endpointOption: { endpoint: 'agents' },
+      },
+      resolvedConversation: { conversationId, createdAt },
+      config: { endpoints: { agents: { promptCache: { stableContext: true } } } },
+    };
+    const initializeClient = jest.fn().mockRejectedValue(new Error('stop before tool loading'));
+
+    await AgentController(req, createResumableResponse(), jest.fn(), initializeClient, null);
+
+    expect(
+      mockGenerationJobManager.createJob.mock.calls[0][3].initialMetadata.conversationCreatedAt,
+    ).toBe(createdAt.toISOString());
+    expect(initializeClient.mock.calls[0][0].req.conversationCreatedAt).toBe(
+      createdAt.toISOString(),
+    );
   });
 
   it('records a forced-temporary run as temporary, with a deadline, whatever the client sent', async () => {
@@ -3765,7 +3794,7 @@ describe('ResumableAgentController resume metadata', () => {
         conversationId: 'conversation-123',
         endpointOption: { endpoint: 'agents', modelOptions: { model: 'gpt-4.1' } },
       },
-      config: {},
+      config: { endpoints: { agents: { promptCache: { stableContext: true } } } },
     };
 
     await AgentController(
@@ -3780,7 +3809,10 @@ describe('ResumableAgentController resume metadata', () => {
     expect(mockSaveMessage).toHaveBeenCalledWith(
       expect.objectContaining({ userId: 'user-123' }),
       userMessage,
-      expect.objectContaining({ context: expect.stringContaining('resumable user message') }),
+      expect.objectContaining({
+        context: expect.stringContaining('resumable user message'),
+        createdAtOnInsert: new Date(req.turnStartedAt),
+      }),
     );
     expect(mockGenerationJobManager.steering.consumeRecovered).not.toHaveBeenCalled();
     expect(mockGenerationJobManager.publishTerminalClaim).toHaveBeenCalledWith(
@@ -3834,7 +3866,7 @@ describe('ResumableAgentController resume metadata', () => {
         conversationId: 'conversation-123',
         endpointOption: { endpoint: 'agents', modelOptions: { model: 'gpt-4.1' } },
       },
-      config: {},
+      config: { endpoints: { agents: { promptCache: { stableContext: true } } } },
     };
 
     await AgentController(
@@ -3850,7 +3882,10 @@ describe('ResumableAgentController resume metadata', () => {
     expect(mockSaveMessage).toHaveBeenCalledWith(
       expect.objectContaining({ userId: 'user-123' }),
       userMessage,
-      expect.objectContaining({ context: expect.stringContaining('before HITL pause') }),
+      expect.objectContaining({
+        context: expect.stringContaining('before HITL pause'),
+        createdAtOnInsert: new Date(req.turnStartedAt),
+      }),
     );
     expect(mockGenerationJobManager.steering.consumeRecovered).not.toHaveBeenCalled();
     expect(failArgs).toEqual([
@@ -5903,6 +5938,97 @@ describe('ResumableAgentController resume metadata', () => {
     expect(mockSaveMessage).not.toHaveBeenCalled();
     expect(mockGenerationJobManager.publishTerminalClaim).not.toHaveBeenCalled();
     expect(mockGenerationJobManager.finishTerminalJob).not.toHaveBeenCalled();
+  });
+
+  describe.each([
+    ['settles an event run that Stop ended', true],
+    ['leaves a replaced generation for its winner', false],
+  ])('when Stop or a replacement wins terminal ownership, it %s', (_name, stopped) => {
+    // Either winner aborts the turn's signal, as the real manager does: only the job left
+    // behind tells a Stop (this generation, aborted) from a replacement (a newer one).
+    it('records the outcome only for a stopped generation', async () => {
+      const settleTriggeredRun = require('~/server/services/Events/settle');
+      settleTriggeredRun.mockClear();
+      const abortController = new AbortController();
+      mockGenerationJobManager.createJob.mockResolvedValueOnce({
+        createdAt: 1000,
+        metadata: { checkpointNamespace: '1000' },
+        readyPromise: Promise.resolve(),
+        abortController,
+        emitter: { on: jest.fn() },
+      });
+      mockGenerationJobManager.claimTerminalJob.mockImplementation(async () => {
+        abortController.abort();
+        mockGenerationJobManager.getJob.mockResolvedValue(
+          stopped ? { createdAt: 1000, status: 'aborted' } : { createdAt: 2000, status: 'running' },
+        );
+        return null;
+      });
+      const userMessage = {
+        messageId: 'user-msg',
+        parentMessageId: 'parent-msg',
+        conversationId: 'conversation-123',
+        text: 'Stop me.',
+      };
+      const client = {
+        options: {},
+        savedMessageIds: new Set(),
+        skipSaveUserMessage: false,
+        sendMessage: jest.fn(async (_text, options) => {
+          options.onStart(userMessage, 'response-msg');
+          const response = {
+            messageId: 'response-msg',
+            parentMessageId: userMessage.messageId,
+            conversationId: 'conversation-123',
+            content: [{ type: 'text', text: 'Partial.' }],
+          };
+          await options.beforeResponsePersistence(response);
+          response.databasePromise = Promise.resolve({ persistenceSkipped: true });
+          return response;
+        }),
+      };
+      let signalSettled;
+      const settled = new Promise((resolve) => {
+        signalSettled = resolve;
+      });
+      mockDecrementPendingRequest.mockImplementationOnce(async () => signalSettled());
+      const req = {
+        user: { id: 'user-123' },
+        body: {
+          text: userMessage.text,
+          messageId: userMessage.messageId,
+          parentMessageId: userMessage.parentMessageId,
+          conversationId: 'conversation-123',
+          endpointOption: { endpoint: 'agents', modelOptions: { model: 'gpt-4.1' } },
+        },
+        config: {},
+      };
+
+      await AgentController(
+        req,
+        createResumableResponse(),
+        jest.fn(),
+        jest.fn().mockResolvedValue({ client }),
+        null,
+      );
+      await settled;
+      await nextTick();
+
+      const outcomes = settleTriggeredRun.mock.calls.map(([, outcome]) => outcome);
+      if (stopped) {
+        expect(outcomes).toEqual([
+          expect.objectContaining({
+            status: 'interrupted',
+            error: 'Scheduled run was stopped',
+            conversationId: 'conversation-123',
+            jobCreatedAt: 1000,
+          }),
+        ]);
+      } else {
+        expect(outcomes).toEqual([]);
+      }
+      expect(mockRecordScheduleOutcome).not.toHaveBeenCalled();
+    });
   });
 
   it('finishes a claimed request job when FINAL publication throws', async () => {

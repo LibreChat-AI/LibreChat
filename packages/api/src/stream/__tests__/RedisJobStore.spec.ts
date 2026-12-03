@@ -637,6 +637,33 @@ describe('RedisJobStore', () => {
     });
   });
 
+  it('round-trips the exact prompt anchor on a different job facade', async () => {
+    const conversationCreatedAt = '2026-03-09T20:00:00.000Z';
+    const evalJobCreation = jest
+      .fn()
+      .mockImplementation((...args: unknown[]) => ['', '', args[Number(args[1]) + 3]]);
+    const store = new RedisJobStore({
+      isCluster: true,
+      eval: evalJobCreation,
+      hgetall: jest.fn(() => jobHashFromCreationCall(evalJobCreation.mock.calls[0])),
+      sadd: jest.fn().mockResolvedValue(1),
+      srem: jest.fn().mockResolvedValue(1),
+      expire: jest.fn().mockResolvedValue(1),
+    } as unknown as Cluster);
+
+    await store.createJob('stream-anchor', 'user-1', 'conversation-1', undefined, {
+      conversationCreatedAt,
+    });
+
+    const { GenerationJobManagerClass } = await import('../GenerationJobManager');
+    const { InMemoryEventTransport } = await import('../implementations/InMemoryEventTransport');
+    const peer = new GenerationJobManagerClass();
+    peer.configure({ jobStore: store, eventTransport: new InMemoryEventTransport() });
+    await expect(peer.getJob('stream-anchor')).resolves.toMatchObject({
+      metadata: { conversationCreatedAt },
+    });
+  });
+
   describe('the trigger that started a run', () => {
     const trigger = {
       subject: { kind: 'key' as const, id: 'key-1' },

@@ -438,6 +438,7 @@ export const defaultAgentFormValues = {
   code_environment_id: undefined as string | null | undefined,
   code_environment_ids: [] as string[],
   code_workspace_id: undefined as string | undefined,
+  code_additional_workspace_ids: undefined as string[] | undefined,
   repositoryInstructions: undefined as 'prefer' | 'defer' | 'off' | undefined,
   category: 'general',
   support_contact: {
@@ -988,11 +989,17 @@ export type TTriggerDetailEvent = z.infer<typeof tTriggerDetailEventSchema>;
 export const tTriggerDetailSchema = z.object({
   /**
    * `owner/name` of the repository, as it read when the event was sent. With `number`, on an
-   * event about a pull request; absent on one about another kind of item, which has `item`.
+   * event about a pull request or a GitHub issue; absent on one about another kind of item,
+   * which has `item`.
    */
   repo: z.string().optional(),
-  /** The pull request's number in that repository. */
+  /** The pull request's or issue's number in that repository. */
   number: z.number().optional(),
+  /**
+   * With `repo` and `number`, `issue` on an event about a GitHub issue. Absent on one about a
+   * pull request, which every turn before issues were offered is.
+   */
+  kind: z.literal('issue').optional(),
   /**
    * The item as its provider spells it, such as a Linear issue's `ENG-123`, on an event that
    * is not about a pull request. Display text; never an identity.
@@ -1047,6 +1054,7 @@ export const tMessageTriggerSchema = z.object({
 export type TMessageTrigger = z.infer<typeof tMessageTriggerSchema>;
 
 export const tMessageSchema = z.object({
+  playgroundOrigin: z.boolean().optional(),
   messageId: z.string(),
   endpoint: z.string().optional(),
   clientId: z.string().nullable().optional(),
