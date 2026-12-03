@@ -47,6 +47,21 @@ interface StatusDisplay {
   dotClass: string;
 }
 
+const toolNameCollator = new Intl.Collator(undefined, {
+  numeric: true,
+  sensitivity: 'base',
+});
+
+function compareCodeUnits(a: string, b: string): number {
+  if (a < b) {
+    return -1;
+  }
+  if (a > b) {
+    return 1;
+  }
+  return 0;
+}
+
 function getStatusDisplay(
   serverStatus: MCPServerStatus | undefined,
   isInitializing: boolean,
@@ -125,7 +140,17 @@ export default function McpSection({ item }: Props) {
   /** Live server data — `item.server` is a snapshot from card click and goes stale once
    * the MCP query refetches (e.g., after a server connects), so read from the live map. */
   const liveServer = mcpServersMap.get(serverName) ?? item.server;
-  const tools = useMemo(() => liveServer.tools ?? [], [liveServer.tools]);
+  /** Sorted by display name (case-insensitive, `tool2` before `tool10`) instead of the
+   * arbitrary order the server's `tools/list` returned them in. */
+  const tools = useMemo(
+    () =>
+      [...(liveServer.tools ?? [])].sort(
+        (a, b) =>
+          toolNameCollator.compare(a.metadata?.name ?? '', b.metadata?.name ?? '') ||
+          compareCodeUnits(a.tool_id, b.tool_id),
+      ),
+    [liveServer.tools],
+  );
   const hasTools = tools.length > 0;
 
   /** Subscribe to the tools field so selection toggles re-render this section.
