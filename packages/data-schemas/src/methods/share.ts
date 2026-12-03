@@ -34,7 +34,13 @@ class ShareServiceError extends Error {
   }
 }
 
-/** A shared read is two queries, and a playground insert can move edges between them. */
+/**
+ * A shared read is two queries, and a playground insert can move edges between them. The reload
+ * is a bound on an internal race, not a deployment lever: a window lasts milliseconds, so a few
+ * attempts settle it, and the bound only stops a livelock (as the `attempt < 2` bound in the
+ * playground history read does). Fork and file-backfill reads run without request config, so a
+ * configurable value would not reach every caller.
+ */
 const SHARE_SETTLE_ATTEMPTS = 5;
 
 /** Reloads a share until its version holds across the read of its messages. A writer can fence
