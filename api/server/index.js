@@ -81,6 +81,7 @@ const {
   createRequestSanitizer,
   reportEndpointOverrides,
   getAgentCheckpointer,
+  parseTrustedProxyHops,
 } = require('@librechat/api');
 const { connectDb, indexSync } = require('~/db');
 const {
@@ -152,7 +153,7 @@ const { PORT, HOST, ALLOW_SOCIAL_LOGIN, DISABLE_COMPRESSION, TRUST_PROXY } = pro
 // Allow PORT=0 to be used for automatic free port assignment
 const port = isNaN(Number(PORT)) ? 3080 : Number(PORT);
 const host = HOST || 'localhost';
-const trusted_proxy = Number(TRUST_PROXY) || 1; /* trust first proxy by default */
+const trustedProxy = parseTrustedProxyHops(TRUST_PROXY);
 
 const app = express();
 app.locals.codeApiUploadRegistry = createCodeApiUploadRegistry();
@@ -254,7 +255,7 @@ const startServer = async () => {
   });
 
   app.disable('x-powered-by');
-  app.set('trust proxy', trusted_proxy);
+  app.set('trust proxy', trustedProxy);
 
   /* Registered ahead of every route so health checks carry the headers too. */
   const securityHeaders = createSecurityHeaders();
