@@ -7,11 +7,11 @@ import type {
   AgentContextAttachmentsByAgentId,
 } from '../attachments';
 import type { AgentContentInput, FileContentInput } from '~/protection/adapters/submissions';
+import type { InjectSkillPrimesParams, SkillInstructionLocationAgent } from '../skills';
 import type { LocatorTraversalReporter } from '~/protection/diagnostics';
 import type { MCPLookupUser, ParsedServerConfig } from '~/mcp/types';
 import type { ConvertedChatMessage } from '../openai/service';
 import type { InternalMessage } from '../responses/service';
-import type { InjectSkillPrimesParams } from '../skills';
 import type { ChatMessage } from '../openai/types';
 import type { MCPManager } from '~/mcp/MCPManager';
 import type { ServerRequest } from '~/types/http';
@@ -44,7 +44,7 @@ type ModelBoundFilesAgent = Parameters<typeof defaultCollectModelBoundAgentFiles
 type AttachmentAgents = Parameters<typeof defaultBuildAgentContextAttachmentsByAgentId>[0];
 type FormatAgentMessagesPayload = Parameters<typeof defaultFormatAgentMessages>[0];
 
-export interface RemotePromptAgent {
+export interface RemotePromptAgent extends SkillInstructionLocationAgent {
   id: string;
   endpoint?: string | null;
   instructions?: string | null;
@@ -55,6 +55,7 @@ export interface RemotePromptAgent {
   requestAttachments?: readonly (FileContentInput | null | undefined)[];
   agentContextAttachments?: readonly (FileContentInput | null | undefined)[];
   dynamicToolContextMap?: Record<string, unknown>;
+  subagentAgentConfigs?: ReadonlyMap<string, RemotePromptAgent>;
   subagentGraphConfigs?: Array<{ memberConfigs: RemotePromptAgent[] }>;
 }
 
@@ -97,6 +98,25 @@ export interface PreparedOpenAIRunPrompt {
   initialSummary: ReturnType<typeof defaultFormatAgentMessages>['summary'];
   indexTokenCountMap: ReturnType<typeof defaultFormatAgentMessages>['indexTokenCountMap'];
   applyContext: (params: OpenAIRunContextParams, deps?: OpenAIRunContextDeps) => Promise<void>;
+}
+
+function collectSkillPromptAgents(runAgents: readonly RemotePromptAgent[]): RemotePromptAgent[] {
+  const byId = new Map<string, RemotePromptAgent>();
+  const pending = [...runAgents];
+  for (let index = 0; index < pending.length; index++) {
+    const runAgent = pending[index];
+    if (!runAgent?.id || byId.has(runAgent.id)) {
+      continue;
+    }
+    byId.set(runAgent.id, runAgent);
+    for (const subagent of runAgent.subagentAgentConfigs?.values?.() ?? []) {
+      pending.push(subagent);
+    }
+    for (const graph of runAgent.subagentGraphConfigs ?? []) {
+      pending.push(...graph.memberConfigs);
+    }
+  }
+  return [...byId.values()];
 }
 
 /**
@@ -144,6 +164,7 @@ export function prepareOpenAIRunPrompt(
       indexTokenCountMap,
       manualSkillPrimes,
       alwaysApplySkillPrimes,
+      agents: collectSkillPromptAgents([primaryConfig, ...handoffList]),
     });
     indexTokenCountMap = primeResult.indexTokenCountMap;
     if (primeResult.alwaysApplyDropped > 0) {
@@ -318,6 +339,7 @@ export function prepareResponseRunPrompt(
       indexTokenCountMap,
       manualSkillPrimes,
       alwaysApplySkillPrimes,
+      agents: modelBoundAgents,
     });
     indexTokenCountMap = primeResult.indexTokenCountMap;
     if (primeResult.alwaysApplyDropped > 0) {

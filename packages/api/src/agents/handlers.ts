@@ -154,6 +154,7 @@ import {
 } from './intent';
 import { editConflictExcerptText, formatEditConflict, parseEditConflict } from '~/code/edits';
 import { buildSkillPrimeMessage, isSkillFilePath, SKILL_FILE_PREFIX } from './skills';
+import { CODE_FILE_CONTEXT_ROOTS, getCodeFileLocation } from '~/files/code/priming';
 import { resolveCallerCapabilityProjectionSnapshot } from './callerCapabilities';
 import { SteerToolInterrupt, interruptedToolResult } from './steering/tools';
 import { BACKGROUND_TOOL_INVOCATION_CONFIG_KEY } from './invocation';
@@ -5347,7 +5348,12 @@ async function handleSkillToolCall(
     return filtered;
   }
 
-  const injectedMessages: InjectedMessage[] = [buildSkillPrimeMessage({ name: skill.name, body })];
+  const codeEnvAvailable = mergedConfigurable?.codeEnvAvailable === true;
+  const codeExecutionContext = getCodeExecutionContext(mergedConfigurable);
+  const codeFileLocation = getCodeFileLocation(codeExecutionContext);
+  const injectedMessages: InjectedMessage[] = [
+    buildSkillPrimeMessage({ name: skill.name, body }, codeFileLocation),
+  ];
 
   let contentText = `Skill "${args.skillName}" loaded. Follow the instructions below.`;
   let artifact:
@@ -5369,8 +5375,6 @@ async function handleSkillToolCall(
   // Prime skill files to code env — only when the `execute_code` capability
   // is enabled for this run. The flag is threaded via configurable upstream
   // so this gate cannot be bypassed.
-  const codeEnvAvailable = mergedConfigurable?.codeEnvAvailable === true;
-  const codeExecutionContext = getCodeExecutionContext(mergedConfigurable);
   if (
     codeEnvAvailable &&
     skill.fileCount > 0 &&
@@ -5439,7 +5443,7 @@ async function handleSkillToolCall(
        * and burns turns on missing-path errors. */
       contentText +=
         `\n\nNote: this skill's bundled files could not be loaded into the code environment ` +
-        `(upload failed or was rate-limited). Paths under /mnt/data/${SKILL_FILE_PREFIX}${skill.name}/ ` +
+        `(upload failed or was rate-limited). Paths under ${CODE_FILE_CONTEXT_ROOTS[codeFileLocation]}/${SKILL_FILE_PREFIX}${skill.name}/ ` +
         `are NOT available to bash or code execution this turn. Use the read_file tool to view bundled files instead.`;
     }
   }

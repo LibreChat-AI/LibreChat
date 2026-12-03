@@ -49,6 +49,7 @@ import type {
 import type {
   ResolvedManualSkill,
   ResolvedAlwaysApplySkill,
+  ResolvedSkillPrime,
   ResolvedSkillCatalog,
   TListSkillsByAccess,
   TGetSkillByName,
@@ -151,6 +152,7 @@ import { resolveToolRoleGrants } from '~/tools/rolePermissions';
 import { createRequestAgentExecutionContext } from './runtime';
 import { resolveTurnDeliveryRouting } from './files/delivery';
 import { filterFilesByEndpointRuntimeConfig } from '~/files';
+import { getCodeFileLocation } from '~/files/code/priming';
 import { isFatalAgentInitializationError } from './errors';
 import { assertToolOptionsWithinLimits } from './options';
 import { hasActiveFilePolicy } from '../protection/files';
@@ -3127,6 +3129,14 @@ export async function initializeAgent(
       .map((toolDefinition) => toolDefinition.name),
   );
 
+  const skillCodeFileLocation = getCodeFileLocation(trustedCodeExecutionContext);
+  const tagPrimeLocation = <T extends ResolvedSkillPrime>(
+    primes: T[] | undefined,
+  ): T[] | undefined =>
+    skillCodeFileLocation === 'sandbox' || primes == null
+      ? primes
+      : primes.map((prime) => ({ ...prime, codeFileLocation: skillCodeFileLocation }));
+
   const initializedAgent: InitializedAgent = {
     ...agent,
     subagents: resolveSubagents(agent.subagents, appConfig?.endpoints?.agents?.capabilities ?? []),
@@ -3164,8 +3174,8 @@ export async function initializeAgent(
     skillCount,
     accessibleSkillIds: executableSkillIds,
     activeSkillNames,
-    manualSkillPrimes,
-    alwaysApplySkillPrimes,
+    manualSkillPrimes: tagPrimeLocation(manualSkillPrimes),
+    alwaysApplySkillPrimes: tagPrimeLocation(alwaysApplySkillPrimes),
     attachments: compatibilityAttachments,
     requestAttachments,
     currentRequestAttachments,

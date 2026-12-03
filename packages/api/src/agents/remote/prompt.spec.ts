@@ -1,3 +1,4 @@
+import { HumanMessage } from '@librechat/agents/langchain/messages';
 import type { RemotePromptAgent } from './prompt';
 import { prepareOpenAIRunPrompt, prepareResponseRunPrompt } from './prompt';
 
@@ -119,6 +120,97 @@ describe('prepareOpenAIRunPrompt', () => {
     expect(primaryConfig.instructions).toBe('Primary.\n\nAnswer in German.');
     expect(handoffAgent.instructions).toBe('Handoff specialist.\n\nAnswer in German.');
     expect(subagentMember.instructions).toBe('Isolated subagent.');
+  });
+
+  it('uses the mixed skill base directory when OpenAI handoff agents span attached and sandbox routes', () => {
+    const primaryConfig: RemotePromptAgent = {
+      id: 'agent-1',
+      endpoint: 'openAI',
+      codeEnvAvailable: true,
+      codeExecutionContext: {
+        environmentType: 'attached',
+        codeWorkspace: {
+          environmentId: 'env-1',
+          workspaceId: 'ws-1',
+          operations: ['execute_command'],
+        },
+      },
+      manualSkillPrimes: [
+        { name: 'docx', body: 'python scripts/run.py', codeFileLocation: 'programmatic' },
+      ],
+    };
+    const handoffAgent: RemotePromptAgent = {
+      id: 'agent-2',
+      endpoint: 'openAI',
+      codeEnvAvailable: true,
+      codeExecutionContext: { environmentType: 'managed' },
+    };
+
+    const prepared = prepareOpenAIRunPrompt(
+      {
+        messages: [{ role: 'user', content: 'Hello' }],
+        primaryConfig,
+        handoffAgents: [handoffAgent],
+      },
+      {
+        buildRunToolSet: jest.fn().mockReturnValue(new Set()),
+        formatAgentMessages: jest.fn().mockReturnValue({
+          messages: [new HumanMessage('Hello')],
+          summary: undefined,
+          indexTokenCountMap: { 0: 5 },
+        }) as never,
+      },
+    );
+
+    expect(prepared.formattedMessages[0].content).toContain(
+      'Skill base directory: ${LIBRECHAT_CODE_DATA_DIR:-/mnt/data}/skills/docx',
+    );
+  });
+
+  it('uses the mixed skill base directory when OpenAI subagentAgentConfigs span attached and sandbox routes', () => {
+    const subagent: RemotePromptAgent = {
+      id: 'subagent-1',
+      endpoint: 'openAI',
+      codeEnvAvailable: true,
+      codeExecutionContext: { environmentType: 'managed' },
+    };
+    const primaryConfig: RemotePromptAgent = {
+      id: 'agent-1',
+      endpoint: 'openAI',
+      codeEnvAvailable: true,
+      codeExecutionContext: {
+        environmentType: 'attached',
+        codeWorkspace: {
+          environmentId: 'env-1',
+          workspaceId: 'ws-1',
+          operations: ['execute_command'],
+        },
+      },
+      manualSkillPrimes: [
+        { name: 'docx', body: 'python scripts/run.py', codeFileLocation: 'programmatic' },
+      ],
+      subagentAgentConfigs: new Map([[subagent.id, subagent]]),
+    };
+
+    const prepared = prepareOpenAIRunPrompt(
+      {
+        messages: [{ role: 'user', content: 'Hello' }],
+        primaryConfig,
+        handoffAgents: [],
+      },
+      {
+        buildRunToolSet: jest.fn().mockReturnValue(new Set()),
+        formatAgentMessages: jest.fn().mockReturnValue({
+          messages: [new HumanMessage('Hello')],
+          summary: undefined,
+          indexTokenCountMap: { 0: 5 },
+        }) as never,
+      },
+    );
+
+    expect(prepared.formattedMessages[0].content).toContain(
+      'Skill base directory: ${LIBRECHAT_CODE_DATA_DIR:-/mnt/data}/skills/docx',
+    );
   });
 });
 
@@ -257,5 +349,53 @@ describe('prepareResponseRunPrompt', () => {
     expect(seenInstructions).toEqual([['Primary.', 'Handoff specialist.']]);
     expect(primaryConfig.instructions).toBe('Primary.\n\nAnswer in German.');
     expect(handoffAgent.instructions).toBe('Handoff specialist.\n\nAnswer in German.');
+  });
+
+  it('uses the mixed skill base directory when Responses handoff agents span attached and sandbox routes', () => {
+    const primaryConfig: RemotePromptAgent = {
+      id: 'agent-1',
+      codeEnvAvailable: true,
+      codeExecutionContext: {
+        environmentType: 'attached',
+        codeWorkspace: {
+          environmentId: 'env-1',
+          workspaceId: 'ws-1',
+          operations: ['execute_command'],
+        },
+      },
+      manualSkillPrimes: [
+        { name: 'docx', body: 'python scripts/run.py', codeFileLocation: 'programmatic' },
+      ],
+    };
+    const handoffAgent: RemotePromptAgent = {
+      id: 'agent-2',
+      codeEnvAvailable: true,
+      codeExecutionContext: { environmentType: 'managed' },
+    };
+
+    const prepared = prepareResponseRunPrompt(
+      {
+        primaryConfig,
+        handoffAgents: [handoffAgent],
+        modelBoundAgents: [primaryConfig, handoffAgent],
+        previousMessages: [],
+        submitted: [{ role: 'user', content: 'Hello' }],
+        inputMessages: [{ role: 'user', content: 'Hello' }],
+      },
+      {
+        buildRunToolSet: jest.fn().mockReturnValue(new Set()),
+        formatResponseMessages: jest.fn().mockReturnValue({
+          messages: [new HumanMessage('Hello')],
+          summary: undefined,
+          indexTokenCountMap: { 0: 5 },
+        }) as never,
+        collectModelBoundAgentFiles: jest.fn().mockReturnValue([]),
+        assertModelBoundContent: jest.fn() as never,
+      },
+    );
+
+    expect(prepared.formattedMessages[0].content).toContain(
+      'Skill base directory: ${LIBRECHAT_CODE_DATA_DIR:-/mnt/data}/skills/docx',
+    );
   });
 });

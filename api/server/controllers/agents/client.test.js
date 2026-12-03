@@ -31,6 +31,7 @@ const {
   getPluginHookSource,
   setPluginHookSource,
   ATTACHMENT_ONLY_TEXT,
+  buildSkillPrimeMessage,
 } = require('@librechat/api');
 const BaseClient = require('~/app/clients/BaseClient');
 const AgentClient = require('./client');
@@ -394,7 +395,8 @@ describe('AgentClient - event actor history adapter', () => {
         source: 'skill',
         messages: [
           expect.objectContaining({
-            content: 'Analyze carefully.',
+            content: buildSkillPrimeMessage({ name: 'analysis', body: 'Analyze carefully.' })
+              .content,
             additional_kwargs: expect.objectContaining({
               source: 'skill',
               skillName: 'analysis',
@@ -464,6 +466,144 @@ describe('AgentClient - event actor history adapter', () => {
     });
   });
 
+  it('does not double-prefix already formatted skill bodies returned by primeInvokedSkills', async () => {
+    const formattedBody = buildSkillPrimeMessage({
+      name: 'analysis',
+      body: 'Analyze carefully.',
+    }).content;
+    const skillManifest = [{ id: 'skill-1', name: 'analysis', version: 3 }];
+    const primeInvokedSkills = jest.fn().mockResolvedValue({
+      skillManifest,
+      skills: new Map([['analysis', formattedBody]]),
+    });
+    const client = Object.create(AgentClient.prototype);
+    client.options = {
+      req: { config: {} },
+      primeInvokedSkills,
+    };
+    client.getEventActorContext = jest.fn().mockResolvedValue({
+      fingerprint,
+      skillManifest,
+    });
+
+    const context = await client.prepareEventActorContext({
+      contextFingerprint: fingerprint,
+      skillManifest,
+    });
+
+    expect(context.checkpointMessageOverlay.messages).toEqual([
+      expect.objectContaining({
+        content: formattedBody,
+        additional_kwargs: expect.objectContaining({
+          source: 'skill',
+          skillName: 'analysis',
+        }),
+      }),
+    ]);
+  });
+
+  it('formats event-actor root Skill primes under $LIBRECHAT_CODE_DATA_DIR on an attached workspace', async () => {
+    const client = Object.create(AgentClient.prototype);
+    client.options = {
+      req: { config: {} },
+      agent: {
+        codeExecutionContext: {
+          environmentType: 'attached',
+          codeWorkspace: {
+            environmentId: 'env-1',
+            workspaceId: 'ws-1',
+            operations: ['execute_command'],
+          },
+        },
+      },
+    };
+    client.eventActorAgentContextSources = [
+      {
+        id: 'root-agent',
+        alwaysApplySkillPrimes: [
+          { _id: 'root-skill', name: 'root-skill', version: 1, body: 'Root instructions.' },
+        ],
+      },
+    ];
+    client.getEventActorContext = jest.fn().mockResolvedValue({ fingerprint });
+
+    const context = await client.prepareEventActorContext({ contextFingerprint: fingerprint });
+
+    expect(context.checkpointMessageOverlay.messages).toEqual([
+      expect.objectContaining({
+        content: buildSkillPrimeMessage(
+          { name: 'root-skill', body: 'Root instructions.' },
+          'programmatic',
+        ).content,
+        additional_kwargs: expect.objectContaining({ skillName: 'root-skill' }),
+      }),
+    ]);
+  });
+
+  it('preserves mixed-route skill paths in event-actor overlays when reachable agents span attached and sandbox routes', async () => {
+    const mixedHistorical = buildSkillPrimeMessage(
+      { name: 'analysis', body: 'Analyze carefully.' },
+      'mixed',
+    ).content;
+    const skillManifest = [{ id: 'skill-1', name: 'analysis', version: 3 }];
+    const client = Object.create(AgentClient.prototype);
+    client.options = {
+      req: { config: {} },
+      primeInvokedSkills: jest.fn().mockResolvedValue({
+        skillManifest,
+        skills: new Map([['analysis', mixedHistorical]]),
+      }),
+      agent: {
+        id: 'root-agent',
+        codeEnvAvailable: true,
+        codeExecutionContext: {
+          environmentType: 'attached',
+          codeWorkspace: {
+            environmentId: 'env-1',
+            workspaceId: 'ws-1',
+            operations: ['execute_command'],
+          },
+        },
+      },
+    };
+    client.agentConfigs = new Map([
+      [
+        'sandbox-handoff',
+        {
+          id: 'sandbox-handoff',
+          codeEnvAvailable: true,
+          codeExecutionContext: { environmentType: 'managed' },
+        },
+      ],
+    ]);
+    client.eventActorAgentContextSources = [
+      {
+        id: 'root-agent',
+        alwaysApplySkillPrimes: [
+          { _id: 'root-skill', name: 'root-skill', version: 1, body: 'Root instructions.' },
+        ],
+      },
+    ];
+    client.getEventActorContext = jest.fn().mockResolvedValue({ fingerprint, skillManifest });
+
+    const context = await client.prepareEventActorContext({
+      contextFingerprint: fingerprint,
+      skillManifest,
+    });
+
+    expect(context.checkpointMessageOverlay.messages).toEqual([
+      expect.objectContaining({
+        content: mixedHistorical,
+        additional_kwargs: expect.objectContaining({ skillName: 'analysis' }),
+      }),
+      expect.objectContaining({
+        content: buildSkillPrimeMessage({ name: 'root-skill', body: 'Root instructions.' }, 'mixed')
+          .content,
+        additional_kwargs: expect.objectContaining({ skillName: 'root-skill' }),
+      }),
+    ]);
+  });
+
   it('replays only root Skill primes into the global checkpoint overlay', async () => {
     const client = Object.create(AgentClient.prototype);
     client.options = { req: { config: {} } };
@@ -487,7 +627,7 @@ describe('AgentClient - event actor history adapter', () => {
 
     expect(context.checkpointMessageOverlay.messages).toEqual([
       expect.objectContaining({
-        content: 'Root instructions.',
+        content: buildSkillPrimeMessage({ name: 'root-skill', body: 'Root instructions.' }).content,
         additional_kwargs: expect.objectContaining({ skillName: 'root-skill' }),
       }),
     ]);
