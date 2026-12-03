@@ -61,12 +61,12 @@ function speak(transcript: string) {
   hear(transcript, true);
 }
 
-function setup(autoSendText: number) {
+function setup(autoSendText: number, autoTranscribeAudio = true) {
   const setText = jest.fn();
   const onTranscriptionComplete = jest.fn();
   const onTranscriptionSettled = jest.fn();
   const wrapper = ({ children }: { children: React.ReactNode }) => (
-    <RecoilRoot initializeState={({ set }) => set(store.autoTranscribeAudio, true)}>
+    <RecoilRoot initializeState={({ set }) => set(store.autoTranscribeAudio, autoTranscribeAudio)}>
       {children}
     </RecoilRoot>
   );
@@ -100,6 +100,7 @@ describe('useSpeechToTextBrowser across takes', () => {
   });
 
   afterEach(() => {
+    jest.restoreAllMocks();
     jest.useRealTimers();
   });
 
@@ -157,5 +158,22 @@ describe('useSpeechToTextBrowser across takes', () => {
     expect(abort).not.toHaveBeenCalled();
     expect(onTranscriptionComplete).not.toHaveBeenCalled();
     await stop();
+  });
+
+  /* With Auto-transcribe off the library clears its transcript on start, but the
+     hook still needs to clear its last-seen text so an identical repeat lands. */
+  it('delivers an identical repeat when Auto-transcribe is off', async () => {
+    const { setText, start, stop } = setup(-1, false);
+
+    await start(1);
+    speak('yes');
+    await stop();
+    expect(setText).toHaveBeenLastCalledWith('yes', 1);
+
+    setText.mockClear();
+    await start(2);
+    speak('yes');
+    await stop();
+    expect(setText).toHaveBeenLastCalledWith('yes', 2);
   });
 });
