@@ -6,7 +6,7 @@ const {
   isEnabled,
   createResetPasswordController,
   createAuthIdentityContext,
-  bindOpenIdEmailAccount,
+  confirmOpenIdEmailBinding,
   createOpenIDRefreshOwnershipError,
   createOpenIDResponseDelivery,
   isOpenIDRefreshOwnershipError,
@@ -350,8 +350,7 @@ const refreshController = async (req, res) => {
             deferPublication: true,
           });
         }
-        const { tokenset, claims, openidIssuer, user, error, migration, needsEmailBinding } =
-          refreshResult;
+        const { tokenset, claims, openidIssuer, user, error, migration } = refreshResult;
 
         if (error || !user) {
           logger.warn(
@@ -373,12 +372,11 @@ const refreshController = async (req, res) => {
           return res.status(401).redirect('/login');
         }
 
-        if (needsEmailBinding) {
-          const bound = await bindOpenIdEmailAccount(user, claims.sub, openidIssuer, updateUser);
-          if (!bound) {
-            clearSessionHintCookie(res);
-            return res.status(401).redirect('/login');
-          }
+        if (
+          !(await confirmOpenIdEmailBinding(refreshResult, claims.sub, openidIssuer, updateUser))
+        ) {
+          clearSessionHintCookie(res);
+          return res.status(401).redirect('/login');
         }
 
         // Handle migration: update user with openidId if found by email without openidId

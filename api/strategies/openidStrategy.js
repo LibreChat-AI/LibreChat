@@ -12,8 +12,8 @@ const {
   logOpenIdRequestBody,
   findOpenIDUser,
   getOpenIdEmail,
-  isOpenIdEmailVerified,
-  bindOpenIdEmailAccount,
+  getOpenIdEmailEvidence,
+  confirmOpenIdEmailBinding,
   getOpenIdIssuer,
   createOpenIDUser,
   getBalanceConfig,
@@ -672,9 +672,10 @@ async function processOpenIDAuth(tokenset, existingUsersOnly = false) {
     : undefined;
   Object.assign(userinfo, providerUserinfo);
 
-  const email = getOpenIdEmail(userinfo);
-  const emailVerified =
-    isOpenIdEmailVerified(email, providerUserinfo) || isOpenIdEmailVerified(email, claims);
+  const { email, emailVerified } = getOpenIdEmailEvidence(userinfo, 'openidStrategy', [
+    providerUserinfo,
+    claims,
+  ]);
   const openidIssuer = getOpenIdIssuer(claims, openidConfig);
 
   const baseConfig = await resolvePreAuthAppConfig(getAppConfig);
@@ -837,11 +838,8 @@ async function processOpenIDAuth(tokenset, existingUsersOnly = false) {
     }
   }
 
-  if (result.needsEmailBinding) {
-    const bound = await bindOpenIdEmailAccount(user, lookup.openidId, openidIssuer, updateUser);
-    if (!bound) {
-      throw new Error(ErrorTypes.AUTH_FAILED);
-    }
+  if (!(await confirmOpenIdEmailBinding(result, lookup.openidId, openidIssuer, updateUser))) {
+    throw new Error(ErrorTypes.AUTH_FAILED);
   }
 
   if (!!userinfo && userinfo.picture && !user.avatar?.includes('manual=true')) {

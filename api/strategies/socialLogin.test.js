@@ -2,7 +2,7 @@ const { ErrorTypes } = require('librechat-data-provider');
 const { createSocialUser, handleExistingUser } = require('./process');
 const socialLogin = require('./socialLogin');
 const { findUser, updateUser } = require('~/models');
-const { isEmailDomainAllowed, resolveAppConfigForUser } = require('@librechat/api');
+const { isEnabled } = require('@librechat/api');
 const { getAppConfig } = require('~/server/services/Config');
 
 jest.mock('@librechat/data-schemas', () => {
@@ -25,11 +25,6 @@ jest.mock('./process', () => ({
 jest.mock('@librechat/api', () => ({
   ...jest.requireActual('@librechat/api'),
   isEnabled: jest.fn().mockReturnValue(true),
-  isEmailDomainAllowed: jest.fn().mockReturnValue(true),
-  resolveAppConfigForUser: jest.fn().mockResolvedValue({
-    fileStrategy: 'local',
-    balance: { enabled: false },
-  }),
 }));
 
 jest.mock('~/models', () => ({
@@ -56,12 +51,7 @@ describe('socialLogin', () => {
 
   beforeEach(() => {
     jest.resetAllMocks();
-    require('@librechat/api').isEnabled.mockReturnValue(true);
-    resolveAppConfigForUser.mockResolvedValue({
-      fileStrategy: 'local',
-      balance: { enabled: false },
-    });
-    isEmailDomainAllowed.mockReset().mockReturnValue(true);
+    isEnabled.mockReturnValue(true);
     getAppConfig.mockReset().mockResolvedValue({
       fileStrategy: 'local',
       balance: { enabled: false },
@@ -283,9 +273,6 @@ describe('socialLogin', () => {
     });
 
     it('does not admit a bound user based on an unverified address at an allowed domain', async () => {
-      isEmailDomainAllowed.mockImplementation(
-        jest.requireActual('@librechat/api').isEmailDomainAllowed,
-      );
       getAppConfig.mockResolvedValue({ registration: { allowedDomains: ['corp.example'] } });
       findUser.mockResolvedValueOnce({
         _id: 'account',
@@ -480,7 +467,12 @@ describe('socialLogin', () => {
 
       await loginFn(null, null, null, mockProfile, callback);
 
-      expect(resolveAppConfigForUser).toHaveBeenCalledWith(getAppConfig, existingUser);
+      expect(getAppConfig).toHaveBeenCalledWith({
+        role: 'USER',
+        tenantId: 'tenant-b',
+        skipRuntimeAugmentation: true,
+        failClosed: true,
+      });
     });
 
     it('should use the pre-auth config for a new user without calling resolveAppConfigForUser', async () => {
@@ -508,7 +500,7 @@ describe('socialLogin', () => {
 
       await loginFn(null, null, null, mockProfile, callback);
 
-      expect(resolveAppConfigForUser).not.toHaveBeenCalled();
+      expect(getAppConfig).toHaveBeenCalledTimes(1);
       expect(getAppConfig).toHaveBeenCalledWith({
         skipRuntimeAugmentation: true,
         failClosed: true,
@@ -526,7 +518,7 @@ describe('socialLogin', () => {
         role: 'USER',
       };
       findUser.mockResolvedValue(existingUser);
-      resolveAppConfigForUser.mockResolvedValue({ fileStrategy: 'local' });
+      getAppConfig.mockResolvedValue({ fileStrategy: 'local' });
 
       const mockProfile = {
         id: 'google-deployment-user',
@@ -537,7 +529,11 @@ describe('socialLogin', () => {
 
       await socialLogin('google', mockGetProfileDetails)(null, null, null, mockProfile, callback);
 
-      expect(resolveAppConfigForUser).toHaveBeenCalledWith(getAppConfig, existingUser);
+      expect(getAppConfig).toHaveBeenCalledWith({
+        role: 'USER',
+        skipRuntimeAugmentation: true,
+        failClosed: true,
+      });
       expect(handleExistingUser).toHaveBeenCalledWith(
         existingUser,
         null,
@@ -547,9 +543,6 @@ describe('socialLogin', () => {
     });
 
     it('should reject before the user lookup when the __base__ override excludes the domain', async () => {
-      isEmailDomainAllowed.mockImplementation(
-        jest.requireActual('@librechat/api').isEmailDomainAllowed,
-      );
       getAppConfig.mockImplementation(async (options) =>
         options?.baseOnly ? {} : { registration: { allowedDomains: ['corp.example'] } },
       );
@@ -585,10 +578,9 @@ describe('socialLogin', () => {
       };
 
       findUser.mockResolvedValue(existingUser);
-      resolveAppConfigForUser.mockResolvedValue({
-        registration: { allowedDomains: ['other.com'] },
-      });
-      isEmailDomainAllowed.mockReturnValueOnce(true).mockReturnValueOnce(false);
+      getAppConfig.mockImplementation(async (options) =>
+        options?.tenantId ? { registration: { allowedDomains: ['other.com'] } } : {},
+      );
 
       const mockProfile = {
         id: googleId,

@@ -9,6 +9,8 @@ import type {
   CreateUserIfAbsent,
   LoginUserResolution,
 } from './provision';
+import { resolvePreAuthAppConfig, resolveAppConfigForUser } from '~/app/resolve';
+import { EMAIL_DOMAIN_NOT_ALLOWED, isEmailDomainAllowed } from './domain';
 import { createUserOnce } from './provision';
 
 export type SocialUserLookup = {
@@ -20,15 +22,12 @@ export type SocialUserLookup = {
 };
 
 /** Facebook provides no address-verification claim. Its signup can only use open registration. */
-export function isSocialRegistrationEmailAllowed({
-  provider,
-  emailVerified,
-}: SocialUserLookup): boolean {
+function isSocialRegistrationEmailAllowed({ provider, emailVerified }: SocialUserLookup): boolean {
   return provider === 'facebook' || emailVerified === true;
 }
 
 /** An unverified profile address cannot satisfy an account's domain restriction. */
-export function getSocialLoginEmail(
+function getSocialLoginEmail(
   { email, emailVerified }: SocialUserLookup,
   user?: UserRecord | null,
 ): string {
@@ -89,6 +88,103 @@ export async function bindSocialSubject(
     { [key]: providerId },
     { provider, email: user.email, tenantId: null, [key]: { $in: [null, '', providerId] } },
   );
+}
+
+type SocialProfile = {
+  email: string;
+  id: string;
+  avatarUrl?: string;
+  username: string;
+  name?: string;
+  emailVerified?: boolean;
+};
+
+type SocialLoginDeps = {
+  findUser: FindUserByFields;
+  updateUser: BindSocialSubject;
+  getAppConfig: GetAppConfig;
+  handleExistingUser: (
+    user: UserRecord,
+    avatar: string | undefined,
+    config: AppConfig,
+    email?: string,
+  ) => Promise<void>;
+  createSocialUser: (
+    profile: Omit<SocialProfile, 'id'> & {
+      provider: string;
+      providerKey: string;
+      providerId: string;
+      lookup: SocialUserLookup;
+    },
+  ) => Promise<UserRecord>;
+};
+
+function socialLoginError(message: string = ErrorTypes.AUTH_FAILED, provider?: string): Error {
+  return Object.assign(new Error(message), {
+    code: ErrorTypes.AUTH_FAILED,
+    ...(provider ? { provider } : {}),
+  });
+}
+
+/** Authenticate a provider profile and conditionally bind or provision the admitted account. */
+export async function authenticateSocialUser(
+  { findUser, updateUser, getAppConfig, handleExistingUser, createSocialUser }: SocialLoginDeps,
+  provider: string,
+  { email, id, avatarUrl, username, name, emailVerified }: SocialProfile,
+  {
+    existingUsersOnly,
+    allowRegistration,
+  }: { existingUsersOnly?: boolean; allowRegistration: boolean },
+): Promise<UserRecord | null> {
+  const base = await resolvePreAuthAppConfig(getAppConfig);
+  if (emailVerified === true && !isEmailDomainAllowed(email, base?.registration?.allowedDomains)) {
+    throw socialLoginError(EMAIL_DOMAIN_NOT_ALLOWED);
+  }
+
+  const lookup = { findUser, provider, providerId: id, email, emailVerified };
+  const result = await resolveSocialUser(lookup, true);
+  if (result.error) {
+    throw socialLoginError(result.error, result.conflictingProvider);
+  }
+  const existing = result.user;
+  const config = existing ? await resolveAppConfigForUser(getAppConfig, existing) : base;
+  const admittedEmail = getSocialLoginEmail(lookup, existing);
+  if (
+    (emailVerified !== true &&
+      !isEmailDomainAllowed(admittedEmail, base?.registration?.allowedDomains)) ||
+    !isEmailDomainAllowed(admittedEmail, config?.registration?.allowedDomains)
+  ) {
+    throw socialLoginError(EMAIL_DOMAIN_NOT_ALLOWED);
+  }
+
+  if (existing) {
+    const user = await bindSocialSubject(existing, lookup, updateUser);
+    if (!user) {
+      throw socialLoginError();
+    }
+    await handleExistingUser(user, avatarUrl, config, emailVerified === true ? email : undefined);
+    return user;
+  }
+  if (existingUsersOnly) {
+    return null;
+  }
+  if (!allowRegistration) {
+    throw socialLoginError('Social registration is disabled');
+  }
+  if (!isSocialRegistrationEmailAllowed(lookup)) {
+    throw socialLoginError();
+  }
+  return createSocialUser({
+    email,
+    avatarUrl,
+    provider,
+    providerKey: `${provider}Id`,
+    providerId: id,
+    username,
+    name,
+    emailVerified,
+    lookup,
+  });
 }
 
 /**

@@ -267,6 +267,16 @@ export function isOpenIdEmailVerified(
   return Boolean(email && claims?.email === email && claims.email_verified === true);
 }
 
+/** Keep the selected address and its verification evidence together for each carrier. */
+export function getOpenIdEmailEvidence(
+  claims: OpenIdEmailClaims | null | undefined,
+  strategyName?: string,
+  sources: Array<OpenIdEmailClaims | null | undefined> = [claims],
+): { email?: string; emailVerified: boolean } {
+  const email = getOpenIdEmail(claims, strategyName);
+  return { email, emailVerified: sources.some((source) => isOpenIdEmailVerified(email, source)) };
+}
+
 /**
  * Finds or migrates a user for OpenID authentication
  * @returns user object (with migration fields if needed), error message, and whether migration is needed
@@ -346,7 +356,8 @@ export async function findOpenIDUser({
       if (emailIssuerResolution) return finish(emailIssuerResolution);
 
       if (user && !user.openidId) {
-        if (!isUserIssuerAllowed(user, normalizedIssuer)) {
+        const expectedIssuer = normalizeOpenIdIssuer(user.openidIssuer);
+        if (expectedIssuer && expectedIssuer !== normalizedIssuer) {
           return finish({ user: null, error: ErrorTypes.AUTH_FAILED, migration: false });
         }
         logger.info(
@@ -396,6 +407,30 @@ export async function bindOpenIdEmailAccount(
     },
   );
   return bound != null;
+}
+
+/** A resolved account can continue only after any required legacy binding commits. */
+export async function confirmOpenIdEmailBinding(
+  resolution: {
+    user?: { _id: { toString(): string }; email?: string; tenantId?: string } | null;
+    needsEmailBinding?: boolean;
+  },
+  openidId: string,
+  openidIssuer: string | undefined,
+  updateUser: OpenIdSubjectWriter,
+): Promise<boolean> {
+  if (!resolution.needsEmailBinding) {
+    return true;
+  }
+  if (!resolution.user) {
+    return false;
+  }
+  return bindOpenIdEmailAccount(
+    resolution.user,
+    openidId,
+    normalizeOpenIdIssuer(openidIssuer),
+    updateUser,
+  );
 }
 
 /** Returns `user` carrying the current callback's claims, as every OpenID login refreshes them. */

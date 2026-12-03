@@ -8,9 +8,8 @@ const {
   isTokenRetired,
   continueAfterBearerRetirement,
   findOpenIDUser,
-  getOpenIdEmail,
-  isOpenIdEmailVerified,
-  bindOpenIdEmailAccount,
+  getOpenIdEmailEvidence,
+  confirmOpenIdEmailBinding,
   getOpenIdIssuer,
   isOpenIdIssuerMatch,
   buildAuthUserDocCacheKey,
@@ -164,21 +163,19 @@ const openIdJwtLogin = (openIdConfig) => {
           authUserCacheMode === 'on' &&
           cachedUser &&
           isUserInAuthCacheScope(cachedUser, authUserCacheScope);
-        const email = payload && !servedCachedUser ? getOpenIdEmail(payload) : undefined;
         const { result: lookupResult, lookupStartedAt } = servedCachedUser
           ? { result: { user: cachedUser, error: null, migration: false } }
           : await timeAuthUserLookup(() =>
               findOpenIDUser({
                 findUser,
-                email,
-                emailVerified: isOpenIdEmailVerified(email, payload),
+                ...getOpenIdEmailEvidence(payload, 'openIdJwtLogin'),
                 openidId: payload?.sub,
                 openidIssuer,
                 idOnTheSource: payload?.oid,
                 strategyName: 'openIdJwtLogin',
               }),
             );
-        const { user, error, migration, needsEmailBinding } = lookupResult;
+        const { user, error, migration } = lookupResult;
 
         if (error) {
           done(null, false, { message: error });
@@ -206,17 +203,16 @@ const openIdJwtLogin = (openIdConfig) => {
                 });
                 return;
               }
-              if (needsEmailBinding) {
-                const bound = await bindOpenIdEmailAccount(
-                  user,
+              if (
+                !(await confirmOpenIdEmailBinding(
+                  lookupResult,
                   payload?.sub,
                   openidIssuer,
                   updateUser,
-                );
-                if (!bound) {
-                  done(null, false, { message: ErrorTypes.AUTH_FAILED });
-                  return;
-                }
+                ))
+              ) {
+                done(null, false, { message: ErrorTypes.AUTH_FAILED });
+                return;
               }
               /** Absent on the full doc means local user; null skips getUserPrincipals' fallback lookup */
               user.idOnTheSource ??= null;
