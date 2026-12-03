@@ -10,6 +10,7 @@ import {
   getConfiguredMimeAccept,
   getDocumentFileExtension,
   bedrockDocumentMimeTypes,
+  codeInterpreterMimeTypes,
   isAnthropicDocumentType,
   isPermissiveMimeConfig,
   isExplicitMimeConfig,
@@ -258,6 +259,38 @@ describe('inferMimeType', () => {
     expect(baseFileConfig.checkType(inferMimeType('sheet.xlsx', ''))).toBe(true);
     expect(baseFileConfig.checkType(inferMimeType('legacy.doc', ''))).toBe(true);
     expect(baseFileConfig.checkType(inferMimeType('template.potx', ''))).toBe(true);
+  });
+
+  it.each(['records.jsonl', 'records.ndjson', 'RECORDS.JSONL', 'RECORDS.NDJSON'])(
+    'accepts JSON Lines, which browsers report with an empty type: %s',
+    (fileName) => {
+      const inferred = inferMimeType(fileName, '');
+      expect(inferred).toBe('text/plain');
+      expect(baseFileConfig.checkType(inferred)).toBe(true);
+      expect(baseFileConfig.checkType(inferred, codeInterpreterMimeTypes)).toBe(true);
+      expect(baseFileConfig.checkType(inferred, retrievalMimeTypes)).toBe(true);
+    },
+  );
+
+  it.each([
+    ['records.jsonl', 'application/jsonl'],
+    ['records.jsonl', 'application/jsonlines'],
+    ['records.jsonl', 'application/x-jsonlines'],
+    ['records.ndjson', 'application/ndjson'],
+    ['records.ndjson', 'application/x-ndjson'],
+  ])('normalizes JSON Lines MIME alias %s (%s) to text/plain', (fileName, browserType) => {
+    const normalized = inferMimeType(fileName, browserType);
+    expect(normalized).toBe('text/plain');
+    expect(baseFileConfig.checkType(normalized)).toBe(true);
+    expect(baseFileConfig.checkType(normalized, codeInterpreterMimeTypes)).toBe(true);
+    expect(baseFileConfig.checkType(normalized, retrievalMimeTypes)).toBe(true);
+  });
+
+  it.each([
+    ['records.jsonl', 'text/plain'],
+    ['records.ndjson', 'application/json'],
+  ])('passes through already-accepted browser MIME type for %s (%s)', (fileName, browserType) => {
+    expect(inferMimeType(fileName, browserType)).toBe(browserType);
   });
 });
 

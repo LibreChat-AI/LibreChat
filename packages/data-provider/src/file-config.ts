@@ -401,6 +401,8 @@ export const codeTypeMapping: { [key: string]: string } = {
   tsv: 'text/tab-separated-values', // .tsv - Tab-separated values
   parquet: 'application/x-parquet', // .parquet - Apache Parquet columnar storage
   json: 'application/json', // .json - JSON file
+  jsonl: 'text/plain', // .jsonl - JSON Lines
+  ndjson: 'text/plain', // .ndjson - Newline-delimited JSON
   xml: 'application/xml', // .xml - XML file
   html: 'text/html', // .html - HTML file
   htm: 'text/html', // .htm - HTML file
@@ -546,6 +548,12 @@ export const mimeTypeAliases: Readonly<Record<string, string>> = {
   'text/prs.fallenstein.rst': 'text/plain',
   /** freedesktop shared-mime-info MIME type for .reg */
   'text/x-ms-regedit': 'text/plain',
+  /** JSON Lines / NDJSON types reported by some OS registries and HTTP clients */
+  'application/jsonl': 'text/plain',
+  'application/jsonlines': 'text/plain',
+  'application/x-jsonlines': 'text/plain',
+  'application/ndjson': 'text/plain',
+  'application/x-ndjson': 'text/plain',
 };
 
 const extensionlessCodeNames = new Set(['dockerfile', 'makefile']);
