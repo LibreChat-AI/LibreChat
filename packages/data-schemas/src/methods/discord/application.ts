@@ -7,6 +7,7 @@ import { runAsSystem, tenantStorage } from '~/config/tenantContext';
 import { createChannelIndexGate } from '../channelIndexes';
 import { createGuildModel } from '~/models/discord/guild';
 import { active, tenant } from './authority';
+import { readServerTime } from './clock';
 
 interface Credentials {
   botUserId: string;
@@ -137,17 +138,18 @@ export function createDiscordApplicationStorage(db: typeof import('mongoose')) {
         .lean();
       if (!row || !(await active(db, row.createdBy, row.tenantId))) return false;
       const field = intent && 'registration.intents.' + intent.name;
+      const now = field && intent ? await readServerTime(db) : undefined;
       const result = await applications.updateOne(
         {
           ...partition,
           createdBy: row.createdBy,
           'registration.token': expectedToken ?? { $exists: false },
-          ...(field && intent
+          ...(field && intent && now
             ? {
                 [field + '.oldId']: intent.oldId,
                 [field + '.revision']: value.revision,
                 [field + '.version']: value.version,
-                $expr: { $gt: [{ $toDate: '$' + field + '.expiresAt' }, '$$NOW'] },
+                [field + '.expiresAt']: { $gt: now.getTime() },
               }
             : {}),
         },
