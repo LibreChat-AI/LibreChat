@@ -6,6 +6,7 @@ import type { PDFDocumentLoadingTask } from 'pdfjs-dist/types/src/display/api';
 import { runGuardedEncode } from '~/files/encode/memoryGuard';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { getModelMaxTokens } from '~/utils/tokens';
+import { pdfjs } from './pdfjs';
 
 export interface ValidationResult {
   isValid: boolean;
@@ -130,8 +131,7 @@ export async function countPdfPages(pdfBuffer: Buffer): Promise<number | null> {
 async function parsePdfPageCount(pdfBuffer: Buffer): Promise<number | null> {
   let loadingTask: PDFDocumentLoadingTask | undefined;
   try {
-    const { getDocument } = await import('pdfjs-dist/legacy/build/pdf.mjs');
-    loadingTask = getDocument({
+    loadingTask = pdfjs.getDocument({
       data: new Uint8Array(pdfBuffer),
       isEvalSupported: false,
       disableFontFace: true,
