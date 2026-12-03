@@ -1,7 +1,7 @@
 const cookies = require('cookie');
 const jwksRsa = require('jwks-rsa');
 const { logger, getTenantId, runAsSystem } = require('@librechat/data-schemas');
-const { CacheKeys, SystemRoles } = require('librechat-data-provider');
+const { CacheKeys, ErrorTypes, SystemRoles } = require('librechat-data-provider');
 const { Strategy: JwtStrategy, ExtractJwt } = require('passport-jwt');
 const {
   isEnabled,
@@ -9,6 +9,8 @@ const {
   continueAfterBearerRetirement,
   findOpenIDUser,
   getOpenIdEmail,
+  isOpenIdEmailVerified,
+  bindOpenIdEmailAccount,
   getOpenIdIssuer,
   isOpenIdIssuerMatch,
   buildAuthUserDocCacheKey,
@@ -162,19 +164,21 @@ const openIdJwtLogin = (openIdConfig) => {
           authUserCacheMode === 'on' &&
           cachedUser &&
           isUserInAuthCacheScope(cachedUser, authUserCacheScope);
+        const email = payload && !servedCachedUser ? getOpenIdEmail(payload) : undefined;
         const { result: lookupResult, lookupStartedAt } = servedCachedUser
           ? { result: { user: cachedUser, error: null, migration: false } }
           : await timeAuthUserLookup(() =>
               findOpenIDUser({
                 findUser,
-                email: payload ? getOpenIdEmail(payload) : undefined,
+                email,
+                emailVerified: isOpenIdEmailVerified(email, payload),
                 openidId: payload?.sub,
                 openidIssuer,
                 idOnTheSource: payload?.oid,
                 strategyName: 'openIdJwtLogin',
               }),
             );
-        const { user, error, migration } = lookupResult;
+        const { user, error, migration, needsEmailBinding } = lookupResult;
 
         if (error) {
           done(null, false, { message: error });
@@ -201,6 +205,18 @@ const openIdJwtLogin = (openIdConfig) => {
                   code: 'ACCOUNT_DELETION_IN_PROGRESS',
                 });
                 return;
+              }
+              if (needsEmailBinding) {
+                const bound = await bindOpenIdEmailAccount(
+                  user,
+                  payload?.sub,
+                  openidIssuer,
+                  updateUser,
+                );
+                if (!bound) {
+                  done(null, false, { message: ErrorTypes.AUTH_FAILED });
+                  return;
+                }
               }
               /** Absent on the full doc means local user; null skips getUserPrincipals' fallback lookup */
               user.idOnTheSource ??= null;

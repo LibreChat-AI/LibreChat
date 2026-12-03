@@ -1,8 +1,7 @@
-const { logger } = require('@librechat/data-schemas');
 const { ErrorTypes } = require('librechat-data-provider');
 const { createSocialUser, handleExistingUser } = require('./process');
 const socialLogin = require('./socialLogin');
-const { findUser } = require('~/models');
+const { findUser, updateUser } = require('~/models');
 const { isEmailDomainAllowed, resolveAppConfigForUser } = require('@librechat/api');
 const { getAppConfig } = require('~/server/services/Config');
 
@@ -56,7 +55,12 @@ describe('socialLogin', () => {
   });
 
   beforeEach(() => {
-    jest.clearAllMocks();
+    jest.resetAllMocks();
+    require('@librechat/api').isEnabled.mockReturnValue(true);
+    resolveAppConfigForUser.mockResolvedValue({
+      fileStrategy: 'local',
+      balance: { enabled: false },
+    });
     isEmailDomainAllowed.mockReset().mockReturnValue(true);
     getAppConfig.mockReset().mockResolvedValue({
       fileStrategy: 'local',
@@ -144,7 +148,7 @@ describe('socialLogin', () => {
       expect(callback).toHaveBeenCalledWith(null, existingUser);
     });
 
-    it('should fallback to finding user by email if not found by provider ID', async () => {
+    it('rejects a chat sign-in with a different provider subject even when email is verified', async () => {
       const provider = 'google';
       const googleId = 'google-user-789';
       const email = 'user@example.com';
@@ -174,79 +178,136 @@ describe('socialLogin', () => {
       expect(findUser).toHaveBeenNthCalledWith(2, { email: email });
       expect(findUser).toHaveBeenCalledTimes(2);
 
-      expect(logger.warn).toHaveBeenCalledWith(
-        `[${provider}Login] User found by email: ${email} but not by ${provider}Id`,
+      expect(handleExistingUser).not.toHaveBeenCalled();
+      expect(callback).toHaveBeenCalledWith(
+        expect.objectContaining({ code: ErrorTypes.AUTH_FAILED }),
       );
-
-      expect(handleExistingUser).toHaveBeenCalled();
-      expect(callback).toHaveBeenCalledWith(null, existingUser);
     });
 
-    it('does not migrate the provider id on the chat path (only admin path migrates)', async () => {
-      const { updateUser } = require('~/models');
-      const provider = 'google';
-      const googleId = 'google-user-chat';
-      const email = 'chat@example.com';
+    it.each([false, true])(
+      'binds verified legacy accounts with existingUsersOnly=%s',
+      async (existingUsersOnly) => {
+        const provider = 'google';
+        const googleId = 'new-subject';
+        const email = 'user@example.com';
+        const existing = { _id: 'legacy', email, provider };
+        const bound = { ...existing, googleId };
+        findUser.mockResolvedValueOnce(null).mockResolvedValueOnce(existing);
+        updateUser.mockResolvedValueOnce(bound);
 
-      const existingUser = {
-        _id: 'chatUser',
-        email: email,
-        provider: 'google',
-      };
+        const callback = jest.fn();
+        await socialLogin(provider, mockGetProfileDetails, { existingUsersOnly })(
+          null,
+          null,
+          null,
+          { id: googleId, emails: [{ value: email, verified: true }] },
+          callback,
+        );
 
-      findUser.mockResolvedValueOnce(null).mockResolvedValueOnce(existingUser);
+        expect(updateUser).toHaveBeenCalledWith(
+          'legacy',
+          { googleId },
+          {
+            provider,
+            email,
+            tenantId: null,
+            googleId: { $in: [null, '', googleId] },
+          },
+        );
+        expect(callback).toHaveBeenCalledWith(null, bound);
+      },
+    );
 
-      const mockProfile = {
-        id: googleId,
-        emails: [{ value: email, verified: true }],
-        photos: [{ value: 'https://example.com/avatar.png' }],
-        name: { givenName: 'Chat', familyName: 'User' },
-      };
-
-      const loginFn = socialLogin(provider, mockGetProfileDetails);
+    it('does not authenticate a legacy account when a different binding wins the write', async () => {
+      const email = 'user@example.com';
+      findUser
+        .mockResolvedValueOnce(null)
+        .mockResolvedValueOnce({ _id: 'legacy', email, provider: 'google' });
+      updateUser.mockResolvedValueOnce(null);
       const callback = jest.fn();
-
-      await loginFn(null, null, null, mockProfile, callback);
-
-      expect(updateUser).not.toHaveBeenCalled();
-      expect(handleExistingUser).toHaveBeenCalled();
-      expect(callback).toHaveBeenCalledWith(null, existingUser);
+      await socialLogin('google', mockGetProfileDetails)(
+        null,
+        null,
+        null,
+        { id: 'subject', emails: [{ value: email, verified: true }] },
+        callback,
+      );
+      expect(handleExistingUser).not.toHaveBeenCalled();
+      expect(callback).toHaveBeenCalledWith(
+        expect.objectContaining({ code: ErrorTypes.AUTH_FAILED }),
+      );
     });
 
-    it('migrates the missing provider id when finding by email fallback (admin path)', async () => {
-      const { updateUser } = require('~/models');
-      const provider = 'google';
-      const googleId = 'google-user-789';
-      const email = 'admin@example.com';
-
-      const existingUser = {
-        _id: 'admin789',
-        email: email,
-        provider: 'google',
-      };
-
-      findUser.mockResolvedValueOnce(null).mockResolvedValueOnce(existingUser);
-
-      const mockProfile = {
-        id: googleId,
-        emails: [{ value: email, verified: true }],
-        photos: [{ value: 'https://example.com/avatar.png' }],
-        name: { givenName: 'Admin', familyName: 'User' },
-      };
-
-      const loginFn = socialLogin(provider, mockGetProfileDetails, { existingUsersOnly: true });
+    it('does not look up or register an unverified Discord address', async () => {
+      findUser.mockResolvedValueOnce(null);
       const callback = jest.fn();
+      await socialLogin('discord', mockGetProfileDetails)(
+        null,
+        null,
+        null,
+        { id: 'new-subject', emails: [{ value: 'admin@example.com', verified: false }] },
+        callback,
+      );
+      expect(findUser).toHaveBeenCalledTimes(1);
+      expect(findUser).toHaveBeenCalledWith({ discordId: 'new-subject' });
+      expect(createSocialUser).not.toHaveBeenCalled();
+      expect(callback).toHaveBeenCalledWith(
+        expect.objectContaining({ code: ErrorTypes.AUTH_FAILED }),
+      );
+    });
 
-      await loginFn(null, null, null, mockProfile, callback);
+    it('authenticates an existing subject without writing its unverified new email', async () => {
+      const existing = {
+        _id: 'account',
+        provider: 'discord',
+        discordId: 'subject',
+        email: 'stored@example.com',
+      };
+      findUser.mockResolvedValueOnce(existing);
+      const callback = jest.fn();
+      await socialLogin('discord', mockGetProfileDetails)(
+        null,
+        null,
+        null,
+        { id: 'subject', emails: [{ value: 'new@example.com', verified: false }] },
+        callback,
+      );
+      expect(findUser).toHaveBeenCalledTimes(1);
+      expect(handleExistingUser).toHaveBeenCalledWith(
+        existing,
+        null,
+        expect.any(Object),
+        undefined,
+      );
+      expect(callback).toHaveBeenCalledWith(null, existing);
+    });
 
-      expect(updateUser).toHaveBeenCalledWith('admin789', { googleId });
-      expect(existingUser.googleId).toBe(googleId);
-      expect(handleExistingUser).toHaveBeenCalled();
-      expect(callback).toHaveBeenCalledWith(null, existingUser);
+    it('does not admit a bound user based on an unverified address at an allowed domain', async () => {
+      isEmailDomainAllowed.mockImplementation(
+        jest.requireActual('@librechat/api').isEmailDomainAllowed,
+      );
+      getAppConfig.mockResolvedValue({ registration: { allowedDomains: ['corp.example'] } });
+      findUser.mockResolvedValueOnce({
+        _id: 'account',
+        provider: 'discord',
+        discordId: 'subject',
+        email: 'stored@example.com',
+      });
+      const callback = jest.fn();
+      await socialLogin('discord', mockGetProfileDetails)(
+        null,
+        null,
+        null,
+        { id: 'subject', emails: [{ value: 'new@corp.example', verified: false }] },
+        callback,
+      );
+      expect(handleExistingUser).not.toHaveBeenCalled();
+      expect(callback).toHaveBeenCalledWith(
+        expect.objectContaining({ message: 'Email domain not allowed' }),
+      );
     });
 
     it('blocks migration via email fallback for a tenanted user (no tenant scope in OAuth callback)', async () => {
-      const { updateUser } = require('~/models');
       const provider = 'google';
       const googleId = 'google-user-cross';
       const email = 'admin@tenantb.example.com';
@@ -276,9 +337,6 @@ describe('socialLogin', () => {
       expect(callback).toHaveBeenCalledWith(
         expect.objectContaining({ code: ErrorTypes.AUTH_FAILED }),
       );
-      expect(logger.warn).toHaveBeenCalledWith(
-        expect.stringContaining('Admin migrate blocked for tenanted user'),
-      );
     });
 
     it('rejects the admin email fallback when stored provider id differs from the current sub', async () => {
@@ -307,9 +365,6 @@ describe('socialLogin', () => {
 
       await loginFn(null, null, null, mockProfile, callback);
 
-      expect(logger.warn).toHaveBeenCalledWith(
-        `[${provider}Login] Rejected admin email fallback for ${email}: stored ${provider}Id does not match`,
-      );
       expect(handleExistingUser).not.toHaveBeenCalled();
       expect(callback).toHaveBeenCalledWith(
         expect.objectContaining({ code: ErrorTypes.AUTH_FAILED }),
@@ -354,7 +409,7 @@ describe('socialLogin', () => {
         username: 'New',
         name: 'New User',
         emailVerified: true,
-        lookup: { findUser, provider, providerId: googleId, email },
+        lookup: { findUser, provider, providerId: googleId, email, emailVerified: true },
       });
 
       expect(callback).toHaveBeenCalledWith(null, newUser);
@@ -392,10 +447,6 @@ describe('socialLogin', () => {
           code: ErrorTypes.AUTH_FAILED,
           provider: 'local',
         }),
-      );
-
-      expect(logger.info).toHaveBeenCalledWith(
-        `[${provider}Login] User ${email} already exists with provider local`,
       );
     });
   });

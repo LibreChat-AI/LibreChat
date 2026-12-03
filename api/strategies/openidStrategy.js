@@ -12,6 +12,8 @@ const {
   logOpenIdRequestBody,
   findOpenIDUser,
   getOpenIdEmail,
+  isOpenIdEmailVerified,
+  bindOpenIdEmailAccount,
   getOpenIdIssuer,
   createOpenIDUser,
   getBalanceConfig,
@@ -665,12 +667,14 @@ async function processOpenIDAuth(tokenset, existingUsersOnly = false) {
     ...claims,
   };
 
-  if (tokenset.access_token) {
-    const providerUserinfo = await getUserInfo(openidConfig, tokenset.access_token, claims.sub);
-    Object.assign(userinfo, providerUserinfo);
-  }
+  const providerUserinfo = tokenset.access_token
+    ? await getUserInfo(openidConfig, tokenset.access_token, claims.sub)
+    : undefined;
+  Object.assign(userinfo, providerUserinfo);
 
   const email = getOpenIdEmail(userinfo);
+  const emailVerified =
+    isOpenIdEmailVerified(email, providerUserinfo) || isOpenIdEmailVerified(email, claims);
   const openidIssuer = getOpenIdIssuer(claims, openidConfig);
 
   const baseConfig = await resolvePreAuthAppConfig(getAppConfig);
@@ -683,7 +687,8 @@ async function processOpenIDAuth(tokenset, existingUsersOnly = false) {
 
   const lookup = {
     findUser,
-    email: email,
+    email,
+    emailVerified,
     openidId: claims.sub || userinfo.sub,
     openidIssuer,
     idOnTheSource: claims.oid || userinfo.oid,
@@ -779,12 +784,12 @@ async function processOpenIDAuth(tokenset, existingUsersOnly = false) {
   }
 
   const profile = {
-    openidId: userinfo.sub,
+    openidId: lookup.openidId,
     openidIssuer,
     username,
     name: fullName,
     email,
-    emailVerified: userinfo.email_verified || false,
+    emailVerified,
     idOnTheSource: userinfo.oid,
   };
 
@@ -829,6 +834,13 @@ async function processOpenIDAuth(tokenset, existingUsersOnly = false) {
         `[OpenID Strategy] Authentication blocked after a role change - email domain not allowed [Identifier: ${email}]`,
       );
       throw new Error('Email domain not allowed');
+    }
+  }
+
+  if (result.needsEmailBinding) {
+    const bound = await bindOpenIdEmailAccount(user, lookup.openidId, openidIssuer, updateUser);
+    if (!bound) {
+      throw new Error(ErrorTypes.AUTH_FAILED);
     }
   }
 
