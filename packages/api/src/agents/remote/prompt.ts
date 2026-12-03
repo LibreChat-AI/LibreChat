@@ -114,12 +114,13 @@ export function prepareOpenAIRunPrompt(
   const stripActivityLabelParts = deps.stripActivityLabelParts ?? defaultStripActivityLabelParts;
   const injectSkillPrimes = deps.injectSkillPrimes ?? defaultInjectSkillPrimes;
 
+  const handoffList = [...handoffAgents];
   const convertedMessages = convertMessages(messages);
   const { messages: openaiMessages } = mergeLeadingSystemMessages(convertedMessages);
 
   const toolSet = buildRunToolSet(
     primaryConfig as RunToolSetConfig,
-    handoffAgents as Iterable<RunToolSetConfig>,
+    handoffList as Iterable<RunToolSetConfig>,
     undefined,
     openaiMessages,
   );
@@ -213,10 +214,13 @@ export function prepareOpenAIRunPrompt(
       }),
     );
 
-    primaryConfig.instructions = mergeLeadingSystemMessages(
-      convertedMessages,
-      primaryConfig.instructions,
-    ).instructions;
+    const runTargets = new Set<RemotePromptAgent>([primaryConfig, ...handoffList]);
+    for (const target of runTargets) {
+      target.instructions = mergeLeadingSystemMessages(
+        convertedMessages,
+        target.instructions,
+      ).instructions;
+    }
   };
 
   return {
@@ -285,14 +289,13 @@ export function prepareResponseRunPrompt(
   const reportLocatorTraversalFailure =
     deps.reportLocatorTraversalFailure ?? defaultReportLocatorTraversalFailure;
 
-  const { messages: allMessages, instructions: mergedInstructions } = mergeLeadingSystemMessages(
-    [...previousMessages, ...submitted],
-    primaryConfig.instructions,
-  );
+  const handoffList = [...handoffAgents];
+  const rawMessages = [...previousMessages, ...submitted];
+  const { messages: allMessages } = mergeLeadingSystemMessages(rawMessages);
 
   const toolSet = buildRunToolSet(
     primaryConfig as RunToolSetConfig,
-    handoffAgents as Iterable<RunToolSetConfig>,
+    handoffList as Iterable<RunToolSetConfig>,
     undefined,
     allMessages,
   );
@@ -337,7 +340,10 @@ export function prepareResponseRunPrompt(
     files: modelBoundFiles,
   });
 
-  primaryConfig.instructions = mergedInstructions;
+  const runTargets = new Set<RemotePromptAgent>([primaryConfig, ...handoffList]);
+  for (const target of runTargets) {
+    target.instructions = mergeLeadingSystemMessages(rawMessages, target.instructions).instructions;
+  }
 
   return {
     formattedMessages,

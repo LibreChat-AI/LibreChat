@@ -62,6 +62,64 @@ describe('prepareOpenAIRunPrompt', () => {
       'You are a librarian.\n\nMCP server guidance.\n\nAnswer in German.',
     );
   });
+
+  it('preserves leading client system instructions for handoff agents without touching subagent members', async () => {
+    const subagentMember: RemotePromptAgent = {
+      id: 'sub-1',
+      instructions: 'Isolated subagent.',
+    };
+    const primaryConfig: RemotePromptAgent = {
+      id: 'agent-1',
+      endpoint: 'openAI',
+      instructions: 'Primary.',
+      subagentGraphConfigs: [{ memberConfigs: [subagentMember] }],
+    };
+    const handoffAgent: RemotePromptAgent = {
+      id: 'agent-2',
+      endpoint: 'openAI',
+      instructions: 'Handoff specialist.',
+    };
+
+    const prepared = prepareOpenAIRunPrompt(
+      {
+        messages: [
+          { role: 'system', content: 'Answer in German.' },
+          { role: 'user', content: 'Hello' },
+        ],
+        primaryConfig,
+        handoffAgents: [handoffAgent],
+      },
+      {
+        buildRunToolSet: jest.fn().mockReturnValue(new Set()),
+        formatAgentMessages: jest.fn().mockReturnValue({
+          messages: [{ role: 'user', content: 'Hello' }],
+          summary: undefined,
+          indexTokenCountMap: { 0: 5 },
+        }) as never,
+      },
+    );
+
+    await prepared.applyContext(
+      {
+        runAgents: [primaryConfig, handoffAgent],
+        req: {} as never,
+        userId: 'user-1',
+        memoryAvailable: false,
+        getFormattedMemories: jest.fn(),
+        mcpManager: {} as never,
+      },
+      {
+        buildAgentContextAttachmentsByAgentId: jest.fn().mockReturnValue(new Map()),
+        buildAgentScopedContext: jest.fn().mockResolvedValue(new Map()),
+        buildInlineMemoryContext: jest.fn().mockResolvedValue(''),
+        applyContextToAgent: jest.fn().mockResolvedValue(undefined) as never,
+      },
+    );
+
+    expect(primaryConfig.instructions).toBe('Primary.\n\nAnswer in German.');
+    expect(handoffAgent.instructions).toBe('Handoff specialist.\n\nAnswer in German.');
+    expect(subagentMember.instructions).toBe('Isolated subagent.');
+  });
 });
 
 describe('prepareResponseRunPrompt', () => {
@@ -152,5 +210,52 @@ describe('prepareResponseRunPrompt', () => {
     ).toThrow('blocked');
 
     expect(primaryConfig.instructions).toBe('You are a librarian.');
+  });
+
+  it('folds leading system instructions into handoff agents after content inspection', () => {
+    const primaryConfig: RemotePromptAgent = {
+      id: 'agent-1',
+      instructions: 'Primary.',
+    };
+    const handoffAgent: RemotePromptAgent = {
+      id: 'agent-2',
+      instructions: 'Handoff specialist.',
+    };
+    const seenInstructions: Array<Array<string | null | undefined>> = [];
+
+    prepareResponseRunPrompt(
+      {
+        primaryConfig,
+        handoffAgents: [handoffAgent],
+        modelBoundAgents: [primaryConfig, handoffAgent],
+        previousMessages: [],
+        submitted: [
+          { role: 'system', content: 'Answer in German.' },
+          { role: 'user', content: 'Hello' },
+        ],
+        inputMessages: [
+          { role: 'system', content: 'Answer in German.' },
+          { role: 'user', content: 'Hello' },
+        ],
+      },
+      {
+        buildRunToolSet: jest.fn().mockReturnValue(new Set()),
+        formatResponseMessages: jest.fn().mockReturnValue({
+          messages: [{ role: 'user', content: 'Hello' }],
+          summary: undefined,
+          indexTokenCountMap: { 0: 5 },
+        }) as never,
+        collectModelBoundAgentFiles: jest.fn().mockReturnValue([]),
+        assertModelBoundContent: jest.fn(
+          ({ agents }: { agents?: readonly RemotePromptAgent[] }) => {
+            seenInstructions.push((agents ?? []).map((a) => a.instructions));
+          },
+        ) as never,
+      },
+    );
+
+    expect(seenInstructions).toEqual([['Primary.', 'Handoff specialist.']]);
+    expect(primaryConfig.instructions).toBe('Primary.\n\nAnswer in German.');
+    expect(handoffAgent.instructions).toBe('Handoff specialist.\n\nAnswer in German.');
   });
 });
