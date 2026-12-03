@@ -658,6 +658,7 @@ describe('RedisJobStore Integration Tests', () => {
     expect(await route.updateQueuedCompaction(id, createdAt, 'queue', providerExecutionId)).toBe(
       true,
     );
+    expect((await route.getJob(id))?.queuedCompaction).toBe('queued');
     await route.updateJob(id, { providerExecutionId: 'old-resume-worker' }, createdAt);
     expect(await route.updateQueuedCompaction(id, createdAt, 'queue', 'old-resume-worker')).toBe(
       false,
@@ -671,6 +672,7 @@ describe('RedisJobStore Integration Tests', () => {
       route.updateQueuedCompaction(id, createdAt, 'close', providerExecutionId),
     ]);
     expect(claims.filter(Boolean)).toHaveLength(1);
+    expect((await route.getJob(id))?.queuedCompaction).toBe('claimed');
     expect(await route.updateQueuedCompaction(id, createdAt, 'queue', providerExecutionId)).toBe(
       true,
     );

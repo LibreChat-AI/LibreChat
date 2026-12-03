@@ -116,6 +116,7 @@ const mockEnqueue = jest.fn();
  *  the contract breaks compilation rather than passing quietly. */
 const steeringWith = (over: Partial<SteeringControls> = {}): SteeringControls =>
   ({
+    enabled: true,
     queueKey: CONVO_ID,
     duringRunActive: true,
     canSteer: true,
@@ -176,6 +177,7 @@ function renderQueue(
     canRestoreToComposer?: jest.Mock;
     onStartNewChat?: jest.Mock;
     portalRequestId?: string;
+    compactionQueued?: boolean;
   } = {},
 ) {
   return render(
@@ -186,6 +188,7 @@ function renderQueue(
           <Queue
             steering={steeringOverride}
             conversationId={CONVO_ID}
+            compactionQueued={handlers.compactionQueued}
             onRestoreToComposer={
               handlers.onRestoreToComposer ?? handlers.onEditToComposer ?? jest.fn()
             }
@@ -209,9 +212,26 @@ beforeEach(() => {
 describe('Queue', () => {
   beforeEach(() => jest.clearAllMocks());
 
-  it('renders nothing when the queue is empty', () => {
-    const { container } = renderQueue([]);
-    expect(container).toBeEmptyDOMElement();
+  it('renders no visible rail when nothing is queued', () => {
+    renderQueue([]);
+    expect(screen.queryByTestId('composer-queue')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('queued-compaction-row')).not.toBeInTheDocument();
+  });
+
+  it('renders the compaction notice on its own when steering is disabled', () => {
+    renderQueue([queued()], steeringWith({ enabled: false }), { compactionQueued: true });
+    expect(screen.getByTestId('queued-compaction-row')).toBeVisible();
+    expect(screen.getByText('Compaction queued', { selector: '[aria-live]' })).toBeInTheDocument();
+    expect(screen.queryByTestId('queued-message-row')).not.toBeInTheDocument();
+  });
+
+  it('keeps the status separate from actionable queued messages', () => {
+    renderQueue([queued()], steering, { compactionQueued: true });
+    const notice = screen.getByTestId('queued-compaction-row');
+    const messages = screen.getByRole('list', { name: 'Queued messages' });
+    expect(notice.parentElement).toBe(messages.parentElement);
+    expect(notice).not.toContainElement(screen.getByRole('button', { name: 'Send now' }));
+    expect(within(messages).getAllByRole('listitem')).toHaveLength(1);
   });
 
   it('renders a row per queued message with send now, remove and one options menu', () => {
