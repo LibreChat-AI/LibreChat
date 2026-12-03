@@ -162,6 +162,51 @@ describe.each(['standalone', 'replica set'])('playground publication on %s', (to
     }
   });
 
+  it.each([undefined, { enabled: true }])(
+    'finishes a published insertion at a leaf for a reader without ownership data (%j)',
+    async (options) => {
+      await Message.create({ ...scope, messageId: 'parent' });
+      const turn = {
+        action: 'insert',
+        target: 'parent',
+        requestId: 'request',
+        base: null,
+        messageId: 'manual',
+        rowId: new instance.Types.ObjectId(),
+        role: 'assistant',
+        text: 'manual reply',
+        endpoint: 'agents',
+        model: 'agent_trail',
+        sender: 'Trail Desk',
+        iconURL: '/images/trail.png',
+        tokenCount: 2,
+      } as const;
+      const operation = await staging.prepare(scope, turn);
+      const ticket = await writer.claim(scope, null, operation);
+      if (!ticket) throw new Error('Expected initial ownership');
+      expect(await staging.retain(scope, operation, ticket.owner)).toBe(true);
+      expect(
+        await rows.reserve(
+          scope,
+          operation,
+          turn,
+          ticket.sequence,
+          new Date(Date.now() + LEASE_TTL_MS),
+        ),
+      ).toBe(true);
+      expect(await rows.pin(operation, turn)).toBe(true);
+      expect(await rows.children(scope, operation)).toEqual([]);
+      expect(await writer.publish(scope, ticket, null)).toBe(true);
+      // The writer stopped here, before materialization.
+      const seen = await history.read(
+        scope,
+        async () => (await Message.find(scope).lean()).map((row) => row.messageId).sort(),
+        options,
+      );
+      expect(seen).toEqual(['manual', 'parent']);
+    },
+  );
+
   it('keeps the original edges until publication and never replays over a later edit', async () => {
     await Message.create({ ...scope, messageId: 'parent' });
     await Message.create({ ...scope, messageId: 'early', parentMessageId: 'parent' });
