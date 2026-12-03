@@ -926,15 +926,10 @@ const executeOpenAIChatCompletion = async (envelope, { req, res }) => {
 
       const summarizationConfig = appConfig?.summarization;
 
-      const openaiMessages = convertMessages(request.messages);
-      const identityRoots = [primaryConfig, ...handoffAgentConfigs.values()];
-      /** Stamp MCP identities onto request history before the allowlist runs so
-       * OpenAI-compatible turns match the chat path (no ambiguous names without
-       * identity). This path does not register on_run_step (accepted-tool
-       * projection owns client calls); history stamping covers persistence. */
-      stampMcpServerIdentitiesOnMessages({
-        messages: openaiMessages,
-        roots: identityRoots,
+      const openaiMessages = stampMcpServerIdentitiesOnMessages({
+        messages: convertMessages(request.messages),
+        roots: [primaryConfig, ...handoffAgentConfigs.values()],
+        trustExisting: false,
       });
 
       const toolSet = buildRunToolSet(

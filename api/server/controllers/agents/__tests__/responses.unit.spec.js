@@ -306,10 +306,12 @@ jest.mock('@librechat/api', () => ({
   buildInitialToolSessions: jest.fn().mockReturnValue(mockInitialSessions),
   applyContextToAgent: (...args) => mockApplyContextToAgent(...args),
   buildRunToolSet: jest.fn().mockReturnValue(new Set()),
-  stampMcpServerIdentities: jest.fn(),
-  stampMcpServerIdentitiesOnMessages: jest.fn(),
-  createMcpServerNameResolver: jest.fn(() => jest.fn()),
-  stampLiveMcpToolCallIdentities: jest.fn(),
+  stampMcpServerIdentitiesOnMessages: jest.fn((...args) =>
+    jest.requireActual('@librechat/api').stampMcpServerIdentitiesOnMessages(...args),
+  ),
+  createMcpRunStepRecorder: jest.fn((...args) =>
+    jest.requireActual('@librechat/api').createMcpRunStepRecorder(...args),
+  ),
   /** No fixture declares a caller-executed tool, so the handoff stays inert. */
   createClientToolHandoff: jest.fn(({ agentDefinitions }) => ({
     toolDefinitions: agentDefinitions,
@@ -450,8 +452,6 @@ jest.mock('@librechat/api', () => ({
   createResponseContext: jest.fn().mockReturnValue({ responseId: 'resp_123' }),
   createResponseTracker: jest.fn().mockReturnValue({
     usage: { inputTokens: 100, outputTokens: 50, reasoningTokens: 0, cachedTokens: 0 },
-    functionCalls: new Map(),
-    accumulatedText: '',
   }),
   setupStreamingResponse: jest.fn(),
   emitResponseInProgress: jest.fn(),
@@ -479,8 +479,6 @@ jest.mock('@librechat/api', () => ({
   createApplicationBillingQuote: jest.fn(),
   createResponseAggregator: jest.fn().mockReturnValue({
     usage: { inputTokens: 100, outputTokens: 50, reasoningTokens: 0, cachedTokens: 0 },
-    toolCalls: new Map(),
-    getText: jest.fn().mockReturnValue(''),
   }),
   sendResponsesErrorResponse: jest.fn(),
   createResponsesEventHandlers: jest.fn().mockReturnValue({
@@ -3970,6 +3968,105 @@ describe('createResponse controller', () => {
 
       await expect(passedResolver()()).resolves.toBe(false);
       expect(resolveToolRoleGrants).toHaveBeenCalledWith(expect.objectContaining({ req }));
+    });
+  });
+
+  describe('MCP server identity stamping', () => {
+    it('stamps history without the permissive flag and forwards live on_run_step MCP identities to persistence', async () => {
+      const {
+        initializeAgent,
+        buildRunToolSet,
+        createRun,
+        validateResponseRequest,
+        buildAggregatedResponse,
+      } = require('@librechat/api');
+      const { saveMessage } = require('~/models');
+      const toolName = 'gitlab-get_mcp_server_version_mcp_bar';
+      initializeAgent.mockResolvedValueOnce({
+        id: 'agent-123',
+        provider: 'openAI',
+        model: 'gpt-4',
+        accessibleMcpServerNames: ['bar', 'version_mcp_bar'],
+        toolRegistry: new Map([[toolName, { mcpRawServerName: 'bar' }]]),
+        toolDefinitions: [{ name: 'sys__mcp_all__mcp_bar' }],
+      });
+      validateResponseRequest.mockReturnValueOnce({
+        request: { model: 'agent-123', input: 'Hello', stream: false, store: true },
+      });
+      buildAggregatedResponse.mockReturnValueOnce({
+        id: 'resp_mcp',
+        object: 'response',
+        created_at: 1,
+        completed_at: 2,
+        status: 'completed',
+        model: 'agent-123',
+        previous_response_id: null,
+        output: [
+          {
+            type: 'function_call',
+            id: 'fc_1',
+            call_id: 'call_mcp_1',
+            name: toolName,
+            arguments: '{}',
+            status: 'completed',
+          },
+          {
+            type: 'function_call_output',
+            id: 'fco_1',
+            call_id: 'call_mcp_1',
+            output: '17.0',
+            status: 'completed',
+          },
+        ],
+        tools: [],
+        usage: {
+          input_tokens: 10,
+          output_tokens: 5,
+          total_tokens: 15,
+          input_tokens_details: { cached_tokens: 0 },
+          output_tokens_details: { reasoning_tokens: 0 },
+        },
+        store: true,
+        background: false,
+      });
+      createRun.mockImplementationOnce(async ({ customHandlers }) => ({
+        processStream: async () => {
+          customHandlers.on_run_step.handle(
+            'on_run_step',
+            {
+              stepDetails: {
+                type: 'tool_calls',
+                tool_calls: [{ id: 'call_mcp_1', name: toolName }],
+              },
+            },
+            { agent_id: 'agent-123' },
+          );
+        },
+      }));
+      saveMessage.mockImplementation(async (_ctx, msg) => ({
+        conversationId: msg.conversationId,
+        messageId: msg.messageId,
+        content: msg.content,
+      }));
+
+      await createResponse(req, res);
+
+      expect(buildRunToolSet).toHaveBeenCalledTimes(1);
+      expect(buildRunToolSet.mock.calls[0]).toHaveLength(4);
+      const savedAssistant = saveMessage.mock.calls.find(
+        ([, msg]) => msg.messageId === 'resp_mcp',
+      )?.[1];
+      expect(savedAssistant?.content).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            tool_call: expect.objectContaining({
+              id: 'call_mcp_1',
+              name: toolName,
+              mcpServerName: 'bar',
+            }),
+          }),
+        ]),
+      );
     });
   });
 });

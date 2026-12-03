@@ -244,10 +244,9 @@ jest.mock('@librechat/api', () => ({
   createChunk: jest.fn().mockReturnValue({}),
   completeOpenAIToolCalls: jest.requireActual('@librechat/api').completeOpenAIToolCalls,
   buildRunToolSet: jest.fn().mockReturnValue(new Set()),
-  stampMcpServerIdentities: jest.fn(),
-  stampMcpServerIdentitiesOnMessages: jest.fn(),
-  createMcpServerNameResolver: jest.fn(() => jest.fn()),
-  stampLiveMcpToolCallIdentities: jest.fn(),
+  stampMcpServerIdentitiesOnMessages: jest.fn((...args) =>
+    jest.requireActual('@librechat/api').stampMcpServerIdentitiesOnMessages(...args),
+  ),
   buildInitialToolSessions: jest.fn().mockReturnValue(mockInitialSessions),
   AgentRunEnvelopeError: MockAgentRunEnvelopeError,
   createAgentRunEnvelope: (...args) => mockCreateAgentRunEnvelope(...args),
@@ -2696,6 +2695,59 @@ describe('OpenAIChatCompletionController', () => {
 
       await expect(passedResolver()()).resolves.toBe(false);
       expect(resolveToolRoleGrants).toHaveBeenCalledWith(expect.objectContaining({ req }));
+    });
+  });
+
+  describe('MCP server identity stamping', () => {
+    it('stamps server-owned MCP identities without trusting caller stamps and drops the permissive buildRunToolSet flag', async () => {
+      const {
+        initializeAgent,
+        buildRunToolSet,
+        validateRequest,
+        stampMcpServerIdentitiesOnMessages,
+      } = require('@librechat/api');
+      initializeAgent.mockResolvedValueOnce({
+        id: 'agent-123',
+        provider: 'openAI',
+        model: 'gpt-4',
+        accessibleMcpServerNames: ['bar'],
+        toolDefinitions: [{ name: 'gitlab-get_mcp_server_version_mcp_bar', serverName: 'bar' }],
+        toolRegistry: new Map(),
+      });
+      req.body.messages = [
+        {
+          role: 'assistant',
+          content: '',
+          tool_calls: [
+            {
+              id: 'call_known',
+              type: 'function',
+              function: { name: 'gitlab-get_mcp_server_version_mcp_bar', arguments: '{}' },
+            },
+            {
+              id: 'call_spoof',
+              type: 'function',
+              function: { name: 'legacy_mcp_tool_mcp_bar', arguments: '{}' },
+              mcpServerName: 'bar',
+            },
+          ],
+        },
+      ];
+      validateRequest.mockReturnValueOnce({
+        request: { model: 'agent-123', messages: req.body.messages, stream: false },
+      });
+
+      await OpenAIChatCompletionController(req, res);
+
+      expect(stampMcpServerIdentitiesOnMessages).toHaveBeenCalledWith(
+        expect.objectContaining({ trustExisting: false }),
+      );
+      expect(buildRunToolSet).toHaveBeenCalledTimes(1);
+      expect(buildRunToolSet.mock.calls[0]).toHaveLength(4);
+      const passedMessages = buildRunToolSet.mock.calls[0][3];
+      expect(passedMessages[0].tool_calls[0]).toMatchObject({ mcpServerName: 'bar' });
+      expect(passedMessages[0].tool_calls[1]).not.toHaveProperty('mcpServerName');
+      expect(req.body.messages[0].tool_calls[0]).not.toHaveProperty('mcpServerName');
     });
   });
 });
