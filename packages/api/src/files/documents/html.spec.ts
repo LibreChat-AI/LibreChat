@@ -480,6 +480,7 @@ describe('Office HTML producers', () => {
           idPrefix: 'lc-mf0-',
           maxRecords: 250,
           maxCanvasDimension: 512,
+          timeoutMs: expect.any(Number),
         });
         expect(html).toContain('id="lc-metafiles"');
 

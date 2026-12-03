@@ -11,6 +11,7 @@ export interface MetafileConvertOptions {
   idPrefix: string;
   maxRecords: number;
   maxCanvasDimension: number;
+  timeoutMs: number;
 }
 
 /** Caller-supplied EMF/WMF-to-SVG converter interface. */
@@ -141,26 +142,56 @@ async function convertToDataUri(
   index: number,
   converter: MetafileConverter,
   limits: ResolvedPptxMetafileLimits,
-): Promise<string | null> {
+  remainingMs: number,
+): Promise<{ uri: string | null; timedOut: boolean }> {
+  if (remainingMs <= 0) {
+    return { uri: null, timedOut: true };
+  }
   if (!withinRecordBudget(bytes, limits.maxRecords)) {
     logger.debug('[pptx] skipping metafile over the record budget');
-    return null;
+    return { uri: null, timedOut: false };
   }
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let timedOut = false;
   try {
     const ab = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
-    const svg = await converter.toSvg(ab as ArrayBuffer, {
-      idPrefix: `lc-mf${index}-`,
-      maxRecords: limits.maxRecords,
-      maxCanvasDimension: limits.maxCanvasDimension,
+    const timeoutPromise = new Promise<null>((resolve) => {
+      timer = setTimeout(() => {
+        timedOut = true;
+        resolve(null);
+      }, remainingMs);
+      timer.unref?.();
     });
+    const conversionPromise = Promise.resolve()
+      .then(() =>
+        converter.toSvg(ab as ArrayBuffer, {
+          idPrefix: `lc-mf${index}-`,
+          maxRecords: limits.maxRecords,
+          maxCanvasDimension: limits.maxCanvasDimension,
+          timeoutMs: remainingMs,
+        }),
+      )
+      .catch((err) => {
+        logger.debug(`[pptx] skipping unconvertible metafile: ${(err as Error).message}`);
+        return null;
+      });
+    const svg = await Promise.race([conversionPromise, timeoutPromise]);
+    if (timedOut) {
+      logger.debug('[pptx] skipping metafile after exceeding conversion time budget');
+      return { uri: null, timedOut: true };
+    }
     const svgBytes = svg ? Buffer.from(svg, 'utf-8') : null;
     if (!svgBytes || svgBytes.length > limits.maxSvgBytes) {
-      return null;
+      return { uri: null, timedOut: false };
     }
-    return 'data:image/svg+xml;base64,' + svgBytes.toString('base64');
+    return { uri: 'data:image/svg+xml;base64,' + svgBytes.toString('base64'), timedOut: false };
   } catch (err) {
     logger.debug(`[pptx] skipping unconvertible metafile: ${(err as Error).message}`);
-    return null;
+    return { uri: null, timedOut: false };
+  } finally {
+    if (timer !== undefined) {
+      clearTimeout(timer);
+    }
   }
 }
 
@@ -211,7 +242,8 @@ export function extractPptxMetafileSvgs(
             entry.uncompressedSize <= limits.maxEntryBytes
           ) {
             const remainingBytes = limits.maxTotalBytes - totalMetafileBytes;
-            if (remainingBytes <= 0 || Date.now() - startedAt > limits.maxConvertMs) {
+            const remainingMs = limits.maxConvertMs - (Date.now() - startedAt);
+            if (remainingBytes <= 0 || remainingMs <= 0) {
               return finish();
             }
             const index = considered++;
@@ -221,10 +253,22 @@ export function extractPptxMetafileSvgs(
             if (totalMetafileBytes > limits.maxTotalBytes) {
               return finish();
             }
-            const uri = bytes && (await convertToDataUri(bytes, index, converter, limits));
-            if (bytes && uri && totalSvgBytes + uri.length <= limits.maxTotalSvgBytes) {
-              totalSvgBytes += uri.length;
-              result[metafileKey(bytes.toString('base64'))] = uri;
+            if (bytes) {
+              const convertRemainingMs = limits.maxConvertMs - (Date.now() - startedAt);
+              const { uri, timedOut } = await convertToDataUri(
+                bytes,
+                index,
+                converter,
+                limits,
+                convertRemainingMs,
+              );
+              if (timedOut) {
+                return finish();
+              }
+              if (uri && totalSvgBytes + uri.length <= limits.maxTotalSvgBytes) {
+                totalSvgBytes += uri.length;
+                result[metafileKey(bytes.toString('base64'))] = uri;
+              }
             }
           }
         } catch (e) {

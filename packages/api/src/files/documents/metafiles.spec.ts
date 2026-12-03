@@ -1,4 +1,7 @@
 import JSZip from 'jszip';
+import path from 'node:path';
+import { tmpdir } from 'node:os';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import type { MetafileConverter } from './metafiles';
 import {
   METAFILE_KEY_JS,
@@ -13,7 +16,7 @@ import {
   buildWmf,
   buildWmfWithRecords,
 } from './__tests__/emf.helper';
-import { emfMetafileConverter } from './emf';
+import { createWorkerMetafileConverter, emfMetafileConverter } from './emf';
 
 const buildZip = async (files: Record<string, Buffer | string>): Promise<Buffer> => {
   const zip = new JSZip();
@@ -32,6 +35,7 @@ describe('metafiles', () => {
       idPrefix: 'x-',
       maxRecords: 10_000,
       maxCanvasDimension: 2048,
+      timeoutMs: 5000,
     });
     expect(svg).toContain('<svg');
   });
@@ -113,6 +117,7 @@ describe('metafiles', () => {
       idPrefix: 'lc-mf0-',
       maxRecords: 500,
       maxCanvasDimension: 1024,
+      timeoutMs: expect.any(Number),
     });
     expect(Object.keys(map)).toEqual([metafileKey(emf.toString('base64'))]);
     expect(
@@ -135,12 +140,54 @@ describe('metafiles', () => {
     blue.writeInt32LE(0x000000ff, 108 + 16);
     const pptx = await buildZip({ 'ppt/media/image1.emf': emf, 'ppt/media/image2.emf': blue });
     const now = jest.spyOn(Date, 'now');
-    now.mockReturnValueOnce(0).mockReturnValueOnce(0).mockReturnValue(10_000);
+    now
+      .mockReturnValueOnce(0)
+      .mockReturnValueOnce(0)
+      .mockReturnValueOnce(0)
+      .mockReturnValue(10_000);
     try {
       const map = await extractPptxMetafileSvgs(pptx, { converter: emfMetafileConverter });
       expect(Object.keys(map)).toEqual([metafileKey(emf.toString('base64'))]);
     } finally {
       now.mockRestore();
+    }
+  });
+
+  test('aborts a stalled async converter when maxConvertMs expires', async () => {
+    const pptx = await buildZip({ 'ppt/media/image1.emf': emf });
+    const stalled: MetafileConverter = {
+      toSvg: () => new Promise<string | null>(() => undefined),
+    };
+    const started = Date.now();
+    const map = await extractPptxMetafileSvgs(pptx, {
+      converter: stalled,
+      limits: { maxConvertMs: 40 },
+    });
+    expect(map).toEqual({});
+    expect(Date.now() - started).toBeLessThan(1000);
+  });
+
+  test('terminates a worker blocked in synchronous CPU work when timeoutMs expires', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'emf-worker-timeout-'));
+    const workerPath = path.join(dir, 'spin.cjs');
+    await writeFile(
+      workerPath,
+      "const { parentPort } = require('node:worker_threads'); parentPort.on('message', () => { while (true) {} });",
+    );
+    try {
+      const converter = createWorkerMetafileConverter(workerPath);
+      const ab = emf.buffer.slice(emf.byteOffset, emf.byteOffset + emf.byteLength);
+      const started = Date.now();
+      const svg = await converter.toSvg(ab as ArrayBuffer, {
+        idPrefix: 'spin-',
+        maxRecords: 100,
+        maxCanvasDimension: 2048,
+        timeoutMs: 60,
+      });
+      expect(svg).toBeNull();
+      expect(Date.now() - started).toBeLessThan(2000);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
     }
   });
 
