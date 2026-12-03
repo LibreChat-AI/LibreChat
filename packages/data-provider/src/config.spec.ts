@@ -4263,7 +4263,7 @@ describe('speech.stt.openai language and extraParams schema', () => {
       beam_size: 5,
       temperature: 0,
       prompt: '',
-      response_format: 'verbose_json',
+      hotwords: 'LibreChat',
     };
     const result = parseOpenAI({ extraParams });
     expect(result.success).toBe(true);
@@ -4283,7 +4283,7 @@ describe('speech.stt.openai language and extraParams schema', () => {
     expect(parseOpenAI({ extraParams }).success).toBe(false);
   });
 
-  it.each(['file', 'model', 'language', 'constructor', 'prototype'])(
+  it.each(['file', 'model', 'language', 'stream', 'response_format', 'constructor', 'prototype'])(
     'rejects reserved extraParams key %p',
     (key) => {
       expect(parseOpenAI({ extraParams: { [key]: 'bad', vad_filter: true } }).success).toBe(false);

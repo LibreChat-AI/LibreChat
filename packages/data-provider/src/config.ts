@@ -3409,6 +3409,8 @@ export const STT_OPENAI_RESERVED_EXTRA_PARAMS: ReadonlySet<string> = new Set([
   'file',
   'model',
   'language',
+  'stream',
+  'response_format',
   '__proto__',
   'constructor',
   'prototype',

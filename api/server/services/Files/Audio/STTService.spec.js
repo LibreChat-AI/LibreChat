@@ -603,6 +603,8 @@ describe('STT OpenAI language fallback and extraParams integration', () => {
         file: 'blocked',
         model: 'blocked',
         language: 'de',
+        stream: true,
+        response_format: 'text',
       },
     };
     const service = new STTService();
@@ -616,6 +618,8 @@ describe('STT OpenAI language fallback and extraParams integration', () => {
     expect(payload.vad_filter).toBe(true);
     expect(payload.temperature).toBe(0);
     expect(payload.file).not.toBe('blocked');
+    expect(payload.stream).toBeUndefined();
+    expect(payload.response_format).toBeUndefined();
   });
 
   it('applies schema language fallback and extraParams when sttRequest omits language (audio upload path)', async () => {

@@ -80,7 +80,7 @@ describe('STT OpenAI request preparation', () => {
           temperature: 0,
           beam_size: 5,
           prompt: '',
-          response_format: 'verbose_json',
+          hotwords: 'LibreChat',
         }),
       ).toEqual({
         vad_filter: true,
@@ -88,13 +88,13 @@ describe('STT OpenAI request preparation', () => {
         temperature: 0,
         beam_size: 5,
         prompt: '',
-        response_format: 'verbose_json',
+        hotwords: 'LibreChat',
       });
     });
 
-    it('filters reserved keys, prototype keys, empty keys, and non-primitive values', () => {
+    it('filters reserved keys, response-contract keys, prototype keys, empty keys, and non-primitive values', () => {
       const input = JSON.parse(
-        '{"file":"bad","model":"other","language":"fr","__proto__":"pollute","constructor":"bad","prototype":"bad","":"empty","nil":null,"nested":{"a":1},"arr":[1],"ok":true}',
+        '{"file":"bad","model":"other","language":"fr","stream":true,"response_format":"text","__proto__":"pollute","constructor":"bad","prototype":"bad","":"empty","nil":null,"nested":{"a":1},"arr":[1],"ok":true}',
       ) as Record<string, unknown>;
       input.inf = Number.POSITIVE_INFINITY;
       input.nan = Number.NaN;
