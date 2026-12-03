@@ -10,6 +10,10 @@ export type PlaygroundSession = {
     draft: Draft;
     requestId: string;
     revision: string | null;
+    /** Parent of the message the draft is attached to, kept for when that message is removed. */
+    parent?: string | null;
+    /** The draft was moved because the message it was attached to no longer exists. */
+    detached?: boolean;
   };
   messageEdit?: { dirty: boolean };
   focusId?: string;
@@ -70,6 +74,8 @@ export const runPlaygroundAction = atom(
   },
 );
 
+export const playgroundSaving = atom((get) => !!get(playgroundSession)?.saving);
+
 export const playgroundEditing = atom((get) => {
   const session = get(playgroundSession);
   return !!(session?.editor || session?.messageEdit);
@@ -94,4 +100,33 @@ export function usePlaygroundMessageEdit(
       set((s) => (s?.conversationId === id ? { ...s, saving: false, messageEdit: undefined } : s));
   }, [editing, id, dirty, saving, set, close]);
   return editing;
+}
+
+type Anchor = { messageId: string; parentMessageId?: string | null };
+
+/** Where a draft belongs once its anchor is gone: the removed message's surviving parent; else the
+ *  child of the removed message on the branch the reader had selected; else the message next to
+ *  it. `null` while the anchor still exists or nothing is left to attach to. */
+export function reanchor(
+  editor: NonNullable<PlaygroundSession['editor']>,
+  previous: readonly Anchor[],
+  messages: readonly Anchor[],
+  selected = 0,
+): Anchor | null {
+  if (messages.some((message) => message.messageId === editor.id)) return null;
+  const alive = new Map(messages.map((message) => [message.messageId, message]));
+  const parent = editor.parent ? alive.get(editor.parent) : undefined;
+  if (parent) return parent;
+  const children = previous
+    .filter((message) => message.parentMessageId === editor.id)
+    .flatMap((message) => alive.get(message.messageId) ?? []);
+  if (children.length) return children[Math.min(Math.max(selected, 0), children.length - 1)];
+  const index = previous.findIndex((message) => message.messageId === editor.id);
+  const before = previous.slice(0, Math.max(index, 0)).reverse();
+  const after = previous.slice(index + 1);
+  for (const message of [...before, ...after]) {
+    const survivor = alive.get(message.messageId);
+    if (survivor) return survivor;
+  }
+  return null;
 }

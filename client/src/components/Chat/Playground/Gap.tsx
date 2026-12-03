@@ -134,6 +134,7 @@ export default function Gap({
         draft,
         revision: state.revision,
         requestId: uuid(),
+        parent: message.parentMessageId,
       },
     });
   };
@@ -158,6 +159,7 @@ export default function Gap({
             draft={editor.draft}
             saving={!!session.saving}
             reason={refusal}
+            notice={editor.detached ? localize('com_ui_playground_anchor_removed') : undefined}
             onCancel={() => {
               setSession({ conversationId });
               requestAnimationFrame(() => trigger.current?.focus({ preventScroll: true }));

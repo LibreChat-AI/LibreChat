@@ -8,12 +8,21 @@ type Props = {
   draft: Draft;
   saving: boolean;
   reason?: string;
+  notice?: string;
   onChange: (draft: Draft) => void;
   onSave: () => void;
   onCancel: () => void;
 };
 
-export default function Editor({ draft, saving, reason, onChange, onSave, onCancel }: Props) {
+export default function Editor({
+  draft,
+  saving,
+  reason,
+  notice,
+  onChange,
+  onSave,
+  onCancel,
+}: Props) {
   const localize = useLocalize();
   const roleId = useId();
   const reasonId = useId();
@@ -45,6 +54,11 @@ export default function Editor({ draft, saving, reason, onChange, onSave, onCanc
               if (role === 'user' || role === 'assistant') onChange({ ...draft, role });
             }}
           />
+          {notice && (
+            <Alert role="status" variant="neutral">
+              {notice}
+            </Alert>
+          )}
           {reason && (
             <Alert id={reasonId} variant="neutral">
               {reason}

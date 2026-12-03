@@ -4,6 +4,7 @@ import {
   exitPlayground,
   guardPlaygroundNavigation,
   runPlaygroundAction,
+  reanchor,
 } from './state';
 
 describe('leaving a conversation playground', () => {
@@ -45,5 +46,51 @@ describe('leaving a conversation playground', () => {
     expect(action).not.toHaveBeenCalled();
     store.set(exitPlayground);
     expect(store.get(playgroundSession)).toEqual({ conversationId: 'first', saving: true });
+  });
+});
+
+describe('a draft whose anchor was removed', () => {
+  const draft = { role: 'user' as const, text: 'Keep me' };
+  const editor = {
+    id: 'removed',
+    action: 'insert' as const,
+    original: draft,
+    draft,
+    requestId: 'request',
+    revision: null,
+    parent: 'parent',
+  };
+  const before = [
+    { messageId: 'parent' },
+    { messageId: 'removed', parentMessageId: 'parent' },
+    { messageId: 'first', parentMessageId: 'removed' },
+    { messageId: 'second', parentMessageId: 'removed' },
+  ];
+
+  it('stays where it is while the anchor exists', () => {
+    expect(reanchor(editor, before, before)).toBeNull();
+  });
+
+  it("moves to the removed message's surviving parent", () => {
+    const after = before.filter((message) => message.messageId !== 'removed');
+    expect(reanchor(editor, before, after)).toEqual({ messageId: 'parent' });
+  });
+
+  it('follows the branch the reader selected when the parent is gone too', () => {
+    const after = before.filter((message) => !['removed', 'parent'].includes(message.messageId));
+    expect(reanchor(editor, before, after, 1)).toEqual(after[1]);
+    expect(reanchor(editor, before, after, 0)).toEqual(after[0]);
+    expect(reanchor(editor, before, after, 9)).toEqual(after[1]);
+  });
+
+  it('falls back to the message next to the removed one', () => {
+    const lone = [{ messageId: 'older' }, { messageId: 'removed' }, { messageId: 'newer' }];
+    const after = [{ messageId: 'older' }, { messageId: 'newer' }];
+    expect(reanchor(editor, lone, after)).toEqual({ messageId: 'older' });
+    expect(reanchor(editor, lone.slice(1), after.slice(1))).toEqual({ messageId: 'newer' });
+  });
+
+  it('has nowhere to go in an empty thread', () => {
+    expect(reanchor(editor, before, [])).toBeNull();
   });
 });
