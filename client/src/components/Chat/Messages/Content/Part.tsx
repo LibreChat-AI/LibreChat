@@ -1,5 +1,6 @@
 import { memo } from 'react';
-import { Part as ChatPart, partRenderers } from '@librechat/chat/components';
+import { Part as ChatPart, extendPartRenderers } from '@librechat/chat/components';
+import { ContentTypes } from 'librechat-data-provider';
 import type { StoredContentPart, TAttachment } from 'librechat-data-provider';
 import type { PartRenderers } from '@librechat/chat/components';
 /** Registers the key dialog and recovery actions an error part draws through the host. */
@@ -7,6 +8,7 @@ import '~/components/Messages/Content/Error/register';
 import useAskAnswerMode from '~/hooks/Input/useAskAnswerMode';
 import { useChatApprovalHost } from './ApprovalContext';
 import { setAppApprovalHooks } from './Parts/slots';
+import ElicitationForm from './ElicitationForm';
 import './toolCallSlots';
 
 /** A paused question or tool call resumes through the chat's approval host, and a question can
@@ -16,8 +18,13 @@ setAppApprovalHooks({
   useAskAnswerMode,
 });
 
-/** The chat package's renderers: this app draws every part with them. */
-export const renderers: PartRenderers = partRenderers();
+/** The chat package's renderers, plus the MCP URL-authorization card only this app draws. */
+export const renderers: PartRenderers = extendPartRenderers({
+  parts: {
+    [ContentTypes.ELICITATION]: ({ part }) =>
+      part.elicitation ? <ElicitationForm {...part.elicitation} /> : null,
+  },
+});
 
 type PartProps = {
   part?: StoredContentPart;

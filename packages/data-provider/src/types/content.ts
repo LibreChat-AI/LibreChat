@@ -333,7 +333,8 @@ export type TMessageContentParts =
   | (Agents.AgentUpdate & ContentMetadata)
   | (Agents.MessageContentImageUrl & ContentMetadata)
   | (Agents.MessageContentVideoUrl & ContentMetadata)
-  | (Agents.MessageContentInputAudio & ContentMetadata);
+  | (Agents.MessageContentInputAudio & ContentMetadata)
+  | (Agents.ElicitationContent & ContentMetadata);
 
 /** The content part type of an `ask_user_question` pause, which `ContentTypes` does not list. */
 export const ASK_USER_QUESTION = 'ask_user_question' as const;
