@@ -310,6 +310,7 @@ jest.mock('librechat-data-provider', () => {
       dispatchTokenUpdatedEvent: jest.fn(),
       redirectIfTwoFactorSetupPayload: (payload: unknown) =>
         mockRedirectIfTwoFactorSetupPayload(payload),
+      setLogoutPendingCheck: jest.fn(),
     },
   };
 });
