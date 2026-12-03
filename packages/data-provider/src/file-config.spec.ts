@@ -20,7 +20,6 @@ import {
   getEndpointFileConfig,
   applicationMimeTypes,
   defaultOCRMimeTypes,
-  retrievalMimeTypes,
   supportedMimeTypes,
   retrievalMimeTypes,
   mergeFileConfig,
