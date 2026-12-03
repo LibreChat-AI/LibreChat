@@ -22,7 +22,10 @@ export async function settleStart(
   let persistedConversation: TConversation | undefined;
   let conversationLookup: 'found' | 'not_found' | 'inconclusive' = 'inconclusive';
   try {
-    persistedConversation = await host.cache.fetchConversation(settledConversationId);
+    persistedConversation = await host.cache.fetchConversation(
+      settledConversationId,
+      startedAsNewConvo ? submission : undefined,
+    );
     if (!isCurrent()) {
       return;
     }
@@ -41,36 +44,24 @@ export async function settleStart(
   }
 
   const ownsPane = () => host.pane.ownsSubmission?.(submission) !== false;
-  const draftMode =
-    persistedConversation != null && startedAsNewConvo
-      ? host.cache.adoptDraftApproval?.(submission, settledConversationId)
-      : undefined;
   if (persistedConversation != null) {
-    /** The persisted copy carries the mode the settled turn started
-     *  with; a pick made while the start was pending is newer. The
-     *  live conversation still holds the new-chat id here because no
-     *  stream event ran for this turn. */
-    const settledCopy =
-      draftMode == null
-        ? persistedConversation
-        : { ...persistedConversation, codeApprovalMode: draftMode };
-    const conversationRecord = keepLocalCodeApprovalMode(
-      settledCopy,
-      draftMode == null ? host.cache.getConversation(settledConversationId) : undefined,
-      settledConversationId,
-    );
+    const conversationRecord = startedAsNewConvo
+      ? persistedConversation
+      : keepLocalCodeApprovalMode(
+          persistedConversation,
+          host.cache.getConversation(settledConversationId),
+          settledConversationId,
+        );
     host.cache.setConversation(settledConversationId, conversationRecord);
     host.cache.upsertConversation(conversationRecord);
     if (!startedAsNewConvo || ownsPane()) {
       host.pane.setConversation?.((current) => {
         if (!startedAsNewConvo) {
-          return keepLocalCodeApprovalMode(settledCopy, current, settledConversationId);
+          return keepLocalCodeApprovalMode(persistedConversation, current, settledConversationId);
         }
         const id = current?.conversationId;
         if (hasConcreteConversationId(id) && id !== settledConversationId) return current;
-        return draftMode == null
-          ? keepLocalCodeApprovalMode(settledCopy, current, id)
-          : conversationRecord;
+        return conversationRecord;
       });
     }
     if (startedAsNewConvo && ownsPane()) {
@@ -95,7 +86,7 @@ export async function settleStart(
     if (!isCurrent()) {
       return;
     }
-    if (draftMode != null) host.cache.refreshDraftApproval?.(settledConversationId);
+    if (startedAsNewConvo) host.cache.refreshDraftApproval?.(settledConversationId);
   } catch (error) {
     if (!isCurrent()) {
       return;

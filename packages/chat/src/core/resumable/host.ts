@@ -3,7 +3,6 @@ import type {
   TMessage,
   TSubmission,
   TConversation,
-  CodeApprovalMode,
   TPendingSteer,
   TPromotedSteer,
   TAttachment,
@@ -184,13 +183,12 @@ export interface ResumableCache {
   invalidateStreamStatus: (conversationId: string) => void;
   addActiveJob: (streamId: string) => void;
   removeActiveJob: (streamId: string) => void;
-  /** Reads the conversation's saved record; rejects with the HTTP failure, a 404 included. */
-  fetchConversation: (conversationId: string) => Promise<TConversation | undefined>;
-  /** Promotes a local approval pick from this launch to its saved conversation. */
-  adoptDraftApproval?: (
-    submission: TSubmission,
+  /** Reads the saved record or rejects with the HTTP failure. A settled draft's pick binds
+   * before the read and is discarded only on a confirmed 404. */
+  fetchConversation: (
     conversationId: string,
-  ) => CodeApprovalMode | undefined;
+    settledDraft?: TSubmission,
+  ) => Promise<TConversation | undefined>;
   /** Reapplies the local field after the saved conversations are refreshed. */
   refreshDraftApproval?: (conversationId: string) => void;
   setConversation: (conversationId: string, conversation: TConversation) => void;

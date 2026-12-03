@@ -6,7 +6,7 @@ import { updateConvoInAllQueries } from './convos';
 type Approval = {
   mode?: CodeApprovalMode;
   id?: string;
-  baseline?: Pick<TConversation, 'codeApprovalMode' | 'lastResponseMessageId'>;
+  baseline?: { mode?: CodeApprovalMode; response?: string | null };
 };
 
 /** A hydrated submission has a new conversation object but shares its launch's pick. */
@@ -43,11 +43,11 @@ export function adoptDraftApproval(
   hydrated?: TSubmission,
 ): CodeApprovalMode | undefined {
   let pick = launches.get(submission.conversation);
-  if (pick == null && hydrated != null) {
+  if (pick == null) {
     pick = {};
     launches.set(submission.conversation, pick);
   }
-  if (pick == null || (pick.id != null && pick.id !== id)) return;
+  if (pick.id != null && pick.id !== id) return;
   if (hasConcreteConversationId(id) && !id.startsWith('_')) {
     const assignedPick = assigned.get(client)?.get(id);
     if (assignedPick != null && assignedPick !== pick) return;
@@ -96,39 +96,50 @@ export function applyDraftApproval(client: QueryClient, record: TConversation): 
     : { ...record, codeApprovalMode: mode };
 }
 
-/** Apply only the local field, and yield when the server persists a different decision. */
-export function mergeDraftApproval(client: QueryClient, record: TConversation): TConversation {
+/** Reconcile against the raw server decision before overlaying the local field. */
+export function mergeDraftApproval(
+  client: QueryClient,
+  record: TConversation,
+  settled = false,
+): TConversation {
   const id = record.conversationId;
   if (id == null) return record;
   const picks = assigned.get(client);
   const pick = picks?.get(id);
   if (pick == null) return record;
   const baseline = pick.baseline;
+  const response = record.lastResponseMessageId;
   if (
     record.codeApprovalMode === pick.mode ||
     (baseline != null &&
-      (record.codeApprovalMode !== baseline.codeApprovalMode ||
-        (baseline.lastResponseMessageId != null &&
-          record.lastResponseMessageId != null &&
-          record.lastResponseMessageId !== baseline.lastResponseMessageId)))
+      (record.codeApprovalMode !== baseline.mode ||
+        (baseline.response !== undefined && response != null && response !== baseline.response)))
   ) {
     picks?.delete(id);
     // A later callback for this same launch must not re-publish a superseded choice.
     pick.mode = undefined;
     return record;
   }
-  if (baseline == null || baseline.lastResponseMessageId == null) {
+  if (baseline?.response === undefined) {
+    // A settled snapshot with no reply is a known baseline, not a pending first reply.
     pick.baseline = {
-      codeApprovalMode: record.codeApprovalMode,
-      lastResponseMessageId: record.lastResponseMessageId,
+      mode: record.codeApprovalMode,
+      response: response ?? (settled ? null : undefined),
     };
   }
   return applyDraftApproval(client, record);
 }
 
-export function forgetDraftApproval(client: QueryClient, id: string): void {
+export function forgetDraftApproval(
+  client: QueryClient,
+  submission: TSubmission,
+  id: string,
+): void {
+  const pick = launches.get(submission.conversation);
+  if (pick?.id !== id) return;
   const picks = assigned.get(client);
-  const pick = picks?.get(id);
-  if (pick != null) pick.mode = undefined;
-  picks?.delete(id);
+  if (picks?.get(id) === pick) picks.delete(id);
+  pick.id = undefined;
+  pick.mode = undefined;
+  pick.baseline = undefined;
 }

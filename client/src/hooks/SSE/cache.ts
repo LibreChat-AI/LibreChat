@@ -15,6 +15,7 @@ import type { ActiveJobsResponse } from '~/data-provider';
 import {
   adoptComposerConversation,
   bindComposerLaunch,
+  isNotFoundError,
   upsertConvoInAllQueries,
   removeConvoFromAllQueries,
   clearNewConversationAlias,
@@ -167,13 +168,18 @@ export default function useResumableCache(
         queryClient.invalidateQueries({ queryKey: streamStatusQueryKey(conversationId) }),
       addActiveJob: addJob,
       removeActiveJob: removeJob,
-      fetchConversation: async (conversationId) => {
-        const record = await fetchConvoSnapshot(queryClient, conversationId, () =>
-          dataService.getConversationById(conversationId),
-        );
-        return record && mergeDraftApproval(queryClient, record);
+      fetchConversation: async (id, draft) => {
+        if (draft != null) adoptDraftApproval(queryClient, draft, id);
+        try {
+          return await fetchConvoSnapshot(queryClient, id, async () => {
+            const record = await dataService.getConversationById(id);
+            return record && mergeDraftApproval(queryClient, record, draft != null);
+          });
+        } catch (error) {
+          if (draft != null && isNotFoundError(error)) forgetDraftApproval(queryClient, draft, id);
+          throw error;
+        }
       },
-      adoptDraftApproval: (submission, id) => adoptDraftApproval(queryClient, submission, id),
       refreshDraftApproval: (id) => refreshDraftApproval(queryClient, id),
       setConversation: (conversationId, conversation) =>
         queryClient.setQueryData([QueryKeys.conversation, conversationId], conversation),
@@ -184,7 +190,6 @@ export default function useResumableCache(
       getConversation: (conversationId) =>
         queryClient.getQueryData<TConversation>([QueryKeys.conversation, conversationId]),
       removeConversationQueries: (conversationId) => {
-        forgetDraftApproval(queryClient, conversationId);
         queryClient.removeQueries({ queryKey: [QueryKeys.conversation, conversationId] });
         queryClient.removeQueries({ queryKey: [QueryKeys.messages, conversationId] });
       },
