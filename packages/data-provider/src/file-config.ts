@@ -544,24 +544,48 @@ export const mimeTypeAliases: Readonly<Record<string, string>> = {
   /** freedesktop shared-mime-info and IANA MIME types for .rst */
   'text/x-rst': 'text/plain',
   'text/prs.fallenstein.rst': 'text/plain',
+  /** freedesktop shared-mime-info MIME type for .reg */
+  'text/x-ms-regedit': 'text/plain',
 };
 
+const extensionlessCodeNames = new Set(['dockerfile', 'makefile']);
+
+function lookupOwn(map: Readonly<Record<string, string>>, key: string): string | undefined {
+  return Object.prototype.hasOwnProperty.call(map, key) ? map[key] : undefined;
+}
+
 /**
- * Infers the MIME type from a file's extension when the browser doesn't recognize it,
- * and normalizes known non-standard MIME type aliases to their canonical forms.
+ * Infers the MIME type from a file's extension when the browser reports no type or only the
+ * generic `application/octet-stream`, and normalizes known non-standard MIME type aliases to
+ * their canonical forms.
  * @param fileName - The file name including its extension
  * @param currentType - The MIME type reported by the browser (may be empty string)
  * @returns The normalized or inferred MIME type; empty string if unresolvable
  */
 export function inferMimeType(fileName: string, currentType: string): string {
-  const normalizedType = currentType ? (mimeTypeAliases[currentType] ?? currentType) : '';
+  const raw = currentType ?? '';
+  const base = raw.split(';')[0].trim().toLowerCase();
+  const normalized = base ? (lookupOwn(mimeTypeAliases, base) ?? raw) : raw;
 
-  if (normalizedType && normalizedType !== 'application/octet-stream') {
-    return normalizedType;
+  if (base && base !== 'application/octet-stream') {
+    return normalized;
   }
 
-  const extension = fileName.split('.').pop()?.toLowerCase() ?? '';
-  return codeTypeMapping[extension] || imageTypeMapping[extension] || normalizedType;
+  const name = (fileName ?? '').split(/[\\/]/).pop() ?? '';
+  const dot = name.lastIndexOf('.');
+  let key = '';
+  if (dot >= 0) {
+    key = name.slice(dot + 1).toLowerCase();
+  } else {
+    const lower = name.toLowerCase();
+    if (extensionlessCodeNames.has(lower)) {
+      key = lower;
+    }
+  }
+
+  return (
+    (key && (lookupOwn(codeTypeMapping, key) || lookupOwn(imageTypeMapping, key))) || normalized
+  );
 }
 
 export const retrievalMimeTypes = [

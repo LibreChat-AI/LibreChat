@@ -136,31 +136,59 @@ describe('inferMimeType', () => {
     expect(inferMimeType('file.xyz', '')).toBe('');
   });
 
-  it('should infer text/plain for .reg files when browser reports application/octet-stream', () => {
-    expect(inferMimeType('settings.reg', 'application/octet-stream')).toBe('text/plain');
-    expect(
-      baseFileConfig.checkType(inferMimeType('settings.reg', 'application/octet-stream')),
-    ).toBe(true);
+  it.each([
+    ['settings.reg', 'application/octet-stream'],
+    ['SETTINGS.REG', 'APPLICATION/OCTET-STREAM'],
+    ['settings.reg', 'application/octet-stream; charset=binary'],
+  ])('should infer text/plain for %s when browser reports %s', (fileName, browserType) => {
+    const inferred = inferMimeType(fileName, browserType);
+    expect(inferred).toBe('text/plain');
+    expect(baseFileConfig.checkType(inferred)).toBe(true);
+    expect(retrievalMimeTypes.some((regex) => regex.test(inferred))).toBe(true);
+    expect(defaultTextMimeTypes.some((regex) => regex.test(inferred))).toBe(true);
   });
 
   it('should infer text/plain for .reg files when browser type is empty', () => {
     expect(inferMimeType('settings.reg', '')).toBe('text/plain');
+    expect(inferMimeType('EXPORT.REG', '')).toBe('text/plain');
     expect(baseFileConfig.checkType(inferMimeType('settings.reg', ''))).toBe(true);
   });
+
+  it.each(['text/x-ms-regedit', 'TEXT/X-MS-REGEDIT; charset=utf-8'])(
+    'should normalize .reg browser MIME type %s to text/plain',
+    (browserType) => {
+      const normalized = inferMimeType('settings.reg', browserType);
+      expect(normalized).toBe('text/plain');
+      expect(baseFileConfig.checkType(normalized)).toBe(true);
+      expect(retrievalMimeTypes.some((regex) => regex.test(normalized))).toBe(true);
+      expect(baseFileConfig.checkType(browserType)).toBe(false);
+    },
+  );
 
   it('should fall back to extension mapping when browser reports application/octet-stream', () => {
     expect(inferMimeType('script.ps1', 'application/octet-stream')).toBe('text/plain');
     expect(inferMimeType('photo.heic', 'application/octet-stream')).toBe('image/heic');
     expect(inferMimeType('query.sql', 'application/octet-stream')).toBe('application/sql');
+    expect(inferMimeType('Dockerfile', 'application/octet-stream')).toBe('text/plain');
+    expect(inferMimeType('pkg.v1/Dockerfile', 'application/octet-stream')).toBe('text/plain');
+    expect(inferMimeType('.env', 'application/octet-stream')).toBe('text/plain');
   });
 
-  it('should retain application/octet-stream for unknown extensions', () => {
+  it('should retain application/octet-stream for unknown, extensionless, or prototype-named files', () => {
     expect(inferMimeType('unknown.xyz', 'application/octet-stream')).toBe(
       'application/octet-stream',
     );
     expect(inferMimeType('noextension', 'application/octet-stream')).toBe(
       'application/octet-stream',
     );
+    expect(inferMimeType('reg', 'application/octet-stream')).toBe('application/octet-stream');
+    expect(inferMimeType('dir.py/noext', 'application/octet-stream')).toBe(
+      'application/octet-stream',
+    );
+    expect(inferMimeType('file.constructor', 'application/octet-stream')).toBe(
+      'application/octet-stream',
+    );
+    expect(inferMimeType('file.__proto__', '')).toBe('');
   });
 
   it('should produce a type accepted by checkType after normalizing text/x-python-script', () => {
