@@ -139,6 +139,64 @@ function isImageContent(item: t.ToolContentPart): item is t.ImageContent {
   return item.type === 'image';
 }
 
+/** Lowercased MIME type without parameters (`image/PNG; q=1` -> `image/png`). */
+function normalizeMimeType(mimeType: unknown): string {
+  return typeof mimeType === 'string' ? (mimeType.split(';')[0] ?? '').trim().toLowerCase() : '';
+}
+
+function readResourceImage(resource: t.ResourceContents): t.ImageContent | undefined {
+  if ('text' in resource && typeof resource.text === 'string' && resource.text) {
+    return undefined;
+  }
+  if (!('blob' in resource) || typeof resource.blob !== 'string' || !resource.blob) {
+    return undefined;
+  }
+  const mimeType = resource.mimeType;
+  if (mimeType != null && mimeType.toLowerCase().startsWith('image/')) {
+    return { type: 'image', data: resource.blob, mimeType };
+  }
+  return undefined;
+}
+
+/**
+ * Whether every image in a tool result, standalone or as an image resource, has a MIME type the
+ * request's endpoint accepts as image input, and the result has at least one. An endpoint the
+ * provider list doesn't recognize (e.g. an OpenAI-compatible custom endpoint) then gets the
+ * result as a recognized provider would: images as model input instead of serialized text.
+ */
+function hasOnlyAcceptedImages(
+  content: t.ToolContentPart[],
+  imageInputMimeTypes: readonly string[] | undefined,
+): boolean {
+  if (!imageInputMimeTypes?.length) {
+    return false;
+  }
+  const accepted = new Set(imageInputMimeTypes.map(normalizeMimeType).filter(Boolean));
+  if (accepted.size === 0) {
+    return false;
+  }
+  let imageCount = 0;
+  for (const item of content) {
+    let mimeType: string | undefined;
+    if (isImageContent(item)) {
+      mimeType = normalizeMimeType(item.mimeType);
+    } else if (item.type === 'resource' && !isRenderableUiResource(item)) {
+      const resourceImage = readResourceImage(item.resource);
+      if (resourceImage) {
+        mimeType = normalizeMimeType(resourceImage.mimeType);
+      }
+    }
+    if (mimeType === undefined) {
+      continue;
+    }
+    if (!accepted.has(mimeType)) {
+      return false;
+    }
+    imageCount += 1;
+  }
+  return imageCount > 0;
+}
+
 const utf8Decoder = new TextDecoder('utf-8', { fatal: true });
 
 /**
@@ -159,9 +217,9 @@ function readResourceBody(resource: t.ResourceContents): t.ResourceBody {
     return {};
   }
 
-  const mimeType = resource.mimeType;
-  if (mimeType != null && mimeType.toLowerCase().startsWith('image/')) {
-    return { image: { type: 'image', data: resource.blob, mimeType } };
+  const image = readResourceImage(resource);
+  if (image) {
+    return { image };
   }
 
   const bytes = Buffer.from(resource.blob, 'base64');
@@ -365,10 +423,16 @@ export function formatToolContent(
     serverBinding?: string;
     toolArgs?: Record<string, unknown>;
     mcpApps?: TMCPAppsPolicy;
+    /** Image MIME types the request's endpoint explicitly accepts
+     *  (`fileConfig.endpoints.<name>.supportedMimeTypes`); see `resolveMCPImageInputMimeTypes`. */
+    imageInputMimeTypes?: readonly string[];
   },
 ): t.FormattedContentResult {
   const mcpApps = metadata?.mcpApps ?? resolveMCPAppsPolicy();
-  const isRecognizedProvider = RECOGNIZED_PROVIDERS.has(provider);
+  const isOptedInEndpoint =
+    !RECOGNIZED_PROVIDERS.has(provider) &&
+    hasOnlyAcceptedImages(result?.content ?? [], metadata?.imageInputMimeTypes);
+  const isRecognizedProvider = RECOGNIZED_PROVIDERS.has(provider) || isOptedInEndpoint;
   // Truthiness, not != null: an empty resourceUri/serverName/toolName cannot address an app, and a
   // single predicate keeps this gate and the synthesis below from drifting apart.
   const hasSyntheticApp = !!(
@@ -397,8 +461,13 @@ export function formatToolContent(
 
   const collectImage = (item: t.ImageContent): void => {
     assertImageDataWithinLimit(item);
+    const normalizedMime = isOptedInEndpoint ? normalizeMimeType(item.mimeType) : '';
+    const formattedInput =
+      normalizedMime && normalizedMime !== item.mimeType
+        ? { ...item, mimeType: normalizedMime }
+        : item;
     const formatter = imageFormatters.default as t.ImageFormatter;
-    const formattedImage = formatter(item);
+    const formattedImage = formatter(formattedInput);
     if (formattedImage.type === 'image_url') {
       imageUrls.push(formattedImage);
     }
