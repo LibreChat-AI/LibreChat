@@ -237,6 +237,38 @@ describe('inferMimeType', () => {
     expect(baseFileConfig.checkType(normalized)).toBe(true);
   });
 
+  it.each([
+    ['email.msg', ''],
+    ['EMAIL.MSG', ''],
+    ['email.msg', 'application/octet-stream'],
+    ['EMAIL.MSG', 'APPLICATION/OCTET-STREAM; charset=binary'],
+  ])(
+    'should infer application/vnd.ms-outlook for %s when browser reports "%s"',
+    (fileName, browserType) => {
+      expect(inferMimeType(fileName, browserType)).toBe('application/vnd.ms-outlook');
+    },
+  );
+
+  it('should pass through application/vnd.ms-outlook when browser reports it', () => {
+    expect(inferMimeType('email.msg', 'application/vnd.ms-outlook')).toBe(
+      'application/vnd.ms-outlook',
+    );
+  });
+
+  it.each(['application/x-msg', 'APPLICATION/X-MSG; charset=binary'])(
+    'should normalize %s to application/vnd.ms-outlook',
+    (browserType) => {
+      expect(inferMimeType('email.msg', browserType)).toBe('application/vnd.ms-outlook');
+    },
+  );
+
+  it('should reject .msg by default and accept it once an operator allows the type', () => {
+    const normalized = inferMimeType('test.msg', '');
+    const optedIn = convertStringsToRegex(['^application/vnd\\.ms-outlook$']);
+    expect(baseFileConfig.checkType(normalized)).toBe(false);
+    expect(baseFileConfig.checkType(normalized, optedIn)).toBe(true);
+  });
+
   it('infers Office MIME types from extension when the browser reports none', () => {
     expect(inferMimeType('legacy.doc', '')).toBe('application/msword');
     expect(inferMimeType('report.docx', '')).toBe(
@@ -410,6 +442,10 @@ describe('supportedMimeTypes', () => {
   it('message/rfc822 (.eml) flows through supportedMimeTypes', () => {
     expect(checkSupported('message/rfc822')).toBe(true);
   });
+
+  it('application/vnd.ms-outlook (.msg) is not in the default supportedMimeTypes', () => {
+    expect(checkSupported('application/vnd.ms-outlook')).toBe(false);
+  });
 });
 
 describe('documentParserMimeTypes', () => {
@@ -439,6 +475,8 @@ describe('documentParserMimeTypes', () => {
     'application/vnd.oasis.opendocument.graphics',
     'text/plain',
     'image/png',
+    // .msg has no built-in extractor, so it is not routed to the document parser
+    'application/vnd.ms-outlook',
   ])('does not match OCR-only or unsupported type: %s', (mimeType) => {
     expect(check(mimeType)).toBe(false);
   });
@@ -1827,6 +1865,14 @@ describe('getConfiguredMimeAccept', () => {
     expect(accept).toEqual(new Set(['.xlsb', xlsbMime]));
   });
 
+  it('translates an opted-in Outlook allowlist to the .msg extension and MIME', () => {
+    const accept = toSet(
+      getConfiguredMimeAccept(convertStringsToRegex(['^application/vnd\\.ms-outlook$']), IMAGE_DOC),
+    );
+
+    expect(accept).toEqual(new Set(['.msg', 'application/vnd.ms-outlook']));
+  });
+
   it('emits image/* for an image-only allowlist', () => {
     const accept = toSet(getConfiguredMimeAccept([/^image\/(jpeg|png)$/], IMAGE_DOC));
     expect(accept.has('image/*')).toBe(true);
@@ -2402,6 +2448,7 @@ describe('getDocumentFileExtension', () => {
     ['application/vnd.oasis.opendocument.spreadsheet', '.ods'],
     ['application/vnd.openxmlformats-officedocument.presentationml.presentation', '.pptx'],
     ['application/vnd.openxmlformats-officedocument.presentationml.template', '.potx'],
+    ['application/vnd.ms-outlook', '.msg'],
     ['application/unknown', undefined],
     [undefined, undefined],
   ])('resolves %s', (mimeType, expected) => {
