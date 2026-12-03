@@ -49,6 +49,7 @@ import {
   useProjectsAccess,
 } from '~/hooks';
 import { getCachedVisibleAgentMap, isUnavailableAgentError } from '~/hooks/Agents/specs';
+import { applyDraftApproval } from '~/utils/draftApproval';
 import { hasRetiredSavedSpec } from '~/utils/convos';
 import { ToolCallsMapProvider } from '~/Providers';
 import ChatView from '~/components/Chat/ChatView';
@@ -363,7 +364,8 @@ export default function ChatRoute() {
 
       hasSetConversation.current = true;
     } else if (initialConvoQuery.data && endpointsQuery.data) {
-      const record = initialConvoQuery.data;
+      // History can initialize from cache without waiting for the detail fetcher.
+      const record = applyDraftApproval(queryClient, initialConvoQuery.data);
       const unresolvedTarget =
         'targetResolutionFailed' in record &&
         record.targetResolutionFailed === true &&

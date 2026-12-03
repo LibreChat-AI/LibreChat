@@ -3,8 +3,10 @@ import { getDefaultStore } from 'jotai';
 import { submissionByIndex } from '@librechat/chat/react';
 import { createMemoryRouter, RouterProvider } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { Constants, EModelEndpoint, QueryKeys } from 'librechat-data-provider';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type { TConversation, TPreset, TSubmission } from 'librechat-data-provider';
+import { adoptDraftApproval, pickDraftApproval } from '~/utils/draftApproval';
 import ChatRoute from '../ChatRoute';
 
 const mockSetConversation = jest.fn();
@@ -72,6 +74,16 @@ jest.mock('../useAuthRedirect', () => ({
 jest.mock('librechat-data-provider/react-query', () => ({
   useGetModelsQuery: () => ({ data: mockConfig }),
 }));
+jest.mock('librechat-data-provider', () => {
+  const actual = jest.requireActual('librechat-data-provider');
+  return {
+    ...actual,
+    dataService: {
+      ...actual.dataService,
+      getConversationById: (id: string) => mockFetchConversation(id),
+    },
+  };
+});
 jest.mock('~/data-provider', () => ({
   usePrefetchConversationMessages: (id: string, enabled: boolean) =>
     mockPrefetchMessages(id, enabled),
@@ -82,12 +94,8 @@ jest.mock('~/data-provider', () => ({
   useListAgentsQuery: () => ({}),
   useProjectQuery: () => ({}),
   useGetConvoIdQuery: (id: string, options: { enabled: boolean }) => {
-    const { useQuery: query } = jest.requireActual('@tanstack/react-query');
-    return query(['conversation', id], () => mockFetchConversation(id), {
-      ...options,
-      retry: false,
-      staleTime: Infinity,
-    });
+    const { useGetConvoIdQuery } = jest.requireActual('~/data-provider/queries');
+    return useGetConvoIdQuery(id, { ...options, retry: false });
   },
 }));
 jest.mock('~/hooks', () => ({
@@ -118,6 +126,7 @@ jest.mock('~/utils', () => {
     getModelSpecPreset: endpoints.getModelSpecPreset,
     getLocalStorageItems: () => ({ lastConversationSetup: {} }),
     hasModelSelection: endpoints.hasModelSelection,
+    findConversationInInfinite: jest.requireActual('~/utils/convos').findConversationInInfinite,
     isNotFoundError: () => false,
     isTemporaryConversation: () => false,
     clearMessagesCache: jest.fn(),
@@ -267,6 +276,7 @@ it('keeps an unsent new chat when history moves between new-chat entries', async
 });
 
 it('reuses the full cached record when returning through history', async () => {
+  mockFetchConversation.mockImplementation(() => new Promise(() => {}));
   const { client, router } = setup(['/c/chat-b', '/c/chat-a']);
   client.setQueryData(['conversation', 'chat-b'], {
     conversationId: 'chat-b',
@@ -278,7 +288,48 @@ it('reuses the full cached record when returning through history', async () => {
   await waitFor(() =>
     expect(mockConversation).toMatchObject({ conversationId: 'chat-b', model: 'saved-model' }),
   );
-  expect(mockFetchConversation).not.toHaveBeenCalled();
+});
+
+it('initializes from a warm history record without losing the assigned draft approval pick', async () => {
+  mockFetchConversation.mockImplementation(() => new Promise(() => {}));
+  const { client, router } = setup(['/c/new', '/c/chat-b', '/c/chat-a']);
+  const persisted: TConversation = {
+    conversationId: 'chat-b',
+    endpoint: EModelEndpoint.agents,
+    agent_id: 'workspace-agent',
+    title: 'Recovered first turn',
+    createdAt: '',
+    updatedAt: '',
+    codeApprovalMode: 'fullAccess',
+    codeEnvironmentMode: 'attached',
+    codeWorkspaces: [{ environmentId: 'dev', workspaceId: 'primary' }],
+  };
+  const submission = {
+    conversation: { ...persisted, conversationId: Constants.NEW_CONVO },
+  } as TSubmission;
+  pickDraftApproval(client, submission, 'ask');
+  adoptDraftApproval(client, submission, 'chat-b');
+  // A raw cache write can land after the pick was assigned. POP does not wait for a refetch.
+  client.setQueryData([QueryKeys.conversation, 'chat-b'], persisted);
+  const other = { ...persisted, conversationId: 'chat-a', codeApprovalMode: 'acceptEdits' };
+  client.setQueryData([QueryKeys.conversation, 'chat-a'], other);
+
+  const go = async (delta: number) => {
+    await act(async () => {
+      await router.navigate(delta);
+    });
+  };
+  const restored = { ...persisted, codeApprovalMode: 'ask' };
+  await go(-1);
+  expect(mockNewConversation).toHaveBeenLastCalledWith(
+    expect.objectContaining({ template: restored, preset: restored }),
+  );
+  await go(-1);
+  expect(mockConversation).toEqual({ conversationId: Constants.NEW_CONVO });
+  await go(1);
+  expect(mockConversation).toEqual(restored);
+  await go(1);
+  expect(mockConversation).toEqual(other);
 });
 
 it('keeps the departing composer mounted but hidden until the destination record arrives', async () => {
