@@ -1,8 +1,8 @@
-import { useState, useEffect, useCallback, useRef } from 'react';
-import { Maximize2, X } from 'lucide-react';
+import { useState, useCallback, useRef } from 'react';
+import { ImageOff, Maximize2, X } from 'lucide-react';
 import { FileSources } from 'librechat-data-provider';
 import * as DialogPrimitive from '@radix-ui/react-dialog';
-import { cn, Button, useLocalize, usePortalContainer } from '@librechat/client';
+import { cn, Button, Dialog, useLocalize, usePortalContainer } from '@librechat/client';
 import ProgressCircle from './ProgressCircle';
 import SourceIcon from './SourceIcon';
 
@@ -26,6 +26,7 @@ const ImagePreview = ({
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [isHovered, setIsHovered] = useState(false);
   const [isFocused, setIsFocused] = useState(false);
+  const [failedSrc, setFailedSrc] = useState<string | null>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const imageRef = useRef<HTMLImageElement>(null);
   const closeButtonRef = useRef<HTMLButtonElement>(null);
@@ -53,41 +54,25 @@ const ImagePreview = ({
     [handleOpenChange],
   );
 
-  useEffect(() => {
-    if (isModalOpen) {
-      document.body.style.overflow = 'hidden';
-    } else {
-      document.body.style.overflow = 'unset';
-    }
-
-    return () => {
-      document.body.style.overflow = 'unset';
-    };
-  }, [isModalOpen]);
-
-  // Handle escape key
-  useEffect(() => {
-    if (!isModalOpen) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        handleOpenChange(false);
-      }
-    };
-    document.addEventListener('keydown', onKey);
-    return () => document.removeEventListener('keydown', onKey);
-  }, [isModalOpen, handleOpenChange]);
-
   const imageUrl = imageBase64 ?? url ?? '';
+
+  const handleImageError = useCallback(() => {
+    if (imageUrl) {
+      setFailedSrc(imageUrl);
+    }
+  }, [imageUrl]);
 
   if (imageUrl.length === 0) {
     return null;
   }
 
+  const hasError = failedSrc === imageUrl;
   const radius = 55;
   const circumference = 2 * Math.PI * radius;
   const offset = circumference - progress * circumference;
   /** Keyboard users need the same expand affordance the pointer gets on hover. */
   const showExpandAffordance = isHovered || isFocused;
+  const unavailableText = localize('com_ui_image_unavailable');
 
   return (
     <>
@@ -111,12 +96,19 @@ const ImagePreview = ({
         onFocus={() => setIsFocused(true)}
         onBlur={() => setIsFocused(false)}
       >
-        <img
-          src={imageUrl}
-          alt=""
-          draggable={false}
-          className="absolute inset-0 size-full object-cover object-center"
-        />
+        {hasError ? (
+          <span className="bg-surface-secondary text-text-secondary absolute inset-0 flex items-center justify-center">
+            <ImageOff className="size-5" aria-hidden="true" />
+          </span>
+        ) : (
+          <img
+            src={imageUrl}
+            alt=""
+            draggable={false}
+            onError={handleImageError}
+            className="absolute inset-0 size-full object-cover object-center"
+          />
+        )}
         {progress < 1 ? (
           <ProgressCircle
             circumference={circumference}
@@ -126,14 +118,14 @@ const ImagePreview = ({
         ) : (
           <div
             className={cn(
-              'absolute inset-0 flex transform-gpu cursor-pointer items-center justify-center rounded-xl transition-opacity duration-200 ease-in-out',
+              'absolute inset-0 flex transform-gpu cursor-pointer items-center justify-center rounded-xl transition-opacity duration-200 ease-in-out motion-reduce:transition-none',
               showExpandAffordance ? 'bg-surface-media-overlay/20 opacity-100' : 'opacity-0',
             )}
             aria-hidden="true"
           >
             <Maximize2
               className={cn(
-                'text-text-on-media size-5 transform-gpu drop-shadow-lg transition-all duration-200',
+                'text-text-on-media size-5 transform-gpu drop-shadow-lg transition-transform duration-200 motion-reduce:transition-none',
                 showExpandAffordance ? 'scale-110' : '',
               )}
             />
@@ -142,13 +134,14 @@ const ImagePreview = ({
         <SourceIcon source={source} aria-label={source ? `Source: ${source}` : undefined} />
       </button>
 
-      <DialogPrimitive.Root open={isModalOpen} onOpenChange={handleOpenChange}>
+      <Dialog open={isModalOpen} onOpenChange={handleOpenChange}>
         <DialogPrimitive.Portal container={portals}>
           <DialogPrimitive.Overlay
             className="bg-surface-media-overlay/90 fixed inset-0 z-[250]"
             onClick={handleBackgroundClick}
           />
           <DialogPrimitive.Content
+            aria-describedby={undefined}
             className="fixed inset-0 z-[250] flex items-center justify-center outline-hidden"
             onOpenAutoFocus={(e) => {
               e.preventDefault();
@@ -156,11 +149,12 @@ const ImagePreview = ({
             }}
             onCloseAutoFocus={(e) => {
               e.preventDefault();
-              triggerRef.current?.focus();
+              triggerRef.current?.focus({ preventScroll: true });
             }}
             onPointerDownOutside={(e) => e.preventDefault()}
             onClick={handleBackgroundClick}
           >
+            <DialogPrimitive.Title className="sr-only">{alt}</DialogPrimitive.Title>
             {/* Close button */}
             <Button
               ref={closeButtonRef}
@@ -175,17 +169,31 @@ const ImagePreview = ({
 
             {/* Image container */}
             <div onClick={(e) => e.stopPropagation()}>
-              <img
-                ref={imageRef}
-                src={imageUrl}
-                alt={alt}
-                className="max-h-[85vh] max-w-[90vw] object-contain"
-                draggable={false}
-              />
+              {hasError ? (
+                <div
+                  role="img"
+                  aria-label={`${alt} — ${unavailableText}`}
+                  data-testid="image-preview-error"
+                  className="border-border-light bg-surface-secondary text-text-secondary flex max-w-sm flex-col items-center gap-2 rounded-xl border px-6 py-5 text-center text-sm shadow-lg"
+                >
+                  <ImageOff className="size-8" aria-hidden="true" />
+                  <span className="text-text-primary max-w-full truncate font-medium">{alt}</span>
+                  <span>{unavailableText}</span>
+                </div>
+              ) : (
+                <img
+                  ref={imageRef}
+                  src={imageUrl}
+                  alt={alt}
+                  onError={handleImageError}
+                  className="max-h-[85vh] max-w-[90vw] object-contain"
+                  draggable={false}
+                />
+              )}
             </div>
           </DialogPrimitive.Content>
         </DialogPrimitive.Portal>
-      </DialogPrimitive.Root>
+      </Dialog>
     </>
   );
 };

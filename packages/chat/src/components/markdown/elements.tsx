@@ -1,9 +1,21 @@
-import React, { memo, useMemo, useRef, useEffect, useContext } from 'react';
-import { useLocalize } from '@librechat/client';
+import React, { memo, useMemo, useRef, useState, useEffect, useContext, useCallback } from 'react';
+import { ImageOff } from 'lucide-react';
+import { cn, useLocalize } from '@librechat/client';
 import { apiBaseUrl } from 'librechat-data-provider';
-import type { TFile } from 'librechat-data-provider';
+import type { TFile, TAttachmentMetadata } from 'librechat-data-provider';
 import type { Element, ElementContent } from 'hast';
-import { resolveInlineMedia, resolveSandboxLink, toAbsoluteFilePath } from '../../core/media';
+import {
+  markImagePainted,
+  cacheImageDimensions,
+  parseImageDimensions,
+  getCachedImageDimensions,
+} from '../../core/dimensions';
+import {
+  resolveInlineMedia,
+  resolveSandboxLink,
+  toAbsoluteFilePath,
+  findAttachmentByPath,
+} from '../../core/media';
 import { ConversationFilesContext, useMediaContext } from '../../react/parts/media';
 import { useCodeBlockContext } from '../../react/parts/codeIndex';
 import { strongDirection } from '../../core/direction';
@@ -320,17 +332,25 @@ type TImageProps = {
   src?: string;
   alt?: string;
   title?: string;
+  width?: number | string;
+  height?: number | string;
+  loading?: React.ImgHTMLAttributes<HTMLImageElement>['loading'];
+  decoding?: React.ImgHTMLAttributes<HTMLImageElement>['decoding'];
   className?: string;
-  style?: React.CSSProperties;
 };
 
 export const img: React.ElementType = memo(function MarkdownImage({
   src,
   alt,
   title,
+  width,
+  height,
+  loading,
+  decoding,
   className,
-  style,
 }: TImageProps) {
+  const localize = useLocalize();
+  const [failedSrc, setFailedSrc] = useState<string | null>(null);
   // Get the base URL from the API endpoints
   const baseURL = apiBaseUrl();
   /** A model writing `![DTI](5_dti.png)` is naming a file its run produced,
@@ -339,13 +359,104 @@ export const img: React.ElementType = memo(function MarkdownImage({
    *  broken-image glyph; an unmatched source keeps its original behavior. */
   const { attachmentsByName } = useMediaContext();
 
-  const fixedSrc = useMemo(() => {
-    if (!src) return src;
-    const resolved = resolveInlineMedia(src, attachmentsByName)?.filepath ?? src;
-    return toAbsoluteFilePath(resolved, baseURL);
+  const { fixedSrc, attachment } = useMemo(() => {
+    if (!src) {
+      return { fixedSrc: src, attachment: undefined };
+    }
+    const inlineAttachment = resolveInlineMedia(src, attachmentsByName);
+    const resolvedPath = inlineAttachment?.filepath ?? src;
+    const matchedAttachment =
+      inlineAttachment ?? findAttachmentByPath(src, attachmentsByName, baseURL);
+    return {
+      fixedSrc: toAbsoluteFilePath(resolvedPath, baseURL),
+      attachment: matchedAttachment as (TFile & TAttachmentMetadata) | undefined,
+    };
   }, [src, baseURL, attachmentsByName]);
 
-  return <img src={fixedSrc} alt={alt} title={title} className={className} style={style} />;
+  const dims = useMemo(() => {
+    const explicit = parseImageDimensions(width, height);
+    if (explicit) {
+      return explicit;
+    }
+    const stored = parseImageDimensions(attachment?.width, attachment?.height);
+    if (stored) {
+      return stored;
+    }
+    return getCachedImageDimensions(fixedSrc);
+  }, [width, height, attachment?.width, attachment?.height, fixedSrc]);
+
+  useEffect(() => {
+    if (dims && fixedSrc) {
+      cacheImageDimensions(fixedSrc, dims.width, dims.height);
+    }
+  }, [dims, fixedSrc]);
+
+  const handleLoad = useCallback(
+    (event: React.SyntheticEvent<HTMLImageElement>) => {
+      if (!fixedSrc) {
+        return;
+      }
+      markImagePainted(fixedSrc);
+      cacheImageDimensions(
+        fixedSrc,
+        event.currentTarget.naturalWidth,
+        event.currentTarget.naturalHeight,
+      );
+    },
+    [fixedSrc],
+  );
+
+  const handleError = useCallback(() => {
+    if (fixedSrc) {
+      setFailedSrc(fixedSrc);
+    }
+  }, [fixedSrc]);
+
+  const hasError = Boolean(fixedSrc && failedSrc === fixedSrc);
+  if (hasError) {
+    const altLabel = alt?.trim();
+    const unavailableText = localize('com_ui_image_unavailable');
+    const ariaLabel = altLabel ? `${altLabel} — ${unavailableText}` : unavailableText;
+    return (
+      <span
+        role="img"
+        aria-label={ariaLabel}
+        title={title ?? altLabel ?? unavailableText}
+        data-testid="markdown-image-fallback"
+        className={cn(
+          'border-border-light bg-surface-secondary text-text-secondary my-2 inline-flex max-w-full items-center gap-2 rounded-lg border px-3 py-2 align-middle text-sm',
+          className,
+        )}
+      >
+        <ImageOff className="size-4 shrink-0" aria-hidden="true" />
+        <span className="min-w-0 truncate">
+          {altLabel ? (
+            <>
+              <span className="text-text-primary">{altLabel}</span>
+              <span className="text-text-secondary">{` · ${unavailableText}`}</span>
+            </>
+          ) : (
+            unavailableText
+          )}
+        </span>
+      </span>
+    );
+  }
+
+  return (
+    <img
+      src={fixedSrc}
+      alt={alt}
+      title={title}
+      width={dims?.width}
+      height={dims?.height}
+      loading={loading}
+      decoding={decoding}
+      className={dims ? cn('h-auto max-w-full', className) : className}
+      onLoad={handleLoad}
+      onError={handleError}
+    />
+  );
 });
 img.displayName = 'MarkdownImage';
 

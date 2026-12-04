@@ -41,11 +41,21 @@ export {
   stripSandboxScheme,
   toAbsoluteFilePath,
   attachmentRenderKey,
+  findAttachmentByPath,
   buildAttachmentsByName,
   buildConversationFilesIndex,
   buildConversationFilesByName,
 } from './media';
 export type { ConversationFilesIndex } from './media';
+export {
+  isImagePainted,
+  markImagePainted,
+  resetImageCaches,
+  cacheImageDimensions,
+  parseImageDimensions,
+  getCachedImageDimensions,
+} from './dimensions';
+export type { ImageDimensions } from './dimensions';
 export {
   triggerDownload,
   getDownloadFilename,
