@@ -1,15 +1,7 @@
 {
-  "client/src/components/Agents/AgentCard.tsx": {
-    "shadcn/no-inline-styles": {
-      "count": 1
-    }
-  },
   "client/src/components/Agents/AgentDetailContent.tsx": {
-    "shadcn/no-inline-styles": {
-      "count": 1
-    },
     "shadcn/no-restyle": {
-      "count": 10
+      "count": 4
     }
   },
   "client/src/components/Agents/Marketplace.tsx": {
