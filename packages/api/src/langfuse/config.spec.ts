@@ -78,7 +78,6 @@ describe('buildLangfuseConfig', () => {
       }),
     ).toEqual({
       deterministicTraceId: true,
-      privacy: { mode: 'metricsOnly' },
       publicKey: 'pk-stored',
       secretKey: 'sk-stored',
       baseUrl: 'https://us.cloud.langfuse.com',
@@ -97,7 +96,6 @@ describe('buildLangfuseConfig', () => {
         tenantId: 'tenant-1',
         appConfig: {
           langfuse: {
-            privacy: { mode: 'full' },
             trace: {
               userIdField: 'email',
               userMetadataFields: ['email', 'role', 'samlId'],
@@ -145,7 +143,6 @@ describe('buildLangfuseConfig', () => {
       }),
     ).toEqual({
       deterministicTraceId: true,
-      privacy: { mode: 'metricsOnly' },
       publicKey: 'pk-env',
       secretKey: 'sk-env',
       baseUrl: 'https://cloud.langfuse.com',
@@ -174,7 +171,6 @@ describe('buildLangfuseConfig', () => {
       }),
     ).toEqual({
       deterministicTraceId: true,
-      privacy: { mode: 'metricsOnly' },
       publicKey: 'pk-env',
       secretKey: 'sk-env',
       baseUrl: 'https://env.langfuse.example',
@@ -205,8 +201,9 @@ describe('buildLangfuseConfig', () => {
       }),
     ).toEqual({
       deterministicTraceId: true,
-      privacy: { mode: 'metricsOnly' },
       enabled: false,
+      metadata: { 'librechat.tenant.id': 'tenant-1' },
+      tags: ['tenant:tenant-1'],
     });
   });
 
@@ -239,7 +236,6 @@ describe('buildLangfuseConfig', () => {
       }),
     ).toEqual({
       deterministicTraceId: true,
-      privacy: { mode: 'metricsOnly' },
       publicKey: 'pk-env',
       secretKey: 'sk-env',
       baseUrl: 'https://env.langfuse.example',
@@ -265,7 +261,6 @@ describe('buildLangfuseConfig', () => {
       }),
     ).toEqual({
       deterministicTraceId: true,
-      privacy: { mode: 'metricsOnly' },
       enabled: false,
     });
   });
@@ -280,7 +275,6 @@ describe('buildLangfuseConfig', () => {
 
       expect(buildLangfuseConfig({ runId: 'run-1' })).toEqual({
         deterministicTraceId: true,
-        privacy: { mode: 'metricsOnly' },
         enabled: false,
       });
     },
@@ -294,12 +288,10 @@ describe('buildLangfuseConfig', () => {
 
     expect(buildLangfuseConfig({ runId: 'sampled-run' })).toEqual({
       deterministicTraceId: true,
-      privacy: { mode: 'metricsOnly' },
       enabled: false,
     });
     expect(buildLangfuseConfig({ runId: 'unsampled-run' })).toMatchObject({
       deterministicTraceId: true,
-      privacy: { mode: 'metricsOnly' },
       publicKey: 'pk-central',
       secretKey: 'sk-central',
     });
@@ -356,9 +348,10 @@ describe('buildLangfuseConfig', () => {
 
     expect(config).toEqual({
       deterministicTraceId: true,
-      privacy: { mode: 'metricsOnly' },
       baseUrl: 'http://langfuse-fanout-collector:4318',
       librechatTraceAttributes: exportTelemetry('central_only', 'missing_credentials'),
+      metadata: { 'librechat.tenant.id': 'tenant-1' },
+      tags: ['tenant:tenant-1'],
     });
   });
 
@@ -381,9 +374,10 @@ describe('buildLangfuseConfig', () => {
 
     expect(config).toEqual({
       deterministicTraceId: true,
-      privacy: { mode: 'metricsOnly' },
       baseUrl: 'http://langfuse-fanout-collector:4318',
       librechatTraceAttributes: exportTelemetry('central_only', 'missing_credentials'),
+      metadata: { 'librechat.tenant.id': 'tenant-1' },
+      tags: ['tenant:tenant-1'],
     });
   });
 
@@ -395,11 +389,12 @@ describe('buildLangfuseConfig', () => {
 
     expect(buildLangfuseConfig({ tenantId: 'tenant-1' })).toEqual({
       deterministicTraceId: true,
-      privacy: { mode: 'metricsOnly' },
       publicKey: 'pk-central',
       secretKey: 'sk-central',
       baseUrl: 'https://central.langfuse.example',
       librechatTraceAttributes: exportTelemetry('central_only', 'fanout_disabled'),
+      metadata: { 'librechat.tenant.id': 'tenant-1' },
+      tags: ['tenant:tenant-1'],
     });
   });
 
@@ -453,12 +448,13 @@ describe('buildLangfuseConfig', () => {
       }),
     ).toEqual({
       deterministicTraceId: true,
-      privacy: { mode: 'metricsOnly' },
+      metadata: { 'librechat.tenant.id': 'tenant-1' },
       enabled: false,
       librechatTraceAttributes: {
         [CENTRAL_EXPORT_ATTRIBUTE]: 'false',
         ...exportTelemetry('disabled', 'fanout_disabled'),
       },
+      tags: ['tenant:tenant-1'],
     });
   });
 
@@ -476,12 +472,13 @@ describe('buildLangfuseConfig', () => {
       }),
     ).toEqual({
       deterministicTraceId: true,
-      privacy: { mode: 'metricsOnly' },
+      metadata: { 'librechat.tenant.id': 'tenant-1' },
       enabled: false,
       librechatTraceAttributes: {
         [CENTRAL_EXPORT_ATTRIBUTE]: 'false',
         ...exportTelemetry('disabled', 'tenant_disabled'),
       },
+      tags: ['tenant:tenant-1'],
     });
   });
 
@@ -506,16 +503,17 @@ describe('buildLangfuseConfig', () => {
       }),
     ).toMatchObject({
       deterministicTraceId: true,
-      privacy: { mode: 'metricsOnly' },
       publicKey: 'pk-tenant-1',
       secretKey: 'sk-tenant-1',
       baseUrl: 'http://collector-from-env:4318/tenant/us/central-media-disabled',
+      metadata: { 'librechat.tenant.id': 'tenant-1' },
       librechatTraceAttributes: {
         [CENTRAL_EXPORT_ATTRIBUTE]: 'false',
         ...exportTelemetry('tenant_fanout', 'configured'),
         'librechat.langfuse.tenant_export.enabled': 'true',
         'librechat.langfuse.destination': 'us',
       },
+      tags: ['tenant:tenant-1'],
     });
   });
 
@@ -541,12 +539,13 @@ describe('buildLangfuseConfig', () => {
       }),
     ).toEqual({
       deterministicTraceId: true,
-      privacy: { mode: 'metricsOnly' },
+      metadata: { 'librechat.tenant.id': 'tenant-1' },
       enabled: false,
       librechatTraceAttributes: {
         [CENTRAL_EXPORT_ATTRIBUTE]: 'false',
         ...exportTelemetry('disabled', 'emergency_disabled'),
       },
+      tags: ['tenant:tenant-1'],
     });
   });
 
@@ -570,9 +569,10 @@ describe('buildLangfuseConfig', () => {
       }),
     ).toEqual({
       deterministicTraceId: true,
-      privacy: { mode: 'metricsOnly' },
       baseUrl: 'http://collector-from-env:4318',
       librechatTraceAttributes: exportTelemetry('central_only', 'tenant_disabled'),
+      metadata: { 'librechat.tenant.id': 'tenant-1' },
+      tags: ['tenant:tenant-1'],
     });
   });
 
@@ -595,9 +595,10 @@ describe('buildLangfuseConfig', () => {
       }),
     ).toEqual({
       deterministicTraceId: true,
-      privacy: { mode: 'metricsOnly' },
       baseUrl: 'http://collector-from-env:4318',
       librechatTraceAttributes: exportTelemetry('central_only', 'tenant_disabled'),
+      metadata: { 'librechat.tenant.id': 'tenant-1' },
+      tags: ['tenant:tenant-1'],
     });
   });
 
@@ -618,12 +619,13 @@ describe('buildLangfuseConfig', () => {
       }),
     ).toEqual({
       deterministicTraceId: true,
-      privacy: { mode: 'metricsOnly' },
+      metadata: { 'librechat.tenant.id': 'tenant-1' },
       enabled: false,
       librechatTraceAttributes: {
         [CENTRAL_EXPORT_ATTRIBUTE]: 'false',
         ...exportTelemetry('disabled', 'tenant_disabled'),
       },
+      tags: ['tenant:tenant-1'],
     });
   });
 
@@ -637,10 +639,11 @@ describe('buildLangfuseConfig', () => {
 
       expect(buildLangfuseConfig({ tenantId: 'tenant-1' })).toEqual({
         deterministicTraceId: true,
-        privacy: { mode: 'metricsOnly' },
         baseUrl: 'http://collector-from-env:4318',
         mediaUploadEnabled: false,
         librechatTraceAttributes: exportTelemetry('central_only', 'tenant_disabled'),
+        metadata: { 'librechat.tenant.id': 'tenant-1' },
+        tags: ['tenant:tenant-1'],
       });
     },
   );
@@ -655,9 +658,10 @@ describe('buildLangfuseConfig', () => {
 
       expect(buildLangfuseConfig({ tenantId: 'tenant-1' })).toEqual({
         deterministicTraceId: true,
-        privacy: { mode: 'metricsOnly' },
         baseUrl: 'http://collector-from-env:4318',
         librechatTraceAttributes: exportTelemetry('central_only', 'tenant_disabled'),
+        metadata: { 'librechat.tenant.id': 'tenant-1' },
+        tags: ['tenant:tenant-1'],
       });
     },
   );
@@ -678,7 +682,6 @@ describe('buildLangfuseConfig', () => {
       }),
     ).toEqual({
       deterministicTraceId: true,
-      privacy: { mode: 'metricsOnly' },
       publicKey: 'pk-env',
       secretKey: 'sk-env',
       baseUrl: 'https://langfuse.internal',
@@ -707,7 +710,6 @@ describe('buildLangfuseConfig', () => {
       }),
     ).toEqual({
       deterministicTraceId: true,
-      privacy: { mode: 'metricsOnly' },
       publicKey: 'pk-stored',
       secretKey: 'sk-stored',
       baseUrl: 'https://us.langfuse.internal',
@@ -1174,7 +1176,7 @@ describe('buildLangfuseConfig', () => {
 
     const full = buildLangfuseConfig({
       ...input,
-      appConfig: { langfuse: { trace, privacy: { mode: 'full' } } } as unknown as AppConfig,
+      appConfig: { langfuse: { trace } } as unknown as AppConfig,
     });
     expect(full).toEqual(
       expect.objectContaining({

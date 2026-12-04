@@ -145,8 +145,7 @@ projects:
 # leaves the server; trace structure, timing, model, token usage, cost, and
 # error status remain available. The `trace` user and request fields, the
 # userId override, and tenant tags are not exported; the trace keeps the
-# internal user id. `metricsOnly` is the default. Set `mode: full`
-# explicitly to opt into exporting chat and tool content.
+# internal user id. The default `full` mode exports content unchanged.
 #
 # Fails closed: if the installed tracing runtime cannot enforce the policy,
 # trace export is disabled for the run instead of sending unmasked content.

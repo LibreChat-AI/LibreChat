@@ -6,7 +6,6 @@ import {
   publishWindowsPrivateFile,
   readWindowsPrivateFile,
 } from './utils/windowsPrivate';
-import { applyTraceExportDefaults } from './telemetry/budget';
 
 export const credentialNames = [
   'CREDS_KEY',
@@ -373,7 +372,6 @@ function adoptCredentialFile(
 }
 
 export function bootstrapCredentials(): CredentialRuntimeState {
-  applyTraceExportDefaults();
   const existingState = getRuntimeState();
   if (existingState) {
     return existingState;

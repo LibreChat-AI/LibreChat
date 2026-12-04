@@ -20,7 +20,7 @@ export function isLangfuseTenantExportEnabled(): boolean {
  * the rating and correlation ids.
  */
 export function isLangfuseMetricsOnlyPrivacy(appConfig?: Pick<AppConfig, 'langfuse'>): boolean {
-  return appConfig?.langfuse?.privacy?.mode !== 'full';
+  return appConfig?.langfuse?.privacy?.mode === 'metricsOnly';
 }
 
 /**
