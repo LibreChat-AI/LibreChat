@@ -678,13 +678,15 @@ describe('eraseUserData', () => {
     const namespaces = new Set(['agent', 'default']);
     let outage = true;
     const httpClient = {
-      delete: jest.fn(async (_url, req) => {
-        const namespace = req.params?.entity_id ?? 'default';
-        if (namespace === 'agent' && outage) throw new Error('RAG unavailable');
-        if (!namespaces.delete(namespace)) {
-          throw Object.assign(new Error('Already absent'), { response: { status: 404 } });
-        }
-      }),
+      delete: jest
+        .fn()
+        .mockImplementation(async (_url: string, req: { params?: { entity_id?: string } }) => {
+          const namespace = req.params?.entity_id ?? 'default';
+          if (namespace === 'agent' && outage) throw new Error('RAG unavailable');
+          if (!namespaces.delete(namespace)) {
+            throw Object.assign(new Error('Already absent'), { response: { status: 404 } });
+          }
+        }),
       get: jest.fn().mockResolvedValue({ data: [] }),
     };
     const deleteVectors = createVectorFileDeleter({
@@ -701,7 +703,7 @@ describe('eraseUserData', () => {
     >({
       source: 'local',
       deleteFile: primary,
-      getDeleteFile: () => deleteVectors,
+      getDeleteFile: () => (req, file) => deleteVectors({ user: req.user }, file),
       fileStorage: { ...methods, recovery: createFileProvisionRecovery() },
       clearFileEmbeddings: methods.clearFileEmbeddings,
       isFileStorageClean: methods.isFileStorageClean,
