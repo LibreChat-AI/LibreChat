@@ -125,7 +125,7 @@ export * from './summary';
 export * from './validation';
 export * from './added';
 export * from './load';
-export { beginPrimaryAgentAccess } from './authorized';
+export { createPrimaryAgentAccess } from './authorized';
 export * from './sender';
 export * from './hitl';
 export * from './hooks';
