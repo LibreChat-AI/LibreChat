@@ -1,38 +1,70 @@
 import React from 'react';
 import axios from 'axios';
+import { ToastContext } from '@librechat/client';
+import { RecoilRoot, useRecoilValue } from 'recoil';
+import { MemoryRouter, useLocation } from 'react-router-dom';
 import { createStore, Provider as JotaiProvider } from 'jotai';
-import { LocalStorageKeys, QueryKeys } from 'librechat-data-provider';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { Constants, EModelEndpoint, LocalStorageKeys, QueryKeys } from 'librechat-data-provider';
+import type { TConversation } from 'librechat-data-provider';
 import { playgroundSession } from '~/components/Chat/Playground/state';
 import { ClearChats } from '../ClearChats';
+import store from '~/store';
 
-const mockNewConversation = jest.fn();
-const mockShowToast = jest.fn();
+const activeConversation: TConversation = {
+  conversationId: 'conv-1',
+  title: 'Old chat',
+  endpoint: EModelEndpoint.openAI,
+  model: 'gpt-4o',
+  createdAt: '2026-01-01T00:00:00.000Z',
+  updatedAt: '2026-01-02T00:00:00.000Z',
+};
 
-jest.mock('@librechat/client', () => ({
-  ...jest.requireActual('@librechat/client'),
-  useToastContext: () => ({ showToast: mockShowToast }),
-}));
-
-jest.mock('~/hooks', () => ({
-  useLocalize: () => (key: string) => key,
-  useNewConvo: () => ({ newConversation: mockNewConversation }),
-}));
+function ActiveConversationState() {
+  const conversation = useRecoilValue(store.conversationByIndex(0));
+  const location = useLocation();
+  return (
+    <>
+      <div data-testid="active-conversation-id">{conversation?.conversationId ?? 'none'}</div>
+      <div data-testid="current-path">{location.pathname}</div>
+    </>
+  );
+}
 
 function renderClearChats(jotaiStore = createStore()) {
+  const showToast = jest.fn();
   const queryClient = new QueryClient({
-    defaultOptions: { mutations: { retry: false } },
+    defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+  });
+  queryClient.setQueryData([QueryKeys.endpoints], {
+    openAI: { order: 0, userProvide: false },
+  });
+  queryClient.setQueryData([QueryKeys.models], {
+    openAI: ['gpt-4o'],
   });
   return {
     jotaiStore,
     queryClient,
+    showToast,
     ...render(
-      <JotaiProvider store={jotaiStore}>
-        <QueryClientProvider client={queryClient}>
-          <ClearChats />
-        </QueryClientProvider>
-      </JotaiProvider>,
+      <RecoilRoot
+        initializeState={({ set }) => {
+          set(store.conversationKeysAtom, [0]);
+          set(store.conversationByIndex(0), activeConversation);
+        }}
+      >
+        <JotaiProvider store={jotaiStore}>
+          <QueryClientProvider client={queryClient}>
+            <ToastContext.Provider value={{ showToast }}>
+              <MemoryRouter initialEntries={['/c/conv-1']}>
+                <ActiveConversationState />
+                <ClearChats />
+              </MemoryRouter>
+            </ToastContext.Provider>
+          </QueryClientProvider>
+        </JotaiProvider>
+      </RecoilRoot>,
     ),
   };
 }
@@ -41,6 +73,7 @@ describe('ClearChats', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     localStorage.clear();
+    jest.spyOn(axios, 'get').mockResolvedValue({ data: {} });
   });
 
   afterEach(() => {
@@ -48,7 +81,7 @@ describe('ClearChats', () => {
     localStorage.clear();
   });
 
-  it('exercises the real clear conversations mutation across pending, error recovery, retry close, storage cleanup, and cache invalidation', async () => {
+  it('exercises the real clear conversations and newConvo hooks across pending, error recovery, retry close, and active-conversation reset', async () => {
     const draftKey = `${LocalStorageKeys.TEXT_DRAFT}conv-1`;
     localStorage.setItem(draftKey, 'unsent draft');
 
@@ -69,13 +102,16 @@ describe('ClearChats', () => {
           }),
       );
 
-    const { queryClient } = renderClearChats();
+    const { queryClient, showToast } = renderClearChats();
     const invalidateSpy = jest.spyOn(queryClient, 'invalidateQueries');
 
-    fireEvent.click(screen.getByRole('button', { name: 'com_nav_clear_all_chats' }));
+    expect(screen.getByTestId('active-conversation-id')).toHaveTextContent('conv-1');
+    expect(screen.getByTestId('current-path')).toHaveTextContent('/c/conv-1');
 
-    const confirm = await screen.findByRole('button', { name: 'com_ui_delete' });
-    const cancel = screen.getByRole('button', { name: /cancel/i });
+    fireEvent.click(screen.getByRole('button', { name: 'Delete all chats' }));
+
+    const confirm = await screen.findByRole('button', { name: 'Delete' });
+    const cancel = screen.getByRole('button', { name: 'Cancel' });
 
     fireEvent.click(confirm);
 
@@ -84,7 +120,7 @@ describe('ClearChats', () => {
     expect(screen.getByRole('dialog')).toBeInTheDocument();
     expect(confirm).toBeDisabled();
     expect(cancel).toBeDisabled();
-    expect(confirm.querySelector('.opacity-0')).toHaveTextContent('com_ui_delete');
+    expect(confirm.querySelector('.opacity-0')).toHaveTextContent('Delete');
     expect(confirm.querySelector('svg.spinner')).not.toBeNull();
 
     // Escape and duplicate clicks do not close or double-submit.
@@ -93,11 +129,11 @@ describe('ClearChats', () => {
     expect(screen.getByRole('dialog')).toBeInTheDocument();
     expect(deleteSpy).toHaveBeenCalledTimes(1);
 
-    // Error keeps dialog open, preserves local draft storage, shows toast, re-enables buttons, and restores focus.
+    // Error keeps dialog open, preserves local draft and active conversation, shows toast, and restores focus.
     rejectFirst(new Error('clear failed'));
     await waitFor(() =>
-      expect(mockShowToast).toHaveBeenCalledWith(
-        expect.objectContaining({ message: 'com_ui_clear_all_chats_error', status: 'error' }),
+      expect(showToast).toHaveBeenCalledWith(
+        expect.objectContaining({ message: 'Failed to delete all chats', status: 'error' }),
       ),
     );
     await waitFor(() => expect(confirm).toBeEnabled());
@@ -105,8 +141,9 @@ describe('ClearChats', () => {
     expect(cancel).toBeEnabled();
     expect(confirm).toHaveFocus();
     expect(localStorage.getItem(draftKey)).toBe('unsent draft');
+    expect(screen.getByTestId('active-conversation-id')).toHaveTextContent('conv-1');
 
-    // Retry succeeds, invalidates conversation caches, clears conversation localStorage, starts a new conversation, and closes dialog.
+    // Retry succeeds, invalidates conversation caches, clears storage, resets active conversation to new, navigates to /c/new, and closes dialog.
     fireEvent.click(confirm);
     await waitFor(() => expect(confirm).toHaveAttribute('aria-busy', 'true'));
     expect(deleteSpy).toHaveBeenCalledTimes(2);
@@ -114,7 +151,10 @@ describe('ClearChats', () => {
 
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
     expect(localStorage.getItem(draftKey)).toBeNull();
-    expect(mockNewConversation).toHaveBeenCalledTimes(1);
+    await waitFor(() =>
+      expect(screen.getByTestId('active-conversation-id')).toHaveTextContent(Constants.NEW_CONVO),
+    );
+    expect(screen.getByTestId('current-path')).toHaveTextContent('/c/new');
     expect(invalidateSpy).toHaveBeenCalledWith([QueryKeys.allConversations]);
     expect(invalidateSpy).toHaveBeenCalledWith([QueryKeys.pinnedConversations]);
     expect(invalidateSpy).toHaveBeenCalledWith([QueryKeys.conversationTags]);
@@ -131,8 +171,8 @@ describe('ClearChats', () => {
     });
 
     renderClearChats(jotaiStore);
-    fireEvent.click(screen.getByRole('button', { name: 'com_nav_clear_all_chats' }));
-    const confirm = await screen.findByRole('button', { name: 'com_ui_delete' });
+    fireEvent.click(screen.getByRole('button', { name: 'Delete all chats' }));
+    const confirm = await screen.findByRole('button', { name: 'Delete' });
     fireEvent.click(confirm);
 
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());

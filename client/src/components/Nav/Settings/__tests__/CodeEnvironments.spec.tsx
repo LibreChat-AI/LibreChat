@@ -1,31 +1,24 @@
 import React from 'react';
 import axios from 'axios';
+import { ToastContext } from '@librechat/client';
 import { QueryKeys } from 'librechat-data-provider';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import CodeEnvironments from '../CodeEnvironments';
 
-const mockShowToast = jest.fn();
-
-jest.mock('@librechat/client', () => ({
-  ...jest.requireActual('@librechat/client'),
-  useToastContext: () => ({ showToast: mockShowToast }),
-}));
-
-jest.mock('~/hooks', () => ({
-  useLocalize: () => (key: string) => key,
-}));
-
 function renderCodeEnvironments() {
+  const showToast = jest.fn();
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, retryDelay: 0 }, mutations: { retry: false } },
   });
   const utils = render(
     <QueryClientProvider client={queryClient}>
-      <CodeEnvironments />
+      <ToastContext.Provider value={{ showToast }}>
+        <CodeEnvironments />
+      </ToastContext.Provider>
     </QueryClientProvider>,
   );
-  return { queryClient, ...utils };
+  return { queryClient, showToast, ...utils };
 }
 
 describe('CodeEnvironments', () => {
@@ -60,7 +53,7 @@ describe('CodeEnvironments', () => {
 
     renderCodeEnvironments();
 
-    expect(await screen.findByText('com_ui_code_environment_status_checking')).toBeInTheDocument();
+    expect(await screen.findByText('Checking')).toBeInTheDocument();
   });
 
   test('shows ready sandbox and runtime metadata', async () => {
@@ -93,7 +86,7 @@ describe('CodeEnvironments', () => {
 
     renderCodeEnvironments();
 
-    expect(await screen.findByText('com_ui_code_environment_status_ready')).toBeInTheDocument();
+    expect(await screen.findByText('Ready')).toBeInTheDocument();
     expect(screen.getByText('native-srt · bash')).toBeInTheDocument();
   });
 
@@ -126,13 +119,11 @@ describe('CodeEnvironments', () => {
 
     const { queryClient } = renderCodeEnvironments();
 
-    expect(
-      await screen.findByText('com_ui_code_environment_status_unavailable'),
-    ).toBeInTheDocument();
+    expect(await screen.findByText('Status unavailable')).toBeInTheDocument();
 
     failStatus = false;
     await queryClient.refetchQueries();
-    expect(await screen.findByText('com_ui_code_environment_status_offline')).toBeInTheDocument();
+    expect(await screen.findByText('Offline')).toBeInTheDocument();
   });
 
   test('preserves Pair button label, busy state, and input value across real mutation pending, failure, and retry', async () => {
@@ -160,12 +151,12 @@ describe('CodeEnvironments', () => {
           }),
       );
 
-    const { queryClient } = renderCodeEnvironments();
+    const { queryClient, showToast } = renderCodeEnvironments();
     const invalidateSpy = jest.spyOn(queryClient, 'invalidateQueries');
 
-    const nameInput = await screen.findByLabelText('com_ui_name');
+    const nameInput = await screen.findByLabelText('Name');
     fireEvent.change(nameInput, { target: { value: 'Workstation VM' } });
-    const pairButton = screen.getByRole('button', { name: 'com_ui_code_environment_pair' });
+    const pairButton = screen.getByRole('button', { name: 'Connect VM' });
     expect(pairButton).toBeEnabled();
 
     fireEvent.click(pairButton);
@@ -173,14 +164,14 @@ describe('CodeEnvironments', () => {
     await waitFor(() => expect(pairButton).toHaveAttribute('aria-busy', 'true'));
     expect(postSpy).toHaveBeenCalledTimes(1);
     expect(pairButton).toBeDisabled();
-    expect(screen.getByText('com_ui_code_environment_pair')).toHaveClass('opacity-0');
+    expect(screen.getByText('Connect VM')).toHaveClass('opacity-0');
     expect(pairButton.querySelector('svg.spinner')).not.toBeNull();
 
     rejectFirst(new Error('pair failed'));
     await waitFor(() =>
-      expect(mockShowToast).toHaveBeenCalledWith(
+      expect(showToast).toHaveBeenCalledWith(
         expect.objectContaining({
-          message: 'com_ui_code_environment_pairing_error',
+          message: 'Could not create the code environment',
           status: 'error',
         }),
       ),
@@ -256,13 +247,13 @@ describe('CodeEnvironments', () => {
           }),
       );
 
-    const { queryClient } = renderCodeEnvironments();
+    const { queryClient, showToast } = renderCodeEnvironments();
     const invalidateSpy = jest.spyOn(queryClient, 'invalidateQueries');
 
-    fireEvent.click(await screen.findByRole('button', { name: 'com_ui_delete_var' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Delete Personal VM' }));
 
-    const confirm = await screen.findByRole('button', { name: 'com_ui_delete' });
-    const cancel = screen.getByRole('button', { name: /cancel/i });
+    const confirm = await screen.findByRole('button', { name: 'Delete' });
+    const cancel = screen.getByRole('button', { name: 'Cancel' });
 
     fireEvent.click(confirm);
 
@@ -272,7 +263,7 @@ describe('CodeEnvironments', () => {
     expect(confirm).toBeDisabled();
     expect(cancel).toBeDisabled();
     expect(confirm.querySelector('svg.spinner')).not.toBeNull();
-    expect(confirm.querySelector('.opacity-0')).toHaveTextContent('com_ui_delete');
+    expect(confirm.querySelector('.opacity-0')).toHaveTextContent('Delete');
 
     fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' });
     fireEvent.click(confirm);
@@ -283,9 +274,9 @@ describe('CodeEnvironments', () => {
     rejectFirst(new Error('remove failed'));
 
     await waitFor(() =>
-      expect(mockShowToast).toHaveBeenCalledWith(
+      expect(showToast).toHaveBeenCalledWith(
         expect.objectContaining({
-          message: 'com_ui_code_environment_remove_error',
+          message: 'Could not revoke the code environment',
           status: 'error',
         }),
       ),
@@ -312,9 +303,9 @@ describe('CodeEnvironments', () => {
     });
 
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
-    expect(mockShowToast).toHaveBeenCalledWith(
+    expect(showToast).toHaveBeenCalledWith(
       expect.objectContaining({
-        message: 'com_ui_code_environment_removed',
+        message: 'Code environment removed',
         status: 'success',
       }),
     );

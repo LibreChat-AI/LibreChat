@@ -1,20 +1,10 @@
 import React from 'react';
 import axios from 'axios';
+import { ToastContext } from '@librechat/client';
 import { QueryKeys } from 'librechat-data-provider';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query';
 import { RevokeKeys } from '../RevokeKeys';
-
-const mockShowToast = jest.fn();
-
-jest.mock('@librechat/client', () => ({
-  ...jest.requireActual('@librechat/client'),
-  useToastContext: () => ({ showToast: mockShowToast }),
-}));
-
-jest.mock('~/hooks', () => ({
-  useLocalize: () => (key: string) => key,
-}));
 
 function UserKeyObserver({ fetchKey }: { fetchKey: () => Promise<{ expiresAt: string | null }> }) {
   useQuery([QueryKeys.name, 'openAI'], fetchKey, { retry: false });
@@ -25,15 +15,19 @@ function renderRevokeKeys(
   props: React.ComponentProps<typeof RevokeKeys> = {},
   fetchKey?: () => Promise<{ expiresAt: string | null }>,
 ) {
+  const showToast = jest.fn();
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
   return {
     queryClient,
+    showToast,
     ...render(
       <QueryClientProvider client={queryClient}>
-        {fetchKey && <UserKeyObserver fetchKey={fetchKey} />}
-        <RevokeKeys {...props} />
+        <ToastContext.Provider value={{ showToast }}>
+          {fetchKey && <UserKeyObserver fetchKey={fetchKey} />}
+          <RevokeKeys {...props} />
+        </ToastContext.Provider>
       </QueryClientProvider>,
     ),
   };
@@ -78,15 +72,15 @@ describe('RevokeKeys', () => {
       );
 
     const setDialogOpen = jest.fn();
-    const { queryClient } = renderRevokeKeys({ setDialogOpen }, fetchKey);
+    const { queryClient, showToast } = renderRevokeKeys({ setDialogOpen }, fetchKey);
     const invalidateSpy = jest.spyOn(queryClient, 'invalidateQueries');
     await waitFor(() => expect(fetchKey).toHaveBeenCalledTimes(1));
 
-    const trigger = screen.getByRole('button', { name: 'com_ui_revoke_info' });
+    const trigger = screen.getByRole('button', { name: 'Revoke all provider API keys' });
     fireEvent.click(trigger);
 
-    const confirm = await screen.findByRole('button', { name: 'com_ui_revoke' });
-    const cancel = screen.getByRole('button', { name: /cancel/i });
+    const confirm = await screen.findByRole('button', { name: 'Revoke' });
+    const cancel = screen.getByRole('button', { name: 'Cancel' });
 
     fireEvent.click(confirm);
 
@@ -95,7 +89,7 @@ describe('RevokeKeys', () => {
     expect(screen.getByRole('dialog')).toBeInTheDocument();
     expect(confirm).toBeDisabled();
     expect(cancel).toBeDisabled();
-    expect(confirm.querySelector('.opacity-0')).toHaveTextContent('com_ui_revoke');
+    expect(confirm.querySelector('.opacity-0')).toHaveTextContent('Revoke');
     expect(confirm.querySelector('svg.spinner')).not.toBeNull();
 
     // Escape and duplicate clicks are ignored while pending.
@@ -107,8 +101,11 @@ describe('RevokeKeys', () => {
     // Failure shows toast, keeps dialog open, re-enables buttons, and restores focus for retry.
     rejectFirst(new Error('revoke failed'));
     await waitFor(() =>
-      expect(mockShowToast).toHaveBeenCalledWith(
-        expect.objectContaining({ message: 'com_ui_revoke_key_error', status: 'error' }),
+      expect(showToast).toHaveBeenCalledWith(
+        expect.objectContaining({
+          message: 'Failed to revoke API key. Please try again.',
+          status: 'error',
+        }),
       ),
     );
     await waitFor(() => expect(confirm).toBeEnabled());

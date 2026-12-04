@@ -1,5 +1,6 @@
 import React from 'react';
 import axios from 'axios';
+import { ToastContext } from '@librechat/client';
 import { QueryKeys } from 'librechat-data-provider';
 import { RecoilRoot, useRecoilValue } from 'recoil';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
@@ -8,17 +9,6 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type { TChatProject, TConversation } from 'librechat-data-provider';
 import ProjectDeleteDialog from '../ProjectDeleteDialog';
 import store from '~/store';
-
-const mockShowToast = jest.fn();
-
-jest.mock('@librechat/client', () => ({
-  ...jest.requireActual('@librechat/client'),
-  useToastContext: () => ({ showToast: mockShowToast }),
-}));
-
-jest.mock('~/hooks', () => ({
-  useLocalize: () => (key: string) => key,
-}));
 
 const project: TChatProject = {
   _id: 'proj-1',
@@ -44,6 +34,7 @@ function ActiveConversationObserver() {
 }
 
 function renderDialog(initialPath = '/projects/proj-1') {
+  const showToast = jest.fn();
   const queryClient = new QueryClient({
     defaultOptions: { mutations: { retry: false } },
   });
@@ -56,22 +47,24 @@ function renderDialog(initialPath = '/projects/proj-1') {
       }}
     >
       <QueryClientProvider client={queryClient}>
-        <ActiveConversationObserver />
-        <MemoryRouter initialEntries={[initialPath]}>
-          <Routes>
-            <Route
-              path="/projects/:projectId"
-              element={
-                <ProjectDeleteDialog open={true} onOpenChange={onOpenChange} project={project} />
-              }
-            />
-            <Route path="/projects" element={<div data-testid="projects-index" />} />
-          </Routes>
-        </MemoryRouter>
+        <ToastContext.Provider value={{ showToast }}>
+          <ActiveConversationObserver />
+          <MemoryRouter initialEntries={[initialPath]}>
+            <Routes>
+              <Route
+                path="/projects/:projectId"
+                element={
+                  <ProjectDeleteDialog open={true} onOpenChange={onOpenChange} project={project} />
+                }
+              />
+              <Route path="/projects" element={<div data-testid="projects-index" />} />
+            </Routes>
+          </MemoryRouter>
+        </ToastContext.Provider>
       </QueryClientProvider>
     </RecoilRoot>,
   );
-  return { ...utils, onOpenChange, queryClient };
+  return { ...utils, onOpenChange, queryClient, showToast };
 }
 
 describe('ProjectDeleteDialog', () => {
@@ -101,12 +94,12 @@ describe('ProjectDeleteDialog', () => {
           }),
       );
 
-    const { onOpenChange, queryClient } = renderDialog('/projects/proj-1');
+    const { onOpenChange, queryClient, showToast } = renderDialog('/projects/proj-1');
     const invalidateSpy = jest.spyOn(queryClient, 'invalidateQueries');
 
     expect(screen.getByTestId('active-project-id')).toHaveTextContent('proj-1');
-    const confirm = screen.getByRole('button', { name: 'com_ui_delete' });
-    const cancel = screen.getByRole('button', { name: 'com_ui_cancel' });
+    const confirm = screen.getByRole('button', { name: 'Delete' });
+    const cancel = screen.getByRole('button', { name: 'Cancel' });
 
     fireEvent.click(confirm);
 
@@ -114,7 +107,7 @@ describe('ProjectDeleteDialog', () => {
     expect(deleteSpy).toHaveBeenCalledWith('/api/projects/proj-1');
     expect(confirm).toBeDisabled();
     expect(cancel).toBeDisabled();
-    expect(screen.getByText('com_ui_delete')).toHaveClass('opacity-0');
+    expect(screen.getByText('Delete')).toHaveClass('opacity-0');
     expect(confirm.querySelector('svg.spinner')).not.toBeNull();
 
     // Pressing Escape or clicking again while pending does not close or double-submit.
@@ -126,8 +119,8 @@ describe('ProjectDeleteDialog', () => {
     // Failure keeps the dialog open, preserves active project state, surfaces an error toast, and restores focus.
     rejectFirst(new Error('network failure'));
     await waitFor(() =>
-      expect(mockShowToast).toHaveBeenCalledWith(
-        expect.objectContaining({ message: 'com_ui_project_delete_error' }),
+      expect(showToast).toHaveBeenCalledWith(
+        expect.objectContaining({ message: 'Failed to delete project' }),
       ),
     );
     await waitFor(() => expect(confirm).toBeEnabled());
