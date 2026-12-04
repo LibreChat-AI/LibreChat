@@ -228,8 +228,28 @@ test.describe('composer palette and chat disclosure motion', () => {
     await summaryToggle.click();
     expect(await summaryRegion.evaluate((el) => el.hasAttribute('inert'))).toBe(true);
 
-    // 2) Thoughts (.part-expand): 0.01ms grid-template-rows + compositor opacity, unmounts on close
+    // 2) Activity group uses the tightened 0.2s useExpandCollapse exception, then reveals Thoughts (.part-expand)
+    const groupToggle = view.getByRole('button', { name: /Ran Code, Thoughts/ }).first();
+    const groupPanel = view.getByTestId('tool-call-group-panel').first();
+    const groupStyle = await groupPanel.evaluate((el) => {
+      const s = getComputedStyle(el);
+      return {
+        property: s.transitionProperty,
+        duration: s.transitionDuration,
+      };
+    });
+    expect(groupStyle.property).toBe('grid-template-rows, opacity');
+    const [groupRowsDur, groupOpacityDur] = groupStyle.duration
+      .split(',')
+      .map((v) => parseFloat(v));
+    expect(groupRowsDur).toBeCloseTo(0.2, 2);
+    expect(groupOpacityDur).toBeCloseTo(0.2, 2);
+
+    await groupToggle.click();
+
+    // 3) Thoughts (.part-expand): 0.01ms grid-template-rows + compositor opacity, unmounts on close
     const thoughtsToggle = view.getByRole('button', { name: 'Thoughts', exact: true }).first();
+    await expect(thoughtsToggle).toBeVisible();
     const expandPanel = view.locator('.part-expand').first();
     const expandStyle = await expandPanel.evaluate((el) => {
       const s = getComputedStyle(el);
@@ -252,7 +272,7 @@ test.describe('composer palette and chat disclosure motion', () => {
     await expect(thoughtsToggle).toHaveAttribute('aria-expanded', 'false');
     await expect(view.getByText(thoughtMarker)).toHaveCount(0);
 
-    // 3) Reduced motion still unmounts collapsed thought via transitionend
+    // 4) Reduced motion still unmounts collapsed thought via transitionend
     await page.emulateMedia({ reducedMotion: 'reduce' });
     await thoughtsToggle.click();
     await expect(view.getByText(thoughtMarker)).toBeVisible();
