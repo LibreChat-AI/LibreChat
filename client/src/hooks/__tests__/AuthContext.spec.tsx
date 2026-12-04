@@ -13,6 +13,7 @@ import {
   SystemRoles,
   QueryKeys,
   dataService,
+  DEFAULT_CLIENT_LIMITS,
   readTwoFactorSetupToken,
   clearTwoFactorSetupToken,
   persistTwoFactorSetupToken,
@@ -21,7 +22,10 @@ import type { TRole, TUser } from 'librechat-data-provider';
 import type { TAuthConfig } from '~/common';
 import {
   SESSION_KEY,
+  isLogoutPending,
   getCachedTTSAudio,
+  markLogoutPending,
+  clearLogoutPending,
   setCachedTTSAudio,
   retainFileDeletion,
   getTTSCacheGeneration,
@@ -107,6 +111,9 @@ jest.mock('~/data-provider', () => ({
 }));
 
 const authConfig: TAuthConfig = { loginRedirect: '/login', test: true };
+
+/** A failed logout persists a mark that would keep every later provider signed out. */
+afterEach(clearLogoutPending);
 
 function TestConsumer() {
   const ctx = useAuthContext();
@@ -1577,5 +1584,328 @@ describe('AuthContextProvider: role request priority', () => {
     });
     expect(dataService.getRole).toHaveBeenCalledTimes(3);
     expect(queryClient.getQueryData([QueryKeys.roles, 'USER'])).toEqual(roleData('USER'));
+  });
+});
+
+/** Makes every `localStorage` access throw, as a browser that blocks site data does. */
+const blockStorage = (): (() => void) => {
+  const descriptor = Object.getOwnPropertyDescriptor(window, 'localStorage');
+  Object.defineProperty(window, 'localStorage', {
+    configurable: true,
+    get: () => {
+      throw new Error('SecurityError');
+    },
+  });
+  return () => {
+    if (descriptor) {
+      Object.defineProperty(window, 'localStorage', descriptor);
+    }
+  };
+};
+
+/** Sets the readable session hint cookie the server writes beside the session cookies. */
+const setSessionHint = (hint: string | undefined) => {
+  document.cookie =
+    hint === undefined
+      ? 'session_hint=; path=/; expires=Thu, 01 Jan 1970 00:00:00 GMT'
+      : `session_hint=${encodeURIComponent(hint)}; path=/`;
+};
+
+describe('AuthContextProvider: logout that did not reach the server', () => {
+  let logoutRequest: jest.SpyInstance;
+  /** Answers the logout request in flight, so no retry outlives its test. */
+  let answerLogout: () => void;
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    localStorage.clear();
+    capturedAuthContext = undefined;
+    window.history.replaceState({}, '', '/c/some-chat');
+    answerLogout = () => undefined;
+    logoutRequest = jest.spyOn(dataService, 'logout').mockImplementation(
+      () =>
+        new Promise((_resolve, reject) => {
+          answerLogout = () => reject(new Error('Network Error'));
+        }),
+    );
+  });
+
+  afterEach(async () => {
+    await act(async () => {
+      answerLogout();
+    });
+    setSessionHint(undefined);
+    logoutRequest.mockRestore();
+    localStorage.clear();
+    window.history.replaceState({}, '', '/');
+  });
+
+  it('lets the share page interceptor see a pending logout', () => {
+    const state = (
+      window as Window & { __librechatAuthRecovery?: { logoutPending?: () => boolean } }
+    ).__librechatAuthRecovery;
+
+    expect(state?.logoutPending?.()).toBe(false);
+    markLogoutPending();
+    expect(state?.logoutPending?.()).toBe(true);
+  });
+
+  it('marks the logout pending when the logout request fails', () => {
+    renderProvider();
+
+    act(() => mockCapturedLogoutOptions.onError(new Error('network')));
+
+    expect(isLogoutPending()).toBe(true);
+  });
+
+  it('stays signed out without a silent refresh and retries the logout once', () => {
+    markLogoutPending();
+    const { getByTestId } = renderProviderLive();
+
+    expect(mockRefreshMutate).not.toHaveBeenCalled();
+    expect(logoutRequest).toHaveBeenCalledTimes(1);
+    expect(getByTestId('consumer')).toHaveAttribute('data-auth-ready', 'true');
+    expect(getByTestId('consumer')).toHaveAttribute('data-authenticated', 'false');
+    expect(mockNavigate).toHaveBeenCalledWith(expect.stringMatching(/^\/login/));
+
+    /** A change to the provider's state runs the session check again; the retry does not. */
+    act(() => capturedAuthContext?.setError('com_auth_error_login'));
+
+    expect(mockRefreshMutate).not.toHaveBeenCalled();
+    expect(logoutRequest).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the redirect_to of a login page it is already on', () => {
+    window.history.replaceState({}, '', '/login?redirect_to=%2Fc%2Fabc123');
+    markLogoutPending();
+
+    const { getByTestId } = renderProviderLive();
+
+    expect(mockRefreshMutate).not.toHaveBeenCalled();
+    expect(getByTestId('consumer')).toHaveAttribute('data-auth-ready', 'true');
+    expect(mockNavigate).not.toHaveBeenCalled();
+    expect(window.location.search).toBe('?redirect_to=%2Fc%2Fabc123');
+  });
+
+  it.each([
+    ['succeeds', () => Promise.resolve({ message: 'Logout successful' })],
+    [
+      'is answered 401 after the cookies are cleared',
+      () => Promise.reject({ response: { status: 401 } }),
+    ],
+  ])('clears the mark when the retried logout %s', async (_label, answer) => {
+    logoutRequest.mockImplementation(answer);
+    markLogoutPending();
+
+    renderProviderLive();
+
+    await waitFor(() => expect(isLogoutPending()).toBe(false));
+  });
+
+  it('drops the mark and refreshes without a retry when a later sign-in set a new hint', () => {
+    setSessionHint('1900000000000~:user-1');
+    markLogoutPending();
+    setSessionHint('1900000000001~:user-2');
+
+    renderProviderLive();
+
+    expect(logoutRequest).not.toHaveBeenCalled();
+    expect(mockRefreshMutate).toHaveBeenCalledTimes(1);
+    expect(isLogoutPending()).toBe(false);
+  });
+
+  it('retries the logout while the browser holds the same hint', () => {
+    setSessionHint('1900000000000~:user-1');
+    markLogoutPending();
+
+    renderProviderLive();
+
+    expect(mockRefreshMutate).not.toHaveBeenCalled();
+    expect(logoutRequest).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the mark when a 401 leaves the hint in place, as a server without the clear does', async () => {
+    setSessionHint('1900000000000~:user-1');
+    logoutRequest.mockRejectedValue({ response: { status: 401 } });
+    markLogoutPending();
+
+    renderProviderLive();
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(logoutRequest).toHaveBeenCalledTimes(1);
+    expect(isLogoutPending()).toBe(true);
+  });
+
+  it('clears the mark when the 401 response cleared the hint', async () => {
+    setSessionHint('1900000000000~:user-1');
+    logoutRequest.mockImplementation(() => {
+      setSessionHint(undefined);
+      return Promise.reject({ response: { status: 401 } });
+    });
+    markLogoutPending();
+
+    renderProviderLive();
+
+    await waitFor(() => expect(isLogoutPending()).toBe(false));
+  });
+
+  it('refreshes as before when storage is blocked', () => {
+    markLogoutPending();
+    const restore = blockStorage();
+    try {
+      renderProviderLive();
+
+      expect(logoutRequest).not.toHaveBeenCalled();
+      expect(mockRefreshMutate).toHaveBeenCalledTimes(1);
+    } finally {
+      restore();
+    }
+  });
+
+  it('keeps the mark when the retried logout cannot reach the server', async () => {
+    logoutRequest.mockRejectedValue(new Error('Network Error'));
+    markLogoutPending();
+
+    renderProviderLive();
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(logoutRequest).toHaveBeenCalledTimes(1);
+    expect(isLogoutPending()).toBe(true);
+  });
+
+  it('keeps the mark when a password login is only submitted', () => {
+    renderProvider();
+    markLogoutPending();
+
+    act(() => {
+      void capturedAuthContext?.login({ email: 'user@example.com', password: 'secret' });
+    });
+
+    expect(mockLoginMutate).toHaveBeenCalledTimes(1);
+    expect(isLogoutPending()).toBe(true);
+  });
+
+  it('keeps the mark when a login fails', () => {
+    renderProvider();
+    markLogoutPending();
+
+    act(() => {
+      mockCapturedLoginOptions.onError({ response: { status: 401 } });
+    });
+
+    expect(isLogoutPending()).toBe(true);
+  });
+
+  it.each([
+    ['a two-factor code', { twoFAPending: true, tempToken: 'challenge' }],
+    ['two-factor enrollment', { twoFASetupRequired: true, tempToken: 'setup' }],
+  ])('keeps the mark when a login still needs %s', (_label, response) => {
+    renderProvider();
+    markLogoutPending();
+
+    act(() => {
+      mockCapturedLoginOptions.onSuccess(response);
+    });
+
+    expect(isLogoutPending()).toBe(true);
+  });
+
+  it('sends a login only after the logout retry in flight has answered', async () => {
+    markLogoutPending();
+    renderProviderLive();
+    expect(logoutRequest).toHaveBeenCalledTimes(1);
+
+    act(() => {
+      void capturedAuthContext?.login({ email: 'user@example.com', password: 'secret' });
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(mockLoginMutate).not.toHaveBeenCalled();
+
+    await act(async () => {
+      answerLogout();
+    });
+    expect(mockLoginMutate).toHaveBeenCalledTimes(1);
+  });
+
+  it('sends a login when the logout retry has not answered in time', async () => {
+    markLogoutPending();
+    renderProviderLive();
+    jest.useFakeTimers();
+    try {
+      act(() => {
+        void capturedAuthContext?.login({ email: 'user@example.com', password: 'secret' });
+      });
+      await act(async () => {
+        jest.advanceTimersByTime(DEFAULT_CLIENT_LIMITS.logoutRetryMs - 1);
+      });
+      expect(mockLoginMutate).not.toHaveBeenCalled();
+
+      await act(async () => {
+        jest.advanceTimersByTime(1);
+      });
+      expect(mockLoginMutate).toHaveBeenCalledTimes(1);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('aborts the logout retry when the login stops waiting, so a late answer changes nothing', async () => {
+    let signal: AbortSignal | undefined;
+    let answer: () => void = () => undefined;
+    logoutRequest.mockImplementation(
+      (options?: { signal?: AbortSignal }) =>
+        new Promise((resolve) => {
+          signal = options?.signal;
+          answer = () => resolve({ message: 'Logout successful' });
+        }),
+    );
+    markLogoutPending();
+    renderProviderLive();
+    jest.useFakeTimers();
+    try {
+      act(() => {
+        void capturedAuthContext?.login({ email: 'user@example.com', password: 'secret' });
+      });
+      await act(async () => {
+        jest.advanceTimersByTime(DEFAULT_CLIENT_LIMITS.logoutRetryMs);
+      });
+    } finally {
+      jest.useRealTimers();
+    }
+    expect(signal?.aborted).toBe(true);
+    expect(mockLoginMutate).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      answer();
+    });
+    expect(isLogoutPending()).toBe(true);
+  });
+
+  it('clears the mark when a login succeeds', () => {
+    renderProvider();
+    markLogoutPending();
+
+    act(() => {
+      mockCapturedLoginOptions.onSuccess({ token: 'token', user: { id: 'user-1' } });
+    });
+
+    expect(isLogoutPending()).toBe(false);
+  });
+
+  it('clears the mark when a two-factor sign-in completes', () => {
+    renderProvider();
+    markLogoutPending();
+
+    act(() => {
+      capturedAuthContext?.completeAuthentication('token', { id: 'user-1' } as TUser);
+    });
+
+    expect(isLogoutPending()).toBe(false);
   });
 });

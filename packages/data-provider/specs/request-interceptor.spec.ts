@@ -391,6 +391,83 @@ describe('axios 401 interceptor — Authorization header guard', () => {
     expect(window.location.href).toBe('/login?redirect_to=%2Fshare%2Fabc123');
   });
 
+  describe('while a failed logout is pending', () => {
+    const shareRequests: [string, () => Promise<unknown>, string, string][] = [
+      ['shared messages', () => axios.get('/api/share/abc123'), '/api/share/abc123', 'get'],
+      ['share fork', () => axios.post('/api/share/abc123/fork'), '/api/share/abc123/fork', 'post'],
+    ];
+
+    it.each(shareRequests)(
+      'sends the %s viewer to login without a refresh',
+      async (_label, send, url, method) => {
+        setTokenHeader(undefined);
+        dataRequest.setLogoutPendingCheck(() => true);
+        setWindowLocation({
+          href: 'http://localhost/share/abc123',
+          pathname: '/share/abc123',
+          search: '',
+          hash: '',
+        } as Partial<Location>);
+        mockAdapter.mockRejectedValueOnce({
+          response: { status: 401 },
+          config: { url, method, headers: {} },
+        });
+
+        await expect(send()).rejects.toBeDefined();
+
+        expect(getCallsForUrl('/api/auth/refresh')).toHaveLength(0);
+        expect(window.location.href).toBe('/login?redirect_to=%2Fshare%2Fabc123');
+      },
+    );
+
+    it('lets a missing share reach the page without a redirect', async () => {
+      setTokenHeader(undefined);
+      dataRequest.setLogoutPendingCheck(() => true);
+      setWindowLocation({
+        href: 'http://localhost/share/abc123',
+        pathname: '/share/abc123',
+        search: '',
+        hash: '',
+      } as Partial<Location>);
+      mockAdapter.mockRejectedValueOnce({
+        response: { status: 404 },
+        config: { url: '/api/share/abc123', method: 'get', headers: {} },
+      });
+
+      await expect(axios.get('/api/share/abc123')).rejects.toMatchObject({
+        response: { status: 404 },
+      });
+
+      expect(getCallsForUrl('/api/auth/refresh')).toHaveLength(0);
+      expect(window.location.href).toBe('http://localhost/share/abc123');
+    });
+
+    it('still refreshes the share request when no logout is pending', async () => {
+      setTokenHeader(undefined);
+      dataRequest.setLogoutPendingCheck(() => false);
+      setWindowLocation({
+        href: 'http://localhost/share/abc123',
+        pathname: '/share/abc123',
+        search: '',
+        hash: '',
+      } as Partial<Location>);
+      mockAdapter.mockRejectedValueOnce({
+        response: { status: 401 },
+        config: { url: '/api/share/abc123', method: 'get', headers: {} },
+      });
+      mockAdapter.mockResolvedValueOnce({
+        data: { token: '' },
+        status: 200,
+        headers: {},
+        config: {},
+      });
+
+      await expect(axios.get('/api/share/abc123')).rejects.toBeDefined();
+
+      expect(getCallsForUrl('/api/auth/refresh')).toHaveLength(1);
+    });
+  });
+
   it('redirects to login with redirect_to when authenticated and refresh returns no token on share page', async () => {
     expect.assertions(1);
     setTokenHeader('some-token');

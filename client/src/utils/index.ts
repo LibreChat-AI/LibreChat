@@ -38,6 +38,7 @@ export * from './viewport';
 export * from './tokens';
 export * from './balance';
 export * from './redirect';
+export * from './logout';
 export * from './links';
 export * from './languages';
 export * from './conversation';
