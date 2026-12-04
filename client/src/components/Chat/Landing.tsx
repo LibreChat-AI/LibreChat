@@ -49,7 +49,7 @@ export function resolveCustomWelcome(
   const trimmedName = name?.trim();
   if (trimmedName) {
     USER_NAME_TOKEN.lastIndex = 0;
-    return trimmedWelcome.replace(USER_NAME_TOKEN, trimmedName);
+    return trimmedWelcome.replace(USER_NAME_TOKEN, () => trimmedName);
   }
 
   const stripped = trimmedWelcome

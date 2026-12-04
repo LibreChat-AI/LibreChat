@@ -335,6 +335,8 @@ describe('Landing customWelcome fallback, overflow and settled cue', () => {
   it.each([
     ['Welcome back, {{user.name}}!', 'Ada', 'Welcome', 'Welcome back, Ada!'],
     ['Welcome back, {{user.name}}!', '  Ada  ', 'Welcome', 'Welcome back, Ada!'],
+    ['Welcome back, {{user.name}}!', '$&', 'Welcome', 'Welcome back, $&!'],
+    ['Welcome back, {{user.name}}!', "$' $$", 'Welcome', "Welcome back, $' $$!"],
     ['Welcome back, {{user.name}}!', '', 'Welcome', 'Welcome back!'],
     ['Welcome back, {{user.name}}!', '   ', 'Welcome', 'Welcome back!'],
     ['Hello {{user.name}}', undefined, 'Welcome', 'Hello'],
