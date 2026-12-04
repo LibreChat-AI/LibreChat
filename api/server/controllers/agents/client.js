@@ -197,7 +197,7 @@ const {
   createPrivateTextInitialAdmissionCallback,
   withPrivateTextAdmissionConfig,
   requirePrivateTextAdmission,
-  rejectPrivateTextAdmission,
+  settlePrivateTextCompletion,
   createInitialModelBoundAdmissionCallback,
   hasModelBoundContentProtection,
   allowsAssistantSideEffects,
@@ -4432,6 +4432,7 @@ class AgentClient extends BaseClient {
     });
     const balanceConfig = getBalanceConfig(appConfig);
     const transactionsConfig = getTransactionsConfig(appConfig);
+    let completionContent;
     try {
       if (!abortController) {
         abortController = new AbortController();
@@ -5134,6 +5135,7 @@ class AgentClient extends BaseClient {
       this.metadata = settleOutputTruncation(this.truncationSink, this.contentParts, {
         continued: this.options.req?.body?.isContinued === true,
       });
+      completionContent = contentBeforeReshape;
     } catch (err) {
       if (
         err?.code === 'SCHEDULED_HITL_REQUIRES_SHARED_STORE' ||
@@ -5214,7 +5216,13 @@ class AgentClient extends BaseClient {
         });
       }
     } finally {
-      rejectPrivateTextAdmission(this.options.req);
+      settlePrivateTextCompletion(
+        this.options.req,
+        completionContent,
+        abortController?.signal,
+        run,
+        BaseClient.prototype.getModelBoundUserMessagePersistence.call(this)?.cancel,
+      );
       /** An aborted/erroring run can still have completed compaction before
        * the failure; retain that model-visible state for actor reconciliation. */
       await Promise.all([this.options.runFiles?.close(), this.options.sdkFiles?.close()]);
