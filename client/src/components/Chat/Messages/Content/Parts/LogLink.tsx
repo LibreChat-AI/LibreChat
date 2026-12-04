@@ -1,5 +1,6 @@
 import React from 'react';
-import { FileSources, sharedFileDownload } from 'librechat-data-provider';
+import { sharedFileDownload } from 'librechat-data-provider';
+import { isLocallyStoredSource, isCodeOutputAttachment } from '@librechat/chat';
 import { getDownloadFilename, isHttpDownloadTarget, triggerDownload } from '~/utils';
 import { useMessagePartsHost } from '~/Providers/MessagePartsHostContext';
 import { useCodeOutputDownload, useFileDownload } from '~/data-provider';
@@ -23,24 +24,7 @@ interface AttachmentLinkOptions {
   source?: string;
 }
 
-/**
- * Determines if a file is stored locally (not an external API URL).
- * Files with these sources are stored on the LibreChat server and should
- * use the /api/files/download endpoint instead of direct URL access.
- */
-export const isLocallyStoredSource = (source?: string): boolean => {
-  if (!source) {
-    return false;
-  }
-  return [
-    FileSources.local,
-    FileSources.firebase,
-    FileSources.s3,
-    FileSources.cloudfront,
-    FileSources.azure_blob,
-    FileSources.text,
-  ].includes(source as FileSources);
-};
+export { isLocallyStoredSource, isCodeOutputAttachment };
 
 export const useAttachmentLink = ({
   href,

@@ -15,7 +15,9 @@ import {
   renderAttachmentKey,
 } from './attachmentTypes';
 import { ARTIFACT_ROW_NAV_SPACING, NAV_CLEARANCE, ROW_GLYPH_SLOT, TOOL_ROW_CLASSES } from './rows';
+import { isLocallyStoredSource, isCodeOutputAttachment } from '../../core/download';
 import { renderImage as defaultRenderImage } from '../renderers';
+import { getPreviewKind } from '../../core/parts/preview';
 import FileContainer from '../composer/files/FileContainer';
 import { attachmentFileKey } from '../../core/attachments';
 import { useMessagePartsHost } from '../../react/host';
@@ -100,8 +102,10 @@ PreviewPlaceholderRow.displayName = 'PreviewPlaceholderRow';
 
 const FileAttachment = memo(({ attachment }: { attachment: Partial<TAttachment> }) => {
   const [isVisible, setIsVisible] = useState(false);
+  const [previewOpen, setPreviewOpen] = useState(false);
   const file = attachment as TFile & TAttachmentMetadata;
   const { useAttachmentDownload, useAttachmentPreview } = useFilesHost();
+  const { renderFilePreview } = useMessagePartsHost();
   const handleDownload = useAttachmentDownload({
     href: attachment.filepath ?? '',
     filename: attachment.filename ?? '',
@@ -110,6 +114,16 @@ const FileAttachment = memo(({ attachment }: { attachment: Partial<TAttachment> 
     source: file.source,
   });
   const extension = attachment.filename?.split('.').pop();
+  /* A previewable file (PDF, text) opens the host's preview dialog instead of force-downloading,
+   * but only when the bytes are fetchable: a persisted, ACL'd file (real `file_id` + stored
+   * `source`) or a code-interpreter download fallback (session-scoped `filepath`, no
+   * `file_id`/`source`). Anything else (e.g. an external http(s) URL) keeps the download click. */
+  const previewKind = getPreviewKind(attachment.filename ?? '', file.type, file.source);
+  const canFetchPreview =
+    (!!file.file_id && isLocallyStoredSource(file.source)) ||
+    isCodeOutputAttachment(attachment.filepath, file.file_id, file.source);
+  const canPreview = Boolean(previewKind) && canFetchPreview;
+  const handleClick = canPreview ? () => setPreviewOpen(true) : handleDownload;
   /* Bridge the deferred-preview lifecycle: poll the backend for the
    * resolved record while the file is still pending. The hook is a
    * no-op for terminal states (legacy records, ready, failed
@@ -156,12 +170,24 @@ const FileAttachment = memo(({ attachment }: { attachment: Partial<TAttachment> 
     >
       <FileContainer
         file={attachment}
-        onClick={handleDownload}
+        onClick={handleClick}
         overrideType={extension}
         displayName={displayFilename(attachment.filename)}
         containerClassName="max-w-fit"
         buttonClassName="bg-surface-secondary hover:cursor-pointer hover:bg-surface-hover active:bg-surface-secondary focus:bg-surface-hover hover:border-border-heavy active:border-border-heavy"
       />
+      {canPreview &&
+        renderFilePreview({
+          open: previewOpen,
+          onOpenChange: setPreviewOpen,
+          fileName: attachment.filename ?? '',
+          fileId: file.file_id,
+          filePath: attachment.filepath,
+          fileType: file.type,
+          fileSource: file.source,
+          fileSize: file.bytes,
+          deliveryPath: file.llmDeliveryPath,
+        })}
     </div>
   );
 });

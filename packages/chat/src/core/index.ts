@@ -51,6 +51,8 @@ export {
   getDownloadFilename,
   getCodeBlockFilename,
   isHttpDownloadTarget,
+  isLocallyStoredSource,
+  isCodeOutputAttachment,
   registerDownloadFilename,
   unregisterDownloadFilename,
 } from './download';

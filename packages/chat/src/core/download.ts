@@ -5,6 +5,41 @@ const blobDownloadFilenames = new Map<string, string>();
 export const isHttpDownloadTarget = (target?: string | null): boolean =>
   /^https?:\/\//i.test(target ?? '');
 
+/**
+ * Whether a file is stored on the LibreChat server (not an external API URL), so it is fetched
+ * through the file download endpoint rather than a direct URL.
+ */
+export const isLocallyStoredSource = (source?: string): boolean => {
+  if (!source) {
+    return false;
+  }
+  return [
+    FileSources.local,
+    FileSources.firebase,
+    FileSources.s3,
+    FileSources.cloudfront,
+    FileSources.azure_blob,
+    FileSources.text,
+  ].includes(source as FileSources);
+};
+
+/**
+ * True when a `filePath` points at a code-interpreter output with no persisted `TFile` record to
+ * fetch through the owner/share file-ACL path: only a session-scoped download URL (e.g.
+ * `/api/files/code/download/:session_id/:fileId`), as the backend's download-fallback path
+ * produces for an oversized output or a missing storage strategy.
+ *
+ * A real, locally stored file (`file_id` + local/s3/etc. `source`) always prefers the ACL path,
+ * and an absolute http(s) URL is left to the browser rather than fetched here (it may be
+ * cross-origin, e.g. a presigned link).
+ */
+export const isCodeOutputAttachment = (
+  filePath?: string,
+  fileId?: string,
+  source?: string,
+): boolean =>
+  !!filePath && !isHttpDownloadTarget(filePath) && !(!!fileId && isLocallyStoredSource(source));
+
 export function getDownloadFilename(
   fileName: string,
   fileId?: string,

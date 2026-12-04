@@ -272,3 +272,71 @@ describe('stable tool outputs', () => {
     expect(screen.getByRole('button', { name: 'second.zip' })).toBeInTheDocument();
   });
 });
+
+describe('Attachment preview routing', () => {
+  const download = jest.fn();
+  const downloadHost: Partial<FilesHost> = { useAttachmentDownload: () => download };
+
+  function renderPreviewRow(attachment: TAttachment) {
+    const host = createMessagePartsHost({
+      renderFilePreview: ({ open, fileName }) =>
+        open ? <div data-testid="preview-dialog">{fileName}</div> : null,
+    });
+    return render(
+      <FilesHostProvider host={{ ...baseHost, ...downloadHost }}>
+        <MessagePartsHostProvider host={host}>
+          <Attachment attachment={attachment} />
+        </MessagePartsHostProvider>
+      </FilesHostProvider>,
+    );
+  }
+
+  const pdf = (overrides: Record<string, unknown> = {}) =>
+    file({
+      filename: 'report.pdf',
+      filepath: '/uploads/report.pdf',
+      type: 'application/pdf',
+      source: 'local',
+      ...overrides,
+    });
+
+  // A download-fallback code output (oversized, or no storage strategy): no `file_id`, `source`
+  // or `type`, only a filename and a session-scoped `filepath`.
+  const fallback = (overrides: Record<string, unknown> = {}) =>
+    file({
+      file_id: undefined,
+      source: undefined,
+      type: undefined,
+      filename: 'report.pdf',
+      filepath: '/api/files/code/download/session-1/output-1',
+      ...overrides,
+    });
+
+  beforeEach(() => download.mockReset());
+
+  it('opens the preview dialog for a persisted PDF instead of downloading', () => {
+    renderPreviewRow(pdf());
+    fireEvent.click(screen.getByRole('button', { name: 'report.pdf' }));
+    expect(screen.getByTestId('preview-dialog')).toHaveTextContent('report.pdf');
+    expect(download).not.toHaveBeenCalled();
+  });
+
+  it('opens the preview dialog for a download-fallback PDF with no file_id or source', () => {
+    renderPreviewRow(fallback());
+    fireEvent.click(screen.getByRole('button', { name: 'report.pdf' }));
+    expect(screen.getByTestId('preview-dialog')).toHaveTextContent('report.pdf');
+    expect(download).not.toHaveBeenCalled();
+  });
+
+  it('downloads a non-previewable download-fallback file', () => {
+    renderPreviewRow(
+      fallback({
+        filename: 'archive.zip',
+        filepath: '/api/files/code/download/session-1/output-2',
+      }),
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'archive.zip' }));
+    expect(download).toHaveBeenCalledTimes(1);
+    expect(screen.queryByTestId('preview-dialog')).not.toBeInTheDocument();
+  });
+});
