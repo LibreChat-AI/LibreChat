@@ -26,12 +26,14 @@ const ImagePreview = ({
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [isHovered, setIsHovered] = useState(false);
   const [isFocused, setIsFocused] = useState(false);
-  const [failedSrc, setFailedSrc] = useState<string | null>(null);
+  const [thumbFailedSrc, setThumbFailedSrc] = useState<string | null>(null);
+  const [modalFailedSrc, setModalFailedSrc] = useState<string | null>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const imageRef = useRef<HTMLImageElement>(null);
   const closeButtonRef = useRef<HTMLButtonElement>(null);
 
   const openModal = useCallback(() => {
+    setModalFailedSrc(null);
     setIsModalOpen(true);
   }, []);
 
@@ -56,17 +58,29 @@ const ImagePreview = ({
 
   const imageUrl = imageBase64 ?? url ?? '';
 
-  const handleImageError = useCallback(() => {
+  const handleThumbError = useCallback(() => {
     if (imageUrl) {
-      setFailedSrc(imageUrl);
+      setThumbFailedSrc(imageUrl);
     }
   }, [imageUrl]);
+
+  const handleModalError = useCallback(() => {
+    if (imageUrl) {
+      setModalFailedSrc(imageUrl);
+    }
+  }, [imageUrl]);
+
+  const handleModalLoad = useCallback(() => {
+    setThumbFailedSrc(null);
+    setModalFailedSrc(null);
+  }, []);
 
   if (imageUrl.length === 0) {
     return null;
   }
 
-  const hasError = failedSrc === imageUrl;
+  const hasThumbError = thumbFailedSrc === imageUrl;
+  const hasModalError = modalFailedSrc === imageUrl;
   const radius = 55;
   const circumference = 2 * Math.PI * radius;
   const offset = circumference - progress * circumference;
@@ -96,7 +110,7 @@ const ImagePreview = ({
         onFocus={() => setIsFocused(true)}
         onBlur={() => setIsFocused(false)}
       >
-        {hasError ? (
+        {hasThumbError ? (
           <span className="bg-surface-secondary text-text-secondary absolute inset-0 flex items-center justify-center">
             <ImageOff className="size-5" aria-hidden="true" />
           </span>
@@ -105,7 +119,7 @@ const ImagePreview = ({
             src={imageUrl}
             alt=""
             draggable={false}
-            onError={handleImageError}
+            onError={handleThumbError}
             className="absolute inset-0 size-full object-cover object-center"
           />
         )}
@@ -169,7 +183,7 @@ const ImagePreview = ({
 
             {/* Image container */}
             <div onClick={(e) => e.stopPropagation()}>
-              {hasError ? (
+              {hasModalError ? (
                 <div
                   role="img"
                   aria-label={`${alt} — ${unavailableText}`}
@@ -185,7 +199,8 @@ const ImagePreview = ({
                   ref={imageRef}
                   src={imageUrl}
                   alt={alt}
-                  onError={handleImageError}
+                  onLoad={handleModalLoad}
+                  onError={handleModalError}
                   className="max-h-[85vh] max-w-[90vw] object-contain"
                   draggable={false}
                 />

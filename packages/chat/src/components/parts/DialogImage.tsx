@@ -328,6 +328,19 @@ export default function DialogImage({
         flushPendingTransform();
         pinchRef.current = null;
         setZoom(zoomRef.current);
+        if (activePointersRef.current.size === 1 && zoomRef.current > MIN_ZOOM) {
+          const remaining = activePointersRef.current.entries().next().value;
+          if (remaining) {
+            const [remainingId, pos] = remaining;
+            dragRef.current = {
+              pointerId: remainingId,
+              clientX: pos.x,
+              clientY: pos.y,
+              startPanX: panRef.current.x,
+              startPanY: panRef.current.y,
+            };
+          }
+        }
       }
 
       if (dragRef.current && (pointerId == null || dragRef.current.pointerId === pointerId)) {
@@ -431,11 +444,26 @@ export default function DialogImage({
           );
           const midX = (points[0].x + points[1].x) / 2;
           const midY = (points[0].y + points[1].y) / 2;
-          const clamped = clampPan(
-            pinch.startPanX + (midX - pinch.startMidX),
-            pinch.startPanY + (midY - pinch.startMidY),
-            nextZoom,
-          );
+          const ratio = nextZoom / pinch.startZoom;
+          let nextX = pinch.startPanX + (midX - pinch.startMidX);
+          let nextY = pinch.startPanY + (midY - pinch.startMidY);
+          const container = containerRef.current;
+          if (container) {
+            const rect = container.getBoundingClientRect();
+            if (rect.width > 0 && rect.height > 0) {
+              const offsetX = pinch.startMidX - (rect.left + rect.width / 2);
+              const offsetY = pinch.startMidY - (rect.top + rect.height / 2);
+              nextX =
+                pinch.startPanX -
+                (offsetX - pinch.startPanX) * (ratio - 1) +
+                (midX - pinch.startMidX);
+              nextY =
+                pinch.startPanY -
+                (offsetY - pinch.startPanY) * (ratio - 1) +
+                (midY - pinch.startMidY);
+            }
+          }
+          const clamped = clampPan(nextX, nextY, nextZoom);
           scheduleTransform(clamped.x, clamped.y, nextZoom);
         }
         return;
@@ -534,6 +562,7 @@ export default function DialogImage({
   useEffect(() => {
     if (isOpen && src) {
       let cancelled = false;
+      setFailedSrc(null);
       getImageSize(src).then((size) => {
         if (!cancelled) {
           setImageSize(size);

@@ -99,7 +99,7 @@ describe('ImagePreview scroll lock, accessibility, and error fallback', () => {
     expect(icon?.getAttribute('class')).not.toContain('transition-all');
   });
 
-  test('renders semantic fallback on error, preserves onErrorCapture propagation, and recovers on URL change', () => {
+  test('renders semantic fallback on error, retries on preview open, preserves onErrorCapture propagation, and recovers on load or URL change', () => {
     const onErrorCapture = jest.fn();
     const { container, rerender } = render(
       <div onErrorCapture={onErrorCapture}>
@@ -112,15 +112,31 @@ describe('ImagePreview scroll lock, accessibility, and error fallback', () => {
     fireEvent.error(thumb!);
     expect(onErrorCapture).toHaveBeenCalledTimes(1);
 
-    // Thumbnail swaps to fallback icon; opening lightbox shows accessible fallback card
+    // Thumbnail swaps to fallback icon; opening preview mounts a fresh retry <img>
     expect(container.querySelector('img')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'View Broken upload in full size' }));
+    const modalImg = screen.getByRole('img', { name: 'Broken upload' });
+    expect(modalImg).toHaveAttribute('src', '/broken.png');
+
+    // If the modal retry also fails, the semantic error fallback renders
+    fireEvent.error(modalImg);
     const fallback = screen.getByTestId('image-preview-error');
     expect(fallback).toHaveAttribute('role', 'img');
     expect(fallback).toHaveAttribute('aria-label', 'Broken upload — Image unavailable');
     expect(fallback).toHaveTextContent('Broken upload');
     expect(fallback).toHaveTextContent('Image unavailable');
 
+    // Closing and reopening retries loading; a successful load recovers both modal and thumbnail
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+    fireEvent.click(screen.getByRole('button', { name: 'View Broken upload in full size' }));
+    const retryImg = screen.getByRole('img', { name: 'Broken upload' });
+    fireEvent.load(retryImg);
+    expect(screen.queryByTestId('image-preview-error')).not.toBeInTheDocument();
+    expect(container.querySelector('img')).toHaveAttribute('src', '/broken.png');
+
+    // Failing again and changing url clears the error state
+    fireEvent.error(retryImg);
+    expect(screen.getByTestId('image-preview-error')).toBeInTheDocument();
     rerender(
       <div onErrorCapture={onErrorCapture}>
         <ImagePreview url="/recovered.png" alt="Broken upload" />

@@ -258,8 +258,92 @@ describe('DialogImage scroll lock, pan/zoom, details, and error fallback', () =>
     expect(imgWrap.className).not.toContain('me-80');
   });
 
-  it('renders a semantic fallback when the full-size image fails to load', () => {
+  it('preserves the pinch focal point and resumes single-finger pan when one touch lifts', async () => {
     render(
+      <DialogImage
+        isOpen
+        onOpenChange={jest.fn()}
+        src="/media.png"
+        title="Pinch chart"
+        downloadImage={jest.fn()}
+      />,
+    );
+
+    const img = screen.getByRole('img', { name: 'Pinch chart' });
+    const panLayer = img.parentElement as HTMLDivElement;
+    const container = panLayer.parentElement as HTMLDivElement;
+
+    Object.defineProperty(img, 'offsetWidth', { value: 600, configurable: true });
+    Object.defineProperty(img, 'offsetHeight', { value: 400, configurable: true });
+    container.getBoundingClientRect = () =>
+      ({ left: 0, top: 0, width: 600, height: 400, right: 600, bottom: 400 }) as DOMRect;
+    container.setPointerCapture = jest.fn();
+    container.hasPointerCapture = () => true;
+    container.releasePointerCapture = jest.fn();
+
+    // Two touches centered at (400, 200) (+100px off container center (300, 200)), distance = 100
+    dispatchPointer(container, 'pointerdown', {
+      pointerId: 10,
+      pointerType: 'touch',
+      clientX: 350,
+      clientY: 200,
+    });
+    dispatchPointer(container, 'pointerdown', {
+      pointerId: 11,
+      pointerType: 'touch',
+      clientX: 450,
+      clientY: 200,
+    });
+
+    // Spread symmetrically around (400, 200) to distance = 200 (2x zoom, same midpoint)
+    dispatchPointer(container, 'pointermove', {
+      pointerId: 10,
+      pointerType: 'touch',
+      clientX: 300,
+      clientY: 200,
+    });
+    dispatchPointer(container, 'pointermove', {
+      pointerId: 11,
+      pointerType: 'touch',
+      clientX: 500,
+      clientY: 200,
+    });
+
+    // Focal point (+100, 0) stays anchored under midpoint: panX = 0 - 100*(2-1) = -100
+    await waitFor(() => {
+      expect(panLayer.style.transform).toBe('translate3d(-100px, 0px, 0) scale(2)');
+    });
+
+    // Lift finger 11: finger 10 at (300, 200) hands off seamlessly into single-finger pan
+    dispatchPointer(container, 'pointerup', {
+      pointerId: 11,
+      pointerType: 'touch',
+      clientX: 500,
+      clientY: 200,
+    });
+    expect(panLayer.style.transition).toBe('none');
+
+    dispatchPointer(container, 'pointermove', {
+      pointerId: 10,
+      pointerType: 'touch',
+      clientX: 340,
+      clientY: 230,
+    });
+    await waitFor(() => {
+      expect(panLayer.style.transform).toBe('translate3d(-60px, 30px, 0) scale(2)');
+    });
+
+    dispatchPointer(container, 'pointerup', {
+      pointerId: 10,
+      pointerType: 'touch',
+      clientX: 340,
+      clientY: 230,
+    });
+    expect(panLayer.style.transition).toBe('');
+  });
+
+  it('renders a semantic fallback when the full-size image fails and retries when reopened', () => {
+    const { rerender } = render(
       <DialogImage
         isOpen
         onOpenChange={jest.fn()}
@@ -275,5 +359,30 @@ describe('DialogImage scroll lock, pan/zoom, details, and error fallback', () =>
     expect(fallback).toHaveAttribute('aria-label', 'Missing render — Image unavailable');
     expect(fallback).toHaveTextContent('Missing render');
     expect(fallback).toHaveTextContent('Image unavailable');
+
+    // Closing and reopening clears the failure state and mounts a fresh <img> retry
+    rerender(
+      <DialogImage
+        isOpen={false}
+        onOpenChange={jest.fn()}
+        src="/missing.png"
+        title="Missing render"
+        downloadImage={jest.fn()}
+      />,
+    );
+    rerender(
+      <DialogImage
+        isOpen
+        onOpenChange={jest.fn()}
+        src="/missing.png"
+        title="Missing render"
+        downloadImage={jest.fn()}
+      />,
+    );
+    expect(screen.queryByTestId('dialog-image-error')).not.toBeInTheDocument();
+    expect(screen.getByRole('img', { name: 'Missing render' })).toHaveAttribute(
+      'src',
+      '/missing.png',
+    );
   });
 });
