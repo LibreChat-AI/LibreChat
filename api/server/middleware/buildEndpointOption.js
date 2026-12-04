@@ -1,5 +1,6 @@
 const {
   handleError,
+  loadChatEndpointConfig,
   applyModelSpecPreset,
   restoreAgentTriggerModelSpec,
   resolveModelSpecForEndpoint,
@@ -35,13 +36,7 @@ async function buildEndpointOption(req, res, next) {
   const isAgents =
     isAgentsEndpoint(endpoint) || req.baseUrl.startsWith(EndpointURLs[EModelEndpoint.agents]);
 
-  let endpointsConfig;
-  try {
-    endpointsConfig = await getEndpointsConfig(req);
-  } catch (error) {
-    logger.error('Error fetching endpoints config in buildEndpointOption', error);
-  }
-
+  const endpointsConfig = await loadChatEndpointConfig(req, endpoint, getEndpointsConfig);
   const defaultParamsEndpoint = getDefaultParamsEndpoint(endpointsConfig, endpoint);
 
   let parsedBody;
@@ -168,6 +163,9 @@ async function buildEndpointOption(req, res, next) {
       parsedModel: parsedBody.model,
       isAgent: isAgents,
       endpointsConfig,
+      loadEndpointConfig: endpointsConfig
+        ? (name) => loadChatEndpointConfig(req, name, getEndpointsConfig)
+        : undefined,
       defaultParamsEndpoint,
       appliedModelSpecPrivateFields,
       enforcedModelSpecFields,

@@ -240,6 +240,8 @@ export type RequestReasoningOverrideInput = Omit<
   ReasoningOverrideInput,
   'reasoningOverride' | 'endpointOption' | 'reasoningOverrideBase' | 'reasoningCapabilities'
 > & {
+  /** Loads the effective provider's catalog entry when it differs from the parsed endpoint. */
+  loadEndpointConfig?: (endpoint: string) => Promise<TEndpointsConfig | undefined>;
   /** Loads per-model efforts; called only for a request that carries an override. */
   loadReasoningCapabilities?: (endpoint: string) => Promise<ReasoningCapabilityResult>;
   /** The raw request field; validated here, so the caller passes it unparsed. */
@@ -341,6 +343,7 @@ export async function applyRequestReasoningOverride<T extends EndpointOption>(
   {
     reasoningOverride: raw,
     loadReasoningCapabilities,
+    loadEndpointConfig,
     getBranchLinks,
     ...input
   }: RequestReasoningOverrideInput,
@@ -398,6 +401,14 @@ export async function applyRequestReasoningOverride<T extends EndpointOption>(
     req.body.endpointOption.model_parameters?.thinking === false
   ) {
     return true;
+  }
+  if (loadEndpointConfig && input.isAgent) {
+    const option = req.body.endpointOption;
+    const agent = await option.agent;
+    const provider = agent?.provider ?? option.endpointType ?? input.endpointType ?? input.endpoint;
+    if (provider !== input.endpoint) {
+      input.endpointsConfig = await loadEndpointConfig(provider);
+    }
   }
   const resolution = await resolveReasoningOverride({
     ...input,
