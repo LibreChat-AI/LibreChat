@@ -5259,6 +5259,137 @@ describe('Agent Controllers - Mass Assignment Protection', () => {
       },
     );
 
+    test('allows updating a shared parent when an already-enabled subagent is not viewable by the editor', async () => {
+      const parentId = `agent_${nanoid()}`;
+      await Agent.create({
+        id: parentId,
+        author: new mongoose.Types.ObjectId(),
+        name: 'Shared Parent',
+        description: 'Original',
+        provider: 'openai',
+        model: 'gpt-4',
+        tools: [],
+        subagents: {
+          enabled: true,
+          allowSelf: false,
+          agent_ids: [targetAgent.id],
+          graphs: [],
+        },
+      });
+
+      getResourcePermissionsMap.mockResolvedValueOnce(new Map());
+      mockReq.config = { endpoints: { agents: { capabilities: ['subagents'] } } };
+      mockReq.params = { id: parentId };
+      mockReq.body = {
+        description: 'Updated description',
+        subagents: {
+          enabled: true,
+          allowSelf: false,
+          agent_ids: [targetAgent.id],
+          graphs: [],
+        },
+      };
+
+      await updateAgentHandler(mockReq, mockRes);
+
+      expect(mockRes.json).toHaveBeenCalledWith(
+        expect.objectContaining({
+          id: parentId,
+          description: 'Updated description',
+          subagents: expect.objectContaining({
+            enabled: true,
+            agent_ids: [targetAgent.id],
+          }),
+        }),
+      );
+      expect(mockRes.status).not.toHaveBeenCalledWith(403);
+    });
+
+    test('rejects adding a new inaccessible subagent when updating a shared parent', async () => {
+      const parentId = `agent_${nanoid()}`;
+      const newInaccessible = await Agent.create({
+        id: `agent_${nanoid()}`,
+        author: new mongoose.Types.ObjectId(),
+        name: 'Private Subagent',
+        provider: 'openai',
+        model: 'gpt-4',
+        tools: [],
+      });
+      await Agent.create({
+        id: parentId,
+        author: new mongoose.Types.ObjectId(),
+        name: 'Shared Parent',
+        provider: 'openai',
+        model: 'gpt-4',
+        tools: [],
+        subagents: {
+          enabled: true,
+          allowSelf: false,
+          agent_ids: [targetAgent.id],
+          graphs: [],
+        },
+      });
+
+      getResourcePermissionsMap.mockResolvedValueOnce(new Map());
+      mockReq.config = { endpoints: { agents: { capabilities: ['subagents'] } } };
+      mockReq.params = { id: parentId };
+      mockReq.body = {
+        description: 'Attempt to add private subagent',
+        subagents: {
+          enabled: true,
+          allowSelf: false,
+          agent_ids: [targetAgent.id, newInaccessible.id],
+          graphs: [],
+        },
+      };
+
+      await updateAgentHandler(mockReq, mockRes);
+
+      expect(mockRes.status).toHaveBeenCalledWith(403);
+      expect(mockRes.json).toHaveBeenCalledWith({
+        error: 'You do not have access to one or more agents referenced in subagents',
+        agent_ids: [newInaccessible.id],
+      });
+    });
+
+    test('rejects enabling a previously disabled inaccessible subagent on update', async () => {
+      const parentId = `agent_${nanoid()}`;
+      await Agent.create({
+        id: parentId,
+        author: new mongoose.Types.ObjectId(),
+        name: 'Shared Parent Disabled Subagents',
+        provider: 'openai',
+        model: 'gpt-4',
+        tools: [],
+        subagents: {
+          enabled: false,
+          allowSelf: false,
+          agent_ids: [targetAgent.id],
+          graphs: [],
+        },
+      });
+
+      getResourcePermissionsMap.mockResolvedValueOnce(new Map());
+      mockReq.config = { endpoints: { agents: { capabilities: ['subagents'] } } };
+      mockReq.params = { id: parentId };
+      mockReq.body = {
+        subagents: {
+          enabled: true,
+          allowSelf: false,
+          agent_ids: [targetAgent.id],
+          graphs: [],
+        },
+      };
+
+      await updateAgentHandler(mockReq, mockRes);
+
+      expect(mockRes.status).toHaveBeenCalledWith(403);
+      expect(mockRes.json).toHaveBeenCalledWith({
+        error: 'You do not have access to one or more agents referenced in subagents',
+        agent_ids: [targetAgent.id],
+      });
+    });
+
     test('createAgentHandler should reject a missing graph-subagent member', async () => {
       const missingMemberId = 'agent_missing_graph_member';
       mockReq.config = {

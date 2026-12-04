@@ -491,7 +491,12 @@ const isCodeInterpreterCapabilityEnabled = (req) => {
  * @param {Express.Request} req
  * @returns {Promise<{ status: number, body: { error: string, agent_ids: string[] } } | null>}
  */
-const getSubagentReferenceError = async (subagents, req, allowedMissingIds = new Set()) => {
+const getSubagentReferenceError = async (
+  subagents,
+  req,
+  allowedMissingIds = new Set(),
+  allowedUnauthorizedIds = new Set(),
+) => {
   subagents = resolveSubagents(subagents, req.config?.endpoints?.agents?.capabilities ?? []);
   if (
     !isSubagentsCapabilityEnabled(req) ||
@@ -501,7 +506,7 @@ const getSubagentReferenceError = async (subagents, req, allowedMissingIds = new
     return null;
   }
 
-  const { missing, unauthorized } = await validateSubagentReferences(
+  const { missing, unauthorized: rawUnauthorized } = await validateSubagentReferences(
     subagents,
     req.user.id,
     req.user.role,
@@ -516,7 +521,15 @@ const getSubagentReferenceError = async (subagents, req, allowedMissingIds = new
       },
     };
   }
+  const unauthorized =
+    allowedUnauthorizedIds.size > 0
+      ? rawUnauthorized.filter((agentId) => !allowedUnauthorizedIds.has(agentId))
+      : rawUnauthorized;
   if (unauthorized.length > 0) {
+    logger.warn('[getSubagentReferenceError] Unauthorized subagent reference(s)', {
+      userId: req.user?.id,
+      agentIds: unauthorized,
+    });
     return {
       status: 403,
       body: {
@@ -1201,26 +1214,41 @@ const updateAgentHandler = async (req, res) => {
       }
     }
 
+    existingAgent ??= await db.getAgent({ id }, {});
+
+    if (!existingAgent) {
+      return res.status(404).json({ error: 'Agent not found' });
+    }
+
     /** Same guard as the create path: capability on the endpoint,
      *  AND `subagents.enabled === true` on the payload (runtime's
      *  truthy check treats `undefined` / `null` / `false` as
      *  disabled, so the ACL check must too). Missing or explicitly-
      *  disabled payloads always pass the gate — that preserves the
      *  "can always save a disable edit" behavior a user might need
-     *  after losing VIEW on a referenced child. */
-    const subagentReferenceError = await getSubagentReferenceError(updateData.subagents, req);
+     *  after losing VIEW on a referenced child.
+     *
+     *  When updating an agent whose subagents are already enabled,
+     *  preserve subagent references already present on `existingAgent`
+     *  so an editor with EDIT on the parent can update unrelated fields
+     *  even without VIEW on a pre-existing subagent, while still
+     *  rejecting newly added inaccessible subagents with 403. */
+    const preservedSubagentIds =
+      existingAgent.subagents?.enabled === true
+        ? new Set(collectSubagentAgentIds(existingAgent.subagents))
+        : new Set();
+    const subagentReferenceError = await getSubagentReferenceError(
+      updateData.subagents,
+      req,
+      new Set(),
+      preservedSubagentIds,
+    );
     if (subagentReferenceError) {
       return res.status(subagentReferenceError.status).json(subagentReferenceError.body);
     }
 
     // Convert OCR to context in incoming updateData
     convertOcrToContextInPlace(updateData);
-
-    existingAgent ??= await db.getAgent({ id }, {});
-
-    if (!existingAgent) {
-      return res.status(404).json({ error: 'Agent not found' });
-    }
 
     applyAgentInferenceInput(updateData, existingAgent, req.config);
 
