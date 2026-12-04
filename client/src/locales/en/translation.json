@@ -2330,6 +2330,7 @@
   "com_ui_image_edited": "Image edited",
   "com_ui_image_gen": "Image Gen",
   "com_ui_image_gen_failed": "Image generation failed",
+  "com_ui_image_unavailable": "Image unavailable",
   "com_ui_import": "Import",
   "com_ui_import_conversation_error": "There was an error importing your conversations",
   "com_ui_import_conversation_file_type_error": "Unsupported import type",
