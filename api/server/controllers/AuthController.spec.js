@@ -2926,7 +2926,8 @@ describe('refreshController – LibreChat path', () => {
       expect(generateRefreshToken).toHaveBeenCalled();
       expect(deleteAllUserSessions).toHaveBeenCalledWith({ userId: 'local-user-id' });
       expect(res.clearCookie).toHaveBeenCalledWith('refreshToken');
-      expect(res.status).toHaveBeenCalledWith(403);
+      expect(res.status).toHaveBeenCalledWith(401);
+      expect(res.send).toHaveBeenCalledWith('Refresh token expired or not found for this user');
       expect(res.send).not.toHaveBeenCalledWith(
         expect.objectContaining({ token: 'local-app-token' }),
       );

@@ -2,7 +2,7 @@
 import axios, { AxiosHeaders } from 'axios';
 import type { AxiosRequestConfig, AxiosResponse } from 'axios';
 import type * as t from './types';
-import { TWO_FACTOR_ENROLLMENT_REQUIRED_CODE } from './config';
+import { TWO_FACTOR_ENROLLMENT_REQUIRED_CODE, AUTH_SESSION_CHECK_UNAVAILABLE } from './config';
 import { persistTwoFactorSetupToken } from './twoFactor';
 import { setTokenHeader } from './headers-helpers';
 import { getClientLimit } from './clientLimits';
@@ -71,26 +71,93 @@ async function _patch(url: string, data?: any) {
 
 const AUTH_RECOVERY_EVENT = 'authRecovery';
 const AUTH_REDIRECT_EVENT = 'authRedirectStarted';
+const AUTH_UNAVAILABLE_EVENT = 'authSessionUnavailable';
 const AUTH_REDIRECT_STORAGE_KEY = 'librechat.auth.redirect.startedAt';
 const AUTH_REDIRECT_DEDUPE_MS = 15_000;
 const TOKEN_REFRESH_BUFFER_MS = 2 * 60 * 1000;
 
-type RetryableAxiosRequestConfig = AxiosRequestConfig & { _retry?: boolean };
+type RetryableAxiosRequestConfig = AxiosRequestConfig & {
+  _retry?: boolean;
+  _managedRefresh?: boolean;
+  /** The auth generation the request was first sent in. A replay keeps it. */
+  _authGeneration?: number;
+};
 
 type AuthRecoveryState = {
   lastRedirectStartedAt: number;
   refreshPromise: Promise<string | null> | null;
   /** Registered by the app: true while a failed logout may still hold the refresh cookie. */
   logoutPending?: () => boolean;
+  generation: number;
+  /** Aborts the refresh requests sent in the current generation. */
+  refreshAbort?: AbortController;
 };
+
+type RefreshFailureClassification = 'unavailable' | 'denied';
+
+/** A 408 or 429 means the server could not run the check, so the session stays active. */
+const UNAVAILABLE_CLIENT_STATUSES = new Set([408, 429]);
+
+const classifyRefreshFailure = (error: unknown): RefreshFailureClassification => {
+  const status = (error as { response?: { status?: unknown } } | undefined)?.response?.status;
+  const isDenial =
+    typeof status === 'number' &&
+    status >= 400 &&
+    status < 500 &&
+    !UNAVAILABLE_CLIENT_STATUSES.has(status);
+  return isDenial ? 'denied' : 'unavailable';
+};
+
+const isSessionCheckUnavailableResponse = (error: unknown): boolean => {
+  const response = (error as { response?: { status?: number; data?: unknown } } | undefined)
+    ?.response;
+  const code = (response?.data as { code?: unknown } | undefined)?.code;
+  return response?.status === 503 && code === AUTH_SESSION_CHECK_UNAVAILABLE;
+};
+
+const AUTH_SESSION_UNAVAILABLE_MARKER = '__authSessionUnavailable';
+
+type MarkedUnavailable = { [AUTH_SESSION_UNAVAILABLE_MARKER]?: true };
+
+/** Marks the original 401 so callers can distinguish it from a session denial. */
+const markAuthSessionUnavailable = <T>(target: T): T => {
+  if (target != null && typeof target === 'object') {
+    (target as MarkedUnavailable)[AUTH_SESSION_UNAVAILABLE_MARKER] = true;
+  }
+  return target;
+};
+
+const isAuthSessionUnavailableError = (error: unknown): boolean =>
+  isSessionCheckUnavailableResponse(error) ||
+  (error != null &&
+    typeof error === 'object' &&
+    (error as MarkedUnavailable)[AUTH_SESSION_UNAVAILABLE_MARKER] === true);
 
 type AuthRecoveryWindow = Window & {
   __librechatAuthRecovery?: AuthRecoveryState;
 };
 
+/** A refresh that settles after a session boundary could rotate the cookie of the session that
+ * ended, so a boundary aborts it. */
+const getRefreshSignal = (): AbortSignal | undefined => {
+  if (typeof window === 'undefined') {
+    return undefined;
+  }
+  const state = getAuthRecoveryState();
+  state.refreshAbort ??= new AbortController();
+  return state.refreshAbort.signal;
+};
+
 /** A hung refresh gates every API call through the deduped recovery promise, so it must reject. */
-const refreshToken = (retry?: boolean): Promise<t.TRefreshTokenResponse | undefined> =>
-  _post(endpoints.refreshToken(retry), undefined, { timeout: getClientLimit('refreshMs') });
+const refreshToken = (
+  retry?: boolean,
+  config?: RetryableAxiosRequestConfig,
+): Promise<t.TRefreshTokenResponse | undefined> =>
+  _post(endpoints.refreshToken(retry), undefined, {
+    timeout: getClientLimit('refreshMs'),
+    signal: getRefreshSignal(),
+    ...config,
+  });
 
 const SHARE_PAGE_PATH_REGEX = /^\/share\/[^/]+\/?$/;
 const SHARED_MESSAGES_PATH_REGEX = /^\/api\/share\/[^/]+$/;
@@ -152,8 +219,26 @@ const getAuthRecoveryState = (): AuthRecoveryState => {
   browserWindow.__librechatAuthRecovery ??= {
     lastRedirectStartedAt: 0,
     refreshPromise: null,
+    generation: 0,
   };
   return browserWindow.__librechatAuthRecovery;
+};
+
+const getAuthGeneration = (): number => getAuthRecoveryState().generation;
+
+const advanceAuthGeneration = (): number => {
+  const state = getAuthRecoveryState();
+  state.generation += 1;
+  // Joining the old refresh would treat its stale result as a denial.
+  state.refreshPromise = null;
+  // Callers check the generation before they read an abort error.
+  state.refreshAbort?.abort();
+  state.refreshAbort = undefined;
+  return state.generation;
+};
+
+const dispatchAuthUnavailableEvent = () => {
+  window.dispatchEvent(new CustomEvent(AUTH_UNAVAILABLE_EVENT));
 };
 
 const getAuthRedirectStartedAt = () => {
@@ -300,9 +385,15 @@ const startAuthRecovery = (retryRefresh?: boolean) => {
     return state.refreshPromise;
   }
 
+  const requestGeneration = state.generation;
   dispatchAuthRecoveryEvent('started');
-  state.refreshPromise = refreshToken(retryRefresh)
+  const refreshPromise: Promise<string | null> = refreshToken(retryRefresh, {
+    _managedRefresh: true,
+  })
     .then((response) => {
+      if (state.generation !== requestGeneration) {
+        return null;
+      }
       const setupToken = getTwoFactorSetupToken(response);
       if (setupToken) {
         redirectToTwoFactorSetupOnce(setupToken);
@@ -316,11 +407,15 @@ const startAuthRecovery = (retryRefresh?: boolean) => {
       return token;
     })
     .finally(() => {
-      state.refreshPromise = null;
+      // An older refresh can settle while a newer one is still running.
+      if (state.refreshPromise === refreshPromise) {
+        state.refreshPromise = null;
+      }
       dispatchAuthRecoveryEvent('finished');
     });
 
-  return state.refreshPromise;
+  state.refreshPromise = refreshPromise;
+  return refreshPromise;
 };
 
 /** The app owns the logout mark; the interceptor only asks whether one is set. */
@@ -406,17 +501,77 @@ const shouldRefreshBeforeRequest = (url?: string) => {
   return timeUntilExpiry > 0 && timeUntilExpiry <= TOKEN_REFRESH_BUFFER_MS;
 };
 
+// An error without an HTTP response bypasses Axios's 401 recovery.
+class AuthSessionEndedError extends Error {
+  readonly code = 'AUTH_SESSION_ENDED';
+  constructor() {
+    super('Auth session ended');
+    this.name = 'AuthSessionEndedError';
+  }
+}
+
+/**
+ * Returns `null` to keep the current token. Rejects requests still using a denied token.
+ * The caller has already rejected a request whose session ended while it waited.
+ */
+const handleProactiveRefreshFailure = (
+  error: unknown,
+  tokenAtStart: string | null,
+): string | null => {
+  if (classifyRefreshFailure(error) === 'unavailable') {
+    dispatchAuthUnavailableEvent();
+    return null;
+  }
+
+  // A refresh in the same session can replace the bearer while this one fails.
+  const currentToken = getBearerToken();
+  if (currentToken && currentToken !== tokenAtStart) {
+    return currentToken;
+  }
+
+  // Auth is optional on a share page, so its own 401 decides whether login is needed.
+  if (isSharePage()) {
+    return null;
+  }
+
+  advanceAuthGeneration();
+  redirectToLoginOnce();
+  throw new AuthSessionEndedError();
+};
+
+/** A request queued in one session must not be sent in the next one, under another bearer. */
+const waitForProactiveRefresh = async (
+  refresh: Promise<string | null>,
+  tokenAtStart: string | null,
+): Promise<string | null> => {
+  const requestGeneration = getAuthGeneration();
+  let token: string | null;
+  try {
+    token = await refresh;
+  } catch (error) {
+    if (getAuthGeneration() !== requestGeneration) {
+      throw new AuthSessionEndedError();
+    }
+    return handleProactiveRefreshFailure(error, tokenAtStart);
+  }
+  if (getAuthGeneration() !== requestGeneration) {
+    throw new AuthSessionEndedError();
+  }
+  return token;
+};
+
 const refreshBeforeRequest = async (url?: string) => {
   const state = getAuthRecoveryState();
+  const tokenAtStart = getBearerToken();
   if (state.refreshPromise && !isAuthRecoveryEndpoint(url)) {
-    return state.refreshPromise.catch(() => null);
+    return waitForProactiveRefresh(state.refreshPromise, tokenAtStart);
   }
 
   if (!shouldRefreshBeforeRequest(url)) {
     return null;
   }
 
-  return startAuthRecovery(false).catch(() => null);
+  return waitForProactiveRefresh(startAuthRecovery(false), tokenAtStart);
 };
 
 const withAuthorization = (options: RequestInit | undefined, token: string | null): RequestInit => {
@@ -468,8 +623,12 @@ async function _authenticatedFetch(url: string, options?: RequestInit): Promise<
   }
 
   const token = (await refreshBeforeRequest(url)) ?? getBearerToken();
+  const requestGeneration = getAuthGeneration();
   let response = await fetch(url, withAuthorization(options, token));
   if ((await redirectIfTwoFactorSetupRequired(response)) || !needsAuthRecovery(response, url)) {
+    return response;
+  }
+  if (getAuthGeneration() !== requestGeneration) {
     return response;
   }
 
@@ -485,12 +644,25 @@ async function _authenticatedFetch(url: string, options?: RequestInit): Promise<
   let refreshedToken: string | null;
   try {
     refreshedToken = await startAuthRecovery(false);
-  } catch {
+  } catch (refreshError) {
+    if (getAuthGeneration() !== requestGeneration) {
+      return response;
+    }
+    if (classifyRefreshFailure(refreshError) === 'unavailable') {
+      dispatchAuthUnavailableEvent();
+      return markAuthSessionUnavailable(response);
+    }
+    advanceAuthGeneration();
     redirectToLoginOnce();
     return response;
   }
 
+  if (getAuthGeneration() !== requestGeneration) {
+    return response;
+  }
+
   if (!refreshedToken) {
+    advanceAuthGeneration();
     redirectToLoginOnce();
     return response;
   }
@@ -512,6 +684,7 @@ if (typeof window !== 'undefined') {
     if (token) {
       setRequestAuthorizationHeader(config, token);
     }
+    (config as RetryableAxiosRequestConfig)._authGeneration ??= getAuthGeneration();
     return config;
   });
 
@@ -539,7 +712,8 @@ if (typeof window !== 'undefined') {
         return Promise.reject(error);
       }
 
-      if (isRefreshRequest && getAuthRecoveryState().refreshPromise) {
+      // Retrying a managed refresh here can loop after its promise is cleared.
+      if (isRefreshRequest && originalRequest._managedRefresh) {
         return Promise.reject(error);
       }
 
@@ -570,6 +744,12 @@ if (typeof window !== 'undefined') {
       }
 
       if (error.response.status === 401 && !originalRequest._retry) {
+        // A 401 from an earlier session is not recovered with the next session's bearer.
+        const requestGeneration = originalRequest._authGeneration ?? getAuthGeneration();
+        if (getAuthGeneration() !== requestGeneration) {
+          return Promise.reject(error);
+        }
+
         const supersedingToken = isRefreshRequest
           ? null
           : getSupersedingToken(getRequestBearerToken(originalRequest));
@@ -584,26 +764,40 @@ if (typeof window !== 'undefined') {
         }
         originalRequest._retry = true;
 
+        let token: string | null;
         try {
-          const token = await startAuthRecovery(
+          token = await startAuthRecovery(
             // Handle edge case where we get a blank screen if the initial 401 error is from a refresh token request
             isRefreshRequest,
           );
-
-          if (token) {
-            setRequestAuthorizationHeader(originalRequest, token);
-            return await axios(originalRequest);
+        } catch (refreshError) {
+          if (getAuthGeneration() !== requestGeneration) {
+            return Promise.reject(error);
           }
 
-          redirectToLoginOnce();
-          return Promise.reject(error);
-        } catch {
-          /** A rejected refresh (stale/invalid session → 401/403) must route to
-           *  login just like an empty-token refresh, otherwise the original 401
-           *  surfaces to the caller (e.g. the share fork button) with no redirect. */
+          if (classifyRefreshFailure(refreshError) === 'unavailable') {
+            dispatchAuthUnavailableEvent();
+            return Promise.reject(markAuthSessionUnavailable(error));
+          }
+
+          advanceAuthGeneration();
           redirectToLoginOnce();
           return Promise.reject(error);
         }
+
+        if (getAuthGeneration() !== requestGeneration) {
+          return Promise.reject(error);
+        }
+
+        if (!token) {
+          advanceAuthGeneration();
+          redirectToLoginOnce();
+          return Promise.reject(error);
+        }
+
+        // The replay's own result, success or failure, goes to the caller unchanged.
+        setRequestAuthorizationHeader(originalRequest, token);
+        return axios(originalRequest);
       }
 
       return Promise.reject(error);
@@ -626,4 +820,8 @@ export default {
   dispatchTokenUpdatedEvent,
   redirectIfTwoFactorSetupPayload,
   setLogoutPendingCheck,
+  classifyRefreshFailure,
+  isAuthSessionUnavailableError,
+  getAuthGeneration,
+  advanceAuthGeneration,
 };
