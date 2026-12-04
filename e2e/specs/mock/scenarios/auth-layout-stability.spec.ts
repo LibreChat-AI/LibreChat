@@ -481,4 +481,146 @@ test.describe('auth layout, validation, and floating-label stability', () => {
     expect(wideMetrics.ariaHidden).toBe('true');
     expect(wideMetrics.naturalWidth).toBeGreaterThan(0);
   });
+
+  test('login, registration, and password reset accept 120-254 character emails and reject >254 or invalid addresses @scenario:auth-email-length-boundary', async ({
+    page,
+  }) => {
+    const buildRfcEmail = (totalLength: number) => {
+      const local = 'a'.repeat(Math.min(60, totalLength - 12));
+      let remaining = totalLength - local.length - 1 - 4;
+      const labels: string[] = [];
+      while (remaining > 60) {
+        labels.push('b'.repeat(59));
+        remaining -= 60;
+      }
+      labels.push('c'.repeat(remaining));
+      return `${local}@${labels.join('.')}.com`;
+    };
+
+    const loginPayloads: string[] = [];
+    const registerPayloads: string[] = [];
+    const resetPayloads: string[] = [];
+
+    await page.route(
+      (url) => url.pathname === '/api/banner',
+      (route) => route.fulfill({ status: 200, json: null }),
+    );
+    await page.route(
+      (url) => url.pathname === '/api/config',
+      async (route) => {
+        const response = await route.fetch();
+        const body = (await response.json()) as Record<string, unknown>;
+        await route.fulfill({
+          response,
+          json: {
+            ...body,
+            emailEnabled: true,
+            emailLoginEnabled: true,
+            registrationEnabled: true,
+            passwordResetEnabled: true,
+            interface: {
+              ...(body.interface as Record<string, unknown> | undefined),
+              privacyPolicy: undefined,
+              termsOfService: undefined,
+            },
+          },
+        });
+      },
+    );
+    await page.route(
+      (url) => url.pathname === '/api/auth/login',
+      async (route) => {
+        const payload = route.request().postDataJSON() as { email?: string };
+        loginPayloads.push(payload.email ?? '');
+        await route.fulfill({ status: 401, json: { message: 'Synthetic auth check' } });
+      },
+    );
+    await page.route(
+      (url) => url.pathname === '/api/auth/register',
+      async (route) => {
+        const payload = route.request().postDataJSON() as { email?: string };
+        registerPayloads.push(payload.email ?? '');
+        await route.fulfill({ status: 409, json: { message: 'Synthetic registration check' } });
+      },
+    );
+    await page.route(
+      (url) => url.pathname === '/api/auth/requestPasswordReset',
+      async (route) => {
+        const payload = route.request().postDataJSON() as { email?: string };
+        resetPayloads.push(payload.email ?? '');
+        await route.fulfill({ status: 200, json: { message: 'Synthetic reset check' } });
+      },
+    );
+
+    const validLengths = [120, 121, 254];
+    const overLimitEmail = buildRfcEmail(255);
+
+    // 1. Login form
+    await page.goto('/login');
+    await expect(page.locator('#email')).toBeVisible({ timeout: 15000 });
+    await page.locator('#password').fill('Password123!');
+    for (const length of validLengths) {
+      const email = buildRfcEmail(length);
+      await page.locator('#email').fill(email);
+      await page.getByTestId('login-button').click();
+      await expect.poll(() => loginPayloads.at(-1)).toBe(email);
+    }
+    const loginCountBeforeReject = loginPayloads.length;
+    await page.locator('#email').fill(overLimitEmail);
+    await page.getByTestId('login-button').click();
+    await expect(page.locator('#email-error')).toHaveText(
+      'Email should not be longer than 254 characters',
+    );
+    await page.locator('#email').fill('not-an-email');
+    await page.getByTestId('login-button').click();
+    await expect(page.locator('#email-error')).toHaveText('You must enter a valid email address');
+    expect(loginPayloads).toHaveLength(loginCountBeforeReject);
+
+    // 2. Registration form
+    await page.goto('/register');
+    await expect(page.getByTestId('email')).toBeVisible({ timeout: 15000 });
+    await page.getByTestId('name').fill('Northwind User');
+    await page.getByTestId('username').fill('northwind');
+    await page.getByTestId('password').fill('Password123!');
+    await page.getByTestId('confirm_password').fill('Password123!');
+    for (const length of validLengths) {
+      const email = buildRfcEmail(length);
+      await page.getByTestId('email').fill(email);
+      await page.getByRole('button', { name: 'Submit registration' }).click();
+      await expect.poll(() => registerPayloads.at(-1)).toBe(email);
+    }
+    const registerCountBeforeReject = registerPayloads.length;
+    await page.getByTestId('email').fill(overLimitEmail);
+    await expect(page.locator('#email-error')).toHaveText(
+      'Email should not be longer than 254 characters',
+    );
+    await expect(page.getByRole('button', { name: 'Submit registration' })).toBeDisabled();
+    await page.getByTestId('email').fill('invalid@domain');
+    await expect(page.locator('#email-error')).toHaveText('You must enter a valid email address');
+    await expect(page.getByRole('button', { name: 'Submit registration' })).toBeDisabled();
+    expect(registerPayloads).toHaveLength(registerCountBeforeReject);
+
+    // 3. Password reset request form
+    for (const length of validLengths) {
+      await page.goto('/forgot-password');
+      await expect(page.locator('#email')).toBeVisible({ timeout: 15000 });
+      const email = buildRfcEmail(length);
+      await page.locator('#email').fill(email);
+      await page.getByRole('button', { name: 'Continue with password reset' }).click();
+      await expect.poll(() => resetPayloads.at(-1)).toBe(email);
+    }
+    const resetCountBeforeReject = resetPayloads.length;
+    await page.goto('/forgot-password');
+    await expect(page.locator('#email')).toBeVisible({ timeout: 15000 });
+    await page.locator('#email').fill(overLimitEmail);
+    await page.getByRole('button', { name: 'Continue with password reset' }).click();
+    await expect(page.locator('#email-error')).toHaveText(
+      'Email should not be longer than 254 characters',
+    );
+    await expect(page.getByRole('button', { name: 'Continue with password reset' })).toBeDisabled();
+    await page.locator('#email').fill('invalid@domain');
+    await expect(page.locator('#email-error')).toHaveText('You must enter a valid email address');
+    await expect(page.getByRole('button', { name: 'Continue with password reset' })).toBeDisabled();
+    expect(resetPayloads).toHaveLength(resetCountBeforeReject);
+  });
 });

@@ -7,6 +7,7 @@ import { FieldMessage, Spinner, Button, Alert, Input, floatingLabel } from '@lib
 import type { TRequestPasswordReset } from 'librechat-data-provider';
 import type { FC, ReactNode } from 'react';
 import type { TLoginLayoutContext } from '~/common';
+import { AUTH_EMAIL_MAX_LENGTH } from '~/utils/email';
 import { useLocalize } from '~/hooks';
 import cn from '~/utils/cn';
 
@@ -112,8 +113,8 @@ function RequestPasswordReset() {
                 message: localize('com_auth_email_min_length'),
               },
               maxLength: {
-                value: 120,
-                message: localize('com_auth_email_max_length'),
+                value: AUTH_EMAIL_MAX_LENGTH,
+                message: localize('com_auth_email_max_length_limit', { 0: AUTH_EMAIL_MAX_LENGTH }),
               },
               pattern: {
                 value: /\S+@\S+\.\S+/,

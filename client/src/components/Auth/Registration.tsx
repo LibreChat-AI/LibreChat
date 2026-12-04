@@ -17,6 +17,7 @@ import {
 import type { TRegisterUser, TError } from 'librechat-data-provider';
 import type { TLoginLayoutContext } from '~/common';
 import { useLocalize, TranslationKeys } from '~/hooks';
+import { AUTH_EMAIL_MAX_LENGTH } from '~/utils';
 import { ErrorMessage } from './ErrorMessage';
 import LegalConsent from './LegalConsent';
 
@@ -182,8 +183,8 @@ const Registration: React.FC = () => {
                 message: localize('com_auth_email_min_length'),
               },
               maxLength: {
-                value: 120,
-                message: localize('com_auth_email_max_length'),
+                value: AUTH_EMAIL_MAX_LENGTH,
+                message: localize('com_auth_email_max_length_limit', { 0: AUTH_EMAIL_MAX_LENGTH }),
               },
               pattern: {
                 value: /\S+@\S+\.\S+/,

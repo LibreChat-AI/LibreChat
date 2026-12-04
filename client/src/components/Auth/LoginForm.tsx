@@ -14,7 +14,7 @@ import {
 import type { TLoginUser, TStartupConfig } from 'librechat-data-provider';
 import type { TAuthContext } from '~/common';
 import { useResendVerificationEmail, useGetStartupConfig } from '~/data-provider';
-import { validateEmail } from '~/utils';
+import { AUTH_EMAIL_MAX_LENGTH, validateEmail } from '~/utils';
 import { useLocalize } from '~/hooks';
 
 type TLoginFormProps = {
@@ -100,7 +100,12 @@ const LoginForm: React.FC<TLoginFormProps> = ({ onSubmit, startupConfig, error, 
               aria-label={localize('com_auth_email')}
               {...register('email', {
                 required: localize('com_auth_email_required'),
-                maxLength: { value: 120, message: localize('com_auth_email_max_length') },
+                maxLength: {
+                  value: AUTH_EMAIL_MAX_LENGTH,
+                  message: localize('com_auth_email_max_length_limit', {
+                    0: AUTH_EMAIL_MAX_LENGTH,
+                  }),
+                },
                 validate: useUsernameLogin
                   ? undefined
                   : (value) => validateEmail(value, localize('com_auth_email_pattern')),
