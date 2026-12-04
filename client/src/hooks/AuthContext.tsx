@@ -8,9 +8,9 @@ import {
   createContext,
 } from 'react';
 import debounce from 'lodash/debounce';
+import { getDefaultStore } from 'jotai';
 import { useNavigate } from 'react-router-dom';
 import { useToastContext } from '@librechat/client';
-import { atom, useAtom, getDefaultStore } from 'jotai';
 import { useRecoilState, useSetRecoilState } from 'recoil';
 import {
   request,
@@ -71,9 +71,6 @@ if (import.meta.hot) {
   import.meta.hot.data.__AuthContext = AuthContext;
 }
 
-/** True while the server cannot check the session; protected routes show Retry. */
-export const authSessionUnavailableAtom = atom<boolean>(false);
-
 /** Client state belonging to the session that is ending. Drafts go out with the retained
  * deletions rather than being left to the next sign-in: a social sign-in returns through the
  * silent refresh and never passes the login mutation that clears them, and the browser tab keeps
@@ -86,7 +83,6 @@ const endSessionClientState = (): void => {
   getDefaultStore().set(resetChatFilterSessionAtom);
   getDefaultStore().set(resetMCPStateAtom);
   getDefaultStore().set(resetFacetsAtom);
-  getDefaultStore().set(authSessionUnavailableAtom, false);
   clearRetainedFileDeletions();
   clearComposerDraftStorage();
   endPullRequestSession();
@@ -153,7 +149,9 @@ const AuthContextProvider = ({
   const [error, setError] = useState<string | undefined>(undefined);
   const [isAuthenticated, setIsAuthenticated] = useState<boolean>(false);
   const [isAuthReady, setIsAuthReady] = useState<boolean>(authConfig?.test === true);
-  const [authSessionUnavailable, setAuthSessionUnavailable] = useAtom(authSessionUnavailableAtom);
+  /** True while the server cannot check the session; protected routes show Retry. Each
+   * provider owns its flag, so a route with its own provider does not show another's Retry. */
+  const [unavailable, setUnavailable] = useState<boolean>(false);
   const setQueriesEnabled = useSetRecoilState<boolean>(store.queriesEnabled);
   const localize = useLocalize();
   const { showToast } = useToastContext();
@@ -166,6 +164,12 @@ const AuthContextProvider = ({
 
   const navigate = useNavigate();
 
+  /** Ends the session in the browser; Retry belongs to the session that is ending. */
+  const endSession = useCallback(() => {
+    endSessionClientState();
+    setUnavailable(false);
+  }, []);
+
   const setUserContext = useMemo(
     () =>
       debounce((userContext: TUserContext) => {
@@ -176,6 +180,9 @@ const AuthContextProvider = ({
         setIsAuthenticated(isAuthenticated);
         setIsAuthReady(true);
         if (isAuthenticated) {
+          /** Cleared in the same render that signs in: clearing it earlier lets an auth guard
+           * see a ready, signed-out session and redirect to login while Retry recovers. */
+          setUnavailable(false);
           setQueriesEnabled(true);
           /** A different account signing in without a logout must not inherit cached audio. */
           setTTSCacheOwner(user?.id);
@@ -196,7 +203,7 @@ const AuthContextProvider = ({
            * explicit logout, a silent refresh that comes back empty, and a failed user query.
            * Carrying the queue across would retry it under whoever signs in next, which the
            * ownership check rejects forever instead of cleaning anything up. */
-          endSessionClientState();
+          endSession();
         }
 
         const logoutRedirect = logoutRedirectRef.current;
@@ -212,7 +219,7 @@ const AuthContextProvider = ({
 
         navigate(finalRedirect, { replace: true });
       }, 50),
-    [navigate, setUser, setQueriesEnabled],
+    [navigate, setUser, setQueriesEnabled, endSession],
   );
   const setErrorAfterTimeout = useCallback(
     (error: string | number | boolean | null) => setError(error as string | undefined),
@@ -249,7 +256,6 @@ const AuthContextProvider = ({
       clearLogoutPending();
       signInRequiredRef.current = false;
       setError(undefined);
-      setAuthSessionUnavailable(false);
       const redirect =
         getPostLoginRedirect(new URLSearchParams(window.location.search)) ?? '/c/new';
       setUserContext({ token, isAuthenticated: true, user, redirect });
@@ -278,11 +284,11 @@ const AuthContextProvider = ({
          * axios Authorization header and deletion state synchronously to prevent in-flight requests. */
         isExternalRedirectRef.current = true;
         setTokenHeader(undefined);
-        endSessionClientState();
+        endSession();
         window.location.replace(data.redirect);
         return;
       }
-      endSessionClientState();
+      endSession();
       setUserContext({
         token: undefined,
         isAuthenticated: false,
@@ -293,7 +299,7 @@ const AuthContextProvider = ({
     onError: (error) => {
       /** The refresh cookie may have survived; keep this browser signed out until it is gone. */
       markLogoutPending();
-      endSessionClientState();
+      endSession();
       doSetError((error as Error).message);
       setUserContext({
         token: undefined,
@@ -332,13 +338,13 @@ const AuthContextProvider = ({
       setIsAuthenticated(true);
       setIsAuthReady(true);
       setQueriesEnabled(true);
-      setAuthSessionUnavailable(false);
+      setUnavailable(false);
       openFileDeletionRetention();
       setTTSCacheOwner(authenticatedUser.id);
       setPullRequestSessionOwner(authenticatedUser.id);
       navigate(redirect, { replace: true });
     },
-    [navigate, setQueriesEnabled, setUser, setAuthSessionUnavailable],
+    [navigate, setQueriesEnabled, setUser],
   );
 
   /**
@@ -350,19 +356,20 @@ const AuthContextProvider = ({
    * leave the setup token alone, since the in-memory mirror is then its only copy.
    */
   const clearAuthenticationForRedirect = useCallback(() => {
-    endSessionClientState();
+    endSession();
     // A bearer left by another provider can trigger a refresh after this tab signs out.
     setTokenHeader(undefined);
     setUser(undefined);
     setToken(undefined);
     setIsAuthenticated(false);
-  }, [setUser]);
+  }, [setUser, endSession]);
 
   /** Ends the session in the browser and opens login without waiting for the session service.
    * The refresh cookie can still be valid, so the browser stays signed out until the logout
    * answers: a response clears the session cookies in the browser, and a request that gets no
-   * response keeps the mark, so a reload does not sign the previous account back in. A sign-in
-   * waits for the logout. */
+   * response keeps the mark, so a reload does not sign the previous account back in. Where
+   * storage refuses writes there is no mark, and only the current page stays signed out. A
+   * sign-in waits for the logout. */
   const signInAgain = useCallback(() => {
     signInRequiredRef.current = true;
     markLogoutPending();
@@ -412,7 +419,7 @@ const AuthContextProvider = ({
         logoutRetriedRef.current = true;
         retryPendingLogout();
       }
-      endSessionClientState();
+      endSession();
       setIsAuthReady(true);
       if (isRequiredTwoFactorSetupRoute()) {
         return;
@@ -433,9 +440,9 @@ const AuthContextProvider = ({
         if (request.getAuthGeneration() !== refreshGeneration) {
           return;
         }
-        setAuthSessionUnavailable(false);
         const { user, token = '', twoFASetupRequired, tempToken } = data ?? {};
         if (twoFASetupRequired && tempToken) {
+          setUnavailable(false);
           persistTwoFactorSetupToken(tempToken);
           /**
            * Already on the setup route, reached by an enforcement redirect that parked the
@@ -471,7 +478,7 @@ const AuthContextProvider = ({
           return;
         }
         console.log('Token is not present. User is not authenticated.');
-        endSessionClientState();
+        endSession();
         setIsAuthReady(true);
         if (authConfig?.test === true) {
           return;
@@ -497,15 +504,14 @@ const AuthContextProvider = ({
           request.classifyRefreshFailure(error) === 'unavailable'
         ) {
           console.log('refreshToken mutation error (session check unavailable):', error);
-          setAuthSessionUnavailable(true);
+          setUnavailable(true);
           /** Protected routes show Retry instead of children; public routes still need auth to
            * settle. */
           setIsAuthReady(true);
           return;
         }
         console.log('refreshToken mutation error:', error);
-        setAuthSessionUnavailable(false);
-        endSessionClientState();
+        endSession();
         setIsAuthReady(true);
         if (authConfig?.test === true) {
           return;
@@ -529,10 +535,10 @@ const AuthContextProvider = ({
       setUser(userQuery.data);
     } else if (userQuery.isError) {
       if (request.isAuthSessionUnavailableError(userQuery.error)) {
-        setAuthSessionUnavailable(true);
+        setUnavailable(true);
         setIsAuthReady(true);
       } else {
-        endSessionClientState();
+        endSession();
         doSetError((userQuery.error as Error).message);
         setIsAuthReady(true);
         if (authConfig?.optional !== true) {
@@ -561,7 +567,7 @@ const AuthContextProvider = ({
     silentRefresh,
     setUserContext,
     doSetError,
-    setAuthSessionUnavailable,
+    endSession,
   ]);
 
   useEffect(() => {
@@ -647,7 +653,7 @@ const AuthContextProvider = ({
   );
 
   const blocksAuthenticatedContent =
-    authSessionUnavailable &&
+    unavailable &&
     !isAuthenticated &&
     authConfig?.optional !== true &&
     authConfig?.test !== true &&
@@ -661,7 +667,8 @@ const AuthContextProvider = ({
         <Retry
           onRetry={silentRefresh}
           onSignInAgain={signInAgain}
-          isRetrying={refreshToken.isLoading}
+          /* A successful check keeps Retry disabled until the debounced sign-in applies it. */
+          isRetrying={refreshToken.isLoading || refreshToken.isSuccess}
         />
       ) : (
         children

@@ -4,7 +4,7 @@
 import React from 'react';
 import { RecoilRoot } from 'recoil';
 import { getDefaultStore } from 'jotai';
-import { MemoryRouter } from 'react-router-dom';
+import { Route, Routes, Navigate, MemoryRouter } from 'react-router-dom';
 import { render, act, screen, fireEvent, waitFor } from '@testing-library/react';
 import { useQuery, QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import {
@@ -39,8 +39,8 @@ import {
   chatSortAtom,
   resetChatFilterSessionAtom,
 } from '~/components/Conversations/chatFilters';
-import { AuthContextProvider, useAuthContext, authSessionUnavailableAtom } from '../AuthContext';
 import { mcpConnectResultsAtom, mcpServerInitStatesAtom } from '~/store/mcp';
+import { AuthContextProvider, useAuthContext } from '../AuthContext';
 import { useGetRole as useRoleQuery } from '~/data-provider/roles';
 import store from '~/store';
 
@@ -1960,7 +1960,6 @@ describe('AuthContextProvider — session check unavailable', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     mockApiBaseUrl.mockReturnValue('');
-    getDefaultStore().set(authSessionUnavailableAtom, false);
   });
 
   afterEach(() => {
@@ -2025,7 +2024,6 @@ describe('AuthContextProvider — session check unavailable', () => {
 
     expect(mockNavigate).not.toHaveBeenCalled();
     expect(request.getAuthGeneration()).toBe(generation);
-    expect(getDefaultStore().get(authSessionUnavailableAtom)).toBe(true);
     expect(
       screen.getByRole('heading', { name: "We couldn't verify your session" }),
     ).toBeInTheDocument();
@@ -2094,6 +2092,70 @@ describe('AuthContextProvider — session check unavailable', () => {
     expect(screen.getByTestId('consumer')).toHaveAttribute('data-authenticated', 'true');
     jest.useRealTimers();
   });
+
+  it('does not let an auth guard redirect to login while a successful retry signs in', () => {
+    jest.useFakeTimers();
+    window.history.replaceState({}, '', '/c/convo-1');
+    /** Redirects as soon as auth is ready and signed out, as ResponseReviewRoute does. */
+    function Guard() {
+      const { isAuthReady, isAuthenticated } = useAuthContext();
+      if (!isAuthReady) {
+        return null;
+      }
+      if (!isAuthenticated) {
+        return <Navigate to="/login" replace />;
+      }
+      return <div data-testid="protected" />;
+    }
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+    });
+    render(
+      <QueryClientProvider client={queryClient}>
+        <RecoilRoot>
+          <MemoryRouter initialEntries={['/c/convo-1']}>
+            <Routes>
+              <Route path="/login" element={<div data-testid="login-page" />} />
+              <Route
+                path="*"
+                element={
+                  <AuthContextProvider authConfig={{ loginRedirect: '/login' }}>
+                    <Guard />
+                  </AuthContextProvider>
+                }
+              />
+            </Routes>
+          </MemoryRouter>
+        </RecoilRoot>
+      </QueryClientProvider>,
+    );
+
+    act(() => {
+      (mockRefreshMutate.mock.calls[0][1] as { onError: (error: unknown) => void }).onError({
+        response: { status: 503, data: { code: 'AUTH_SESSION_CHECK_UNAVAILABLE' } },
+      });
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    act(() => {
+      (mockRefreshMutate.mock.calls[1][1] as { onSuccess: (data: unknown) => void }).onSuccess({
+        user: { id: 'user-1', role: 'USER' },
+        token: 'new-token',
+      });
+    });
+
+    expect(screen.queryByTestId('login-page')).not.toBeInTheDocument();
+    expect(
+      screen.getByRole('heading', { name: "We couldn't verify your session" }),
+    ).toBeInTheDocument();
+
+    act(() => {
+      jest.advanceTimersByTime(100);
+    });
+
+    expect(screen.queryByTestId('login-page')).not.toBeInTheDocument();
+    expect(screen.getByTestId('protected')).toBeInTheDocument();
+    jest.useRealTimers();
+  });
 });
 
 describe('AuthContextProvider — sign in again from Retry', () => {
@@ -2105,7 +2167,6 @@ describe('AuthContextProvider — sign in again from Retry', () => {
     jest.clearAllMocks();
     localStorage.clear();
     mockApiBaseUrl.mockReturnValue('');
-    getDefaultStore().set(authSessionUnavailableAtom, false);
     answerLogout = () => undefined;
     logoutRequest = jest.spyOn(dataService, 'logout').mockImplementation(
       () =>
@@ -2161,7 +2222,6 @@ describe('AuthContextProvider — sign in again from Retry', () => {
     expect(mockLogoutMutate).not.toHaveBeenCalled();
     expect(mockRefreshMutate).toHaveBeenCalledTimes(1);
     expect(mockNavigate).toHaveBeenCalledWith('/login?redirect_to=%2Fc%2Fconvo-1');
-    expect(getDefaultStore().get(authSessionUnavailableAtom)).toBe(false);
     expect(request.getAuthGeneration()).toBe(generationBefore + 1);
     expect(
       screen.queryByRole('heading', { name: "We couldn't verify your session" }),
@@ -2354,7 +2414,6 @@ describe('AuthContextProvider — userQuery session check unavailable', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     mockApiBaseUrl.mockReturnValue('');
-    getDefaultStore().set(authSessionUnavailableAtom, false);
   });
 
   afterEach(() => {
@@ -2397,7 +2456,6 @@ describe('AuthContextProvider — userQuery session check unavailable', () => {
     expect(
       screen.queryByRole('heading', { name: "We couldn't verify your session" }),
     ).not.toBeInTheDocument();
-    expect(getDefaultStore().get(authSessionUnavailableAtom)).toBe(true);
     jest.useRealTimers();
   });
 
@@ -2412,46 +2470,93 @@ describe('AuthContextProvider — userQuery session check unavailable', () => {
     expect(
       screen.queryByRole('heading', { name: "We couldn't verify your session" }),
     ).not.toBeInTheDocument();
-    expect(getDefaultStore().get(authSessionUnavailableAtom)).toBe(false);
     jest.useRealTimers();
   });
 });
 
 describe('AuthContextProvider — session-unavailable reset', () => {
-  it('resets on login success', () => {
-    const jotaiStore = getDefaultStore();
-    jotaiStore.set(authSessionUnavailableAtom, true);
-    renderProvider();
+  beforeEach(() => {
+    jest.clearAllMocks();
+    mockApiBaseUrl.mockReturnValue('');
+  });
+
+  afterEach(() => {
+    jest.useRealTimers();
+    window.history.replaceState({}, '', '/');
+  });
+
+  const retryHeading = () =>
+    screen.queryByRole('heading', { name: "We couldn't verify your session" });
+
+  const showRetry = () => {
+    renderProviderLive();
+    act(() => {
+      (mockRefreshMutate.mock.calls[0][1] as { onError: (error: unknown) => void }).onError({
+        response: { status: 503, data: { code: 'AUTH_SESSION_CHECK_UNAVAILABLE' } },
+      });
+    });
+    expect(retryHeading()).toBeInTheDocument();
+  };
+
+  it('leaves Retry on login success', () => {
+    jest.useFakeTimers();
+    showRetry();
 
     act(() => {
       mockCapturedLoginOptions.onSuccess({ token: 'new-token', user: { id: 'user-1' } });
     });
+    act(() => {
+      jest.advanceTimersByTime(100);
+    });
 
-    expect(jotaiStore.get(authSessionUnavailableAtom)).toBe(false);
+    expect(retryHeading()).not.toBeInTheDocument();
+    expect(screen.getByTestId('consumer')).toHaveAttribute('data-authenticated', 'true');
   });
 
-  it('resets on completeAuthentication', () => {
-    const jotaiStore = getDefaultStore();
-    jotaiStore.set(authSessionUnavailableAtom, true);
-    renderProvider();
+  it('leaves Retry on completeAuthentication', () => {
+    showRetry();
 
     act(() => {
       capturedAuthContext?.completeAuthentication('auth-token', { id: 'user-1' } as never);
     });
 
-    expect(jotaiStore.get(authSessionUnavailableAtom)).toBe(false);
+    expect(retryHeading()).not.toBeInTheDocument();
+    expect(screen.getByTestId('consumer')).toHaveAttribute('data-authenticated', 'true');
   });
 
-  it('resets at the logout session boundary', () => {
-    const jotaiStore = getDefaultStore();
-    jotaiStore.set(authSessionUnavailableAtom, true);
-    renderProvider();
+  it('leaves Retry at the logout session boundary', () => {
+    showRetry();
 
     act(() => {
       mockCapturedLogoutOptions.onSuccess({ message: 'Logout successful' });
     });
 
-    expect(jotaiStore.get(authSessionUnavailableAtom)).toBe(false);
+    expect(retryHeading()).not.toBeInTheDocument();
+    expect(screen.getByTestId('consumer')).toHaveAttribute('data-authenticated', 'false');
+  });
+
+  it('keeps Retry in one provider from showing in another', () => {
+    showRetry();
+
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+    });
+    render(
+      <QueryClientProvider client={queryClient}>
+        <RecoilRoot>
+          <MemoryRouter>
+            <AuthContextProvider authConfig={{ loginRedirect: '/login' }}>
+              <div data-testid="second-provider" />
+            </AuthContextProvider>
+          </MemoryRouter>
+        </RecoilRoot>
+      </QueryClientProvider>,
+    );
+
+    expect(
+      screen.getAllByRole('heading', { name: "We couldn't verify your session" }),
+    ).toHaveLength(1);
+    expect(screen.getByTestId('second-provider')).toBeInTheDocument();
   });
 });
 
@@ -2459,7 +2564,6 @@ describe('AuthContextProvider — stale auth generation', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     mockApiBaseUrl.mockReturnValue('');
-    getDefaultStore().set(authSessionUnavailableAtom, false);
     capturedAuthContext = undefined;
   });
 

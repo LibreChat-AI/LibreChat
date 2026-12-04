@@ -27,14 +27,28 @@ describe('Retry', () => {
     expect(onRetry).not.toHaveBeenCalled();
   });
 
-  it('announces the unavailable message in a live region', () => {
+  it('moves focus to the heading when the screen mounts', () => {
     render(<Retry onRetry={jest.fn()} onSignInAgain={jest.fn()} />);
 
     const heading = screen.getByRole('heading', {
       name: 'com_auth_session_check_unavailable_title',
     });
-    expect(heading).toHaveAttribute('aria-live', 'polite');
-    expect(heading).toHaveAttribute('aria-atomic', 'true');
+    expect(heading).toHaveFocus();
+    expect(heading).not.toHaveAttribute('aria-live');
+  });
+
+  it('announces the retry in a status region that stays rendered', () => {
+    const { rerender } = render(<Retry onRetry={jest.fn()} onSignInAgain={jest.fn()} />);
+
+    const status = screen.getByRole('status');
+    expect(status).toBeEmptyDOMElement();
+
+    rerender(<Retry onRetry={jest.fn()} onSignInAgain={jest.fn()} isRetrying />);
+    expect(screen.getByRole('status')).toBe(status);
+    expect(status).toHaveTextContent('com_auth_session_check_retrying');
+
+    rerender(<Retry onRetry={jest.fn()} onSignInAgain={jest.fn()} />);
+    expect(status).toBeEmptyDOMElement();
   });
 
   it('calls onSignInAgain when the sign-in button is clicked', () => {

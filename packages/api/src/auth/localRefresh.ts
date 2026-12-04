@@ -289,7 +289,7 @@ export function createLocalRefreshHandler(deps: LocalRefreshDependencies) {
       }
       return res.status(401).send(EXPIRED_REFRESH_MESSAGE);
     } catch (error) {
-      if (error instanceof jwt.JsonWebTokenError || error instanceof jwt.NotBeforeError) {
+      if (error instanceof jwt.JsonWebTokenError) {
         deps.error('[refreshController] Invalid refresh token:', error);
         clearSessionHintCookie(res);
         return res.status(403).send('Invalid refresh token');
