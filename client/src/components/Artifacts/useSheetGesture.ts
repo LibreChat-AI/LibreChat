@@ -345,7 +345,7 @@ export default function useSheetGesture(options: UseSheetGestureOptions) {
       const targetOffset = ((MAX_SHEET_HEIGHT - target) / MAX_SHEET_HEIGHT) * viewportHeight;
 
       if (latestRef.current.prefersReducedMotion || Math.abs(targetOffset - currentOffset) < 1) {
-        releaseInlineStyles(`${target}vh`);
+        releaseInlineStyles(`${target}%`);
         latestRef.current.onHeightCommit(target);
         return;
       }
@@ -360,7 +360,7 @@ export default function useSheetGesture(options: UseSheetGestureOptions) {
 
       const finishSettle = () => {
         clearSettle();
-        releaseInlineStyles(`${target}vh`);
+        releaseInlineStyles(`${target}%`);
         latestRef.current.onHeightCommit(target);
       };
       const onTransitionEnd = (event: TransitionEvent) => {
@@ -408,8 +408,13 @@ export default function useSheetGesture(options: UseSheetGestureOptions) {
         return;
       }
 
-      const viewportHeight =
+      /* Measure the `fixed inset-0` backdrop when available so 100% drag height,
+       * offsets, and resting `%` height share the exact same containing-block height
+       * even on mobile browsers where `vh` diverges from the live viewport. */
+      const backdropHeight = backdropRef.current?.getBoundingClientRect().height ?? 0;
+      const fallbackHeight =
         typeof window !== 'undefined' && window.innerHeight > 0 ? window.innerHeight : 844;
+      const viewportHeight = backdropHeight > 0 ? backdropHeight : fallbackHeight;
       const interruptedSettle = settleRef.current != null;
       const interruptedClose = isClosing || closeTimerRef.current != null;
       if (interruptedSettle) {
@@ -455,7 +460,16 @@ export default function useSheetGesture(options: UseSheetGestureOptions) {
         rafScheduled: false,
       };
     },
-    [clearCloseTimer, clearSettle, footerRef, handleRef, headerRef, panelRef, promoteForDrag],
+    [
+      backdropRef,
+      clearCloseTimer,
+      clearSettle,
+      footerRef,
+      handleRef,
+      headerRef,
+      panelRef,
+      promoteForDrag,
+    ],
   );
 
   const onPointerMove = useCallback(
@@ -558,7 +572,7 @@ export default function useSheetGesture(options: UseSheetGestureOptions) {
       }
       cancelActiveDrag();
       clearSettle();
-      releaseInlineStyles(`${latestRef.current.height}vh`);
+      releaseInlineStyles(`${latestRef.current.height}%`);
     };
     window.addEventListener('resize', handleResize);
     return () => window.removeEventListener('resize', handleResize);

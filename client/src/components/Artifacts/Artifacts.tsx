@@ -275,7 +275,7 @@ export default function Artifacts() {
     }
     cancelDragAndSettle();
     if (isMobile) {
-      releaseInlineStyles(isFullscreen ? '100%' : `${height}vh`);
+      releaseInlineStyles(isFullscreen ? '100%' : `${height}%`);
       setIsClosing(true);
       setIsVisible(false);
       if (prefersReducedMotion) {
@@ -452,7 +452,7 @@ export default function Artifacts() {
 
     e.preventDefault();
     cancelDragAndSettle();
-    releaseInlineStyles(`${nextHeight}vh`);
+    releaseInlineStyles(`${nextHeight}%`);
     setHeight(nextHeight);
   };
 
@@ -543,7 +543,7 @@ export default function Artifacts() {
                   'fixed z-[100] shadow-[0_-10px_60px_rgba(0,0,0,0.35)]',
                   isFullscreen
                     ? 'inset-0 rounded-none'
-                    : 'inset-x-0 bottom-0 max-h-dvh overflow-hidden rounded-t-[20px]',
+                    : 'inset-x-0 bottom-0 overflow-hidden rounded-t-[20px]',
                   isVisible && !isClosing
                     ? 'translate-y-0 opacity-100'
                     : 'translate-y-full opacity-0',
@@ -556,7 +556,7 @@ export default function Artifacts() {
                     : 'translate-x-5 opacity-0 duration-300 rtl:-translate-x-5',
                 ),
           )}
-          style={isMobile ? { height: isFullscreen ? '100%' : `${height}vh` } : undefined}
+          style={isMobile ? { height: isFullscreen ? '100%' : `${height}%` } : undefined}
         >
           {isMobile && !isFullscreen && (
             <div

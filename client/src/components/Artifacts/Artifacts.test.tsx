@@ -298,11 +298,11 @@ describe('Artifacts panel accessibility', () => {
 
     fireEvent.keyDown(separator, { key: 'ArrowDown' });
     expect(separator).toHaveAttribute('aria-valuenow', '80');
-    expect(dialog).toHaveStyle({ height: '80vh' });
+    expect(dialog).toHaveStyle({ height: '80%' });
 
     fireEvent.keyDown(separator, { key: 'Home' });
     expect(separator).toHaveAttribute('aria-valuenow', '10');
-    expect(dialog).toHaveStyle({ height: '10vh' });
+    expect(dialog).toHaveStyle({ height: '10%' });
 
     fireEvent.click(screen.getByRole('button', { name: 'com_ui_close' }));
     expect(opener).not.toHaveFocus();
@@ -435,7 +435,7 @@ describe('Artifacts panel accessibility', () => {
       act(() => jest.advanceTimersByTime(400));
 
       expect(separator).toHaveAttribute('aria-valuenow', '50');
-      expect(dialog).toHaveStyle({ height: '50vh' });
+      expect(dialog).toHaveStyle({ height: '50%' });
       expect(dialog.style.transform).toBe('');
       expect(dialog.style.willChange).toBe('');
     });
@@ -486,7 +486,7 @@ describe('Artifacts panel accessibility', () => {
 
       expect(screen.getByTestId('artifact-state')).toHaveAttribute('data-visible', 'true');
       expect(separator).toHaveAttribute('aria-valuenow', '90');
-      expect(dialog).toHaveStyle({ height: '90vh' });
+      expect(dialog).toHaveStyle({ height: '90%' });
     });
 
     it('ignores secondary multi-touch pointers and non-primary mouse buttons', () => {
@@ -562,7 +562,7 @@ describe('Artifacts panel accessibility', () => {
         window.dispatchEvent(new Event('resize'));
       });
       expect(dialog.style.transform).toBe('');
-      expect(dialog).toHaveStyle({ height: '90vh' });
+      expect(dialog).toHaveStyle({ height: '90%' });
 
       mockPrefersReducedMotion = true;
       renderSheet();
@@ -576,7 +576,7 @@ describe('Artifacts panel accessibility', () => {
       dispatchPointer(reducedSep, 'pointerup', { clientY: 400, timeStamp: 400 });
 
       expect(reducedSep).toHaveAttribute('aria-valuenow', '50');
-      expect(reducedDialog).toHaveStyle({ height: '50vh' });
+      expect(reducedDialog).toHaveStyle({ height: '50%' });
     });
   });
 
