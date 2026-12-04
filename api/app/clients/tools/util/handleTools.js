@@ -82,8 +82,8 @@ const {
   setMemory,
   deleteMemory,
   getRoleByName,
+  listAcceptedAgents,
   getFormattedMemories,
-  getListAgentsByAccess,
 } = require('~/models');
 const { checkPermission, findAccessibleResources } = require('~/server/services/PermissionService');
 const { hasCapability } = require('~/server/middleware/roles/capabilities');
@@ -93,7 +93,7 @@ const resolveAgentBuilderTool = createAgentBuilderToolResolver({
   hasCapability,
   checkPermission,
   findAccessibleResources,
-  getListAgentsByAccess,
+  listAcceptedAgents,
   getRoleByName,
   checkCapability,
 });

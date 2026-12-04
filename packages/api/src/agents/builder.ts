@@ -90,7 +90,7 @@ export interface AgentBuilderAgent extends AgentAccessRecord {
 }
 
 export interface AgentListPage {
-  data: Array<{ id?: unknown; name?: unknown; description?: unknown }>;
+  data: AgentSummary[];
   has_more: boolean;
   after: string | null;
 }
@@ -98,13 +98,17 @@ export interface AgentListPage {
 export interface AgentBuilderDeps<U extends AgentBuilderUser = AgentBuilderUser>
   extends AuthorizeAgentDeps<AgentBuilderAgent, U>,
     AgentListAccessDeps<U> {
-  /** The side panel's listing query (`getListAgentsByAccess`). */
-  getListAgentsByAccess: (params: {
+  /**
+   * Pages agents in the side panel's default order and keeps only the rows `accept`
+   * approves, with `has_more` and `after` taken from those rows (`listAcceptedAgents`).
+   */
+  listAcceptedAgents: (params: {
     accessibleIds: string[] | null;
     tenantId: string | null;
     otherParams?: Record<string, unknown>;
     limit: number;
     after: string | null;
+    accept: (agent: AgentSummary) => boolean;
   }) => Promise<AgentListPage>;
 }
 
@@ -203,13 +207,13 @@ function toSummary(agent: { id?: unknown; name?: unknown; description?: unknown 
 }
 
 /**
- * Lists the agents the user can view, through the same ACL read and listing query as the
- * side panel. An unreadable cursor is `invalid_cursor`, never a restart from page one.
+ * Lists the agents the user can view, through the same ACL read and order as the side
+ * panel. An unreadable cursor is `invalid_cursor`, never a restart from page one.
  * A row whose name or description the current agent-instructions policy blocks keeps its
  * id and is marked `blocked_content`, so one stored agent does not fail the whole page.
- * A search runs on the stored text, so a search leaves blocked rows out: a returned row
- * would confirm that the blocked text contains the search. The cursor still advances past
- * them, so a search page can hold fewer rows than `limit`.
+ * A search runs on the stored text, so with a search a blocked row is not accepted at all:
+ * the rows, `has_more` and the cursor all come from the accepted rows, and a search that
+ * matches blocked text returns the same result as one that does not.
  */
 export async function listBuilderAgents<U extends AgentBuilderUser>(
   user: U,
@@ -225,12 +229,13 @@ export async function listBuilderAgents<U extends AgentBuilderUser>(
   const pattern = search ? new RegExp(escapeRegExp(search), 'i') : undefined;
   let page: AgentListPage;
   try {
-    page = await deps.getListAgentsByAccess({
+    page = await deps.listAcceptedAgents({
       accessibleIds,
       tenantId: user.tenantId ?? null,
       otherParams: pattern ? { $or: [{ name: pattern }, { description: pattern }] } : undefined,
       limit: Math.min(input.limit ?? limits.defaultLimit, limits.maxLimit),
       after: input.cursor ?? null,
+      accept: search ? (agent) => !isBlockedAgentContent(agent, filters) : () => true,
     });
   } catch (error) {
     if ((error as { code?: unknown } | null)?.code === AGENT_SORT_CURSOR_ERROR_CODE) {
@@ -239,12 +244,11 @@ export async function listBuilderAgents<U extends AgentBuilderUser>(
     throw error;
   }
   const value: AgentList = {
-    agents: page.data.flatMap((agent): AgentList['agents'] => {
+    agents: page.data.map((agent) => {
       const summary = toSummary(agent);
-      if (!isBlockedAgentContent(summary, filters)) {
-        return [summary];
-      }
-      return search ? [] : [{ id: summary.id, name: '', description: '', blocked_content: true }];
+      return !search && isBlockedAgentContent(summary, filters)
+        ? { id: summary.id, name: '', description: '', blocked_content: true }
+        : summary;
     }),
   };
   if (page.has_more && page.after) {
@@ -389,9 +393,9 @@ const AGENT_BUILDER_TOOLS: readonly AgentBuilderToolSpec<z.ZodTypeAny>[] = [
     description:
       'List the agents the user can view, most recently updated first, as ' +
       '`{ id, name, description }`. Use `search` only when the user names or describes an agent. ' +
-      'Pass `next_cursor` back as `cursor`, with the same `search`, for more; a page can ' +
-      'hold fewer rows than `limit`. Rows with `blocked_content: true` are withheld by ' +
-      'content policy and appear only without `search`.',
+      'Pass `next_cursor` back as `cursor`, with the same `search`, for more. ' +
+      'Rows with `blocked_content: true` are withheld by content policy and appear only ' +
+      'without `search`.',
     schema: createListAgentsSchema,
     rolePermissions: READ_ROLE_PERMISSIONS,
     access: 'read',

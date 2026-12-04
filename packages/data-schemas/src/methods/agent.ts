@@ -1260,6 +1260,37 @@ export interface UpdateAgent {
   ): Promise<IAgent | null>;
 }
 
+/** The fields `listAcceptedAgents` returns for each agent. */
+export interface AcceptedAgentRow {
+  id: string;
+  name: string;
+  description: string;
+}
+
+export interface ListAcceptedAgentsParams {
+  /** `null` lists every agent in the tenant. */
+  accessibleIds: string[] | null;
+  tenantId?: string | null;
+  otherParams?: Record<string, unknown>;
+  limit: number;
+  after?: string | null;
+  accept: (agent: AcceptedAgentRow) => boolean;
+}
+
+export interface AcceptedAgentPage {
+  data: AcceptedAgentRow[];
+  has_more: boolean;
+  after: string | null;
+}
+
+function toAcceptedRow(row: Record<string, unknown>): AcceptedAgentRow {
+  return {
+    id: String(row.id),
+    name: typeof row.name === 'string' ? row.name : '',
+    description: typeof row.description === 'string' ? row.description : '',
+  };
+}
+
 export function createAgentMethods(
   mongoose: typeof import('mongoose'),
   deps: AgentDeps,
@@ -1317,6 +1348,7 @@ export function createAgentMethods(
     file_id: string;
     updatingUserId?: string;
   }) => Promise<IAgent>;
+  listAcceptedAgents: (params: ListAcceptedAgentsParams) => Promise<AcceptedAgentPage>;
   getListAgentsByAccess: ({
     accessibleIds,
     otherParams,
@@ -2363,6 +2395,85 @@ export function createAgentMethods(
    * Defaults to the most-recently-edited order and a 100-page limit (max 1000);
    * pass `limit: null` to opt out entirely. Other sort modes preserve the projection.
    */
+  /**
+   * Pages agents in the `recent` order, the order `getListAgentsByAccess` uses by default,
+   * and keeps only the rows `accept` approves. `has_more` and `after` come from the accepted
+   * rows alone, so a row that `accept` refuses has no effect on the page a caller sees: not
+   * its rows, not whether there is a next page, and not the cursor. Rows are read in batches
+   * until the page is full or the rows run out. The cursor has the same format as
+   * `getListAgentsByAccess` with `sort: 'recent'`. An unreadable cursor throws
+   * `AgentSortCursorError`.
+   */
+  async function listAcceptedAgents({
+    accessibleIds,
+    tenantId,
+    otherParams = {},
+    limit,
+    after = null,
+    accept,
+  }: ListAcceptedAgentsParams): Promise<AcceptedAgentPage> {
+    const Agent = mongoose.models.Agent as Model<IAgent>;
+    const sort: AgentListSortOption = 'recent';
+    const { field, direction, tieBreakDirection } = AGENT_SORT_CONFIG[sort];
+    const size = Math.min(Math.max(1, Math.floor(limit) || 1), 1000);
+    const baseQuery: Record<string, unknown> = {
+      ...otherParams,
+      ...(accessibleIds === null
+        ? { tenantId: tenantId ?? null }
+        : { _id: { $in: accessibleIds } }),
+    };
+
+    const toCursor = (value: string): AgentSortCursor => {
+      const decoded = decodeAgentSortCursor(value, sort);
+      if (decoded.kind !== 'usable') {
+        throw new AgentSortCursorError(decoded.kind);
+      }
+      return decoded.cursor;
+    };
+
+    const accepted: Array<Record<string, unknown>> = [];
+    let cursor = after ? toCursor(after) : null;
+    let exhausted = false;
+    while (accepted.length <= size && !exhausted) {
+      const query = cursor
+        ? {
+            $and: [
+              baseQuery,
+              buildAgentSortCursorCondition(
+                sort,
+                cursor,
+                new mongoose.Types.ObjectId(cursor.secondary),
+              ),
+            ],
+          }
+        : baseQuery;
+      const rows = (await Agent.find(query, { id: 1, _id: 1, name: 1, description: 1, [field]: 1 })
+        .sort({ [field]: direction, _id: tieBreakDirection })
+        .limit(size + 1)
+        .lean()) as Array<Record<string, unknown>>;
+      exhausted = rows.length <= size;
+      for (const row of rows) {
+        if (accept(toAcceptedRow(row))) {
+          accepted.push(row);
+          if (accepted.length > size) {
+            break;
+          }
+        }
+      }
+      if (rows.length > 0) {
+        cursor = toCursor(encodeAgentSortCursor(sort, rows[rows.length - 1]));
+      }
+    }
+
+    const hasMore = accepted.length > size;
+    const page = accepted.slice(0, size);
+    return {
+      data: page.map(toAcceptedRow),
+      has_more: hasMore,
+      after: hasMore ? encodeAgentSortCursor(sort, page[page.length - 1]) : null,
+    };
+  }
+
   async function getListAgentsByAccess({
     accessibleIds = [],
     otherParams = {},
@@ -3410,6 +3521,7 @@ export function createAgentMethods(
     revertAgentVersion,
     countPromotedAgents,
     addAgentResourceFile,
+    listAcceptedAgents,
     getListAgentsByAccess,
     getAgentManagementListByAccess,
     removeAgentResourceFiles,
