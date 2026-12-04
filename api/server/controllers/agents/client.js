@@ -88,6 +88,9 @@ const {
   canAgentGraphPause,
   resolveRunPause,
   waitsUnattended,
+  showsApprovalCard,
+  resolveAgentBuilderRunApproval,
+  resolveAgentBuilderAllowAlwaysPolicy,
   getPluginHookSource,
   captureAgentCheckpointGeneration,
   isContentFilterError,
@@ -4290,7 +4293,9 @@ class AgentClient extends BaseClient {
         ? markToolApprovalAllowAlways(
             markNativeCodeToolApprovalRequests(interrupt.payload, reachableAgents),
             {
-              policy: appConfig?.endpoints?.[EModelEndpoint.agents]?.toolApproval,
+              policy: resolveAgentBuilderAllowAlwaysPolicy(
+                appConfig?.endpoints?.[EModelEndpoint.agents],
+              ),
               agents: reachableAgents,
               aliases: getRunMCPToolAliases(run),
               storedTools: resolveRunToolApprovalAllows(
@@ -4456,6 +4461,11 @@ class AgentClient extends BaseClient {
         endpoint: agentsEConfig?.toolApproval,
         attachedCodeEnvironment: attachedCodeEnvironmentAgentIds.size > 0,
         ownerApproval: runGrant?.mayAsk === true,
+        asks: resolveAgentBuilderRunApproval({
+          config: agentsEConfig,
+          agents: topLevelAgents,
+          approvalCard: showsApprovalCard(this.options.req),
+        }).asks,
       });
       const resolvedToolApprovalHooks = isHITLEnabled(effectiveToolApprovalPolicy)
         ? buildToolApprovalHooks({
@@ -4927,6 +4937,7 @@ class AgentClient extends BaseClient {
           // leave this off so an approval-gated tool can't pause where there's no resume path.
           // So does a scheduled run on a deployment that could not hold its pause.
           hitlCapable: pause.capable,
+          approvalCard: showsApprovalCard(this.options.req),
           pauseGap: pause.missing,
           toolApprovalStorage: db,
           resolvedToolApprovalHooks,
@@ -5752,6 +5763,7 @@ class AgentClient extends BaseClient {
         // The resumed run can pause AGAIN (another tool, a follow-up question), and this
         // controller owns that lifecycle, so it must keep the HITL wiring on the rebuilt run.
         hitlCapable: true,
+        approvalCard: showsApprovalCard(this.options.req),
         toolApprovalStorage: db,
         reviewedToolApprovals,
         resolvedToolApprovalHooks,

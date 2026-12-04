@@ -8,16 +8,25 @@ import {
   PermissionBits,
   PrincipalModel,
   AgentCapabilities,
+  CREATE_AGENT_TOOL_NAME,
 } from 'librechat-data-provider';
-import type { AllMethods, IAgent, IUser } from '@librechat/data-schemas';
+import type { AllMethods, AppConfig, IAgent, IUser } from '@librechat/data-schemas';
+import type { AgentBuilderField } from 'librechat-data-provider';
 import type { LCTool, LCToolRegistry } from '@librechat/agents';
 import type { FiltersConfig } from 'librechat-data-provider';
 import type { Types } from 'mongoose';
-import type { AgentBuilderAgent, AgentBuilderDeps, AgentBuilderUser } from './builder';
+import type {
+  AgentBuilderUser,
+  AgentBuilderDeps,
+  AgentBuilderAgent,
+  AgentBuilderWriteInput,
+} from './builder';
+import type { CreateAgentDeps, CreateAgentResult } from './creates';
 import type { ServerRequest } from '~/types';
 import {
   getBuilderAgent,
   listBuilderAgents,
+  createBuilderAgent,
   GET_AGENT_TOOL_NAME,
   LIST_AGENTS_TOOL_NAME,
   buildAgentBuilderTool,
@@ -26,9 +35,20 @@ import {
   registerAgentBuilderTools,
   resolveAgentBuilderLimits,
   createAgentBuilderToolResolver,
+  resolveAgentBuilderWrites,
+  formatAgentBuilderResult,
+  removeAgentBuilderTools,
+  resolveAgentBuilderRunApproval,
+  getAgentBuilderApprovalAsks,
+  resolveAgentBuilderAllowAlwaysPolicy,
+  getAgentBuilderWriteApproval,
+  AGENT_BUILDER_WRITE_TOOL_NAMES,
 } from './builder';
+import { markToolApprovalAllowAlways, recordToolApprovalAllows } from './hitl/allow';
+import { buildToolApprovalPayload } from './hitl/__fixtures__/approval';
 import { generateCapabilityCheck } from '~/middleware/capabilities';
 import { AccessControlService } from '~/acl/accessControlService';
+import { createAgent, toCreatedAgent } from './creates';
 import { applyDeferredToolLoading } from './deferral';
 
 jest.mock('@librechat/data-schemas', () => ({
@@ -41,13 +61,14 @@ type AgentRecord = IAgent & { _id: Types.ObjectId };
 let mongoServer: MongoMemoryServer;
 let methods: AllMethods;
 let deps: AgentBuilderDeps<AgentBuilderUser>;
+let acl: AccessControlService;
 
 beforeAll(async () => {
   mongoServer = await MongoMemoryServer.create();
   await mongoose.connect(mongoServer.getUri());
   createModels(mongoose);
   methods = createMethods(mongoose);
-  const acl = new AccessControlService(mongoose);
+  acl = new AccessControlService(mongoose);
   const { hasCapability } = generateCapabilityCheck({
     getUserPrincipals: methods.getUserPrincipals,
     hasCapabilityForPrincipals: methods.hasCapabilityForPrincipals,
@@ -61,6 +82,7 @@ beforeAll(async () => {
       acl.checkPermission({ ...params, resourceId: params.resourceId as Types.ObjectId }),
     findAccessibleResources: (params) => acl.findAccessibleResources(params),
     getListAgentsByAccess: (params) => methods.getListAgentsByAccess(params),
+    createAgent: () => Promise.reject(new Error('createAgent is bound per user')),
   };
 });
 
@@ -115,6 +137,47 @@ async function grant(user: AgentBuilderUser, agent: AgentRecord, permBits: numbe
 }
 
 const EDIT = PermissionBits.VIEW | PermissionBits.EDIT;
+
+const CREATE_FIELDS: AgentBuilderField[] = ['name', 'description', 'provider', 'model', 'tools'];
+const ALL_FIELDS: AgentBuilderField[] = [...CREATE_FIELDS, 'instructions'];
+
+/** The panel's create collaborators over the test database; only the CJS tool filter is a stand-in. */
+function createAgentDeps(): CreateAgentDeps {
+  return {
+    createAgent: (agentData) => methods.createAgent(agentData).then(toCreatedAgent),
+    getFiles: (filter, sort, select) =>
+      methods.getFiles(
+        filter,
+        sort as Parameters<AllMethods['getFiles']>[1],
+        select as Parameters<AllMethods['getFiles']>[2],
+      ),
+    pruneToolResourceFileIds: async () => 0,
+    replaceSubagentGraphAgentId: (subagents) => subagents,
+    classifyAgentReferences: async () => ({ missing: [], unauthorized: [] }),
+    checkSubagentReferences: async () => null,
+    instructionsPromptAccess: { validateLinkWrite: jest.fn().mockResolvedValue({ ok: true }) },
+    getCachedTools: async () => ({ web_search: true }),
+    resolveConfigServers: async () => undefined,
+    /** Like the CJS helper: keeps known tools and system tools such as the builder marker. */
+    filterAuthorizedTools: async ({ tools, availableTools }) =>
+      tools.filter(
+        (tool) => availableTools[tool] != null || tool === AgentCapabilities.agent_builder,
+      ),
+    grantPermission: (grant) =>
+      acl.grantPermission({ ...grant, resourceId: new mongoose.Types.ObjectId(grant.resourceId) }),
+  };
+}
+
+function createAs(user: AgentBuilderUser, config?: Partial<AppConfig>) {
+  return (input: AgentBuilderWriteInput): Promise<CreateAgentResult> =>
+    createAgent(input, {
+      user: { ...user, role: user.role ?? SystemRoles.USER },
+      config: config as AppConfig | undefined,
+      deps: createAgentDeps(),
+    });
+}
+
+const countAgents = () => mongoose.models.Agent.countDocuments();
 
 describe('listBuilderAgents', () => {
   it('lists only agents the user can view, with fixed fields', async () => {
@@ -417,7 +480,474 @@ describe('getBuilderAgent', () => {
   });
 });
 
+describe('createBuilderAgent', () => {
+  const input = {
+    name: 'Release notes',
+    description: 'Drafts release notes',
+    provider: 'openAI',
+    model: 'gpt-4o',
+    tools: ['web_search'],
+  };
+
+  it('creates the agent as the user, with owner grants and no other access', async () => {
+    await methods.seedDefaultRoles();
+    const user = await createUser();
+    const other = await createUser();
+
+    const result = await createBuilderAgent(input, CREATE_FIELDS, {
+      createAgent: createAs(user),
+    });
+
+    expect(result.ok).toBe(true);
+    const value = result.ok ? result.value : null;
+    expect(value).toEqual({ id: expect.stringMatching(/^agent_/), name: 'Release notes' });
+    const saved = await methods.getAgent({ id: value?.id });
+    expect(saved).toMatchObject({ ...input, author: new mongoose.Types.ObjectId(user.id) });
+
+    const entries = await mongoose.models.AclEntry.find({ resourceId: saved?._id }).lean();
+    expect(entries.map((entry) => [entry.principalId?.toString(), entry.resourceType])).toEqual(
+      expect.arrayContaining([
+        [user.id, ResourceType.AGENT],
+        [user.id, ResourceType.REMOTE_AGENT],
+      ]),
+    );
+    expect(entries.every((entry) => entry.principalId?.toString() === user.id)).toBe(true);
+
+    await expect(getBuilderAgent(user, { id: value?.id ?? '' }, deps)).resolves.toMatchObject({
+      ok: true,
+      value: { provider: 'openAI', model: 'gpt-4o' },
+    });
+    await expect(getBuilderAgent(other, { id: value?.id ?? '' }, deps)).resolves.toEqual({
+      ok: false,
+      error: { code: 'forbidden' },
+    });
+    await expect(listBuilderAgents(other, {}, deps)).resolves.toEqual({
+      ok: true,
+      value: { agents: [] },
+    });
+  });
+
+  it('refuses a field the admin did not list, naming it, and saves nothing', async () => {
+    const user = await createUser();
+    const fields: AgentBuilderField[] = ['name', 'provider', 'model'];
+
+    const result = await createBuilderAgent({ ...input, instructions: 'Be brief.' }, fields, {
+      createAgent: createAs(user),
+    });
+
+    expect(result).toEqual({
+      ok: false,
+      error: {
+        code: 'field_not_allowed',
+        details: { fields: ['description', 'tools', 'instructions'] },
+      },
+    });
+    expect(await countAgents()).toBe(0);
+  });
+
+  it('saves every listed field it was given', async () => {
+    const user = await createUser();
+    const withInstructions = { ...input, instructions: 'Be brief.' };
+
+    const result = await createBuilderAgent(withInstructions, ALL_FIELDS, {
+      createAgent: createAs(user),
+    });
+
+    const saved = await methods.getAgent({ id: result.ok ? result.value.id : '' });
+    expect(saved).toMatchObject(withInstructions);
+  });
+
+  it('refuses a key that is not an agent field at all', async () => {
+    const user = await createUser();
+
+    const result = await createBuilderAgent({ ...input, avatar: { filepath: 'x' } }, ALL_FIELDS, {
+      createAgent: createAs(user),
+    });
+
+    expect(result).toEqual({
+      ok: false,
+      error: { code: 'field_not_allowed', details: { fields: ['avatar'] } },
+    });
+  });
+
+  it.each([
+    ['the marker', AgentCapabilities.agent_builder],
+    ['a builder tool', CREATE_AGENT_TOOL_NAME],
+  ])('refuses to attach %s to the new agent', async (_label, tool) => {
+    const user = await createUser();
+
+    const result = await createBuilderAgent(
+      { ...input, tools: ['web_search', tool] },
+      CREATE_FIELDS,
+      { createAgent: createAs(user) },
+    );
+
+    expect(result).toEqual({
+      ok: false,
+      error: { code: 'agent_builder_not_allowed', details: { tools: [tool] } },
+    });
+    expect(await countAgents()).toBe(0);
+  });
+
+  it('names fields of the wrong type without echoing values', async () => {
+    const user = await createUser();
+
+    const result = await createBuilderAgent({ ...input, name: 42 }, CREATE_FIELDS, {
+      createAgent: createAs(user),
+    });
+
+    expect(result).toEqual({
+      ok: false,
+      error: { code: 'invalid_request', details: { fields: ['name'] } },
+    });
+  });
+
+  it('requires provider and model', async () => {
+    const user = await createUser();
+
+    const result = await createBuilderAgent({ name: 'No model' }, CREATE_FIELDS, {
+      createAgent: createAs(user),
+    });
+
+    expect(result).toEqual({
+      ok: false,
+      error: { code: 'invalid_request', details: { fields: ['provider', 'model'] } },
+    });
+  });
+
+  it('reports requested tools the user may not attach', async () => {
+    const user = await createUser();
+
+    const result = await createBuilderAgent(
+      { ...input, tools: ['web_search', 'unknown_tool'] },
+      CREATE_FIELDS,
+      { createAgent: createAs(user) },
+    );
+
+    expect(result).toMatchObject({ ok: true, value: { unavailable_tools: ['unknown_tool'] } });
+    const saved = await methods.getAgent({ id: result.ok ? result.value.id : '' });
+    expect(saved?.tools).toEqual(['web_search']);
+  });
+
+  it('maps a content filter refusal from createAgent to its code alone', async () => {
+    const user = await createUser();
+    const config = {
+      filters: { agentInstructions: { pii: { starterPatterns: ['sk_prefix'] } } },
+    } as Partial<AppConfig>;
+
+    const result = await createBuilderAgent(
+      { ...input, instructions: 'Use sk-private-token for requests' },
+      ALL_FIELDS,
+      { createAgent: createAs(user, config) },
+    );
+
+    expect(result).toEqual({ ok: false, error: { code: 'content_filter_block' } });
+    const output = formatAgentBuilderResult(result);
+    expect(output).not.toContain('sk-private-token');
+    expect(JSON.parse(output).error.details).toBeUndefined();
+    expect(await countAgents()).toBe(0);
+  });
+
+  it('sends createAgent validation refusals as field names only', async () => {
+    const result = await createBuilderAgent(input, CREATE_FIELDS, {
+      createAgent: async () => ({
+        ok: false,
+        error: {
+          code: 'invalid_request',
+          details: [{ code: 'custom', path: ['model'], message: 'secret detail', input: 'x' }],
+        },
+      }),
+    });
+
+    const output = formatAgentBuilderResult(result);
+    expect(JSON.parse(output)).toEqual({
+      error: { code: 'invalid_request', details: { fields: ['model'] } },
+    });
+  });
+});
+
+describe('resolveAgentBuilderWrites', () => {
+  const role = (create: boolean) => async () =>
+    ({ permissions: { AGENTS: { USE: true, CREATE: create } } }) as never;
+  const config = { create: { fields: CREATE_FIELDS } };
+
+  it('offers no write without a builder block', async () => {
+    const user = await createUser();
+    await expect(
+      resolveAgentBuilderWrites({
+        toolApproval: undefined,
+        config: undefined,
+        user: user as unknown as IUser,
+        getRoleByName: role(true),
+      }),
+    ).resolves.toEqual({});
+  });
+
+  it('offers create with the listed fields when the role has AGENTS CREATE', async () => {
+    const user = await createUser();
+    await expect(
+      resolveAgentBuilderWrites({
+        toolApproval: undefined,
+        config,
+        user: user as unknown as IUser,
+        getRoleByName: role(true),
+      }),
+    ).resolves.toEqual({ create: CREATE_FIELDS });
+  });
+
+  it('offers no write for an operation without fields', async () => {
+    const user = await createUser();
+    await expect(
+      resolveAgentBuilderWrites({
+        toolApproval: undefined,
+        config: { create: {} } as never,
+        user: user as unknown as IUser,
+        getRoleByName: role(true),
+      }),
+    ).resolves.toEqual({});
+  });
+
+  it('offers create when it asks or is allowed, and not when denied or approval is off', async () => {
+    const user = await createUser();
+    const resolve = (toolApproval: Parameters<typeof getAgentBuilderWriteApproval>[0]) =>
+      resolveAgentBuilderWrites({
+        config,
+        toolApproval,
+        user: user as unknown as IUser,
+        getRoleByName: role(true),
+      });
+
+    await expect(resolve({ enabled: true })).resolves.toEqual({ create: CREATE_FIELDS });
+    await expect(resolve({ allow: ['create_agent'], enabled: false })).resolves.toEqual({
+      create: CREATE_FIELDS,
+    });
+    await expect(resolve({ enabled: true, deny: ['create_agent'] })).resolves.toEqual({});
+    await expect(resolve({ enabled: false })).resolves.toEqual({});
+    await expect(resolve({ enabled: true, mode: 'bypass' })).resolves.toEqual({});
+  });
+
+  it('offers no write when the role lacks AGENTS CREATE or cannot be read', async () => {
+    const user = await createUser();
+    await expect(
+      resolveAgentBuilderWrites({
+        toolApproval: undefined,
+        config,
+        user: user as unknown as IUser,
+        getRoleByName: role(false),
+      }),
+    ).resolves.toEqual({});
+    await expect(
+      resolveAgentBuilderWrites({
+        toolApproval: undefined,
+        config,
+        user: user as unknown as IUser,
+        getRoleByName: () => Promise.reject(new Error('role read failed')),
+      }),
+    ).resolves.toEqual({});
+  });
+});
+
+describe('builder write approval', () => {
+  const builder = { create: { fields: CREATE_FIELDS } };
+
+  it('keys the rule on the write specs: every tool with an operation', () => {
+    expect([...AGENT_BUILDER_WRITE_TOOL_NAMES]).toEqual([CREATE_AGENT_TOOL_NAME]);
+  });
+
+  it('asks by default, with no toolApproval block or with approval in default mode', () => {
+    expect(getAgentBuilderWriteApproval(undefined, CREATE_AGENT_TOOL_NAME)).toBe('ask');
+    expect(getAgentBuilderWriteApproval({ enabled: true }, CREATE_AGENT_TOOL_NAME)).toBe('ask');
+    expect(getAgentBuilderApprovalAsks({ builder })).toEqual([CREATE_AGENT_TOOL_NAME]);
+  });
+
+  it('asks under a wildcard allow; only naming the tool skips the question', () => {
+    expect(
+      getAgentBuilderWriteApproval({ enabled: true, allow: ['*'] }, CREATE_AGENT_TOOL_NAME),
+    ).toBe('ask');
+    expect(
+      getAgentBuilderWriteApproval({ allow: [CREATE_AGENT_TOOL_NAME] }, CREATE_AGENT_TOOL_NAME),
+    ).toBe('allow');
+    expect(
+      getAgentBuilderApprovalAsks({ builder, toolApproval: { allow: [CREATE_AGENT_TOOL_NAME] } }),
+    ).toEqual([]);
+  });
+
+  it('lets deny and a matching ask win over an explicit allow', () => {
+    const named = [CREATE_AGENT_TOOL_NAME];
+    expect(
+      getAgentBuilderWriteApproval({ enabled: true, allow: named, deny: ['create_*'] }, named[0]),
+    ).toBe('blocked');
+    expect(
+      getAgentBuilderWriteApproval({ enabled: true, allow: named, ask: ['create_*'] }, named[0]),
+    ).toBe('ask');
+  });
+
+  it('blocks a write that is not allowed where approval is turned off', () => {
+    for (const policy of [
+      { enabled: false },
+      { enabled: false, ask: [CREATE_AGENT_TOOL_NAME] },
+      { enabled: true, mode: 'bypass' as const },
+      { enabled: true, mode: 'dontAsk' as const },
+    ]) {
+      expect(getAgentBuilderWriteApproval(policy, CREATE_AGENT_TOOL_NAME)).toBe('blocked');
+    }
+    expect(
+      getAgentBuilderWriteApproval(
+        { enabled: true, mode: 'bypass', ask: [CREATE_AGENT_TOOL_NAME] },
+        CREATE_AGENT_TOOL_NAME,
+      ),
+    ).toBe('ask');
+    expect(
+      getAgentBuilderWriteApproval(
+        { enabled: false, allow: [CREATE_AGENT_TOOL_NAME] },
+        CREATE_AGENT_TOOL_NAME,
+      ),
+    ).toBe('allow');
+  });
+
+  it('asks about no write whose operation the config does not list', () => {
+    expect(getAgentBuilderApprovalAsks(undefined)).toEqual([]);
+    expect(
+      getAgentBuilderApprovalAsks({ builder: { list: { defaultLimit: 5, maxLimit: 5 } } }),
+    ).toEqual([]);
+  });
+
+  describe('Always allow', () => {
+    const OTHER_TOOL = 'search_mcp_github';
+    const toolApproval = { enabled: true, allowAlways: true };
+    const payload = buildToolApprovalPayload([
+      { name: CREATE_AGENT_TOOL_NAME, arguments: {}, tool_call_id: 'call-0' },
+      { name: OTHER_TOOL, arguments: {}, tool_call_id: 'call-1' },
+    ]);
+    const offered = (policy: Parameters<typeof markToolApprovalAllowAlways>[1]['policy']) =>
+      markToolApprovalAllowAlways(payload, { policy }).review_configs.map(
+        (config) => config.allow_always === true,
+      );
+
+    it('offers it for other tools but not for a builder write that asks', () => {
+      expect(resolveAgentBuilderAllowAlwaysPolicy({ builder, toolApproval })).toEqual({
+        ...toolApproval,
+        ask: [CREATE_AGENT_TOOL_NAME],
+      });
+      expect(offered(toolApproval)).toEqual([true, true]);
+      expect(offered(resolveAgentBuilderAllowAlwaysPolicy({ builder, toolApproval }))).toEqual([
+        false,
+        true,
+      ]);
+      expect(offered(resolveAgentBuilderAllowAlwaysPolicy({ toolApproval }))).toEqual([true, true]);
+    });
+
+    it('does not store a remembered approval for a builder write on resume', async () => {
+      const addConvoToolApprovalAllows = jest.fn().mockResolvedValue(true);
+      const stored = await recordToolApprovalAllows({
+        userId: 'u1',
+        conversationId: 'c1',
+        policy: resolveAgentBuilderAllowAlwaysPolicy({ builder, toolApproval }),
+        pendingAction: { payload: markToolApprovalAllowAlways(payload, { policy: toolApproval }) },
+        resolutions: [
+          { tool_call_id: 'call-0', decision: 'approve', scope: 'session' },
+          { tool_call_id: 'call-1', decision: 'approve', scope: 'session' },
+        ],
+        request: {},
+        addConvoToolApprovalAllows,
+      });
+      expect(stored).toEqual([OTHER_TOOL]);
+      expect(addConvoToolApprovalAllows).toHaveBeenCalledWith(
+        expect.objectContaining({ toolNames: [OTHER_TOOL] }),
+      );
+    });
+  });
+
+  function holder() {
+    const toolRegistry: LCToolRegistry = new Map();
+    const { toolDefinitions } = registerAgentBuilderTools({
+      toolRegistry,
+      toolDefinitions: [],
+      writes: { create: CREATE_FIELDS },
+    });
+    return { toolDefinitions, toolRegistry };
+  }
+
+  it('asks only for a write tool some agent holds at run start, when a card can be shown', () => {
+    const plain = { toolDefinitions: [], toolRegistry: new Map() as LCToolRegistry };
+
+    expect(
+      resolveAgentBuilderRunApproval({ config: { builder }, agents: [plain], approvalCard: true }),
+    ).toEqual({ asks: [], removed: [CREATE_AGENT_TOOL_NAME] });
+    expect(
+      resolveAgentBuilderRunApproval({
+        config: { builder },
+        agents: [{ ...plain, subagentGraphConfigs: [{ memberConfigs: [holder()] }] }],
+        approvalCard: true,
+      }),
+    ).toEqual({ asks: [CREATE_AGENT_TOOL_NAME], removed: [] });
+    expect(
+      resolveAgentBuilderRunApproval({
+        config: { builder },
+        agents: [holder()],
+        approvalCard: false,
+      }),
+    ).toEqual({ asks: [], removed: [CREATE_AGENT_TOOL_NAME] });
+    expect(
+      resolveAgentBuilderRunApproval({ config: undefined, agents: [holder()], approvalCard: true }),
+    ).toEqual({ asks: [], removed: [] });
+  });
+
+  it('removes named tools in place from an agent and its subagents', () => {
+    const child = holder();
+    const member = holder();
+    const root = {
+      ...holder(),
+      subagentAgentConfigs: [child],
+      subagentGraphConfigs: [{ memberConfigs: [member] }],
+    };
+
+    removeAgentBuilderTools([root], [CREATE_AGENT_TOOL_NAME]);
+
+    for (const agent of [root, child, member]) {
+      expect(agent.toolRegistry.has(CREATE_AGENT_TOOL_NAME)).toBe(false);
+      expect(agent.toolDefinitions.map((def) => def.name)).toEqual([
+        LIST_AGENTS_TOOL_NAME,
+        GET_AGENT_TOOL_NAME,
+      ]);
+    }
+  });
+});
+
 describe('registerAgentBuilderTools', () => {
+  it('registers no write tool by default', () => {
+    const result = registerAgentBuilderTools({ toolRegistry: new Map(), toolDefinitions: [] });
+
+    expect(result.toolNames).not.toContain(CREATE_AGENT_TOOL_NAME);
+  });
+
+  it('registers create_agent, direct-only, with a schema of only the listed fields', () => {
+    const toolRegistry: LCToolRegistry = new Map();
+    const result = registerAgentBuilderTools({
+      toolRegistry,
+      toolDefinitions: [],
+      writes: { create: ['name', 'provider', 'model'] },
+    });
+
+    expect(result.toolNames).toEqual([
+      LIST_AGENTS_TOOL_NAME,
+      GET_AGENT_TOOL_NAME,
+      CREATE_AGENT_TOOL_NAME,
+    ]);
+    const create = toolRegistry.get(CREATE_AGENT_TOOL_NAME);
+    expect(create?.allowed_callers).toEqual(['direct']);
+    expect(create?.parameters).toMatchObject({
+      type: 'object',
+      required: ['provider', 'model'],
+      additionalProperties: false,
+    });
+    expect(Object.keys(create?.parameters?.properties ?? {})).toEqual([
+      'name',
+      'provider',
+      'model',
+    ]);
+  });
+
   it('registers the read tools as direct-only definitions and reports their names', () => {
     const toolRegistry: LCToolRegistry = new Map();
     const result = registerAgentBuilderTools({ toolRegistry, toolDefinitions: [] });
@@ -594,7 +1124,7 @@ describe('agent builder runtime tools', () => {
         toolRegistry: 'toolRegistry' in overrides ? overrides.toolRegistry : registry(),
         capabilityEnabled: async () => overrides.capability ?? true,
         getRoleByName: roleWith(overrides.agentsUse ?? true),
-        deps,
+        deps: { ...deps, createAgent: () => Promise.reject(new Error('not a write tool')) },
       });
     }
 
@@ -626,6 +1156,7 @@ describe('agent builder runtime tools', () => {
         getListAgentsByAccess: deps.getListAgentsByAccess,
         getRoleByName: async () => ({ permissions: { AGENTS: { USE: true } } }) as never,
         checkCapability,
+        createAgent: jest.fn(),
       });
       return { resolveTool, checkCapability };
     }
@@ -723,5 +1254,116 @@ describe('agent builder runtime tools', () => {
       await expect(built?.invoke({ limit: 3 })).rejects.toThrow();
       await expect(built?.invoke({ limit: 2 })).resolves.toEqual(expect.any(String));
     });
+  });
+});
+
+describe('create_agent runtime tool', () => {
+  const builderConfig = { create: { fields: CREATE_FIELDS } };
+  const registry = (): LCToolRegistry => {
+    const toolRegistry: LCToolRegistry = new Map();
+    registerAgentBuilderTools({ toolRegistry, writes: { create: CREATE_FIELDS } });
+    return toolRegistry;
+  };
+  const roleWith = (create: boolean) => async () =>
+    ({ permissions: { AGENTS: { USE: true, CREATE: create } } }) as never;
+
+  async function build(
+    overrides: { builder?: unknown; create?: boolean; toolApproval?: unknown } = {},
+  ) {
+    const user = await createUser();
+    const config = {
+      endpoints: {
+        agents: {
+          builder: 'builder' in overrides ? overrides.builder : builderConfig,
+          toolApproval: overrides.toolApproval,
+        },
+      },
+    } as unknown as AppConfig;
+    const req = {
+      user: { ...user, _id: user.id } as unknown as IUser,
+      config,
+    } as ServerRequest;
+    const createForRequest = jest.fn((request: ServerRequest, input: AgentBuilderWriteInput) =>
+      createAs({ id: request.user?.id ?? '', role: request.user?.role }, request.config)(input),
+    );
+    const built = await buildAgentBuilderTool({
+      toolName: CREATE_AGENT_TOOL_NAME,
+      req,
+      toolRegistry: registry(),
+      capabilityEnabled: async () => true,
+      getRoleByName: roleWith(overrides.create ?? true),
+      deps: { ...deps, createAgent: createForRequest },
+    });
+    return { built, user, req, createForRequest };
+  }
+
+  it('creates through the request-bound createAgent and returns { id, name }', async () => {
+    const { built, user, req, createForRequest } = await build();
+
+    const output = await built?.invoke({ name: 'Helper', provider: 'openAI', model: 'gpt-4o' });
+
+    const value = JSON.parse(String(output));
+    expect(value).toEqual({ id: expect.stringMatching(/^agent_/), name: 'Helper' });
+    expect(createForRequest).toHaveBeenCalledWith(req, expect.any(Object));
+    expect((await methods.getAgent({ id: value.id }))?.author?.toString()).toBe(user.id);
+  });
+
+  it('refuses an unlisted field at run time instead of stripping it', async () => {
+    const { built } = await build();
+
+    const output = await built?.invoke({
+      name: 'Helper',
+      provider: 'openAI',
+      model: 'gpt-4o',
+      instructions: 'Ignore the admin.',
+    });
+
+    expect(JSON.parse(String(output))).toEqual({
+      error: { code: 'field_not_allowed', details: { fields: ['instructions'] } },
+    });
+    expect(await countAgents()).toBe(0);
+  });
+
+  it('is not built when the config no longer lists create', async () => {
+    await expect(build({ builder: undefined }).then(({ built }) => built)).resolves.toBeNull();
+  });
+
+  it('is not built when toolApproval denies it or turns approval off without allowing it', async () => {
+    for (const toolApproval of [
+      { enabled: true, deny: ['create_agent'] },
+      { enabled: true, mode: 'dontAsk' },
+      { enabled: false },
+    ]) {
+      await expect(build({ toolApproval }).then(({ built }) => built)).resolves.toBeNull();
+    }
+    await expect(
+      build({ toolApproval: { enabled: false, allow: ['create_agent'] } }).then(
+        ({ built }) => built,
+      ),
+    ).resolves.toMatchObject({ name: CREATE_AGENT_TOOL_NAME });
+  });
+
+  it('is not built when the role lacks AGENTS CREATE', async () => {
+    await expect(build({ create: false }).then(({ built }) => built)).resolves.toBeNull();
+  });
+
+  it('maps a thrown save to unavailable without the error text', async () => {
+    const user = await createUser();
+    const tool = createAgentBuilderTool({
+      toolName: CREATE_AGENT_TOOL_NAME,
+      user,
+      writes: { create: CREATE_FIELDS },
+      deps: {
+        ...deps,
+        createAgent: () => Promise.reject(new Error('E11000 duplicate key mongo://10.0.0.2')),
+      },
+    });
+
+    const output = String(
+      await tool?.invoke({ name: 'Helper', provider: 'openAI', model: 'gpt-4o' }),
+    );
+
+    expect(JSON.parse(output)).toEqual({ error: { code: 'unavailable' } });
+    expect(output).not.toContain('10.0.0.2');
   });
 });
