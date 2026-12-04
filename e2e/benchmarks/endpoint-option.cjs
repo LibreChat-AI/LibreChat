@@ -65,6 +65,7 @@ function create(before, keys, missing) {
     './EndpointService': { config },
   });
   const loadDefaultEndpointsConfig = load(`${configPath}/loadDefaultEConfig.js`, before, {
+    '@librechat/api': api,
     'librechat-data-provider': dp,
     './loadAsyncEndpoints': loadAsyncEndpoints,
     './EndpointService': { config },

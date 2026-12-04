@@ -12,16 +12,7 @@ function mockOptionalModule(moduleName, factory) {
 
 function mockDependencies() {
   mockOptionalModule('librechat-data-provider', () => ({
-    EModelEndpoint: {
-      agents: 'agents',
-      anthropic: 'anthropic',
-      assistants: 'assistants',
-      azureAssistants: 'azureAssistants',
-      azureOpenAI: 'azureOpenAI',
-      bedrock: 'bedrock',
-      google: 'google',
-      openAI: 'openAI',
-    },
+    ...jest.requireActual('librechat-data-provider'),
     getEnabledEndpoints: mockGetEnabledEndpoints,
   }));
 
