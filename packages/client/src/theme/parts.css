@@ -230,18 +230,19 @@
 }
 
 /**
- * Disclosure grid shared by message part rows. The open and closed sizes are
- * animated numbers, and `prefers-reduced-motion` has to shorten that
- * transition without dropping it: a closed panel waits on `transitionend`
- * before it unmounts, and `transition: none` never fires.
+ * Disclosure grid shared by message part rows. The row track snaps immediately
+ * while opacity eases in on the compositor, avoiding multi-frame layout reflow
+ * across sibling messages. Keeping a 0.01ms `grid-template-rows` transition
+ * (including under `prefers-reduced-motion`) ensures `transitionend` still
+ * fires so collapsed bodies unmount cleanly.
  */
 .part-fold {
   display: grid;
   grid-template-rows: 0fr;
   opacity: 0;
   transition:
-    grid-template-rows 0.3s cubic-bezier(0.16, 1, 0.3, 1),
-    opacity 0.3s cubic-bezier(0.16, 1, 0.3, 1);
+    grid-template-rows 0.01ms linear,
+    opacity 0.16s cubic-bezier(0.23, 1, 0.32, 1);
 }
 
 .part-fold[data-open='true'] {
@@ -296,17 +297,11 @@
 }
 
 /**
- * The palette growing or shrinking as its list rearranges. Rows are moved by the palette itself,
- * which plays each one back to where it was after the list has been redrawn; a re-inserted node
- * drops any transition it was about to run. The panel's own height has no such problem.
+ * Composer palette row fade animations. Row repositioning is handled on the
+ * compositor via WAAPI `translateY` transforms in `Palette.tsx`, while the
+ * virtualized grid updates its height in one layout pass without animating
+ * `height` across frames.
  */
-.composer-palette-rows .ReactVirtualized__Grid {
-  transition: height 260ms cubic-bezier(0.32, 0.72, 0, 1);
-}
-/* Held for the frame a search redraws in, so the panel does not lag behind the typing. */
-.composer-palette-instant .ReactVirtualized__Grid {
-  transition-duration: 0s;
-}
 @keyframes composer-palette-row {
   from {
     opacity: 0;
@@ -326,16 +321,11 @@
     opacity: 0;
   }
 }
-/* Accelerating away: the shared decelerating curve would spend this beat almost entirely at
-   zero, leaving the rows gone well before the list starts closing over them. */
 .animate-composer-palette-row-out {
-  animation: composer-palette-row-out 110ms cubic-bezier(0.4, 0, 1, 1) both;
+  animation: composer-palette-row-out 110ms cubic-bezier(0.23, 1, 0.32, 1) both;
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .composer-palette-rows .ReactVirtualized__Grid {
-    transition-duration: 1ms;
-  }
   .animate-composer-palette-row,
   .animate-composer-palette-row-out {
     animation-duration: 1ms;
@@ -361,10 +351,6 @@
     opacity 190ms cubic-bezier(0.32, 0.72, 0, 1),
     transform 260ms cubic-bezier(0.32, 0.72, 0, 1);
   will-change: transform, opacity;
-}
-/* Resizable anchored panels share the composer entrance and exit clock. */
-.animate-composer-popover-resize {
-  transition-property: opacity, transform, width, max-height;
 }
 .animate-composer-popover[data-enter] {
   opacity: 1;
@@ -411,16 +397,17 @@
 
 /**
  * Disclosure body that opens and closes on grid rows. `data-expanded="true"`
- * opens it. Reduced motion keeps a 0.01ms transition so `transitionend` still
- * fires and a collapsed body can unmount.
+ * opens it. `grid-template-rows` completes in 0.01ms to avoid per-frame layout
+ * reflow while still emitting `transitionend` so collapsed bodies unmount,
+ * while `opacity` eases on the compositor (0.01ms under reduced motion).
  */
 .part-expand {
   display: grid;
   grid-template-rows: 0fr;
   opacity: 0;
   transition:
-    grid-template-rows 0.3s cubic-bezier(0.16, 1, 0.3, 1),
-    opacity 0.3s cubic-bezier(0.16, 1, 0.3, 1);
+    grid-template-rows 0.01ms linear,
+    opacity 0.16s cubic-bezier(0.23, 1, 0.32, 1);
 }
 
 .part-expand[data-expanded='true'] {
