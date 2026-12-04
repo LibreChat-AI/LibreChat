@@ -398,10 +398,6 @@ interface:
   # Set false when the deployment settles consent itself, e.g. internal use. Default: true.
   # analyticsConsent: true
   agents:
-    # Per-run token count reuse. Set either limit to 0 to disable it.
-    # tokenCountCache:
-    #   maxEntries: 512
-    #   maxCodeUnits: 4194304
     use: true
     create: true
     share: false
@@ -937,6 +933,11 @@ actions:
 
 # Definition of custom endpoints
 endpoints:
+  # agents:
+    # Per-run token count reuse. Set either limit to 0 to disable it.
+    # tokenCountCache:
+    #   maxEntries: 512
+    #   maxCodeUnits: 4194304
   # (optional) How long the admin config catalog reuses a scope's model lists while its endpoint
   # config is unchanged, in milliseconds. Defaults to 120000 (two minutes), at most 3600000 (one
   # hour); 0 resolves them on every read (a fetched list may still come from the two-minute

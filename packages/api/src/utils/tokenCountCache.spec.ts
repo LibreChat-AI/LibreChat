@@ -33,7 +33,7 @@ describe('cacheTokenCounts', () => {
     const raw = jest.fn((text: string) => text.length);
     expect(cacheTokenCounts(raw, { maxEntries: 0 })).toBe(raw);
     expect(cacheTokenCounts(raw, { maxCodeUnits: 0 })).toBe(raw);
-    const count = cacheTokenCounts(raw, { maxEntries: 1, maxCodeUnits: 2 });
+    const count = cacheTokenCounts(raw, { maxEntries: 1, maxCodeUnits: 8 });
     count('aa');
     count('aa');
     count('bb');

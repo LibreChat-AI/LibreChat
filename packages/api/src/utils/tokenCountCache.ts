@@ -22,7 +22,7 @@ export function cacheTokenCounts(
       return cached;
     }
     const tokens = count(text);
-    while (cache.size >= MAX_ENTRIES || size + text.length > maxCodeUnits) {
+    while (cache.size >= maxEntries || size + text.length > maxCodeUnits) {
       const oldest = cache.keys().next();
       if (oldest.done) break;
       cache.delete(oldest.value);
