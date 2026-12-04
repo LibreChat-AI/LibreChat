@@ -96,6 +96,8 @@ export * from './agents';
 export * from './assistants';
 /* Actions */
 export * from './actions';
+/* Groundmark */
+export * from './groundmark';
 /* Prompts */
 export * from './prompts';
 /* Projects */

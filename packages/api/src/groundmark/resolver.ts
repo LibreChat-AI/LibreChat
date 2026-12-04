@@ -1,0 +1,199 @@
+import { PrincipalType, groundmarkConfigSchema } from 'librechat-data-provider';
+import type { TGroundmarkIdentity } from 'librechat-data-provider';
+import type { GroundmarkSigner } from './signature';
+import type { GroundmarkKeyResult } from './keys';
+import { createEd25519Signer } from './signature';
+import { loadGroundmarkKey } from './keys';
+
+/**
+ * Decides whether a request may be signed with a Groundmark identity, and with which: the agent
+ * must be bound to an identity, the destination must be one of its audiences over HTTPS, the
+ * operation must be allowed, and the LibreChat user running the agent must be on its `allow` list.
+ *
+ * The allow-list is the control that keeps a linked supplier account from being reachable by
+ * everyone an agent is shared with: the supplier sees the agent, not the user.
+ */
+
+export type GroundmarkResolveCode =
+  /** No identity is bound to this agent. */
+  | 'no_identity'
+  /** The agent has an identity, but not for this destination. */
+  | 'audience_not_allowed'
+  /** More than one identity binds this agent to this destination. */
+  | 'ambiguous_identity'
+  /** The destination is allowed, but not this operation. */
+  | 'operation_not_allowed'
+  /** Signatures are only sent over HTTPS. */
+  | 'insecure_transport'
+  /** The run has no LibreChat user to check. */
+  | 'no_user'
+  /** The user is not on the identity's allow-list. */
+  | 'user_not_allowed'
+  /** The identity's private key could not be loaded. */
+  | 'key_unavailable';
+
+export type GroundmarkResolution =
+  | { ok: true; value: { identity: TGroundmarkIdentity; signer: GroundmarkSigner } }
+  | { ok: false; error: { code: GroundmarkResolveCode; message: string } };
+
+/** A principal as `getUserPrincipals` reports it; ids may be ObjectIds. */
+export type GroundmarkPrincipal = {
+  principalType: string;
+  principalId?: string | { toString(): string };
+};
+
+export type GroundmarkUser = {
+  id: string;
+  role?: string | null;
+  idOnTheSource?: string | null;
+};
+
+export type GroundmarkResolverDeps = {
+  /** The `groundmark` section of the app config; validated again here. */
+  config: unknown;
+  getUserPrincipals: (params: {
+    userId: string;
+    role?: string | null;
+    idOnTheSource?: string | null;
+  }) => Promise<GroundmarkPrincipal[]>;
+  loadKey?: (identity: TGroundmarkIdentity) => Promise<GroundmarkKeyResult>;
+};
+
+export type GroundmarkResolveRequest = {
+  agentId: string;
+  /** The LibreChat user the agent is running for. */
+  user?: GroundmarkUser | null;
+  /** The absolute URL the request will be sent to. */
+  url: string;
+  /** The OpenAPI `operationId` being called. */
+  operation?: string;
+};
+
+export type GroundmarkResolver = {
+  /** Identities bound to an agent, for showing in the builder; no key material. */
+  identitiesFor(agentId: string): TGroundmarkIdentity[];
+  resolve(request: GroundmarkResolveRequest): Promise<GroundmarkResolution>;
+};
+
+const refuse = (code: GroundmarkResolveCode, message: string): GroundmarkResolution => ({
+  ok: false,
+  error: { code, message },
+});
+
+function hostOf(url: string): { host: string; protocol: string } | null {
+  try {
+    const parsed = new URL(url);
+    return { host: parsed.hostname.toLowerCase().replace(/\.$/, ''), protocol: parsed.protocol };
+  } catch {
+    return null;
+  }
+}
+
+/** Whether any of the user's principals is on the identity's allow-list. */
+function isAllowed(identity: TGroundmarkIdentity, principals: GroundmarkPrincipal[]): boolean {
+  const held = new Set<string>();
+  for (const { principalType, principalId } of principals) {
+    if (
+      principalId != null &&
+      (principalType === PrincipalType.USER ||
+        principalType === PrincipalType.GROUP ||
+        principalType === PrincipalType.ROLE)
+    ) {
+      held.add(`${principalType}:${principalId.toString()}`);
+    }
+  }
+  return identity.allow.some(({ type, id }) => held.has(`${type}:${id}`));
+}
+
+export function createGroundmarkResolver(deps: GroundmarkResolverDeps): GroundmarkResolver {
+  /** The section was validated when librechat.yaml loaded; parsing again gives full types and
+   * refuses to run on a config that skipped that path. */
+  const { identities } = groundmarkConfigSchema.parse(deps.config ?? {});
+  const loadKey = deps.loadKey ?? ((identity) => loadGroundmarkKey(identity));
+  const signers = new Map<string, Promise<GroundmarkSigner>>();
+
+  const identitiesFor = (agentId: string) =>
+    identities.filter((identity) => identity.agents.includes(agentId));
+
+  async function signerFor(identity: TGroundmarkIdentity): Promise<GroundmarkResolution> {
+    let pending = signers.get(identity.id);
+    if (!pending) {
+      pending = loadKey(identity).then((result) => {
+        if (!result.ok) {
+          throw result.error;
+        }
+        return createEd25519Signer({
+          domain: identity.domain,
+          kid: identity.kid,
+          privateKey: result.value,
+        });
+      });
+      signers.set(identity.id, pending);
+      /** A failed load is not cached: the next call tries again once the key is in place. */
+      pending.catch(() => signers.delete(identity.id));
+    }
+    try {
+      return { ok: true, value: { identity, signer: await pending } };
+    } catch (error) {
+      const message = (error as { message?: string })?.message ?? `${identity.id}: key not loaded`;
+      return refuse('key_unavailable', message);
+    }
+  }
+
+  async function resolve(request: GroundmarkResolveRequest): Promise<GroundmarkResolution> {
+    const bound = identitiesFor(request.agentId);
+    if (bound.length === 0) {
+      return refuse('no_identity', `agent ${request.agentId} has no Groundmark identity`);
+    }
+    const target = hostOf(request.url);
+    if (!target) {
+      return refuse('audience_not_allowed', 'the request URL cannot be parsed');
+    }
+    if (target.protocol !== 'https:') {
+      return refuse('insecure_transport', 'Groundmark signatures are only sent over HTTPS');
+    }
+    const matches = bound.filter((identity) =>
+      identity.audiences.some((audience) => audience.domain === target.host),
+    );
+    if (matches.length === 0) {
+      return refuse(
+        'audience_not_allowed',
+        `no identity of agent ${request.agentId} may sign for ${target.host}`,
+      );
+    }
+    if (matches.length > 1) {
+      return refuse(
+        'ambiguous_identity',
+        `${matches.length} identities bind agent ${request.agentId} to ${target.host}`,
+      );
+    }
+    const [identity] = matches;
+    const audience = identity.audiences.find((entry) => entry.domain === target.host)!;
+    if (
+      audience.operations &&
+      (!request.operation || !audience.operations.includes(request.operation))
+    ) {
+      return refuse(
+        'operation_not_allowed',
+        `${identity.id} may not sign ${request.operation ?? 'this operation'} for ${target.host}`,
+      );
+    }
+    if (!request.user?.id) {
+      return refuse('no_user', 'the run has no LibreChat user to check against the allow-list');
+    }
+    const principals = await deps.getUserPrincipals({
+      userId: request.user.id,
+      role: request.user.role,
+      idOnTheSource: request.user.idOnTheSource ?? null,
+    });
+    if (!isAllowed(identity, principals)) {
+      return refuse(
+        'user_not_allowed',
+        `user ${request.user.id} is not allowed to use identity ${identity.id}`,
+      );
+    }
+    return signerFor(identity);
+  }
+
+  return { identitiesFor, resolve };
+}
