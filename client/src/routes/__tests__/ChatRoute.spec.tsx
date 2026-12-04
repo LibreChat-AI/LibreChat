@@ -150,7 +150,7 @@ jest.mock('~/components/Chat/ChatView', () => ({
       {mockConversation?.conversationId}
       <input aria-label="Draft" />
       <button type="button" onClick={() => mockSend(mockConversation)}>
-        Send
+        {'Send'}
       </button>
     </div>
   ),
