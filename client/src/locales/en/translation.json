@@ -4565,6 +4565,7 @@
   "com_ui_events_enabled": "Subscription on",
   "com_ui_events_error": "Something went wrong. Try again.",
   "com_ui_events_error_agent": "You can no longer run this agent.",
+  "com_ui_events_error_limit": "You cannot create more event subscriptions. If you have reached your limit, delete an existing subscription or contact your administrator.",
   "com_ui_events_error_conflict": "This subscription was changed elsewhere. Reopen it and try again.",
   "com_ui_events_error_connection": "That connection no longer exists.",
   "com_ui_events_error_invalid": "Check the fields: choose at least one event and write instructions.",

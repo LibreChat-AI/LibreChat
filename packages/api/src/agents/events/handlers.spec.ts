@@ -401,6 +401,28 @@ describe('creating a subscription', () => {
     },
   );
 
+  it('returns a specific refusal at the configured cap and still allows existing edits', async () => {
+    let maxPerUser = 1;
+    app = build(undefined, undefined, {
+      getAppConfig: async () => ({
+        imageOutputType: 'png',
+        endpoints: { agents: { events: { enabled: true, maxPerUser } } },
+      }),
+    });
+    const connection = await bind();
+    const created = await create(connection);
+    expect(created.status).toBe(201);
+    const refused = await create(connection);
+    expect(refused.status).toBe(409);
+    expect(refused.body).toEqual({ code: 'subscription_limit' });
+    maxPerUser = 0;
+    const path = `/subscriptions/${created.body.id}`;
+    expect((await request(app).patch(path).send({ enabled: false })).status).toBe(200);
+    expect((await request(app).patch(path).send({ enabled: true })).status).toBe(200);
+    expect((await request(app).delete(path)).status).toBe(204);
+    expect((await create(connection)).body).toEqual({ code: 'subscription_limit' });
+  });
+
   it('refuses a connection that does not exist', async () => {
     const res = await create('conn_missing');
     expect(res.status).toBe(404);

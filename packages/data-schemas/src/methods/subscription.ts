@@ -1,11 +1,13 @@
 import { randomUUID } from 'node:crypto';
 import type { Connection, Subscription, SubscriptionUpdate } from 'librechat-data-provider';
 import type { SubscriptionRecord } from '~/models/subscription';
+import type { DuplicateKeyError } from './triggerRun';
 import { createAgentEventSubscriptionModel } from '~/models/subscription';
 import { tenantPartitionFilter } from '~/models/plugins/tenantIsolation';
 import { createAgentEventWatchModel } from '~/models/watch';
 import { createChannelIndexGate } from './channelIndexes';
 import { runAsSystem } from '~/config/tenantContext';
+import { DUPLICATE_KEY } from './triggerRun';
 
 /** What an owner may edit. The connection and the agent are fixed when it is created. */
 const EDITABLE = [
@@ -47,8 +49,14 @@ export type SubscriptionWrite =
   | { ok: false; error: { code: 'missing' | 'conflict' } };
 
 export type Subscriptions = {
-  /** Stores a new subscription for its owner, at revision 0. */
+  /** Stores a subscription without admission, for internal callers. */
   create: (owner: string, draft: SubscriptionDraft) => Promise<Subscription>;
+  /** Admits a new subscription in the caller's tenant, or returns 'limit'. */
+  createWithSlot: (
+    owner: string,
+    draft: SubscriptionDraft,
+    max: number,
+  ) => Promise<Subscription | 'limit'>;
   /**
    * A subscription by id, or `null` when there is none. With an owner, only that owner's.
    */
@@ -172,11 +180,15 @@ export function createSubscriptions(mongoose: typeof import('mongoose')): Subscr
   const Watches = createAgentEventWatchModel(mongoose);
   const indexed = createChannelIndexGate(() => [Model]);
 
-  async function create(owner: string, draft: SubscriptionDraft): Promise<Subscription> {
-    await indexed();
+  async function insert(
+    owner: string,
+    draft: SubscriptionDraft,
+    slot?: number,
+  ): Promise<Subscription> {
     const doc = await Model.create({
       id: `sub_${randomUUID()}`,
       user: owner,
+      ...(slot != null && { slot }),
       connection: draft.connection,
       agentId: draft.agentId,
       events: draft.events,
@@ -197,6 +209,51 @@ export function createSubscriptions(mongoose: typeof import('mongoose')): Subscr
       revision: 0,
     });
     return view(doc.toObject());
+  }
+
+  async function create(owner: string, draft: SubscriptionDraft): Promise<Subscription> {
+    await indexed();
+    return insert(owner, draft);
+  }
+
+  async function createWithSlot(
+    owner: string,
+    draft: SubscriptionDraft,
+    max: number,
+  ): Promise<Subscription | 'limit'> {
+    if (max === 0) return 'limit';
+    const filter = { user: owner, ...tenantPartitionFilter('Subscription admission') };
+    await indexed();
+    for (let attempt = 0; attempt < max; attempt++) {
+      const used = await Model.find(filter)
+        .select({ slot: 1, _id: 0 })
+        .limit(max)
+        .lean<Array<{ slot?: number }>>();
+      if (used.length >= max) return 'limit';
+
+      const taken = new Set<number>();
+      let end = max;
+      for (const { slot } of used) {
+        if (slot == null) end--;
+        else taken.add(slot);
+      }
+      // Legacy and out-of-range rows consume capacity without occupying a slot in the
+      // admissible range. Walk high slots first as shrinking the range can expose more.
+      for (const slot of [...taken].sort((a, b) => b - a)) {
+        if (slot < end) break;
+        end--;
+      }
+      let slot = 0;
+      while (taken.has(slot)) slot++;
+      if (slot >= end) return 'limit';
+      try {
+        return await insert(owner, draft, slot);
+      } catch (error) {
+        const conflict = error as DuplicateKeyError;
+        if (conflict?.code !== DUPLICATE_KEY || conflict.keyPattern?.slot !== 1) throw error;
+      }
+    }
+    return 'limit';
   }
 
   async function get(id: string, owner?: string): Promise<Subscription | null> {
@@ -382,5 +439,18 @@ export function createSubscriptions(mongoose: typeof import('mongoose')): Subscr
     );
   }
 
-  return { create, get, list, update, remove, purge, match, listening, take, tally, count };
+  return {
+    create,
+    createWithSlot,
+    get,
+    list,
+    update,
+    remove,
+    purge,
+    match,
+    listening,
+    take,
+    tally,
+    count,
+  };
 }
