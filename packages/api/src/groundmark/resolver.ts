@@ -184,7 +184,8 @@ export function createGroundmarkResolver(deps: GroundmarkResolverDeps): Groundma
     const principals = await deps.getUserPrincipals({
       userId: request.user.id,
       role: request.user.role,
-      idOnTheSource: request.user.idOnTheSource ?? null,
+      /** `undefined` makes getUserPrincipals look the external id up; `null` means none. */
+      idOnTheSource: request.user.idOnTheSource,
     });
     if (!isAllowed(identity, principals)) {
       return refuse(
