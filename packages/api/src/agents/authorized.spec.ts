@@ -11,7 +11,15 @@ const agent = {
   avatar: null,
   provider: 'openAI',
   model: 'fixture',
-  model_parameters: {},
+  model_parameters: {
+    temperature: 1,
+    maxContextTokens: 4096,
+    max_context_tokens: 4096,
+    max_output_tokens: 1024,
+    top_p: 1,
+    frequency_penalty: 0,
+    presence_penalty: 0,
+  },
   version: 3,
 } satisfies Agent & { tenantId: string };
 const request = () => ({ user: { id: 'user-a', role: 'USER', tenantId: 'tenant-a' } });
