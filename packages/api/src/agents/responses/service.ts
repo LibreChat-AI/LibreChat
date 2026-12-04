@@ -4,6 +4,7 @@
  * Core service for processing Open Responses API requests.
  * Handles input conversion, message formatting, and request validation.
  */
+import { createHash } from 'node:crypto';
 import {
   ContentTypes,
   isCodeEnvironmentMode,
@@ -365,6 +366,7 @@ export interface InternalContentPart {
 /** A replayed tool exchange, in the content-part shape LibreChat persists. */
 export interface InternalToolCallPart {
   type: ContentTypes.TOOL_CALL;
+  responseItemId?: string;
   tool_call: {
     id: string;
     name: string;
@@ -391,10 +393,20 @@ export type InternalMessage = {
   clientToolOrigin?: { responseId: string; callIds: string[] };
 };
 
-/**
- * Convert Open Responses input to internal message format.
- * Handles both string input and array of items.
- */
+function isInputMessage(
+  item: InputItem | null | undefined,
+): item is Extract<InputItem, { role: string }> {
+  if (item?.type === 'message') return true;
+  if (item == null || item.type !== undefined || !('role' in item)) return false;
+  return (
+    item.role === 'user' ||
+    item.role === 'assistant' ||
+    item.role === 'system' ||
+    item.role === 'developer'
+  );
+}
+
+/** Converts Open Responses input to the internal message format. */
 export function convertInputToMessages(input: string | InputItem[]): InternalMessage[] {
   // Simple string input becomes a user message
   if (typeof input === 'string') {
@@ -421,12 +433,8 @@ export function convertInputToMessages(input: string | InputItem[]): InternalMes
       pendingToolCallMessage = null;
     }
 
-    if (item.type === 'message') {
-      const messageItem = item as {
-        type: 'message';
-        role: string;
-        content: string | (InputContent | ModelContent)[];
-      };
+    if (isInputMessage(item)) {
+      const messageItem = item;
 
       let content: InternalMessage['content'];
 
@@ -482,6 +490,9 @@ export function convertInputToMessages(input: string | InputItem[]): InternalMes
       }
       const part: InternalToolCallPart = {
         type: ContentTypes.TOOL_CALL,
+        responseItemId: isNonEmptyString(fcItem.id)
+          ? fcItem.id
+          : `fc_${createHash('sha256').update(fcItem.call_id).digest('hex').slice(0, 32)}`,
         tool_call: {
           id: fcItem.call_id,
           name: fcItem.name,
@@ -549,8 +560,8 @@ export function extractResponseInputFileContent(
   }
   for (const item of input) {
     let parts: unknown;
-    if (item?.type === 'message') {
-      parts = (item as { content?: unknown }).content;
+    if (isInputMessage(item)) {
+      parts = item.content;
     } else if (item?.type === 'function_call_output') {
       parts = (item as { output?: unknown }).output;
     }
