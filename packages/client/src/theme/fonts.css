@@ -65,6 +65,102 @@
   size-adjust: 94%;
 }
 
+/**
+ * Metric-matched fallback for Inter while `.woff2` faces download or if they fail.
+ *
+ * Derived from the checked-in Inter 4.000 binaries above (`unitsPerEm: 2048`, `ascender: 1984`,
+ * `descender: -494`, `lineGap: 0`, scaled by `size-adjust: 94%` -> effective 91.0625% ascent,
+ * 22.6738% descent, 0% line-gap) against the Arial metric family (`Arial` / `ArialMT` on
+ * Windows/macOS/iOS, `Liberation Sans` on Linux, `Arimo` on ChromeOS) weighted over LibreChat's
+ * English UI strings. Weight 500 matches the bold face because Inter weight 500 loads
+ * `Inter-SemiBold.woff2` (`usWeightClass: 600`), cutting width error in half relative to Regular.
+ * `unicode-range` scopes the override to Inter's Latin/Greek/Cyrillic/symbol coverage so Hebrew,
+ * Arabic, Indic, Thai, and CJK text bypass it and keep native `sans-serif` metrics untouched.
+ */
+@font-face {
+  font-family: 'Inter Fallback';
+  font-style: normal;
+  font-weight: 400;
+  src:
+    local('Arial'), local('ArialMT'), local('Liberation Sans'), local('LiberationSans'),
+    local('Arimo'), local('Arimo-Regular');
+  size-adjust: 100.61%;
+  ascent-override: 90.51%;
+  descent-override: 22.54%;
+  line-gap-override: 0%;
+  unicode-range: U+0000-052F, U+1D00-27BF;
+}
+
+@font-face {
+  font-family: 'Inter Fallback';
+  font-style: italic;
+  font-weight: 400;
+  src:
+    local('Arial Italic'), local('Arial-ItalicMT'), local('Liberation Sans Italic'),
+    local('LiberationSans-Italic'), local('Arimo Italic'), local('Arimo-Italic');
+  size-adjust: 101.15%;
+  ascent-override: 90.02%;
+  descent-override: 22.42%;
+  line-gap-override: 0%;
+  unicode-range: U+0000-052F, U+1D00-27BF;
+}
+
+@font-face {
+  font-family: 'Inter Fallback';
+  font-style: normal;
+  font-weight: 500;
+  src:
+    local('Arial Bold'), local('Arial-BoldMT'), local('Liberation Sans Bold'),
+    local('LiberationSans-Bold'), local('Arimo Bold'), local('Arimo-Bold');
+  size-adjust: 95.33%;
+  ascent-override: 95.53%;
+  descent-override: 23.79%;
+  line-gap-override: 0%;
+  unicode-range: U+0000-052F, U+1D00-27BF;
+}
+
+@font-face {
+  font-family: 'Inter Fallback';
+  font-style: italic;
+  font-weight: 500;
+  src:
+    local('Arial Bold Italic'), local('Arial-BoldItalicMT'), local('Liberation Sans Bold Italic'),
+    local('LiberationSans-BoldItalic'), local('Arimo Bold Italic'), local('Arimo-BoldItalic');
+  size-adjust: 95.85%;
+  ascent-override: 95.01%;
+  descent-override: 23.66%;
+  line-gap-override: 0%;
+  unicode-range: U+0000-052F, U+1D00-27BF;
+}
+
+@font-face {
+  font-family: 'Inter Fallback';
+  font-style: normal;
+  font-weight: 600 700;
+  src:
+    local('Arial Bold'), local('Arial-BoldMT'), local('Liberation Sans Bold'),
+    local('LiberationSans-Bold'), local('Arimo Bold'), local('Arimo-Bold');
+  size-adjust: 96.27%;
+  ascent-override: 94.59%;
+  descent-override: 23.55%;
+  line-gap-override: 0%;
+  unicode-range: U+0000-052F, U+1D00-27BF;
+}
+
+@font-face {
+  font-family: 'Inter Fallback';
+  font-style: italic;
+  font-weight: 600 700;
+  src:
+    local('Arial Bold Italic'), local('Arial-BoldItalicMT'), local('Liberation Sans Bold Italic'),
+    local('LiberationSans-BoldItalic'), local('Arimo Bold Italic'), local('Arimo-BoldItalic');
+  size-adjust: 96.79%;
+  ascent-override: 94.08%;
+  descent-override: 23.43%;
+  line-gap-override: 0%;
+  unicode-range: U+0000-052F, U+1D00-27BF;
+}
+
 @font-face {
   font-display: swap;
   font-family: Roboto Mono;
