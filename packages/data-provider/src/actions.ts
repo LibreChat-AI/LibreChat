@@ -264,6 +264,80 @@ const DEFAULT_ACTION_RESPONSE_BYTES = 8 * 1024 * 1024;
 export const GROUNDMARK_SIGNING_UNAVAILABLE =
   'Groundmark request signing is not available on this server';
 
+/** The request a Groundmark Action is about to send, exactly as it will go on the wire. */
+export type ActionSignableRequest = {
+  method: string;
+  url: string;
+  headers: Record<string, string>;
+  body?: string;
+  /** Headers whose values came from tool arguments; the signature must cover them. */
+  coverHeaders: string[];
+  /** Nonce from the server's `Accept-Signature` challenge, on the one retry it allows. */
+  nonce?: string;
+};
+
+/** Returns the headers to add: `content-digest` when there is a body, and the signature fields. */
+export type ActionRequestSigner = (
+  request: ActionSignableRequest,
+) => Promise<Record<string, string>>;
+
+/** Header names a signer writes, which tool arguments may never set. */
+const SIGNATURE_HEADERS = new Set(['signature', 'signature-input', 'content-digest']);
+
+/** Query string for a signed request. Built here rather than by axios so the URL that is signed
+ * is the URL that is sent. */
+function appendQuery(url: string, query: Record<string, unknown>): string {
+  const target = new URL(url);
+  const append = (name: string, value: unknown) => {
+    if (value === undefined || value === null) {
+      return;
+    }
+    target.searchParams.append(
+      name,
+      typeof value === 'object' ? JSON.stringify(value) : String(value),
+    );
+  };
+  for (const [name, value] of Object.entries(query)) {
+    if (Array.isArray(value)) {
+      value.forEach((item) => append(name, item));
+    } else {
+      append(name, value);
+    }
+  }
+  return target.href;
+}
+
+/** Serializes a signed request's body once, so the bytes digested are the bytes sent. */
+function serializeBody(
+  contentType: string,
+  params: Record<string, unknown>,
+): { body: string; contentType: string } {
+  const type = contentType.split(';')[0].trim().toLowerCase();
+  if (type === '' || type === 'application/json' || type.endsWith('+json')) {
+    return { body: JSON.stringify(params), contentType: contentType || 'application/json' };
+  }
+  if (type === 'application/x-www-form-urlencoded') {
+    const form = new URLSearchParams();
+    for (const [name, value] of Object.entries(params)) {
+      if (value !== undefined && value !== null) {
+        form.append(name, typeof value === 'object' ? JSON.stringify(value) : String(value));
+      }
+    }
+    return { body: form.toString(), contentType };
+  }
+  throw new Error(`Groundmark Actions cannot sign a ${type} body`);
+}
+
+/** The nonce a 401 response's `Accept-Signature` challenge carries, if any. */
+function challengeNonce(header: unknown): string | undefined {
+  const value = Array.isArray(header) ? header.join(', ') : header;
+  if (typeof value !== 'string') {
+    return undefined;
+  }
+  const match = /;\s*nonce="((?:[^"\\]|\\.)*)"/.exec(value);
+  return match ? match[1].replace(/\\(.)/g, '$1') : undefined;
+}
+
 /**
  * The abort signal for one action call: `timeout` alone only fires on an idle socket, so a
  * deadline signal caps the whole exchange, combined with the caller's own `signal`.
@@ -289,6 +363,8 @@ class RequestExecutor {
   params?: Record<string, unknown>;
   private authHeaders: Record<string, string> = {};
   private authToken?: string;
+  /** Set by `setAuth` for a Groundmark Action: `execute` then sends only through a signer. */
+  private signed = false;
 
   constructor(private config: RequestConfig) {
     this.path = config.basePath;
@@ -325,10 +401,10 @@ class RequestExecutor {
       return this;
     }
 
-    /** Groundmark requests are signed over the final URL and body, which this executor does not
-     * do yet. Refuse rather than send the request without the identity the supplier expects. */
+    /** Groundmark carries no stored credential; `execute` signs the finished request instead. */
     if (metadata.auth.type === AuthTypeEnum.Groundmark) {
-      throw new Error(GROUNDMARK_SIGNING_UNAVAILABLE);
+      this.signed = true;
+      return this;
     }
 
     const {
@@ -412,6 +488,8 @@ class RequestExecutor {
     maxResponseBytes?: number;
     /** Aborts the request, for example when the run that called the action is stopped. */
     signal?: AbortSignal;
+    /** Signs a Groundmark Action; without it such an Action is refused, never sent unsigned. */
+    sign?: ActionRequestSigner;
   }) {
     const url = createURL(this.config.domain, this.path);
     const headers: Record<string, string> = Object.assign(Object.create(null), this.authHeaders);
@@ -443,9 +521,14 @@ class RequestExecutor {
       ...requestSignal(options?.timeout, options?.signal),
     });
 
+    if (this.signed && !options?.sign) {
+      throw new Error(GROUNDMARK_SIGNING_UNAVAILABLE);
+    }
+
     // Initialize separate containers for query and body parameters.
     const queryParams: Record<string, unknown> = Object.create(null);
     const bodyParams: Record<string, unknown> = Object.create(null);
+    const headerParams: string[] = [];
 
     if (this.config.parameterLocations && this.params) {
       for (const key of Object.keys(this.params)) {
@@ -459,6 +542,7 @@ class RequestExecutor {
           queryParams[name] = val;
         } else if (loc === 'header') {
           headers[name] = String(val);
+          headerParams.push(name);
         } else if (loc === 'body') {
           bodyParams[name] = val;
         }
@@ -469,6 +553,17 @@ class RequestExecutor {
     }
 
     this.config.bodyPolicy?.parse(bodyParams);
+    if (this.signed && options?.sign) {
+      return this.sendSigned(axios, {
+        url,
+        method,
+        headers,
+        queryParams,
+        bodyParams,
+        headerParams,
+        sign: options.sign,
+      });
+    }
     if (method === 'get') {
       return axios.get(url, { headers, params: queryParams });
     } else if (method === 'post') {
@@ -481,6 +576,69 @@ class RequestExecutor {
       return axios.patch(url, bodyParams, { headers, params: queryParams });
     } else {
       throw new Error(`Unsupported HTTP method: ${method}`);
+    }
+  }
+
+  /**
+   * Sends a Groundmark Action: the URL and body are serialized here, signed as they are, and sent
+   * unchanged. A 401 carrying an `Accept-Signature` nonce (Groundmark core §5.5.2) is answered
+   * once with a new signature over the same request plus that nonce.
+   */
+  private async sendSigned(
+    axios: ReturnType<typeof _axios.create>,
+    request: {
+      url: string;
+      method: string;
+      headers: Record<string, string>;
+      queryParams: Record<string, unknown>;
+      bodyParams: Record<string, unknown>;
+      headerParams: string[];
+      sign: ActionRequestSigner;
+    },
+  ) {
+    const { method, headers, headerParams, sign } = request;
+    for (const name of Object.keys(headers)) {
+      if (SIGNATURE_HEADERS.has(name.toLowerCase())) {
+        throw new Error(`Action parameters cannot set the ${name.toLowerCase()} header`);
+      }
+    }
+    const url = appendQuery(request.url, request.queryParams);
+    let body: string | undefined;
+    if (method !== 'get') {
+      const serialized = serializeBody(this.config.contentType, request.bodyParams);
+      body = serialized.body;
+      headers['Content-Type'] = serialized.contentType;
+    }
+    const send = async (nonce?: string) => {
+      const signature = await sign({
+        method: method.toUpperCase(),
+        url,
+        headers: { ...headers },
+        body,
+        coverHeaders: [...headerParams],
+        nonce,
+      });
+      return axios.request({
+        method,
+        url,
+        headers: { ...headers, ...signature },
+        data: body,
+        /** Send the signed bytes as they are. */
+        transformRequest: [(data: unknown) => data],
+      });
+    };
+    try {
+      return await send();
+    } catch (error) {
+      const response = _axios.isAxiosError(error) ? error.response : undefined;
+      const nonce =
+        response?.status === 401
+          ? challengeNonce(response.headers?.['accept-signature'])
+          : undefined;
+      if (nonce === undefined) {
+        throw error;
+      }
+      return send(nonce);
     }
   }
 
