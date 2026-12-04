@@ -25,6 +25,7 @@ import {
   resolveAgentBuilderTools,
   registerAgentBuilderTools,
   resolveAgentBuilderLimits,
+  AGENT_BUILDER_READ_TOOL_NAMES,
   createAgentBuilderToolResolver,
 } from './builder';
 import { generateCapabilityCheck } from '~/middleware/capabilities';
@@ -164,6 +165,55 @@ describe('listBuilderAgents', () => {
       'Bot sk-private-token',
       'Clean',
     ]);
+  });
+
+  it('gives the same search result whether or not the blocked text matches', async () => {
+    const user = await createUser();
+    const blocked = await createAgentFor(user, { description: 'Uses sk-private-token-5827' });
+    await grant(user, blocked, PermissionBits.VIEW);
+    const filters = {
+      agentInstructions: { pii: { starterPatterns: ['sk_prefix'] } },
+    } as FiltersConfig;
+
+    const hit = await listBuilderAgents(user, { search: '5827' }, deps, undefined, filters);
+    const miss = await listBuilderAgents(user, { search: '5837' }, deps, undefined, filters);
+    const unfiltered = await listBuilderAgents(user, {}, deps, undefined, filters);
+
+    expect(hit).toEqual({ ok: true, value: { agents: [] } });
+    expect(hit).toEqual(miss);
+    expect(unfiltered.ok && unfiltered.value.agents).toEqual([
+      { id: blocked.id, name: '', description: '', blocked_content: true },
+    ]);
+  });
+
+  it('advances the cursor past blocked rows a search leaves out', async () => {
+    const user = await createUser();
+    const visible = await createAgentFor(user, { name: 'Match clean' });
+    const blocked = await createAgentFor(user, { name: 'Match sk-private-token' });
+    await grant(user, visible, PermissionBits.VIEW);
+    await grant(user, blocked, PermissionBits.VIEW);
+    const filters = {
+      agentInstructions: { pii: { starterPatterns: ['sk_prefix'] } },
+    } as FiltersConfig;
+
+    const first = await listBuilderAgents(
+      user,
+      { search: 'Match', limit: 1 },
+      deps,
+      undefined,
+      filters,
+    );
+    const cursor = first.ok ? first.value.next_cursor : undefined;
+    const second = await listBuilderAgents(
+      user,
+      { search: 'Match', limit: 1, cursor },
+      deps,
+      undefined,
+      filters,
+    );
+
+    expect(first).toEqual({ ok: true, value: { agents: [], next_cursor: expect.any(String) } });
+    expect(second.ok && second.value.agents.map((agent) => agent.id)).toEqual([visible.id]);
   });
 
   it('matches search against name and description', async () => {
@@ -379,6 +429,27 @@ describe('getBuilderAgent', () => {
     expect(result.ok && 'instructions' in result.value).toBe(false);
   });
 
+  it('reports a stored link that is not valid as inline, like the run does', async () => {
+    const user = await createUser();
+    const agent = await createAgentFor(user, { instructions: 'inline text' });
+    await grant(user, agent, EDIT);
+    const getAgent = async (agentId: string) => {
+      const stored = await deps.getAgent(agentId);
+      return stored && { ...stored, instructionsPrompt: { source: 'native' } as never };
+    };
+
+    const result = await getBuilderAgent(
+      user,
+      { id: agent.id, include: ['instructions'] },
+      { ...deps, getAgent },
+    );
+
+    expect(result.ok && result.value).toMatchObject({
+      instructions_source: 'inline',
+      instructions: 'inline text',
+    });
+  });
+
   it('tells not_found from forbidden', async () => {
     const owner = await createUser();
     const stranger = await createUser();
@@ -415,6 +486,26 @@ describe('getBuilderAgent', () => {
 
     expect(getAgent).toHaveBeenCalledTimes(1);
   });
+
+  it('runs the EDIT and VIEW ACL checks together for a view-only user', async () => {
+    const owner = await createUser();
+    const viewer = await createUser();
+    const agent = await createAgentFor(owner);
+    await grant(viewer, agent, PermissionBits.VIEW);
+    let started = 0;
+    const startedWhenSettled: number[] = [];
+    const checkPermission: typeof deps.checkPermission = async (params) => {
+      started++;
+      await new Promise((resolve) => setImmediate(resolve));
+      startedWhenSettled.push(started);
+      return deps.checkPermission(params);
+    };
+
+    const result = await getBuilderAgent(viewer, { id: agent.id }, { ...deps, checkPermission });
+
+    expect(result.ok).toBe(true);
+    expect(startedWhenSettled).toEqual([2, 2]);
+  });
 });
 
 describe('registerAgentBuilderTools', () => {
@@ -436,6 +527,15 @@ describe('registerAgentBuilderTools', () => {
 
     expect(result.toolDefinitions.filter((def) => def.name === LIST_AGENTS_TOOL_NAME)).toEqual([
       existing,
+    ]);
+    /** Marker-keyed tool_options must not resolve onto the other tool. */
+    expect(result.toolNames).toEqual([GET_AGENT_TOOL_NAME]);
+  });
+
+  it('allows both read tools, and only them, under a scheduled-run grant', () => {
+    expect([...AGENT_BUILDER_READ_TOOL_NAMES]).toEqual([
+      LIST_AGENTS_TOOL_NAME,
+      GET_AGENT_TOOL_NAME,
     ]);
   });
 });
@@ -606,6 +706,13 @@ describe('agent builder runtime tools', () => {
       await expect(build({ toolRegistry: new Map() })).resolves.toBeNull();
     });
 
+    it('returns null when another tool holds the name in the registry', async () => {
+      const toolRegistry: LCToolRegistry = new Map([
+        [LIST_AGENTS_TOOL_NAME, { name: LIST_AGENTS_TOOL_NAME, description: 'other' }],
+      ]);
+      await expect(build({ toolRegistry })).resolves.toBeNull();
+    });
+
     it('returns null when the capability is off', async () => {
       await expect(build({ capability: false })).resolves.toBeNull();
     });
@@ -671,8 +778,23 @@ describe('agent builder runtime tools', () => {
       });
       await expect(factory?.()).resolves.toBeNull();
 
-      const noRequest = createResolver().resolveTool({ tool: LIST_AGENTS_TOOL_NAME });
+      const noRequest = createResolver().resolveTool({
+        tool: LIST_AGENTS_TOOL_NAME,
+        toolRegistry: registry(),
+      });
       await expect(noRequest?.()).resolves.toBeNull();
+    });
+
+    it("falls through for a name whose registry entry is another tool's", async () => {
+      const { resolveTool } = createResolver();
+      const toolRegistry: LCToolRegistry = new Map([
+        [LIST_AGENTS_TOOL_NAME, { name: LIST_AGENTS_TOOL_NAME, description: 'other' }],
+      ]);
+
+      expect(
+        resolveTool({ tool: LIST_AGENTS_TOOL_NAME, req: await requestFor(), toolRegistry }),
+      ).toBeNull();
+      expect(resolveTool({ tool: LIST_AGENTS_TOOL_NAME, req: await requestFor() })).toBeNull();
     });
 
     it('applies the request filters to instructions before the model sees them', async () => {

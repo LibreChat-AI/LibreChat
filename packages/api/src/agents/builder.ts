@@ -21,7 +21,11 @@ import {
   AGENT_BUILDER_LIST_MAX_LIMIT,
   AGENT_BUILDER_LIST_DEFAULT_LIMIT,
 } from 'librechat-data-provider';
-import type { TAgentBuilderConfig, FiltersConfig } from 'librechat-data-provider';
+import type {
+  FiltersConfig,
+  TAgentBuilderConfig,
+  AgentInstructionsPrompt,
+} from 'librechat-data-provider';
 import type { DynamicStructuredTool } from '@librechat/agents/langchain/tools';
 import type { LCTool, LCToolRegistry } from '@librechat/agents';
 import type { IRole } from '@librechat/data-schemas';
@@ -29,6 +33,7 @@ import type { AgentAccessRecord, AgentAccessUser, AuthorizeAgentDeps } from './a
 import type { AgentListAccessDeps } from './listing';
 import type { ServerRequest } from '~/types';
 import { assertModelBoundContent } from '~/middleware/modelBoundContent';
+import { isValidInstructionsPromptLink } from './instructions/linked';
 import { isContentFilterError } from '~/middleware/contentFilter';
 import { AGENT_SORT_CURSOR_ERROR_CODE } from './marketplace';
 import { getSafeErrorMetadata } from '~/utils/errors';
@@ -80,7 +85,7 @@ export interface AgentBuilderAgent extends AgentAccessRecord {
   model?: string | null;
   instructions?: string | null;
   /** Set when the instructions come from a linked prompt. */
-  instructionsPrompt?: object | null;
+  instructionsPrompt?: AgentInstructionsPrompt | null;
   tools?: string[] | null;
 }
 
@@ -202,6 +207,9 @@ function toSummary(agent: { id?: unknown; name?: unknown; description?: unknown 
  * side panel. An unreadable cursor is `invalid_cursor`, never a restart from page one.
  * A row whose name or description the current agent-instructions policy blocks keeps its
  * id and is marked `blocked_content`, so one stored agent does not fail the whole page.
+ * A search runs on the stored text, so a search leaves blocked rows out: a returned row
+ * would confirm that the blocked text contains the search. The cursor still advances past
+ * them, so a search page can hold fewer rows than `limit`.
  */
 export async function listBuilderAgents<U extends AgentBuilderUser>(
   user: U,
@@ -231,11 +239,12 @@ export async function listBuilderAgents<U extends AgentBuilderUser>(
     throw error;
   }
   const value: AgentList = {
-    agents: page.data.map((agent) => {
+    agents: page.data.flatMap((agent): AgentList['agents'] => {
       const summary = toSummary(agent);
-      return isBlockedAgentContent(summary, filters)
-        ? { id: summary.id, name: '', description: '', blocked_content: true }
-        : summary;
+      if (!isBlockedAgentContent(summary, filters)) {
+        return [summary];
+      }
+      return search ? [] : [{ id: summary.id, name: '', description: '', blocked_content: true }];
     }),
   };
   if (page.has_more && page.after) {
@@ -244,15 +253,22 @@ export async function listBuilderAgents<U extends AgentBuilderUser>(
   return { ok: true, value };
 }
 
-/** Loads each input at most once, so a second authorization reuses the first one's reads. */
+/** Loads each input at most once, so concurrent authorizations share the same reads. */
 function memoizeAccessReads<U extends AgentBuilderUser>(
   deps: AuthorizeAgentDeps<AgentBuilderAgent, U>,
 ): AuthorizeAgentDeps<AgentBuilderAgent, U> {
   let agent: Promise<AgentBuilderAgent | null> | undefined;
-  let canManage: Promise<boolean> | undefined;
+  const capabilities = new Map<Parameters<typeof deps.hasCapability>[1], Promise<boolean>>();
   return {
     getAgent: (agentId) => (agent ??= deps.getAgent(agentId)),
-    hasCapability: (user, capability) => (canManage ??= deps.hasCapability(user, capability)),
+    hasCapability: (user, capability) => {
+      let result = capabilities.get(capability);
+      if (!result) {
+        result = deps.hasCapability(user, capability);
+        capabilities.set(capability, result);
+      }
+      return result;
+    },
     checkPermission: deps.checkPermission,
   };
 }
@@ -261,8 +277,11 @@ function presentForEditor(
   agent: AgentBuilderAgent,
   include: GetAgentInput['include'],
 ): AgentDetails {
-  const instructionsSource: InstructionsSource =
-    agent.instructionsPrompt != null ? 'linked' : 'inline';
+  const instructionsSource: InstructionsSource = isValidInstructionsPromptLink(
+    agent.instructionsPrompt,
+  )
+    ? 'linked'
+    : 'inline';
   const details: AgentDetails = {
     ...toSummary(agent),
     provider: agent.provider ?? '',
@@ -312,7 +331,10 @@ export async function getBuilderAgent<U extends AgentBuilderUser>(
   filters?: FiltersConfig,
 ): Promise<AgentBuilderResult<AgentSummary | AgentDetails>> {
   const access = memoizeAccessReads(deps);
-  const editable = await authorizeAgent({ user, agentId: input.id, required: 'EDIT' }, access);
+  const [editable, viewable] = await Promise.all([
+    authorizeAgent({ user, agentId: input.id, required: 'EDIT' }, access),
+    authorizeAgent({ user, agentId: input.id, required: 'VIEW' }, access),
+  ]);
   if (editable.ok) {
     const details = presentForEditor(editable.value.agent, input.include);
     const { name, description, instructions } = details;
@@ -324,7 +346,6 @@ export async function getBuilderAgent<U extends AgentBuilderUser>(
   if (editable.error.code === 'not_found') {
     return { ok: false, error: { code: 'not_found' } };
   }
-  const viewable = await authorizeAgent({ user, agentId: input.id, required: 'VIEW' }, access);
   if (!viewable.ok) {
     return { ok: false, error: { code: viewable.error.code } };
   }
@@ -347,6 +368,8 @@ interface AgentBuilderToolSpec<S extends z.ZodTypeAny> {
   description: string;
   schema: (limits: AgentBuilderListLimits) => S;
   rolePermissions: Permissions[];
+  /** `read` tools are the only ones a scheduled-run grant of the marker allows. */
+  access: 'read' | 'write';
   run: <U extends AgentBuilderUser>(
     user: U,
     input: z.infer<S>,
@@ -364,12 +387,14 @@ const AGENT_BUILDER_TOOLS: readonly AgentBuilderToolSpec<z.ZodTypeAny>[] = [
   defineTool({
     name: LIST_AGENTS_TOOL_NAME,
     description:
-      'List the agents the user can view, newest first, as `{ id, name, description }`. ' +
-      'Use `search` only when the user names or describes an agent. ' +
-      'Pass `next_cursor` back as `cursor` for more. ' +
-      'Rows with `blocked_content: true` are withheld by content policy.',
+      'List the agents the user can view, most recently updated first, as ' +
+      '`{ id, name, description }`. Use `search` only when the user names or describes an agent. ' +
+      'Pass `next_cursor` back as `cursor`, with the same `search`, for more; a page can ' +
+      'hold fewer rows than `limit`. Rows with `blocked_content: true` are withheld by ' +
+      'content policy and appear only without `search`.',
     schema: createListAgentsSchema,
     rolePermissions: READ_ROLE_PERMISSIONS,
+    access: 'read',
     run: (user, input, deps, { limits, filters }) =>
       listBuilderAgents(user, input, deps, limits, filters),
   }),
@@ -382,6 +407,7 @@ const AGENT_BUILDER_TOOLS: readonly AgentBuilderToolSpec<z.ZodTypeAny>[] = [
       'Linked instructions (`instructions_source: "linked"`) are not returned as text.',
     schema: () => getAgentSchema,
     rolePermissions: READ_ROLE_PERMISSIONS,
+    access: 'read',
     run: (user, input, deps, { filters }) => getBuilderAgent(user, input, deps, filters),
   }),
 ];
@@ -397,13 +423,21 @@ export const AGENT_BUILDER_TOOL_NAMES: readonly string[] = AGENT_BUILDER_TOOLS.m
  * these and no others, so a later write tool needs its own grant.
  */
 export const AGENT_BUILDER_READ_TOOL_NAMES: ReadonlySet<string> = new Set(
-  AGENT_BUILDER_TOOLS.filter((spec) => spec.rolePermissions === READ_ROLE_PERMISSIONS).map(
-    (spec) => spec.name,
-  ),
+  AGENT_BUILDER_TOOLS.filter((spec) => spec.access === 'read').map((spec) => spec.name),
 );
 
 export function isAgentBuilderToolName(name: string): boolean {
   return toolSpecs.has(name);
+}
+
+/**
+ * Whether the registry entry for `name` is the builder's own definition and not another
+ * tool's with the same name. Registry entries are copied (deferral, intents), so this
+ * compares the fixed description instead of object identity.
+ */
+function isBuilderRegistryEntry(name: string, toolRegistry?: LCToolRegistry): boolean {
+  const spec = toolSpecs.get(name);
+  return spec != null && toolRegistry?.get(name)?.description === spec.description;
 }
 
 /** LLM-facing definitions for the builder tools. */
@@ -420,8 +454,9 @@ export function getAgentBuilderToolDefinitions(
 
 /**
  * Expands the `agent_builder` marker into its tool definitions. A name already taken by
- * another registration is left alone. `toolNames` lists every builder tool, so marker-keyed
- * `tool_options` (deferral, intents) resolve onto them.
+ * another registration is left alone. `toolNames` lists the builder tools that were added,
+ * so marker-keyed `tool_options` (deferral, intents) resolve onto them and not onto another
+ * tool with the same name.
  */
 export function registerAgentBuilderTools({
   toolRegistry,
@@ -445,7 +480,7 @@ export function registerAgentBuilderTools({
   }
   return {
     toolDefinitions: added.length > 0 ? [...inputDefinitions, ...added] : inputDefinitions,
-    toolNames: [...AGENT_BUILDER_TOOL_NAMES],
+    toolNames: added.map((def) => def.name),
   };
 }
 
@@ -486,9 +521,10 @@ export function createAgentBuilderTool<U extends AgentBuilderUser>({
 }
 
 /**
- * Builds a builder tool for the event-driven executor. The tool must be in the run's
- * registry, which initialization fills only when the agent carries the marker and the
- * loader allowed it. The capability and the role permission are checked again here.
+ * Builds a builder tool for the event-driven executor. The run's registry must hold the
+ * builder's own definition, which initialization adds only when the agent carries the
+ * marker and the loader allowed it. The capability and the role permission are checked
+ * again here.
  * Returns null when any check fails.
  */
 export async function buildAgentBuilderTool({
@@ -510,7 +546,7 @@ export async function buildAgentBuilderTool({
 }): Promise<DynamicStructuredTool | null> {
   const spec = toolSpecs.get(toolName);
   const user = req.user;
-  if (!spec || !user?.id || toolRegistry?.has(toolName) !== true) {
+  if (!spec || !user?.id || !isBuilderRegistryEntry(toolName, toolRegistry)) {
     return null;
   }
   if (!(await capabilityEnabled())) {
@@ -561,8 +597,8 @@ export type AgentBuilderToolFactory = () => Promise<DynamicStructuredTool | null
 
 /**
  * Creates the tool loader's dispatch for builder tool names. The returned function gives
- * a factory for a builder tool name and null for any other name, so the loader can fall
- * through to its other constructors.
+ * a factory when the registry holds the builder's definition for the name and null
+ * otherwise, so the loader can fall through to its other constructors.
  */
 export function createAgentBuilderToolResolver({
   getAgent,
@@ -579,7 +615,7 @@ export function createAgentBuilderToolResolver({
     getAgent: (agentId) => getAgent({ id: agentId }),
   };
   return ({ tool: toolName, req, toolRegistry }) => {
-    if (!isAgentBuilderToolName(toolName)) {
+    if (!isBuilderRegistryEntry(toolName, toolRegistry)) {
       return null;
     }
     return async () => {
