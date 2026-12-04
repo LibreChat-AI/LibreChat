@@ -112,13 +112,14 @@ function validId(value: unknown): value is string {
   return typeof value === 'string' && itemId.test(value) && value !== '.' && value !== '..';
 }
 
-const direct = new Agent({ connect: createSSRFSafeUndiciConnect() });
-
 export function createSharePointHandlers(deps: Dependencies): {
   picker: Handler;
   download: Handler;
 } {
   const request = deps.request ?? fetch;
+  let direct: Agent | undefined;
+  const dispatcher = (url: string | URL) =>
+    deps.proxy(url) ?? (direct ??= new Agent({ connect: createSSRFSafeUndiciConnect() }));
 
   const handler = (action: 'picker' | 'download') => async (req: PickerRequest, res: Response) => {
     const reject = (status: number, message: string) => res.status(status).json({ message });
@@ -209,7 +210,7 @@ export function createSharePointHandlers(deps: Dependencies): {
       try {
         const url = `${graph}/v1.0/drives/${driveId}/items/${itemId}/content`;
         let response = await request(url, {
-          dispatcher: deps.proxy(url) ?? direct,
+          dispatcher: dispatcher(url),
           signal,
           redirect: 'manual',
           headers: { Authorization: `Bearer ${token.access_token}` },
@@ -220,7 +221,7 @@ export function createSharePointHandlers(deps: Dependencies): {
           await response.body?.cancel();
           if (!redirect) return reject(502, 'SharePoint file download failed');
           response = await request(redirect, {
-            dispatcher: deps.proxy(redirect) ?? direct,
+            dispatcher: dispatcher(redirect),
             signal,
             redirect: 'error',
           });
