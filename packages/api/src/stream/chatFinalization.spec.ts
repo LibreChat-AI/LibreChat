@@ -97,3 +97,32 @@ it('routes an empty interrupted reply to fenced error persistence', async () => 
   );
   expect(release).toHaveBeenCalledTimes(1);
 });
+
+it('leaves a failed pause to its exact action and does not attempt fallback persistence', async () => {
+  const { finalization, jobs } = fixture();
+  const persist = jest.fn();
+  await expect(
+    finalization.failBackground(() => 'Generation failed', {
+      pausePersistenceFailed: true,
+      isCompaction: true,
+      persistCompactionFailure: persist,
+    }),
+  ).resolves.toBe(false);
+  expect(persist).not.toHaveBeenCalled();
+  expect(jobs.completeJob).not.toHaveBeenCalled();
+});
+
+it('keeps ordinary fallback completion epoch-scoped without starting another write', async () => {
+  const { finalization, jobs } = fixture();
+  const persist = jest.fn();
+  jobs.completeJob.mockResolvedValueOnce(false);
+  await expect(
+    finalization.failBackground(() => 'Generation failed', {
+      pausePersistenceFailed: false,
+      isCompaction: false,
+      persistCompactionFailure: persist,
+    }),
+  ).resolves.toBe(false);
+  expect(persist).not.toHaveBeenCalled();
+  expect(jobs.completeJob).toHaveBeenCalledWith('chat', 'Generation failed', 1);
+});

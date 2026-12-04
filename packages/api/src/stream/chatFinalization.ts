@@ -27,6 +27,14 @@ export interface ChatFinalization {
     persist: (content: Content | undefined) => Promise<ErrorTurnSnapshot | void>,
     settleSnapshots: () => Promise<void>,
   ): Promise<boolean>;
+  failBackground(
+    describe: () => string,
+    options: {
+      pausePersistenceFailed: boolean;
+      isCompaction: boolean;
+      persistCompactionFailure: (message: string) => Promise<boolean>;
+    },
+  ): Promise<boolean>;
   drain(release?: () => void | Promise<void>): Promise<void>;
 }
 
@@ -95,6 +103,18 @@ export function createChatFinalization({
           persist(interrupted() ? filterPersistableAbortContent(readContent()) : undefined),
         beforeTerminalCleanup: settleSnapshots,
       });
+    },
+    async failBackground(
+      describe,
+      { pausePersistenceFailed, isCompaction, persistCompactionFailure },
+    ) {
+      // A failed pause save can only be terminalized by its exact action/epoch barrier.
+      if (pausePersistenceFailed) return false;
+      const message = describe();
+      // A live compaction snapshot needs the same write barrier and settlement as the normal error path.
+      return isCompaction
+        ? persistCompactionFailure(message)
+        : jobs.completeJob(streamId, message, createdAt);
     },
     async drain(release) {
       try {
