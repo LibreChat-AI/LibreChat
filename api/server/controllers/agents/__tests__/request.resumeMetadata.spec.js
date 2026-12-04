@@ -254,9 +254,8 @@ const mockCleanupMCPRequestContextForReq = jest.fn(async (req) => {
 });
 
 jest.mock('@librechat/data-schemas', () => ({
+  ...jest.requireActual('@librechat/data-schemas'),
   logger: mockLogger,
-  createChatExpirationDate: jest.requireActual('@librechat/data-schemas').createChatExpirationDate,
-  redactMessage: jest.requireActual('@librechat/data-schemas').redactMessage,
 }));
 
 jest.mock('@librechat/api', () => ({
@@ -284,6 +283,7 @@ jest.mock('@librechat/api', () => ({
   ).getSteerRecoveryFailure,
   getAgentErrorMetadata: (...args) =>
     jest.requireActual('@librechat/api').getAgentErrorMetadata(...args),
+  getSafeErrorMetadata: jest.requireActual('@librechat/api').getSafeErrorMetadata,
   applyForcedTemporaryRequest: jest.fn(),
   settleStoppedTurn: (...args) => jest.requireActual('@librechat/api').settleStoppedTurn(...args),
   resolveResumableRetention: jest.requireActual('@librechat/api').resolveResumableRetention,
