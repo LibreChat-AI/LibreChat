@@ -855,11 +855,6 @@
       "count": 2
     }
   },
-  "packages/client/src/components/Radio.tsx": {
-    "shadcn/no-inline-styles": {
-      "count": 1
-    }
-  },
   "packages/client/src/components/SegmentedMeter.tsx": {
     "shadcn/no-inline-styles": {
       "count": 2
