@@ -186,6 +186,7 @@ async function loadActionSets(query) {
  * @param {string[] | null} [params.allowedAddresses] - Optional admin exemption list of host:port pairs that bypass the SSRF private-IP block.
  * @param {number} [params.maxResponseBytes] - Maximum decoded Action response size.
  * @param {number} [params.timeoutMs] - Milliseconds before an action HTTP call is abandoned.
+ * @param {import('librechat-data-provider').ActionRequestSigner} [params.signRequest] - Signs a Groundmark Action's request.
  * @returns { Promise<typeof tool | { _call: (toolInput: Object | string) => unknown}> } An object with `_call` method to execute the tool input.
  */
 async function createActionTool({
@@ -204,6 +205,7 @@ async function createActionTool({
   allowedAddresses,
   maxResponseBytes,
   timeoutMs,
+  signRequest,
 }) {
   const ssrfAgents = useSSRFProtection ? createSSRFSafeAgents(allowedAddresses) : undefined;
   /** @type {(toolInput: Object | string, config: GraphRunnableConfig) => Promise<unknown>} */
@@ -431,6 +433,7 @@ async function createActionTool({
         ...ssrfAgents,
         timeout: timeoutMs,
         signal: config?.signal,
+        sign: signRequest,
       });
 
       if (typeof response.data === 'object') {

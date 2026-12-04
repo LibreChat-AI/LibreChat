@@ -155,9 +155,11 @@ jest.mock('~/server/services/Threads', () => ({
   recordUsage: jest.fn(),
 }));
 const mockGetRoleByName = jest.fn();
+const mockGetUserPrincipals = jest.fn();
 jest.mock('~/models', () => ({
   findPluginAuthsByKeys: jest.fn(),
   getRoleByName: (...args) => mockGetRoleByName(...args),
+  getUserPrincipals: (...args) => mockGetUserPrincipals(...args),
   setConvoLaneGit: (...args) => mockSetConvoLaneGit(...args),
   getConvoLaneContext: (...args) => mockGetConvoLaneContext(...args),
   reserveConvoLaneGitSeq: (...args) => mockReserveConvoLaneGitSeq(...args),
@@ -4860,6 +4862,90 @@ describe('ToolService - Action Capability Gating', () => {
       expect(builderA.path).toBe('/echo');
       expect(builderB.path).toBe('/items');
     };
+
+    describe('Groundmark tools the user cannot sign', () => {
+      const signed = (action) => ({
+        ...action,
+        metadata: { ...action.metadata, auth: { type: 'groundmark' } },
+      });
+      /** Only GET /echo may be signed, so listItems (GET /items) is never offered. */
+      const groundmarkReq = (capabilities) => {
+        const req = createMockReq(capabilities);
+        req.config.groundmark = {
+          identities: [
+            {
+              id: 'purchasing',
+              domain: 'agent.example.com',
+              keyEnv: 'GROUNDMARK_TOOLSERVICE_SPEC_KEY',
+              agents: ['agent_collision'],
+              allow: [{ type: 'role', id: 'USER' }],
+              audiences: [{ domain: 'api.example.com', operations: ['GET /echo'] }],
+            },
+          ],
+        };
+        return req;
+      };
+
+      beforeEach(() => {
+        mockGetUserPrincipals.mockResolvedValue([
+          { principalType: 'user', principalId: 'user_123' },
+          { principalType: 'role', principalId: 'USER' },
+        ]);
+      });
+
+      it('leaves them out of the tools loadAgentTools builds', async () => {
+        mockLoadActionSets.mockResolvedValue([signed(actionA), signed(actionB)]);
+        const capabilities = [AgentCapabilities.tools, AgentCapabilities.actions];
+        mockGetEndpointsConfig.mockResolvedValue(createEndpointsConfig(capabilities));
+
+        await loadAgentTools({
+          req: groundmarkReq(capabilities),
+          res: {},
+          agent: { id: 'agent_collision', tools: [toolNameA, toolNameB] },
+          definitionsOnly: false,
+        });
+
+        expect(mockCreateActionTool.mock.calls.map(([args]) => args.name)).toEqual([toolNameA]);
+        expect(mockGetUserPrincipals).toHaveBeenCalledTimes(1);
+      });
+
+      it('leaves them out of the definitions the model sees', async () => {
+        mockLoadActionSets.mockResolvedValue([signed(actionA), signed(actionB)]);
+        const capabilities = [AgentCapabilities.tools, AgentCapabilities.actions];
+        mockGetEndpointsConfig.mockResolvedValue(createEndpointsConfig(capabilities));
+
+        await loadAgentTools({
+          req: groundmarkReq(capabilities),
+          res: {},
+          agent: { id: 'agent_collision', tools: [toolNameA, toolNameB] },
+          definitionsOnly: true,
+        });
+
+        const { getActionToolDefinitions } = mockLoadToolDefinitions.mock.calls.at(-1)[1];
+        const definitions = await getActionToolDefinitions('agent_collision', [
+          toolNameA,
+          toolNameB,
+        ]);
+        expect(definitions.map((d) => d.name)).toEqual([toolNameA]);
+      });
+
+      it('keeps every tool for a user the identity allows without operation limits', async () => {
+        mockLoadActionSets.mockResolvedValue([signed(actionA), signed(actionB)]);
+        const capabilities = [AgentCapabilities.tools, AgentCapabilities.actions];
+        mockGetEndpointsConfig.mockResolvedValue(createEndpointsConfig(capabilities));
+        const req = groundmarkReq(capabilities);
+        delete req.config.groundmark.identities[0].audiences[0].operations;
+
+        await loadAgentTools({
+          req,
+          res: {},
+          agent: { id: 'agent_collision', tools: [toolNameA, toolNameB] },
+          definitionsOnly: false,
+        });
+
+        expect(mockCreateActionTool).toHaveBeenCalledTimes(2);
+      });
+    });
 
     it('loadAgentTools resolves both actions when they share a hostname', async () => {
       mockLoadActionSets.mockResolvedValue([actionA, actionB]);

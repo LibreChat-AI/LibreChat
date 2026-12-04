@@ -27,6 +27,7 @@ import type {
   ValidationResult,
 } from 'librechat-data-provider';
 import type { ActionAuthForm } from '~/common';
+import type { TranslationKeys } from '~/hooks';
 import type { Spec } from './ActionsTable';
 import { ActionsTable, ActionsTableSkeleton, columns } from './ActionsTable';
 import ActionCallback from '~/components/SidePanel/Builder/ActionCallback';
@@ -43,6 +44,15 @@ const debouncedValidation = debounce(
 );
 
 /** Placeholder rows shaped like the "Available actions" table (Name / Method / Path). */
+/** Save refusals for Groundmark Actions, by the code the actions route returns. */
+const GROUNDMARK_SAVE_ERRORS: Record<string, TranslationKeys | undefined> = {
+  groundmark_no_identity: 'com_ui_groundmark_error_no_identity',
+  groundmark_audience_not_allowed: 'com_ui_groundmark_error_audience_not_allowed',
+  groundmark_ambiguous_identity: 'com_ui_groundmark_error_ambiguous_identity',
+  groundmark_insecure_transport: 'com_ui_groundmark_error_insecure_transport',
+  groundmark_invalid_spec: 'com_ui_groundmark_error_invalid_spec',
+};
+
 export default function ActionsInput({
   action,
   agent_id,
@@ -121,8 +131,12 @@ export default function ActionsInput({
       }
     },
     onError(error) {
+      const code = (error as { response?: { data?: { code?: unknown } } }).response?.data?.code;
+      const groundmarkKey = typeof code === 'string' ? GROUNDMARK_SAVE_ERRORS[code] : undefined;
       showToast({
-        message: (error as Error).message || localize('com_assistants_update_actions_error'),
+        message: groundmarkKey
+          ? localize(groundmarkKey)
+          : (error as Error).message || localize('com_assistants_update_actions_error'),
         status: 'error',
       });
     },

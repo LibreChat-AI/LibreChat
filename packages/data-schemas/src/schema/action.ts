@@ -6,7 +6,7 @@ const AuthSchema = new Schema(
   {
     authorization_type: { type: String },
     custom_auth_header: { type: String },
-    type: { type: String, enum: ['service_http', 'oauth', 'none'] },
+    type: { type: String, enum: ['service_http', 'oauth', 'groundmark', 'none'] },
     authorization_content_type: { type: String },
     authorization_url: { type: String },
     client_url: { type: String },

@@ -309,6 +309,29 @@ export const useGetAgentVersionsQuery = (
 };
 
 /**
+ * Hook for the Groundmark identities librechat.yaml binds to an agent (EDIT permission), used by
+ * the Action auth picker. Empty when the agent has none.
+ */
+export const useGetAgentGroundmarkQuery = (
+  agent_id: string | null | undefined,
+  config?: UseQueryOptions<t.TAgentGroundmarkResponse>,
+): QueryObserverResult<t.TAgentGroundmarkResponse> => {
+  const isValidAgentId = !!agent_id && !isEphemeralAgent(agent_id);
+
+  return useQuery<t.TAgentGroundmarkResponse>(
+    [QueryKeys.agent, agent_id, 'groundmark'],
+    () => dataService.getAgentGroundmark({ agent_id: agent_id as string }),
+    {
+      refetchOnWindowFocus: false,
+      refetchOnReconnect: false,
+      retry: false,
+      ...config,
+      enabled: isValidAgentId && (config?.enabled ?? true),
+    },
+  );
+};
+
+/**
  * MARKETPLACE
  */
 /**

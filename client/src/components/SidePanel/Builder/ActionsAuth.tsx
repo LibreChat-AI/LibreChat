@@ -1,7 +1,7 @@
 import { useRef, useState, useLayoutEffect } from 'react';
 import { motion } from 'framer-motion';
 import { useFormContext } from 'react-hook-form';
-import { ChevronRight, KeyRound, ShieldCheck, ShieldOff } from 'lucide-react';
+import { ChevronRight, Fingerprint, KeyRound, ShieldCheck, ShieldOff } from 'lucide-react';
 import {
   AuthTypeEnum,
   AuthorizationTypeEnum,
@@ -18,9 +18,11 @@ import {
   OGDialogContent,
   OGDialogTrigger,
 } from '@librechat/client';
+import type { TGroundmarkIdentitySummary } from 'librechat-data-provider';
 import type { LucideIcon } from 'lucide-react';
 import type { ReactNode } from 'react';
 import type { TranslationKeys } from '~/hooks';
+import { useGetAgentGroundmarkQuery } from '~/data-provider';
 import { useLocalize } from '~/hooks';
 
 interface AuthMethod {
@@ -49,16 +51,35 @@ const AUTH_METHODS: AuthMethod[] = [
     titleKey: 'com_ui_oauth',
     descKey: 'com_ui_auth_oauth_desc',
   },
+  {
+    value: AuthTypeEnum.Groundmark,
+    icon: Fingerprint,
+    titleKey: 'com_ui_groundmark',
+    descKey: 'com_ui_auth_groundmark_desc',
+  },
 ];
 
-export default function ActionsAuth({ disableOAuth }: { disableOAuth?: boolean }) {
+export default function ActionsAuth({
+  disableOAuth,
+  agentId,
+}: {
+  disableOAuth?: boolean;
+  /** The agent being edited; Groundmark is offered only when librechat.yaml binds it an identity. */
+  agentId?: string;
+}) {
   const localize = useLocalize();
   const [openAuthDialog, setOpenAuthDialog] = useState(false);
   const { watch, setValue, trigger } = useFormContext();
   const type = watch('type');
+  const { data: groundmark } = useGetAgentGroundmarkQuery(agentId);
+  const identities = groundmark?.identities ?? [];
+  /** Kept visible on an Action already set to Groundmark, so its type is never silently changed. */
+  const offerGroundmark = identities.length > 0 || type === AuthTypeEnum.Groundmark;
   const current = AUTH_METHODS.find((method) => method.value === type) ?? AUTH_METHODS[0];
   const authOptions = AUTH_METHODS.filter(
-    (method) => !(method.value === AuthTypeEnum.OAuth && disableOAuth === true),
+    (method) =>
+      !(method.value === AuthTypeEnum.OAuth && disableOAuth === true) &&
+      !(method.value === AuthTypeEnum.Groundmark && !offerGroundmark),
   ).map((method) => ({
     value: method.value,
     label: localize(method.titleKey),
@@ -116,7 +137,7 @@ export default function ActionsAuth({ disableOAuth }: { disableOAuth?: boolean }
             wrap
             aria-labelledby="auth-method-label"
           />
-          <AnimatedAuthFields type={type} />
+          <AnimatedAuthFields type={type} identities={identities} />
         </div>
         <div className="flex justify-end">
           <Button variant="default" onClick={handleSave}>
@@ -134,7 +155,13 @@ export default function ActionsAuth({ disableOAuth }: { disableOAuth?: boolean }
  * ApiKey <-> OAuth swap tween between two different heights — `auto` never changes,
  * so it would jump. The content swaps instantly; only the container height eases.
  */
-function AnimatedAuthFields({ type }: { type: AuthTypeEnum }) {
+function AnimatedAuthFields({
+  type,
+  identities,
+}: {
+  type: AuthTypeEnum;
+  identities: TGroundmarkIdentitySummary[];
+}) {
   const innerRef = useRef<HTMLDivElement>(null);
   const [height, setHeight] = useState<number | 'auto'>(type === AuthTypeEnum.None ? 0 : 'auto');
 
@@ -155,6 +182,8 @@ function AnimatedAuthFields({ type }: { type: AuthTypeEnum }) {
     fields = <ApiKey />;
   } else if (type === AuthTypeEnum.OAuth) {
     fields = <OAuth />;
+  } else if (type === AuthTypeEnum.Groundmark) {
+    fields = <Groundmark identities={identities} />;
   }
 
   return (
@@ -319,3 +348,45 @@ const OAuth = () => {
     </>
   );
 };
+
+/** Read-only: the identity is configured by an administrator, so there is nothing to fill in. */
+function Groundmark({ identities }: { identities: TGroundmarkIdentitySummary[] }) {
+  const localize = useLocalize();
+  if (identities.length === 0) {
+    return (
+      <p className="text-text-secondary text-sm">
+        {localize('com_ui_groundmark_error_no_identity')}
+      </p>
+    );
+  }
+  return (
+    <div className="space-y-4">
+      {identities.map((identity) => (
+        <dl key={identity.id} className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-2 text-sm">
+          <dt className="text-text-secondary">{localize('com_ui_groundmark_key_id')}</dt>
+          <dd className="text-text-primary font-mono text-xs leading-5 break-all">
+            {identity.keyid}
+          </dd>
+          <dt className="text-text-secondary">{localize('com_ui_groundmark_thumbprint')}</dt>
+          <dd className="text-text-primary font-mono text-xs leading-5 break-all">
+            {identity.thumbprint ?? localize('com_ui_groundmark_key_unavailable')}
+          </dd>
+          <dt className="text-text-secondary">{localize('com_ui_groundmark_servers')}</dt>
+          <dd className="text-text-primary">
+            <ul className="space-y-1">
+              {identity.audiences.map((audience) => (
+                <li key={audience.domain}>
+                  <span className="font-medium">{audience.domain}</span>
+                  <span className="text-text-secondary block font-mono text-xs">
+                    {audience.operations?.join(', ') ?? localize('com_ui_groundmark_all_requests')}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          </dd>
+        </dl>
+      ))}
+      <p className="text-text-secondary text-xs">{localize('com_ui_groundmark_hint')}</p>
+    </div>
+  );
+}

@@ -141,6 +141,8 @@ export interface AppConfig {
   mcpSettings?: TCustomConfig['mcpSettings'] | null;
   /** Deployment-owned MCP App sandbox transport limits. */
   mcpAppSandbox?: TCustomConfig['mcpAppSandbox'];
+  /** Groundmark agent identities Actions sign outbound requests with; operator-owned. */
+  groundmark?: TCustomConfig['groundmark'];
   /** File configuration */
   fileConfig?: TFileConfig;
   spreadsheetParsing?: TCustomConfig['spreadsheetParsing'];

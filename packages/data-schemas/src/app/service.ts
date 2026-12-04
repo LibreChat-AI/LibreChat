@@ -228,6 +228,7 @@ export const AppService = async (params?: {
     concurrency: config.concurrency,
     mcpSettings,
     mcpAppSandbox,
+    groundmark: config.groundmark,
     fileStrategy,
     fileTrashWriteConcurrency: config.fileTrashWriteConcurrency,
     fileTrashPurgeLeaseHours: config.fileTrashPurgeLeaseHours,

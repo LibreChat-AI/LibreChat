@@ -71,6 +71,7 @@ import type { TInsightsAccessResponse, TInsightsParams, TInsightsResponse } from
 import type { CodeSetupAttempt, CodeSetupApprovalRequest } from './codeSetup';
 import type { PlaygroundChange, PlaygroundState } from './playground';
 import type { RunGrantView, ConfirmRunGrant } from './types/runGrant';
+import type { TAgentGroundmarkResponse } from './groundmark';
 import type { WatchesResponse } from './types/watches';
 import type { TFileConfig } from './file-config';
 import type * as tl from './types/tools';
@@ -1167,6 +1168,19 @@ export const getAgentVersions = ({ agent_id }: { agent_id: string }): Promise<ag
   return request.get(
     endpoints.agents({
       path: `${agent_id}/versions`,
+    }),
+  );
+};
+
+/** The Groundmark identities bound to an agent (EDIT permission); no key material. */
+export const getAgentGroundmark = ({
+  agent_id,
+}: {
+  agent_id: string;
+}): Promise<TAgentGroundmarkResponse> => {
+  return request.get(
+    endpoints.agents({
+      path: `${agent_id}/groundmark`,
     }),
   );
 };

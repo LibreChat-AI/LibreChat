@@ -834,6 +834,8 @@ export type ToolCallResult = {
 export enum AuthTypeEnum {
   ServiceHttp = 'service_http',
   OAuth = 'oauth',
+  /** Signs the request with the agent's Groundmark identity (`groundmark` in librechat.yaml). */
+  Groundmark = 'groundmark',
   None = 'none',
 }
 
