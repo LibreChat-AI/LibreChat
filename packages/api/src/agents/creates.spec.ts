@@ -667,16 +667,52 @@ describe('Agent Management create handler', () => {
     },
   );
 
-  it('maps a thrown conflict to invalid_request', async () => {
+  it('maps a thrown conflict to a 409 conflict', async () => {
+    const environmentId = `environment_${new Types.ObjectId().toString()}`;
+    await mongoose.models.CodeEnvironment.create({
+      environmentId,
+      name: 'Removed machine',
+      type: 'attached',
+      baseURL: 'https://code.example.com',
+      controlPlaneId: 'shared-code-api',
+      createdBy: new Types.ObjectId(),
+      deletionStartedAt: new Date(),
+    });
+    const agentId = `agent_${new Types.ObjectId().toString()}`;
+    const deps = makeManagementDeps({
+      createAgent: async () => {
+        await methods.createAgent({
+          id: agentId,
+          name: 'Conflicting Agent',
+          provider: 'openAI',
+          model: 'gpt-5',
+          author: new Types.ObjectId(),
+          code_environment_ids: [environmentId],
+        });
+        throw new Error('expected the environment reservation to conflict');
+      },
+    });
+    const response = makeResponse();
+
+    await createAgentManagementCreateHandler(deps)(makeRequest(), response);
+
+    expect(response.status).toHaveBeenCalledWith(409);
+    expect(response.json).toHaveBeenCalledWith({
+      error: { code: 'conflict', message: 'Resource conflict' },
+    });
+    expect(await methods.getAgent({ id: agentId })).toBeNull();
+  });
+
+  it('maps an unapproved thrown 409 to internal_error', async () => {
     const conflict = Object.assign(new Error('environment is being deleted'), { statusCode: 409 });
     const deps = makeManagementDeps({ createAgent: jest.fn().mockRejectedValue(conflict) });
     const response = makeResponse();
 
     await createAgentManagementCreateHandler(deps)(makeRequest(), response);
 
-    expect(response.status).toHaveBeenCalledWith(400);
+    expect(response.status).toHaveBeenCalledWith(500);
     expect(response.json).toHaveBeenCalledWith({
-      error: expect.objectContaining({ code: 'invalid_request' }),
+      error: { code: 'internal_error', message: 'Internal server error' },
     });
   });
 

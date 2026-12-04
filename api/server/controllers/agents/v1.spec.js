@@ -22,6 +22,7 @@ const {
   PrincipalModel,
   PrincipalType,
   ResourceType,
+  ErrorTypes,
   actionDelimiter,
   InstructionsPromptErrorCode,
 } = require('librechat-data-provider');
@@ -101,7 +102,8 @@ const {
   getAgentVersions: getAgentVersionsHandler,
   duplicateAgent: duplicateAgentHandler,
   revertAgentVersion: revertAgentVersionHandler,
-  updateAgent: updateAgentHandler,
+  updateAgent: routeUpdateAgent,
+  updateAgentForRequest,
   getListAgents: getListAgentsHandler,
   uploadAgentAvatar: uploadAgentAvatarHandler,
 } = require('./v1');
@@ -114,6 +116,8 @@ const {
 
 const {
   CONTENT_TRAVERSAL_MAX_DEPTH,
+  toUpdatableAgent,
+  createAgentAccessMiddleware,
   createAgentManagementAuth,
   createAgentManagementCreateHandler,
   createAgentManagementDeleteHandler,
@@ -128,6 +132,21 @@ const { getStrategyFunctions } = require('~/server/services/Files/strategies');
 const { resizeAvatar } = require('~/server/services/Files/images/avatar');
 const { promptService } = require('~/server/services/Prompts');
 const db = require('~/models');
+
+/** The PATCH route authorizes and loads the agent before the handler runs, with the same
+ *  version-count loader as `routes/agents/v1.js`. These tests cover the handler, so the
+ *  authorization grants every agent and passes a missing one through. */
+const authorizeUpdate = createAgentAccessMiddleware(
+  { requiredPermission: PermissionBits.EDIT, includeVersionCount: true },
+  {
+    getAgentWithVersionCount: (agentId) =>
+      db.getAgentWithVersionCount({ id: agentId }).then(toUpdatableAgent),
+    hasCapability: async () => true,
+    checkPermission: async () => true,
+  },
+);
+const updateAgentHandler = (req, res) =>
+  authorizeUpdate(req, res, () => routeUpdateAgent(req, res));
 
 /**
  * @type {import('mongoose').Model<import('@librechat/data-schemas').IAgent>}
@@ -730,10 +749,11 @@ describe('Agent Controllers - Mass Assignment Protection', () => {
       });
       const update = createAgentManagementUpdateHandler({
         getRoleByName,
-        getAgentWithVersionCount: db.getAgentWithVersionCount,
+        getAgentWithVersionCount: (search) =>
+          db.getAgentWithVersionCount(search).then(toUpdatableAgent),
         checkPermission: checkAgentPermission,
         hasCapability,
-        updateAgent: updateAgentHandler,
+        updateAgent: updateAgentForRequest,
       });
       const remove = createAgentManagementDeleteHandler({
         getRoleByName,
@@ -1669,6 +1689,18 @@ describe('Agent Controllers - Mass Assignment Protection', () => {
 
       expect(mockRes.status).toHaveBeenCalledWith(404);
     });
+
+    test('sends a generic 500 without the thrown message', async () => {
+      mockReq.params = { id: `agent_${uuidv4()}` };
+      jest
+        .spyOn(db, 'getAgentVersions')
+        .mockRejectedValueOnce(new Error('mongodb://admin:secret@db.internal failed'));
+
+      await getAgentVersionsHandler(mockReq, mockRes);
+
+      expect(mockRes.status).toHaveBeenCalledWith(500);
+      expect(mockRes.json).toHaveBeenCalledWith({ error: 'Failed to get agent versions' });
+    });
   });
 
   describe('updateAgentHandler', () => {
@@ -2484,7 +2516,11 @@ describe('Agent Controllers - Mass Assignment Protection', () => {
       await updateAgentHandler(mockReq, mockRes);
 
       expect(mockRes.status).toHaveBeenCalledWith(404);
-      expect(mockRes.json).toHaveBeenCalledWith({ error: 'Agent not found' });
+      expect(mockRes.json).toHaveBeenCalledWith({
+        error: 'Not Found',
+        message: 'agent not found',
+        type: ErrorTypes.AGENT_NOT_FOUND,
+      });
     });
 
     test('should include version field in update response', async () => {
@@ -5922,9 +5958,7 @@ describe('Agent Controllers - Mass Assignment Protection', () => {
           expect(mockRes.status).not.toHaveBeenCalledWith(403);
           const updated = mockRes.json.mock.calls[0][0];
           expect(updated.instructionsPrompt).toEqual(exactLink);
-          expect(
-            updated.versions.every((version) => version.instructionsPrompt?.restricted !== true),
-          ).toBe(true);
+          expect(updated).not.toHaveProperty('versions');
           mockRes.json.mockClear();
           await getAgentVersionsHandler(mockReq, mockRes);
           const versions = mockRes.json.mock.calls[0][0];
@@ -6303,7 +6337,7 @@ describe('Agent Controllers - Mass Assignment Protection', () => {
         });
       });
 
-      test('redacts an inaccessible link inside versions[] in the PATCH response, without touching the persisted snapshot', async () => {
+      test('sends no versions[] in the PATCH response and redacts an inaccessible link in the history read, without touching the persisted snapshot', async () => {
         const { groupId: restrictedGroupId } = await createPromptGroupFixture(
           'Restricted History Group',
         );
@@ -6337,9 +6371,14 @@ describe('Agent Controllers - Mass Assignment Protection', () => {
 
         expect(mockRes.status).not.toHaveBeenCalledWith(403);
         const response = mockRes.json.mock.calls[0][0];
+        expect(response).not.toHaveProperty('versions');
+        expect(response.version).toBe(2);
+        mockRes.json.mockClear();
+        await getAgentVersionsHandler(mockReq, mockRes);
+        const versions = mockRes.json.mock.calls[0][0];
         // The agent carries no current link at all, so the redacted snapshot's link
         // cannot match it.
-        expect(response.versions[0].instructionsPrompt).toEqual({
+        expect(versions[0].instructionsPrompt).toEqual({
           source: 'native',
           restricted: true,
           matchesCurrent: false,
@@ -6348,7 +6387,7 @@ describe('Agent Controllers - Mass Assignment Protection', () => {
         expect(persisted.versions[0].instructionsPrompt.groupId).toBe(restrictedGroupId);
       });
 
-      test('keeps a viewable link inside versions[] intact in the PATCH response', async () => {
+      test('keeps a viewable link inside versions[] intact in the history read after a PATCH', async () => {
         const { groupId } = await createPromptGroupFixture('Visible History Group');
         mockGroupVisibility(new Set([groupId]));
         const versionInstructionsPrompt = {
@@ -6380,7 +6419,11 @@ describe('Agent Controllers - Mass Assignment Protection', () => {
         await updateAgentHandler(mockReq, mockRes);
 
         const response = mockRes.json.mock.calls[0][0];
-        expect(response.versions[0].instructionsPrompt).toEqual(versionInstructionsPrompt);
+        expect(response).not.toHaveProperty('versions');
+        mockRes.json.mockClear();
+        await getAgentVersionsHandler(mockReq, mockRes);
+        const versions = mockRes.json.mock.calls[0][0];
+        expect(versions[0].instructionsPrompt).toEqual(versionInstructionsPrompt);
       });
 
       describe('save-time content scan when a link governs the agent', () => {

@@ -460,6 +460,17 @@ function readErrorField(error: unknown, field: 'name' | 'message' | 'statusCode'
     : undefined;
 }
 
+/** Whether `error` is an approved agent write conflict with a user-safe `message`. */
+export function isApprovedAgentConflictError(error: unknown): error is { message: string } {
+  const name = readErrorField(error, 'name');
+  return (
+    typeof name === 'string' &&
+    APPROVED_AGENT_CONFLICT_ERRORS.has(name) &&
+    readErrorField(error, 'statusCode') === 409 &&
+    typeof readErrorField(error, 'message') === 'string'
+  );
+}
+
 /**
  * Maps an unexpected failure on an agent write route to the response it sends. An approved
  * conflict keeps 409 with its own message; any other error is 500 with `fallbackMessage`,
@@ -469,15 +480,8 @@ export function getAgentRouteErrorResponse(
   error: unknown,
   fallbackMessage: string,
 ): { status: 409 | 500; body: { error: string } } {
-  const name = readErrorField(error, 'name');
-  const message = readErrorField(error, 'message');
-  if (
-    typeof name === 'string' &&
-    APPROVED_AGENT_CONFLICT_ERRORS.has(name) &&
-    readErrorField(error, 'statusCode') === 409 &&
-    typeof message === 'string'
-  ) {
-    return { status: 409, body: { error: message } };
+  if (isApprovedAgentConflictError(error)) {
+    return { status: 409, body: { error: error.message } };
   }
   return { status: 500, body: { error: fallbackMessage } };
 }

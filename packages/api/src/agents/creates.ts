@@ -45,8 +45,12 @@ import {
   mapAgentManagementError,
   projectAgentManagementResponse,
 } from './management';
+import {
+  summarizeValidationIssues,
+  getAgentRouteErrorResponse,
+  isApprovedAgentConflictError,
+} from './errors';
 import { instructionsContentForScan, checkInstructionsPromptWrite } from './instructions/writes';
-import { summarizeValidationIssues, getAgentRouteErrorResponse } from './errors';
 import { checkAgentContent, agentContentFilterErrorResponse } from './content';
 import { checkAccessWithRequestCache } from '../middleware/access';
 import { normalizeToolResourceFiles } from './orphans';
@@ -190,10 +194,12 @@ export interface CreateAgentDeps {
   /** Saves the agent; the caller adapts the stored record with `toCreatedAgent`. */
   createAgent: (agentData: Record<string, unknown>) => Promise<CreatedAgent>;
   getFiles: GetAgentContentFiles;
-  /** Removes tool-resource file IDs the owner cannot attach. Mutates `tool_resources`. */
+  /** Removes tool-resource file IDs the owner cannot attach and that are not already on
+   *  `existingToolResources`. Mutates `tool_resources`. */
   pruneToolResourceFileIds: (params: {
     tool_resources: AgentToolResources;
     ownerIds: string;
+    existingToolResources?: AgentToolResources;
     logPrefix: string;
   }) => Promise<number>;
   /** Rewrites a subagent graph self-reference and returns the validated config. */
@@ -533,7 +539,7 @@ function sendError(res: Response, code: AgentManagementErrorCode, error?: unknow
 
 /** Collapses a side-panel status into the Management API's coarser error codes. */
 function mapCreateStatus(status: number): AgentManagementErrorCode {
-  if (status === 400 || status === 409) {
+  if (status === 400) {
     return 'invalid_request';
   }
   if (status === 401 || status === 403) {
@@ -543,10 +549,6 @@ function mapCreateStatus(status: number): AgentManagementErrorCode {
     return 'not_found';
   }
   return 'internal_error';
-}
-
-function getErrorStatus(error: unknown): unknown {
-  return (error as { statusCode?: unknown } | null)?.statusCode;
 }
 
 /** Validate and authorize Agent Management creation, then run the shared creation service. */
@@ -585,7 +587,7 @@ export function createAgentManagementCreateHandler(
         .json(projectAgentManagementResponse(result.value as AgentManagementProjectionSource));
     } catch (error) {
       logger.error(`[AgentManagement] Error creating Agent: ${getSafeErrorText(error)}`);
-      return sendError(res, getErrorStatus(error) === 409 ? 'invalid_request' : 'internal_error');
+      return sendError(res, isApprovedAgentConflictError(error) ? 'conflict' : 'internal_error');
     }
   };
 }
