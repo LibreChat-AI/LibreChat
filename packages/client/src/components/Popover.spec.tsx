@@ -46,8 +46,8 @@ describe('Popover', () => {
       'border-border-light',
       'rounded-theme-popover',
       'origin-(--radix-popover-content-transform-origin)',
-      'duration-150',
-      'data-[state=closed]:duration-100',
+      '[animation-duration:150ms]',
+      'data-[state=closed]:[animation-duration:100ms]',
       '[animation-timing-function:cubic-bezier(0.23,1,0.32,1)]',
       'motion-reduce:animate-none',
       'motion-safe:data-[state=open]:animate-in',
@@ -55,6 +55,7 @@ describe('Popover', () => {
       'custom-panel',
     );
     expect(panel).not.toHaveClass('origin-[--radix-popover-content-transform-origin]');
+    expect(panel).not.toHaveClass('duration-150', 'data-[state=closed]:duration-100');
   });
 
   it('forwards its ref to the content element', () => {

@@ -44,13 +44,15 @@ async function readOriginMatch(locator: Locator, cssVar: string) {
   return locator.evaluate((el, varName) => {
     const cs = getComputedStyle(el);
     const rawVar = cs.getPropertyValue(varName).trim();
-    const rect = el.getBoundingClientRect();
-    // Resolve the raw CSS variable through a sibling-sized probe so `%` and `calc()` match browser math.
+    const htmlEl = el as HTMLElement;
+    const width = htmlEl.offsetWidth;
+    const height = htmlEl.offsetHeight;
+    // Resolve the raw CSS variable against the unscaled layout box so `%` and `calc()` match CSS transform-origin math even mid-transition.
     const probe = document.createElement('div');
     probe.style.position = 'fixed';
     probe.style.visibility = 'hidden';
-    probe.style.width = `${rect.width}px`;
-    probe.style.height = `${rect.height}px`;
+    probe.style.width = `${width}px`;
+    probe.style.height = `${height}px`;
     probe.style.transformOrigin = rawVar;
     document.body.append(probe);
     const expected = getComputedStyle(probe).transformOrigin;
@@ -59,8 +61,8 @@ async function readOriginMatch(locator: Locator, cssVar: string) {
       rawVar,
       expected,
       actual: cs.transformOrigin,
-      width: rect.width,
-      height: rect.height,
+      width,
+      height,
       animationTimingFunction: cs.animationTimingFunction,
       animationName: cs.animationName,
       transitionProperty: cs.transitionProperty,
@@ -179,8 +181,15 @@ test.describe('tooltip and popover motion, positioning, and reduced motion', () 
       await page.keyboard.press('Escape');
       await expect(rtlTooltip).toBeHidden();
     } else {
+      // Pressing Escape above also dismisses the mobile sidebar drawer; wait for it to finish closing before reopening.
+      await expect(page.getByTestId('close-sidebar-button').first()).toBeHidden();
+      const mobileUsageBtn = await reachableInSidebar(
+        page,
+        page.getByTestId('account-usage-button'),
+        'the account usage button',
+      );
       // Touch tap on mobile opens the popover without leaving a stuck tooltip behind, and touch dismiss closes cleanly.
-      await usageBtn.tap();
+      await mobileUsageBtn.tap();
       const dialog = page.getByRole('dialog', { name: 'Account usage' });
       await expect(dialog).toBeVisible();
       await expect(page.getByRole('tooltip')).toHaveCount(0);
@@ -220,6 +229,7 @@ test.describe('tooltip and popover motion, positioning, and reduced motion', () 
       true,
     );
     expect(ltrOrigin.animationTimingFunction).toBe(EASE_OUT);
+    expect(ltrOrigin.transitionDuration).toBe('0s');
 
     // Escape closes and restores focus & aria-expanded.
     await page.keyboard.press('Escape');
@@ -317,12 +327,9 @@ test.describe('tooltip and popover motion, positioning, and reduced motion', () 
 
     // 4. Reduced motion disables transitions on both .animate-popover and .popover-ui.
     await page.emulateMedia({ reducedMotion: 'reduce' });
-    // Close mobile drawer if open so Model Selector is reachable on mobile.
+    // Escape on the account menu also dismisses the mobile sidebar drawer; wait for it to finish closing.
     if (isMobile) {
-      const closeBtn = page.getByTestId('close-sidebar-button').first();
-      if (await closeBtn.isVisible().catch(() => false)) {
-        await closeBtn.click();
-      }
+      await expect(page.getByTestId('close-sidebar-button').first()).toBeHidden();
     }
     await modelBtn.click();
     await expect(modelMenu).toBeVisible();
