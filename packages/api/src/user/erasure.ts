@@ -199,6 +199,8 @@ export interface UserErasureParams {
   userId: string;
   tenantId?: string;
   checkpointer?: TCheckpointerConfig;
+  /** Whether the caller’s stored-file adapter has vector cleanup configured. */
+  ragEnabled?: boolean;
   fileConfig?: Pick<TFileConfig, 'retainedFileCleanup' | 'vectorOwnershipTrackingStart'>;
   /** UUID owned by this deletion attempt, distinct from the Mongo ownership timestamp. */
   deletionAttemptId?: string;
@@ -455,7 +457,7 @@ type ErasureSnapshot = Pick<
 function preflightFiles(
   userId: string,
   files: ErasureSnapshot[],
-  config: UserErasureParams['fileConfig'],
+  { fileConfig: config, ragEnabled }: UserErasureParams,
 ): void {
   const blocked: Array<{
     recordId?: string;
@@ -463,7 +465,6 @@ function preflightFiles(
     tenantId: string | null;
     reason: string;
   }> = [];
-  const ragEnabled = Boolean(process.env.RAG_API_URL?.trim());
   for (const file of files) {
     if (file.source === FileSources.text) continue;
     try {
@@ -506,7 +507,7 @@ async function runErasure<File extends ErasureSnapshot>(
     (await deps.getFiles({ user: userId }, undefined, undefined, undefined, {
       includeTrashed: true,
     })) ?? [];
-  preflightFiles(userId, files, params.fileConfig);
+  preflightFiles(userId, files, params);
 
   const checkpointDeletion = await deps.openCheckpointDeletion(
     userId,

@@ -64,6 +64,7 @@ export interface AdminErasureContext {
   deps: UserErasureDeps;
   checkpointer?: TCheckpointerConfig;
   fileConfig?: UserErasureParams['fileConfig'];
+  ragEnabled?: boolean;
 }
 
 export interface AdminUsersDeps {
@@ -306,6 +307,7 @@ export function createAdminUsersHandlers(deps: AdminUsersDeps): {
           tenantId: targetUser?.tenantId,
           checkpointer: erasure.checkpointer,
           fileConfig: erasure.fileConfig,
+          ragEnabled: erasure.ragEnabled,
           deletionAttemptId: deletionAttempt.id,
         },
         erasureDeps,

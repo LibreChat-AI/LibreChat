@@ -22,6 +22,7 @@ const {
   stopUserGenerations,
   deleteAllSharedLinksWithCleanup,
   eraseAccountData,
+  isRagEnabled,
   createUserDeletionAttempt,
   deleteUserMCPServers,
   revokeUserCodeEnvironmentWorkers,
@@ -426,6 +427,7 @@ const deleteUserController = async (req, res) => {
         tenantId,
         checkpointer: appConfig?.endpoints?.agents?.checkpointer,
         fileConfig: appConfig?.fileConfig,
+        ragEnabled: isRagEnabled(process.env.RAG_API_URL),
       },
       {
         ...db,

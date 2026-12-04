@@ -11,6 +11,7 @@ function createDeps(overrides: Partial<ErasureResolverDeps> = {}) {
       endpoints: { agents: { checkpointer: { ttl: 5 } } },
       fileConfig: { retainedFileCleanup: true },
     }),
+    isRagEnabled: jest.fn(() => true),
     processDeleteRequest: jest.fn().mockResolvedValue({ deletedFileIds: [], failedFileIds: [] }),
     invalidateCachedTools: jest.fn().mockResolvedValue(undefined),
     getMCPManager: jest.fn(() => ({ disconnectUserConnection })),
@@ -38,6 +39,7 @@ describe('createErasureResolver', () => {
       failClosed: true,
     });
     expect(result.checkpointer).toEqual({ ttl: 5 });
+    expect(result.ragEnabled).toBe(true);
     expect(result.fileConfig).toEqual({ retainedFileCleanup: true });
     expect(result.deps.openCheckpointDeletion).toBe(deps.openCheckpointDeletion);
     expect(result.deps.deleteSharedLinks).toBe(deps.deleteSharedLinks);

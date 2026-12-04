@@ -58,6 +58,7 @@ export interface ErasureResolverDeps {
       }
     | undefined
   >;
+  isRagEnabled: () => boolean;
   processDeleteRequest: (params: {
     req: Record<string, unknown>;
     files: ErasureFile[];
@@ -110,6 +111,7 @@ export function createErasureResolver(deps: ErasureResolverDeps) {
     return {
       checkpointer: appConfig?.endpoints?.agents?.checkpointer,
       fileConfig: appConfig?.fileConfig,
+      ragEnabled: deps.isRagEnabled(),
       deps: {
         ...deps.db,
         openCheckpointDeletion: deps.openCheckpointDeletion,
