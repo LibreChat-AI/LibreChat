@@ -482,11 +482,6 @@
       "count": 1
     }
   },
-  "client/src/components/Share/ShareView.tsx": {
-    "shadcn/no-restyle": {
-      "count": 9
-    }
-  },
   "client/src/components/SharePoint/SharePointPickerDialog.tsx": {
     "shadcn/no-restyle": {
       "count": 4
