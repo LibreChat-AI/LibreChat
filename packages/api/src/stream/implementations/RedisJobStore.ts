@@ -321,7 +321,9 @@ const JOB_CAS_LUA =
   'if chunksTtl == 0 then redis.call("DEL", KEYS[3]) else redis.call("EXPIRE", KEYS[3], chunksTtl) end ' +
   'if runStepsTtl == 0 then redis.call("DEL", KEYS[4]) else redis.call("EXPIRE", KEYS[4], runStepsTtl) end ' +
   'if ARGV[12] == "1" then local drained = #items == 0 and "[]" or cjson.encode(items) ' +
-  'if ARGV[14] ~= "" then redis.call("HSET", KEYS[1], "__terminalAttemptId", ARGV[14]) ' +
+  // A zero-TTL terminal transition may already have deleted the hash.
+  'if ARGV[14] ~= "" and redis.call("EXISTS", KEYS[1]) == 1 then ' +
+  'redis.call("HSET", KEYS[1], "__terminalAttemptId", ARGV[14]) ' +
   'if #items > 0 then redis.call("HSET", KEYS[1], "__terminalAttemptSteers", drained) end end ' +
   'return drained end ' +
   'else ' +
