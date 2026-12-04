@@ -364,9 +364,11 @@ function Groundmark({ identities }: { identities: TGroundmarkIdentitySummary[] }
       {identities.map((identity) => (
         <dl key={identity.id} className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-2 text-sm">
           <dt className="text-text-secondary">{localize('com_ui_groundmark_key_id')}</dt>
-          <dd className="text-text-primary font-mono break-all">{identity.keyid}</dd>
+          <dd className="text-text-primary font-mono text-xs leading-5 break-all">
+            {identity.keyid}
+          </dd>
           <dt className="text-text-secondary">{localize('com_ui_groundmark_thumbprint')}</dt>
-          <dd className="text-text-primary font-mono break-all">
+          <dd className="text-text-primary font-mono text-xs leading-5 break-all">
             {identity.thumbprint ?? localize('com_ui_groundmark_key_unavailable')}
           </dd>
           <dt className="text-text-secondary">{localize('com_ui_groundmark_servers')}</dt>
