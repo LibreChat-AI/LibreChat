@@ -29,6 +29,7 @@ it('serves a real logout key after more junk kids than the old per-minute fetch 
   const resolveKey = createLogoutJwksKeyResolver({
     getJwksUri: () => jwksUri,
     getCacheMaxAgeMs: () => 60000,
+    getRefetchIntervalMs: async () => 10_000,
   });
 
   for (let i = 0; i < 25; i++) {

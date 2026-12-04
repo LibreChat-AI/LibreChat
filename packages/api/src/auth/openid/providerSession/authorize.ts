@@ -46,9 +46,6 @@ export interface ProviderSessionAuthorizeInput {
   ref: ProviderSessionRef | null;
   subject?: string;
   expiresAt: Date;
-  /** Whether this credential predates provider-session association (no ref was ever recorded
-   *  for it). Carried through only as denial-log context, not a separate outcome. */
-  legacy: boolean;
 }
 
 export type ProviderSessionAuthorizeOutcome =
@@ -59,11 +56,6 @@ export interface ProviderSessionAuthorizer {
   establish: (input: ProviderSessionEstablishInput) => Promise<ProviderSessionEstablishOutcome>;
   /** Final authorization step before publication: Set-Cookie or an equivalent response write. */
   authorize: (input: ProviderSessionAuthorizeInput) => Promise<ProviderSessionAuthorizeOutcome>;
-  /** Same checks as `authorize`, run before the IdP grant. Extending `expiresAt` early is safe
-   *  because a revoke only ever moves `revokedAt` forward and `expiresAt` is never shortened. */
-  preCheck: (
-    input: Omit<ProviderSessionAuthorizeInput, 'legacy'>,
-  ) => Promise<ProviderSessionAuthorizeOutcome>;
   /** The resolved mode, for callers that must skip provider-session work entirely under `'off'`.
    *  Rejects the same way `authorize`/`establish` do when the config cannot be loaded. */
   getMode: () => Promise<ResolvedBackchannelLogoutConfig['mode']>;
@@ -180,24 +172,16 @@ export function createProviderSessionAuthorizer({
         {
           ...refLogMeta(input.ref),
           resultCode: result.code,
-          legacy: input.legacy,
         },
       );
       return { ok: true };
     } catch (error) {
       logger.warn('[providerSession] authorize check unavailable; continuing in record mode', {
         ...refLogMeta(input.ref),
-        legacy: input.legacy,
         error,
       });
       return { ok: true };
     }
-  }
-
-  function preCheck(
-    input: Omit<ProviderSessionAuthorizeInput, 'legacy'>,
-  ): Promise<ProviderSessionAuthorizeOutcome> {
-    return authorize({ ...input, legacy: false });
   }
 
   async function getMode(): Promise<ResolvedBackchannelLogoutConfig['mode']> {
@@ -205,5 +189,5 @@ export function createProviderSessionAuthorizer({
     return config.mode;
   }
 
-  return { establish, authorize, preCheck, getMode };
+  return { establish, authorize, getMode };
 }

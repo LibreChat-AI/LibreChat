@@ -437,7 +437,6 @@ describe('createLocalRefreshHandler provider-session recheck', () => {
     expect(deps.authorizeProviderSession).toHaveBeenCalledWith({
       ref: { issuer: 'https://issuer.example.com', clientId: 'client-1', sid: 'sid-1' },
       expiresAt: expect.any(Date),
-      legacy: false,
     });
     expect(deps.generateRefreshToken).toHaveBeenCalledWith(
       expect.objectContaining({ _id: SESSION_ID }),
@@ -647,7 +646,6 @@ describe('createLocalRefreshHandler provider-session recheck', () => {
     expect(deps.authorizeProviderSession).toHaveBeenCalledWith({
       ref: null,
       expiresAt: expect.any(Date),
-      legacy: true,
     });
   });
 

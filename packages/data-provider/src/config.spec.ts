@@ -207,7 +207,14 @@ describe('openid back-channel logout config', () => {
       maxBodyBytes: 16384,
       rateLimit: { windowMs: 60_000, max: 60 },
       processingTimeoutMs: 5000,
+      jwksRefetchIntervalMs: 10_000,
     });
+  });
+
+  it.each([999, 3_600_001, 1.5])('rejects jwksRefetchIntervalMs %s', (value) => {
+    expect(openidBackchannelLogoutSchema.safeParse({ jwksRefetchIntervalMs: value }).success).toBe(
+      false,
+    );
   });
 
   it('rejects an unknown mode', () => {

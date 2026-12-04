@@ -136,7 +136,7 @@ function buildProviderSessionAuthorizeInput(
       return null;
     }
   }
-  return { ref, expiresAt: session.expiration, legacy: ref == null };
+  return { ref, expiresAt: session.expiration };
 }
 
 /** Handles only the local refresh branch after OpenID ownership has been resolved. */

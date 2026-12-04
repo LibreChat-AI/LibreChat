@@ -23,6 +23,7 @@ function makeConfig(
     maxBodyBytes: 16384,
     rateLimit: { windowMs: 60_000, max: 60 },
     processingTimeoutMs: 5000,
+    jwksRefetchIntervalMs: 10_000,
     callbackGraceMs: 600_000,
     ...overrides,
   };
@@ -55,6 +56,7 @@ function makeDeps(overrides: Partial<Parameters<typeof receiveBackchannelLogout>
     client: { issuer: ISSUER, clientId: CLIENT_ID },
     resolveKey: jest.fn(async () => publicKeyPem),
     revokeProviderSession: jest.fn(async () => ({ ok: true as const })),
+    refreshTokenExpiryMs: 7 * 24 * 60 * 60 * 1000,
     logger: makeLogger(),
     now: () => now,
     ...overrides,
@@ -90,13 +92,26 @@ describe('receiveBackchannelLogout', () => {
       sid: 'session-1',
       subject: 'user-1',
       expiresAt: new Date(
-        now.getTime() +
-          deps.config.callbackGraceMs +
-          deps.config.processingTimeoutMs +
-          deps.config.clockToleranceSec * 1000,
+        now.getTime() + deps.refreshTokenExpiryMs + deps.config.clockToleranceSec * 1000,
       ),
       now,
     });
+  });
+
+  it('keeps the marker for the pending-callback window when it is longer than refresh tokens live', async () => {
+    const deps = makeDeps({ refreshTokenExpiryMs: 60_000 });
+    await receiveBackchannelLogout(signValidToken(), deps);
+
+    expect(deps.revokeProviderSession).toHaveBeenCalledWith(
+      expect.objectContaining({
+        expiresAt: new Date(
+          now.getTime() +
+            deps.config.callbackGraceMs +
+            deps.config.processingTimeoutMs +
+            deps.config.clockToleranceSec * 1000,
+        ),
+      }),
+    );
   });
 
   it('treats duplicate notifications as harmless, both returning 200', async () => {

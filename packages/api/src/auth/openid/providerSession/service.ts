@@ -43,12 +43,11 @@ export interface ProviderSessionService {
   /** `{ issuer, clientId }` for the configured OpenID provider, normalized the same way login
    *  does, or `null` when OpenID is not configured. */
   getProviderSessionClient: () => { issuer: string; clientId: string } | null;
+  /** Whether an OpenID client ID is configured, whether or not discovery has finished. */
+  isOpenIdConfigured: () => boolean;
   revokeProviderSession: (
     data: ProviderSessionOperationData,
   ) => Promise<ProviderSessionRevokeResult>;
-  /** Lazy proxy: each method resolves `getProviderSessionAuthorizer()` per call, so callers can
-   *  capture this object once, at construction time. */
-  providerSessionAuthorizer: ProviderSessionAuthorizer;
 }
 
 /** Wires the provider-session authorizer, its config loader, and the OpenID client lookup from
@@ -107,25 +106,22 @@ export function createProviderSessionService({
     return issuer ? { issuer, clientId } : null;
   }
 
+  function isOpenIdConfigured(): boolean {
+    return Boolean(getClientId());
+  }
+
   function revokeProviderSession(
     data: ProviderSessionOperationData,
   ): Promise<ProviderSessionRevokeResult> {
     return methods.revoke(data);
   }
 
-  const providerSessionAuthorizer: ProviderSessionAuthorizer = {
-    establish: (input) => getProviderSessionAuthorizer().establish(input),
-    authorize: (input) => getProviderSessionAuthorizer().authorize(input),
-    preCheck: (input) => getProviderSessionAuthorizer().preCheck(input),
-    getMode: () => getProviderSessionAuthorizer().getMode(),
-  };
-
   return {
     getProviderSessionAuthorizer,
     getBackchannelLogoutConfig,
     initializeBackchannelLogoutConfig,
     getProviderSessionClient,
+    isOpenIdConfigured,
     revokeProviderSession,
-    providerSessionAuthorizer,
   };
 }

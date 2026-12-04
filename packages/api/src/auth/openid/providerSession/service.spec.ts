@@ -90,7 +90,6 @@ describe('createProviderSessionService', () => {
     const input = {
       ref: { issuer: 'https://idp.example.com', clientId: 'librechat', sid: 'session-1' },
       expiresAt: new Date('2026-01-01T00:00:00Z'),
-      legacy: false,
     };
 
     await expect(authorizer.authorize(input)).resolves.toEqual({ ok: true });

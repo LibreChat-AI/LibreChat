@@ -13,8 +13,8 @@ const {
   getBackchannelLogoutConfig,
   initializeBackchannelLogoutConfig,
   getProviderSessionClient,
+  isOpenIdConfigured,
   revokeProviderSession: revokeProviderSessionService,
-  providerSessionAuthorizer,
 } = createProviderSessionService({
   methods: {
     establish: establishProviderSession,
@@ -32,6 +32,6 @@ module.exports = {
   getBackchannelLogoutConfig,
   initializeBackchannelLogoutConfig,
   getProviderSessionClient,
+  isOpenIdConfigured,
   revokeProviderSession: revokeProviderSessionService,
-  providerSessionAuthorizer,
 };

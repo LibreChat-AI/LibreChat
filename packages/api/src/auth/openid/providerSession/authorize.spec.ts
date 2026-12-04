@@ -181,7 +181,7 @@ describe('createProviderSessionAuthorizer: authorize', () => {
       logger: makeLogger(),
       now: () => now,
     });
-    await expect(authorizer.authorize({ ref, expiresAt, legacy: false })).resolves.toEqual({
+    await expect(authorizer.authorize({ ref, expiresAt })).resolves.toEqual({
       ok: true,
     });
     expect(methods.authorize).not.toHaveBeenCalled();
@@ -196,7 +196,7 @@ describe('createProviderSessionAuthorizer: authorize', () => {
       logger,
       now: () => now,
     });
-    await expect(authorizer.authorize({ ref: null, expiresAt, legacy: true })).resolves.toEqual({
+    await expect(authorizer.authorize({ ref: null, expiresAt })).resolves.toEqual({
       ok: true,
     });
     expect(methods.authorize).not.toHaveBeenCalled();
@@ -212,9 +212,9 @@ describe('createProviderSessionAuthorizer: authorize', () => {
       logger: makeLogger(),
       now: () => now,
     });
-    await expect(
-      authorizer.authorize({ ref, subject: 'user-1', expiresAt, legacy: false }),
-    ).resolves.toEqual({ ok: true });
+    await expect(authorizer.authorize({ ref, subject: 'user-1', expiresAt })).resolves.toEqual({
+      ok: true,
+    });
     expect(methods.authorize).toHaveBeenCalledWith({
       issuer: ref.issuer,
       clientId: ref.clientId,
@@ -237,7 +237,7 @@ describe('createProviderSessionAuthorizer: authorize', () => {
       logger: makeLogger(),
       now: () => now,
     });
-    await expect(authorizer.authorize({ ref, expiresAt, legacy: false })).resolves.toEqual({
+    await expect(authorizer.authorize({ ref, expiresAt })).resolves.toEqual({
       ok: false,
       code: OPENID_SESSION_ENDED,
     });
@@ -253,12 +253,12 @@ describe('createProviderSessionAuthorizer: authorize', () => {
       logger,
       now: () => now,
     });
-    await expect(authorizer.authorize({ ref, expiresAt, legacy: true })).resolves.toEqual({
+    await expect(authorizer.authorize({ ref, expiresAt })).resolves.toEqual({
       ok: true,
     });
     expect(logger.warn).toHaveBeenCalledTimes(1);
     const [, meta] = logger.warn.mock.calls[0];
-    expect(meta).toMatchObject({ issuer: ref.issuer, clientId: ref.clientId, legacy: true });
+    expect(meta).toMatchObject({ issuer: ref.issuer, clientId: ref.clientId });
     expect(JSON.stringify(meta)).not.toContain(ref.sid);
   });
 
@@ -272,7 +272,7 @@ describe('createProviderSessionAuthorizer: authorize', () => {
       logger,
       now: () => now,
     });
-    await expect(authorizer.authorize({ ref, expiresAt, legacy: false })).resolves.toEqual({
+    await expect(authorizer.authorize({ ref, expiresAt })).resolves.toEqual({
       ok: true,
     });
     expect(logger.warn).toHaveBeenCalledTimes(1);
@@ -288,43 +288,9 @@ describe('createProviderSessionAuthorizer: authorize', () => {
       logger: makeLogger(),
       now: () => now,
     });
-    await authorizer.authorize({ ref, expiresAt, legacy: false });
-    await authorizer.authorize({ ref, expiresAt, legacy: false });
+    await authorizer.authorize({ ref, expiresAt });
+    await authorizer.authorize({ ref, expiresAt });
     expect(methods.authorize).toHaveBeenCalledTimes(2);
-  });
-});
-
-describe('createProviderSessionAuthorizer: preCheck', () => {
-  it('reuses authorize, passing legacy: false', async () => {
-    const methods = makeMethods();
-    methods.authorize.mockResolvedValue({ ok: true });
-    const authorizer = createProviderSessionAuthorizer({
-      methods,
-      getConfig: async () => makeConfig({ mode: 'record' }),
-      logger: makeLogger(),
-      now: () => now,
-    });
-    await expect(authorizer.preCheck({ ref, subject: 'user-1', expiresAt })).resolves.toEqual({
-      ok: true,
-    });
-    expect(methods.authorize).toHaveBeenCalledWith(
-      expect.objectContaining({ subject: 'user-1', expiresAt }),
-    );
-  });
-
-  it('denies the same way authorize would for an ended session', async () => {
-    const methods = makeMethods();
-    methods.authorize.mockResolvedValue({ ok: false, code: 'ENDED' });
-    const authorizer = createProviderSessionAuthorizer({
-      methods,
-      getConfig: async () => makeConfig({ mode: 'record' }),
-      logger: makeLogger(),
-      now: () => now,
-    });
-    await expect(authorizer.preCheck({ ref, expiresAt })).resolves.toEqual({
-      ok: false,
-      code: OPENID_SESSION_ENDED,
-    });
   });
 });
 
@@ -353,7 +319,7 @@ describe('createProviderSessionAuthorizer: config load failure', () => {
       logger: makeLogger(),
       now: () => now,
     });
-    const rejection = authorizer.authorize({ ref, expiresAt, legacy: false });
+    const rejection = authorizer.authorize({ ref, expiresAt });
     await expect(rejection).rejects.toBeInstanceOf(ProviderSessionUnavailableError);
     await expect(rejection).rejects.toMatchObject({ cause: loadError });
     expect(methods.authorize).not.toHaveBeenCalled();
@@ -381,7 +347,7 @@ describe('createProviderSessionAuthorizer: config load failure', () => {
       logger: makeLogger(),
       now: () => now,
     });
-    await expect(authorizer.authorize({ ref, expiresAt, legacy: false })).resolves.toEqual({
+    await expect(authorizer.authorize({ ref, expiresAt })).resolves.toEqual({
       ok: true,
     });
     expect(methods.authorize).toHaveBeenCalledTimes(1);

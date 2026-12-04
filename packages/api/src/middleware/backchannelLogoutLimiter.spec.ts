@@ -60,4 +60,81 @@ describe('createBackchannelLogoutLimiter', () => {
 
     expect(statuses).toEqual([200, 200, 200, 200, 200, 400, 400, 429]);
   });
+
+  it('does not count concurrent valid deliveries that are still pending', async () => {
+    const getConfig = jest.fn().mockResolvedValue({ rateLimit: { windowMs: 60000, max: 2 } });
+    const app = express();
+    app.post(
+      '/',
+      createBackchannelLogoutLimiter({ getConfig, removePorts, limiterCache }),
+      (_req, res) => {
+        setTimeout(() => res.status(200).end(), 50);
+      },
+    );
+
+    const responses = await Promise.all(Array.from({ length: 10 }, () => request(app).post('/')));
+
+    expect(responses.map((response) => response.status)).toEqual(Array(10).fill(200));
+  });
+
+  it('does not count 5xx answers, so the provider retry is not refused', async () => {
+    const getConfig = jest.fn().mockResolvedValue({ rateLimit: { windowMs: 60000, max: 1 } });
+    const app = express();
+    app.post(
+      '/',
+      createBackchannelLogoutLimiter({ getConfig, removePorts, limiterCache }),
+      (req, res) => {
+        res.status(req.query.unavailable === '1' ? 503 : 200).end();
+      },
+    );
+
+    const statuses: number[] = [];
+    for (const path of ['/?unavailable=1', '/?unavailable=1', '/?unavailable=1', '/']) {
+      statuses.push((await request(app).post(path)).status);
+    }
+
+    expect(statuses).toEqual([503, 503, 503, 200]);
+  });
+
+  it('does not count its own 429 answers', async () => {
+    const getConfig = jest.fn().mockResolvedValue({ rateLimit: { windowMs: 60000, max: 1 } });
+    const store = {
+      init: jest.fn(),
+      get: jest.fn().mockResolvedValue({ totalHits: 1, resetTime: new Date(Date.now() + 30000) }),
+      increment: jest.fn().mockResolvedValue({ totalHits: 2 }),
+    };
+    const app = createApp({
+      getConfig,
+      removePorts,
+      limiterCache: jest.fn(() => store),
+    });
+
+    const response = await request(app).post('/').expect(429);
+
+    expect(response.headers['retry-after']).toBe('30');
+    expect(store.init).toHaveBeenCalledWith({ windowMs: 60000 });
+    expect(store.increment).not.toHaveBeenCalled();
+  });
+
+  it('lets the request through when the store cannot be read', async () => {
+    const getConfig = jest.fn().mockResolvedValue({ rateLimit: { windowMs: 60000, max: 1 } });
+    const logger = { error: jest.fn() };
+    const store = {
+      init: jest.fn(),
+      get: jest.fn().mockRejectedValue(new Error('redis down')),
+      increment: jest.fn(),
+    };
+    const app = createApp({
+      getConfig,
+      removePorts,
+      logger,
+      limiterCache: jest.fn(() => store),
+    });
+
+    await request(app).post('/').expect(204);
+    expect(logger.error).toHaveBeenCalledWith(
+      '[backchannelLogoutLimiter] store unavailable',
+      expect.any(Object),
+    );
+  });
 });

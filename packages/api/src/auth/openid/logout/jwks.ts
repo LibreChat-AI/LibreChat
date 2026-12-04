@@ -10,6 +10,10 @@ export interface LogoutJwksClientDeps {
   /** How long a fetched key set answers every `kid` before the next fetch, evaluated at
    *  client-build time; the caller owns `OPENID_JWKS_URL_CACHE_TIME` and its default. */
   getCacheMaxAgeMs: () => number;
+  /** Shortest time between two fetches (`jwksRefetchIntervalMs`), evaluated at client-build
+   *  time. An unknown `kid` fetches the set again once this much time has passed since the last
+   *  fetch, and the cache age is never shorter than this. */
+  getRefetchIntervalMs: () => Promise<number>;
   /** Resolves the proxy agent for the JWKS request, if any; the caller owns the process-wide
    *  proxy configuration this depends on. */
   getRequestAgent?: (uri: string) => Agent | undefined;
@@ -19,16 +23,23 @@ export interface LogoutJwksClientDeps {
 interface LogoutJwksClient {
   client: jwksRsa.JwksClient;
   cacheMaxAgeMs: number;
+  refetchIntervalMs: number;
 }
 
 /** The client fetches on every call; `createLogoutJwksKeyResolver` owns the cache. */
-function buildLogoutJwksClient(jwksUri: string, deps: LogoutJwksClientDeps): LogoutJwksClient {
+async function buildLogoutJwksClient(deps: LogoutJwksClientDeps): Promise<LogoutJwksClient> {
+  const jwksUri = deps.getJwksUri();
+  const refetchIntervalMs = await deps.getRefetchIntervalMs();
   const options: jwksRsa.Options = { jwksUri, cache: false };
   const requestAgent = deps.getRequestAgent?.(jwksUri);
   if (requestAgent) {
     options.requestAgent = requestAgent;
   }
-  return { client: jwksRsa(options), cacheMaxAgeMs: deps.getCacheMaxAgeMs() };
+  return {
+    client: jwksRsa(options),
+    cacheMaxAgeMs: Math.max(deps.getCacheMaxAgeMs(), refetchIntervalMs),
+    refetchIntervalMs,
+  };
 }
 
 /** Same selection as `JwksClient.getSigningKey`: without a `kid`, only a single-key set matches. */
@@ -43,40 +54,40 @@ function findSigningKey(
 }
 
 /** Builds a `LogoutTokenKeyResolver` that caches the whole key set. While the set is newer than
- *  the cache age, it answers every `kid` with no fetch, and an unknown `kid` rejects with
- *  `SigningKeyNotFoundError`. So the provider gets at most one fetch per cache period, and tokens
- *  with random `kid` values cannot use a fetch budget that real logout tokens need. A failed
- *  fetch or client build is not cached, so the next call retries. */
+ *  the cache age, it answers every known `kid` with no fetch. An unknown `kid` fetches the set
+ *  again only when the last fetch is older than the refetch interval; otherwise it rejects with
+ *  `SigningKeyNotFoundError`. So a key rotation is found by the first token signed with the new
+ *  key, and tokens with random `kid` values cause at most one fetch per refetch interval. A
+ *  failed fetch or client build is not cached, so the next call retries. */
 export function createLogoutJwksKeyResolver(deps: LogoutJwksClientDeps): LogoutTokenKeyResolver {
   const now = deps.now ?? Date.now;
-  const getClient = createMemoizedConfigLoader(async () =>
-    buildLogoutJwksClient(deps.getJwksUri(), deps),
-  );
+  const getClient = createMemoizedConfigLoader(() => buildLogoutJwksClient(deps));
   let keySet: { keys: jwksRsa.SigningKey[]; fetchedAt: number } | null = null;
   let pendingFetch: Promise<jwksRsa.SigningKey[]> | null = null;
 
-  async function fetchKeySet(): Promise<jwksRsa.SigningKey[]> {
-    const { client } = await getClient();
-    const keys = await client.getSigningKeys();
-    keySet = { keys, fetchedAt: now() };
-    return keys;
-  }
-
-  async function getKeySet(): Promise<jwksRsa.SigningKey[]> {
-    const { cacheMaxAgeMs } = await getClient();
-    if (keySet && now() - keySet.fetchedAt < cacheMaxAgeMs) {
-      return keySet.keys;
-    }
+  /** Joins a fetch already in progress, so concurrent callers share one request. */
+  function fetchKeySet(client: jwksRsa.JwksClient): Promise<jwksRsa.SigningKey[]> {
     if (!pendingFetch) {
-      pendingFetch = fetchKeySet().finally(() => {
-        pendingFetch = null;
-      });
+      pendingFetch = client
+        .getSigningKeys()
+        .then((keys) => {
+          keySet = { keys, fetchedAt: now() };
+          return keys;
+        })
+        .finally(() => {
+          pendingFetch = null;
+        });
     }
     return pendingFetch;
   }
 
   return async (kid) => {
-    const key = findSigningKey(await getKeySet(), kid);
+    const { client, cacheMaxAgeMs, refetchIntervalMs } = await getClient();
+    const cached = keySet && now() - keySet.fetchedAt < cacheMaxAgeMs ? keySet : null;
+    let key = findSigningKey(cached ? cached.keys : await fetchKeySet(client), kid);
+    if (!key && cached && now() - cached.fetchedAt >= refetchIntervalMs) {
+      key = findSigningKey(await fetchKeySet(client), kid);
+    }
     if (!key) {
       throw new jwksRsa.SigningKeyNotFoundError(
         `Unable to find a signing key that matches '${kid}'`,
