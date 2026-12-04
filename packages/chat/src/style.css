@@ -243,6 +243,30 @@
 }
 
 /**
+ * Reserve display-math block geometry while KaTeX loads lazily so following paragraphs do not jump.
+ * Only unrendered remark-math display blocks strip their <code> child (or keep an unrendered
+ * `code.math-display`), so fenced/indented code blocks and rendered KaTeX output stay unaffected.
+ */
+.markdown pre:not([class]):not(:has(*)) {
+  box-sizing: border-box;
+  direction: ltr;
+  min-height: 4.5em;
+  padding-block: 1em;
+  text-align: center;
+  font-family: var(--theme-font-family, Inter, sans-serif);
+}
+
+.markdown pre > code.math-display:not(:has(*)) {
+  display: block;
+  box-sizing: border-box;
+  direction: ltr;
+  min-height: 4.5em;
+  padding-block: 1em;
+  text-align: center;
+  font-family: var(--theme-font-family, Inter, sans-serif);
+}
+
+/**
  * Reserves the same band a `scrollbar-gutter: stable` container holds back, so a centered column
  * lines up with the scrolling message column. Use this, not the gutter itself, wherever the
  * column has content painted outside its box: `scrollbar-gutter` only applies to scroll

@@ -116,6 +116,16 @@ describe('Button', () => {
     expect(cn(buttonVariants({ variant: 'carousel-nav' }))).toContain(
       'hover:bg-surface-fixed-hover',
     );
+    expect(cn(buttonVariants({ variant: 'carousel-nav' }))).toContain(
+      'motion-reduce:transition-none',
+    );
+    expect(cn(buttonVariants({ variant: 'carousel-nav' }))).toContain(
+      'motion-safe:no-touch:hover:scale-[1.03]',
+    );
+    expect(cn(buttonVariants({ variant: 'carousel-nav' }))).toContain(
+      'motion-safe:active:scale-[0.97]',
+    );
+    expect(cn(buttonVariants({ variant: 'carousel-nav' }))).not.toContain('transition-all');
     expect(cn(buttonVariants({ variant: 'toolbar' }))).toContain('text-xs');
     expect(cn(buttonVariants({ variant: 'toolbar' }))).toContain('hover:bg-surface-hover');
   });
