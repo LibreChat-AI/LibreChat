@@ -1927,39 +1927,241 @@ describe('MessageNav', () => {
       restoreLayout();
     });
 
-    it.each([0.5, 1.5])('keeps magnified ribs inside their rows at scale %s', (scale) => {
-      mockRemScale = scale;
-      const messages = Array.from({ length: 6 }, (_, i) =>
+    const parseScale = (transform: string): [number, number] => {
+      const match = /scale\(([^,]+),\s*([^)]+)\)/.exec(transform);
+      return match ? [parseFloat(match[1]), parseFloat(match[2])] : [1, 1];
+    };
+
+    it.each([0.5, 1.5])(
+      'magnifies ribs via transform without mutating layout size at scale %s',
+      (scale) => {
+        mockRemScale = scale;
+        const messages = Array.from({ length: 6 }, (_, i) =>
+          buildMessage({ messageId: `m-${i}`, text: `message ${i}` }),
+        );
+        const restoreLayout = stubRibLayout(
+          messages.map((message) => message.messageId),
+          12 * scale,
+          6 * scale,
+        );
+        const { container } = renderNavWithEnd(messages);
+        const column = getColumn(container);
+        column.getBoundingClientRect = () =>
+          ({ top: 0, bottom: 72 * scale, height: 72 * scale, left: 0, right: 0 }) as DOMRect;
+        const row = messageRibs(container)[3];
+        const line = row.querySelector('span') as HTMLElement;
+        const pixels = (length: string) =>
+          parseFloat(length) * (length.endsWith('rem') ? 16 * scale : 1);
+        const restingWidth = line.style.width;
+        const restingHeight = line.style.height;
+        const restingHeightPx = pixels(restingHeight);
+
+        expect(line).toHaveClass('origin-right', 'dir-rtl:origin-left');
+        expect(line.className).not.toContain('will-change');
+
+        act(() => {
+          fireEvent.pointerMove(column, { pointerId: 1, clientY: 39 * scale });
+          jest.advanceTimersByTime(80);
+        });
+
+        expect(line.style.width).toBe(restingWidth);
+        expect(line.style.height).toBe(restingHeight);
+        const [sx, sy] = parseScale(line.style.transform);
+        expect(sx).toBeGreaterThan(1);
+        expect(restingHeightPx * sy).toBeGreaterThan(restingHeightPx);
+        expect(restingHeightPx * sy).toBeLessThanOrEqual(pixels(row.style.height));
+
+        act(() => {
+          fireEvent.pointerLeave(column, { pointerId: 1 });
+        });
+        expect(line.style.width).toBe(restingWidth);
+        expect(line.style.height).toBe(restingHeight);
+        expect(line.style.transform).toBe('');
+        expect(line.style.transition).toBe('transform 140ms ease-out');
+
+        act(() => {
+          jest.advanceTimersByTime(200);
+        });
+        expect(line.style.transition).toBe('');
+        restoreLayout();
+      },
+    );
+
+    it('updates only ribs inside the influence radius and handles rapid leave/re-entry', () => {
+      const messages = Array.from({ length: 30 }, (_, i) =>
         buildMessage({ messageId: `m-${i}`, text: `message ${i}` }),
       );
-      const restoreLayout = stubRibLayout(
-        messages.map((message) => message.messageId),
-        12 * scale,
-        6 * scale,
-      );
+      const restoreLayout = stubRibLayout(messages.map((message) => message.messageId));
       const { container } = renderNavWithEnd(messages);
       const column = getColumn(container);
       column.getBoundingClientRect = () =>
-        ({ top: 0, bottom: 72 * scale, height: 72 * scale, left: 0, right: 0 }) as DOMRect;
-      const row = messageRibs(container)[3];
-      const line = row.querySelector('span') as HTMLElement;
-      const pixels = (length: string) =>
-        parseFloat(length) * (length.endsWith('rem') ? 16 * scale : 1);
-      const restingHeight = pixels(line.style.height);
+        ({ top: 0, bottom: 360, height: 360, left: 0, right: 0 }) as DOMRect;
+      const ribs = messageRibs(container);
+      const spans = ribs.map((rib) => rib.querySelector('span') as HTMLElement);
+      const restingSizes = spans.map((span) => [span.style.width, span.style.height]);
 
+      /** Hover near rib 15 (center = 183): ribs far away must remain completely untouched. */
       act(() => {
-        fireEvent.pointerMove(column, { pointerId: 1, clientY: 39 * scale });
-        jest.advanceTimersByTime(80);
+        fireEvent.pointerMove(column, { pointerId: 1, clientY: 183 });
+        jest.advanceTimersByTime(32);
       });
 
-      expect(pixels(line.style.height)).toBeGreaterThan(restingHeight);
-      expect(pixels(line.style.height)).toBeLessThanOrEqual(pixels(row.style.height));
+      const magnifiedIndices = spans
+        .map((span, idx) => (span.style.transform !== '' ? idx : -1))
+        .filter((idx) => idx >= 0);
+      expect(magnifiedIndices.length).toBeGreaterThan(0);
+      expect(magnifiedIndices.length).toBeLessThan(12);
+      expect(spans[0].style.transform).toBe('');
+      expect(spans[0].style.transition).toBe('');
+      expect(spans[29].style.transform).toBe('');
+      expect(spans[29].style.transition).toBe('');
+      spans.forEach((span, idx) => {
+        expect([span.style.width, span.style.height]).toEqual(restingSizes[idx]);
+      });
 
+      /** Leave starts a transform-only transition on the previously magnified ribs only. */
       act(() => {
         fireEvent.pointerLeave(column, { pointerId: 1 });
       });
-      expect(pixels(line.style.height)).toBe(restingHeight);
+      expect(spans[15].style.transition).toBe('transform 140ms ease-out');
+      expect(spans[15].style.transform).toBe('');
+      expect(spans[0].style.transition).toBe('');
+
+      /** Re-enter mid-leave (40ms later) at rib 15: cancels the leave transition cleanly. */
+      act(() => {
+        jest.advanceTimersByTime(40);
+        fireEvent.pointerMove(column, { pointerId: 1, clientY: 183 });
+        jest.advanceTimersByTime(20);
+      });
+      expect(spans[15].style.transition).toBe('');
+      expect(parseScale(spans[15].style.transform)[0]).toBeGreaterThan(1);
+
+      /** Wait past the prior leave timer: active magnification must survive untouched. */
+      act(() => {
+        jest.advanceTimersByTime(200);
+      });
+      expect(spans[15].style.transition).toBe('');
+      expect(parseScale(spans[15].style.transform)[0]).toBeGreaterThan(1);
+
+      /** Moving to rib 4 clears rib 15 without leaving stale inline transition styles behind. */
+      act(() => {
+        fireEvent.pointerMove(column, { pointerId: 1, clientY: 51 });
+        jest.advanceTimersByTime(32);
+      });
+      expect(spans[15].style.transform).toBe('');
+      expect(spans[15].style.transition).toBe('');
+      expect(parseScale(spans[4].style.transform)[0]).toBeGreaterThan(1);
+
+      act(() => {
+        fireEvent.pointerLeave(column, { pointerId: 1 });
+        jest.advanceTimersByTime(200);
+      });
+      expect(
+        spans.every((span) => span.style.transform === '' && span.style.transition === ''),
+      ).toBe(true);
       restoreLayout();
+    });
+
+    it('recalculates scale ratios when currentId changes under an active pointer', () => {
+      const messages = Array.from({ length: 6 }, (_, i) =>
+        buildMessage({ messageId: `m-${i}`, text: `message ${i}` }),
+      );
+      const restoreLayout = stubRibLayout(messages.map((message) => message.messageId));
+      const { container, scrollable } = renderNavWithEnd(messages);
+      const column = getColumn(container);
+      column.getBoundingClientRect = () =>
+        ({ top: 0, bottom: 72, height: 72, left: 0, right: 0 }) as DOMRect;
+      const targetSpan = messageRibs(container)[3].querySelector('span') as HTMLElement;
+
+      /** Hover m-3 while m-0 is current (baseW=12 -> sx=39/12=3.25). */
+      act(() => {
+        fireEvent.pointerMove(column, { pointerId: 1, clientY: 39 });
+        jest.advanceTimersByTime(32);
+      });
+      expect(parseScale(targetSpan.style.transform)[0]).toBeCloseTo(39 / 12, 2);
+
+      /** Scroll to m-3 so m-3 becomes current (baseW grows 12 -> 21): sx must tighten to 39/21. */
+      (scrollable as HTMLElement).scrollTop = 750;
+      act(() => {
+        fireEvent.scroll(scrollable);
+        jest.advanceTimersByTime(32);
+      });
+      expect(parseFloat(targetSpan.style.width) * 16).toBeCloseTo(21, 1);
+      expect(parseScale(targetSpan.style.transform)[0]).toBeCloseTo(39 / 21, 2);
+      restoreLayout();
+    });
+
+    it('skips rib scaling, clears active transforms, and jumps immediately under reduced motion', () => {
+      const originalMatchMedia = window.matchMedia;
+      let matches = false;
+      const listeners = new Set<() => void>();
+      window.matchMedia = ((query: string) => ({
+        get matches() {
+          return query.includes('prefers-reduced-motion') ? matches : false;
+        },
+        media: query,
+        onchange: null,
+        addEventListener: (_: string, cb: () => void) => listeners.add(cb),
+        removeEventListener: (_: string, cb: () => void) => listeners.delete(cb),
+        addListener: (cb: () => void) => listeners.add(cb),
+        removeListener: (cb: () => void) => listeners.delete(cb),
+        dispatchEvent: () => false,
+      })) as unknown as typeof window.matchMedia;
+
+      try {
+        const messages = Array.from({ length: 6 }, (_, i) =>
+          buildMessage({ messageId: `m-${i}`, text: `message ${i}` }),
+        );
+        const restoreLayout = stubRibLayout(messages.map((message) => message.messageId));
+        const { container, scrollable } = renderNavWithEnd(messages);
+        const column = getColumn(container);
+        column.getBoundingClientRect = () =>
+          ({ top: 0, bottom: 72, height: 72, left: 0, right: 0 }) as DOMRect;
+        const rib = messageRibs(container)[3];
+        const span = rib.querySelector('span') as HTMLElement;
+
+        /** Magnify first, then toggle reduced motion ON mid-hover: transform clears immediately. */
+        act(() => {
+          fireEvent.pointerMove(column, { pointerId: 1, clientY: 39 });
+          jest.advanceTimersByTime(32);
+        });
+        expect(span.style.transform).not.toBe('');
+
+        matches = true;
+        act(() => {
+          listeners.forEach((cb) => cb());
+        });
+        expect(span.style.transform).toBe('');
+        expect(span.style.transition).toBe('');
+
+        /** Hovering under reduced motion shows preview without scaling ribs. */
+        act(() => {
+          fireEvent.pointerMove(column, { pointerId: 1, clientY: 27 });
+          jest.advanceTimersByTime(80);
+        });
+        expect(span.style.transform).toBe('');
+        expect(document.body.querySelector('[role="tooltip"]')).toHaveTextContent('message 2');
+
+        /** Clicking a rib or scroll-to-top jumps immediately without scheduling a scroll rAF. */
+        const rafSpy = jest.spyOn(window, 'requestAnimationFrame');
+        const scrollToSpy = jest.fn();
+        (scrollable as HTMLElement).scrollTo = scrollToSpy;
+        act(() => {
+          fireEvent.click(rib);
+        });
+        expect(rafSpy).not.toHaveBeenCalled();
+
+        const origin = container.querySelector('[data-msg-id="messages-start"]') as HTMLElement;
+        act(() => {
+          fireEvent.click(origin);
+        });
+        expect(scrollToSpy).toHaveBeenCalledWith({ top: 0, behavior: 'auto' });
+
+        rafSpy.mockRestore();
+        restoreLayout();
+      } finally {
+        window.matchMedia = originalMatchMedia;
+      }
     });
 
     it('peaks the fisheye and preview on the rib under the pointer', () => {
