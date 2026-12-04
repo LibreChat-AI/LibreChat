@@ -86,7 +86,7 @@ describe('AlertDialog motion and reduced motion', () => {
       'motion-safe:data-[state=closed]:duration-150',
       'motion-safe:ease-[cubic-bezier(0.23,1,0.32,1)]',
       'motion-reduce:animate-none',
-      'data-[state=closed]:pointer-events-none',
+      'data-[state=closed]:pointer-events-none!',
     );
     expect(alertDialog).not.toHaveClass('fade-in-90');
     expect(screen.getByRole('button', { name: 'Cancel' })).toHaveClass(

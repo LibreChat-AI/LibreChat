@@ -49,7 +49,7 @@ describe('OGDialog motion and reduced-motion classes', () => {
       'motion-safe:data-[state=closed]:duration-150',
       'motion-safe:ease-[cubic-bezier(0.23,1,0.32,1)]',
       'motion-reduce:animate-none',
-      'data-[state=closed]:pointer-events-none',
+      'data-[state=closed]:pointer-events-none!',
     );
 
     const closeButton = screen.getByRole('button', { name: 'Close' });

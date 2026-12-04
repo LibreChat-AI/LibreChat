@@ -56,6 +56,7 @@ type MotionEvent = {
   animationDuration: string;
   animationTimingFunction: string;
   pointerEvents: string;
+  pointerEventsWithInlineAuto: string | null;
   runningAnims: Array<{ name: string | null; dur: number | string | null }>;
 };
 
@@ -87,6 +88,7 @@ async function installDialogMotionObserver(page: Page) {
       animationDuration: string;
       animationTimingFunction: string;
       pointerEvents: string;
+      pointerEventsWithInlineAuto: string | null;
       runningAnims: Array<{ name: string | null; dur: number | string | null }>;
     }> = [];
     (window as unknown as { __dialogMotionEvents: typeof events }).__dialogMotionEvents = events;
@@ -99,7 +101,15 @@ async function installDialogMotionObserver(page: Page) {
           (node.className.includes('bg-scrim') || node.className.includes('bg-scrim-alert'))));
 
     const record = (kind: 'added' | 'attr', el: HTMLElement) => {
+      const state = el.getAttribute('data-state');
       const cs = getComputedStyle(el);
+      let pointerEventsWithInlineAuto: string | null = null;
+      if (state === 'closed') {
+        const prevInline = el.style.pointerEvents;
+        el.style.pointerEvents = 'auto';
+        pointerEventsWithInlineAuto = getComputedStyle(el).pointerEvents;
+        el.style.pointerEvents = prevInline;
+      }
       const runningAnims = document
         .getAnimations()
         .filter((anim) => anim.effect?.target === el)
@@ -110,11 +120,12 @@ async function installDialogMotionObserver(page: Page) {
       events.push({
         kind,
         role: el.getAttribute('role'),
-        state: el.getAttribute('data-state'),
+        state,
         animationName: cs.animationName,
         animationDuration: cs.animationDuration,
         animationTimingFunction: cs.animationTimingFunction,
         pointerEvents: cs.pointerEvents,
+        pointerEventsWithInlineAuto,
         runningAnims,
       });
     };
@@ -463,10 +474,12 @@ test.describe('shared toast and dialog motion and reduced motion', () => {
     expect(closeDialogEvent?.animationDuration).toBe('0.15s');
     expect(closeDialogEvent?.animationTimingFunction).toBe(EASE_OUT);
     expect(closeDialogEvent?.pointerEvents).toBe('none');
+    expect(closeDialogEvent?.pointerEventsWithInlineAuto).toBe('none');
     expect(closeScrimEvent?.animationName).toBe('exit');
     expect(closeScrimEvent?.animationDuration).toBe('0.15s');
     expect(closeScrimEvent?.animationTimingFunction).toBe(EASE_OUT);
     expect(closeScrimEvent?.pointerEvents).toBe('none');
+    expect(closeScrimEvent?.pointerEventsWithInlineAuto).toBe('none');
 
     // Mid-exit controlled close + reopen interruption (desktop keyboard shortcut toggle mid-exit)
     if (!isMobile) {
@@ -675,6 +688,12 @@ test.describe('shared toast and dialog motion and reduced motion', () => {
       .toBeNull();
 
     // Part B: Controlled AlertDialog (Presets -> Clear all) verifies real exit animation & reduced-motion opt-out
+    if (isMobile) {
+      const closeSidebar = page.getByRole('button', { name: 'Close sidebar', exact: true });
+      if (await closeSidebar.isVisible().catch(() => false)) {
+        await closeSidebar.click();
+      }
+    }
     await resetDialogMotionEvents(page);
     await page.getByRole('button', { name: 'Presets' }).first().click();
     const moreBtn = page.locator('#preset-options-button');
@@ -707,10 +726,12 @@ test.describe('shared toast and dialog motion and reduced motion', () => {
     expect(alertClosed?.animationDuration).toBe('0.15s');
     expect(alertClosed?.animationTimingFunction).toBe(EASE_OUT);
     expect(alertClosed?.pointerEvents).toBe('none');
+    expect(alertClosed?.pointerEventsWithInlineAuto).toBe('none');
     expect(scrimClosed?.animationName).toBe('exit');
     expect(scrimClosed?.animationDuration).toBe('0.15s');
     expect(scrimClosed?.animationTimingFunction).toBe(EASE_OUT);
     expect(scrimClosed?.pointerEvents).toBe('none');
+    expect(scrimClosed?.pointerEventsWithInlineAuto).toBe('none');
 
     // Reduced motion: AlertDialog open and close run zero animations and unmount cleanly
     await page.emulateMedia({ reducedMotion: 'reduce' });
