@@ -253,7 +253,10 @@ describe('model selector trigger bounds and resolution', () => {
     expect(wrapper.style.width).toBe('');
     expect(screen.queryByTestId('model-selector-skeleton')).not.toBeInTheDocument();
     expect(screen.getByTestId('provider-icon').parentElement).toHaveClass('size-5', 'shrink-0');
-    expect(trigger).toHaveTextContent('claude-sonnet-4-5');
+    const label = screen.getByText('claude-sonnet-4-5');
+    expect(label).toHaveAttribute('dir', 'auto');
+    expect(label).toHaveClass('min-w-0', 'truncate', 'text-start');
+    expect(trigger).not.toHaveAttribute('dir');
     expect(readTriggerWidth()).toBe(196);
   });
 });

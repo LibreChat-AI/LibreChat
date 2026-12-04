@@ -156,7 +156,7 @@ export function ModelSelectorContent({
               {selectedIcon}
             </div>
           )}
-          <span id={valueId} className="truncate text-start">
+          <span id={valueId} dir="auto" className="min-w-0 truncate text-start">
             {selectedDisplayValue}
           </span>
         </>

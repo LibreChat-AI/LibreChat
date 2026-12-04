@@ -7,11 +7,12 @@ import {
   selectMockEndpoint,
   sendMessage,
 } from '../helpers';
-import { expect, test } from '../fixtures';
+import { expect, test, unroute } from '../fixtures';
 
 const MODEL_BUTTON = '[data-testid="model-selector-button"]';
 const ADD_MULTI_CONVO = '[data-testid="add-multi-convo-button"]';
 const TOKEN_USAGE = '[data-testid="token-usage"]';
+const LONG_LTR_MODEL = 'gpt-5-enterprise-ultra-long-model-identifier-2026-12-01-preview';
 
 async function delayApi(page: Page, pattern: string, ms: number): Promise<void> {
   await page.route(pattern, async (route) => {
@@ -99,8 +100,76 @@ test.describe('toolbar and usage control stability', () => {
     );
     expect((narrowModel?.x ?? 0) + (narrowModel?.width ?? 0)).toBeLessThanOrEqual(320);
 
-    /** Endpoint failures clear the loading skeleton instead of hanging indefinitely. */
+    /** Long LTR model identifiers truncate at the end (not start) under an RTL app. */
     await page.setViewportSize(initialViewport);
+    await unroute(page, '**/api/config');
+    await page.route('**/api/config', async (route) => {
+      const response = await route.fetch();
+      const body = (await response.json()) as {
+        modelSpecs?: { list?: Array<{ name?: string; label?: string }> };
+      };
+      const specs = body.modelSpecs?.list;
+      if (Array.isArray(specs)) {
+        for (const spec of specs) {
+          if (spec.name === 'e2e-soft-default') {
+            spec.label = LONG_LTR_MODEL;
+          }
+        }
+      }
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify(body),
+      });
+    });
+    await page.goto(`${NEW_CHAT_PATH}?spec=e2e-soft-default`, { waitUntil: 'domcontentloaded' });
+    await expect(trigger).toBeVisible({ timeout: 15000 });
+    await expect(trigger).toContainText(LONG_LTR_MODEL, { timeout: 15000 });
+    await page.evaluate(() => {
+      document.documentElement.dir = 'rtl';
+    });
+    const rtlTruncation = await trigger.evaluate((btn) => {
+      const span = btn.querySelector(':scope > span:not(.sr-only)');
+      const icon = btn.querySelector(':scope > div');
+      const textNode = span?.firstChild;
+      if (!span || !textNode || textNode.nodeType !== Node.TEXT_NODE || !textNode.textContent) {
+        return null;
+      }
+      const spanRect = span.getBoundingClientRect();
+      const iconRect = icon ? icon.getBoundingClientRect() : null;
+      const startRange = document.createRange();
+      startRange.setStart(textNode, 0);
+      startRange.setEnd(textNode, 5);
+      const startRect = startRange.getBoundingClientRect();
+      const endRange = document.createRange();
+      endRange.setStart(textNode, textNode.textContent.length - 7);
+      endRange.setEnd(textNode, textNode.textContent.length);
+      const endRect = endRange.getBoundingClientRect();
+      return {
+        btnDir: getComputedStyle(btn).direction,
+        spanDirAttr: span.getAttribute('dir'),
+        spanDir: getComputedStyle(span).direction,
+        truncated: span.scrollWidth > span.clientWidth,
+        startVisible: startRect.left >= spanRect.left - 1 && startRect.right <= spanRect.right + 1,
+        endClipped: endRect.right > spanRect.right + 1,
+        iconAtInlineStart: iconRect ? iconRect.left >= spanRect.right - 1 : true,
+      };
+    });
+    expect(rtlTruncation).toEqual({
+      btnDir: 'rtl',
+      spanDirAttr: 'auto',
+      spanDir: 'ltr',
+      truncated: true,
+      startVisible: true,
+      endClipped: true,
+      iconAtInlineStart: true,
+    });
+    await page.evaluate(() => {
+      document.documentElement.dir = 'ltr';
+    });
+    await unroute(page, '**/api/config');
+
+    /** Endpoint failures clear the loading skeleton instead of hanging indefinitely. */
     await page.route('**/api/endpoints', (route) =>
       route.fulfill({
         status: 500,
