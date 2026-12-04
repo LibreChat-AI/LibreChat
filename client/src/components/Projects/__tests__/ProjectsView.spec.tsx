@@ -1,35 +1,13 @@
+import { RecoilRoot } from 'recoil';
 import { MemoryRouter } from 'react-router-dom';
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import type { TChatProject } from 'librechat-data-provider';
+import { request } from 'librechat-data-provider';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import type { ProjectListResponse, TChatProject } from 'librechat-data-provider';
 import ProjectsView from '../ProjectsView';
+import store from '~/store';
 
 const mockNavigate = jest.fn();
-const mockFetchNextPage = jest.fn();
-const mockRefetch = jest.fn();
-
-type QueryState = {
-  data?: { pages: Array<{ projects: TChatProject[]; nextCursor: string | null }> };
-  error?: unknown;
-  isError: boolean;
-  isFetching: boolean;
-  isFetchingNextPage: boolean;
-  isLoading: boolean;
-  isPreviousData: boolean;
-  hasNextPage: boolean;
-};
-
-const defaultQueryState = (): QueryState => ({
-  data: { pages: [{ projects: [], nextCursor: null }] },
-  error: null,
-  isError: false,
-  isFetching: false,
-  isFetchingNextPage: false,
-  isLoading: false,
-  isPreviousData: false,
-  hasNextPage: false,
-});
-
-const mockQuery = { current: defaultQueryState() };
 const mockAccess = { current: { loaded: true, canUse: true, canCreate: true } };
 
 jest.mock('react-router-dom', () => ({
@@ -41,13 +19,9 @@ jest.mock('react-i18next', () => ({
   useTranslation: () => ({ i18n: { language: 'en-US' } }),
 }));
 
-jest.mock('~/data-provider', () => ({
-  useGetStartupConfig: () => ({ data: { projects: {} } }),
-  useProjectsInfiniteQuery: () => ({
-    ...mockQuery.current,
-    fetchNextPage: mockFetchNextPage,
-    refetch: mockRefetch,
-  }),
+jest.mock('~/hooks/Roles/useProjectsAccess', () => ({
+  __esModule: true,
+  default: () => mockAccess.current,
 }));
 
 jest.mock('~/hooks', () => ({
@@ -143,22 +117,57 @@ function makeProject(index: number, overrides: Partial<TChatProject> = {}): TCha
   };
 }
 
-const renderView = () =>
+const createQueryClient = () =>
+  new QueryClient({
+    defaultOptions: {
+      queries: {
+        retry: false,
+      },
+    },
+    logger: {
+      log: () => undefined,
+      warn: () => undefined,
+      error: () => undefined,
+    },
+  });
+
+const renderView = (queryClient = createQueryClient()) =>
   render(
-    <MemoryRouter>
-      <ProjectsView />
-    </MemoryRouter>,
+    <QueryClientProvider client={queryClient}>
+      <RecoilRoot initializeState={({ set }) => set(store.queriesEnabled, true)}>
+        <MemoryRouter>
+          <ProjectsView />
+        </MemoryRouter>
+      </RecoilRoot>
+    </QueryClientProvider>,
   );
+
+type ProjectsHttpHandler = (url: URL) => Promise<ProjectListResponse>;
 
 describe('ProjectsView', () => {
   let offsetHeightSpy: jest.SpyInstance;
+  let getSpy: jest.SpyInstance;
+  let projectRequests: URL[];
+  let handleProjectsRequest: ProjectsHttpHandler;
 
   beforeEach(() => {
-    mockQuery.current = defaultQueryState();
     mockAccess.current = { loaded: true, canUse: true, canCreate: true };
     mockNavigate.mockReset();
-    mockFetchNextPage.mockReset().mockResolvedValue({ isError: false });
-    mockRefetch.mockReset().mockResolvedValue({ isError: false });
+    projectRequests = [];
+    handleProjectsRequest = async () => ({ projects: [], nextCursor: null });
+
+    getSpy = jest.spyOn(request, 'get').mockImplementation(async (rawUrl: string) => {
+      const parsed = new URL(rawUrl, 'http://localhost');
+      if (parsed.pathname === '/api/config') {
+        return { projects: {} };
+      }
+      if (parsed.pathname === '/api/projects') {
+        projectRequests.push(parsed);
+        return handleProjectsRequest(parsed);
+      }
+      return {};
+    });
+
     offsetHeightSpy = jest
       .spyOn(HTMLElement.prototype, 'offsetHeight', 'get')
       .mockImplementation(function mockRowHeight(this: HTMLElement) {
@@ -168,18 +177,16 @@ describe('ProjectsView', () => {
 
   afterEach(() => {
     offsetHeightSpy.mockRestore();
+    getSpy.mockRestore();
   });
 
-  it('virtualizes 1,010 projects, preserves aria-setsize, and mounts no idle dialogs', () => {
+  it('virtualizes 1,010 projects, preserves aria-setsize, and mounts no idle dialogs', async () => {
     const projects = Array.from({ length: 1010 }, (_, index) => makeProject(index + 1));
-    mockQuery.current = {
-      ...defaultQueryState(),
-      data: { pages: [{ projects, nextCursor: null }] },
-    };
+    handleProjectsRequest = async () => ({ projects, nextCursor: null });
 
     renderView();
 
-    const list = screen.getByRole('list', { name: 'com_ui_your_projects' });
+    const list = await screen.findByRole('list', { name: 'com_ui_your_projects' });
     expect(list).toBeInTheDocument();
     const listItems = screen.getAllByRole('listitem');
     expect(listItems.length).toBeGreaterThan(0);
@@ -191,40 +198,33 @@ describe('ProjectsView', () => {
     expect(screen.queryByText('Project 1010')).not.toBeInTheDocument();
   });
 
-  it('formats large conversation counts and suppresses epoch sentinel and invalid dates', () => {
-    mockQuery.current = {
-      ...defaultQueryState(),
-      data: {
-        pages: [
-          {
-            projects: [
-              makeProject(1, {
-                conversationCount: 1284,
-                lastConversationAt: '1970-01-01T00:00:00.000Z',
-                updatedAt: '2026-11-28T15:00:00.000Z',
-              }),
-              makeProject(2, {
-                conversationCount: 1,
-                lastConversationAt: '1970-01-01T00:00:00.000Z',
-                updatedAt: '1970-01-01T00:00:00.000Z',
-                createdAt: '1970-01-01T00:00:00.000Z',
-              }),
-              makeProject(3, {
-                conversationCount: 0,
-                lastConversationAt: 'not-a-date',
-                updatedAt: '',
-                createdAt: '',
-              }),
-            ],
-            nextCursor: null,
-          },
-        ],
-      },
-    };
+  it('formats large conversation counts and suppresses epoch sentinel and invalid dates', async () => {
+    handleProjectsRequest = async () => ({
+      projects: [
+        makeProject(1, {
+          conversationCount: 1284,
+          lastConversationAt: '1970-01-01T00:00:00.000Z',
+          updatedAt: '2026-11-28T15:00:00.000Z',
+        }),
+        makeProject(2, {
+          conversationCount: 1,
+          lastConversationAt: '1970-01-01T00:00:00.000Z',
+          updatedAt: '1970-01-01T00:00:00.000Z',
+          createdAt: '1970-01-01T00:00:00.000Z',
+        }),
+        makeProject(3, {
+          conversationCount: 0,
+          lastConversationAt: 'not-a-date',
+          updatedAt: '',
+          createdAt: '',
+        }),
+      ],
+      nextCursor: null,
+    });
 
     renderView();
 
-    expect(screen.getByText('com_ui_project_chat_count:1,284')).toBeInTheDocument();
+    expect(await screen.findByText('com_ui_project_chat_count:1,284')).toBeInTheDocument();
     expect(screen.getByText('com_ui_project_chat_count_single')).toBeInTheDocument();
     expect(screen.getByText('com_ui_project_chat_count:0')).toBeInTheDocument();
     expect(screen.getByText('Nov 28, 2026')).toBeInTheDocument();
@@ -232,98 +232,134 @@ describe('ProjectsView', () => {
     expect(screen.queryByText(/Invalid Date/)).not.toBeInTheDocument();
   });
 
-  it('renders an error alert with Retry instead of an empty state on initial HTTP 500', () => {
-    mockQuery.current = {
-      ...defaultQueryState(),
-      data: undefined,
-      isError: true,
-      error: { response: { status: 500 } },
+  it('renders an error alert with Retry on initial HTTP 500 and recovers on Retry', async () => {
+    let failInitial = true;
+    handleProjectsRequest = async () => {
+      if (failInitial) {
+        throw { response: { status: 500 } };
+      }
+      return { projects: [makeProject(1)], nextCursor: null };
     };
 
     renderView();
 
-    expect(screen.getByRole('alert')).toHaveTextContent('com_ui_projects_load_error');
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent('com_ui_projects_load_error');
     expect(screen.queryByText('com_ui_no_projects')).not.toBeInTheDocument();
 
+    failInitial = false;
     fireEvent.click(screen.getByRole('button', { name: 'com_ui_retry' }));
-    expect(mockRefetch).toHaveBeenCalledTimes(1);
-    expect(mockFetchNextPage).not.toHaveBeenCalled();
+
+    expect(await screen.findByText('Project 1')).toBeInTheDocument();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(projectRequests).toHaveLength(2);
   });
 
-  it('renders the permission message on HTTP 403', () => {
-    mockQuery.current = {
-      ...defaultQueryState(),
-      data: undefined,
-      isError: true,
-      error: { response: { status: 403 } },
+  it('renders the permission message on HTTP 403', async () => {
+    handleProjectsRequest = async () => {
+      throw { response: { status: 403 } };
     };
 
     renderView();
 
-    expect(screen.getByRole('alert')).toHaveTextContent('com_ui_projects_permission_error');
+    expect(await screen.findByRole('alert')).toHaveTextContent('com_ui_projects_permission_error');
   });
 
-  it('keeps loaded cards and retries the failed cursor page on pagination failure', async () => {
-    mockFetchNextPage.mockResolvedValueOnce({ isError: true });
-    mockQuery.current = {
-      ...defaultQueryState(),
-      data: { pages: [{ projects: [makeProject(1), makeProject(2)], nextCursor: 'page-2' }] },
-      hasNextPage: true,
+  it('keeps loaded cards and retries only the failed cursor page on pagination failure', async () => {
+    let failPage2 = true;
+    handleProjectsRequest = async (url) => {
+      const cursor = url.searchParams.get('cursor');
+      if (!cursor) {
+        return {
+          projects: [makeProject(1), makeProject(2)],
+          nextCursor: 'page-2',
+        };
+      }
+      if (failPage2) {
+        throw { response: { status: 500 } };
+      }
+      return {
+        projects: [makeProject(3)],
+        nextCursor: null,
+      };
     };
 
-    const { rerender } = renderView();
+    renderView();
 
-    await waitFor(() => expect(mockFetchNextPage).toHaveBeenCalledTimes(1));
-
-    mockQuery.current = {
-      ...mockQuery.current,
-      isError: true,
-      error: { response: { status: 500 } },
-    };
-    rerender(
-      <MemoryRouter>
-        <ProjectsView />
-      </MemoryRouter>,
-    );
-
+    expect(await screen.findByText('Project 1')).toBeInTheDocument();
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent('com_ui_projects_load_error');
     expect(screen.getByText('Project 1')).toBeInTheDocument();
-    expect(screen.getByRole('alert')).toHaveTextContent('com_ui_projects_load_error');
-    expect(mockFetchNextPage).toHaveBeenCalledTimes(1);
+    expect(screen.getByText('Project 2')).toBeInTheDocument();
 
-    mockFetchNextPage.mockResolvedValueOnce({ isError: false });
-    await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: 'com_ui_retry' }));
-    });
-    expect(mockFetchNextPage).toHaveBeenCalledTimes(2);
-    expect(mockRefetch).not.toHaveBeenCalled();
+    expect(projectRequests).toHaveLength(2);
+    expect(projectRequests[0].searchParams.get('cursor')).toBeNull();
+    expect(projectRequests[1].searchParams.get('cursor')).toBe('page-2');
+
+    failPage2 = false;
+    fireEvent.click(screen.getByRole('button', { name: 'com_ui_retry' }));
+
+    expect(await screen.findByText('Project 3')).toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByRole('alert')).not.toBeInTheDocument());
+    expect(projectRequests).toHaveLength(3);
+    expect(projectRequests[2].searchParams.get('cursor')).toBe('page-2');
   });
 
-  it('distinguishes no-projects, permission-without-create, and no-matching-search states', () => {
+  it('clears a previous scope page failure when the search scope changes', async () => {
+    handleProjectsRequest = async (url) => {
+      if (url.searchParams.get('search') === 'alpha') {
+        return { projects: [makeProject(9, { name: 'Alpha' })], nextCursor: null };
+      }
+      if (!url.searchParams.get('cursor')) {
+        return { projects: [makeProject(1)], nextCursor: 'page-2' };
+      }
+      throw { response: { status: 500 } };
+    };
+
+    renderView();
+
+    expect(await screen.findByText('Project 1')).toBeInTheDocument();
+    expect(await screen.findByRole('alert')).toHaveTextContent('com_ui_projects_load_error');
+
+    fireEvent.change(screen.getByLabelText('search-projects'), { target: { value: 'alpha' } });
+
+    expect(await screen.findByText('Alpha')).toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByRole('alert')).not.toBeInTheDocument());
+  });
+
+  it('distinguishes no-projects, permission-without-create, and no-matching-search states', async () => {
     mockAccess.current = { loaded: true, canUse: true, canCreate: false };
-    const { rerender } = renderView();
-    expect(screen.getByText('com_ui_no_projects')).toBeInTheDocument();
+    const queryClient = createQueryClient();
+    const { rerender } = renderView(queryClient);
+
+    expect(await screen.findByText('com_ui_no_projects')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'com_ui_new_project' })).not.toBeInTheDocument();
 
     mockAccess.current = { loaded: true, canUse: true, canCreate: true };
     rerender(
-      <MemoryRouter>
-        <ProjectsView />
-      </MemoryRouter>,
+      <QueryClientProvider client={queryClient}>
+        <RecoilRoot initializeState={({ set }) => set(store.queriesEnabled, true)}>
+          <MemoryRouter>
+            <ProjectsView />
+          </MemoryRouter>
+        </RecoilRoot>
+      </QueryClientProvider>,
     );
     expect(screen.getByRole('button', { name: 'com_ui_new_project' })).toBeInTheDocument();
 
     fireEvent.change(screen.getByLabelText('search-projects'), { target: { value: 'missing' } });
-    expect(screen.getByText('com_ui_no_matching_projects')).toBeInTheDocument();
+    expect(await screen.findByText('com_ui_no_matching_projects')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'com_ui_new_project' })).not.toBeInTheDocument();
   });
 
   it('hoists edit and delete dialogs and opens them on demand for the selected card', async () => {
-    mockQuery.current = {
-      ...defaultQueryState(),
-      data: { pages: [{ projects: [makeProject(1), makeProject(2)], nextCursor: null }] },
-    };
+    handleProjectsRequest = async () => ({
+      projects: [makeProject(1), makeProject(2)],
+      nextCursor: null,
+    });
 
     renderView();
+    expect(await screen.findByText('Project 2')).toBeInTheDocument();
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
 
     fireEvent.click(screen.getAllByRole('button', { name: 'com_ui_more_options' })[1]);
