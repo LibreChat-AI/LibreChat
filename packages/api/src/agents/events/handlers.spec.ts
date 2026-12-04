@@ -405,6 +405,8 @@ describe('creating a subscription', () => {
     let maxPerUser = 1;
     app = build(undefined, undefined, {
       getAppConfig: async () => ({
+        config: {},
+        fileStrategy: FileSources.local,
         imageOutputType: 'png',
         endpoints: { agents: { events: { enabled: true, maxPerUser } } },
       }),
