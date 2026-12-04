@@ -1,3 +1,5 @@
+import { registrationBootstrapSchema } from 'librechat-data-provider';
+import type { RegistrationBootstrap } from 'librechat-data-provider';
 import type { Model } from 'mongoose';
 import type { IResourceLock, ResourceLockAcquireData, ResourceLockReleaseData } from '~/types';
 import { createIndexesWithRetry } from '~/utils/retry';
@@ -39,7 +41,10 @@ export function createResourceLockMethods(
   acquireResourceLock: (data: ResourceLockAcquireData) => Promise<boolean>;
   renewResourceLock: (data: ResourceLockAcquireData) => Promise<boolean>;
   releaseResourceLock: (data: ResourceLockReleaseData) => Promise<boolean>;
-  withUserBootstrapLock: <T>(operation: (fence: () => Promise<void>) => Promise<T>) => Promise<T>;
+  withUserBootstrapLock: <T>(
+    operation: (fence: () => Promise<void>) => Promise<T>,
+    limits?: RegistrationBootstrap,
+  ) => Promise<T>;
 } {
   let indexesPromise: Promise<void> | null = null;
 
@@ -141,6 +146,7 @@ export function createResourceLockMethods(
   const locks = { acquireResourceLock, renewResourceLock, releaseResourceLock };
   function withUserBootstrapLock<T>(
     operation: (fence: () => Promise<void>) => Promise<T>,
+    limits?: RegistrationBootstrap,
   ): Promise<T> {
     return withStoredLease(
       locks,
@@ -156,7 +162,7 @@ export function createResourceLockMethods(
         releaseFailure: () =>
           logger.warn('[ResourceLock] Could not release initial user provisioning lock'),
       },
-      { waitMs: 12_000, indexBuildWaitMs: 8_000 },
+      registrationBootstrapSchema.parse(limits ?? {}),
     );
   }
 

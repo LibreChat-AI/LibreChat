@@ -33,7 +33,7 @@ jest.mock(
       getOpenIDBearerAudiences: jest.requireActual('@librechat/api').getOpenIDBearerAudiences,
       getOpenIDAppAccessToken: jest.requireActual('@librechat/api').getOpenIDAppAccessToken,
       createLogoutUser: jest.requireActual('@librechat/api').createLogoutUser,
-      withBootstrapRole: jest.requireActual('@librechat/api').withBootstrapRole,
+      createLocalRegistration: jest.requireActual('@librechat/api').createLocalRegistration,
       checkEmailConfig: jest.fn(),
       isEmailDomainAllowed: jest.fn(),
       getSafeErrorMetadata: jest.fn((error) => ({ type: error?.name ?? 'UnknownError' })),
@@ -126,7 +126,7 @@ jest.mock('~/models', () => ({
   createUser: jest.fn(),
   updateUser: jest.fn(),
   countUsersForBootstrap: jest.fn(),
-  withUserBootstrapLock: (operation) => operation(jest.fn().mockResolvedValue(undefined)),
+  withUserBootstrapLock: jest.fn((operation) => operation(jest.fn().mockResolvedValue(undefined))),
   getUserById: jest.fn(),
   findSession: jest.fn(),
   createToken: jest.fn(),
@@ -176,6 +176,7 @@ let createUser;
 let updateUser;
 let deleteUserById;
 let countUsersForBootstrap;
+let withUserBootstrapLock;
 let getUserById;
 let generateToken;
 let generateRefreshToken;
@@ -223,6 +224,7 @@ jest.isolateModules(() => {
     updateUser,
     deleteUserById,
     countUsersForBootstrap,
+    withUserBootstrapLock,
     getUserById,
     generateToken,
     generateRefreshToken,
@@ -1987,6 +1989,17 @@ describe('registerUser - allowedDomains admin-panel override', () => {
       expect.any(Boolean),
       true,
     );
+  });
+
+  it('passes deployment bootstrap wait limits to the shared lease', async () => {
+    const bootstrap = { waitMs: 20_000, indexBuildWaitMs: 10_000 };
+    getAppConfig.mockResolvedValue({ registration: { bootstrap } });
+    createUser.mockResolvedValue({ _id: 'new-user', emailVerified: true });
+
+    const result = await registerUser(validUser);
+
+    expect(result.status).toBe(200);
+    expect(withUserBootstrapLock).toHaveBeenCalledWith(expect.any(Function), bootstrap);
   });
 
   describe('the config of the role the account is created with', () => {

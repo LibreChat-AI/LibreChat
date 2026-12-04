@@ -212,6 +212,7 @@ export const DEPLOYMENT_ONLY_CONFIG_PATHS: Readonly<Record<string, DeploymentOnl
   'interface.colorModeFromUrl': 'startup',
   'fileConfig.skills.deletionCleanupConcurrency': 'operator',
   'registration.openidDiscovery': 'startup',
+  'registration.bootstrap': 'operator',
   'registration.oauthStateTtlMs': 'startup',
   'registration.samlPendingRequests': 'startup',
   'endpoints.agents.subagentActivity': 'startup',
@@ -1964,6 +1965,13 @@ export const DEFAULT_REDIS_FINALIZATION_RECOVERY_TIMEOUT_MS: number = 30_000;
 export const DEFAULT_CACHE_CLEAR_TIMEOUT_MS = 1000;
 
 /** Deployment tuning cannot remove the parser's deadline or process admission ceiling. */
+export const registrationBootstrapSchema = z.object({
+  waitMs: z.number().int().min(1_000).max(60_000).default(12_000),
+  indexBuildWaitMs: z.number().int().min(1_000).max(30_000).default(8_000),
+});
+
+export type RegistrationBootstrap = z.input<typeof registrationBootstrapSchema>;
+
 export const spreadsheetParsingSchema = z
   .object({
     timeoutMs: z.number().int().min(100).max(60_000).default(5000),
@@ -5869,6 +5877,7 @@ export const configSchema = z.object({
   registration: z
     .object({
       socialLogins: z.array(z.string()).optional(),
+      bootstrap: registrationBootstrapSchema.optional(),
       allowedDomains: z.array(z.string()).optional(),
       /** Milliseconds a started social login may take to reach its callback; defaults to `DEFAULT_OAUTH_STATE_TTL_MS`. */
       oauthStateTtlMs: z.number().int().min(60_000).max(3_600_000).optional(),

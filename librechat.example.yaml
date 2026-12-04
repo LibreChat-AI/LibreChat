@@ -594,6 +594,10 @@ interface:
 #   perUserMax: 20
 
 registration:
+  # Operator-only wait limits for initial administrator provisioning.
+  # bootstrap:
+  #   waitMs: 12000
+  #   indexBuildWaitMs: 8000
   socialLogins: ['github', 'google', 'discord', 'openid', 'facebook', 'apple', 'saml']
   # allowedDomains:
   # - "gmail.com"

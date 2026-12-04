@@ -42,3 +42,4 @@ export * from './resetRequest';
 export * from './rateLimits';
 export * from './sharepoint';
 export * from './bootstrap';
+export * from './registration';

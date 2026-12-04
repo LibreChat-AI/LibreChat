@@ -75,6 +75,7 @@ export async function provisionLdapUser({
         empty: (await countUsersForBootstrap()) === 0,
         count: countUsersForBootstrap,
         lock: withUserBootstrapLock,
+        limits: appConfig.registration?.bootstrap,
       },
       (role, fence) =>
         createUserOnce({
