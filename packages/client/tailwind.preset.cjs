@@ -235,6 +235,12 @@ module.exports = {
         'grid-rows': 'grid-template-rows',
         /** A disclosure chevron fading in on hover and rotating when expanded. */
         chevron: 'opacity, transform, rotate',
+        /** A compact control easing only its horizontal label track (`0fr` <-> `1fr`). */
+        'grid-cols': 'grid-template-columns',
+        /** Stacked status labels swapping vertically via opacity and translate. */
+        slide: 'opacity, translate',
+        /** A visibility-gated overlay easing opacity and transform before hiding. */
+        overlay: 'opacity, transform, visibility',
       },
       blur: {
         /** The soft blur a crossfading label passes through on its way out or in. */

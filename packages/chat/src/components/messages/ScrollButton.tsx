@@ -17,8 +17,8 @@ export type MessagesScrollButtonProps = {
 
 const intersectionThreshold = 0.85;
 const visibilityDebounceRate = 150;
-const enterDuration = 300;
-const exitDuration = 180;
+const enterDuration = 180;
+const exitDuration = 140;
 
 /** Where the control is in its fade: mounting at its start state, moving, settled, or leaving. */
 type Phase = 'enter' | 'entering' | 'entered' | 'exit' | 'exiting';

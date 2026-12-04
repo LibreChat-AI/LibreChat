@@ -138,6 +138,9 @@ describe('LibreChat Tailwind preset', () => {
       'transition-height',
       'transition-grid-rows',
       'transition-chevron',
+      'transition-grid-cols',
+      'transition-slide',
+      'transition-overlay',
       'blur-crossfade',
     ]);
 
@@ -155,6 +158,13 @@ describe('LibreChat Tailwind preset', () => {
     expect(rule(css, 'transition-grid-rows')).toContain('transition-property: grid-template-rows');
     expect(rule(css, 'transition-chevron')).toContain(
       'transition-property: opacity, transform, rotate',
+    );
+    expect(rule(css, 'transition-grid-cols')).toContain(
+      'transition-property: grid-template-columns',
+    );
+    expect(rule(css, 'transition-slide')).toContain('transition-property: opacity, translate');
+    expect(rule(css, 'transition-overlay')).toContain(
+      'transition-property: opacity, transform, visibility',
     );
     expect(rule(css, 'blur-crossfade')).toContain('blur(2px)');
   });

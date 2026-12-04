@@ -80,8 +80,8 @@
   opacity: 1;
   transform: translateY(0);
   transition:
-    opacity var(--resize-dur, 300ms) var(--resize-ease, cubic-bezier(0.22, 1, 0.36, 1)),
-    transform var(--resize-dur, 300ms) var(--resize-ease, cubic-bezier(0.22, 1, 0.36, 1));
+    opacity 180ms cubic-bezier(0.23, 1, 0.32, 1),
+    transform 180ms cubic-bezier(0.23, 1, 0.32, 1);
 }
 
 .scroll-animation-enter-done {
@@ -98,8 +98,8 @@
   opacity: 0;
   transform: translateY(8px);
   transition:
-    opacity 180ms cubic-bezier(0.4, 0, 1, 1),
-    transform 180ms cubic-bezier(0.4, 0, 1, 1);
+    opacity 140ms cubic-bezier(0.23, 1, 0.32, 1),
+    transform 140ms cubic-bezier(0.23, 1, 0.32, 1);
 }
 
 .scroll-animation-exit-done {
@@ -115,7 +115,7 @@
 
   .scroll-animation-enter-active,
   .scroll-animation-exit-active {
-    transition: opacity 150ms ease;
+    transition: opacity 120ms cubic-bezier(0.23, 1, 0.32, 1);
   }
 }
 

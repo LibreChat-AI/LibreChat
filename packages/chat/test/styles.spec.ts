@@ -93,6 +93,10 @@ describe('the stylesheets behind the package’s classes', () => {
     for (const [, animation] of css.matchAll(/animation:\s*([\w-]+)/g)) {
       expect(css).toMatch(new RegExp(`@keyframes ${animation}\\s*\\{`));
     }
+    const scrollExit = /\.scroll-animation-exit-active\s*\{([^}]*)\}/.exec(css)?.[1] ?? '';
+    expect(scrollExit).toContain('140ms');
+    expect(scrollExit).toContain('cubic-bezier(0.23, 1, 0.32, 1)');
+    expect(scrollExit).not.toContain('cubic-bezier(0.4, 0, 1, 1)');
   });
 
   it('finds a class the app’s components carry too in the client package’s stylesheet', () => {

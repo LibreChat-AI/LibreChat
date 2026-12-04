@@ -301,9 +301,6 @@
   "client/src/components/Messages/Content/RunCode.tsx": {
     "design/disabled-recipe": {
       "count": 1
-    },
-    "shadcn/no-restyle": {
-      "count": 4
     }
   },
   "client/src/components/Nav/AccountSettings.tsx": {
