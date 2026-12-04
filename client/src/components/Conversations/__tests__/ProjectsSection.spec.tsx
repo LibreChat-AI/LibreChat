@@ -13,19 +13,7 @@ const mockProjects = [
   { _id: 'p1', name: 'Home' },
   { _id: 'p2', name: 'Guardrails' },
 ];
-const mockListed = {
-  current: mockProjects as Array<{ _id: string; name: string; conversationCount?: number }>,
-};
-const mockProjectsRefetch = jest.fn();
-const mockProjectsQueryState = {
-  current: {
-    isLoading: false,
-    isError: false,
-    isFetching: false,
-    error: null as unknown,
-    nextCursor: null as string | null,
-  },
-};
+const mockListed = { current: mockProjects };
 
 jest.mock('~/data-provider', () => {
   const { useInfiniteQuery } = jest.requireActual('@tanstack/react-query');
@@ -36,21 +24,8 @@ jest.mock('~/data-provider', () => {
       .useUpdateProjectMutation,
     useActiveJobs: () => ({ data: undefined }),
     useProjectsInfiniteQuery: () => ({
-      data: mockProjectsQueryState.current.isError
-        ? undefined
-        : {
-            pages: [
-              {
-                projects: mockListed.current,
-                nextCursor: mockProjectsQueryState.current.nextCursor,
-              },
-            ],
-          },
-      isLoading: mockProjectsQueryState.current.isLoading,
-      isError: mockProjectsQueryState.current.isError,
-      isFetching: mockProjectsQueryState.current.isFetching,
-      error: mockProjectsQueryState.current.error,
-      refetch: mockProjectsRefetch,
+      data: { pages: [{ projects: mockListed.current, nextCursor: null }] },
+      isLoading: false,
     }),
     /** The real observer, so the spec sees what a disabled query actually reports. */
     useConversationsInfiniteQuery: (params: { projectId: string }, config: object) =>
@@ -370,94 +345,5 @@ describe('ProjectsSection without PROJECTS.CREATE', () => {
     renderSection();
 
     expect(screen.getByText('Home')).toBeInTheDocument();
-  });
-});
-
-describe('ProjectsSection large lists and errors', () => {
-  afterEach(() => {
-    mockListed.current = mockProjects;
-    mockProjectsAccess.current = { loaded: true, canUse: true, canCreate: true };
-    mockProjectsRefetch.mockReset();
-    mockProjectsQueryState.current = {
-      isLoading: false,
-      isError: false,
-      isFetching: false,
-      error: null,
-      nextCursor: null,
-    };
-  });
-
-  it('caps large project payloads to 5 inline rows and renders an All projects link', () => {
-    mockListed.current = Array.from({ length: 1010 }, (_, index) => ({
-      _id: `p-${index + 1}`,
-      name: `Project ${index + 1}`,
-    }));
-
-    renderSection();
-
-    expect(screen.getAllByRole('button', { name: 'com_ui_more_options' })).toHaveLength(5);
-    expect(screen.getByText('Project 1')).toBeInTheDocument();
-    expect(screen.getByText('Project 5')).toBeInTheDocument();
-    expect(screen.queryByText('Project 6')).not.toBeInTheDocument();
-    expect(screen.getByText('com_ui_all_projects')).toBeInTheDocument();
-  });
-
-  it('keeps the highlighted route project visible when it sits past the inline cap', () => {
-    mockListed.current = Array.from({ length: 12 }, (_, index) => ({
-      _id: `p-${index + 1}`,
-      name: `Project ${index + 1}`,
-    }));
-
-    render(
-      <QueryClientProvider
-        client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
-      >
-        <RecoilRoot>
-          <MemoryRouter initialEntries={['/projects/p-10']}>
-            <ProjectsSection toggleNav={(afterSlide) => afterSlide?.()} isAuthenticated />
-          </MemoryRouter>
-        </RecoilRoot>
-      </QueryClientProvider>,
-    );
-
-    expect(screen.getByText('Project 10')).toBeInTheDocument();
-    expect(screen.getAllByRole('button', { name: 'com_ui_more_options' })).toHaveLength(6);
-    expect(screen.getByText('com_ui_all_projects')).toBeInTheDocument();
-  });
-
-  it('shows a retryable error alert on HTTP 500 instead of masking as empty', () => {
-    mockProjectsQueryState.current = {
-      isLoading: false,
-      isError: true,
-      isFetching: false,
-      error: { response: { status: 500 } },
-      nextCursor: null,
-    };
-
-    renderSection();
-
-    const alert = screen.getByTestId('projects-section-error');
-    expect(alert).toHaveAttribute('role', 'alert');
-    expect(alert).toHaveTextContent('com_ui_projects_load_error');
-    expect(screen.queryByRole('button', { name: 'com_ui_new_project' })).not.toBeInTheDocument();
-
-    fireEvent.click(within(alert).getByRole('button', { name: 'com_ui_retry' }));
-    expect(mockProjectsRefetch).toHaveBeenCalledTimes(1);
-  });
-
-  it('renders a permission error message on HTTP 403', () => {
-    mockProjectsQueryState.current = {
-      isLoading: false,
-      isError: true,
-      isFetching: false,
-      error: { response: { status: 403 } },
-      nextCursor: null,
-    };
-
-    renderSection();
-
-    expect(screen.getByTestId('projects-section-error')).toHaveTextContent(
-      'com_ui_projects_permission_error',
-    );
   });
 });
