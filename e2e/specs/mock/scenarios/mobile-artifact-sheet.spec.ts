@@ -204,8 +204,8 @@ test.describe('mobile artifact sheet drag and dismissal', () => {
         await expect(separator).toHaveAttribute('aria-valuenow', '90', { timeout: 2000 });
 
         /* 2) Re-grab mid-close cancels dismissal and keeps the sheet open. */
-        await panel.getByRole('button', { name: 'Close', exact: true }).click();
-        await page.mouse.move(195, 760);
+        await page.mouse.move(195, 820);
+        await panel.getByRole('button', { name: 'Close', exact: true }).dispatchEvent('click');
         await page.mouse.down();
         await page.mouse.move(195, 220, { steps: 6 });
         await page.waitForTimeout(120);
