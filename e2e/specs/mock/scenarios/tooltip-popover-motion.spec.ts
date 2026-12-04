@@ -44,25 +44,27 @@ async function readOriginMatch(locator: Locator, cssVar: string) {
   return locator.evaluate((el, varName) => {
     const cs = getComputedStyle(el);
     const rawVar = cs.getPropertyValue(varName).trim();
-    const htmlEl = el as HTMLElement;
-    const width = htmlEl.offsetWidth;
-    const height = htmlEl.offsetHeight;
-    // Resolve the raw CSS variable against the unscaled layout box so `%` and `calc()` match CSS transform-origin math even mid-transition.
+    // Clone the element's unscaled CSS box geometry (subpixel-accurate, immune to `scale()` transforms) so `%` and `calc()` match browser math.
     const probe = document.createElement('div');
     probe.style.position = 'fixed';
     probe.style.visibility = 'hidden';
-    probe.style.width = `${width}px`;
-    probe.style.height = `${height}px`;
+    probe.style.boxSizing = cs.boxSizing;
+    probe.style.width = cs.width;
+    probe.style.height = cs.height;
+    probe.style.padding = cs.padding;
+    probe.style.borderWidth = cs.borderWidth;
+    probe.style.borderStyle = cs.borderStyle;
     probe.style.transformOrigin = rawVar;
     document.body.append(probe);
     const expected = getComputedStyle(probe).transformOrigin;
+    const probeRect = probe.getBoundingClientRect();
     probe.remove();
     return {
       rawVar,
       expected,
       actual: cs.transformOrigin,
-      width,
-      height,
+      width: probeRect.width,
+      height: probeRect.height,
       animationTimingFunction: cs.animationTimingFunction,
       animationName: cs.animationName,
       transitionProperty: cs.transitionProperty,
@@ -72,6 +74,15 @@ async function readOriginMatch(locator: Locator, cssVar: string) {
       runningAnims: document.getAnimations().filter((anim) => anim.effect?.target === el).length,
     };
   }, cssVar);
+}
+
+/** Assert computed `transform-origin` matches the resolved CSS variable coordinates within sub-pixel precision. */
+function expectOriginMatches(result: Awaited<ReturnType<typeof readOriginMatch>>) {
+  expect(result.rawVar).not.toBe('');
+  const [ax, ay] = parseOrigin(result.actual);
+  const [ex, ey] = parseOrigin(result.expected);
+  expect(ax).toBeCloseTo(ex, 1);
+  expect(ay).toBeCloseTo(ey, 1);
 }
 
 test.describe('tooltip and popover motion, positioning, and reduced motion', () => {
@@ -101,8 +112,7 @@ test.describe('tooltip and popover motion, positioning, and reduced motion', () 
     await expect(kbdTooltip).toHaveAttribute('data-instant', '');
     await expect(kbdTooltip).toHaveCSS('transition-duration', '0s');
     const kbdOrigin = await readOriginMatch(kbdTooltip, '--popover-transform-origin');
-    expect(kbdOrigin.rawVar).not.toBe('');
-    expect(kbdOrigin.actual).toBe(kbdOrigin.expected);
+    expectOriginMatches(kbdOrigin);
     await page.keyboard.press('Escape');
     await expect(kbdTooltip).toBeHidden();
 
@@ -129,7 +139,7 @@ test.describe('tooltip and popover motion, positioning, and reduced motion', () 
       expect(inlineTransform).toBe('');
 
       const coldOrigin = await readOriginMatch(coldTooltip, '--popover-transform-origin');
-      expect(coldOrigin.actual).toBe(coldOrigin.expected);
+      expectOriginMatches(coldOrigin);
 
       // Warm sweep to top-edge Model Selector button: instant (0s), single tooltip (no overlap), flipped data-side="bottom".
       const modelBtn = modelSelectorTrigger(page);
@@ -146,7 +156,7 @@ test.describe('tooltip and popover motion, positioning, and reduced motion', () 
       await expect(warmTooltip).toHaveAttribute('data-side', 'bottom');
       await expect(warmTooltip).toHaveCSS('transition-duration', '0s');
       const flippedOrigin = await readOriginMatch(warmTooltip, '--popover-transform-origin');
-      expect(flippedOrigin.actual).toBe(flippedOrigin.expected);
+      expectOriginMatches(flippedOrigin);
 
       // Reduced motion disables cold tooltip transition completely.
       await page.mouse.move(600, 450, { steps: 3 });
@@ -177,7 +187,7 @@ test.describe('tooltip and popover motion, positioning, and reduced motion', () 
       await expect(rtlTooltip).toBeVisible();
       await expect(rtlTooltip).toHaveAttribute('data-side', 'left');
       const rtlTooltipOrigin = await readOriginMatch(rtlTooltip, '--popover-transform-origin');
-      expect(rtlTooltipOrigin.actual).toBe(rtlTooltipOrigin.expected);
+      expectOriginMatches(rtlTooltipOrigin);
       await page.keyboard.press('Escape');
       await expect(rtlTooltip).toBeHidden();
     } else {
@@ -221,8 +231,7 @@ test.describe('tooltip and popover motion, positioning, and reduced motion', () 
     await expect(trigger).toHaveAttribute('aria-expanded', 'true');
 
     const ltrOrigin = await readOriginMatch(usage, '--radix-popover-content-transform-origin');
-    expect(ltrOrigin.rawVar).not.toBe('');
-    expect(ltrOrigin.actual).toBe(ltrOrigin.expected);
+    expectOriginMatches(ltrOrigin);
     // Must not fall back to exact geometric center of the popover box.
     const [ox, oy] = parseOrigin(ltrOrigin.actual);
     expect(Math.abs(ox - ltrOrigin.width / 2) > 1 || Math.abs(oy - ltrOrigin.height / 2) > 1).toBe(
@@ -253,7 +262,7 @@ test.describe('tooltip and popover motion, positioning, and reduced motion', () 
       await trigger.click();
       await expect(usage).toBeVisible();
       const rtlOrigin = await readOriginMatch(usage, '--radix-popover-content-transform-origin');
-      expect(rtlOrigin.actual).toBe(rtlOrigin.expected);
+      expectOriginMatches(rtlOrigin);
       expect(rtlOrigin.actual).not.toBe(ltrOrigin.actual);
       await page.keyboard.press('Escape');
       await expect(usage).toBeHidden();
@@ -277,8 +286,7 @@ test.describe('tooltip and popover motion, positioning, and reduced motion', () 
     await expect(modelMenu).toBeVisible();
 
     const modelOrigin = await readOriginMatch(modelMenu, '--popover-transform-origin');
-    expect(modelOrigin.rawVar).not.toBe('');
-    expect(modelOrigin.actual).toBe(modelOrigin.expected);
+    expectOriginMatches(modelOrigin);
     expect(modelOrigin.transitionTimingFunction).toBe(`${EASE_OUT}, ${EASE_OUT}`);
     await page.keyboard.press('Escape');
     await expect(modelMenu).toBeHidden();
@@ -295,8 +303,7 @@ test.describe('tooltip and popover motion, positioning, and reduced motion', () 
     await expect(helpSubmenu).toBeVisible();
 
     const helpOrigin = await readOriginMatch(helpSubmenu, '--popover-transform-origin');
-    expect(helpOrigin.rawVar).not.toBe('');
-    expect(helpOrigin.actual).toBe(helpOrigin.expected);
+    expectOriginMatches(helpOrigin);
     expect(helpOrigin.translate).toBe('none');
     expect(helpOrigin.transitionTimingFunction).toBe(EASE_OUT);
 
@@ -357,7 +364,7 @@ test.describe('tooltip and popover motion, positioning, and reduced motion', () 
       expect(rtlSubBox).not.toBeNull();
       expect(rtlSubBox!.x + rtlSubBox!.width).toBeLessThanOrEqual(rtlParentBox!.x + 4);
       const rtlHelpOrigin = await readOriginMatch(helpSubmenu, '--popover-transform-origin');
-      expect(rtlHelpOrigin.actual).toBe(rtlHelpOrigin.expected);
+      expectOriginMatches(rtlHelpOrigin);
       await page.keyboard.press('Escape');
     }
   });
