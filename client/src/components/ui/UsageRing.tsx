@@ -67,7 +67,7 @@ export default function UsageRing({
               strokeDasharray={CIRCUMFERENCE}
               strokeDashoffset={CIRCUMFERENCE * (1 - filled)}
               className={cn(
-                'transition-all duration-300 ease-out motion-reduce:transition-none',
+                'transition-stroke-dashoffset duration-300 ease-out motion-reduce:transition-none',
                 stroke,
               )}
             />

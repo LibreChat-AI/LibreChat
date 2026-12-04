@@ -7,7 +7,13 @@ describe('UsageRing', () => {
     const ring = screen.getByRole('img', { name: 'Usage: 40% used' });
     expect(ring).toHaveAttribute('tabindex', '0');
     expect(ring).toHaveTextContent('40%');
-    expect(ring.querySelectorAll('circle')[1]).toHaveClass('stroke-text-primary');
+    const progressCircle = ring.querySelectorAll('circle')[1];
+    expect(progressCircle).toHaveClass(
+      'stroke-text-primary',
+      'transition-stroke-dashoffset',
+      'motion-reduce:transition-none',
+    );
+    expect(progressCircle).not.toHaveClass('transition-all');
   });
 
   it('turns amber from 80% and red once full, whatever the ratio overshoots by', () => {

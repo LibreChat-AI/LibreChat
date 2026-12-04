@@ -149,8 +149,16 @@ describe('account identifiers, tooltips, and menu stability', () => {
         </QueryClientProvider>
       </RecoilRoot>,
     );
-    expect(screen.getByTestId('nav-user')).toHaveTextContent('ops-handle');
-    expect(screen.getByTestId('nav-user')).not.toHaveAttribute('title');
+    const trigger = screen.getByTestId('nav-user');
+    expect(trigger).toHaveTextContent('ops-handle');
+    expect(trigger).not.toHaveAttribute('title');
+    expect(trigger).toHaveClass(
+      'transition-colors',
+      'duration-theme-fast',
+      'ease-out',
+      'motion-reduce:transition-none',
+    );
+    expect(trigger).not.toHaveClass('transition-all');
     unmount();
 
     mockUser = { id: 'u-empty', name: '', username: '   ', email: '   ' };

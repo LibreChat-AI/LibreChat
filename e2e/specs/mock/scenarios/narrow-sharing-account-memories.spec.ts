@@ -188,6 +188,33 @@ test.describe('narrow sharing, account, and memories controls', () => {
     await expect(navUser).toBeVisible();
     expect(accessCalls).toBe(0);
 
+    if ((page.viewportSize()?.width ?? 0) > 768) {
+      const normalTransition = await navUser.evaluate(
+        (el) => getComputedStyle(el).transitionProperty,
+      );
+      expect(normalTransition).not.toContain('all');
+      expect(normalTransition).toContain('background-color');
+
+      const boxBeforeHover = await navUser.boundingBox();
+      await navUser.hover();
+      const boxAfterHover = await navUser.boundingBox();
+      expect(boxBeforeHover).not.toBeNull();
+      expect(boxAfterHover).not.toBeNull();
+      expect(
+        Math.abs((boxAfterHover?.width ?? 0) - (boxBeforeHover?.width ?? 0)),
+      ).toBeLessThanOrEqual(0.5);
+      expect(
+        Math.abs((boxAfterHover?.height ?? 0) - (boxBeforeHover?.height ?? 0)),
+      ).toBeLessThanOrEqual(0.5);
+
+      await page.emulateMedia({ reducedMotion: 'reduce' });
+      const reducedTransition = await navUser.evaluate(
+        (el) => getComputedStyle(el).transitionProperty,
+      );
+      expect(reducedTransition).toBe('none');
+      await page.emulateMedia({ reducedMotion: 'no-preference' });
+    }
+
     await navUser.click();
     const menu = page.getByRole('menu');
     await expect(menu).toBeVisible();
@@ -310,7 +337,9 @@ test.describe('narrow sharing, account, and memories controls', () => {
     expect(await ring.getAttribute('aria-label')).toContain('1,000');
 
     const ringMetrics = await ring.evaluate((node) => {
-      const circle = node.querySelector('circle');
+      const circles = node.querySelectorAll('circle');
+      const circle = circles[0];
+      const progressCircle = circles[1];
       const span = node.querySelector('span');
       const ringBox = node.getBoundingClientRect();
       const spanBox = span?.getBoundingClientRect();
@@ -321,10 +350,22 @@ test.describe('narrow sharing, account, and memories controls', () => {
         innerDiameterPx: 2 * (r - sw / 2) * scale,
         textWidthPx: spanBox?.width ?? 0,
         truncated: span ? span.scrollWidth > span.clientWidth : true,
+        transitionProperty: progressCircle
+          ? getComputedStyle(progressCircle).transitionProperty
+          : '',
       };
     });
     expect(ringMetrics.truncated).toBe(false);
     expect(ringMetrics.textWidthPx).toBeLessThanOrEqual(ringMetrics.innerDiameterPx);
+    expect(ringMetrics.transitionProperty).toBe('stroke-dashoffset');
+
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    const reducedRingTransition = await ring.evaluate((node) => {
+      const progressCircle = node.querySelectorAll('circle')[1];
+      return progressCircle ? getComputedStyle(progressCircle).transitionProperty : '';
+    });
+    expect(reducedRingTransition).toBe('none');
+    await page.emulateMedia({ reducedMotion: 'no-preference' });
 
     const longCard = page
       .locator('.group')

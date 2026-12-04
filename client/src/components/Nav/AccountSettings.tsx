@@ -144,7 +144,7 @@ function AccountSettings({ collapsed = false }: { collapsed?: boolean }) {
             className={
               collapsed
                 ? 'hover:bg-surface-nav-hover aria-[expanded=true]:bg-surface-nav-selected flex h-9 w-9 items-center justify-center rounded-lg transition-colors'
-                : 'hover:bg-surface-nav-hover aria-[expanded=true]:bg-surface-nav-selected flex h-auto w-full items-center gap-2 rounded-xl p-2 text-sm transition-all duration-200 ease-in-out'
+                : 'hover:bg-surface-nav-hover aria-[expanded=true]:bg-surface-nav-selected duration-theme-fast flex h-auto w-full items-center gap-2 rounded-xl p-2 text-sm transition-colors ease-out motion-reduce:transition-none'
             }
           >
             <div className={collapsed ? 'size-7 shrink-0' : 'h-8 w-8 shrink-0'}>
