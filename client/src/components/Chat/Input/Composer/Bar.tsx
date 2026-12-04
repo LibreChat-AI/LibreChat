@@ -471,9 +471,9 @@ function Bar({
           data-icon-motion="off"
         >
           {/* One cell holding both: the settled controls drop out of it as the
-              elapsed time rises into their place, and the row keeps one width
-              throughout so nothing beside it shifts. */}
-          <div className="grid">
+              elapsed time rises into their place, and the row keeps at least one
+              control width so hydrating TokenUsage beside 0:00 never shifts it. */}
+          <div className="grid min-w-[max(var(--theme-control-height,2.25rem),1.5rem)]">
             <div
               aria-hidden={dictating}
               {...(dictating ? { inert: '' } : {})}

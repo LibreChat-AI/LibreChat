@@ -140,6 +140,19 @@ describe('SegmentedMeter', () => {
     expect(meter).toHaveAttribute('aria-valuenow', '75');
     children().forEach((child) => expect(child).toHaveAttribute('aria-hidden', 'true'));
   });
+
+  it('transitions only compositor-friendly opacity and honors reduced motion', () => {
+    renderMeter();
+
+    children().forEach((child) => {
+      expect(child).toHaveClass(
+        'transition-opacity',
+        'duration-150',
+        'motion-reduce:transition-none',
+      );
+      expect(child).not.toHaveClass('transition-[width,opacity]');
+    });
+  });
 });
 
 describe('MeterSwatch', () => {

@@ -1,5 +1,13 @@
-import React, { useMemo } from 'react';
-import { TooltipAnchor } from '@librechat/client';
+import React, { useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useParams } from 'react-router-dom';
+import { useIsFetching } from '@tanstack/react-query';
+import { Skeleton, TooltipAnchor } from '@librechat/client';
+import {
+  Constants,
+  QueryKeys,
+  isAgentsEndpoint,
+  isAssistantsEndpoint,
+} from 'librechat-data-provider';
 import type { ModelSelectorProps } from '~/common';
 import {
   renderModelSpecs,
@@ -7,15 +15,18 @@ import {
   renderSearchResults,
   renderCustomGroups,
 } from './components';
+import { ModelSelectorChatProvider, useModelSelectorChatContext } from './ModelSelectorChatContext';
+import { isModelSelectorResolving, readTriggerWidth, writeTriggerWidth } from './bounds';
 import { ModelSelectorProvider, useModelSelectorContext } from './ModelSelectorContext';
 import { useShortcutAriaKey, useShortcutHint } from '~/hooks/useKeyboardShortcuts';
-import { ModelSelectorChatProvider } from './ModelSelectorChatContext';
+import { useGetEndpointsQuery, useGetStartupConfig } from '~/data-provider';
 import { getSelectedIcon, getDisplayValue } from './utils';
 import { activateCatalog } from '~/hooks/useCatalogWarmup';
 import { CustomMenu as Menu } from './CustomMenu';
 import { isModelSelectorShown } from './shown';
 import DialogManager from './DialogManager';
 import { useLocalize } from '~/hooks';
+import { cn } from '~/utils';
 
 function activateSelectorCatalogs(open: boolean) {
   if (!open) return;
@@ -38,10 +49,20 @@ export interface ModelSelectorField {
   popoverClassName?: string;
 }
 
-export function ModelSelectorContent({ field }: { field?: ModelSelectorField } = {}) {
+export function ModelSelectorContent({
+  field,
+  resolving = false,
+}: {
+  field?: ModelSelectorField;
+  resolving?: boolean;
+} = {}) {
   const localize = useLocalize();
   const modelSelectorHint = useShortcutHint('openModelSelector', localize('com_ui_select_model'));
   const modelSelectorAriaKey = useShortcutAriaKey('openModelSelector');
+  const buttonRef = useRef<HTMLButtonElement>(null);
+  const [cachedWidth, setCachedWidth] = useState<number | null>(() =>
+    field ? null : readTriggerWidth(),
+  );
 
   const {
     // LibreChat
@@ -85,32 +106,61 @@ export function ModelSelectorContent({ field }: { field?: ModelSelectorField } =
     [localize, agentsMap, modelSpecs, selectedValues, mappedEndpoints],
   );
 
+  const showSkeleton = !field && resolving;
+  const hasSelection = Boolean(selectedValues.endpoint || selectedValues.modelSpec);
+
+  useLayoutEffect(() => {
+    if (field || resolving || !hasSelection) {
+      return;
+    }
+    const width = buttonRef.current?.getBoundingClientRect().width;
+    if (width != null && width > 0) {
+      writeTriggerWidth(width);
+      setCachedWidth(readTriggerWidth());
+    }
+  }, [field, resolving, hasSelection, selectedDisplayValue, selectedIcon]);
+
   /** Label first, then the value shown in the trigger, so it reads "Model, gpt-4o". */
   const valueId = field ? `${field.id}-value` : undefined;
   const labelledBy = field?.labelledBy ? `${field.labelledBy} ${valueId}` : undefined;
   const button = (
     <button
+      ref={buttonRef}
       id={field?.id}
       type={field ? 'button' : undefined}
       data-testid={field ? 'model-field-button' : 'model-selector-button'}
+      aria-busy={showSkeleton || undefined}
       aria-keyshortcuts={field ? undefined : modelSelectorAriaKey}
       aria-describedby={field?.describedBy}
-      className={
-        field
-          ? 'border-border-light bg-presentation text-text-primary hover:bg-surface-active-alt rounded-theme-control flex h-9 w-full max-w-full items-center gap-2 border px-3 py-2 text-sm'
-          : 'border-border-light bg-presentation text-text-primary hover:bg-surface-active-alt rounded-theme-control flex h-9 max-w-full items-center gap-2 border px-3 py-2 text-sm'
-      }
+      className={cn(
+        'border-border-light bg-presentation text-text-primary hover:bg-surface-active-alt rounded-theme-control flex h-9 w-full max-w-full items-center gap-2 border px-3 py-2 text-sm',
+        !field && 'justify-start',
+      )}
       aria-labelledby={labelledBy}
       aria-label={labelledBy ? undefined : localize('com_ui_select_model')}
     >
-      {selectedIcon && React.isValidElement(selectedIcon) && (
-        <div className="flex shrink-0 items-center justify-center overflow-hidden">
-          {selectedIcon}
-        </div>
+      {showSkeleton ? (
+        <>
+          <Skeleton
+            aria-hidden="true"
+            data-testid="model-selector-skeleton"
+            className="size-5 shrink-0 rounded-full"
+          />
+          <Skeleton aria-hidden="true" className="h-4 w-11 min-w-0 flex-1 rounded-sm" />
+          <span className="sr-only">{localize('com_ui_select_model')}</span>
+        </>
+      ) : (
+        <>
+          {selectedIcon && React.isValidElement(selectedIcon) && (
+            <div className="flex size-5 shrink-0 items-center justify-center overflow-hidden">
+              {selectedIcon}
+            </div>
+          )}
+          <span id={valueId} className="truncate text-start">
+            {selectedDisplayValue}
+          </span>
+        </>
       )}
-      <span id={valueId} className="truncate text-start">
-        {selectedDisplayValue}
-      </span>
     </button>
   );
   /** A form field is named by the label beside it, so a hint over it would only repeat
@@ -127,14 +177,15 @@ export function ModelSelectorContent({ field }: { field?: ModelSelectorField } =
 
   return (
     <div
+      style={showSkeleton && cachedWidth != null ? { width: `${cachedWidth}px` } : undefined}
       className={
         field
           ? 'relative flex w-full min-w-0 flex-col gap-2'
-          : 'relative flex max-w-[60vw] min-w-0 flex-col items-center gap-2 sm:max-w-xs'
+          : 'relative flex max-w-[60vw] min-w-0 flex-col gap-2 sm:max-w-xs sm:min-w-[8.5rem]'
       }
     >
       <Menu
-        className={field ? 'justify-start' : undefined}
+        className="justify-start"
         popoverClassName={field?.popoverClassName}
         onOpenChange={activateSelectorCatalogs}
         values={selectedValues}
@@ -176,6 +227,61 @@ export function ModelSelectorContent({ field }: { field?: ModelSelectorField } =
   );
 }
 
+function ChatModelSelectorContent({ startupConfig }: ModelSelectorProps) {
+  const { conversationId: routeConversationId } = useParams();
+  const startupQuery = useGetStartupConfig();
+  const endpointsQuery = useGetEndpointsQuery();
+  const {
+    endpoint: chatEndpoint,
+    model: chatModel,
+    spec: chatSpec,
+    agent_id: chatAgentId,
+    assistant_id: chatAssistantId,
+  } = useModelSelectorChatContext();
+  const { selectedValues, mappedEndpoints, modelSpecs, endpointsConfig, agentsMap } =
+    useModelSelectorContext();
+  const rolesFetching = useIsFetching({ queryKey: [QueryKeys.roles] }) > 0;
+  const modelsFetching = useIsFetching({ queryKey: [QueryKeys.models] }) > 0;
+  const isConcreteRoute =
+    routeConversationId != null &&
+    routeConversationId !== '' &&
+    routeConversationId !== Constants.NEW_CONVO;
+  const convoFetching =
+    useIsFetching({
+      queryKey: [QueryKeys.conversation, routeConversationId ?? ''],
+    }) > 0;
+  const chatSelection = useMemo(() => {
+    let resolvedChatModel = chatModel || '';
+    if (isAgentsEndpoint(chatEndpoint) && chatAgentId) {
+      resolvedChatModel = chatAgentId;
+    } else if (isAssistantsEndpoint(chatEndpoint) && chatAssistantId) {
+      resolvedChatModel = chatAssistantId;
+    }
+    return {
+      endpoint: chatEndpoint || '',
+      model: resolvedChatModel,
+      modelSpec: chatSpec || '',
+    };
+  }, [chatEndpoint, chatModel, chatSpec, chatAgentId, chatAssistantId]);
+
+  const resolving = isModelSelectorResolving({
+    selectedValues,
+    chatSelection,
+    endpointsConfig,
+    mappedEndpoints: mappedEndpoints ?? [],
+    modelSpecs: modelSpecs ?? [],
+    agentsMap,
+    startupLoading:
+      startupConfig == null && startupQuery.isLoading && startupQuery.failureCount === 0,
+    endpointsLoading: endpointsQuery.isLoading && endpointsQuery.failureCount === 0,
+    rolesFetching,
+    modelsFetching,
+    routeConversationPending: isConcreteRoute && convoFetching,
+  });
+
+  return <ModelSelectorContent resolving={resolving} />;
+}
+
 export default function ModelSelector({ startupConfig }: ModelSelectorProps) {
   if (!isModelSelectorShown(startupConfig)) {
     return null;
@@ -184,7 +290,7 @@ export default function ModelSelector({ startupConfig }: ModelSelectorProps) {
   return (
     <ModelSelectorChatProvider>
       <ModelSelectorProvider startupConfig={startupConfig}>
-        <ModelSelectorContent />
+        <ChatModelSelectorContent startupConfig={startupConfig} />
       </ModelSelectorProvider>
     </ModelSelectorChatProvider>
   );
