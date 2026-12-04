@@ -260,6 +260,10 @@ class RequestConfig {
 
 const DEFAULT_ACTION_RESPONSE_BYTES = 8 * 1024 * 1024;
 
+/** Error text for a Groundmark Action on a server that cannot sign it. */
+export const GROUNDMARK_SIGNING_UNAVAILABLE =
+  'Groundmark request signing is not available on this server';
+
 /**
  * The abort signal for one action call: `timeout` alone only fires on an idle socket, so a
  * deadline signal caps the whole exchange, combined with the caller's own `signal`.
@@ -319,6 +323,12 @@ class RequestExecutor {
   async setAuth(metadata: ActionMetadataRuntime) {
     if (!metadata.auth) {
       return this;
+    }
+
+    /** Groundmark requests are signed over the final URL and body, which this executor does not
+     * do yet. Refuse rather than send the request without the identity the supplier expects. */
+    if (metadata.auth.type === AuthTypeEnum.Groundmark) {
+      throw new Error(GROUNDMARK_SIGNING_UNAVAILABLE);
     }
 
     const {

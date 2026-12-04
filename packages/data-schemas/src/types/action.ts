@@ -13,7 +13,7 @@ export interface IAction extends Document {
     auth: {
       authorization_type?: string;
       custom_auth_header?: string;
-      type: 'service_http' | 'oauth' | 'none';
+      type: 'service_http' | 'oauth' | 'groundmark' | 'none';
       authorization_content_type?: string;
       authorization_url?: string;
       client_url?: string;

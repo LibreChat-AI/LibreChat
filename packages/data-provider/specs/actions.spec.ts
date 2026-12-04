@@ -12,6 +12,7 @@ import {
   extractDomainFromUrl,
   validateActionDomain,
   validateAndParseOpenAPISpec,
+  GROUNDMARK_SIGNING_UNAVAILABLE,
 } from '../src/actions';
 import {
   getWeatherOpenapiSpec,
@@ -915,6 +916,24 @@ describe('Authentication Handling', () => {
       }),
       params: { param1: 'value1' },
     });
+  });
+
+  it('refuses a Groundmark action instead of sending it unsigned', async () => {
+    mockedAxios.get.mockClear();
+    const actionRequest = new ActionRequest(
+      'https://supplier.example.com',
+      '/agent/orders',
+      'GET',
+      'listOrders',
+      false,
+      'application/json',
+    );
+
+    const executor = actionRequest.createExecutor().setParams({ status: 'open' });
+    await expect(executor.setAuth({ auth: { type: AuthTypeEnum.Groundmark } })).rejects.toThrow(
+      GROUNDMARK_SIGNING_UNAVAILABLE,
+    );
+    expect(mockedAxios.get).not.toHaveBeenCalled();
   });
 });
 
