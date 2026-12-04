@@ -4,11 +4,28 @@
  */
 const express = require('express');
 const request = require('supertest');
+const mongoose = require('mongoose');
+const { createHmac, randomUUID } = require('node:crypto');
+const { MongoMemoryServer } = require('mongodb-memory-server');
+const { Constants } = require('librechat-data-provider');
+const {
+  GenerationJobManager,
+  InMemoryJobStore,
+  InMemoryEventTransport,
+} = require('@librechat/api');
+const {
+  createModels,
+  createConnections,
+  createSubscriptions,
+  createTriggerRuns,
+  tenantStorage,
+} = require('@librechat/data-schemas');
 
 jest.mock('~/server/services/Agents/triggers', () => ({ enqueueAgentTrigger: jest.fn() }));
 jest.mock('~/server/services/Config/app', () => ({ getAppConfig: jest.fn() }));
 
 const { getAppConfig } = require('~/server/services/Config/app');
+const models = require('~/models');
 const router = require('../ingress');
 
 const app = express();
@@ -98,4 +115,242 @@ describe('agent event ingress route', () => {
     const res = await request(app).get('/api/agents/events/in/github');
     expect(res.status).toBe(404);
   });
+});
+
+const secret = 'linear-ingress-fixture';
+const eventType = 'linear.agent_session.prompted';
+const text = 'Partial answer from the running turn';
+
+function deliverStop(installation, session) {
+  const body = JSON.stringify({
+    type: 'AgentSessionEvent',
+    action: 'prompted',
+    organizationId: installation,
+    webhookTimestamp: Date.now(),
+    appUserId: randomUUID(),
+    agentSession: { id: session },
+    agentActivity: {
+      id: randomUUID(),
+      signal: 'stop',
+      user: { id: randomUUID() },
+      createdAt: new Date().toISOString(),
+    },
+  });
+  return request(app)
+    .post('/api/agents/events/in/linear')
+    .set('content-type', 'application/json')
+    .set('linear-signature', createHmac('sha256', secret).update(body).digest('hex'))
+    .send(body);
+}
+
+async function seedTurn(tenantId, scenario) {
+  const user = await mongoose.models.User.create({
+    email: `${randomUUID()}@example.com`,
+    role: 'USER',
+  });
+  const userId = String(user._id);
+  const installation = randomUUID();
+  const session = randomUUID();
+  const conversationId = randomUUID();
+  const agentId = 'agent-linear-stop';
+  const project = await models.createChatProject(userId, { name: 'Subscription project' });
+  const projectId = String(project._id);
+  const bound = await createConnections(mongoose).bind({
+    provider: 'linear',
+    installation,
+    account: { id: installation, name: 'Test workspace' },
+    createdBy: userId,
+  });
+  expect(bound.ok).toBe(true);
+  const subscriptions = createSubscriptions(mongoose);
+  const subscription = await subscriptions.create(userId, {
+    agentId,
+    connection: bound.value.id,
+    events: [eventType],
+    target: 'new',
+    prompt: 'Review this issue.',
+    actors: 'any',
+    bots: false,
+    enabled: true,
+    chatProjectId: projectId,
+  });
+  const subject = { kind: 'subscription', id: subscription.id };
+  const delivery = {
+    key: randomUUID(),
+    event: { id: randomUUID(), type: eventType, occurredAt: Date.now() },
+  };
+  let destination = projectId;
+  let previous;
+  if (scenario === 'existing') {
+    destination = String((await models.createChatProject(userId, { name: 'Moved project' }))._id);
+    await models.saveConvo(
+      { userId },
+      { conversationId, chatProjectId: destination, codeEnvironmentMode: 'attached' },
+      { appendMessageIds: [] },
+    );
+    previous = await models.saveMessage(
+      { userId },
+      {
+        messageId: randomUUID(),
+        conversationId,
+        parentMessageId: Constants.NO_PARENT,
+        sender: 'AI',
+        text: 'Previous answer',
+        user: userId,
+      },
+    );
+    await models.saveConvo(
+      { userId },
+      { conversationId },
+      { appendMessageIds: [String(previous._id)] },
+    );
+  }
+  const userMessage = {
+    messageId: randomUUID(),
+    conversationId,
+    parentMessageId: previous?.messageId ?? Constants.NO_PARENT,
+    text: 'Review this issue.',
+  };
+  const responseMessageId = randomUUID();
+  const job = await GenerationJobManager.createJob(conversationId, userId, conversationId, {
+    initialMetadata: {
+      trigger: { subject, delivery },
+      endpoint: 'agents',
+      agent_id: agentId,
+      userMessage,
+      responseMessageId,
+      ...(scenario !== 'existing' && {
+        eventProject: { id: projectId, conversationId, revision: subscription.revision },
+        mcpRequestBody: {
+          conversationId,
+          messageId: responseMessageId,
+          codeEnvironmentMode: 'without_attached',
+        },
+      }),
+    },
+  });
+  await GenerationJobManager.emitChunk(
+    conversationId,
+    {
+      created: true,
+      streamId: conversationId,
+      message: { ...userMessage, sender: 'User', isCreatedByUser: true },
+    },
+    { expectedCreatedAt: job.createdAt },
+  );
+  GenerationJobManager.setContentParts(conversationId, [{ type: 'text', text }], job.createdAt);
+  const runs = createTriggerRuns(mongoose);
+  const reserved = await runs.reserve(
+    { subject, delivery },
+    {
+      user: user._id,
+      tenantId,
+      conversationId,
+      jobCreatedAt: new Date(job.createdAt),
+      firedAt: new Date(),
+      configRevision: subscription.revision,
+      reply: { item: `linear:session:${session}` },
+    },
+  );
+  expect(reserved).not.toHaveProperty('conflict');
+  if (scenario !== 'first save') {
+    expect((await subscriptions.update(subscription.id, userId, { enabled: false })).ok).toBe(true);
+  }
+  return {
+    installation,
+    session,
+    userId,
+    conversationId,
+    destination,
+    userMessage,
+    responseMessageId,
+    previous,
+  };
+}
+
+describe('provider Stop persistence', () => {
+  let mongo;
+
+  beforeAll(async () => {
+    mongo = await MongoMemoryServer.create({ instance: { args: ['--nounixsocket'] } });
+    await mongoose.connect(mongo.getUri());
+    createModels(mongoose);
+    GenerationJobManager.configure({
+      jobStore: new InMemoryJobStore({ ttlAfterComplete: 60_000 }),
+      eventTransport: new InMemoryEventTransport(),
+      cleanupOnComplete: false,
+    });
+    GenerationJobManager.initialize();
+    process.env.INGRESS_SPEC_LINEAR_SECRET = secret;
+  }, 60_000);
+
+  afterAll(async () => {
+    delete process.env.INGRESS_SPEC_LINEAR_SECRET;
+    await GenerationJobManager.destroy();
+    await mongoose.disconnect();
+    await mongo?.stop();
+  });
+
+  it.each(['existing', 'first save', 'disabled'])(
+    'handles a signed Stop for a subscription chat (%s)',
+    async (scenario) => {
+      const tenantId = randomUUID();
+      const within = (fn) => tenantStorage.run({ tenantId }, fn);
+      const env = await within(() => seedTurn(tenantId, scenario));
+      const { userId, conversationId } = env;
+      getAppConfig.mockResolvedValue({
+        endpoints: {
+          agents: {
+            events: { enabled: true, linear: { webhookSecret: '${INGRESS_SPEC_LINEAR_SECRET}' } },
+          },
+        },
+      });
+      const { promise: done, resolve } = Promise.withResolvers();
+      const subscription = await GenerationJobManager.subscribe(conversationId, () => {}, resolve);
+      try {
+        const res = await deliverStop(env.installation, env.session);
+        expect({ status: res.status, body: res.body }).toEqual({
+          status: 200,
+          body: { code: 'stopped' },
+        });
+        const final = await done;
+        const row = await within(() => models.getConvo(userId, conversationId));
+        const messages = await within(() => models.getMessages({ user: userId, conversationId }));
+        if (scenario === 'disabled') {
+          expect(final).toMatchObject({
+            final: true,
+            reconcile: true,
+            reconcileReason: 'abort_persistence_failed',
+          });
+          expect(row).toBeNull();
+          expect(messages).toEqual([]);
+          return;
+        }
+        expect(final).toMatchObject({
+          final: true,
+          aborted: true,
+          conversation: { conversationId, lastResponseMessageId: env.responseMessageId },
+          responseMessage: { messageId: env.responseMessageId, unfinished: true },
+        });
+        expect(row).toMatchObject({
+          chatProjectId: env.destination,
+          codeEnvironmentMode: scenario === 'existing' ? 'attached' : 'without_attached',
+          lastResponseMessageId: env.responseMessageId,
+        });
+        expect(messages).toMatchObject([
+          ...(env.previous ? [{ messageId: env.previous.messageId, text: 'Previous answer' }] : []),
+          { messageId: env.userMessage.messageId, isCreatedByUser: true },
+          {
+            messageId: env.responseMessageId,
+            parentMessageId: env.userMessage.messageId,
+            text,
+            unfinished: true,
+          },
+        ]);
+        expect(row.messages.map(String)).toEqual(messages.map((message) => String(message._id)));
+      } finally {
+        subscription?.unsubscribe();
+      }
+    },
+  );
 });

@@ -27,7 +27,12 @@ export * from './eventRetention';
 export * from './envelope';
 export * from './authority';
 export * from './events/subject';
-export { shouldPersistEventInitializationError } from './events/project';
+export {
+  canPersistEventFireError,
+  getInitializedAgentJobMetadata,
+  persistEventTurnSnapshot,
+  shouldPersistEventInitializationError,
+} from './events/project';
 export * from './events/reconcile';
 export { createRedeliverer } from './events/redeliver';
 export type { Redeliverer, RedeliverDeps } from './events/redeliver';

@@ -1843,7 +1843,7 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle)
       // terminalizes only this claimed job before initializeClient can start provider
       // or tool work.
       const claimedProjectContextConflict = await rejectChangedResumeProjectContext(
-        { req, conversationId, expectedKey: pendingAction?.projectContextKey },
+        { req, conversationId, expectedKey: pendingAction?.projectContextKey, job: job.metadata },
         {
           getConvo,
           getChatProject,

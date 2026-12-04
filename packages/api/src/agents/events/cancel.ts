@@ -126,12 +126,27 @@ export function createCancel(
           done.over += 1;
           continue;
         }
+        const epoch = run.jobCreatedAt?.getTime();
+        if (epoch == null) {
+          // Legacy rows can identify their delivery, but not a newer turn in the same chat.
+          const trigger = job.metadata?.trigger;
+          if (
+            trigger?.subject?.kind !== 'subscription' ||
+            trigger.subject.id !== run.ref.subject.id ||
+            trigger.delivery?.key == null ||
+            trigger.delivery.key !== run.ref.delivery.key ||
+            trigger.delivery.event.occurredAt !== run.ref.delivery.event.occurredAt
+          ) {
+            done.over += 1;
+            continue;
+          }
+        }
         const user = { id: run.owner, ...(run.tenantId != null && { tenantId: run.tenantId }) };
         const input: StopGenerationInput = {
           streamId: run.conversationId,
           job,
           user,
-          ...(run.jobCreatedAt != null && { generationCreatedAt: run.jobCreatedAt.getTime() }),
+          generationCreatedAt: epoch ?? job.createdAt,
           ...(config?.endpoints?.agents != null && { agents: config.endpoints.agents }),
           ...(config?.interfaceConfig != null && { interfaceConfig: config.interfaceConfig }),
         };

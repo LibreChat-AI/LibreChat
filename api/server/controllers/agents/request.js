@@ -65,6 +65,10 @@ const {
   getCodeWorkspaceSelectionErrorDetails,
   getAgentErrorMetadata,
   shouldPersistEventInitializationError,
+  getInitializedAgentJobMetadata,
+  ensureEventTurnConversation,
+  canPersistEventFireError,
+  persistEventTurnSnapshot,
   resolvePersistableCodeEnvironmentDecision,
   getFailedTurnTraceFields,
   resolveFailedTurnContent,
@@ -405,6 +409,7 @@ async function saveErrorTurn(
     const { isContinued, isRegenerate, editedContent, responseMessageId, overrideParentMessageId } =
       req.body ?? {};
     if (
+      !canPersistEventFireError(req) ||
       isContinued ||
       editedContent != null ||
       (responseMessageId && !isRegenerate) ||
@@ -511,6 +516,45 @@ async function saveErrorTurn(
     const model = getAgentResponseModel(req, endpointOption);
     const iconURL = getEndpointIconURL(req, endpointOption);
 
+    const agentId = endpointOption?.agent_id ?? req.body?.agent_id;
+    const chatProjectId = req.chatProjectContext?.projectId;
+    const seedConvo = isNewConvo || req.resolvedConversation === null;
+    /** A stored turn seals the decision it ran under, on a saved chat as much as on a new one: the
+     * error turn below enters the conversation, so leaving its validated decision out would let a
+     * retry choose a different workspace than the failure already recorded. The resolver the
+     * streaming saves already use decides what this turn may write, so an error turn and a
+     * completed one record a decision under one rule. */
+    const decisionFields = resolvePersistableCodeEnvironmentDecision({
+      conversationId,
+      decision: req._codeEnvironmentDecision,
+      conversation: req.resolvedConversation,
+    });
+    const convoFields = seedConvo
+      ? {
+          ...(endpoint != null && { endpoint }),
+          ...(endpointOption?.endpointType != null && {
+            endpointType: endpointOption.endpointType,
+          }),
+          ...(model != null && { model }),
+          ...(iconURL != null && { iconURL }),
+          ...(endpointOption?.spec != null && { spec: endpointOption.spec }),
+          ...(agentId != null && { agent_id: agentId }),
+          ...(typeof chatProjectId === 'string' && chatProjectId.length > 0 && { chatProjectId }),
+          ...decisionFields,
+        }
+      : decisionFields;
+    await ensureEventTurnConversation(
+      { getConvo, saveConvo },
+      {
+        req,
+        conversationId,
+        endpoint,
+        endpointOptions: convoFields,
+        agentId: initialAgentId,
+        context,
+      },
+    );
+
     if (userMessage) {
       const savedUserMessage = await savePrivateTextMessage(
         saveMessage,
@@ -560,33 +604,6 @@ async function saveErrorTurn(
       throw new Error('Failed response message could not be persisted');
     }
 
-    const agentId = endpointOption?.agent_id ?? req.body?.agent_id;
-    const chatProjectId = req.chatProjectContext?.projectId;
-    const seedConvo = isNewConvo || req.resolvedConversation === null;
-    /** A stored turn seals the decision it ran under, on a saved chat as much as on a new one: the
-     * error turn below enters the conversation, so leaving its validated decision out would let a
-     * retry choose a different workspace than the failure already recorded. The resolver the
-     * streaming saves already use decides what this turn may write, so an error turn and a
-     * completed one record a decision under one rule. */
-    const decisionFields = resolvePersistableCodeEnvironmentDecision({
-      conversationId,
-      decision: req._codeEnvironmentDecision,
-      conversation: req.resolvedConversation,
-    });
-    const convoFields = seedConvo
-      ? {
-          ...(endpoint != null && { endpoint }),
-          ...(endpointOption?.endpointType != null && {
-            endpointType: endpointOption.endpointType,
-          }),
-          ...(model != null && { model }),
-          ...(iconURL != null && { iconURL }),
-          ...(endpointOption?.spec != null && { spec: endpointOption.spec }),
-          ...(agentId != null && { agent_id: agentId }),
-          ...(typeof chatProjectId === 'string' && chatProjectId.length > 0 && { chatProjectId }),
-          ...decisionFields,
-        }
-      : decisionFields;
     await saveConvo(
       reqCtx,
       { conversationId, ...convoFields },
@@ -2027,17 +2044,20 @@ const ResumableAgentController = async (req, res, next, initializeClient, genera
           req?.resolvedConversation?.isTemporary ??
           req?.body?.isTemporary;
         const savePartialMessage = () =>
-          disconnectSnapshots.save(
-            saveMessage,
-            {
-              userId,
-              messageHistoryRevision: req.observedHistory?.revision,
-              isTemporary,
-              expiredAt:
-                req?._agentEventBindingRetention?.expiredAt ?? req?.resolvedConversation?.expiredAt,
-              interfaceConfig: req?.config?.interfaceConfig,
-            },
-            partialMessage,
+          persistEventTurnSnapshot(req, () =>
+            disconnectSnapshots.save(
+              saveMessage,
+              {
+                userId,
+                messageHistoryRevision: req.observedHistory?.revision,
+                isTemporary,
+                expiredAt:
+                  req?._agentEventBindingRetention?.expiredAt ??
+                  req?.resolvedConversation?.expiredAt,
+                interfaceConfig: req?.config?.interfaceConfig,
+              },
+              partialMessage,
+            ),
           );
 
         const savedPartialMessage = tenantId
@@ -2111,12 +2131,13 @@ const ResumableAgentController = async (req, res, next, initializeClient, genera
         parentMessageId: mcpRequestBody.parentMessageId,
       }),
     });
-    if (JSON.stringify(normalizedMCPRequestBody) !== JSON.stringify(mcpRequestBody)) {
-      await GenerationJobManager.updateMetadata(
-        streamId,
-        { mcpRequestBody: normalizedMCPRequestBody },
-        jobCreatedAt,
-      );
+    const initializedMetadata = getInitializedAgentJobMetadata(
+      req,
+      mcpRequestBody,
+      normalizedMCPRequestBody,
+    );
+    if (initializedMetadata) {
+      await GenerationJobManager.updateMetadata(streamId, initializedMetadata, jobCreatedAt);
     }
     if (
       typeof client?.options?.agent?.id === 'string' &&
