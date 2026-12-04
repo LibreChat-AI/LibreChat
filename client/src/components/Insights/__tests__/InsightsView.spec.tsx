@@ -301,25 +301,62 @@ describe('InsightsView resilience, pagination, tables, and sparkline', () => {
     expect(screen.queryByText(/com_insights_page_of/)).not.toBeInTheDocument();
     unmount();
 
-    mockUseInsightsQuery.mockImplementation((params) => ({
-      data: {
-        ...insightsData,
-        latest: { conversations: [], page: params.page === 1 ? 3 : 1, pageSize: 10, pages: 1 },
-      },
-      isLoading: false,
-      isFetching: false,
-      error: null,
-      params,
-    }));
+    let shrunk = false;
+    mockUseInsightsQuery.mockImplementation((params) => {
+      const requestedPage = params.page ?? 1;
+      if (requestedPage >= 3) {
+        shrunk = true;
+      }
+      return {
+        data: {
+          ...insightsData,
+          latest:
+            requestedPage >= 3
+              ? { conversations: [], page: requestedPage, pageSize: 10, pages: 1 }
+              : {
+                  conversations: [
+                    {
+                      conversationId: `c-${requestedPage}`,
+                      agentId: 'agent-1',
+                      agentName: 'Alpha',
+                      date: '2026-12-04T10:00:00.000Z',
+                      userId: 'u-1',
+                      name: 'User',
+                      email: 'user@example.com',
+                      firstMessage: 'Hello',
+                      messages: 2,
+                      totalTokens: 50,
+                    },
+                  ],
+                  page: requestedPage,
+                  pageSize: 10,
+                  pages: shrunk ? 1 : 3,
+                },
+        },
+        isLoading: false,
+        isFetching: false,
+        error: null,
+        params,
+      };
+    });
 
     renderView();
-    expect(screen.getByText('com_insights_page_of:3/1')).toBeInTheDocument();
     const prevButton = screen.getByRole('button', { name: 'com_ui_prev' });
     const nextButton = screen.getByRole('button', { name: 'com_ui_next' });
+    expect(screen.getByText('com_insights_page_of:1/3')).toBeInTheDocument();
+
+    await user.click(nextButton);
+    await waitFor(() => expect(lastQueryParams().page).toBe(2));
+    await user.click(nextButton);
+    await waitFor(() => expect(lastQueryParams().page).toBe(3));
+
+    expect(screen.getByText('com_insights_page_of:3/1')).toBeInTheDocument();
     expect(prevButton).toBeEnabled();
     expect(nextButton).toBeDisabled();
+
     await user.click(prevButton);
     await waitFor(() => expect(lastQueryParams().page).toBe(1));
+    expect(screen.getByText('com_insights_page_of:1/1')).toBeInTheDocument();
   });
 
   it('uses start-aligned headers, logical RTL search padding, LTR email direction, and wrap-anywhere on firstMessage', () => {

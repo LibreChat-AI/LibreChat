@@ -135,6 +135,7 @@ test.describe('Insights resilience, pagination, tables, and sparkline', () => {
     await page.keyboard.press('Escape');
     await expect(tooltip).toHaveCount(0);
 
+    await sparkline.scrollIntoViewIfNeeded();
     const box = await sparkline.boundingBox();
     expect(box).not.toBeNull();
     if (box) {
@@ -152,29 +153,39 @@ test.describe('Insights resilience, pagination, tables, and sparkline', () => {
   }) => {
     await enableInsightsConfig(page);
 
-    let mode: 'empty-zero' | 'out-of-bounds' = 'empty-zero';
+    let mode: 'empty-zero' | 'shrinking-pages' = 'empty-zero';
+    let shrunk = false;
     const requestedPages: number[] = [];
 
     await page.route('**/api/insights?*', async (route) => {
       const url = new URL(route.request().url());
       const requestedPage = Number(url.searchParams.get('page') ?? '1');
-      requestedPages.push(requestedPage);
+      if (mode === 'shrinking-pages') {
+        requestedPages.push(requestedPage);
+      }
       const base = buildResiliencePayload();
-      const payload: TInsightsResponse =
-        mode === 'empty-zero'
-          ? {
-              ...base,
-              topUsers: [],
-              churnedUsers: [],
-              latest: { conversations: [], page: 1, pageSize: 10, pages: 0 },
-            }
-          : {
-              ...base,
-              latest:
-                requestedPage === 1 && requestedPages.length === 1
-                  ? { conversations: [], page: 3, pageSize: 10, pages: 1 }
-                  : base.latest,
-            };
+      let payload: TInsightsResponse;
+
+      if (mode === 'empty-zero') {
+        payload = {
+          ...base,
+          topUsers: [],
+          churnedUsers: [],
+          latest: { conversations: [], page: 1, pageSize: 10, pages: 0 },
+        };
+      } else if (requestedPage >= 3) {
+        shrunk = true;
+        payload = {
+          ...base,
+          latest: { conversations: [], page: requestedPage, pageSize: 10, pages: 1 },
+        };
+      } else {
+        payload = {
+          ...base,
+          latest: { ...base.latest, page: requestedPage, pages: shrunk ? 1 : 3 },
+        };
+      }
+
       await route.fulfill({
         contentType: 'application/json',
         body: JSON.stringify(payload),
@@ -185,17 +196,25 @@ test.describe('Insights resilience, pagination, tables, and sparkline', () => {
     await expect(page.getByText('No data yet').first()).toBeVisible();
     await expect(page.getByText(/Page 1 of 0/)).toHaveCount(0);
 
-    mode = 'out-of-bounds';
-    requestedPages.length = 0;
+    mode = 'shrinking-pages';
     await page.reload();
-    await expect(page.getByText('Page 3 of 1')).toBeVisible();
+    await expect(page.getByText('Page 1 of 3')).toBeVisible();
+
     const prev = page.getByRole('button', { name: 'Prev' });
     const next = page.getByRole('button', { name: 'Next' });
+
+    await next.click();
+    await expect(page.getByText('Page 2 of 3')).toBeVisible();
+
+    await next.click();
+    await expect(page.getByText('Page 3 of 1')).toBeVisible();
     await expect(prev).toBeEnabled();
     await expect(next).toBeDisabled();
+
     await prev.click();
     await expect(page.getByText('Page 1 of 1')).toBeVisible();
     await expect(page.getByText('Bounded future timestamp check')).toBeVisible();
+    expect(requestedPages.slice(-2)).toEqual([3, 1]);
   });
 
   test('keeps tables aligned, numeric cells unclipped at 320px, emails LTR-truncated in RTL, and truncated tooltips working @scenario:insights-responsive-tables-and-rtl', async ({
