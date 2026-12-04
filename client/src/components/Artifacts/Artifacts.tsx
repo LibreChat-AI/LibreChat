@@ -765,7 +765,10 @@ export default function Artifacts() {
           {isMobile && (
             <div
               ref={footerRef}
-              className="border-border-light bg-surface-primary-alt shrink-0 border-t p-2"
+              className={cn(
+                'border-border-light bg-surface-primary-alt shrink-0 border-t p-2',
+                isClosing && 'pointer-events-none',
+              )}
             >
               <Radio
                 fullWidth
