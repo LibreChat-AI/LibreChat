@@ -49,3 +49,4 @@ export * from './extraction/client';
 export * from './extraction/upload';
 export * from './extraction/lifetime';
 export * from './extraction/commit';
+export * from './code/direct';

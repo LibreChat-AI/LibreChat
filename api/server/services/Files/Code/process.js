@@ -484,6 +484,7 @@ const processCodeOutput = (params) =>
     commitCodeFile,
     fileStorage: getFileStorage(),
     finalizePreview,
+    schedulePreview: runPreviewFinalize,
     hasOfficeHtmlPath,
     sanitizeArtifactPath,
     flattenArtifactPath,

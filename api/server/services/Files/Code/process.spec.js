@@ -1217,6 +1217,49 @@ describe('Code Process', () => {
       expect(discard).not.toHaveBeenCalled();
     });
 
+    it.each(['snapshot', 'publication'])(
+      'finalizes a committed %s preview when cancellation arrives during the metadata write',
+      async (mode) => {
+        const owner = new AbortController();
+        mockHasOfficeHtmlPath.mockReturnValueOnce(true);
+        mockExtractCodeArtifactText.mockResolvedValueOnce('<html>preview</html>');
+        const publish = jest.fn(async ({ file }) => {
+          owner.abort();
+          return { ...file, file_id: 'published-office-id', context: FileContext.run_artifact };
+        });
+        if (mode === 'snapshot') {
+          mockCommitFileProvision.mockImplementationOnce(async () => {
+            owner.abort();
+            return true;
+          });
+        }
+        const publication =
+          mode === 'publication'
+            ? { scope, provenance, publish, find: jest.fn(), discard: jest.fn() }
+            : undefined;
+
+        await expect(
+          processCodeOutput({
+            ...baseParams,
+            name: 'report.csv',
+            preparedBuffer: Buffer.from('a,b\n1,2'),
+            publication,
+            signal: owner.signal,
+          }),
+        ).rejects.toMatchObject({ name: 'AbortError' });
+        await new Promise((resolve) => setImmediate(resolve));
+
+        expect(mockUpdateFile).toHaveBeenCalledWith(
+          expect.objectContaining({
+            file_id: mode === 'publication' ? 'published-office-id' : 'mock-uuid-1234',
+            status: 'ready',
+            text: '<html>preview</html>',
+          }),
+          expect.objectContaining({ previewRevision: expect.any(String) }),
+        );
+      },
+    );
+
     it('finalizes office previews against the canonical published file identity', async () => {
       mockHasOfficeHtmlPath.mockReturnValueOnce(true);
       const publish = jest.fn(async ({ file }) => ({

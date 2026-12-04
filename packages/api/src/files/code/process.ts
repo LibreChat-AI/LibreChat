@@ -112,6 +112,11 @@ export interface CodeOutputProcessorDeps {
     officeHtmlOptions?: OfficeHtmlOptions;
     extractionService?: ExtractionServiceConfig;
   }) => Promise<CodeOutputStoredFile | null>;
+  schedulePreview?: (input: {
+    finalize: NonNullable<CodeOutputResult['finalize']>;
+    fileId: string;
+    previewRevision?: string;
+  }) => void;
   hasOfficeHtmlPath: typeof hasOfficeHtmlPath;
   sanitizeArtifactPath: typeof sanitizeArtifactPath;
   flattenArtifactPath: typeof flattenArtifactPath;
@@ -157,6 +162,7 @@ export async function processCodeOutput(
     claimCodeFile,
     fileStorage,
     finalizePreview,
+    schedulePreview,
     hasOfficeHtmlPath,
     sanitizeArtifactPath,
     flattenArtifactPath,
@@ -172,6 +178,20 @@ export async function processCodeOutput(
     signal && publication?.signal && signal !== publication.signal
       ? AbortSignal.any([signal, publication.signal])
       : (signal ?? publication?.signal);
+  // An acknowledged preview still needs completion after the attachment owner disconnects.
+  const complete = (result: CodeOutputResult | null): CodeOutputResult | null => {
+    if (ownerSignal?.aborted) {
+      if (result?.finalize && result.file && 'file_id' in result.file) {
+        schedulePreview?.({
+          finalize: result.finalize,
+          fileId: result.file.file_id,
+          previewRevision: result.previewRevision,
+        });
+      }
+      ownerSignal.throwIfAborted();
+    }
+    return result;
+  };
   const appConfig = req.config;
   const currentDate = new Date();
   const fileExt = path.extname(name).toLowerCase();
@@ -601,9 +621,7 @@ export async function processCodeOutput(
       return { file: Object.assign(file, { messageId, toolCallId, agentId }) };
     };
     if (publication) {
-      const value = await writeOutput(() => undefined);
-      ownerSignal?.throwIfAborted();
-      return value;
+      return complete(await writeOutput(() => undefined));
     }
     const value = await withFileProvisioning({
       file: { file_id, user: req.user.id, tenantId: req.user.tenantId },
@@ -627,8 +645,7 @@ export async function processCodeOutput(
         };
       },
     });
-    ownerSignal?.throwIfAborted();
-    return value;
+    return complete(value);
   } catch (error) {
     ownerSignal?.throwIfAborted();
     if (freshClaimAfter != null && error instanceof FileProvisionPersistenceError) return null;

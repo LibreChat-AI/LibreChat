@@ -1,9 +1,10 @@
-import { FileSources } from 'librechat-data-provider';
+import { FileSources, isNativelyReadableText } from 'librechat-data-provider';
 import type { ExtractionServiceConfig } from 'librechat-data-provider';
+import type { MistralOCRUploadResult, ServerRequest } from '~/types';
 import type { ExtractionUploadPersistence } from './commit';
-import type { MistralOCRUploadResult } from '~/types';
 import type { ExtractionLifetime } from './lifetime';
 import type { DocumentExtractor } from './client';
+import type { parseText } from '../text';
 import {
   createDocumentExtractor,
   extractionText,
@@ -105,4 +106,69 @@ export async function resolveUploadDocumentText<T extends DocumentText>(
     input.onFailure('document', error);
     throw error;
   }
+}
+
+/** Wires configured and native extraction through the same isolation and ownership policy. */
+export function createAgentDocumentResolver<T extends DocumentText>({
+  req,
+  response,
+  file,
+  fileId,
+  persistence,
+  configuredOCR,
+  configuredText,
+  upload,
+  readText,
+  details,
+  log,
+}: {
+  req: ServerRequest;
+  response: ExtractionLifetime['response'];
+  file: Express.Multer.File;
+  fileId: string;
+  persistence: ExtractionUploadPersistence;
+  configuredOCR: boolean;
+  configuredText: boolean;
+  upload: (strategy: string, signal?: AbortSignal) => Promise<T>;
+  readText: typeof parseText;
+  details: (error: unknown) => { errorMetadata: unknown; fileLabel: string };
+  log: { error: (message: string, metadata: unknown) => void };
+}): {
+  configured: () => Promise<T | Awaited<ReturnType<typeof parseText>> | MistralOCRUploadResult>;
+  native: () => Promise<Awaited<ReturnType<typeof parseText>> | MistralOCRUploadResult>;
+} {
+  const ocrStrategy = req.config?.ocr?.strategy;
+  const owner = {
+    file,
+    config: req.config?.fileConfig?.extractionService,
+    persistence,
+    request: req,
+    response,
+  };
+  const text = (allowNativeFallback: boolean) =>
+    readText({ req, file, file_id: fileId, allowNativeFallback });
+  return {
+    configured: () =>
+      resolveUploadDocumentText<T | Awaited<ReturnType<typeof parseText>>>({
+        ...owner,
+        configuredOCR,
+        ocrStrategy,
+        configuredText,
+        extractOCR: (signal) => upload(ocrStrategy ?? FileSources.document_parser, signal),
+        extractDocument: () => upload(FileSources.document_parser),
+        extractConfiguredText: () => text(false),
+        onFailure: (source, error) => {
+          const { errorMetadata, fileLabel } = details(error);
+          log.error(
+            `[processAgentFileUpload] ${source} extraction failed for ${fileLabel}:`,
+            errorMetadata,
+          );
+        },
+      }),
+    native: () =>
+      resolveUploadDocumentText({
+        ...owner,
+        extract: () => text(isNativelyReadableText(file.mimetype)),
+      }),
+  };
 }

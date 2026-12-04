@@ -7,8 +7,7 @@ const {
   isContentFilterError,
   isActiveExpirationDate,
   getConversationExpirationDate,
-  withExtractionLifetime,
-  assertExtractionActive,
+  createDirectCodeOutput,
 } = require('@librechat/api');
 const {
   Tools,
@@ -184,12 +183,19 @@ const callTool = async (req, res) => {
 
     const { content, artifact } = result;
     assertDirectToolOutputAllowed(appConfig?.filters, toolId, content);
-    const hasGeneratedArtifacts = toolId === Tools.execute_code && Array.isArray(artifact?.files);
-    const generatedFiles = hasGeneratedArtifacts
-      ? await withExtractionLifetime({ request: req, response: res, deadlineMs: false }, (signal) =>
-          preflightCodeOutputBatch({ req, artifact, signal }),
-        )
-      : [];
+    const output =
+      toolId === Tools.execute_code && Array.isArray(artifact?.files)
+        ? createDirectCodeOutput({
+            req,
+            response: res,
+            preflight: preflightCodeOutputBatch,
+            process: processCodeOutput,
+            schedulePreview: runPreviewFinalize,
+            reportFailure: (message) => logger.error(message),
+          })
+        : null;
+    const generatedFiles = output ? await output.prepare(artifact) : [];
+
     const toolCallData = {
       toolId,
       messageId,
@@ -201,7 +207,7 @@ const callTool = async (req, res) => {
       ...(await retentionExpiryPromise),
     };
 
-    if (!hasGeneratedArtifacts) {
+    if (!output) {
       createToolCall(toolCallData).catch((error) => {
         logger.error(`Error creating tool call: ${error.message}`);
       });
@@ -210,50 +216,11 @@ const callTool = async (req, res) => {
       });
     }
 
-    const attachments = [];
-    for (const { file, sessionId, preparedBuffer, downloadFallback } of generatedFiles) {
-      const { id, name } = file;
-      try {
-        const result = await withExtractionLifetime(
-          { request: req, response: res, deadlineMs: false },
-          (signal) =>
-            processCodeOutput({
-              req,
-              id,
-              name,
-              messageId,
-              toolCallId,
-              conversationId,
-              session_id: sessionId,
-              preparedBuffer,
-              downloadFallback,
-              signal,
-            }),
-        );
-        const fileMetadata = result?.file ?? null;
-        const finalize = result?.finalize;
-        if (!fileMetadata) {
-          attachments.push(null);
-          continue;
-        }
-        /* This endpoint is non-streaming and its contract is "give
-         * me the artifacts" — return the persisted record immediately
-         * (with `status: 'pending'` for office buckets) and run the
-         * preview render in the background. The client polls
-         * `/api/files/:file_id/preview` for the resolved record.
-         * No `onResolved` — there's no live stream to write to here. */
-        runPreviewFinalize({
-          finalize,
-          fileId: fileMetadata.file_id,
-          previewRevision: result?.previewRevision,
-        });
-        attachments.push(fileMetadata);
-      } catch {
-        logger.error('Error processing code output');
-        attachments.push(null);
-      }
-    }
-    assertExtractionActive({ request: req, response: res });
+    const attachments = await output.persist(generatedFiles, {
+      messageId,
+      toolCallId,
+      conversationId,
+    });
     toolCallData.attachments = attachments;
     createToolCall(toolCallData).catch((error) => {
       logger.error(`Error creating tool call: ${error.message}`);

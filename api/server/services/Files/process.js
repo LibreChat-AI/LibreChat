@@ -18,7 +18,6 @@ const {
   isAssistantsEndpoint,
   getEndpointFileConfig,
   resolveUploadLLMDeliveryPath,
-  isNativelyReadableText,
   resolveUploadDestination,
   resolveSandboxFilename,
   canToolResourceConsume,
@@ -41,7 +40,7 @@ const {
   getFileExtractionLogDetails,
   getUploadExtractedTextPlan,
   resolveUploadFallbackText,
-  resolveUploadDocumentText,
+  createAgentDocumentResolver,
   createExtractionUploadPersistence,
   commitExtractionUpload,
   UPLOAD_EXTRACTED_TEXT_PLANS,
@@ -981,7 +980,6 @@ const processAgentFileUpload = async ({ req, res, metadata, sseStream }) => {
         fileId: file_id,
         error,
       });
-    const { fileLabel: extractionFileLabel } = getExtractionLogDetails(undefined);
 
     /**
      * @param {object} params
@@ -1113,33 +1111,20 @@ const processAgentFileUpload = async ({ req, res, metadata, sseStream }) => {
 
     const shouldUseOCR = shouldUseConfiguredOCR || shouldUseDocumentParser;
 
-    const resolveDocumentText = () =>
-      resolveUploadDocumentText({
-        file,
-        config: appConfig?.fileConfig?.extractionService,
-        persistence,
-        request: req,
-        response: res,
-        configuredOCR: shouldUseConfiguredOCR,
-        ocrStrategy: appConfig?.ocr?.strategy,
-        configuredText: shouldUseConfiguredText,
-        extractOCR: (signal) =>
-          getStrategyFunctions(
-            appConfig?.ocr?.strategy ?? FileSources.document_parser,
-          ).handleFileUpload({ req, file, loadAuthValues, signal }),
-        extractDocument: () =>
-          getStrategyFunctions(FileSources.document_parser).handleFileUpload({
-            req,
-            file,
-            loadAuthValues,
-          }),
-        extractConfiguredText: () => parseText({ req, file, file_id, allowNativeFallback: false }),
-        onFailure: (source, error) =>
-          logger.error(
-            `[processAgentFileUpload] ${source} extraction failed for ${extractionFileLabel}:`,
-            getExtractionLogDetails(error).errorMetadata,
-          ),
-      });
+    const documents = createAgentDocumentResolver({
+      req,
+      response: res,
+      file,
+      fileId: file_id,
+      persistence,
+      configuredOCR: shouldUseConfiguredOCR,
+      configuredText: shouldUseConfiguredText,
+      upload: (strategy, signal) =>
+        getStrategyFunctions(strategy).handleFileUpload({ req, file, loadAuthValues, signal }),
+      readText: parseText,
+      details: getExtractionLogDetails,
+      log: logger,
+    });
 
     if (shouldUseConfiguredOCR && !(await checkCapability(req, AgentCapabilities.ocr))) {
       throw new Error('OCR capability is not enabled for Agents');
@@ -1148,7 +1133,7 @@ const processAgentFileUpload = async ({ req, res, metadata, sseStream }) => {
     if (shouldUseOCR) {
       const ocrResult = await extractInspectableFileText({
         filters: appConfig?.filters,
-        extract: resolveDocumentText,
+        extract: documents.configured,
       });
       if (ocrResult) {
         const { text } = ocrResult;
@@ -1182,7 +1167,7 @@ const processAgentFileUpload = async ({ req, res, metadata, sseStream }) => {
     if (shouldUseConfiguredText) {
       const result = await extractInspectableFileText({
         filters: appConfig?.filters,
-        extract: resolveDocumentText,
+        extract: documents.configured,
       });
       return await createTextFile({ text: result.text });
     }
@@ -1194,21 +1179,7 @@ const processAgentFileUpload = async ({ req, res, metadata, sseStream }) => {
      * rather than as nonsense content. */
     const { text } = await extractInspectableFileText({
       filters: appConfig?.filters,
-      extract: () =>
-        resolveUploadDocumentText({
-          file,
-          config: appConfig?.fileConfig?.extractionService,
-          persistence,
-          request: req,
-          response: res,
-          extract: () =>
-            parseText({
-              req,
-              file,
-              file_id,
-              allowNativeFallback: isNativelyReadableText(file.mimetype),
-            }),
-        }),
+      extract: documents.native,
     });
     return await createTextFile({ text });
   }
