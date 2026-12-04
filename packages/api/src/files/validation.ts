@@ -2,11 +2,8 @@ import { createHash } from 'node:crypto';
 import { Providers } from '@librechat/agents';
 import { logger } from '@librechat/data-schemas';
 import { mbToBytes, EModelEndpoint, isOpenAILikeProvider } from 'librechat-data-provider';
-import type { PDFDocumentLoadingTask } from 'pdfjs-dist/types/src/display/api';
-import { runGuardedEncode } from '~/files/encode/memoryGuard';
-import { getSafeErrorMetadata } from '~/utils/errors';
 import { getModelMaxTokens } from '~/utils/tokens';
-import { pdfjs } from './pdfjs';
+import { parsePdfInProcess } from './pdf-process';
 
 export interface ValidationResult {
   isValid: boolean;
@@ -116,7 +113,7 @@ export async function countPdfPages(pdfBuffer: Buffer): Promise<number | null> {
 
   const pending = (async () => {
     try {
-      const count = await runGuardedEncode(pdfBuffer.length, () => parsePdfPageCount(pdfBuffer));
+      const count = await parsePdfPageCount(pdfBuffer);
       cachePdfPageCount(key, count);
       return count;
     } finally {
@@ -129,27 +126,11 @@ export async function countPdfPages(pdfBuffer: Buffer): Promise<number | null> {
 }
 
 async function parsePdfPageCount(pdfBuffer: Buffer): Promise<number | null> {
-  let loadingTask: PDFDocumentLoadingTask | undefined;
-  try {
-    loadingTask = pdfjs.getDocument({
-      data: new Uint8Array(pdfBuffer),
-      isEvalSupported: false,
-      disableFontFace: true,
-      useSystemFonts: false,
-      useWasm: false,
-      verbosity: 0,
-    });
-    const { numPages } = await loadingTask.promise;
-    return Number.isInteger(numPages) && numPages >= 0 ? numPages : null;
-  } catch (error) {
-    logger.warn(
-      'Could not count PDF pages, leaving the page limit to the provider:',
-      getSafeErrorMetadata(error),
-    );
-    return null;
-  } finally {
-    await loadingTask?.destroy().catch(() => undefined);
+  const count = await parsePdfInProcess(pdfBuffer);
+  if (count === null) {
+    logger.warn('Could not count PDF pages, leaving the page limit to the provider');
   }
+  return count;
 }
 
 /**
