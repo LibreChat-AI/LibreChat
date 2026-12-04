@@ -60,6 +60,7 @@ jest.mock('librechat-data-provider', () => ({
 
 jest.mock('@librechat/api', () => ({
   clearSessionHintCookie: jest.fn(),
+  isRagEnabled: jest.fn(() => false),
   createEmailChangeService: jest.fn(() => ({
     requestEmailChange: jest.fn(),
     confirmEmailChange: jest.fn(),

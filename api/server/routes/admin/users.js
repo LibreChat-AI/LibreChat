@@ -5,6 +5,7 @@ const {
   openCheckpointDeletion,
   deleteAllSharedLinksWithCleanup,
   createErasureResolver,
+  isRagEnabled,
   createAdminUsersHandlers,
   revokeUserCodeEnvironmentWorkers,
 } = require('@librechat/api');
@@ -47,6 +48,7 @@ const resolveErasure = createErasureResolver({
   getAppConfig,
   getMCPManager,
   processDeleteRequest,
+  isRagEnabled: () => isRagEnabled(process.env.RAG_API_URL),
   invalidateCachedTools,
   mcpOAuth: {
     getRegistry: getMCPServersRegistry,

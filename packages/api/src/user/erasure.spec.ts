@@ -566,27 +566,20 @@ describe('eraseUserData', () => {
         },
       );
       const { deps } = createDeps();
-      const env = jest.replaceProperty(process, 'env', {
-        ...process.env,
-        RAG_API_URL: blocker === 'rag' ? '' : 'http://rag.test',
-      });
-      try {
-        await expect(
-          eraseUserData(
-            {
-              userId,
-              fileConfig: {
-                retainedFileCleanup: blocker !== 'readers',
-                vectorOwnershipTrackingStart:
-                  blocker === 'cutoff' ? undefined : '2020-01-01T00:00:00Z',
-              },
+      await expect(
+        eraseUserData(
+          {
+            userId,
+            ragEnabled: blocker !== 'rag',
+            fileConfig: {
+              retainedFileCleanup: blocker !== 'readers',
+              vectorOwnershipTrackingStart:
+                blocker === 'cutoff' ? undefined : '2020-01-01T00:00:00Z',
             },
-            deps,
-          ),
-        ).rejects.toThrow('Stored file deletion preflight failed');
-      } finally {
-        env.restore();
-      }
+          },
+          deps,
+        ),
+      ).rejects.toThrow('Stored file deletion preflight failed');
       expect(deps.openCheckpointDeletion).not.toHaveBeenCalled();
       expect(deps.deleteStoredFiles).not.toHaveBeenCalled();
       expect(await count('Conversation', { user: userId })).toBe(1);
@@ -674,7 +667,7 @@ describe('eraseUserData', () => {
       vectorOwnershipTrackingStart: '2020-01-01T00:00:00Z',
     };
     const baseUrl = 'http://rag.test';
-    const env = jest.replaceProperty(process, 'env', { ...process.env, RAG_API_URL: baseUrl });
+    const env = jest.replaceProperty(process, 'env', { ...process.env, RAG_API_URL: undefined });
     const namespaces = new Set(['agent', 'default']);
     let outage = true;
     const httpClient = {
@@ -718,14 +711,14 @@ describe('eraseUserData', () => {
       return { deletedFileIds: files.map((file) => file.file_id), failedFileIds: [] };
     };
     try {
-      await expect(eraseUserData({ userId, fileConfig }, deps)).rejects.toThrow(
+      await expect(eraseUserData({ userId, fileConfig, ragEnabled: true }, deps)).rejects.toThrow(
         'Vector deletion was not confirmed',
       );
       expect(primary).not.toHaveBeenCalled();
       expect(namespaces).toEqual(new Set(['agent']));
       expect(await count('File', { user: owner, file_id: fileId, embedded: true })).toBe(1);
       outage = false;
-      await eraseUserData({ userId, fileConfig }, deps);
+      await eraseUserData({ userId, fileConfig, ragEnabled: true }, deps);
       expect(httpClient.get).toHaveBeenCalledTimes(1);
       expect(primary).toHaveBeenCalledTimes(1);
       expect(namespaces.size).toBe(0);

@@ -365,6 +365,7 @@ describe('Delete user CLI', () => {
       tenantId: 'tenant-1',
       checkpointer: { ttl: 60 },
       fileConfig: userConfig.fileConfig,
+      ragEnabled: Boolean(process.env.RAG_API_URL?.trim()),
       keepTransactions: true,
       deletionAttemptId: mockMethods.beginAgentTriggerUserDeletion.mock.calls[0][2],
     });
