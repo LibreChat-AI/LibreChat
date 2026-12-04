@@ -169,7 +169,6 @@ function Login() {
 
   return (
     <>
-      {error != null && <ErrorMessage>{localize(getLoginError(error))}</ErrorMessage>}
       {startupConfig?.emailLoginEnabled === true && (
         <LoginForm
           onSubmit={login}
@@ -178,13 +177,16 @@ function Login() {
           setError={setError}
         />
       )}
+      {error != null && (
+        <ErrorMessage className="mt-4">{localize(getLoginError(error))}</ErrorMessage>
+      )}
       {startupConfig?.registrationEnabled === true && (
         <p className="text-text-secondary my-4 text-center text-sm font-light">
           {' '}
           {localize('com_auth_no_account')}{' '}
           <a
             href={registerPage()}
-            className="text-accent-primary hover:text-accent-primary-hover hover:decoration-accent-primary-hover focus:text-accent-primary-hover focus:decoration-accent-primary-hover inline-flex p-1 text-sm font-medium underline decoration-transparent transition-all duration-200"
+            className="text-accent-primary hover:text-accent-primary-hover hover:decoration-accent-primary-hover focus:text-accent-primary-hover focus:decoration-accent-primary-hover inline-flex p-1 text-sm font-medium underline decoration-transparent transition-colors duration-200"
           >
             {localize('com_auth_sign_up')}
           </a>

@@ -30,6 +30,7 @@ const policies = {
 type Options = {
   pathname?: string;
   isFetching?: boolean;
+  startupConfig?: TStartupConfig | null;
   startupConfigError?: unknown;
   socialLoginEnabled?: boolean;
   /** What `socialLogins` lists, and whether the listed provider's own flag is
@@ -44,20 +45,24 @@ type Options = {
 function setup({
   pathname = 'register',
   isFetching = false,
+  startupConfig: startupConfigOverride,
   startupConfigError = null,
   socialLoginEnabled = false,
   providers,
   googleLoginEnabled,
   interfaceConfig,
 }: Options) {
-  const startupConfig = {
-    appTitle: 'LibreChat',
-    socialLoginEnabled,
-    socialLogins: providers ?? (socialLoginEnabled ? ['google'] : []),
-    googleLoginEnabled: googleLoginEnabled ?? socialLoginEnabled,
-    serverDomain: 'mock-server',
-    interface: interfaceConfig,
-  } as unknown as TStartupConfig;
+  const startupConfig =
+    startupConfigOverride === undefined
+      ? ({
+          appTitle: 'LibreChat',
+          socialLoginEnabled,
+          socialLogins: providers ?? (socialLoginEnabled ? ['google'] : []),
+          googleLoginEnabled: googleLoginEnabled ?? socialLoginEnabled,
+          serverDomain: 'mock-server',
+          interface: interfaceConfig,
+        } as unknown as TStartupConfig)
+      : startupConfigOverride;
 
   jest
     .spyOn(endpointQueries, 'useGetStartupConfig')
@@ -152,14 +157,13 @@ describe('AuthLayout legal placement', () => {
     expect(screen.queryByRole('link', { name: /privacy policy/i })).toBeNull();
   });
 
-  /** Registration renders its form, and with it the consent, only once the
-   *  config has loaded without error. The footer bar carries the policies
-   *  until then, so the screen is never left with neither. */
-  test('registration refetching its config keeps the footer bar', () => {
+  /** Registration keeps its form and consent mounted across a background refetch
+   *  once config has loaded, so the layout keeps the footer bar dropped too. */
+  test('registration refetching its config keeps the footer bar dropped', () => {
     setup({ pathname: 'register', isFetching: true, interfaceConfig: policies });
 
     expect(consent()).not.toBeInTheDocument();
-    expect(footerBar()).not.toBeNull();
+    expect(footerBar()).toBeNull();
   });
 
   test('registration whose config failed keeps the footer bar', () => {
@@ -203,5 +207,38 @@ describe('AuthLayout legal placement', () => {
 
     expect(consent()).not.toBeInTheDocument();
     expect(footerBar()).not.toBeNull();
+  });
+});
+
+describe('AuthLayout stability', () => {
+  test('blinks the logo during initial cold load while still rendering the heading immediately', () => {
+    const { container } = setup({
+      pathname: '/login/2fa/setup',
+      startupConfig: null,
+      isFetching: true,
+    });
+
+    expect(container.querySelector('.animate-logo-blink')).toBeInTheDocument();
+    expect(screen.getByRole('heading', { level: 1, name: 'Create your account' })).toBeVisible();
+  });
+
+  test('does not re-blink the logo or unmount the heading during a background config refetch', () => {
+    const { container } = setup({
+      pathname: '/login',
+      isFetching: true,
+      interfaceConfig: policies,
+    });
+
+    expect(container.querySelector('.animate-logo-blink')).not.toBeInTheDocument();
+    expect(screen.getByRole('heading', { level: 1, name: 'Create your account' })).toBeVisible();
+  });
+
+  test('top-anchors main and caps auth card width to the viewport', () => {
+    const { container } = setup({ pathname: '/login' });
+    const main = container.querySelector('main');
+    const card = main?.firstElementChild;
+
+    expect(main).toHaveClass('justify-start');
+    expect(card).toHaveClass('w-authPageWidth', 'max-w-full');
   });
 });

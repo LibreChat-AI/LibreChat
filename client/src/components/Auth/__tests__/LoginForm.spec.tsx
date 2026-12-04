@@ -144,7 +144,7 @@ test('submits login form', async () => {
 });
 
 test('displays validation error messages', async () => {
-  const { getByLabelText, getByText } = render(
+  const { getByLabelText, getByText, container } = render(
     <Login
       onSubmit={mockLogin}
       startupConfig={mockStartupConfig}
@@ -156,10 +156,16 @@ test('displays validation error messages', async () => {
   const passwordInput = getByLabelText(/password/i);
   const submitButton = getByTestId(document.body, 'login-button');
 
+  expect(container.querySelector('#email-error')).toBeInTheDocument();
+  expect(container.querySelector('#password-error')).toBeInTheDocument();
+  expect(container.querySelector('#email-error')).not.toHaveAttribute('role', 'alert');
+
   await userEvent.type(emailInput, 'test');
   await userEvent.type(passwordInput, 'pass');
   await userEvent.click(submitButton);
 
   expect(getByText(/You must enter a valid email address/i)).toBeInTheDocument();
   expect(getByText(/Password must be at least 8 characters/i)).toBeInTheDocument();
+  expect(emailInput).toHaveAttribute('aria-describedby', 'email-error');
+  expect(passwordInput).toHaveAttribute('aria-describedby', 'password-error');
 });

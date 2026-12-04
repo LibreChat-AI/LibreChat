@@ -94,4 +94,21 @@ describe('RequestPasswordReset', () => {
     setup(true, true);
     expect(screen.getByRole('button', { name: 'Continue with password reset' })).toBeDisabled();
   });
+
+  it('reserves the email field error slot and transitions the floating label without layout properties', async () => {
+    const { container } = setup(true, false);
+    const emailInput = screen.getByRole('textbox', { name: 'Email' });
+    const label = container.querySelector('label[for="email"]');
+    const errorSlot = container.querySelector('#email-error');
+
+    expect(errorSlot).toBeInTheDocument();
+    expect(errorSlot).not.toHaveAttribute('role', 'alert');
+    expect(label).toHaveClass('top-1/2', 'transition-[translate,scale,color]');
+    expect(label?.className).not.toContain('transition-all');
+
+    await userEvent.click(screen.getByRole('button', { name: 'Continue with password reset' }));
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('Email is required');
+    expect(emailInput).toHaveAttribute('aria-describedby', 'email-error');
+  });
 });

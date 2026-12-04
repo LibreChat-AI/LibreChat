@@ -187,16 +187,62 @@ test('shows validation error messages', async () => {
 
 test('shows error message when registration fails', async () => {
   const mutate = jest.fn();
-  const { getByTestId, getByRole } = setup({
-    useRegisterUserMutationReturnValue: {
+  const spy = jest.spyOn(mockDataProvider, 'useRegisterUserMutation').mockImplementation(
+    (options) =>
+      ({
+        isLoading: false,
+        isError: true,
+        mutate: jest.fn((...args: unknown[]) => {
+          mutate(...args);
+          options?.onError?.(
+            { response: { data: { message: 'Registration failed' } } } as never,
+            {} as never,
+            undefined,
+          );
+        }),
+        error: new Error('Registration failed'),
+        data: {},
+        isSuccess: false,
+      }) as never,
+  );
+
+  const mockUseGetUserQuery = jest
+    .spyOn(authQueries, 'useGetUserQuery')
+    .mockReturnValue({ isLoading: false, isError: false, data: {} } as never);
+  const mockUseGetStartupConfig = jest
+    .spyOn(endpointQueries, 'useGetStartupConfig')
+    .mockReturnValue(mockStartupConfig as never);
+  const mockUseRefreshTokenMutation = jest
+    .spyOn(authMutations, 'useRefreshTokenMutation')
+    .mockReturnValue({
       isLoading: false,
-      isError: true,
-      mutate,
-      error: new Error('Registration failed'),
-      data: {},
-      isSuccess: false,
-    },
-  });
+      isError: false,
+      mutate: jest.fn(),
+      data: { token: 'mock-token', user: {} },
+    } as never);
+  jest
+    .spyOn(reactRouter, 'useOutletContext')
+    .mockReturnValue({ startupConfig: mockStartupConfig.data });
+  jest
+    .spyOn(miscDataProvider, 'useGetBannerQuery')
+    .mockReturnValue({ isLoading: false, isError: false, data: {} } as never);
+
+  const { getByTestId, getByRole } = render(
+    <I18nextProvider i18n={i18n}>
+      <AuthLayout
+        startupConfig={mockStartupConfig.data as unknown as TStartupConfig}
+        isFetching={false}
+        error={null}
+        startupConfigError={null}
+        header={'Create your account'}
+        pathname="register"
+      >
+        <Registration />
+      </AuthLayout>
+    </I18nextProvider>,
+  );
+
+  const form = getByRole('form', { name: /Registration form/i });
 
   await userEvent.type(getByRole('textbox', { name: /Full name/i }), 'John Doe');
   await userEvent.type(getByRole('textbox', { name: /Username/i }), 'johndoe');
@@ -205,12 +251,40 @@ test('shows error message when registration fails', async () => {
   await userEvent.type(getByTestId('confirm_password'), 'password');
   await userEvent.click(getByRole('button', { name: /Submit registration/i }));
 
-  waitFor(() => {
-    expect(screen.getByTestId('registration-error')).toBeInTheDocument();
-    expect(screen.getByTestId('registration-error')).toHaveTextContent(
-      /There was an error attempting to register your account. Please try again. Registration failed/i,
+  await waitFor(() => {
+    const errorAlert = screen.getByTestId('registration-error');
+    expect(errorAlert).toBeInTheDocument();
+    expect(errorAlert).toHaveTextContent(
+      /There was an error attempting to register your account\. Please try again\. Registration failed/i,
     );
+    expect(
+      form.compareDocumentPosition(errorAlert) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
   });
+
+  spy.mockRestore();
+  mockUseGetUserQuery.mockRestore();
+  mockUseGetStartupConfig.mockRestore();
+  mockUseRefreshTokenMutation.mockRestore();
+});
+
+test('keeps registration form and consent mounted during a background config refetch', () => {
+  const { getByRole, getByText } = setup({
+    useGetStartupConfigReturnValue: {
+      ...mockStartupConfig,
+      isFetching: true,
+      data: {
+        ...mockStartupConfig.data,
+        interface: {
+          privacyPolicy: { externalUrl: 'https://example.com/privacy' },
+          termsOfService: { externalUrl: 'https://example.com/terms' },
+        },
+      },
+    } as typeof mockStartupConfig,
+  });
+
+  expect(getByRole('form', { name: /Registration form/i })).toBeVisible();
+  expect(getByText(/By continuing, you agree to the/i)).toBeInTheDocument();
 });
 
 const withInterface = (interfaceConfig: Partial<NonNullable<TStartupConfig['interface']>>) => ({
