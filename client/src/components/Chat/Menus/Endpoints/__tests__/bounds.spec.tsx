@@ -67,7 +67,6 @@ jest.mock('../CustomMenu', () => ({
 const baseInput = {
   selectedValues: { endpoint: '', model: '', modelSpec: '' },
   chatSelection: { endpoint: '', model: '', modelSpec: '' },
-  endpointsConfig: { openAI: { order: 0 } } as unknown as TEndpointsConfig,
   mappedEndpoints: [
     { value: 'openAI', label: 'OpenAI', hasModels: true, isLoading: false, icon: null },
   ] as Endpoint[],
@@ -124,9 +123,28 @@ describe('model selector trigger bounds and resolution', () => {
     expect(
       isModelSelectorResolving({
         ...baseInput,
-        endpointsConfig: undefined,
         mappedEndpoints: [],
         modelsFetching: true,
+      }),
+    ).toBe(false);
+
+    // Restored conversation endpoint settles once the endpoints query fails, while waiting if still loading.
+    expect(
+      isModelSelectorResolving({
+        ...baseInput,
+        selectedValues: { endpoint: 'anthropic', model: 'claude-sonnet-4-5', modelSpec: '' },
+        chatSelection: { endpoint: 'anthropic', model: 'claude-sonnet-4-5', modelSpec: '' },
+        mappedEndpoints: [],
+        endpointsLoading: true,
+      }),
+    ).toBe(true);
+    expect(
+      isModelSelectorResolving({
+        ...baseInput,
+        selectedValues: { endpoint: 'anthropic', model: 'claude-sonnet-4-5', modelSpec: '' },
+        chatSelection: { endpoint: 'anthropic', model: 'claude-sonnet-4-5', modelSpec: '' },
+        mappedEndpoints: [],
+        endpointsLoading: false,
       }),
     ).toBe(false);
 

@@ -1,5 +1,5 @@
 import { isAgentsEndpoint } from 'librechat-data-provider';
-import type { TAgentsMap, TEndpointsConfig, TModelSpec } from 'librechat-data-provider';
+import type { TAgentsMap, TModelSpec } from 'librechat-data-provider';
 import type { Endpoint, SelectedValues } from '~/common';
 
 export const TRIGGER_WIDTH_KEY = 'modelSelectorTriggerWidth';
@@ -46,7 +46,6 @@ export function writeTriggerWidth(width: number): void {
 export interface SelectorResolutionInput {
   selectedValues: SelectedValues;
   chatSelection: SelectedValues;
-  endpointsConfig?: TEndpointsConfig;
   mappedEndpoints: Endpoint[];
   modelSpecs: TModelSpec[];
   agentsMap?: TAgentsMap;
@@ -65,7 +64,6 @@ export interface SelectorResolutionInput {
 export function isModelSelectorResolving({
   selectedValues,
   chatSelection,
-  endpointsConfig,
   mappedEndpoints,
   modelSpecs,
   agentsMap,
@@ -114,7 +112,7 @@ export function isModelSelectorResolving({
 
   const matchedEndpoint = mappedEndpoints.find((entry) => entry.value === endpoint);
   if (!matchedEndpoint) {
-    return endpointsLoading || endpointsConfig == null;
+    return endpointsLoading;
   }
 
   if (model === '') {

@@ -238,8 +238,7 @@ function ChatModelSelectorContent({ startupConfig }: ModelSelectorProps) {
     agent_id: chatAgentId,
     assistant_id: chatAssistantId,
   } = useModelSelectorChatContext();
-  const { selectedValues, mappedEndpoints, modelSpecs, endpointsConfig, agentsMap } =
-    useModelSelectorContext();
+  const { selectedValues, mappedEndpoints, modelSpecs, agentsMap } = useModelSelectorContext();
   const rolesFetching = useIsFetching({ queryKey: [QueryKeys.roles] }) > 0;
   const modelsFetching = useIsFetching({ queryKey: [QueryKeys.models] }) > 0;
   const isConcreteRoute =
@@ -267,7 +266,6 @@ function ChatModelSelectorContent({ startupConfig }: ModelSelectorProps) {
   const resolving = isModelSelectorResolving({
     selectedValues,
     chatSelection,
-    endpointsConfig,
     mappedEndpoints: mappedEndpoints ?? [],
     modelSpecs: modelSpecs ?? [],
     agentsMap,
