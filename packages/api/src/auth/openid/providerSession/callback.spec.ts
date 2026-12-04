@@ -25,7 +25,6 @@ function createAuthorizer(
   return {
     establish: jest.fn().mockResolvedValue({ ok: true }),
     authorize: jest.fn().mockResolvedValue({ ok: true }),
-    preCheck: jest.fn().mockResolvedValue({ ok: true }),
     getMode: jest.fn().mockResolvedValue('record'),
     ...overrides,
   };
@@ -180,6 +179,36 @@ describe('establishOpenIDCallbackProviderSession', () => {
       'http://client.test/login?redirect=false&error=AUTH_SESSION_CHECK_UNAVAILABLE',
     );
   });
+
+  it.each([
+    [
+      'a denial',
+      { establish: jest.fn().mockResolvedValue({ ok: false, code: 'OPENID_SESSION_ENDED' }) },
+      'error=OPENID_SESSION_ENDED&error_description=Provider+session+ended',
+    ],
+    [
+      'an unavailable check',
+      { establish: jest.fn().mockRejectedValue(new ProviderSessionUnavailableError()) },
+      'error=AUTH_SESSION_CHECK_UNAVAILABLE&error_description=Session+check+unavailable',
+    ],
+  ])(
+    'redirects an admin-panel login to the admin callback on %s',
+    async (_label, overrides, query) => {
+      const getClaims = jest.fn().mockReturnValue({ sub: 'sub-1', sid: 'sid-1' });
+      const deps = createDeps({ authorizer: createAuthorizer(overrides) });
+      const res = createResponse();
+
+      const result = await establishOpenIDCallbackProviderSession(deps, {
+        getClaims,
+        res,
+        clientDomain: 'http://client.test',
+        adminCallbackUrl: 'http://admin.test/auth/openid/callback',
+      });
+
+      expect(result).toEqual({ ok: false });
+      expect(res.redirect).toHaveBeenCalledWith(`http://admin.test/auth/openid/callback?${query}`);
+    },
+  );
 
   it('maps a getMode config-load failure to the unavailable redirect, not an uncaught throw', async () => {
     const getClaims = jest.fn();

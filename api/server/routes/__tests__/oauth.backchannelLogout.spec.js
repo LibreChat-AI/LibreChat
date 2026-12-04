@@ -5,6 +5,7 @@ const createSpaFallback = require('../../utils/fallback');
 const callOrder = [];
 const mockGetBackchannelLogoutConfig = jest.fn();
 const mockGetProviderSessionClient = jest.fn();
+const mockIsOpenIdConfigured = jest.fn(() => false);
 const mockRevokeProviderSession = jest.fn();
 const mockBackchannelLogoutLimiter = jest.fn((_req, res, next) => {
   callOrder.push('limiter');
@@ -18,6 +19,7 @@ jest.mock('~/server/services/ProviderSession', () => ({
     return mockGetBackchannelLogoutConfig(...args);
   },
   getProviderSessionClient: (...args) => mockGetProviderSessionClient(...args),
+  isOpenIdConfigured: (...args) => mockIsOpenIdConfigured(...args),
   revokeProviderSession: (...args) => mockRevokeProviderSession(...args),
 }));
 
@@ -40,6 +42,7 @@ const ENABLED_CONFIG = {
   maxBodyBytes: 16384,
   rateLimit: { windowMs: 60_000, max: 60 },
   processingTimeoutMs: 5000,
+  jwksRefetchIntervalMs: 10_000,
   callbackGraceMs: 600_000,
 };
 const ENABLED_CLIENT = { issuer: 'https://idp.example.com', clientId: 'librechat' };
@@ -115,6 +118,21 @@ describe('POST /oauth/openid/backchannel-logout', () => {
 
     expect(response.status).toBe(404);
     expect(mockBackchannelLogoutLimiter).not.toHaveBeenCalled();
+  });
+
+  it('returns 503 while OpenID is configured but discovery has not finished', async () => {
+    mockGetBackchannelLogoutConfig.mockResolvedValue(ENABLED_CONFIG);
+    mockGetProviderSessionClient.mockReturnValue(null);
+    mockIsOpenIdConfigured.mockReturnValueOnce(true);
+
+    const response = await request(app)
+      .post('/oauth/openid/backchannel-logout')
+      .type('form')
+      .send('logout_token=anything');
+
+    expect(response.status).toBe(503);
+    expect(response.body).toEqual({ code: 'AUTH_SESSION_CHECK_UNAVAILABLE' });
+    expect(mockRevokeProviderSession).not.toHaveBeenCalled();
   });
 
   it('returns 404 with no HTML body when mode is off, instead of falling through to the SPA', async () => {

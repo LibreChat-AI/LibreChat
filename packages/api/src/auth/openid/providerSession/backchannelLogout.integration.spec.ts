@@ -28,6 +28,8 @@ function makeLogger() {
   return { debug: jest.fn(), info: jest.fn(), warn: jest.fn(), error: jest.fn() };
 }
 
+const REFRESH_TOKEN_EXPIRY_MS = 7 * 24 * 60 * 60 * 1000;
+
 function future(ms = 60_000): Date {
   return new Date(Date.now() + ms);
 }
@@ -43,6 +45,7 @@ function makeConfig(
     maxBodyBytes: 16384,
     rateLimit: { windowMs: 60_000, max: 60 },
     processingTimeoutMs: 5000,
+    jwksRefetchIntervalMs: 10_000,
     callbackGraceMs: 600_000,
     ...overrides,
   };
@@ -84,6 +87,7 @@ async function revokeViaReceiver(
     client: { issuer: ISSUER, clientId: CLIENT_ID },
     resolveKey: async () => keyPair.publicKey,
     revokeProviderSession,
+    refreshTokenExpiryMs: REFRESH_TOKEN_EXPIRY_MS,
     logger: makeLogger(),
   });
 }
@@ -107,7 +111,6 @@ function buildLocalHandler(
     ref: ProviderSessionRef | null;
     subject?: string;
     expiresAt: Date;
-    legacy: boolean;
   }) => Promise<{ ok: boolean; code?: string }>,
   overrides: Partial<Record<string, unknown>> = {},
 ) {
@@ -247,10 +250,10 @@ describe('back-channel logout: real receiver + real database + real authorizer',
     expect(revoked.status).toBe(200);
 
     await expect(
-      authorizer.authorize({ ref: refA, subject: 'sub-4', expiresAt: future(), legacy: false }),
+      authorizer.authorize({ ref: refA, subject: 'sub-4', expiresAt: future() }),
     ).resolves.toEqual({ ok: false, code: OPENID_SESSION_ENDED });
     await expect(
-      authorizer.authorize({ ref: refB, subject: 'sub-4', expiresAt: future(), legacy: false }),
+      authorizer.authorize({ ref: refB, subject: 'sub-4', expiresAt: future() }),
     ).resolves.toEqual({ ok: true });
   });
 
@@ -311,6 +314,7 @@ describe('back-channel logout: real receiver + real database + real authorizer',
       client: { issuer: ISSUER, clientId: CLIENT_ID },
       resolveKey: async () => keyPair.publicKey,
       revokeProviderSession: methods.revokeProviderSession,
+      refreshTokenExpiryMs: REFRESH_TOKEN_EXPIRY_MS,
       logger: makeLogger(),
     };
 
@@ -325,7 +329,7 @@ describe('back-channel logout: real receiver + real database + real authorizer',
     expect(stored2?.revokedAt?.getTime()).toBe(stored1?.revokedAt?.getTime());
     expect(stored2?.expiresAt.getTime()).toBeGreaterThanOrEqual(stored1!.expiresAt.getTime());
     await expect(
-      authorizer.authorize({ ref, subject: 'sub-6', expiresAt: future(), legacy: false }),
+      authorizer.authorize({ ref, subject: 'sub-6', expiresAt: future() }),
     ).resolves.toEqual({ ok: false, code: OPENID_SESSION_ENDED });
   });
 
@@ -356,9 +360,7 @@ describe('back-channel logout: real receiver + real database + real authorizer',
     await expect(
       authorizer.establish({ ref, expiresAt: future(), callbackIssuedAt: new Date() }),
     ).resolves.toEqual({ ok: true });
-    await expect(
-      authorizer.authorize({ ref, expiresAt: future(), legacy: false }),
-    ).resolves.toEqual({ ok: true });
+    await expect(authorizer.authorize({ ref, expiresAt: future() })).resolves.toEqual({ ok: true });
 
     expect(establishSpy).not.toHaveBeenCalled();
     expect(authorizeSpy).not.toHaveBeenCalled();
@@ -411,15 +413,16 @@ describe('back-channel logout: real receiver + real database + real authorizer',
       client: { issuer: templateIssuer, clientId: CLIENT_ID },
       resolveKey: async () => keyPair.publicKey,
       revokeProviderSession: methods.revokeProviderSession,
+      refreshTokenExpiryMs: REFRESH_TOKEN_EXPIRY_MS,
       logger: makeLogger(),
     });
     expect(revoked.status).toBe(200);
 
     await expect(
-      authorizer.authorize({ ref: refA, subject: 'sub-10', expiresAt: future(), legacy: false }),
+      authorizer.authorize({ ref: refA, subject: 'sub-10', expiresAt: future() }),
     ).resolves.toEqual({ ok: false, code: OPENID_SESSION_ENDED });
     await expect(
-      authorizer.authorize({ ref: refB, subject: 'sub-10', expiresAt: future(), legacy: false }),
+      authorizer.authorize({ ref: refB, subject: 'sub-10', expiresAt: future() }),
     ).resolves.toEqual({ ok: true });
   });
 

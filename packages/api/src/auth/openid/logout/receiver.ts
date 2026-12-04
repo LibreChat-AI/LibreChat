@@ -21,6 +21,8 @@ export interface ReceiveBackchannelLogoutDeps {
   revokeProviderSession: (
     data: ProviderSessionOperationData,
   ) => Promise<ProviderSessionRevokeResult>;
+  /** `REFRESH_TOKEN_EXPIRY`: the longest a LibreChat session can renew without logging in again. */
+  refreshTokenExpiryMs: number;
   logger: OpenIDLogger;
   now?: () => Date;
 }
@@ -79,10 +81,15 @@ async function processBackchannelLogout(
   }
 
   const { ref, subject } = validation;
+  /** A revoke for a `sid` with no record creates a revoked marker. It must outlive any Session
+   *  that can carry this `sid` with no record (its login `establish` failed open), which renews
+   *  for up to the refresh-token lifetime, and any login callback still pending. */
   const expiresAt = new Date(
     now.getTime() +
-      deps.config.callbackGraceMs +
-      deps.config.processingTimeoutMs +
+      Math.max(
+        deps.refreshTokenExpiryMs,
+        deps.config.callbackGraceMs + deps.config.processingTimeoutMs,
+      ) +
       deps.config.clockToleranceSec * 1000,
   );
 

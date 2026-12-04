@@ -288,7 +288,7 @@ describe('validateLogoutToken', () => {
     expect(result).toEqual({ ok: false, code: 'TEMPORARY', reason: 'key_unavailable' });
   });
 
-  it('maps an unknown kid after a JWKS refetch to an invalid result, not temporary', async () => {
+  it('maps an unknown kid to an invalid result, not temporary', async () => {
     const token = signToken();
     const resolveKey = jest.fn(async () => {
       throw new jwksRsa.SigningKeyNotFoundError('Unable to find a signing key for kid "unknown"');

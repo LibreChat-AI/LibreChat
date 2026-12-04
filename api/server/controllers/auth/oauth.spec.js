@@ -155,6 +155,33 @@ describe('createOAuthHandler', () => {
     );
   });
 
+  it('passes the admin callback URL for an admin-panel login, so a denial redirects there', async () => {
+    const handler = createOAuthHandler('http://admin.example.com/auth/openid/callback');
+    const req = buildReq();
+    const res = buildRes();
+
+    await handler(req, res, jest.fn());
+
+    expect(mockEstablishOAuthProviderSession).toHaveBeenCalledWith(
+      expect.any(Object),
+      expect.objectContaining({
+        adminCallbackUrl: 'http://admin.example.com/auth/openid/callback',
+      }),
+    );
+  });
+
+  it('passes no admin callback URL for a LibreChat login', async () => {
+    mockIsAdminPanelRedirect.mockReturnValue(false);
+    const handler = createOAuthHandler('http://localhost:3080');
+
+    await handler(buildReq(), buildRes(), jest.fn());
+
+    expect(mockEstablishOAuthProviderSession).toHaveBeenCalledWith(
+      expect.any(Object),
+      expect.objectContaining({ adminCallbackUrl: undefined }),
+    );
+  });
+
   it('passes the resolved ref into setAuthTokens with the explicit openid auth method', async () => {
     mockIsAdminPanelRedirect.mockReturnValue(false);
     const ref = { issuer: 'https://issuer.example.com', clientId: 'client-1', sid: 'sid-123' };

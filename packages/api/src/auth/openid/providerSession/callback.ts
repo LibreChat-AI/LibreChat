@@ -27,11 +27,37 @@ export interface OpenIDCallbackProviderSessionInput {
   callbackIssuedAt?: Date;
   res: Response;
   clientDomain?: string;
+  /** The admin panel's OAuth callback URL, for an admin-panel login. When set, a denial or an
+   *  unavailable check redirects there, as the admin routes' other login failures do. */
+  adminCallbackUrl?: string;
 }
 
 export type OpenIDCallbackProviderSessionResult =
   | { ok: true; ref: ProviderSessionRef | null }
   | { ok: false };
+
+type ProviderSessionFailureCode =
+  | typeof OPENID_SESSION_ENDED
+  | typeof AUTH_SESSION_CHECK_UNAVAILABLE;
+
+const ADMIN_FAILURE_DESCRIPTIONS: Record<ProviderSessionFailureCode, string> = {
+  [OPENID_SESSION_ENDED]: 'Provider session ended',
+  [AUTH_SESSION_CHECK_UNAVAILABLE]: 'Session check unavailable',
+};
+
+function redirectProviderSessionFailure(
+  input: Pick<OpenIDCallbackProviderSessionInput, 'res' | 'clientDomain' | 'adminCallbackUrl'>,
+  code: ProviderSessionFailureCode,
+): void {
+  if (!input.adminCallbackUrl) {
+    redirectToAuthFailure(input.res, { clientDomain: input.clientDomain, authFailedError: code });
+    return;
+  }
+  const url = new URL(input.adminCallbackUrl);
+  url.searchParams.set('error', code);
+  url.searchParams.set('error_description', ADMIN_FAILURE_DESCRIPTIONS[code]);
+  input.res.redirect(url.toString());
+}
 
 /** Mode `'off'` returns before claims are decoded, so no reference is extracted or persisted. */
 export async function establishOpenIDCallbackProviderSession(
@@ -62,20 +88,14 @@ export async function establishOpenIDCallbackProviderSession(
     if (outcome.ok) {
       return { ok: true, ref };
     }
-    redirectToAuthFailure(input.res, {
-      clientDomain: input.clientDomain,
-      authFailedError: OPENID_SESSION_ENDED,
-    });
+    redirectProviderSessionFailure(input, OPENID_SESSION_ENDED);
     return { ok: false };
   } catch (error) {
     if (!isProviderSessionUnavailableError(error)) {
       throw error;
     }
     deps.logger.error('[OAuth] Provider session check unavailable during OpenID callback', error);
-    redirectToAuthFailure(input.res, {
-      clientDomain: input.clientDomain,
-      authFailedError: AUTH_SESSION_CHECK_UNAVAILABLE,
-    });
+    redirectProviderSessionFailure(input, AUTH_SESSION_CHECK_UNAVAILABLE);
     return { ok: false };
   }
 }
@@ -109,6 +129,7 @@ export interface EstablishOAuthProviderSessionInput {
   req: OAuthProviderSessionRequest;
   res: Response;
   clientDomain?: string;
+  adminCallbackUrl?: string;
 }
 
 /** Rechecks the provider-session record before any callback cookie setter runs; `null` for a
@@ -129,6 +150,7 @@ export async function establishOAuthProviderSession(
       : undefined,
     res: input.res,
     clientDomain: input.clientDomain,
+    adminCallbackUrl: input.adminCallbackUrl,
   });
   return result.ok ? result.ref : undefined;
 }

@@ -48,6 +48,12 @@ function createOAuthHandler(redirectUri = domains.client) {
         return;
       }
 
+      const isAdminPanelLogin = isAdminPanelRedirect(
+        redirectUri,
+        getAdminPanelUrl(),
+        domains.client,
+      );
+
       /** Verified before any cookie setter or exchange-code issuance; a denial or unavailable
        *  check redirects and returns `undefined` here, so the handler must stop. */
       const providerSessionRef = await establishOAuthProviderSession(
@@ -60,14 +66,19 @@ function createOAuthHandler(redirectUri = domains.client) {
             DEFAULT_REFRESH_TOKEN_EXPIRY,
           ),
         },
-        { req, res, clientDomain: domains.client },
+        {
+          req,
+          res,
+          clientDomain: domains.client,
+          adminCallbackUrl: isAdminPanelLogin ? redirectUri : undefined,
+        },
       );
       if (providerSessionRef === undefined) {
         return;
       }
 
       /** Check if this is an admin panel redirect (cross-origin or same-origin subpath) */
-      if (isAdminPanelRedirect(redirectUri, getAdminPanelUrl(), domains.client)) {
+      if (isAdminPanelLogin) {
         /** For admin panel, generate exchange code instead of setting cookies */
         const cache = getLogStores(CacheKeys.ADMIN_OAUTH_EXCHANGE);
         const sessionExpiry = Number(process.env.SESSION_EXPIRY) || DEFAULT_SESSION_EXPIRY;

@@ -30,6 +30,9 @@ export interface BackchannelLogoutRequest extends Request {
 export interface CreateBackchannelLogoutHandlersOptions {
   getConfig: () => Promise<ResolvedBackchannelLogoutConfig>;
   getClient: () => BackchannelLogoutClient | null;
+  /** Whether an OpenID client is configured (`OPENID_CLIENT_ID`), even when `getClient` cannot
+   *  return it yet because provider discovery is still retrying. */
+  isOpenIdConfigured: () => boolean;
   /** Builds the JWKS-backed resolver once, at factory construction; ignored when `resolveKey` is given. */
   getJwksUri?: () => string;
   /** Cache TTL for the JWKS resolver built from `getJwksUri`; defaults to 60 seconds. Ignored
@@ -41,6 +44,8 @@ export interface CreateBackchannelLogoutHandlersOptions {
   revokeProviderSession: (
     data: ProviderSessionOperationData,
   ) => Promise<ProviderSessionRevokeResult>;
+  /** `REFRESH_TOKEN_EXPIRY`; the shortest time a revoked marker is kept. */
+  getRefreshTokenExpiryMs: () => number;
   logger: OpenIDLogger;
 }
 
@@ -69,6 +74,7 @@ export function createBackchannelLogoutHandlers(
         return deps.getJwksUri();
       },
       getCacheMaxAgeMs: deps.getCacheMaxAgeMs ?? (() => DEFAULT_JWKS_CACHE_MAX_AGE_MS),
+      getRefetchIntervalMs: () => deps.getConfig().then((config) => config.jwksRefetchIntervalMs),
       getRequestAgent: deps.getRequestAgent,
     });
 
@@ -88,7 +94,14 @@ export function createBackchannelLogoutHandlers(
       res.status(503).json({ code: AUTH_SESSION_CHECK_UNAVAILABLE });
       return;
     }
-    const client = deps.getClient();
+    const client = config.mode === 'off' ? null : deps.getClient();
+    if (config.mode !== 'off' && !client && deps.isOpenIdConfigured()) {
+      /** Discovery is still retrying: a `404` would tell the provider the endpoint does not
+       *  exist, so answer a temporary failure instead. */
+      deps.logger.warn('[OpenIDBackchannelLogout] OpenID client not ready; answering 503');
+      res.status(503).json({ code: AUTH_SESSION_CHECK_UNAVAILABLE });
+      return;
+    }
     if (!isBackchannelLogoutEnabled(config, client) || !client) {
       /** Mode off, or no OpenID client configured for this provider: the endpoint does not exist. */
       res.status(404).end();
@@ -113,6 +126,7 @@ export function createBackchannelLogoutHandlers(
       client: state.client,
       resolveKey,
       revokeProviderSession: deps.revokeProviderSession,
+      refreshTokenExpiryMs: deps.getRefreshTokenExpiryMs(),
       logger: deps.logger,
     });
 

@@ -28,6 +28,7 @@ function makeConfig(
     rateLimit: { windowMs: 60_000, max: 60 },
     processingTimeoutMs: 5000,
     callbackGraceMs: 600_000,
+    jwksRefetchIntervalMs: 10_000,
     ...overrides,
   };
 }
@@ -77,6 +78,8 @@ describe('createBackchannelLogoutHandlers', () => {
       getClient: jest.fn().mockReturnValue(CLIENT),
       resolveKey: jest.fn(),
       revokeProviderSession,
+      isOpenIdConfigured: () => true,
+      getRefreshTokenExpiryMs: () => 604_800_000,
       logger: makeLogger(),
     });
 
@@ -96,6 +99,8 @@ describe('createBackchannelLogoutHandlers', () => {
       getClient: jest.fn().mockReturnValue(CLIENT),
       resolveKey: jest.fn(),
       revokeProviderSession: jest.fn(),
+      isOpenIdConfigured: () => true,
+      getRefreshTokenExpiryMs: () => 604_800_000,
       logger: makeLogger(),
     });
 
@@ -113,6 +118,8 @@ describe('createBackchannelLogoutHandlers', () => {
       getClient: jest.fn().mockReturnValue(null),
       resolveKey: jest.fn(),
       revokeProviderSession: jest.fn(),
+      isOpenIdConfigured: () => false,
+      getRefreshTokenExpiryMs: () => 604_800_000,
       logger: makeLogger(),
     });
 
@@ -124,12 +131,56 @@ describe('createBackchannelLogoutHandlers', () => {
     expect(response.status).toBe(404);
   });
 
+  it('answers 503 while OpenID is configured but discovery has not finished', async () => {
+    const revokeProviderSession = jest.fn();
+    const logger = makeLogger();
+    const app = buildApp({
+      getConfig: jest.fn().mockResolvedValue(makeConfig()),
+      getClient: jest.fn().mockReturnValue(null),
+      resolveKey: jest.fn(),
+      revokeProviderSession,
+      isOpenIdConfigured: () => true,
+      getRefreshTokenExpiryMs: () => 604_800_000,
+      logger,
+    });
+
+    const response = await request(app)
+      .post('/oauth/openid/backchannel-logout')
+      .type('form')
+      .send('logout_token=anything');
+
+    expect(response.status).toBe(503);
+    expect(response.body).toEqual({ code: AUTH_SESSION_CHECK_UNAVAILABLE });
+    expect(revokeProviderSession).not.toHaveBeenCalled();
+    expect(logger.warn).toHaveBeenCalled();
+  });
+
+  it('answers 404 in mode off without looking up the client', async () => {
+    const getClient = jest.fn().mockReturnValue(null);
+    const app = buildApp({
+      getConfig: jest.fn().mockResolvedValue(makeConfig({ mode: 'off' })),
+      getClient,
+      resolveKey: jest.fn(),
+      revokeProviderSession: jest.fn(),
+      isOpenIdConfigured: () => true,
+      getRefreshTokenExpiryMs: () => 604_800_000,
+      logger: makeLogger(),
+    });
+
+    const response = await request(app).post('/oauth/openid/backchannel-logout');
+
+    expect(response.status).toBe(404);
+    expect(getClient).not.toHaveBeenCalled();
+  });
+
   it('sets Cache-Control: no-store and proceeds once enabled', async () => {
     const app = buildApp({
       getConfig: jest.fn().mockResolvedValue(makeConfig()),
       getClient: jest.fn().mockReturnValue(CLIENT),
       resolveKey: jest.fn().mockRejectedValue(new Error('key unavailable')),
       revokeProviderSession: jest.fn(),
+      isOpenIdConfigured: () => true,
+      getRefreshTokenExpiryMs: () => 604_800_000,
       logger: makeLogger(),
     });
 
@@ -148,6 +199,8 @@ describe('createBackchannelLogoutHandlers', () => {
       getClient: jest.fn().mockReturnValue(CLIENT),
       resolveKey: jest.fn().mockResolvedValue(publicKeyPem),
       revokeProviderSession: jest.fn().mockResolvedValue({ ok: true }),
+      isOpenIdConfigured: () => true,
+      getRefreshTokenExpiryMs: () => 604_800_000,
       logger: makeLogger(),
     });
 
@@ -166,6 +219,8 @@ describe('createBackchannelLogoutHandlers', () => {
       getClient: jest.fn().mockReturnValue(CLIENT),
       resolveKey: jest.fn(),
       revokeProviderSession: jest.fn(),
+      isOpenIdConfigured: () => true,
+      getRefreshTokenExpiryMs: () => 604_800_000,
       logger: makeLogger(),
     });
 
@@ -186,6 +241,8 @@ describe('createBackchannelLogoutHandlers', () => {
         getClient: jest.fn(),
         getJwksUri,
         revokeProviderSession: jest.fn(),
+        isOpenIdConfigured: () => true,
+        getRefreshTokenExpiryMs: () => 604_800_000,
         logger: makeLogger(),
       }),
     ).not.toThrow();

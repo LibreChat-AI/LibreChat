@@ -89,7 +89,6 @@ jest.mock('~/server/services/OpenIDSessionRefresh', () => ({
 }));
 const mockAuthorizeProviderSession = jest.fn().mockResolvedValue({ ok: true });
 const mockEstablishProviderSession = jest.fn().mockResolvedValue({ ok: true });
-const mockPreCheckProviderSession = jest.fn().mockResolvedValue({ ok: true });
 const mockGetModeProviderSession = jest.fn().mockResolvedValue('record');
 /** No client configured by default: `deriveProviderSessionFromClaims` short-circuits to `null`, so refresh proceeds without a provider-session check. */
 const mockGetProviderSessionClient = jest.fn(() => null);
@@ -97,15 +96,8 @@ jest.mock('~/server/services/ProviderSession', () => ({
   getProviderSessionAuthorizer: jest.fn(() => ({
     establish: mockEstablishProviderSession,
     authorize: mockAuthorizeProviderSession,
-    preCheck: mockPreCheckProviderSession,
     getMode: mockGetModeProviderSession,
   })),
-  providerSessionAuthorizer: {
-    establish: mockEstablishProviderSession,
-    authorize: mockAuthorizeProviderSession,
-    preCheck: mockPreCheckProviderSession,
-    getMode: mockGetModeProviderSession,
-  },
   getProviderSessionClient: mockGetProviderSessionClient,
 }));
 jest.mock('@librechat/api', () => ({
@@ -2935,7 +2927,6 @@ describe('refreshController – LibreChat path', () => {
       expect(mockAuthorizeProviderSession).toHaveBeenCalledWith({
         ref: providerSession,
         expiresAt: expiration,
-        legacy: false,
       });
       expect(generateRefreshToken).toHaveBeenCalledWith(
         expect.objectContaining({ _id: 'session-id' }),

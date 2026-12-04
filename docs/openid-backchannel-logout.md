@@ -5,13 +5,23 @@ provider tell LibreChat that a user signed out. The receiver is `POST /oauth/ope
 It identifies a provider session by `(issuer, clientId, sid)` and marks every LibreChat credential
 bound to that `sid` as revoked, across tenants, without a tenant-scoped or user-wide cutoff.
 
-LibreChat enforces the logout at the session's next renewal or restoration, not on every request.
+LibreChat enforces the logout at the session's next renewal, not on every request.
 An access token already issued stays valid until it expires (`SESSION_EXPIRY`, default 15 minutes).
 When the browser client's renewal request is denied, it signs the user out.
 
 The check covers sessions that renew through LibreChat's own refresh token. With
 `OPENID_REUSE_TOKENS` enabled, an OpenID login renews through the provider's refresh token
 instead; LibreChat does not bind or check those sessions.
+
+The receiver verifies logout tokens against the provider's key set and caches that set for
+`OPENID_JWKS_URL_CACHE_TIME`. A token signed with a key that the cached set does not have makes
+the receiver fetch the set again, at most once per `jwksRefetchIntervalMs` (default 10 seconds).
+So a key rotation is found by the first logout token signed with the new key, and tokens with
+random key IDs cannot make the receiver fetch more often than that.
+
+The receiver's rate limit (`rateLimit`) counts only requests it rejects with a `4xx` status.
+Valid deliveries, deliveries still in progress, and `5xx` answers do not count, so a mass
+sign-out or a database outage does not use up the limit.
 
 ## Provider setup
 

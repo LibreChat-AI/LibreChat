@@ -10,6 +10,7 @@ describe('resolveBackchannelLogoutConfig', () => {
       maxBodyBytes: 16384,
       rateLimit: { windowMs: 60_000, max: 60 },
       processingTimeoutMs: 5000,
+      jwksRefetchIntervalMs: 10_000,
       callbackGraceMs: 600_000,
     });
   });

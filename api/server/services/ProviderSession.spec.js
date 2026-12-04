@@ -14,7 +14,7 @@ describe('ProviderSession wiring', () => {
     jest.resetModules();
   });
 
-  it('forwards establish, authorize, preCheck, and getMode to the real authorizer', async () => {
+  it('wires establish, authorize, and getMode to the database methods', async () => {
     const { getAppConfig } = require('~/server/services/Config');
     const { establishProviderSession, authorizeProviderSession } = require('~/models');
     getAppConfig.mockResolvedValue({
@@ -22,30 +22,44 @@ describe('ProviderSession wiring', () => {
     });
     establishProviderSession.mockResolvedValue({ ok: true });
     authorizeProviderSession.mockResolvedValue({ ok: true });
-    const {
-      providerSessionAuthorizer,
-      getProviderSessionAuthorizer,
-    } = require('./ProviderSession');
+    const { getProviderSessionAuthorizer } = require('./ProviderSession');
+    const authorizer = getProviderSessionAuthorizer();
 
-    expect(await providerSessionAuthorizer.getMode()).toBe('record');
+    expect(await authorizer.getMode()).toBe('record');
 
     const ref = { issuer: 'https://idp.example.com', clientId: 'librechat', sid: 'sid-1' };
-    await providerSessionAuthorizer.establish({ ref, callbackIssuedAt: new Date() });
+    const expiresAt = new Date(Date.now() + 60_000);
+    await authorizer.establish({ ref, expiresAt, callbackIssuedAt: new Date() });
     expect(establishProviderSession).toHaveBeenCalled();
 
-    await providerSessionAuthorizer.authorize({ ref, expiresAt: new Date() });
+    await authorizer.authorize({ ref, expiresAt });
     expect(authorizeProviderSession).toHaveBeenCalled();
 
-    expect(typeof providerSessionAuthorizer.preCheck).toBe('function');
-    expect(providerSessionAuthorizer).not.toBe(getProviderSessionAuthorizer());
-    expect(getProviderSessionAuthorizer()).toBe(getProviderSessionAuthorizer());
+    expect(getProviderSessionAuthorizer()).toBe(authorizer);
   });
 
   it('is off by default when registration has no openidBackchannelLogout config', async () => {
     const { getAppConfig } = require('~/server/services/Config');
     getAppConfig.mockResolvedValue({ registration: {} });
-    const { providerSessionAuthorizer } = require('./ProviderSession');
+    const { getProviderSessionAuthorizer } = require('./ProviderSession');
 
-    expect(await providerSessionAuthorizer.getMode()).toBe('off');
+    expect(await getProviderSessionAuthorizer().getMode()).toBe('off');
+  });
+
+  it('reports OpenID as configured from OPENID_CLIENT_ID alone', () => {
+    const original = process.env.OPENID_CLIENT_ID;
+    try {
+      delete process.env.OPENID_CLIENT_ID;
+      const { isOpenIdConfigured } = require('./ProviderSession');
+      expect(isOpenIdConfigured()).toBe(false);
+      process.env.OPENID_CLIENT_ID = 'librechat';
+      expect(isOpenIdConfigured()).toBe(true);
+    } finally {
+      if (original === undefined) {
+        delete process.env.OPENID_CLIENT_ID;
+      } else {
+        process.env.OPENID_CLIENT_ID = original;
+      }
+    }
   });
 });
