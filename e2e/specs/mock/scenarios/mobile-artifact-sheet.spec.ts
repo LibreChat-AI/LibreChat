@@ -205,11 +205,11 @@ test.describe('mobile artifact sheet drag and dismissal', () => {
 
         /* 2) Re-grab mid-close cancels dismissal and keeps the sheet open. */
         await panel.getByRole('button', { name: 'Close', exact: true }).click();
-        await page.waitForTimeout(40);
+        await page.waitForTimeout(30);
         const box = await panel.boundingBox();
         expect(box).not.toBeNull();
         const grabX = box!.x + box!.width / 2;
-        const grabY = Math.min(Math.max(box!.y + 24, 120), 820);
+        const grabY = Math.min(Math.max(box!.y + 200, 320), 780);
         await page.mouse.move(grabX, grabY);
         await page.mouse.down();
         await page.mouse.move(grabX, 100, { steps: 8 });

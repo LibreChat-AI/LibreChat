@@ -728,7 +728,12 @@ export default function Artifacts() {
             </div>
           </div>
 
-          <div className="bg-surface-primary relative flex min-h-0 flex-1 flex-col overflow-hidden">
+          <div
+            className={cn(
+              'bg-surface-primary relative flex min-h-0 flex-1 flex-col overflow-hidden',
+              isMobile && isClosing && 'pointer-events-none',
+            )}
+          >
             <div ref={contentInnerRef} className="absolute inset-0 flex flex-col">
               <ArtifactTabs
                 artifact={currentArtifact}
