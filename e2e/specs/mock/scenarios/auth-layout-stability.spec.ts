@@ -324,4 +324,161 @@ test.describe('auth layout, validation, and floating-label stability', () => {
       .evaluate((el) => getComputedStyle(el).transitionProperty);
     expect(reducedTransition).toBe('none');
   });
+
+  test('auth logo and auto-redirect OpenID icon fall back cleanly on broken images while preserving geometry and aspect ratio @scenario:auth-image-fallback-stability', async ({
+    page,
+  }) => {
+    const WIDE_SVG =
+      '<svg xmlns="http://www.w3.org/2000/svg" width="4000" height="200" viewBox="0 0 4000 200"><rect width="4000" height="200" fill="#2563eb"/></svg>';
+
+    let failStaticLogo = false;
+    let openidOverrides: Record<string, unknown> = {
+      appTitle: 'Northwind Auth',
+    };
+
+    await page.route(
+      (url) => url.pathname === '/api/banner',
+      (route) => route.fulfill({ status: 200, json: null }),
+    );
+    await page.route(
+      (url) => url.pathname === '/assets/logo.svg',
+      async (route) => {
+        if (failStaticLogo) {
+          await route.fulfill({
+            status: 404,
+            headers: { 'cache-control': 'no-store' },
+            body: 'Not found',
+          });
+          return;
+        }
+        const response = await route.fetch();
+        await route.fulfill({
+          response,
+          headers: { ...response.headers(), 'cache-control': 'no-store' },
+        });
+      },
+    );
+    await page.route(
+      (url) => url.pathname === '/__synthetic/oidc-broken.png',
+      (route) => route.fulfill({ status: 404, body: 'Not found' }),
+    );
+    await page.route(
+      (url) => url.pathname === '/__synthetic/oidc-wide.svg',
+      (route) =>
+        route.fulfill({
+          status: 200,
+          contentType: 'image/svg+xml',
+          body: WIDE_SVG,
+        }),
+    );
+    await page.route(
+      (url) => url.pathname === '/oauth/openid',
+      (route) => route.fulfill({ status: 204, body: '' }),
+    );
+    await page.route(
+      (url) => url.pathname === '/api/config',
+      async (route) => {
+        const response = await route.fetch();
+        const body = (await response.json()) as Record<string, unknown>;
+        await route.fulfill({
+          response,
+          json: {
+            ...body,
+            serverDomain: new URL(route.request().url()).origin,
+            emailEnabled: true,
+            emailLoginEnabled: true,
+            registrationEnabled: true,
+            interface: {
+              ...(body.interface as Record<string, unknown> | undefined),
+              privacyPolicy: undefined,
+              termsOfService: undefined,
+            },
+            ...openidOverrides,
+          },
+        });
+      },
+    );
+
+    // 1. Healthy static logo baseline geometry
+    await page.setViewportSize({ width: 320, height: 568 });
+    await page.goto('/login');
+    const heading = page.getByRole('heading', { level: 1 });
+    await expect(heading).toBeVisible({ timeout: 15000 });
+    const healthyH1Box = await heading.boundingBox();
+    const healthyLogoSlotHeight = await page
+      .locator('img[src="assets/logo.svg"]')
+      .evaluate((el) => el.parentElement?.getBoundingClientRect().height ?? 0);
+
+    // 2. Broken static logo (404): falls back to branded accessible wordmark with identical geometry and 0px overflow
+    failStaticLogo = true;
+    await page.goto('/login');
+    const brandFallback = page.getByRole('img', { name: /Northwind Auth Logo/i });
+    await expect(brandFallback).toBeVisible({ timeout: 15000 });
+    await expect(page.locator('img[src="assets/logo.svg"]')).toHaveCount(0);
+    await expect(brandFallback).toHaveText('Northwind Auth');
+
+    const fallbackMetrics = await page.evaluate(() => {
+      const brokenImgs = Array.from(document.querySelectorAll('img')).filter(
+        (img) => img.complete && img.naturalWidth === 0,
+      );
+      const slot = document.querySelector('[role="img"]')?.parentElement;
+      return {
+        brokenImgCount: brokenImgs.length,
+        slotHeight: slot?.getBoundingClientRect().height ?? 0,
+        docOverflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+      };
+    });
+    const fallbackH1Box = await heading.boundingBox();
+    expect(fallbackMetrics.brokenImgCount).toBe(0);
+    expect(Math.abs(fallbackMetrics.slotHeight - healthyLogoSlotHeight)).toBeLessThanOrEqual(1);
+    expect(Math.abs((fallbackH1Box?.y ?? 0) - (healthyH1Box?.y ?? 0))).toBeLessThanOrEqual(1);
+    expect(fallbackMetrics.docOverflow).toBeLessThanOrEqual(0);
+
+    // 3. Auto-redirect OpenID with broken 404 image -> falls back cleanly to OpenIDIcon SVG
+    failStaticLogo = false;
+    openidOverrides = {
+      appTitle: 'Northwind Auth',
+      socialLoginEnabled: false,
+      openidLoginEnabled: true,
+      openidAutoRedirect: true,
+      openidLabel: 'Northwind OIDC',
+      openidImageUrl: '/__synthetic/oidc-broken.png',
+    };
+    await page.goto('/login');
+    const openidLink = page.getByTestId('openid');
+    await expect(openidLink).toBeVisible({ timeout: 15000 });
+    await expect(openidLink.locator('svg#openid')).toBeVisible();
+    await expect(openidLink.locator('img')).toHaveCount(0);
+    await expect(page.getByRole('link', { name: 'Northwind OIDC' })).toHaveAttribute(
+      'href',
+      /\/oauth\/openid$/,
+    );
+
+    // 4. Auto-redirect OpenID with wide 4000x200 image -> renders 20x20 with object-fit: contain and decorative alt
+    openidOverrides = {
+      ...openidOverrides,
+      openidImageUrl: '/__synthetic/oidc-wide.svg',
+    };
+    await page.goto('/login');
+    const wideImg = page.getByTestId('openid').locator('img');
+    await expect(wideImg).toBeVisible({ timeout: 15000 });
+    const wideMetrics = await wideImg.evaluate((el) => {
+      const rect = el.getBoundingClientRect();
+      const style = getComputedStyle(el);
+      return {
+        width: Math.round(rect.width),
+        height: Math.round(rect.height),
+        objectFit: style.objectFit,
+        alt: el.getAttribute('alt'),
+        ariaHidden: el.getAttribute('aria-hidden'),
+        naturalWidth: (el as HTMLImageElement).naturalWidth,
+      };
+    });
+    expect(wideMetrics.width).toBe(20);
+    expect(wideMetrics.height).toBe(20);
+    expect(wideMetrics.objectFit).toBe('contain');
+    expect(wideMetrics.alt).toBe('');
+    expect(wideMetrics.ariaHidden).toBe('true');
+    expect(wideMetrics.naturalWidth).toBeGreaterThan(0);
+  });
 });

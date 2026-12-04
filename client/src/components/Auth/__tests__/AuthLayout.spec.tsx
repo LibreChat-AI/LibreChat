@@ -1,8 +1,8 @@
 import { I18nextProvider } from 'react-i18next';
 import type { TStartupConfig } from 'librechat-data-provider';
 import * as endpointQueries from '~/data-provider/Endpoints/queries';
+import { fireEvent, render, screen } from 'test/layout-test-utils';
 import * as miscDataProvider from '~/data-provider/Misc/queries';
-import { render, screen } from 'test/layout-test-utils';
 import AuthLayout from '~/components/Auth/AuthLayout';
 import i18n from '~/locales/i18n';
 
@@ -33,6 +33,8 @@ type Options = {
   startupConfig?: TStartupConfig | null;
   startupConfigError?: unknown;
   socialLoginEnabled?: boolean;
+  appTitle?: string;
+  logoSrc?: string;
   /** What `socialLogins` lists, and whether the listed provider's own flag is
    *  set: a button needs both, not just the global switch. */
   providers?: string[];
@@ -48,6 +50,8 @@ function setup({
   startupConfig: startupConfigOverride,
   startupConfigError = null,
   socialLoginEnabled = false,
+  appTitle = 'LibreChat',
+  logoSrc,
   providers,
   googleLoginEnabled,
   interfaceConfig,
@@ -55,7 +59,7 @@ function setup({
   const startupConfig =
     startupConfigOverride === undefined
       ? ({
-          appTitle: 'LibreChat',
+          appTitle,
           socialLoginEnabled,
           socialLogins: providers ?? (socialLoginEnabled ? ['google'] : []),
           googleLoginEnabled: googleLoginEnabled ?? socialLoginEnabled,
@@ -73,20 +77,24 @@ function setup({
     //@ts-ignore - the banner is not under test
     .mockReturnValue({ data: null, isLoading: false, isError: false });
 
-  return render(
-    <I18nextProvider i18n={i18n}>
-      <AuthLayout
-        startupConfig={startupConfig}
-        isFetching={isFetching}
-        error={null}
-        startupConfigError={startupConfigError}
-        header={'Create your account'}
-        pathname={pathname}
-      >
-        <form aria-label="Registration form" />
-      </AuthLayout>
-    </I18nextProvider>,
-  );
+  return {
+    startupConfig,
+    ...render(
+      <I18nextProvider i18n={i18n}>
+        <AuthLayout
+          startupConfig={startupConfig}
+          isFetching={isFetching}
+          error={null}
+          startupConfigError={startupConfigError}
+          header={'Create your account'}
+          pathname={pathname}
+          logoSrc={logoSrc}
+        >
+          <form aria-label="Registration form" />
+        </AuthLayout>
+      </I18nextProvider>,
+    ),
+  };
 }
 
 const consent = () => screen.queryByText(/By continuing/i);
@@ -240,5 +248,84 @@ describe('AuthLayout stability', () => {
 
     expect(main).toHaveClass('justify-start');
     expect(card).toHaveClass('w-authPageWidth', 'max-w-full');
+  });
+
+  test('falls back to a branded accessible wordmark on logo error while keeping h-10 geometry and recovers on source change', () => {
+    const { container, rerender, startupConfig } = setup({
+      pathname: '/login',
+      appTitle: 'Northwind Auth',
+      logoSrc: 'assets/broken-logo.svg',
+    });
+
+    const logoImg = screen.getByRole('img', { name: /Northwind Auth Logo/i });
+    expect(logoImg.tagName).toBe('IMG');
+    expect(logoImg.parentElement).toHaveClass('h-10');
+
+    fireEvent.error(logoImg);
+
+    expect(container.querySelector('img')).toBeNull();
+    const fallback = screen.getByRole('img', { name: /Northwind Auth Logo/i });
+    expect(fallback.tagName).toBe('SPAN');
+    expect(fallback).toHaveTextContent('Northwind Auth');
+    expect(fallback.parentElement).toHaveClass('h-10');
+
+    rerender(
+      <I18nextProvider i18n={i18n}>
+        <AuthLayout
+          startupConfig={startupConfig}
+          isFetching={false}
+          error={null}
+          startupConfigError={null}
+          header={'Create your account'}
+          pathname="/login"
+          logoSrc="assets/recovered-logo.svg"
+        >
+          <form aria-label="Registration form" />
+        </AuthLayout>
+      </I18nextProvider>,
+    );
+
+    const recoveredImg = screen.getByRole('img', { name: /Northwind Auth Logo/i });
+    expect(recoveredImg.tagName).toBe('IMG');
+    expect(recoveredImg).toHaveAttribute('src', 'assets/recovered-logo.svg');
+  });
+
+  test('defaults blank appTitle to LibreChat and rejects unsafe logo sources without mounting an img', () => {
+    const { container } = setup({
+      pathname: '/login',
+      appTitle: '   ',
+      logoSrc: 'javascript:alert(1)',
+    });
+
+    expect(container.querySelector('img')).toBeNull();
+    const fallback = screen.getByRole('img', { name: /LibreChat Logo/i });
+    expect(fallback).toHaveTextContent('LibreChat');
+  });
+
+  test('keeps the logo img mounted across parent re-renders with the same source', () => {
+    const { container, rerender, startupConfig } = setup({
+      pathname: '/login',
+      logoSrc: 'assets/logo.svg',
+    });
+    const imgBefore = container.querySelector('img');
+    expect(imgBefore).not.toBeNull();
+
+    rerender(
+      <I18nextProvider i18n={i18n}>
+        <AuthLayout
+          startupConfig={startupConfig}
+          isFetching={false}
+          error={null}
+          startupConfigError={null}
+          header={'Create your account'}
+          pathname="/login"
+          logoSrc="assets/logo.svg"
+        >
+          <form aria-label="Registration form" />
+        </AuthLayout>
+      </I18nextProvider>,
+    );
+
+    expect(container.querySelector('img')).toBe(imgBefore);
   });
 });
