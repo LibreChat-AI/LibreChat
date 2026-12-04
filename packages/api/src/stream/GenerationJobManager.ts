@@ -4238,6 +4238,17 @@ class GenerationJobManagerClass {
       expectedProviderExecutionId?: string;
     } = {},
   ): Promise<TerminalJobClaim | null> {
+    return this.claimTerminalJobInternal(streamId, status, error, expectedCreatedAt, options);
+  }
+
+  private async claimTerminalJobInternal(
+    streamId: string,
+    status: TerminalJobClaim['status'],
+    error: string | undefined,
+    expectedCreatedAt: number | undefined,
+    options: NonNullable<Parameters<GenerationJobManagerClass['claimTerminalJob']>[4]>,
+    shutdownRecovery?: RedisFinalizationRecovery,
+  ): Promise<TerminalJobClaim | null> {
     if (
       options.expectedProviderExecutionId != null &&
       this.jobStore.providerGuardedStatusTransitions !== true
@@ -4252,7 +4263,8 @@ class GenerationJobManagerClass {
     const observedRuntime = this.runtimeState.get(streamId);
     const targetCreatedAt = expectedCreatedAt ?? observedRuntime?.createdAt;
     const recovery =
-      options.persistencePending === true &&
+      shutdownRecovery ??
+      (options.persistencePending === true &&
       targetCreatedAt != null &&
       options.expectedProviderExecutionId != null
         ? this.openProviderExecutions.get(
@@ -4262,7 +4274,7 @@ class GenerationJobManagerClass {
               options.expectedProviderExecutionId,
             ),
           )?.redisRecovery
-        : undefined;
+        : undefined);
     let jobData = await retryRedisFinalization(recovery, () => this.jobStore.getJob(streamId));
     if (!jobData || (targetCreatedAt != null && jobData.createdAt !== targetCreatedAt)) {
       if (
@@ -4328,7 +4340,7 @@ class GenerationJobManagerClass {
     const createdAt = jobData.createdAt;
     const runtime = observedRuntime?.createdAt === createdAt ? observedRuntime : undefined;
     const terminalError = status === 'error' ? (error ?? 'Generation failed') : undefined;
-    await this.flushCoalescedStreamBuffers(streamId);
+    await retryRedisFinalization(recovery, () => this.flushCoalescedStreamBuffers(streamId));
     const terminalJob = jobData;
     await retryRedisFinalization(recovery, () =>
       this.persistAgentEventRunStepEvidence(streamId, terminalJob),
@@ -10447,7 +10459,7 @@ class GenerationJobManagerClass {
     });
   }
 
-  private async finalizeOwnedJobsForShutdown(): Promise<void> {
+  private async finalizeOwnedJobsForShutdown(recovery?: RedisFinalizationRecovery): Promise<void> {
     const ownedJobs = [...this.ownedJobs];
     if (ownedJobs.length === 0) {
       return;
@@ -10455,7 +10467,7 @@ class GenerationJobManagerClass {
 
     const results = await Promise.allSettled(
       ownedJobs.map(async ([streamId, createdAt]) => {
-        const job = await this.jobStore.getJob(streamId);
+        const job = await retryRedisFinalization(recovery, () => this.jobStore.getJob(streamId));
         if (!job || job.createdAt !== createdAt || job.status !== 'running') {
           return;
         }
@@ -10468,7 +10480,17 @@ class GenerationJobManagerClass {
           runtime.lastSubscriberCleanupGeneration = runtime.attachmentGeneration;
           await this.persistSubscriberCleanup(streamId, runtime);
         }
-        const claim = await this.claimTerminalJob(streamId, 'error', SHUTDOWN_JOB_ERROR, createdAt);
+        const claim =
+          recovery == null
+            ? await this.claimTerminalJob(streamId, 'error', SHUTDOWN_JOB_ERROR, createdAt)
+            : await this.claimTerminalJobInternal(
+                streamId,
+                'error',
+                SHUTDOWN_JOB_ERROR,
+                createdAt,
+                {},
+                recovery,
+              );
         if (claim == null) {
           return;
         }
@@ -10529,7 +10551,7 @@ class GenerationJobManagerClass {
       : SHUTDOWN_SETTLEMENT_FALLBACK_MS;
     /** Anchored here, not after subscriber cleanup: that cleanup is unbounded, and the caller's
      *  budget was measured against the force-exit timer that keeps running through it. */
-    const settlementDeadline = Date.now() + settlementBudgetMs;
+    const settlementDeadline = performance.now() + settlementBudgetMs;
     this.shuttingDown = true;
     this.cancelFencedRuntimeRetirements();
 
@@ -10547,8 +10569,12 @@ class GenerationJobManagerClass {
     }
 
     await this.drainSubscriberCleanups();
-    await this.awaitGenerationSettlements(Math.max(0, settlementDeadline - Date.now()));
-    await this.finalizeOwnedJobsForShutdown();
+    await this.awaitGenerationSettlements(Math.max(0, settlementDeadline - performance.now()));
+    const recovery =
+      this._isRedis && settlementBudgetMs > 0
+        ? { timeoutMs: settlementBudgetMs, deadline: settlementDeadline }
+        : undefined;
+    await this.finalizeOwnedJobsForShutdown(recovery);
     this.jobStore.setStaleGenerationHandler?.(undefined);
     await this.jobStore.destroy();
     this.eventTransport.destroy();
