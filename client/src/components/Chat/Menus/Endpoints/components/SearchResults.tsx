@@ -219,60 +219,60 @@ export function SearchResults({ results, localize, searchValue }: SearchResultsP
         if (result.kind === 'spec') {
           const { spec } = result;
           return (
-            <MenuItem
+            <OverflowTooltip
               key={spec.name}
-              onClick={() => handleSelectSpec(spec)}
-              aria-selected={selectedSpec === spec.name || undefined}
-              aria-posinset={resultOffset + 1}
-              aria-setsize={listboxSetSize}
-              className={cn(
-                'flex w-full cursor-pointer justify-between rounded-lg px-2 text-sm',
-                spec.description ? 'items-start' : 'items-center',
-              )}
-            >
-              <div
-                className={cn(
-                  'flex w-full min-w-0 gap-2 px-1 py-1',
-                  spec.description ? 'items-start' : 'items-center',
-                )}
-              >
-                {(spec.showIconInMenu ?? true) && (
-                  <div className="shrink-0">
-                    <SpecIcon
-                      currentSpec={spec}
-                      endpointsConfig={endpointsConfig}
-                      agentAvatarURL={getSpecAgentAvatarURL(spec, agentsMap)}
-                    />
-                  </div>
-                )}
-                <div className="flex min-w-0 flex-col items-start gap-1">
-                  <OverflowTooltip
-                    description={spec.label}
-                    focusable={false}
-                    side="top"
-                    className="cursor-pointer"
-                    render={
-                      <span dir="auto" className="max-w-full truncate">
+              description={spec.label}
+              side="top"
+              focusOutline="hidden"
+              tabIndex={-1}
+              render={
+                <MenuItem
+                  onClick={() => handleSelectSpec(spec)}
+                  aria-selected={selectedSpec === spec.name || undefined}
+                  aria-posinset={resultOffset + 1}
+                  aria-setsize={listboxSetSize}
+                  className={cn(
+                    'flex w-full cursor-pointer justify-between rounded-lg px-2 text-sm',
+                    spec.description ? 'items-start' : 'items-center',
+                  )}
+                >
+                  <div
+                    className={cn(
+                      'flex w-full min-w-0 gap-2 px-1 py-1',
+                      spec.description ? 'items-start' : 'items-center',
+                    )}
+                  >
+                    {(spec.showIconInMenu ?? true) && (
+                      <div className="shrink-0">
+                        <SpecIcon
+                          currentSpec={spec}
+                          endpointsConfig={endpointsConfig}
+                          agentAvatarURL={getSpecAgentAvatarURL(spec, agentsMap)}
+                        />
+                      </div>
+                    )}
+                    <div className="flex min-w-0 flex-col items-start gap-1">
+                      <span data-overflow-target="" dir="auto" className="max-w-full truncate">
                         {spec.label}
                       </span>
-                    }
-                  />
-                  <SpecDescription description={spec.description} />
-                </div>
-              </div>
-              {selectedSpec === spec.name && (
-                <>
-                  <CheckCircle2
-                    className={cn(
-                      'text-text-primary size-4 shrink-0',
-                      spec.description ? 'mt-1' : '',
-                    )}
-                    aria-hidden="true"
-                  />
-                  <VisuallyHidden>{localize('com_a11y_selected')}</VisuallyHidden>
-                </>
-              )}
-            </MenuItem>
+                      <SpecDescription description={spec.description} />
+                    </div>
+                  </div>
+                  {selectedSpec === spec.name && (
+                    <>
+                      <CheckCircle2
+                        className={cn(
+                          'text-text-primary size-4 shrink-0',
+                          spec.description ? 'mt-1' : '',
+                        )}
+                        aria-hidden="true"
+                      />
+                      <VisuallyHidden>{localize('com_a11y_selected')}</VisuallyHidden>
+                    </>
+                  )}
+                </MenuItem>
+              }
+            />
           );
         }
 

@@ -444,17 +444,18 @@ test.describe('RTL controls, overflow tooltips, file chips, and auto-refill form
     await expect(longLabel).toBeVisible();
     await expect(longLabel).toHaveCSS('direction', 'ltr');
 
+    // Hovering an overflowing model row opens the tooltip and moving the pointer away closes it.
+    const longOverflows = await longLabel.evaluate((el) => el.scrollWidth > el.clientWidth + 1);
+    expect(longOverflows).toBe(true);
+    await hoverAnchor(page, longOption);
+    await expect(page.getByRole('tooltip')).toHaveText(LONG_MODEL_ID);
+    await movePointerAway(page);
+    await expect(page.getByRole('tooltip')).toHaveCount(0);
+
     // Keyboard ArrowDown stays on the search combobox while advancing the active option.
     await search.press('ArrowDown');
     await expect(search).toBeFocused();
-
-    const longOverflows = await longLabel.evaluate((el) => el.scrollWidth > el.clientWidth + 1);
-    if (longOverflows) {
-      await hoverAnchor(page, longLabel);
-      await expect(page.getByRole('tooltip')).toHaveText(LONG_MODEL_ID);
-      await movePointerAway(page);
-      await expect(page.getByRole('tooltip')).toHaveCount(0);
-    }
+    await expect(page.getByRole('tooltip')).toHaveText(LONG_MODEL_ID);
 
     // Short model identifier does not show a tooltip on hover.
     await search.fill('mock-model-c');

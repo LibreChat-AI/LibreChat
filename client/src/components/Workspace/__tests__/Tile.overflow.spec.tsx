@@ -35,6 +35,8 @@ describe('Workspace Tile RTL and overflow tooltips', () => {
     expect(titleSpan).not.toHaveAttribute('title');
     expect(descriptionSpan).toHaveAttribute('dir', 'auto');
     expect(descriptionSpan).toHaveAttribute('title', description);
+    expect(descriptionSpan.parentElement?.className).toContain('line-clamp-2');
+    expect(descriptionSpan.parentElement?.className.split(/\s+/)).not.toContain('block');
 
     // Unclipped title: silent on hover and keyboard focus.
     Object.defineProperty(titleSpan, 'clientWidth', { value: 260, configurable: true });

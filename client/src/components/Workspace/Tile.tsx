@@ -101,7 +101,7 @@ export function Tile({
             </span>
           </span>
         ) : (
-          <span className="text-text-secondary mt-1 line-clamp-2 block text-xs leading-relaxed">
+          <span className="text-text-secondary mt-1 line-clamp-2 text-xs leading-relaxed">
             <bdi
               /* Clipped to two lines, so the whole text shows on hover; a reader whose
                  tile offers no other way in, such as a memory without edit access, still sees it. */

@@ -112,7 +112,7 @@ export default function OverflowTooltip({
       if (event.defaultPrevented) {
         return;
       }
-      if (!checkOverflow(event.currentTarget)) {
+      if (event.target !== event.currentTarget || !checkOverflow(event.currentTarget)) {
         event.preventDefault();
       }
     },

@@ -92,7 +92,7 @@ describe('EndpointModelItem RTL directionality and overflow tooltip', () => {
     expect(screen.getByText(arabicAgentName)).toHaveAttribute('dir', 'auto');
   });
 
-  it('shows TooltipAnchor on hover only when model label overflows and stays non-focusable', async () => {
+  it('anchors hover TooltipAnchor on the MenuItem only when the model label overflows', async () => {
     const settle = (ms: number) =>
       act(async () => {
         jest.advanceTimersByTime(ms);
@@ -116,19 +116,78 @@ describe('EndpointModelItem RTL directionality and overflow tooltip', () => {
       />,
     );
 
+    const item = screen.getByRole('menuitem');
     const label = screen.getByText(modelId);
+    expect(item).toHaveAttribute('tabindex', '-1');
+    expect(label).not.toHaveAttribute('tabindex');
+
     Object.defineProperty(label, 'clientWidth', { value: 220, configurable: true });
     Object.defineProperty(label, 'scrollWidth', { value: 220, configurable: true });
-    fireEvent.mouseEnter(label);
-    fireEvent.mouseMove(label, { screenX: 10, screenY: 10 });
+    fireEvent.mouseEnter(item);
+    fireEvent.mouseMove(item, { screenX: 10, screenY: 10 });
     await settle(600);
     expect(screen.queryByRole('tooltip')).toBeNull();
 
     Object.defineProperty(label, 'scrollWidth', { value: 440, configurable: true });
-    fireEvent.mouseLeave(label);
-    fireEvent.mouseEnter(label);
-    fireEvent.mouseMove(label, { screenX: 25, screenY: 10 });
+    fireEvent.mouseLeave(item);
+    fireEvent.mouseEnter(item);
+    fireEvent.mouseMove(item, { screenX: 25, screenY: 10 });
     await settle(600);
+    expect(screen.getByRole('tooltip')).toHaveTextContent(modelId);
+  });
+
+  it('reveals truncated model tooltip on MenuItem keyboard focus without firing on nested Pin focus', async () => {
+    const settle = (ms: number) =>
+      act(async () => {
+        jest.advanceTimersByTime(ms);
+      });
+    const modelId = 'gpt-5-enterprise-ultra-long-model-identifier-2026-12-01-preview';
+    const openAIEndpoint: Endpoint = {
+      value: EModelEndpoint.openAI,
+      label: 'OpenAI',
+      hasModels: true,
+      models: [{ name: modelId }],
+      icon: null,
+    };
+
+    render(
+      <EndpointModelItem
+        modelId={modelId}
+        endpoint={openAIEndpoint}
+        isGlobal={true}
+        isFavorite={false}
+        onToggleFavorite={jest.fn()}
+      />,
+    );
+
+    const item = screen.getByRole('menuitem');
+    const label = screen.getByText(modelId);
+    const pinBtn = screen.getByRole('button', { name: 'com_ui_pin' });
+
+    // Unclipped: keyboard focus on MenuItem stays silent.
+    Object.defineProperty(label, 'clientWidth', { value: 220, configurable: true });
+    Object.defineProperty(label, 'scrollWidth', { value: 220, configurable: true });
+    fireEvent.keyDown(document.body, { key: 'ArrowDown' });
+    act(() => {
+      item.focus();
+    });
+    await settle(100);
+    expect(screen.queryByRole('tooltip')).toBeNull();
+
+    // Clipped: focusing the nested Pin control stays silent, while focusing the MenuItem opens tooltip.
+    Object.defineProperty(label, 'scrollWidth', { value: 440, configurable: true });
+    fireEvent.keyDown(document.body, { key: 'Tab' });
+    act(() => {
+      pinBtn.focus();
+    });
+    await settle(100);
+    expect(screen.queryByRole('tooltip')).toBeNull();
+
+    fireEvent.keyDown(document.body, { key: 'ArrowDown' });
+    act(() => {
+      item.focus();
+    });
+    await settle(100);
     expect(screen.getByRole('tooltip')).toHaveTextContent(modelId);
   });
 });
