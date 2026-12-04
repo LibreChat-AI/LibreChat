@@ -77,7 +77,9 @@ function componentValue(
       /** `URL.host` is already lowercase and omits the scheme's default port. */
       return url.host;
     case '@target-uri':
-      return url.href;
+      /** The URI the request is sent to: no fragment, which never leaves the client, and no
+       * userinfo. `URL.href` would keep both, and the receiver would rebuild a different URI. */
+      return `${url.protocol}//${url.host}${url.pathname}${url.search}`;
     case '@path':
       return url.pathname;
     case '@query':
@@ -200,6 +202,12 @@ export function createEd25519Signer(options: {
     kid: options.kid,
     thumbprint: ed25519Thumbprint(privateKey),
     async sign(request) {
+      const target = new URL(request.url);
+      if (target.username || target.password) {
+        /** HTTP clients turn URL credentials into an Authorization header the signature does
+         * not cover; a signed request has no use for them. */
+        throw new Error('a signed request URL must not carry credentials');
+      }
       const headers = lowerHeaders(request.headers);
       for (const name of RESERVED_HEADERS) {
         if (headers[name] !== undefined) {
@@ -232,6 +240,10 @@ export function createEd25519Signer(options: {
         ['created', created],
         ['expires', created + ttl],
       ];
+      /** A state-changing request is signed without a nonce on its first attempt, by design: core
+       * §5.5.2 has the relying party issue the nonce in `Accept-Signature` on a 401, and that first
+       * attempt is how the client receives it. A compliant verifier refuses it; one that skips
+       * nonce checks could see it replayed until `expires`, which is why the TTL is short. */
       if (request.nonce !== undefined) {
         params.push(['nonce', request.nonce]);
       }

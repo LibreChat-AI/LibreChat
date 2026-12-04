@@ -10,6 +10,9 @@ jest.mock('@librechat/data-schemas', () => ({
 
 const { privateKey } = generateKeyPairSync('ed25519');
 const KEY_ENV = 'GROUNDMARK_ACTION_SPEC_KEY';
+const U1 = '665f1c2e9b1d4a0012ab34e1';
+const U2 = '665f1c2e9b1d4a0012ab34e3';
+const BUYERS = '665f1c2e9b1d4a0012ab34e2';
 
 const config = () => ({
   identities: [
@@ -18,16 +21,16 @@ const config = () => ({
       domain: 'agent.example.com',
       keyEnv: KEY_ENV,
       agents: ['agent_buyer'],
-      allow: [{ type: 'group', id: 'buyers' }],
-      audiences: [{ domain: 'supplier.example.com', operations: ['listOrders'] }],
+      allow: [{ type: 'group', id: BUYERS }],
+      audiences: [{ domain: 'supplier.example.com', operations: ['GET /agent/orders'] }],
     },
   ],
 });
 
 const groundmarkAction = { metadata: { auth: { type: 'groundmark' } } };
 const buyers = async () => [
-  { principalType: PrincipalType.USER, principalId: 'u1' },
-  { principalType: PrincipalType.GROUP, principalId: 'buyers' },
+  { principalType: PrincipalType.USER, principalId: U1 },
+  { principalType: PrincipalType.GROUP, principalId: BUYERS },
 ];
 const request = {
   method: 'GET',
@@ -51,7 +54,7 @@ describe('createGroundmarkActionSigner', () => {
         createGroundmarkActionSigner({
           action: { metadata: { auth: { type } } },
           agentId: 'agent_buyer',
-          user: { id: 'u1' },
+          user: { id: U1 },
           config: config(),
           getUserPrincipals: buyers,
         }),
@@ -64,7 +67,7 @@ describe('createGroundmarkActionSigner', () => {
       action: groundmarkAction,
       operation: 'listOrders',
       agentId: 'agent_buyer',
-      user: { id: 'u1', role: 'USER' },
+      user: { id: U1, role: 'USER' },
       config: config(),
       getUserPrincipals: buyers,
     })!;
@@ -90,9 +93,9 @@ describe('createGroundmarkActionSigner', () => {
       action: groundmarkAction,
       operation: 'listOrders',
       agentId: 'agent_buyer',
-      user: { id: 'u2' },
+      user: { id: U2 },
       config: config(),
-      getUserPrincipals: async () => [{ principalType: PrincipalType.USER, principalId: 'u2' }],
+      getUserPrincipals: async () => [{ principalType: PrincipalType.USER, principalId: U2 }],
     })!;
 
     const error = await sign(request).catch((e: unknown) => e);
@@ -101,16 +104,49 @@ describe('createGroundmarkActionSigner', () => {
     expect((error as Error).message).toBe('Groundmark signing refused (user_not_allowed)');
   });
 
-  it('refuses an operation the audience does not list', async () => {
+  it('refuses a request the audience does not list, even under an allowed operationId', async () => {
     const sign = createGroundmarkActionSigner({
       action: groundmarkAction,
-      operation: 'placeOrder',
+      operation: 'listOrders',
       agentId: 'agent_buyer',
-      user: { id: 'u1' },
+      user: { id: U1 },
       config: config(),
       getUserPrincipals: buyers,
     })!;
-    await expect(sign(request)).rejects.toMatchObject({ code: 'operation_not_allowed' });
+    await expect(
+      sign({ ...request, method: 'DELETE', url: 'https://supplier.example.com/agent/orders/42' }),
+    ).rejects.toMatchObject({ code: 'operation_not_allowed' });
+  });
+
+  it('turns a failing user lookup into a code, keeping the error out of the result', async () => {
+    const sign = createGroundmarkActionSigner({
+      action: groundmarkAction,
+      operation: 'listOrders',
+      agentId: 'agent_buyer',
+      user: { id: U1 },
+      config: config(),
+      getUserPrincipals: async () => {
+        throw new Error('MongoServerError: connection to db-internal:27017 refused');
+      },
+    })!;
+    const error = await sign(request).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(GroundmarkRefusedError);
+    expect((error as Error).message).toBe('Groundmark signing refused (lookup_failed)');
+  });
+
+  it('lets a cancellation through as it is', async () => {
+    const abort = Object.assign(new Error('aborted'), { name: 'AbortError' });
+    const sign = createGroundmarkActionSigner({
+      action: groundmarkAction,
+      operation: 'listOrders',
+      agentId: 'agent_buyer',
+      user: { id: U1 },
+      config: config(),
+      getUserPrincipals: async () => {
+        throw abort;
+      },
+    })!;
+    await expect(sign(request)).rejects.toBe(abort);
   });
 
   it.each([
@@ -120,7 +156,7 @@ describe('createGroundmarkActionSigner', () => {
     const sign = createGroundmarkActionSigner({
       action: groundmarkAction,
       operation: 'listOrders',
-      user: { id: 'u1' },
+      user: { id: U1 },
       getUserPrincipals: buyers,
       ...overrides,
     })!;
@@ -147,7 +183,7 @@ describe('createGroundmarkActionSigner', () => {
         action: groundmarkAction,
         operation: 'listOrders',
         agentId: 'agent_buyer',
-        user: { id: 'u1' },
+        user: { id: U1 },
         config: section,
         getUserPrincipals: principals,
       })!;

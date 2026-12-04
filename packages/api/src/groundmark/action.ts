@@ -8,18 +8,23 @@ import type {
   GroundmarkResolverDeps,
 } from './resolver';
 import { createGroundmarkResolver } from './resolver';
+import { isAbortError } from '../utils/errors';
 
 /**
  * Connects Groundmark identities to Action execution: for an Action whose auth type is
  * `groundmark`, returns the signer `RequestExecutor.execute` calls with the finished request.
  */
 
+/** Why signing was refused: a resolver decision, or `lookup_failed` when checking the user threw
+ * (a database error, say), whose details stay in the server log. */
+export type GroundmarkRefusalCode = GroundmarkResolveCode | 'lookup_failed';
+
 /** Thrown when a request may not be signed. The message is a stable code, safe to show the
  * model; the reason, which names users and agents, goes to the server log only. */
 export class GroundmarkRefusedError extends Error {
-  readonly code: GroundmarkResolveCode;
+  readonly code: GroundmarkRefusalCode;
 
-  constructor(code: GroundmarkResolveCode) {
+  constructor(code: GroundmarkRefusalCode) {
     super(`Groundmark signing refused (${code})`);
     this.name = 'GroundmarkRefusedError';
     this.code = code;
@@ -70,7 +75,6 @@ export function createGroundmarkActionSigner(
   const user: GroundmarkUser | null = params.user?.id
     ? {
         id: String(params.user.id),
-        role: params.user.role,
         idOnTheSource: params.user.idOnTheSource,
       }
     : null;
@@ -82,12 +86,23 @@ export function createGroundmarkActionSigner(
       );
       throw new GroundmarkRefusedError('no_identity');
     }
-    const result = await resolver.resolve({
-      agentId: params.agentId,
-      user,
-      url: request.url,
-      operation: params.operation,
-    });
+    let result: Awaited<ReturnType<GroundmarkResolver['resolve']>>;
+    try {
+      result = await resolver.resolve({
+        agentId: params.agentId,
+        user,
+        method: request.method,
+        url: request.url,
+        operation: params.operation,
+      });
+    } catch (error) {
+      /** The tool result reaches the model, so a raw database or loader error must not. */
+      if (isAbortError(error)) {
+        throw error;
+      }
+      logger.error('[Groundmark] lookup_failed: checking the run before signing threw', error);
+      throw new GroundmarkRefusedError('lookup_failed');
+    }
     if (!result.ok) {
       logger.warn(`[Groundmark] ${result.error.code}: ${result.error.message}`);
       throw new GroundmarkRefusedError(result.error.code);

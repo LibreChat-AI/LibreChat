@@ -355,7 +355,7 @@ describe('AppService Groundmark identities', () => {
           keyFile: '/run/secrets/groundmark.pem',
           agents: ['agent_abc123'],
           allow: [{ type: 'role', id: 'ADMIN' }],
-          audiences: [{ domain: 'supplier.example.com', operations: ['listOrders'] }],
+          audiences: [{ domain: 'supplier.example.com', operations: ['GET /agent/orders'] }],
         },
       ],
     };

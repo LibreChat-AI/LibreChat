@@ -18,6 +18,9 @@ const fqdn = z
   .transform((value) => value.replace(/\.$/, ''))
   .pipe(z.string().regex(fqdnPattern, { message: 'must be a fully qualified domain name' }));
 
+/** A MongoDB ObjectId in hex, the form user and group `_id`s take. */
+const objectIdPattern = /^[a-f0-9]{24}$/i;
+
 /** Users, groups and roles that may make an identity sign. `public` is refused: an identity anyone
  * can use would turn every shared agent into a way into the linked supplier account. */
 export const groundmarkPrincipalSchema = z
@@ -28,14 +31,72 @@ export const groundmarkPrincipalSchema = z
      * not accepted as identifiers. */
     id: z.string().trim().min(1).max(256),
   })
-  .strict();
+  .strict()
+  .refine(({ type, id }) => type === PrincipalType.ROLE || objectIdPattern.test(id), {
+    message: 'user and group entries take the 24-character _id, not an email or name',
+    path: ['id'],
+  });
 
-/** A supplier the identity may sign for, matched against the Action's host. */
+export const groundmarkMethods = ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE'] as const;
+
+/** A path segment as it appears in a URL, or a `{name}` template parameter. `.` and `..` are
+ * refused: URLs are normalized before they are matched, so they could never match. */
+const segment = "(?:[A-Za-z0-9_~!$&'()*+,;=:@-]|\\.|%[0-9A-Fa-f]{2})+";
+const parameter = '\\{[A-Za-z_][A-Za-z0-9_.-]*\\}';
+const pathPattern = new RegExp(`^(?:/(?:${parameter}|${segment}))*/?$`);
+
+const operationPath = z
+  .string()
+  .min(1)
+  .max(1024)
+  .regex(pathPattern, { message: 'must be a URL path such as /orders/{id}, without a query' })
+  .refine((path) => path.split('/').every((part) => part !== '.' && part !== '..'), {
+    message: 'must not contain . or .. segments',
+  });
+
+/**
+ * One request an identity may sign: an HTTP method and the full URL path, where `{name}` matches
+ * exactly one path segment. This binds the operator's restriction to what is actually sent, not to
+ * an `operationId` that anyone who can edit the Action spec could rename. Written either as
+ * `"GET /orders/{id}"` or as `{ method, path }`.
+ */
+export const groundmarkOperationSchema = z.union([
+  z
+    .string()
+    .trim()
+    .transform((value, ctx) => {
+      const match = /^([A-Za-z]+)\s+(\S+)$/.exec(value);
+      const method = match?.[1].toUpperCase();
+      if (!match || !groundmarkMethods.includes(method as (typeof groundmarkMethods)[number])) {
+        ctx.addIssue({
+          code: 'custom',
+          message: `must be "METHOD /path" with METHOD one of ${groundmarkMethods.join(', ')}`,
+        });
+        return z.NEVER;
+      }
+      const path = operationPath.safeParse(match[2]);
+      if (!path.success) {
+        path.error.issues.forEach((issue) =>
+          ctx.addIssue({ code: 'custom', message: issue.message }),
+        );
+        return z.NEVER;
+      }
+      return { method: method as (typeof groundmarkMethods)[number], path: path.data };
+    }),
+  z
+    .object({
+      method: z.string().trim().toUpperCase().pipe(z.enum(groundmarkMethods)),
+      path: operationPath,
+    })
+    .strict(),
+]);
+
+/** A supplier the identity may sign for, matched against the Action's host name (no port). */
 export const groundmarkAudienceSchema = z
   .object({
     domain: fqdn,
-    /** OpenAPI `operationId`s that may be signed; every operation when absent. */
-    operations: z.array(z.string().trim().min(1).max(256)).min(1).optional(),
+    /** Requests that may be signed; every request to the domain when absent. */
+    operations: z.array(groundmarkOperationSchema).min(1).optional(),
   })
   .strict();
 
@@ -83,6 +144,20 @@ export const groundmarkIdentitySchema = z
   .refine((identity) => (identity.keyEnv == null) !== (identity.keyFile == null), {
     message: 'set exactly one of keyEnv or keyFile',
     path: ['keyEnv'],
+  })
+  .superRefine((identity, ctx) => {
+    /** One entry per supplier: with two, which one applied would depend on their order. */
+    const seen = new Set<string>();
+    identity.audiences.forEach((audience, index) => {
+      if (seen.has(audience.domain)) {
+        ctx.addIssue({
+          code: 'custom',
+          message: `${audience.domain} is listed twice; put all its operations in one entry`,
+          path: ['audiences', index, 'domain'],
+        });
+      }
+      seen.add(audience.domain);
+    });
   });
 
 export const groundmarkConfigSchema = z
@@ -129,6 +204,7 @@ export const groundmarkConfigSchema = z
   });
 
 export type TGroundmarkPrincipal = z.infer<typeof groundmarkPrincipalSchema>;
+export type TGroundmarkOperation = z.infer<typeof groundmarkOperationSchema>;
 export type TGroundmarkAudience = z.infer<typeof groundmarkAudienceSchema>;
 export type TGroundmarkIdentity = z.infer<typeof groundmarkIdentitySchema>;
 export type TGroundmarkConfig = z.infer<typeof groundmarkConfigSchema>;

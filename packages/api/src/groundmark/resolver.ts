@@ -1,5 +1,6 @@
+import { logger } from '@librechat/data-schemas';
 import { PrincipalType, groundmarkConfigSchema } from 'librechat-data-provider';
-import type { TGroundmarkIdentity } from 'librechat-data-provider';
+import type { TGroundmarkIdentity, TGroundmarkOperation } from 'librechat-data-provider';
 import type { GroundmarkSigner } from './signature';
 import type { GroundmarkKeyResult } from './keys';
 import { createEd25519Signer } from './signature';
@@ -8,7 +9,8 @@ import { loadGroundmarkKey } from './keys';
 /**
  * Decides whether a request may be signed with a Groundmark identity, and with which: the agent
  * must be bound to an identity, the destination must be one of its audiences over HTTPS, the
- * operation must be allowed, and the LibreChat user running the agent must be on its `allow` list.
+ * request's method and path must be allowed, and the LibreChat user running the agent must be on
+ * its `allow` list.
  *
  * The allow-list is the control that keeps a linked supplier account from being reachable by
  * everyone an agent is shared with: the supplier sees the agent, not the user.
@@ -21,7 +23,7 @@ export type GroundmarkResolveCode =
   | 'audience_not_allowed'
   /** More than one identity binds this agent to this destination. */
   | 'ambiguous_identity'
-  /** The destination is allowed, but not this operation. */
+  /** The destination is allowed, but not this method and path. */
   | 'operation_not_allowed'
   /** Signatures are only sent over HTTPS. */
   | 'insecure_transport'
@@ -42,9 +44,10 @@ export type GroundmarkPrincipal = {
   principalId?: string | { toString(): string };
 };
 
+/** The user a run belongs to. The role is not taken from here: it is read at each signature, so
+ * a role removed mid-run stops signing at once. */
 export type GroundmarkUser = {
   id: string;
-  role?: string | null;
   idOnTheSource?: string | null;
 };
 
@@ -63,9 +66,12 @@ export type GroundmarkResolveRequest = {
   agentId: string;
   /** The LibreChat user the agent is running for. */
   user?: GroundmarkUser | null;
-  /** The absolute URL the request will be sent to. */
+  /** The HTTP method the request will be sent with. */
+  method: string;
+  /** The absolute URL the request will be sent to, query included. */
   url: string;
-  /** The OpenAPI `operationId` being called. */
+  /** The OpenAPI `operationId` being called, for log messages only: the Action spec is editable,
+   * so it never decides what may be signed. */
   operation?: string;
 };
 
@@ -80,13 +86,41 @@ const refuse = (code: GroundmarkResolveCode, message: string): GroundmarkResolut
   error: { code, message },
 });
 
-function hostOf(url: string): { host: string; protocol: string } | null {
+function targetOf(url: string): { host: string; protocol: string; pathname: string } | null {
   try {
     const parsed = new URL(url);
-    return { host: parsed.hostname.toLowerCase().replace(/\.$/, ''), protocol: parsed.protocol };
+    return {
+      host: parsed.hostname.toLowerCase().replace(/\.$/, ''),
+      protocol: parsed.protocol,
+      pathname: parsed.pathname,
+    };
   } catch {
     return null;
   }
+}
+
+/**
+ * Whether a request matches an allowed operation: the same method, and a path with the same
+ * segments, where a `{name}` segment matches any one non-empty segment. The path compared is the
+ * normalized one `URL` produces, which is the path sent, so `..` in a parameter cannot reach
+ * another route.
+ */
+export function matchesOperation(
+  operation: TGroundmarkOperation,
+  method: string,
+  pathname: string,
+): boolean {
+  if (operation.method !== method.toUpperCase()) {
+    return false;
+  }
+  const allowed = operation.path.split('/');
+  const actual = pathname.split('/');
+  return (
+    allowed.length === actual.length &&
+    allowed.every((part, index) =>
+      /^\{[^}]+\}$/.test(part) ? actual[index].length > 0 : part === actual[index],
+    )
+  );
 }
 
 /** Whether any of the user's principals is on the identity's allow-list. */
@@ -110,6 +144,8 @@ export function createGroundmarkResolver(deps: GroundmarkResolverDeps): Groundma
    * refuses to run on a config that skipped that path. */
   const { identities } = groundmarkConfigSchema.parse(deps.config ?? {});
   const loadKey = deps.loadKey ?? ((identity) => loadGroundmarkKey(identity));
+  /** A key loader's own refusal, whose message is written to be safe to report. */
+  class KeyRefusal extends Error {}
   const signers = new Map<string, Promise<GroundmarkSigner>>();
 
   const identitiesFor = (agentId: string) =>
@@ -120,7 +156,7 @@ export function createGroundmarkResolver(deps: GroundmarkResolverDeps): Groundma
     if (!pending) {
       pending = loadKey(identity).then((result) => {
         if (!result.ok) {
-          throw result.error;
+          throw new KeyRefusal(result.error.message);
         }
         return createEd25519Signer({
           domain: identity.domain,
@@ -135,8 +171,12 @@ export function createGroundmarkResolver(deps: GroundmarkResolverDeps): Groundma
     try {
       return { ok: true, value: { identity, signer: await pending } };
     } catch (error) {
-      const message = (error as { message?: string })?.message ?? `${identity.id}: key not loaded`;
-      return refuse('key_unavailable', message);
+      if (error instanceof KeyRefusal) {
+        return refuse('key_unavailable', error.message);
+      }
+      /** Anything else came from a loader or KMS client and may carry provider details. */
+      logger.error(`[Groundmark] ${identity.id}: loading the signing key failed`, error);
+      return refuse('key_unavailable', `${identity.id}: key not loaded`);
     }
   }
 
@@ -145,7 +185,7 @@ export function createGroundmarkResolver(deps: GroundmarkResolverDeps): Groundma
     if (bound.length === 0) {
       return refuse('no_identity', `agent ${request.agentId} has no Groundmark identity`);
     }
-    const target = hostOf(request.url);
+    const target = targetOf(request.url);
     if (!target) {
       return refuse('audience_not_allowed', 'the request URL cannot be parsed');
     }
@@ -171,11 +211,14 @@ export function createGroundmarkResolver(deps: GroundmarkResolverDeps): Groundma
     const audience = identity.audiences.find((entry) => entry.domain === target.host)!;
     if (
       audience.operations &&
-      (!request.operation || !audience.operations.includes(request.operation))
+      !audience.operations.some((operation) =>
+        matchesOperation(operation, request.method, target.pathname),
+      )
     ) {
+      const label = request.operation ? ` (${request.operation})` : '';
       return refuse(
         'operation_not_allowed',
-        `${identity.id} may not sign ${request.operation ?? 'this operation'} for ${target.host}`,
+        `${identity.id} may not sign ${request.method.toUpperCase()} ${target.pathname}${label} for ${target.host}`,
       );
     }
     if (!request.user?.id) {
@@ -183,7 +226,9 @@ export function createGroundmarkResolver(deps: GroundmarkResolverDeps): Groundma
     }
     const principals = await deps.getUserPrincipals({
       userId: request.user.id,
-      role: request.user.role,
+      /** `undefined` makes getUserPrincipals read the current role rather than one captured when
+       * the tools loaded, so revoking a role takes effect on the next call. */
+      role: undefined,
       /** `undefined` makes getUserPrincipals look the external id up; `null` means none. */
       idOnTheSource: request.user.idOnTheSource,
     });

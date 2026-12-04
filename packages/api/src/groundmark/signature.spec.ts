@@ -115,6 +115,17 @@ describe('RFC 9421 signing', () => {
     ]);
   });
 
+  it('leaves the fragment and userinfo out of @target-uri, as they are never sent', () => {
+    const { base } = buildSignatureBase(
+      { method: 'GET', url: 'https://u:p@supplier.example.com/agent/orders?status=open#top' },
+      ['@target-uri'],
+      [],
+    );
+    expect(base.split('\n')[0]).toBe(
+      '"@target-uri": https://supplier.example.com/agent/orders?status=open',
+    );
+  });
+
   it('refuses a covered header the request does not carry', () => {
     expect(() =>
       buildSignatureBase({ method: 'GET', url: 'https://example.com/' }, ['x-account'], []),
@@ -176,6 +187,17 @@ describe('Groundmark signer', () => {
     expect(verifySigned({ method: 'GET', url: `${url}&status=all` }, added, privateKey).valid).toBe(
       false,
     );
+  });
+
+  it('signs a URL with a fragment so the request as sent verifies', async () => {
+    const added = await signer.sign({ method: 'GET', url: `${url}#details` });
+    expect(verifySigned({ method: 'GET', url }, added, privateKey).valid).toBe(true);
+  });
+
+  it('refuses a URL carrying credentials', async () => {
+    await expect(
+      signer.sign({ method: 'GET', url: 'https://u:p@supplier.example.com/agent/orders' }),
+    ).rejects.toThrow('must not carry credentials');
   });
 
   it('puts the kid after the domain in keyid', async () => {

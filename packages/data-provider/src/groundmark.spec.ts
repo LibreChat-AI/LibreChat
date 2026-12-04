@@ -8,7 +8,7 @@ const identity = (overrides: Record<string, unknown> = {}) => ({
   keyEnv: 'GROUNDMARK_PURCHASING_KEY',
   agents: ['agent_abc123'],
   allow: [{ type: 'group', id: '665f1c2e9b1d4a0012ab34e2' }],
-  audiences: [{ domain: 'supplier.example.com', operations: ['listOrders'] }],
+  audiences: [{ domain: 'supplier.example.com', operations: ['GET /agent/orders'] }],
   ...overrides,
 });
 
@@ -82,12 +82,22 @@ describe('groundmark config', () => {
   });
 
   describe('who may make the identity sign', () => {
-    it.each([PrincipalType.USER, PrincipalType.GROUP, PrincipalType.ROLE])(
-      'accepts a %s principal',
-      (type) => {
-        expect(parse([identity({ allow: [{ type, id: 'x' }] })]).success).toBe(true);
-      },
-    );
+    it.each([
+      [PrincipalType.USER, '665f1c2e9b1d4a0012ab34e1'],
+      [PrincipalType.GROUP, '665f1c2e9b1d4a0012ab34e2'],
+      [PrincipalType.ROLE, 'BUYER'],
+    ])('accepts a %s principal', (type, id) => {
+      expect(parse([identity({ allow: [{ type, id }] })]).success).toBe(true);
+    });
+
+    it.each([
+      [PrincipalType.USER, 'buyer@example.com'],
+      [PrincipalType.GROUP, 'Purchasing'],
+    ])('refuses a %s entry that is not an _id (%s)', (type, id) => {
+      expect(issues([identity({ allow: [{ type, id }] })])).toContain(
+        'user and group entries take the 24-character _id, not an email or name',
+      );
+    });
 
     it('refuses the public principal', () => {
       expect(parse([identity({ allow: [{ type: PrincipalType.PUBLIC }] })]).success).toBe(false);
@@ -106,6 +116,61 @@ describe('groundmark config', () => {
       for (const agent of ['abc123', 'openAI__gpt-4o', 'agent_abc123____1']) {
         expect(parse([identity({ agents: [agent] })]).success).toBe(false);
       }
+    });
+  });
+
+  describe('operations', () => {
+    const operationsOf = (operations: unknown[]) => {
+      const result = parse([
+        identity({ audiences: [{ domain: 'supplier.example.com', operations }] }),
+      ]);
+      return result.success ? result.data.identities[0].audiences[0].operations : undefined;
+    };
+
+    it('reads "METHOD /path" and the object form alike', () => {
+      expect(
+        operationsOf([
+          'get /agent/orders',
+          'POST  /agent/link',
+          { method: 'delete', path: '/v1/orders/{id}/' },
+        ]),
+      ).toEqual([
+        { method: 'GET', path: '/agent/orders' },
+        { method: 'POST', path: '/agent/link' },
+        { method: 'DELETE', path: '/v1/orders/{id}/' },
+      ]);
+    });
+
+    it('parses its own output again unchanged', () => {
+      const first = operationsOf(['GET /orders/{id}'])!;
+      expect(operationsOf(first)).toEqual(first);
+    });
+
+    it.each([
+      'listOrders',
+      'FETCH /orders',
+      'GET orders',
+      'GET /orders?status=open',
+      'GET /orders#x',
+      'GET /orders/../admin',
+      'GET /orders/{id',
+      'GET https://supplier.example.com/orders',
+      'GET /orders extra',
+    ])('refuses %j', (operation) => {
+      expect(operationsOf([operation])).toBeUndefined();
+    });
+
+    it('refuses an audience listed twice, whose entries would apply in order', () => {
+      expect(
+        issues([
+          identity({
+            audiences: [
+              { domain: 'supplier.example.com', operations: ['GET /agent/orders'] },
+              { domain: 'Supplier.Example.com.', operations: ['POST /orders'] },
+            ],
+          }),
+        ]),
+      ).toContain('supplier.example.com is listed twice; put all its operations in one entry');
     });
   });
 

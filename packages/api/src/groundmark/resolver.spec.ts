@@ -1,7 +1,16 @@
 import { generateKeyPairSync } from 'node:crypto';
 import { PrincipalType } from 'librechat-data-provider';
 import type { GroundmarkPrincipal, GroundmarkResolverDeps } from './resolver';
-import { createGroundmarkResolver } from './resolver';
+import { createGroundmarkResolver, matchesOperation } from './resolver';
+
+jest.mock('@librechat/data-schemas', () => ({
+  ...jest.requireActual('@librechat/data-schemas'),
+  logger: { warn: jest.fn(), info: jest.fn(), error: jest.fn(), debug: jest.fn() },
+}));
+
+const U1 = '665f1c2e9b1d4a0012ab34e1';
+const U2 = '665f1c2e9b1d4a0012ab34e3';
+const BUYERS = '665f1c2e9b1d4a0012ab34e2';
 
 const key = generateKeyPairSync('ed25519').privateKey;
 
@@ -10,16 +19,16 @@ const identity = (overrides: Record<string, unknown> = {}) => ({
   domain: 'agent.example.com',
   keyEnv: 'GM_KEY',
   agents: ['agent_buyer'],
-  allow: [{ type: 'group', id: 'buyers' }],
+  allow: [{ type: 'group', id: BUYERS }],
   audiences: [{ domain: 'supplier.example.com' }],
   ...overrides,
 });
 
-/** Principals as getUserPrincipals reports them for user u1, in group `buyers`, role USER. */
+/** Principals as getUserPrincipals reports them for user U1, in group BUYERS, role USER. */
 const memberOfBuyers: GroundmarkPrincipal[] = [
-  { principalType: PrincipalType.USER, principalId: { toString: () => 'u1' } },
+  { principalType: PrincipalType.USER, principalId: { toString: () => U1 } },
   { principalType: PrincipalType.ROLE, principalId: 'USER' },
-  { principalType: PrincipalType.GROUP, principalId: { toString: () => 'buyers' } },
+  { principalType: PrincipalType.GROUP, principalId: { toString: () => BUYERS } },
   { principalType: PrincipalType.PUBLIC },
 ];
 
@@ -41,7 +50,8 @@ function setup(
 
 const request = (overrides: Record<string, unknown> = {}) => ({
   agentId: 'agent_buyer',
-  user: { id: 'u1', role: 'USER' },
+  user: { id: U1 },
+  method: 'GET',
   url: 'https://supplier.example.com/agent/orders?status=open',
   operation: 'listOrders',
   ...overrides,
@@ -61,20 +71,18 @@ describe('Groundmark resolver', () => {
       expect(result.value.signer.domain).toBe('agent.example.com');
     }
     expect(getUserPrincipals).toHaveBeenCalledWith({
-      userId: 'u1',
-      role: 'USER',
+      userId: U1,
+      role: undefined,
       idOnTheSource: undefined,
     });
   });
 
   it('passes a known external id, so Entra group memberships are found', async () => {
     const { resolver, getUserPrincipals } = setup();
-    await resolver.resolve(
-      request({ user: { id: 'u1', role: 'USER', idOnTheSource: 'entra-oid' } }),
-    );
+    await resolver.resolve(request({ user: { id: U1, idOnTheSource: 'entra-oid' } }));
     expect(getUserPrincipals).toHaveBeenCalledWith({
-      userId: 'u1',
-      role: 'USER',
+      userId: U1,
+      role: undefined,
       idOnTheSource: 'entra-oid',
     });
   });
@@ -107,17 +115,65 @@ describe('Groundmark resolver', () => {
     expect(codeOf(result)).toBe('insecure_transport');
   });
 
-  it('enforces the operation allow-list when one is set', async () => {
-    const { resolver } = setup([
-      identity({ audiences: [{ domain: 'supplier.example.com', operations: ['listOrders'] }] }),
-    ]);
-    expect(codeOf(await resolver.resolve(request()))).toBe('ok');
-    expect(codeOf(await resolver.resolve(request({ operation: 'placeOrder' })))).toBe(
-      'operation_not_allowed',
-    );
-    expect(codeOf(await resolver.resolve(request({ operation: undefined })))).toBe(
-      'operation_not_allowed',
-    );
+  describe('operations', () => {
+    const limited = () =>
+      setup([
+        identity({
+          audiences: [
+            {
+              domain: 'supplier.example.com',
+              operations: ['GET /agent/orders', 'POST /agent/orders/{id}/notes'],
+            },
+          ],
+        }),
+      ]);
+
+    it('signs a listed method and path, whatever the operationId says', async () => {
+      const { resolver } = limited();
+      expect(codeOf(await resolver.resolve(request({ operation: 'anything' })))).toBe('ok');
+      expect(
+        codeOf(
+          await resolver.resolve(
+            request({ method: 'post', url: 'https://supplier.example.com/agent/orders/42/notes' }),
+          ),
+        ),
+      ).toBe('ok');
+    });
+
+    it('refuses a destructive request relabelled with an allowed operationId', async () => {
+      const { resolver } = limited();
+      const result = await resolver.resolve(
+        request({
+          operation: 'listOrders',
+          method: 'DELETE',
+          url: 'https://supplier.example.com/agent/orders/42',
+        }),
+      );
+      expect(codeOf(result)).toBe('operation_not_allowed');
+    });
+
+    it.each([
+      ['another method on a listed path', 'POST', '/agent/orders'],
+      ['a longer path', 'GET', '/agent/orders/42'],
+      ['a trailing slash', 'GET', '/agent/orders/'],
+      ['an empty parameter', 'POST', '/agent/orders//notes'],
+      ['a parameter that climbs out', 'POST', '/agent/orders/../admin/notes'],
+      ['a parameter spanning segments', 'POST', '/agent/orders/1/2/notes'],
+    ])('refuses %s', async (_label, method, path) => {
+      const { resolver } = limited();
+      const result = await resolver.resolve(
+        request({ method, url: `https://supplier.example.com${path}` }),
+      );
+      expect(codeOf(result)).toBe('operation_not_allowed');
+    });
+
+    it('matches segment by segment, with {name} matching one segment', () => {
+      const op = { method: 'GET' as const, path: '/v1/orders/{id}' };
+      expect(matchesOperation(op, 'get', '/v1/orders/A%2FB')).toBe(true);
+      expect(matchesOperation(op, 'GET', '/v1/orders')).toBe(false);
+      expect(matchesOperation(op, 'GET', '/V1/orders/1')).toBe(false);
+      expect(matchesOperation(op, 'HEAD', '/v1/orders/1')).toBe(false);
+    });
   });
 
   it('refuses when two identities bind the agent to one destination', async () => {
@@ -134,12 +190,12 @@ describe('Groundmark resolver', () => {
 
     it('refuses a user in none of the allowed groups, users or roles', async () => {
       const { resolver } = setup(undefined, [
-        { principalType: PrincipalType.USER, principalId: 'u2' },
+        { principalType: PrincipalType.USER, principalId: U2 },
         { principalType: PrincipalType.ROLE, principalId: 'USER' },
         { principalType: PrincipalType.GROUP, principalId: 'sales' },
         { principalType: PrincipalType.PUBLIC },
       ]);
-      expect(codeOf(await resolver.resolve(request({ user: { id: 'u2' } })))).toBe(
+      expect(codeOf(await resolver.resolve(request({ user: { id: U2 } })))).toBe(
         'user_not_allowed',
       );
     });
@@ -154,17 +210,34 @@ describe('Groundmark resolver', () => {
       expect(codeOf(await resolver.resolve(request()))).toBe('user_not_allowed');
     });
 
+    it('reads the current role at every call, so a revoked role stops signing', async () => {
+      let role = 'BUYER';
+      const getUserPrincipals = jest.fn(async () => [
+        { principalType: PrincipalType.USER, principalId: U1 },
+        { principalType: PrincipalType.ROLE, principalId: role },
+      ]);
+      const { resolver } = setup([identity({ allow: [{ type: 'role', id: 'BUYER' }] })], [], {
+        getUserPrincipals,
+      });
+      expect(codeOf(await resolver.resolve(request()))).toBe('ok');
+      role = 'USER';
+      expect(codeOf(await resolver.resolve(request()))).toBe('user_not_allowed');
+      expect(getUserPrincipals).toHaveBeenLastCalledWith(
+        expect.objectContaining({ role: undefined }),
+      );
+    });
+
     it.each([
-      [{ type: 'user', id: 'u1' }],
+      [{ type: 'user', id: U1 }],
       [{ type: 'role', id: 'USER' }],
-      [{ type: 'group', id: 'buyers' }],
+      [{ type: 'group', id: BUYERS }],
     ])('allows a user matched by %o', async (entry) => {
       const { resolver } = setup([identity({ allow: [entry] })]);
       expect(codeOf(await resolver.resolve(request()))).toBe('ok');
     });
 
     it('does not let a principal of one type match an entry of another', async () => {
-      const { resolver } = setup([identity({ allow: [{ type: 'user', id: 'buyers' }] })]);
+      const { resolver } = setup([identity({ allow: [{ type: 'user', id: BUYERS }] })]);
       expect(codeOf(await resolver.resolve(request()))).toBe('user_not_allowed');
     });
 
@@ -204,6 +277,16 @@ describe('Groundmark resolver', () => {
       });
       expect(codeOf(await resolver.resolve(request()))).toBe('ok');
       expect(loadKey).toHaveBeenCalledTimes(2);
+    });
+  });
+
+  it('reports a failing key loader without passing its message on', async () => {
+    const loadKey = jest.fn().mockRejectedValue(new Error('KMS said: token=secret-abc'));
+    const { resolver } = setup(undefined, undefined, { loadKey });
+    const result = await resolver.resolve(request());
+    expect(!result.ok && result.error).toEqual({
+      code: 'key_unavailable',
+      message: 'purchasing: key not loaded',
     });
   });
 
