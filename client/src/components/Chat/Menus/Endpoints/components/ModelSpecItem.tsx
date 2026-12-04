@@ -6,6 +6,7 @@ import { VisuallyHidden } from '@ariakit/react';
 import type { TModelSpec } from 'librechat-data-provider';
 import { useFavorites, useLocalize, useIsActiveItem } from '~/hooks';
 import { useModelSelectorContext } from '../ModelSelectorContext';
+import OverflowTooltip from '~/components/ui/OverflowTooltip';
 import { CustomMenuItem as MenuItem } from '../CustomMenu';
 import { cn, getSpecAgentAvatarURL } from '~/utils';
 import SpecDescription from './SpecDescription';
@@ -59,8 +60,18 @@ export function ModelSpecItem({ spec, isSelected, posInSet, setSize }: ModelSpec
             />
           </div>
         )}
-        <div className="flex min-w-0 flex-col gap-1">
-          <span className="truncate text-start">{spec.label}</span>
+        <div className="flex min-w-0 flex-col items-start gap-1">
+          <OverflowTooltip
+            description={spec.label}
+            focusable={false}
+            side="top"
+            className="cursor-pointer"
+            render={
+              <span dir="auto" className="max-w-full truncate">
+                {spec.label}
+              </span>
+            }
+          />
           <SpecDescription description={spec.description} />
         </div>
       </div>

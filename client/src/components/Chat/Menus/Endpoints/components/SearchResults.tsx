@@ -7,6 +7,7 @@ import type { Endpoint, LocalizeFunction } from '~/common';
 import { EndpointModelItem, VIRTUALIZE_THRESHOLD } from './EndpointModelItem';
 import MarketplaceItem, { marketplaceSearchMatches } from './Marketplace';
 import { useModelSelectorContext } from '../ModelSelectorContext';
+import OverflowTooltip from '~/components/ui/OverflowTooltip';
 import { CustomMenuItem as MenuItem } from '../CustomMenu';
 import VirtualizedModelList from './VirtualizedModelList';
 import { shouldRenderEndpointOption } from '../utils';
@@ -244,8 +245,18 @@ export function SearchResults({ results, localize, searchValue }: SearchResultsP
                     />
                   </div>
                 )}
-                <div className="flex min-w-0 flex-col gap-1">
-                  <span className="truncate text-start">{spec.label}</span>
+                <div className="flex min-w-0 flex-col items-start gap-1">
+                  <OverflowTooltip
+                    description={spec.label}
+                    focusable={false}
+                    side="top"
+                    className="cursor-pointer"
+                    render={
+                      <span dir="auto" className="max-w-full truncate">
+                        {spec.label}
+                      </span>
+                    }
+                  />
                   <SpecDescription description={spec.description} />
                 </div>
               </div>

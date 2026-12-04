@@ -293,7 +293,9 @@ export function EndpointItem({ endpoint, endpointIndex }: EndpointItemProps) {
           {endpoint.icon}
         </div>
       )}
-      <span className="truncate text-start">{endpoint.label}</span>
+      <span dir="auto" className="min-w-0 truncate">
+        {endpoint.label}
+      </span>
     </div>
   );
 

@@ -8,6 +8,7 @@ import type { Endpoint } from '~/common';
 import { resolveProviderIcon } from '~/hooks/Endpoint/useProviderIcon';
 import { createEndpointIcon } from '~/hooks/Endpoint/useEndpoints';
 import { useModelSelectorContext } from '../ModelSelectorContext';
+import OverflowTooltip from '~/components/ui/OverflowTooltip';
 import { CustomMenuItem as MenuItem } from '../CustomMenu';
 import useActiveItem from '../useActiveItem';
 import { useLocalize } from '~/hooks';
@@ -124,8 +125,20 @@ function EndpointModelItemComponent({
     >
       <div className="flex w-full min-w-0 items-center gap-2 px-1 py-1">
         {renderAvatar()}
-        <span className="truncate">{modelName}</span>
-        {isGlobal && <EarthIcon className="text-surface-submit ms-1 size-4" />}
+        <OverflowTooltip
+          description={modelName ?? ''}
+          focusable={false}
+          side="top"
+          className="cursor-pointer"
+          render={
+            <span dir={isAgentOrAssistant ? 'auto' : 'ltr'} className="min-w-0 truncate">
+              {modelName}
+            </span>
+          }
+        />
+        {isGlobal && (
+          <EarthIcon className="text-surface-submit ms-1 size-4 shrink-0" aria-hidden="true" />
+        )}
       </div>
       <button
         type="button"

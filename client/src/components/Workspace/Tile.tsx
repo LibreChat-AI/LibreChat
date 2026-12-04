@@ -4,6 +4,7 @@ import { ChevronRight } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import type { ReactNode } from 'react';
 import type { VirtualGridProps } from '~/components/ui/VirtualGrid';
+import OverflowTooltip from '~/components/ui/OverflowTooltip';
 import VirtualGrid from '~/components/ui/VirtualGrid';
 import { cn } from '~/utils';
 
@@ -61,18 +62,56 @@ export function Tile({
         )}
       </span>
       <span className="min-w-0 flex-1 text-start">
-        <span className="block truncate text-sm font-medium">{title}</span>
-        <span
-          /* Clipped to one or two lines, so the whole text shows on hover; a reader whose
-             tile offers no other way in, such as a memory without edit access, still sees it. */
-          title={description}
-          className={cn(
-            'text-text-secondary mt-1 block text-xs leading-relaxed',
-            singleLine ? 'truncate' : 'line-clamp-2',
+        <span className="flex min-w-0 justify-start">
+          {interactive ? (
+            <span
+              data-overflow-target=""
+              dir="auto"
+              className="max-w-full truncate text-sm font-medium"
+            >
+              {title}
+            </span>
+          ) : (
+            <OverflowTooltip
+              description={title}
+              side="top"
+              focusOutline="hidden"
+              focusableWhenOverflowing={true}
+              render={
+                <span
+                  dir="auto"
+                  className="focus-visible:ring-text-primary max-w-full truncate rounded-xs text-sm font-medium focus-visible:ring-2"
+                >
+                  {title}
+                </span>
+              }
+            />
           )}
-        >
-          {description}
         </span>
+        {singleLine ? (
+          <span className="mt-1 flex min-w-0 justify-start">
+            <span
+              /* Clipped to one line, so the whole text shows on hover; a reader whose
+                 tile offers no other way in, such as a memory without edit access, still sees it. */
+              dir="auto"
+              title={description}
+              className="text-text-secondary max-w-full truncate text-xs leading-relaxed"
+            >
+              {description}
+            </span>
+          </span>
+        ) : (
+          <span className="text-text-secondary mt-1 line-clamp-2 block text-xs leading-relaxed">
+            <bdi
+              /* Clipped to two lines, so the whole text shows on hover; a reader whose
+                 tile offers no other way in, such as a memory without edit access, still sees it. */
+              dir="auto"
+              title={description}
+            >
+              {description}
+            </bdi>
+          </span>
+        )}
         {meta != null && (
           <span
             className={cn(
@@ -106,13 +145,30 @@ export function Tile({
   return (
     <div className="border-border-light flex rounded-2xl border">
       {to != null ? (
-        <Button asChild variant="card" size="row" className="h-full w-full items-start">
-          <Link to={to}>{body}</Link>
-        </Button>
+        <OverflowTooltip
+          description={title}
+          side="top"
+          render={
+            <Button asChild variant="card" size="row" className="h-full w-full items-start">
+              <Link to={to}>{body}</Link>
+            </Button>
+          }
+        />
       ) : (
-        <Button variant="card" size="row" className="h-full w-full items-start" onClick={onClick}>
-          {body}
-        </Button>
+        <OverflowTooltip
+          description={title}
+          side="top"
+          render={
+            <Button
+              variant="card"
+              size="row"
+              className="h-full w-full items-start"
+              onClick={onClick}
+            >
+              {body}
+            </Button>
+          }
+        />
       )}
     </div>
   );
