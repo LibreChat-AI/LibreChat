@@ -31,16 +31,32 @@ export type SidebarToggle = {
  * buttons. On desktop the flip applies immediately and the width transition
  * animates as before.
  */
+let desktopToggleInstant = false;
+
+/** Marks whether the latest desktop sidebar toggle came from a keyboard shortcut
+ *  so desktop panel fade stays instant without affecting pointer clicks or mobile slides. */
+export function setDesktopToggleInstant(instant: boolean): void {
+  desktopToggleInstant = instant;
+}
+
+export function isDesktopToggleInstant(): boolean {
+  return desktopToggleInstant;
+}
+
 export default function useSidebarToggle(): SidebarToggle {
   const setSidebarExpanded = useSetRecoilState(store.sidebarExpanded);
 
-  const setSidebarOpen = useCallback(
-    (next: boolean, afterSlide?: () => void) => {
+  const applySidebarOpen = useCallback(
+    (next: boolean, afterSlide?: () => void, instantDesktop = false) => {
+      desktopToggleInstant = instantDesktop;
       const mode = kickDrawerAnimation(next, () => {
         startTransition(() => {
           setSidebarExpanded(next);
         });
       });
+      if (mode !== 'none') {
+        desktopToggleInstant = false;
+      }
       if (afterSlide != null) {
         if (mode === 'slide') {
           /** Same cadence as the deferred flip, but deliberately NOT gated
@@ -61,15 +77,20 @@ export default function useSidebarToggle(): SidebarToggle {
     [setSidebarExpanded],
   );
 
+  const setSidebarOpen = useCallback(
+    (next: boolean, afterSlide?: () => void) => applySidebarOpen(next, afterSlide, false),
+    [applySidebarOpen],
+  );
+
   const toggleSidebar = useRecoilCallback(
     ({ snapshot }) =>
       () => {
         const committed = snapshot.getLoadable(store.sidebarExpanded).valueMaybe() as
           | boolean
           | undefined;
-        setSidebarOpen(!(getPendingDrawerFlip() ?? committed ?? false));
+        applySidebarOpen(!(getPendingDrawerFlip() ?? committed ?? false), undefined, true);
       },
-    [setSidebarOpen],
+    [applySidebarOpen],
   );
 
   return useMemo(() => ({ setSidebarOpen, toggleSidebar }), [setSidebarOpen, toggleSidebar]);

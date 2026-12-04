@@ -1,6 +1,6 @@
-import { render } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
-import type { ReactNode } from 'react';
+import { render, fireEvent, act } from '@testing-library/react';
+import type { PointerEvent as ReactPointerEvent, ReactNode, RefObject } from 'react';
 import { DRAWER_UNPAINTED, MOBILE_DRAWER_ID } from '../constants';
 import UnifiedSidebar from '../UnifiedSidebar';
 
@@ -32,9 +32,16 @@ jest.mock('~/hooks/Nav/useSidebarState', () => ({
   default: () => mockSidebarState,
 }));
 
+let mockDesktopToggleInstant = false;
+const mockSetDesktopToggleInstant = jest.fn((value: boolean) => {
+  mockDesktopToggleInstant = value;
+});
+
 jest.mock('~/hooks/Nav/useSidebarToggle', () => ({
   __esModule: true,
   default: () => ({ setSidebarOpen: jest.fn(), toggleSidebar: jest.fn() }),
+  isDesktopToggleInstant: () => mockDesktopToggleInstant,
+  setDesktopToggleInstant: (value: boolean) => mockSetDesktopToggleInstant(value),
 }));
 
 jest.mock('~/hooks/Nav/useUnifiedSidebarLinks', () => ({
@@ -70,9 +77,34 @@ jest.mock('../mobile', () => ({
 
 jest.mock('../Sidebar', () => ({
   __esModule: true,
-  default: (props: object) => {
+  default: (props: {
+    expanded: boolean;
+    width: number;
+    navRef?: RefObject<HTMLElement>;
+    separatorRef?: RefObject<HTMLDivElement>;
+    onResizeStart: (e: ReactPointerEvent<HTMLElement>) => void;
+  }) => {
     mockDesktopSidebar(props);
-    return <div data-testid="desktop-sidebar" />;
+    return (
+      <div data-testid="desktop-sidebar">
+        <button type="button" data-testid="open-sidebar-button">
+          {'Open'}
+        </button>
+        <nav ref={props.navRef}>
+          <button type="button" data-testid="nav-inner-button">
+            {'Inner'}
+          </button>
+        </nav>
+        <div
+          ref={props.separatorRef}
+          role="separator"
+          aria-label="Resize sidebar"
+          aria-valuenow={Math.round(props.width)}
+          tabIndex={props.expanded ? 0 : -1}
+          onPointerDown={props.onResizeStart}
+        />
+      </div>
+    );
   },
 }));
 
@@ -175,5 +207,162 @@ describe('desktop navigation labels sizing', () => {
     expect(container.querySelector('aside')).toBeNull();
     expect(document.getElementById(MOBILE_DRAWER_ID)).toBeInTheDocument();
     expect(mockDesktopSidebar).not.toHaveBeenCalled();
+  });
+});
+
+describe('desktop imperative drag resize, instant keyboard toggle, and focus handoff', () => {
+  beforeEach(() => {
+    localStorage.clear();
+    mockSidebarState.isSmallScreen = false;
+    mockSidebarState.expanded = true;
+    mockDesktopToggleInstant = false;
+    mockSetDesktopToggleInstant.mockClear();
+    mockDesktopSidebar.mockClear();
+    document.body.style.userSelect = '';
+    Object.defineProperty(window, 'innerWidth', { value: 1440, writable: true });
+    jest.spyOn(window, 'requestAnimationFrame').mockImplementation((cb) => {
+      cb(0);
+      return 1;
+    });
+    jest.spyOn(window, 'cancelAnimationFrame').mockImplementation(() => undefined);
+  });
+
+  afterEach(() => {
+    mockSidebarState.isSmallScreen = true;
+    mockDesktopToggleInstant = false;
+    jest.restoreAllMocks();
+  });
+
+  it('updates aside width and aria-valuenow imperatively during drag and commits once on pointerup', () => {
+    const { container, getByRole } = render(
+      <MemoryRouter>
+        <UnifiedSidebar switchToHistory />
+      </MemoryRouter>,
+    );
+    const aside = container.querySelector('aside') as HTMLElement;
+    const separator = getByRole('separator', { name: 'Resize sidebar' });
+    const rendersBeforeDrag = mockDesktopSidebar.mock.calls.length;
+
+    fireEvent.pointerDown(separator, {
+      pointerId: 1,
+      pointerType: 'mouse',
+      button: 0,
+      clientX: 362,
+    });
+    expect(document.body.style.userSelect).toBe('none');
+
+    for (let x = 380; x <= 480; x += 20) {
+      const moveEvent = new Event('pointermove') as PointerEvent & {
+        pointerId: number;
+        clientX: number;
+      };
+      Object.defineProperty(moveEvent, 'pointerId', { value: 1 });
+      Object.defineProperty(moveEvent, 'clientX', { value: x });
+      window.dispatchEvent(moveEvent);
+    }
+
+    // Zero React re-renders during drag; DOM reflects the dragged width immediately.
+    expect(mockDesktopSidebar.mock.calls.length).toBe(rendersBeforeDrag);
+    expect(aside.style.width).toBe('30rem');
+    expect(separator.getAttribute('aria-valuenow')).toBe('480');
+    expect(localStorage.getItem('side:width')).toBeNull();
+
+    const upEvent = new Event('pointerup') as PointerEvent & { pointerId: number };
+    Object.defineProperty(upEvent, 'pointerId', { value: 1 });
+    act(() => {
+      window.dispatchEvent(upEvent);
+    });
+
+    expect(document.body.style.userSelect).toBe('');
+    expect(localStorage.getItem('side:width')).toBe('480');
+    expect(mockDesktopSidebar.mock.calls.length).toBe(rendersBeforeDrag + 1);
+  });
+
+  it('reverts draft width and cleans up userSelect on pointercancel or window blur', () => {
+    const { container, getByRole } = render(
+      <MemoryRouter>
+        <UnifiedSidebar switchToHistory />
+      </MemoryRouter>,
+    );
+    const aside = container.querySelector('aside') as HTMLElement;
+    const separator = getByRole('separator', { name: 'Resize sidebar' });
+
+    fireEvent.pointerDown(separator, {
+      pointerId: 2,
+      pointerType: 'mouse',
+      button: 0,
+      clientX: 362,
+    });
+    const moveEvent = new Event('pointermove') as PointerEvent;
+    Object.defineProperty(moveEvent, 'pointerId', { value: 2 });
+    Object.defineProperty(moveEvent, 'clientX', { value: 500 });
+    window.dispatchEvent(moveEvent);
+    expect(aside.style.width).toBe('31.25rem');
+
+    window.dispatchEvent(new Event('pointercancel'));
+    expect(document.body.style.userSelect).toBe('');
+    expect(aside.style.width).toBe('22.625rem');
+    expect(localStorage.getItem('side:width')).toBeNull();
+
+    // Repeat with window blur
+    fireEvent.pointerDown(separator, {
+      pointerId: 3,
+      pointerType: 'mouse',
+      button: 0,
+      clientX: 362,
+    });
+    const moveAgain = new Event('pointermove') as PointerEvent;
+    Object.defineProperty(moveAgain, 'pointerId', { value: 3 });
+    Object.defineProperty(moveAgain, 'clientX', { value: 490 });
+    window.dispatchEvent(moveAgain);
+    window.dispatchEvent(new Event('blur'));
+    expect(document.body.style.userSelect).toBe('');
+    expect(aside.style.width).toBe('22.625rem');
+    expect(localStorage.getItem('side:width')).toBeNull();
+  });
+
+  it('suppresses desktop transition on keyboard toggle and moves focus out of collapsing nav', () => {
+    mockDesktopToggleInstant = true;
+    const { container, rerender, getByTestId } = render(
+      <MemoryRouter>
+        <UnifiedSidebar switchToHistory />
+      </MemoryRouter>,
+    );
+    const aside = container.querySelector('aside') as HTMLElement;
+    expect(aside.getAttribute('data-sidebar-transition')).toBe('none');
+    expect(mockSetDesktopToggleInstant).toHaveBeenCalledWith(false);
+
+    // Focus inside nav, then collapse panel -> focus hands off to open-sidebar-button
+    const innerBtn = getByTestId('nav-inner-button');
+    innerBtn.focus();
+    expect(document.activeElement).toBe(innerBtn);
+
+    mockSidebarState.expanded = false;
+    rerender(
+      <MemoryRouter>
+        <UnifiedSidebar switchToHistory isSliding={true} />
+      </MemoryRouter>,
+    );
+    expect(document.activeElement).toBe(getByTestId('open-sidebar-button'));
+
+    // Focus outside aside (e.g. composer) is NOT stolen on collapse
+    mockSidebarState.expanded = true;
+    rerender(
+      <MemoryRouter>
+        <UnifiedSidebar switchToHistory isSliding={false} />
+      </MemoryRouter>,
+    );
+    const externalInput = document.createElement('textarea');
+    document.body.append(externalInput);
+    externalInput.focus();
+
+    mockSidebarState.expanded = false;
+    rerender(
+      <MemoryRouter>
+        <UnifiedSidebar switchToHistory isSliding={true} />
+      </MemoryRouter>,
+    );
+    expect(document.activeElement).toBe(externalInput);
+    externalInput.remove();
   });
 });

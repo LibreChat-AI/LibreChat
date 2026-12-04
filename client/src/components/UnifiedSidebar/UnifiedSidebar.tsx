@@ -4,7 +4,7 @@ import { useForm } from 'react-hook-form';
 import { ChatProvider } from '@librechat/chat/react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { Button, pxToRem, useRemScale, useMediaQuery } from '@librechat/client';
-import type { CSSProperties, ReactNode } from 'react';
+import type { CSSProperties, PointerEvent as ReactPointerEvent, ReactNode } from 'react';
 import type { ChatFormValues } from '~/common';
 import {
   COLLAPSED_WIDTH,
@@ -18,6 +18,10 @@ import {
   MOBILE_DRAWER_WIDTH,
   DRAWER_UNPAINTED,
 } from './constants';
+import useSidebarToggle, {
+  isDesktopToggleInstant,
+  setDesktopToggleInstant,
+} from '~/hooks/Nav/useSidebarToggle';
 import { isWorkspaceRoute, workspacePanel } from '~/components/Workspace/presentation';
 import { filesDialogTriggerAtom, showFilesDialogAtom } from '~/store/filesDialog';
 import { MobileHeader, MobileBottomBar, MobileShortcutTargets } from './mobile';
@@ -25,7 +29,6 @@ import AgentMarketplaceButton from '~/components/Nav/AgentMarketplaceButton';
 import { MyFilesModal } from '~/components/Chat/Input/Files/MyFilesModal';
 import useUnifiedSidebarLinks from '~/hooks/Nav/useUnifiedSidebarLinks';
 import { ChatFormProvider, ActivePanelProvider } from '~/Providers';
-import useSidebarToggle from '~/hooks/Nav/useSidebarToggle';
 import useSidebarState from '~/hooks/Nav/useSidebarState';
 import SidePanelNav from '~/components/SidePanel/Nav';
 import { createResizeMeasure } from './resize';
@@ -36,7 +39,8 @@ import './navigation.css';
 
 function getInitialWidth(): number {
   const saved = localStorage.getItem('side:width');
-  return saved ? Math.max(Number(saved), EXPANDED_MIN) : EXPANDED_MIN;
+  const parsed = saved ? Number(saved) : Number.NaN;
+  return Number.isFinite(parsed) ? Math.max(parsed, EXPANDED_MIN) : EXPANDED_MIN;
 }
 
 /**
@@ -83,9 +87,11 @@ function UnifiedSidebar({
   const [sidebarWidth, setSidebarWidth] = useState(getInitialWidth);
   const [viewportWidth, setViewportWidth] = useState(() => window.innerWidth);
   const remScale = useRemScale();
-  const [isResizing, setIsResizing] = useState(false);
   const [allowLayoutTransition, setAllowLayoutTransition] = useState(configSettled);
-  const resizeHandlers = useRef<{ move: (e: MouseEvent) => void; up: () => void } | null>(null);
+  const asideRef = useRef<HTMLElement>(null);
+  const navRef = useRef<HTMLElement>(null);
+  const separatorRef = useRef<HTMLDivElement>(null);
+  const resizeCleanupRef = useRef<(() => void) | null>(null);
 
   /** Defer enabling CSS width transitions until one animation frame after startup config
    *  has settled so any late per-tenant/override layout update snaps once instead of
@@ -130,6 +136,39 @@ function UnifiedSidebar({
   const resizeNow = panelExpanded
     ? Math.min(Math.max(sidebarWidth + labelWidth, resizeMin), resizeMax)
     : railWidth;
+  const instantToggle = !isSmallScreen && isDesktopToggleInstant();
+  const prevPanelExpandedRef = useRef(panelExpanded);
+
+  /** When desktop panel collapses while focus sits inside the panel or on the
+   *  resize separator, hand focus to the rail's expand trigger instead of
+   *  leaving focus stranded inside an inert hidden region. Also clear any
+   *  single-toggle instant flag on the next frame so subsequent pointer toggles
+   *  keep their subtle opacity reveal. */
+  useEffect(() => {
+    const collapsedFromOpen = !isSmallScreen && prevPanelExpandedRef.current && !panelExpanded;
+    prevPanelExpandedRef.current = panelExpanded;
+    if (collapsedFromOpen) {
+      resizeCleanupRef.current?.();
+      const active = document.activeElement;
+      if (active != null && (navRef.current?.contains(active) || separatorRef.current === active)) {
+        asideRef.current
+          ?.querySelector<HTMLElement>('[data-testid="open-sidebar-button"]')
+          ?.focus();
+      }
+    }
+    if (!isSmallScreen && isDesktopToggleInstant()) {
+      const frame = requestAnimationFrame(() => {
+        setDesktopToggleInstant(false);
+      });
+      return () => cancelAnimationFrame(frame);
+    }
+  }, [panelExpanded, isSmallScreen]);
+
+  useEffect(() => {
+    if (isSmallScreen || !panelExpanded) {
+      resizeCleanupRef.current?.();
+    }
+  }, [isSmallScreen, panelExpanded]);
 
   const handleCollapse = useCallback(
     (afterSlide?: () => void) => {
@@ -154,50 +193,125 @@ function UnifiedSidebar({
   }, [handleExpand, handleLeaveInsights, isInsightsRoute]);
 
   const handleResizeStart = useCallback(
-    (event: React.MouseEvent<HTMLElement>) => {
-      setIsResizing(true);
+    (event: ReactPointerEvent<HTMLElement>) => {
+      if (event.pointerType === 'mouse' && event.button !== 0) {
+        return;
+      }
+      resizeCleanupRef.current?.();
+      const aside = asideRef.current;
+      const handle = event.currentTarget;
+      if (!aside) {
+        return;
+      }
+
+      const pointerId = event.pointerId;
+      try {
+        handle.setPointerCapture(pointerId);
+      } catch {
+        // Synthetic or JSDOM pointer events may not have an active pointer id to capture.
+      }
+
       document.body.style.userSelect = 'none';
+      const initialWidth = sidebarWidth;
       const maxWidth = (window.innerWidth * 0.4) / remScale;
       /** The scaled minimum can exceed the viewport cap, so it yields to the cap. */
       const minWidth = Math.min(EXPANDED_MIN, maxWidth);
-      const measure = createResizeMeasure(event.currentTarget);
+      const initialNow = Math.min(
+        Math.max(initialWidth + labelWidth, minWidth + labelWidth),
+        maxWidth + labelWidth,
+      );
+      const measure = createResizeMeasure(handle);
       let rafId: number | null = null;
+      let rafScheduled = false;
+      let pendingClientX: number | null = null;
+      let draftWidth = initialWidth;
+      let settled = false;
 
-      const move = (e: MouseEvent) => {
-        if (rafId != null) {
+      const applyWidth = (clientX: number) => {
+        const next = Math.max(
+          minWidth,
+          Math.min(measure(clientX) / remScale - labelWidth, maxWidth),
+        );
+        draftWidth = next;
+        aside.style.width = pxToRem(next + labelWidth);
+        handle.setAttribute('aria-valuenow', String(Math.round(next + labelWidth)));
+      };
+
+      const onPointerMove = (e: PointerEvent) => {
+        if (pointerId != null && e.pointerId != null && e.pointerId !== pointerId) {
           return;
         }
+        pendingClientX = e.clientX;
+        if (rafScheduled) {
+          return;
+        }
+        rafScheduled = true;
         rafId = requestAnimationFrame(() => {
+          rafScheduled = false;
           rafId = null;
-          const next = Math.max(
-            minWidth,
-            Math.min(measure(e.clientX) / remScale - labelWidth, maxWidth),
-          );
-          setSidebarWidth(next);
+          if (pendingClientX != null) {
+            applyWidth(pendingClientX);
+            pendingClientX = null;
+          }
         });
       };
 
-      const up = () => {
+      const finish = (commit: boolean) => {
+        if (settled) {
+          return;
+        }
+        settled = true;
+        window.removeEventListener('pointermove', onPointerMove);
+        window.removeEventListener('pointerup', onPointerUp);
+        window.removeEventListener('pointercancel', onCancel);
+        window.removeEventListener('blur', onCancel);
+        handle.removeEventListener('lostpointercapture', onCancel);
+        try {
+          if (handle.hasPointerCapture?.(pointerId)) {
+            handle.releasePointerCapture(pointerId);
+          }
+        } catch {
+          // Ignore release failures when pointer capture was already dropped.
+        }
         if (rafId != null) {
           cancelAnimationFrame(rafId);
           rafId = null;
         }
+        rafScheduled = false;
+        if (commit && pendingClientX != null) {
+          applyWidth(pendingClientX);
+          pendingClientX = null;
+        }
         document.body.style.userSelect = '';
-        setIsResizing(false);
-        resizeHandlers.current = null;
-        setSidebarWidth((w) => {
-          localStorage.setItem('side:width', String(Math.round(w)));
-          return w;
-        });
-        document.removeEventListener('mousemove', move);
-        document.removeEventListener('mouseup', up);
+        resizeCleanupRef.current = null;
+        if (commit) {
+          localStorage.setItem('side:width', String(Math.round(draftWidth)));
+          setSidebarWidth(draftWidth);
+        } else {
+          aside.style.width = pxToRem(initialWidth + labelWidth);
+          handle.setAttribute('aria-valuenow', String(Math.round(initialNow)));
+        }
       };
 
-      resizeHandlers.current = { move, up };
-      document.addEventListener('mousemove', move);
-      document.addEventListener('mouseup', up);
+      const onPointerUp = (e: PointerEvent) => {
+        if (pointerId != null && e.pointerId != null && e.pointerId !== pointerId) {
+          return;
+        }
+        finish(true);
+      };
+
+      const onCancel = () => {
+        finish(false);
+      };
+
+      resizeCleanupRef.current = onCancel;
+      window.addEventListener('pointermove', onPointerMove);
+      window.addEventListener('pointerup', onPointerUp);
+      window.addEventListener('pointercancel', onCancel);
+      window.addEventListener('blur', onCancel);
+      handle.addEventListener('lostpointercapture', onCancel);
     },
-    [remScale, labelWidth],
+    [sidebarWidth, remScale, labelWidth],
   );
 
   const handleResizeKeyboard = useCallback(
@@ -220,10 +334,7 @@ function UnifiedSidebar({
 
   useEffect(() => {
     return () => {
-      if (resizeHandlers.current) {
-        document.removeEventListener('mousemove', resizeHandlers.current.move);
-        document.removeEventListener('mouseup', resizeHandlers.current.up);
-      }
+      resizeCleanupRef.current?.();
     };
   }, []);
 
@@ -265,6 +376,7 @@ function UnifiedSidebar({
   const sidebarContent = isSmallScreen ? (
     <div
       id={MOBILE_DRAWER_ID}
+      data-drawer-state={expanded ? 'open' : 'closed'}
       data-icon-motion-scope="sidebar"
       className={cn(
         /** The close swipe reads horizontal touches here (the drawer holds no
@@ -280,7 +392,6 @@ function UnifiedSidebar({
          *  edge. Light palettes get that separation from the scrim, so the
          *  `drawer-edge` role defaults to the drawer's own fill there. */
         'border-drawer-edge border-e',
-        expanded ? 'translate-x-0' : '-translate-x-full rtl:translate-x-full',
       )}
       style={{
         width: MOBILE_DRAWER_WIDTH,
@@ -359,10 +470,11 @@ function UnifiedSidebar({
     <SidebarChatProvider>
       <ActivePanelProvider>
         <aside
+          ref={asideRef}
           data-icon-motion-scope="sidebar"
           data-sidebar-shell=""
           data-sidebar-transition={
-            isResizing || prefersReducedMotion || !allowLayoutTransition ? 'none' : undefined
+            prefersReducedMotion || !allowLayoutTransition || instantToggle ? 'none' : undefined
           }
           className="relative flex h-full shrink-0 overflow-hidden motion-reduce:transition-none!"
           style={
@@ -390,7 +502,9 @@ function UnifiedSidebar({
             switchToHistory={switchToHistory}
             showLabels={showLabels}
             workspace={presentation === 'workspace'}
-            animateLayout={allowLayoutTransition && !prefersReducedMotion}
+            animateLayout={allowLayoutTransition && !prefersReducedMotion && !instantToggle}
+            navRef={navRef}
+            separatorRef={separatorRef}
             onResizeStart={handleResizeStart}
             onResizeKeyboard={handleResizeKeyboard}
           />
