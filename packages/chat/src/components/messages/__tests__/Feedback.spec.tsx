@@ -78,6 +78,86 @@ describe('Feedback', () => {
     expect(screen.queryByRole('menuitem', { name: 'Needs improvement' })).toBeNull();
   });
 
+  it('asks for a comment when a thumbs up is other feedback', async () => {
+    render(
+      <InMenu>
+        <Feedback handleFeedback={handleFeedback} />
+      </InMenu>,
+    );
+
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Love this' }));
+    const panel = await screen.findByRole('menu', { name: 'Love this' });
+    fireEvent.click(await within(panel).findByRole('menuitem', { name: 'Other feedback' }));
+    const comment = await screen.findByPlaceholderText(
+      'Please provide any additional feedback here',
+    );
+    fireEvent.change(comment, { target: { value: 'Saved me an hour' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+
+    expect(handleFeedback).toHaveBeenLastCalledWith({
+      feedback: expect.objectContaining({
+        rating: 'thumbsUp',
+        text: 'Saved me an hour',
+        tag: expect.objectContaining({ key: 'other_feedback' }),
+      }),
+    });
+  });
+
+  it('reopens the comment of a saved thumbs up instead of removing it', async () => {
+    render(
+      <InMenu>
+        <Feedback
+          handleFeedback={handleFeedback}
+          feedback={{ rating: 'thumbsUp', tag: 'other_feedback', text: 'Kept' } as never}
+        />
+      </InMenu>,
+    );
+
+    fireEvent.click(screen.getByRole('menuitemcheckbox', { name: 'Love this' }));
+
+    expect(await screen.findByDisplayValue('Kept')).toBeInTheDocument();
+    expect(handleFeedback).not.toHaveBeenCalled();
+  });
+
+  it('keeps the category of saved feedback when its comment is edited after a reload', async () => {
+    render(
+      <InMenu>
+        <Feedback
+          handleFeedback={handleFeedback}
+          feedback={{ rating: 'thumbsDown', tag: 'other', text: 'First' } as never}
+        />
+      </InMenu>,
+    );
+
+    fireEvent.click(screen.getByRole('menuitemcheckbox', { name: 'Needs improvement' }));
+    fireEvent.change(await screen.findByDisplayValue('First'), { target: { value: 'Edited' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+
+    expect(handleFeedback).toHaveBeenLastCalledWith({
+      feedback: expect.objectContaining({
+        rating: 'thumbsDown',
+        text: 'Edited',
+        tag: expect.objectContaining({ key: 'other' }),
+      }),
+    });
+  });
+
+  it('still removes a saved thumbs up without a comment', () => {
+    render(
+      <InMenu>
+        <Feedback
+          handleFeedback={handleFeedback}
+          feedback={{ rating: 'thumbsUp', tag: 'accurate_reliable' } as never}
+        />
+      </InMenu>,
+    );
+
+    fireEvent.click(screen.getByRole('menuitemcheckbox', { name: 'Love this' }));
+
+    expect(handleFeedback).toHaveBeenCalledTimes(1);
+    expect(handleFeedback.mock.calls[0][0].feedback).toBeUndefined();
+  });
+
   it('draws the rating panel and its rows with the shared menu classes', async () => {
     render(
       <InMenu>

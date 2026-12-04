@@ -1,6 +1,6 @@
 import React, { memo, useRef, useState, useCallback, useMemo, useEffect } from 'react';
 import * as Ariakit from '@ariakit/react';
-import { getTagsForRating } from 'librechat-data-provider';
+import { getTagsForRating, isOtherFeedback, resolveFeedbackTag } from 'librechat-data-provider';
 import {
   AlertCircle,
   PenTool,
@@ -98,7 +98,7 @@ function FeedbackButtons({
     (rating: TFeedback['rating'], tag: TFeedbackTag) => (e: React.MouseEvent<HTMLElement>) => {
       e.preventDefault();
       onFeedback({ rating, tag });
-      if (tag.key === 'other') {
+      if (isOtherFeedback(tag.key)) {
         onOther?.();
       }
     },
@@ -136,11 +136,15 @@ function Feedback({ isLast = false, handleFeedback, feedback: initialFeedback }:
   const triggerRef = useRef<HTMLButtonElement>(null);
   const previousRating = useRef<TFeedback['rating'] | undefined>(initialFeedback?.rating);
   const [openDialog, setOpenDialog] = useState(false);
-  const [feedback, setFeedback] = useState<TFeedback | undefined>(initialFeedback);
+  const stored = useMemo(
+    () => initialFeedback && { ...initialFeedback, tag: resolveFeedbackTag(initialFeedback.tag) },
+    [initialFeedback],
+  );
+  const [feedback, setFeedback] = useState(stored);
 
   useEffect(() => {
-    setFeedback(initialFeedback);
-  }, [initialFeedback]);
+    setFeedback(stored);
+  }, [stored]);
 
   const propagateMinimal = useCallback(
     (fb: TFeedback | undefined) => {
@@ -152,7 +156,7 @@ function Feedback({ isLast = false, handleFeedback, feedback: initialFeedback }:
 
   const handleButtonFeedback = useCallback(
     (fb: TFeedback | undefined) => {
-      if (fb?.tag?.key === 'other') setOpenDialog(true);
+      if (isOtherFeedback(fb?.tag?.key)) setOpenDialog(true);
       else {
         setOpenDialog(false);
         /** The pick closes its panel and the row becomes the rated one: focus follows it. */
@@ -170,7 +174,7 @@ function Feedback({ isLast = false, handleFeedback, feedback: initialFeedback }:
   };
 
   const handleDialogSave = useCallback(() => {
-    if (feedback?.tag?.key === 'other' && !feedback?.text?.trim()) {
+    if (isOtherFeedback(feedback?.tag?.key) && !feedback?.text?.trim()) {
       return;
     }
     propagateMinimal(feedback);
@@ -199,7 +203,7 @@ function Feedback({ isLast = false, handleFeedback, feedback: initialFeedback }:
         variant={isLast ? 'message-hover' : 'message-hover-reveal'}
         data-hover-active
         onClick={() => {
-          if (isThumbsUp) {
+          if (isThumbsUp && !isOtherFeedback(feedback.tag?.key)) {
             handleButtonFeedback(undefined);
           } else {
             setOpenDialog(true);

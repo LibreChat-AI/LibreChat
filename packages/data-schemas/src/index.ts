@@ -247,6 +247,8 @@ export {
   backfillMCPServerNormalizedNames,
   backfillSearchTokens,
   warnOnMissingSearchTokens,
+  backfillInsightsAttribution,
+  createInsightsIndexes,
   backfillAgentFavoriteCounts,
   warnOnUnbackfilledAgentFavoriteCounts,
 } from './migrations';

@@ -256,6 +256,21 @@ projects:
 
 # Custom interface configuration
 interface:
+  # Agent statistics in Insights (default: disabled). The legacy ENABLE_INSIGHTS environment
+  # variable is used only when enabled is omitted; this YAML setting takes precedence.
+  # showDetails also shows user names, emails and message content (default: false).
+  # insights:
+  #   enabled: false
+  #   showDetails: false
+  #   # Set true to load every agent when an administrator (or a holder of the global
+  #   # READ_INSIGHTS capability) opens Insights (default: false). When false, they choose
+  #   # agents first; All agents can still be selected explicitly.
+  #   adminAutoSelectAllAgents: false
+  #   # Number of the latest written feedback comments to list (default: 20, max: 100).
+  #   commentLimit: 20
+  #   # Number of agent version markers shown on the charts of one period (default: 5, max: 30).
+  #   versionMarkerLimit: 5
+
   # Enforce desktop sidebar labels (true) or icons only (false).
   # Omit this setting to let users choose in Settings > General > Layout.
   # sidebarLabels: true

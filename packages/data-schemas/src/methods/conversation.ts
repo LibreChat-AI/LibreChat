@@ -51,6 +51,12 @@ import {
   createResponseConversationReplacement,
 } from './responseScope';
 import {
+  needsInsightsRepair,
+  rememberInsightsRoot,
+  isUnmigratedInsightsChat,
+  syncInsightsAttribution,
+} from './insightsAttribution';
+import {
   activeExpirationFilter,
   buildRetentionVisibilityFilter,
   createFallbackRetentionDate,
@@ -883,7 +889,14 @@ export function createConversationMethods(
   ) {
     try {
       const Conversation = mongoose.models.Conversation as Model<IConversation>;
-      return await Conversation.findOne({ conversationId }, fieldsToSelect).lean<IConversation>();
+      if (fieldsToSelect != null && !fieldsToSelect.startsWith('-')) {
+        return await Conversation.findOne({ conversationId }, fieldsToSelect).lean<IConversation>();
+      }
+      return rememberInsightsRoot(
+        await Conversation.findOne({ conversationId })
+          .select(`+initial_agent_id +insightsRepair ${fieldsToSelect ?? ''}`.trim())
+          .lean<IConversation>(),
+      );
     } catch (error) {
       logger.error('[searchConversation] Error searching conversation', error);
       throw new Error('Error searching conversation');
@@ -896,7 +909,11 @@ export function createConversationMethods(
   async function getConvo(user: string, conversationId: string) {
     try {
       const Conversation = mongoose.models.Conversation as Model<IConversation>;
-      return await Conversation.findOne({ user, conversationId }).lean<IConversation>();
+      return rememberInsightsRoot(
+        await Conversation.findOne({ user, conversationId })
+          .select('+initial_agent_id +insightsRepair')
+          .lean<IConversation>(),
+      );
     } catch (error) {
       logger.error('[getConvo] Error getting single conversation', error);
       throw new Error('Error getting single conversation');
@@ -2547,6 +2564,8 @@ export function createConversationMethods(
       delete update.lastResponseAt;
       delete update.lastResponseMessageId;
       delete update.initial_agent_id;
+      delete update.insightsRepair;
+      if (isUnmigratedInsightsChat(conversationId, userId)) update.insightsRepair = true;
       delete update.titleSetByUser;
       delete update.titleRevision;
       if (metadata?.titleSource === 'manual') {
@@ -2731,7 +2750,9 @@ export function createConversationMethods(
           update.isTemporary === true &&
           update.expiredAt instanceof Date
         ) {
-          await convertToTemporary(userId, stored._id, update.expiredAt);
+          await convertToTemporary(userId, stored._id, update.expiredAt, {
+            chat: { conversationId, tenantId: stored.tenantId },
+          });
         }
       }
 
@@ -2928,6 +2949,17 @@ export function createConversationMethods(
           conversation.expiredAt = deadline;
           conversation.tags = [];
         }
+      }
+      const created = conversationResult.lastErrorObject?.updatedExisting === false;
+      if (created || conversation.isTemporary === true || needsInsightsRepair(conversation)) {
+        const saved = {
+          ...(conversation.toObject() as Record<string, unknown>),
+          initial_agent_id: initialAgentId,
+        };
+        await syncInsightsAttribution(mongoose, saved, {
+          created,
+          session: deps?.saveSession,
+        });
       }
 
       /** `$setOnInsert` only reaches a chat this save creates, yet a chat whose earlier turns never
@@ -4578,6 +4610,23 @@ export function createConversationMethods(
       } catch (error) {
         logger.error('[deleteConvos] Conversations deleted but message cleanup failed', error);
       }
+      if (!deleteMessagesResult.acknowledged) {
+        try {
+          await retryCascadeOperation(() =>
+            (mongoose.models.Message as Model<IMessage>).updateMany(
+              {
+                user,
+                conversationId: { $in: conversationIds },
+                insightsAgentId: { $nin: ['', null] },
+              },
+              { $set: { insightsAgentId: '' } },
+              { timestamps: false },
+            ),
+          );
+        } catch (error) {
+          logger.error('[deleteConvos] Leftover messages are still counted in Insights', error);
+        }
+      }
 
       try {
         await mongoose.models.ToolApprovalGrant?.deleteMany({
@@ -4629,6 +4678,7 @@ export function createConversationMethods(
             filter,
             set,
             recoverable: true,
+            chat: { conversationId: conversation.conversationId, tenantId: conversation.tenantId },
           })
         ) {
           await stampForcedRetention(
