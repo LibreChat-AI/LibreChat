@@ -834,7 +834,7 @@ describe('getOpenAILLMConfig', () => {
       );
     });
 
-    it('does not declare it for Azure serverless without Azure OpenAI configuration', () => {
+    it('does not declare it for Azure without a base URL or native options', () => {
       expect(configFor({ endpoint: EModelEndpoint.azureOpenAI }).llmConfig).not.toHaveProperty(
         'firstPartyEndpoint',
       );
@@ -934,6 +934,90 @@ describe('getOpenAILLMConfig', () => {
       expect(llmConfig.useResponsesApi).not.toBe(true);
       expect(llmConfig.firstPartyEndpoint).toBeUndefined();
       expect(llmConfig.model).toBe('production-deployment');
+    });
+  });
+
+  describe('Azure serverless resource-v1 routing', () => {
+    const modelOptions = {
+      model: 'gpt-6.1-sol',
+      reasoning_effort: ReasoningEffort.high,
+      temperature: 0.7,
+      topP: 0.9,
+    };
+    const config = (overrides: Partial<Parameters<typeof getOpenAILLMConfig>[0]> = {}) =>
+      getOpenAILLMConfig({
+        apiKey: 'test-api-key',
+        streaming: false,
+        endpoint: EModelEndpoint.azureOpenAI,
+        baseURL: 'https://test-instance.openai.azure.com/openai/v1',
+        modelOptions,
+        ...overrides,
+      }).llmConfig;
+
+    it.each([
+      'https://test-instance.openai.azure.com/openai/v1',
+      'https://test-instance.services.ai.azure.com/openai/v1/',
+      'https://test-instance.cognitiveservices.azure.com/openai/v1',
+      'https://test-instance.openai.azure.us/openai/v1',
+      'https://test-instance.openai.azure.cn/openai/v1',
+    ])('defaults to Responses and clears sampling with reasoning at %s', (baseURL) => {
+      const result = config({ baseURL });
+      expect(result).toMatchObject({
+        firstPartyEndpoint: true,
+        useResponsesApi: true,
+        reasoning: { effort: ReasoningEffort.high },
+      });
+      expect(result).not.toHaveProperty('temperature');
+      expect(result).not.toHaveProperty('topP');
+    });
+
+    it('retains sampling when reasoning is explicitly disabled', () => {
+      expect(
+        config({ modelOptions: { ...modelOptions, reasoning_effort: ReasoningEffort.none } }),
+      ).toMatchObject({
+        useResponsesApi: true,
+        reasoning: { effort: ReasoningEffort.none },
+        temperature: 0.7,
+        topP: 0.9,
+      });
+    });
+
+    it('applies first-party constraints with an explicit Responses opt-in', () => {
+      const result = config({ addParams: { useResponsesApi: true } });
+      expect(result).toMatchObject({ firstPartyEndpoint: true, useResponsesApi: true });
+      expect(result).not.toHaveProperty('temperature');
+      expect(result).not.toHaveProperty('topP');
+    });
+
+    it.each([
+      { overrides: { modelOptions: { ...modelOptions, useResponsesApi: false } }, route: false },
+      { overrides: { addParams: { useResponsesApi: false } }, route: false },
+      { overrides: { dropParams: ['useResponsesApi'] }, route: undefined },
+    ])('keeps the explicit Chat Completions choice $overrides', ({ overrides, route }) => {
+      const result = config(overrides);
+      expect(result.useResponsesApi).toBe(route);
+      expect(result).toMatchObject({
+        firstPartyEndpoint: true,
+        temperature: 0.7,
+        topP: 0.9,
+        modelKwargs: { reasoning_effort: ReasoningEffort.high },
+      });
+    });
+
+    it.each([
+      'https://gateway.internal/openai/v1',
+      'https://test-instance.openai.azure.com.example.org/openai/v1',
+      'https://openai.azure.com/openai/v1',
+      'https://test-instance.services.ai.azure.com/api/projects/project/openai/v1',
+      'https://test-instance.openai.azure.com/openai/deployments/test-model',
+      'https://test-instance.openai.azure.com/openai/v1/chat/completions',
+      'http://test-instance.openai.azure.com/openai/v1',
+      'not-a-url',
+    ])('leaves non-resource-v1 routing and sampling unchanged at %s', (baseURL) => {
+      const result = config({ baseURL });
+      expect(result.firstPartyEndpoint).toBeUndefined();
+      expect(result.useResponsesApi).toBeUndefined();
+      expect(result).toMatchObject({ temperature: 0.7, topP: 0.9 });
     });
   });
 

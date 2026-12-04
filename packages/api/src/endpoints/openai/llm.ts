@@ -19,6 +19,7 @@ import {
   sanitizeModelName,
   constructAzureURL,
   isCanonicalAzureURL,
+  isCanonicalAzureV1URL,
   getAzureDeploymentName,
   constructAzureChatBasePath,
   constructAzureInstanceBasePath,
@@ -179,13 +180,12 @@ const responsesApiRequiredPattern = /\bgpt-5\.6\b/;
 /** Native model defaults apply only to canonical Azure transports; gateways
  * may implement a different API contract even for the same model name. */
 function isCanonicalAzureBaseURL(baseURL?: string | null, azure?: false | t.AzureOptions): boolean {
-  if (!azure) {
-    return false;
-  }
   if (!baseURL) {
-    return true;
+    return Boolean(azure);
   }
-  return isCanonicalAzureURL(constructAzureURL({ baseURL, azureOptions: azure }));
+  return azure
+    ? isCanonicalAzureURL(constructAzureURL({ baseURL, azureOptions: azure }))
+    : isCanonicalAzureV1URL(baseURL);
 }
 
 function requiresResponsesApi(model?: string): boolean {
