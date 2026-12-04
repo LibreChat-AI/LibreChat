@@ -1,6 +1,7 @@
 import type { Request, Response, RequestHandler } from 'express';
 import type { RedisClientType } from '@redis/client';
 import type { Redis, Cluster } from 'ioredis';
+import { isShutdownInProgress } from './shutdown';
 
 type NodeRedisReadiness = Pick<RedisClientType, 'isReady'>;
 
@@ -57,11 +58,30 @@ export function isRedisReady({ useRedis, ioredis, keyv }: RedisReadinessClients)
 export const createReadinessHandler =
   (isServerReady: () => boolean, redis: RedisReadinessClients) =>
   (_req: Request, res: Response): void => {
-    if (!isServerReady() || !isRedisReady(redis)) {
+    if (isShutdownInProgress() || !isServerReady() || !isRedisReady(redis)) {
       res.status(503).send('NOT_READY');
       return;
     }
     res.status(200).send('OK');
+  };
+
+/** Keep stop requests available and refuse new chat turns before they are accepted. */
+export const createChatReadinessGate =
+  (isServerReady: () => boolean): RequestHandler =>
+  (req, res, next) => {
+    if (
+      req.method !== 'POST' ||
+      req.path === '/abort' ||
+      (!isShutdownInProgress() && isServerReady())
+    ) {
+      next();
+      return;
+    }
+    res.set('Retry-After', '1');
+    res.status(503).json({
+      code: 'SERVER_NOT_READY',
+      error: 'Server is not ready. Please retry shortly.',
+    });
   };
 
 /** Per-worker readiness: a healthy sibling must not admit work to an initializing worker. */
