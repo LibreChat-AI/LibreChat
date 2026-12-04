@@ -2615,6 +2615,7 @@ export async function initializeAgent(
       workspaceDetachedCommands: trustedCodeExecutionContext.codeWorkspace?.detachedCommands,
     });
     toolDefinitions = codeExecResult.toolDefinitions;
+    const names = [...codeExecResult.toolNames];
     for (const definition of workspaceLifecycleDefinitions(trustedCodeExecutionContext)) {
       if (
         toolRegistry?.has(definition.name) ||
@@ -2623,9 +2624,9 @@ export async function initializeAgent(
         continue;
       toolRegistry?.set(definition.name, definition);
       toolDefinitions = [...(toolDefinitions ?? []), definition];
-      recordCapabilityToolNames(AgentCapabilities.execute_code, [definition.name]);
+      names.push(definition.name);
     }
-    recordCapabilityToolNames(AgentCapabilities.execute_code, codeExecResult.toolNames);
+    recordCapabilityToolNames(AgentCapabilities.execute_code, names);
   } else if (agentRequestsCodeExec) {
     /**
      * Agent asked for `execute_code` but the admin-level gate is off —
