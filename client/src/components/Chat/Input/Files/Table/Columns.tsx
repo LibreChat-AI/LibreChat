@@ -1,4 +1,5 @@
-import { memo, useMemo, useRef, useState } from 'react';
+import { memo, useMemo, useRef } from 'react';
+import { atom, useAtom } from 'jotai';
 import { useTranslation } from 'react-i18next';
 import { FileIcon, Checkbox, TooltipAnchor } from '@librechat/client';
 import { ImagePreview, getFileType } from '@librechat/chat/components';
@@ -10,7 +11,8 @@ import { fileLabel } from './labels';
 
 const Filename = memo(function Filename({ file, detail }: { file: TFile; detail: string }) {
   const image = file.type?.startsWith('image/') ? file.preview || file.filepath : undefined;
-  const [failedImage, setFailedImage] = useState<string>();
+  const failure = useMemo(() => atom<string | undefined>(undefined), []);
+  const [failedImage, setFailedImage] = useAtom(failure);
   const index = file.filename.lastIndexOf('.');
   const extension = index > 0 && index < file.filename.length - 1 ? file.filename.slice(index) : '';
   const stem = extension ? file.filename.slice(0, index) : file.filename;

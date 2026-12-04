@@ -1,4 +1,5 @@
-import { memo, useCallback, useId, useLayoutEffect, useRef, useState } from 'react';
+import { memo, useCallback, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { atom, useAtom } from 'jotai';
 import { MenuButton } from '@ariakit/react';
 import { Ellipsis, Info, Eye, Download, Trash2 } from 'lucide-react';
 import { getPreviewKind, shouldUseExtractedTextPreview } from '@librechat/chat';
@@ -74,9 +75,12 @@ const Actions = memo(function Actions({
   const id = useId();
   const localize = useLocalize();
   const { showToast } = useToastContext();
-  const [menu, setMenu] = useState(false);
-  const [activated, setActivated] = useState(false);
-  const [isDownloading, setIsDownloading] = useState(false);
+  const visibility = useMemo(() => atom(false), []);
+  const [menu, setMenu] = useAtom(visibility);
+  const activatedAtom = useMemo(() => atom(false), []);
+  const [activated, setActivated] = useAtom(activatedAtom);
+  const downloadingAtom = useMemo(() => atom(false), []);
+  const [isDownloading, setIsDownloading] = useAtom(downloadingAtom);
   const downloadRef = useRef<DownloadRefetch | null>(null);
   const [dialog, setDialog] = useState<'details' | 'preview'>();
   const details = useRef<HTMLButtonElement>(null);
@@ -84,12 +88,15 @@ const Actions = memo(function Actions({
   const [snapshot, setSnapshot] = useState<TFile>();
   const remove = useRef<HTMLButtonElement>(null);
 
-  const handleMenuChange = useCallback((open: boolean) => {
-    if (open) {
-      setActivated(true);
-    }
-    setMenu(open);
-  }, []);
+  const handleMenuChange = useCallback(
+    (open: boolean) => {
+      if (open) {
+        setActivated(true);
+      }
+      setMenu(open);
+    },
+    [setActivated, setMenu],
+  );
 
   const prefix = apiBaseUrl() + '/api/files/code/download/';
   const codePath =

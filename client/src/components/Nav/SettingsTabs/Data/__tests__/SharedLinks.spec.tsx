@@ -3,20 +3,23 @@ import { RecoilRoot } from 'recoil';
 import { MemoryRouter } from 'react-router-dom';
 import { ToastProvider } from '@librechat/client';
 import userEvent from '@testing-library/user-event';
-import { render, screen, within } from '@testing-library/react';
+import { dataService } from 'librechat-data-provider';
+import { render, screen, waitFor, within } from '@testing-library/react';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { SharedLinkItem } from 'librechat-data-provider';
 import SharedLinks from '../SharedLinks';
 
-const mockShowToast = jest.fn();
-const mockRefetch = jest.fn();
-const mockMutateAsync = jest.fn();
-
-let mockLinks: SharedLinkItem[] = [];
-let mockDeleteLoading = false;
-let mockDeleteCallbacks: {
-  onSuccess?: () => Promise<void> | void;
-  onError?: (error: unknown) => void;
-} = {};
+jest.mock('librechat-data-provider', () => {
+  const actual = jest.requireActual('librechat-data-provider');
+  return {
+    ...actual,
+    dataService: {
+      ...actual.dataService,
+      listSharedLinks: jest.fn(),
+      deleteSharedLink: jest.fn(),
+    },
+  };
+});
 
 jest.mock('~/hooks', () => ({
   useLocalize: () => (key: string, values?: Record<string, unknown>) =>
@@ -47,36 +50,6 @@ jest.mock('react-i18next', () => {
   };
 });
 
-jest.mock('@librechat/client', () => {
-  const actual = jest.requireActual('@librechat/client');
-  return {
-    ...actual,
-    useToastContext: () => ({ showToast: mockShowToast }),
-  };
-});
-
-jest.mock('~/data-provider', () => ({
-  useSharedLinksQuery: () => ({
-    data: { pages: [{ links: mockLinks }] },
-    fetchNextPage: jest.fn(),
-    hasNextPage: false,
-    isFetchingNextPage: false,
-    refetch: mockRefetch,
-    isLoading: false,
-    isFetching: false,
-  }),
-  useDeleteSharedLinkMutation: (callbacks?: {
-    onSuccess?: () => Promise<void> | void;
-    onError?: (error: unknown) => void;
-  }) => {
-    mockDeleteCallbacks = callbacks ?? {};
-    return {
-      isLoading: mockDeleteLoading,
-      mutateAsync: mockMutateAsync,
-    };
-  },
-}));
-
 jest.mock('~/store', () => {
   const { atom } = jest.requireActual('recoil');
   return {
@@ -88,44 +61,62 @@ jest.mock('~/store', () => {
 });
 
 function renderSharedLinks() {
-  return render(
-    <RecoilRoot>
-      <MemoryRouter>
-        <ToastProvider>
-          <SharedLinks />
-        </ToastProvider>
-      </MemoryRouter>
-    </RecoilRoot>,
-  );
+  const queryClient = new QueryClient({
+    defaultOptions: {
+      queries: { retry: false },
+      mutations: { retry: false },
+    },
+  });
+  return {
+    queryClient,
+    ...render(
+      <RecoilRoot>
+        <QueryClientProvider client={queryClient}>
+          <MemoryRouter>
+            <ToastProvider>
+              <SharedLinks />
+            </ToastProvider>
+          </MemoryRouter>
+        </QueryClientProvider>
+      </RecoilRoot>,
+    ),
+  };
 }
 
+const SAMPLE_LINKS: SharedLinkItem[] = [
+  {
+    shareId: 'share-long',
+    conversationId: 'convo-long',
+    title:
+      'bartholomew.fitzgerald@northwind-industries-holdings.example.com/very-long-unbreakable-token',
+    createdAt: '2026-04-01T10:00:00Z',
+  },
+  {
+    shareId: 'share-empty',
+    conversationId: 'convo-empty',
+    title: '',
+    createdAt: '2026-04-02T10:00:00Z',
+  },
+  {
+    shareId: 'share-spaces',
+    conversationId: 'convo-spaces',
+    title: '   ',
+    createdAt: '2026-04-03T10:00:00Z',
+  },
+];
+
 describe('SharedLinks table presentation and delete confirmation', () => {
+  const listSharedLinks = dataService.listSharedLinks as jest.Mock;
+  const deleteSharedLink = dataService.deleteSharedLink as jest.Mock;
+
   beforeEach(() => {
-    mockDeleteLoading = false;
-    mockShowToast.mockReset();
-    mockRefetch.mockReset();
-    mockMutateAsync.mockReset();
-    mockLinks = [
-      {
-        shareId: 'share-long',
-        conversationId: 'convo-long',
-        title:
-          'bartholomew.fitzgerald@northwind-industries-holdings.example.com/very-long-unbreakable-token',
-        createdAt: '2026-04-01T10:00:00Z',
-      },
-      {
-        shareId: 'share-empty',
-        conversationId: 'convo-empty',
-        title: '',
-        createdAt: '2026-04-02T10:00:00Z',
-      },
-      {
-        shareId: 'share-spaces',
-        conversationId: 'convo-spaces',
-        title: '   ',
-        createdAt: '2026-04-03T10:00:00Z',
-      },
-    ];
+    listSharedLinks.mockReset();
+    deleteSharedLink.mockReset();
+    listSharedLinks.mockResolvedValue({
+      links: SAMPLE_LINKS,
+      hasNextPage: false,
+      nextCursor: undefined,
+    });
   });
 
   it('constrains long titles inside w-0 min-w-full and normalizes blank/whitespace titles to Untitled', async () => {
@@ -135,7 +126,7 @@ describe('SharedLinks table presentation and delete confirmation', () => {
     await user.click(screen.getByRole('button', { name: 'com_nav_shared_links' }));
     const dialog = await screen.findByRole('dialog', { name: 'com_nav_shared_links' });
 
-    const longLink = within(dialog).getByRole('link', {
+    const longLink = await within(dialog).findByRole('link', {
       name: 'bartholomew.fitzgerald@northwind-industries-holdings.example.com/very-long-unbreakable-token',
     });
     expect(longLink).toHaveClass('min-w-0');
@@ -151,12 +142,23 @@ describe('SharedLinks table presentation and delete confirmation', () => {
     expect(untitledSourceLinks).toHaveLength(2);
   });
 
-  it('shows Untitled in delete confirmation, wraps long titles, and preserves Delete button name while pending', async () => {
+  it('transitions through real React Query pending and completion states on delete while preserving Delete label', async () => {
     const user = userEvent.setup();
-    const { rerender } = renderSharedLinks();
+    let resolveDelete!: (value: { success: boolean; shareId: string }) => void;
+    deleteSharedLink.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveDelete = resolve;
+        }),
+    );
+
+    renderSharedLinks();
 
     await user.click(screen.getByRole('button', { name: 'com_nav_shared_links' }));
     const listDialog = await screen.findByRole('dialog', { name: 'com_nav_shared_links' });
+    await within(listDialog).findByRole('link', {
+      name: 'bartholomew.fitzgerald@northwind-industries-holdings.example.com/very-long-unbreakable-token',
+    });
     const deleteTriggers = within(listDialog).getAllByRole('button', {
       name: /com_ui_delete_shared_link/,
     });
@@ -172,37 +174,67 @@ describe('SharedLinks table presentation and delete confirmation', () => {
     const confirmButton = within(confirmDialog).getByRole('button', { name: 'com_ui_delete' });
     expect(confirmButton).not.toBeDisabled();
 
-    mockDeleteLoading = true;
-    rerender(
-      <RecoilRoot>
-        <MemoryRouter>
-          <ToastProvider>
-            <SharedLinks />
-          </ToastProvider>
-        </MemoryRouter>
-      </RecoilRoot>,
-    );
-
-    const pendingButton = within(confirmDialog).getByRole('button', { name: 'com_ui_delete' });
-    expect(pendingButton).toBeDisabled();
-    expect(pendingButton).toHaveAttribute('aria-busy', 'true');
-    expect(within(pendingButton).getByText('com_ui_delete')).toHaveClass('opacity-0');
-    expect(pendingButton.querySelector('svg[aria-hidden="true"]')).toBeInTheDocument();
-
-    mockMutateAsync.mockImplementationOnce(async () => {
-      await mockDeleteCallbacks.onSuccess?.();
+    listSharedLinks.mockResolvedValue({
+      links: SAMPLE_LINKS.filter((item) => item.shareId !== 'share-empty'),
+      hasNextPage: false,
+      nextCursor: undefined,
     });
-    mockDeleteLoading = false;
-    rerender(
-      <RecoilRoot>
-        <MemoryRouter>
-          <ToastProvider>
-            <SharedLinks />
-          </ToastProvider>
-        </MemoryRouter>
-      </RecoilRoot>,
-    );
-    await user.click(within(confirmDialog).getByRole('button', { name: 'com_ui_delete' }));
-    expect(mockMutateAsync).toHaveBeenCalledWith({ shareId: 'share-empty' });
+
+    await user.click(confirmButton);
+
+    await waitFor(() => {
+      const pendingButton = within(confirmDialog).getByRole('button', { name: 'com_ui_delete' });
+      expect(pendingButton).toBeDisabled();
+      expect(pendingButton).toHaveAttribute('aria-busy', 'true');
+      expect(within(pendingButton).getByText('com_ui_delete')).toHaveClass('opacity-0');
+      expect(pendingButton.querySelector('svg[aria-hidden="true"]')).toBeInTheDocument();
+    });
+    expect(deleteSharedLink).toHaveBeenCalledWith('share-empty');
+
+    resolveDelete({ success: true, shareId: 'share-empty' });
+
+    await waitFor(() => {
+      expect(
+        screen.queryByRole('dialog', { name: 'com_ui_delete_shared_link_heading' }),
+      ).not.toBeInTheDocument();
+    });
+    await waitFor(() => {
+      expect(within(listDialog).getAllByRole('link', { name: 'com_ui_untitled' })).toHaveLength(1);
+    });
+  });
+
+  it('keeps the delete confirmation open and re-enables Delete when deletion fails', async () => {
+    const user = userEvent.setup();
+    const consoleError = jest.spyOn(console, 'error').mockImplementation(() => {});
+    deleteSharedLink.mockRejectedValueOnce(new Error('network error'));
+
+    try {
+      renderSharedLinks();
+
+      await user.click(screen.getByRole('button', { name: 'com_nav_shared_links' }));
+      const listDialog = await screen.findByRole('dialog', { name: 'com_nav_shared_links' });
+      await within(listDialog).findByRole('link', {
+        name: 'bartholomew.fitzgerald@northwind-industries-holdings.example.com/very-long-unbreakable-token',
+      });
+      const deleteTriggers = within(listDialog).getAllByRole('button', {
+        name: /com_ui_delete_shared_link/,
+      });
+
+      await user.click(deleteTriggers[1]);
+      const confirmDialog = await screen.findByRole('dialog', {
+        name: 'com_ui_delete_shared_link_heading',
+      });
+
+      await user.click(within(confirmDialog).getByRole('button', { name: 'com_ui_delete' }));
+
+      await waitFor(() => {
+        const retryButton = within(confirmDialog).getByRole('button', { name: 'com_ui_delete' });
+        expect(retryButton).not.toBeDisabled();
+        expect(retryButton).not.toHaveAttribute('aria-busy');
+      });
+      expect(confirmDialog).toBeInTheDocument();
+    } finally {
+      consoleError.mockRestore();
+    }
   });
 });

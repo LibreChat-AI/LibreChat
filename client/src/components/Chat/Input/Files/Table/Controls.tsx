@@ -1,4 +1,5 @@
-import { memo, useId, useMemo, useState } from 'react';
+import { memo, useId, useMemo } from 'react';
+import { atom, useAtom } from 'jotai';
 import { MenuButton } from '@ariakit/react';
 import { useTranslation } from 'react-i18next';
 import { Button, DropdownPopup } from '@librechat/client';
@@ -37,7 +38,8 @@ function Menu({
   icon: React.ReactNode;
 }) {
   const id = useId();
-  const [open, setOpen] = useState(false);
+  const visibility = useMemo(() => atom(false), []);
+  const [open, setOpen] = useAtom(visibility);
   return (
     <DropdownPopup
       menuId={id}
