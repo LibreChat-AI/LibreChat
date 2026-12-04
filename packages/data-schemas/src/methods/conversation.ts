@@ -387,6 +387,11 @@ type SaveConversationContext = {
   };
 };
 
+type ConversationProjection = {
+  /** Omit message references from the MongoDB result, not from the stored conversation. */
+  omitMessages?: boolean;
+};
+
 export interface ConversationMethods {
   getConvoFiles(conversationId: string): Promise<string[]>;
   searchConversation(
@@ -396,7 +401,7 @@ export interface ConversationMethods {
   saveConvo(
     ctx: SaveConversationContext,
     data: { conversationId: string; newConversationId?: string; [key: string]: unknown },
-    metadata?: {
+    metadata?: ConversationProjection & {
       context?: string;
       unsetFields?: Record<string, number>;
       noUpsert?: boolean;
@@ -537,7 +542,11 @@ export interface ConversationMethods {
     nextCursor: string | null;
     convoMap: Record<string, unknown>;
   }>;
-  getConvo(user: string, conversationId: string): Promise<IConversation | null>;
+  getConvo(
+    user: string,
+    conversationId: string,
+    options?: ConversationProjection,
+  ): Promise<IConversation | null>;
   getConvoForDisplay(
     user: string,
     conversationId: string,
@@ -893,10 +902,13 @@ export function createConversationMethods(
   /**
    * Retrieves a single conversation for a given user and conversation ID.
    */
-  async function getConvo(user: string, conversationId: string) {
+  async function getConvo(user: string, conversationId: string, options?: ConversationProjection) {
     try {
       const Conversation = mongoose.models.Conversation as Model<IConversation>;
-      return await Conversation.findOne({ user, conversationId }).lean<IConversation>();
+      return await Conversation.findOne(
+        { user, conversationId },
+        options?.omitMessages ? { messages: 0 } : undefined,
+      ).lean<IConversation>();
     } catch (error) {
       logger.error('[getConvo] Error getting single conversation', error);
       throw new Error('Error getting single conversation');
@@ -2507,21 +2519,7 @@ export function createConversationMethods(
       newConversationId?: string;
       [key: string]: unknown;
     },
-    metadata?: {
-      context?: string;
-      unsetFields?: Record<string, number>;
-      noUpsert?: boolean;
-      createdAtOnInsert?: Date;
-      preserveUpdatedAt?: boolean;
-      titleSource?: 'manual' | 'generated';
-      initialAgentId?: string | null;
-      /** Casts plain string ids, so callers outside this package need not name the id type. */
-      appendMessageIds?: Array<Types.ObjectId | string>;
-      /** Stamp `lastResponseAt` at write time: this save carries a persisted assistant reply. */
-      stampReply?: boolean;
-      /** Durable messageId paired atomically with a reply stamp. */
-      replyMessageId?: string;
-    },
+    metadata?: Parameters<ConversationMethods['saveConvo']>[2],
   ) {
     const strictProject =
       initialProject?.conversationId === (newConversationId ?? conversationId) &&
@@ -2815,6 +2813,7 @@ export function createConversationMethods(
           title: { $in: [null, '', 'New Chat'] },
         }),
       };
+      const projection = metadata?.omitMessages ? { messages: 0 as const } : undefined;
       const runUpdate = (
         filter: Record<string, unknown>,
         operation: Record<string, unknown>,
@@ -2824,6 +2823,7 @@ export function createConversationMethods(
           new: true,
           upsert,
           includeResultMetadata: true,
+          projection,
           session: deps?.saveSession,
           ...timestampOptions,
         }) as unknown as Promise<ConversationUpdateResult>;
@@ -2895,7 +2895,9 @@ export function createConversationMethods(
           /** Alternating archive and unarchive requests can split every attempt, so
            * exhausting the retries still proves nothing about whether the chat exists.
            * Answer with its actual current state rather than reporting it missing. */
-          const current = await Conversation.findOne(baseFilter).session(deps?.saveSession ?? null);
+          const current = await Conversation.findOne(baseFilter, projection).session(
+            deps?.saveSession ?? null,
+          );
           if (current) {
             conversationResult = {
               value: current as unknown as ConversationUpdateResult['value'],

@@ -2213,6 +2213,66 @@ describe('Conversation Operations', () => {
     });
   });
 
+  describe('conversation message-reference projection', () => {
+    it.each([1_000, 10_000])(
+      'omits %i references from internal reads and save results only',
+      async (count) => {
+        const conversationId = uuidv4();
+        const ctx = { userId: 'projection-owner' };
+        const messages = Array.from({ length: count }, () => new mongoose.Types.ObjectId());
+        const filter = { user: ctx.userId, conversationId };
+        await Conversation.create({
+          ...filter,
+          messages,
+          title: 'New Chat',
+          endpoint: EModelEndpoint.agents,
+        });
+
+        const full = await getConvo(ctx.userId, conversationId);
+        const projected = await getConvo(ctx.userId, conversationId, { omitMessages: true });
+        expect(full?.messages).toEqual(messages);
+        expect(projected).not.toHaveProperty('messages');
+        expect({ ...projected, messages }).toEqual(full);
+        expect(await getConvo('another-user', conversationId, { omitMessages: true })).toBeNull();
+        expect((await methods.getConvoForDisplay(ctx.userId, conversationId))?.messages).toEqual(
+          messages,
+        );
+
+        const saved = await saveConvo(
+          ctx,
+          { conversationId, title: 'Generated' },
+          {
+            titleSource: 'generated',
+            appendMessageIds: [],
+            noUpsert: true,
+            preserveUpdatedAt: true,
+            omitMessages: true,
+          },
+        );
+        expect(saved).not.toHaveProperty('messages');
+        expect(saved).toMatchObject({ title: 'Generated', updatedAt: full?.updatedAt });
+        const stored = await getConvo(ctx.userId, conversationId);
+        expect(stored).toMatchObject({ ...saved, messages });
+        expect(
+          await saveConvo(
+            ctx,
+            { conversationId, title: 'Other title' },
+            {
+              titleSource: 'generated',
+              appendMessageIds: [],
+              noUpsert: true,
+              preserveUpdatedAt: true,
+              omitMessages: true,
+            },
+          ),
+        ).toBeNull();
+
+        const unprojected = await saveConvo(ctx, { conversationId }, { appendMessageIds: [] });
+        expect(unprojected?.messages).toEqual(messages);
+      },
+    );
+  });
+
   describe('saveConvo appendMessageIds', () => {
     const ctx = { userId: 'append-user' };
     const conversationId = 'append-conversation';

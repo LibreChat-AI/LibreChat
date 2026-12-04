@@ -198,6 +198,7 @@ describe('agents addTitle', () => {
         expect.objectContaining({
           noUpsert: true,
           appendMessageIds: [],
+          omitMessages: true,
           titleSource: 'generated',
         }),
       );
