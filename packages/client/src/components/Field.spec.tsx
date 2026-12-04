@@ -1,8 +1,8 @@
 import '@testing-library/jest-dom';
 import { render, screen } from '@testing-library/react';
+import { floatingField, floatingLabel } from './floating';
 import { TextareaAutosize } from './TextareaAutosize';
 import { SecretInput } from './SecretInput';
-import { floatingLabel } from './floating';
 import { fieldInvalid } from './Field';
 import { Textarea } from './Textarea';
 import { Input } from './Input';
@@ -156,6 +156,18 @@ describe('field variants', () => {
     expect(floatingLabel).toContain('bg-surface-primary');
     expect(floatingLabel).toContain('theme-field-fill:bg-linear-to-b');
     expect(floatingLabel).toContain('theme-field-fill:to-field-fill');
+  });
+
+  it('transitions floating fields and labels explicitly without layout top animations', () => {
+    expect(floatingField).toContain('transition-colors');
+    expect(floatingField).toContain('motion-reduce:transition-none');
+    expect(floatingLabel).toContain('top-1/2');
+    expect(floatingLabel).toContain('transition-[translate,scale,color]');
+    expect(floatingLabel).toContain('motion-reduce:transition-none');
+    expect(floatingLabel).not.toContain('transition-all');
+    expect(floatingLabel).not.toContain('top-1.5');
+    expect(floatingLabel).not.toContain('peer-placeholder-shown:top-');
+    expect(floatingLabel).not.toContain('peer-focus:top-');
   });
 
   it('flush and embedded variants drop the base field fill in every control that carries it', () => {

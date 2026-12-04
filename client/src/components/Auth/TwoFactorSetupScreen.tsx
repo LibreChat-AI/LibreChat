@@ -328,7 +328,6 @@ const TwoFactorSetupScreen: React.FC = React.memo(() => {
       <p className="text-text-primary text-center text-sm">
         {localize('com_auth_two_factor_setup_required_description')}
       </p>
-      {error && <ErrorMessage>{error}</ErrorMessage>}
       <div
         ref={phaseRef}
         tabIndex={-1}
@@ -372,6 +371,7 @@ const TwoFactorSetupScreen: React.FC = React.memo(() => {
           />
         )}
       </div>
+      {error && <ErrorMessage className="mt-0">{error}</ErrorMessage>}
       <Button
         type="button"
         variant="link"

@@ -66,6 +66,16 @@ describe('i18next translation tests', () => {
 
     await changeLanguageSafely('fr');
     expect(i18n.t('com_endpoint_default_with_num', { 0: 'Marie' })).toBe('par défaut : Marie');
+
+    await changeLanguageSafely('en');
+    expect(i18n.t('com_auth_email_max_length_limit', { 0: 254 })).toBe(
+      'Email should not be longer than 254 characters',
+    );
+
+    await changeLanguageSafely('de');
+    expect(i18n.t('com_auth_email_max_length_limit', { 0: 254 })).toBe(
+      'Email should not be longer than 254 characters',
+    );
   });
 
   it('should normalize language selector values to locale files', () => {

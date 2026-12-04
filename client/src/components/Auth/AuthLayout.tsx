@@ -6,6 +6,7 @@ import { TranslationKeys, useLocalize } from '~/hooks';
 import SocialLoginRender from './SocialLoginRender';
 import { BlinkAnimation } from './BlinkAnimation';
 import LegalConsent from './LegalConsent';
+import { useAuthImage } from './image';
 import { Banner } from '../Banners';
 import Footer from './Footer';
 import { cn } from '~/utils';
@@ -18,6 +19,7 @@ function AuthLayout({
   startupConfigError,
   pathname,
   error,
+  logoSrc = 'assets/logo.svg',
 }: {
   children: React.ReactNode;
   header: React.ReactNode;
@@ -26,10 +28,19 @@ function AuthLayout({
   startupConfigError: unknown | null | undefined;
   pathname: string;
   error: TranslationKeys | null;
+  logoSrc?: string;
 }) {
   const localize = useLocalize();
+  const brandTitle = startupConfig?.appTitle?.trim() || 'LibreChat';
+  const logoAlt = localize('com_ui_logo', { 0: brandTitle });
+  const {
+    src: resolvedLogoSrc,
+    showImage: showLogoImage,
+    onError: handleLogoError,
+  } = useAuthImage(logoSrc);
 
   const hasStartupConfigError = startupConfigError !== null && startupConfigError !== undefined;
+  const isInitialLoading = isFetching && startupConfig == null;
   const isRegister = pathname.includes('register');
   const isLogin = !pathname.includes('2fa') && pathname.includes('login');
   const showsSocialLogin = isLogin || isRegister;
@@ -43,46 +54,31 @@ function AuthLayout({
   const hasPolicies = hasPublishedPolicies(startupConfig);
   /** Registration states it under its own submit button, where it is read
    *  before the account is created rather than below however many provider
-   *  buttons a deployment configured, and it renders that form only once the
-   *  config has loaded without error. The login screen has no submit button of
-   *  its own to sit under, so there the layout states it below the providers,
-   *  for as long as it knows the policies: a background refetch must not swap
-   *  the sentence for the bar and back. */
+   *  buttons a deployment configured, and it keeps that form mounted once the
+   *  config has loaded without error so a background refetch neither clears
+   *  fields nor swaps the sentence for the footer bar. The login screen has no
+   *  submit button of its own to sit under, so there the layout states it below
+   *  the providers for as long as it knows the policies. */
   const registrationStatesConsent =
-    isRegister && hasPolicies && !hasStartupConfigError && !isFetching;
+    isRegister && hasPolicies && !hasStartupConfigError && startupConfig != null;
   const statesConsentBelowProviders = isLogin && hasPolicies;
   /** The bar is dropped exactly when the sentence is on the screen, so a
    *  reader never meets both and never meets neither. */
   const statesConsent = registrationStatesConsent || statesConsentBelowProviders;
   const isTwoFactorSetup = pathname === '/login/2fa/setup';
-  const DisplayError = () => {
-    if (hasStartupConfigError) {
+  const renderRouteError = () => {
+    if (error === 'com_auth_error_invalid_reset_token') {
       return (
-        <div className="mx-auto sm:max-w-sm">
-          <ErrorMessage>{localize('com_auth_error_login_server')}</ErrorMessage>
-        </div>
-      );
-    } else if (error === 'com_auth_error_invalid_reset_token') {
-      return (
-        <div className="mx-auto sm:max-w-sm">
-          <ErrorMessage>
-            {localize('com_auth_error_invalid_reset_token')}{' '}
-            <a
-              className="text-accent-primary font-semibold hover:underline"
-              href="/forgot-password"
-            >
-              {localize('com_auth_click_here')}
-            </a>{' '}
-            {localize('com_auth_to_try_again')}
-          </ErrorMessage>
-        </div>
+        <ErrorMessage className="mt-4">
+          {localize('com_auth_error_invalid_reset_token')}{' '}
+          <a className="text-accent-primary font-semibold hover:underline" href="/forgot-password">
+            {localize('com_auth_click_here')}
+          </a>{' '}
+          {localize('com_auth_to_try_again')}
+        </ErrorMessage>
       );
     } else if (error != null && error) {
-      return (
-        <div className="mx-auto sm:max-w-sm">
-          <ErrorMessage>{localize(error)}</ErrorMessage>
-        </div>
-      );
+      return <ErrorMessage className="mt-4">{localize(error)}</ErrorMessage>;
     }
     return null;
   };
@@ -90,33 +86,49 @@ function AuthLayout({
   return (
     <div className="bg-surface-primary relative flex min-h-screen flex-col">
       <Banner />
-      <BlinkAnimation active={isFetching}>
-        <div className="mt-6 h-10 w-full bg-cover">
-          <img
-            src="assets/logo.svg"
-            className="h-full w-full object-contain"
-            alt={localize('com_ui_logo', { 0: startupConfig?.appTitle ?? 'LibreChat' })}
-          />
+      <BlinkAnimation active={isInitialLoading}>
+        <div className="mt-6 flex h-10 w-full items-center justify-center bg-cover px-4">
+          {showLogoImage && resolvedLogoSrc != null ? (
+            <img
+              key={resolvedLogoSrc}
+              src={resolvedLogoSrc}
+              className="h-full w-full object-contain"
+              alt={logoAlt}
+              onError={handleLogoError}
+            />
+          ) : (
+            <span
+              role="img"
+              aria-label={logoAlt}
+              className="text-text-primary max-w-full truncate text-lg font-semibold tracking-tight select-none"
+            >
+              {brandTitle}
+            </span>
+          )}
         </div>
       </BlinkAnimation>
-      <DisplayError />
       <div className="absolute inset-s-0 bottom-0 md:m-4">
         <ThemeSelector />
       </div>
 
-      <main className="flex grow items-center justify-center">
+      <main className="flex grow flex-col items-center justify-start pt-8 pb-16 sm:pt-16">
         <div
           className={cn(
             'bg-surface-primary overflow-hidden px-6 py-4 sm:rounded-lg',
-            isTwoFactorSetup ? 'w-11/12 max-w-lg' : 'w-authPageWidth sm:max-w-md',
+            isTwoFactorSetup ? 'w-11/12 max-w-lg' : 'w-authPageWidth max-w-full sm:max-w-md',
           )}
         >
-          {!hasStartupConfigError && !isFetching && header && (
-            <h1 className="text-text-primary mb-4 text-center text-3xl font-semibold select-none">
-              {header}
-            </h1>
+          {hasStartupConfigError ? (
+            <ErrorMessage className="mt-0">{localize('com_auth_error_login_server')}</ErrorMessage>
+          ) : (
+            header && (
+              <h1 className="text-text-primary mb-4 text-center text-3xl font-semibold select-none">
+                {header}
+              </h1>
+            )
           )}
           {children}
+          {!hasStartupConfigError && renderRouteError()}
           {showsSocialLogin && (
             <SocialLoginRender startupConfig={startupConfig} showPasskey={isLogin} />
           )}

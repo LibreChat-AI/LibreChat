@@ -7,6 +7,7 @@ import * as miscDataProvider from '~/data-provider/Misc/queries';
 import * as authMutations from '~/data-provider/Auth/mutations';
 import * as authQueries from '~/data-provider/Auth/queries';
 import AuthLayout from '~/components/Auth/AuthLayout';
+import * as authContext from '~/hooks/AuthContext';
 import Login from '~/components/Auth/Login';
 import { retryLogout } from '~/utils';
 
@@ -283,4 +284,25 @@ describe('OAuth rejection redirects', () => {
       expect(mockShowToast).not.toHaveBeenCalled();
     },
   );
+});
+
+test('renders login error alert below the login form so inputs stay stationary', () => {
+  const spy = jest.spyOn(authContext, 'useAuthContext').mockReturnValue({
+    error: 'com_auth_error_login',
+    setError: jest.fn(),
+    login: jest.fn(),
+  } as unknown as ReturnType<typeof authContext.useAuthContext>);
+
+  const { getByRole, getByText } = setup();
+  const form = getByRole('form', { name: /Login form/i });
+  const alert = getByText(/Unable to login with the information provided/i).closest(
+    '[role="alert"]',
+  );
+
+  expect(alert).toBeInTheDocument();
+  expect(
+    form.compareDocumentPosition(alert as Node) & Node.DOCUMENT_POSITION_FOLLOWING,
+  ).toBeTruthy();
+
+  spy.mockRestore();
 });
