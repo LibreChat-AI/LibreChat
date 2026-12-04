@@ -135,6 +135,9 @@ describe('LibreChat Tailwind preset', () => {
       'transition-crossfade',
       'transition-max-width',
       'transition-stroke-dashoffset',
+      'transition-height',
+      'transition-grid-rows',
+      'transition-chevron',
       'blur-crossfade',
     ]);
 
@@ -148,17 +151,31 @@ describe('LibreChat Tailwind preset', () => {
     expect(rule(css, 'transition-stroke-dashoffset')).toContain(
       'transition-property: stroke-dashoffset',
     );
+    expect(rule(css, 'transition-height')).toContain('transition-property: height');
+    expect(rule(css, 'transition-grid-rows')).toContain('transition-property: grid-template-rows');
+    expect(rule(css, 'transition-chevron')).toContain(
+      'transition-property: opacity, transform, rotate',
+    );
     expect(rule(css, 'blur-crossfade')).toContain('blur(2px)');
   });
 
   it('generates every component animation and its keyframes together', async () => {
-    const names = ['loading-dot', 'accordion-down', 'accordion-up', 'caret-blink'];
+    const names = [
+      'loading-dot',
+      'accordion-down',
+      'accordion-up',
+      'caret-blink',
+      'collapsible-down',
+      'collapsible-up',
+    ];
     const css = await generate(names.map((name) => `animate-${name}`));
 
     for (const name of names) {
       expect(css).toContain(`.animate-${name}`);
       expect(css).toContain(`@keyframes ${name}`);
     }
+    expect(rule(css, 'animate-collapsible-up')).toContain('cubic-bezier(0.23, 1, 0.32, 1)');
+    expect(rule(css, 'animate-collapsible-up')).not.toContain('cubic-bezier(0.4, 0, 1, 1)');
   });
 
   it('publishes the appearance roles without removing Tailwind defaults', async () => {

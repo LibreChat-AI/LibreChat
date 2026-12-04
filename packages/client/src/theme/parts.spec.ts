@@ -65,6 +65,20 @@ describe('composer palette styles', () => {
       expect(reducedMotion).toMatch(new RegExp(`\\.${name}[\\s,{:[]`));
     },
   );
+
+  it('keeps virtualized palette grid height and resizable popovers free of layout transitions', () => {
+    expect(parts).not.toMatch(/\.composer-palette-rows\s+\.ReactVirtualized__Grid/);
+    expect(parts).not.toMatch(/\.animate-composer-popover-resize[\s,{]/);
+  });
+
+  it('uses an ease-out curve for departing palette rows', () => {
+    expect(parts).toMatch(
+      /\.animate-composer-palette-row-out\s*\{[^}]*cubic-bezier\(0\.23,\s*1,\s*0\.32,\s*1\)/,
+    );
+    expect(parts).not.toMatch(
+      /\.animate-composer-palette-row-out\s*\{[^}]*cubic-bezier\(0\.4,\s*0,\s*1,\s*1\)/,
+    );
+  });
 });
 
 /** The plain top-level rules of the app stylesheet: what can outrank a rule of `parts.css`. */

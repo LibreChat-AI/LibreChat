@@ -11,7 +11,8 @@ describe('Collapse', () => {
     );
     expect(screen.getByTestId('child')).toBeInTheDocument();
     const root = container.firstChild as HTMLElement;
-    expect(root).toHaveClass('grid-rows-[1fr]');
+    expect(root).toHaveClass('grid-rows-[1fr]', 'transition-grid-rows');
+    expect(root).not.toHaveClass('transition-all');
     expect(root).not.toHaveAttribute('aria-hidden');
   });
 

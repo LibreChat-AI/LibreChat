@@ -2,8 +2,14 @@ import { useRef, useLayoutEffect, useMemo } from 'react';
 import { useMediaQuery } from '@librechat/client';
 import type { CSSProperties } from 'react';
 
+/**
+ * Disclosure track sizing completes in 0.01ms to avoid per-frame layout reflow
+ * across sibling messages while still emitting `transitionend` for lazy body
+ * unmount (`useLazyCollapseBody`) and collapse observers. Opacity eases in on
+ * the compositor.
+ */
 export const EXPAND_TRANSITION =
-  'grid-template-rows 0.3s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.3s cubic-bezier(0.16, 1, 0.3, 1)';
+  'grid-template-rows 0.01ms linear, opacity 0.16s cubic-bezier(0.23, 1, 0.32, 1)';
 
 /**
  * Reduced motion shortens the duration instead of removing the transition.

@@ -1,7 +1,10 @@
 /**
  * @jest-environment jsdom
  */
-import { reconcileMessageContentLayout } from '../messageLayout';
+import {
+  reconcileMessageContentLayout,
+  scheduleMessageContentLayoutReconcile,
+} from '../messageLayout';
 
 function setRect(element: HTMLElement, rect: Partial<DOMRect>): void {
   element.getBoundingClientRect = jest.fn(
@@ -41,5 +44,28 @@ describe('message layout reconciliation', () => {
     expect(scrollable.scrollTop).toBe(300);
 
     document.body.removeChild(scrollable);
+  });
+
+  it('bounds post-collapse layout reconciliation to two animation frames', () => {
+    const callbacks: FrameRequestCallback[] = [];
+    const rafSpy = jest.spyOn(window, 'requestAnimationFrame').mockImplementation((cb) => {
+      callbacks.push(cb);
+      return callbacks.length;
+    });
+    const target = document.createElement('button');
+
+    try {
+      const cancel = scheduleMessageContentLayoutReconcile(target);
+      expect(rafSpy).toHaveBeenCalledTimes(1);
+
+      callbacks.shift()?.(16);
+      expect(rafSpy).toHaveBeenCalledTimes(2);
+
+      callbacks.shift()?.(32);
+      expect(rafSpy).toHaveBeenCalledTimes(2);
+      cancel();
+    } finally {
+      rafSpy.mockRestore();
+    }
   });
 });
