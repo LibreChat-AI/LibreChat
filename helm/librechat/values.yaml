@@ -234,7 +234,7 @@ livenessProbe:
     port: 3080
 readinessProbe:
   httpGet:
-    path: /health
+    path: /readyz
     port: 3080
 
 # Additional init containers on the output Deployment definition.

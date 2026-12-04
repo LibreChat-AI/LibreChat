@@ -855,6 +855,7 @@ actions:
 #     # (optional) Limit which tools this server exposes to the model to save context tokens or security.
 #     # `include` (allowlist) is applied first, then `exclude` removes matches from the result.
 #     # Each entry is an exact tool name or a regex pattern `{ regex: "..." }`. Omit to expose all.
+#     # Regexes use RE2 syntax. Unsupported constructs such as lookaround or backreferences fail closed.
 #     # toolFilter:
 #     #   include:
 #     #     - "search"

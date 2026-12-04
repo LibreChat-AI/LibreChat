@@ -58,8 +58,14 @@ const legacyCredentialFingerprints: Partial<Record<CredentialName, string[]>> = 
     '06d2e911edb4d45985b9d6338ec3d4c6b4bde69f8143437797c187ab07085531',
     'be066640b0c70fcf71e9181eca99768f87da3e4e3764282dfc8063da2f4010ca',
   ],
-  JWT_SECRET: ['69024f21e9ad17594dcccd93e87399af24a5426ccfe6108d1787f0335966abc4'],
-  JWT_REFRESH_SECRET: ['282ad5f60261639fefed381976b4d0dde52eab5527a1ab2ec75d5be1efa1165b'],
+  JWT_SECRET: [
+    '69024f21e9ad17594dcccd93e87399af24a5426ccfe6108d1787f0335966abc4',
+    '2bb80d537b1da3e38bd30361aa855686bde0eacd7162fef6a25fe97bf527a25b',
+  ],
+  JWT_REFRESH_SECRET: [
+    '282ad5f60261639fefed381976b4d0dde52eab5527a1ab2ec75d5be1efa1165b',
+    '2bb80d537b1da3e38bd30361aa855686bde0eacd7162fef6a25fe97bf527a25b',
+  ],
 };
 
 const legacyJwtCredentialNames = new Set<CredentialName>(['JWT_SECRET', 'JWT_REFRESH_SECRET']);

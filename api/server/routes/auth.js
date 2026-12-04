@@ -18,6 +18,7 @@ const {
   resetPasswordController,
   registrationController,
   graphTokenController,
+  sharePointDownloadController,
   refreshController,
 } = require('~/server/controllers/AuthController');
 const {
@@ -248,5 +249,6 @@ router.delete(
 );
 
 router.get('/graph-token', middleware.requireJwtAuth, graphTokenController);
+router.get('/sharepoint-download', middleware.requireJwtAuth, sharePointDownloadController);
 
 module.exports = router;
