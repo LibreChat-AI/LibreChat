@@ -25,6 +25,8 @@ const {
   formatMemoryContext,
   createCachedTokenCounter,
   applyContextToAgent,
+  extractMCPServers,
+  createMCPConfigResolver,
   isMemoryAgentEnabled,
   recordCollectedUsage,
   resolveRunUsageContext,
@@ -2428,8 +2430,10 @@ class AgentClient extends BaseClient {
         }
       }
     }
+    const req = this.options.req;
+    const resolveMCPConfig = createMCPConfigResolver(() => resolveConfigServers(req));
     /**
-     * Memory authorization/loading and MCP config resolution do not depend on
+     * Memory authorization/loading and any needed MCP config do not depend on
      * attachment hydration or prompt formatting. Start them before that work,
      * but keep the existing context-application barrier below.
      *
@@ -2439,7 +2443,9 @@ class AgentClient extends BaseClient {
      */
     const earlySharedContextPromise = Promise.all([
       this.getSharedMemoryContext(),
-      resolveConfigServers(this.options.req),
+      allAgents.some(({ agent }) => extractMCPServers(agent).length > 0)
+        ? resolveMCPConfig()
+        : undefined,
     ]);
     void earlySharedContextPromise.catch(() => {});
     assertModelBoundContent({
@@ -2805,7 +2811,7 @@ class AgentClient extends BaseClient {
      * Memory context is handled separately and applied per-agent based on config.
      */
     const sharedRunContextParts = [];
-    const [augmentedPrompt, [memories, configServers], agentScopedContext] = await Promise.all([
+    const [augmentedPrompt, [memories], agentScopedContext] = await Promise.all([
       this.contextHandlers?.createContext(),
       earlySharedContextPromise,
       agentScopedContextPromise,
@@ -2987,7 +2993,7 @@ class AgentClient extends BaseClient {
         agentId,
         logger,
         mcpManager,
-        configServers,
+        resolveMCPConfig,
         user: this.options.req.user,
         sharedRunContext: agentRunContextParts.filter(Boolean).join('\n\n'),
         ephemeralAgent: agentId === this.options.agent.id ? ephemeralAgent : undefined,
@@ -5500,7 +5506,9 @@ class AgentClient extends BaseClient {
           ]),
       );
       const resumeMcpManager = getMCPManager();
-      const [resumeScopedContext, resumeConfigServers] = await Promise.all([
+      const req = this.options.req;
+      const resolveMCPConfig = createMCPConfigResolver(() => resolveConfigServers(req));
+      const [resumeScopedContext] = await Promise.all([
         buildAgentScopedContext({
           agentIds: agents.map((agent) => agent?.id).filter(Boolean),
           attachmentsByAgentId: this.options.agentContextAttachmentsByAgentId,
@@ -5513,7 +5521,9 @@ class AgentClient extends BaseClient {
           endpointsByAgentId: resumeEndpointsByAgentId,
           tokenCountFn: (text) => countTokens(text),
         }),
-        resolveConfigServers(this.options.req),
+        agents.some((agent) => agent?.id && extractMCPServers(agent).length > 0)
+          ? resolveMCPConfig()
+          : undefined,
       ]);
       const resumeScopedAttachmentMap = buildAgentScopedAttachmentMap({
         agentIds: agents.map((agent) => agent?.id).filter(Boolean),
@@ -5554,7 +5564,7 @@ class AgentClient extends BaseClient {
               agentId: agent.id,
               logger,
               mcpManager: resumeMcpManager,
-              configServers: resumeConfigServers,
+              resolveMCPConfig,
               user: this.options.req.user,
               sharedRunContext: scopedContext ?? '',
               ephemeralAgent:
@@ -5657,7 +5667,7 @@ class AgentClient extends BaseClient {
                   agentId: agent.id,
                   logger,
                   mcpManager: resumeMcpManager,
-                  configServers: resumeConfigServers,
+                  resolveMCPConfig,
                   user: this.options.req.user,
                   sharedRunContext: scopedContext ?? '',
                 });
