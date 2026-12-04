@@ -110,7 +110,9 @@ test.describe('MCP server description tooltips and wrapping', () => {
 
     await page.keyboard.press('Tab');
     await longDesc.focus();
-    await expect(page.getByRole('tooltip')).toHaveText(LONG_DESC, { timeout: 5000 });
+    await expect(page.locator('[role="tooltip"]:not([inert])')).toHaveText(LONG_DESC, {
+      timeout: 5000,
+    });
     await page.keyboard.press('Escape');
     await expect(page.getByRole('tooltip')).toHaveCount(0, { timeout: 5000 });
   });
