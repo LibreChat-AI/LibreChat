@@ -775,6 +775,14 @@ export const pptxMetafileConfigSchema = z.object({
 
 export type TPptxMetafileConfig = z.infer<typeof pptxMetafileConfigSchema>;
 
+export const pdfPageCountSchema = z.object({
+  timeoutMs: z.number().int().min(250).max(10_000).default(3_000),
+  maxMemoryMiB: z.number().int().min(128).max(384).default(256),
+});
+
+export type PdfPageCountConfig = z.input<typeof pdfPageCountSchema>;
+export type PdfPageCountLimits = z.output<typeof pdfPageCountSchema>;
+
 export const fileConfigSchema = z.object({
   /** Enable only after every replica and rollback target reads retained file destinations. */
   retainedFileCleanup: z.boolean().optional(),
@@ -786,6 +794,7 @@ export const fileConfigSchema = z.object({
   endpoints: z.record(z.string(), endpointFileConfigSchema).optional(),
   skills: skillFileConfigSchema.optional(),
   pptxMetafile: pptxMetafileConfigSchema.optional(),
+  pdfPageCount: pdfPageCountSchema.optional(),
   serverFileSizeLimit: z.number().min(0).optional(),
   avatarSizeLimit: z.number().min(0).optional(),
   fileTokenLimit: z.number().min(0).optional(),

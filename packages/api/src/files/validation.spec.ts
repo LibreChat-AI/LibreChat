@@ -1,6 +1,6 @@
 import { Providers } from '@librechat/agents';
 import { logger } from '@librechat/data-schemas';
-import { mbToBytes } from 'librechat-data-provider';
+import { mbToBytes, pdfPageCountSchema } from 'librechat-data-provider';
 import {
   validatePdf,
   validateVideo,
@@ -206,7 +206,7 @@ describe('PDF Validation with fileConfig.endpoints.*.fileSizeLimit', () => {
       const result = await validatePdf(resaved, resaved.length, provider);
 
       expect(result.isValid).toBe(true);
-      expect(spy).toHaveBeenCalledWith(resaved);
+      expect(spy).toHaveBeenCalledWith(resaved, pdfPageCountSchema.parse({}));
     });
 
     it('should reject more than 100 pages on a 200k-context model', async () => {
@@ -297,6 +297,20 @@ describe('PDF Validation with fileConfig.endpoints.*.fileSizeLimit', () => {
       expect(spy).toHaveBeenCalledTimes(1);
     });
 
+    it('uses the deployment limits and scopes cached results to those limits', async () => {
+      const pdf = createValidPdf(2, 0, 'configured-limits');
+      const spy = jest.spyOn(parser, 'parsePdfInProcess');
+      const limits = { timeoutMs: 5_000, maxMemoryMiB: 300 };
+
+      await validatePdf(pdf, pdf.length, provider, undefined, undefined, limits);
+      await validatePdf(pdf, pdf.length, provider, undefined, undefined, limits);
+      await validatePdf(pdf, pdf.length, provider);
+
+      expect(spy).toHaveBeenNthCalledWith(1, pdf, limits);
+      expect(spy).toHaveBeenNthCalledWith(2, pdf, pdfPageCountSchema.parse({}));
+      expect(spy).toHaveBeenCalledTimes(2);
+    });
+
     it('should deduplicate concurrent page counts for the same PDF bytes', async () => {
       const pdf150 = createValidPdf(150, 0, 'concurrent-150');
       const parse = parser.parsePdfInProcess;
@@ -308,11 +322,13 @@ describe('PDF Validation with fileConfig.endpoints.*.fileSizeLimit', () => {
       const gate = new Promise<void>((resolve) => {
         releaseGate = resolve;
       });
-      const spy = jest.spyOn(parser, 'parsePdfInProcess').mockImplementation(async (input) => {
-        signalStarted();
-        await gate;
-        return parse(input);
-      });
+      const spy = jest
+        .spyOn(parser, 'parsePdfInProcess')
+        .mockImplementation(async (input, limits) => {
+          signalStarted();
+          await gate;
+          return parse(input, limits);
+        });
 
       const first = validatePdf(pdf150, pdf150.length, provider, undefined, 'claude-opus-5-5');
       await started;
@@ -330,8 +346,11 @@ describe('PDF Validation with fileConfig.endpoints.*.fileSizeLimit', () => {
     it('terminates a parser that runs past the deadline and frees the slot for the next file', async () => {
       const input = createValidPdf(2, 0, 'parser-deadline');
 
-      await expect(parser.parsePdfInProcess(input, 1)).resolves.toBeNull();
-      await expect(parser.parsePdfInProcess(input)).resolves.toBe(2);
+      const limits = pdfPageCountSchema.parse({});
+      await expect(
+        parser.parsePdfInProcess(input, { ...limits, timeoutMs: 1 }),
+      ).resolves.toBeNull();
+      await expect(parser.parsePdfInProcess(input, limits)).resolves.toBe(2);
     });
 
     it('should leave the page limit to the provider when the PDF cannot be parsed', async () => {
