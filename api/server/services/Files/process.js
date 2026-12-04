@@ -36,12 +36,14 @@ const {
   finalizeFileDeletion,
   parseText,
   processAudioFile,
-  extractDocumentText,
   extractInspectableFileText,
   assertExtractedTextInspectable,
   getFileExtractionLogDetails,
   getUploadExtractedTextPlan,
   resolveUploadFallbackText,
+  resolveUploadDocumentText,
+  createExtractionUploadPersistence,
+  commitExtractionUpload,
   UPLOAD_EXTRACTED_TEXT_PLANS,
   MAX_STORED_EXTRACTED_TEXT_BYTES,
   inspectContent,
@@ -54,7 +56,6 @@ const {
   createRecordExists,
   createStoredUploadDelete,
   withStoredUploadCleanup,
-  recordAgentUpload,
   resolveAgentUploadBasePath,
   resolveStoredUploadTarget,
   shouldConvertAgentUploadImage,
@@ -825,6 +826,7 @@ const filterEnabledConsumers = async (req, agentTools, roleGrants) => {
 const processAgentFileUpload = async ({ req, res, metadata, sseStream }) => {
   const { file } = req;
   const appConfig = req.config;
+  const persistence = createExtractionUploadPersistence({ request: req, response: res });
   const { agent_id, tool_resource, file_id, temp_file_id = null } = metadata;
 
   let messageAttachment = isMessageFileUpload(metadata.message_file);
@@ -988,6 +990,7 @@ const processAgentFileUpload = async ({ req, res, metadata, sseStream }) => {
      * @return {Promise<void>}
      */
     const createTextFile = async ({ text, isTranscript = false }) => {
+      persistence.assertActive();
       if (!isTranscript) {
         assertExtractedTextInspectable({
           filters: appConfig?.filters,
@@ -1058,7 +1061,7 @@ const processAgentFileUpload = async ({ req, res, metadata, sseStream }) => {
 
       const retentionExpiry = await withStoredUploadCleanup(
         { ...storedCleanup, trackWrite: true },
-        () => retentionExpiryPromise,
+        () => persistence.wait(retentionExpiryPromise),
       );
       const fileInfo = {
         ...removeNullishValues({
@@ -1083,7 +1086,8 @@ const processAgentFileUpload = async ({ req, res, metadata, sseStream }) => {
         ...retentionExpiry,
       };
 
-      const result = await recordAgentUpload({
+      const result = await commitExtractionUpload({
+        persistence,
         cleanup: storedCleanup,
         link: agentFileLink,
         addLink: db.addAgentResourceFile,
@@ -1110,14 +1114,31 @@ const processAgentFileUpload = async ({ req, res, metadata, sseStream }) => {
     const shouldUseOCR = shouldUseConfiguredOCR || shouldUseDocumentParser;
 
     const resolveDocumentText = () =>
-      extractDocumentText({
+      resolveUploadDocumentText({
+        file,
+        config: appConfig?.fileConfig?.extractionService,
+        persistence,
+        request: req,
         response: res,
-        configured: shouldUseConfiguredOCR,
-        strategy: appConfig?.ocr?.strategy,
-        upload: (strategy, signal) =>
-          getStrategyFunctions(strategy).handleFileUpload({ req, file, loadAuthValues, signal }),
-        log: logger,
-        details: getExtractionLogDetails,
+        configuredOCR: shouldUseConfiguredOCR,
+        ocrStrategy: appConfig?.ocr?.strategy,
+        configuredText: shouldUseConfiguredText,
+        extractOCR: (signal) =>
+          getStrategyFunctions(
+            appConfig?.ocr?.strategy ?? FileSources.document_parser,
+          ).handleFileUpload({ req, file, loadAuthValues, signal }),
+        extractDocument: () =>
+          getStrategyFunctions(FileSources.document_parser).handleFileUpload({
+            req,
+            file,
+            loadAuthValues,
+          }),
+        extractConfiguredText: () => parseText({ req, file, file_id, allowNativeFallback: false }),
+        onFailure: (source, error) =>
+          logger.error(
+            `[processAgentFileUpload] ${source} extraction failed for ${extractionFileLabel}:`,
+            getExtractionLogDetails(error).errorMetadata,
+          ),
       });
 
     if (shouldUseConfiguredOCR && !(await checkCapability(req, AgentCapabilities.ocr))) {
@@ -1158,36 +1179,12 @@ const processAgentFileUpload = async ({ req, res, metadata, sseStream }) => {
       throw new Error(`File type ${file.mimetype} is not supported for text parsing.`);
     }
 
-    /**
-     * A document type the admin routed to configured text extraction: prefer RAG `/text`, but fall
-     * back to the built-in document parser (not raw native text) when RAG is unavailable, so a
-     * transient outage doesn't degrade a docx/pdf to unreadable bytes. Only the RAG extraction is
-     * inside the fallback catch: a downstream persistence failure (size guard, DB, agent-resource
-     * mutation) must surface as itself, not trigger a second extraction attempt.
-     */
     if (shouldUseConfiguredText) {
-      let configuredText;
-      try {
-        configuredText = await parseText({ req, file, file_id, allowNativeFallback: false });
-      } catch (err) {
-        const { errorMetadata } = getExtractionLogDetails(err);
-        logger.warn(
-          `[processAgentFileUpload] Configured RAG text extraction unavailable for ${extractionFileLabel}, using built-in document parser:`,
-          errorMetadata,
-        );
-        const documentText = await extractInspectableFileText({
-          filters: appConfig?.filters,
-          extract: resolveDocumentText,
-        });
-        if (!documentText) {
-          throw new Error(
-            `Unable to extract text from "${file.originalname}". RAG text extraction was unavailable and the built-in parser produced no result.`,
-          );
-        }
-        const { text } = documentText;
-        return await createTextFile({ text });
-      }
-      return await createTextFile({ text: configuredText.text });
+      const result = await extractInspectableFileText({
+        filters: appConfig?.filters,
+        extract: resolveDocumentText,
+      });
+      return await createTextFile({ text: result.text });
     }
 
     /* The native reader decodes whatever bytes it is given as UTF-8, which is meaningful
@@ -1198,11 +1195,19 @@ const processAgentFileUpload = async ({ req, res, metadata, sseStream }) => {
     const { text } = await extractInspectableFileText({
       filters: appConfig?.filters,
       extract: () =>
-        parseText({
-          req,
+        resolveUploadDocumentText({
           file,
-          file_id,
-          allowNativeFallback: isNativelyReadableText(file.mimetype),
+          config: appConfig?.fileConfig?.extractionService,
+          persistence,
+          request: req,
+          response: res,
+          extract: () =>
+            parseText({
+              req,
+              file,
+              file_id,
+              allowNativeFallback: isNativelyReadableText(file.mimetype),
+            }),
         }),
     });
     return await createTextFile({ text });
@@ -1217,6 +1222,10 @@ const processAgentFileUpload = async ({ req, res, metadata, sseStream }) => {
     destinationChosen: uploadChoiceMetadata.destinationChosen,
     isMessageAttachment: messageAttachment,
     endpointConfig,
+    extractionService: appConfig?.fileConfig?.extractionService,
+    persistence,
+    request: req,
+    response: res,
     filters: appConfig?.filters,
   });
 
@@ -1413,7 +1422,7 @@ const processAgentFileUpload = async ({ req, res, metadata, sseStream }) => {
   };
   const retentionExpiry = await withStoredUploadCleanup(
     { ...storedCleanup, trackWrite: true },
-    () => retentionExpiryPromise,
+    () => persistence.wait(retentionExpiryPromise),
   );
   const fileInfo = {
     ...removeNullishValues({
@@ -1446,7 +1455,8 @@ const processAgentFileUpload = async ({ req, res, metadata, sseStream }) => {
     ...retentionExpiry,
   };
 
-  const result = await recordAgentUpload({
+  const result = await commitExtractionUpload({
+    persistence,
     cleanup: storedCleanup,
     link: agentFileLink,
     addLink: db.addAgentResourceFile,

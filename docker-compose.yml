@@ -5,15 +5,20 @@ services:
   api:
     container_name: LibreChat
     ports:
-      - "${PORT}:${PORT}"
+      - '${PORT}:${PORT}'
     depends_on:
-      - mongodb
-      - rag_api
+      mongodb:
+        condition: service_started
+      rag_api:
+        condition: service_started
+      extraction:
+        condition: service_healthy
+    networks: [default, extraction]
     image: registry.librechat.ai/librechat-ai/librechat-dev:latest
     restart: always
-    user: "${UID}:${GID}"
+    user: '${UID}:${GID}'
     extra_hosts:
-      - "host.docker.internal:host-gateway"
+      - 'host.docker.internal:host-gateway'
     environment:
       - HOST=0.0.0.0
       # The API port is published directly. Proxy-only deployments can override this.
@@ -31,6 +36,7 @@ services:
       - https_proxy=${https_proxy:-}
       - no_proxy=${no_proxy:-localhost,127.0.0.1,::1},${NO_PROXY:-},mongodb,chat-mongodb,meilisearch,chat-meilisearch,rag_api,vectordb,host.docker.internal
     volumes:
+      - extraction-credentials:/run/extraction:ro
       - type: bind
         source: ./.env
         target: /app/.env
@@ -43,7 +49,7 @@ services:
     container_name: admin-panel
     image: registry.librechat.ai/librechat-ai/librechat-admin-panel:latest
     ports:
-      - "${ADMIN_PANEL_PORT:-3000}:3000"
+      - '${ADMIN_PANEL_PORT:-3000}:3000'
     depends_on:
       - api
     restart: always
@@ -59,7 +65,7 @@ services:
     container_name: chat-mongodb
     image: docker.io/library/mongo:8.0.20
     restart: always
-    user: "${UID}:${GID}"
+    user: '${UID}:${GID}'
     volumes:
       - ./data-node:/data/db
     command: mongod --noauth
@@ -67,7 +73,7 @@ services:
     container_name: chat-meilisearch
     image: docker.io/getmeili/meilisearch:v1.35.1
     restart: always
-    user: "${UID}:${GID}"
+    user: '${UID}:${GID}'
     environment:
       - MEILI_HOST=http://meilisearch:7700
       - MEILI_NO_ANALYTICS=true
@@ -90,12 +96,69 @@ services:
     environment:
       - DB_HOST=vectordb
       - RAG_PORT=${RAG_PORT:-8000}
+      - RAG_EXTRACTION_URL=http://extraction:8000
+      - RAG_EXTRACTION_TOKEN_FILE=/run/extraction/token
     restart: always
+    networks: [default, extraction]
+    volumes:
+      - extraction-credentials:/run/extraction:ro
     depends_on:
-      - vectordb
+      vectordb:
+        condition: service_started
+      extraction:
+        condition: service_healthy
     env_file:
       - .env
 
+  extraction-init:
+    image: ${EXTRACTION_IMAGE:-librechat-extraction:local}
+    pull_policy: never
+    command: ['node', 'dist/provision.js']
+    healthcheck:
+      disable: true
+    restart: 'no'
+    init: true
+    user: '10001:10001'
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    networks: [extraction]
+    mem_limit: 128m
+    cpus: 0.25
+    pids_limit: 16
+    volumes:
+      - extraction-credentials:/run/extraction
+
+  extraction:
+    image: ${EXTRACTION_IMAGE:-librechat-extraction:local}
+    build:
+      context: ${EXTRACTION_BUILD_CONTEXT:-https://github.com/LibreChat-AI/code-interpreter.git#94eb01e5c30b308acef7c2348c0e8db313e12660}
+      dockerfile: packages/extraction/Dockerfile
+      target: runtime
+    pull_policy: build
+    restart: unless-stopped
+    init: true
+    user: '10001:10001'
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    networks: [extraction]
+    depends_on:
+      extraction-init:
+        condition: service_completed_successfully
+    mem_limit: 768m
+    cpus: 2
+    pids_limit: 32
+    tmpfs:
+      - /jobs:rw,noexec,nosuid,nodev,size=96m,nr_inodes=1024,uid=10001,gid=10001,mode=0700
+    volumes:
+      - extraction-credentials:/run/extraction:ro
+
 volumes:
+  extraction-credentials:
   pgdata2:
   librechat-data:
+
+networks:
+  extraction:
+    internal: true

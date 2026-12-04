@@ -80,8 +80,9 @@ async function enqueueCodeOutputBatch({
   artifactPromises,
   codeExecutionContext,
   processEntry,
+  signal,
 }) {
-  const entries = await preflightCodeOutputBatch({ req, artifact, codeExecutionContext });
+  const entries = await preflightCodeOutputBatch({ req, artifact, codeExecutionContext, signal });
   let persistenceChain = Promise.resolve();
   for (const entry of entries) {
     const current = persistenceChain
@@ -909,6 +910,7 @@ function createToolEndCallback({
   streamId = null,
   jobCreatedAt,
   queueGeneratedFile,
+  signal,
 }) {
   /**
    * @type {ToolEndCallback}
@@ -1080,6 +1082,7 @@ function createToolEndCallback({
       req,
       artifact: output.artifact,
       artifactPromises,
+      signal,
       codeExecutionContext: metadata.codeExecutionContext,
       processEntry: async ({ file, sessionId, preparedBuffer, downloadFallback }) => {
         const result = await processCodeOutput({
@@ -1096,6 +1099,7 @@ function createToolEndCallback({
           bridgeWorkerId: metadata.codeExecutionContext?.bridgeWorkerId,
           preparedBuffer,
           downloadFallback,
+          signal,
         });
         const fileMetadata = addStatefulWorkspaceChange(
           result?.file ?? null,
@@ -1291,6 +1295,7 @@ function createResponsesToolEndCallback({
   tracker,
   artifactPromises,
   queueGeneratedFile,
+  signal,
 }) {
   /**
    * @type {ToolEndCallback}
@@ -1463,6 +1468,7 @@ function createResponsesToolEndCallback({
       req,
       artifact: output.artifact,
       artifactPromises,
+      signal,
       codeExecutionContext: metadata.codeExecutionContext,
       processEntry: async ({ file, sessionId, preparedBuffer, downloadFallback }) => {
         const result = await processCodeOutput({
@@ -1479,6 +1485,7 @@ function createResponsesToolEndCallback({
           bridgeWorkerId: metadata.codeExecutionContext?.bridgeWorkerId,
           preparedBuffer,
           downloadFallback,
+          signal,
         });
         const fileMetadata = addStatefulWorkspaceChange(
           result?.file ?? null,

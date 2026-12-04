@@ -633,6 +633,25 @@ describe('meta rules equal the rules the server applies', () => {
     expect(merged.fileConfig?.pptxMetafile).toEqual({ maxConvertMs: 1_000 });
   });
 
+  it('keeps the operator-owned extraction endpoint and credentials out of database overrides', async () => {
+    const path = 'fileConfig.extractionService.url';
+    const url = 'https://extractor.example.com';
+    const result = await patch([{ fieldPath: path, value: url }]);
+    expect(result.body?.skipped).toContainEqual({
+      path,
+      segments: path.split('.'),
+      reason: 'deployment_only_path',
+    });
+
+    const extractionService = { url, tokenFile: '/run/extraction/custom-token' };
+    const base = { config: {}, fileConfig: { extractionService } } as AppConfig;
+    const merged = mergeConfigOverrides(base, [
+      storedConfig({ fileConfig: { extractionService: { url: 'https://untrusted.example' } } }),
+      storedConfig({}, ['fileConfig.extractionService']),
+    ]);
+    expect(merged.fileConfig?.extractionService).toEqual(extractionService);
+  });
+
   it('requires the listed merge key on items of every merged array', () => {
     for (const [arrayPath, key] of Object.entries(meta.rules.arrayMergeKeys)) {
       const segments = arrayPath.split('.');
