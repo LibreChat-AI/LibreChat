@@ -398,6 +398,10 @@ interface:
   # Set false when the deployment settles consent itself, e.g. internal use. Default: true.
   # analyticsConsent: true
   agents:
+    # Per-run token count reuse. Set either limit to 0 to disable it.
+    # tokenCountCache:
+    #   maxEntries: 512
+    #   maxCodeUnits: 4194304
     use: true
     create: true
     share: false

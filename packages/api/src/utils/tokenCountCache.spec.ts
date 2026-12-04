@@ -29,6 +29,18 @@ describe('cacheTokenCounts', () => {
     expect(cacheTokenCounts(() => 5)('text')).toBe(5);
   });
 
+  it('honors custom limits and can disable caching', () => {
+    const raw = jest.fn((text: string) => text.length);
+    expect(cacheTokenCounts(raw, { maxEntries: 0 })).toBe(raw);
+    expect(cacheTokenCounts(raw, { maxCodeUnits: 0 })).toBe(raw);
+    const count = cacheTokenCounts(raw, { maxEntries: 1, maxCodeUnits: 2 });
+    count('aa');
+    count('aa');
+    count('bb');
+    count('aa');
+    expect(raw.mock.calls).toEqual([['aa'], ['bb'], ['aa']]);
+  });
+
   it('evicts old entries under byte and item pressure and bypasses oversized text', () => {
     const raw = jest.fn((text: string) => text.length);
     const count = cacheTokenCounts(raw);
