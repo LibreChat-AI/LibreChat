@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import * as Tabs from '@radix-ui/react-tabs';
 import { X, ChevronLeft } from 'lucide-react';
 import { SettingsTabValues } from 'librechat-data-provider';
@@ -22,9 +22,14 @@ import { cn } from '~/utils';
 export default function SettingsDialog({
   open,
   onOpenChange,
+  onAfterLeave,
   initialTab,
   initialSection,
-}: TDialogProps & { initialTab?: SettingsTab; initialSection?: SectionId }) {
+}: TDialogProps & {
+  initialTab?: SettingsTab;
+  initialSection?: SectionId;
+  onAfterLeave?: () => void;
+}) {
   const localize = useLocalize();
   const ctx = useSettingsContext();
   /** The panel is laid out in rem, so the two-column switch has to compare the
@@ -35,6 +40,31 @@ export default function SettingsDialog({
   const [activeTab, setActiveTab] = useState<SettingsTab>(initialTab ?? SettingsTabValues.GENERAL);
   const [query, setQuery] = useState('');
   const [mobileDetail, setMobileDetail] = useState(initialTab != null || !isSmallScreen);
+  const [wasOpen, setWasOpen] = useState(open);
+  const [scrollKey, setScrollKey] = useState(0);
+  const hasOpenedRef = useRef(open);
+
+  if (open) {
+    hasOpenedRef.current = true;
+  }
+
+  /** Reset tab/search state synchronously when reopened mid-exit without flickering while closing. */
+  if (open !== wasOpen) {
+    setWasOpen(open);
+    if (open) {
+      setActiveTab(initialTab ?? SettingsTabValues.GENERAL);
+      setQuery('');
+      setMobileDetail(initialTab != null || !isSmallScreen);
+      setScrollKey((count) => count + 1);
+    }
+  }
+
+  /** If Settings closed before the lazy dialog chunk finished loading, release the mount cleanly. */
+  useEffect(() => {
+    if (!open && !hasOpenedRef.current) {
+      onAfterLeave?.();
+    }
+  }, [open, onAfterLeave]);
 
   const searching = query.trim().length > 0;
   const inDetail = isSmallScreen && mobileDetail && !searching;
@@ -52,28 +82,37 @@ export default function SettingsDialog({
     setMobileDetail(true);
   };
 
+  const requestClose = () => {
+    if (open) {
+      onOpenChange(false);
+    }
+  };
+
   return (
-    <Transition appear show={open}>
-      <Dialog as="div" className="relative z-50" onClose={() => onOpenChange(false)}>
+    <Transition appear show={open} afterLeave={onAfterLeave}>
+      <Dialog as="div" className="relative z-50" onClose={requestClose}>
         <TransitionChild
-          enter="ease-out duration-200"
+          enter="transition-opacity duration-200 ease-[cubic-bezier(0.23,1,0.32,1)] motion-reduce:transition-none"
           enterFrom="opacity-0"
           enterTo="opacity-100"
-          leave="ease-in duration-200"
+          leave="transition-opacity duration-150 ease-[cubic-bezier(0.23,1,0.32,1)] motion-reduce:transition-none"
           leaveFrom="opacity-100"
           leaveTo="opacity-0"
         >
-          <div className={cn('fixed inset-0', DIALOG_SCRIM_CLASS)} aria-hidden="true" />
+          <div
+            className={cn('fixed inset-0 data-[leave]:pointer-events-none', DIALOG_SCRIM_CLASS)}
+            aria-hidden="true"
+          />
         </TransitionChild>
         <TransitionChild
-          enter="ease-out duration-200"
-          enterFrom="opacity-0 scale-95"
+          enter="transition-[opacity,scale] duration-200 ease-[cubic-bezier(0.23,1,0.32,1)] motion-reduce:transition-none"
+          enterFrom="opacity-0 motion-safe:scale-95"
           enterTo="opacity-100 scale-100"
-          leave="ease-in duration-100"
+          leave="transition-[opacity,scale] duration-150 ease-[cubic-bezier(0.23,1,0.32,1)] motion-reduce:transition-none"
           leaveFrom="opacity-100 scale-100"
-          leaveTo="opacity-0 scale-95"
+          leaveTo="opacity-0 motion-safe:scale-95"
         >
-          <div className="fixed inset-0 flex w-screen items-center justify-center p-4">
+          <div className="fixed inset-0 flex w-screen items-center justify-center p-4 data-[leave]:pointer-events-none">
             <DialogPanel
               className={cn(
                 /** Headless UI panel, so it bypasses the shared dialog primitives
@@ -107,7 +146,7 @@ export default function SettingsDialog({
                 <Button
                   variant="quiet"
                   size="icon"
-                  onClick={() => onOpenChange(false)}
+                  onClick={requestClose}
                   aria-label={localize('com_ui_close_settings')}
                   className="focus:ring-border-xheavy h-auto w-auto p-1 focus:ring-2"
                 >
@@ -152,6 +191,7 @@ export default function SettingsDialog({
                             query={query}
                             ctx={ctx}
                             initialSection={activeTab === initialTab ? initialSection : undefined}
+                            scrollKey={scrollKey}
                           />
                         </Tabs.Content>
                       )}
