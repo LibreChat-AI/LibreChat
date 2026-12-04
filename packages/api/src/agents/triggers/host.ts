@@ -669,23 +669,6 @@ async function startRun(
   const scope = abortScope(context.signal, timeoutMs);
   let preparation: AgentTriggerContinuePreparation | undefined;
   try {
-    const skipForBalance = deps.skipForBalance;
-    if (
-      envelope.event.source.type === SUBSCRIPTION_SOURCE &&
-      skipForBalance &&
-      (await setupValue(
-        () => skipForBalance(envelope, { ...context, signal: scope.signal }),
-        mode,
-        scope,
-        context.signal,
-      ))
-    ) {
-      const conversationId =
-        envelope.mode === 'continue'
-          ? envelope.target.conversationId
-          : envelope.run?.conversationId;
-      return { mode, status: 'skipped_balance', ...(conversationId && { conversationId }) };
-    }
     preparation =
       mode === 'continue' && deps.prepareContinue != null
         ? await setupValue(
@@ -706,6 +689,23 @@ async function startRun(
         status: 'settled',
         conversationId: envelope.target.conversationId,
       };
+    }
+    const skipForBalance = deps.skipForBalance;
+    if (
+      envelope.event.source.type === SUBSCRIPTION_SOURCE &&
+      skipForBalance &&
+      (await setupValue(
+        () => skipForBalance(envelope, { ...context, signal: scope.signal }),
+        mode,
+        scope,
+        context.signal,
+      ))
+    ) {
+      const conversationId =
+        envelope.mode === 'continue'
+          ? envelope.target.conversationId
+          : envelope.run?.conversationId;
+      return { mode, status: 'skipped_balance', ...(conversationId && { conversationId }) };
     }
     const readyPreparation = preparation?.status === 'ready' ? preparation : undefined;
     const input = placed(envelope, readyPreparation?.input ?? envelope.input);
