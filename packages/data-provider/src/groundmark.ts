@@ -23,8 +23,9 @@ const fqdn = z
 export const groundmarkPrincipalSchema = z
   .object({
     type: z.enum([PrincipalType.USER, PrincipalType.GROUP, PrincipalType.ROLE]),
-    /** User `_id`, group `_id` or `idOnTheSource`, or role name. Emails and group names are not
-     * stable or unique, so they are not accepted as identifiers. */
+    /** User `_id`, group `_id` (Entra-synced groups included), or role name: the ids
+     * `getUserPrincipals` reports. Emails and group names are not stable or unique, so they are
+     * not accepted as identifiers. */
     id: z.string().trim().min(1).max(256),
   })
   .strict();
