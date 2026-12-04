@@ -412,6 +412,71 @@ test.describe('projects large lists, error recovery, zoom, and formatting', () =
     expect(emptyBtnBox).not.toBeNull();
     expect(Math.abs((loadingBox?.height ?? 0) - (emptyBtnBox?.height ?? 0))).toBeLessThanOrEqual(1);
 
+    // 1b. ClickHouse compact theme at 125% zoom in RTL: h-theme-button-sm spinner still matches
+    // the themed "New project" button height with <=1px delta (no 4px/5px compact-theme shift).
+    await page.unroute((url) => url.pathname === '/api/projects');
+    let releaseThemedEmpty: (() => void) | null = null;
+    const themedEmptyGate = new Promise<void>((resolve) => {
+      releaseThemedEmpty = resolve;
+    });
+    await page.route(
+      (url) => url.pathname === '/api/config',
+      async (route) => {
+        const response = await route.fetch();
+        const config = (await response.json()) as Record<string, unknown>;
+        const existingInterface =
+          typeof config.interface === 'object' && config.interface !== null
+            ? (config.interface as Record<string, unknown>)
+            : {};
+        return route.fulfill({
+          response,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            ...config,
+            interface: {
+              ...existingInterface,
+              theme: 'clickhouse',
+            },
+          }),
+        });
+      },
+    );
+    await page.route(
+      (url) => url.pathname === '/api/projects',
+      async (route) => {
+        await themedEmptyGate;
+        return fulfillJson(route, 200, { projects: [], nextCursor: null });
+      },
+    );
+
+    await page.goto('/c/new', { timeout: 15000 });
+    await page.waitForFunction(
+      () => document.documentElement.dataset.theme === 'clickhouse',
+      null,
+      { timeout: 15000 },
+    );
+    await page.evaluate(() => {
+      document.documentElement.style.fontSize = '20px';
+      document.documentElement.dir = 'rtl';
+    });
+    await openChatHistory(page);
+    const themedLoadingBox = await sidebarSection
+      .getByRole('status', { name: 'Loading...' })
+      .boundingBox();
+    releaseThemedEmpty?.();
+    await expect(newProjectBtn).toBeVisible();
+    const themedEmptyBtnBox = await newProjectBtn.boundingBox();
+    expect(themedLoadingBox).not.toBeNull();
+    expect(themedEmptyBtnBox).not.toBeNull();
+    expect(
+      Math.abs((themedLoadingBox?.height ?? 0) - (themedEmptyBtnBox?.height ?? 0)),
+    ).toBeLessThanOrEqual(1);
+    await page.unroute((url) => url.pathname === '/api/config');
+    await page.evaluate(() => {
+      document.documentElement.style.fontSize = '';
+      document.documentElement.dir = 'ltr';
+    });
+
     // 2. Large list with active project past index 4 and 0 chats: active project stays visible
     // and auto-expanded inline loading matches the 1-line empty state height.
     await page.unroute((url) => url.pathname === '/api/projects');

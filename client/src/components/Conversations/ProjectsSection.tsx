@@ -730,7 +730,7 @@ const ProjectsSection = ({ toggleNav, isAuthenticated }: ProjectsSectionProps) =
                 <ProjectRowSkeleton key={index} />
               ))}
               {cachedHint.hasMore ? (
-                <li className="flex h-7 w-full list-none items-center px-1.5">
+                <li className="h-theme-button-xs flex w-full list-none items-center px-1.5">
                   <Skeleton className="h-3 w-20" />
                 </li>
               ) : null}
@@ -740,7 +740,7 @@ const ProjectsSection = ({ toggleNav, isAuthenticated }: ProjectsSectionProps) =
       }
       return (
         <div
-          className="flex h-9 items-center justify-start ps-2"
+          className="h-theme-button-sm flex items-center justify-start ps-2"
           role="status"
           aria-label={localize('com_ui_loading')}
         >
@@ -753,7 +753,7 @@ const ProjectsSection = ({ toggleNav, isAuthenticated }: ProjectsSectionProps) =
       const errorStatus = getProjectErrorStatus(error);
       return (
         <div
-          className="text-text-secondary flex min-h-9 flex-wrap items-center gap-1 ps-2 text-xs"
+          className="text-text-secondary min-h-theme-button-sm flex flex-wrap items-center gap-1 ps-2 text-xs"
           data-testid="projects-section-error"
           role="alert"
         >
@@ -777,7 +777,7 @@ const ProjectsSection = ({ toggleNav, isAuthenticated }: ProjectsSectionProps) =
 
     if (projects.length === 0 && !canCreate) {
       return (
-        <p className="text-text-secondary flex min-h-9 items-center ps-2 text-sm">
+        <p className="text-text-secondary min-h-theme-button-sm flex items-center ps-2 text-sm">
           {localize('com_ui_no_projects')}
         </p>
       );
