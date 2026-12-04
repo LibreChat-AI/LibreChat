@@ -321,6 +321,41 @@ describe('desktop imperative drag resize, instant keyboard toggle, and focus han
     expect(localStorage.getItem('side:width')).toBeNull();
   });
 
+  it('preserves the collapsed rail width when the sidebar collapses mid-drag', () => {
+    const { container, getByRole, rerender } = render(
+      <MemoryRouter>
+        <UnifiedSidebar switchToHistory isSliding={false} />
+      </MemoryRouter>,
+    );
+    const aside = container.querySelector('aside') as HTMLElement;
+    const separator = getByRole('separator', { name: 'Resize sidebar' });
+
+    fireEvent.pointerDown(separator, {
+      pointerId: 4,
+      pointerType: 'mouse',
+      button: 0,
+      clientX: 362,
+    });
+    const moveEvent = new Event('pointermove') as PointerEvent;
+    Object.defineProperty(moveEvent, 'pointerId', { value: 4 });
+    Object.defineProperty(moveEvent, 'clientX', { value: 500 });
+    window.dispatchEvent(moveEvent);
+    expect(aside.style.width).toBe('31.25rem');
+
+    // Collapsing mid-drag cancels the resize and keeps the collapsed rail width (52px = 3.25rem)
+    mockSidebarState.expanded = false;
+    rerender(
+      <MemoryRouter>
+        <UnifiedSidebar switchToHistory isSliding={true} />
+      </MemoryRouter>,
+    );
+
+    expect(document.body.style.userSelect).toBe('');
+    expect(aside.style.width).toBe('3.25rem');
+    expect(separator.getAttribute('aria-valuenow')).toBe('52');
+    expect(localStorage.getItem('side:width')).toBeNull();
+  });
+
   it('suppresses desktop transition on keyboard toggle and moves focus out of collapsing nav', () => {
     mockDesktopToggleInstant = true;
     const { container, rerender, getByTestId } = render(

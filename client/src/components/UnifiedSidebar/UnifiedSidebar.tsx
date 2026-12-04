@@ -136,6 +136,11 @@ function UnifiedSidebar({
   const resizeNow = panelExpanded
     ? Math.min(Math.max(sidebarWidth + labelWidth, resizeMin), resizeMax)
     : railWidth;
+  const renderedWidth = pxToRem(panelExpanded ? sidebarWidth + labelWidth : railWidth);
+  const renderedWidthRef = useRef(renderedWidth);
+  renderedWidthRef.current = renderedWidth;
+  const renderedResizeNowRef = useRef(Math.round(resizeNow));
+  renderedResizeNowRef.current = Math.round(resizeNow);
   const instantToggle = !isSmallScreen && isDesktopToggleInstant();
   const prevPanelExpandedRef = useRef(panelExpanded);
 
@@ -216,10 +221,6 @@ function UnifiedSidebar({
       const maxWidth = (window.innerWidth * 0.4) / remScale;
       /** The scaled minimum can exceed the viewport cap, so it yields to the cap. */
       const minWidth = Math.min(EXPANDED_MIN, maxWidth);
-      const initialNow = Math.min(
-        Math.max(initialWidth + labelWidth, minWidth + labelWidth),
-        maxWidth + labelWidth,
-      );
       const measure = createResizeMeasure(handle);
       let rafId: number | null = null;
       let rafScheduled = false;
@@ -288,8 +289,8 @@ function UnifiedSidebar({
           localStorage.setItem('side:width', String(Math.round(draftWidth)));
           setSidebarWidth(draftWidth);
         } else {
-          aside.style.width = pxToRem(initialWidth + labelWidth);
-          handle.setAttribute('aria-valuenow', String(Math.round(initialNow)));
+          aside.style.width = renderedWidthRef.current;
+          handle.setAttribute('aria-valuenow', String(renderedResizeNowRef.current));
         }
       };
 
@@ -479,7 +480,7 @@ function UnifiedSidebar({
           className="relative flex h-full shrink-0 overflow-hidden motion-reduce:transition-none!"
           style={
             {
-              width: pxToRem(panelExpanded ? sidebarWidth + labelWidth : railWidth),
+              width: renderedWidth,
               minWidth: panelExpanded
                 ? `min(${pxToRem(EXPANDED_MIN + labelWidth)}, calc(40% + ${pxToRem(labelWidth)}))`
                 : pxToRem(railWidth),
