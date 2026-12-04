@@ -299,7 +299,7 @@ describe('UIResourceCarousel', () => {
 
     expect(screen.queryByLabelText('Scroll left')).not.toBeInTheDocument();
     expect(screen.queryByLabelText('Scroll right')).not.toBeInTheDocument();
-    expect(scrollContainer).not.toHaveAttribute('tabindex');
+    expect(scrollContainer).toHaveAttribute('tabindex', '-1');
     expect(mockObserve).toHaveBeenCalledWith(scrollContainer);
 
     Object.defineProperty(scrollContainer, 'clientWidth', {
@@ -313,6 +313,25 @@ describe('UIResourceCarousel', () => {
     await waitFor(() => {
       expect(screen.getByLabelText('Scroll right')).toBeInTheDocument();
       expect(scrollContainer).toHaveAttribute('tabindex', '0');
+    });
+
+    const rightArrow = screen.getByLabelText('Scroll right');
+    rightArrow.focus();
+    expect(rightArrow).toHaveFocus();
+
+    Object.defineProperty(scrollContainer, 'clientWidth', {
+      configurable: true,
+      value: 500,
+    });
+    act(() => {
+      resizeCallback?.([], {} as ResizeObserver);
+    });
+
+    await waitFor(() => {
+      expect(screen.queryByLabelText('Scroll right')).not.toBeInTheDocument();
+      expect(screen.queryByLabelText('Scroll left')).not.toBeInTheDocument();
+      expect(scrollContainer).toHaveAttribute('tabindex', '-1');
+      expect(scrollContainer).toHaveFocus();
     });
   });
 

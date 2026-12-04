@@ -255,7 +255,7 @@ const UIResourceCarousel: React.FC<UIResourceCarouselProps> = React.memo(({ uiRe
 
       <div
         ref={scrollContainerRef}
-        tabIndex={isScrollable ? 0 : undefined}
+        tabIndex={isScrollable ? 0 : -1}
         className="hide-scrollbar focus-visible:ring-text-primary flex gap-4 overflow-x-auto rounded-lg focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:outline-hidden motion-safe:scroll-smooth"
       >
         {supportedUIResources.map((uiResource, index) => (

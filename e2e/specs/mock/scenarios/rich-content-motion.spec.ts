@@ -157,12 +157,12 @@ test.describe('rich content carousel motion and lazy math stability', () => {
       const metrics = await scroller.evaluate((el) => {
         const root = el.parentElement;
         const cards = Array.from(el.children) as HTMLElement[];
-        const gradients = Array.from(root?.querySelectorAll('[aria-hidden="true"]') ?? []).map(
-          (g) => ({
-            transitionProperty: getComputedStyle(g).transitionProperty,
-            transitionDuration: getComputedStyle(g).transitionDuration,
-          }),
-        );
+        const gradients = Array.from(
+          root?.querySelectorAll(':scope > div[aria-hidden="true"]') ?? [],
+        ).map((g) => ({
+          transitionProperty: getComputedStyle(g).transitionProperty,
+          transitionDuration: getComputedStyle(g).transitionDuration,
+        }));
         const runningCardAnims = document.getAnimations().filter((anim) => {
           const target = anim.effect && 'target' in anim.effect ? anim.effect.target : null;
           return target instanceof Element && el.contains(target);
@@ -254,9 +254,9 @@ test.describe('rich content carousel motion and lazy math stability', () => {
 
       const reduced = await scroller.evaluate((el) => {
         const root = el.parentElement;
-        const gradients = Array.from(root?.querySelectorAll('[aria-hidden="true"]') ?? []).map(
-          (g) => getComputedStyle(g).transitionProperty,
-        );
+        const gradients = Array.from(
+          root?.querySelectorAll(':scope > div[aria-hidden="true"]') ?? [],
+        ).map((g) => getComputedStyle(g).transitionProperty);
         const btn = root?.querySelector('button');
         return {
           dir: getComputedStyle(el).direction,
@@ -297,7 +297,15 @@ test.describe('rich content carousel motion and lazy math stability', () => {
       await expect(message.getByRole('button', { name: 'Scroll right' })).toHaveCount(0);
 
       await page.setViewportSize({ width: 390, height: 844 });
-      await expect(message.getByRole('button', { name: 'Scroll right' })).toBeVisible();
+      const shortRightButton = message.getByRole('button', { name: 'Scroll right' });
+      await expect(shortRightButton).toBeVisible();
+
+      /* Expanding back until all cards fit transfers focus from the unmounting arrow to the container. */
+      await shortRightButton.focus();
+      await expect(shortRightButton).toBeFocused();
+      await page.setViewportSize({ width: 1280, height: 860 });
+      await expect(shortRightButton).toHaveCount(0);
+      await expect(scroller).toBeFocused();
     } finally {
       if (originalViewport) {
         await page.setViewportSize(originalViewport);
