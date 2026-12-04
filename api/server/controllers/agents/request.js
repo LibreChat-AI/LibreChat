@@ -1883,6 +1883,24 @@ const ResumableAgentController = async (req, res, next, initializeClient, genera
       createdAt: jobCreatedAt,
       provider: providerExecutionId,
       signal: job.abortController.signal,
+      failure: {
+        req,
+        read: () => ({
+          content: client?.contentParts,
+          turn: {
+            conversationId,
+            endpointOption,
+            isNewConvo,
+            liveUserMessage: userMessage,
+            liveResponseMessageId,
+            runCreated: client?.run != null,
+            sender: client?.sender,
+            initialAgentId: verifiedInitialAgentId,
+          },
+        }),
+        save: saveErrorTurn,
+        settle: () => disconnectSnapshots.settle(),
+      },
     });
     await finalization.begin();
     acceptAgentStartupTelemetry(req, streamId);
@@ -2358,28 +2376,6 @@ const ResumableAgentController = async (req, res, next, initializeClient, genera
         dispose();
       }
     };
-
-    const failGeneration = (error, message) =>
-      finalization.fail(
-        message,
-        () => client?.contentParts,
-        (receivedContent) =>
-          savePrivateTextErrorTurn(req, error, () =>
-            saveErrorTurn(req, {
-              conversationId,
-              endpointOption,
-              isNewConvo,
-              errorText: message,
-              liveUserMessage: userMessage,
-              liveResponseMessageId,
-              receivedContent,
-              runCreated: client?.run != null,
-              sender: client?.sender,
-              initialAgentId: verifiedInitialAgentId,
-            }),
-          ),
-        disconnectSnapshots.settle,
-      );
 
     // Start background generation immediately. The stream layer buffers and persists events
     // until an SSE subscriber attaches, so generation no longer waits on subscriber readiness.
@@ -3413,7 +3409,7 @@ const ResumableAgentController = async (req, res, next, initializeClient, genera
           try {
             // completeJob first wins running -> error and atomically parks
             // steers, then publishes. A competing abort/pause emits nothing.
-            ownsScheduledFailure = (await failGeneration(error, generationError)) === true;
+            ownsScheduledFailure = (await finalization.fail(error, generationError)) === true;
             /** A true completion means this owner won the terminal CAS and
              * the beforeErrorPublication barrier above finished. Only that
              * combination proves the failed-turn rows are durable enough to
@@ -3474,11 +3470,11 @@ const ResumableAgentController = async (req, res, next, initializeClient, genera
         const errorFinalized =
           (await finalization
             .failBackground(
+              err,
               () => getUserFacingGenerationError(err, req.config, 'Generation failed'),
               {
                 pausePersistenceFailed,
                 isCompaction,
-                persistCompactionFailure: (message) => failGeneration(err, message),
               },
             )
             .catch((completeErr) => {
