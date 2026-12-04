@@ -76,6 +76,7 @@ import { STATEFUL_CODE_ENVIRONMENTS } from './stateful-code';
 import { specsConfigSchema, TSpecsConfig } from './models';
 import { fileConfigSchema, supportedMimeTypesSchema } from './file-config';
 import { clientLimitsSchema } from './clientLimits';
+import { groundmarkConfigSchema } from './groundmark';
 import type { TClientLimits } from './clientLimits';
 import {
   PULL_REQUEST_PROVIDERS,
@@ -131,9 +132,12 @@ export const DEFAULT_OAUTH_STATE_TTL_MS = 10 * 60 * 1000;
 
 /** Sections only librechat.yaml sets: no config document, Base included, can change or remove
  * them. `turnstile` stays here until the server verifies Turnstile tokens: until then a stored
- * site key adds no protection, and a wrong one locks users out of sign-in and registration. */
+ * site key adds no protection, and a wrong one locks users out of sign-in and registration.
+ * `groundmark` decides which key signs Action requests, for which agents and users, and where
+ * the signatures are sent. */
 export const BASE_ONLY_CONFIG_SECTIONS = [
   'filters',
+  'groundmark',
   'mcpAppSandbox',
   'outputProtection',
   'turnstile',
@@ -5852,6 +5856,8 @@ export const configSchema = z.object({
         .optional(),
     })
     .optional(),
+  /** Groundmark agent identities Actions sign outbound requests with. */
+  groundmark: groundmarkConfigSchema.optional(),
   registration: z
     .object({
       socialLogins: z.array(z.string()).optional(),

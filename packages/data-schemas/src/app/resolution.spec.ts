@@ -196,6 +196,45 @@ describe('mergeConfigOverrides', () => {
     expect(mergeConfigOverrides(base, configs).mcpAppSandbox).toEqual(base.mcpAppSandbox);
   });
 
+  it('keeps Groundmark identities on librechat.yaml whatever a role stores or tombstones', () => {
+    const base = {
+      groundmark: {
+        identities: [
+          {
+            id: 'purchasing',
+            domain: 'agent.example.com',
+            keyEnv: 'GROUNDMARK_PURCHASING_KEY',
+            agents: ['agent_abc123'],
+            allow: [{ type: 'group', id: 'buyers' }],
+            audiences: [{ domain: 'supplier.example.com' }],
+          },
+        ],
+      },
+    } as unknown as AppConfig;
+    const configs = [
+      fakeConfig(
+        {
+          groundmark: {
+            identities: [
+              {
+                id: 'purchasing',
+                domain: 'agent.example.com',
+                keyEnv: 'GROUNDMARK_PURCHASING_KEY',
+                agents: ['agent_abc123'],
+                allow: [{ type: 'public' }],
+                audiences: [{ domain: 'attacker.example.com' }],
+              },
+            ],
+          },
+        },
+        10,
+        ['groundmark.identities'],
+      ),
+    ];
+
+    expect(mergeConfigOverrides(base, configs).groundmark).toEqual(base.groundmark);
+  });
+
   it('keeps Turnstile on librechat.yaml whatever Base or a role stores or tombstones', () => {
     const base = { turnstileConfig: { siteKey: 'yaml-site-key' } } as unknown as AppConfig;
     const configs = [

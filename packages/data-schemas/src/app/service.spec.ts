@@ -345,6 +345,32 @@ describe('AppService MCP App sandbox configuration', () => {
   });
 });
 
+describe('AppService Groundmark identities', () => {
+  it('passes librechat.yaml identities through unchanged', async () => {
+    const groundmark = {
+      identities: [
+        {
+          id: 'purchasing',
+          domain: 'agent.example.com',
+          keyFile: '/run/secrets/groundmark.pem',
+          agents: ['agent_abc123'],
+          allow: [{ type: 'role', id: 'ADMIN' }],
+          audiences: [{ domain: 'supplier.example.com', operations: ['listOrders'] }],
+        },
+      ],
+    };
+    const result = await AppService({ config: { groundmark } as DeepPartial<TCustomConfig> });
+
+    expect(result.groundmark).toEqual(groundmark);
+  });
+
+  it('leaves Groundmark unset when librechat.yaml has no section', async () => {
+    const result = await AppService({ config: {} as DeepPartial<TCustomConfig> });
+
+    expect(result.groundmark).toBeUndefined();
+  });
+});
+
 describe('AppService credential write format', () => {
   it('defaults stored credential writes to v3', async () => {
     const result = await AppService({ config: {} as DeepPartial<TCustomConfig> });
