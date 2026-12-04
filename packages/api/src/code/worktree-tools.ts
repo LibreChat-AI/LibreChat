@@ -1,6 +1,6 @@
 import { tool } from '@librechat/agents/langchain/tools';
 import type { DynamicStructuredTool } from '@librechat/agents/langchain/tools';
-import type { LCTool } from '@librechat/agents';
+import type { LCToolRegistry, LCTool } from '@librechat/agents';
 import type { CodeExecutionContext } from '~/agents/execution';
 import type { CodeBridgeFetch } from './bridge';
 import {
@@ -141,4 +141,27 @@ export function createWorkspaceLifecycleTools({
       ) as unknown as DynamicStructuredTool,
     ];
   });
+}
+
+export function loadWorkspaceLifecycleTools({
+  enabled,
+  names,
+  registry,
+  context,
+  authHeaders,
+}: {
+  enabled: boolean;
+  names: readonly string[];
+  registry?: LCToolRegistry;
+  context: CodeExecutionContext;
+  authHeaders: WorkspaceToolAuthHeaders;
+}): DynamicStructuredTool[] {
+  if (!enabled || !registry) return [];
+  const requested = new Set(
+    names.filter((name) => isWorktreeLifecycleTool(name) && registry.has(name)),
+  );
+  if (!requested.size) return [];
+  return createWorkspaceLifecycleTools({ context, authHeaders }).filter(({ name }) =>
+    requested.has(name),
+  );
 }

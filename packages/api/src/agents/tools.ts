@@ -31,6 +31,7 @@ import {
   buildAttachedWorkspaceBashDescription,
 } from '~/code/command';
 import { TOOL_SELECTION_WILDCARD, resolveToolOption } from './selection';
+import { isWorktreeLifecycleTool } from '~/code/worktree-tools';
 import { toolkitExpansion } from '~/tools/toolkits/mapping';
 import { normalizeAgentToolKeys } from '~/mcp/utils';
 import { collectReachableAgents } from './traversal';
@@ -97,7 +98,22 @@ export function isCodeSessionToolName(
 
 /** Host-only tool batches do not need live workspace capability discovery. */
 export function requiresCodeWorkspaceCapabilities(toolNames: readonly string[]): boolean {
-  return toolNames.some((name) => isCodeFileToolName(name) || isCodeSessionToolName(name));
+  return toolNames.some(
+    (name) =>
+      isCodeFileToolName(name) || isCodeSessionToolName(name) || isWorktreeLifecycleTool(name),
+  );
+}
+
+/** Standalone execution tools still need role and capability resolution. */
+export function requiresCodeExecutionCapabilities(names: readonly string[]): boolean {
+  return names.some(
+    (name) =>
+      name === AgentConstants.BASH_TOOL ||
+      name === Tools.execute_code ||
+      name === SEARCH_WORKSPACE_TOOL_NAME ||
+      name === LIST_WORKSPACE_FILES_TOOL_NAME ||
+      isWorktreeLifecycleTool(name),
+  );
 }
 
 /** Tools that consume shared code, search, or image resources need current file records. */

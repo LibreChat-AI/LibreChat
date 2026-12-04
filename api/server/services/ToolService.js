@@ -57,8 +57,8 @@ const {
   createLaneGitRecorder,
   resolvePullRequestRecording,
   createAttachedWorkspaceBashTool,
-  createWorkspaceLifecycleTools,
-  isWorktreeLifecycleTool,
+  loadWorkspaceLifecycleTools,
+  WORKTREE_LIFECYCLE_TOOLS,
   resolveBashWorkspaceCapabilities,
   createRepositoryInstructionSource,
   createRepositoryInstructionLoader,
@@ -71,12 +71,11 @@ const {
   resolveAgentCodeExecution,
   resolveCodeExecutionWorkspaceContext,
   requiresCodeWorkspaceCapabilities,
+  requiresCodeExecutionCapabilities,
   resolveRunFileCodeExecutionContext,
   resolveCallerCapabilityProjectionSnapshot,
   CREATE_FILE_TOOL_NAME,
   EDIT_FILE_TOOL_NAME,
-  LIST_WORKSPACE_FILES_TOOL_NAME,
-  SEARCH_WORKSPACE_TOOL_NAME,
   getTransactionsConfig,
   checkToolRolePermission,
   resolveToolRolePermissions,
@@ -2204,14 +2203,7 @@ async function loadToolsForExecution({
   ].filter((name) => toolNames.includes(name));
   const isPTCRequested = ptcToolNames.length > 0;
   const isBashToolRequested = toolNames.includes(AgentConstants.BASH_TOOL);
-  const isLegacyExecuteCodeRequested = toolNames.includes(Tools.execute_code);
-  const isWorkspaceSearchRequested = toolNames.includes(SEARCH_WORKSPACE_TOOL_NAME);
-  const isWorkspaceListRequested = toolNames.includes(LIST_WORKSPACE_FILES_TOOL_NAME);
-  const isCodeExecutionToolRequested =
-    isBashToolRequested ||
-    isLegacyExecuteCodeRequested ||
-    isWorkspaceSearchRequested ||
-    isWorkspaceListRequested;
+  const isCodeExecutionToolRequested = requiresCodeExecutionCapabilities(toolNames);
   const isSkillToolRequested = toolNames.includes(AgentConstants.SKILL_TOOL);
   const isSandboxFileToolRequested = toolNames.some((name) =>
     [AgentConstants.READ_FILE, CREATE_FILE_TOOL_NAME, EDIT_FILE_TOOL_NAME].includes(name),
@@ -2423,20 +2415,19 @@ async function loadToolsForExecution({
     }
   }
 
-  const lifecycleToolNames = toolNames.filter(
-    (name) => isWorktreeLifecycleTool(name) && toolRegistry?.has(name),
-  );
-  if (codeExecutionEnabled && lifecycleToolNames.length > 0) {
-    const tools = createWorkspaceLifecycleTools({
+  allLoadedTools.push(
+    ...loadWorkspaceLifecycleTools({
+      enabled: codeExecutionEnabled,
+      names: toolNames,
+      registry: toolRegistry,
       context: codeExecutionContext,
       authHeaders: () =>
         codeExecutionAuthHeaders(
           (bridgeWorkerId) => getCodeApiAuthHeaders(req, bridgeWorkerId),
           codeExecutionContext,
         ),
-    });
-    allLoadedTools.push(...tools.filter(({ name }) => lifecycleToolNames.includes(name)));
-  }
+    }),
+  );
 
   const fileAuthoringToolNames = new Set(
     toolRegistry
@@ -2453,6 +2444,7 @@ async function loadToolsForExecution({
     AgentConstants.SKILL_TOOL,
     AgentConstants.READ_FILE,
     ...fileAuthoringToolNames,
+    ...WORKTREE_LIFECYCLE_TOOLS,
   ]);
 
   let ptcOrchestratedToolNames = [];
@@ -2467,9 +2459,7 @@ async function loadToolsForExecution({
       .map((toolDef) => toolDef.name);
   }
 
-  const requestedNonSpecialToolNames = toolNames.filter(
-    (name) => !specialToolNames.has(name) && !isWorktreeLifecycleTool(name),
-  );
+  const requestedNonSpecialToolNames = toolNames.filter((name) => !specialToolNames.has(name));
   const allowedNonSpecialToolNames = requestedNonSpecialToolNames.filter((name) => {
     if (name !== Tools.execute_code) {
       return true;
