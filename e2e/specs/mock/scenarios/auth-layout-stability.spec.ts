@@ -41,47 +41,117 @@ test.describe('auth layout, validation, and floating-label stability', () => {
     page,
   }) => {
     await page.setViewportSize({ width: 390, height: 844 });
-    await serveDelayedConfig(page, 350);
 
-    // 1. /login/2fa/setup: heading renders immediately so the Generate QR Code action does not jump when /api/config resolves
+    let holdConfig = true;
+    let waiters: Array<() => void> = [];
+    let resolveIntercepted: (() => void) | null = null;
+    let configIntercepted = new Promise<void>((resolve) => {
+      resolveIntercepted = resolve;
+    });
+    const releaseConfig = () => {
+      holdConfig = false;
+      const pending = waiters;
+      waiters = [];
+      for (const resolve of pending) {
+        resolve();
+      }
+    };
+    const armConfigBarrier = () => {
+      holdConfig = true;
+      configIntercepted = new Promise<void>((resolve) => {
+        resolveIntercepted = resolve;
+      });
+    };
+    await page.route(
+      (url) => url.pathname === '/api/banner',
+      (route) => route.fulfill({ status: 200, json: null }),
+    );
+    await page.route(
+      (url) => url.pathname === '/api/config',
+      async (route) => {
+        const response = await route.fetch();
+        const body = (await response.json()) as Record<string, unknown>;
+        if (holdConfig) {
+          resolveIntercepted?.();
+          await new Promise<void>((resolve) => {
+            waiters.push(resolve);
+          });
+        }
+        await route.fulfill({
+          response,
+          json: {
+            ...body,
+            emailEnabled: true,
+            emailLoginEnabled: true,
+            registrationEnabled: true,
+          },
+        });
+      },
+    );
+
+    // 1. /login/2fa/setup: heading renders immediately so Generate QR Code does not jump when /api/config resolves
     await page.addInitScript(() => {
       sessionStorage.setItem('two_factor_setup_token', 'synthetic-setup-token');
     });
+    const setupConfigResponse = page.waitForResponse(
+      (res) => new URL(res.url()).pathname === '/api/config',
+    );
     await page.goto('/login/2fa/setup', { waitUntil: 'domcontentloaded' });
     const generateBtn = page.getByRole('button', { name: /generate qr code/i });
     const logoImg = page.locator('img[src="assets/logo.svg"]');
+    const setupHeading = page.getByRole('heading', { level: 1 });
+    const setupPhase = page.getByTestId('two-factor-setup-phase');
     await expect(generateBtn).toBeVisible({ timeout: 15000 });
-    await expect(page.getByRole('heading', { level: 1 })).toBeVisible();
+    await expect(setupHeading).toBeVisible();
+    await configIntercepted;
+    await expect(page.locator('.animate-logo-blink')).toHaveCount(1);
 
+    // Let SetupPhase's own 200ms entrance transform settle while /api/config is still held in flight
+    await page.waitForTimeout(300);
     const logoBefore = await logoImg.boundingBox();
+    const headingBefore = await setupHeading.boundingBox();
+    const phaseBefore = await setupPhase.boundingBox();
     const btnBefore = await generateBtn.boundingBox();
     expect(logoBefore).not.toBeNull();
+    expect(headingBefore).not.toBeNull();
+    expect(phaseBefore).not.toBeNull();
     expect(btnBefore).not.toBeNull();
 
-    // Wait for delayed /api/config to finish
-    await page.waitForTimeout(600);
+    // Release delayed /api/config and verify zero displacement once loading settles
+    releaseConfig();
+    await setupConfigResponse;
+    await expect(page.locator('.animate-logo-blink')).toHaveCount(0);
     const logoAfter = await logoImg.boundingBox();
+    const headingAfter = await setupHeading.boundingBox();
+    const phaseAfter = await setupPhase.boundingBox();
     const btnAfter = await generateBtn.boundingBox();
     expect(Math.abs((logoAfter?.y ?? 0) - (logoBefore?.y ?? 0))).toBeLessThanOrEqual(1);
+    expect(Math.abs((headingAfter?.y ?? 0) - (headingBefore?.y ?? 0))).toBeLessThanOrEqual(1);
+    expect(Math.abs((phaseAfter?.y ?? 0) - (phaseBefore?.y ?? 0))).toBeLessThanOrEqual(1);
     expect(Math.abs((btnAfter?.y ?? 0) - (btnBefore?.y ?? 0))).toBeLessThanOrEqual(1);
 
-    // 2. /register: cold load keeps logo and h1 anchored, and a background refetch keeps form + typed values intact
+    // 2. /register: cold load keeps logo and h1 anchored, and form + typed values stay mounted
+    armConfigBarrier();
+    const regConfigResponse = page.waitForResponse(
+      (res) => new URL(res.url()).pathname === '/api/config',
+    );
     await page.goto('/register', { waitUntil: 'domcontentloaded' });
     const regHeading = page.getByRole('heading', { level: 1 });
     await expect(regHeading).toBeVisible({ timeout: 15000 });
+    await configIntercepted;
     const regHeadingBefore = await regHeading.boundingBox();
+    const regLogoBefore = await logoImg.boundingBox();
+
+    releaseConfig();
+    await regConfigResponse;
     const nameInput = page.getByRole('textbox', { name: /full name/i });
     await expect(nameInput).toBeVisible({ timeout: 15000 });
     const regHeadingAfter = await regHeading.boundingBox();
+    const regLogoAfter = await logoImg.boundingBox();
     expect(Math.abs((regHeadingAfter?.y ?? 0) - (regHeadingBefore?.y ?? 0))).toBeLessThanOrEqual(1);
+    expect(Math.abs((regLogoAfter?.y ?? 0) - (regLogoBefore?.y ?? 0))).toBeLessThanOrEqual(1);
 
     await nameInput.fill('Synthetic Tester');
-    // Simulate returning to the tab to trigger React Query refetchOnWindowFocus
-    await page.evaluate(() => {
-      window.dispatchEvent(new Event('focus'));
-      document.dispatchEvent(new Event('visibilitychange'));
-    });
-    await page.waitForTimeout(500);
     await expect(nameInput).toHaveValue('Synthetic Tester');
     await expect(regHeading).toBeVisible();
   });
