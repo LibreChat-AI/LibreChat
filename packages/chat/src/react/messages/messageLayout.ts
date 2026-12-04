@@ -1,7 +1,11 @@
 const MESSAGE_SCROLL_CONTAINER_SELECTOR = '.scrollbar-gutter-stable';
-/** Two animation frames cover the immediate `0fr` collapse layout and the
- *  subsequent frame after `transitionend` unmounts the lazy disclosure body. */
-const MESSAGE_LAYOUT_RECONCILE_FRAMES = 2;
+/** Matches the tightened 200ms `EXPAND_TRANSITION` collapse plus one settle
+ *  frame for `transitionend`-driven lazy body unmount. */
+const MESSAGE_LAYOUT_RECONCILE_DURATION_MS = 240;
+
+function getNow(): number {
+  return typeof performance !== 'undefined' ? performance.now() : Date.now();
+}
 
 function getContentElement(scrollEl: HTMLElement): HTMLElement | null {
   return scrollEl.firstElementChild instanceof HTMLElement ? scrollEl.firstElementChild : null;
@@ -51,12 +55,11 @@ export function scheduleMessageContentLayoutReconcile(target: HTMLElement | null
     return () => {};
   }
 
-  let remainingFrames = MESSAGE_LAYOUT_RECONCILE_FRAMES;
+  const startedAt = getNow();
   let animationFrameId: number | undefined;
   const reconcile = () => {
     reconcileMessageContentLayout(target);
-    remainingFrames -= 1;
-    if (remainingFrames <= 0) {
+    if (getNow() - startedAt >= MESSAGE_LAYOUT_RECONCILE_DURATION_MS) {
       animationFrameId = undefined;
       return;
     }

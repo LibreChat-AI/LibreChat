@@ -3,13 +3,13 @@ import { useMediaQuery } from '@librechat/client';
 import type { CSSProperties } from 'react';
 
 /**
- * Disclosure track sizing completes in 0.01ms to avoid per-frame layout reflow
- * across sibling messages while still emitting `transitionend` for lazy body
- * unmount (`useLazyCollapseBody`) and collapse observers. Opacity eases in on
- * the compositor.
+ * Tool and phase group disclosures intentionally pass through intermediate
+ * heights during collapse (guarded by `fold-tree.spec.ts`), so this measured
+ * exception keeps a tightened 200ms ease-out `grid-template-rows` transition
+ * (down from 300ms) while leaf content disclosures snap rows in 0.01ms.
  */
 export const EXPAND_TRANSITION =
-  'grid-template-rows 0.01ms linear, opacity 0.16s cubic-bezier(0.23, 1, 0.32, 1)';
+  'grid-template-rows 0.2s cubic-bezier(0.23, 1, 0.32, 1), opacity 0.2s cubic-bezier(0.23, 1, 0.32, 1)';
 
 /**
  * Reduced motion shortens the duration instead of removing the transition.

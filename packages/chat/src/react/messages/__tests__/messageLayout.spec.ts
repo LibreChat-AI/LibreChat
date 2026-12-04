@@ -46,7 +46,9 @@ describe('message layout reconciliation', () => {
     document.body.removeChild(scrollable);
   });
 
-  it('bounds post-collapse layout reconciliation to two animation frames', () => {
+  it('stops post-collapse layout reconciliation after the 240ms settle window', () => {
+    let now = 1000;
+    const nowSpy = jest.spyOn(performance, 'now').mockImplementation(() => now);
     const callbacks: FrameRequestCallback[] = [];
     const rafSpy = jest.spyOn(window, 'requestAnimationFrame').mockImplementation((cb) => {
       callbacks.push(cb);
@@ -58,14 +60,17 @@ describe('message layout reconciliation', () => {
       const cancel = scheduleMessageContentLayoutReconcile(target);
       expect(rafSpy).toHaveBeenCalledTimes(1);
 
-      callbacks.shift()?.(16);
+      now = 1120;
+      callbacks.shift()?.(now);
       expect(rafSpy).toHaveBeenCalledTimes(2);
 
-      callbacks.shift()?.(32);
+      now = 1240;
+      callbacks.shift()?.(now);
       expect(rafSpy).toHaveBeenCalledTimes(2);
       cancel();
     } finally {
       rafSpy.mockRestore();
+      nowSpy.mockRestore();
     }
   });
 });
