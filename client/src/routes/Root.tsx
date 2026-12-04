@@ -34,10 +34,18 @@ import {
   CodeHighlightThrottleContext,
   normalizeCodeHighlightThrottleMs,
 } from '~/components/Chat/Messages/Content/Parts/useLazyHighlight';
-import { sidebarPresentationAtom, resolveSidebarPresentation } from '~/store/sidebarPresentation';
+import {
+  sidebarPresentationAtom,
+  resolveSidebarPresentation,
+  resolveConfiguredSidebarPresentation,
+} from '~/store/sidebarPresentation';
+import {
+  sidebarLabelsAtom,
+  resolveSidebarLabels,
+  resolveConfiguredSidebarLabels,
+} from '~/store/sidebarLabels';
 import { ComposerHostProvider, appComposerHost } from '~/Providers/ComposerHostContext';
 import { StreamHostProvider, appStreamHost } from '~/Providers/StreamHostContext';
-import { sidebarLabelsAtom, resolveSidebarLabels } from '~/store/sidebarLabels';
 import KeyboardShortcutsDialog from '~/components/Nav/KeyboardShortcutsDialog';
 import { SteerHostProvider, appSteerHost } from '~/Providers/SteerHostContext';
 import { ChatHostProvider, appChatHost } from '~/Providers/ChatHostContext';
@@ -45,6 +53,7 @@ import useDraftUndo, { DraftUndoContext } from '~/hooks/Files/useDraftUndo';
 import KeyboardDeleteDialog from '~/components/Nav/KeyboardDeleteDialog';
 import { useUserTermsQuery, useGetStartupConfig } from '~/data-provider';
 import { MobileDrawerScrim } from '~/components/UnifiedSidebar/mobile';
+import { isWorkspaceRoute } from '~/components/Workspace/presentation';
 import AnalyticsConsent from '~/components/System/AnalyticsConsent';
 import useKeyboardShortcuts from '~/hooks/useKeyboardShortcuts';
 import useDrawerDismiss from '~/hooks/Nav/useDrawerDismiss';
@@ -89,7 +98,6 @@ function KeyboardShortcutsProvider() {
 function RootLayout() {
   const location = useLocation();
   const [showTerms, setShowTerms] = useState(false);
-  const [bannerHeight, setBannerHeight] = useState(0);
   /** Shared with the drawer so the two agree on the breakpoint-transition frame. */
   const {
     isSmallScreen,
@@ -151,9 +159,29 @@ function RootLayout() {
   const fileMap = useFileMap({ isAuthenticated });
 
   const { data: config, isSuccess: isConfigReady, error: configError } = useGetStartupConfig();
-  const workspaceMode =
-    resolveSidebarPresentation(sidebarPresentation, config?.interface?.sidebarPresentation) ===
-    'workspace';
+  const isConfigResolved = isConfigReady || config != null;
+  const configuredPresentation = resolveConfiguredSidebarPresentation(
+    config?.interface?.sidebarPresentation,
+    isConfigResolved,
+  );
+  const configuredLabels = resolveConfiguredSidebarLabels(
+    config?.interface?.sidebarLabels,
+    isConfigResolved,
+  );
+  const resolvedPresentation = resolveSidebarPresentation(
+    sidebarPresentation,
+    configuredPresentation,
+  );
+  /** On a `/workspace/:section` cold load before `/api/config` resolves without a shell
+   *  override, start collapsed in workspace mode rather than mounting a 362px panel only
+   *  to collapse it once config arrives. `Workspace` still waits for config before routing. */
+  const effectivePresentation =
+    !isConfigResolved && configuredPresentation == null && isWorkspaceRoute(location.pathname)
+      ? 'workspace'
+      : resolvedPresentation;
+  const effectiveShowLabels = resolveSidebarLabels(sidebarLabelsPreference, configuredLabels);
+  const workspaceMode = resolvedPresentation === 'workspace';
+  const sidebarConfigSettled = isConfigResolved || configError != null;
   const { data: termsData } = useUserTermsQuery({
     enabled: isAuthenticated && config?.interface?.termsOfService?.modalAcceptance === true,
   });
@@ -197,10 +225,10 @@ function RootLayout() {
           <AssistantsMapContext.Provider value={assistantsMap}>
             <AgentsMapContext.Provider value={agentsMap}>
               <PromptGroupsProvider>
-                <Banner onHeightChange={setBannerHeight} />
-                <div className="flex" style={{ height: `calc(100dvh - ${bannerHeight}px)` }}>
+                <div className="flex h-dvh flex-col">
+                  <Banner />
                   <div
-                    className="relative z-0 flex h-full w-full overflow-hidden"
+                    className="relative z-0 flex min-h-0 w-full flex-1 overflow-hidden"
                     /** Drawer width also defines the uncovered dismiss strip. */
                     style={
                       {
@@ -216,14 +244,9 @@ function RootLayout() {
                     <UnifiedSidebar
                       isSliding={isSliding}
                       switchToHistory={newChatSwitchToHistory}
-                      showLabels={resolveSidebarLabels(
-                        sidebarLabelsPreference,
-                        config?.interface?.sidebarLabels,
-                      )}
-                      presentation={resolveSidebarPresentation(
-                        sidebarPresentation,
-                        config?.interface?.sidebarPresentation,
-                      )}
+                      showLabels={effectiveShowLabels}
+                      presentation={effectivePresentation}
+                      configSettled={sidebarConfigSettled}
                     />
                     <div
                       ref={paneRef}
@@ -244,7 +267,9 @@ function RootLayout() {
                         ready={isConfigReady && configError == null}
                         userId={user?.id}
                       >
-                        {workspaceMode && /^\/(skills|prompts)\/?$/.test(location.pathname) ? (
+                        {sidebarConfigSettled &&
+                        workspaceMode &&
+                        /^\/(skills|prompts)\/?$/.test(location.pathname) ? (
                           <Navigate to={`/workspace/${location.pathname.split('/')[1]}`} replace />
                         ) : (
                           <Outlet />
@@ -270,7 +295,7 @@ function RootLayout() {
                 </div>
               </PromptGroupsProvider>
               <Settings />
-              {!workspaceMode && <EditorHost />}
+              {effectivePresentation !== 'workspace' && <EditorHost />}
               <KeyboardShortcutsProvider />
               <ReplyNotifications />
               <MessagesRetention />

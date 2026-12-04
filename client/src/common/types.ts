@@ -401,6 +401,12 @@ declare global {
       /** The deployment's `interface.landingFooter`, so the welcome screen does
        *  not paint a footer the config is about to remove or move. */
       landingFooter?: boolean | 'composer';
+      /** The deployment's enforced `interface.sidebarPresentation`, so the
+       *  first frame matches the configured layout before `/api/config` answers. */
+      sidebarPresentation?: 'panel' | 'workspace';
+      /** The deployment's enforced `interface.sidebarLabels`, so the rail width
+       *  matches the configured layout before `/api/config` answers. */
+      sidebarLabels?: boolean;
     };
   }
 }
