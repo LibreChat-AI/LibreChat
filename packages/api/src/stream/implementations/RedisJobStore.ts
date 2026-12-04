@@ -204,8 +204,7 @@ const JOB_CAS_LUA =
   'if ARGV[3] ~= "" and redis.call("HGET", KEYS[1], "createdAt") ~= ARGV[3] then return 0 end ' +
   'if ARGV[13] ~= "" and redis.call("HGET", KEYS[1], "providerExecutionId") ~= ARGV[13] then return 0 end ' +
   'if ARGV[14] ~= "" and redis.call("HGET", KEYS[1], "__terminalAttemptId") == ARGV[14] ' +
-  'and redis.call("HGET", KEYS[1], "terminalPersistencePending") == "1" then ' +
-  'return redis.call("HGET", KEYS[1], "__terminalAttemptSteers") or "[]" end ' +
+  'then return redis.call("HGET", KEYS[1], "__terminalAttemptSteers") or "[]" end ' +
   'if redis.call("HGET", KEYS[1], "status") ~= ARGV[1] then return 0 end ' +
   'if ARGV[2] ~= "" and redis.call("HGET", KEYS[1], "pendingActionId") ~= ARGV[2] then return 0 end ' +
   'if ARGV[4] ~= "" then local now = redis.call("TIME") ' +
@@ -3252,12 +3251,7 @@ export class RedisJobStore implements IJobStoreV2 {
       throw new Error('Steer-draining status transitions must be terminal');
     }
     const attempt =
-      args.redisRecovery != null &&
-      args.expectCreatedAt != null &&
-      args.expectProviderExecutionId != null &&
-      args.patch?.terminalPersistencePending === true
-        ? randomUUID()
-        : undefined;
+      args.redisRecovery != null && args.expectCreatedAt != null ? randomUUID() : undefined;
     const run = () => this.transitionStatusInternal(streamId, args, true, attempt);
     const result =
       attempt == null ? await run() : await retryRedisFinalization(args.redisRecovery, run);

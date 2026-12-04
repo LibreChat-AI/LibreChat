@@ -3989,6 +3989,67 @@ describe('GenerationJobManager Integration Tests', () => {
       throw new Error(`Timed out waiting for ${what}`);
     }
 
+    test('shutdown recovers its exact terminal claim after Redis reconnect and a lost reply', async () => {
+      const redis = (ioredisClient as Redis).duplicate({
+        enableOfflineQueue: false,
+        autoResendUnfulfilledCommands: false,
+      });
+      const owner = new GenerationJobManagerClass();
+      owner.configure(createStreamServices({ useRedis: true, redisClient: redis }));
+      owner.initialize();
+      const survivor = createReplica();
+      const streamId = `${testPrefix}-shutdown-reconnect-${Date.now()}`;
+      let reconnect: ReturnType<typeof setTimeout> | undefined;
+      try {
+        await waitUntil(() => redis.status === 'ready');
+        const options = { initialMetadata: { generationProtocolVersion: 2 as const } };
+        const job = await owner.createJob(streamId, 'user-1', streamId, options);
+        const provider = job.metadata.providerExecutionId!;
+        expect(await owner.beginProviderExecution(streamId, job.createdAt, provider)).toBe(true);
+        await owner.markProviderExecutionDrained(streamId, job.createdAt, provider);
+
+        const store = owner.getJobStore();
+        const transition = store.transitionStatusAndDrainSteers.bind(store);
+        let lost = false;
+        const evalCommand = redis.eval.bind(redis);
+        jest.spyOn(store, 'transitionStatusAndDrainSteers').mockImplementation(async (...args) => {
+          const spy = jest.spyOn(redis, 'eval').mockImplementationOnce(async (...params) => {
+            await evalCommand(...params);
+            lost = true;
+            throw new Error('Connection is closed.');
+          });
+          try {
+            return await transition(...args);
+          } finally {
+            spy.mockRestore();
+          }
+        });
+        const finish = jest.spyOn(owner, 'finishTerminalJob');
+        owner.prepareForShutdown();
+        redis.disconnect();
+        await waitUntil(() => redis.status === 'end');
+        reconnect = setTimeout(() => void redis.connect().catch(() => undefined), 200);
+        await owner.destroy({ settlementBudgetMs: 3_000 });
+
+        expect(lost).toBe(true);
+        expect(finish).toHaveBeenCalledTimes(1);
+        await expect(survivor.getJobStore().getJob(streamId)).resolves.toMatchObject({
+          createdAt: job.createdAt,
+          status: 'error',
+          providerDrained: true,
+        });
+        await expect(
+          survivor.createJob(streamId, 'user-1', streamId, options),
+        ).resolves.toMatchObject({
+          status: 'running',
+        });
+      } finally {
+        if (reconnect != null) clearTimeout(reconnect);
+        await owner.destroy({ settlementBudgetMs: 0 });
+        redis.disconnect();
+      }
+    });
+
     test('a replacement waits for the exact generation owner to acknowledge abort', async () => {
       const owner = createReplica();
       const router = createReplica();
