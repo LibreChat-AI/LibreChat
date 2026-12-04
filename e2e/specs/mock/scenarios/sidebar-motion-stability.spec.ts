@@ -6,6 +6,7 @@ import {
   deleteMessagesByConversation,
   seedConversations,
   seedMessages,
+  withMongo,
 } from '../db';
 import { openSidebar } from './sidebar';
 
@@ -41,7 +42,12 @@ function buildMessages(conversationId: string, count = 24) {
 }
 
 test.describe('desktop sidebar and conversation row motion stability', () => {
-  test.use({ viewport: { width: 1440, height: 900 }, serviceWorkers: 'block' });
+  test.use({
+    viewport: { width: 1440, height: 900 },
+    hasTouch: false,
+    isMobile: false,
+    serviceWorkers: 'block',
+  });
 
   test('desktop sidebar toggle snaps shell width without width transitions and imperative drag persists width @scenario:desktop-sidebar-toggle-drag-stability', async ({
     page,
@@ -156,10 +162,14 @@ test.describe('desktop sidebar and conversation row motion stability', () => {
         {
           conversationId: pinnedId,
           title: pinnedTitle,
-          pinned: true,
           updatedAt: new Date(now - 3_000),
         },
       ]);
+      await withMongo((db) =>
+        db
+          .collection('conversations')
+          .updateOne({ conversationId: pinnedId }, { $set: { pinned: true } }),
+      );
 
       await page.addInitScript(() => {
         localStorage.setItem('unifiedSidebarExpanded', 'true');
@@ -171,7 +181,10 @@ test.describe('desktop sidebar and conversation row motion stability', () => {
       const longRow = page.locator(`[data-conversation-id="${longId}"]`);
       const shortRow = page.locator(`[data-conversation-id="${shortId}"]`);
       const blankRow = page.locator(`[data-conversation-id="${blankId}"]`);
-      const pinnedRow = page.locator(`[data-conversation-id="${pinnedId}"]`);
+      const pinnedRow = page
+        .locator(`[data-conversation-id="${pinnedId}"]`)
+        .filter({ has: page.getByTestId('convo-unpin-button') })
+        .first();
 
       await expect(longRow).toBeVisible({ timeout: 20_000 });
       await expect(blankRow).toBeVisible();
