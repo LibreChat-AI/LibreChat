@@ -557,8 +557,9 @@ if (typeof window !== 'undefined') {
           return Promise.reject(error);
         }
         /** A failed logout may have left the refresh cookie: a refresh would sign that account
-         *  back in, so the viewer signs in again, as a signed-out viewer would. */
-        if (getAuthRecoveryState().logoutPending?.() === true) {
+         *  back in, so the viewer signs in again, as a signed-out viewer would. Only a 401
+         *  leads to a refresh; other errors, such as a missing share, reach the page. */
+        if (error.response.status === 401 && getAuthRecoveryState().logoutPending?.() === true) {
           redirectToLoginOnce();
           return Promise.reject(error);
         }

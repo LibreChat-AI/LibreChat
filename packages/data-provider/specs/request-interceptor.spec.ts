@@ -420,6 +420,28 @@ describe('axios 401 interceptor — Authorization header guard', () => {
       },
     );
 
+    it('lets a missing share reach the page without a redirect', async () => {
+      setTokenHeader(undefined);
+      dataRequest.setLogoutPendingCheck(() => true);
+      setWindowLocation({
+        href: 'http://localhost/share/abc123',
+        pathname: '/share/abc123',
+        search: '',
+        hash: '',
+      } as Partial<Location>);
+      mockAdapter.mockRejectedValueOnce({
+        response: { status: 404 },
+        config: { url: '/api/share/abc123', method: 'get', headers: {} },
+      });
+
+      await expect(axios.get('/api/share/abc123')).rejects.toMatchObject({
+        response: { status: 404 },
+      });
+
+      expect(getCallsForUrl('/api/auth/refresh')).toHaveLength(0);
+      expect(window.location.href).toBe('http://localhost/share/abc123');
+    });
+
     it('still refreshes the share request when no logout is pending', async () => {
       setTokenHeader(undefined);
       dataRequest.setLogoutPendingCheck(() => false);
