@@ -16,12 +16,20 @@ export default function SubagentThreadLink({
   const localize = useLocalize();
   const { navigateToConvo } = useNavigateToConvo();
   const normalizedThreadId = threadId.trim();
-  const { data: targetConversation } = useGetConvoIdQuery(normalizedThreadId, {
+  const parent = useGetConvoIdQuery(normalizedThreadId, {
     enabled: normalizedThreadId !== '',
     retry: false,
+    refetchOnMount: 'always',
     useListCache: false,
   });
-  if (normalizedThreadId === '' || targetConversation == null) {
+  const { data: targetConversation } = parent;
+  if (
+    normalizedThreadId === '' ||
+    !parent.isFetchedAfterMount ||
+    !parent.isSuccess ||
+    parent.fetchStatus !== 'idle' ||
+    targetConversation?.conversationId !== normalizedThreadId
+  ) {
     return null;
   }
 
