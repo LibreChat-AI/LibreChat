@@ -1,6 +1,6 @@
 import { Link } from 'react-router-dom';
-import { Button } from '@librechat/client';
 import { ChevronRight } from 'lucide-react';
+import { Button, useImageLoad } from '@librechat/client';
 import type { LucideIcon } from 'lucide-react';
 import type { ReactNode } from 'react';
 import type { VirtualGridProps } from '~/components/ui/VirtualGrid';
@@ -50,12 +50,22 @@ export function Tile({
   to?: string;
   onClick?: () => void;
 }) {
+  const { src: imageSrc, showImage, imgRef, onLoad, onError } = useImageLoad(image);
   const interactive = to != null || onClick != null;
   const body = (
     <span className="flex w-full items-start gap-3">
       <span className="bg-surface-tertiary text-text-secondary flex size-10 shrink-0 items-center justify-center overflow-hidden rounded-xl">
-        {image ? (
-          <img src={image} alt="" className="size-full object-cover" />
+        {showImage && imageSrc != null ? (
+          <img
+            key={imageSrc}
+            ref={imgRef}
+            src={imageSrc}
+            alt=""
+            aria-hidden="true"
+            className="size-full object-cover"
+            onLoad={onLoad}
+            onError={onError}
+          />
         ) : (
           <Icon className="size-5" aria-hidden={true} />
         )}
