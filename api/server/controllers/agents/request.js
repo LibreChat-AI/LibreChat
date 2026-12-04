@@ -179,7 +179,9 @@ function resolveConversationCreatedAt({ userId, conversationId, isNewConvo, conv
   return resolveConversationAnchor({
     isNewConversation: isNewConvo,
     loadConversation: () =>
-      conversation !== undefined ? Promise.resolve(conversation) : getConvo(userId, conversationId),
+      conversation !== undefined
+        ? Promise.resolve(conversation)
+        : getConvo(userId, conversationId, { omitMessages: true }),
     onLoadError: (error) => {
       logger.warn('[AgentController] Failed to resolve conversation timestamp anchor', {
         conversationId,
@@ -988,7 +990,7 @@ const ResumableAgentController = async (req, res, next, initializeClient, genera
     conversationId,
     isNewConvo,
     conversationAnchorPromise,
-    getConvo,
+    getConvo: (user, id) => getConvo(user, id, { omitMessages: true }),
     getChatProject,
     getProjectFiles,
     canUseProjects: projectsAccessFor(req.user, { getRoleByName }),
@@ -1833,7 +1835,7 @@ const ResumableAgentController = async (req, res, next, initializeClient, genera
         );
       }
       const [eventParent, ownerAdmissible] = await Promise.all([
-        getConvo(userId, req._agentEventBindingParentConversationId),
+        getConvo(userId, req._agentEventBindingParentConversationId, { omitMessages: true }),
         isSubagentOwnerAdmissible(userId),
       ]);
       if (!ownerAdmissible) {
