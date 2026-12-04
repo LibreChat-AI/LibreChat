@@ -371,6 +371,8 @@ const AuthContextProvider = ({
    * storage refuses writes there is no mark, and only the current page stays signed out. A
    * sign-in waits for the logout. */
   const signInAgain = useCallback(() => {
+    /** A Retry that succeeded just before this click queued a sign-in; it must not run after. */
+    setUserContext.cancel();
     signInRequiredRef.current = true;
     markLogoutPending();
     logoutRetriedRef.current = true;
@@ -378,7 +380,7 @@ const AuthContextProvider = ({
     clearAuthenticationForRedirect();
     setIsAuthReady(true);
     navigate(buildLoginRedirectUrl());
-  }, [clearAuthenticationForRedirect, navigate]);
+  }, [setUserContext, clearAuthenticationForRedirect, navigate]);
 
   const userQuery = useGetUserQuery({ enabled: !!(token ?? '') });
 
