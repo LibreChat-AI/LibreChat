@@ -135,14 +135,6 @@
       "count": 5
     }
   },
-  "client/src/components/Chat/Messages/Content/UIResourceCarousel.tsx": {
-    "shadcn/no-inline-styles": {
-      "count": 1
-    },
-    "shadcn/no-restyle": {
-      "count": 8
-    }
-  },
   "client/src/components/Chat/ProjectLandingChip.tsx": {
     "shadcn/no-restyle": {
       "count": 14
