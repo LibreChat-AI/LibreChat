@@ -535,9 +535,11 @@ export function useFoldPath(rootRef: RefObject<HTMLElement>, hasBody: boolean): 
       return;
     }
     let glyphsByPanel = new WeakMap<Element, Element[]>();
+    let ancestorSizes = new WeakMap<Element, string>();
     let lit: LitRail[] = [];
     let frame = 0;
     let rehit = false;
+    let observing = false;
     let pointer: { target: Element; x: number; y: number } | null = null;
     const paint = () => {
       frame = 0;
@@ -553,45 +555,6 @@ export function useFoldPath(rootRef: RefObject<HTMLElement>, hasBody: boolean): 
       const next = litFoldPath(root, target, pointer.y, glyphsByPanel);
       paintFoldPath(lit, next);
       lit = next;
-    };
-    const clear = () => {
-      pointer = null;
-      rehit = false;
-      cancelAnimationFrame(frame);
-      frame = 0;
-      paintFoldPath(lit, []);
-      lit = [];
-    };
-    const onMove = (event: PointerEvent) => {
-      /** A tap has no hover to follow, and would leave the path lit under the finger. */
-      if (event.pointerType === 'touch' || !(event.target instanceof Element)) {
-        return;
-      }
-      pointer = { target: event.target, x: event.clientX, y: event.clientY };
-      /** The move's own target is current; a layout change after it sets this again. */
-      rehit = false;
-      if (frame === 0) {
-        frame = requestAnimationFrame(paint);
-      }
-    };
-    /** The rows moved under a pointer that did not: hit-test its last position again
-     *  on the next frame rather than going dark until the pointer next moves. Clicking
-     *  a header to fold or unfold it, streaming, scrolling and resizing all land here. */
-    const relight = () => {
-      if (pointer == null) {
-        return;
-      }
-      rehit = true;
-      if (frame === 0) {
-        frame = requestAnimationFrame(paint);
-      }
-    };
-    const onDown = (event: PointerEvent) => {
-      if (event.pointerType === 'touch') {
-        clear();
-        return;
-      }
-      relight();
     };
     const mutations = new MutationObserver((records) => {
       let changed = false;
@@ -616,43 +579,125 @@ export function useFoldPath(rootRef: RefObject<HTMLElement>, hasBody: boolean): 
         relight();
       }
     });
-    mutations.observe(root, {
-      subtree: true,
-      childList: true,
-      characterData: true,
-      attributes: true,
-      attributeFilter: [
-        'class',
-        'style',
-        'hidden',
-        'open',
-        'data-centers',
-        'data-fold-panel',
-        'data-fold-column',
-      ],
+    const resize = new ResizeObserver((entries) => {
+      if (entries.length === 0) {
+        relight();
+        return;
+      }
+      let resized = false;
+      for (const entry of entries) {
+        const box = entry.borderBoxSize?.[0];
+        const size = box
+          ? `${box.inlineSize}x${box.blockSize}`
+          : `${entry.contentRect.width}x${entry.contentRect.height}`;
+        const previous = ancestorSizes.get(entry.target);
+        ancestorSizes.set(entry.target, size);
+        if (previous != null && previous !== size) {
+          resized = true;
+        }
+      }
+      if (resized) {
+        relight();
+      }
     });
-    const resize = new ResizeObserver(relight);
-    /** Earlier messages can move this fold without resizing it. */
-    for (
-      let ancestor: HTMLElement | null = root;
-      ancestor != null;
-      ancestor = ancestor.parentElement
-    ) {
-      resize.observe(ancestor);
-    }
+    /** The rows moved under a pointer that did not: hit-test its last position again
+     *  on the next frame rather than going dark until the pointer next moves. Clicking
+     *  a header to fold or unfold it, streaming, scrolling and resizing all land here. */
+    const relight = () => {
+      if (pointer == null) {
+        return;
+      }
+      rehit = true;
+      if (frame === 0) {
+        frame = requestAnimationFrame(paint);
+      }
+    };
+    /** Observe DOM mutations, ancestor layout growth, and scroll/resize only while the
+     *  pointer is active inside this outer fold, so idle open folds do zero observer work
+     *  while hovered folds retain full ancestor topology coverage. */
+    const startObserving = () => {
+      if (observing) {
+        return;
+      }
+      observing = true;
+      glyphsByPanel = new WeakMap();
+      ancestorSizes = new WeakMap();
+      mutations.observe(root, {
+        subtree: true,
+        childList: true,
+        characterData: true,
+        attributes: true,
+        attributeFilter: [
+          'class',
+          'style',
+          'hidden',
+          'open',
+          'data-centers',
+          'data-fold-panel',
+          'data-fold-column',
+        ],
+      });
+      /** Earlier messages can move this fold without resizing it. */
+      for (
+        let ancestor: HTMLElement | null = root;
+        ancestor != null;
+        ancestor = ancestor.parentElement
+      ) {
+        resize.observe(ancestor);
+      }
+      window.addEventListener('scroll', relight, true);
+      window.addEventListener('resize', relight);
+    };
+    const stopObserving = () => {
+      if (!observing) {
+        return;
+      }
+      observing = false;
+      mutations.disconnect();
+      resize.disconnect();
+      window.removeEventListener('scroll', relight, true);
+      window.removeEventListener('resize', relight);
+      glyphsByPanel = new WeakMap();
+      ancestorSizes = new WeakMap();
+    };
+    const clear = () => {
+      pointer = null;
+      rehit = false;
+      cancelAnimationFrame(frame);
+      frame = 0;
+      stopObserving();
+      paintFoldPath(lit, []);
+      lit = [];
+    };
+    const onMove = (event: PointerEvent) => {
+      /** A tap has no hover to follow, and would leave the path lit under the finger. */
+      if (event.pointerType === 'touch' || !(event.target instanceof Element)) {
+        return;
+      }
+      pointer = { target: event.target, x: event.clientX, y: event.clientY };
+      startObserving();
+      /** The move's own target is current; a layout change after it sets this again. */
+      rehit = false;
+      if (frame === 0) {
+        frame = requestAnimationFrame(paint);
+      }
+    };
+    const onDown = (event: PointerEvent) => {
+      if (event.pointerType === 'touch') {
+        clear();
+        return;
+      }
+      relight();
+    };
     root.addEventListener('pointermove', onMove);
     root.addEventListener('pointerleave', clear);
+    root.addEventListener('pointercancel', clear);
     root.addEventListener('pointerdown', onDown);
-    window.addEventListener('scroll', relight, true);
-    window.addEventListener('resize', relight);
     return () => {
       root.removeEventListener('pointermove', onMove);
       root.removeEventListener('pointerleave', clear);
+      root.removeEventListener('pointercancel', clear);
       root.removeEventListener('pointerdown', onDown);
-      window.removeEventListener('scroll', relight, true);
-      window.removeEventListener('resize', relight);
-      mutations.disconnect();
-      resize.disconnect();
       clear();
     };
   }, [rootRef, hasBody]);
