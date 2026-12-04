@@ -5,7 +5,6 @@ import { Button, DialogLayer } from '@librechat/client';
 import { isInlineablePastedText } from '@librechat/chat';
 import { useNavigate, useParams } from 'react-router-dom';
 import { PastedTextDialog, QuoteButton, composerHintId } from '@librechat/chat/components';
-import { submitFromComposer, composerClearance, ComposerFrame } from '@librechat/chat/components';
 import {
   useSteering,
   useComposerItems,
@@ -19,6 +18,12 @@ import {
   isAgentsEndpoint,
   isAssistantsEndpoint,
 } from 'librechat-data-provider';
+import {
+  submitFromComposer,
+  composerClearance,
+  ComposerFrame,
+  ComposerFieldPlaceholder,
+} from '@librechat/chat/components';
 import type { TChatProject, TMessage, TConversation } from 'librechat-data-provider';
 import type { QueuedMessageContext } from '@librechat/chat';
 import type { SetterOrUpdater } from 'recoil';
@@ -868,7 +873,7 @@ const ChatForm = memo(function ChatForm({
         onClose={pastedTextEdit.closeEditor}
         onSave={pastedTextEdit.saveEdit}
       />
-      {endpoint && (
+      {endpoint ? (
         <DraftField
           control={methods.control}
           chatDirection={chatDirection}
@@ -904,6 +909,8 @@ const ChatForm = memo(function ChatForm({
             ),
           }}
         />
+      ) : (
+        <ComposerFieldPlaceholder />
       )}
       {target.failed && (
         <p role="alert" className="text-text-secondary px-5 pb-2 text-sm">

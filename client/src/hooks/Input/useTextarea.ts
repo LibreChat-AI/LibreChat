@@ -234,7 +234,6 @@ export default function useTextarea({
 
       if (textAreaRef.current?.getAttribute('placeholder') !== placeholderText) {
         textAreaRef.current?.setAttribute('placeholder', placeholderText);
-        forceResize(textAreaRef.current);
       }
     };
 
