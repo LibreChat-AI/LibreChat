@@ -63,7 +63,9 @@ export default function useMermaidZoom({
   const [zoom, setZoom] = useState(1);
   const [pan, setPan] = useState<PanOffset>({ x: 0, y: 0 });
   const [isPanning, setIsPanning] = useState(false);
+  const [containerNode, setContainerNode] = useState<HTMLDivElement | null>(null);
 
+  const activeContainerRef = useRef<HTMLDivElement | null>(null);
   const zoomRef = useRef(zoom);
   const panRef = useRef<PanOffset>(pan);
   const pendingPanRef = useRef<PanOffset | null>(null);
@@ -107,6 +109,11 @@ export default function useMermaidZoom({
     applyTransform(pending, zoomRef.current);
   }, [applyTransform, cancelPendingFrame]);
 
+  const getContainer = useCallback(
+    () => activeContainerRef.current ?? containerRef?.current ?? null,
+    [containerRef],
+  );
+
   const stopDrag = useCallback(
     (mode: StopDragMode) => {
       const cleanup = dragCleanupRef.current;
@@ -124,7 +131,7 @@ export default function useMermaidZoom({
         flushPendingPan();
       }
 
-      const container = containerRef?.current;
+      const container = getContainer();
       const pointerId = activePointerIdRef.current;
       if (container != null && pointerId != null) {
         try {
@@ -150,7 +157,21 @@ export default function useMermaidZoom({
         setPan((prev) => (prev.x === settled.x && prev.y === settled.y ? prev : settled));
       }
     },
-    [applyTransform, cancelPendingFrame, containerRef, flushPendingPan],
+    [applyTransform, cancelPendingFrame, flushPendingPan, getContainer],
+  );
+
+  const setContainerRef = useCallback(
+    (node: HTMLDivElement | null) => {
+      activeContainerRef.current = node;
+      if (containerRef != null) {
+        (containerRef as React.MutableRefObject<HTMLDivElement | null>).current = node;
+      }
+      if (node == null && isPanningRef.current) {
+        stopDrag('discard');
+      }
+      setContainerNode((prev) => (prev === node ? prev : node));
+    },
+    [containerRef, stopDrag],
   );
 
   const applyZoomDelta = useCallback(
@@ -231,7 +252,7 @@ export default function useMermaidZoom({
         stopDrag('commit');
       }
 
-      const container = containerRef?.current;
+      const container = getContainer();
       /* The diagram can be portaled into another window (the undocked artifacts
        * pane), where pointer events stay in that document and never reach the
        * opener's: drag and release must be observed where the canvas lives. */
@@ -328,7 +349,7 @@ export default function useMermaidZoom({
         };
       }
     },
-    [containerRef, schedulePan, stopDrag],
+    [getContainer, schedulePan, stopDrag],
   );
 
   const handlePointerDown = useCallback(
@@ -420,10 +441,10 @@ export default function useMermaidZoom({
   }, []);
 
   /* Re-apply the authoritative live transform whenever the canvas remounts (e.g.
-   * streaming preview -> final diagram swap) or zoom/pan state commits. */
+   * streaming preview -> final diagram swap, deferred portal mount) or zoom/pan commits. */
   useLayoutEffect(() => {
     applyTransform(panRef.current, zoomRef.current);
-  }, [applyTransform, wheelDep, zoom, pan]);
+  }, [applyTransform, containerNode, wheelDep, zoom, pan]);
 
   useEffect(() => {
     return () => {
@@ -432,7 +453,7 @@ export default function useMermaidZoom({
   }, [stopDrag]);
 
   useEffect(() => {
-    const container = containerRef?.current;
+    const container = containerNode ?? containerRef?.current ?? null;
     if (!container) {
       return;
     }
@@ -456,12 +477,13 @@ export default function useMermaidZoom({
       container.removeEventListener('pointerup', onTouchEnd);
       container.removeEventListener('pointercancel', onTouchEnd);
     };
-  }, [applyZoomDelta, containerRef, wheelDep, wheelZoomMode]);
+  }, [applyZoomDelta, containerNode, containerRef, wheelDep, wheelZoomMode]);
 
   return {
     zoom,
     pan,
     isPanning,
+    setContainerRef,
     handleZoomIn,
     handleZoomOut,
     handleResetZoom,

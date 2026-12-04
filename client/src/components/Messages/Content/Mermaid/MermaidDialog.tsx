@@ -45,13 +45,13 @@ const MermaidDialog: React.FC<MermaidDialogProps> = memo(
     const showCodeButtonRef = useRef<HTMLButtonElement>(null);
     const copyButtonRef = useRef<HTMLButtonElement>(null);
     const copyTimerRef = useRef<ReturnType<typeof setTimeout>>();
-    const containerRef = useRef<HTMLDivElement>(null);
     const panLayerRef = useRef<HTMLDivElement>(null);
 
     const {
       zoom,
       pan,
       isPanning,
+      setContainerRef,
       handleZoomIn,
       handleZoomOut,
       handleResetZoom,
@@ -59,11 +59,9 @@ const MermaidDialog: React.FC<MermaidDialogProps> = memo(
       handlePointerDown,
       handleKeyDown,
     } = useMermaidZoom({
-      containerRef,
       panLayerRef,
       includeScaleInTransform: false,
       wheelZoomMode: 'always',
-      wheelDep: open,
     });
 
     useEffect(() => {
@@ -144,7 +142,7 @@ const MermaidDialog: React.FC<MermaidDialogProps> = memo(
             </div>
           )}
           <div
-            ref={containerRef}
+            ref={setContainerRef}
             role="group"
             tabIndex={0}
             aria-label={localize('com_ui_mermaid_diagram')}

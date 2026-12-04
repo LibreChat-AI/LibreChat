@@ -229,7 +229,7 @@ export const MermaidRenderer = memo(function MermaidRenderer({
   const [isTouchDevice, setIsTouchDevice] = useState(false);
   const [showMobileControls, setShowMobileControls] = useState(false);
   const expandButtonRef = useRef<HTMLButtonElement>(null);
-  const containerRef = useRef<HTMLDivElement>(null);
+  const containerRef = useRef<HTMLDivElement | null>(null);
   const panLayerRef = useRef<HTMLDivElement>(null);
   const streamingCodeRef = useRef<HTMLPreElement>(null);
 
@@ -264,6 +264,7 @@ export const MermaidRenderer = memo(function MermaidRenderer({
     zoom,
     pan,
     isPanning,
+    setContainerRef,
     handleZoomIn,
     handleZoomOut,
     handleResetZoom,
@@ -277,6 +278,14 @@ export const MermaidRenderer = memo(function MermaidRenderer({
     touchPanMode: fillContainer ? 'always' : 'zoomed',
     wheelDep: `${blobUrl}:${isLoading}`,
   });
+
+  const bindContainerRef = useCallback(
+    (node: HTMLDivElement | null) => {
+      containerRef.current = node;
+      setContainerRef?.(node);
+    },
+    [setContainerRef],
+  );
 
   useEffect(() => {
     if (isLoading && streamingCodeRef.current) {
@@ -383,7 +392,7 @@ export const MermaidRenderer = memo(function MermaidRenderer({
               </div>
             )}
             <div
-              ref={containerRef}
+              ref={bindContainerRef}
               hidden={showCode}
               role="group"
               tabIndex={0}
@@ -569,7 +578,7 @@ export const MermaidRenderer = memo(function MermaidRenderer({
           </div>
         )}
         <div
-          ref={containerRef}
+          ref={bindContainerRef}
           hidden={showCode}
           role="group"
           tabIndex={0}
