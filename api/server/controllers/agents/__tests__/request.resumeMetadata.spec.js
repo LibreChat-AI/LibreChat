@@ -283,7 +283,6 @@ jest.mock('@librechat/api', () => ({
   ).getSteerRecoveryFailure,
   getAgentErrorMetadata: (...args) =>
     jest.requireActual('@librechat/api').getAgentErrorMetadata(...args),
-  getSafeErrorMetadata: jest.requireActual('@librechat/api').getSafeErrorMetadata,
   applyForcedTemporaryRequest: jest.fn(),
   settleStoppedTurn: (...args) => jest.requireActual('@librechat/api').settleStoppedTurn(...args),
   resolveResumableRetention: jest.requireActual('@librechat/api').resolveResumableRetention,
