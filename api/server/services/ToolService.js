@@ -549,7 +549,11 @@ async function processRequiredActions(client, requiredActions) {
 
       const toolCallIndex = client.mappedOrder.get(toolCall.id);
 
-      if (imageGenTools.has(currentAction.tool)) {
+      if (
+        imageGenTools.has(currentAction.tool) &&
+        toolOutput != null &&
+        typeof toolOutput === 'object'
+      ) {
         const imageOutput = output;
         toolCall.function.output = `${currentAction.tool} displayed an image. All generated images are already plainly visible, so don't repeat the descriptions in detail. Do not list download links as they are available in the UI already. The user may download the images by clicking on them, but do not mention anything about downloading to the user.`;
 

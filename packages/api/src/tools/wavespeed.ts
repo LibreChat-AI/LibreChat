@@ -1,17 +1,15 @@
 import { randomUUID } from 'crypto';
 import axios from 'axios';
-import fetch from 'node-fetch';
 import { logger } from '@librechat/data-schemas';
 import { StructuredTool } from '@librechat/agents/langchain/tools';
 import { FileContext, ContentTypes } from 'librechat-data-provider';
 
 import type { AxiosRequestConfig } from 'axios';
-import type { RequestInit } from 'node-fetch';
 import type { TFile } from 'librechat-data-provider';
 import type { ExtendedJsonSchema } from '~/tools/registry/schema';
 import type { RetentionRequest } from '~/files/retention';
 
-import { applyAxiosProxyConfig, getHttpsProxyAgent } from '~/utils/proxy';
+import { applyAxiosProxyConfig, getOutboundDispatcher } from '~/utils/proxy';
 import { createMinimalRetentionRequest } from '~/files/retention';
 import { waveSpeedSchema } from '~/tools/registry/definitions';
 
@@ -22,6 +20,10 @@ const MODEL_ID_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9._-]*(?:\/[a-zA-Z0-9][a-zA-Z0-9.
 
 /** Documented as "width*height" in pixels. */
 const SIZE_PATTERN = /^[1-9]\d{1,4}\*[1-9]\d{1,4}$/;
+
+/** Upper bound on the generated image buffered in memory for agent mode. */
+const MAX_IMAGE_BYTES = 50 * 1024 * 1024;
+const DOWNLOAD_TIMEOUT_MS = 60_000;
 
 const POLL_INTERVAL_MS = 1000;
 /** Per-request timeout so a hung socket cannot block the tool forever. */
@@ -99,7 +101,27 @@ type TextResponse = Array<{
   text: string;
 }>;
 
-type WaveSpeedToolOutput = string | TFile | [string | TextResponse, ImageArtifact | object];
+type WaveSpeedToolOutput = string | TFile | [string | TextResponse, ImageArtifact | TFile | object];
+
+/** Reads a response body, returning null as soon as it exceeds `maxBytes`. */
+const readBounded = async (response: Response, maxBytes: number): Promise<Buffer | null> => {
+  const declared = Number(response.headers.get('content-length'));
+  if (declared > maxBytes || !response.body) {
+    return null;
+  }
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (let read = await reader.read(); !read.done; read = await reader.read()) {
+    total += read.value.byteLength;
+    if (total > maxBytes) {
+      await reader.cancel();
+      return null;
+    }
+    chunks.push(read.value);
+  }
+  return Buffer.concat(chunks);
+};
 
 /** Resolves true after `ms`, or false early if `signal` aborts. */
 const sleep = (ms: number, signal?: AbortSignal): Promise<boolean> =>
@@ -252,7 +274,7 @@ export class WaveSpeedAPI extends StructuredTool<ExtendedJsonSchema> {
     if (typeof value === 'string') {
       return [value, {}];
     }
-    return [displayMessage, value as unknown as ImageArtifact];
+    return [displayMessage, value];
   }
 
   protected async _call(
@@ -432,12 +454,10 @@ export class WaveSpeedAPI extends StructuredTool<ExtendedJsonSchema> {
 
   private async encodeForAgent(imageUrl: string): Promise<WaveSpeedToolOutput> {
     try {
-      const fetchOptions: RequestInit = {};
-      const agent = getHttpsProxyAgent(imageUrl);
-      if (agent) {
-        fetchOptions.agent = agent;
-      }
-      const imageResponse = await fetch(imageUrl, fetchOptions);
+      const imageResponse = await fetch(imageUrl, {
+        dispatcher: getOutboundDispatcher(),
+        signal: AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS),
+      } as RequestInit);
       /**
        * fetch resolves on 4xx/5xx, so an expired signed URL would otherwise be
        * base64-encoded and handed back as an IMAGE_URL artifact — the model
@@ -455,8 +475,12 @@ export class WaveSpeedAPI extends StructuredTool<ExtendedJsonSchema> {
         logger.error(`[WaveSpeedAPI] Expected an image but received "${contentType}".`);
         return this.returnValue('Failed to download the generated image.');
       }
-      const arrayBuffer = await imageResponse.arrayBuffer();
-      const base64 = Buffer.from(arrayBuffer).toString('base64');
+      const buffer = await readBounded(imageResponse, MAX_IMAGE_BYTES);
+      if (!buffer) {
+        logger.error(`[WaveSpeedAPI] Generated image exceeds ${MAX_IMAGE_BYTES} bytes.`);
+        return this.returnValue('Failed to download the generated image.');
+      }
+      const base64 = buffer.toString('base64');
       const mimeType = contentType || 'image/png';
 
       const artifact: ImageArtifact = {

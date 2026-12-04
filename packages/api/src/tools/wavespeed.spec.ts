@@ -6,7 +6,6 @@
  */
 
 import axios from 'axios';
-import fetch from 'node-fetch';
 import { ContentTypes, RetentionMode } from 'librechat-data-provider';
 import { ToolMessage } from '@librechat/agents/langchain/messages';
 
@@ -16,13 +15,12 @@ import type { ProcessFileURL } from './wavespeed';
 import { WaveSpeedAPI } from './wavespeed';
 
 jest.mock('axios');
-jest.mock('node-fetch');
 jest.mock('@librechat/data-schemas', () => ({
   logger: { info: jest.fn(), warn: jest.fn(), debug: jest.fn(), error: jest.fn() },
 }));
 
 const mockedAxios = jest.mocked(axios);
-const mockedFetch = jest.mocked(fetch);
+let mockedFetch: jest.SpiedFunction<typeof fetch>;
 
 const FAKE_BASE64 = 'aGVsbG8=';
 
@@ -73,13 +71,13 @@ describe('WaveSpeedAPI', () => {
         },
       },
     });
-    mockedFetch.mockResolvedValue({
-      /** Real node-fetch responses always carry `ok`; the download path checks it. */
-      ok: true,
-      status: 200,
-      arrayBuffer: () => Promise.resolve(Buffer.from(FAKE_BASE64, 'base64')),
-      headers: { get: () => 'image/png' },
-    } as unknown as Awaited<ReturnType<typeof fetch>>);
+    mockedFetch = jest.spyOn(globalThis, 'fetch').mockImplementation(() =>
+      Promise.resolve(
+        new Response(Buffer.from(FAKE_BASE64, 'base64'), {
+          headers: { 'content-type': 'image/png' },
+        }),
+      ),
+    );
   });
 
   afterEach(() => {
@@ -292,12 +290,11 @@ describe('WaveSpeedAPI', () => {
   });
 
   it('does not encode a failed image download as an image artifact', async () => {
-    mockedFetch.mockResolvedValue({
-      ok: false,
-      status: 403,
-      headers: { get: () => 'application/xml' },
-      arrayBuffer: () => Promise.resolve(new ArrayBuffer(8)),
-    } as unknown as Awaited<ReturnType<typeof fetch>>);
+    mockedFetch.mockImplementation(() =>
+      Promise.resolve(
+        new Response('<Error/>', { status: 403, headers: { 'content-type': 'application/xml' } }),
+      ),
+    );
 
     const wavespeed = new WaveSpeedAPI({ isAgent: true });
     const invokePromise = wavespeed.invoke(makeToolCall('wavespeed', { prompt: 'a box' }));
@@ -307,6 +304,24 @@ describe('WaveSpeedAPI', () => {
     const serialized = JSON.stringify(result);
     expect(serialized).toContain('Failed to download');
     expect(serialized).not.toContain('data:application/xml;base64');
+  });
+
+  it('does not buffer an image larger than the download limit', async () => {
+    mockedFetch.mockImplementation(() =>
+      Promise.resolve(
+        new Response('x', {
+          headers: { 'content-type': 'image/png', 'content-length': String(100 * 1024 * 1024) },
+        }),
+      ),
+    );
+
+    const wavespeed = new WaveSpeedAPI({ isAgent: true });
+    const invokePromise = wavespeed.invoke(makeToolCall('wavespeed', { prompt: 'a box' }));
+    await jest.runAllTimersAsync();
+    const serialized = JSON.stringify(await invokePromise);
+
+    expect(serialized).toContain('Failed to download');
+    expect(serialized).not.toContain('data:image/png;base64');
   });
 
   it('invoke() returns ToolMessage with error string in content when task submission fails', async () => {
