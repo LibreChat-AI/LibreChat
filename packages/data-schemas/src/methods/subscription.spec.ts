@@ -119,6 +119,19 @@ describe('createWithSlot', () => {
     expect(await stored()).toHaveLength(2);
   });
 
+  it('retries a slot conflict without keyPattern, but not an unrelated duplicate', async () => {
+    const duplicate = (index: string) =>
+      Object.assign(new Error(`E11000 duplicate key error index: ${index} dup key`), {
+        code: 11000,
+      });
+    const writes = jest.spyOn(Rows, 'create');
+    writes.mockRejectedValueOnce(duplicate('user_1_tenantId_1_slot_1'));
+    expect(await admit(2)).toMatchObject({ user: owner });
+    const unrelated = duplicate('id_1');
+    writes.mockRejectedValueOnce(unrelated);
+    await expect(admit(2)).rejects.toBe(unrelated);
+  });
+
   it('counts occupied high slots after a cap reduction without blocking existing writes', async () => {
     await admit(4);
     await admit(4);

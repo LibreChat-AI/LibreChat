@@ -23,6 +23,8 @@ import type {
 import type { Model, Types } from 'mongoose';
 import { applyTenantIsolation } from './plugins/tenantIsolation';
 
+export const SUBSCRIPTION_SLOT_INDEX = 'user_1_tenantId_1_slot_1';
+
 export interface SubscriptionRecord extends Omit<Subscription, 'user' | 'suspended' | 'watch'> {
   user: Types.ObjectId;
   slot?: number;
@@ -148,7 +150,11 @@ export function createAgentEventSubscriptionModel(
   // Slotless rows count toward admission without participating in the unique fence.
   schema.index(
     { user: 1, tenantId: 1, slot: 1 },
-    { unique: true, partialFilterExpression: { slot: { $exists: true } } },
+    {
+      name: SUBSCRIPTION_SLOT_INDEX,
+      unique: true,
+      partialFilterExpression: { slot: { $exists: true } },
+    },
   );
   applyTenantIsolation(schema);
   return mongoose.model<SubscriptionRecord>('AgentEventSubscription', schema);
