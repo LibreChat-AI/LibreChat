@@ -21,6 +21,10 @@ module.exports = {
       width: {
         authPageWidth: '370px',
       },
+      transitionProperty: {
+        /** A header toggle easing only its horizontal label track (`0fr` <-> `1fr`). */
+        'grid-cols': 'grid-template-columns',
+      },
       keyframes: {
         'accordion-down': {
           from: { height: 0 },

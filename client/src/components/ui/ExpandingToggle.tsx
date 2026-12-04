@@ -36,10 +36,10 @@ export default function ExpandingToggle({
         </span>
         <span
           aria-hidden="true"
-          className="grid grid-cols-[0fr] transition-all duration-(--resize-dur) ease-(--resize-ease) group-hover:grid-cols-[1fr] group-focus-visible:grid-cols-[1fr] motion-reduce:transition-none"
+          className="duration-theme-normal transition-grid-cols grid grid-cols-[0fr] ease-(--resize-ease) group-focus-visible:grid-cols-[1fr] motion-reduce:transition-none pointer-fine:group-hover:grid-cols-[1fr]"
         >
           <span className="min-w-0 overflow-hidden">
-            <span className="block pe-2.5 text-sm whitespace-nowrap opacity-0 transition-opacity duration-200 ease-out group-hover:opacity-100 group-focus-visible:opacity-100 motion-reduce:transition-none">
+            <span className="duration-theme-normal block pe-2.5 text-sm whitespace-nowrap opacity-0 transition-opacity ease-out group-focus-visible:opacity-100 motion-reduce:transition-none pointer-fine:group-hover:opacity-100">
               {label}
             </span>
           </span>
