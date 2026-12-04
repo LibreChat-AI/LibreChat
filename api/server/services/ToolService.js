@@ -57,6 +57,8 @@ const {
   createLaneGitRecorder,
   resolvePullRequestRecording,
   createAttachedWorkspaceBashTool,
+  createWorkspaceLifecycleTools,
+  isWorktreeLifecycleTool,
   resolveBashWorkspaceCapabilities,
   createRepositoryInstructionSource,
   createRepositoryInstructionLoader,
@@ -2421,6 +2423,21 @@ async function loadToolsForExecution({
     }
   }
 
+  const lifecycleToolNames = toolNames.filter(
+    (name) => isWorktreeLifecycleTool(name) && toolRegistry?.has(name),
+  );
+  if (codeExecutionEnabled && lifecycleToolNames.length > 0) {
+    const tools = createWorkspaceLifecycleTools({
+      context: codeExecutionContext,
+      authHeaders: () =>
+        codeExecutionAuthHeaders(
+          (bridgeWorkerId) => getCodeApiAuthHeaders(req, bridgeWorkerId),
+          codeExecutionContext,
+        ),
+    });
+    allLoadedTools.push(...tools.filter(({ name }) => lifecycleToolNames.includes(name)));
+  }
+
   const fileAuthoringToolNames = new Set(
     toolRegistry
       ? Array.from(toolRegistry.values())
@@ -2450,7 +2467,9 @@ async function loadToolsForExecution({
       .map((toolDef) => toolDef.name);
   }
 
-  const requestedNonSpecialToolNames = toolNames.filter((name) => !specialToolNames.has(name));
+  const requestedNonSpecialToolNames = toolNames.filter(
+    (name) => !specialToolNames.has(name) && !isWorktreeLifecycleTool(name),
+  );
   const allowedNonSpecialToolNames = requestedNonSpecialToolNames.filter((name) => {
     if (name !== Tools.execute_code) {
       return true;

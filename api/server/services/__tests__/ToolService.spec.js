@@ -106,6 +106,7 @@ jest.mock('@librechat/api', () => ({
   },
   resolveCodeExecutionWorkspaceContext: (...args) =>
     mockResolveCodeExecutionWorkspaceContext(...args),
+  isWorktreeLifecycleTool: (name) => name === 'create_worktree' || name === 'remove_worktree',
   createAttachedWorkspaceBashTool: (...args) => mockCreateAttachedWorkspaceBashTool(...args),
   createLaneGitRecorder: (...args) => mockCreateLaneGitRecorder(...args),
 }));

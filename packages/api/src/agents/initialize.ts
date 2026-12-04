@@ -140,6 +140,7 @@ import { assertAgentAttachmentLimits, isModelBoundAttachmentFile } from './attac
 import { assertModelBoundContent } from '../middleware/modelBoundContent';
 import { createRepositoryInstructionPrefetch } from '~/code/instructions';
 import { resolveAttachedWorkspaceReadFileLines } from '~/code/workspace';
+import { workspaceLifecycleDefinitions } from '~/code/worktree-tools';
 import { getPromptTime, isStableContextEnabled } from './promptCache';
 import { isValidInstructionsPromptLink } from './instructions/linked';
 import { PARTIAL_RESOLVED_CONVERSATION } from './conversationSymbols';
@@ -2614,6 +2615,16 @@ export async function initializeAgent(
       workspaceDetachedCommands: trustedCodeExecutionContext.codeWorkspace?.detachedCommands,
     });
     toolDefinitions = codeExecResult.toolDefinitions;
+    for (const definition of workspaceLifecycleDefinitions(trustedCodeExecutionContext)) {
+      if (
+        toolRegistry?.has(definition.name) ||
+        toolDefinitions?.some(({ name }) => name === definition.name)
+      )
+        continue;
+      toolRegistry?.set(definition.name, definition);
+      toolDefinitions = [...(toolDefinitions ?? []), definition];
+      recordCapabilityToolNames(AgentCapabilities.execute_code, [definition.name]);
+    }
     recordCapabilityToolNames(AgentCapabilities.execute_code, codeExecResult.toolNames);
   } else if (agentRequestsCodeExec) {
     /**
