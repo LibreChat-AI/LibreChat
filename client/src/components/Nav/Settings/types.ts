@@ -50,6 +50,7 @@ export interface SettingsContextValue {
   hasPrompts: boolean;
   isLocalProvider: boolean;
   emailEnabled: boolean;
+  allowNameChange: boolean;
   allowEmailChange: boolean;
   passkeyLoginEnabled: boolean;
   hasPullRequestConnect: boolean;
@@ -58,8 +59,12 @@ export interface SettingsContextValue {
   allowAccountDeletion: boolean;
   aboutEnabled: boolean;
   mascotAllowed: boolean;
+  /** The deployment has the session rail and lets it show itself. */
+  sessionRailAutoOpenAllowed: boolean;
+  engineSTT: string;
   engineTTS: string;
   langfuseConnectionAccess: boolean;
+  langfusePromptSyncAccess?: boolean;
   adminPanelURL: string;
   replyTabBadgeAllowed: boolean;
   replyNotificationsAllowed: boolean;
@@ -148,7 +153,7 @@ export const TABS: TabMeta[] = [
         icon: createLangfuseIcon('h-3.5 w-3.5'),
       },
     ],
-    show: (ctx) => ctx.langfuseConnectionAccess,
+    show: (ctx) => ctx.langfuseConnectionAccess || ctx.langfusePromptSyncAccess === true,
   },
   {
     id: SettingsTabValues.DATA,

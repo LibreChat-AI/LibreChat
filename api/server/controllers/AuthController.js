@@ -1,11 +1,12 @@
+const { getAppConfig } = require('~/server/services/Config');
 const cookies = require('cookie');
-const jwt = require('jsonwebtoken');
 const { logger, runAsSystem, tenantStorage } = require('@librechat/data-schemas');
 const {
   math,
   isEnabled,
   createResetPasswordController,
   createAuthIdentityContext,
+  confirmOpenIdEmailBinding,
   createOpenIDRefreshOwnershipError,
   createOpenIDResponseDelivery,
   isOpenIDRefreshOwnershipError,
@@ -21,6 +22,8 @@ const {
   getSafeErrorMetadata,
   sanitizeUserForAuthResponse,
   clearSessionHintCookie,
+  getOpenIDBearerAudiences,
+  selectReusableOpenIDBearer,
 } = require('@librechat/api');
 const {
   requestPasswordReset,
@@ -39,6 +42,8 @@ const {
   findSession,
   updateUser,
   deleteTokens,
+  generateToken,
+  generateRefreshToken,
 } = require('~/models');
 const { getGraphApiToken } = require('~/server/services/GraphTokenService');
 const { getRefreshTokenBridge } = require('~/server/services/RefreshTokenBridge');
@@ -173,28 +178,10 @@ const getReusableOpenIDSessionToken = (openidTokens) => {
     return null;
   }
 
-  const candidates = [
-    { token: openidTokens?.idToken, type: 'id_token' },
-    { token: openidTokens?.accessToken, type: 'access_token' },
-  ];
-  const now = Math.floor(Date.now() / 1000);
-
-  for (const candidate of candidates) {
-    if (!candidate.token) {
-      continue;
-    }
-    /** Decode only: tokens are from the trusted server-side session; expiry gates reuse. */
-    const decoded = jwt.decode(candidate.token);
-    if (
-      decoded &&
-      typeof decoded === 'object' &&
-      decoded.exp > now + OPENID_EXPIRY_BUFFER_SECONDS
-    ) {
-      return candidate;
-    }
-  }
-
-  return null;
+  return selectReusableOpenIDBearer(openidTokens, {
+    audiences: getOpenIDBearerAudiences(process.env.OPENID_CLIENT_ID, process.env.OPENID_AUDIENCE),
+    expiryBufferSeconds: OPENID_EXPIRY_BUFFER_SECONDS,
+  });
 };
 
 const withOpenIDResponseDelivery = createOpenIDResponseDelivery({
@@ -221,13 +208,18 @@ const resetPasswordController = createResetPasswordController({
   deleteAllUserSessions,
   deletePasskeysByUser,
   awaitAuthUserDocEviction,
+  updateUser,
 });
 
 const refreshLocalSession = createLocalRefreshHandler({
+  getAppConfig,
   userProjection: AUTH_REFRESH_USER_PROJECTION,
   getUserById,
   findSession,
+  generateToken,
+  generateRefreshToken,
   setAuthTokens,
+  setCloudFrontAuthCookies,
   deleteAllUserSessions,
   deleteSession,
   generateTwoFactorSetupToken,
@@ -376,6 +368,13 @@ const refreshController = async (req, res) => {
               resolvedUserId: user._id.toString(),
             },
           );
+          clearSessionHintCookie(res);
+          return res.status(401).redirect('/login');
+        }
+
+        if (
+          !(await confirmOpenIdEmailBinding(refreshResult, claims.sub, openidIssuer, updateUser))
+        ) {
           clearSessionHintCookie(res);
           return res.status(401).redirect('/login');
         }

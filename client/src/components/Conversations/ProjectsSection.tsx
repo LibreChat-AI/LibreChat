@@ -1,4 +1,5 @@
-import { memo, useCallback, useId, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useSetAtom } from 'jotai';
 import { useDrop } from 'react-dnd';
 import { useRecoilValue } from 'recoil';
 import * as Ariakit from '@ariakit/react';
@@ -7,10 +8,10 @@ import { Constants, QueryKeys } from 'librechat-data-provider';
 import { useNavigate, useLocation, useSearchParams } from 'react-router-dom';
 import {
   ChevronDown,
-  ChevronRight,
   Ellipsis,
   Folder,
   FolderPlus,
+  FolderOpen,
   Folders,
   Pencil,
   Trash2,
@@ -39,11 +40,15 @@ import {
   useActiveJobs,
   useConversationsInfiniteQuery,
 } from '~/data-provider';
+import { workspaceFocusEvent, workspaceNameInput } from '~/components/Projects/ProjectEditor';
+import { useLocalize, useLocalStorage, useNewConvo, useProjectsAccess } from '~/hooks';
 import ProjectCreateDialog from '~/components/Projects/ProjectCreateDialog';
 import ProjectDeleteDialog from '~/components/Projects/ProjectDeleteDialog';
+import { runPlaygroundAction } from '~/components/Chat/Playground/state';
 import ProjectEditDialog from '~/components/Projects/ProjectEditDialog';
-import { useLocalize, useLocalStorage, useNewConvo } from '~/hooks';
+import { useAskBeforeLeaving } from '~/components/Workspace/Page/guard';
 import { clearMessagesCache, cn, rowActionClasses } from '~/utils';
+import SidebarIcon from '~/components/UnifiedSidebar/icons/Icon';
 import { Collapse } from '~/components/ui';
 import Convo from './Convo';
 import store from '~/store';
@@ -53,7 +58,7 @@ const INLINE_CHAT_LIMIT = 8;
 /** `cn` is what resolves the base utilities this variant overrides. */
 const iconButtonClassName = cn(
   buttonVariants({ variant: 'section-action', size: 'icon-xs' }),
-  'shrink-0',
+  'shrink-0 no-touch:opacity-0 no-touch:group-hover/section:opacity-100 no-touch:group-focus-within/section:opacity-100',
 );
 
 const noop = () => {};
@@ -61,7 +66,7 @@ const noop = () => {};
 type ProjectChatsInlineProps = {
   projectId: string;
   expanded: boolean;
-  toggleNav: () => void;
+  toggleNav: (afterSlide?: () => void) => void;
   onShowAll: () => void;
 };
 
@@ -103,6 +108,12 @@ const ProjectChatsInline = memo(function ProjectChatsInline({
     conversations.length > INLINE_CHAT_LIMIT ||
     (data?.pages[data.pages.length - 1]?.nextCursor ?? null) != null;
   const visible = conversations.slice(0, INLINE_CHAT_LIMIT);
+
+  /** A disabled query still reports `isLoading`: a project never opened would
+   *  pulse skeletons out of sight, and has no answer to call empty either. */
+  if (!expanded && data == null) {
+    return null;
+  }
 
   if (isLoading && conversations.length === 0) {
     return (
@@ -171,7 +182,7 @@ ProjectChatsInline.displayName = 'ProjectChatsInline';
 
 type ProjectItemProps = {
   project: TChatProject;
-  toggleNav: () => void;
+  toggleNav: (afterSlide?: () => void) => void;
   defaultExpanded: boolean;
   isActive: boolean;
 };
@@ -180,14 +191,49 @@ const ProjectItem = memo(
   function ProjectItem({ project, toggleNav, defaultExpanded, isActive }: ProjectItemProps) {
     const localize = useLocalize();
     const navigate = useNavigate();
+    const askBeforeLeaving = useAskBeforeLeaving();
     const location = useLocation();
     const [searchParams, setSearchParams] = useSearchParams();
     const queryClient = useQueryClient();
     const { newConversation } = useNewConvo();
+    const run = useSetAtom(runPlaygroundAction);
     const conversationId = useRecoilValue(store.conversationIdByIndex(0));
     const menuId = useId();
     const [expanded, setExpanded] = useState(defaultExpanded);
     const [isMenuOpen, setIsMenuOpen] = useState(false);
+    /**
+     * One-way: true once the pointer or focus has reached the row, or its menu was asked for.
+     * Until then the row draws a plain button in place of the menu's trigger, because Ariakit's
+     * trigger is a hovercard anchor that listens on the document from the moment it mounts, so
+     * every listed project would otherwise add a listener to every page.
+     */
+    const [reached, setReached] = useState(false);
+    const placeholder = useRef<HTMLButtonElement>(null);
+    const trigger = useRef<HTMLButtonElement>(null);
+    /**
+     * What the placeholder was asked to do, replayed on the trigger once it mounts so Ariakit opens
+     * the menu the way it would have: a click with its own `detail`, or an arrow key reaching the
+     * placeholder by keyboard (Shift+Tab lands on it first), which Ariakit reads by placement.
+     */
+    const handoff = useRef<{ click: number } | { key: string } | null>(null);
+    useLayoutEffect(() => {
+      const next = handoff.current;
+      const button = trigger.current;
+      if (next == null || button == null) {
+        return;
+      }
+      handoff.current = null;
+      if ('click' in next) {
+        button.dispatchEvent(
+          new MouseEvent('click', { bubbles: true, cancelable: true, detail: next.click }),
+        );
+        return;
+      }
+      button.focus();
+      button.dispatchEvent(
+        new KeyboardEvent('keydown', { key: next.key, bubbles: true, cancelable: true }),
+      );
+    }, [reached]);
     /** The dialog items keep the menu open so it does not steal focus from the
      *  dialog mounting beside it; closing the dialog closes the menu too. */
     const closeMenuWith = (setOpen: (open: boolean) => void, open: boolean) => {
@@ -231,9 +277,11 @@ const ProjectItem = memo(
     dropRef(projectRowRef);
 
     const openProject = useCallback(() => {
-      navigate(`/projects/${project._id}`);
-      toggleNav();
-    }, [navigate, project._id, toggleNav]);
+      askBeforeLeaving(() => {
+        navigate(`/projects/${project._id}`);
+        toggleNav();
+      });
+    }, [askBeforeLeaving, navigate, project._id, toggleNav]);
 
     const startChat = useCallback(
       (event: MouseEvent<HTMLAnchorElement>) => {
@@ -241,22 +289,28 @@ const ProjectItem = memo(
           return;
         }
         event.preventDefault();
-        clearMessagesCache(queryClient, conversationId);
-        queryClient.invalidateQueries([QueryKeys.messages]);
-        /** `navigate()` defers search-param updates; ChatRoute then sees a
-         *  project-scoped draft against an unscoped `/c/new` and wipes it.
-         *  Commit `?projectId` in the same turn, the same way the landing chip does. */
-        if (location.pathname === `/c/${Constants.NEW_CONVO}`) {
-          const nextParams = new URLSearchParams(searchParams);
-          nextParams.set('projectId', project._id);
-          setSearchParams(nextParams, { replace: true, flushSync: true });
-        } else {
-          navigate(projectChatPath);
-        }
-        newConversation({ template: { chatProjectId: project._id } });
-        toggleNav();
+        askBeforeLeaving(() =>
+          run(() => {
+            clearMessagesCache(queryClient, conversationId);
+            queryClient.invalidateQueries([QueryKeys.messages]);
+            /** `navigate()` defers search-param updates; ChatRoute then sees a
+             *  project-scoped draft against an unscoped `/c/new` and wipes it.
+             *  Commit `?projectId` in the same turn, the same way the landing chip does. */
+            if (location.pathname === `/c/${Constants.NEW_CONVO}`) {
+              const nextParams = new URLSearchParams(searchParams);
+              nextParams.set('projectId', project._id);
+              setSearchParams(nextParams, { replace: true, flushSync: true });
+            } else {
+              navigate(projectChatPath);
+            }
+            newConversation({ template: { chatProjectId: project._id } });
+            toggleNav();
+          }),
+        );
       },
       [
+        askBeforeLeaving,
+        run,
         conversationId,
         location.pathname,
         navigate,
@@ -274,15 +328,26 @@ const ProjectItem = memo(
       () => [
         {
           id: `${menuId}-open`,
-          label: localize('com_ui_open_project'),
+          label: localize('com_ui_open'),
           icon: <Folder className="text-text-secondary size-4" aria-hidden="true" />,
           onClick: openProject,
         },
         {
           id: `${menuId}-rename`,
-          label: localize('com_ui_edit_project'),
+          label: localize('com_ui_edit'),
           icon: <Pencil className="text-text-secondary size-4" aria-hidden="true" />,
-          onClick: () => setIsEditOpen(true),
+          onClick: () => {
+            const input = workspaceNameInput(project._id);
+            if (!input) {
+              setIsEditOpen(true);
+              return;
+            }
+            setIsMenuOpen(false);
+            toggleNav(() => {
+              // Let the drawer release focus and the menu finish closing.
+              setTimeout(() => input.dispatchEvent(new Event(workspaceFocusEvent)), 0);
+            });
+          },
           hideOnClick: false,
           ref: editMenuRef,
           render: (props) => <button {...props} />,
@@ -297,12 +362,23 @@ const ProjectItem = memo(
           render: (props) => <button {...props} />,
         },
       ],
-      [localize, menuId, openProject],
+      [localize, menuId, openProject, project._id, toggleNav],
     );
 
     return (
       <li className="max-w-full min-w-0 list-none" ref={projectRowRef}>
         <div
+          onPointerEnter={(event) => {
+            if (event.pointerType === 'mouse') {
+              setReached(true);
+            }
+          }}
+          onFocus={(event) => {
+            /* A tap focuses the placeholder before its click: swapping it then would lose the click. */
+            if (!placeholder.current?.contains(event.target)) {
+              setReached(true);
+            }
+          }}
           className={cn(
             'group text-text-primary relative flex h-9 max-w-full min-w-0 items-center rounded-lg text-sm',
             isActive || isMenuOpen || (isDropOver && canDrop)
@@ -319,14 +395,9 @@ const ProjectItem = memo(
             aria-label={project.name}
             className="focus-visible:ring-text-primary flex w-full max-w-full min-w-0 flex-1 items-center gap-2 rounded-lg py-1.5 ps-1.5 pe-16 text-start outline-hidden focus-visible:ring-2 focus-visible:ring-inset"
           >
-            <ChevronRight
-              className={cn(
-                'text-text-tertiary h-3.5 w-3.5 shrink-0 transition-transform duration-200 rtl:-scale-x-100',
-                expanded && 'rotate-90 rtl:-rotate-90',
-              )}
-              aria-hidden="true"
-            />
-            <Folder className="text-text-secondary h-4 w-4 shrink-0" aria-hidden="true" />
+            <span className="text-text-secondary size-4 shrink-0" aria-hidden="true">
+              <SidebarIcon icon={expanded ? FolderOpen : Folder} className="size-4" />
+            </span>
             <span className="max-w-full min-w-0 truncate wrap-anywhere">{project.name}</span>
           </button>
           <div
@@ -335,6 +406,54 @@ const ProjectItem = memo(
                menu. Each control reveals itself. */
             className="absolute inset-e-1 top-1/2 flex -translate-y-1/2 items-center gap-1"
           >
+            {reached ? (
+              <DropdownPopup
+                data-icon-motion="off"
+                portal={true}
+                focusLoop={true}
+                unmountOnHide={true}
+                menuId={menuId}
+                isOpen={isMenuOpen}
+                setIsOpen={setIsMenuOpen}
+                className="z-[125]"
+                minWidth="11rem"
+                iconClassName="me-2 text-text-secondary"
+                trigger={
+                  <Ariakit.MenuButton
+                    ref={trigger}
+                    aria-label={localize('com_ui_more_options')}
+                    className={rowActionClasses({ open: isMenuOpen })}
+                  >
+                    <Ellipsis className="h-4 w-4" aria-hidden="true" />
+                  </Ariakit.MenuButton>
+                }
+                items={menuItems}
+              />
+            ) : (
+              /* Touch has no hover, and keyboard focus can land here first: hand what it is asked to the trigger. */
+              <button
+                ref={placeholder}
+                type="button"
+                aria-label={localize('com_ui_more_options')}
+                aria-haspopup="menu"
+                aria-expanded={false}
+                className={rowActionClasses()}
+                onClick={(event) => {
+                  handoff.current = { click: event.detail };
+                  setReached(true);
+                }}
+                onKeyDown={(event) => {
+                  if (!event.key.startsWith('Arrow')) {
+                    return;
+                  }
+                  event.preventDefault();
+                  handoff.current = { key: event.key };
+                  setReached(true);
+                }}
+              >
+                <Ellipsis className="h-4 w-4" aria-hidden="true" />
+              </button>
+            )}
             <TooltipAnchor
               description={localize('com_ui_new_chat_in_project', { name: project.name })}
               render={
@@ -344,29 +463,11 @@ const ProjectItem = memo(
                   className={rowActionClasses({ visible: isMenuOpen })}
                   onClick={startChat}
                 >
-                  <NewChatIcon className="h-4 w-4" />
+                  <span className="text-text-primary flex" aria-hidden="true">
+                    <SidebarIcon icon={NewChatIcon} className="h-4 w-4" enabled={false} />
+                  </span>
                 </a>
               }
-            />
-            <DropdownPopup
-              portal={true}
-              focusLoop={true}
-              unmountOnHide={true}
-              menuId={menuId}
-              isOpen={isMenuOpen}
-              setIsOpen={setIsMenuOpen}
-              className="z-[125]"
-              minWidth="11rem"
-              iconClassName="me-2 text-text-secondary"
-              trigger={
-                <Ariakit.MenuButton
-                  aria-label={localize('com_ui_more_options')}
-                  className={rowActionClasses({ open: isMenuOpen })}
-                >
-                  <Ellipsis className="h-4 w-4" aria-hidden="true" />
-                </Ariakit.MenuButton>
-              }
-              items={menuItems}
             />
           </div>
         </div>
@@ -409,20 +510,18 @@ const ProjectItem = memo(
 ProjectItem.displayName = 'ProjectItem';
 
 interface ProjectsSectionProps {
-  toggleNav: () => void;
+  toggleNav: (afterSlide?: () => void) => void;
   isAuthenticated: boolean;
 }
 
 const ProjectsSection = ({ toggleNav, isAuthenticated }: ProjectsSectionProps) => {
   const localize = useLocalize();
   const navigate = useNavigate();
+  const askBeforeLeaving = useAskBeforeLeaving();
   const location = useLocation();
-  const [storedExpanded, setStoredExpanded] = useLocalStorage('projectsSectionExpanded', true);
-  const [hasToggledSection, setHasToggledSection] = useLocalStorage(
-    'projectsSectionToggled',
-    false,
-  );
+  const [isExpanded, setIsExpanded] = useLocalStorage('projectsSectionExpanded', true);
   const [isCreateOpen, setIsCreateOpen] = useState(false);
+  const { canCreate } = useProjectsAccess();
   const conversation = useRecoilValue(store.conversationByIndex(0));
   const conversationProjectId = conversation?.chatProjectId ?? null;
   /** A project workspace route wins so a leftover conversation scope cannot
@@ -438,18 +537,12 @@ const ProjectsSection = ({ toggleNav, isAuthenticated }: ProjectsSectionProps) =
   const projects = useMemo(() => data?.pages.flatMap((page) => page.projects) ?? [], [data?.pages]);
   const hasMore = (data?.pages[data.pages.length - 1]?.nextCursor ?? null) != null;
 
-  /**
-   * Collapse the section by default for users with no projects who have never
-   * toggled it, to keep the sidebar compact. An explicit toggle, or a collapse
-   * set before this default existed (stored === false), is always respected.
-   */
-  const respectStoredExpanded = hasToggledSection || storedExpanded === false;
-  const isExpanded = respectStoredExpanded ? storedExpanded : isLoading || projects.length > 0;
-
   const openProjects = useCallback(() => {
-    navigate('/projects');
-    toggleNav();
-  }, [navigate, toggleNav]);
+    askBeforeLeaving(() => {
+      navigate('/projects');
+      toggleNav();
+    });
+  }, [askBeforeLeaving, navigate, toggleNav]);
 
   const renderProjectsBody = () => {
     if (isLoading && projects.length === 0) {
@@ -457,6 +550,12 @@ const ProjectsSection = ({ toggleNav, isAuthenticated }: ProjectsSectionProps) =
         <div className="flex justify-start py-2 ps-2">
           <Spinner tone="secondary" className="h-4 w-4" />
         </div>
+      );
+    }
+
+    if (projects.length === 0 && !canCreate) {
+      return (
+        <p className="text-text-secondary py-1.5 ps-2 text-sm">{localize('com_ui_no_projects')}</p>
       );
     }
 
@@ -472,7 +571,7 @@ const ProjectsSection = ({ toggleNav, isAuthenticated }: ProjectsSectionProps) =
           onClick={() => setIsCreateOpen(true)}
           className="flex w-full justify-start"
         >
-          <FolderPlus className="h-4 w-4 shrink-0" aria-hidden="true" />
+          <SidebarIcon icon={FolderPlus} className="h-4 w-4 shrink-0" />
           <span className="truncate">{localize('com_ui_new_project')}</span>
         </Button>
       );
@@ -511,25 +610,25 @@ const ProjectsSection = ({ toggleNav, isAuthenticated }: ProjectsSectionProps) =
   }
 
   return (
-    <div className="flex flex-col px-3 pt-3 text-sm">
+    <div className="group/section flex flex-col px-3 pt-3 text-sm">
       <div className="flex h-8 w-full items-center pe-1">
         <button
           type="button"
-          onClick={() => {
-            setStoredExpanded(!isExpanded);
-            setHasToggledSection(true);
-          }}
+          onClick={() => setIsExpanded(!isExpanded)}
           className={cn(buttonVariants({ variant: 'section-header' }), 'group min-w-0 flex-1')}
           aria-expanded={isExpanded}
         >
           <span className="truncate select-none">{localize('com_ui_projects')}</span>
-          <ChevronDown
+          {/* The reveal and the turn sit on a wrapper: the icon owns its own motion. */}
+          <span
+            aria-hidden="true"
             className={cn(
-              'h-3 w-3 shrink-0 transition-transform duration-200',
+              'no-touch:opacity-0 no-touch:group-hover/section:opacity-100 no-touch:group-focus-within/section:opacity-100 flex shrink-0 transition-transform duration-200 motion-reduce:transition-none',
               isExpanded ? '' : '-rotate-90',
             )}
-            aria-hidden="true"
-          />
+          >
+            <SidebarIcon icon={ChevronDown} className="h-3 w-3" />
+          </span>
         </button>
         <TooltipAnchor
           description={localize('com_ui_all_projects')}
@@ -540,7 +639,7 @@ const ProjectsSection = ({ toggleNav, isAuthenticated }: ProjectsSectionProps) =
               className={iconButtonClassName}
               onClick={openProjects}
             >
-              <Folders className="h-4 w-4" aria-hidden="true" />
+              <SidebarIcon icon={Folders} className="size-4" />
             </button>
           }
         />
@@ -551,14 +650,18 @@ const ProjectsSection = ({ toggleNav, isAuthenticated }: ProjectsSectionProps) =
         <div className="pt-0.5">{renderProjectsBody()}</div>
       </Collapse>
 
-      <ProjectCreateDialog
-        open={isCreateOpen}
-        onOpenChange={setIsCreateOpen}
-        onCreated={(project) => {
-          navigate(`/projects/${project._id}`);
-          toggleNav();
-        }}
-      />
+      {canCreate && (
+        <ProjectCreateDialog
+          open={isCreateOpen}
+          onOpenChange={setIsCreateOpen}
+          onCreated={(project) =>
+            askBeforeLeaving(() => {
+              navigate(`/projects/${project._id}`);
+              toggleNav();
+            })
+          }
+        />
+      )}
     </div>
   );
 };

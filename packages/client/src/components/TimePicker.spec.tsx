@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import userEvent from '@testing-library/user-event';
-import { render, screen, within } from '@testing-library/react';
+import { fireEvent, render, screen, within } from '@testing-library/react';
 import TimePicker, { MinutePicker } from './TimePicker';
 
 const LABELS = { hour: 'Hour', minute: 'Minute', meridiem: 'AM or PM', am: 'AM', pm: 'PM' };
@@ -171,5 +171,54 @@ describe('MinutePicker', () => {
 
     await user.click(within(minutes).getByRole('radio', { name: '30' }));
     expect(screen.getByTestId('minute')).toHaveTextContent('30');
+  });
+
+  it('keeps ArrowRight advancing like ArrowDown in an RTL document, since the column is vertical', async () => {
+    const user = userEvent.setup();
+    document.documentElement.setAttribute('dir', 'rtl');
+    try {
+      render(<MinuteHarness />);
+      await user.click(screen.getByRole('button', { name: 'Minutes past the hour 00' }));
+      const minutes = screen.getByRole('radiogroup', { name: 'Minute' });
+      const options = within(minutes).getAllByRole('radio');
+
+      fireEvent.keyDown(options[0], { key: 'ArrowRight' });
+      expect(screen.getByTestId('minute')).toHaveTextContent(
+        options[1].getAttribute('data-value') ?? '',
+      );
+    } finally {
+      document.documentElement.removeAttribute('dir');
+    }
+  });
+});
+
+describe('TimePicker placement', () => {
+  const noop = () => undefined;
+
+  it('keeps the columns beside the trigger by default, for a dialog to host them', async () => {
+    const user = userEvent.setup();
+    const { container } = render(
+      <TimePicker hour={9} minute={0} hour12={true} labels={LABELS} onChange={noop} />,
+    );
+    await user.click(screen.getByRole('button'));
+    expect(container).toContainElement(screen.getByRole('radiogroup', { name: 'Hour' }));
+  });
+
+  it('renders the columns on the body when asked, out of any containing block', async () => {
+    const user = userEvent.setup();
+    const { container } = render(
+      <TimePicker
+        hour={9}
+        minute={0}
+        hour12={true}
+        labels={LABELS}
+        onChange={noop}
+        portal={true}
+      />,
+    );
+    await user.click(screen.getByRole('button'));
+    const column = screen.getByRole('radiogroup', { name: 'Hour' });
+    expect(container).not.toContainElement(column);
+    expect(document.body).toContainElement(column);
   });
 });

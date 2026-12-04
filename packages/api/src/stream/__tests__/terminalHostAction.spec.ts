@@ -366,6 +366,39 @@ describe('GenerationJobManager terminal host actions', () => {
     );
   });
 
+  it.each(['complete', 'error', 'abort'] as const)(
+    'reconciles delivery %s with the same retryable source authority',
+    async (outcome) => {
+      const handler = jest
+        .fn()
+        .mockRejectedValueOnce(new Error('source unavailable'))
+        .mockResolvedValue(undefined);
+      manager.setTerminalHostActionHandler(handler);
+      const streamId = `delivery-${outcome}`;
+      const job = await manager.createJob(streamId, 'owner', streamId, {
+        initialMetadata: { agentEventDeliveryKey: 'delivery-event' },
+      });
+      if (outcome === 'abort')
+        await manager.abortJob(streamId, { expectedCreatedAt: job.createdAt });
+      else
+        await manager.completeJob(
+          streamId,
+          outcome === 'error' ? 'execution_failed' : undefined,
+          job.createdAt,
+        );
+      expect(handler).toHaveBeenCalledTimes(1);
+      expect(await store.getJob(streamId)).toMatchObject({ terminalHostActionPending: true });
+      await expect(manager.retryTerminalHostAction(streamId, job.createdAt + 1)).resolves.toBe(
+        false,
+      );
+      await expect(manager.retryTerminalHostAction(streamId, job.createdAt)).resolves.toBe(true);
+      expect(handler).toHaveBeenCalledTimes(2);
+      expect(await store.getJob(streamId)).not.toHaveProperty('terminalHostActionPending');
+      await manager.retryTerminalHostAction(streamId, job.createdAt);
+      expect(handler).toHaveBeenCalledTimes(2);
+    },
+  );
+
   it('retries an exact pending terminal host action when late evidence arrives', async () => {
     const handler = jest
       .fn()
@@ -583,13 +616,32 @@ describe('GenerationJobManager terminal host actions', () => {
       },
     });
 
+    // Completed workspace results can be large. Keep the first snapshot stalled while
+    // the producer emits more steps; Redis only needs the newest full timeline next.
+    const output = 'x'.repeat(64 * 1024);
+    for (let index = 1; index <= 32; index++) {
+      await manager.emitChunk(streamId, {
+        event: 'on_run_step_completed',
+        data: {
+          result: {
+            id: `step-${index}`,
+            index,
+            type: 'tool_call',
+            tool_call: { id: `call-${index}`, name: 'bash_tool', output },
+          },
+        },
+      });
+    }
+    expect(writes).toHaveLength(1);
+
     const completing = manager.completeJob(streamId, undefined, job.createdAt);
     await new Promise<void>((resolve) => setImmediate(resolve));
     expect(handler).not.toHaveBeenCalled();
     releaseFirstWrite?.();
     await expect(completing).resolves.toBe(true);
 
-    expect(writes[writes.length - 1]).toEqual([expect.objectContaining({ status: 'completed' })]);
+    expect(writes.map((steps) => steps.length)).toEqual([1, 33]);
+    expect(writes[1].every((step) => step.status === 'completed')).toBe(true);
     expect(handler).toHaveBeenCalledTimes(1);
   });
 

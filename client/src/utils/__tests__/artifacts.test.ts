@@ -15,7 +15,9 @@ import {
   isSvgArtifactType,
   languageForFilename,
   normalizeArtifactType,
+  toolArtifactKey,
   TOOL_ARTIFACT_TYPES,
+  TAILWIND_ORDER,
 } from '../artifacts';
 
 const TAILWIND_CDN = 'https://cdn.tailwindcss.com/3.4.17#tailwind.js';
@@ -102,7 +104,8 @@ describe('SVG artifact template mapping (#16087)', () => {
 describe('buildSandpackOptions', () => {
   it('includes externalResources with .js fragment hint for static template', () => {
     const options = buildSandpackOptions('static');
-    expect(options?.externalResources).toEqual([TAILWIND_CDN]);
+    expect(options?.externalResources).toEqual([TAILWIND_CDN, TAILWIND_ORDER]);
+    expect(TAILWIND_ORDER).toMatch(/^data:text\/javascript,[^#]*#tailwind-order\.js$/);
   });
 
   it('includes externalResources for react-ts template', () => {
@@ -116,7 +119,7 @@ describe('buildSandpackOptions', () => {
     >[1];
     const options = buildSandpackOptions('static', config);
     expect(options?.bundlerURL).toBe('https://static.example.com');
-    expect(options?.externalResources).toEqual([TAILWIND_CDN]);
+    expect(options?.externalResources).toEqual([TAILWIND_CDN, TAILWIND_ORDER]);
   });
 
   it('uses bundlerURL when template is react-ts and config is provided', () => {
@@ -131,6 +134,78 @@ describe('buildSandpackOptions', () => {
   it('returns base options without bundlerURL when no config is provided', () => {
     const options = buildSandpackOptions('react-ts');
     expect(options?.bundlerURL).toBeUndefined();
+  });
+
+  it.each([
+    ['static', [TAILWIND_CDN, TAILWIND_ORDER]],
+    ['react-ts', [TAILWIND_CDN]],
+  ] as const)('treats an empty bundler URL as unset for the %s template', (template, resources) => {
+    const options = buildSandpackOptions(template, { bundlerURL: '', staticBundlerURL: '' });
+    expect(options?.bundlerURL).toBeUndefined();
+    expect(options?.externalResources).toEqual(resources);
+  });
+});
+
+describe('Tailwind style order in static previews (#16841)', () => {
+  const prefix = 'data:text/javascript,';
+  const script = decodeURIComponent(
+    TAILWIND_ORDER.slice(prefix.length, TAILWIND_ORDER.lastIndexOf('#')),
+  );
+
+  /** Mirrors the Play CDN: an attribute-less `<style>` appended to the end of `<head>`. */
+  const appendTailwind = (doc: Document) => {
+    const style = doc.createElement('style');
+    doc.head.append(style);
+    style.textContent = '*, ::before, ::after{--tw-ring-inset: }/* ! tailwindcss v3.4.17 */h1{}';
+    return style;
+  };
+
+  const setup = (head: string) => {
+    const doc = document.implementation.createHTMLDocument('preview');
+    doc.head.innerHTML = `<script src="${TAILWIND_CDN}"></script><script src="${TAILWIND_ORDER}"></script>${head}`;
+    new Function('document', script)(doc);
+    return doc;
+  };
+
+  const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+  it('moves the generated Tailwind style in front of the page stylesheets', async () => {
+    const doc = setup('<title>Test</title><style id="page">h1{font-size:64px}</style>');
+    const tailwind = appendTailwind(doc);
+    await flush();
+    expect(tailwind.nextElementSibling).toBe(doc.getElementById('page'));
+  });
+
+  it('treats a page stylesheet link as the first page stylesheet', async () => {
+    const doc = setup('<link id="sheet" rel="stylesheet" href="page.css"><style>h1{}</style>');
+    const tailwind = appendTailwind(doc);
+    await flush();
+    expect(tailwind.nextElementSibling).toBe(doc.getElementById('sheet'));
+  });
+
+  it('skips text/tailwindcss source blocks, which the browser does not apply', async () => {
+    const doc = setup('<style type="text/tailwindcss">@apply x;</style><style id="page"></style>');
+    const tailwind = appendTailwind(doc);
+    await flush();
+    expect(tailwind.nextElementSibling).toBe(doc.getElementById('page'));
+  });
+
+  it('leaves the order alone when the page loads the Tailwind CDN itself', async () => {
+    const doc = setup('<script src="https://cdn.tailwindcss.com"></script><style></style>');
+    const tailwind = appendTailwind(doc);
+    await flush();
+    expect(doc.head.lastElementChild).toBe(tailwind);
+  });
+
+  it('only moves the attribute-less style the CDN generates', async () => {
+    const doc = setup('<style id="a"></style>');
+    const page = doc.createElement('style');
+    page.id = 'b';
+    page.textContent = '/* ! tailwindcss v3.4.17 */';
+    page.setAttribute('data-page', '');
+    doc.head.append(page);
+    await flush();
+    expect(doc.head.lastElementChild).toBe(page);
   });
 });
 
@@ -150,7 +225,9 @@ describe('detectArtifactTypeFromFile', () => {
     ['report.docx', TOOL_ARTIFACT_TYPES.DOCX],
     ['data.csv', TOOL_ARTIFACT_TYPES.SPREADSHEET],
     ['workbook.xlsx', TOOL_ARTIFACT_TYPES.SPREADSHEET],
+    ['macros.xlsm', TOOL_ARTIFACT_TYPES.SPREADSHEET],
     ['legacy.xls', TOOL_ARTIFACT_TYPES.SPREADSHEET],
+    ['workbook.xlsb', TOOL_ARTIFACT_TYPES.SPREADSHEET],
     ['sheet.ods', TOOL_ARTIFACT_TYPES.SPREADSHEET],
     ['slides.pptx', TOOL_ARTIFACT_TYPES.PRESENTATION],
     ['template.potx', TOOL_ARTIFACT_TYPES.PRESENTATION],
@@ -185,6 +262,7 @@ describe('detectArtifactTypeFromFile', () => {
     ['report.docx', TOOL_ARTIFACT_TYPES.DOCX, 'html' as const],
     ['data.csv', TOOL_ARTIFACT_TYPES.SPREADSHEET, 'html' as const],
     ['workbook.xlsx', TOOL_ARTIFACT_TYPES.SPREADSHEET, 'html' as const],
+    ['macros.xlsm', TOOL_ARTIFACT_TYPES.SPREADSHEET, 'html' as const],
     ['slides.pptx', TOOL_ARTIFACT_TYPES.PRESENTATION, 'html' as const],
   ])(
     'returns null when %s has no text (renderer needs real content)',
@@ -217,7 +295,10 @@ describe('detectArtifactTypeFromFile', () => {
       'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
       TOOL_ARTIFACT_TYPES.SPREADSHEET,
     ],
+    ['application/vnd.ms-excel.sheet.macroEnabled.12', TOOL_ARTIFACT_TYPES.SPREADSHEET],
+    ['application/vnd.ms-excel.sheet.macroenabled.12', TOOL_ARTIFACT_TYPES.SPREADSHEET],
     ['application/vnd.ms-excel', TOOL_ARTIFACT_TYPES.SPREADSHEET],
+    ['application/vnd.ms-excel.sheet.binary.macroenabled.12', TOOL_ARTIFACT_TYPES.SPREADSHEET],
     ['application/vnd.oasis.opendocument.spreadsheet', TOOL_ARTIFACT_TYPES.SPREADSHEET],
     ['text/csv', TOOL_ARTIFACT_TYPES.SPREADSHEET],
     ['application/csv', TOOL_ARTIFACT_TYPES.SPREADSHEET],
@@ -652,6 +733,35 @@ describe('languageForFilename', () => {
     expect(languageForFilename('noext', 'application/octet-stream')).toBe('');
     expect(languageForFilename('noext', undefined)).toBe('');
     expect(languageForFilename('noext')).toBe('');
+  });
+});
+
+describe('toolArtifactKey', () => {
+  it('prefers file_id over filepath and filename', () => {
+    expect(
+      toolArtifactKey({
+        file_id: 'fid-1',
+        filepath: '/uploads/session-a/index.html',
+        filename: 'index.html',
+      }),
+    ).toBe('tool-artifact-fid-1');
+  });
+
+  it('falls back to filepath before filename when file_id is missing', () => {
+    /* Id-less attachments are download fallbacks with a unique per-session
+     * filepath; keying by filename would merge genuinely different files
+     * that happen to share a display name. */
+    expect(
+      toolArtifactKey({ filepath: '/uploads/session-a/index.html', filename: 'index.html' }),
+    ).toBe('tool-artifact-/uploads/session-a/index.html');
+  });
+
+  it('falls back to filename when neither file_id nor filepath is present', () => {
+    expect(toolArtifactKey({ filename: 'index.html' })).toBe('tool-artifact-index.html');
+  });
+
+  it("falls back to 'unknown' when nothing identifies the file", () => {
+    expect(toolArtifactKey({})).toBe('tool-artifact-unknown');
   });
 });
 

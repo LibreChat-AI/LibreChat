@@ -9,9 +9,11 @@ import {
   SelectList,
   SelectPopover,
   SelectProvider,
+  useSelectStore,
 } from '@ariakit/react';
 import './AnimatePopover.css';
 import { JSX } from 'react/jsx-runtime';
+import useHeldEscape from '~/hooks/useHeldEscape';
 import { cn, disabledFillClasses } from '~/utils';
 
 type MultiSelectItem<T extends string> = T | { label: string; value: T };
@@ -130,14 +132,18 @@ export default function MultiSelect<T extends string>({
     }
   };
 
+  const select = useSelectStore({
+    value: selectedValues,
+    setValue: handleValueChange,
+    open: isPopoverOpen,
+    setOpen: handleOpenChange,
+  });
+  /** Inside an `OGDialog`, the first Escape closes the list and the dialog stays open. */
+  useHeldEscape(select);
+
   return (
     <div className={className}>
-      <SelectProvider
-        value={selectedValues}
-        setValue={handleValueChange}
-        open={isPopoverOpen}
-        setOpen={handleOpenChange}
-      >
+      <SelectProvider store={select}>
         {label && (
           <SelectLabel className={cn('text-text-primary mb-1 block text-sm', labelClassName)}>
             {label}
@@ -159,12 +165,12 @@ export default function MultiSelect<T extends string>({
           onChange={(e) => e.stopPropagation()}
         >
           {selectIcon && <span>{selectIcon as React.JSX.Element}</span>}
-          <span className={cn('mr-auto truncate', !showSelectedValues && 'hidden md:block')}>
+          <span className={cn('me-auto truncate', !showSelectedValues && 'hidden md:block')}>
             {renderSelectedValues(selectedValues, placeholder, items)}
           </span>
           <SelectArrow
             className={cn(
-              'ml-1 stroke-1 text-base opacity-75 transition-transform duration-300',
+              'ms-1 stroke-1 text-base opacity-75 transition-transform duration-300',
               !showSelectedValues && 'hidden md:block',
               isPopoverOpen && 'rotate-180',
             )}
@@ -221,7 +227,7 @@ export default function MultiSelect<T extends string>({
                       {isCurrentItemSelected && <Check className="size-3.5" strokeWidth={2} />}
                     </span>
                   ) : (
-                    <SelectItemCheck className="text-text-primary mr-0.5" />
+                    <SelectItemCheck className="text-text-primary me-0.5" />
                   )}
                   <span className="truncate">{label}</span>
                 </>

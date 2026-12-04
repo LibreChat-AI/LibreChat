@@ -95,7 +95,9 @@ jest.mock('~/cache', () => ({
 
 const {
   createAgent: createAgentHandler,
+  createAgentForRequest,
   getAgent: getAgentHandler,
+  getAgentExpanded,
   getAgentVersions: getAgentVersionsHandler,
   duplicateAgent: duplicateAgentHandler,
   revertAgentVersion: revertAgentVersionHandler,
@@ -124,6 +126,7 @@ const { grantPermission } = require('~/server/services/PermissionService');
 const { hasCapability } = require('~/server/middleware/roles/capabilities');
 const { getStrategyFunctions } = require('~/server/services/Files/strategies');
 const { resizeAvatar } = require('~/server/services/Files/images/avatar');
+const { promptService } = require('~/server/services/Prompts');
 const db = require('~/models');
 
 /**
@@ -185,7 +188,7 @@ describe('Agent Controllers - Mass Assignment Protection', () => {
 
   afterAll(async () => {
     await mongoose.disconnect();
-    await mongoServer.stop();
+    await mongoServer?.stop();
   });
 
   beforeEach(async () => {
@@ -218,6 +221,121 @@ describe('Agent Controllers - Mass Assignment Protection', () => {
       status: jest.fn().mockReturnThis(),
       json: jest.fn().mockReturnThis(),
     };
+  });
+
+  describe('tool_options HTTP validation', () => {
+    test.each([
+      ['key length', { ['q' + '_mcp_z'.repeat(4000)]: { approval_mode: 'ask' } }],
+      [
+        'entry count',
+        Object.fromEntries(
+          Array.from({ length: 1025 }, (_, i) => [`${i}`, { approval_mode: 'ask' }]),
+        ),
+      ],
+      [
+        'key bytes',
+        Object.fromEntries(
+          Array.from({ length: 129 }, (_, i) => [
+            `${i}`.padEnd(256, 'é'),
+            { approval_mode: 'ask' },
+          ]),
+        ),
+      ],
+    ])(
+      'rejects excess %s over POST and PATCH without changing persisted data',
+      async (_label, tool_options) => {
+        const existing = await Agent.create({
+          id: `agent_${uuidv4()}`,
+          name: 'Unchanged',
+          provider: 'openai',
+          model: 'gpt-4',
+          author: mockReq.user.id,
+          tool_options: { web_search: { approval_mode: 'ask' } },
+        });
+        const before = await Agent.findById(existing._id).lean();
+        const app = express();
+        app.use(express.json({ limit: '3mb' }));
+        app.use((req, _res, next) => {
+          req.user = mockReq.user;
+          req.config = {};
+          next();
+        });
+        app.post('/api/agents', createAgentHandler);
+        app.patch('/api/agents/:id', updateAgentHandler);
+
+        for (const response of [
+          await request(app).post('/api/agents').send({
+            name: 'Rejected',
+            provider: 'openai',
+            model: 'gpt-4',
+            tools: [],
+            tool_options,
+          }),
+          await request(app)
+            .patch(`/api/agents/${existing.id}`)
+            .send({ name: 'Rejected', tool_options }),
+        ]) {
+          expect(response.status).toBe(400);
+          expect(response.body).toMatchObject({
+            error: 'Invalid request data',
+            details: [expect.objectContaining({ path: ['tool_options'] })],
+          });
+        }
+        expect(await Agent.countDocuments()).toBe(1);
+        expect(await Agent.findById(existing._id).lean()).toEqual(before);
+      },
+    );
+  });
+
+  describe('inference input boundary', () => {
+    test.each(['modelKwargs', 'configuration', 'fallbacks', 'apiKey', 'callbacks'])(
+      'rejects %s on creation without persisting or disclosing its value',
+      async (key) => {
+        mockReq.body = {
+          name: 'Rejected settings',
+          provider: 'openAI',
+          model: 'gpt-4o-mini',
+          model_parameters: { temperature: 0.2, [key]: { value: 'submitted-secret' } },
+        };
+        await createAgentHandler(mockReq, mockRes);
+        expect(mockRes.status).toHaveBeenCalledWith(400);
+        expect(await Agent.countDocuments()).toBe(0);
+        expect(JSON.stringify(mockRes.json.mock.calls)).not.toContain('submitted-secret');
+      },
+    );
+
+    test('preserves configured Bedrock region and reasoning controls on creation', async () => {
+      mockReq.config = { endpoints: { bedrock: { availableRegions: ['us-west-2'] } } };
+      mockReq.body = {
+        name: 'Bedrock inference',
+        provider: 'bedrock',
+        model: 'moonshot.kimi',
+        model_parameters: { region: 'us-west-2', reasoning_effort: 'low' },
+      };
+      await createAgentHandler(mockReq, mockRes);
+      expect(mockRes.status).toHaveBeenCalledWith(201);
+      const stored = await Agent.findOne({ name: 'Bedrock inference' }).lean();
+      expect(stored.model_parameters).toEqual({ region: 'us-west-2', reasoning_effort: 'low' });
+    });
+
+    test('rejects an unsafe partial update using the existing provider and retains stored settings', async () => {
+      const existing = await Agent.create({
+        id: 'agent_inference_boundary',
+        name: 'Existing',
+        author: mockReq.user.id,
+        provider: 'openAI',
+        model: 'gpt-4o-mini',
+        model_parameters: { temperature: 0.2 },
+      });
+      mockReq.params.id = existing.id;
+      mockReq.body = {
+        model_parameters: { configuration: { baseURL: 'https://unchecked.invalid' } },
+      };
+      await updateAgentHandler(mockReq, mockRes);
+      expect(mockRes.status).toHaveBeenCalledWith(400);
+      const after = await Agent.findOne({ id: existing.id }).lean();
+      expect(after.model_parameters).toEqual({ temperature: 0.2 });
+    });
   });
 
   describe('agent machine allowlist authorization', () => {
@@ -582,7 +700,7 @@ describe('Agent Controllers - Mass Assignment Protection', () => {
       });
       const create = createAgentManagementCreateHandler({
         getRoleByName,
-        createAgent: createAgentHandler,
+        createAgent: createAgentForRequest,
       });
       const checkAgentPermission = async ({
         userId: accessibleUserId,
@@ -835,7 +953,7 @@ describe('Agent Controllers - Mass Assignment Protection', () => {
             },
           },
         }),
-        createAgent: createAgentHandler,
+        createAgent: createAgentForRequest,
       });
       mockReq.user.tenantId = 'tenant-a';
       mockReq.body = {
@@ -1024,6 +1142,23 @@ describe('Agent Controllers - Mass Assignment Protection', () => {
       expect(mockRes.status).toHaveBeenCalledWith(201);
       const createdAgent = mockRes.json.mock.calls[0][0];
       expect(createdAgent.tool_resources.file_search.file_ids).toEqual([ownedFileId]);
+    });
+
+    test('saves only the tools the creator may attach', async () => {
+      mockReq.body = {
+        provider: 'openai',
+        model: 'gpt-4',
+        name: 'Agent with Tools',
+        tools: ['web_search', 'unregistered_tool', 'search_mcp_example'],
+      };
+
+      await createAgentHandler(mockReq, mockRes);
+
+      expect(mockRes.status).toHaveBeenCalledWith(201);
+      const createdAgent = mockRes.json.mock.calls[0][0];
+      expect(createdAgent.tools).toEqual(['web_search']);
+      const saved = await Agent.findOne({ id: createdAgent.id }).lean();
+      expect(saved.tools).toEqual(['web_search']);
     });
 
     test('hydrates owned file_ids before fail-close agent resource inspection', async () => {
@@ -1294,7 +1429,7 @@ describe('Agent Controllers - Mass Assignment Protection', () => {
       expect(createdAgent.model_parameters).toBeDefined();
       // Valid numbers should be preserved
       expect(createdAgent.model_parameters.temperature).toBe(0.7);
-      expect(createdAgent.model_parameters.topP).toBe(0);
+      expect(createdAgent.model_parameters.top_p).toBe(0);
       // Empty strings should be removed
       expect(createdAgent.model_parameters.max_tokens).toBeUndefined();
       expect(createdAgent.model_parameters.maxContextTokens).toBeUndefined();
@@ -1303,12 +1438,12 @@ describe('Agent Controllers - Mass Assignment Protection', () => {
       // Verify in database
       const agentInDb = await Agent.findOne({ id: createdAgent.id });
       expect(agentInDb.model_parameters.temperature).toBe(0.7);
-      expect(agentInDb.model_parameters.topP).toBe(0);
+      expect(agentInDb.model_parameters.top_p).toBe(0);
       expect(agentInDb.model_parameters.max_tokens).toBeUndefined();
       expect(agentInDb.model_parameters.maxContextTokens).toBeUndefined();
     });
 
-    test('should drop non-numeric strings and coerce numeric strings in model_parameters', async () => {
+    test('should reject corrupt numeric model_parameters without persisting them', async () => {
       // Regression test for #12920: a stray placeholder string ("System") persisted
       // into max_tokens was forwarded to the provider, causing a 400
       const dataWithCorruptModelParams = {
@@ -1327,17 +1462,11 @@ describe('Agent Controllers - Mass Assignment Protection', () => {
 
       await createAgentHandler(mockReq, mockRes);
 
-      expect(mockRes.status).toHaveBeenCalledWith(201);
-
-      const createdAgent = mockRes.json.mock.calls[0][0];
-      expect(createdAgent.model_parameters.max_tokens).toBeUndefined();
-      expect(createdAgent.model_parameters.maxContextTokens).toBe(256000);
-      expect(createdAgent.model_parameters.fileTokenLimit).toBe(256000);
-      expect(createdAgent.model_parameters.useResponsesApi).toBe(true);
-
-      const agentInDb = await Agent.findOne({ id: createdAgent.id });
-      expect(agentInDb.model_parameters.max_tokens).toBeUndefined();
-      expect(agentInDb.model_parameters.maxContextTokens).toBe(256000);
+      expect(mockRes.status).toHaveBeenCalledWith(400);
+      expect(await Agent.countDocuments()).toBe(0);
+      expect(mockRes.json).toHaveBeenCalledWith(
+        expect.objectContaining({ error: 'Invalid request data' }),
+      );
     });
 
     test('should handle invalid avatar format', async () => {
@@ -1362,16 +1491,24 @@ describe('Agent Controllers - Mass Assignment Protection', () => {
   });
 
   describe('getAgentHandler', () => {
-    test('should return the safe Responses API flag in the basic VIEW response', async () => {
+    test('returns only safe VIEW fields when Express supplies a next callback', async () => {
       const agent = await Agent.create({
         id: `agent_${uuidv4()}`,
         name: 'Azure Agent',
         description: 'Uses Responses API',
+        instructions: 'Editor-only instructions',
+        tools: ['file_search', 'execute_code', 'custom_tool'],
+        tool_resources: { file_search: { file_ids: ['editor-only-file'] } },
         provider: 'azureOpenAI',
         model: 'gpt-5.5',
         author: mockReq.user.id,
         model_parameters: {
           useResponsesApi: true,
+          web_search: true,
+          thinking: false,
+          reasoning_effort: 'low',
+          thinkingLevel: 'private-value',
+          maxContextTokens: 4096,
           temperature: 0.7,
           apiKey: 'secret-value',
         },
@@ -1379,11 +1516,21 @@ describe('Agent Controllers - Mass Assignment Protection', () => {
 
       mockReq.params = { id: agent.id };
 
-      await getAgentHandler(mockReq, mockRes);
+      await getAgentHandler(mockReq, mockRes, jest.fn());
 
       expect(mockRes.status).toHaveBeenCalledWith(200);
       const response = mockRes.json.mock.calls[0][0];
-      expect(response.model_parameters).toEqual({ useResponsesApi: true });
+      expect(response.name).toBe('Azure Agent');
+      expect(response).not.toHaveProperty('instructions');
+      expect(response).not.toHaveProperty('tool_resources');
+      expect(response.tools).toEqual(['file_search', 'execute_code']);
+      expect(response.model_parameters).toEqual({
+        useResponsesApi: true,
+        web_search: true,
+        thinking: false,
+        reasoning_effort: 'low',
+        maxContextTokens: 4096,
+      });
       expect(response.model_parameters.temperature).toBeUndefined();
       expect(response.model_parameters.apiKey).toBeUndefined();
     });
@@ -1783,6 +1930,66 @@ describe('Agent Controllers - Mass Assignment Protection', () => {
       expect(agentInDb.code_workspace_id).toBe('project-a');
     });
 
+    test('validates and persists additional defaults on the selected attached machine', async () => {
+      await Agent.updateOne(
+        { id: existingAgentId },
+        { code_environment_id: 'attached-vm', code_workspace_id: 'project-a' },
+      );
+      mockReq.user.id = existingAgentAuthorId.toString();
+      mockReq.params.id = existingAgentId;
+      const workspaces = { allowAdditionalWorkspaces: true };
+      mockReq.config = {
+        endpoints: {
+          agents: {
+            statefulCodeSessions: {
+              environments: [
+                {
+                  id: 'attached-vm',
+                  name: 'Attached VM',
+                  type: 'attached',
+                  baseURL: 'https://bridge.example.com/v1',
+                  configSchema: { workspaces },
+                },
+              ],
+            },
+          },
+        },
+      };
+
+      mockReq.body = { code_additional_workspace_ids: ['project-b'] };
+      await updateAgentHandler(mockReq, mockRes);
+      expect(mockRes.status).not.toHaveBeenCalledWith(400);
+      expect((await Agent.findOne({ id: existingAgentId })).code_additional_workspace_ids).toEqual([
+        'project-b',
+      ]);
+
+      mockReq.body = { code_additional_workspace_ids: ['project-a'] };
+      await updateAgentHandler(mockReq, mockRes);
+      expect(mockRes.status).toHaveBeenLastCalledWith(400);
+
+      workspaces.allowAdditionalWorkspaces = false;
+      mockRes.status.mockClear();
+      mockReq.body = { code_additional_workspace_ids: ['project-b'] };
+      await updateAgentHandler(mockReq, mockRes);
+      expect(mockRes.status).not.toHaveBeenCalledWith(400);
+      expect(mockRes.json).toHaveBeenLastCalledWith(
+        expect.objectContaining({ code_additional_workspace_ids: ['project-b'] }),
+      );
+
+      mockReq.body = { code_additional_workspace_ids: ['project-c'] };
+      await updateAgentHandler(mockReq, mockRes);
+      expect(mockRes.status).toHaveBeenLastCalledWith(400);
+      expect((await Agent.findOne({ id: existingAgentId })).code_additional_workspace_ids).toEqual([
+        'project-b',
+      ]);
+
+      mockReq.body = { code_additional_workspace_ids: [] };
+      await updateAgentHandler(mockReq, mockRes);
+      expect((await Agent.findOne({ id: existingAgentId })).code_additional_workspace_ids).toEqual(
+        [],
+      );
+    });
+
     test('rejects a workspace-only update without an attached environment', async () => {
       mockReq.user.id = existingAgentAuthorId.toString();
       mockReq.params.id = existingAgentId;
@@ -1990,7 +2197,7 @@ describe('Agent Controllers - Mass Assignment Protection', () => {
       );
     });
 
-    test('should sanitize corrupt numeric model_parameters on update', async () => {
+    test('should reject corrupt numeric updates and preserve the existing agent', async () => {
       mockReq.user.id = existingAgentAuthorId.toString();
       mockReq.params.id = existingAgentId;
       mockReq.body = {
@@ -2004,16 +2211,10 @@ describe('Agent Controllers - Mass Assignment Protection', () => {
 
       await updateAgentHandler(mockReq, mockRes);
 
-      expect(mockRes.json).toHaveBeenCalled();
-
-      const updatedAgent = mockRes.json.mock.calls[0][0];
-      expect(updatedAgent.model_parameters.max_tokens).toBeUndefined();
-      expect(updatedAgent.model_parameters.maxContextTokens).toBe(256000);
-      expect(updatedAgent.model_parameters.temperature).toBe(0.7);
-
+      expect(mockRes.status).toHaveBeenCalledWith(400);
       const agentInDb = await Agent.findOne({ id: existingAgentId });
-      expect(agentInDb.model_parameters.max_tokens).toBeUndefined();
-      expect(agentInDb.model_parameters.maxContextTokens).toBe(256000);
+      expect(agentInDb.name).not.toBe('Healed Agent');
+      expect(agentInDb.model_parameters?.maxContextTokens).not.toBe(256000);
     });
 
     test('should reject update with unauthorized fields (mass assignment protection)', async () => {
@@ -3110,6 +3311,79 @@ describe('Agent Controllers - Mass Assignment Protection', () => {
           code_environment_id: 'removed-vm',
           code_workspace_id: 'project-a',
         }),
+      );
+    });
+
+    describe('disabled additional workspace defaults', () => {
+      let configuration;
+
+      beforeEach(() => {
+        mockReq.config = {
+          endpoints: {
+            agents: {
+              statefulCodeSessions: {
+                environments: [
+                  {
+                    id: 'attached-vm',
+                    name: 'Attached VM',
+                    type: 'attached',
+                    baseURL: 'https://bridge.example.com/v1',
+                    configSchema: { workspaces: { allowAdditionalWorkspaces: false } },
+                  },
+                ],
+              },
+            },
+          },
+        };
+        configuration = {
+          name: 'Agent with additional workspace defaults',
+          provider: 'openai',
+          model: 'gpt-4',
+          code_environment_id: 'attached-vm',
+          code_workspace_id: 'primary',
+          code_additional_workspace_ids: ['additional'],
+        };
+      });
+
+      test.each(['create', 'duplicate', 'revert'])(
+        'rejects %s without persisting disabled additional workspace defaults',
+        async (operation) => {
+          let source;
+          if (operation === 'create') {
+            mockReq.body = configuration;
+            await createAgentHandler(mockReq, mockRes);
+          } else {
+            source = await Agent.create({
+              id: `agent_${uuidv4()}`,
+              author: mockReq.user.id,
+              ...(operation === 'duplicate'
+                ? configuration
+                : {
+                    name: 'Current Agent',
+                    provider: 'openai',
+                    model: 'gpt-4',
+                    versions: [configuration],
+                  }),
+            });
+            mockReq.params.id = source.id;
+            if (operation === 'duplicate') {
+              await duplicateAgentHandler(mockReq, mockRes);
+            } else {
+              mockReq.body = { version_index: 0 };
+              await revertAgentVersionHandler(mockReq, mockRes);
+            }
+          }
+
+          expect(mockRes.status).toHaveBeenCalledWith(400);
+          expect(mockRes.json).toHaveBeenCalledWith({
+            error:
+              'Additional workspace defaults require distinct workspaces on an enabled attached machine with an explicit default workspace',
+          });
+          expect(await Agent.countDocuments()).toBe(source ? 1 : 0);
+          if (source) {
+            expect(await Agent.findOne({ id: source.id }).lean()).toEqual(source.toObject());
+          }
+        },
       );
     });
 
@@ -4644,6 +4918,101 @@ describe('Agent Controllers - Mass Assignment Protection', () => {
       expect(refreshS3Url).toHaveBeenCalledTimes(25);
     });
 
+    describe('avatarRefresh limits', () => {
+      const createS3Agents = async (count) => {
+        const created = [];
+        for (let i = 0; i < count; i++) {
+          created.push(
+            await Agent.create({
+              id: `agent_${nanoid(12)}`,
+              name: `Agent ${i}`,
+              description: `Agent ${i} description`,
+              provider: 'openai',
+              model: 'gpt-4',
+              author: userA,
+              avatar: { source: FileSources.s3, filepath: `path${i}.jpg` },
+              versions: [
+                {
+                  name: `Agent ${i}`,
+                  description: `Agent ${i} description`,
+                  provider: 'openai',
+                  model: 'gpt-4',
+                  createdAt: new Date(),
+                  updatedAt: new Date(),
+                },
+              ],
+            }),
+          );
+        }
+        findAccessibleResources.mockResolvedValue(created.map((agent) => agent._id));
+        findPubliclyAccessibleResources.mockResolvedValue([]);
+        return created;
+      };
+
+      /** Signs after a macrotask, so the signings in flight at once are one batch's. */
+      const trackSignings = () => {
+        const state = { inFlight: 0, peak: 0 };
+        refreshS3Url.mockImplementation(async (avatar) => {
+          state.inFlight++;
+          state.peak = Math.max(state.peak, state.inFlight);
+          await new Promise((resolve) => setImmediate(resolve));
+          state.inFlight--;
+          return avatar.filepath.replace('.jpg', '-new.jpg');
+        });
+        return state;
+      };
+
+      const listAgents = async (config) => {
+        const mockReq = { user: { id: userA.toString(), role: 'USER' }, query: {}, config };
+        const mockRes = { status: jest.fn().mockReturnThis(), json: jest.fn().mockReturnThis() };
+        await getListAgentsHandler(mockReq, mockRes);
+        return mockRes;
+      };
+
+      test('applies the limits set under endpoints.agents.avatarRefresh', async () => {
+        await createS3Agents(3);
+        const signings = trackSignings();
+
+        const res = await listAgents({
+          endpoints: {
+            agents: {
+              avatarRefresh: {
+                maxAgents: 2,
+                batchSize: 1,
+                coverageTtlMs: 2 * 60 * 60 * 1000,
+                coverageLimit: 2,
+              },
+            },
+          },
+        });
+
+        expect(res.json).toHaveBeenCalled();
+        expect(refreshS3Url).toHaveBeenCalledTimes(2);
+        /* A two hour window signs again any URL that expires within four. */
+        expect(refreshS3Url).toHaveBeenCalledWith(expect.anything(), 4 * 60 * 60);
+        expect(signings.peak).toBe(1);
+        const [, entry, ttl] = mockCache.set.mock.calls[0];
+        expect(Object.keys(entry.coveredIds)).toHaveLength(2);
+        expect(ttl).toBeGreaterThan(2 * 60 * 60 * 1000 - 10_000);
+        expect(ttl).toBeLessThanOrEqual(2 * 60 * 60 * 1000);
+      });
+
+      test('keeps the limits the refresh ran under when none are configured', async () => {
+        await createS3Agents(25);
+        const signings = trackSignings();
+
+        await listAgents({ endpoints: { agents: {} } });
+
+        expect(refreshS3Url).toHaveBeenCalledTimes(25);
+        expect(refreshS3Url).toHaveBeenCalledWith(expect.anything(), 3600);
+        expect(signings.peak).toBe(20);
+        const [, entry, ttl] = mockCache.set.mock.calls[0];
+        expect(Object.keys(entry.coveredIds)).toHaveLength(25);
+        expect(ttl).toBeGreaterThan(30 * 60 * 1000 - 10_000);
+        expect(ttl).toBeLessThanOrEqual(30 * 60 * 1000);
+      });
+    });
+
     test('should skip agents without id or author', async () => {
       mockCache.get.mockResolvedValue(false);
 
@@ -4848,6 +5217,66 @@ describe('Agent Controllers - Mass Assignment Protection', () => {
       expect(response.agent_ids).toContain(targetAgent.id);
     });
 
+    test.each(['direct', 'team'])(
+      'allows a parent update after deleting its %s subagent',
+      async (kind) => {
+        const parentId = `agent_${nanoid()}`;
+        await Agent.create({
+          id: parentId,
+          author: mockReq.user.id,
+          name: 'Parent',
+          provider: 'openai',
+          model: 'gpt-4',
+          tools: [],
+          subagents: {
+            enabled: true,
+            allowSelf: false,
+            agent_ids: kind === 'direct' ? [targetAgent.id] : [],
+            graphs:
+              kind === 'team'
+                ? [
+                    {
+                      type: 'team',
+                      name: 'Team',
+                      description: 'Team',
+                      agent_ids: [targetAgent.id],
+                      edges: [],
+                      entry_agent_id: targetAgent.id,
+                      result_agent_id: targetAgent.id,
+                    },
+                  ]
+                : [],
+          },
+        });
+
+        await db.deleteAgent({ id: targetAgent.id });
+        const parent = await Agent.findOne({ id: parentId }).lean();
+        mockReq.config = { endpoints: { agents: { capabilities: ['subagents'] } } };
+        const app = express();
+        app.use(express.json());
+        app.use((req, _res, next) => {
+          req.user = mockReq.user;
+          req.config = mockReq.config;
+          next();
+        });
+        app.patch('/api/agents/:id', updateAgentHandler);
+        const response = await request(app)
+          .patch(`/api/agents/${parentId}`)
+          .send({ name: 'Renamed parent', subagents: parent.subagents });
+
+        expect(response.status).toBe(200);
+        expect(response.body.name).toBe('Renamed parent');
+        const saved = await Agent.findOne({ id: parentId }).lean();
+        expect(saved.name).toBe('Renamed parent');
+        expect(saved.subagents).toEqual({
+          enabled: true,
+          allowSelf: false,
+          agent_ids: [],
+          graphs: [],
+        });
+      },
+    );
+
     test('createAgentHandler should reject a missing graph-subagent member', async () => {
       const missingMemberId = 'agent_missing_graph_member';
       mockReq.config = {
@@ -4881,6 +5310,28 @@ describe('Agent Controllers - Mass Assignment Protection', () => {
         error: 'One or more agents referenced in subagents do not exist',
         agent_ids: [missingMemberId],
       });
+    });
+
+    test('createAgentHandler should return 403 without VIEW on a subagent and create nothing', async () => {
+      mockReq.config = { endpoints: { agents: { capabilities: ['subagents'] } } };
+      mockReq.body = {
+        name: 'Subagent Parent',
+        provider: 'openai',
+        model: 'gpt-4',
+        subagents: { enabled: true, allowSelf: false, agent_ids: [targetAgent.id] },
+      };
+
+      await createAgentHandler(mockReq, mockRes);
+
+      expect(mockRes.status).toHaveBeenCalledWith(403);
+      expect(mockRes.json).toHaveBeenCalledWith({
+        error: 'You do not have access to one or more agents referenced in subagents',
+        agent_ids: [targetAgent.id],
+      });
+      expect(getResourcePermissionsMap).toHaveBeenCalledWith(
+        expect.objectContaining({ userId: mockReq.user.id, resourceType: ResourceType.AGENT }),
+      );
+      await expect(Agent.countDocuments({ name: 'Subagent Parent' })).resolves.toBe(0);
     });
 
     test('createAgentHandler should rewrite a graph self placeholder to the generated ID', async () => {
@@ -6151,7 +6602,7 @@ describe('Agent Controllers - Mass Assignment Protection', () => {
 
         mockReq.params = { id: agent.id };
 
-        await getAgentHandler(mockReq, mockRes, true);
+        await getAgentExpanded(mockReq, mockRes, jest.fn());
 
         expect(mockRes.status).toHaveBeenCalledWith(200);
         const response = mockRes.json.mock.calls[0][0];
@@ -6178,7 +6629,7 @@ describe('Agent Controllers - Mass Assignment Protection', () => {
 
         mockReq.params = { id: agent.id };
 
-        await getAgentHandler(mockReq, mockRes, true);
+        await getAgentExpanded(mockReq, mockRes, jest.fn());
 
         const response = mockRes.json.mock.calls[0][0];
         expect(response.instructionsPrompt).toEqual(instructionsPrompt);
@@ -7500,6 +7951,301 @@ describe('Agent Controllers - Mass Assignment Protection', () => {
         expect(await Agent.countDocuments({})).toBe(2);
 
         getRoleByNameSpy.mockRestore();
+      });
+    });
+
+    describe('Langfuse links', () => {
+      /** Restored individually so sibling describe blocks' spies survive `afterEach`. */
+      let activeSpies = [];
+
+      /** Stubs the Langfuse resolve result; the real adapter dispatch is out of scope here. */
+      const stubLangfuseResolve = (overrides = {}) => {
+        const spy = jest.spyOn(promptService, 'resolvePrompt').mockResolvedValue({
+          ok: true,
+          value: {
+            source: 'langfuse',
+            prompt: 'You are a Langfuse-linked assistant.',
+            type: 'text',
+            version: 1,
+            labels: ['production'],
+            ...overrides,
+          },
+        });
+        activeSpies.push(spy);
+        return spy;
+      };
+
+      /** Spies on global `fetch` only to assert the Langfuse adapter never calls it. */
+      const spyOnLangfuseFetch = () => {
+        const spy = jest.spyOn(global, 'fetch');
+        activeSpies.push(spy);
+        return spy;
+      };
+
+      const switchOn = () => {
+        mockReq.config = {
+          endpoints: { agents: { linkedInstructions: { langfuse: { enabled: true } } } },
+        };
+      };
+
+      afterEach(() => {
+        activeSpies.forEach((spy) => spy.mockRestore());
+        activeSpies = [];
+      });
+
+      test('returns 400 instructions_prompt_unavailable for a new Langfuse link while the switch is off', async () => {
+        const groupId = new mongoose.Types.ObjectId().toString();
+        mockGroupVisibility(new Set([groupId]));
+        mockReq.body = {
+          name: 'Switch Off Agent',
+          provider: 'openai',
+          model: 'gpt-4',
+          instructionsPrompt: { source: 'langfuse', groupId, selection: { type: 'production' } },
+        };
+
+        await createAgentHandler(mockReq, mockRes);
+
+        expect(mockRes.status).toHaveBeenCalledWith(400);
+        expect(mockRes.json).toHaveBeenCalledWith({
+          error: expect.any(String),
+          code: InstructionsPromptErrorCode.UNAVAILABLE,
+        });
+        expect(await Agent.countDocuments()).toBe(0);
+      });
+
+      test('allows re-saving the unchanged Langfuse link, and switching it to inline, while the switch is off', async () => {
+        const groupId = new mongoose.Types.ObjectId().toString();
+        mockGroupVisibility(new Set([groupId]));
+        const link = { source: 'langfuse', groupId, selection: { type: 'production' } };
+        const agentId = `agent_${nanoid()}`;
+        await Agent.create({
+          id: agentId,
+          author: mockReq.user.id,
+          name: 'Previously Linked Langfuse Agent',
+          provider: 'openai',
+          model: 'gpt-4',
+          tools: [],
+          instructionsPrompt: link,
+        });
+
+        mockReq.params = { id: agentId };
+        mockReq.body = { instructionsPrompt: link };
+        await updateAgentHandler(mockReq, mockRes);
+        // `updateAgentHandler` only calls `res.status` on error, so no call means success.
+        expect(mockRes.status).not.toHaveBeenCalled();
+        const resaved = mockRes.json.mock.calls[0][0];
+        expect(resaved.instructionsPrompt).toEqual(link);
+        let persisted = await Agent.findOne({ id: agentId }).lean();
+        expect(persisted.instructionsPrompt).toEqual(link);
+
+        mockRes.json.mockClear();
+        mockRes.status.mockClear();
+        mockReq.body = { instructionsPrompt: null, instructions: 'Inline now.' };
+        await updateAgentHandler(mockReq, mockRes);
+        expect(mockRes.status).not.toHaveBeenCalled();
+        const updated = mockRes.json.mock.calls[0][0];
+        expect(updated.instructionsPrompt).toBeUndefined();
+        persisted = await Agent.findOne({ id: agentId }).lean();
+        expect(persisted.instructionsPrompt).toBeUndefined();
+        expect(persisted.instructions).toBe('Inline now.');
+      });
+
+      test('persists a new Langfuse link once the switch is on, using the stubbed resolve', async () => {
+        const groupId = new mongoose.Types.ObjectId().toString();
+        const link = { source: 'langfuse', groupId, selection: { type: 'exact', version: 4 } };
+        const resolveSpy = stubLangfuseResolve({ groupId, version: 4 });
+        switchOn();
+        mockGroupVisibility(new Set([groupId]));
+        mockReq.body = {
+          name: 'Langfuse Version Agent',
+          provider: 'openai',
+          model: 'gpt-4',
+          instructionsPrompt: link,
+        };
+
+        await createAgentHandler(mockReq, mockRes);
+
+        expect(mockRes.status).toHaveBeenCalledWith(201);
+        const created = mockRes.json.mock.calls[0][0];
+        expect(created.instructionsPrompt).toEqual(link);
+        const persisted = await Agent.findOne({ id: created.id }).lean();
+        expect(persisted.instructionsPrompt).toEqual(link);
+        expect(resolveSpy).toHaveBeenCalledWith(
+          expect.objectContaining({ groupId, source: 'langfuse' }),
+        );
+      });
+
+      test('returns 400 instructions_prompt_unavailable for a native link to a real Langfuse group, with no Langfuse network call', async () => {
+        // Real group and resolver: rejected on the group's recorded source before any Langfuse call.
+        const { _id: groupId } = await db.createLangfusePromptGroup({
+          name: 'Mismatched Source Group',
+          author: mockReq.user.id,
+          authorName: 'Fixture Author',
+          sourceDestination: 'env',
+          sourceProjectId: 'mismatch-project',
+          sourcePromptName: 'mismatch-prompt',
+        });
+        const fetchSpy = spyOnLangfuseFetch();
+        mockGroupVisibility(new Set([groupId]));
+        mockReq.body = {
+          name: 'Mismatched Source Agent',
+          provider: 'openai',
+          model: 'gpt-4',
+          instructionsPrompt: { source: 'native', groupId, selection: { type: 'production' } },
+        };
+
+        await createAgentHandler(mockReq, mockRes);
+
+        expect(mockRes.status).toHaveBeenCalledWith(400);
+        expect(mockRes.json).toHaveBeenCalledWith({
+          error: expect.any(String),
+          code: InstructionsPromptErrorCode.UNAVAILABLE,
+        });
+        expect(fetchSpy).not.toHaveBeenCalled();
+        expect(await Agent.countDocuments()).toBe(0);
+      });
+
+      test('returns 400 instructions_prompt_unavailable for a Langfuse link to a real native group while the switch is on, with no Langfuse network call', async () => {
+        const { groupId } = await createPromptGroupFixture('Native Group For Langfuse Mismatch');
+        const fetchSpy = spyOnLangfuseFetch();
+        switchOn();
+        mockGroupVisibility(new Set([groupId]));
+        mockReq.body = {
+          name: 'Langfuse Link To Native Group',
+          provider: 'openai',
+          model: 'gpt-4',
+          instructionsPrompt: { source: 'langfuse', groupId, selection: { type: 'production' } },
+        };
+
+        await createAgentHandler(mockReq, mockRes);
+
+        expect(mockRes.status).toHaveBeenCalledWith(400);
+        expect(mockRes.json).toHaveBeenCalledWith({
+          error: expect.any(String),
+          code: InstructionsPromptErrorCode.UNAVAILABLE,
+        });
+        expect(fetchSpy).not.toHaveBeenCalled();
+        expect(await Agent.countDocuments()).toBe(0);
+      });
+
+      test('duplicateAgentHandler copies a Langfuse link verbatim and presents it with its own source when restricted', async () => {
+        const groupId = new mongoose.Types.ObjectId().toString();
+        const link = { source: 'langfuse', groupId, selection: { type: 'production' } };
+        const agent = await Agent.create({
+          id: `agent_${nanoid()}`,
+          author: mockReq.user.id,
+          name: 'Langfuse Source Agent',
+          provider: 'openai',
+          model: 'gpt-4',
+          tools: [],
+          instructionsPrompt: link,
+        });
+        // No VIEW grant for `groupId`.
+
+        mockReq.params = { id: agent.id };
+
+        await duplicateAgentHandler(mockReq, mockRes);
+
+        expect(mockRes.status).toHaveBeenCalledWith(201);
+        const response = mockRes.json.mock.calls[0][0];
+        expect(response.agent.instructionsPrompt).toEqual({ source: 'langfuse', restricted: true });
+        const persisted = await Agent.findOne({ id: response.agent.id }).lean();
+        expect(persisted.instructionsPrompt).toEqual(link);
+      });
+
+      test('revertAgentVersionHandler restores a Langfuse link verbatim and presents it with its own source when restricted', async () => {
+        const groupId = new mongoose.Types.ObjectId().toString();
+        const link = { source: 'langfuse', groupId, selection: { type: 'exact', version: 2 } };
+        const agentId = `agent_${nanoid()}`;
+        await Agent.create({
+          id: agentId,
+          author: mockReq.user.id,
+          name: 'Current Unlinked Agent',
+          provider: 'openai',
+          model: 'gpt-4',
+          tools: [],
+          versions: [
+            {
+              name: 'Langfuse-Linked Snapshot',
+              provider: 'openai',
+              model: 'gpt-4',
+              tools: [],
+              instructionsPrompt: link,
+            },
+          ],
+        });
+        // No VIEW grant for `groupId`.
+
+        mockReq.params = { id: agentId };
+        mockReq.body = { version_index: 0 };
+
+        await revertAgentVersionHandler(mockReq, mockRes);
+
+        expect(mockRes.status).not.toHaveBeenCalledWith(403);
+        expect(mockRes.status).not.toHaveBeenCalledWith(400);
+        const response = mockRes.json.mock.calls[0][0];
+        expect(response.name).toBe('Langfuse-Linked Snapshot');
+        expect(response.instructionsPrompt).toEqual({ source: 'langfuse', restricted: true });
+        const persisted = await Agent.findOne({ id: agentId }).lean();
+        expect(persisted.instructionsPrompt).toEqual(link);
+      });
+
+      test('getAgentHandler EDIT branch presents a restricted stub for a Langfuse link the editor cannot VIEW', async () => {
+        const groupId = new mongoose.Types.ObjectId().toString();
+        const link = { source: 'langfuse', groupId, selection: { type: 'production' } };
+        const agent = await Agent.create({
+          id: `agent_${nanoid()}`,
+          author: mockReq.user.id,
+          name: 'Restricted Langfuse Agent',
+          provider: 'openai',
+          model: 'gpt-4',
+          tools: [],
+          instructionsPrompt: link,
+        });
+        // No VIEW grant for `groupId`.
+
+        mockReq.params = { id: agent.id };
+
+        await getAgentExpanded(mockReq, mockRes, jest.fn());
+
+        expect(mockRes.status).toHaveBeenCalledWith(200);
+        const response = mockRes.json.mock.calls[0][0];
+        expect(response.instructionsPrompt).toEqual({ source: 'langfuse', restricted: true });
+      });
+
+      test('getAgentVersionsHandler redacts an inaccessible Langfuse link in a version snapshot', async () => {
+        const groupId = new mongoose.Types.ObjectId().toString();
+        const link = { source: 'langfuse', groupId, selection: { type: 'production' } };
+        const agent = await Agent.create({
+          id: `agent_${nanoid()}`,
+          author: mockReq.user.id,
+          name: 'Langfuse Version History Agent',
+          provider: 'openai',
+          model: 'gpt-4',
+          tools: [],
+          versions: [
+            {
+              name: 'Old Linked Name',
+              provider: 'openai',
+              model: 'gpt-4',
+              tools: [],
+              instructionsPrompt: link,
+            },
+          ],
+        });
+        // No VIEW grant for `groupId`.
+
+        mockReq.params = { id: agent.id };
+
+        await getAgentVersionsHandler(mockReq, mockRes);
+
+        expect(mockRes.status).toHaveBeenCalledWith(200);
+        const versions = mockRes.json.mock.calls[0][0];
+        expect(versions[0].instructionsPrompt).toEqual({
+          source: 'langfuse',
+          restricted: true,
+          matchesCurrent: false,
+        });
       });
     });
   });

@@ -1,6 +1,8 @@
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
+import childProcess from 'node:child_process';
+import { logger } from '@librechat/data-schemas';
 import { HookRegistry, executeHooks } from '@librechat/agents';
 import {
   getDeploymentPluginHookCapabilities,
@@ -98,6 +100,26 @@ afterEach(async () => {
 });
 
 describe('getDeploymentPluginHookCapabilities', () => {
+  it('logs a startup error for a missing shell but keeps guards executable', () => {
+    const error = jest.spyOn(logger, 'error');
+    const capabilities = getDeploymentPluginHookCapabilities({
+      DEPLOYMENT_PLUGIN_HOOKS: 'true',
+      PATH: dataDir,
+    });
+    expect(capabilities?.handlerTypes.has('command')).toBe(true);
+    expect(error).toHaveBeenCalledWith(
+      expect.stringMatching(/DEPLOYMENT_PLUGIN_HOOKS is enabled:.*could not start/),
+    );
+  });
+
+  it('does not report a missing shell when hooks are disabled', () => {
+    const error = jest.spyOn(logger, 'error');
+    expect(
+      getDeploymentPluginHookCapabilities({ DEPLOYMENT_PLUGIN_HOOKS: 'false', PATH: dataDir }),
+    ).toBeUndefined();
+    expect(error).not.toHaveBeenCalled();
+  });
+
   it('returns undefined unless DEPLOYMENT_PLUGIN_HOOKS is enabled', () => {
     expect(getDeploymentPluginHookCapabilities({})).toBeUndefined();
     expect(
@@ -160,6 +182,54 @@ describe('registerDeploymentPluginHooks', () => {
       },
     });
     expect(unmatched.decision).toBeUndefined();
+  });
+
+  it('denies through the hook registry when the command shell cannot spawn', async () => {
+    await writePlugin('guard', {
+      hooks: {
+        PreToolUse: [
+          {
+            matcher: '^write_file$',
+            hooks: [{ type: 'command', command: 'exit 0', commandWindows: 'exit 0' }],
+          },
+        ],
+      },
+    });
+    await initialize();
+    const registry = new HookRegistry();
+    const registered = registerDeploymentPluginHooks({
+      registry,
+      context: { sessionId: 'missing-shell' },
+    });
+    expect(registered).toBe(1);
+
+    // Let Node emit a real spawn error without relying on shell discovery.
+    const { spawn } = childProcess;
+    const start = jest
+      .spyOn(childProcess, 'spawn')
+      .mockImplementationOnce((_file, args, options) =>
+        spawn(path.join(base, 'missing-shell.exe'), args, options),
+      );
+
+    const result = await executeHooks({
+      registry,
+      matchQuery: 'write_file',
+      input: {
+        hook_event_name: 'PreToolUse',
+        runId: 'run-1',
+        toolName: 'write_file',
+        toolInput: { path: '/etc/passwd' },
+        toolUseId: 'tool-1',
+      },
+    });
+    expect(start).toHaveBeenCalledWith(
+      process.platform === 'win32' ? 'powershell.exe' : 'bash',
+      expect.any(Array),
+      expect.any(Object),
+    );
+    expect(result).toEqual(
+      expect.objectContaining({ decision: 'deny', reason: 'Plugin hook command could not start' }),
+    );
   });
 
   it('fires Claude-alias matchers against runtime tool names with plugin-namespace payloads', async () => {

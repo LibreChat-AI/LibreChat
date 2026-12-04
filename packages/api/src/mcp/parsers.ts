@@ -101,6 +101,9 @@ function assertImageDataWithinLimit(item: t.ImageContent): void {
 
 const RECOGNIZED_PROVIDERS = new Set([
   'google',
+  /** Gemini through Vertex AI (a service account or project): the agents package treats it as
+   *  Google-like and delivers image artifacts to the model the same way. */
+  'vertexai',
   'anthropic',
   'openai',
   'azureopenai',
@@ -140,6 +143,64 @@ function isImageContent(item: t.ToolContentPart): item is t.ImageContent {
   return item.type === 'image';
 }
 
+/** Lowercased MIME type without parameters (`image/PNG; q=1` -> `image/png`). */
+function normalizeMimeType(mimeType: unknown): string {
+  return typeof mimeType === 'string' ? (mimeType.split(';')[0] ?? '').trim().toLowerCase() : '';
+}
+
+function readResourceImage(resource: t.ResourceContents): t.ImageContent | undefined {
+  if ('text' in resource && typeof resource.text === 'string' && resource.text) {
+    return undefined;
+  }
+  if (!('blob' in resource) || typeof resource.blob !== 'string' || !resource.blob) {
+    return undefined;
+  }
+  const mimeType = resource.mimeType;
+  if (mimeType != null && mimeType.toLowerCase().startsWith('image/')) {
+    return { type: 'image', data: resource.blob, mimeType };
+  }
+  return undefined;
+}
+
+/**
+ * Whether every image in a tool result, standalone or as an image resource, has a MIME type the
+ * request's endpoint accepts as image input, and the result has at least one. An endpoint the
+ * provider list doesn't recognize (e.g. an OpenAI-compatible custom endpoint) then gets the
+ * result as a recognized provider would: images as model input instead of serialized text.
+ */
+function hasOnlyAcceptedImages(
+  content: t.ToolContentPart[],
+  imageInputMimeTypes: readonly string[] | undefined,
+): boolean {
+  if (!imageInputMimeTypes?.length) {
+    return false;
+  }
+  const accepted = new Set(imageInputMimeTypes.map(normalizeMimeType).filter(Boolean));
+  if (accepted.size === 0) {
+    return false;
+  }
+  let imageCount = 0;
+  for (const item of content) {
+    let mimeType: string | undefined;
+    if (isImageContent(item)) {
+      mimeType = normalizeMimeType(item.mimeType);
+    } else if (item.type === 'resource' && !isRenderableUiResource(item)) {
+      const resourceImage = readResourceImage(item.resource);
+      if (resourceImage) {
+        mimeType = normalizeMimeType(resourceImage.mimeType);
+      }
+    }
+    if (mimeType === undefined) {
+      continue;
+    }
+    if (!accepted.has(mimeType)) {
+      return false;
+    }
+    imageCount += 1;
+  }
+  return imageCount > 0;
+}
+
 const utf8Decoder = new TextDecoder('utf-8', { fatal: true });
 
 /**
@@ -160,9 +221,9 @@ function readResourceBody(resource: t.ResourceContents): t.ResourceBody {
     return {};
   }
 
-  const mimeType = resource.mimeType;
-  if (mimeType != null && mimeType.toLowerCase().startsWith('image/')) {
-    return { image: { type: 'image', data: resource.blob, mimeType } };
+  const image = readResourceImage(resource);
+  if (image) {
+    return { image };
   }
 
   const bytes = Buffer.from(resource.blob, 'base64');
@@ -225,6 +286,20 @@ function describeBinaryResource(bytes: number): string {
   return `Resource Content: ${bytes} bytes of binary data (omitted; not UTF-8 text)`;
 }
 
+/**
+ * Stands in for image data in the text a provider without image input receives. A model cannot
+ * read an image from base64, and a ~650 KB browser screenshot is ~280,000 tokens, more than
+ * many models' context window. The image itself still reaches the user as an attachment
+ * (`imageAttachments`). A remote image keeps its URL, which is short and can be referenced.
+ */
+function describeImageForText(item: t.ImageContent): string {
+  const mimeType = flattenMetadata(item.mimeType ?? '').trim() || 'unknown type';
+  if (isRemoteImageUrl(item.data)) {
+    return `Image (${mimeType}): ${flattenMetadata(item.data)}`;
+  }
+  return `Image (${mimeType}): ${estimateBase64ImageBytes(item.data)} bytes of image data (omitted from text)`;
+}
+
 function describeResourceLink(item: t.ResourceLink): string[] {
   const lines: string[] = [];
   if (item.name) {
@@ -248,10 +323,39 @@ function describeResourceLink(item: t.ResourceLink): string[] {
   return lines;
 }
 
+/**
+ * Renders `structuredContent` (MCP spec revision 2025-06-18) as pretty JSON.
+ *
+ * Tools that declare an `outputSchema` may return their payload solely in
+ * `structuredContent`. The spec says servers SHOULD also mirror it into a text
+ * content block, but that is a SHOULD, and some servers omit it (in at least
+ * one case only after a protocol version newer than 2024-11-05 is negotiated).
+ * Since the SDK defaults a missing `content` to `[]`, such a result is
+ * otherwise indistinguishable from an empty response and the payload is
+ * silently dropped.
+ *
+ * @returns the serialized structured content, or undefined if there is none.
+ */
+function stringifyStructuredContent(result: t.MCPToolCallResponse): string | undefined {
+  const structured = result?.structuredContent;
+  if (structured == null || typeof structured !== 'object' || Array.isArray(structured)) {
+    return undefined;
+  }
+  if (Object.keys(structured).length === 0) {
+    return undefined;
+  }
+  try {
+    const serialized = JSON.stringify(structured, null, 2);
+    return serialized && serialized !== '{}' ? serialized : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 function parseAsString(result: t.MCPToolCallResponse): string {
   const content = result?.content ?? [];
   if (!content.length) {
-    return '(No response)';
+    return '';
   }
 
   const text = content
@@ -271,7 +375,7 @@ function parseAsString(result: t.MCPToolCallResponse): string {
             resourceText.push(body.text);
           } else if (body.image) {
             assertImageDataWithinLimit(body.image);
-            resourceText.push(`data:${body.image.mimeType};base64,${body.image.data}`);
+            resourceText.push(describeImageForText(body.image));
           } else if (body.binaryBytes != null) {
             resourceText.push(describeBinaryResource(body.binaryBytes));
           }
@@ -286,6 +390,7 @@ function parseAsString(result: t.MCPToolCallResponse): string {
       }
       if (isImageContent(item)) {
         assertImageDataWithinLimit(item);
+        return describeImageForText(item);
       }
       return JSON.stringify(item, null, 2);
     })
@@ -337,10 +442,16 @@ export function formatToolContent(
     serverBinding?: string;
     toolArgs?: Record<string, unknown>;
     mcpApps?: TMCPAppsPolicy;
+    /** Image MIME types the request's endpoint explicitly accepts
+     *  (`fileConfig.endpoints.<name>.supportedMimeTypes`); see `resolveMCPImageInputMimeTypes`. */
+    imageInputMimeTypes?: readonly string[];
   },
 ): t.FormattedContentResult {
   const mcpApps = metadata?.mcpApps ?? resolveMCPAppsPolicy();
-  const isRecognizedProvider = RECOGNIZED_PROVIDERS.has(provider);
+  const isOptedInEndpoint =
+    !RECOGNIZED_PROVIDERS.has(provider) &&
+    hasOnlyAcceptedImages(result?.content ?? [], metadata?.imageInputMimeTypes);
+  const isRecognizedProvider = RECOGNIZED_PROVIDERS.has(provider) || isOptedInEndpoint;
   // Truthiness, not != null: an empty resourceUri/serverName/toolName cannot address an app, and a
   // single predicate keeps this gate and the synthesis below from drifting apart.
   const hasSyntheticApp = !!(
@@ -349,14 +460,10 @@ export function formatToolContent(
     metadata.toolName &&
     metadata.serverBinding
   );
-  const hasUiResource = result?.content?.some((item) => isUiResource(item));
-  if (!isRecognizedProvider && !hasSyntheticApp && !hasUiResource) {
-    return [parseAsString(result), undefined];
-  }
 
   const content = result?.content ?? [];
   if (!content.length && !hasSyntheticApp) {
-    return ['(No response)', undefined];
+    return [stringifyStructuredContent(result) ?? '(No response)', undefined];
   }
 
   const imageUrls: t.FormattedContent[] = [];
@@ -373,8 +480,13 @@ export function formatToolContent(
 
   const collectImage = (item: t.ImageContent): void => {
     assertImageDataWithinLimit(item);
+    const normalizedMime = isOptedInEndpoint ? normalizeMimeType(item.mimeType) : '';
+    const formattedInput =
+      normalizedMime && normalizedMime !== item.mimeType
+        ? { ...item, mimeType: normalizedMime }
+        : item;
     const formatter = imageFormatters.default as t.ImageFormatter;
-    const formattedImage = formatter(item);
+    const formattedImage = formatter(formattedInput);
     if (formattedImage.type === 'image_url') {
       imageUrls.push(formattedImage);
     }
@@ -393,7 +505,7 @@ export function formatToolContent(
     },
 
     image: (item) => {
-      if (!isRecognizedProvider || !isImageContent(item)) {
+      if (!isImageContent(item)) {
         return;
       }
       collectImage(item);
@@ -449,19 +561,19 @@ export function formatToolContent(
         }
 
         // A non-HTML ui:// image remains an ordinary image result as well as core UI transport.
-        if (isRecognizedProvider && isCoreUiResource) {
+        if (isCoreUiResource) {
           const body = readResourceBody(item.resource);
           if (body.image) {
             collectImage(body.image);
           }
         }
-      } else if (isRecognizedProvider && !isRenderableResource) {
+      } else if (!isRenderableResource) {
         const body = readResourceBody(item.resource);
-        if (body.text) {
+        if (isRecognizedProvider && body.text) {
           resourceText.push(`Resource Text: ${body.text}`);
         } else if (body.image) {
           collectImage(body.image);
-        } else if (body.binaryBytes != null) {
+        } else if (isRecognizedProvider && body.binaryBytes != null) {
           resourceText.push(describeBinaryResource(body.binaryBytes));
         }
       }
@@ -586,7 +698,10 @@ UI Resource Markers Available:
 
   let artifacts: t.Artifacts = undefined;
   if (imageUrls.length > 0) {
-    artifacts = { content: imageUrls };
+    // Attachment callbacks require content, but unknown providers must not receive vision input.
+    artifacts = isRecognizedProvider
+      ? { content: imageUrls }
+      : { content: [], imageAttachments: imageUrls };
   }
 
   if (uiResources.length > 0) {
@@ -596,5 +711,10 @@ UI Resource Markers Available:
     };
   }
 
-  return [currentTextBlock || (artifacts !== undefined ? '' : '(No response)'), artifacts];
+  return [
+    currentTextBlock ||
+      stringifyStructuredContent(result) ||
+      (artifacts !== undefined ? '' : '(No response)'),
+    artifacts,
+  ];
 }

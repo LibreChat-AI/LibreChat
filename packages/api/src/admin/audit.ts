@@ -19,14 +19,34 @@ export type AdminAuditEvent = Omit<RecordAuditEntryInput, 'actor' | 'context'>;
 
 export type AdminAuditEmitter = (req: ServerRequest, event: AdminAuditEvent) => Promise<void>;
 
+/** Audit target for a principal's override document. Records field paths and
+ * sections only: override values can carry secrets. */
+export function configTarget(
+  principalType: string,
+  principalId: string,
+): { type: 'config'; id: string; name: string } {
+  const key = `${principalType}:${principalId}`;
+  return { type: 'config', id: key, name: key };
+}
+
 /**
  * Whether resource permission updates fail closed. Their audit entry is written
  * before the ACL changes, so a failed write rejects the request with nothing
  * applied. On unless the operator opts out with `AUDIT_LOG_FAIL_CLOSED=false`;
  * any other value keeps the secure default so a typo cannot silently disable it.
  */
-export function isAuditFailClosed(env: NodeJS.ProcessEnv = process.env): boolean {
-  return env.AUDIT_LOG_FAIL_CLOSED !== 'false';
+export function isAuditFailClosed(
+  env: NodeJS.ProcessEnv = process.env,
+  defaultClosed = true,
+): boolean {
+  return defaultClosed
+    ? env.AUDIT_LOG_FAIL_CLOSED !== 'false'
+    : env.AUDIT_LOG_FAIL_CLOSED === 'true';
+}
+
+/** Read the published setting at write time so existing handlers pick up YAML reloads. */
+export function resolveAuditPolicy(req: ServerRequest, fallback?: boolean): boolean {
+  return req.auditFailClosed ?? req.config?.config?.audit?.failClosed ?? fallback ?? false;
 }
 
 /** Resolves the authenticated caller as an audit actor; null when unauthenticated. */
@@ -69,17 +89,22 @@ export function createAdminAuditEmitter(options: {
       context: buildAuditContext(req),
       tenantId: 'tenantId' in event ? event.tenantId : req.user?.tenantId,
     };
-    if (failClosed) {
-      await recordAuditEntry(input, { failClosed: true });
-      return;
-    }
+    /** Outcome and revocation writers omit the policy to remain best effort. */
+    const required = 'failClosed' in options && resolveAuditPolicy(req, failClosed);
     try {
-      await recordAuditEntry(input);
+      if (required) {
+        await recordAuditEntry(input, { failClosed: true });
+      } else {
+        await recordAuditEntry(input);
+      }
     } catch (err) {
       logger.error(
         `${logPrefix} audit write failed for ${event.action}`,
         getSafeErrorMetadata(err),
       );
+      if (required) {
+        throw new Error('Failed to record audit entry');
+      }
     }
   };
 }

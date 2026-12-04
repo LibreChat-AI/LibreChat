@@ -1,4 +1,5 @@
 import { useMutation } from '@tanstack/react-query';
+import { getClientLimit, inferMimeType } from 'librechat-data-provider';
 import type { UseMutationResult } from '@tanstack/react-query';
 
 export interface SharePointFile {
@@ -48,19 +49,30 @@ export const useSharePointBatchDownload = (): UseMutationResult<
               file.downloadUrl ||
               `https://graph.microsoft.com/v1.0/drives/${file.driveId}/items/${file.itemId}/content`;
 
-            const response = await fetch(downloadUrl, {
-              headers: {
-                Authorization: `Bearer ${accessToken}`,
-              },
-            });
+            const controller = new AbortController();
+            const abortTimer = setTimeout(() => controller.abort(), getClientLimit('sharepointMs'));
+            let response: Response;
+            let blob: Blob;
+            try {
+              response = await fetch(downloadUrl, {
+                headers: {
+                  Authorization: `Bearer ${accessToken}`,
+                },
+                signal: controller.signal,
+              });
 
-            if (!response.ok) {
-              throw new Error(`${response.status} ${response.statusText}`);
+              if (!response.ok) {
+                throw new Error(`${response.status} ${response.statusText}`);
+              }
+
+              blob = await response.blob();
+            } finally {
+              clearTimeout(abortTimer);
             }
-
-            const blob = await response.blob();
-            const contentType =
-              response.headers.get('content-type') || getMimeTypeFromFileName(file.name);
+            const contentType = resolveSharePointContentType(
+              response.headers.get('content-type'),
+              file.name,
+            );
 
             const downloadedFile = new File([blob], file.name, {
               type: contentType,
@@ -109,40 +121,65 @@ export const useSharePointBatchDownload = (): UseMutationResult<
   });
 };
 
-function getMimeTypeFromFileName(fileName: string): string {
-  const extension = fileName.split('.').pop()?.toLowerCase();
+export const GENERIC_MIME_TYPE = 'application/octet-stream';
 
-  const mimeTypes: Record<string, string> = {
-    // Documents
-    pdf: 'application/pdf',
-    doc: 'application/msword',
-    docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-    xls: 'application/vnd.ms-excel',
-    xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-    ppt: 'application/vnd.ms-powerpoint',
-    pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
-    potx: 'application/vnd.openxmlformats-officedocument.presentationml.template',
-    txt: 'text/plain',
-    csv: 'text/csv',
+const MIME_TYPES: Readonly<Record<string, string>> = {
+  // Documents
+  pdf: 'application/pdf',
+  doc: 'application/msword',
+  docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  xls: 'application/vnd.ms-excel',
+  xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  xlsm: 'application/vnd.ms-excel.sheet.macroEnabled.12',
+  xlsb: 'application/vnd.ms-excel.sheet.binary.macroenabled.12',
+  ppt: 'application/vnd.ms-powerpoint',
+  pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+  potx: 'application/vnd.openxmlformats-officedocument.presentationml.template',
+  txt: 'text/plain',
+  csv: 'text/csv',
 
-    // Images
-    jpg: 'image/jpeg',
-    jpeg: 'image/jpeg',
-    png: 'image/png',
-    gif: 'image/gif',
-    bmp: 'image/bmp',
-    svg: 'image/svg+xml',
-    webp: 'image/webp',
+  // Images
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  png: 'image/png',
+  gif: 'image/gif',
+  bmp: 'image/bmp',
+  svg: 'image/svg+xml',
+  webp: 'image/webp',
 
-    // Archives
-    zip: 'application/zip',
-    rar: 'application/x-rar-compressed',
+  // Archives
+  zip: 'application/zip',
+  rar: 'application/x-rar-compressed',
 
-    // Media
-    mp4: 'video/mp4',
-    mp3: 'audio/mpeg',
-    wav: 'audio/wav',
-  };
+  // Media
+  mp4: 'video/mp4',
+  mp3: 'audio/mpeg',
+  wav: 'audio/wav',
+};
 
-  return mimeTypes[extension || ''] || 'application/octet-stream';
+export function resolveSharePointContentType(
+  headerContentType: string | null | undefined,
+  fileName: string,
+): string {
+  const header = headerContentType?.split(';')[0].trim().toLowerCase() ?? '';
+  if (header && header !== GENERIC_MIME_TYPE) {
+    return inferMimeType(fileName, header);
+  }
+  const byName = getMimeTypeFromFileName(fileName);
+  if (byName !== GENERIC_MIME_TYPE) {
+    return byName;
+  }
+  return inferMimeType(fileName, '') || GENERIC_MIME_TYPE;
+}
+
+export function getMimeTypeFromFileName(fileName: string): string {
+  const name = (fileName ?? '').split(/[\\/]/).pop() ?? '';
+  const dot = name.lastIndexOf('.');
+  if (dot <= 0) {
+    return GENERIC_MIME_TYPE;
+  }
+  const extension = name.slice(dot + 1).toLowerCase();
+  return Object.prototype.hasOwnProperty.call(MIME_TYPES, extension)
+    ? MIME_TYPES[extension]
+    : GENERIC_MIME_TYPE;
 }

@@ -120,7 +120,16 @@ jest.mock('@librechat/api', () => {
       return UPLOAD_EXTRACTED_TEXT_PLANS.documentParser;
     },
   );
+  const { withStoredUploadCleanup, recordAgentUpload } = jest.requireActual(
+    '../../../../packages/api/src/files/orphan',
+  );
   return {
+    ...jest.requireActual('../../../../packages/api/src/files/storage'),
+    ...jest.requireActual('../../../../packages/api/src/files/operations'),
+    ...jest.requireActual('../../../../packages/api/src/files/finalize'),
+    ...jest.requireActual('../../../../packages/api/src/storage/discard'),
+    ...jest.requireActual('../../../../packages/api/src/files/ocr'),
+    ...jest.requireActual('../../../../packages/api/src/files/mime'),
     sanitizeFilename: jest.fn((n) => n),
     /** Grants both; these specs vary the capability set, not the role. */
     resolveToolRoleGrants: jest.fn(async () => ({ runCode: true, fileSearch: true })),
@@ -170,26 +179,8 @@ jest.mock('@librechat/api', () => {
         if (file.metadata?.codeEnvRef != null) deleters.push(getDeleteFile('execute_code'));
         await Promise.all(deleters.map((deleteFile) => deleteFile?.(req, file)));
       },
-    withStoredUploadCleanup: async (
-      { stored, resolveDeleteFile, recordExists, req, trackWrite },
-      next,
-    ) => {
-      let writeBegun = trackWrite !== true;
-      try {
-        return await next(() => {
-          writeBegun = true;
-        });
-      } catch (error) {
-        try {
-          if (!writeBegun || !(await recordExists(stored))) {
-            await resolveDeleteFile()?.(req, stored);
-          }
-        } catch {
-          /* the helper logs cleanup failures; the original error wins */
-        }
-        throw error;
-      }
-    },
+    withStoredUploadCleanup,
+    recordAgentUpload,
     resolveStoredUploadTarget: ({ isAssistantUpload, stored, convertedImage, storageMetadata }) => {
       if (!isAssistantUpload) {
         return { source: stored.source, stored: { ...stored, ...storageMetadata } };
@@ -214,7 +205,7 @@ jest.mock('@librechat/api', () => {
       return getRetentionExpiry(req);
     }),
     sweepExpiredFiles: jest.fn().mockResolvedValue({ scanned: 0, deleted: 0, failed: 0 }),
-    startExpiredFileSweep: jest.fn().mockReturnValue('sweep-interval'),
+    startFileSweeps: jest.fn().mockReturnValue('sweep-interval'),
     isLeader: jest.fn().mockResolvedValue(true),
   };
 });
@@ -242,9 +233,14 @@ jest.mock('~/models', () => ({
   createFile: jest.fn().mockResolvedValue({ file_id: 'created-file-id' }),
   updateFileUsage: jest.fn(),
   deleteFiles: jest.fn(),
+  isFileStorageClean: jest.fn().mockResolvedValue(true),
+  acquireFileDeletion: jest.fn().mockResolvedValue({ resumed: false }),
+  releaseFileDeletion: jest.fn().mockResolvedValue(true),
+  clearFileEmbeddings: jest.fn().mockResolvedValue(true),
   findFileById: jest.fn(),
   getConvo: jest.fn(),
   getExpiredFiles: jest.fn(),
+  releaseHeldFiles: jest.fn(),
   getAgent: jest.fn().mockResolvedValue(null),
   incrementFileDeletionAttempts: jest.fn(),
   deferExpiredFile: jest.fn(),
@@ -295,7 +291,7 @@ const {
   getRetentionExpiry,
   getAgentFileRetentionExpiry,
   sweepExpiredFiles: sweepExpiredFilesWithDeps,
-  startExpiredFileSweep: startExpiredFileSweepWithDeps,
+  startFileSweeps,
 } = require('@librechat/api');
 const {
   EModelEndpoint,
@@ -391,6 +387,7 @@ const makeMetadata = () => ({
 });
 
 const mockRes = {
+  once: jest.fn(),
   status: jest.fn().mockReturnThis(),
   json: jest.fn().mockReturnValue({}),
 };
@@ -924,6 +921,41 @@ describe('processAgentFileUpload', () => {
       expect(db.createFile).not.toHaveBeenCalled();
     });
 
+    test.each(['resolve', 'reject'])(
+      '@scenario:disconnect skips fallback and persistence when disconnected OCR providers %s',
+      async (outcome) => {
+        const { EventEmitter } = require('node:events');
+        const res = Object.assign(new EventEmitter(), {
+          status: mockRes.status,
+          json: mockRes.json,
+        });
+        mergeFileConfig.mockReturnValue(makeFileConfig({ ocrSupportedMimeTypes: [PDF_MIME] }));
+        const req = makeReq({
+          mimetype: PDF_MIME,
+          ocrConfig: { strategy: FileSources.mistral_ocr },
+        });
+        let observedSignal;
+        getStrategyFunctions.mockReturnValueOnce({
+          handleFileUpload: async ({ signal }) => {
+            res.emit('close');
+            observedSignal = signal;
+            if (outcome === 'reject') {
+              throw new Error('provider cancelled');
+            }
+            return { text: 'late OCR' };
+          },
+        });
+
+        await expect(
+          processAgentFileUpload({ req, res, metadata: makeMetadata() }),
+        ).rejects.toThrow();
+        expect(observedSignal?.aborted).toBe(true);
+        expect(getStrategyFunctions).not.toHaveBeenCalledWith(FileSources.document_parser);
+        expect(db.createFile).not.toHaveBeenCalled();
+        expect(db.addAgentResourceFile).not.toHaveBeenCalled();
+      },
+    );
+
     test('falls back to document_parser when configured OCR fails for a document MIME type', async () => {
       mergeFileConfig.mockReturnValue(makeFileConfig({ ocrSupportedMimeTypes: [PDF_MIME] }));
       const failingUpload = jest.fn().mockRejectedValue(new Error('OCR API returned 500'));
@@ -1094,6 +1126,11 @@ describe('processAgentFileUpload', () => {
 
       // The persistence failure must not trigger a second extraction via the built-in parser.
       expect(getStrategyFunctions).not.toHaveBeenCalledWith(FileSources.document_parser);
+      // @scenario:unlink-text-record-failure
+      expect(db.removeAgentResourceFiles).toHaveBeenCalledWith({
+        agent_id: 'agent-abc',
+        files: [{ tool_resource: EToolResources.context, file_id: 'file-uuid-123' }],
+      });
     });
   });
 
@@ -1419,6 +1456,11 @@ describe('processAgentFileUpload', () => {
           metadata: expect.objectContaining({ codeEnvRef: expect.anything() }),
         }),
       );
+      // @scenario:unlink-stored-record-failure
+      expect(db.removeAgentResourceFiles).toHaveBeenCalledWith({
+        agent_id: 'agent-abc',
+        files: [{ tool_resource: EToolResources.execute_code, file_id: 'file-orphan' }],
+      });
     });
 
     it('leaves a promoted code destination for deferred provisioning', async () => {
@@ -1552,6 +1594,90 @@ describe('processAgentFileUpload', () => {
 
       expect(codeEnvUpload).toHaveBeenCalledWith(
         expect.objectContaining({ filename: 'photo.webp', stream: convertedStream }),
+      );
+    });
+
+    it('uploads an SVG to the code environment as-is, without rasterizing it', async () => {
+      const codeEnvUpload = jest
+        .fn()
+        .mockResolvedValue({ storage_session_id: 'sess-svg', file_id: 'fid-svg' });
+      const handleImageUpload = jest.fn();
+      const handleFileUpload = jest.fn().mockResolvedValue({
+        bytes: 3,
+        filename: 'logo.svg',
+        filepath: '/uploads/logo.svg',
+      });
+      const storedStream = Readable.from(Buffer.from('<svg/>'));
+      getStrategyFunctions.mockImplementation((src) =>
+        src === FileSources.execute_code
+          ? { handleFileUpload: codeEnvUpload }
+          : {
+              handleImageUpload,
+              handleFileUpload,
+              getDownloadStream: jest.fn().mockResolvedValue(storedStream),
+            },
+      );
+      const req = makeReq({ mimetype: 'image/svg+xml', ocrConfig: null });
+      req.file.originalname = 'logo.svg';
+      req.body.endpoint = EModelEndpoint.agents;
+
+      await processAgentFileUpload({
+        req,
+        res: mockRes,
+        metadata: {
+          agent_id: 'agent-abc',
+          tool_resource: EToolResources.execute_code,
+          file_id: 'file-svg',
+        },
+      });
+
+      expect(handleImageUpload).not.toHaveBeenCalled();
+      expect(handleFileUpload).toHaveBeenCalledWith(
+        expect.objectContaining({ basePath: 'uploads' }),
+      );
+      expect(codeEnvUpload).toHaveBeenCalledWith(
+        expect.objectContaining({ filename: 'logo.svg', stream: storedStream }),
+      );
+      expect(db.createFile).toHaveBeenCalledWith(
+        expect.objectContaining({ type: 'image/svg+xml' }),
+        true,
+      );
+    });
+
+    it('still rasterizes an SVG when no explicit execute_code destination was chosen', async () => {
+      const handleImageUpload = jest.fn().mockResolvedValue({
+        filepath: '/images/user-123/logo.webp',
+        bytes: 120,
+        width: 64,
+        height: 64,
+      });
+      const handleFileUpload = jest.fn();
+      getStrategyFunctions.mockImplementation(() => ({
+        handleImageUpload,
+        handleFileUpload,
+      }));
+      const req = makeReq({ mimetype: 'image/svg+xml', ocrConfig: null });
+      req.file.originalname = 'logo.svg';
+      req.body.endpoint = EModelEndpoint.agents;
+
+      await processAgentFileUpload({
+        req,
+        res: mockRes,
+        metadata: {
+          agent_id: 'agent-abc',
+          message_file: 'true',
+          file_id: 'file-svg-inferred',
+        },
+      });
+
+      expect(handleImageUpload).toHaveBeenCalledTimes(1);
+      expect(handleFileUpload).not.toHaveBeenCalled();
+      expect(db.createFile).toHaveBeenCalledWith(
+        expect.objectContaining({
+          type: 'image/webp',
+          metadata: expect.objectContaining({ routingMimeType: 'image/svg+xml' }),
+        }),
+        true,
       );
     });
 
@@ -1847,7 +1973,68 @@ describe('processAgentFileUpload', () => {
     });
   });
 
-  describe('explicit legacy tool delivery path', () => {
+  describe('explicit tool delivery path', () => {
+    test.each([undefined, 'agent_saved01'])(
+      'embeds a unified chat upload only when File Search was chosen (agent=%s)',
+      async (agent_id) => {
+        const storageUpload = setupStoredFileUpload({ embedded: false });
+        mergeFileConfig.mockReturnValue({
+          ...makeFileConfig(),
+          endpoints: { openAI: { legacyFileUploadUX: false } },
+        });
+        const req = makeReq({ body: { endpoint: EModelEndpoint.openAI } });
+        const metadata = {
+          endpoint: EModelEndpoint.openAI,
+          effectiveEndpoint: EModelEndpoint.openAI,
+          agent_id,
+          agentTools: [EToolResources.file_search],
+          message_file: 'true',
+          file_id: 'f-explicit-search',
+          tool_resource: EToolResources.file_search,
+        };
+
+        await processAgentFileUpload({ req, res: mockRes, metadata });
+
+        expect(uploadVectors).toHaveBeenCalledTimes(1);
+        expect(uploadVectors).toHaveBeenCalledWith({
+          req,
+          file: req.file,
+          file_id: metadata.file_id,
+          entity_id: undefined,
+        });
+        expect(storageUpload).toHaveBeenCalledTimes(1);
+        expect(db.createFile).toHaveBeenLastCalledWith(
+          expect.objectContaining({
+            file_id: metadata.file_id,
+            embedded: true,
+            llmDeliveryPath: 'none',
+            metadata: expect.objectContaining({ destinationChosen: true }),
+          }),
+          true,
+        );
+        expect(db.addAgentResourceFile).not.toHaveBeenCalled();
+        expect(mockRes.status).toHaveBeenCalledWith(200);
+
+        jest.clearAllMocks();
+        await processAgentFileUpload({
+          req,
+          res: mockRes,
+          metadata: { ...metadata, file_id: 'f-normal-upload', tool_resource: undefined },
+        });
+
+        expect(uploadVectors).not.toHaveBeenCalled();
+        expect(db.createFile).toHaveBeenLastCalledWith(
+          expect.objectContaining({
+            file_id: 'f-normal-upload',
+            embedded: false,
+            llmDeliveryPath: 'provider',
+            metadata: expect.objectContaining({ destinationChosen: false }),
+          }),
+          true,
+        );
+      },
+    );
+
     test('persists llmDeliveryPath none for explicit file_search uploads', async () => {
       const { createFile } = require('~/models');
       const storageUpload = jest.fn().mockResolvedValue({
@@ -2357,6 +2544,50 @@ describe('processFileURL', () => {
     jest.clearAllMocks();
   });
 
+  it('deletes the stored object and throws when no file URL can be resolved', async () => {
+    const saveURL = jest.fn().mockResolvedValue({ bytes: 10, type: 'image/png' });
+    const getFileURL = jest.fn().mockResolvedValue(null);
+    const deleteByPath = jest.fn().mockResolvedValue(undefined);
+    getStrategyFunctions.mockReturnValue({ saveURL, getFileURL, deleteByPath });
+
+    await expect(
+      processFileURL({
+        fileStrategy: FileSources.firebase,
+        userId: 'user-123',
+        URL: 'https://example.com/image.png',
+        fileName: 'image.png',
+        basePath: 'images',
+        context: FileContext.image_generation,
+      }),
+    ).rejects.toThrow('Strategy "firebase" did not return a file URL for "image.png"');
+
+    expect(deleteByPath).toHaveBeenCalledWith({
+      userId: 'user-123',
+      fileName: 'image.png',
+      basePath: 'images',
+    });
+    expect(db.createFile).not.toHaveBeenCalled();
+  });
+
+  it('keeps the missing URL error when deleting the stored object fails', async () => {
+    const saveURL = jest.fn().mockResolvedValue({ bytes: 10, type: 'image/png' });
+    const getFileURL = jest.fn().mockResolvedValue(null);
+    const deleteByPath = jest.fn().mockRejectedValue(new Error('delete denied'));
+    getStrategyFunctions.mockReturnValue({ saveURL, getFileURL, deleteByPath });
+
+    await expect(
+      processFileURL({
+        fileStrategy: FileSources.firebase,
+        userId: 'user-123',
+        URL: 'https://example.com/image.png',
+        fileName: 'image.png',
+        basePath: 'images',
+        context: FileContext.image_generation,
+      }),
+    ).rejects.toThrow('Strategy "firebase" did not return a file URL for "image.png"');
+    expect(deleteByPath).toHaveBeenCalledTimes(1);
+  });
+
   it('throws and skips DB persistence when saveURL returns null', async () => {
     const saveURL = jest.fn().mockResolvedValue(null);
     const getFileURL = jest.fn();
@@ -2592,20 +2823,31 @@ describe('processFileURL', () => {
 describe('processDeleteRequest', () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    db.clearFileEmbeddings.mockResolvedValue(true);
+    db.deleteFiles.mockImplementation(async (ids) => ({
+      deletedCount: ids.length,
+      deletedFileIds: ids,
+      failedFileIds: [],
+    }));
   });
 
   it('removes metadata when backing storage is already missing', async () => {
     const missingError = Object.assign(new Error('no such file'), { code: 'ENOENT' });
     const deleteFile = jest.fn().mockRejectedValue(missingError);
     getStrategyFunctions.mockReturnValue({ deleteFile });
-    db.deleteFiles.mockResolvedValue({ deletedCount: 1 });
+    db.deleteFiles.mockImplementation(async (ids) => ({
+      deletedCount: ids.length,
+      deletedFileIds: ids,
+      failedFileIds: [],
+    }));
+    const req = {
+      body: {},
+      config: { fileConfig: { retainedFileCleanup: true } },
+      user: { id: 'user-123', tenantId: 'tenant-a' },
+    };
 
     const result = await processDeleteRequest({
-      req: {
-        body: {},
-        config: {},
-        user: { id: 'user-123', tenantId: 'tenant-a' },
-      },
+      req,
       files: [
         {
           file_id: 'expired-file',
@@ -2615,8 +2857,69 @@ describe('processDeleteRequest', () => {
       ],
     });
 
-    expect(db.deleteFiles).toHaveBeenCalledWith(['expired-file']);
+    expect(db.deleteFiles).toHaveBeenCalledWith(
+      ['expired-file'],
+      undefined,
+      expect.objectContaining({ userId: req.user.id }),
+    );
     expect(result).toEqual({ deletedFileIds: ['expired-file'], failedFileIds: [] });
+  });
+
+  it('removes eight stale uploads after local ENOENT and an unknown Code API user session', async () => {
+    const { createCodeFileDeleter } = jest.requireActual(
+      '../../../../packages/api/src/files/code/delete',
+    );
+    const httpClient = jest.fn().mockRejectedValue({ response: { status: 403 } });
+    const clearFileCodeEnvRefs = jest.fn().mockResolvedValue(true);
+    const deleteCodeFile = createCodeFileDeleter({
+      httpClient,
+      clearFileCodeEnvRefs,
+      getAuthHeaders: async () => ({}),
+      getBaseUrl: () => 'https://code.example',
+      routeKey: () => 'default',
+      profileHeaders: () => ({}),
+      downloadQuery: () => '?kind=user&id=user-123',
+      logger,
+    });
+    const deleteLocalFile = jest
+      .fn()
+      .mockRejectedValue(Object.assign(new Error('no such file'), { code: 'ENOENT' }));
+    getStrategyFunctions.mockImplementation((source) => ({
+      deleteFile: source === FileSources.execute_code ? deleteCodeFile : deleteLocalFile,
+    }));
+    const files = Array.from({ length: 8 }, (_, index) => ({
+      file_id: `expired-file-${index}`,
+      source: FileSources.local,
+      user: 'user-123',
+      filepath: `/uploads/user-123/expired-${index}.txt`,
+      metadata: {
+        codeEnvRef: {
+          kind: 'user',
+          id: 'user-123',
+          file_id: `remote-${index}`,
+          storage_session_id: 'expired-session',
+          provisionedAt: 1,
+        },
+      },
+    }));
+    const result = await processDeleteRequest({
+      req: {
+        body: {},
+        config: { fileConfig: { retainedFileCleanup: true } },
+        user: { id: 'user-123' },
+      },
+      files,
+    });
+    const ids = files.map((file) => file.file_id);
+    expect(result).toEqual({ deletedFileIds: ids, failedFileIds: [] });
+    expect(httpClient).toHaveBeenCalledTimes(8);
+    expect(deleteLocalFile).toHaveBeenCalledTimes(8);
+    expect(clearFileCodeEnvRefs).toHaveBeenCalledTimes(8);
+    expect(db.deleteFiles).toHaveBeenCalledWith(
+      ids,
+      undefined,
+      expect.objectContaining({ userId: 'user-123' }),
+    );
   });
 
   it('does not treat unrelated not found messages as missing storage', async () => {
@@ -2626,7 +2929,7 @@ describe('processDeleteRequest', () => {
     const result = await processDeleteRequest({
       req: {
         body: {},
-        config: {},
+        config: { fileConfig: { retainedFileCleanup: true } },
         user: { id: 'user-123', tenantId: 'tenant-a' },
       },
       files: [
@@ -2643,18 +2946,19 @@ describe('processDeleteRequest', () => {
   });
 
   it('throws metadata delete failures after storage deletion succeeds', async () => {
-    const deleteFile = jest.fn().mockResolvedValue(undefined);
+    const deleteFile = jest.fn().mockResolvedValue({ deleted: true });
     const metadataError = new Error('mongo unavailable');
     getStrategyFunctions.mockReturnValue({ deleteFile });
     db.deleteFiles.mockRejectedValue(metadataError);
+    const req = {
+      body: {},
+      config: { fileConfig: { retainedFileCleanup: true } },
+      user: { id: 'user-123', tenantId: 'tenant-a' },
+    };
 
     await expect(
       processDeleteRequest({
-        req: {
-          body: {},
-          config: {},
-          user: { id: 'user-123', tenantId: 'tenant-a' },
-        },
+        req,
         files: [
           {
             file_id: 'expired-file',
@@ -2665,22 +2969,30 @@ describe('processDeleteRequest', () => {
       }),
     ).rejects.toThrow('mongo unavailable');
 
-    expect(db.deleteFiles).toHaveBeenCalledWith(['expired-file']);
+    expect(db.deleteFiles).toHaveBeenCalledWith(
+      ['expired-file'],
+      undefined,
+      expect.objectContaining({ userId: req.user.id }),
+    );
     expect(db.removeAgentResourceFilesFromAllAgents).not.toHaveBeenCalled();
   });
 
   it('deletes vector storage before removing embedded file metadata', async () => {
-    const primaryDelete = jest.fn().mockResolvedValue(undefined);
-    const vectorDelete = jest.fn().mockResolvedValue(undefined);
+    const primaryDelete = jest.fn().mockResolvedValue({ deleted: true });
+    const vectorDelete = jest.fn().mockResolvedValue({ deleted: true });
     getStrategyFunctions.mockImplementation((source) =>
       source === FileSources.vectordb
         ? { deleteFile: vectorDelete }
         : { deleteFile: primaryDelete },
     );
-    db.deleteFiles.mockResolvedValue({ deletedCount: 1 });
+    db.deleteFiles.mockImplementation(async (ids) => ({
+      deletedCount: ids.length,
+      deletedFileIds: ids,
+      failedFileIds: [],
+    }));
     const req = {
       body: {},
-      config: {},
+      config: { fileConfig: { retainedFileCleanup: true } },
       user: { id: 'user-123', tenantId: 'tenant-a' },
     };
     const file = {
@@ -2694,12 +3006,39 @@ describe('processDeleteRequest', () => {
 
     expect(primaryDelete).toHaveBeenCalledWith(req, file, undefined);
     expect(vectorDelete).toHaveBeenCalledWith(req, file);
-    expect(db.deleteFiles).toHaveBeenCalledWith(['embedded-file']);
+    expect(db.deleteFiles).toHaveBeenCalledWith(
+      ['embedded-file'],
+      undefined,
+      expect.objectContaining({ userId: req.user.id }),
+    );
     expect(result).toEqual({ deletedFileIds: ['embedded-file'], failedFileIds: [] });
   });
 
-  it('keeps embedded file metadata when vector deletion fails', async () => {
-    const primaryDelete = jest.fn().mockResolvedValue(undefined);
+  it('retains truthful primary-vector state when metadata deletion subsequently fails', async () => {
+    const vectorDelete = jest.fn().mockResolvedValue({ deleted: true });
+    getStrategyFunctions.mockReturnValue({ deleteFile: vectorDelete });
+    db.deleteFiles.mockRejectedValue(new Error('mongo unavailable'));
+    const req = {
+      body: {},
+      config: { fileConfig: { retainedFileCleanup: true } },
+      user: { id: 'user-123', tenantId: 'tenant-a' },
+    };
+    const file = {
+      file_id: 'vector-primary',
+      source: FileSources.vectordb,
+      embedded: true,
+      metadata: { embeddedEntities: ['namespace'] },
+    };
+    await expect(processDeleteRequest({ req, files: [file] })).rejects.toThrow('mongo unavailable');
+    expect(vectorDelete).toHaveBeenCalledTimes(1);
+    expect(db.clearFileEmbeddings).toHaveBeenCalledTimes(1);
+    expect(file.embedded).toBe(false);
+    expect(file.metadata).toEqual({ searchDestination: true });
+    expect(db.removeAgentResourceFilesFromAllAgents).not.toHaveBeenCalled();
+  });
+
+  it('keeps primary storage and metadata when vector deletion fails', async () => {
+    const primaryDelete = jest.fn().mockResolvedValue({ deleted: true });
     const vectorDelete = jest.fn().mockRejectedValue(new Error('rag unavailable'));
     getStrategyFunctions.mockImplementation((source) =>
       source === FileSources.vectordb
@@ -2708,7 +3047,7 @@ describe('processDeleteRequest', () => {
     );
     const req = {
       body: {},
-      config: {},
+      config: { fileConfig: { retainedFileCleanup: true } },
       user: { id: 'user-123', tenantId: 'tenant-a' },
     };
     const file = {
@@ -2720,18 +3059,126 @@ describe('processDeleteRequest', () => {
 
     const result = await processDeleteRequest({ req, files: [file] });
 
-    expect(primaryDelete).toHaveBeenCalledWith(req, file, undefined);
+    expect(primaryDelete).not.toHaveBeenCalled();
     expect(vectorDelete).toHaveBeenCalledWith(req, file);
     expect(db.deleteFiles).not.toHaveBeenCalled();
     expect(result).toEqual({ deletedFileIds: [], failedFileIds: ['embedded-file'] });
   });
+
+  it('retains primary storage, metadata and agent references through a partial cleanup retry', async () => {
+    const primaryDelete = jest.fn().mockResolvedValue({ deleted: true });
+    const vectorDelete = jest
+      .fn()
+      .mockResolvedValueOnce({ deleted: true })
+      .mockRejectedValueOnce(Object.assign(new Error('already gone'), { status: 404 }));
+    const codeDelete = jest
+      .fn()
+      .mockRejectedValueOnce(
+        Object.assign(new Error('code unavailable'), { response: { status: 500 } }),
+      )
+      .mockResolvedValueOnce({ deleted: true });
+    const deleteMethods = {
+      [FileSources.vectordb]: vectorDelete,
+      [FileSources.execute_code]: codeDelete,
+    };
+    getStrategyFunctions.mockImplementation((source) => ({
+      deleteFile: deleteMethods[source] ?? primaryDelete,
+    }));
+    const req = {
+      body: { agent_id: 'agent_1', tool_resource: 'file_search' },
+      config: { fileConfig: { retainedFileCleanup: true } },
+      user: { id: 'user-123', tenantId: 'tenant-a' },
+    };
+    const file = {
+      file_id: 'retry-file',
+      filepath: '/uploads/retry.png',
+      source: FileSources.local,
+      embedded: true,
+      metadata: { codeEnvRefs: { default: { file_id: 'code-copy' } } },
+    };
+
+    expect(await processDeleteRequest({ req, files: [file] })).toEqual({
+      deletedFileIds: [],
+      failedFileIds: ['retry-file'],
+    });
+    expect(primaryDelete).not.toHaveBeenCalled();
+    expect(db.deleteFiles).not.toHaveBeenCalled();
+    expect(db.removeAgentResourceFilesFromAllAgents).not.toHaveBeenCalled();
+
+    expect(file.embedded).toBe(false);
+    expect(file.metadata.searchDestination).toBe(true);
+
+    db.deleteFiles.mockImplementation(async (ids) => ({
+      deletedCount: ids.length,
+      deletedFileIds: ids,
+      failedFileIds: [],
+    }));
+    expect(await processDeleteRequest({ req, files: [file] })).toEqual({
+      deletedFileIds: ['retry-file'],
+      failedFileIds: [],
+    });
+    expect(primaryDelete).toHaveBeenCalledTimes(1);
+    expect(primaryDelete).toHaveBeenCalledWith(req, file, undefined);
+    expect(vectorDelete).toHaveBeenCalledTimes(1);
+    expect(db.clearFileEmbeddings).toHaveBeenCalledTimes(1);
+    expect(codeDelete).toHaveBeenCalledTimes(2);
+    expect(db.deleteFiles).toHaveBeenCalledWith(
+      ['retry-file'],
+      undefined,
+      expect.objectContaining({ userId: req.user.id }),
+    );
+    expect(db.removeAgentResourceFilesFromAllAgents).toHaveBeenCalledWith({
+      file_ids: ['retry-file'],
+    });
+  });
+
+  it.each(['primary', 'code', 'persistence'])(
+    'keeps the retry anchor and agent association after %s failure',
+    async (failure) => {
+      const primaryDelete = jest.fn().mockResolvedValue({ deleted: true });
+      const codeDelete = jest.fn().mockResolvedValue({ deleted: true });
+      const vectorDelete = jest.fn().mockResolvedValue({ deleted: true });
+      const methods = {
+        [FileSources.vectordb]: vectorDelete,
+        [FileSources.execute_code]: codeDelete,
+      };
+      getStrategyFunctions.mockImplementation((source) => ({
+        deleteFile: methods[source] ?? primaryDelete,
+      }));
+      if (failure === 'persistence') {
+        db.clearFileEmbeddings.mockRejectedValue(new Error('resource not found'));
+      } else {
+        (failure === 'primary' ? primaryDelete : codeDelete).mockRejectedValue(new Error('denied'));
+      }
+      const file = {
+        file_id: 'retained-agent-file',
+        source: FileSources.local,
+        embedded: true,
+        metadata: { embeddedEntities: ['agent-a'], codeEnvRef: { file_id: 'code-copy' } },
+      };
+      const req = {
+        body: { agent_id: 'agent-a', tool_resource: 'file_search' },
+        config: { fileConfig: { retainedFileCleanup: true } },
+        user: { id: 'owner' },
+      };
+      expect(await processDeleteRequest({ req, files: [file] })).toEqual({
+        deletedFileIds: [],
+        failedFileIds: ['retained-agent-file'],
+      });
+      expect(db.deleteFiles).not.toHaveBeenCalled();
+      expect(db.removeAgentResourceFilesFromAllAgents).not.toHaveBeenCalled();
+      expect(file.embedded).toBe(failure === 'persistence');
+      expect(file.metadata.codeEnvRef.file_id).toBe('code-copy');
+      if (failure !== 'primary') expect(primaryDelete).not.toHaveBeenCalled();
+    },
+  );
 
   it('keeps a failed agent file attached so the delete can be retried', async () => {
     const deleteFile = jest.fn().mockRejectedValue(new Error('rag unavailable'));
     getStrategyFunctions.mockReturnValue({ deleteFile });
     const req = {
       body: { agent_id: 'agent_1', tool_resource: 'file_search' },
-      config: {},
+      config: { fileConfig: { retainedFileCleanup: true } },
       user: { id: 'user-123', tenantId: 'tenant-a' },
     };
 
@@ -2762,10 +3209,14 @@ describe('processDeleteRequest', () => {
             : Promise.resolve(undefined),
         ),
     });
-    db.deleteFiles.mockResolvedValue({ deletedCount: 1 });
+    db.deleteFiles.mockImplementation(async (ids) => ({
+      deletedCount: ids.length,
+      deletedFileIds: ids,
+      failedFileIds: [],
+    }));
     const req = {
       body: { agent_id: 'agent_1', tool_resource: 'file_search' },
-      config: {},
+      config: { fileConfig: { retainedFileCleanup: true } },
       user: { id: 'user-123', tenantId: 'tenant-a' },
     };
 
@@ -2783,12 +3234,32 @@ describe('processDeleteRequest', () => {
     });
   });
 
+  it('finalizes successful file references while retaining a concurrent replacement', async () => {
+    getStrategyFunctions.mockReturnValue({
+      deleteFile: jest.fn().mockResolvedValue({ deleted: true }),
+    });
+    db.deleteFiles.mockResolvedValue({
+      deletedCount: 1,
+      deletedFileIds: ['gone'],
+      failedFileIds: ['kept'],
+    });
+    const req = { body: {}, config: {}, user: { id: 'user-123' } };
+    const files = ['gone', 'kept'].map((file_id) => ({ file_id, source: FileSources.local }));
+    expect(await processDeleteRequest({ req, files })).toEqual({
+      deletedFileIds: ['gone'],
+      failedFileIds: ['kept'],
+    });
+    expect(db.removeAgentResourceFilesFromAllAgents).toHaveBeenCalledWith({ file_ids: ['gone'] });
+  });
+
   it('keeps agent references when the metadata delete fails', async () => {
-    getStrategyFunctions.mockReturnValue({ deleteFile: jest.fn().mockResolvedValue(undefined) });
+    getStrategyFunctions.mockReturnValue({
+      deleteFile: jest.fn().mockResolvedValue({ deleted: true }),
+    });
     db.deleteFiles.mockRejectedValue(new Error('mongo unavailable'));
     const req = {
       body: { agent_id: 'agent_1', tool_resource: 'file_search' },
-      config: {},
+      config: { fileConfig: { retainedFileCleanup: true } },
       user: { id: 'user-123', tenantId: 'tenant-a' },
     };
 
@@ -2809,9 +3280,9 @@ describe('processDeleteRequest', () => {
     expect(db.removeAgentResourceFilesFromAllAgents).not.toHaveBeenCalled();
   });
 
-  it('does not delete vector storage when primary embedded file deletion fails', async () => {
+  it('retains metadata when primary deletion fails after secondary cleanup', async () => {
     const primaryDelete = jest.fn().mockRejectedValue(new Error('permission denied'));
-    const vectorDelete = jest.fn().mockResolvedValue(undefined);
+    const vectorDelete = jest.fn().mockResolvedValue({ deleted: true });
     getStrategyFunctions.mockImplementation((source) =>
       source === FileSources.vectordb
         ? { deleteFile: vectorDelete }
@@ -2819,37 +3290,7 @@ describe('processDeleteRequest', () => {
     );
     const req = {
       body: {},
-      config: {},
-      user: { id: 'user-123', tenantId: 'tenant-a' },
-    };
-    const file = {
-      file_id: 'embedded-file',
-      filepath: '/uploads/embedded.txt',
-      source: FileSources.local,
-      embedded: true,
-    };
-
-    const result = await processDeleteRequest({ req, files: [file] });
-
-    expect(primaryDelete).toHaveBeenCalledWith(req, file, undefined);
-    expect(vectorDelete).not.toHaveBeenCalled();
-    expect(db.deleteFiles).not.toHaveBeenCalled();
-    expect(result).toEqual({ deletedFileIds: [], failedFileIds: ['embedded-file'] });
-  });
-
-  it('still deletes vector storage when primary embedded file storage is already missing', async () => {
-    const missingError = Object.assign(new Error('no such file'), { code: 'ENOENT' });
-    const primaryDelete = jest.fn().mockRejectedValue(missingError);
-    const vectorDelete = jest.fn().mockResolvedValue(undefined);
-    getStrategyFunctions.mockImplementation((source) =>
-      source === FileSources.vectordb
-        ? { deleteFile: vectorDelete }
-        : { deleteFile: primaryDelete },
-    );
-    db.deleteFiles.mockResolvedValue({ deletedCount: 1 });
-    const req = {
-      body: {},
-      config: {},
+      config: { fileConfig: { retainedFileCleanup: true } },
       user: { id: 'user-123', tenantId: 'tenant-a' },
     };
     const file = {
@@ -2863,22 +3304,64 @@ describe('processDeleteRequest', () => {
 
     expect(primaryDelete).toHaveBeenCalledWith(req, file, undefined);
     expect(vectorDelete).toHaveBeenCalledWith(req, file);
-    expect(db.deleteFiles).toHaveBeenCalledWith(['embedded-file']);
+    expect(db.deleteFiles).not.toHaveBeenCalled();
+    expect(result).toEqual({ deletedFileIds: [], failedFileIds: ['embedded-file'] });
+  });
+
+  it('still deletes vector storage when primary embedded file storage is already missing', async () => {
+    const missingError = Object.assign(new Error('no such file'), { code: 'ENOENT' });
+    const primaryDelete = jest.fn().mockRejectedValue(missingError);
+    const vectorDelete = jest.fn().mockResolvedValue({ deleted: true });
+    getStrategyFunctions.mockImplementation((source) =>
+      source === FileSources.vectordb
+        ? { deleteFile: vectorDelete }
+        : { deleteFile: primaryDelete },
+    );
+    db.deleteFiles.mockImplementation(async (ids) => ({
+      deletedCount: ids.length,
+      deletedFileIds: ids,
+      failedFileIds: [],
+    }));
+    const req = {
+      body: {},
+      config: { fileConfig: { retainedFileCleanup: true } },
+      user: { id: 'user-123', tenantId: 'tenant-a' },
+    };
+    const file = {
+      file_id: 'embedded-file',
+      filepath: '/uploads/embedded.txt',
+      source: FileSources.local,
+      embedded: true,
+    };
+
+    const result = await processDeleteRequest({ req, files: [file] });
+
+    expect(primaryDelete).toHaveBeenCalledWith(req, file, undefined);
+    expect(vectorDelete).toHaveBeenCalledWith(req, file);
+    expect(db.deleteFiles).toHaveBeenCalledWith(
+      ['embedded-file'],
+      undefined,
+      expect.objectContaining({ userId: req.user.id }),
+    );
     expect(result).toEqual({ deletedFileIds: ['embedded-file'], failedFileIds: [] });
   });
 
   it('deletes code environment storage before removing code resource file metadata', async () => {
-    const primaryDelete = jest.fn().mockResolvedValue(undefined);
-    const codeDelete = jest.fn().mockResolvedValue(undefined);
+    const primaryDelete = jest.fn().mockResolvedValue({ deleted: true });
+    const codeDelete = jest.fn().mockResolvedValue({ deleted: true });
     getStrategyFunctions.mockImplementation((source) =>
       source === FileSources.execute_code
         ? { deleteFile: codeDelete }
         : { deleteFile: primaryDelete },
     );
-    db.deleteFiles.mockResolvedValue({ deletedCount: 1 });
+    db.deleteFiles.mockImplementation(async (ids) => ({
+      deletedCount: ids.length,
+      deletedFileIds: ids,
+      failedFileIds: [],
+    }));
     const req = {
       body: {},
-      config: {},
+      config: { fileConfig: { retainedFileCleanup: true } },
       user: { id: 'user-123', tenantId: 'tenant-a' },
     };
     const file = {
@@ -2899,7 +3382,11 @@ describe('processDeleteRequest', () => {
 
     expect(primaryDelete).toHaveBeenCalledWith(req, file, undefined);
     expect(codeDelete).toHaveBeenCalledWith(req, file);
-    expect(db.deleteFiles).toHaveBeenCalledWith(['code-resource-file']);
+    expect(db.deleteFiles).toHaveBeenCalledWith(
+      ['code-resource-file'],
+      undefined,
+      expect.objectContaining({ userId: req.user.id }),
+    );
     expect(result).toEqual({ deletedFileIds: ['code-resource-file'], failedFileIds: [] });
   });
 });
@@ -2922,6 +3409,7 @@ describe('sweepExpiredFiles', () => {
       options,
       expect.objectContaining({
         getExpiredFiles: db.getExpiredFiles,
+        releaseHeldFiles: db.releaseHeldFiles,
         processDeleteRequest: expect.any(Function),
         incrementFileDeletionAttempts: db.incrementFileDeletionAttempts,
         deferExpiredFile: db.deferExpiredFile,
@@ -2948,7 +3436,7 @@ describe('startExpiredFileSweep', () => {
 
     const interval = startExpiredFileSweep(options);
 
-    expect(startExpiredFileSweepWithDeps).toHaveBeenCalledWith(
+    expect(startFileSweeps).toHaveBeenCalledWith(
       options,
       expect.objectContaining({
         sweepExpiredFiles: expect.any(Function),
@@ -3439,6 +3927,7 @@ describe('fallback text for uploads left to tools', () => {
 
     expect(resolveUploadFallbackText).toHaveBeenCalledWith(
       expect.objectContaining({
+        req,
         file: req.file,
         fileId: 'file-uuid-csv',
         deliveryPath: 'none',
@@ -3679,7 +4168,11 @@ describe('stored upload cleanup across storage-before-record paths', () => {
       }),
     ).rejects.toThrow('db down');
 
-    expectStoredObjectDeleted(req, { file_id: 'agent-file', embedded: true });
+    expectStoredObjectDeleted(req, {
+      file_id: 'agent-file',
+      embedded: true,
+      metadata: { embeddedEntities: ['agent-abc'] },
+    });
   });
 
   it('deletes the stored object when the vector upload fails', async () => {
@@ -3700,6 +4193,10 @@ describe('stored upload cleanup across storage-before-record paths', () => {
       }),
     ).rejects.toThrow('rag unavailable');
 
-    expectStoredObjectDeleted(req, { file_id: 'agent-file', embedded: true });
+    expectStoredObjectDeleted(req, {
+      file_id: 'agent-file',
+      embedded: true,
+      metadata: { embeddedEntities: ['agent-abc'] },
+    });
   });
 });

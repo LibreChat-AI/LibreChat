@@ -107,3 +107,42 @@ test('a file the change adds brings no allowance, whatever the record says', () 
   assert.equal(problems.length, 1);
   assert.match(problems[0], /is in a file this change adds/);
 });
+
+const styles = (value: string): LintReport => {
+  const prefix = 'const component = <div style={{ display: ';
+  return {
+    filePath: CLIENT_PATH,
+    source: prefix + value + ' }} />;',
+    messages: [
+      {
+        ruleId: 'shadcn/no-inline-styles',
+        message: 'Inline style sets display.',
+        line: 1,
+        column: prefix.length + 1,
+        endLine: 1,
+        endColumn: prefix.length + value.length + 1,
+      },
+    ],
+  };
+};
+
+for (const [scenario, before, after, expected] of [
+  ['swap', "'none'", "'flex'", 1],
+  ['quotes', "'none'", '"none"', 0],
+  ['spacing', 'a || b', 'a||b', 0],
+  ['literal-spaces', "'a b'", "'a  b'", 1],
+] as const) {
+  test(`@scenario:${scenario} compare the highlighted inline style value`, () => {
+    const record = { [CLIENT_PATH]: { 'shadcn/no-inline-styles': { count: 1 } } };
+    const found = introducedViolations(
+      {
+        path: CLIENT_PATH,
+        head: styles(after),
+        base: { path: CLIENT_PATH, reports: [styles(before)] },
+      },
+      record,
+      record,
+    );
+    assert.equal(found.length, expected);
+  });
+}

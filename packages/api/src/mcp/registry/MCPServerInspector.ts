@@ -10,6 +10,7 @@ import {
   hasRuntimeUrlPlaceholders,
   toCatalogConnectionConfig,
   isUserSourced,
+  isToolAllowed,
 } from '~/mcp/utils';
 import { isMCPDomainAllowed, extractMCPServerDomain } from '~/auth/domain';
 import { normalizeJsonSchema, resolveJsonSchemaRefs } from '~/mcp/zod';
@@ -58,7 +59,7 @@ export class MCPServerInspector {
       throw new MCPDomainNotAllowedError(domain ?? 'unknown');
     }
 
-    const useSSRFProtection = !Array.isArray(allowedDomains) || allowedDomains.length === 0;
+    const useSSRFProtection = true;
     const start = Date.now();
     const inspector = new MCPServerInspector(
       serverName,
@@ -174,33 +175,47 @@ export class MCPServerInspector {
     const capabilities = this.connection!.client.getServerCapabilities();
     this.config.capabilities = JSON.stringify(capabilities);
     const tools = await this.connection!.fetchTools();
-    this.config.tools = tools.map((tool) => tool.name).join(', ');
+    this.config.tools = tools
+      .filter((tool) => isToolAllowed(tool.name, this.config.toolFilter))
+      .map((tool) => tool.name)
+      .join(', ');
   }
 
   private async fetchToolFunctions(): Promise<void> {
     this.config.toolFunctions = (
-      await MCPServerInspector.getToolCatalog(this.serverName, this.connection!)
+      await MCPServerInspector.getToolCatalog(
+        this.serverName,
+        this.connection!,
+        undefined,
+        undefined,
+        this.config.toolFilter,
+      )
     ).tools;
   }
 
   /**
    * Converts server tools to LibreChat-compatible tool functions format, keeping the ordering
    * reserved before the `tools/list` that produced them. App-level publishers need that
-   * revision — a catalog write that cannot be ordered against concurrent replicas is dropped.
+   * revision - a catalog write that cannot be ordered against concurrent replicas is dropped.
    * @param serverName - The name of the server
    * @param connection - The MCP connection
+   * @param deadlineMs - Optional absolute deadline for tools/list pagination
+   * @param signal - Optional abort signal for tools/list requests
+   * @param toolFilter - Optional include/exclude filter applied to the server's tools
    */
   public static async getToolCatalog(
     serverName: string,
     connection: MCPConnection,
     deadlineMs?: number,
     signal?: AbortSignal,
+    toolFilter?: t.MCPOptions['toolFilter'],
   ): Promise<{ tools: t.LCAvailableTools; publicationRevision?: string }> {
     const snapshot = await connection.fetchOrderedToolsSnapshot(deadlineMs, signal);
     if (!snapshot.complete) {
       throw new Error(`Incomplete tools/list snapshot for MCP server ${serverName}`);
     }
-    const { tools } = snapshot;
+    const effectiveFilter = toolFilter ?? connection.toolFilter;
+    const tools = snapshot.tools.filter((tool) => isToolAllowed(tool.name, effectiveFilter));
 
     const toolFunctions: t.LCAvailableTools = {};
     /** Model-facing key: must match the runtime instance name, which embeds

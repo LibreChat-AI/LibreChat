@@ -37,6 +37,7 @@ import {
   isNotFoundError,
   toSidebarConversation,
 } from '~/utils';
+import { applyDraftApproval, mergeDraftApproval } from '~/utils/draftApproval';
 
 export const useGetPresetsQuery = (
   config?: UseQueryOptions<TPreset[]>,
@@ -58,7 +59,7 @@ export const useGetConvoIdQuery = (
 
   return useQuery<t.TConversation>(
     [QueryKeys.conversation, id],
-    () => {
+    async () => {
       // Try to find in all fetched infinite pages
       const convosQuery = queryClient.getQueryData<InfiniteData<ConversationCursorData>>(
         [QueryKeys.allConversations],
@@ -67,10 +68,11 @@ export const useGetConvoIdQuery = (
       const found = findConversationInInfinite(convosQuery, id);
 
       if (found && found.messages != null) {
-        return found;
+        return applyDraftApproval(queryClient, found);
       }
       // Otherwise, fetch from API
-      return dataService.getConversationById(id);
+      const record = await dataService.getConversationById(id);
+      return mergeDraftApproval(queryClient, record);
     },
     {
       refetchOnWindowFocus: false,
@@ -108,7 +110,10 @@ async function hasActiveSharedLink(
  * Rows for running chats that no loaded sidebar list holds: chats filed in a project,
  * pinned chats, and chats past the pages fetched so far. Each row refreshes while it is
  * shown, so a title generated mid-run reaches it. A chat whose record is not written yet
- * reads as absent and is asked again within seconds, so a short run is not missed.
+ * reads as absent and is asked again within seconds, so a short run is not missed. It is asked
+ * for with `getConversationIfFound`, which the server answers 204 rather than 404 for nothing
+ * to show: a brand-new chat runs before its record exists, and a 404 on every poll would be
+ * logged by the browser as a failed resource load.
  *
  * The rows live under their own key so a pending or absent result never lands in the
  * cache the chat view reads; a complete record seeds that cache only where it is empty.
@@ -124,10 +129,13 @@ export const useRunningConversationsQuery = (
         queryFn: async ({ signal }): Promise<t.TConversation | null> => {
           try {
             const [conversation, isShared] = await Promise.all([
-              dataService.getConversationById(conversationId, signal),
+              dataService.getConversationIfFound(conversationId, signal),
               hasActiveSharedLink(conversationId, signal),
             ]);
             signal?.throwIfAborted();
+            if (conversation == null) {
+              return null;
+            }
             return isShared === undefined ? conversation : { ...conversation, isShared };
           } catch (error) {
             if (isNotFoundError(error)) {

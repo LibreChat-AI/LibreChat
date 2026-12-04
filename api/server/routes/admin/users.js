@@ -8,7 +8,12 @@ const {
   createAdminUsersHandlers,
   revokeUserCodeEnvironmentWorkers,
 } = require('@librechat/api');
-const { SystemCapabilities, runAsSystem, tenantStorage } = require('@librechat/data-schemas');
+const {
+  runAsSystem,
+  tenantStorage,
+  SystemCapabilities,
+  createSubscriptions,
+} = require('@librechat/data-schemas');
 const { requireCapability } = require('~/server/middleware/roles/capabilities');
 const { requireJwtAuth } = require('~/server/middleware');
 const {
@@ -27,7 +32,11 @@ const {
   restoreUserSchedulesFromDeletion,
 } = require('~/server/services/Schedules');
 const db = require('~/models');
-const { getAppConfig, invalidateCodeEnvironmentConfigCache } = require('~/server/services/Config');
+const {
+  getAppConfig,
+  invalidateConfigCaches,
+  invalidateCodeEnvironmentConfigCache,
+} = require('~/server/services/Config');
 
 const router = express.Router();
 
@@ -46,6 +55,7 @@ const resolveErasure = createErasureResolver({
   },
   openCheckpointDeletion,
   deleteSharedLinks: (userId) => deleteAllSharedLinksWithCleanup(userId, { awaitCleanup: true }),
+  deleteSubscriptions: createSubscriptions(mongoose).purge,
 });
 
 const requireAdminAccess = requireCapability(SystemCapabilities.ACCESS_ADMIN);
@@ -56,6 +66,7 @@ const handlers = createAdminUsersHandlers({
   findUsers: db.findUsers,
   countUsers: db.countUsers,
   beginAgentTriggerUserDeletion: db.beginAgentTriggerUserDeletion,
+  isAgentTriggerUserDeletionOwner: db.isAgentTriggerUserDeletionOwner,
   cancelAgentTriggerUserDeletion: db.cancelAgentTriggerUserDeletion,
   drainAgentTriggerDeliveriesForUser,
   prepareAgentTriggerUserPurge,
@@ -71,6 +82,7 @@ const handlers = createAdminUsersHandlers({
   deleteUserCodeEnvironments: db.deleteUserCodeEnvironments,
   invalidateCodeEnvironmentConfigCache,
   deleteConfig: db.deleteConfig,
+  invalidateConfigCaches,
   deleteAclEntries: db.deleteAclEntries,
   deletePasskeysByUser: db.deletePasskeysByUser,
   resolveErasure,

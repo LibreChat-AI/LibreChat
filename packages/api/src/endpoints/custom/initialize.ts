@@ -21,6 +21,7 @@ import { isUserProvided, checkUserKeyExpiry } from '~/utils';
 import { withSupportedEffort } from '~/endpoints/reasoning';
 import { getOpenAIConfig } from '~/endpoints/openai/config';
 import { getScopedTokenConfigKey } from '~/endpoints/keys';
+import { resolveCustomEndpointParameters } from './config';
 import { getCustomEndpointConfig } from '~/app/config';
 import { resolveEndpointRuntime } from '~/types';
 import { fetchModels } from '~/endpoints/models';
@@ -67,6 +68,40 @@ export function getTokenConfigKey(
   return tenantScope ? getScopedTokenConfigKey('tenant', [tenantScope, endpoint]) : endpoint;
 }
 
+const FREE_TOKEN_RATES = {
+  prompt: 0,
+  completion: 0,
+  write: 0,
+  read: 0,
+  write1h: 0,
+  write12h: 0,
+  cacheWrite: 0,
+  cacheRead: 0,
+  cacheWrite1h: 0,
+} as const;
+
+/**
+ * Builds an {@link EndpointTokenConfig} with zero billing and advertised rates
+ * for every model while preserving per-model `context` limits from a static
+ * `tokenConfig` or fetched cache without mutating `base`. The wildcard entry
+ * omits `context` so unlisted models continue to resolve built-in limits.
+ */
+export function toFreeTokenConfig(base?: EndpointTokenConfig): EndpointTokenConfig {
+  const result: EndpointTokenConfig = {};
+  if (base != null) {
+    for (const [model, config] of Object.entries(base)) {
+      if (model === '*') {
+        continue;
+      }
+      if (config?.context != null) {
+        result[model] = { ...FREE_TOKEN_RATES, context: config.context };
+      }
+    }
+  }
+  result['*'] = { ...FREE_TOKEN_RATES };
+  return result;
+}
+
 /**
  * Maps an admin-facing static `tokenConfig` to the billing shape: the UI uses
  * `cacheWrite`/`cacheWrite1h`/`cacheRead`, but `getCacheMultiplier` indexes
@@ -74,7 +109,7 @@ export function getTokenConfigKey(
  * Adds those keys (preserving the originals) so cache tokens bill at the
  * configured rate instead of the prompt-rate fallback.
  */
-function toBillingTokenConfig(
+export function toBillingTokenConfig(
   tokenConfig: Record<string, Record<string, number>>,
 ): EndpointTokenConfig {
   const result: EndpointTokenConfig = {};
@@ -140,6 +175,7 @@ function buildAnthropicCustomConfig({
   apiKey,
   baseURL,
   modelOptions,
+  inferenceParameters,
   endpointConfig,
   userProvidesURL,
   allowedAddresses,
@@ -147,12 +183,14 @@ function buildAnthropicCustomConfig({
   apiKey: string;
   baseURL: string;
   modelOptions: AnthropicModelOptions;
+  inferenceParameters?: Record<string, unknown>;
   endpointConfig: Partial<TEndpoint>;
   userProvidesURL: boolean;
   allowedAddresses?: string[] | null;
 }): InitializeResultBase {
   const result = getAnthropicLLMConfig(apiKey, {
     modelOptions,
+    inferenceParameters,
     proxy: PROXY ?? undefined,
     reverseProxyUrl: baseURL,
     baseURLIsUserProvided: userProvidesURL,
@@ -183,21 +221,21 @@ function buildAnthropicCustomConfig({
 export async function initializeCustom(
   params: ProviderInitializeParams,
 ): Promise<InitializeResultBase> {
-  const { endpoint, model_parameters, db } = params;
+  const { endpoint, model_parameters, inferenceParameters, db } = params;
   const { appConfig, user, requestBody } = resolveEndpointRuntime(params);
   const { key: expiresAt } = requestBody;
 
-  const endpointConfig = getCustomEndpointConfig({
+  const configuredEndpoint = getCustomEndpointConfig({
     endpoint,
     appConfig,
   });
 
-  if (!endpointConfig) {
+  if (!configuredEndpoint) {
     throw new Error(`Config not found for the ${endpoint} custom endpoint.`);
   }
 
-  const CUSTOM_API_KEY = extractEnvVariable(endpointConfig.apiKey ?? '');
-  const CUSTOM_BASE_URL = extractEnvVariable(endpointConfig.baseURL ?? '');
+  const CUSTOM_API_KEY = extractEnvVariable(configuredEndpoint.apiKey ?? '');
+  const CUSTOM_BASE_URL = extractEnvVariable(configuredEndpoint.baseURL ?? '');
 
   if (CUSTOM_API_KEY.match(envVarRegex)) {
     throw new Error(`Missing API Key for ${endpoint}.`);
@@ -207,6 +245,10 @@ export async function initializeCustom(
     throw new Error(`Missing Base URL for ${endpoint}.`);
   }
 
+  const endpointConfig = {
+    ...configuredEndpoint,
+    customParams: resolveCustomEndpointParameters(configuredEndpoint, CUSTOM_BASE_URL),
+  };
   const userProvidesKey = isUserProvided(CUSTOM_API_KEY);
   const userProvidesURL = isUserProvided(CUSTOM_BASE_URL);
 
@@ -299,6 +341,7 @@ export async function initializeCustom(
   ) {
     await fetchModels({
       apiKey,
+      provider: endpointConfig.provider,
       baseURL,
       baseURLIsUserProvided: userProvidesURL,
       allowedAddresses: appConfig?.endpoints?.allowedAddresses,
@@ -307,10 +350,11 @@ export async function initializeCustom(
       tokenKey,
       userObject: user,
       // Mirror the security guard in `loadConfigModels`: never forward
-      // header overrides when the base URL is user-supplied — configured
+      // header overrides when the base URL is user-supplied - configured
       // templates like {{LIBRECHAT_OPENID_ID_TOKEN}} would otherwise resolve
       // and leak the user's identity token to a destination the user controls.
       headers: userProvidesURL ? undefined : endpointConfig.headers,
+      timeout: endpointConfig.models.fetchTimeoutMs,
       // Note: when both `headers` and `userObject` are supplied below, the
       // MODEL_QUERIES cache inside `fetchModels` is automatically skipped,
       // which prevents a per-user filtered model list from leaking across
@@ -318,6 +362,10 @@ export async function initializeCustom(
       // above when these headers will be forwarded.
     });
     endpointTokenConfig = (await cache.get(tokenKey)) as EndpointTokenConfig | undefined;
+  }
+
+  if (endpointConfig.freeOfCharge === true) {
+    endpointTokenConfig = toFreeTokenConfig(endpointTokenConfig);
   }
 
   const customOptions = buildCustomOptions(
@@ -347,6 +395,7 @@ export async function initializeCustom(
       apiKey,
       baseURL,
       modelOptions: modelOptions as AnthropicModelOptions,
+      inferenceParameters,
       endpointConfig,
       userProvidesURL,
       allowedAddresses: appConfig?.endpoints?.allowedAddresses,
@@ -354,8 +403,10 @@ export async function initializeCustom(
     options.endpointTokenConfig = endpointTokenConfig;
   } else {
     const finalClientOptions = {
-      modelOptions,
       ...clientOptions,
+      requestIdentity: { userId, tenantId },
+      modelOptions,
+      inferenceParameters,
     };
     options = getOpenAIConfig(apiKey, finalClientOptions, endpoint);
     if (options != null) {

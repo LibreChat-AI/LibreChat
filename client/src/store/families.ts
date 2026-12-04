@@ -17,6 +17,7 @@ import {
   storeEndpointSettings,
   logger,
 } from '~/utils';
+import { EDITOR_PARAMS } from '~/components/Workspace/Editor/params';
 import { useSetConvoContext } from '~/Providers/SetConvoContext';
 
 const conversationByIndex = atomFamily<TConversation | null, string | number>({
@@ -75,6 +76,14 @@ const conversationByIndex = atomFamily<TConversation | null, string | number>({
           const newParams = createChatSearchParams(newValue);
           if (newValue.chatProjectId) {
             newParams.set('projectId', newValue.chatProjectId);
+          }
+          /* The editor dialog's params ride along, so a reload still opens it. */
+          const current = new URLSearchParams(window.location.search);
+          for (const key of EDITOR_PARAMS) {
+            const value = current.get(key);
+            if (value != null) {
+              newParams.set(key, value);
+            }
           }
           const searchParams = createSearchParams(newParams);
           const url = `${window.location.pathname}?${searchParams.toString()}`;
@@ -207,11 +216,6 @@ const globalAudioPlayingFamily = atomFamily<boolean, string | number | null>({
   default: false,
 });
 
-const activeRunFamily = atomFamily<string | null, string | number | null>({
-  key: 'activeRunByIndex',
-  default: null,
-});
-
 const audioRunFamily = atomFamily<string | null, string | number | null>({
   key: 'audioRunByIndex',
   default: null,
@@ -311,7 +315,6 @@ export default {
   useSetConversationAtom,
   showMentionPopoverFamily,
   globalAudioURLFamily,
-  activeRunFamily,
   audioRunFamily,
   globalAudioPlayingFamily,
   globalAudioFetchingFamily,

@@ -29,10 +29,12 @@ jest.mock('@librechat/data-schemas', () => ({
   hashToken: jest.fn().mockResolvedValue('hashed-token'),
   tenantStorage: { run: (_store, fn) => fn() },
 }));
+const mockAccept = jest.fn().mockResolvedValue(true);
+jest.mock('~/cache/getLogStores', () => jest.fn());
 jest.mock('~/models', () => ({
   findUser: jest.fn(),
   createUserIfAbsent: jest.fn(),
-  updateUser: jest.fn(),
+  updateProviderUser: jest.fn(),
   claimSamlIdentity: jest.fn(),
   findBalanceByUser: jest.fn(),
 }));
@@ -45,6 +47,9 @@ jest.mock('~/server/services/Config', () => ({
   getAppConfig: jest.fn().mockResolvedValue({}),
 }));
 jest.mock('@librechat/api', () => ({
+  createSamlRelayBinding: jest.requireActual('@librechat/api').createSamlRelayBinding,
+  withSamlRequestCorrelation: jest.requireActual('@librechat/api').withSamlRequestCorrelation,
+  createSamlRequestStore: () => ({ cacheProvider: {}, accept: mockAccept }),
   findSamlUser: jest.requireActual('@librechat/api').findSamlUser,
   provisionSamlUser: jest.requireActual('@librechat/api').provisionSamlUser,
   isEmailDomainAllowed: jest.fn(() => true),
@@ -66,6 +71,7 @@ jest.mock('@librechat/api', () => ({
       : params;
   }),
   resolveAppConfigForUser: jest.fn(async (_getAppConfig, _user) => ({})),
+  resolvePreAuthAppConfig: jest.requireActual('@librechat/api').resolvePreAuthAppConfig,
   resolveSamlSubject: jest.fn((profile) => ({ nameID: profile.nameID })),
   TRANSIENT_SAML_NAME_ID_FORMAT: 'urn:oasis:names:tc:SAML:2.0:nameid-format:transient',
 }));
@@ -262,9 +268,16 @@ describe('setupSaml', () => {
   beforeEach(async () => {
     jest.clearAllMocks();
     verifyCallbacks.clear();
+    getAppConfig.mockResolvedValue({});
+    require('@librechat/api').isEmailDomainAllowed.mockImplementation(() => true);
 
     // Configure mocks
-    const { findUser, createUserIfAbsent, updateUser, claimSamlIdentity } = require('~/models');
+    const {
+      findUser,
+      createUserIfAbsent,
+      updateProviderUser: updateUser,
+      claimSamlIdentity,
+    } = require('~/models');
     findUser.mockResolvedValue(null);
     createUserIfAbsent.mockImplementation(async (userData) => ({
       ok: true,
@@ -321,6 +334,16 @@ u7wlOSk+oFzDIO/UILIA
     resizeAvatar.mockResolvedValue(Buffer.from('safe avatar'));
 
     await setupSaml();
+  });
+
+  it('requires correlation before looking up a user', async () => {
+    mockAccept.mockResolvedValueOnce(false);
+    const { user } = await validate({ ...baseProfile });
+    expect(user).toBe(false);
+    expect(findUser).not.toHaveBeenCalled();
+    for (const [options] of SamlStrategy.mock.calls) {
+      expect(options).toMatchObject({ validateInResponseTo: 'always' });
+    }
   });
 
   it('should create a new user with correct username when username claim exists', async () => {
@@ -492,7 +515,7 @@ u7wlOSk+oFzDIO/UILIA
   });
 
   it('should reject a concurrent first-time binding that loses the atomic claim', async () => {
-    const { findUser, updateUser, claimSamlIdentity } = require('~/models');
+    const { findUser, updateProviderUser: updateUser, claimSamlIdentity } = require('~/models');
     const existingUser = {
       _id: 'legacy-user-id',
       provider: 'saml',
@@ -564,8 +587,35 @@ u7wlOSk+oFzDIO/UILIA
       getAppConfig.mockResolvedValue({});
     });
 
+    it("fails the login when the recovered account's role policy rejects the email", async () => {
+      const { isEmailDomainAllowed } = require('@librechat/api');
+      isEmailDomainAllowed.mockImplementation(
+        jest.requireActual('@librechat/api').isEmailDomainAllowed,
+      );
+      getAppConfig.mockImplementation(async (options) =>
+        options?.role === 'USER' ? { registration: { allowedDomains: ['other.example'] } } : {},
+      );
+      raceCreateWith({
+        _id: 'winner-user-id',
+        provider: 'saml',
+        samlId: baseProfile.nameID,
+        email: baseProfile.email,
+        role: 'USER',
+      });
+
+      const result = await validate(baseProfile);
+
+      expect(result.user).toBe(false);
+      expect(result.details.message).toBe('Email domain not allowed');
+      expect(getAppConfig).toHaveBeenCalledWith({
+        role: 'USER',
+        skipRuntimeAugmentation: true,
+        failClosed: true,
+      });
+    });
+
     it('fails the login when another provider took the email in the meantime', async () => {
-      const { claimSamlIdentity, updateUser } = require('~/models');
+      const { claimSamlIdentity, updateProviderUser: updateUser } = require('~/models');
       raceCreateWith({ _id: 'local-user-id', provider: 'local', email: baseProfile.email });
 
       const result = await validate(baseProfile);
@@ -624,7 +674,7 @@ u7wlOSk+oFzDIO/UILIA
   });
 
   it('should reject an email match bound to a different NameID', async () => {
-    const { findUser, updateUser, claimSamlIdentity } = require('~/models');
+    const { findUser, updateProviderUser: updateUser, claimSamlIdentity } = require('~/models');
     const existingUser = {
       _id: 'existing-user-id',
       provider: 'saml',
@@ -785,7 +835,7 @@ u7wlOSk+oFzDIO/UILIA
 
   it('should save CloudFront SAML avatars under the shared avatar prefix', async () => {
     const { getStrategyFunctions } = require('~/server/services/Files/strategies');
-    getAppConfig.mockResolvedValueOnce({ fileStrategies: { avatar: FileSources.cloudfront } });
+    getAppConfig.mockResolvedValue({ fileStrategies: { avatar: FileSources.cloudfront } });
     const profile = { ...baseProfile };
 
     const { user } = await validate(profile);
@@ -837,12 +887,75 @@ u7wlOSk+oFzDIO/UILIA
     expect(resolveAppConfigForUser).toHaveBeenCalledWith(getAppConfig, existingUser);
   });
 
-  it('should use baseConfig for new SAML user without calling resolveAppConfigForUser', async () => {
+  it('should check a new SAML user against the pre-auth config, then the USER role config', async () => {
     const profile = { ...baseProfile };
     await validate(profile);
 
     expect(resolveAppConfigForUser).not.toHaveBeenCalled();
-    expect(getAppConfig).toHaveBeenCalledWith({ baseOnly: true });
+    expect(getAppConfig).toHaveBeenCalledWith({ skipRuntimeAugmentation: true, failClosed: true });
+    expect(getAppConfig).toHaveBeenCalledWith({
+      role: 'USER',
+      skipRuntimeAugmentation: true,
+      failClosed: true,
+    });
+    expect(getAppConfig).not.toHaveBeenCalledWith({ baseOnly: true });
+  });
+
+  it("should refuse a first sign-in the USER role's domain list excludes, creating nothing", async () => {
+    const { createUserIfAbsent, updateProviderUser: updateUser } = require('~/models');
+    require('@librechat/api').isEmailDomainAllowed.mockImplementation(
+      jest.requireActual('@librechat/api').isEmailDomainAllowed,
+    );
+    getAppConfig.mockImplementation(async (options) =>
+      options?.role === 'USER' ? { registration: { allowedDomains: ['other.example'] } } : {},
+    );
+
+    const { user, details } = await validate({ ...baseProfile });
+
+    expect(user).toBe(false);
+    expect(details).toEqual({ message: 'Email domain not allowed' });
+    expect(createUserIfAbsent).not.toHaveBeenCalled();
+    expect(updateUser).not.toHaveBeenCalled();
+  });
+
+  it('should resolve the account config for an existing user without a tenant', async () => {
+    const existingUser = {
+      _id: 'deployment-user-id',
+      provider: 'saml',
+      samlId: 'saml-1234',
+      email: 'test@example.com',
+      role: 'USER',
+    };
+    findUser.mockResolvedValue(existingUser);
+
+    await validate({ ...baseProfile });
+
+    expect(resolveAppConfigForUser).toHaveBeenCalledWith(getAppConfig, existingUser);
+  });
+
+  it('should reject before the user lookup when the __base__ override excludes the domain', async () => {
+    const { isEmailDomainAllowed } = require('@librechat/api');
+    const { createUserIfAbsent } = require('~/models');
+    isEmailDomainAllowed.mockImplementation(
+      jest.requireActual('@librechat/api').isEmailDomainAllowed,
+    );
+    getAppConfig.mockImplementation(async (options) =>
+      options?.baseOnly ? {} : { registration: { allowedDomains: ['corp.example'] } },
+    );
+
+    const { user, details } = await validate({ ...baseProfile });
+
+    expect(user).toBe(false);
+    expect(details.message).toBe('Email domain not allowed');
+    expect(findUser).not.toHaveBeenCalled();
+    expect(createUserIfAbsent).not.toHaveBeenCalled();
+  });
+
+  it('should fail the login when the pre-auth config cannot be read', async () => {
+    getAppConfig.mockRejectedValueOnce(new Error('override read failed'));
+
+    await expect(validate({ ...baseProfile })).rejects.toThrow('override read failed');
+    expect(findUser).not.toHaveBeenCalled();
   });
 
   it('should block login when tenant config restricts the domain', async () => {

@@ -1,12 +1,12 @@
-import { useRecoilState } from 'recoil';
+import { useAtom } from 'jotai';
 import { Dropdown } from '@librechat/client';
-import type { ChatDirection as TChatDirection } from '~/store/settings';
+import type { ChatDirection as TChatDirection } from '~/store/chatDirection';
+import { chatDirectionAtom } from '~/store/chatDirection';
 import { useLocalize } from '~/hooks';
-import store from '~/store';
 
 const ChatDirection = () => {
   const localize = useLocalize();
-  const [direction, setDirection] = useRecoilState(store.chatDirection);
+  const [direction, setDirection] = useAtom(chatDirectionAtom);
 
   const options = [
     { value: 'auto', label: localize('com_ui_auto') },
@@ -24,7 +24,7 @@ const ChatDirection = () => {
         options={options}
         onChange={(value: string) => setDirection(value as TChatDirection)}
         testId="chatDirection"
-        sizeClasses="z-50 w-[9.375rem]"
+        sizeClasses="w-[9.375rem]"
         className="z-50"
         aria-labelledby={labelId}
       />

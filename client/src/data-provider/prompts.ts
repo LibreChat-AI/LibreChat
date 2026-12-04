@@ -1,7 +1,9 @@
+import { useCallback } from 'react';
+import { useAtomValue } from 'jotai';
 import { useRecoilValue } from 'recoil';
-import { useMutation, useQueryClient } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { dataService, QueryKeys, ResourceType } from 'librechat-data-provider';
-import type { UseMutationResult } from '@tanstack/react-query';
+import type { QueryObserverResult, UseMutationResult } from '@tanstack/react-query';
 import type t from 'librechat-data-provider';
 import {
   /* Prompts */
@@ -13,6 +15,7 @@ import {
   deletePromptGroup,
   removeGroupFromAll,
 } from '~/utils';
+import { promptsCategoryAtom } from '~/components/Prompts/store';
 import store from '~/store';
 
 export const useUpdatePromptGroup = (
@@ -27,7 +30,7 @@ export const useUpdatePromptGroup = (
   const queryClient = useQueryClient();
   const name = useRecoilValue(store.promptsName);
   const pageSize = useRecoilValue(store.promptsPageSize);
-  const category = useRecoilValue(store.promptsCategory);
+  const category = useAtomValue(promptsCategoryAtom);
 
   return useMutation({
     mutationFn: (variables: t.TUpdatePromptGroupVariables) =>
@@ -100,7 +103,7 @@ export const useCreatePrompt = (
   const { onSuccess, ...rest } = options || {};
   const name = useRecoilValue(store.promptsName);
   const pageSize = useRecoilValue(store.promptsPageSize);
-  const category = useRecoilValue(store.promptsCategory);
+  const category = useAtomValue(promptsCategoryAtom);
 
   return useMutation({
     mutationFn: (payload: t.TCreatePrompt) => dataService.createPrompt(payload),
@@ -179,7 +182,7 @@ export const useDeletePrompt = (
   const { onSuccess, ...rest } = options || {};
   const name = useRecoilValue(store.promptsName);
   const pageSize = useRecoilValue(store.promptsPageSize);
-  const category = useRecoilValue(store.promptsCategory);
+  const category = useAtomValue(promptsCategoryAtom);
 
   return useMutation({
     mutationFn: (payload: t.TDeletePromptVariables) => dataService.deletePrompt(payload),
@@ -238,7 +241,7 @@ export const useDeletePromptGroup = (
   const { onSuccess, ...rest } = options || {};
   const name = useRecoilValue(store.promptsName);
   const pageSize = useRecoilValue(store.promptsPageSize);
-  const category = useRecoilValue(store.promptsCategory);
+  const category = useAtomValue(promptsCategoryAtom);
 
   return useMutation({
     mutationFn: (variables: t.TDeletePromptGroupRequest) =>
@@ -269,7 +272,7 @@ export const useMakePromptProduction = (options?: t.MakePromptProductionOptions)
   const { onSuccess, onError, onMutate } = options || {};
   const name = useRecoilValue(store.promptsName);
   const pageSize = useRecoilValue(store.promptsPageSize);
-  const category = useRecoilValue(store.promptsCategory);
+  const category = useAtomValue(promptsCategoryAtom);
 
   return useMutation({
     mutationFn: (variables: t.TMakePromptProductionRequest) =>
@@ -350,7 +353,7 @@ export const useRecordPromptUsage = (): UseMutationResult<
 > => {
   const queryClient = useQueryClient();
   const name = useRecoilValue(store.promptsName);
-  const category = useRecoilValue(store.promptsCategory);
+  const category = useAtomValue(promptsCategoryAtom);
   const pageSize = useRecoilValue(store.promptsPageSize);
 
   return useMutation({
@@ -364,4 +367,63 @@ export const useRecordPromptUsage = (): UseMutationResult<
       updateGroupInAll(queryClient, update);
     },
   });
+};
+
+/**
+ * Resolves a prompt group's content: `/api/prompts/groups/:groupId/resolve`.
+ * No cache and no retry, since a Langfuse group's content can change between
+ * requests and a stale read should not linger or be retried silently.
+ * `version` reads one exact Langfuse version; omitted resolves Production.
+ */
+export const useResolvePromptGroup = (
+  id: string,
+  config?: { enabled?: boolean; version?: number },
+): QueryObserverResult<t.TResolvedPromptResponse> => {
+  const version = config?.version;
+  return useQuery<t.TResolvedPromptResponse>(
+    [QueryKeys.promptGroupContent, id, version],
+    () => dataService.resolvePromptGroup(id, version),
+    {
+      enabled: config?.enabled,
+      retry: false,
+      staleTime: 0,
+      cacheTime: 0,
+      refetchOnWindowFocus: false,
+    },
+  );
+};
+
+/** No cache or retry: a Langfuse group's revisions can change between requests. */
+export const useGetPromptGroupRevisions = (
+  id: string,
+  config?: { enabled?: boolean },
+): QueryObserverResult<t.TPromptRevisionChoicesResponse> => {
+  return useQuery<t.TPromptRevisionChoicesResponse>(
+    [QueryKeys.promptGroupRevisions, id],
+    () => dataService.getPromptGroupRevisions(id),
+    {
+      enabled: config?.enabled,
+      retry: false,
+      staleTime: 0,
+      cacheTime: 0,
+      refetchOnWindowFocus: false,
+      refetchOnReconnect: false,
+    },
+  );
+};
+
+/** Imperative counterpart to `useResolvePromptGroup`, for callers (for example a
+ *  slash-command submit) that need a single resolved read rather than a hook
+ *  bound to render. */
+export const useResolvePromptGroupFn = (): ((id: string) => Promise<t.TResolvedPromptResponse>) => {
+  const queryClient = useQueryClient();
+  return useCallback(
+    (id: string) =>
+      queryClient.fetchQuery<t.TResolvedPromptResponse>(
+        [QueryKeys.promptGroupContent, id],
+        () => dataService.resolvePromptGroup(id),
+        { retry: false, staleTime: 0, cacheTime: 0 },
+      ),
+    [queryClient],
+  );
 };

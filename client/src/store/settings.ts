@@ -23,18 +23,8 @@ const normalizeSavedSpeechEngine = (
   return legacyExternalEngines.has(engine) ? STTEndpoints.external : STTEndpoints.browser;
 };
 
-/** `auto` lets each field resolve its direction from what is typed; the others force it. */
-export type ChatDirection = 'auto' | 'ltr' | 'rtl';
-
-/** Older clients stored `LTR`/`RTL`; anything unrecognized falls back to `auto`. */
-const normalizeChatDirection = (direction: ChatDirection): ChatDirection => {
-  const value = typeof direction === 'string' ? direction.toLowerCase() : '';
-  return value === 'ltr' || value === 'rtl' ? value : 'auto';
-};
-
 // Static atoms without localStorage
 const staticAtoms = {
-  abortScroll: atom<boolean>({ key: 'abortScroll', default: false }),
   optionSettings: atom<TOptionSettings>({ key: 'optionSettings', default: {} }),
   currentSettingsView: atom<SettingsViews>({
     key: 'currentSettingsView',
@@ -66,13 +56,8 @@ const localStorageAtoms = {
   chatTitleInTab: atomWithLocalStorage(CHAT_TITLE_IN_TAB_KEY, true),
 
   // Chat settings
-  enterToSend: atomWithLocalStorage('enterToSend', false),
+  enterToSend: atomWithLocalStorage('enterToSend', true),
   maximizeChatSpace: atomWithLocalStorage('maximizeChatSpace', false),
-  chatDirection: atomWithLocalStorage<ChatDirection>(
-    'chatDirection',
-    'auto',
-    normalizeChatDirection,
-  ),
   autoExpandTools: atomWithLocalStorage(LocalStorageKeys.AUTO_EXPAND_TOOLS, false),
   saveDrafts: atomWithLocalStorage('saveDrafts', true),
   /**
@@ -90,7 +75,6 @@ const localStorageAtoms = {
   forkSetting: atomWithLocalStorage('forkSetting', ''),
   splitAtTarget: atomWithLocalStorage('splitAtTarget', false),
   rememberDefaultFork: atomWithLocalStorage(LocalStorageKeys.REMEMBER_FORK_OPTION, false),
-  saveBadgesState: atomWithLocalStorage('saveBadgesState', false),
   /** User preference for downscaling images before upload; ignored when the admin config sets it */
   clientImageResize: atomWithLocalStorage('clientImageResize', true),
   /**
@@ -119,7 +103,6 @@ const localStorageAtoms = {
   dollarCommand: atomWithLocalStorage('dollarCommand', true),
 
   // Speech settings
-  conversationMode: atomWithLocalStorage('conversationMode', false),
   advancedMode: atomWithLocalStorage('advancedMode', false),
 
   speechToText: atomWithLocalStorage('speechToText', true),

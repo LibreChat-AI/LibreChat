@@ -22,6 +22,8 @@ import {
 } from './hooks';
 import { useSkillsInfiniteQuery, useDeleteAgentAction } from '~/data-provider';
 import { setSubagentsEnabled, removeHandoffs } from './items/orchestration';
+import { AddButton, RowHead } from '~/components/Workspace/Page/Section';
+import { useWorkspace } from '~/components/Workspace/presentation';
 import { requiresFileManagerRemoval } from './items/capabilities';
 import { useRemoveMCPTool, useVisibleTools } from '~/hooks/MCP';
 import ToolsMarketplaceDialog from './ToolsMarketplaceDialog';
@@ -129,9 +131,18 @@ export default function ToolsSection({ agentId }: Props) {
           setDialogItem(item);
           break;
         case 'subagents':
-          setValue('subagents', setSubagentsEnabled(getValues('subagents'), patch.enabled), {
-            shouldDirty: true,
-          });
+          setValue(
+            'subagents',
+            setSubagentsEnabled(getValues('subagents'), patch.enabled, agentsConfig?.capabilities),
+            { shouldDirty: true },
+          );
+          break;
+        case 'graphs-remove':
+          setValue(
+            'subagents',
+            { ...getValues('subagents'), graphsEnabled: false },
+            { shouldDirty: true },
+          );
           break;
         case 'handoffs-remove':
           setValue('edges', removeHandoffs(getValues('edges')), { shouldDirty: true });
@@ -175,7 +186,13 @@ export default function ToolsSection({ agentId }: Props) {
           break;
       }
     },
-    [getValues, setValue, uninstallToolCredentials, opensFileManagerOnRemove],
+    [
+      getValues,
+      setValue,
+      uninstallToolCredentials,
+      opensFileManagerOnRemove,
+      agentsConfig?.capabilities,
+    ],
   );
 
   const confirmMcpRemoval = useCallback(() => {
@@ -208,39 +225,39 @@ export default function ToolsSection({ agentId }: Props) {
     mcpServersMap ?? new Map(),
   );
 
-  /** MCP servers still referenced by the agent's tools but absent from the available
-   * servers map (removed from config, or a legacy server-only token). The catalog is
-   * built from available servers, so these would otherwise be invisible and
-   * unremovable — surface them as removable "needs setup" rows, mirroring the old
-   * UnconfiguredMCPTool. */
-  const orphanedMcpItems = useMemo<AgentItem[]>(
-    () =>
-      attachedMcpServers
-        .filter((name) => mcpServersMap?.has(name) !== true)
-        .map((name) => ({
+  /** The attachable catalog omits consume-only servers, but their persisted
+   * tools still run through shared agents. Show every attached server absent
+   * from the selected catalog, retaining live metadata when available. */
+  const unlistedMcpItems = useMemo<AgentItem[]>(() => {
+    const listed = new Set(selected.filter((item) => item.kind === 'mcp').map((item) => item.id));
+    return attachedMcpServers
+      .filter((name) => !listed.has(name))
+      .map((name) => {
+        const server = mcpServersMap?.get(name);
+        return {
           kind: 'mcp',
           id: name,
-          name,
-          description: '',
+          name: server?.metadata?.name || name,
+          description: server?.metadata?.description ?? '',
           iconKey: 'mcp',
-          status: 'needs_setup',
+          status: server?.isConfigured ? undefined : 'needs_setup',
           toolCount: 0,
-          server: {
+          server: server ?? {
             serverName: name,
             tools: [],
             isConfigured: false,
             isConnected: false,
             metadata: { name, pluginKey: name, description: '' } as TPlugin,
           },
-        })),
-    [attachedMcpServers, mcpServersMap],
-  );
+        };
+      });
+  }, [attachedMcpServers, mcpServersMap, selected]);
 
   /** MCP rows show how many of the server's tools are enabled for this agent, not
    * the total the server exposes, so the count reflects what the agent can use. */
   const toolItems = useMemo(() => {
     const enabled = new Set(tools);
-    const withCounts = selected
+    return [...selected, ...unlistedMcpItems]
       .filter((item) => item.kind !== 'skill')
       .map((item) =>
         item.kind === 'mcp'
@@ -252,8 +269,7 @@ export default function ToolsSection({ agentId }: Props) {
             }
           : item,
       );
-    return [...withCounts, ...orphanedMcpItems];
-  }, [selected, orphanedMcpItems, tools]);
+  }, [selected, unlistedMcpItems, tools]);
   const skillItems = useMemo(() => selected.filter((item) => item.kind === 'skill'), [selected]);
 
   return (
@@ -357,17 +373,31 @@ function SelectedSection({
   onRemove,
 }: SelectedSectionProps) {
   const localize = useLocalize();
-  const badge = items.length > 0 ? String(items.length) : undefined;
+  const workspace = useWorkspace();
+  if (workspace) {
+    /* A page row: the label, a line about it while it is empty, and Add at the end. */
+    return (
+      <div className="flex flex-col pb-2">
+        <RowHead label={title} info={emptyHint}>
+          <AddButton label={addLabel} onClick={onAdd} />
+        </RowHead>
+        {items.length > 0 && (
+          <ul className="-mx-2 flex flex-col">
+            {items.map((item) => (
+              <li key={`${item.kind}:${item.id}`}>
+                <ToolRow item={item} onInfo={onInfo} onRemove={onRemove} />
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+    );
+  }
   return (
     <div className="mb-3 flex flex-col">
       <div className="mb-1 flex items-center justify-between">
         <label className="text-text-secondary text-2xs block font-medium tracking-wide uppercase">
           {title}
-          {badge != null && (
-            <span className="bg-surface-tertiary text-text-secondary text-3xs ms-1.5 inline-flex h-4 min-w-[1rem] items-center justify-center rounded-full px-1.5 font-medium tracking-normal normal-case">
-              {badge}
-            </span>
-          )}
         </label>
         <button
           type="button"

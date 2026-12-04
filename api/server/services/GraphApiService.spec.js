@@ -26,17 +26,30 @@ jest.mock('~/server/services/Files/strategies', () => ({
 
 const mongoose = require('mongoose');
 const client = require('openid-client');
+const { getOpenIdProxyDispatcher } = require('@librechat/api');
 const { MongoMemoryServer } = require('mongodb-memory-server');
 const { Client } = require('@microsoft/microsoft-graph-client');
 const { getOpenIdConfig } = require('~/strategies/openidStrategy');
 const getLogStores = require('~/cache/getLogStores');
 const GraphApiService = require('./GraphApiService');
 
+const PROXY_ENV_KEYS = [
+  'PROXY',
+  'proxy',
+  'HTTP_PROXY',
+  'http_proxy',
+  'HTTPS_PROXY',
+  'https_proxy',
+  'NO_PROXY',
+  'no_proxy',
+];
+
 describe('GraphApiService', () => {
   let mongoServer;
   let mockGraphClient;
   let mockTokensCache;
   let mockOpenIdConfig;
+  let savedProxyEnv;
 
   beforeAll(async () => {
     mongoServer = await MongoMemoryServer.create();
@@ -46,17 +59,30 @@ describe('GraphApiService', () => {
 
   afterAll(async () => {
     await mongoose.disconnect();
-    await mongoServer.stop();
+    await mongoServer?.stop();
   });
 
   afterEach(() => {
     // Clean up environment variables
     delete process.env.OPENID_GRAPH_SCOPES;
+    for (const key of PROXY_ENV_KEYS) {
+      if (savedProxyEnv?.[key] === undefined) {
+        delete process.env[key];
+      } else {
+        process.env[key] = savedProxyEnv[key];
+      }
+    }
   });
 
   beforeEach(async () => {
     jest.clearAllMocks();
     await mongoose.connection.dropDatabase();
+
+    savedProxyEnv = {};
+    for (const key of PROXY_ENV_KEYS) {
+      savedProxyEnv[key] = process.env[key];
+      delete process.env[key];
+    }
 
     // Set up environment variable for People.Read scope
     process.env.OPENID_GRAPH_SCOPES = 'User.Read,People.Read,Group.Read.All';
@@ -154,7 +180,82 @@ describe('GraphApiService', () => {
       expect(Client.init).toHaveBeenCalledWith({
         authProvider: expect.any(Function),
       });
+      const done = jest.fn();
+      Client.init.mock.calls[0][0].authProvider(done);
+      expect(done).toHaveBeenCalledWith(null, 'mocked-graph-token');
       expect(result).toBe(mockGraphClient);
+    });
+
+    it('should pass the OpenID proxy dispatcher to the Graph client when PROXY is set', async () => {
+      process.env.PROXY = 'http://proxy.internal:8080';
+
+      await GraphApiService.createGraphClient('test-access-token', 'test-user-id');
+
+      expect(Client.init).toHaveBeenCalledWith({
+        authProvider: expect.any(Function),
+        fetchOptions: { dispatcher: getOpenIdProxyDispatcher() },
+      });
+    });
+
+    it('should pass the OpenID proxy dispatcher to the Graph client when HTTPS_PROXY is set', async () => {
+      process.env.HTTPS_PROXY = 'http://https-proxy.internal:8443';
+
+      await GraphApiService.createGraphClient('test-access-token', 'test-user-id');
+
+      expect(Client.init).toHaveBeenCalledWith({
+        authProvider: expect.any(Function),
+        fetchOptions: { dispatcher: getOpenIdProxyDispatcher() },
+      });
+    });
+
+    it('does not exchange or cache a token after a cancelled cache read resolves late', async () => {
+      const controller = new AbortController();
+      let complete;
+      mockTokensCache.get.mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            complete = resolve;
+          }),
+      );
+      const work = GraphApiService.createGraphClient(
+        'test-token',
+        'test-subject',
+        controller.signal,
+      );
+      const rejected = work.catch((error) => error);
+      await new Promise((resolve) => setImmediate(resolve));
+      controller.abort(new Error('Directory deadline'));
+      expect(await rejected).toMatchObject({ message: 'Directory deadline' });
+      complete(null);
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(client.genericGrantRequest).not.toHaveBeenCalled();
+      expect(mockTokensCache.set).not.toHaveBeenCalled();
+      expect(Client.init).not.toHaveBeenCalled();
+    });
+
+    it('does not cache a late token after exchange cancellation', async () => {
+      const controller = new AbortController();
+      mockTokensCache.get.mockResolvedValueOnce(null);
+      let complete;
+      client.genericGrantRequest.mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            complete = resolve;
+          }),
+      );
+      const work = GraphApiService.createGraphClient(
+        'test-token',
+        'test-subject',
+        controller.signal,
+      );
+      const rejected = work.catch((error) => error);
+      await new Promise((resolve) => setImmediate(resolve));
+      controller.abort(new Error('Directory deadline'));
+      expect(await rejected).toMatchObject({ message: 'Directory deadline' });
+      complete({ access_token: 'late-test-token', expires_in: 3600 });
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(mockTokensCache.set).not.toHaveBeenCalled();
+      expect(Client.init).not.toHaveBeenCalled();
     });
 
     it('should handle token exchange errors gracefully', async () => {

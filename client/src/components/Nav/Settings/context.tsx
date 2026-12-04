@@ -36,9 +36,11 @@ export function useSettingsContext(): SettingsContextValue {
 
   const balanceEnabled = startupConfig?.balance?.enabled === true;
   const langfuseConnectionAccess = startupConfig?.langfuseConnectionAccess === true;
+  const langfusePromptSyncAccess = startupConfig?.langfusePromptSyncAccess === true;
   const adminPanelURL = startupConfig?.adminPanelURL ?? '';
   const isLocalProvider = user?.provider === 'local';
   const emailEnabled = startupConfig?.emailEnabled === true;
+  const allowNameChange = startupConfig?.allowNameChange === true;
   const allowEmailChange = startupConfig?.allowEmailChange === true;
   const passkeyLoginEnabled = startupConfig?.passkeyLoginEnabled === true;
   /** Also while a stored grant outlives its app, so it can still be disconnected. */
@@ -51,6 +53,10 @@ export function useSettingsContext(): SettingsContextValue {
   const aboutEnabled = startupConfig?.interface?.buildInfo !== false;
   /* Offered only once the deployment has answered, so an operator's opt-out never flashes the row. */
   const mascotAllowed = startupConfig != null && startupConfig.interface?.mascot !== false;
+  const sessionRailAutoOpenAllowed =
+    startupConfig != null &&
+    startupConfig.interface?.sessionRail !== false &&
+    startupConfig.interface?.sessionRailAutoOpen !== false;
   /* Offered only once the deployment has answered, matching the capability hook the alerts
      read: before then a toggle could store a preference, or raise the browser's permission
      prompt, for a capability the operator turns off. */
@@ -61,10 +67,14 @@ export function useSettingsContext(): SettingsContextValue {
     replyConfigLoaded && replyNotificationsConfig?.desktop !== false;
   const replyNotificationSoundAllowed =
     replyConfigLoaded && replyNotificationsConfig?.sound !== false;
-  const analyticsConfigured = hasAnalyticsGtmId(startupConfig?.analyticsGtmId);
+  /* No toggle when the deployment granted consent for everyone: there is no choice to change. */
+  const analyticsConfigured =
+    hasAnalyticsGtmId(startupConfig?.analyticsGtmId) &&
+    startupConfig?.interface?.analyticsConsent !== false;
   const hasRemoteAgentsBool = hasRemoteAgents === true;
   const hasMultiConvoBool = hasMultiConvo === true;
   const hasPromptsBool = hasPrompts === true;
+  const engineSTT = useRecoilValue<string>(store.engineSTT);
   const engineTTS = useRecoilValue<string>(store.engineTTS);
   const hasUserProvidedEndpoints = useProviderKeys().length > 0;
   const hasStatefulCodeSessions =
@@ -82,6 +92,7 @@ export function useSettingsContext(): SettingsContextValue {
       hasPrompts: hasPromptsBool,
       isLocalProvider,
       emailEnabled,
+      allowNameChange,
       allowEmailChange,
       passkeyLoginEnabled,
       hasPullRequestConnect,
@@ -90,8 +101,11 @@ export function useSettingsContext(): SettingsContextValue {
       allowAccountDeletion,
       aboutEnabled,
       mascotAllowed,
+      sessionRailAutoOpenAllowed,
+      engineSTT,
       engineTTS,
       langfuseConnectionAccess,
+      langfusePromptSyncAccess,
       adminPanelURL,
       replyTabBadgeAllowed,
       replyNotificationsAllowed,
@@ -109,6 +123,7 @@ export function useSettingsContext(): SettingsContextValue {
       hasPromptsBool,
       isLocalProvider,
       emailEnabled,
+      allowNameChange,
       allowEmailChange,
       passkeyLoginEnabled,
       hasPullRequestConnect,
@@ -117,8 +132,11 @@ export function useSettingsContext(): SettingsContextValue {
       allowAccountDeletion,
       aboutEnabled,
       mascotAllowed,
+      sessionRailAutoOpenAllowed,
+      engineSTT,
       engineTTS,
       langfuseConnectionAccess,
+      langfusePromptSyncAccess,
       adminPanelURL,
       replyTabBadgeAllowed,
       replyNotificationsAllowed,

@@ -1,6 +1,7 @@
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
+import childProcess from 'node:child_process';
 import type { HookInput, HookEvent } from '@librechat/agents';
 import type { PluginHookExecutionRequest } from './runtime';
 import type { PluginHookHandler } from './schema';
@@ -8,6 +9,7 @@ import {
   commandExecutorCapabilities,
   createCommandExecutor,
   getShellHandlerIssue,
+  getCommandShellIssue,
 } from './executor';
 
 let pluginRoot: string;
@@ -423,9 +425,107 @@ describe('createCommandExecutor', () => {
     ).resolves.toEqual({ decision: 'deny', reason: 'unrecognized native' });
   });
 
-  test('ignores non-blocking failures', async () => {
-    const output = await execute({ type: 'command', command: 'echo oops >&2; exit 1' });
+  test.each([1, 127])('ignores a started command exiting with code %i', async (code) => {
+    const output = await execute({ type: 'command', command: `echo oops >&2; exit ${code}` });
     expect(output).toEqual({});
+  });
+
+  describe('shell launch failures', () => {
+    const handler = {
+      type: 'command',
+      command: 'exit 0',
+      commandWindows: 'exit 0',
+    } satisfies PluginHookHandler;
+
+    async function executeWithoutShell(event: HookEvent) {
+      const { spawn } = childProcess;
+      const failed = jest.fn();
+      // An empty PATH alone does not control executable lookup on every host.
+      const launch = jest
+        .spyOn(childProcess, 'spawn')
+        .mockImplementation((file, args, options) =>
+          spawn(path.join(pluginData, file), args, options).once('error', failed),
+        );
+
+      const result = await execute(
+        handler,
+        { sourceEvent: event, targetEvent: event },
+        { PATH: pluginData },
+      );
+
+      const windows = process.platform === 'win32';
+      expect(launch).toHaveBeenCalledTimes(1);
+      expect(launch).toHaveBeenCalledWith(
+        windows ? 'powershell.exe' : 'bash',
+        windows
+          ? ['-NoLogo', '-NoProfile', '-Command', handler.commandWindows]
+          : ['-c', handler.command, 'bash'],
+        expect.objectContaining({ cwd: pluginRoot }),
+      );
+      expect(failed).toHaveBeenCalledWith(expect.objectContaining({ code: 'ENOENT' }));
+      return result;
+    }
+
+    test.each<HookEvent>([
+      'PreToolUse',
+      'UserPromptSubmit',
+      'SubagentStart',
+      'Stop',
+      'StopFinalize',
+    ])('fails closed on %s when the shell is missing', async (event) => {
+      await expect(executeWithoutShell(event)).resolves.toEqual({
+        decision: event === 'Stop' || event === 'StopFinalize' ? 'block' : 'deny',
+        reason: 'Plugin hook command could not start',
+      });
+    });
+
+    test.each<HookEvent>([
+      'RunStart',
+      'PostToolUse',
+      'PostToolUseFailure',
+      'PostToolBatch',
+      'PreemptBoundary',
+      'PermissionDenied',
+      'SubagentStop',
+      'StopFailure',
+      'PreCompact',
+      'PostCompact',
+    ])('keeps %s nonblocking when the shell is missing', async (event) => {
+      await expect(executeWithoutShell(event)).resolves.toEqual({});
+    });
+
+    test('does not spawn a valid shell for an already-aborted command', async () => {
+      const controller = new AbortController();
+      controller.abort();
+      const launch = jest.spyOn(childProcess, 'spawn');
+      const executor = createCommandExecutor({ pluginRoot, pluginData, env: { PATH: pluginData } });
+
+      expect(getShellHandlerIssue(handler)).toBeUndefined();
+      await expect(executor.execute(request(handler), controller.signal)).resolves.toEqual({});
+      expect(launch).not.toHaveBeenCalled();
+    });
+  });
+
+  test('fails closed when the shell is not executable', async () => {
+    await fs.promises.writeFile(path.join(pluginData, 'bash'), '#!/bin/sh\nexit 0\n', {
+      mode: 0o600,
+    });
+    await expect(
+      execute({ type: 'command', command: 'exit 2' }, {}, { PATH: pluginData }),
+    ).resolves.toEqual({ decision: 'deny', reason: 'Plugin hook command could not start' });
+  });
+
+  test('fails closed when the command working directory is missing', async () => {
+    await fs.promises.rmdir(pluginRoot);
+    await expect(execute({ type: 'command', command: 'exit 2' })).resolves.toEqual({
+      decision: 'deny',
+      reason: 'Plugin hook command could not start',
+    });
+  });
+
+  test('reports a missing shell without disabling command capabilities', () => {
+    expect(getCommandShellIssue({ PATH: pluginData })).toContain('could not start');
+    expect(getCommandShellIssue({ PATH: process.env.PATH })).toBeUndefined();
   });
 
   test('runs from the plugin root with PLUGIN_ROOT, PLUGIN_DATA, and only allowlisted vars', async () => {

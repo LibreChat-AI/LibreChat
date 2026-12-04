@@ -1,28 +1,32 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import filenamify from 'filenamify';
-import exportFromJSON from 'export-from-json';
 import { useAtomValue, useSetAtom } from 'jotai';
 import { useToastContext } from '@librechat/client';
 import { QueryKeys } from 'librechat-data-provider';
 import { presetFamily } from '@librechat/chat/react';
 import { useQueryClient } from '@tanstack/react-query';
 import { useRecoilState, useSetRecoilState, useRecoilValue } from 'recoil';
-import { useCreatePresetMutation, useGetModelsQuery } from 'librechat-data-provider/react-query';
+import { useCreatePresetMutation } from 'librechat-data-provider/react-query';
 import type { TPreset, TEndpointsConfig } from 'librechat-data-provider';
 import {
   normalizeExportFilename,
   removeUnavailableTools,
   getConvoSwitchLogic,
+  resolvePresetSpec,
   cleanupPreset,
 } from '~/utils';
 import {
   useUpdatePresetMutation,
   useDeletePresetMutation,
+  useGetStartupConfig,
   useGetPresetsQuery,
 } from '~/data-provider';
 import useGetConversation from '~/hooks/Conversations/useGetConversation';
+import { runPlaygroundAction } from '~/components/Chat/Playground/state';
 import useDefaultConvo from '~/hooks/Conversations/useDefaultConvo';
+import { importWithRecovery } from '~/lib/assets/lazy';
 import { useAuthContext } from '~/hooks/AuthContext';
+import useModelSpecs from '~/hooks/Agents/specs';
 import { NotificationSeverity } from '~/common';
 import useNewConvo from '~/hooks/useNewConvo';
 import { useLocalize } from '~/hooks';
@@ -42,20 +46,18 @@ export default function usePresets(index = 0) {
   const availableTools = useRecoilValue(store.availableTools);
   const setPresetModalVisible = useSetRecoilState(store.presetModalVisible);
   const [_defaultPreset, setDefaultPreset] = useRecoilState(store.defaultPreset);
+  const run = useSetAtom(runPlaygroundAction);
   const presetsQuery = useGetPresetsQuery({ enabled: !!user && isAuthenticated });
   const preset = useAtomValue(presetFamily(index));
   const setPreset = useSetAtom(presetFamily(index));
-  const conversationId = useRecoilValue(store.conversationIdByIndex(index));
-  const { data: modelsData } = useGetModelsQuery();
+  const { data: startupConfig } = useGetStartupConfig();
+  const modelSpecs = useModelSpecs(startupConfig);
   const { newConversation } = useNewConvo(index);
 
   useEffect(() => {
-    if (modelsData?.initial) {
-      return;
-    }
-
     const { data: presets } = presetsQuery;
-    if (_defaultPreset || !presets || hasLoaded.current) {
+    /** The default spec's preset (no `presetId`, set by `useAppStartup`) must not hide a pin */
+    if (_defaultPreset?.presetId || !presets || hasLoaded.current) {
       return;
     }
 
@@ -69,14 +71,12 @@ export default function usePresets(index = 0) {
       hasLoaded.current = true;
       return;
     }
+    /** `ChatRoute` starts the first new chat from the pin, after waiting for this query */
     setDefaultPreset(defaultPreset);
-    if (!conversationId || conversationId === 'new') {
-      newConversation({ preset: defaultPreset, modelsData, disableParams: true });
-    }
     hasLoaded.current = true;
     // dependencies are stable and only needed once
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [presetsQuery.data, user, modelsData, conversationId]);
+  }, [presetsQuery.data, user]);
 
   const setPresets = useCallback(
     (presets: TPreset[]) => {
@@ -122,7 +122,11 @@ export default function usePresets(index = 0) {
       if (data.defaultPreset && data.presetId !== _defaultPreset?.presetId) {
         message = `${toastTitle} ${localize('com_endpoint_preset_default')}`;
         setDefaultPreset(data);
-        newConversation({ preset: data, disableParams: true });
+        newConversation({
+          preset: { ...data, spec: resolvePresetSpec(data, modelSpecs) },
+          disableParams: true,
+          retarget: true,
+        });
       } else if (preset.defaultPreset === false) {
         setDefaultPreset(null);
         message = `${toastTitle} ${localize('com_endpoint_preset_default_removed')}`;
@@ -202,9 +206,10 @@ export default function usePresets(index = 0) {
       endpointsConfig,
     });
 
-    newPreset.spec = null;
+    newPreset.spec = resolvePresetSpec(newPreset, modelSpecs);
     newPreset.iconURL = newPreset.iconURL ?? null;
     newPreset.modelLabel = newPreset.modelLabel ?? null;
+    newPreset.greeting = newPreset.greeting ?? undefined;
     const isModular = isCurrentModular && isNewModular && shouldSwitch;
     const disableParams = newPreset.defaultPreset === true;
     if (isExistingConversation && isModular) {
@@ -215,6 +220,7 @@ export default function usePresets(index = 0) {
           spec: null,
           iconURL: null,
           modelLabel: null,
+          greeting: newPreset.greeting ?? undefined,
           endpointType: newEndpointType,
         },
         preset: { ...newPreset, endpointType: newEndpointType },
@@ -231,7 +237,12 @@ export default function usePresets(index = 0) {
       return;
     }
 
-    newConversation({ preset: newPreset, keepAddedConvos: isModular, disableParams });
+    newConversation({
+      preset: newPreset,
+      keepAddedConvos: isModular,
+      disableParams,
+      retarget: true,
+    });
   };
 
   const onChangePreset = (preset: TPreset) => {
@@ -260,18 +271,35 @@ export default function usePresets(index = 0) {
       return;
     }
 
-    updatePreset.mutate(cleanupPreset({ preset }));
+    const submit = () => updatePreset.mutate(cleanupPreset({ preset }));
+    if (preset.defaultPreset && preset.presetId !== _defaultPreset?.presetId) run(submit);
+    else submit();
   };
 
   const onSetDefaultPreset = (preset: TPreset, remove = false) => {
-    updatePreset.mutate({ ...preset, defaultPreset: !remove });
+    const submit = () => updatePreset.mutate({ ...preset, defaultPreset: !remove });
+    if (remove || preset.presetId === _defaultPreset?.presetId) submit();
+    else run(submit);
   };
 
-  const exportPreset = () => {
+  const exportPreset = async () => {
     if (!preset) {
       return;
     }
     const fileName = normalizeExportFilename(filenamify(preset.title || 'preset'));
+    const exportFromJSON = await importWithRecovery(() => import('export-from-json'))
+      .then((m) => m.default)
+      .catch((error: unknown) => {
+        console.error('Error loading the preset exporter:', error);
+        showToast({
+          message: localize('com_endpoint_preset_export_error'),
+          severity: NotificationSeverity.ERROR,
+        });
+        return null;
+      });
+    if (!exportFromJSON) {
+      return;
+    }
     exportFromJSON({
       data: cleanupPreset({ preset }),
       fileName,

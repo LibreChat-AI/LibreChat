@@ -20,6 +20,10 @@ import type {
 import { ConversationMethods, createConversationMethods } from './conversation';
 import { tenantStorage, runAsSystem } from '~/config/tenantContext';
 import { createChatProjectMethods } from './chatProject';
+import { MAX_EXCLUDED_FILES } from '~/types/convo';
+import { createResponseStorage } from './response';
+import { createMessageMethods } from './message';
+import { waitForPause } from './test-helpers';
 import { createModels } from '../models';
 
 jest.mock('~/config/winston', () => ({
@@ -82,7 +86,7 @@ afterAll(async () => {
   }
 
   await mongoose.disconnect();
-  await mongoServer.stop();
+  await mongoServer?.stop();
 });
 
 const saveConvo = (...args: Parameters<ConversationMethods['saveConvo']>) =>
@@ -1141,13 +1145,13 @@ describe('Conversation Operations', () => {
             },
           );
 
+        const archive = saveConvo(
+          { userId: 'user123' },
+          { conversationId, isArchived: true },
+          { preserveUpdatedAt: true, noUpsert: true },
+        );
         try {
-          const archive = saveConvo(
-            { userId: 'user123' },
-            { conversationId, isArchived: true },
-            { preserveUpdatedAt: true, noUpsert: true },
-          );
-          await archiveWriteReached;
+          await waitForPause(archiveWriteReached, archive);
 
           const unarchived = await saveConvo(
             { userId: 'user123' },
@@ -1166,6 +1170,7 @@ describe('Conversation Operations', () => {
         } finally {
           releaseArchiveWrite();
           writeSpy.mockRestore();
+          await Promise.allSettled([archive]);
         }
       });
 
@@ -1389,6 +1394,197 @@ describe('Conversation Operations', () => {
         expect(result).toBeNull();
         const stored = await Conversation.findOne({ conversationId }).lean<IConversation>();
         expect(stored?.pinned).toBeUndefined();
+      });
+    });
+
+    describe('setConvoFileExclusion', () => {
+      const anchor = new Date('2026-03-05T22:17:14.997Z');
+
+      const seedConvo = async (user = 'user123', excludedFiles?: string[]) => {
+        const conversationId = uuidv4();
+        await Conversation.collection.insertOne({
+          conversationId,
+          user,
+          title: 'Quarterly Figures',
+          endpoint: EModelEndpoint.agents,
+          files: ['file-a', 'file-b', 'file-c'],
+          ...(excludedFiles == null ? {} : { excludedFiles }),
+          messages: [],
+          createdAt: anchor,
+          updatedAt: anchor,
+        });
+        return conversationId;
+      };
+
+      it('leaves files out and reports the whole list', async () => {
+        const conversationId = await seedConvo();
+
+        const first = await methods.setConvoFileExclusion(
+          'user123',
+          conversationId,
+          ['file-a'],
+          true,
+        );
+        const second = await methods.setConvoFileExclusion(
+          'user123',
+          conversationId,
+          ['file-a', 'file-b'],
+          true,
+        );
+
+        expect(first).toEqual({ ok: true, value: ['file-a'] });
+        expect(second).toEqual({ ok: true, value: ['file-a', 'file-b'] });
+        expect(await methods.getConvoExcludedFiles(conversationId)).toEqual(['file-a', 'file-b']);
+      });
+
+      it('takes files back in', async () => {
+        const conversationId = await seedConvo('user123', ['file-a', 'file-b']);
+
+        const result = await methods.setConvoFileExclusion(
+          'user123',
+          conversationId,
+          ['file-a', 'file-never-listed'],
+          false,
+        );
+
+        expect(result).toEqual({ ok: true, value: ['file-b'] });
+      });
+
+      it('changes neither the timestamps nor the conversation files', async () => {
+        const conversationId = await seedConvo();
+
+        await methods.setConvoFileExclusion('user123', conversationId, ['file-a'], true);
+
+        const stored = await Conversation.findOne({ conversationId }).lean<IConversation>();
+        expect(new Date(stored?.updatedAt ?? 0).toISOString()).toBe(anchor.toISOString());
+        expect(stored?.files).toEqual(['file-a', 'file-b', 'file-c']);
+        expect(getMessages).not.toHaveBeenCalled();
+      });
+
+      it('reads the list only for its owner when a user is named', async () => {
+        const conversationId = await seedConvo('user123', ['file-a']);
+
+        expect(await methods.getConvoExcludedFiles(conversationId, 'user123')).toEqual(['file-a']);
+        expect(await methods.getConvoExcludedFiles(conversationId, 'other-user')).toEqual([]);
+      });
+
+      it('reads no list for a conversation that never left a file out', async () => {
+        const conversationId = await seedConvo();
+
+        expect(await methods.getConvoExcludedFiles(conversationId)).toEqual([]);
+        expect(await methods.getConvoExcludedFiles(uuidv4())).toEqual([]);
+      });
+
+      it('does not store a list on a conversation saved without one', async () => {
+        const conversationId = uuidv4();
+        await saveConvo(
+          { userId: 'user123' },
+          { conversationId, endpoint: EModelEndpoint.agents, title: 'New' },
+        );
+
+        const stored = await Conversation.collection.findOne({ conversationId });
+        expect(stored).not.toHaveProperty('excludedFiles');
+      });
+
+      it('answers not found for an unknown id and for another user’s conversation', async () => {
+        const theirs = await seedConvo('other-user');
+
+        const unknown = await methods.setConvoFileExclusion('user123', uuidv4(), ['file-a'], true);
+        const foreign = await methods.setConvoFileExclusion('user123', theirs, ['file-a'], true);
+        const foreignInclude = await methods.setConvoFileExclusion(
+          'user123',
+          theirs,
+          ['file-a'],
+          false,
+        );
+
+        expect(unknown).toEqual({ ok: false, error: { code: 'not_found' } });
+        expect(foreign).toEqual({ ok: false, error: { code: 'not_found' } });
+        expect(foreignInclude).toEqual({ ok: false, error: { code: 'not_found' } });
+        expect(await methods.getConvoExcludedFiles(theirs)).toEqual([]);
+      });
+
+      it('is not replaced or cleared by a generic save', async () => {
+        const conversationId = await seedConvo('user123', ['file-a']);
+
+        await saveConvo(
+          { userId: 'user123' },
+          { conversationId, title: 'Renamed', excludedFiles: ['file-b', 'file-c'] },
+          { unsetFields: { excludedFiles: 1 } },
+        );
+
+        expect(await methods.getConvoExcludedFiles(conversationId)).toEqual(['file-a']);
+        expect((await getConvo('user123', conversationId))?.title).toBe('Renamed');
+      });
+
+      it('keeps the list bounded and says so', async () => {
+        const full = Array.from({ length: MAX_EXCLUDED_FILES }, (_, index) => `file-${index}`);
+        const conversationId = await seedConvo('user123', full);
+        const roomy = await seedConvo('user123', full.slice(0, MAX_EXCLUDED_FILES - 1));
+
+        const overFull = await methods.setConvoFileExclusion(
+          'user123',
+          conversationId,
+          ['one-more'],
+          true,
+        );
+        const lastSlot = await methods.setConvoFileExclusion('user123', roomy, ['one-more'], true);
+        const tooMany = await methods.setConvoFileExclusion('user123', roomy, ['a', 'b'], true);
+
+        expect(overFull).toEqual({ ok: false, error: { code: 'limit_exceeded' } });
+        expect(lastSlot.ok && lastSlot.value).toHaveLength(MAX_EXCLUDED_FILES);
+        expect(tooMany).toEqual({ ok: false, error: { code: 'limit_exceeded' } });
+        expect(await methods.getConvoExcludedFiles(conversationId)).toHaveLength(
+          MAX_EXCLUDED_FILES,
+        );
+      });
+
+      it('gives ids already on the list no room of their own, so a repeat still lands', async () => {
+        const full = Array.from({ length: MAX_EXCLUDED_FILES }, (_, index) => `file-${index}`);
+        const fullId = await seedConvo('user123', full);
+        const roomy = await seedConvo('user123', full.slice(0, MAX_EXCLUDED_FILES - 1));
+
+        const repeat = await methods.setConvoFileExclusion('user123', fullId, ['file-0'], true);
+        const overlap = await methods.setConvoFileExclusion(
+          'user123',
+          roomy,
+          ['file-0', 'one-more'],
+          true,
+        );
+        const wholeListAgain = await methods.setConvoFileExclusion('user123', fullId, full, true);
+
+        expect(repeat.ok && repeat.value).toHaveLength(MAX_EXCLUDED_FILES);
+        expect(overlap.ok && overlap.value).toHaveLength(MAX_EXCLUDED_FILES);
+        expect(wholeListAgain.ok && wholeListAgain.value).toHaveLength(MAX_EXCLUDED_FILES);
+      });
+
+      it('refuses more ids than the list can hold whatever is stored', async () => {
+        const conversationId = await seedConvo();
+        const tooMany = Array.from({ length: MAX_EXCLUDED_FILES + 1 }, (_, index) => `f-${index}`);
+
+        const result = await methods.setConvoFileExclusion(
+          'user123',
+          conversationId,
+          tooMany,
+          true,
+        );
+
+        expect(result).toEqual({ ok: false, error: { code: 'limit_exceeded' } });
+        expect(await methods.getConvoExcludedFiles(conversationId)).toEqual([]);
+      });
+
+      it('lets a full list shrink', async () => {
+        const full = Array.from({ length: MAX_EXCLUDED_FILES }, (_, index) => `file-${index}`);
+        const conversationId = await seedConvo('user123', full);
+
+        const result = await methods.setConvoFileExclusion(
+          'user123',
+          conversationId,
+          ['file-0'],
+          false,
+        );
+
+        expect(result.ok && result.value).toHaveLength(MAX_EXCLUDED_FILES - 1);
       });
     });
   });
@@ -1699,6 +1895,18 @@ describe('Conversation Operations', () => {
       const lane = { branch: 'feat/old', head: 'a'.repeat(40), repo: 'o/old' };
       const stored = (conversationId: string) =>
         methods.getConvoCodeEnvironmentDecision('user123', conversationId);
+
+      it('keeps the primary lane when attaching and detaching a secondary root', async () => {
+        const conversationId = await seedDecision({
+          codeEnvironmentMode: 'attached',
+          codeWorkspaces: [mac],
+          laneGit: lane,
+        });
+        await moveFromStored(conversationId, [{ ...mac, additionalWorkspaceIds: ['secondary'] }]);
+        await expect(methods.getConvoLaneGit('user123', conversationId)).resolves.toEqual(lane);
+        await moveFromStored(conversationId, [mac]);
+        await expect(methods.getConvoLaneGit('user123', conversationId)).resolves.toEqual(lane);
+      });
 
       it('is cleared when the chat moves to another workspace', async () => {
         const conversationId = await seedDecision({
@@ -2604,6 +2812,127 @@ describe('Conversation Operations', () => {
       expect(result?.expiredAt).not.toBeNull();
     });
 
+    /** Archive and unarchive are retention-aware saves: the route passes the stored chat type
+     * and deadline through, so a chat that predates the mode is brought under it like any other. */
+    describe('archiving a conversation that predates the retention mode', () => {
+      const anchor = new Date('2026-03-05T22:17:14.997Z');
+      const HOUR = 3600000;
+
+      const seedLegacyConvo = async (isArchived: boolean) => {
+        const conversationId = uuidv4();
+        await Conversation.collection.insertOne({
+          conversationId,
+          user: 'user123',
+          title: 'chat saved before the retention mode',
+          endpoint: EModelEndpoint.openAI,
+          expiredAt: null,
+          isArchived,
+          createdAt: anchor,
+          updatedAt: anchor,
+        });
+        return conversationId;
+      };
+
+      const setArchived = (
+        conversationId: string,
+        isArchived: boolean,
+        interfaceConfig: AppConfig['interfaceConfig'],
+      ) =>
+        saveConvo(
+          { userId: 'user123', interfaceConfig },
+          { conversationId, isArchived },
+          { preserveUpdatedAt: true, noUpsert: true, appendMessageIds: [] },
+        );
+
+      it.each([true, false])(
+        'gives it the general-chat deadline when isArchived is %s under RetentionMode.ALL',
+        async (isArchived) => {
+          const conversationId = await seedLegacyConvo(!isArchived);
+          const before = Date.now();
+
+          await setArchived(conversationId, isArchived, {
+            retentionMode: RetentionMode.ALL,
+            temporaryChatRetention: 1,
+            generalChatRetention: 2160,
+          });
+
+          const stored = await Conversation.findOne({ conversationId }).lean<IConversation>();
+          expect(stored?.isArchived).toBe(isArchived);
+          expect(stored?.isTemporary).toBe(false);
+          expect(stored?.expiredAt?.getTime()).toBeGreaterThanOrEqual(before + 2160 * HOUR);
+          expect(stored?.expiredAt?.getTime()).toBeLessThan(Date.now() + 2160 * HOUR + 5000);
+          expect(stored?.updatedAt?.toISOString()).toBe(anchor.toISOString());
+        },
+      );
+
+      it.each([true, false])(
+        'converts it to a temporary chat when isArchived is %s under RetentionMode.EPHEMERAL',
+        async (isArchived) => {
+          const conversationId = await seedLegacyConvo(!isArchived);
+          const before = Date.now();
+
+          await setArchived(conversationId, isArchived, {
+            retentionMode: RetentionMode.EPHEMERAL,
+            temporaryChatRetention: 24,
+          });
+
+          const stored = await Conversation.findOne({ conversationId }).lean<IConversation>();
+          expect(stored?.isArchived).toBe(isArchived);
+          expect(stored?.isTemporary).toBe(true);
+          expect(stored?.expiredAt?.getTime()).toBeGreaterThanOrEqual(before + 24 * HOUR);
+          expect(stored?.expiredAt?.getTime()).toBeLessThan(Date.now() + 24 * HOUR + 5000);
+          expect(stored?.updatedAt?.toISOString()).toBe(anchor.toISOString());
+        },
+      );
+
+      it.each([
+        [
+          'RetentionMode.EPHEMERAL',
+          { retentionMode: RetentionMode.EPHEMERAL, temporaryChatRetention: 24 },
+        ],
+        [
+          'RetentionMode.ALL',
+          {
+            retentionMode: RetentionMode.ALL,
+            temporaryChatRetention: 1,
+            generalChatRetention: 2160,
+          },
+        ],
+      ] as Array<[string, AppConfig['interfaceConfig']]>)(
+        'keeps the deadline it already holds under %s',
+        async (_name, interfaceConfig) => {
+          const conversationId = uuidv4();
+          const held = new Date(Date.now() + 2 * HOUR);
+          await Conversation.collection.insertOne({
+            conversationId,
+            user: 'user123',
+            title: 'chat that already holds a deadline',
+            endpoint: EModelEndpoint.openAI,
+            isArchived: false,
+            isTemporary: interfaceConfig?.retentionMode === RetentionMode.EPHEMERAL,
+            expiredAt: held,
+            createdAt: anchor,
+            updatedAt: anchor,
+          });
+
+          await saveConvo(
+            {
+              userId: 'user123',
+              isTemporary: interfaceConfig?.retentionMode === RetentionMode.EPHEMERAL,
+              expiredAt: held,
+              interfaceConfig,
+            },
+            { conversationId, isArchived: true },
+            { preserveUpdatedAt: true, noUpsert: true, appendMessageIds: [] },
+          );
+
+          const stored = await Conversation.findOne({ conversationId }).lean<IConversation>();
+          expect(stored?.isArchived).toBe(true);
+          expect(stored?.expiredAt).toEqual(held);
+        },
+      );
+    });
+
     it('should filter out temporary conversations in getConvosByCursor', async () => {
       // Create some test conversations
       const newNonTemporaryConvo = await Conversation.create({
@@ -2772,6 +3101,42 @@ describe('Conversation Operations', () => {
       expect(result?.convoMap[legacyTemporaryConvoId]).toBeUndefined();
       expect(result?.convoMap[expiredRetainedConvo.conversationId]).toBeUndefined();
       expect(result?.convoMap[tempConvo.conversationId]).toBeUndefined();
+    });
+
+    it('omits the embedded messages array from getConvosQueried rows and keeps the metadata', async () => {
+      const base = Date.now();
+      const ids = [uuidv4(), uuidv4(), uuidv4()];
+      for (const [index, conversationId] of ids.entries()) {
+        await Conversation.create({
+          conversationId,
+          user: 'user123',
+          title: `Queried ${index}`,
+          endpoint: EModelEndpoint.openAI,
+          model: 'gpt-4o',
+          messages: [new mongoose.Types.ObjectId(), new mongoose.Types.ObjectId()],
+        });
+        await Conversation.collection.updateOne(
+          { conversationId },
+          { $set: { updatedAt: new Date(base - index * 1000) } },
+        );
+      }
+      const wanted = ids.map((conversationId) => ({ conversationId }));
+
+      const first = await getConvosQueried('user123', wanted, null, 2);
+
+      expect(first.conversations.map((c) => c.conversationId)).toEqual([ids[0], ids[1]]);
+      expect(first.nextCursor).toBe(new Date(base - 1000).toISOString());
+      for (const convo of first.conversations) {
+        expect(convo).not.toHaveProperty('messages');
+        expect(convo.title).toMatch(/^Queried/);
+        expect(convo.model).toBe('gpt-4o');
+        expect(convo.endpoint).toBe(EModelEndpoint.openAI);
+        expect(first.convoMap[convo.conversationId]).not.toHaveProperty('messages');
+      }
+
+      const second = await getConvosQueried('user123', wanted, first.nextCursor, 2);
+      expect(second.conversations.map((c) => c.conversationId)).toEqual([ids[2]]);
+      expect(second.nextCursor).toBeNull();
     });
 
     it('hides durable subagent threads from conversation lists and search results', async () => {
@@ -3727,6 +4092,183 @@ describe('Conversation Operations', () => {
   });
 
   describe('deleteConvos', () => {
+    describe('stored responses on standalone Mongo', () => {
+      beforeEach(async () => {
+        await runAsSystem(async () => {
+          await mongoose.models.StoredResponse.deleteMany({});
+          await mongoose.models.ResponseScope.deleteMany({});
+        });
+      });
+
+      async function seedResponse(conversationId: string, tenantId?: string) {
+        return runAsSystem(() =>
+          mongoose.models.StoredResponse.create({
+            userId: 'user123',
+            tenantId,
+            conversationId,
+            responseId: uuidv4(),
+            requestKey: uuidv4(),
+            fingerprint: 'request',
+            agentId: 'agent',
+            requestJSON: '{"input":"private"}',
+            responseJSON: '{"output":"private"}',
+            parentMessageId: 'root',
+            status: 'completed',
+          }),
+        );
+      }
+
+      it('rejects background reservation on standalone Mongo before storing private state', async () => {
+        const result = await createResponseStorage(mongoose).reserve({
+          userId: 'user123',
+          responseId: uuidv4(),
+          requestKey: uuidv4(),
+          fingerprint: 'request',
+          agentId: 'agent',
+          requestJSON: '{"input":"private"}',
+          conversationId: uuidv4(),
+          parentMessageId: 'root',
+        });
+        expect(result).toEqual({ ok: false, code: 'response_unavailable' });
+        expect(await mongoose.models.StoredResponse.countDocuments({})).toBe(0);
+        expect(await mongoose.models.ResponseScope.countDocuments({})).toBe(0);
+      });
+
+      it('erases only the selected tenant and keeps ordinary deletion nontransactional', async () => {
+        const conversationId = uuidv4();
+        await Conversation.create({
+          conversationId,
+          user: 'user123',
+          tenantId: 'tenant-a',
+          endpoint: EModelEndpoint.agents,
+        });
+        await seedResponse(conversationId, 'tenant-a');
+        await seedResponse(conversationId, 'tenant-b');
+        const session = jest.spyOn(mongoose, 'startSession');
+        await tenantStorage.run({ tenantId: 'tenant-a' }, () =>
+          deleteConvos('user123', { conversationId }),
+        );
+        expect(session).not.toHaveBeenCalled();
+        session.mockRestore();
+        await runAsSystem(async () => {
+          expect(
+            await mongoose.models.StoredResponse.countDocuments({ tenantId: 'tenant-a' }),
+          ).toBe(0);
+          expect(
+            await mongoose.models.StoredResponse.countDocuments({ tenantId: 'tenant-b' }),
+          ).toBe(1);
+        });
+      });
+
+      it('retains payloads when an earlier hook fails but keeps deletion intent closed until retry', async () => {
+        const conversationId = uuidv4();
+        await Conversation.create({
+          conversationId,
+          user: 'user123',
+          endpoint: EModelEndpoint.agents,
+        });
+        const response = await seedResponse(conversationId);
+        await expect(
+          deleteConvos(
+            'user123',
+            { conversationId },
+            {
+              beforeDelete: async () => {
+                throw new Error('drain failed');
+              },
+            },
+          ),
+        ).rejects.toThrow('drain failed');
+        expect(await Conversation.exists({ conversationId })).not.toBeNull();
+        expect(await mongoose.models.StoredResponse.countDocuments({ conversationId })).toBe(1);
+        const storage = createResponseStorage(mongoose);
+        expect(await storage.read({ userId: 'user123' }, response.responseId)).toBeNull();
+        const retained = await runAsSystem(() =>
+          mongoose.models.StoredResponse.findOne({
+            userId: 'user123',
+            conversationId,
+            responseId: response.responseId,
+            tenantId: { $exists: false },
+          }).lean(),
+        );
+        expect(retained).toMatchObject({
+          requestJSON: response.requestJSON,
+          responseJSON: response.responseJSON,
+          status: 'completed',
+        });
+        const cleanup = await storage.readCleanupIdentity(
+          { userId: 'user123' },
+          response.responseId,
+        );
+        expect(cleanup).toMatchObject({
+          userId: 'user123',
+          conversationId,
+          responseId: response.responseId,
+          agentId: 'agent',
+          retirement: 'conversation_deleted',
+        });
+        for (const field of [
+          'requestJSON',
+          'responseJSON',
+          'preparedTerminal',
+          'pendingTerminal',
+          'review',
+          'resume',
+        ])
+          expect(cleanup).not.toHaveProperty(field);
+        expect(JSON.stringify(cleanup)).not.toContain('private');
+        await deleteConvos('user123', { conversationId });
+        expect(await mongoose.models.StoredResponse.countDocuments({ conversationId })).toBe(0);
+      });
+
+      it('recovers private response cleanup after the root and its messages are already gone', async () => {
+        const conversationId = uuidv4();
+        await seedResponse(conversationId);
+        const result = await deleteConvos('user123', { conversationId });
+        expect(result.conversationIds).toContain(conversationId);
+        expect(await mongoose.models.StoredResponse.countDocuments({ conversationId })).toBe(0);
+      });
+
+      it('retries irreversible response erasure when the subsequent parent deletion fails', async () => {
+        const conversationId = uuidv4();
+        await Conversation.create({
+          conversationId,
+          user: 'user123',
+          endpoint: EModelEndpoint.agents,
+        });
+        await seedResponse(conversationId);
+        const deletion = jest
+          .spyOn(Conversation.collection, 'deleteMany')
+          .mockRejectedValueOnce(new Error('parent delete failed'));
+        await expect(deleteConvos('user123', { conversationId })).rejects.toThrow(
+          'parent delete failed',
+        );
+        deletion.mockRestore();
+        expect(await Conversation.exists({ conversationId })).not.toBeNull();
+        expect(await mongoose.models.StoredResponse.countDocuments({ conversationId })).toBe(0);
+        await deleteConvos('user123', { conversationId });
+        expect(await Conversation.exists({ conversationId })).toBeNull();
+      });
+
+      it('allows concurrent erasers to finish without reopening admission', async () => {
+        const conversationId = uuidv4();
+        await Conversation.create({
+          conversationId,
+          user: 'user123',
+          endpoint: EModelEndpoint.agents,
+        });
+        const response = await seedResponse(conversationId);
+        await Promise.all([
+          deleteConvos('user123', { conversationId }, { allowEmpty: true }),
+          deleteConvos('user123', { conversationId }, { allowEmpty: true }),
+        ]);
+        expect(await mongoose.models.StoredResponse.countDocuments({ conversationId })).toBe(0);
+        expect(
+          await createResponseStorage(mongoose).read({ userId: 'user123' }, response.responseId),
+        ).toBeNull();
+      });
+    });
+
     it('retires queued-turn work before each conversation deletion wave', async () => {
       const conversationId = uuidv4();
       await Conversation.create({
@@ -5009,6 +5551,325 @@ describe('Conversation Operations', () => {
       const result = await archiveAllConvos('user123');
       expect(result.archivedCount).toBe(0);
     });
+
+    /** Archiving one chat applies the request's retention mode (`createArchiveHandler`), so
+     * archiving every chat has to give each the same retention. */
+    describe('under a retention mode', () => {
+      const HOUR = 60 * 60 * 1000;
+      const lastActivity = new Date(Date.now() - 7 * 24 * HOUR);
+      const held = new Date(Date.now() + 2 * HOUR);
+      const ephemeral: AppConfig['interfaceConfig'] = {
+        retentionMode: RetentionMode.EPHEMERAL,
+        temporaryChatRetention: 24,
+      };
+      const allData: AppConfig['interfaceConfig'] = {
+        retentionMode: RetentionMode.ALL,
+        temporaryChatRetention: 1,
+        generalChatRetention: 2160,
+      };
+
+      beforeEach(async () => {
+        await runAsSystem(async () => {
+          await mongoose.models.StoredResponse.deleteMany({});
+          await mongoose.models.ResponseScope.deleteMany({});
+        });
+      });
+
+      /** Inserted raw, as a chat saved before the mode is stored: permanent, with no deadline. */
+      async function seedChat(fields: Record<string, unknown> = {}): Promise<string> {
+        const conversationId = uuidv4();
+        await Conversation.collection.insertOne({
+          conversationId,
+          user: 'user123',
+          endpoint: EModelEndpoint.openAI,
+          title: 'chat saved before the retention mode',
+          isArchived: false,
+          isTemporary: false,
+          tags: [],
+          createdAt: lastActivity,
+          updatedAt: lastActivity,
+          ...fields,
+        });
+        return conversationId;
+      }
+
+      async function seedResponse(conversationId: string): Promise<void> {
+        await runAsSystem(() =>
+          mongoose.models.StoredResponse.create({
+            userId: 'user123',
+            conversationId,
+            responseId: uuidv4(),
+            requestKey: uuidv4(),
+            fingerprint: 'request',
+            agentId: 'agent',
+            requestJSON: '{"input":"private"}',
+            responseJSON: '{"output":"private"}',
+            parentMessageId: 'root',
+            status: 'completed',
+          }),
+        );
+      }
+
+      const read = (conversationId: string) =>
+        Conversation.findOne({ conversationId }).lean<IConversation>();
+      const hoursUntil = (date?: Date | null) => ((date?.getTime() ?? 0) - Date.now()) / HOUR;
+
+      it.each([
+        ['temporary', { retentionMode: RetentionMode.TEMPORARY, temporaryChatRetention: 24 }, {}],
+        ['all', allData, {}],
+        ['all, legacy row', allData, { isTemporary: null }],
+        ['all, held deadline', allData, { expiredAt: held }],
+        ['ephemeral', ephemeral, {}],
+        ['ephemeral, legacy row', ephemeral, { isTemporary: null }],
+        ['ephemeral, held deadline', ephemeral, { expiredAt: held }],
+        ['ephemeral, bookmarked', ephemeral, { tags: ['work'] }],
+      ] as Array<[string, AppConfig['interfaceConfig'], Record<string, unknown>]>)(
+        'gives a chat the retention archiving it alone gives it (%s)',
+        async (_name, interfaceConfig, fields) => {
+          const alone = await seedChat({ ...fields, user: 'user-alone' });
+          const swept = await seedChat(fields);
+
+          /** What `createArchiveHandler` hands `saveConvo` for the same chat. */
+          const stored = await getConvoRetention('user-alone', alone);
+          await saveConvo(
+            {
+              userId: 'user-alone',
+              isTemporary: stored?.isTemporary,
+              expiredAt: stored?.expiredAt ?? undefined,
+              interfaceConfig,
+            },
+            { conversationId: alone, isArchived: true },
+            { preserveUpdatedAt: true, noUpsert: true, appendMessageIds: [] },
+          );
+          const result = await archiveAllConvos('user123', interfaceConfig);
+
+          expect(result.archivedCount).toBe(1);
+          const [single, bulk] = await Promise.all([read(alone), read(swept)]);
+          expect(bulk?.isArchived).toBe(true);
+          expect(bulk?.isTemporary).toBe(single?.isTemporary);
+          expect(bulk?.tags).toEqual(single?.tags);
+          expect(bulk?.updatedAt?.toISOString()).toBe(lastActivity.toISOString());
+          if (single?.expiredAt == null) {
+            expect(bulk?.expiredAt ?? null).toBeNull();
+          } else {
+            const drift = Math.abs((bulk?.expiredAt?.getTime() ?? 0) - single.expiredAt.getTime());
+            expect(drift).toBeLessThan(60 * 1000);
+          }
+        },
+      );
+
+      it('converts each chat it archives under ephemeral, so none stays listed', async () => {
+        const saved = await seedChat();
+        const legacy = uuidv4();
+        await Conversation.collection.insertOne({
+          conversationId: legacy,
+          user: 'user123',
+          endpoint: EModelEndpoint.openAI,
+          isArchived: false,
+          createdAt: lastActivity,
+          updatedAt: lastActivity,
+        });
+        const otherUser = await seedChat({ user: 'user456' });
+
+        const result = await archiveAllConvos('user123', ephemeral);
+
+        expect(result.archivedCount).toBe(2);
+        for (const conversationId of [saved, legacy]) {
+          const stored = await read(conversationId);
+          expect(stored?.isArchived).toBe(true);
+          expect(stored?.archivedAt).toBeInstanceOf(Date);
+          expect(stored?.isTemporary).toBe(true);
+          expect(hoursUntil(stored?.expiredAt)).toBeGreaterThan(23.9);
+          expect(hoursUntil(stored?.expiredAt)).toBeLessThanOrEqual(24);
+        }
+        const untouched = await read(otherUser);
+        expect(untouched?.isArchived).toBe(false);
+        expect(untouched?.isTemporary).toBe(false);
+        expect(untouched?.expiredAt ?? null).toBeNull();
+        const { conversations } = await getConvosByCursor('user123', { isArchived: true });
+        expect(conversations).toHaveLength(0);
+      });
+
+      it('stamps the general-chat deadline under all and keeps the chats listed as archived', async () => {
+        const stamped = await seedChat({ tags: ['work'] });
+        const holding = await seedChat({ expiredAt: held });
+        await ConversationTag.create({ user: 'user123', tag: 'work', count: 1, position: 1 });
+
+        const result = await archiveAllConvos('user123', allData);
+
+        expect(result.archivedCount).toBe(2);
+        const stampedChat = await read(stamped);
+        expect(stampedChat?.isTemporary).toBe(false);
+        expect(hoursUntil(stampedChat?.expiredAt)).toBeGreaterThan(2159.9);
+        expect(hoursUntil(stampedChat?.expiredAt)).toBeLessThanOrEqual(2160);
+        expect(stampedChat?.tags).toEqual(['work']);
+        expect((await read(holding))?.expiredAt?.toISOString()).toBe(held.toISOString());
+        const { conversations } = await getConvosByCursor('user123', { isArchived: true });
+        expect(conversations.map(({ conversationId }) => conversationId).sort()).toEqual(
+          [stamped, holding].sort(),
+        );
+        expect((await ConversationTag.findOne({ tag: 'work' }).lean())?.count).toBe(1);
+      });
+
+      it('falls back to the temporary-chat period under all without a general-chat one', async () => {
+        const conversationId = await seedChat();
+
+        await archiveAllConvos('user123', {
+          retentionMode: RetentionMode.ALL,
+          temporaryChatRetention: 6,
+        });
+
+        const stored = await read(conversationId);
+        expect(stored?.isTemporary).toBe(false);
+        expect(hoursUntil(stored?.expiredAt)).toBeGreaterThan(5.9);
+        expect(hoursUntil(stored?.expiredAt)).toBeLessThanOrEqual(6);
+      });
+
+      it('releases the bookmarks of a converted chat once, even with two sweeps racing', async () => {
+        const tagged = await seedChat({ tags: ['work', 'work', 'later'] });
+        const archived = await seedChat({ tags: ['work'], isArchived: true });
+        await ConversationTag.create([
+          { user: 'user123', tag: 'work', count: 2, position: 1 },
+          { user: 'user123', tag: 'later', count: 1, position: 2 },
+        ]);
+
+        const [first, second] = await Promise.all([
+          archiveAllConvos('user123', ephemeral),
+          archiveAllConvos('user123', ephemeral),
+        ]);
+
+        expect(first.archivedCount + second.archivedCount).toBe(1);
+        expect((await read(tagged))?.tags).toEqual([]);
+        expect((await read(archived))?.tags).toEqual(['work']);
+        const counts = await ConversationTag.find({ user: 'user123' }).lean();
+        expect(Object.fromEntries(counts.map(({ tag, count }) => [tag, count]))).toEqual({
+          work: 1,
+          later: 0,
+        });
+      });
+
+      it.each([
+        ['ephemeral', ephemeral],
+        ['all', allData],
+      ] as Array<[string, AppConfig['interfaceConfig']]>)(
+        'gives the stored responses of a chat it stamps the same deadline (%s)',
+        async (_name, interfaceConfig) => {
+          const conversationId = await seedChat();
+          await seedResponse(conversationId);
+
+          await archiveAllConvos('user123', interfaceConfig);
+
+          const stored = await read(conversationId);
+          const response = await runAsSystem(() =>
+            mongoose.models.StoredResponse.findOne({ conversationId }).lean<{
+              expiredAt?: Date;
+            }>(),
+          );
+          expect(stored?.expiredAt).toBeInstanceOf(Date);
+          expect(response?.expiredAt?.toISOString()).toBe(stored?.expiredAt?.toISOString());
+        },
+      );
+
+      it('archives no chat whose responses could not take its deadline, so a retry finds it', async () => {
+        const conversationId = await seedChat();
+        const updateMany = jest
+          .spyOn(mongoose.models.StoredResponse, 'updateMany')
+          .mockRejectedValueOnce(new Error('responses unavailable'));
+
+        try {
+          await expect(archiveAllConvos('user123', ephemeral)).rejects.toThrow(
+            'responses unavailable',
+          );
+        } finally {
+          updateMany.mockRestore();
+        }
+        expect((await read(conversationId))?.isArchived).toBe(false);
+
+        const retry = await archiveAllConvos('user123', ephemeral);
+
+        expect(retry.archivedCount).toBe(1);
+        const stored = await read(conversationId);
+        expect(stored?.isArchived).toBe(true);
+        expect(stored?.isTemporary).toBe(true);
+      });
+
+      it.each([
+        ['no config', undefined],
+        ['the default mode', { retentionMode: RetentionMode.TEMPORARY }],
+      ] as Array<[string, AppConfig['interfaceConfig']]>)(
+        'leaves retention and responses alone with %s',
+        async (_name, interfaceConfig) => {
+          const conversationId = await seedChat({ tags: ['work'] });
+          const updateMany = jest.spyOn(Conversation, 'updateMany');
+          const scopeWrites = jest.spyOn(mongoose.models.ResponseScope, 'findOneAndUpdate');
+
+          try {
+            await archiveAllConvos('user123', interfaceConfig);
+            expect(updateMany).toHaveBeenCalledTimes(1);
+            expect(scopeWrites).not.toHaveBeenCalled();
+          } finally {
+            updateMany.mockRestore();
+            scopeWrites.mockRestore();
+          }
+
+          const stored = await read(conversationId);
+          expect(stored?.isArchived).toBe(true);
+          expect(stored?.isTemporary).toBe(false);
+          expect(stored?.expiredAt ?? null).toBeNull();
+          expect(stored?.tags).toEqual(['work']);
+        },
+      );
+
+      it('converts chats across several concurrent slices of one batch', async () => {
+        const conversationIds = await Promise.all(Array.from({ length: 25 }, () => seedChat()));
+
+        const result = await archiveAllConvos('user123', ephemeral);
+
+        expect(result.archivedCount).toBe(conversationIds.length);
+        const converted = await Conversation.countDocuments({
+          conversationId: { $in: conversationIds },
+          isArchived: true,
+          isTemporary: true,
+          expiredAt: { $ne: null },
+          tags: { $size: 0 },
+        });
+        expect(converted).toBe(conversationIds.length);
+      });
+
+      /** The chat past the first 500 is the only one without a deadline, so the second batch is
+       * the one that must stamp it, and the held deadlines cost no response writes. */
+      it('stamps a chat in a later batch and writes nothing for deadlines already held', async () => {
+        await Conversation.collection.insertMany(
+          Array.from({ length: 500 }, (_, index) => ({
+            conversationId: `retention-held-${index}`,
+            user: 'user123',
+            endpoint: EModelEndpoint.openAI,
+            isArchived: false,
+            isTemporary: false,
+            expiredAt: held,
+          })),
+        );
+        const last = await seedChat();
+        const scopeWrites = jest.spyOn(mongoose.models.ResponseScope, 'findOneAndUpdate');
+
+        let result: { archivedCount: number };
+        try {
+          result = await archiveAllConvos('user123', allData);
+          expect(scopeWrites).toHaveBeenCalledTimes(1);
+        } finally {
+          scopeWrites.mockRestore();
+        }
+
+        expect(result.archivedCount).toBe(501);
+        expect(hoursUntil((await read(last))?.expiredAt)).toBeGreaterThan(2159.9);
+        const keptDeadline = await Conversation.countDocuments({
+          user: 'user123',
+          isArchived: true,
+          expiredAt: held,
+        });
+        expect(keptDeadline).toBe(500);
+      });
+    });
   });
 
   describe('Error Handling', () => {
@@ -5097,13 +5958,13 @@ describe('Conversation Operations', () => {
         shareId: `share-${uuidv4()}`,
       });
 
-      process.env.ALLOW_SHARED_LINKS = 'false';
-      try {
-        const result = await methods.getConvosByCursor('user123', { limit: 25 });
-        expect(result.conversations[0].isShared).toBeUndefined();
-      } finally {
-        delete process.env.ALLOW_SHARED_LINKS;
-      }
+      const disabled = createConversationMethods(mongoose, {
+        getMessages,
+        deleteMessages,
+        allowSharedLinks: false,
+      });
+      const result = await disabled.getConvosByCursor('user123', { limit: 25 });
+      expect(result.conversations[0].isShared).toBeUndefined();
 
       await SharedLink.deleteMany({ user: 'user123' });
       await Conversation.deleteMany({ user: 'user123' });
@@ -6122,7 +6983,7 @@ describe('Conversation Operations', () => {
       );
     });
 
-    it.each(['owned', 'legacy'])(
+    it.each(['owned', 'legacy', 'delete-first', 'publish-first'])(
       'serializes %s suspension ownership through claim, re-pause, and resumed commit',
       async (storage) => {
         const conversationId = uuidv4();
@@ -6201,6 +7062,46 @@ describe('Conversation Operations', () => {
           }),
         ).resolves.toBe(true);
         const first = suspension('first', 0);
+        if (storage === 'delete-first' || storage === 'publish-first') {
+          const messageId = uuidv4();
+          await mongoose.models.Message.create({ ...owner, messageId, text: 'event context' });
+          const remove = () =>
+            createMessageMethods(mongoose).deleteMessage({
+              user: owner.user,
+              conversationId,
+              messageId,
+            });
+          const publish = () =>
+            methods.storeAgentEventActorSuspension({
+              ...owner,
+              expectedEpoch: 0,
+              suspension: first,
+              actionId: 'action-first',
+              jobCreatedAt: 123,
+            });
+          if (storage === 'publish-first') {
+            await expect(publish()).resolves.toEqual({ status: 'stored' });
+            const visible = await methods.getConvoForDisplay(owner.user, conversationId);
+            expect(visible).toMatchObject({ messageDeletionLocked: true });
+            expect(visible).not.toHaveProperty('agentEventActorSuspension');
+            await expect(remove()).resolves.toBe('agent_history_locked');
+            expect(await mongoose.models.Message.exists({ messageId })).toBeTruthy();
+          } else {
+            await remove();
+            expect(await mongoose.models.Message.exists({ messageId })).toBeNull();
+            await expect(publish()).resolves.toEqual({ status: 'stale' });
+            const result = await methods.commitAgentEventActorState({
+              ...owner,
+              invocationId: 'event-pause',
+              expectedEpoch: 0,
+              action: { toolName: 'submit_move' },
+              checkpoint: checkpoint('fork'),
+            });
+            expect(result.status).toBe('stale');
+          }
+          return;
+        }
+
         await expect(
           methods.storeAgentEventActorSuspension({
             ...owner,
@@ -7977,16 +8878,16 @@ describe('Conversation Operations', () => {
         awaitTerminalHandling: true,
       });
 
-      /** The first raw page contains no expired receipt. It must still keep
-       * discovery active, without querying delivery protection for an empty ID set.
-       * The second is protected, and only the third reaches removable work. */
+      /** The first raw page contains no expired receipt. It is not work, so it
+       * reports no activity and does not query delivery protection for an empty
+       * ID set. The second is protected, and only the third reaches removable work. */
       const activity = { found: false };
       const protection = jest.spyOn(Delivery, 'find');
       try {
         await expect(methods.expireLegacyAgentEventActorReceipts(now, 1, activity)).resolves.toBe(
           0,
         );
-        expect(activity.found).toBe(true);
+        expect(activity.found).toBe(false);
         expect(protection).not.toHaveBeenCalled();
       } finally {
         protection.mockRestore();
@@ -8007,6 +8908,54 @@ describe('Conversation Operations', () => {
           .select('+agentEventActorReconciliations')
           .lean(),
       ).resolves.toMatchObject({ agentEventActorReconciliations: [] });
+    });
+
+    it('reports no activity for full pages of live conversations across a whole sweep', async () => {
+      /** A full page with nothing to expire is not work. Reporting it held the
+       * caller's idle back-off at its base interval for as long as the collection
+       * spans more than one page, and the sweep restarts at the end, so an install
+       * with a few dozen conversations never went idle. */
+      const now = new Date();
+      await Conversation.create(
+        [0, 1, 2, 3, 4].map((index) => {
+          const conversationId = uuidv4();
+          return {
+            conversationId,
+            user: 'actor-live-pages-user',
+            endpoint: EModelEndpoint.agents,
+            ...(index === 4 && {
+              agentEventActorReconciliations: [
+                {
+                  invocationId: 'live-receipt',
+                  status: 'settled' as const,
+                  resolution: 'action_compensated' as const,
+                  checkpoint: {
+                    threadId: conversationId,
+                    checkpointNs: 'event-actor/live-receipt',
+                  },
+                  action: { toolName: 'submit_move' },
+                  observedAt: now,
+                },
+              ],
+            }),
+          };
+        }),
+      );
+
+      const activity = { found: false };
+      const protection = jest.spyOn(mongoose.models.AgentTriggerDelivery, 'find');
+      try {
+        /** Two full pages, one partial page, then the empty page that ends the sweep. */
+        for (let pass = 0; pass < 4; pass += 1) {
+          await expect(methods.expireLegacyAgentEventActorReceipts(now, 2, activity)).resolves.toBe(
+            0,
+          );
+          expect(activity.found).toBe(false);
+        }
+        expect(protection).not.toHaveBeenCalled();
+      } finally {
+        protection.mockRestore();
+      }
     });
 
     it('clears a compensated headless lifecycle without creating a partial actor head', async () => {
@@ -9182,6 +10131,17 @@ describe('Conversation Operations', () => {
       expect(result.conversations.map((c) => c.conversationId)).toEqual([match.conversationId]);
     });
 
+    it('restarts title pagination when the cursor contains a non-string title', async () => {
+      await makeConvo({ title: 'First', files: ['file'] });
+      await makeConvo({ title: 'Second', files: ['file'] });
+      const options = { hasFiles: true, sortBy: 'title' as const, limit: 1 };
+      const first = await getConvosByCursor(user, options);
+      const cursor = Buffer.from(
+        JSON.stringify({ primary: { unexpected: 'title' }, secondary: new Date().toISOString() }),
+      ).toString('base64');
+      expect(await getConvosByCursor(user, { ...options, cursor })).toEqual(first);
+    });
+
     it('carries the facets across a paged cursor', async () => {
       const wanted = [] as string[];
       for (let index = 0; index < 3; index++) {
@@ -9247,6 +10207,57 @@ describe('Conversation Operations', () => {
       await SharedLink.deleteMany({ user });
     });
 
+    it('pages the intersection of live shares and attachments in the same tenant', async () => {
+      const rows = await Promise.all(['a', 'b', 'c', 'd'].map((title) => makeConvo({ title })));
+      // The second match lies beyond one candidate batch.
+      await Conversation.insertMany(
+        Array.from({ length: 102 }, (_, index) => ({
+          conversationId: uuidv4(),
+          user,
+          title: `c-${index}`,
+          endpoint: EModelEndpoint.openAI,
+        })),
+      );
+      const shares = mongoose.models.SharedLink.collection;
+      const messages = mongoose.models.Message.collection;
+      const docs = rows.map(({ conversationId }) => ({ conversationId, user }));
+      try {
+        await shares.insertMany(
+          docs.map((doc, index) => ({
+            ...doc,
+            shareId: uuidv4(),
+            ...(index === 1 && { tenantId: 'another-tenant' }),
+          })),
+        );
+        await messages.insertMany(
+          docs.map((doc, index) => ({
+            ...doc,
+            messageId: uuidv4(),
+            files: ['file'],
+            ...(index === 2 && { tenantId: 'another-tenant' }),
+          })),
+        );
+        const options = {
+          sharedOnly: true,
+          hasFiles: true,
+          limit: 1,
+          sortBy: 'title',
+          sortDirection: 'asc',
+        } as const;
+        const first = await getConvosByCursor(user, options);
+        expect(first.conversations.map((row) => row.title)).toEqual(['a']);
+        expect(first.nextCursor).toEqual(expect.any(String));
+        const second = await getConvosByCursor(user, {
+          ...options,
+          cursor: first.nextCursor ?? undefined,
+        });
+        expect(second.conversations.map((row) => row.title)).toEqual(['d']);
+        expect(second.nextCursor).toBeNull();
+      } finally {
+        await Promise.all([shares.deleteMany({ user }), messages.deleteMany({ user })]);
+      }
+    });
+
     it('returns nothing when the user shares nothing', async () => {
       await makeConvo({ title: 'present' });
 
@@ -9270,11 +10281,38 @@ describe('Conversation Operations', () => {
         shareId: `share-${uuidv4()}`,
       });
 
+      const disabled = createConversationMethods(mongoose, {
+        getMessages,
+        deleteMessages,
+        allowSharedLinks: false,
+      });
+      try {
+        const result = await disabled.getConvosByCursor(user, { sharedOnly: true });
+        expect(result.conversations).toEqual([]);
+      } finally {
+        await SharedLink.deleteMany({ user });
+      }
+    });
+
+    it('takes the sharing setting from its caller, not the process env', async () => {
+      const SharedLink = mongoose.models.SharedLink as mongoose.Model<{
+        conversationId: string;
+        user: string;
+        shareId: string;
+      }>;
+      const shared = await makeConvo({ title: 'shared' });
+      await SharedLink.create({
+        conversationId: shared.conversationId,
+        user,
+        shareId: `share-${uuidv4()}`,
+      });
+
       const previous = process.env.ALLOW_SHARED_LINKS;
       process.env.ALLOW_SHARED_LINKS = 'false';
       try {
         const result = await getConvosByCursor(user, { sharedOnly: true });
-        expect(result.conversations).toEqual([]);
+        expect(result.conversations.map((c) => c.conversationId)).toEqual([shared.conversationId]);
+        expect(result.conversations[0].isShared).toBe(true);
       } finally {
         if (previous === undefined) {
           delete process.env.ALLOW_SHARED_LINKS;
@@ -9836,6 +10874,197 @@ describe('laneGit', () => {
   });
 });
 
+/** A temporary chat is in no bookmark-filtered list and TTL removes it without a decrement, so a
+ * save that turns a bookmarked chat temporary must give its bookmarks up, exactly once. */
+describe('saveConvo turning a bookmarked chat temporary', () => {
+  const ephemeral = { retentionMode: RetentionMode.EPHEMERAL, temporaryChatRetention: 24 };
+  const HOUR = 3600000;
+  let userId: string;
+  let conversationId: string;
+
+  /** Each bookmark is shared with another visible chat (count 2), so a second release shows up
+   * as a count of 0 instead of being hidden by the clamp at zero. */
+  const seedBookmarkedChat = async (fields: Record<string, unknown> = {}) => {
+    await Conversation.collection.insertOne({
+      conversationId,
+      user: userId,
+      title: 'Bookmarked before the mode',
+      endpoint: EModelEndpoint.openAI,
+      isArchived: false,
+      expiredAt: null,
+      tags: ['probe-tag'],
+      createdAt: new Date(),
+      updatedAt: new Date(),
+      ...fields,
+    });
+  };
+  const tagCount = async (tag = 'probe-tag') =>
+    (await ConversationTag.findOne({ user: userId, tag }).lean())?.count;
+  const stored = () => Conversation.findOne({ conversationId }).lean<IConversation>();
+  const rename = (ctx: Partial<Parameters<ConversationMethods['saveConvo']>[0]> = {}) =>
+    saveConvo(
+      { userId, isTemporary: false, interfaceConfig: ephemeral, ...ctx },
+      { conversationId, title: 'Renamed' },
+      { context: 'rename', titleSource: 'manual', appendMessageIds: [], noUpsert: true },
+    );
+  const archive = (isArchived: boolean) =>
+    saveConvo(
+      { userId, interfaceConfig: ephemeral },
+      { conversationId, isArchived },
+      { preserveUpdatedAt: true, noUpsert: true, appendMessageIds: [] },
+    );
+  const turn = () =>
+    saveConvo(
+      { userId, interfaceConfig: ephemeral },
+      { conversationId, endpoint: EModelEndpoint.openAI, model: 'gpt-4o' },
+      { context: 'turn', appendMessageIds: [new mongoose.Types.ObjectId()] },
+    );
+  /** A converting save leaves a temporary chat without tags and its bookmark down by one. */
+  const released = { isTemporary: true, expiredAt: expect.any(Date), tags: [], count: 1 };
+  const readState = async () => {
+    const convo = await stored();
+    return {
+      isTemporary: convo?.isTemporary,
+      expiredAt: convo?.expiredAt,
+      tags: convo?.tags,
+      count: await tagCount(),
+    };
+  };
+
+  beforeEach(async () => {
+    userId = `bookmarks-${uuidv4()}`;
+    conversationId = uuidv4();
+    await ConversationTag.create({ user: userId, tag: 'probe-tag', count: 2, position: 0 });
+  });
+
+  it('releases the bookmark when a rename converts the chat', async () => {
+    await seedBookmarkedChat();
+
+    await rename();
+
+    expect((await stored())?.title).toBe('Renamed');
+    expect(await readState()).toEqual(released);
+  });
+
+  it.each([true, false])(
+    'releases the bookmark when setting isArchived to %s converts the chat',
+    async (isArchived) => {
+      await seedBookmarkedChat({ isArchived: !isArchived });
+
+      await archive(isArchived);
+
+      expect((await stored())?.isArchived).toBe(isArchived);
+      expect(await readState()).toEqual(released);
+    },
+  );
+
+  it('releases the bookmark when a turn converts the chat', async () => {
+    await seedBookmarkedChat();
+
+    await turn();
+
+    expect(await readState()).toEqual(released);
+  });
+
+  it('keeps the general-chat deadline the chat already holds while releasing', async () => {
+    const held = new Date(Date.now() + 2160 * HOUR);
+    await seedBookmarkedChat({ isTemporary: false, expiredAt: held });
+
+    await rename({ expiredAt: held });
+
+    expect(await readState()).toEqual(released);
+    expect((await stored())?.expiredAt).toEqual(held);
+  });
+
+  it.each([
+    ['the default mode', undefined],
+    [
+      'RetentionMode.ALL',
+      { retentionMode: RetentionMode.ALL, temporaryChatRetention: 1, generalChatRetention: 2160 },
+    ],
+  ] as Array<[string, AppConfig['interfaceConfig']]>)(
+    'releases the bookmark when the request marks a stored chat temporary under %s',
+    async (_name, interfaceConfig) => {
+      await seedBookmarkedChat();
+
+      await rename({ isTemporary: true, interfaceConfig });
+
+      expect(await readState()).toEqual(released);
+    },
+  );
+
+  it('releases the bookmark once across concurrent saves', async () => {
+    await seedBookmarkedChat();
+
+    await Promise.all([rename(), archive(true), turn(), turn()]);
+
+    expect(await readState()).toEqual(released);
+  });
+
+  it('releases each tag once when the chat lists it twice', async () => {
+    await ConversationTag.create({ user: userId, tag: 'second-tag', count: 2, position: 1 });
+    await seedBookmarkedChat({ tags: ['probe-tag', 'probe-tag', 'second-tag'] });
+
+    await rename();
+
+    expect(await readState()).toEqual(released);
+    expect(await tagCount('second-tag')).toBe(1);
+  });
+
+  it('does not release the bookmark again when the converted chat is deleted', async () => {
+    await seedBookmarkedChat();
+
+    await rename();
+    await deleteConvos(userId, { conversationId });
+
+    expect(await tagCount()).toBe(1);
+  });
+
+  it('converts a chat with no bookmarks without writing a count', async () => {
+    await seedBookmarkedChat({ tags: [] });
+
+    await rename();
+
+    expect((await stored())?.isTemporary).toBe(true);
+    expect(await tagCount()).toBe(2);
+  });
+
+  it.each([
+    ['the default mode', undefined],
+    [
+      'RetentionMode.ALL',
+      { retentionMode: RetentionMode.ALL, temporaryChatRetention: 1, generalChatRetention: 2160 },
+    ],
+  ] as Array<[string, AppConfig['interfaceConfig']]>)(
+    'keeps the bookmark of a chat that stays permanent under %s',
+    async (_name, interfaceConfig) => {
+      await seedBookmarkedChat();
+
+      await rename({ interfaceConfig });
+
+      const convo = await stored();
+      expect(convo?.isTemporary ?? false).toBe(false);
+      expect(convo?.tags).toEqual(['probe-tag']);
+      expect(await tagCount()).toBe(2);
+    },
+  );
+
+  it('releases nothing when the save is refused for replacing a persisted conversation id', async () => {
+    await seedBookmarkedChat();
+
+    const refused = await saveConvo(
+      { userId, interfaceConfig: ephemeral },
+      { conversationId, newConversationId: uuidv4() },
+    );
+
+    expect(refused).toEqual({ message: 'Conversation ID cannot be replaced after persistence.' });
+    const convo = await stored();
+    expect(convo?.isTemporary ?? false).toBe(false);
+    expect(convo?.tags).toEqual(['probe-tag']);
+    expect(await tagCount()).toBe(2);
+  });
+});
+
 describe('stampForcedRetention', () => {
   const ephemeral = { retentionMode: RetentionMode.EPHEMERAL, temporaryChatRetention: 1 };
   let userId: string;
@@ -9883,6 +11112,76 @@ describe('stampForcedRetention', () => {
     expect((await ConversationTag.findOne({ user: userId, tag: 'work' }).lean())?.count).toBe(0);
   });
 
+  it('aligns edited and untouched siblings across later saves and resumes @scenario:fixed-deadline', async () => {
+    const siblingId = uuidv4();
+    await MessageModel().create({
+      user: userId,
+      conversationId,
+      messageId: siblingId,
+      text: 'untouched',
+      isCreatedByUser: true,
+    });
+    const ctx = { userId, interfaceConfig: ephemeral };
+    const first = await methods.stampForcedRetention(ctx, {
+      conversationId,
+      messageIds: [messageId],
+    });
+    expect(first).toBeInstanceOf(Date);
+    const later = new Date(Date.now() + 10 * 3600000);
+    await saveConvo({ ...ctx, expiredAt: later }, { conversationId, title: 'later' });
+    const resumed = await methods.stampForcedRetention(ctx, {
+      conversationId,
+      messageIds: [siblingId, messageId],
+    });
+    expect(resumed).toEqual(first);
+    expect((await Conversation.findOne({ conversationId }).lean())?.expiredAt).toEqual(first);
+    expect(
+      await MessageModel().countDocuments({
+        user: userId,
+        conversationId,
+        isTemporary: true,
+        expiredAt: first,
+      }),
+    ).toBe(2);
+  });
+
+  it('retries child alignment before enabling parent TTL @scenario:retry-conversion', async () => {
+    const scope = { userId, interfaceConfig: ephemeral };
+    const failure = jest
+      .spyOn(MessageModel(), 'updateMany')
+      .mockRejectedValueOnce(new Error('storage unavailable'));
+    try {
+      await expect(methods.stampForcedRetention(scope, { conversationId })).rejects.toThrow(
+        'storage unavailable',
+      );
+    } finally {
+      failure.mockRestore();
+    }
+    expect((await Conversation.findOne({ conversationId }).lean())?.expiredAt ?? null).toBeNull();
+    const deadline = await methods.stampForcedRetention(scope, { conversationId });
+    expect((await MessageModel().findOne({ messageId }).lean())?.expiredAt).toEqual(deadline);
+  });
+
+  it('retries a failed bookmark debit exactly once', async () => {
+    const scope = { userId, interfaceConfig: ephemeral };
+    await ConversationTag.updateOne({ user: userId, tag: 'work' }, { count: 2 });
+    const failure = jest
+      .spyOn(ConversationTag, 'updateOne')
+      .mockRejectedValueOnce(new Error('tag unavailable'));
+    try {
+      await expect(methods.stampForcedRetention(scope, { conversationId })).rejects.toThrow(
+        'tag unavailable',
+      );
+    } finally {
+      failure.mockRestore();
+    }
+    await Promise.all([
+      methods.stampForcedRetention(scope, { conversationId }),
+      methods.stampForcedRetention(scope, { conversationId }),
+    ]);
+    expect((await ConversationTag.findOne({ user: userId, tag: 'work' }).lean())?.count).toBe(1);
+  });
+
   it('keeps the stored deadline instead of opening a new window', async () => {
     const deadline = new Date(Date.now() + 5 * 60 * 1000);
     await Conversation.updateOne({ conversationId }, { isTemporary: true, expiredAt: deadline });
@@ -9906,32 +11205,44 @@ describe('stampForcedRetention', () => {
     expect((await ConversationTag.findOne({ user: userId, tag: 'work' }).lean())?.count).toBe(0);
   });
 
-  it('gives a stamped message the deadline a concurrent stamp stored first', async () => {
-    const winningDeadline = new Date(Date.now() + 24 * 60 * 60 * 1000);
-    const originalUpdateOne = Conversation.updateOne.bind(Conversation);
-    const updateOne = jest
-      .spyOn(Conversation, 'updateOne')
-      .mockImplementationOnce(((filter, update, options) =>
-        originalUpdateOne(
-          { conversationId },
-          { $set: { isTemporary: true, expiredAt: winningDeadline, tags: [] } },
-          { timestamps: false },
-        ).then(() => originalUpdateOne(filter, update, options))) as typeof Conversation.updateOne);
+  it.each([true, false])(
+    'returns the winning deadline when stamping a message: %s',
+    async (stampMessage) => {
+      const winningDeadline = new Date(Date.now() + 24 * 60 * 60 * 1000);
+      const originalFindOneAndUpdate = Conversation.findOneAndUpdate.bind(Conversation);
+      const findOneAndUpdate = jest
+        .spyOn(Conversation, 'findOneAndUpdate')
+        .mockImplementationOnce(((filter, update, options) => {
+          const query = originalFindOneAndUpdate(filter, update, options);
+          const exec = query.exec.bind(query);
+          /** The concurrent stamp converts the chat between this stamp's read and its write. */
+          query.exec = (async () => {
+            await Conversation.updateOne(
+              { conversationId },
+              { $set: { isTemporary: true, expiredAt: winningDeadline, tags: [] } },
+              { timestamps: false },
+            );
+            return exec();
+          }) as typeof query.exec;
+          return query;
+        }) as typeof Conversation.findOneAndUpdate);
 
-    try {
-      await methods.stampForcedRetention(
-        { userId, interfaceConfig: ephemeral },
-        { conversationId, messageIds: [messageId] },
-      );
-    } finally {
-      updateOne.mockRestore();
-    }
+      try {
+        const deadline = await methods.stampForcedRetention(
+          { userId, interfaceConfig: ephemeral },
+          { conversationId, messageIds: stampMessage ? [messageId] : [] },
+        );
+        expect(deadline).toEqual(winningDeadline);
+      } finally {
+        findOneAndUpdate.mockRestore();
+      }
 
-    const convo = await Conversation.findOne({ conversationId }).lean();
-    const message = await MessageModel().findOne({ messageId }).lean();
-    expect(convo?.expiredAt).toEqual(winningDeadline);
-    expect(message?.expiredAt).toEqual(winningDeadline);
-  });
+      const convo = await Conversation.findOne({ conversationId }).lean();
+      const message = await MessageModel().findOne({ messageId }).lean();
+      expect(convo?.expiredAt).toEqual(winningDeadline);
+      expect(message?.expiredAt ?? null).toEqual(winningDeadline);
+    },
+  );
 
   it('does not release the bookmark count again when the converted chat is deleted', async () => {
     await Conversation.create({

@@ -1,5 +1,5 @@
 import { useState, useRef, useCallback } from 'react';
-import { Pencil, Trash2 } from 'lucide-react';
+import { ArrowDown, ArrowUp, Pencil, Trash2 } from 'lucide-react';
 import {
   Button,
   OGDialog,
@@ -17,9 +17,20 @@ import { useLocalize } from '~/hooks';
 
 interface BookmarkCardActionsProps {
   bookmark: TConversationTag;
+  /** The keyboard route to what dragging does; absent where the bookmark cannot go further. */
+  onMoveEarlier?: () => void;
+  onMoveLater?: () => void;
+  /** Hold the actions' width while hidden, as on a page tile, so revealing them on hover
+   *  fades them in instead of pushing the text beside them. */
+  pinned?: boolean;
 }
 
-export default function BookmarkCardActions({ bookmark }: BookmarkCardActionsProps) {
+export default function BookmarkCardActions({
+  bookmark,
+  onMoveEarlier,
+  onMoveLater,
+  pinned = false,
+}: BookmarkCardActionsProps) {
   const localize = useLocalize();
   const { showToast } = useToastContext();
 
@@ -48,7 +59,43 @@ export default function BookmarkCardActions({ bookmark }: BookmarkCardActionsPro
   }, [bookmark.tag, deleteBookmarkMutation]);
 
   return (
-    <div className={rowActionSlotClasses({ open: editOpen || deleteOpen })}>
+    <div className={rowActionSlotClasses({ open: pinned || editOpen || deleteOpen })}>
+      {/* Move buttons: only where the bookmark can go that way, never greyed out. */}
+      {onMoveEarlier != null && (
+        <TooltipAnchor
+          description={localize('com_ui_bookmarks_move_earlier')}
+          side="top"
+          render={
+            <Button
+              type="button"
+              variant="row-action-reveal"
+              size="icon-xs"
+              aria-label={localize('com_ui_bookmarks_move_earlier')}
+              onClick={onMoveEarlier}
+            >
+              <ArrowUp className="size-4" aria-hidden="true" />
+            </Button>
+          }
+        />
+      )}
+      {onMoveLater != null && (
+        <TooltipAnchor
+          description={localize('com_ui_bookmarks_move_later')}
+          side="top"
+          render={
+            <Button
+              type="button"
+              variant="row-action-reveal"
+              size="icon-xs"
+              aria-label={localize('com_ui_bookmarks_move_later')}
+              onClick={onMoveLater}
+            >
+              <ArrowDown className="size-4" aria-hidden="true" />
+            </Button>
+          }
+        />
+      )}
+
       {/* Edit button */}
       <BookmarkEditDialog
         context="BookmarkCardActions"
@@ -107,10 +154,9 @@ export default function BookmarkCardActions({ bookmark }: BookmarkCardActionsPro
             <p className="text-text-secondary text-start text-sm">
               {localize('com_ui_bookmark_delete_confirm')}{' '}
               {/* The name is the user's and can be one unbroken run of characters. It
-                  breaks anywhere rather than wrapping on spaces it does not have,
-                  which is also what stops it setting the dialog's width. The sentence
-                  around it still breaks on its own words. */}
-              <strong className="break-all">{bookmark.tag}</strong>
+                  wraps on its own spaces first and breaks inside a word only when a
+                  run cannot fit, which also stops it setting the dialog's width. */}
+              <strong className="wrap-anywhere">{bookmark.tag}</strong>
             </p>
           }
           selection={{

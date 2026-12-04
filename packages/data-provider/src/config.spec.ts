@@ -1,18 +1,27 @@
 import type { TEndpointsConfig } from './types';
+
 import {
   allowedAddressesSchema,
   agentsEndpointSchema,
+  BASE_ONLY_CONFIG_PATHS,
+  BASE_ONLY_CONFIG_SECTIONS,
+  DEPLOYMENT_ONLY_CONFIG_PATHS,
+  getAllowedAddressEntryIssue,
   DEFAULT_RETAINED_ANSWER_TOKENS,
+  DEFAULT_HISTORY_CACHE_MAX_BYTES,
   DEFAULT_MAX_RETAINED_TOOL_COUNT_CHARS,
   bedrockModels,
   configSchema,
+  telemetrySchema,
   chatProjectsConfigSchema,
+  projectFilesEnabled,
   DEFAULT_STEER_ARM_CONFIRMATION_TIMEOUT_MS,
   codeEnvironmentUserConfigSchema,
   interfaceSchema,
   supportsConversationTitleOwnership,
   CODE_ENVIRONMENT_ADMISSION_MAX_MS,
   excludedKeys,
+  MAX_IDLE_POLLING_INTERVAL_MS,
   DEFAULT_MCP_APP_ADMISSION_REQUESTS_PER_MINUTE,
   DEFAULT_MCP_APP_PERSISTED_BYTES,
   DEFAULT_MCP_APP_MAX_ACTIVE_VIEWS,
@@ -23,15 +32,94 @@ import {
   MAX_MCP_APP_PERSISTED_BYTES,
   resolveMCPAppRateLimits,
   resolveMCPAppsPolicy,
+  DEFAULT_MODEL_FETCH_TIMEOUT_MS,
+  MAX_MODEL_FETCH_TIMEOUT_MS,
   endpointSchema,
+  azureEndpointSchema,
   isTwoFactorPolicyProvider,
   resolveEndpointType,
   webSearchSchema,
+  isSafeLinkUrl,
 } from './config';
+
+describe('local configuration cache limits', () => {
+  it('defaults an explicit block and keeps the policy deployment-only', () => {
+    expect(configSchema.parse({ version: '1.3.18' }).configCache).toBeUndefined();
+    expect(configSchema.parse({ version: '1.3.18', configCache: {} }).configCache).toEqual({
+      maxBytes: 16 * 1024 * 1024,
+      maxEntries: 1000,
+    });
+    expect(DEPLOYMENT_ONLY_CONFIG_PATHS.configCache).toBe('operator');
+  });
+
+  it.each([0, -1, 1.5, Infinity, Number.MAX_SAFE_INTEGER + 1, '100'])(
+    'rejects invalid bounds %p',
+    (value) => {
+      for (const field of ['maxBytes', 'maxEntries']) {
+        expect(
+          configSchema.safeParse({ version: '1.3.18', configCache: { [field]: value } }).success,
+        ).toBe(false);
+      }
+    },
+  );
+
+  it('reads author-order limits from deployment config independently', () => {
+    const config = configSchema.parse({
+      version: '1.3.18',
+      authorOrderCache: { maxBytes: 4096, maxEntries: 2 },
+      configCache: {},
+    });
+    expect(config.authorOrderCache).toEqual({ maxBytes: 4096, maxEntries: 2 });
+    expect(config.configCache?.maxEntries).toBe(1000);
+    expect(DEPLOYMENT_ONLY_CONFIG_PATHS.authorOrderCache).toBe('operator');
+  });
+
+  it('accepts explicit positive bounds and rejects unknown settings', () => {
+    expect(
+      configSchema.parse({ version: '1.3.18', configCache: { maxBytes: 4096, maxEntries: 2 } })
+        .configCache,
+    ).toEqual({ maxBytes: 4096, maxEntries: 2 });
+    expect(configSchema.safeParse({ version: '1.3.18', configCache: { maxSize: 1 } }).success).toBe(
+      false,
+    );
+  });
+});
+
+describe('independent browser replay opt-in', () => {
+  it('preserves absent configuration for existing environment-based RUM deployments', () => {
+    expect(configSchema.parse({ version: '1.3.17' }).telemetry).toBeUndefined();
+    expect(telemetrySchema.parse({ rum: { enabled: true } })).toEqual({ rum: { enabled: true } });
+  });
+
+  it('defaults an explicitly configured replay block to off', () => {
+    expect(telemetrySchema.parse({ rum: { enabled: true, sessionReplay: {} } })).toEqual({
+      rum: { enabled: true, sessionReplay: { enabled: false } },
+    });
+  });
+
+  it.each([
+    { rum: { sessionReplay: { enabled: 'true' } } },
+    { rum: { sessionReplay: { enable: false } } },
+    { rum: { enable: true } },
+  ])('rejects invalid or misspelled policy %p', (telemetry) => {
+    expect(telemetrySchema.safeParse(telemetry).success).toBe(false);
+  });
+});
+
+describe('telemetry.stackTraceLimit', () => {
+  it('stays absent unless configured, so the process default applies', () => {
+    expect(telemetrySchema.parse({})).toEqual({});
+    expect(telemetrySchema.parse({ stackTraceLimit: 50 })).toEqual({ stackTraceLimit: 50 });
+  });
+
+  it.each([0, -1, 2.5, 1001, '50'])('rejects %p', (stackTraceLimit) => {
+    expect(telemetrySchema.safeParse({ stackTraceLimit }).success).toBe(false);
+  });
+});
 import { EModelEndpoint, isDocumentSupportedProvider } from './schemas';
 import { getEndpointFileConfig, mergeFileConfig } from './file-config';
 import { DEFAULT_MCP_APP_CSP_LIMITS } from './mcp/csp';
-import { modelSpecSubagentsSchema } from './models';
+import { modelSpecSubagentsSchema, tModelSpecSchema } from './models';
 
 const endpointsConfig: TEndpointsConfig = {
   [EModelEndpoint.openAI]: { userProvide: false, order: 0 },
@@ -117,6 +205,29 @@ describe('stream keepalive interval', () => {
   });
 });
 
+describe('Redis finalization recovery', () => {
+  it.each([
+    [undefined, 30_000],
+    [1200, 1200],
+    [0, 0],
+  ])('parses %s with a %s ms budget', (timeout, expected) => {
+    const config = configSchema.parse({
+      version: '1.0',
+      endpoints: { agents: { redisFinalizationRecoveryTimeoutMs: timeout } },
+    });
+    expect(config.endpoints?.agents?.redisFinalizationRecoveryTimeoutMs).toBe(expected);
+  });
+
+  it.each([-1, 1.5, 300_001])('rejects a retry budget of %p', (timeout) => {
+    expect(
+      configSchema.safeParse({
+        version: '1.0',
+        endpoints: { agents: { redisFinalizationRecoveryTimeoutMs: timeout } },
+      }).success,
+    ).toBe(false);
+  });
+});
+
 describe('authenticated 2FA management rate limits', () => {
   it('accepts an account budget and defaults an empty configuration to seven requests', () => {
     for (const [input, expected] of [
@@ -185,6 +296,37 @@ describe('tenant-scoped custom endpoints', () => {
       }).success,
     ).toBe(false);
   });
+
+  describe('custom endpoint model fetch timeout', () => {
+    it.each([1, DEFAULT_MODEL_FETCH_TIMEOUT_MS, 15_000, MAX_MODEL_FETCH_TIMEOUT_MS])(
+      'accepts valid models.fetchTimeoutMs value %j',
+      (fetchTimeoutMs) => {
+        const custom = {
+          ...endpoint,
+          models: { default: ['test-model'], fetch: true, fetchTimeoutMs },
+        };
+        expect(endpointSchema.parse(custom).models.fetchTimeoutMs).toBe(fetchTimeoutMs);
+        expect(
+          configSchema.parse({ version: '1.2.1', endpoints: { custom: [custom] } }).endpoints
+            ?.custom?.[0].models?.fetchTimeoutMs,
+        ).toBe(fetchTimeoutMs);
+      },
+    );
+
+    it.each([-1, 0, 1.5, MAX_MODEL_FETCH_TIMEOUT_MS + 1, Infinity, '15000'])(
+      'rejects invalid models.fetchTimeoutMs value %j',
+      (fetchTimeoutMs) => {
+        const custom = {
+          ...endpoint,
+          models: { default: ['test-model'], fetch: true, fetchTimeoutMs },
+        };
+        expect(endpointSchema.safeParse(custom).success).toBe(false);
+        expect(
+          configSchema.safeParse({ version: '1.2.1', endpoints: { custom: [custom] } }).success,
+        ).toBe(false);
+      },
+    );
+  });
 });
 
 describe('agent model response timeouts', () => {
@@ -217,20 +359,100 @@ describe('agent model response timeouts', () => {
 });
 
 describe('repository instruction configuration', () => {
-  it('defaults optional reads to two seconds and bounds operator overrides', () => {
+  const defaults = {
+    enabled: true,
+    timeoutMs: 2000,
+    maxBytes: 32768,
+    files: ['AGENTS.md', 'CLAUDE.md'],
+  };
+
+  it('defaults to loading either file within the worker cap, and bounds operator overrides', () => {
     expect(agentsEndpointSchema.parse({}).repositoryInstructions).toBeUndefined();
     expect(
       agentsEndpointSchema.parse({ repositoryInstructions: {} }).repositoryInstructions,
-    ).toEqual({ timeoutMs: 2000 });
+    ).toEqual(defaults);
     expect(
-      agentsEndpointSchema.parse({ repositoryInstructions: { timeoutMs: 5000 } })
-        .repositoryInstructions,
-    ).toEqual({ timeoutMs: 5000 });
+      agentsEndpointSchema.parse({
+        repositoryInstructions: {
+          enabled: false,
+          timeoutMs: 5000,
+          maxBytes: 8192,
+          files: ['AGENTS.md'],
+        },
+      }).repositoryInstructions,
+    ).toEqual({ enabled: false, timeoutMs: 5000, maxBytes: 8192, files: ['AGENTS.md'] });
     for (const timeoutMs of [0, 99, 30_001, 1.5]) {
       expect(
         agentsEndpointSchema.safeParse({ repositoryInstructions: { timeoutMs } }).success,
       ).toBe(false);
     }
+    for (const maxBytes of [1023, 32769, 2048.5]) {
+      expect(agentsEndpointSchema.safeParse({ repositoryInstructions: { maxBytes } }).success).toBe(
+        false,
+      );
+    }
+    for (const files of [[], ['README.md'], 'AGENTS.md']) {
+      expect(agentsEndpointSchema.safeParse({ repositoryInstructions: { files } }).success).toBe(
+        false,
+      );
+    }
+  });
+});
+
+describe('workspace attachment configuration', () => {
+  it('defaults the copy budget to ten seconds and bounds operator overrides', () => {
+    expect(agentsEndpointSchema.parse({}).workspaceAttachments).toBeUndefined();
+    expect(agentsEndpointSchema.parse({ workspaceAttachments: {} }).workspaceAttachments).toEqual({
+      timeoutMs: 10_000,
+      concurrency: 3,
+    });
+    expect(
+      agentsEndpointSchema.parse({ workspaceAttachments: { timeoutMs: 30_000 } })
+        .workspaceAttachments,
+    ).toEqual({ timeoutMs: 30_000, concurrency: 3 });
+    for (const concurrency of [0, 17, 1.5]) {
+      expect(
+        agentsEndpointSchema.safeParse({ workspaceAttachments: { concurrency } }).success,
+      ).toBe(false);
+    }
+    for (const timeoutMs of [0, 999, 120_001, 1.5]) {
+      expect(agentsEndpointSchema.safeParse({ workspaceAttachments: { timeoutMs } }).success).toBe(
+        false,
+      );
+    }
+  });
+});
+
+describe('inactive history payload budget', () => {
+  it('defaults the budget with and without an interface block', () => {
+    expect(interfaceSchema.parse({}).historyCacheMaxBytes).toBe(DEFAULT_HISTORY_CACHE_MAX_BYTES);
+    expect(interfaceSchema.parse(undefined).historyCacheMaxBytes).toBe(
+      DEFAULT_HISTORY_CACHE_MAX_BYTES,
+    );
+  });
+
+  it('accepts zero to disable the inactive-history grace', () => {
+    expect(interfaceSchema.parse({ historyCacheMaxBytes: 0 }).historyCacheMaxBytes).toBe(0);
+  });
+
+  it.each([-1, 1.5, Number.MAX_SAFE_INTEGER + 1, '8MB'])(
+    'rejects an invalid payload budget %p',
+    (historyCacheMaxBytes) => {
+      expect(interfaceSchema.safeParse({ historyCacheMaxBytes }).success).toBe(false);
+    },
+  );
+});
+
+describe('shared-link QR configuration', () => {
+  it('defaults QR sharing to enabled', () => {
+    expect(interfaceSchema.parse(undefined).sharedLinks).toMatchObject({ qrCode: true });
+  });
+
+  it.each([true, false])('accepts qrCode: %s alongside other shared-link options', (qrCode) => {
+    expect(interfaceSchema.parse({ sharedLinks: { share: true, qrCode } }).sharedLinks).toEqual({
+      share: true,
+      qrCode,
+    });
   });
 });
 
@@ -269,12 +491,21 @@ describe('linked instructions configuration', () => {
     expect(agentsEndpointSchema.parse({ linkedInstructions: {} }).linkedInstructions).toEqual({
       timeoutMs: 2000,
       native: { cacheTtlMs: 300_000, cacheClearTimeoutMs: 1000 },
+      langfuse: { enabled: false },
     });
     expect(
       agentsEndpointSchema.parse({
         linkedInstructions: { timeoutMs: 5000, native: { cacheTtlMs: 0 } },
       }).linkedInstructions,
-    ).toEqual({ timeoutMs: 5000, native: { cacheTtlMs: 0, cacheClearTimeoutMs: 1000 } });
+    ).toEqual({
+      timeoutMs: 5000,
+      native: { cacheTtlMs: 0, cacheClearTimeoutMs: 1000 },
+      langfuse: { enabled: false },
+    });
+    expect(
+      agentsEndpointSchema.parse({ linkedInstructions: { langfuse: { enabled: true } } })
+        .linkedInstructions?.langfuse,
+    ).toEqual({ enabled: true });
     for (const timeoutMs of [0, 99, 30_001, 1.5]) {
       expect(agentsEndpointSchema.safeParse({ linkedInstructions: { timeoutMs } }).success).toBe(
         false,
@@ -1083,7 +1314,10 @@ describe('attached code environment user config schema', () => {
     [{ allowCheckoutSelection: 'yes' }, false],
     [{ linkedWorktrees: 'yes' }, false],
     [{ linkedWorktrees: true, subdirectories: true }, false],
-  ])('validates the linked worktree lane toggle %p', (workspaces, valid) => {
+    [{ detachedCommands: true }, true],
+    [{ detachedCommands: false }, true],
+    [{ detachedCommands: 'yes' }, false],
+  ])('validates the workspace toggles %p', (workspaces, valid) => {
     const result = configSchema.safeParse({
       version: '1.0',
       endpoints: {
@@ -1354,6 +1588,219 @@ describe('agent pull request config', () => {
   });
 });
 
+describe('agent events config', () => {
+  const github = {
+    appId: '${GITHUB_APP_ID}',
+    privateKey: '${GITHUB_APP_PRIVATE_KEY}',
+    webhookSecret: '${GITHUB_APP_WEBHOOK_SECRET}',
+  };
+  const parse = (events?: unknown) =>
+    configSchema.safeParse({ version: '1.0', endpoints: { agents: { events } } });
+
+  it('is absent unless configured and off unless enabled', () => {
+    const absent = configSchema.parse({ version: '1.0', endpoints: { agents: {} } });
+    expect(absent.endpoints?.agents?.events).toBeUndefined();
+    const empty = configSchema.parse({ version: '1.0', endpoints: { agents: { events: {} } } });
+    expect(empty.endpoints?.agents?.events).toEqual({ enabled: false });
+  });
+
+  it('keeps what an operator sets and leaves unset bounds to the reader', () => {
+    const parsed = parse({
+      enabled: true,
+      limits: { excerpt: 500 },
+      github: { ...github, host: 'github.example.com', requestTimeoutSeconds: 5 },
+    });
+    expect(parsed.success && parsed.data.endpoints?.agents?.events).toEqual({
+      enabled: true,
+      limits: { excerpt: 500 },
+      github: { ...github, host: 'github.example.com', requestTimeoutSeconds: 5 },
+    });
+  });
+
+  it.each(['appId', 'privateKey', 'webhookSecret'] as const)(
+    'takes %s as an environment variable reference, never a value',
+    (field) => {
+      expect(parse({ github: { ...github, [field]: 'a-literal-value' } }).success).toBe(false);
+      expect(parse({ github: { ...github, [field]: '${lower_Case_1}' } }).success).toBe(true);
+      const { [field]: _omitted, ...rest } = github;
+      expect(parse({ github: rest }).success).toBe(false);
+    },
+  );
+
+  it("keeps a Linear application's block, with every reference an environment variable", () => {
+    const linear = {
+      webhookSecret: '${LINEAR_WEBHOOK_SECRET}',
+      clientId: '${LINEAR_CLIENT_ID}',
+      clientSecret: '${LINEAR_CLIENT_SECRET}',
+      toleranceSeconds: 90,
+      requestTimeoutSeconds: 5,
+      pausedWorkspaces: 500,
+      accessTtlSeconds: 0,
+    };
+    const parsed = parse({ enabled: true, linear });
+    expect(parsed.success && parsed.data.endpoints?.agents?.events?.linear).toEqual(linear);
+    expect(parse({ linear: { webhookSecret: '${LINEAR_WEBHOOK_SECRET}' } }).success).toBe(true);
+  });
+
+  it.each([
+    [4, false],
+    [5, true],
+    [180, true],
+    [181, false],
+    [7.5, false],
+  ])('takes a token renewal interval of %s minutes: %s', (intervalMinutes, ok) => {
+    expect(parse({ renew: { intervalMinutes } }).success).toBe(ok);
+  });
+
+  it.each([
+    [0, false],
+    [1, true],
+    [1000, true],
+    [1001, false],
+    [2.5, false],
+  ])('takes %s token renewals per pass: %s', (maxPerPass, ok) => {
+    expect(parse({ renew: { maxPerPass } }).success).toBe(ok);
+  });
+
+  it.each([
+    ['no signing secret', {}],
+    ['a literal signing secret', { webhookSecret: 'a-literal-value' }],
+    ['a literal client secret', { webhookSecret: '${S}', clientSecret: 'a-literal-value' }],
+    ['a tolerance under five seconds', { webhookSecret: '${S}', toleranceSeconds: 4 }],
+    ['a tolerance over six hours', { webhookSecret: '${S}', toleranceSeconds: 21_601 }],
+    ['a fractional tolerance', { webhookSecret: '${S}', toleranceSeconds: 1.5 }],
+    ['a request timeout of zero', { webhookSecret: '${S}', requestTimeoutSeconds: 0 }],
+    ['a request timeout over a minute', { webhookSecret: '${S}', requestTimeoutSeconds: 61 }],
+    ['fewer than 100 paused workspaces', { webhookSecret: '${S}', pausedWorkspaces: 99 }],
+    ['over a million paused workspaces', { webhookSecret: '${S}', pausedWorkspaces: 1_000_001 }],
+    ['a fractional paused workspace bound', { webhookSecret: '${S}', pausedWorkspaces: 100.5 }],
+    ['a negative member answer lifetime', { webhookSecret: '${S}', accessTtlSeconds: -1 }],
+    ['a member answer lifetime over an hour', { webhookSecret: '${S}', accessTtlSeconds: 3601 }],
+    ['a fractional member answer lifetime', { webhookSecret: '${S}', accessTtlSeconds: 1.5 }],
+  ])('rejects a Linear block with %s', (_case, linear) => {
+    expect(parse({ linear }).success).toBe(false);
+  });
+
+  it.each([
+    ['a URL as the host', { github: { ...github, host: 'https://github.example.com' } }],
+    ['a host with a path', { github: { ...github, host: 'github.example.com/api' } }],
+    ['a request timeout of zero', { github: { ...github, requestTimeoutSeconds: 0 } }],
+    ['a request timeout over a minute', { github: { ...github, requestTimeoutSeconds: 61 } }],
+    ['a negative access lifetime', { github: { ...github, accessTtlSeconds: -1 } }],
+    ['an access lifetime over an hour', { github: { ...github, accessTtlSeconds: 3601 } }],
+    ['a fractional access lifetime', { github: { ...github, accessTtlSeconds: 1.5 } }],
+    ['an excerpt under 16 characters', { limits: { excerpt: 15 } }],
+    ['an excerpt over 65,536 characters', { limits: { excerpt: 65_537 } }],
+    ['a fractional excerpt', { limits: { excerpt: 100.5 } }],
+    ['a Linear session prompt under 16 characters', { limits: { linearSessionPrompt: 15 } }],
+    ['a Linear session prompt over 65,536 characters', { limits: { linearSessionPrompt: 65_537 } }],
+    ['a fractional Linear session prompt limit', { limits: { linearSessionPrompt: 100.5 } }],
+    ['a fan-out of zero', { limits: { fanout: 0 } }],
+    ['a fan-out over 100', { limits: { fanout: 101 } }],
+    ['a switch that is not a boolean', { enabled: 'yes' }],
+    ['a body limit under 64 KiB', { maxBodyBytes: 65_535 }],
+    ['a body limit over 25 MiB', { maxBodyBytes: 26_214_401 }],
+    ['a fractional body limit', { maxBodyBytes: 100_000.5 }],
+    ['a history request of no runs', { runs: { listed: 0 } }],
+    ['a history request of over 100 runs', { runs: { listed: 101 } }],
+    ['a fractional history request', { runs: { listed: 2.5 } }],
+    ['a history request that is not a number', { runs: { listed: '20' } }],
+    ['a redelivery switch that is not a boolean', { redeliver: { enabled: 'no' } }],
+    ['a redelivery interval under five minutes', { redeliver: { intervalMinutes: 4 } }],
+    ['a redelivery interval over a day', { redeliver: { intervalMinutes: 1441 } }],
+    ['a redelivery lookback of zero', { redeliver: { lookbackHours: 0 } }],
+    ['a redelivery lookback over seven days', { redeliver: { lookbackHours: 169 } }],
+    ['no redeliveries a pass', { redeliver: { maxPerPass: 0 } }],
+    ['over 1000 redeliveries a pass', { redeliver: { maxPerPass: 1001 } }],
+    ['no redelivery attempts', { redeliver: { maxAttempts: 0 } }],
+    ['over ten redelivery attempts', { redeliver: { maxAttempts: 11 } }],
+    ['a fractional redelivery interval', { redeliver: { intervalMinutes: 7.5 } }],
+    ['no webhook tolerance', { webhook: { toleranceSeconds: 0 } }],
+    ['a webhook tolerance over an hour', { webhook: { toleranceSeconds: 3601 } }],
+    ['a webhook body under 1 KiB', { webhook: { maxBodyBytes: 1023 } }],
+    ['a webhook body over 25 MiB', { webhook: { maxBodyBytes: 26_214_401 } }],
+    ['a negative number of webhook sources', { webhook: { maxSources: -1 } }],
+    ['over 1000 webhook sources', { webhook: { maxSources: 1001 } }],
+  ])('rejects %s', (_name, events) => {
+    expect(parse(events).success).toBe(false);
+  });
+
+  it.each([
+    ['the smallest bounds', { limits: { excerpt: 16, fanout: 1 } }],
+    ['the largest bounds', { limits: { excerpt: 65_536, fanout: 100 } }],
+    ['the longest request timeout', { github: { ...github, requestTimeoutSeconds: 60 } }],
+    ['no reuse of access answers', { github: { ...github, accessTtlSeconds: 0 } }],
+    ['the longest access lifetime', { github: { ...github, accessTtlSeconds: 3600 } }],
+    ['the smallest body limit', { maxBodyBytes: 65_536 }],
+    ['the largest body limit', { maxBodyBytes: 26_214_400 }],
+    ['the smallest history request', { runs: { listed: 1 } }],
+    ['the largest history request', { runs: { listed: 100 } }],
+    ['redelivery turned off', { redeliver: { enabled: false } }],
+    [
+      'the smallest redelivery bounds',
+      { redeliver: { intervalMinutes: 5, lookbackHours: 1, maxPerPass: 1, maxAttempts: 1 } },
+    ],
+    [
+      'the largest redelivery bounds',
+      {
+        redeliver: { intervalMinutes: 1440, lookbackHours: 168, maxPerPass: 1000, maxAttempts: 10 },
+      },
+    ],
+    ['the smallest webhook bounds', { webhook: { toleranceSeconds: 1, maxBodyBytes: 1024 } }],
+    [
+      'the largest webhook bounds',
+      { webhook: { toleranceSeconds: 3600, maxBodyBytes: 26_214_400, maxSources: 1000 } },
+    ],
+    ['no webhook sources at all', { webhook: { maxSources: 0 } }],
+  ])('accepts %s', (_name, events) => {
+    expect(parse(events).success).toBe(true);
+  });
+
+  it.each([16, 65_536])(
+    'keeps a Linear session prompt limit of %s characters',
+    (linearSessionPrompt) => {
+      const result = parse({ limits: { linearSessionPrompt } });
+      expect(result.success && result.data.endpoints?.agents?.events?.limits).toEqual({
+        linearSessionPrompt,
+      });
+    },
+  );
+
+  it('keeps the most runs a history request may ask for, and none where it is unset', () => {
+    const set = parse({ enabled: true, runs: { listed: 50 } });
+    expect(set.success && set.data.endpoints?.agents?.events?.runs).toEqual({ listed: 50 });
+    const unset = parse({ enabled: true, runs: { perHour: 5 } });
+    expect(unset.success && unset.data.endpoints?.agents?.events?.runs).toEqual({ perHour: 5 });
+  });
+
+  it('leaves redelivery unset, for the reader to default, unless the operator sets it', () => {
+    const unset = parse({ enabled: true, github });
+    expect(unset.success && unset.data.endpoints?.agents?.events?.redeliver).toBeUndefined();
+    const set = parse({ enabled: true, github, redeliver: { lookbackHours: 24 } });
+    expect(set.success && set.data.endpoints?.agents?.events?.redeliver).toEqual({
+      lookbackHours: 24,
+    });
+  });
+
+  it('leaves the webhook bounds unset, for the reader to default, unless the operator sets them', () => {
+    const unset = parse({ enabled: true });
+    expect(unset.success && unset.data.endpoints?.agents?.events?.webhook).toBeUndefined();
+    const set = parse({ enabled: true, webhook: { toleranceSeconds: 60 } });
+    expect(set.success && set.data.endpoints?.agents?.events?.webhook).toEqual({
+      toleranceSeconds: 60,
+    });
+  });
+
+  it('keeps no secret under the webhook block: a source holds its own', () => {
+    const set = parse({ enabled: true, webhook: { secret: 'whsec_abc', maxSources: 2 } });
+    expect(set.success && set.data.endpoints?.agents?.events?.webhook).toEqual({ maxSources: 2 });
+  });
+
+  it('is set in librechat.yaml only', () => {
+    expect(DEPLOYMENT_ONLY_CONFIG_PATHS['endpoints.agents.events']).toBe('operator');
+  });
+});
+
 describe('agent background completion batch config', () => {
   it('defaults and bounds automatic completion coalescing', () => {
     const defaults = configSchema.parse({
@@ -1445,6 +1892,24 @@ describe('agent event runtime config', () => {
     });
     expect(result.data.rateLimits?.agentEvents).toEqual({
       userMax: 80,
+      userWindowInMinutes: 2,
+    });
+  });
+
+  it('accepts a configured prompt resolve rate limit', () => {
+    const result = configSchema.safeParse({
+      version: '1.0',
+      rateLimits: {
+        promptResolve: { userMax: 30, userWindowInMinutes: 2 },
+      },
+    });
+
+    expect(result.success).toBe(true);
+    if (!result.success) {
+      return;
+    }
+    expect(result.data.rateLimits?.promptResolve).toEqual({
+      userMax: 30,
       userWindowInMinutes: 2,
     });
   });
@@ -1569,6 +2034,32 @@ describe('agent background task config', () => {
         version: '1.0',
         endpoints: { agents: { backgroundTasks: { completionResultMaxChars: limit } } },
       }).success,
+    ).toBe(false);
+  });
+});
+
+describe('speech.tts.cacheMaxEntries', () => {
+  it.each([0, 2, 50])('preserves an entry limit of %i', (cacheMaxEntries) => {
+    const config = configSchema.parse({ version: '1.0', speech: { tts: { cacheMaxEntries } } });
+    expect(config.speech?.tts?.cacheMaxEntries).toBe(cacheMaxEntries);
+  });
+
+  it.each([-1, 0.5])('rejects an invalid entry limit of %s', (cacheMaxEntries) => {
+    expect(
+      configSchema.safeParse({ version: '1.0', speech: { tts: { cacheMaxEntries } } }).success,
+    ).toBe(false);
+  });
+});
+
+describe('speech.tts.prefetchChunks', () => {
+  it.each([1, 4, 32])('preserves a prefetch concurrency of %i', (prefetchChunks) => {
+    const config = configSchema.parse({ version: '1.0', speech: { tts: { prefetchChunks } } });
+    expect(config.speech?.tts?.prefetchChunks).toBe(prefetchChunks);
+  });
+
+  it.each([0, -1, 1.5, 33])('rejects an invalid prefetch concurrency of %s', (prefetchChunks) => {
+    expect(
+      configSchema.safeParse({ version: '1.0', speech: { tts: { prefetchChunks } } }).success,
     ).toBe(false);
   });
 });
@@ -1918,6 +2409,23 @@ describe('any custom endpoint is document-supported regardless of name', () => {
   );
 });
 
+describe('endpoints.catalogModelsTtlMs', () => {
+  const parse = (catalogModelsTtlMs: unknown) =>
+    configSchema.safeParse({ version: '1.0', endpoints: { catalogModelsTtlMs } });
+
+  it('accepts zero up to one hour of whole milliseconds', () => {
+    for (const value of [0, 120_000, 3_600_000]) {
+      expect(parse(value).success).toBe(true);
+    }
+  });
+
+  it('rejects negative, fractional and longer lifetimes', () => {
+    for (const value of [-1, 1.5, 3_600_001, '120000']) {
+      expect(parse(value).success).toBe(false);
+    }
+  });
+});
+
 describe('allowedAddressesSchema', () => {
   describe('accepts valid entries', () => {
     it.each([
@@ -1937,6 +2445,11 @@ describe('allowedAddressesSchema', () => {
       ['[fd00::1]:8080', 'IPv6 unique-local with port'],
       ['[fe80::1]:8080', 'IPv6 link-local with port'],
       ['[::ffff:10.0.0.5]:8080', 'IPv4-mapped IPv6 of a private address'],
+      ['[::ffff:0:10.0.0.1]:8080', 'IPv4-translated dotted private address'],
+      ['[::ffff:0:a00:1]:8080', 'IPv4-translated hex private address'],
+      ['[::ffff:0:a9fe:a9fe]:80', 'IPv4-translated metadata address'],
+      ['[0:0:0:0:ffff:0:10.0.0.1]:8080', 'expanded IPv4-translated address'],
+      ['[0000:0000:0000:0000:FFFF:0000:0A00:0001]:8080', 'padded translated address'],
       ['[64:ff9b::a00:1]:8080', 'NAT64 embedding private 10.0.0.1'],
       ['[2002:a00:1::]:8080', '6to4 embedding private 10.0.0.1'],
       ['[2001::ffff:f5ff:fffe]:8080', 'Teredo embedding a private address'],
@@ -1962,6 +2475,9 @@ describe('allowedAddressesSchema', () => {
       ['ws://10.0.0.5', 'ws URL'],
       ['10.0.0.0/24', 'CIDR range'],
       ['[64:ff9b::808:808]:8080', 'NAT64 embedding public 8.8.8.8'],
+      ['[::ffff:0:808:808]:8080', 'translated public IPv4 in hex form'],
+      ['[::ffff:0:8.8.8.8]:8080', 'translated public IPv4 in dotted form'],
+      ['[::ffff:1:a00:1]:8080', 'address outside the translated prefix'],
       ['[2002:808:808::]:8080', '6to4 embedding public 8.8.8.8'],
       ['/path', 'leading slash / path'],
       ['10.0.0.5/api', 'embedded path'],
@@ -2007,7 +2523,86 @@ describe('allowedAddressesSchema', () => {
     });
   });
 
+  describe('one issue per refused entry', () => {
+    it.each([
+      ['', 'empty'],
+      ['   ', 'empty'],
+      ['http://localhost:11434', 'format'],
+      ['10.0.0.0/24', 'format'],
+      ['10.0.0.5 ', 'format'],
+      ['localhost', 'missing_port'],
+      ['10.0.0.5', 'missing_port'],
+      ['localhost:0', 'missing_port'],
+      ['8.8.8.8:53', 'public_ip'],
+      ['[2001:4860:4860::8888]:443', 'public_ip'],
+    ])('reports "%s" once, as %s', (entry, reason) => {
+      expect(getAllowedAddressEntryIssue(entry)).toBe(reason);
+      const result = allowedAddressesSchema.safeParse([entry]);
+      expect(result.success).toBe(false);
+      if (result.success) {
+        return;
+      }
+      expect(result.error.issues).toHaveLength(1);
+      expect(result.error.issues[0]).toMatchObject({
+        code: 'custom',
+        path: [0],
+        params: { reason },
+      });
+    });
+
+    it.each([['localhost:11434'], ['10.0.0.5:11434'], ['[::1]:8080'], ['ollama.internal:443']])(
+      'accepts "%s" without an issue',
+      (entry) => {
+        expect(getAllowedAddressEntryIssue(entry)).toBeNull();
+      },
+    );
+
+    it('keeps the message of the rule an entry fails', () => {
+      const messages = ['', 'http://x', 'localhost', '8.8.8.8:53'].map((entry) => {
+        const result = allowedAddressesSchema.safeParse([entry]);
+        return result.success ? undefined : result.error.issues[0]?.message;
+      });
+      expect(messages).toEqual([
+        'allowedAddresses entries must be non-empty',
+        'allowedAddresses entries must be host:port pairs — no URLs, paths, CIDR ranges, or whitespace',
+        'allowedAddresses entries must include a port, for example localhost:11434 or [::1]:11434',
+        'allowedAddresses is scoped to private IP space — public IP literals are not permitted (use hostname:port if it resolves to a private IP)',
+      ]);
+    });
+
+    it('reports a bare host in a config section once', () => {
+      const result = configSchema.safeParse({
+        version: '1.0',
+        endpoints: { allowedAddresses: ['localhost'] },
+      });
+      expect(result.success).toBe(false);
+      if (!result.success) {
+        expect(result.error.issues).toEqual([
+          expect.objectContaining({
+            path: ['endpoints', 'allowedAddresses', 0],
+            params: { reason: 'missing_port' },
+          }),
+        ]);
+      }
+    });
+  });
+
   describe('integration with configSchema', () => {
+    it.each(['actions', 'mcpSettings'] as const)(
+      'accepts translated private-address exemptions on %s',
+      (section) => {
+        const allowedAddresses = ['[::ffff:0:10.0.0.1]:8080'];
+        const result = configSchema.safeParse({
+          version: '1.0',
+          [section]: { allowedAddresses },
+        });
+        expect(result.success).toBe(true);
+        if (result.success) {
+          expect(result.data[section]?.allowedAddresses).toEqual(allowedAddresses);
+        }
+      },
+    );
+
     it('accepts the field on endpoints', () => {
       const result = configSchema.safeParse({
         version: '1.0',
@@ -2189,6 +2784,18 @@ describe('allowedAddressesSchema', () => {
 });
 
 describe('webSearchSchema', () => {
+  it('accepts a reranker timeout within the Node timer range and rejects invalid values', () => {
+    expect(webSearchSchema.parse({ rerankerTimeout: 30000 }).rerankerTimeout).toBe(30000);
+    expect(webSearchSchema.parse({ rerankerTimeout: 2_147_483_647 }).rerankerTimeout).toBe(
+      2_147_483_647,
+    );
+    expect(webSearchSchema.parse({}).rerankerTimeout).toBeUndefined();
+    expect(() => webSearchSchema.parse({ rerankerTimeout: 0 })).toThrow();
+    expect(() => webSearchSchema.parse({ rerankerTimeout: -1 })).toThrow();
+    expect(() => webSearchSchema.parse({ rerankerTimeout: 1.5 })).toThrow();
+    expect(() => webSearchSchema.parse({ rerankerTimeout: 2_147_483_648 })).toThrow();
+  });
+
   it('accepts Tavily string modes for answer and raw content options', () => {
     const result = webSearchSchema.parse({
       tavilySearchOptions: {
@@ -2722,6 +3329,162 @@ describe('interface theme config', () => {
     );
     expect(chatProjectsConfigSchema.safeParse({ maxDescriptionLength: 10001 }).success).toBe(false);
   });
+
+  it('accepts 0 to turn instructions or descriptions off, and nothing below it', () => {
+    const off = chatProjectsConfigSchema.parse({
+      maxInstructionsLength: 0,
+      maxDescriptionLength: 0,
+    });
+    expect(off).toMatchObject({ maxInstructionsLength: 0, maxDescriptionLength: 0 });
+    expect(chatProjectsConfigSchema.safeParse({ maxInstructionsLength: -1 }).success).toBe(false);
+    expect(chatProjectsConfigSchema.safeParse({ maxDescriptionLength: -1 }).success).toBe(false);
+  });
+
+  it('takes project file controls and refuses unknown keys or bad patterns', () => {
+    const files = {
+      enabled: false,
+      fileSizeLimit: 10,
+      totalSizeLimit: 50,
+      supportedMimeTypes: ['^application/pdf$'],
+    };
+    expect(chatProjectsConfigSchema.parse({ files, maxFiles: 0 })).toMatchObject({
+      files,
+      maxFiles: 0,
+    });
+    expect(chatProjectsConfigSchema.safeParse({ files: { maxFiles: 1 } }).success).toBe(false);
+    expect(chatProjectsConfigSchema.safeParse({ files: { fileSizeLimit: 0 } }).success).toBe(false);
+    expect(
+      chatProjectsConfigSchema.safeParse({ files: { supportedMimeTypes: ['(unclosed'] } }).success,
+    ).toBe(false);
+  });
+
+  it('turns project files off with files.enabled false or maxFiles 0', () => {
+    expect(projectFilesEnabled(undefined)).toBe(true);
+    expect(projectFilesEnabled({ maxFiles: 50 })).toBe(true);
+    expect(projectFilesEnabled({ maxFiles: 0 })).toBe(false);
+    expect(projectFilesEnabled({ files: { enabled: false } })).toBe(false);
+  });
+
+  it('leaves maxProjectsPerUser unset by default and bounds it when set', () => {
+    expect(chatProjectsConfigSchema.parse({}).maxProjectsPerUser).toBeUndefined();
+    expect(chatProjectsConfigSchema.parse({ maxProjectsPerUser: 20 }).maxProjectsPerUser).toBe(20);
+    expect(chatProjectsConfigSchema.safeParse({ maxProjectsPerUser: 0 }).success).toBe(false);
+    expect(chatProjectsConfigSchema.safeParse({ maxProjectsPerUser: 10001 }).success).toBe(false);
+  });
+});
+
+describe('policy link URLs', () => {
+  const scriptUrls = [
+    'javascript:alert(document.domain)',
+    'JavaScript:alert(1)',
+    ' javascript:alert(1)',
+    '\u0001javascript:alert(1)',
+    'java\tscript:alert(1)',
+    'java\nscript:alert(1)',
+    'data:text/html,<script>alert(1)</script>',
+    'vbscript:msgbox(1)',
+    'file:///etc/passwd',
+    'blob:https://example.com/0b1c',
+  ];
+  /** Unicode white space the URL parser keeps but `String.prototype.trim()` strips. */
+  const trimmedScriptUrls = ['\u00a0', '\ufeff', '\u2028', '\u3000'].map(
+    (space) => `${space}javascript:alert(document.domain)${space}`,
+  );
+  const linkUrls = [
+    'https://example.com/privacy',
+    'HTTP://example.com/terms',
+    'https://example.com/privacy policy',
+    '\u00a0https://example.com/privacy',
+    'mailto:privacy@example.com',
+    'tel:+15555550100',
+    '/privacy',
+    'legal/terms.html',
+    './privacy',
+    '//example.com/privacy',
+    '#privacy',
+    '?doc=privacy',
+    '',
+    '   ',
+    '\u3000',
+  ];
+  const linkProtocols = new Set(['http:', 'https:', 'mailto:', 'tel:']);
+  const parseInterface = (value: Record<string, unknown>) =>
+    configSchema.safeParse({ version: '1.3.0', interface: value });
+
+  it.each([...scriptUrls, ...trimmedScriptUrls])(
+    'refuses %j, which a browser would not open as a web page, mail or phone link',
+    (url) => {
+      expect(isSafeLinkUrl(url)).toBe(false);
+    },
+  );
+
+  it.each(linkUrls)('accepts %j, an http(s), mailto:, tel:, relative or blank link', (url) => {
+    expect(isSafeLinkUrl(url)).toBe(true);
+  });
+
+  it('keeps accepting a malformed http(s) link, which a browser does not open at all', () => {
+    expect(isSafeLinkUrl('https://exa mple.com')).toBe(true);
+    expect(isSafeLinkUrl('http://')).toBe(true);
+  });
+
+  it('reads the scheme the URL parser reads, before and after the trim a client applies', () => {
+    const base = 'https://chat.example.com/c/new';
+    for (const url of [...scriptUrls, ...trimmedScriptUrls, ...linkUrls]) {
+      const readable = [url, url.trim()].every((read) =>
+        linkProtocols.has(new URL(read, base).protocol),
+      );
+      expect([isSafeLinkUrl(url), url]).toEqual([readable, url]);
+    }
+  });
+
+  it('refuses a scheme behind any mix of control characters and Unicode white space', () => {
+    expect(isSafeLinkUrl('\u0001\u00a0javascript:alert(1)')).toBe(false);
+    expect(isSafeLinkUrl('\u00a0\t\u0001\ufeffJAVASCRIPT:alert(1)')).toBe(false);
+  });
+
+  it('judges a link with long white-space runs in time that grows linearly with its length', () => {
+    const run = 100_000;
+    const cases: [string, boolean][] = [
+      [`https://example.com/${' '.repeat(run)}x`, true],
+      [`https://example.com/${'\u00a0\t'.repeat(run / 2)}x`, true],
+      [`${' '.repeat(run)}x`, true],
+      [`${'\u3000'.repeat(run)}${'a'.repeat(run)}`, true],
+      [`${' \u00a0\u0001'.repeat(run / 3)}javascript:alert(1)${' '.repeat(run)}x`, false],
+      [`java${'\t'.repeat(run)}script:alert(1)`, false],
+    ];
+    for (const [url, safe] of cases) {
+      const started = performance.now();
+      const decision = isSafeLinkUrl(url);
+      const elapsed = performance.now() - started;
+      expect([decision, elapsed < 100]).toEqual([safe, true]);
+    }
+  });
+
+  it('rejects a script URL in either policy link and points at the field', () => {
+    for (const field of ['privacyPolicy', 'termsOfService']) {
+      const result = parseInterface({ [field]: { externalUrl: 'javascript:alert(1)' } });
+      expect(result.success).toBe(false);
+      expect(result.success ? [] : result.error.issues.map((issue) => issue.path)).toEqual([
+        ['interface', field, 'externalUrl'],
+      ]);
+    }
+  });
+
+  it('accepts http(s), mailto:, relative and blank policy links with their other settings', () => {
+    const result = parseInterface({
+      privacyPolicy: { externalUrl: 'https://example.com/privacy', openNewTab: true },
+      termsOfService: { externalUrl: '/terms', modalAcceptance: true, modalContent: '# Terms' },
+    });
+    expect(result.success).toBe(true);
+    expect(result.success && result.data.interface.privacyPolicy).toEqual({
+      externalUrl: 'https://example.com/privacy',
+      openNewTab: true,
+    });
+    expect(parseInterface({ privacyPolicy: { externalUrl: '' } }).success).toBe(true);
+    expect(
+      parseInterface({ privacyPolicy: { externalUrl: 'mailto:privacy@example.com' } }).success,
+    ).toBe(true);
+  });
 });
 
 describe('built-in endpoint model lists', () => {
@@ -2749,6 +3512,69 @@ describe('built-in endpoint model lists', () => {
   );
 });
 
+describe('image input declarations', () => {
+  const parse = (endpoints: Record<string, unknown>) =>
+    configSchema.safeParse({ version: '1.0', endpoints });
+
+  it.each([
+    EModelEndpoint.openAI,
+    EModelEndpoint.google,
+    EModelEndpoint.anthropic,
+    EModelEndpoint.bedrock,
+  ])('keeps the endpoint and model entries of %s', (endpoint) => {
+    const config = {
+      vision: false,
+      models: ['model-a', { name: 'model-b', vision: true }],
+    };
+    const result = parse({ [endpoint]: config });
+    expect(result.success && result.data.endpoints?.[endpoint]).toMatchObject(config);
+  });
+
+  it('keeps a custom endpoint and its model entries', () => {
+    const endpoint = {
+      name: 'LiteLLM',
+      apiKey: 'key',
+      baseURL: 'https://litellm.example.com/v1',
+      vision: false,
+      models: { default: ['gpt-4o', { name: 'qwen3', vision: false }] },
+    };
+    const result = endpointSchema.safeParse(endpoint);
+    expect(result.success && result.data).toMatchObject(endpoint);
+  });
+
+  it('keeps an Azure endpoint and its model entries', () => {
+    const result = azureEndpointSchema.safeParse({
+      vision: true,
+      groups: [
+        {
+          group: 'east',
+          apiKey: 'key',
+          models: { 'gpt-4o': true, phi: { deploymentName: 'phi', vision: false } },
+        },
+      ],
+    });
+    expect(result.success && result.data).toMatchObject({
+      vision: true,
+      groups: [{ models: { phi: { deploymentName: 'phi', vision: false } } }],
+    });
+  });
+
+  it('keeps a model spec declaration', () => {
+    const result = tModelSpecSchema.safeParse({
+      name: 'qwen',
+      label: 'Qwen',
+      vision: false,
+      preset: { endpoint: 'LiteLLM', model: 'qwen3' },
+    });
+    expect(result.success && result.data.vision).toBe(false);
+  });
+
+  it('rejects a declaration that is not a boolean', () => {
+    expect(parse({ openAI: { vision: 'no' } }).success).toBe(false);
+    expect(parse({ openAI: { models: [{ name: 'gpt-4o', vision: 'no' }] } }).success).toBe(false);
+  });
+});
+
 describe('subagent activity policy', () => {
   it('defaults operational controls through the config schema', () => {
     const parsed = configSchema.parse({
@@ -2756,6 +3582,15 @@ describe('subagent activity policy', () => {
       endpoints: { agents: { subagentActivity: {} } },
     });
     expect(parsed.endpoints?.agents?.subagentActivity).toEqual({
+      generationJobs: true,
+      generationContentBytes: 4_194_304,
+      contentRecoveryEnabled: false,
+      contentPageBytes: 262_144,
+      contentFlushMs: 250,
+      contentSettlementTimeoutMs: 1000,
+      contentRecoveryGraceMs: 30_000,
+      contentBatchBytes: 65_536,
+      contentPendingBytes: 8_388_608,
       replayTtlMs: 300_000,
       publicationTimeoutMs: 1_000,
       retryAttempts: 3,
@@ -2771,6 +3606,13 @@ describe('subagent activity policy', () => {
       endpoints: {
         agents: {
           subagentActivity: {
+            contentRecoveryEnabled: true,
+            contentPageBytes: 524_288,
+            contentFlushMs: 500,
+            contentSettlementTimeoutMs: 5000,
+            contentRecoveryGraceMs: 60_000,
+            contentBatchBytes: 131_072,
+            contentPendingBytes: 16_777_216,
             replayTtlMs: 3_600_000,
             publicationTimeoutMs: 5_000,
             retryAttempts: 2,
@@ -2813,6 +3655,15 @@ it.each([{ baseMs: 1 }, { maxMs: 600001 }, { baseMs: 1000, maxMs: 500 }])(
     ).toBe(false);
   },
 );
+
+describe('conversation playground', () => {
+  it('requires an explicit deployment opt-in', () => {
+    expect(interfaceSchema.parse(undefined).playground).toBe(false);
+    expect(interfaceSchema.parse({}).playground).toBe(false);
+    expect(interfaceSchema.parse({ playground: true }).playground).toBe(true);
+    expect(interfaceSchema.safeParse({ playground: 'true' }).success).toBe(false);
+  });
+});
 
 describe('conversation title ownership rollout', () => {
   it('defaults running rename on when the option is omitted', () => {
@@ -2871,9 +3722,18 @@ describe('workspace admission configuration', () => {
     { jitterRatio: 1.1 },
     { maxDelayMs: Infinity },
     { queueWaitMs: 1.5 },
+    { resubmissionWindowMs: -1 },
+    { resubmissionWindowMs: 60_001 },
+    { resubmissionWindowMs: 1.5 },
     { unexpected: true },
   ])('rejects an invalid policy %j', (admission) => {
     expect(codeEnvironmentUserConfigSchema.safeParse({ admission }).success).toBe(false);
+  });
+
+  it.each([0, 20_500, 60_000])('accepts a resubmission window of %i ms', (resubmissionWindowMs) => {
+    expect(
+      codeEnvironmentUserConfigSchema.parse({ admission: { resubmissionWindowMs } }).admission,
+    ).toMatchObject({ resubmissionWindowMs });
   });
 
   it.each([0, 1, -1, 1.5, 20_000, 610_001, Infinity])(
@@ -2913,5 +3773,577 @@ describe('GitHub comparison configuration', () => {
         githubCompare: { enabled: true, baseURL: 'https://other.test' },
       }).success,
     ).toBe(false);
+  });
+});
+
+describe('agent recursion limits', () => {
+  it.each(['recursionLimit', 'maxRecursionLimit'])(
+    '%s takes a whole number of at least 1',
+    (field) => {
+      for (const value of [1, 50, 500]) {
+        expect(agentsEndpointSchema.safeParse({ [field]: value }).success).toBe(true);
+      }
+      for (const value of [0, -5, 2.5, 0.5]) {
+        expect(agentsEndpointSchema.safeParse({ [field]: value }).success).toBe(false);
+      }
+      expect(agentsEndpointSchema.parse({})[field as 'recursionLimit']).toBeUndefined();
+    },
+  );
+});
+
+describe('DEPLOYMENT_ONLY_CONFIG_PATHS', () => {
+  type Node = { _def: { typeName?: string; innerType?: Node; schema?: Node }; shape?: unknown };
+
+  /** The object schema beneath optional, default and refinement wrappers. */
+  function unwrap(node: Node): Node {
+    let current = node;
+    while (current._def.innerType ?? current._def.schema) {
+      current = (current._def.innerType ?? current._def.schema) as Node;
+    }
+    return current;
+  }
+
+  function hasSchemaPath(path: string): boolean {
+    let node: Node | undefined = configSchema as unknown as Node;
+    for (const segment of path.split('.')) {
+      const shape: Record<string, Node> | undefined = node
+        ? (unwrap(node).shape as Record<string, Node> | undefined)
+        : undefined;
+      node = shape?.[segment];
+      if (!node) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  it('names fields configSchema defines', () => {
+    const paths = Object.keys(DEPLOYMENT_ONLY_CONFIG_PATHS);
+    expect(paths.length).toBeGreaterThan(0);
+    expect(paths.filter((path) => !hasSchemaPath(path))).toEqual([]);
+  });
+
+  it('declares the tool filters deployment-only', () => {
+    expect(DEPLOYMENT_ONLY_CONFIG_PATHS).toMatchObject({
+      includedTools: 'operator',
+      filteredTools: 'operator',
+      'endpoints.agents.toolApproval.hooks': 'operator',
+      cache: 'unused',
+    });
+  });
+
+  it('keeps the process-wide stack limit deployment-only', () => {
+    expect(DEPLOYMENT_ONLY_CONFIG_PATHS['telemetry.stackTraceLimit']).toBe('operator');
+  });
+
+  it('declares the settings read from librechat.yaml itself or only at startup', () => {
+    expect(DEPLOYMENT_ONLY_CONFIG_PATHS).toMatchObject({
+      'telemetry.rum': 'operator',
+      clientLimits: 'operator',
+      conversationList: 'operator',
+      passwordHashing: 'startup',
+      'endpoints.agents.eventDriven': 'startup',
+      'interface.colorModeFromUrl': 'startup',
+      'fileConfig.skills.deletionCleanupConcurrency': 'operator',
+      'endpoints.agents.managementApi': 'operator',
+    });
+  });
+
+  it('overlaps neither the base-only sections nor the base-only paths', () => {
+    const baseOnly = new Set<string>([...BASE_ONLY_CONFIG_SECTIONS, ...BASE_ONLY_CONFIG_PATHS]);
+    for (const path of Object.keys(DEPLOYMENT_ONLY_CONFIG_PATHS)) {
+      const segments = path.split('.');
+      const prefixes = segments.map((_, index) => segments.slice(0, index + 1).join('.'));
+      expect(prefixes.filter((prefix) => baseOnly.has(prefix))).toEqual([]);
+    }
+  });
+});
+
+describe('idle polling configuration', () => {
+  const parse = (idlePolling: unknown) =>
+    configSchema.safeParse({
+      version: '1.3.19',
+      endpoints: { agents: { eventDriven: { idlePolling } } },
+    });
+
+  it('leaves the deployment-wide ceiling unset, and every loop on its own default, when absent', () => {
+    expect(
+      parse({}).data?.endpoints?.agents?.eventDriven?.idlePolling?.maxIntervalMs,
+    ).toBeUndefined();
+    expect(configSchema.parse({ version: '1.3.19' }).endpoints?.agents).toBeUndefined();
+  });
+
+  it.each([1_000, 900_000, MAX_IDLE_POLLING_INTERVAL_MS])(
+    'accepts a deployment-wide ceiling of %s ms',
+    (maxIntervalMs) => {
+      expect(
+        parse({ maxIntervalMs }).data?.endpoints?.agents?.eventDriven?.idlePolling?.maxIntervalMs,
+      ).toBe(maxIntervalMs);
+    },
+  );
+
+  it.each([
+    ['below one second', { maxIntervalMs: 999 }],
+    ['above one hour', { maxIntervalMs: MAX_IDLE_POLLING_INTERVAL_MS + 1 }],
+    ['fractional', { maxIntervalMs: 1500.5 }],
+    ['not a number', { maxIntervalMs: '15m' }],
+  ])('rejects a ceiling that is %s', (_name, idlePolling) => {
+    expect(parse(idlePolling).success).toBe(false);
+  });
+
+  it('allows up to about one hour, and keeps the per-feature caps on their own defaults', () => {
+    expect(MAX_IDLE_POLLING_INTERVAL_MS).toBe(3_600_000);
+    expect(
+      parse({ maxIntervalMs: 900_000 }).data?.endpoints?.agents?.eventDriven?.idlePolling,
+    ).toMatchObject({
+      maxIntervalMs: 900_000,
+      queuedTurnMaxIntervalMs: 120_000,
+      maintenanceMaxIntervalMs: 120_000,
+    });
+  });
+});
+
+describe('Permission principal concurrency', () => {
+  it('accepts bounded permission lookup concurrency', () => {
+    expect(
+      configSchema.parse({ version: '1.3.5', concurrency: { permissionPrincipalLookups: 2 } })
+        .concurrency?.permissionPrincipalLookups,
+    ).toBe(2);
+  });
+  it.each([0, 33, 1.5])(
+    'rejects invalid principal concurrency: %s',
+    (permissionPrincipalLookups) => {
+      expect(
+        configSchema.safeParse({ version: '1.3.5', concurrency: { permissionPrincipalLookups } })
+          .success,
+      ).toBe(false);
+    },
+  );
+});
+
+describe('directory verification deadline configuration', () => {
+  it('preserves an explicitly configured directory budget', () => {
+    expect(
+      configSchema.parse({ version: '1.3.5', timeouts: { directoryMs: 50 } }).timeouts?.directoryMs,
+    ).toBe(50);
+  });
+  it.each([0, -1, 1.5, 2147483648])('rejects unsafe directory budget %s', (directoryMs) => {
+    expect(configSchema.safeParse({ version: '1.3.5', timeouts: { directoryMs } }).success).toBe(
+      false,
+    );
+  });
+});
+
+describe('channel storage work limit', () => {
+  it('preserves the claim default and exposes an operator override through YAML config', () => {
+    expect(agentsEndpointSchema.parse({ channels: {} }).channels?.claimBatchSize).toBe(25);
+    expect(
+      configSchema.parse({
+        version: '1.3.17',
+        endpoints: { agents: { channels: { claimBatchSize: 60 } } },
+      }).endpoints?.agents?.channels?.claimBatchSize,
+    ).toBe(60);
+  });
+  it.each([0, 101, 1.5, '25'])('rejects invalid claim batch %s', (claimBatchSize) => {
+    expect(agentsEndpointSchema.safeParse({ channels: { claimBatchSize } }).success).toBe(false);
+  });
+});
+
+describe('channel erasure configuration', () => {
+  it('defaults cleanup batches and exposes a deployment override', () => {
+    expect(agentsEndpointSchema.parse({ channels: {} }).channels?.erasureBatchSize).toBe(250);
+    expect(
+      configSchema.parse({
+        version: '1.3.17',
+        endpoints: { agents: { channels: { erasureBatchSize: 12 } } },
+      }).endpoints?.agents?.channels?.erasureBatchSize,
+    ).toBe(12);
+  });
+  it.each([0, 1001, 1.5, '250'])('rejects invalid erasure batch %s', (erasureBatchSize) => {
+    expect(agentsEndpointSchema.safeParse({ channels: { erasureBatchSize } }).success).toBe(false);
+  });
+});
+
+describe('complete channel operator configuration', () => {
+  it('owns gateway feature and signature policy with behavior-preserving defaults', () => {
+    expect(agentsEndpointSchema.parse({ channels: {} }).channels).toMatchObject({
+      transport: 'socket_mode',
+      nativeSessions: false,
+      lifecycleReactions: false,
+      signatureToleranceSeconds: 300,
+      socketReconnectDelayMs: 5000,
+    });
+    expect(
+      configSchema.parse({
+        version: '1.2.1',
+        endpoints: {
+          agents: {
+            channels: {
+              enabled: true,
+              transport: 'webhook',
+              nativeSessions: true,
+              lifecycleReactions: true,
+              signatureToleranceSeconds: 60,
+              socketReconnectDelayMs: 100,
+            },
+          },
+        },
+      }).endpoints?.agents?.channels,
+    ).toMatchObject({
+      transport: 'webhook',
+      nativeSessions: true,
+      lifecycleReactions: true,
+      signatureToleranceSeconds: 60,
+      socketReconnectDelayMs: 100,
+    });
+  });
+  it.each([
+    { socketReconnectDelayMs: 99 },
+    { socketReconnectDelayMs: 60001 },
+    { socketReconnectDelayMs: 100.5 },
+    { socketReconnectDelayMs: '5000' },
+    { nativeSessions: 'true' },
+    { lifecycleReactions: 'false' },
+    { signatureToleranceSeconds: 0 },
+    { signatureToleranceSeconds: 301 },
+    { signatureToleranceSeconds: 1.5 },
+  ])('rejects malformed shared gateway policy %p', (channels) => {
+    expect(agentsEndpointSchema.safeParse({ channels }).success).toBe(false);
+  });
+  it('keeps channel execution disabled by default and accepts explicit enablement with runtime limits', () => {
+    expect(agentsEndpointSchema.parse({ channels: {} }).channels?.enabled).toBe(false);
+    const parsed = configSchema.parse({
+      version: '1.2.1',
+      endpoints: {
+        agents: {
+          channels: {
+            enabled: true,
+            transport: 'webhook',
+            gatewayUrl: 'https://gateway.example',
+            cleanup: { batchSize: 12 },
+            ticketLifetimeMs: 180000,
+            artifactAnswerFileThresholdBytes: 8192,
+          },
+        },
+      },
+    });
+    expect(parsed.endpoints?.agents?.channels).toMatchObject({
+      enabled: true,
+      transport: 'webhook',
+      gatewayUrl: 'https://gateway.example',
+      cleanup: { batchSize: 12 },
+      ticketLifetimeMs: 180000,
+      artifactAnswerFileThresholdBytes: 8192,
+    });
+  });
+  it.each([{ artifactMaxBytes: 50 * 1024 * 1024 + 1 }, { ticketLifetimeMs: 0 }, { batchSize: 12 }])(
+    'rejects invalid or unknown runtime configuration %p',
+    (channels) => {
+      expect(
+        agentsEndpointSchema.safeParse({ channels: { enabled: true, ...channels } }).success,
+      ).toBe(false);
+    },
+  );
+});
+
+describe('remote SDK runtime configuration', () => {
+  it('keeps native file reads opt-in and bounds process budgets', () => {
+    expect(agentsEndpointSchema.parse({}).sdkHostFiles).toBeUndefined();
+    const parsed = agentsEndpointSchema.parse({
+      sdkHostFiles: {},
+      sdkRuntimes: {
+        runtime: {
+          remote: { url: 'wss://runtime.example/sdk', secret: 'secret', hostFiles: true },
+        },
+      },
+    });
+    expect(parsed.sdkHostFiles?.maxChunkBytes).toBe(262144);
+    expect(parsed.sdkRuntimes?.runtime).toMatchObject({ remote: { hostFiles: true } });
+    for (const field of Object.keys(parsed.sdkHostFiles!)) {
+      for (const value of [0, -1, Number.MAX_SAFE_INTEGER])
+        expect(agentsEndpointSchema.safeParse({ sdkHostFiles: { [field]: value } }).success).toBe(
+          false,
+        );
+    }
+    expect(agentsEndpointSchema.safeParse({ sdkHostFiles: { unknown: true } }).success).toBe(false);
+  });
+  it('opts into builder models with bounded process-wide admission', () => {
+    expect(agentsEndpointSchema.parse({}).sdkHostModels).toBeUndefined();
+    const result = agentsEndpointSchema.parse({
+      sdkHostModels: {},
+      sdkRuntimes: {
+        runtime: {
+          remote: { url: 'wss://runtime.example/sdk', secret: 'secret', hostModel: true },
+        },
+      },
+    });
+    expect(result.sdkHostModels).toEqual({
+      maxConcurrentCalls: 32,
+      maxAdmissionEntries: 4096,
+      maxBufferedRequestBytes: 67108864,
+      timeoutMs: 60000,
+      maxRequestBytes: 4194304,
+      maxResponseBytes: 4194304,
+    });
+    expect(result.sdkRuntimes?.runtime).toMatchObject({ remote: { hostModel: true } });
+    for (const field of Object.keys(result.sdkHostModels!)) {
+      expect(agentsEndpointSchema.safeParse({ sdkHostModels: { [field]: 0 } }).success).toBe(false);
+      expect(
+        agentsEndpointSchema.safeParse({ sdkHostModels: { [field]: Number.MAX_SAFE_INTEGER } })
+          .success,
+      ).toBe(false);
+    }
+    expect(agentsEndpointSchema.safeParse({ sdkHostModels: { unknown: true } }).success).toBe(
+      false,
+    );
+  });
+  it('keeps module registrations and supplies remote transport defaults', () => {
+    const result = agentsEndpointSchema.parse({
+      sdkRuntimes: {
+        local: { module: './local.cjs' },
+        remote: { remote: { url: 'wss://runtime.example/sdk', secret: '${SDK_RUNTIME_SECRET}' } },
+      },
+    });
+    expect(result?.sdkRuntimes?.local).toEqual({ module: './local.cjs', roles: ['ADMIN'] });
+    expect(result?.sdkRuntimes?.remote).toEqual({
+      roles: ['ADMIN'],
+      remote: {
+        url: 'wss://runtime.example/sdk',
+        secret: '${SDK_RUNTIME_SECRET}',
+        connectTimeoutMs: 10000,
+        rpcTimeoutMs: 60000,
+        maxFrameBytes: 1048576,
+        maxBufferedBytes: 4194304,
+        maxRunMs: 600000,
+      },
+    });
+  });
+  it('enables recovery explicitly with bounded defaults', () => {
+    const remote = (recovery: unknown) => ({
+      sdkRuntimes: {
+        test: { remote: { url: 'wss://runtime.example/sdk', secret: 'secret', recovery } },
+      },
+    });
+    const registration = agentsEndpointSchema.parse(remote({}))?.sdkRuntimes?.test;
+    expect(
+      registration && 'remote' in registration ? registration.remote.recovery : undefined,
+    ).toEqual({
+      maxDisconnectMs: 15000,
+      retryDelayMs: 250,
+      maxJournalBytes: 67108864,
+    });
+    const routed = agentsEndpointSchema.parse(
+      remote({ routes: { 'worker-a': 'wss://worker-a.internal/sdk' } }),
+    )?.sdkRuntimes?.test;
+    expect(routed && 'remote' in routed ? routed.remote.recovery?.routes : undefined).toEqual({
+      'worker-a': 'wss://worker-a.internal/sdk',
+    });
+    for (const recovery of [
+      { routes: { 'worker-a': 'https://worker-a.internal/sdk' } },
+      { maxDisconnectMs: 0 },
+      { maxDisconnectMs: 60000 },
+      { retryDelayMs: -1 },
+      { maxJournalBytes: 0 },
+      { unknown: true },
+    ])
+      expect(agentsEndpointSchema.safeParse(remote(recovery)).success).toBe(false);
+  });
+  it.each([
+    { module: './local.cjs', remote: { url: 'wss://runtime.example/sdk', secret: 'secret' } },
+    { remote: { url: 'https://runtime.example/sdk', secret: 'secret' } },
+    { remote: { url: 'wss://runtime.example/sdk', secret: 'secret', maxFrameBytes: 0 } },
+  ])('rejects ambiguous or invalid transport registrations', (registration) => {
+    expect(agentsEndpointSchema.safeParse({ sdkRuntimes: { invalid: registration } }).success).toBe(
+      false,
+    );
+  });
+});
+
+describe('telemetry.productTracking', () => {
+  it('defaults an explicit empty policy to off and leaves absent telemetry unchanged', () => {
+    expect(configSchema.parse({ version: '1.3.18' }).telemetry).toBeUndefined();
+    expect(telemetrySchema.parse({ productTracking: {} }).productTracking).toEqual({
+      enabled: false,
+    });
+  });
+
+  it.each([false, true])('accepts explicit enabled: %p', (enabled) => {
+    expect(telemetrySchema.parse({ productTracking: { enabled } }).productTracking).toEqual({
+      enabled,
+    });
+  });
+
+  it.each([{ enabled: 'true' }, { enable: true }])(
+    'rejects invalid policy %p',
+    (productTracking) => {
+      expect(telemetrySchema.safeParse({ productTracking }).success).toBe(false);
+    },
+  );
+
+  it('holds the whole policy at the deployment boundary', () => {
+    expect(DEPLOYMENT_ONLY_CONFIG_PATHS['telemetry.productTracking']).toBe('operator');
+  });
+});
+
+describe('two-factor credential lifetimes', () => {
+  it('defaults omitted lifetimes independently @scenario:defaults', () => {
+    const defaults = {
+      setupTtlSeconds: 600,
+      acknowledgementTtlSeconds: 300,
+      finalizationTtlSeconds: 300,
+      loginChallengeTtlSeconds: 300,
+    };
+    expect(configSchema.parse({ version: '1' }).twoFactor).toEqual(defaults);
+    expect(
+      configSchema.parse({ version: '1', twoFactor: { setupTtlSeconds: 25 } }).twoFactor,
+    ).toEqual({ ...defaults, setupTtlSeconds: 25 });
+  });
+
+  it.each([
+    'setupTtlSeconds',
+    'acknowledgementTtlSeconds',
+    'finalizationTtlSeconds',
+    'loginChallengeTtlSeconds',
+  ])('rejects invalid values for %s @scenario:invalid', (key) => {
+    for (const value of [0, -1, 1.5, '300']) {
+      expect(configSchema.safeParse({ version: '1', twoFactor: { [key]: value } }).success).toBe(
+        false,
+      );
+    }
+  });
+});
+
+describe('custom endpoint freeOfCharge schema', () => {
+  const baseEndpoint = {
+    name: 'LocalOllama',
+    apiKey: 'ollama',
+    baseURL: 'http://localhost:11434/v1',
+    models: { default: ['llama3'] },
+  };
+
+  it('accepts freeOfCharge when true, false, or omitted', () => {
+    expect(endpointSchema.parse({ ...baseEndpoint, freeOfCharge: true }).freeOfCharge).toBe(true);
+    expect(endpointSchema.parse({ ...baseEndpoint, freeOfCharge: false }).freeOfCharge).toBe(false);
+    expect(endpointSchema.parse(baseEndpoint).freeOfCharge).toBeUndefined();
+  });
+
+  it('rejects non-boolean freeOfCharge values', () => {
+    for (const invalid of ['true', 1, null]) {
+      expect(endpointSchema.safeParse({ ...baseEndpoint, freeOfCharge: invalid }).success).toBe(
+        false,
+      );
+    }
+  });
+});
+
+describe('speech.stt.openai language and extraParams schema', () => {
+  const baseOpenAI = {
+    apiKey: 'sk-test',
+    model: 'whisper-1',
+  };
+
+  const parseOpenAI = (overrides: Record<string, unknown> = {}) =>
+    configSchema.safeParse({
+      version: '1.0',
+      speech: {
+        stt: {
+          openai: { ...baseOpenAI, ...overrides },
+        },
+      },
+    });
+
+  it('works without optional language and extraParams fields', () => {
+    const result = parseOpenAI();
+    expect(result.success).toBe(true);
+    if (result.success) {
+      expect(result.data.speech?.stt?.openai?.language).toBeUndefined();
+      expect(result.data.speech?.stt?.openai?.extraParams).toBeUndefined();
+    }
+  });
+
+  it.each(['pl', 'en', 'en-us', 'en-US', 'EN-US', 'pt-br', 'zh-CN'])(
+    'accepts valid language code %p',
+    (language) => {
+      const result = parseOpenAI({ language });
+      expect(result.success).toBe(true);
+      if (result.success) {
+        expect(result.data.speech?.stt?.openai?.language).toBe(language);
+      }
+    },
+  );
+
+  it.each(['', ' ', 'Polish', 'xyz123', 'e', 'en_US', 'en-USA', 'en-US-x', '12'])(
+    'rejects invalid language code %p',
+    (language) => {
+      expect(parseOpenAI({ language }).success).toBe(false);
+    },
+  );
+
+  it('accepts primitive string, finite number, and boolean extraParams including falsy values', () => {
+    const extraParams = {
+      vad_filter: true,
+      word_timestamps: false,
+      beam_size: 5,
+      temperature: 0,
+      prompt: '',
+      hotwords: 'LibreChat',
+    };
+    const result = parseOpenAI({ extraParams });
+    expect(result.success).toBe(true);
+    if (result.success) {
+      expect(result.data.speech?.stt?.openai?.extraParams).toEqual(extraParams);
+    }
+  });
+
+  it.each([
+    { desc: 'null value', extraParams: { bad: null } },
+    { desc: 'nested object', extraParams: { nested: { a: 1 } } },
+    { desc: 'array value', extraParams: { list: ['a'] } },
+    { desc: 'Infinity value', extraParams: { temp: Number.POSITIVE_INFINITY } },
+    { desc: 'NaN value', extraParams: { temp: Number.NaN } },
+    { desc: 'empty key', extraParams: { '': 'value' } },
+  ])('rejects extraParams with $desc', ({ extraParams }) => {
+    expect(parseOpenAI({ extraParams }).success).toBe(false);
+  });
+
+  it.each(['file', 'model', 'language', 'stream', 'response_format', 'constructor', 'prototype'])(
+    'rejects reserved extraParams key %p',
+    (key) => {
+      expect(parseOpenAI({ extraParams: { [key]: 'bad', vad_filter: true } }).success).toBe(false);
+    },
+  );
+
+  it('strips __proto__ as an own key in extraParams without polluting Object.prototype', () => {
+    const extraParams = JSON.parse('{"__proto__":"bad","vad_filter":true}');
+    const result = parseOpenAI({ extraParams });
+    expect(result.success).toBe(true);
+    if (result.success) {
+      const parsed = result.data.speech?.stt?.openai?.extraParams;
+      expect(parsed).toEqual({ vad_filter: true });
+      expect(Object.prototype.hasOwnProperty.call(parsed, '__proto__')).toBe(false);
+    }
+  });
+
+  it('does not include language or extraParams on azureOpenAI schema', () => {
+    const result = configSchema.safeParse({
+      version: '1.0',
+      speech: {
+        stt: {
+          azureOpenAI: {
+            instanceName: 'inst',
+            apiKey: 'sk-test',
+            deploymentName: 'dep',
+            apiVersion: '2024-02-01',
+            language: 'pl',
+            extraParams: { vad_filter: true },
+          },
+        },
+      },
+    });
+    expect(result.success).toBe(true);
+    if (result.success) {
+      expect(result.data.speech?.stt?.azureOpenAI).not.toHaveProperty('language');
+      expect(result.data.speech?.stt?.azureOpenAI).not.toHaveProperty('extraParams');
+    }
   });
 });

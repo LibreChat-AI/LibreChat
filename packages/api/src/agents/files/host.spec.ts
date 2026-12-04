@@ -6,13 +6,15 @@ import {
   FileSources,
   configSchema,
 } from 'librechat-data-provider';
-import type { Agent, CodeEnvRef, TFile } from 'librechat-data-provider';
+import type { Agent, AgentSubagentsConfig, CodeEnvRef, TFile } from 'librechat-data-provider';
+import type { FileProvisionCommit } from '@librechat/data-schemas';
 import type { SubagentExecutionContext } from '@librechat/agents';
 import type { ProvisionCallbackDeps } from '~/files/provision/callback';
 import type { RunFileSessionDeps } from './session';
 import type { RunFileToolContext } from './host';
 import type { ServerRequest } from '~/types';
 import { createRunFileHost, resolveRunFileCodeExecutionContext } from './host';
+import { createFileProvisionRecovery } from '../../files/operations';
 import * as sessionModule from './session';
 
 jest.mock('@librechat/data-schemas', () => ({
@@ -72,6 +74,9 @@ function harness(
   options: {
     inputs?: TFile[];
     setup?: TFile[];
+    capabilities?: string[];
+    parentSubagents?: AgentSubagentsConfig;
+    maxFiles?: number;
     hasEntityEmbeddings?: jest.Mock;
     adoptLegacySearchEmbeddings?: jest.Mock;
   } = {},
@@ -82,8 +87,14 @@ function harness(
     version: '1.3.9',
     endpoints: {
       agents: {
-        capabilities: [AgentCapabilities.context],
-        fileSharing: { enabled: true },
+        capabilities: options.capabilities ?? [
+          AgentCapabilities.context,
+          AgentCapabilities.subagents,
+        ],
+        fileSharing: {
+          enabled: true,
+          ...(options.maxFiles != null && { maxFiles: options.maxFiles }),
+        },
       },
     },
   });
@@ -105,7 +116,10 @@ function harness(
               file_search: { file_ids: setup.map((entry) => entry.file_id) },
             }
           : undefined,
-      subagents: { enabled: true, shareFiles: true, allowSelf: false, agent_ids: ['worker'] },
+      subagents:
+        id === 'parent' && options.parentSubagents != null
+          ? options.parentSubagents
+          : { enabled: true, shareFiles: true, allowSelf: false, agent_ids: ['worker'] },
     }) as Agent;
   const contexts = new Map<string, RunFileToolContext>(
     ['parent', 'worker'].map((id) => [
@@ -158,7 +172,9 @@ function harness(
       id: entity_id ?? 'user',
       file_id: `remote-${candidate.file_id}`,
       storage_session_id: `storage-${entity_id ?? 'user'}`,
-      sandboxFilename,
+      executionProfile: route?.executionProfile ?? 'default',
+      executionRouteKey: routeKey,
+      sandboxFilename: sandboxFilename ?? candidate.filename,
     };
     return {
       referenceSet: { codeEnvRefs: { [routeKey]: ref } },
@@ -176,8 +192,18 @@ function harness(
     embedded: true,
     fileUpdate: { file_id: candidate.file_id, embedded: true },
   }));
-  const updateCodeEnvRef = jest.fn(async () => undefined);
-  const addEmbeddedEntity = jest.fn(async () => undefined);
+  const updateCodeEnvRef = jest.fn(
+    async (_update: Parameters<ProvisionCallbackDeps['updateCodeEnvRef']>[0]): Promise<unknown> =>
+      undefined,
+  );
+  const addEmbeddedEntity = jest.fn(
+    async (_update: Parameters<ProvisionCallbackDeps['addEmbeddedEntity']>[0]): Promise<unknown> =>
+      undefined,
+  );
+  const updateFile = jest.fn(
+    async (_update: Parameters<ProvisionCallbackDeps['updateFile']>[0]): Promise<unknown> =>
+      undefined,
+  );
   const emit = jest.fn(async () => undefined);
   const encodeMessages = jest.fn(async () => []);
   const spy = jest.spyOn(sessionModule, 'createRunFileSession');
@@ -200,10 +226,25 @@ function harness(
     validateMessages: jest.fn(),
     encodeMessages,
     provisioning: {
+      fileStorage: {
+        recovery: createFileProvisionRecovery(),
+        acquireFileProvision: jest.fn(async () => true),
+        releaseFileProvision: jest.fn(async () => true),
+        commitFileProvision: jest.fn(
+          async ({ claim, code, entityId, embedded }: FileProvisionCommit) => {
+            let result: unknown;
+            if (code) result = await updateCodeEnvRef({ file_id: claim.file_id, ...code });
+            else if (entityId != null)
+              result = await addEmbeddedEntity({ file_id: claim.file_id, entityId });
+            else result = await updateFile({ file_id: claim.file_id, embedded });
+            return result !== null && result !== false;
+          },
+        ),
+      },
       provisionToCodeEnv,
       provisionToVectorDB,
       updateCodeEnvRef,
-      updateFile: jest.fn(async () => undefined),
+      updateFile,
       addEmbeddedEntity,
       hasEntityEmbeddings: options.hasEntityEmbeddings,
       adoptLegacySearchEmbeddings: options.adoptLegacySearchEmbeddings,
@@ -396,26 +437,49 @@ describe('run file execution host', () => {
     ).toEqual(['historical']);
   });
 
-  it('confirms an unrecorded setup embedding instead of embedding it again', async () => {
-    /* A worker's File Search setup file embedded before namespaces were tracked already has
-     * vectors in the worker's namespace; a shared-file run must not store a second copy. */
-    const hasEntityEmbeddings = jest.fn().mockResolvedValue(true);
-    const adoptLegacySearchEmbeddings = jest.fn().mockResolvedValue(['worker-setup']);
-    const h = harness({
-      setup: [file('worker-setup', { context: FileContext.agents, embedded: true })],
-      hasEntityEmbeddings,
-      adoptLegacySearchEmbeddings,
-    });
-    await h.prepare();
-    await h.host.provision(['file_search'], 'worker', h.signal, identity());
+  it.each([false, true])(
+    'confirms an unrecorded setup embedding instead of embedding it again, graph-only=%s',
+    async (graphOnly) => {
+      /* A worker's File Search setup file embedded before namespaces were tracked already has
+       * vectors in the worker's namespace; a shared-file run must not store a second copy. */
+      const hasEntityEmbeddings = jest.fn().mockResolvedValue(true);
+      const adoptLegacySearchEmbeddings = jest.fn().mockResolvedValue(['worker-setup']);
+      const h = harness({
+        setup: [file('worker-setup', { context: FileContext.agents, embedded: true })],
+        hasEntityEmbeddings,
+        adoptLegacySearchEmbeddings,
+        ...(graphOnly && {
+          capabilities: [AgentCapabilities.context, AgentCapabilities.subagent_graphs],
+          parentSubagents: {
+            enabled: false,
+            graphsEnabled: true,
+            shareFiles: true,
+            allowSelf: false,
+            graphs: [
+              {
+                type: 'team',
+                name: 'Team',
+                description: 'Work',
+                agent_ids: ['worker'],
+                edges: [],
+                entry_agent_id: 'worker',
+                result_agent_id: 'worker',
+              },
+            ],
+          },
+        }),
+      });
+      await h.prepare();
+      await h.host.provision(['file_search'], 'worker', h.signal, identity());
 
-    expect(hasEntityEmbeddings).toHaveBeenCalledWith(
-      expect.objectContaining({ file_id: 'worker-setup', entity_id: 'worker' }),
-    );
-    expect(h.provisionToVectorDB.mock.calls.map(([params]) => params.file.file_id)).not.toContain(
-      'worker-setup',
-    );
-  });
+      expect(hasEntityEmbeddings).toHaveBeenCalledWith(
+        expect.objectContaining({ file_id: 'worker-setup', entity_id: 'worker' }),
+      );
+      expect(h.provisionToVectorDB.mock.calls.map(([params]) => params.file.file_id)).not.toContain(
+        'worker-setup',
+      );
+    },
+  );
 
   it('retains only admitted advertised paths when preparing isolated child queues', async () => {
     const current = file('input', { filename: 'data.csv' });
@@ -456,6 +520,27 @@ describe('run file execution host', () => {
     expect(
       h.host.getContext('worker', executions[0])?.provisionState?.codeEnvDestinations,
     ).not.toBe(h.host.getContext('worker', executions[1])?.provisionState?.codeEnvDestinations);
+  });
+
+  it('keeps an image the shared agent generated out of an isolated child queue', async () => {
+    /* The child receives only what the manifest grants. An image queued on the agent's
+     * shared context belongs to the execution that generated it. */
+    const h = harness();
+    const generated = file('generated-image', {
+      filename: 'generated-image.png',
+      type: 'image/png',
+      context: FileContext.image_generation,
+      llmDeliveryPath: undefined,
+      metadata: undefined,
+    });
+    h.contexts.get('worker')!.generatedFiles = [Promise.resolve(generated)];
+    await h.prepare();
+
+    expect(h.host.getContext('worker', identity())?.generatedFiles).toBeUndefined();
+    await h.host.provision([Constants.EXECUTE_CODE], 'worker', h.signal, identity());
+    expect(h.provisionToCodeEnv.mock.calls.map(([params]) => params.file.file_id)).not.toContain(
+      'generated-image',
+    );
   });
 
   it('isolates concurrent executions of the same agent without broadening storage grants', async () => {
@@ -678,7 +763,16 @@ describe('run file execution host', () => {
     const h = harness({ setup: [] });
     const first = identity('first');
     const second = identity('second');
-    await Promise.all([h.prepare(first), h.prepare(second)]);
+    const same = identity('same');
+    await Promise.all([h.prepare(first), h.prepare(second), h.prepare(same)]);
+    const secondContext = h.host.getContext('worker', second)!;
+    await h.deps.prepareAgent({
+      actor: h.host.session.actorFor('worker', second),
+      files: [file('independent')],
+      sessionKey: secondContext.codeExecutionContext!.codeSessionKey,
+      revision: 100,
+      signal: h.signal,
+    });
     const entered = deferred<void>();
     const finish = deferred<void>();
     h.provisionToCodeEnv.mockImplementationOnce(async (params) => {
@@ -701,14 +795,44 @@ describe('run file execution host', () => {
       .then(() => {
         refreshed = true;
       });
-    await h.host.provision([Constants.EXECUTE_CODE], 'worker', h.signal, second);
-    expect(refreshed).toBe(false);
-    finish.resolve();
-    await Promise.all([upload, refresh]);
+    let sharedSettled = false;
+    const shared = h.host
+      .provisionPrepared([Constants.EXECUTE_CODE], 'worker', h.signal, same)
+      .then((result) => {
+        sharedSettled = true;
+        return result;
+      });
+    try {
+      const independent = await h.host.provisionPrepared(
+        [Constants.EXECUTE_CODE],
+        'worker',
+        h.signal,
+        second,
+      );
+      expect(independent?.map((entry) => entry.id)).toEqual(['remote-independent']);
+      expect(refreshed).toBe(false);
+      expect(sharedSettled).toBe(false);
+    } finally {
+      finish.resolve();
+      await Promise.all([upload, refresh, shared]);
+    }
+    expect((await shared)?.map((entry) => entry.id)).toEqual(['remote-input']);
+    expect(
+      h.provisionToCodeEnv.mock.calls.filter(([params]) => params.file.file_id === 'input'),
+    ).toHaveLength(1);
     expect(h.host.getContext('worker', first)).toBe(before);
     expect(before.tool_resources?.execute_code?.files?.map((entry) => entry.file_id)).toEqual([
       'input',
     ]);
+    const provisionedInput = before.tool_resources?.execute_code?.files?.find(
+      (entry) => entry.file_id === 'input',
+    );
+    expect(provisionedInput?.metadata?.codeEnvRefs?.['managed-worker']).toMatchObject({
+      file_id: 'remote-input',
+      executionProfile: 'stateful',
+      executionRouteKey: 'managed-worker',
+      sandboxFilename: 'input.csv',
+    });
     expect(before.provisionState?.codeEnvFiles.map((entry) => entry.file_id)).toEqual(['new']);
   });
 
@@ -916,4 +1040,89 @@ describe('run file execution host', () => {
     await expect(h.prepare()).rejects.toThrow('isolated managed');
     expect(h.loadFiles).not.toHaveBeenCalled();
   });
+});
+
+it('the production host applies request capabilities before touching retained graph-sharing inputs', async () => {
+  const parentSubagents = {
+    enabled: false,
+    graphsEnabled: true,
+    shareFiles: true,
+    allowSelf: false,
+    graphs: [
+      {
+        type: 'team',
+        name: 'Team',
+        description: 'Work',
+        agent_ids: ['worker'],
+        edges: [],
+        entry_agent_id: 'worker',
+        result_agent_id: 'worker',
+      },
+    ],
+  };
+  const {
+    host,
+    deps,
+    contexts,
+    input,
+    loadFiles,
+    filterFiles,
+    listPublications,
+    provisionToCodeEnv,
+    publish,
+    encodeMessages,
+  } = harness({
+    inputs: [file('first'), file('second')],
+    maxFiles: 1,
+    capabilities: [AgentCapabilities.context, AgentCapabilities.subagents],
+    parentSubagents,
+  });
+  try {
+    expect(deps.capabilities).toEqual([AgentCapabilities.context, AgentCapabilities.subagents]);
+    expect(host.session.isActive()).toBe(false);
+    expect(contexts.get('parent')?.agent?.subagents).toEqual(parentSubagents);
+    expect(input).toHaveLength(2);
+    for (const callback of [
+      loadFiles,
+      filterFiles,
+      listPublications,
+      provisionToCodeEnv,
+      publish,
+      encodeMessages,
+    ])
+      expect(callback).not.toHaveBeenCalled();
+  } finally {
+    await host.session.close();
+  }
+});
+
+it('the production host enables graph-only sharing only with the graph capability', async () => {
+  const parentSubagents = {
+    enabled: false,
+    graphsEnabled: true,
+    shareFiles: true,
+    allowSelf: false,
+    graphs: [
+      {
+        type: 'team',
+        name: 'Team',
+        description: 'Work',
+        agent_ids: ['worker'],
+        edges: [],
+        entry_agent_id: 'worker',
+        result_agent_id: 'worker',
+      },
+    ],
+  };
+  const { host, prepare, contexts } = harness({
+    capabilities: [AgentCapabilities.context, AgentCapabilities.subagent_graphs],
+    parentSubagents,
+  });
+  try {
+    expect(host.session.isActive()).toBe(true);
+    await expect(prepare()).resolves.toHaveProperty('agentSessions.worker');
+    expect(contexts.get('parent')?.agent?.subagents).toEqual(parentSubagents);
+  } finally {
+    await host.session.close();
+  }
 });

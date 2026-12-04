@@ -9,6 +9,7 @@ import {
   TrashIcon,
   useToastContext,
   OGDialogTrigger,
+  TooltipAnchor,
   OGDialogTemplate,
 } from '@librechat/client';
 import type { Agent, AgentCreateParams } from 'librechat-data-provider';
@@ -19,15 +20,20 @@ import { useDeleteAgentMutation } from '~/data-provider';
 import { isEphemeralAgent } from '~/common';
 import store from '~/store';
 
-function DeleteButton({
-  agent_id,
-  setCurrentAgentId,
-  createMutation,
-}: {
+type DeleteAgentProps = {
   agent_id: string;
   setCurrentAgentId: React.Dispatch<React.SetStateAction<string | undefined>>;
   createMutation: UseMutationResult<Agent, Error, AgentCreateParams>;
-}) {
+  /** Runs once the agent is gone, for a host that leaves the editor instead of opening
+   *  the next agent in it. */
+  onDeleted?: () => void;
+};
+
+function useDeleteAgent({
+  setCurrentAgentId,
+  createMutation,
+  onDeleted,
+}: Omit<DeleteAgentProps, 'agent_id'>) {
   const localize = useLocalize();
   const { user } = useAuthContext();
   const { agentsConfig } = useGetAgentsConfig();
@@ -51,6 +57,11 @@ function DeleteButton({
       if (createMutation.data?.id ?? '') {
         logger.log('agents', 'resetting createMutation');
         createMutation.reset();
+      }
+
+      if (onDeleted) {
+        onDeleted();
+        return;
       }
 
       const firstAgent = updatedList[0] as Agent | undefined;
@@ -90,6 +101,64 @@ function DeleteButton({
     },
   });
 
+  return deleteAgent;
+}
+
+function DeleteTemplate({ onConfirm }: { onConfirm: () => void }) {
+  const localize = useLocalize();
+  return (
+    <OGDialogTemplate
+      title={localize('com_ui_delete_agent')}
+      className="max-w-[28.125rem]"
+      main={
+        <>
+          <div className="flex w-full flex-col items-center gap-2">
+            <div className="grid w-full items-center gap-2">
+              <Label htmlFor="delete-agent" className="text-start text-sm font-medium">
+                {localize('com_ui_delete_agent_confirm')}
+              </Label>
+            </div>
+          </div>
+        </>
+      }
+      selection={{
+        selectHandler: onConfirm,
+        selectClasses:
+          'bg-surface-destructive hover:bg-surface-destructive-hover text-text-on-status',
+        selectText: localize('com_ui_delete'),
+      }}
+    />
+  );
+}
+
+/** The same confirmation, opened by something other than its own button, such as a menu
+ *  item. Focus returns to `triggerRef` when it closes. */
+export function DeleteAgentDialog({
+  open,
+  onOpenChange,
+  triggerRef,
+  agent_id,
+  ...rest
+}: DeleteAgentProps & {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  triggerRef?: React.RefObject<HTMLElement | null>;
+}) {
+  const deleteAgent = useDeleteAgent(rest);
+  if (isEphemeralAgent(agent_id)) {
+    return null;
+  }
+  return (
+    <OGDialog open={open} onOpenChange={onOpenChange} triggerRef={triggerRef}>
+      <DeleteTemplate onConfirm={() => deleteAgent.mutate({ agent_id })} />
+    </OGDialog>
+  );
+}
+
+function DeleteButton({ agent_id, ...rest }: DeleteAgentProps) {
+  const localize = useLocalize();
+  const deleteAgent = useDeleteAgent(rest);
+
   if (isEphemeralAgent(agent_id)) {
     return null;
   }
@@ -97,39 +166,23 @@ function DeleteButton({
   return (
     <OGDialog>
       <OGDialogTrigger asChild>
-        <Button
-          size="sm"
-          variant="outline"
-          aria-label={localize('com_ui_delete_agent')}
-          title={localize('com_ui_delete_agent')}
-          type="button"
-        >
-          <div className="text-text-destructive flex w-full items-center justify-center gap-2">
-            <TrashIcon />
-          </div>
-        </Button>
-      </OGDialogTrigger>
-      <OGDialogTemplate
-        title={localize('com_ui_delete_agent')}
-        className="max-w-[28.125rem]"
-        main={
-          <>
-            <div className="flex w-full flex-col items-center gap-2">
-              <div className="grid w-full items-center gap-2">
-                <Label htmlFor="delete-agent" className="text-start text-sm font-medium">
-                  {localize('com_ui_delete_agent_confirm')}
-                </Label>
+        <TooltipAnchor
+          description={localize('com_ui_delete_agent')}
+          render={
+            <Button
+              size="icon-theme"
+              variant="outline"
+              aria-label={localize('com_ui_delete_agent')}
+              type="button"
+            >
+              <div className="text-text-destructive flex w-full items-center justify-center gap-2">
+                <TrashIcon />
               </div>
-            </div>
-          </>
-        }
-        selection={{
-          selectHandler: () => deleteAgent.mutate({ agent_id }),
-          selectClasses:
-            'bg-surface-destructive hover:bg-surface-destructive-hover text-text-on-status',
-          selectText: localize('com_ui_delete'),
-        }}
-      />
+            </Button>
+          }
+        />
+      </OGDialogTrigger>
+      <DeleteTemplate onConfirm={() => deleteAgent.mutate({ agent_id })} />
     </OGDialog>
   );
 }

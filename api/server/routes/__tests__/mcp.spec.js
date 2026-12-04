@@ -1,4 +1,5 @@
 const crypto = require('crypto');
+const { inspect } = require('util');
 const express = require('express');
 const request = require('supertest');
 const mongoose = require('mongoose');
@@ -9,6 +10,7 @@ const {
   MCPApiKeyReentryRequiredError,
   MCPOAuthSecretReentryRequiredError,
 } = require('@librechat/api');
+const { TERMS_NOT_ACCEPTED_CODE } = require('librechat-data-provider');
 const { MongoMemoryServer } = require('mongodb-memory-server');
 
 function generateTestCsrfToken(flowId) {
@@ -26,7 +28,7 @@ const mockRegistryInstance = {
   ensureConfigServers: jest.fn().mockResolvedValue({}),
   addServer: jest.fn(),
   inspectServerUpdate: jest.fn(),
-  commitServerUpdate: jest.fn(),
+  commitDBServerUpdate: jest.fn(),
   updateServer: jest.fn(),
   removeServer: jest.fn(),
   getAllowedDomains: jest.fn().mockReturnValue(null),
@@ -39,6 +41,7 @@ const mockRegistryInstance = {
 };
 let mockMCPUseAllowed = true;
 let mockRequestConfig = {};
+let mockTermsConfig = {};
 const mockLoadMCPServerCatalogs = jest.fn().mockResolvedValue({
   serverTools: new Map(),
   serversWithoutTools: [],
@@ -56,8 +59,55 @@ jest.mock('@librechat/api', () => {
   const actual = jest.requireActual('@librechat/api');
   return {
     ...actual,
+    claimMCPOAuthCallback: (req, server, state, manager, handler) => {
+      if (manager instanceof actual.FlowStateManager) {
+        return actual.claimMCPOAuthCallback(req, server, state, manager, handler);
+      }
+      return actual.claimMCPOAuthCallback(
+        req,
+        server,
+        state,
+        {
+          getFlowState: async (flowId, type) => {
+            const flow = await manager?.getFlowState?.(flowId, type);
+            const metadata = await handler.getFlowState(flowId, manager);
+            if (!flow) return null;
+            const identity = handler.parseFlowId(flowId);
+            return {
+              type,
+              status: 'PENDING',
+              ...flow,
+              metadata: {
+                ...identity,
+                ...(metadata && { state: flowId, ...metadata }),
+                ...flow.metadata,
+              },
+            };
+          },
+          claimCallback:
+            manager?.claimCallback ??
+            (async (_id, flow) => {
+              if (flow.status === 'COMPLETED') return 'completed';
+              return flow.status === 'PENDING' &&
+                flow.createdAt > Date.now() - actual.PENDING_STALE_MS
+                ? 'claimed'
+                : 'unavailable';
+            }),
+        },
+        handler,
+      );
+    },
     MCPOAuthHandler: {
       initiateOAuthFlow: jest.fn(),
+      initializeAttempt: jest.fn(async (id, metadata, observed, manager) => {
+        const handler = require('@librechat/api').MCPOAuthHandler;
+        if (observed.metadata?.state) {
+          await handler.deleteStateMapping(observed.metadata.state, manager);
+        }
+        await manager.initFlow(id, 'mcp_oauth', metadata);
+        await handler.storeStateMapping(metadata.state, id, manager);
+        return true;
+      }),
       getFlowState: jest.fn(),
       completeOAuthFlow: jest.fn(),
       generateFlowId: jest.fn(),
@@ -72,6 +122,18 @@ jest.mock('@librechat/api', () => {
           : undefined,
       ),
       resolveStateToFlowId: jest.fn(async (state) => state),
+      resolveCallbackLocator: async (state, manager) => {
+        if (manager instanceof actual.FlowStateManager) {
+          return actual.MCPOAuthHandler.resolveCallbackLocator(state, manager);
+        }
+        const { MCPOAuthHandler: handler } = require('@librechat/api');
+        const flowId = await handler.resolveStateToFlowId(state, manager);
+        return flowId ? { flowId, pending: true } : null;
+      },
+      retireCallbackLocator: async (state, flowId, manager) =>
+        manager instanceof actual.FlowStateManager
+          ? actual.MCPOAuthHandler.retireCallbackLocator(state, flowId, manager)
+          : true,
       storeStateMapping: jest.fn(),
       deleteStateMapping: jest.fn(),
       failFlowAndDeleteStateMapping: jest.fn(),
@@ -82,9 +144,6 @@ jest.mock('@librechat/api', () => {
       getTokens: jest.fn(),
       deleteUserTokens: jest.fn(),
     },
-    getMCPServerGeneration: jest.fn((config) =>
-      config.dbId ? `db:${config.dbId}` : `config:${JSON.stringify(config)}`,
-    ),
     MCPConnection: {
       clearCooldown: jest.fn(),
     },
@@ -189,14 +248,20 @@ jest.mock('~/cache', () => ({
   getLogStores: jest.fn(),
 }));
 
-jest.mock('~/server/middleware', () => ({
-  requireJwtAuth: (req, res, next) => next(),
-  configMiddleware: (req, res, next) => {
-    req.config = mockRequestConfig;
-    next();
-  },
-  canAccessMCPServerResource: () => (req, res, next) => next(),
-}));
+jest.mock('~/server/middleware', () => {
+  const { createTermsAcceptanceGate, createTermsRouteGate } = jest.requireActual('@librechat/api');
+  const deps = { getAppConfig: async () => mockTermsConfig };
+  /** The same gates the app mounts, so each route is exercised behind them. */
+  return {
+    requireJwtAuth: createTermsAcceptanceGate(deps),
+    requireTermsAcceptanceOnRead: createTermsRouteGate(deps),
+    configMiddleware: (req, res, next) => {
+      req.config = mockRequestConfig;
+      next();
+    },
+    canAccessMCPServerResource: () => (req, res, next) => next(),
+  };
+});
 
 jest.mock(
   '~/server/middleware/limiters/mcpAppAdmissionLimiter',
@@ -260,7 +325,7 @@ describe('MCP Routes', () => {
 
   afterAll(async () => {
     await mongoose.disconnect();
-    await mongoServer.stop();
+    await mongoServer?.stop();
   });
 
   beforeEach(() => {
@@ -270,6 +335,7 @@ describe('MCP Routes', () => {
       serversWithoutTools: [],
     });
     currentUser = undefined;
+    mockTermsConfig = {};
     mockResolveAllMcpConfigs.mockResolvedValue({});
     mockResolveMcpConfigNames.mockResolvedValue([]);
     mockRequestConfig = {};
@@ -334,7 +400,7 @@ describe('MCP Routes', () => {
     mockRegistryInstance.getServerConfig.mockReset().mockResolvedValue(undefined);
     mockRegistryInstance.addServer.mockReset();
     mockRegistryInstance.inspectServerUpdate.mockReset();
-    mockRegistryInstance.commitServerUpdate.mockReset();
+    mockRegistryInstance.commitDBServerUpdate.mockReset();
     mockRegistryInstance.updateServer.mockReset();
     mockRegistryInstance.removeServer.mockReset();
     const cacheService = require('~/server/services/Config');
@@ -358,20 +424,134 @@ describe('MCP Routes', () => {
     expect(routeLayer.route.stack[1].handle).toBe(admissionLimiter);
   });
 
+  describe('OAuth diagnostic confidentiality', () => {
+    const { MCPOAuthHandler } = require('@librechat/api');
+    const { logger } = require('@librechat/data-schemas');
+    const expectPrivate = (...secrets) => {
+      const output = inspect(
+        ['debug', 'info', 'warn', 'error'].flatMap((level) => logger[level].mock.calls),
+        { depth: null },
+      );
+      for (const secret of secrets) expect(output.includes(secret)).toBe(false);
+    };
+
+    it('redirects initiation normally without logging the generated authorization URL or metadata', async () => {
+      const secret = 'fixture-private-authorization';
+      const authorizationUrl = `https://oauth.example.com/auth?state=${secret}`;
+      const flowId = 'test-user-id:test-server';
+      mockResolveAllMcpConfigs.mockResolvedValue({
+        'test-server': { url: 'https://test-server.com' },
+      });
+      require('~/config').getFlowStateManager.mockReturnValue({
+        getFlowState: jest.fn().mockResolvedValue({
+          status: 'PENDING',
+          createdAt: Date.now(),
+          metadata: { serverUrl: 'https://test-server.com', oauth: { client_id: 'client' } },
+        }),
+        initFlow: jest.fn().mockResolvedValue(),
+      });
+      MCPOAuthHandler.initiateOAuthFlow.mockResolvedValueOnce({
+        authorizationUrl,
+        flowId,
+        flowMetadata: {
+          state: secret,
+          codeVerifier: secret,
+          oauthHeaders: { Authorization: secret },
+        },
+      });
+      MCPOAuthHandler.storeStateMapping.mockResolvedValueOnce();
+
+      const response = await request(app)
+        .get('/api/mcp/test-server/oauth/initiate')
+        .query({ userId: 'test-user-id', flowId });
+
+      expect(response.status).toBe(302);
+      expect(response.headers.location).toBe(authorizationUrl);
+      expectPrivate(secret, authorizationUrl);
+      expect(logger.debug).toHaveBeenCalledWith('[MCP OAuth] OAuth flow initiated', {
+        oauthFlowId: flowId,
+      });
+    });
+
+    it('reports callback presence without logging unrecognized state or authorization code', async () => {
+      const state = 'fixture-private-unrecognized-state';
+      const code = 'fixture-private-authorization-code';
+      MCPOAuthHandler.resolveStateToFlowId.mockResolvedValueOnce(null);
+      const response = await request(app)
+        .get('/api/mcp/test-server/oauth/callback')
+        .query({ state, code });
+
+      expect(response.status).toBe(302);
+      expect(response.headers.location).toContain('error=invalid_state');
+      expectPrivate(state, code);
+      expect(logger.debug).toHaveBeenCalledWith('[MCP OAuth] Callback received', {
+        serverName: 'test-server',
+        code: 'present',
+        hasState: true,
+        hasError: false,
+      });
+    });
+
+    it('does not log raw provider error text on an error callback', async () => {
+      const secret = 'fixture-private-provider-error';
+      MCPOAuthHandler.resolveStateToFlowId.mockResolvedValueOnce(null);
+      const response = await request(app)
+        .get('/api/mcp/test-server/oauth/callback')
+        .query({ state: secret, error: secret });
+
+      expect(response.status).toBe(302);
+      expectPrivate(secret);
+      expect(logger.error).toHaveBeenCalledWith('[MCP OAuth] OAuth error received');
+    });
+
+    it('projects callback failures to safe type/status without changing the failure redirect', async () => {
+      const secret = 'fixture-private-callback-failure';
+      const flowId = 'test-user-id:test-server';
+      MCPOAuthHandler.resolveStateToFlowId.mockResolvedValueOnce(flowId);
+      MCPOAuthHandler.getFlowState.mockRejectedValueOnce(
+        Object.assign(new Error(secret), {
+          status: 503,
+          codeVerifier: secret,
+          tokens: { access_token: secret, refresh_token: secret },
+        }),
+      );
+      const response = await request(app)
+        .get('/api/mcp/test-server/oauth/callback')
+        .set('Cookie', [`oauth_csrf=${generateTestCsrfToken(flowId)}`])
+        .query({ state: secret, code: secret });
+
+      expect(response.status).toBe(302);
+      expect(response.headers.location).toContain('error=callback_failed');
+      expectPrivate(secret);
+      expect(logger.error).toHaveBeenCalledWith('[MCP OAuth] OAuth callback error', {
+        type: 'Error',
+        status: 503,
+      });
+    });
+  });
+
   describe('GET /:serverName/oauth/initiate', () => {
     const { MCPOAuthHandler } = require('@librechat/api');
     const { getLogStores } = require('~/cache');
+
+    const serverUrl = 'https://test-server.com/mcp';
+    const storedFlowMetadata = {
+      serverName: 'test-server',
+      userId: 'test-user-id',
+      serverUrl,
+      authorizationUrl: 'https://oauth.example.com/auth?state=stored-state',
+    };
+
+    beforeEach(() => {
+      mockResolveAllMcpConfigs.mockResolvedValue({ 'test-server': { url: serverUrl } });
+    });
 
     it('should reuse stored authorization URL without starting a new OAuth flow', async () => {
       const mockFlowManager = {
         getFlowState: jest.fn().mockResolvedValue({
           status: 'PENDING',
           createdAt: Date.now(),
-          metadata: {
-            serverName: 'test-server',
-            userId: 'test-user-id',
-            authorizationUrl: 'https://oauth.example.com/auth?state=stored-state',
-          },
+          metadata: storedFlowMetadata,
         }),
       };
 
@@ -399,11 +579,7 @@ describe('MCP Routes', () => {
         getFlowState: jest.fn().mockResolvedValue({
           status: 'PENDING',
           createdAt: Date.now(),
-          metadata: {
-            serverName: 'test-server',
-            userId: 'test-user-id',
-            authorizationUrl: 'https://oauth.example.com/auth?state=stored-state',
-          },
+          metadata: storedFlowMetadata,
         }),
       };
 
@@ -465,66 +641,186 @@ describe('MCP Routes', () => {
       expect(MCPOAuthHandler.storeStateMapping).not.toHaveBeenCalled();
     });
 
-    it('should initiate OAuth flow when stored authorization URL is missing', async () => {
-      const mockFlowManager = {
-        getFlowState: jest.fn().mockResolvedValue({
+    it.each([true, false])(
+      'redirects only if the new attempt was published (published: %s)',
+      async (published) => {
+        const nonce = 'sentinel-authorization-nonce';
+        const authorizationUrl = `https://oauth.example.com/auth?state=${nonce}&code_challenge=sentinel-pkce-challenge`;
+        const observed = {
           status: 'PENDING',
           createdAt: Date.now(),
           metadata: {
-            serverUrl: 'https://test-server.com',
+            serverUrl,
             state: 'old-state-value',
             oauth: { clientId: 'test-client-id' },
           },
+        };
+        const mockFlowManager = {
+          getFlowState: jest.fn().mockResolvedValue(observed),
+          initFlow: jest.fn().mockResolvedValue(),
+        };
+
+        getLogStores.mockReturnValue({});
+        require('~/config').getFlowStateManager.mockReturnValue(mockFlowManager);
+
+        MCPOAuthHandler.initiateOAuthFlow.mockResolvedValue({
+          authorizationUrl,
+          flowId: 'test-user-id:test-server',
+          flowMetadata: { state: nonce },
+        });
+        MCPOAuthHandler.storeStateMapping.mockResolvedValue();
+        if (!published) {
+          MCPOAuthHandler.initializeAttempt.mockResolvedValueOnce(false);
+        }
+
+        const response = await request(app).get('/api/mcp/test-server/oauth/initiate').query({
+          userId: 'test-user-id',
+          flowId: 'test-user-id:test-server',
+        });
+
+        expect(MCPOAuthHandler.initializeAttempt).toHaveBeenCalledWith(
+          'test-user-id:test-server',
+          expect.objectContaining({ state: nonce, authorizationUrl }),
+          observed,
+          mockFlowManager,
+        );
+        if (!published) {
+          expect(response.status).toBe(409);
+          expect(response.body).toEqual({ error: 'OAuth flow changed' });
+          expect(response.headers.location).toBeUndefined();
+          expect(response.headers['set-cookie'] ?? []).not.toEqual(
+            expect.arrayContaining([expect.stringMatching(/^oauth_csrf=/)]),
+          );
+          return;
+        }
+
+        expect(response.status).toBe(302);
+        expect(response.headers.location).toBe(authorizationUrl);
+        expect(MCPOAuthHandler.initiateOAuthFlow).toHaveBeenCalledWith(
+          'test-server',
+          serverUrl,
+          'test-user-id',
+          {},
+          { clientId: 'test-client-id' },
+          null,
+          undefined,
+          null,
+          undefined,
+        );
+        expect(MCPOAuthHandler.deleteStateMapping).toHaveBeenCalledWith(
+          'old-state-value',
+          mockFlowManager,
+        );
+        expect(mockFlowManager.initFlow).toHaveBeenCalledWith(
+          'test-user-id:test-server',
+          'mcp_oauth',
+          expect.objectContaining({
+            state: nonce,
+            authorizationUrl,
+            serverGeneration: jest
+              .requireActual('@librechat/api')
+              .getMCPServerGeneration({ url: serverUrl }),
+          }),
+        );
+        expect(MCPOAuthHandler.storeStateMapping).toHaveBeenCalledWith(
+          nonce,
+          'test-user-id:test-server',
+          mockFlowManager,
+        );
+        const { logger } = require('@librechat/data-schemas');
+        const diagnostics = inspect(logger.debug.mock.calls, { depth: null });
+        expect(diagnostics).not.toContain(nonce);
+        expect(diagnostics).not.toContain('sentinel-pkce-challenge');
+      },
+    );
+
+    describe('when the server is no longer one the user can use', () => {
+      const pendingFlow = (metadata) => ({
+        getFlowState: jest.fn().mockResolvedValue({
+          status: 'PENDING',
+          createdAt: Date.now(),
+          metadata,
         }),
-      };
-
-      getLogStores.mockReturnValue({});
-      require('~/config').getFlowStateManager.mockReturnValue(mockFlowManager);
-      mockRegistryInstance.getServerConfig.mockResolvedValue({});
-
-      MCPOAuthHandler.initiateOAuthFlow.mockResolvedValue({
-        authorizationUrl: 'https://oauth.example.com/auth',
-        flowId: 'test-user-id:test-server',
-        flowMetadata: { state: 'random-state-value' },
-      });
-      MCPOAuthHandler.storeStateMapping.mockResolvedValue();
-      mockFlowManager.initFlow = jest.fn().mockResolvedValue();
-
-      const response = await request(app).get('/api/mcp/test-server/oauth/initiate').query({
-        userId: 'test-user-id',
-        flowId: 'test-user-id:test-server',
+        initFlow: jest.fn(),
       });
 
-      expect(response.status).toBe(302);
-      expect(response.headers.location).toBe('https://oauth.example.com/auth');
-      expect(MCPOAuthHandler.initiateOAuthFlow).toHaveBeenCalledWith(
-        'test-server',
-        'https://test-server.com',
-        'test-user-id',
-        {},
-        { clientId: 'test-client-id' },
-        null,
-        undefined,
-        null,
-        undefined,
-      );
-      expect(MCPOAuthHandler.deleteStateMapping).toHaveBeenCalledWith(
-        'old-state-value',
-        mockFlowManager,
-      );
-      expect(mockFlowManager.initFlow).toHaveBeenCalledWith(
-        'test-user-id:test-server',
-        'mcp_oauth',
-        expect.objectContaining({
-          state: 'random-state-value',
-          authorizationUrl: 'https://oauth.example.com/auth',
-        }),
-      );
-      expect(MCPOAuthHandler.storeStateMapping).toHaveBeenCalledWith(
-        'random-state-value',
-        'test-user-id:test-server',
-        mockFlowManager,
-      );
+      async function initiate(mockFlowManager) {
+        getLogStores.mockReturnValue({});
+        require('~/config').getFlowStateManager.mockReturnValue(mockFlowManager);
+        return request(app).get('/api/mcp/test-server/oauth/initiate').query({
+          userId: 'test-user-id',
+          flowId: 'test-user-id:test-server',
+        });
+      }
+
+      it("does not redirect to a stored authorization URL once the user's config hides the server", async () => {
+        currentUser = { id: 'test-user-id', role: 'USER', idOnTheSource: null };
+        /** Every principal-scoped read leaves a hidden server out. */
+        mockResolveAllMcpConfigs.mockResolvedValue({});
+
+        const response = await initiate(pendingFlow(storedFlowMetadata));
+
+        expect(response.status).toBe(404);
+        expect(response.body).toEqual({ error: 'MCP server not found' });
+        expect(response.headers.location).toBeUndefined();
+        expect(response.headers['set-cookie']?.join('') ?? '').not.toContain('oauth_csrf=');
+        const principal = { userId: 'test-user-id', role: 'USER', idOnTheSource: null };
+        expect(mockResolveAllMcpConfigs).toHaveBeenCalledWith('test-user-id', principal);
+        expect(require('~/server/services/Config').getAppConfig).toHaveBeenCalledWith(
+          expect.objectContaining({ ...principal, failClosed: true }),
+        );
+        expect(mockRegistryInstance.getServerConfig).toHaveBeenCalledWith(
+          'test-server',
+          'test-user-id',
+          undefined,
+          'USER',
+          { idOnTheSource: null },
+        );
+      });
+
+      it('does not start a new authorization from the stored server URL', async () => {
+        mockResolveAllMcpConfigs.mockResolvedValue({});
+        const mockFlowManager = pendingFlow({
+          serverName: 'test-server',
+          serverUrl,
+          state: 'old-state-value',
+          oauth: { clientId: 'test-client-id' },
+        });
+
+        const response = await initiate(mockFlowManager);
+
+        expect(response.status).toBe(404);
+        expect(MCPOAuthHandler.initiateOAuthFlow).not.toHaveBeenCalled();
+        expect(MCPOAuthHandler.deleteStateMapping).not.toHaveBeenCalled();
+        expect(mockFlowManager.initFlow).not.toHaveBeenCalled();
+      });
+
+      it('refuses a flow whose server was redefined after the flow was admitted', async () => {
+        mockResolveAllMcpConfigs.mockResolvedValue({
+          'test-server': { url: 'https://replacement.example.com/mcp' },
+        });
+
+        const response = await initiate(pendingFlow(storedFlowMetadata));
+
+        expect(response.status).toBe(400);
+        expect(response.body).toEqual({ error: 'Invalid flow state' });
+        expect(response.headers.location).toBeUndefined();
+      });
+
+      it("fails closed when the user's config cannot be read strictly", async () => {
+        const { getAppConfig } = require('~/server/services/Config');
+        /** A lenient read would fall back to the base config, which still lists a hidden server. */
+        getAppConfig.mockImplementationOnce(async (options) =>
+          options?.failClosed
+            ? Promise.reject(new Error('principal read failed'))
+            : { mcpConfig: { 'test-server': { url: serverUrl } } },
+        );
+
+        const response = await initiate(pendingFlow(storedFlowMetadata));
+
+        expect(response.status).toBe(500);
+        expect(response.headers.location).toBeUndefined();
+      });
     });
 
     it('should return 403 when userId does not match authenticated user', async () => {
@@ -597,8 +893,13 @@ describe('MCP Routes', () => {
     });
 
     it('should return 500 when OAuth initiation throws unexpected error', async () => {
+      const secret = 'sentinel-initiation-credential';
+      const error = Object.assign(new Error(secret), {
+        config: { headers: { Authorization: secret }, data: secret },
+        response: { status: 401, data: { client_secret: secret } },
+      });
       const mockFlowManager = {
-        getFlowState: jest.fn().mockRejectedValue(new Error('Database error')),
+        getFlowState: jest.fn().mockRejectedValue(error),
       };
 
       getLogStores.mockReturnValue({});
@@ -611,6 +912,12 @@ describe('MCP Routes', () => {
 
       expect(response.status).toBe(500);
       expect(response.body).toEqual({ error: 'Failed to initiate OAuth' });
+      const { logger } = require('@librechat/data-schemas');
+      expect(logger.error).toHaveBeenCalledWith('[MCP OAuth] Failed to initiate OAuth', {
+        type: 'Error',
+        status: 401,
+      });
+      expect(inspect(logger.error.mock.calls, { depth: null })).not.toContain(secret);
     });
 
     it('should return 400 when flow state metadata is null', async () => {
@@ -632,9 +939,89 @@ describe('MCP Routes', () => {
       expect(response.status).toBe(400);
       expect(response.body).toEqual({ error: 'Invalid flow state' });
     });
+
+    describe('when the user must still accept the terms', () => {
+      const termsRequired = { interfaceConfig: { termsOfService: { modalAcceptance: true } } };
+      const query = { userId: 'test-user-id', flowId: 'test-user-id:test-server' };
+      const authorizationUrl = 'https://oauth.example.com/auth?state=fresh-state';
+
+      /** A flow created while the terms were accepted, still pending when acceptance was reset. */
+      const pendingFlow = () => ({
+        getFlowState: jest.fn().mockResolvedValue({
+          status: 'PENDING',
+          createdAt: Date.now(),
+          metadata: {
+            serverUrl,
+            state: 'old-state-value',
+            oauth: { clientId: 'test-client-id' },
+          },
+        }),
+        initFlow: jest.fn().mockResolvedValue(),
+      });
+
+      beforeEach(() => {
+        mockTermsConfig = termsRequired;
+        currentUser = { id: 'test-user-id', termsAccepted: false };
+        mockResolveAllMcpConfigs.mockResolvedValue({ 'test-server': { url: serverUrl } });
+        MCPOAuthHandler.initiateOAuthFlow.mockResolvedValue({
+          authorizationUrl,
+          flowId: 'test-user-id:test-server',
+          flowMetadata: { state: 'fresh-state' },
+        });
+        MCPOAuthHandler.storeStateMapping.mockResolvedValue();
+      });
+
+      it.each(['get', 'head'])(
+        'refuses a %s before it reads or writes any flow state, or sets a cookie',
+        async (method) => {
+          const flowManager = pendingFlow();
+          getLogStores.mockReturnValue({});
+          require('~/config').getFlowStateManager.mockReturnValue(flowManager);
+
+          const response = await request(app)
+            [method]('/api/mcp/test-server/oauth/initiate')
+            .query(query);
+
+          expect(response.status).toBe(403);
+          if (method === 'get') {
+            expect(response.body).toEqual({
+              code: TERMS_NOT_ACCEPTED_CODE,
+              message: expect.any(String),
+            });
+          }
+          expect(response.headers.location).toBeUndefined();
+          expect(response.headers['set-cookie']).toBeUndefined();
+          expect(flowManager.getFlowState).not.toHaveBeenCalled();
+          expect(MCPOAuthHandler.initiateOAuthFlow).not.toHaveBeenCalled();
+          expect(MCPOAuthHandler.deleteStateMapping).not.toHaveBeenCalled();
+          expect(flowManager.initFlow).not.toHaveBeenCalled();
+          expect(MCPOAuthHandler.storeStateMapping).not.toHaveBeenCalled();
+        },
+      );
+
+      it.each([
+        ['has accepted', { id: 'test-user-id', termsAccepted: true }, termsRequired],
+        ['is not asked to by the deployment', { id: 'test-user-id', termsAccepted: false }, {}],
+      ])('starts the flow once the user %s', async (_label, user, config) => {
+        currentUser = user;
+        mockTermsConfig = config;
+        const flowManager = pendingFlow();
+        getLogStores.mockReturnValue({});
+        require('~/config').getFlowStateManager.mockReturnValue(flowManager);
+
+        const response = await request(app).get('/api/mcp/test-server/oauth/initiate').query(query);
+
+        expect(response.status).toBe(302);
+        expect(response.headers.location).toBe(authorizationUrl);
+        expect(flowManager.initFlow).toHaveBeenCalledTimes(1);
+        expect(MCPOAuthHandler.storeStateMapping).toHaveBeenCalledTimes(1);
+      });
+    });
   });
 
   describe('POST /:serverName/oauth/bind', () => {
+    const state = 'active-fixture-attempt';
+    const cookie = generateTestCsrfToken(JSON.stringify(['test-user-id:test-server', state]));
     it.each([
       { name: 'absent', cookies: [], refresh: true },
       { name: 'invalid', cookies: ['oauth_session=invalid'], refresh: true },
@@ -661,17 +1048,16 @@ describe('MCP Routes', () => {
     ])(
       'handles a $name session binding before issuing the flow cookie',
       async ({ cookies, refresh }) => {
+        require('~/config').getFlowStateManager.mockReturnValue({
+          getFlowState: jest.fn().mockResolvedValue({ metadata: { state } }),
+        });
         const response = await request(app)
           .post('/api/mcp/test-server/oauth/bind')
           .set('Cookie', cookies)
           .expect(200);
         const issuedCookies = response.headers['set-cookie'];
         expect(issuedCookies).toEqual(
-          expect.arrayContaining([
-            expect.stringContaining(
-              `oauth_csrf=${generateTestCsrfToken('test-user-id:test-server')}`,
-            ),
-          ]),
+          expect.arrayContaining([expect.stringContaining(`oauth_csrf=${cookie}`)]),
         );
         const sessionCookie = issuedCookies.find((cookie) => cookie.startsWith('oauth_session='));
         if (refresh) {
@@ -709,12 +1095,35 @@ describe('MCP Routes', () => {
       expect(response.headers.location).toBe(`${basePath}/oauth/error?error=access_denied`);
     });
 
+    it.each([undefined, 'sentinel-provider-error'])(
+      'keeps callback query values out of diagnostics, provider error: %s',
+      async (error) => {
+        const nonce = 'sentinel-callback-nonce';
+        MCPOAuthHandler.resolveStateToFlowId.mockResolvedValueOnce(null);
+        const response = await request(app).get('/api/mcp/test-server/oauth/callback').query({
+          code: 'sentinel-authorization-code',
+          state: nonce,
+          error,
+        });
+        const { logger } = require('@librechat/data-schemas');
+        const diagnostics = inspect(
+          [logger.debug, logger.info, logger.warn, logger.error].map((log) => log.mock.calls),
+          { depth: null },
+        );
+        expect(response.status).toBe(302);
+        expect(diagnostics).not.toContain(nonce);
+        expect(diagnostics).not.toContain('sentinel-authorization-code');
+        expect(diagnostics).not.toContain('sentinel-provider-error');
+      },
+    );
+
     describe('OAuth error callback failFlow', () => {
       it('should fail the flow when OAuth error is received with valid CSRF cookie', async () => {
         const flowId = 'test-user-id:test-server';
+        const createdAt = Date.now();
         const mockFlowManager = {
           getFlowState: jest.fn().mockResolvedValue({
-            createdAt: 123,
+            createdAt,
             metadata: { state: flowId },
           }),
           failFlowIfCurrent: jest.fn().mockResolvedValue('updated'),
@@ -739,7 +1148,7 @@ describe('MCP Routes', () => {
         expect(mockFlowManager.failFlowIfCurrent).toHaveBeenCalledWith(
           flowId,
           'mcp_oauth',
-          123,
+          createdAt,
           flowId,
           'invalid_client',
         );
@@ -747,9 +1156,10 @@ describe('MCP Routes', () => {
 
       it('should fail the flow when OAuth error is received with valid session cookie', async () => {
         const flowId = 'test-user-id:test-server';
+        const createdAt = Date.now();
         const mockFlowManager = {
           getFlowState: jest.fn().mockResolvedValue({
-            createdAt: 123,
+            createdAt,
             metadata: { state: flowId },
           }),
           failFlowIfCurrent: jest.fn().mockResolvedValue('updated'),
@@ -774,7 +1184,7 @@ describe('MCP Routes', () => {
         expect(mockFlowManager.failFlowIfCurrent).toHaveBeenCalledWith(
           flowId,
           'mcp_oauth',
-          123,
+          createdAt,
           flowId,
           'invalid_client',
         );
@@ -880,9 +1290,7 @@ describe('MCP Routes', () => {
       const basePath = getBasePath();
 
       expect(response.status).toBe(302);
-      expect(response.headers.location).toBe(
-        `${basePath}/oauth/error?error=csrf_validation_failed`,
-      );
+      expect(response.headers.location).toBe(`${basePath}/oauth/error?error=invalid_state`);
     });
 
     it('should redirect to error page when CSRF cookie does not match state', async () => {
@@ -897,9 +1305,7 @@ describe('MCP Routes', () => {
       const basePath = getBasePath();
 
       expect(response.status).toBe(302);
-      expect(response.headers.location).toBe(
-        `${basePath}/oauth/error?error=csrf_validation_failed`,
-      );
+      expect(response.headers.location).toBe(`${basePath}/oauth/error?error=invalid_state`);
     });
 
     it('should redirect to error page when flow state is not found', async () => {
@@ -988,7 +1394,7 @@ describe('MCP Routes', () => {
           process.env = originalEnv;
         });
 
-        it('refreshes a previous account binding and recovers after a stale callback consumes CSRF', async () => {
+        it('refreshes the account binding without consuming CSRF on an inactive callback', async () => {
           const flowId = 'test-user-id:test-server';
           const mockFlowManager = {
             getFlowState: jest.fn().mockResolvedValue({
@@ -1055,11 +1461,8 @@ describe('MCP Routes', () => {
           expect(MCPOAuthHandler.completeOAuthFlow).not.toHaveBeenCalled();
           expect(MCPTokenStorage.storeTokens).not.toHaveBeenCalled();
           expect(mockFlowManager.completeFlow).not.toHaveBeenCalled();
-          expect(staleResponse.headers['set-cookie']).toEqual([
-            expect.stringContaining(`Path=${publicPath}/api/mcp;`),
-          ]);
+          expect(staleResponse.headers['set-cookie']).toBeUndefined();
 
-          /** The stale callback consumed the CSRF cookie; the initiating browser retains its session binding. */
           const legitResponse = await browser
             .get(`${publicPath}/api/mcp/test-server/oauth/callback`)
             .query({ code: 'current-auth-code', state: flowId });
@@ -1111,7 +1514,7 @@ describe('MCP Routes', () => {
           );
           expect(MCPOAuthHandler.completeOAuthFlow).not.toHaveBeenCalled();
           expect(MCPTokenStorage.storeTokens).not.toHaveBeenCalled();
-          expect(mockFlowManager.getFlowState).not.toHaveBeenCalled();
+          expect(mockFlowManager.getFlowState).toHaveBeenCalledTimes(1);
           expect(mockFlowManager.completeFlow).not.toHaveBeenCalled();
           expect(mockFlowManager.failFlow).not.toHaveBeenCalled();
           expect(mockFlowManager.deleteFlow).not.toHaveBeenCalled();
@@ -1398,9 +1801,7 @@ describe('MCP Routes', () => {
 
         const basePath = getBasePath();
         expect(response.status).toBe(302);
-        expect(response.headers.location).toBe(
-          `${basePath}/oauth/error?error=csrf_validation_failed`,
-        );
+        expect(response.headers.location).toBe(`${basePath}/oauth/error?error=invalid_state`);
       });
 
       it('should reject when only a COMPLETED flow exists (not PENDING)', async () => {
@@ -1498,7 +1899,7 @@ describe('MCP Routes', () => {
         serverName: 'test-server',
         userId: 'test-user-id',
         serverUrl: 'https://runtime.example.com/test-user-id',
-        serverGeneration: `config:${JSON.stringify(rawConfig)}`,
+        serverGeneration: jest.requireActual('@librechat/api').getMCPServerGeneration(rawConfig),
       });
       MCPOAuthHandler.completeOAuthFlow.mockRejectedValue(new Error('stop after liveness check'));
       mockResolveAllMcpConfigs.mockResolvedValue({});
@@ -1510,6 +1911,43 @@ describe('MCP Routes', () => {
         .query({ code: 'test-auth-code', state: flowId });
 
       expect(MCPOAuthHandler.completeOAuthFlow).toHaveBeenCalled();
+    });
+
+    it('refuses the token exchange when the principal config cannot be read strictly', async () => {
+      const flowId = 'test-user-id:test-server';
+      const rawConfig = { type: 'streamable-http', url: 'https://mcp.example.com/mcp' };
+      const mockFlowManager = {
+        getFlowState: jest.fn().mockResolvedValue({ status: 'PENDING', createdAt: Date.now() }),
+      };
+      require('~/config').getFlowStateManager.mockReturnValue(mockFlowManager);
+      const { getAppConfig } = require('~/server/services/Config');
+      /** A lenient read would fall back to the base config, which still lists a hidden server. */
+      getAppConfig.mockImplementationOnce(async (options) =>
+        options?.failClosed
+          ? Promise.reject(new Error('principal read failed'))
+          : { mcpConfig: { 'test-server': rawConfig } },
+      );
+      MCPOAuthHandler.getFlowState.mockResolvedValue({
+        state: flowId,
+        serverName: 'test-server',
+        userId: 'test-user-id',
+        serverUrl: rawConfig.url,
+      });
+      mockResolveAllMcpConfigs.mockResolvedValue({});
+      mockRegistryInstance.getServerConfig.mockResolvedValue(undefined);
+
+      const response = await request(app)
+        .get('/api/mcp/test-server/oauth/callback')
+        .set('Cookie', [`oauth_csrf=${generateTestCsrfToken(flowId)}`])
+        .query({ code: 'test-auth-code', state: flowId });
+
+      expect(getAppConfig).toHaveBeenCalledWith(
+        expect.objectContaining({ userId: 'test-user-id', failClosed: true }),
+      );
+      expect(response.status).toBe(302);
+      expect(response.headers.location).toBe(`${getBasePath()}/oauth/error?error=callback_failed`);
+      expect(MCPOAuthHandler.completeOAuthFlow).not.toHaveBeenCalled();
+      expect(MCPTokenStorage.storeTokens).not.toHaveBeenCalled();
     });
 
     it('should handle OAuth callback successfully', async () => {
@@ -1627,7 +2065,7 @@ describe('MCP Routes', () => {
         deleteFlow: jest.fn().mockResolvedValue(true),
       };
       const mockFlowState = {
-        state: 'test-user-id:test-server',
+        state: 'tenant:tenant-a:test-user-id:test-server',
         serverName: 'test-server',
         userId: 'test-user-id',
         metadata: {
@@ -1661,7 +2099,7 @@ describe('MCP Routes', () => {
       getCachedTools.mockResolvedValue({});
       setCachedTools.mockResolvedValue();
 
-      const flowId = 'test-user-id:test-server';
+      const flowId = 'tenant:tenant-a:test-user-id:test-server';
       const csrfToken = generateTestCsrfToken(flowId);
 
       const response = await request(app)
@@ -1688,9 +2126,11 @@ describe('MCP Routes', () => {
     });
 
     it('should complete pending token flow waiters after storing callback tokens', async () => {
+      const tokenFlowId = 'tokens-v2:tenant:tenant-a:test-user-id:test-server';
+      MCPOAuthHandler.generateTokenFlowId.mockReturnValueOnce(tokenFlowId);
       const mockFlowManager = {
         getFlowState: jest.fn().mockImplementation((id, type) => {
-          if (type === 'mcp_get_tokens' && id === 'tenant:tenant-a:test-user-id:test-server') {
+          if (type === 'mcp_get_tokens' && id === tokenFlowId) {
             return Promise.resolve({
               type: 'mcp_get_tokens',
               status: 'PENDING',
@@ -1704,7 +2144,7 @@ describe('MCP Routes', () => {
         deleteFlow: jest.fn().mockResolvedValue(true),
       };
       const mockFlowState = {
-        state: 'test-user-id:test-server',
+        state: 'tenant:tenant-a:test-user-id:test-server',
         serverName: 'test-server',
         userId: 'test-user-id',
         metadata: {},
@@ -1738,7 +2178,7 @@ describe('MCP Routes', () => {
       getCachedTools.mockResolvedValue({});
       setCachedTools.mockResolvedValue();
 
-      const flowId = 'test-user-id:test-server';
+      const flowId = 'tenant:tenant-a:test-user-id:test-server';
       const csrfToken = generateTestCsrfToken(flowId);
 
       const response = await request(app)
@@ -1751,16 +2191,13 @@ describe('MCP Routes', () => {
 
       expect(response.status).toBe(302);
       expect(mockFlowManager.settleFlowIfCurrent).toHaveBeenCalledWith(
-        'tenant:tenant-a:test-user-id:test-server',
+        tokenFlowId,
         'mcp_get_tokens',
         123,
         '',
         storedTokens,
       );
-      expect(mockFlowManager.deleteFlow).not.toHaveBeenCalledWith(
-        'tenant:tenant-a:test-user-id:test-server',
-        'mcp_get_tokens',
-      );
+      expect(mockFlowManager.deleteFlow).not.toHaveBeenCalledWith(tokenFlowId, 'mcp_get_tokens');
       expect(mockFlowManager.deleteFlow).toHaveBeenCalledWith(flowId, 'mcp_get_tokens');
     });
 
@@ -1822,13 +2259,9 @@ describe('MCP Routes', () => {
       expect(mockRegistryInstance.getServerConfig).not.toHaveBeenCalled();
     });
 
-    it('should fall back to registry oauth_headers when flow state lacks them', async () => {
-      const mockFlowManager = {
-        getFlowState: jest.fn().mockResolvedValue({ status: 'PENDING', createdAt: Date.now() }),
-        completeFlow: jest.fn().mockResolvedValue(),
-        deleteFlow: jest.fn().mockResolvedValue(true),
-      };
-      const mockFlowState = {
+    describe('when the flow snapshot holds no headers', () => {
+      const yamlHeaders = { 'X-Registry-Header': 'from-librechat-yaml' };
+      const baseFlowState = {
         state: 'test-user-id:test-server',
         serverName: 'test-server',
         userId: 'test-user-id',
@@ -1837,55 +2270,157 @@ describe('MCP Routes', () => {
         clientInfo: {},
         codeVerifier: 'test-verifier',
       };
-      const mockTokens = { access_token: 'tok', refresh_token: 'ref' };
 
-      MCPOAuthHandler.getFlowState.mockResolvedValue(mockFlowState);
-      mockOAuthCompletion(mockTokens);
-      mockTokenStorageCommit();
-      mockRegistryInstance.getServerConfig.mockResolvedValue({
-        url: 'https://mcp.example.com/mcp',
-        oauth_headers: { 'X-Registry-Header': 'from-registry' },
-      });
-      getLogStores.mockReturnValue({});
-      require('~/config').getFlowStateManager.mockReturnValue(mockFlowManager);
-      require('~/config').getOAuthReconnectionManager.mockReturnValue({
-        clearReconnection: jest.fn(),
-      });
-      require('~/config').getMCPManager.mockReturnValue(
-        createLeasedMcpManager({
-          fetchToolsSnapshot: jest.fn().mockResolvedValue({ tools: [], complete: true }),
-        }),
-      );
-      const { getCachedTools, setCachedTools } = require('~/server/services/Config');
-      getCachedTools.mockResolvedValue({});
-      setCachedTools.mockResolvedValue();
+      async function runCallback(flowState) {
+        const mockFlowManager = {
+          getFlowState: jest.fn().mockResolvedValue({ status: 'PENDING', createdAt: Date.now() }),
+          completeFlow: jest.fn().mockResolvedValue(),
+          deleteFlow: jest.fn().mockResolvedValue(true),
+        };
+        MCPOAuthHandler.getFlowState.mockResolvedValue(flowState);
+        mockOAuthCompletion({ access_token: 'tok', refresh_token: 'ref' });
+        mockTokenStorageCommit();
+        /** The librechat.yaml base still carries the header the principal's profile removed. */
+        mockRegistryInstance.getServerConfig.mockResolvedValue({
+          url: 'https://mcp.example.com/mcp',
+          oauth_headers: yamlHeaders,
+        });
+        getLogStores.mockReturnValue({});
+        require('~/config').getFlowStateManager.mockReturnValue(mockFlowManager);
+        require('~/config').getOAuthReconnectionManager.mockReturnValue({
+          clearReconnection: jest.fn(),
+        });
+        require('~/config').getMCPManager.mockReturnValue(
+          createLeasedMcpManager({
+            fetchToolsSnapshot: jest.fn().mockResolvedValue({ tools: [], complete: true }),
+          }),
+        );
+        const { getCachedTools, setCachedTools } = require('~/server/services/Config');
+        getCachedTools.mockResolvedValue({});
+        setCachedTools.mockResolvedValue();
 
+        const flowId = 'test-user-id:test-server';
+        await request(app)
+          .get('/api/mcp/test-server/oauth/callback')
+          .set('Cookie', [`oauth_csrf=${generateTestCsrfToken(flowId)}`])
+          .query({ code: 'auth-code', state: flowId });
+        return { flowId, mockFlowManager };
+      }
+
+      it('sends no headers when initiation captured an empty map', async () => {
+        mockResolveAllMcpConfigs.mockResolvedValue({
+          'test-server': { url: 'https://mcp.example.com/mcp' },
+        });
+
+        const { flowId, mockFlowManager } = await runCallback({
+          ...baseFlowState,
+          oauthHeaders: {},
+        });
+
+        expect(MCPOAuthHandler.completeOAuthFlow).toHaveBeenCalledWith(
+          flowId,
+          'auth-code',
+          mockFlowManager,
+          {},
+          expect.any(Function),
+          expect.any(Function),
+          expect.objectContaining({ state: flowId }),
+        );
+      });
+
+      it("reads a flow without a snapshot from the principal's config, not librechat.yaml", async () => {
+        mockResolveAllMcpConfigs.mockResolvedValue({
+          'test-server': { url: 'https://mcp.example.com/mcp' },
+        });
+
+        const { flowId, mockFlowManager } = await runCallback(baseFlowState);
+
+        expect(MCPOAuthHandler.completeOAuthFlow).toHaveBeenCalledWith(
+          flowId,
+          'auth-code',
+          mockFlowManager,
+          {},
+          expect.any(Function),
+          expect.any(Function),
+          expect.objectContaining({ state: flowId }),
+        );
+        expect(mockResolveAllMcpConfigs).toHaveBeenCalledWith('test-user-id', {
+          userId: 'test-user-id',
+        });
+        expect(mockRegistryInstance.getServerConfig).not.toHaveBeenCalled();
+      });
+
+      it("keeps the headers the principal's config still sends", async () => {
+        const principalHeaders = { 'X-Team': 'scoped' };
+        mockResolveAllMcpConfigs.mockResolvedValue({
+          'test-server': { url: 'https://mcp.example.com/mcp', oauth_headers: principalHeaders },
+        });
+
+        const { flowId, mockFlowManager } = await runCallback(baseFlowState);
+
+        expect(MCPOAuthHandler.completeOAuthFlow).toHaveBeenCalledWith(
+          flowId,
+          'auth-code',
+          mockFlowManager,
+          principalHeaders,
+          expect.any(Function),
+          expect.any(Function),
+          expect.objectContaining({ state: flowId }),
+        );
+      });
+    });
+
+    it('settles only the claimed attempt when completion unexpectedly fails', async () => {
       const flowId = 'test-user-id:test-server';
-      const csrfToken = generateTestCsrfToken(flowId);
+      const state = 'attempt-state';
+      const createdAt = Date.now();
+      const flowManager = {
+        getFlowState: jest.fn().mockResolvedValue({ createdAt, metadata: { state } }),
+        claimCallback: jest.fn().mockResolvedValue('claimed'),
+        failFlowIfCurrent: jest.fn().mockResolvedValue('updated'),
+      };
+      require('~/config').getFlowStateManager.mockReturnValue(flowManager);
+      MCPOAuthHandler.resolveStateToFlowId.mockResolvedValueOnce(flowId);
+      MCPOAuthHandler.getFlowState.mockResolvedValueOnce({ serverUrl: 'https://mcp.example.com' });
+      mockRegistryInstance.getServerConfig.mockResolvedValueOnce({
+        url: 'https://mcp.example.com',
+      });
+      MCPOAuthHandler.completeOAuthFlow.mockRejectedValueOnce(new Error('Completion failed'));
 
+      const csrfToken = generateTestCsrfToken(JSON.stringify([flowId, state]));
       await request(app)
         .get('/api/mcp/test-server/oauth/callback')
         .set('Cookie', [`oauth_csrf=${csrfToken}`])
-        .query({ code: 'auth-code', state: flowId });
+        .query({ code: 'test-auth-code', state })
+        .expect(302)
+        .expect('Location', `${getBasePath()}/oauth/error?error=callback_failed`);
 
       expect(MCPOAuthHandler.completeOAuthFlow).toHaveBeenCalledWith(
         flowId,
-        'auth-code',
-        mockFlowManager,
-        { 'X-Registry-Header': 'from-registry' },
+        'test-auth-code',
+        flowManager,
+        {},
         expect.any(Function),
         expect.any(Function),
-        expect.objectContaining({ state: flowId }),
+        { createdAt, state },
       );
-      expect(mockRegistryInstance.getServerConfig).toHaveBeenCalledWith(
-        'test-server',
-        'test-user-id',
-        undefined,
+      expect(flowManager.failFlowIfCurrent).toHaveBeenCalledTimes(1);
+      expect(flowManager.failFlowIfCurrent).toHaveBeenCalledWith(
+        flowId,
+        'mcp_oauth',
+        createdAt,
+        state,
+        'OAuth callback failed',
       );
     });
 
     it('should redirect to error page when callback processing fails', async () => {
-      MCPOAuthHandler.getFlowState.mockRejectedValue(new Error('Callback error'));
+      const secret = 'sentinel-callback-credential';
+      const error = Object.assign(new Error(secret), {
+        config: { data: secret, headers: { Authorization: secret } },
+        response: { status: 401, data: { refresh_token: secret } },
+      });
+      MCPOAuthHandler.getFlowState.mockRejectedValue(error);
       const flowId = 'test-user-id:test-server';
       const csrfToken = generateTestCsrfToken(flowId);
 
@@ -1900,6 +2435,12 @@ describe('MCP Routes', () => {
 
       expect(response.status).toBe(302);
       expect(response.headers.location).toBe(`${basePath}/oauth/error?error=callback_failed`);
+      const { logger } = require('@librechat/data-schemas');
+      expect(logger.error).toHaveBeenCalledWith('[MCP OAuth] OAuth callback error', {
+        type: 'Error',
+        status: 401,
+      });
+      expect(inspect(logger.error.mock.calls, { depth: null })).not.toContain(secret);
     });
 
     it('should handle system-level OAuth completion', async () => {
@@ -1910,7 +2451,7 @@ describe('MCP Routes', () => {
         deleteFlow: jest.fn().mockResolvedValue(true),
       };
       const mockFlowState = {
-        state: 'test-user-id:test-server',
+        state: 'system:test-server',
         serverName: 'test-server',
         userId: 'system',
         metadata: { toolFlowId: 'tool-flow-123' },
@@ -1929,7 +2470,7 @@ describe('MCP Routes', () => {
       getLogStores.mockReturnValue({});
       require('~/config').getFlowStateManager.mockReturnValue(mockFlowManager);
 
-      const flowId = 'test-user-id:test-server';
+      const flowId = 'system:test-server';
       const csrfToken = generateTestCsrfToken(flowId);
 
       const response = await request(app)
@@ -2079,6 +2620,8 @@ describe('MCP Routes', () => {
     it('should redirect to error page if token storage fails', async () => {
       // mockRegistryInstance is defined at the top of the file
       const mockFlowManager = {
+        getFlowState: jest.fn().mockResolvedValue({ status: 'PENDING', createdAt: Date.now() }),
+        failFlowIfCurrent: jest.fn().mockResolvedValue('updated'),
         completeFlow: jest.fn().mockResolvedValue(),
         deleteFlow: jest.fn().mockResolvedValue(true),
       };
@@ -2353,6 +2896,44 @@ describe('MCP Routes', () => {
       expect(MCPOAuthHandler.completeOAuthFlow).not.toHaveBeenCalled();
       expect(MCPTokenStorage.storeTokens).not.toHaveBeenCalled();
     });
+  });
+
+  describe.each(['tokens', 'status'])('GET /oauth/%s/:flowId authorization', (endpoint) => {
+    it.each([
+      ['USER', undefined, 'system:test-server'],
+      ['ADMIN', undefined, 'system:test-server'],
+      ['USER', 'tenant-a', 'tenant:tenant-a:system:test-server'],
+      ['ADMIN', 'tenant-a', 'tenant:tenant-a:system:test-server'],
+    ])(
+      'denies %s access in tenant %s to %s before reading flow state',
+      async (role, tenantId, flowId) => {
+        const { getTenantId } = require('@librechat/data-schemas');
+        const { getFlowStateManager } = require('~/config');
+        const { getLogStores } = require('~/cache');
+        const mockFlowManager = {
+          getFlowState: jest.fn().mockResolvedValue({
+            status: 'COMPLETED',
+            result: {
+              access_token: 'system-access-token',
+              refresh_token: 'system-refresh-token',
+            },
+          }),
+        };
+        currentUser = { id: 'test-user-id', role };
+        getTenantId.mockReturnValue(tenantId);
+        getFlowStateManager.mockReturnValue(mockFlowManager);
+
+        const response = await request(app).get(
+          `/api/mcp/oauth/${endpoint}/${encodeURIComponent(flowId)}`,
+        );
+
+        expect(response.status).toBe(403);
+        expect(response.body).toEqual({ error: 'Access denied' });
+        expect(getLogStores).not.toHaveBeenCalled();
+        expect(getFlowStateManager).not.toHaveBeenCalled();
+        expect(mockFlowManager.getFlowState).not.toHaveBeenCalled();
+      },
+    );
   });
 
   describe('GET /oauth/tokens/:flowId', () => {
@@ -2709,6 +3290,7 @@ describe('MCP Routes', () => {
     it('should return 404 when server is not found in configuration', async () => {
       const mockMcpManager = {
         disconnectUserConnection: jest.fn().mockResolvedValue(),
+        beginCatalogRefresh: jest.fn(() => jest.fn()),
       };
 
       mockRegistryInstance.getServerConfig.mockResolvedValue(null);
@@ -2727,6 +3309,7 @@ describe('MCP Routes', () => {
     it('should handle OAuth requirement during reinitialize', async () => {
       const mockMcpManager = {
         disconnectUserConnection: jest.fn().mockResolvedValue(),
+        beginCatalogRefresh: jest.fn(() => jest.fn()),
         mcpConfigs: {},
         getUserConnection: jest.fn().mockImplementation(async ({ oauthStart }) => {
           if (oauthStart) {
@@ -2769,6 +3352,7 @@ describe('MCP Routes', () => {
       const dateNowSpy = jest.spyOn(Date, 'now').mockReturnValue(now);
       const mockMcpManager = {
         disconnectUserConnection: jest.fn().mockResolvedValue(),
+        beginCatalogRefresh: jest.fn(() => jest.fn()),
       };
 
       mockRegistryInstance.getServerConfig.mockResolvedValue({ customUserVars: {} });
@@ -2792,6 +3376,7 @@ describe('MCP Routes', () => {
     it('should return structured reinitialization failure details', async () => {
       const mockMcpManager = {
         disconnectUserConnection: jest.fn().mockResolvedValue(),
+        beginCatalogRefresh: jest.fn(() => jest.fn()),
       };
 
       mockRegistryInstance.getServerConfig.mockResolvedValue({});
@@ -2823,6 +3408,7 @@ describe('MCP Routes', () => {
     it('should return 500 when reinitialize fails with non-OAuth error', async () => {
       const mockMcpManager = {
         disconnectUserConnection: jest.fn().mockResolvedValue(),
+        beginCatalogRefresh: jest.fn(() => jest.fn()),
         mcpConfigs: {},
         getUserConnection: jest.fn().mockRejectedValue(new Error('Connection failed')),
       };
@@ -2851,6 +3437,7 @@ describe('MCP Routes', () => {
     it('forwards an upstream-token closure (not req) into reinitMCPServer for OBO session access', async () => {
       const mockMcpManager = {
         disconnectUserConnection: jest.fn().mockResolvedValue(),
+        beginCatalogRefresh: jest.fn(() => jest.fn()),
       };
       mockRegistryInstance.getServerConfig.mockResolvedValue({});
       require('~/config').getMCPManager.mockReturnValue(mockMcpManager);
@@ -2876,6 +3463,7 @@ describe('MCP Routes', () => {
     it('should return 500 when unexpected error occurs', async () => {
       const mockMcpManager = {
         disconnectUserConnection: jest.fn(),
+        beginCatalogRefresh: jest.fn(() => jest.fn()),
       };
 
       mockRegistryInstance.getServerConfig.mockImplementation(() => {
@@ -2917,6 +3505,7 @@ describe('MCP Routes', () => {
 
       const mockMcpManager = {
         disconnectUserConnection: jest.fn().mockResolvedValue(),
+        beginCatalogRefresh: jest.fn(() => jest.fn()),
         getUserConnection: jest.fn().mockResolvedValue(mockUserConnection),
       };
 
@@ -2971,6 +3560,7 @@ describe('MCP Routes', () => {
 
       const mockMcpManager = {
         disconnectUserConnection: jest.fn().mockResolvedValue(),
+        beginCatalogRefresh: jest.fn(() => jest.fn()),
         getUserConnection: jest.fn().mockResolvedValue(mockUserConnection),
       };
 
@@ -3010,10 +3600,9 @@ describe('MCP Routes', () => {
 
       expect(response.status).toBe(200);
       expect(response.body.success).toBe(true);
-      expect(require('@librechat/api').getUserMCPAuthMap).toHaveBeenCalledWith({
+      expect(require('~/models').findPluginAuthsByKeys).toHaveBeenCalledWith({
         userId: 'test-user-id',
-        servers: ['test-server'],
-        findPluginAuthsByKeys: require('~/models').findPluginAuthsByKeys,
+        pluginKeys: [`${require('librechat-data-provider').Constants.mcp_prefix}test-server`],
       });
     });
   });
@@ -3117,6 +3706,7 @@ describe('MCP Routes', () => {
         userId: 'test-user-id',
         servers: ['server1'],
         findPluginAuthsByKeys: require('~/models').findPluginAuthsByKeys,
+        throwOnError: true,
       });
       expect(require('@librechat/api').getUserMCPAuthMap).toHaveBeenCalledTimes(1);
       expect(mockRegistryInstance.resolveAllowlists).toHaveBeenCalledTimes(1);
@@ -3138,6 +3728,82 @@ describe('MCP Routes', () => {
         },
       );
     });
+
+    it('shares one variable lookup across ordinary non-OAuth server observations', async () => {
+      const config = {
+        server1: { url: 'https://one.example', customUserVars: { API_KEY: { title: 'Key' } } },
+        server2: { url: 'https://two.example', customUserVars: { API_KEY: { title: 'Key' } } },
+      };
+      getMCPSetupData.mockResolvedValue({
+        mcpConfig: config,
+        appConnections: new Map(),
+        userConnections: new Map(),
+        oauthServers: new Set(),
+      });
+      const load = require('@librechat/api').getUserMCPAuthMap;
+      load.mockResolvedValue({});
+      const observe = async (_user, _name, _config, _app, _connections, _oauth, context) => {
+        await context.loadUserMCPAuthMap();
+        return {
+          connectionState: 'disconnected',
+          connectionStateSource: 'unobserved',
+          requiresOAuth: false,
+        };
+      };
+      getServerConnectionStatus.mockImplementationOnce(observe).mockImplementationOnce(observe);
+
+      const response = await request(app).get('/api/mcp/connection/status').expect(200);
+
+      expect(Object.keys(response.body.connectionStatus)).toEqual(['server1', 'server2']);
+      expect(load).toHaveBeenCalledTimes(1);
+      expect(load).toHaveBeenCalledWith(
+        expect.objectContaining({ servers: ['server1', 'server2'] }),
+      );
+    });
+
+    it.each(['/connection/status', '/connection/status/server1'])(
+      'propagates credential lookup failure in %s and keeps one batched read',
+      async (endpoint) => {
+        getMCPSetupData.mockResolvedValue({
+          mcpConfig: {
+            server1: { customUserVars: { API_KEY: { title: 'Key' } } },
+            server2: { customUserVars: { API_KEY: { title: 'Key' } } },
+          },
+          appConnections: new Map(),
+          userConnections: new Map(),
+          oauthServers: new Set(),
+        });
+        const load = require('@librechat/api').getUserMCPAuthMap;
+        load.mockImplementation(async ({ throwOnError }) => {
+          if (throwOnError) throw new Error('synthetic credential storage failure');
+          return {};
+        });
+        getServerConnectionStatus.mockImplementation(
+          async (_user, _name, _config, _app, _connections, _oauth, context) => {
+            await context.loadUserMCPAuthMap();
+            return { connectionState: 'disconnected', configurationState: 'needs_configuration' };
+          },
+        );
+        const singleServer = endpoint.endsWith('server1');
+        const response = await request(app)
+          .get(`/api/mcp${endpoint}`)
+          .expect(singleServer ? 500 : 200);
+        if (singleServer) {
+          expect(response.body).toEqual({ error: 'Failed to get connection status' });
+        }
+        const statuses = singleServer ? [] : Object.values(response.body.connectionStatus);
+        for (const status of statuses) {
+          expect(status).toEqual({
+            connectionState: 'error',
+            connectionStateSource: 'unavailable',
+            requiresOAuth: false,
+          });
+        }
+        expect(load).toHaveBeenCalledTimes(1);
+        expect(load).toHaveBeenCalledWith(expect.objectContaining({ throwOnError: true }));
+        expect(JSON.stringify(response.body)).not.toContain('synthetic credential storage failure');
+      },
+    );
 
     it('should resolve independent server statuses concurrently', async () => {
       let releaseFirst;
@@ -3182,32 +3848,39 @@ describe('MCP Routes', () => {
       expect(getServerConnectionStatus).toHaveBeenCalledTimes(2);
     });
 
-    it('preserves request-scoped metadata when an individual status check fails', async () => {
-      getMCPSetupData.mockResolvedValue({
-        mcpConfig: {
-          server1: {
-            source: 'config',
-            headers: { 'X-Message': '{{LIBRECHAT_BODY_MESSAGEID}}' },
-            customUserVars: { API_KEY: { title: 'API key' } },
-          },
+    it.each([
+      ['non-OAuth', false, {}],
+      ['OAuth', true, {}],
+      [
+        'request-scoped',
+        false,
+        {
+          source: 'config',
+          headers: { 'X-Message': '{{LIBRECHAT_BODY_MESSAGEID}}' },
+          customUserVars: { API_KEY: { title: 'API key' } },
         },
-        appConnections: new Map(),
-        userConnections: new Map(),
-        oauthServers: new Set(),
-      });
-      getServerConnectionStatus.mockRejectedValueOnce(new Error('status unavailable'));
-
-      const response = await request(app).get('/api/mcp/connection/status');
-
-      expect(response.status).toBe(200);
-      expect(response.body.connectionStatus.server1).toEqual(
-        expect.objectContaining({
+      ],
+    ])(
+      'reports %s lookup failure without inventing authorization or configuration failures',
+      async (_name, requiresOAuth, config) => {
+        getMCPSetupData.mockResolvedValue({
+          mcpConfig: { server1: config },
+          appConnections: new Map(),
+          userConnections: new Map(),
+          oauthServers: new Set(requiresOAuth ? ['server1'] : []),
+        });
+        getServerConnectionStatus.mockRejectedValueOnce(new Error('secret provider diagnostic'));
+        const response = await request(app).get('/api/mcp/connection/status');
+        expect(response.status).toBe(200);
+        expect(response.body.connectionStatus.server1).toEqual({
           connectionState: 'error',
-          requestScoped: true,
-          configurationState: 'needs_configuration',
-        }),
-      );
-    });
+          connectionStateSource: 'unavailable',
+          requiresOAuth,
+          ...(_name === 'request-scoped' && { requestScoped: true }),
+        });
+        expect(JSON.stringify(response.body)).not.toContain('secret provider diagnostic');
+      },
+    );
 
     it('should return 500 when connection status check fails', async () => {
       getMCPSetupData.mockRejectedValue(new Error('Database error'));
@@ -3373,6 +4046,22 @@ describe('MCP Routes', () => {
       expect(getUserPluginAuthValue).toHaveBeenCalledTimes(2);
     });
 
+    it("looks the server up with the requesting user's role and source identity", async () => {
+      currentUser = { id: 'test-user-id', role: 'USER', idOnTheSource: null };
+      mockRegistryInstance.getServerConfig.mockResolvedValue(null);
+
+      const response = await request(app).get('/api/mcp/hidden-server/auth-values');
+
+      expect(response.status).toBe(404);
+      expect(mockRegistryInstance.getServerConfig).toHaveBeenCalledWith(
+        'hidden-server',
+        'test-user-id',
+        expect.any(Object),
+        'USER',
+        { idOnTheSource: null },
+      );
+    });
+
     it('should return 404 when server is not found in configuration', async () => {
       const mockMcpManager = {};
 
@@ -3515,9 +4204,10 @@ describe('MCP Routes', () => {
 
       const mockFlowManager = {
         getFlowState: jest.fn().mockResolvedValue({
+          createdAt: Date.now(),
           id: 'test-user-id:test-server',
           userId: 'test-user-id',
-          metadata: { serverUrl: 'https://example.com', oauth: {} },
+          metadata: {},
           clientInfo: {},
           codeVerifier: 'test-verifier',
         }),
@@ -3639,7 +4329,7 @@ describe('MCP Routes', () => {
     it('should wrap callback body in tenantStorage.run when flowState has tenantId and no current context', async () => {
       const { getTenantId, tenantStorage } = require('@librechat/data-schemas');
       const { MCPOAuthHandler, MCPTokenStorage } = require('@librechat/api');
-      const flowId = 'user123:test-server';
+      const flowId = 'tenant:tenant-abc:user123:test-server';
       const csrfToken = generateTestCsrfToken(flowId);
 
       getTenantId.mockReturnValue(undefined);
@@ -4093,6 +4783,23 @@ describe('MCP Routes', () => {
       expect(JSON.stringify(input)).not.toContain('super-secret-token');
     });
 
+    it('returns a safe message when the fail-closed audit store rejects a creation', async () => {
+      const { recordAuditEntry } = require('~/models');
+      const config = { type: 'sse', url: 'https://mcp-server.example.com/sse' };
+      mockRegistryInstance.addServer.mockResolvedValue({ serverName: 'audited-server', config });
+      recordAuditEntry.mockRejectedValueOnce(new Error('audit store private diagnostics'));
+      const deployment = express();
+      deployment.use((req, _res, next) => {
+        req.auditFailClosed = true;
+        next();
+      });
+      deployment.use(app);
+
+      const response = await request(deployment).post('/api/mcp/servers').send({ config });
+      expect(response.status).toBe(500);
+      expect(response.body).toEqual({ message: 'Failed to record audit entry' });
+    });
+
     it('audits a create that committed before the cache refresh failed, then returns 500', async () => {
       const { MCPCommittedWriteError } = require('@librechat/api');
       const { recordAuditEntry } = require('~/models');
@@ -4438,7 +5145,10 @@ describe('MCP Routes', () => {
           ...oboConfig,
           title: 'Renamed OBO Server',
         });
-        mockRegistryInstance.commitServerUpdate.mockResolvedValue(undefined);
+        mockRegistryInstance.commitDBServerUpdate.mockImplementation(async (_, next) => ({
+          previous: {},
+          next,
+        }));
 
         const response = await request(app)
           .patch('/api/mcp/servers/obo-server')
@@ -4451,7 +5161,7 @@ describe('MCP Routes', () => {
           });
 
         expect(response.status).toBe(200);
-        expect(mockRegistryInstance.commitServerUpdate).toHaveBeenCalled();
+        expect(mockRegistryInstance.commitDBServerUpdate).toHaveBeenCalled();
       });
 
       it('rejects PATCH that removes OBO from an existing OBO server without CONFIGURE_OBO', async () => {
@@ -4564,6 +5274,8 @@ describe('MCP Routes', () => {
         'test-server',
         'test-user-id',
         {},
+        undefined,
+        { idOnTheSource: undefined },
       );
     });
 
@@ -4622,7 +5334,10 @@ describe('MCP Routes', () => {
         ...updatedConfig,
         source: 'user',
       });
-      mockRegistryInstance.commitServerUpdate.mockResolvedValue(undefined);
+      mockRegistryInstance.commitDBServerUpdate.mockImplementation(async (_, next) => ({
+        previous: {},
+        next,
+      }));
 
       const response = await request(app)
         .patch('/api/mcp/servers/test-server')
@@ -4659,7 +5374,10 @@ describe('MCP Routes', () => {
       };
       mockRegistryInstance.getServerConfig.mockResolvedValueOnce(existing);
       mockRegistryInstance.inspectServerUpdate.mockResolvedValue({ ...updated, source: 'user' });
-      mockRegistryInstance.commitServerUpdate.mockResolvedValue({ ...updated, source: 'user' });
+      mockRegistryInstance.commitDBServerUpdate.mockResolvedValue({
+        previous: existing,
+        next: { ...updated, source: 'user' },
+      });
 
       const response = await request(app)
         .patch('/api/mcp/servers/test-server')
@@ -4678,7 +5396,7 @@ describe('MCP Routes', () => {
       expect(JSON.stringify(input)).not.toContain('secret');
     });
 
-    it('audits the config this write persisted, not a later overlapping write', async () => {
+    it('@scenario:audit-fields records changes between the two snapshots of this write', async () => {
       const { recordAuditEntry } = require('~/models');
       recordAuditEntry.mockClear();
       const existing = { type: 'sse', url: 'https://old.example.com/sse', title: 'Same Title' };
@@ -4690,7 +5408,10 @@ describe('MCP Routes', () => {
       });
       mockRegistryInstance.getServerConfig.mockResolvedValueOnce(existing);
       mockRegistryInstance.inspectServerUpdate.mockResolvedValue({ ...submitted, source: 'user' });
-      mockRegistryInstance.commitServerUpdate.mockResolvedValue({ ...submitted, source: 'user' });
+      mockRegistryInstance.commitDBServerUpdate.mockResolvedValue({
+        previous: { ...existing, title: 'Intervening Title' },
+        next: { ...submitted, source: 'user' },
+      });
 
       const response = await request(app)
         .patch('/api/mcp/servers/test-server')
@@ -4700,7 +5421,7 @@ describe('MCP Routes', () => {
       expect(recordAuditEntry).toHaveBeenCalledWith(
         expect.objectContaining({
           target: { type: 'mcp_server', id: 'test-server', name: 'Same Title' },
-          metadata: { source: 'DB', fields: 'url' },
+          metadata: { source: 'DB', fields: 'title,url' },
         }),
       );
     });
@@ -4713,8 +5434,11 @@ describe('MCP Routes', () => {
       const submitted = { ...existing, url: 'https://new.example.com/sse' };
       mockRegistryInstance.getServerConfig.mockResolvedValueOnce(existing);
       mockRegistryInstance.inspectServerUpdate.mockResolvedValue({ ...submitted, source: 'user' });
-      mockRegistryInstance.commitServerUpdate.mockRejectedValueOnce(
-        new MCPCommittedWriteError({ ...submitted, source: 'user' }, new Error('redis down')),
+      mockRegistryInstance.commitDBServerUpdate.mockRejectedValueOnce(
+        new MCPCommittedWriteError(
+          { previous: existing, next: { ...submitted, source: 'user' } },
+          new Error('redis down'),
+        ),
       );
 
       const response = await request(app)
@@ -4744,7 +5468,10 @@ describe('MCP Routes', () => {
         headers: { Authorization: 'Bearer internal-token' },
         env: { DATABASE_URL: 'postgres://admin:pass@localhost/db' },
       });
-      mockRegistryInstance.commitServerUpdate.mockResolvedValue(undefined);
+      mockRegistryInstance.commitDBServerUpdate.mockImplementation(async (_, next) => ({
+        previous: {},
+        next,
+      }));
 
       const response = await request(app)
         .patch('/api/mcp/servers/test-server')

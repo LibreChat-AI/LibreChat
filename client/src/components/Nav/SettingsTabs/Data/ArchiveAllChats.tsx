@@ -1,6 +1,12 @@
 import React, { useRef, useState } from 'react';
+import { useSetAtom, useAtomValue } from 'jotai';
 import { useIsMutating } from '@tanstack/react-query';
-import { Constants, MutationKeys, dataService } from 'librechat-data-provider';
+import {
+  Constants,
+  MutationKeys,
+  dataService,
+  isForcedTemporaryRetention,
+} from 'librechat-data-provider';
 import {
   Label,
   Button,
@@ -12,8 +18,9 @@ import {
   OGDialogTemplate,
 } from '@librechat/client';
 import type { TConversation } from 'librechat-data-provider';
+import { playgroundSession, runPlaygroundAction } from '~/components/Chat/Playground/state';
+import { useArchiveAllConversationsMutation, useGetStartupConfig } from '~/data-provider';
 import useGetConversation from '~/hooks/Conversations/useGetConversation';
-import { useArchiveAllConversationsMutation } from '~/data-provider';
 import useNewChat from '~/hooks/Conversations/useNewChat';
 import { isTemporaryConversation } from '~/utils';
 import { NotificationSeverity } from '~/common';
@@ -39,11 +46,17 @@ const isSubmittedChatStillActive = (
 
 export const ArchiveAllChats = () => {
   const localize = useLocalize();
+  const run = useSetAtom(runPlaygroundAction);
+  const saving = useAtomValue(playgroundSession)?.saving;
   const [open, setOpen] = useState(false);
   const submittedConversationRef = useRef<SubmittedConversation | null>(null);
   const getConversation = useGetConversation();
   const { startNewChat } = useNewChat();
   const { showToast } = useToastContext();
+  const { data: startupConfig } = useGetStartupConfig();
+  /** Archiving turns every chat temporary when the administrator enforces it, so the chats leave
+   * Archived chats and expire instead of staying there. */
+  const isEnforced = isForcedTemporaryRetention(startupConfig?.interface?.retentionMode);
   const pendingArchives = useIsMutating({
     mutationKey: [MutationKeys.archiveAllConversations],
   });
@@ -90,18 +103,19 @@ export const ArchiveAllChats = () => {
     },
   });
 
-  const archiveAllChats = () => {
-    const conversation = getConversation();
-    submittedConversationRef.current = conversation?.conversationId
-      ? {
-          conversationId: conversation.conversationId,
-          isArchived: conversation.isArchived,
-          isTemporary: conversation.isTemporary,
-          expiredAt: conversation.expiredAt,
-        }
-      : null;
-    archiveAllMutation.mutate();
-  };
+  const archiveAllChats = () =>
+    run(() => {
+      const conversation = getConversation();
+      submittedConversationRef.current = conversation?.conversationId
+        ? {
+            conversationId: conversation.conversationId,
+            isArchived: conversation.isArchived,
+            isTemporary: conversation.isTemporary,
+            expiredAt: conversation.expiredAt,
+          }
+        : null;
+      archiveAllMutation.mutate();
+    });
 
   const isArchivePending = archiveAllMutation.isLoading || pendingArchives > 0;
 
@@ -113,7 +127,7 @@ export const ArchiveAllChats = () => {
           <Button
             aria-labelledby="archive-all-chats-label"
             variant="outline"
-            disabled={isArchivePending}
+            disabled={isArchivePending || saving}
             onClick={() => setOpen(true)}
           >
             {localize('com_ui_archive')}
@@ -124,14 +138,20 @@ export const ArchiveAllChats = () => {
           title={localize('com_nav_confirm_archive_all')}
           className="max-w-[28.125rem]"
           main={
-            <Label className="break-words">{localize('com_nav_archive_all_confirm_message')}</Label>
+            <Label className="break-words">
+              {localize(
+                isEnforced
+                  ? 'com_nav_archive_all_confirm_message_temporary'
+                  : 'com_nav_archive_all_confirm_message',
+              )}
+            </Label>
           }
           selection={
             <OGDialogClose asChild>
               <Button
                 aria-label={localize('com_ui_archive')}
                 aria-busy={isArchivePending}
-                disabled={isArchivePending}
+                disabled={isArchivePending || saving}
                 variant="submit"
                 className="border-none font-normal max-sm:order-first max-sm:w-full sm:order-none"
                 onClick={archiveAllChats}

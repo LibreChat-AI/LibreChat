@@ -43,7 +43,11 @@ describe('RetryableError', () => {
       jest.advanceTimersByTime(60000);
     });
     expect(onRetry).toHaveBeenCalledTimes(2);
-    expect(screen.queryByText(/Retrying automatically/)).not.toBeInTheDocument();
+    // The row collapses with its last value still mounted, so the height can tween.
+    expect(screen.getByText(/Retrying automatically/).closest('[data-state]')).toHaveAttribute(
+      'data-state',
+      'closed',
+    );
   });
 
   it('offers the reload escape hatch only when a label is given for it', () => {

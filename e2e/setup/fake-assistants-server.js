@@ -2,20 +2,36 @@
  * Stateful OpenAI Assistants API fixture for credential-free mock e2e tests.
  *
  * This deliberately implements only the provider operations LibreChat uses for
- * Assistant CRUD and a text-only streamed run. It is a provider-boundary fake:
+ * Assistant CRUD, a text-only streamed run, and stopping that run (cancel, then
+ * read the run and its steps back). It is a provider-boundary fake:
  * LibreChat's real routes, OpenAI SDK client, persistence, content preflights,
  * and SSE handling all remain in the request path.
  */
 const http = require('http');
 const { randomUUID } = require('crypto');
+const { keepIdleConnections } = require('./keepalive');
 
 const PORT = Number(process.env.E2E_ASSISTANTS_PORT) || 8890;
 const DEFAULT_REPLY = process.env.E2E_ASSISTANTS_REPLY || 'E2E mock assistant reply: pong';
 const MAX_BODY_BYTES = 1024 * 1024;
+/** How long `E2E_ASSISTANT_LATE_RUN` holds the creation of a run before refusing it. */
+const LATE_RUN_MS = 10000;
 
 const assistants = new Map();
 const threads = new Map();
 const runs = new Map();
+/** Each run's steps by run id, as the run steps list returns them. */
+const runSteps = new Map();
+/** Runs whose steps cannot be read, so stopping them fails once the run is cancelled. */
+const unreadableSteps = new Set();
+/** Runs that report the tokens they used once they end, so each read of the run can bill them. */
+const billedRuns = new Set();
+/** Messages whose first update is refused, so tagging the run that wrote them fails once. */
+const untaggableMessages = new Set();
+/** Runs whose first cancel is refused, so the first stop of the run fails while it streams on. */
+const uncancellableRuns = new Set();
+/** What an `E2E_ASSISTANT_USAGE` run reports it used once it ends. */
+const RUN_USAGE = { prompt_tokens: 8, completion_tokens: 4, total_tokens: 12 };
 const requests = [];
 
 function now() {
@@ -164,6 +180,22 @@ function assistantReply(thread) {
   return marker ? `E2E assistant reply ${marker}` : DEFAULT_REPLY;
 }
 
+/** The latest user text in a thread, where the e2e prompt markers live. */
+function latestUserText(thread) {
+  const latestUserMessage = [...thread.messages]
+    .reverse()
+    .find((message) => message.role === 'user');
+  return (
+    latestUserMessage?.content
+      ?.filter((part) => part?.type === 'text')
+      .map((part) => part.text?.value ?? '')
+      .join('\n') ?? ''
+  );
+}
+
+/** Open slow runs by id, so a cancel request can end the stream it belongs to. */
+const slowRuns = new Map();
+
 function runObject({ id, threadId, assistant, status, usage = null }) {
   const timestamp = now();
   return {
@@ -215,7 +247,7 @@ function runStep({ id, runId, threadId, assistantId, messageId, status }) {
     },
     last_error: null,
     expired_at: null,
-    cancelled_at: null,
+    cancelled_at: status === 'cancelled' ? timestamp : null,
     failed_at: null,
     completed_at: status === 'completed' ? timestamp : null,
     metadata: null,
@@ -280,6 +312,7 @@ function sendAssistantStream(res, { assistant, thread }) {
   };
 
   runs.set(runId, completedRun);
+  runSteps.set(runId, [completedStep]);
   thread.messages.push(message);
 
   res.writeHead(200, {
@@ -300,6 +333,180 @@ function sendAssistantStream(res, { assistant, thread }) {
   sendEvent('thread.run.completed', completedRun);
   res.write('data: [DONE]\n\n');
   res.end();
+}
+
+/** The tool call an `E2E_ASSISTANT_PARTS` run makes between its two messages. */
+const PARTS_TOOL_CALL = {
+  id: 'call_e2e_parts',
+  type: 'code_interpreter',
+  code_interpreter: { input: 'print(2)', outputs: [{ type: 'logs', logs: '2' }] },
+};
+/** How many deltas an `E2E_ASSISTANT_DROP` run streams before its connection is cut. */
+const DROP_AFTER_CHUNKS = 8;
+/** How many deltas an `E2E_ASSISTANT_BRIEF` run streams before it completes. */
+const BRIEF_CHUNKS = 12;
+
+function toolCallsStep({ id, runId, threadId, assistantId, status, toolCalls }) {
+  return {
+    ...runStep({ id, runId, threadId, assistantId, messageId: null, status }),
+    type: 'tool_calls',
+    step_details: { type: 'tool_calls', tool_calls: toolCalls },
+  };
+}
+
+/**
+ * `E2E_ASSISTANT_SLOW` streams one delta every 250ms for about thirty seconds, so a test can stop
+ * the run mid-stream. The run stays `in_progress` until it finishes or is cancelled. With
+ * `E2E_ASSISTANT_STEPS_FAIL` in the prompt as well, reading the run's steps fails, which is the
+ * last provider call of a stop: the run is cancelled, and the stop itself still fails.
+ * `E2E_ASSISTANT_PARTS` makes the run write a whole message (`apart-one`) and call a tool before
+ * the message it streams, so a stop reads back a run of several messages. `E2E_ASSISTANT_DROP`
+ * cuts the connection after a few deltas, which the app answers by reading the run back itself.
+ * `E2E_ASSISTANT_BRIEF` completes the run after three seconds, and `E2E_ASSISTANT_USAGE` makes it
+ * report usage once it ends, so the app bills it. `E2E_ASSISTANT_TAG_FAIL` refuses the first
+ * metadata the app writes on the run's message, which fails the controller before it bills the run.
+ * `E2E_ASSISTANT_CANCEL_FAIL` refuses the first cancel of the run, which keeps streaming.
+ */
+function sendSlowAssistantStream(
+  res,
+  {
+    assistant,
+    thread,
+    stepsFail = false,
+    parts = false,
+    drop = false,
+    brief = false,
+    billed = false,
+    tagFail = false,
+    cancelFail = false,
+  },
+) {
+  const runId = createId('run');
+  const ids = { runId, threadId: thread.id, assistantId: assistant.id };
+  const message = createMessage({
+    threadId: thread.id,
+    role: 'assistant',
+    content: '',
+    assistantId: assistant.id,
+    runId,
+  });
+  const run = runObject({ id: runId, threadId: thread.id, assistant, status: 'in_progress' });
+  const step = { ...ids, id: createId('step'), messageId: message.id };
+  const createdStep = runStep({ ...step, status: 'in_progress' });
+  /** The run's steps before the one streaming, as the run steps list returns them. */
+  const earlierSteps = [];
+  runs.set(runId, run);
+  if (stepsFail) {
+    unreadableSteps.add(runId);
+  }
+  if (billed) {
+    billedRuns.add(runId);
+  }
+  if (tagFail) {
+    untaggableMessages.add(message.id);
+  }
+  if (cancelFail) {
+    uncancellableRuns.add(runId);
+  }
+  res.writeHead(200, {
+    'Content-Type': 'text/event-stream',
+    'Cache-Control': 'no-cache',
+    Connection: 'keep-alive',
+  });
+  const sendEvent = (event, data) => {
+    res.write(`event: ${event}\n`);
+    res.write(`data: ${JSON.stringify(data)}\n\n`);
+  };
+  sendEvent('thread.run.created', run);
+  if (parts) {
+    const first = createMessage({
+      threadId: thread.id,
+      role: 'assistant',
+      content: 'apart-one ',
+      assistantId: assistant.id,
+      runId,
+    });
+    const firstStep = { ...ids, id: createId('step'), messageId: first.id };
+    const toolStep = { ...ids, id: createId('step') };
+    thread.messages.push(first);
+    earlierSteps.push(
+      runStep({ ...firstStep, status: 'completed' }),
+      toolCallsStep({ ...toolStep, status: 'completed', toolCalls: [PARTS_TOOL_CALL] }),
+    );
+    sendEvent('thread.run.step.created', runStep({ ...firstStep, status: 'in_progress' }));
+    sendEvent('thread.message.created', {
+      ...first,
+      content: [],
+      status: 'in_progress',
+      completed_at: null,
+    });
+    sendEvent('thread.message.delta', {
+      id: first.id,
+      object: 'thread.message.delta',
+      delta: { content: [{ index: 0, ...first.content[0] }] },
+    });
+    sendEvent('thread.message.completed', first);
+    sendEvent('thread.run.step.completed', earlierSteps[0]);
+    sendEvent(
+      'thread.run.step.created',
+      toolCallsStep({ ...toolStep, status: 'in_progress', toolCalls: [] }),
+    );
+    sendEvent('thread.run.step.completed', earlierSteps[1]);
+  }
+  runSteps.set(runId, [...earlierSteps, createdStep]);
+  thread.messages.push(message);
+  sendEvent('thread.run.step.created', createdStep);
+  sendEvent('thread.message.created', { ...message, status: 'in_progress', completed_at: null });
+  let index = 0;
+  const finish = (status) => {
+    clearInterval(timer);
+    slowRuns.delete(runId);
+    const settled = {
+      ...run,
+      status,
+      cancelled_at: status === 'cancelled' ? now() : null,
+      usage: billed ? RUN_USAGE : run.usage,
+    };
+    runs.set(runId, settled);
+    runSteps.set(runId, [...earlierSteps, runStep({ ...step, status })]);
+    if (status === 'completed') {
+      sendEvent('thread.message.completed', {
+        ...message,
+        status: 'completed',
+        completed_at: now(),
+      });
+    }
+    sendEvent(status === 'cancelled' ? 'thread.run.cancelled' : 'thread.run.completed', settled);
+    res.write('data: [DONE]\n\n');
+    res.end();
+  };
+  const timer = setInterval(() => {
+    index += 1;
+    const value = `achunk-${String(index).padStart(3, '0')} `;
+    message.content[0].text.value += value;
+    sendEvent('thread.message.delta', {
+      id: message.id,
+      object: 'thread.message.delta',
+      delta: { content: [{ index: 0, type: 'text', text: { value, annotations: [] } }] },
+    });
+    if (drop && index >= DROP_AFTER_CHUNKS) {
+      /** The run stays in progress at the provider; only the connection streaming it is gone. */
+      clearInterval(timer);
+      slowRuns.delete(runId);
+      res.destroy();
+      return;
+    }
+    if (index >= (brief ? BRIEF_CHUNKS : 120)) {
+      finish('completed');
+    }
+  }, 250);
+  slowRuns.set(runId, { finish });
+  res.on('close', () => {
+    if (slowRuns.has(runId)) {
+      clearInterval(timer);
+      slowRuns.delete(runId);
+    }
+  });
 }
 
 function recordRequest(req, url, body) {
@@ -329,10 +536,27 @@ const server = http.createServer(async (req, res) => {
     return;
   }
 
+  /** Where each run stands at the provider, read without counting as one of the app's requests. */
+  if (req.method === 'GET' && url.pathname === '/__e2e/runs') {
+    const data = [...runs.values()].map(({ id, thread_id, assistant_id, status }) => ({
+      id,
+      thread_id,
+      assistant_id,
+      status,
+    }));
+    sendJson(res, 200, { runs: data });
+    return;
+  }
+
   if (req.method === 'POST' && url.pathname === '/__e2e/reset') {
     assistants.clear();
     threads.clear();
     runs.clear();
+    runSteps.clear();
+    unreadableSteps.clear();
+    billedRuns.clear();
+    untaggableMessages.clear();
+    uncancellableRuns.clear();
     requests.length = 0;
     sendJson(res, 200, { ok: true });
     return;
@@ -465,6 +689,11 @@ const server = http.createServer(async (req, res) => {
         return;
       }
       if (req.method === 'POST') {
+        /** A 4xx, which the OpenAI SDK does not retry, so tagging the run fails at once. */
+        if (untaggableMessages.delete(messageId)) {
+          sendError(res, 400, 'E2E message metadata unavailable');
+          return;
+        }
         Object.assign(message, body);
         sendJson(res, 200, message);
         return;
@@ -488,7 +717,85 @@ const server = http.createServer(async (req, res) => {
         sendError(res, 400, 'Only streamed runs are supported by the e2e fixture');
         return;
       }
+      const prompt = latestUserText(thread);
+      /** The app names a run to the browser (its `sync` frame) only once the run exists, so a
+       *  stop sent while this holds reaches the app before the browser knows the conversation.
+       *  The run is then refused rather than started, so it writes nothing after the test. */
+      if (prompt.includes('E2E_ASSISTANT_LATE_RUN')) {
+        await new Promise((resolve) => setTimeout(resolve, LATE_RUN_MS));
+        sendError(res, 400, 'E2E late run abandoned');
+        return;
+      }
+      if (prompt.includes('E2E_ASSISTANT_ERROR')) {
+        sendError(res, 400, 'E2E assistant run failed');
+        return;
+      }
+      if (prompt.includes('E2E_ASSISTANT_SLOW')) {
+        sendSlowAssistantStream(res, {
+          assistant,
+          thread,
+          stepsFail: prompt.includes('E2E_ASSISTANT_STEPS_FAIL'),
+          parts: prompt.includes('E2E_ASSISTANT_PARTS'),
+          drop: prompt.includes('E2E_ASSISTANT_DROP'),
+          brief: prompt.includes('E2E_ASSISTANT_BRIEF'),
+          billed: prompt.includes('E2E_ASSISTANT_USAGE'),
+          tagFail: prompt.includes('E2E_ASSISTANT_TAG_FAIL'),
+          cancelFail: prompt.includes('E2E_ASSISTANT_CANCEL_FAIL'),
+        });
+        return;
+      }
       sendAssistantStream(res, { assistant, thread });
+      return;
+    }
+
+    const cancelRunPath = pathMatch(
+      url.pathname,
+      /^\/v1\/threads\/([^/]+)\/runs\/([^/]+)\/cancel$/,
+    );
+    if (cancelRunPath && req.method === 'POST') {
+      const [threadId, runId] = cancelRunPath;
+      const run = runs.get(runId);
+      if (!run || run.thread_id !== threadId) {
+        sendError(res, 404, `No run found with id '${runId}'`);
+        return;
+      }
+      /** A 4xx, which the OpenAI SDK does not retry, so the cancel fails at once. */
+      if (uncancellableRuns.delete(runId)) {
+        sendError(res, 400, 'E2E run cancel unavailable');
+        return;
+      }
+      const slow = slowRuns.get(runId);
+      const cancelled = { ...run, status: 'cancelled', cancelled_at: now() };
+      if (slow) {
+        slow.finish('cancelled');
+      } else {
+        runs.set(runId, cancelled);
+      }
+      if (billedRuns.has(runId)) {
+        runs.set(runId, { ...runs.get(runId), usage: RUN_USAGE });
+      }
+      sendJson(res, 200, runs.get(runId) ?? cancelled);
+      return;
+    }
+
+    const runStepsPath = pathMatch(url.pathname, /^\/v1\/threads\/([^/]+)\/runs\/([^/]+)\/steps$/);
+    if (runStepsPath && req.method === 'GET') {
+      const [threadId, runId] = runStepsPath;
+      const run = runs.get(runId);
+      if (!run || run.thread_id !== threadId) {
+        sendError(res, 404, `No run found with id '${runId}'`);
+        return;
+      }
+      /** A 4xx, which the OpenAI SDK does not retry, so the stop fails at once. */
+      if (unreadableSteps.has(runId)) {
+        sendError(res, 400, 'E2E run steps unavailable');
+        return;
+      }
+      const order = url.searchParams.get('order') ?? 'desc';
+      const data = [...(runSteps.get(runId) ?? [])].sort((a, b) =>
+        order === 'asc' ? a.created_at - b.created_at : b.created_at - a.created_at,
+      );
+      sendJson(res, 200, listResponse(data));
       return;
     }
 
@@ -512,6 +819,7 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
+keepIdleConnections(server);
 server.listen(PORT, '127.0.0.1', () => {
   console.log(`[e2e] fake assistants server listening on http://127.0.0.1:${PORT}`);
 });

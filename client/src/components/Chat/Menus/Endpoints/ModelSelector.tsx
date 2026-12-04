@@ -1,6 +1,5 @@
 import React, { useMemo } from 'react';
 import { TooltipAnchor } from '@librechat/client';
-import { getConfigDefaults } from 'librechat-data-provider';
 import type { ModelSelectorProps } from '~/common';
 import {
   renderModelSpecs,
@@ -12,13 +11,34 @@ import { ModelSelectorProvider, useModelSelectorContext } from './ModelSelectorC
 import { useShortcutAriaKey, useShortcutHint } from '~/hooks/useKeyboardShortcuts';
 import { ModelSelectorChatProvider } from './ModelSelectorChatContext';
 import { getSelectedIcon, getDisplayValue } from './utils';
+import { activateCatalog } from '~/hooks/useCatalogWarmup';
 import { CustomMenu as Menu } from './CustomMenu';
+import { isModelSelectorShown } from './shown';
 import DialogManager from './DialogManager';
 import { useLocalize } from '~/hooks';
 
-const defaultInterface = getConfigDefaults().interface;
+function activateSelectorCatalogs(open: boolean) {
+  if (!open) return;
+  activateCatalog('models');
+  activateCatalog('agents');
+  activateCatalog('assistants');
+}
 
-function ModelSelectorContent() {
+/** How the selector presents itself as a field of a form, where the chat header's own
+ *  identity (its shortcut, its test id, its hug-the-content width) does not apply. */
+export interface ModelSelectorField {
+  /** The trigger's id, so a label can point at it. */
+  id: string;
+  invalid?: boolean;
+  describedBy?: string;
+  /** The id of the visible label beside the field. The trigger is then named by that
+   *  label and its own current value, the way a form select is. */
+  labelledBy?: string;
+  /** Extra classes for the selector's popovers, the endpoint list and its submenus. */
+  popoverClassName?: string;
+}
+
+export function ModelSelectorContent({ field }: { field?: ModelSelectorField } = {}) {
   const localize = useLocalize();
   const modelSelectorHint = useShortcutHint('openModelSelector', localize('com_ui_select_model'));
   const modelSelectorAriaKey = useShortcutAriaKey('openModelSelector');
@@ -65,31 +85,58 @@ function ModelSelectorContent() {
     [localize, agentsMap, modelSpecs, selectedValues, mappedEndpoints],
   );
 
-  const trigger = (
+  /** Label first, then the value shown in the trigger, so it reads "Model, gpt-4o". */
+  const valueId = field ? `${field.id}-value` : undefined;
+  const labelledBy = field?.labelledBy ? `${field.labelledBy} ${valueId}` : undefined;
+  const button = (
+    <button
+      id={field?.id}
+      type={field ? 'button' : undefined}
+      data-testid={field ? 'model-field-button' : 'model-selector-button'}
+      aria-keyshortcuts={field ? undefined : modelSelectorAriaKey}
+      aria-describedby={field?.describedBy}
+      className={
+        field
+          ? 'border-border-light bg-presentation text-text-primary hover:bg-surface-active-alt rounded-theme-control flex h-9 w-full max-w-full items-center gap-2 border px-3 py-2 text-sm'
+          : 'border-border-light bg-presentation text-text-primary hover:bg-surface-active-alt rounded-theme-control flex h-9 max-w-full items-center gap-2 border px-3 py-2 text-sm'
+      }
+      aria-labelledby={labelledBy}
+      aria-label={labelledBy ? undefined : localize('com_ui_select_model')}
+    >
+      {selectedIcon && React.isValidElement(selectedIcon) && (
+        <div className="flex shrink-0 items-center justify-center overflow-hidden">
+          {selectedIcon}
+        </div>
+      )}
+      <span id={valueId} className="truncate text-start">
+        {selectedDisplayValue}
+      </span>
+    </button>
+  );
+  /** A form field is named by the label beside it, so a hint over it would only repeat
+   *  that label; the chat header has no label and keeps the hint and its shortcut. */
+  const trigger = field ? (
+    button
+  ) : (
     <TooltipAnchor
       aria-label={localize('com_ui_select_model')}
       description={modelSelectorHint}
-      render={
-        <button
-          data-testid="model-selector-button"
-          aria-keyshortcuts={modelSelectorAriaKey}
-          className="border-border-chrome bg-presentation text-text-primary hover:bg-surface-active-alt rounded-theme-control my-1 flex h-9 max-w-full items-center gap-2 border px-3 py-2 text-sm"
-          aria-label={localize('com_ui_select_model')}
-        >
-          {selectedIcon && React.isValidElement(selectedIcon) && (
-            <div className="flex shrink-0 items-center justify-center overflow-hidden">
-              {selectedIcon}
-            </div>
-          )}
-          <span className="truncate text-start">{selectedDisplayValue}</span>
-        </button>
-      }
+      render={button}
     />
   );
 
   return (
-    <div className="relative flex max-w-[60vw] min-w-0 flex-col items-center gap-2 sm:max-w-xs">
+    <div
+      className={
+        field
+          ? 'relative flex w-full min-w-0 flex-col gap-2'
+          : 'relative flex max-w-[60vw] min-w-0 flex-col items-center gap-2 sm:max-w-xs'
+      }
+    >
       <Menu
+        className={field ? 'justify-start' : undefined}
+        popoverClassName={field?.popoverClassName}
+        onOpenChange={activateSelectorCatalogs}
         values={selectedValues}
         onValuesChange={(values: Record<string, any>) => {
           setSelectedValues({
@@ -99,7 +146,7 @@ function ModelSelectorContent() {
           });
         }}
         onSearch={(value) => setSearchValue(value)}
-        combobox={<input id="model-search" placeholder=" " />}
+        combobox={<input id={field ? `${field.id}-search` : 'model-search'} placeholder=" " />}
         comboboxLabel={localize('com_endpoint_search_models')}
         trigger={trigger}
       >
@@ -130,11 +177,7 @@ function ModelSelectorContent() {
 }
 
 export default function ModelSelector({ startupConfig }: ModelSelectorProps) {
-  const interfaceConfig = startupConfig?.interface ?? defaultInterface;
-  const modelSpecs = startupConfig?.modelSpecs?.list ?? [];
-
-  // Hide the selector when modelSelect is false and there are no model specs to show
-  if (interfaceConfig.modelSelect === false && modelSpecs.length === 0) {
+  if (!isModelSelectorShown(startupConfig)) {
     return null;
   }
 

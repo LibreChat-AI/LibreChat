@@ -233,7 +233,7 @@ ${svg}
 const standardDependencies = {
   three: '^0.167.1',
   'lucide-react': '^0.394.0',
-  'react-router-dom': '^6.11.2',
+  'react-router-dom': '^7.18.5',
   'class-variance-authority': '^0.6.0',
   clsx: '^1.2.1',
   'date-fns': '^3.3.1',
@@ -324,8 +324,45 @@ export function getProps(type: string): Partial<SandpackProviderProps> {
  * `injectExternalResources` throws "Unable to determine file type". */
 const TAILWIND_CDN = 'https://cdn.tailwindcss.com/3.4.17#tailwind.js';
 
+/** The Play CDN appends its generated `<style>` (preflight included) to the end of
+ * `<head>`, so its element resets beat the page's own element rules on source order.
+ * Injected after the CDN in static previews, this moves that style in front of the
+ * first page stylesheet in `<head>`: utilities still win by specificity, while plain
+ * CSS renders as it does standalone. Pages that load the CDN themselves are left alone. */
+const TAILWIND_ORDER_SCRIPT = `(() => {
+  const head = document.head;
+  if (!head || typeof MutationObserver === 'undefined') return;
+  const isSheet = (node) =>
+    (node.tagName === 'STYLE' && node.type !== 'text/tailwindcss') ||
+    (node.tagName === 'LINK' && node.relList.contains('stylesheet'));
+  const isTailwind = (node) =>
+    node.tagName === 'STYLE' &&
+    node.attributes.length === 0 &&
+    node.textContent.includes('! tailwindcss v');
+  const isCdn = (script) => script.src.split('/')[2] === 'cdn.tailwindcss.com';
+  const order = () => {
+    if ([...document.scripts].filter(isCdn).length > 1) return;
+    let first = null;
+    for (const node of head.children) {
+      if (isTailwind(node)) {
+        if (first) head.insertBefore(node, first);
+        return;
+      }
+      if (!first && isSheet(node)) first = node;
+    }
+  };
+  new MutationObserver(order).observe(head, { childList: true });
+})();`;
+
+/** Same `.js` fragment hint as the CDN URL, so the static template injects a `<script>`. */
+export const TAILWIND_ORDER = `data:text/javascript,${encodeURIComponent(TAILWIND_ORDER_SCRIPT)}#tailwind-order.js`;
+
 export const sharedOptions: SandpackProviderProps['options'] = {
   externalResources: [TAILWIND_CDN],
+};
+
+const staticOptions: SandpackProviderProps['options'] = {
+  externalResources: [TAILWIND_CDN, TAILWIND_ORDER],
 };
 
 export type SandpackStartupConfig = Pick<
@@ -337,13 +374,17 @@ export function buildSandpackOptions(
   template: SandpackProviderProps['template'],
   startupConfig?: SandpackStartupConfig,
 ): SandpackProviderProps['options'] {
+  const options = template === 'static' ? staticOptions : sharedOptions;
   if (!startupConfig) {
-    return sharedOptions;
+    return options;
   }
 
+  const bundlerURL =
+    template === 'static' ? startupConfig.staticBundlerURL : startupConfig.bundlerURL;
+  /** An empty env value (e.g. `${SANDPACK_BUNDLER_URL:-}` in Compose) means unset. */
   return {
-    ...sharedOptions,
-    bundlerURL: template === 'static' ? startupConfig.staticBundlerURL : startupConfig.bundlerURL,
+    ...options,
+    bundlerURL: bundlerURL || undefined,
   };
 }
 
@@ -917,7 +958,9 @@ const EXTENSION_TO_TOOL_ARTIFACT_TYPE: Record<string, ToolArtifactType> = {
   docx: TOOL_ARTIFACT_TYPES.DOCX,
   csv: TOOL_ARTIFACT_TYPES.SPREADSHEET,
   xlsx: TOOL_ARTIFACT_TYPES.SPREADSHEET,
+  xlsm: TOOL_ARTIFACT_TYPES.SPREADSHEET,
   xls: TOOL_ARTIFACT_TYPES.SPREADSHEET,
+  xlsb: TOOL_ARTIFACT_TYPES.SPREADSHEET,
   ods: TOOL_ARTIFACT_TYPES.SPREADSHEET,
   pptx: TOOL_ARTIFACT_TYPES.PRESENTATION,
   potx: TOOL_ARTIFACT_TYPES.PRESENTATION,
@@ -1113,12 +1156,14 @@ export function detectArtifactTypeFromFile(
  * Stable per-file key used for both the artifactsState entry and the
  * `toolArtifactClaim` atom that dedups duplicate cards. Same call shape
  * everywhere so a panel card and a mermaid card for the same file share
- * the same claim. Falls through `file_id` → `filename` → `filepath` to
- * minimise collision risk for any caller that (rarely) lacks `file_id`.
+ * the same claim. Falls through `file_id` → `filepath` → `filename`:
+ * id-less attachments are download fallbacks with a unique per-session
+ * filepath, so keying them by display name would merge genuinely
+ * different files that happen to share a filename.
  */
 export const toolArtifactKey = (
   file: Partial<Pick<TFile, 'file_id' | 'filename' | 'filepath'>>,
-): string => `tool-artifact-${file.file_id ?? file.filename ?? file.filepath ?? 'unknown'}`;
+): string => `tool-artifact-${file.file_id ?? file.filepath ?? file.filename ?? 'unknown'}`;
 
 /**
  * Stable epoch fallback (instead of `Date.now()`) when neither timestamp

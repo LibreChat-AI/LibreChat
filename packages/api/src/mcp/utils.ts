@@ -7,9 +7,15 @@ import {
   normalizeMCPToolKey,
   buildServerNameAliases,
 } from 'librechat-data-provider';
-import type { AgentToolOptions, MCPOptions } from 'librechat-data-provider';
+import type {
+  AgentToolOptions,
+  MCPOptions,
+  ToolFilter,
+  ToolFilterPattern,
+} from 'librechat-data-provider';
 import type { ParsedServerConfig } from '~/mcp/types';
 import type { RequestBody } from '~/types';
+import { capturePersistedToolOptions, retainToolOptionsLimits } from '~/agents/options';
 import { isApiKeyHeaderOverridden, isGeneratedUserApiKeyVariable } from './headers';
 import { isDirectOpenIDBearerRecoveryEnabled } from '~/mcp/openid';
 import { ALLOWED_BODY_FIELDS, isPluginSourced } from '~/utils/env';
@@ -162,6 +168,7 @@ export function normalizeAgentToolKeys(params: {
   let optionsChanged = false;
   let nextOptions: AgentToolOptions | undefined;
   if (toolOptions) {
+    capturePersistedToolOptions(toolOptions);
     nextOptions = {};
     for (const [key, options] of Object.entries(toolOptions)) {
       const rewritten = rewriteKey(key);
@@ -178,6 +185,7 @@ export function normalizeAgentToolKeys(params: {
     }
   }
 
+  if (optionsChanged && nextOptions) retainToolOptionsLimits(nextOptions, toolOptions);
   return {
     tools: toolsChanged ? nextTools : tools,
     toolOptions: optionsChanged ? nextOptions : toolOptions,
@@ -190,10 +198,10 @@ const BODY_PLACEHOLDER_FIELDS = Object.fromEntries(
 ) as Record<string, keyof RequestBody>;
 const RUNTIME_BODY_FIELD_NAMES = Object.keys(BODY_PLACEHOLDER_FIELDS).join('|');
 const RUNTIME_BODY_PLACEHOLDER_PATTERN = new RegExp(
-  `\\{\\{LIBRECHAT_BODY_(?:${RUNTIME_BODY_FIELD_NAMES})\\}\\}`,
+  `\\{\\{LIBRECHAT_(?:BODY_(?:${RUNTIME_BODY_FIELD_NAMES})|AGENT_ID)\\}\\}`,
 );
 const RUNTIME_BODY_PLACEHOLDER_CAPTURE_PATTERN = new RegExp(
-  `\\{\\{LIBRECHAT_BODY_(${RUNTIME_BODY_FIELD_NAMES})\\}\\}`,
+  `\\{\\{LIBRECHAT_(?:BODY_(${RUNTIME_BODY_FIELD_NAMES})|(AGENT_ID))\\}\\}`,
   'g',
 );
 
@@ -344,6 +352,10 @@ function addRuntimeBodyPlaceholderFields(
   if (typeof value === 'string') {
     for (const candidate of new Set([value, extractEnvVariable(value)])) {
       for (const match of candidate.matchAll(RUNTIME_BODY_PLACEHOLDER_CAPTURE_PATTERN)) {
+        if (match[2] === 'AGENT_ID') {
+          fields.add('agentId');
+          continue;
+        }
         const placeholderKey = match[1];
         const field = placeholderKey ? BODY_PLACEHOLDER_FIELDS[placeholderKey] : undefined;
         if (field) {
@@ -410,6 +422,17 @@ export function getMCPRequestScope(config: UserScopedConnectionConfig): MCPReque
   return { requestScoped: fields.length > 0, requiredBodyFields: fields };
 }
 
+/** Keep initialization, tool discovery, and recovery on the same agent's connection. */
+export function getMCPAgentConnectionKey(
+  baseKey: string,
+  config: UserScopedConnectionConfig | undefined,
+  body?: RequestBody,
+): string {
+  return config && getMCPRequestScope(config).requiredBodyFields.includes('agentId')
+    ? `${baseKey}:agent:${JSON.stringify(body?.agentId ?? null)}`
+    : baseKey;
+}
+
 /**
  * Folds the operator's chat-only `requestHeaders` into `headers`, so everything
  * downstream — direct-bearer detection, Graph preprocessing, `processMCPEnv`,
@@ -474,6 +497,7 @@ export function getMissingRuntimeBodyPlaceholderFields(
   requestBody?: RequestBody,
 ): string[] {
   return getMCPRequestScope(config).requiredBodyFields.filter((field) => {
+    if (field === 'agentId') return false;
     const value = requestBody?.[field];
     return value == null || (typeof value === 'string' && value.trim() === '');
   });
@@ -517,14 +541,25 @@ export function isChatSelectableMCPServer(
   return config.chatMenu !== false && config.consumeOnly !== true;
 }
 
+/** How `filterChatSelectableMCPServers` resolves the servers a user can reach. */
+export interface ChatSelectableLookup {
+  userId: string;
+  role?: string;
+  getAccessibleMCPServers?: (
+    userId: string,
+    role?: string,
+  ) => Promise<Record<string, Pick<ParsedServerConfig, 'chatMenu' | 'consumeOnly'>>>;
+}
+
 /**
  * Narrows a chat picker selection to the servers that picker is allowed to
  * offer, so a stale client, a replayed body, or a hand-written request cannot
  * reach a server the menu hides.
  *
- * Pass only the picker's own selection. Servers a model spec pins
- * (`modelSpec.mcpServers`) are the operator's choice and stay attached even
- * when hidden, so they must be added after this call, not through it.
+ * A server this drops was never offered by the picker. When a model spec
+ * configures one (`modelSpec.mcpServers`), it is the operator's choice and stays
+ * attached; `resolveEphemeralMCPServers` classifies spec servers through this
+ * call and keeps the ones it drops.
  *
  * The accessible set comes from the registry — the same resolution that feeds
  * the client's catalog, with its own tier precedence already applied — rather
@@ -545,25 +580,31 @@ export function isChatSelectableMCPServer(
  */
 export async function filterChatSelectableMCPServers(
   selectedServers: string[] | null | undefined,
-  {
-    userId,
-    role,
-    getAccessibleMCPServers,
-  }: {
-    userId: string;
-    role?: string;
-    getAccessibleMCPServers?: (
-      userId: string,
-      role?: string,
-    ) => Promise<Record<string, Pick<ParsedServerConfig, 'chatMenu' | 'consumeOnly'>>>;
-  },
+  lookup: ChatSelectableLookup,
 ): Promise<string[]> {
   if (!Array.isArray(selectedServers) || selectedServers.length === 0) {
     return [];
   }
   const uniqueServers = [...new Set(selectedServers)];
-  if (getAccessibleMCPServers == null) {
-    return uniqueServers;
+  const selectable = await classifyChatSelectableMCPServers(uniqueServers, lookup);
+  return selectable == null
+    ? uniqueServers
+    : uniqueServers.filter((serverName) => selectable.has(serverName));
+}
+
+/**
+ * The subset of `serverNames` the chat picker may offer, by the rules
+ * `filterChatSelectableMCPServers` documents. Returns null when the accessible
+ * catalog could not be resolved (no lookup, a failed lookup, or an empty
+ * catalog), so a caller can tell a classification apart from the fail-open
+ * fallback and choose its own conservative behavior.
+ */
+export async function classifyChatSelectableMCPServers(
+  serverNames: string[],
+  { userId, role, getAccessibleMCPServers }: ChatSelectableLookup,
+): Promise<Set<string> | null> {
+  if (serverNames.length === 0 || getAccessibleMCPServers == null) {
+    return null;
   }
 
   let accessible: Record<string, Pick<ParsedServerConfig, 'chatMenu' | 'consumeOnly'>>;
@@ -571,20 +612,22 @@ export async function filterChatSelectableMCPServers(
     accessible = await getAccessibleMCPServers(userId, role);
   } catch (error) {
     logger.warn('[MCP] Could not resolve accessible servers; keeping the chat selection', error);
-    return uniqueServers;
+    return null;
   }
 
   const accessibleNames = Object.keys(accessible ?? {});
   if (accessibleNames.length === 0) {
-    return uniqueServers;
+    return null;
   }
   const aliases = buildServerNameAliases(accessibleNames);
 
-  return uniqueServers.filter((serverName) => {
-    const resolved =
-      accessible[serverName] ?? accessible[aliases.get(normalizeServerName(serverName)) ?? ''];
-    return isChatSelectableMCPServer(resolved);
-  });
+  return new Set(
+    serverNames.filter((serverName) => {
+      const resolved =
+        accessible[serverName] ?? accessible[aliases.get(normalizeServerName(serverName)) ?? ''];
+      return isChatSelectableMCPServer(resolved);
+    }),
+  );
 }
 
 /**
@@ -622,6 +665,28 @@ export function canUseAppConnection(config: UserScopedConnectionConfig): boolean
      * values reach here, and sharing would bake chat-only headers into the
      * startup handshake every later catalog read reuses.
      */
+    !hasChatOnlyHeaders(config)
+  );
+}
+
+/**
+ * Whether a server defers sign-in to its first tool call, offering a user who has not signed in
+ * yet the tool catalog the operator declared. Limited to operator-owned servers whose tools
+ * cannot vary by request or user input. OAuth itself is not required up front: it is often only
+ * discovered when the connection is refused, and the caller only asks once a sign-in is pending.
+ * The declared catalog is required even for a user who holds a cached one from an earlier
+ * connection: one config then prompts every user at the same point, and a cache that may be stale
+ * against the server never decides on its own whether sign-in waits.
+ */
+export function canDeferOAuthSignIn(config: ParsedServerConfig): boolean {
+  return (
+    config.oauthPrompt === 'on_use' &&
+    (config.oauthToolCatalog?.some((tool) => isToolAllowed(tool.name, config.toolFilter)) ??
+      false) &&
+    !isUserSourced(config) &&
+    config.obo == null &&
+    !hasCustomUserVars(config) &&
+    !hasRuntimeContextPlaceholders(config) &&
     !hasChatOnlyHeaders(config)
   );
 }
@@ -747,7 +812,11 @@ export function redactServerSecrets(
   }
 
   if (config.oauth) {
-    const { client_secret: _secret, ...safeOAuth } = config.oauth;
+    const {
+      client_secret: _secret,
+      client_secretPreview: _secretPreview,
+      ...safeOAuth
+    } = config.oauth;
     safe.oauth = safeOAuth;
   }
 
@@ -923,6 +992,82 @@ export function generateServerNameFromTitle(title: string): string {
     .replace(/^-|-$/g, ''); // Trim leading/trailing hyphens
 
   return slug || 'mcp-server'; // Fallback if empty
+}
+
+const MAX_TOOL_FILTER_REGEX_CACHE_SIZE = 1000;
+
+/**
+ * Caches compiled tool-filter regexes so repeated checks (every tool against
+ * every pattern, on each `fetchTools`/`getToolCatalog` call) do not recompile.
+ * Patterns originate from admin config and the cache is capped to avoid unbounded
+ * growth across config reloads. A `null` entry marks a pattern that failed to
+ * compile; it is logged once and fails closed.
+ */
+const compiledToolFilterRegexes = new Map<string, RegExp | null>();
+
+function getToolFilterRegex(pattern: string): RegExp | null {
+  const cached = compiledToolFilterRegexes.get(pattern);
+  if (cached !== undefined) {
+    return cached;
+  }
+  let regex: RegExp | null;
+  try {
+    regex = new RegExp(pattern);
+  } catch {
+    regex = null;
+    logger.warn(
+      `[MCP] Invalid toolFilter regex pattern "${pattern}"; failing closed for this pattern.`,
+    );
+  }
+  if (compiledToolFilterRegexes.size >= MAX_TOOL_FILTER_REGEX_CACHE_SIZE) {
+    const oldestKey = compiledToolFilterRegexes.keys().next().value;
+    if (oldestKey !== undefined) {
+      compiledToolFilterRegexes.delete(oldestKey);
+    }
+  }
+  compiledToolFilterRegexes.set(pattern, regex);
+  return regex;
+}
+
+/** Tests a single tool name against one filter pattern (exact match or regex). */
+function matchesToolPattern(
+  toolName: string,
+  pattern: ToolFilterPattern,
+  matchOnInvalidRegex: boolean,
+): boolean {
+  if (typeof pattern === 'string') {
+    return toolName === pattern;
+  }
+  const regex = getToolFilterRegex(pattern.regex);
+  if (regex == null) {
+    return matchOnInvalidRegex;
+  }
+  return regex.test(toolName);
+}
+
+/**
+ * Determines whether a tool should be exposed given an optional `toolFilter`.
+ * `include` (allowlist) is applied first: when present and non-empty, the tool
+ * must match at least one entry. `exclude` (blocklist) is applied after: a tool
+ * matching any entry is rejected. An absent or empty filter allows every tool.
+ * Invalid regexes fail closed in both lists (never match `include`, always match `exclude`).
+ */
+export function isToolAllowed(toolName: string, filter?: ToolFilter): boolean {
+  if (!filter) {
+    return true;
+  }
+  const { include, exclude } = filter;
+  if (
+    include &&
+    include.length > 0 &&
+    !include.some((p) => matchesToolPattern(toolName, p, false))
+  ) {
+    return false;
+  }
+  if (exclude && exclude.length > 0 && exclude.some((p) => matchesToolPattern(toolName, p, true))) {
+    return false;
+  }
+  return true;
 }
 
 export {

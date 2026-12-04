@@ -77,16 +77,21 @@ const TableFooter: React.ForwardRefExoticComponent<
 );
 TableFooter.displayName = 'TableFooter';
 
+interface TableRowProps extends React.HTMLAttributes<HTMLTableRowElement> {
+  selectable?: boolean;
+}
+
 const TableRow: React.ForwardRefExoticComponent<
-  React.HTMLAttributes<HTMLTableRowElement> & React.RefAttributes<HTMLTableRowElement>
-> = React.forwardRef<HTMLTableRowElement, React.HTMLAttributes<HTMLTableRowElement>>(
-  ({ className, ...props }, ref) => (
+  TableRowProps & React.RefAttributes<HTMLTableRowElement>
+> = React.forwardRef<HTMLTableRowElement, TableRowProps>(
+  ({ className, selectable = false, ...props }, ref) => (
     <tr
       ref={ref}
       className={cn(
-        /** Rows are separated by their own padding and the hover fill, not by rules:
-         *  a ruled table reads as a grid, and a list of records rarely needs one. */
-        'hover:bg-surface-hover data-[state=selected]:bg-surface-hover transition-colors',
+        'hover:bg-surface-hover transition-colors',
+        selectable
+          ? 'duration-theme-fast data-[state=selected]:bg-surface-active motion-reduce:transition-none'
+          : 'data-[state=selected]:bg-surface-hover',
         focusOutlineRole,
         className,
       )}
@@ -135,7 +140,7 @@ const TableHead: React.ForwardRefExoticComponent<
     ref={ref}
     className={cn(
       tableCellRule,
-      'text-table-header-text h-theme-table-head px-4 text-left align-middle font-medium [&:has([role=checkbox])]:pr-0',
+      'text-table-header-text h-theme-table-head px-4 text-start align-middle font-medium [&:has([role=checkbox])]:pe-0',
       tableHeadVariants({ size }),
       className,
     )}
@@ -173,7 +178,7 @@ const TableCell: React.ForwardRefExoticComponent<
     ref={ref}
     className={cn(
       tableCellRule,
-      'px-4 align-middle [&:has([role=checkbox])]:pr-0',
+      'px-4 align-middle [&:has([role=checkbox])]:pe-0',
       tableCellVariants({ size }),
       className,
     )}
@@ -194,7 +199,7 @@ const TableRowHeader: React.ForwardRefExoticComponent<
     scope="row"
     className={cn(
       tableCellRule,
-      'px-4 text-left align-middle font-medium [&:has([role=checkbox])]:pr-0',
+      'px-4 text-start align-middle font-medium [&:has([role=checkbox])]:pe-0',
       tableCellVariants({ size }),
       className,
     )}

@@ -8,7 +8,10 @@ import {
   isAgentsEndpoint,
   isEphemeralAgentId,
   isAssistantsEndpoint,
+  resolveSpecArtifacts,
   resolveModelSpecEndpoint,
+  resolveSpecSkillsEnabled,
+  specOverridesUserToggle,
 } from 'librechat-data-provider';
 import type * as t from 'librechat-data-provider';
 import type { LocalizeFunction } from '~/common';
@@ -262,6 +265,18 @@ function hasSelectableEntitySelection({
   return endpointsConfig[endpoint] != null;
 }
 
+/**
+ * Whether the switch {@link getConvoSwitchLogic} describes changes the conversation that is
+ * open, keeping its messages, instead of starting another one.
+ */
+export const switchesInPlace = ({
+  shouldSwitch,
+  isNewModular,
+  isCurrentModular,
+  isExistingConversation,
+}: Omit<InitiatedTemplateResult, 'template' | 'newEndpointType'>): boolean =>
+  isExistingConversation && isCurrentModular && isNewModular && shouldSwitch;
+
 /** Get the conditional logic for switching conversations */
 export function getConvoSwitchLogic(params: ConversationInitParams): InitiatedTemplateResult {
   const { conversation, newEndpoint, endpointsConfig, modularChat = false } = params;
@@ -272,6 +287,10 @@ export function getConvoSwitchLogic(params: ConversationInitParams): InitiatedTe
     endpoint: newEndpoint,
     conversationId: 'new',
   };
+
+  if (currentEndpoint !== newEndpoint) {
+    template.model = undefined;
+  }
 
   // Reset agent_id if switching to a non-agents endpoint but template has a non-ephemeral agent_id
   if (
@@ -352,12 +371,20 @@ export function applyModelSpecEphemeralAgent({
     file_search: modelSpec.fileSearch ?? false,
     execute_code: modelSpec.executeCode ?? false,
     memory: modelSpec.memory ?? false,
-    artifacts: modelSpec.artifacts === true ? 'default' : modelSpec.artifacts || '',
+    skills: resolveSpecSkillsEnabled(undefined, modelSpec.skills),
+    artifacts: resolveSpecArtifacts(undefined, modelSpec.artifacts) ?? '',
   };
 
-  // For existing conversations, layer per-conversation localStorage overrides
-  // on top of spec defaults so user modifications persist across navigation.
-  // If localStorage is empty (e.g., cleared), spec values stand alone.
+  /** For existing conversations, layer per-conversation localStorage overrides on
+   *  top of spec defaults so user modifications persist across navigation. If
+   *  localStorage is empty (e.g. cleared), spec values stand alone.
+   *
+   *  Capabilities a hidden-badge spec configures are pinned: with no badge to
+   *  inspect or restore one, a value stored under an earlier configuration
+   *  would silently disable a tool the user cannot see. The pinning is per
+   *  capability, matching the server — a hidden spec silent on a capability
+   *  holds nothing over it, and erasing that stored value here is the one
+   *  divergence the server could not repair. */
   if (key !== Constants.NEW_CONVO) {
     const toolStorageMap: Array<[keyof t.TEphemeralAgent, string]> = [
       ['execute_code', LocalStorageKeys.LAST_CODE_TOGGLE_],
@@ -365,20 +392,34 @@ export function applyModelSpecEphemeralAgent({
       ['file_search', LocalStorageKeys.LAST_FILE_SEARCH_TOGGLE_],
       ['artifacts', LocalStorageKeys.LAST_ARTIFACTS_TOGGLE_],
       ['memory', LocalStorageKeys.LAST_MEMORY_TOGGLE_],
+      ['skills', LocalStorageKeys.LAST_SKILLS_TOGGLE_],
     ];
 
     for (const [toolKey, storagePrefix] of toolStorageMap) {
+      if (specOverridesUserToggle(modelSpec, toolKey)) {
+        continue;
+      }
       const raw = getTimestampedValue(`${storagePrefix}${key}`);
-      if (raw !== null) {
-        try {
-          agent[toolKey] = JSON.parse(raw) as never;
-        } catch {
-          // ignore parse errors
-        }
+      if (raw === null) {
+        continue;
+      }
+      try {
+        const stored = JSON.parse(raw);
+        /** Skills route back through the spec rule so a stored `true` cannot
+         *  lift a spec's `skills: false`, which every server writer enforces. */
+        agent[toolKey] = (
+          toolKey === 'skills'
+            ? resolveSpecSkillsEnabled(stored as boolean | undefined, modelSpec.skills)
+            : stored
+        ) as never;
+      } catch {
+        // ignore parse errors
       }
     }
 
-    const mcpRaw = localStorage.getItem(`${LocalStorageKeys.LAST_MCP_}${key}`);
+    const mcpRaw = specOverridesUserToggle(modelSpec, 'mcp')
+      ? null
+      : localStorage.getItem(`${LocalStorageKeys.LAST_MCP_}${key}`);
     if (mcpRaw !== null) {
       try {
         const parsed = JSON.parse(mcpRaw);
@@ -526,6 +567,68 @@ export function getModelSpecPreset(modelSpec?: t.TModelSpec) {
   };
 }
 
+/**
+ * The model spec a saved preset keeps when it is applied: the spec it was saved from,
+ * while that spec is still offered and still serves the preset's endpoint and model
+ * (or agent/assistant). Otherwise `null`, so a stale or repointed name never reaches the
+ * selector or the server. Hidden specs are absent from the client list and clear as well.
+ */
+export function resolvePresetSpec(
+  preset: Pick<t.TPreset, 'spec' | 'endpoint' | 'model' | 'agent_id' | 'assistant_id'>,
+  modelSpecs?: t.TModelSpec[],
+): string | null {
+  if (!preset.spec) {
+    return null;
+  }
+  const modelSpec = modelSpecs?.find((spec) => spec.name === preset.spec);
+  const endpoint = resolveModelSpecEndpoint(modelSpec);
+  if (!modelSpec || !endpoint || endpoint !== preset.endpoint) {
+    return null;
+  }
+  let target: 'agent_id' | 'assistant_id' | 'model' = 'model';
+  if (isAgentsEndpoint(endpoint)) {
+    target = 'agent_id';
+  } else if (isAssistantsEndpoint(endpoint)) {
+    target = 'assistant_id';
+  }
+  return (modelSpec.preset[target] || null) === (preset[target] || null) ? modelSpec.name : null;
+}
+
+/**
+ * The preset a user pinned as default, ready to start a new chat from, or `undefined` when
+ * the configured specs decide instead. Only a saved preset counts: the default spec that
+ * `useAppStartup` keeps in the same atom has no `presetId`. While specs are enforced,
+ * prioritized or the model menu is hidden, the pin must carry a spec that is still offered,
+ * so a new chat still always starts on a spec.
+ *
+ * When `agentsMap` is supplied (from a settled agent lookup or complete VIEW catalog), a
+ * saved-agent pin missing from it is confirmed unavailable and rejected. Passing `undefined`
+ * preserves the distinction between an unavailable agent and an unloaded catalog.
+ */
+export function getPinnedNewChatPreset(
+  pinned: t.TPreset | null | undefined,
+  startupConfig?: t.TStartupConfig,
+  agentsMap?: t.TAgentsMap,
+): t.TPreset | undefined {
+  if (!pinned?.presetId) {
+    return;
+  }
+  if (agentsMap != null && isStoredAgentPick(pinned) && agentsMap[pinned.agent_id] == null) {
+    return;
+  }
+  const modelSpecs = startupConfig?.modelSpecs;
+  const spec = resolvePresetSpec(pinned, modelSpecs?.list);
+  const requiresSpec =
+    (modelSpecs?.list?.length ?? 0) > 0 &&
+    (modelSpecs?.enforce === true ||
+      modelSpecs?.prioritize === true ||
+      (startupConfig?.interface?.modelSelect ?? true) !== true);
+  if (requiresSpec && spec == null) {
+    return;
+  }
+  return { ...pinned, spec };
+}
+
 /** Fields set by a model spec that should be cleared when switching to a non-spec conversation. */
 export const specDisplayFieldReset = {
   spec: null as string | null,
@@ -543,8 +646,20 @@ export function mergeQuerySettingsWithSpec(
   specPreset: t.TPreset | undefined,
   querySettings: t.TPreset,
 ): t.TPreset {
+  const changesEndpoint =
+    querySettings.endpoint != null && querySettings.endpoint !== specPreset?.endpoint;
   return {
     ...specPreset,
+    ...(changesEndpoint
+      ? {
+          model: undefined,
+          agent_id: undefined,
+          assistant_id: undefined,
+          endpointType: undefined,
+          codeEnvironmentMode: undefined,
+          codeWorkspaces: undefined,
+        }
+      : {}),
     ...querySettings,
     ...(specPreset != null && querySettings.spec == null ? specDisplayFieldReset : {}),
   };
@@ -648,21 +763,7 @@ export function normalizeStartupConfigModelSpecs(config: t.TStartupConfig): t.TS
   return { ...config, modelSpecs: { ...modelSpecs, list: normalized } };
 }
 
-/** Gets the default frontend-facing endpoint, dependent on iconURL definition.
- *
- * If the iconURL is defined in the endpoint config, use it, otherwise use the endpoint
- */
-export function getIconEndpoint({
-  endpointsConfig,
-  iconURL,
-  endpoint,
-}: {
-  endpointsConfig?: t.TEndpointsConfig;
-  iconURL?: string | null;
-  endpoint?: string | null;
-}) {
-  return (endpointsConfig?.[iconURL ?? ''] ? (iconURL ?? endpoint) : endpoint) ?? '';
-}
+export { getIconEndpoint } from '@librechat/chat';
 
 export const getEntity = ({
   endpoint,

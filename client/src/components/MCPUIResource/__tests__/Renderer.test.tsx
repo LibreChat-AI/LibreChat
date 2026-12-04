@@ -1,33 +1,87 @@
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { UIResourceRenderer as LegacyUIResourceRenderer } from '@mcp-ui/client';
 import type { TStartupConfig, UIResource } from 'librechat-data-provider';
 import { MCPAppsPolicyProvider } from '~/Providers/MCPAppsPolicyContext';
 import UIResourceRenderer from '../Renderer';
 
 jest.mock('@mcp-ui/client', () => ({
-  UIResourceRenderer: jest.fn(({ resource }) => (
-    <div data-testid="legacy-ui-resource" data-mime-type={resource.mimeType} />
+  UIResourceRenderer: jest.fn(({ resource, onUIAction }) => (
+    <div
+      data-testid="legacy-ui-resource"
+      data-mime-type={resource.mimeType}
+      onClick={() => onUIAction?.({ type: 'prompt', payload: { prompt: mockPrompt } })}
+    />
   )),
+}));
+
+let mockReadOnly = false;
+let mockConversation = 'first';
+let mockPrompt = 'First request';
+jest.mock('~/Providers/MessagesViewContext', () => ({
+  useIsMessagesViewReadOnly: () => mockReadOnly,
+  useOptionalMessagesConversation: () => ({ conversationId: mockConversation }),
 }));
 
 const mockLegacyRenderer = LegacyUIResourceRenderer as jest.MockedFunction<
   typeof LegacyUIResourceRenderer
 >;
 
-const renderEnabled = (ui: React.ReactElement) =>
-  render(
-    <MCPAppsPolicyProvider
-      startupConfig={{ mcpApps: { enabled: true, legacyHtmlEnabled: true } } as TStartupConfig}
-      ready
-      userId="user-1"
-    >
-      {ui}
-    </MCPAppsPolicyProvider>,
-  );
+const renderEnabled = (ui: React.ReactElement, maxActionPreviewChars?: number) =>
+  render(ui, {
+    wrapper: ({ children }) => (
+      <MCPAppsPolicyProvider
+        startupConfig={
+          {
+            mcpApps: { enabled: true, legacyHtmlEnabled: true, maxActionPreviewChars },
+          } as TStartupConfig
+        }
+        ready
+        userId="user-1"
+      >
+        {children}
+      </MCPAppsPolicyProvider>
+    ),
+  });
 
 describe('UIResourceRenderer', () => {
   beforeEach(() => {
     jest.clearAllMocks();
+  });
+
+  it('loads several resources inside a paragraph without invalid markup or announcements', async () => {
+    /** The lazy component keeps its module once resolved, so only the first render in this file can see it pending. */
+    const consoleError = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+    const resources = ['first', 'second', 'third'].map(
+      (id): UIResource => ({
+        resourceId: id,
+        uri: `ui://${id}`,
+        mimeType: 'text/html',
+        text: `<p>${id}</p>`,
+      }),
+    );
+
+    /** Markdown places an inline resource in a span inside the paragraph that holds its marker. */
+    renderEnabled(
+      <p>
+        <span>
+          {resources.map((resource) => (
+            <UIResourceRenderer key={resource.resourceId} resource={resource} />
+          ))}
+        </span>
+      </p>,
+    );
+
+    expect(screen.getAllByText('Loading interactive view...')).toHaveLength(3);
+    expect(mockLegacyRenderer).not.toHaveBeenCalled();
+    /** A paragraph cannot hold a block element, and React says so when a fallback is one. */
+    expect(
+      consoleError.mock.calls.filter(([message]) => String(message).includes('validateDOMNesting')),
+    ).toEqual([]);
+    /** The viewer opened none of these, so a single load must not announce itself once per resource. */
+    expect(screen.queryAllByRole('status')).toHaveLength(0);
+
+    expect(await screen.findAllByTestId('legacy-ui-resource')).toHaveLength(3);
+    expect(screen.queryByText('Loading interactive view...')).not.toBeInTheDocument();
   });
 
   it.each([
@@ -63,7 +117,7 @@ describe('UIResourceRenderer', () => {
     expect(mockLegacyRenderer).not.toHaveBeenCalled();
   });
 
-  it('forces text/html through the raw HTML renderer without popup permissions', () => {
+  it('forces text/html through the raw HTML renderer without popup permissions', async () => {
     const resource: UIResource = {
       resourceId: 'html-resource',
       uri: 'ui://html',
@@ -79,7 +133,7 @@ describe('UIResourceRenderer', () => {
       />,
     );
 
-    expect(screen.getByTestId('legacy-ui-resource')).toBeInTheDocument();
+    expect(await screen.findByTestId('legacy-ui-resource')).toBeInTheDocument();
     expect(mockLegacyRenderer).toHaveBeenCalledWith(
       expect.objectContaining({
         resource: expect.not.objectContaining({ contentType: expect.anything() }),
@@ -90,42 +144,52 @@ describe('UIResourceRenderer', () => {
     );
   });
 
-  it.each(['text/html; charset=utf-8', 'TEXT/HTML'])('normalizes HTML MIME type %s', (mimeType) => {
-    const resource: UIResource = {
-      resourceId: 'html-resource',
-      uri: 'ui://html',
-      mimeType,
-      text: '<p>Safe iframe content</p>',
-    };
+  it.each(['text/html; charset=utf-8', 'TEXT/HTML'])(
+    'normalizes HTML MIME type %s',
+    async (mimeType) => {
+      const resource: UIResource = {
+        resourceId: 'html-resource',
+        uri: 'ui://html',
+        mimeType,
+        text: '<p>Safe iframe content</p>',
+      };
 
-    renderEnabled(<UIResourceRenderer resource={resource} />);
+      renderEnabled(<UIResourceRenderer resource={resource} />);
 
-    expect(mockLegacyRenderer).toHaveBeenCalledWith(
-      expect.objectContaining({
-        resource: expect.objectContaining({ mimeType: 'text/html' }),
-        supportedContentTypes: ['rawHtml'],
-      }),
-      expect.any(Object),
-    );
-  });
+      await waitFor(() =>
+        expect(mockLegacyRenderer).toHaveBeenCalledWith(
+          expect.objectContaining({
+            resource: expect.objectContaining({ mimeType: 'text/html' }),
+            supportedContentTypes: ['rawHtml'],
+          }),
+          expect.any(Object),
+        ),
+      );
+    },
+  );
 
-  it.each([undefined, null])('defaults an absent MIME type (%s) to legacy HTML', (mimeType) => {
-    const resource = {
-      resourceId: 'legacy-resource',
-      uri: 'ui://legacy',
-      mimeType,
-      text: '<p>Legacy resource</p>',
-    } as unknown as UIResource;
+  it.each([undefined, null])(
+    'defaults an absent MIME type (%s) to legacy HTML',
+    async (mimeType) => {
+      const resource = {
+        resourceId: 'legacy-resource',
+        uri: 'ui://legacy',
+        mimeType,
+        text: '<p>Legacy resource</p>',
+      } as unknown as UIResource;
 
-    renderEnabled(<UIResourceRenderer resource={resource} />);
+      renderEnabled(<UIResourceRenderer resource={resource} />);
 
-    expect(mockLegacyRenderer).toHaveBeenCalledWith(
-      expect.objectContaining({
-        resource: expect.objectContaining({ mimeType: 'text/html' }),
-      }),
-      expect.any(Object),
-    );
-  });
+      await waitFor(() =>
+        expect(mockLegacyRenderer).toHaveBeenCalledWith(
+          expect.objectContaining({
+            resource: expect.objectContaining({ mimeType: 'text/html' }),
+          }),
+          expect.any(Object),
+        ),
+      );
+    },
+  );
 
   it('does not reinterpret an explicit empty MIME type as HTML', () => {
     const resource: UIResource = {
@@ -153,5 +217,85 @@ describe('UIResourceRenderer', () => {
 
     expect(container).toBeEmptyDOMElement();
     expect(mockLegacyRenderer).not.toHaveBeenCalled();
+  });
+});
+
+describe('legacy action confirmation', () => {
+  const resource: UIResource = { resourceId: 'first', uri: 'ui://first', mimeType: 'text/html' };
+
+  beforeEach(() => {
+    mockReadOnly = false;
+    mockConversation = 'first';
+    mockPrompt = 'First request';
+  });
+
+  it('keeps the first reviewed text when the iframe sends a replacement', async () => {
+    const submit = jest.fn();
+    renderEnabled(<UIResourceRenderer resource={resource} onSubmit={submit} />);
+    const frame = await screen.findByTestId('legacy-ui-resource');
+    fireEvent.click(frame);
+    mockPrompt = 'Replacement';
+    fireEvent.click(frame);
+    expect(screen.getByText('First request')).toBeInTheDocument();
+    expect(screen.queryByText('Replacement')).not.toBeInTheDocument();
+    expect(submit).not.toHaveBeenCalled();
+  });
+
+  it('retains the reviewed message until the chat accepts submission', async () => {
+    const submit = jest.fn().mockReturnValueOnce(false);
+    renderEnabled(<UIResourceRenderer resource={resource} onSubmit={submit} />);
+    fireEvent.click(await screen.findByTestId('legacy-ui-resource'));
+    const send = screen.getByRole('button', { name: 'Send as new message' });
+    fireEvent.click(send);
+    expect(screen.getByText('First request')).toBeInTheDocument();
+    fireEvent.click(send);
+    expect(submit).toHaveBeenNthCalledWith(2, { text: 'First request' });
+    expect(screen.queryByText('First request')).not.toBeInTheDocument();
+  });
+
+  it('uses the host preview limit and still accepts a subsequent shorter request', async () => {
+    const submit = jest.fn();
+    renderEnabled(<UIResourceRenderer resource={resource} onSubmit={submit} />, 32);
+    const frame = await screen.findByTestId('legacy-ui-resource');
+    mockPrompt = 'x'.repeat(33);
+    fireEvent.click(frame);
+    expect(screen.getByRole('status')).toHaveTextContent('longer than 32 characters');
+    expect(submit).not.toHaveBeenCalled();
+    mockPrompt = 'Shorter request';
+    fireEvent.click(frame);
+    expect(screen.getByText('Shorter request')).toBeInTheDocument();
+    expect(screen.queryByRole('status')).not.toBeInTheDocument();
+  });
+
+  it('lets the deployment raise the preview limit', async () => {
+    const submit = jest.fn();
+    renderEnabled(<UIResourceRenderer resource={resource} onSubmit={submit} />, 20_000);
+    mockPrompt = 'x'.repeat(17_000);
+    fireEvent.click(await screen.findByTestId('legacy-ui-resource'));
+    expect(screen.getByText(mockPrompt)).toBeInTheDocument();
+    expect(submit).not.toHaveBeenCalled();
+  });
+
+  it('clears a proposal when the host switches conversations', async () => {
+    const submit = jest.fn();
+    const view = () => <UIResourceRenderer resource={resource} onSubmit={submit} />;
+    const { rerender } = renderEnabled(view());
+    fireEvent.click(await screen.findByTestId('legacy-ui-resource'));
+    expect(screen.getByText('First request')).toBeInTheDocument();
+
+    mockConversation = 'second';
+    rerender(view());
+    expect(screen.queryByText('First request')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Send as new message' })).not.toBeInTheDocument();
+    expect(submit).not.toHaveBeenCalled();
+  });
+
+  it('does not offer confirmation in a read-only view', async () => {
+    mockReadOnly = true;
+    const submit = jest.fn();
+    renderEnabled(<UIResourceRenderer resource={resource} onSubmit={submit} />);
+    fireEvent.click(await screen.findByTestId('legacy-ui-resource'));
+    expect(screen.queryByText('First request')).not.toBeInTheDocument();
+    expect(submit).not.toHaveBeenCalled();
   });
 });

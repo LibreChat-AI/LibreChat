@@ -315,11 +315,10 @@ async function writeStorageState(env, storagePath) {
   const browser = await chromium.launch({ headless: true });
 
   try {
-    const page = await browser.newPage();
-    /** Specs send with Enter, which the app no longer does by default. */
+    /** Pinned like the test fixtures; the host locale would translate the English locators. */
+    const page = await browser.newPage({ locale: 'en-US' });
     await page.context().addInitScript(() => {
       localStorage.setItem('navVisible', 'true');
-      localStorage.setItem('enterToSend', 'true');
     });
 
     await page.goto(baseURL, { timeout });

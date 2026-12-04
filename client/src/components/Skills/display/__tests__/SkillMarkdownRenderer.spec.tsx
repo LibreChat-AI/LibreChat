@@ -27,12 +27,15 @@ describe('SkillMarkdownRenderer', () => {
     renderMarkdown('[source selection](references/source-selection.md)');
 
     const link = screen.getByRole('link', { name: 'source selection' });
-    expect(link).toHaveAttribute('href', '/skills/skill-id?file=references%2Fsource-selection.md');
+    expect(link).toHaveAttribute(
+      'href',
+      '/skills/skill-id?skill=skill-id&file=references%2Fsource-selection.md',
+    );
 
     fireEvent.click(link);
 
     expect(screen.getByTestId('location')).toHaveTextContent(
-      '/skills/skill-id?file=references%2Fsource-selection.md',
+      '/skills/skill-id?skill=skill-id&file=references%2Fsource-selection.md',
     );
   });
 
@@ -48,15 +51,15 @@ describe('SkillMarkdownRenderer', () => {
 
     expect(screen.getByRole('link', { name: 'sibling' })).toHaveAttribute(
       'href',
-      '/skills/skill-id?file=references%2Fguides%2Fsource.md',
+      '/skills/skill-id?skill=skill-id&file=references%2Fguides%2Fsource.md',
     );
     expect(screen.getByRole('link', { name: 'parent' })).toHaveAttribute(
       'href',
-      '/skills/skill-id?file=references%2Foverview.md',
+      '/skills/skill-id?skill=skill-id&file=references%2Foverview.md',
     );
     expect(screen.getByRole('link', { name: 'encoded' })).toHaveAttribute(
       'href',
-      '/skills/skill-id?file=references%2Fsource%20selection.md#details',
+      '/skills/skill-id?skill=skill-id&file=references%2Fsource+selection.md#details',
     );
   });
 

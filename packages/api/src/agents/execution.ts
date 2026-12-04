@@ -56,6 +56,7 @@ export interface CodeExecutionContext {
   codeEnvironmentSettings?: CodeEnvironmentUserSettings;
   /** Server-derived conversation identity, activated only after worker capability negotiation. */
   conversationWorkspaceInstanceId?: string;
+  additionalCodeWorkspaces?: NonNullable<CodeExecutionContext['codeWorkspace']>[];
   /** Live, server-validated directory selection. Never derive session reuse from this field. */
   codeWorkspace?: CodeWorkspaceSelection & {
     operations: CodeWorkspaceOperation[];
@@ -68,6 +69,8 @@ export interface CodeExecutionContext {
     maxCommandTimeoutMs?: number;
     /** Edit features the worker negotiated with the Code API. Omitted by older workers. */
     editFileFeatures?: WorkspaceEditFileFeature[];
+    /** The worker negotiated detached commands and the environment has not opted out. */
+    detachedCommands?: boolean;
     instructions?: CodeWorkspaceDescriptor['instructions'];
     environment?: CodeWorkspaceDescriptor['environment'];
   };
@@ -128,12 +131,18 @@ export function captureCodeExecutionApprovalBinding(
     const agentId = agent?.id ?? null;
     const routeHashes = [agent?.codeExecutionContext, ...(agent?.codeExecutionChoices ?? [])]
       .filter((context): context is CodeExecutionContext => context?.statefulSessions === true)
-      .map((context) => hashCodeExecutionTarget(agentId, context));
-    if (routeHashes.length === 0) {
-      continue;
-    }
-    /** An agent with per-call choices folds its default and every choice into one
-     * target, so each agent contributes at most one entry to the bounded binding. */
+      .map((context) => {
+        const primary = hashCodeExecutionTarget(agentId, context);
+        if (!context.additionalCodeWorkspaces?.length) return primary;
+        const additional = context.additionalCodeWorkspaces.map((codeWorkspace) =>
+          hashCodeExecutionTarget(agentId, { ...context, codeWorkspace }),
+        );
+        return createHash('sha256')
+          .update(JSON.stringify(['workspaces', primary, [...new Set(additional)].sort()]))
+          .digest('hex');
+      });
+    if (routeHashes.length === 0) continue;
+    /** Each agent contributes at most one entry to the bounded binding. */
     addTarget({
       agentId,
       targetHash:

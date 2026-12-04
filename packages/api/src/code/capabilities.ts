@@ -104,12 +104,15 @@ export async function resolveCodeExecutionWorkspaceContext({
   context,
   requestedSelections,
   persistedSelections,
+  requiresLiveCapabilities = true,
   environments,
   getAppConfig,
 }: {
   context: CodeExecutionContext;
   requestedSelections?: unknown;
   persistedSelections?: unknown;
+  /** Only host-side execution batches may skip discovery; initialization requires it. */
+  requiresLiveCapabilities?: boolean;
   environments?: readonly CodeEnvironmentConfig[];
   getAppConfig?: CodeCapabilityConfigLoader;
 }): Promise<CodeExecutionContext> {
@@ -135,6 +138,8 @@ export async function resolveCodeExecutionWorkspaceContext({
   );
   if (selection == null) throw new CodeWorkspaceSelectionError('required');
 
+  if (!requiresLiveCapabilities) return context;
+
   let status: CodeBridgeWorkerStatus;
   try {
     status = await readAuthorizedAttachedWorkerStatus(context, environments, getAppConfig);
@@ -153,28 +158,32 @@ export async function resolveCodeExecutionWorkspaceContext({
   if (!status.workspaces || !status.operations) {
     throw new CodeWorkspaceSelectionError('unsupported');
   }
-  const workspace = status.workspaces.find(({ id }) => id === selection.workspaceId);
-  if (!workspace) {
-    throw new CodeWorkspaceSelectionError('missing');
-  }
-  const supportsIsolation = workspace.workspaceInstances?.includes('git_worktree') === true;
-  if (
-    !isCodeWorkspaceCheckoutAvailable(
-      selection,
-      workspace,
-      context.codeEnvironmentConfigSchema?.workspaces?.allowCheckoutSelection === true,
-    ) ||
-    (selection.checkout === 'isolated' && !context.conversationWorkspaceInstanceId)
-  ) {
-    throw new CodeWorkspaceSelectionError('unsupported');
-  }
-  const usesIsolation =
-    selection.checkout !== 'source' && supportsIsolation && context.conversationWorkspaceInstanceId;
-  return {
-    ...context,
-    codeWorkspace: {
+  const workspaces = status.workspaces;
+  const operations = status.operations;
+  const resolve = (workspaceId: string): NonNullable<CodeExecutionContext['codeWorkspace']> => {
+    const workspace = workspaces.find(({ id }) => id === workspaceId);
+    if (!workspace) {
+      throw new CodeWorkspaceSelectionError('missing');
+    }
+    const supportsIsolation = workspace.workspaceInstances?.includes('git_worktree') === true;
+    if (
+      !isCodeWorkspaceCheckoutAvailable(
+        selection,
+        workspace,
+        context.codeEnvironmentConfigSchema?.workspaces?.allowCheckoutSelection === true,
+      ) ||
+      (selection.checkout === 'isolated' && !context.conversationWorkspaceInstanceId)
+    ) {
+      throw new CodeWorkspaceSelectionError('unsupported');
+    }
+    const usesIsolation =
+      selection.checkout !== 'source' &&
+      supportsIsolation &&
+      context.conversationWorkspaceInstanceId;
+    return {
       ...selection,
-      operations: [...(workspace.operations ?? status.operations)],
+      workspaceId,
+      operations: [...(workspace.operations ?? operations)],
       ...(usesIsolation ? { workspaceInstanceId: context.conversationWorkspaceInstanceId } : {}),
       ...(isLinkedWorktreeRoutingAllowed(
         context.codeEnvironmentConfigSchema?.workspaces?.linkedWorktrees,
@@ -190,9 +199,32 @@ export async function resolveCodeExecutionWorkspaceContext({
       ...(status.editFileFeatures?.length
         ? { editFileFeatures: [...status.editFileFeatures] }
         : {}),
+      ...(status.commandFeatures?.includes('detached') === true &&
+      context.codeEnvironmentConfigSchema?.workspaces?.detachedCommands !== false
+        ? { detachedCommands: true }
+        : {}),
       ...(workspace.instructions ? { instructions: workspace.instructions } : {}),
       ...(workspace.environment ? { environment: workspace.environment } : {}),
-    },
+    };
+  };
+  const primary = resolve(selection.workspaceId);
+  const additional = selection.additionalWorkspaceIds;
+  const allowed =
+    context.codeEnvironmentConfigSchema?.workspaces?.allowAdditionalWorkspaces === true;
+  const additionalCodeWorkspaces = (allowed ? additional : undefined)?.flatMap((id) => {
+    try {
+      return [resolve(id)];
+    } catch (error) {
+      if (error instanceof CodeWorkspaceSelectionError) return [];
+      throw error;
+    }
+  });
+  return {
+    ...context,
+    codeWorkspace: primary,
+    ...(additionalCodeWorkspaces?.length || context.additionalCodeWorkspaces
+      ? { additionalCodeWorkspaces }
+      : {}),
   };
 }
 

@@ -1,40 +1,16 @@
 import React from 'react';
-import { RecoilRoot } from 'recoil';
 import { getDefaultStore } from 'jotai';
 import '@testing-library/jest-dom/extend-expect';
 import { MemoryRouter } from 'react-router-dom';
 import { MessagesSquare, NotebookPen } from 'lucide-react';
-import { render, fireEvent, screen } from '@testing-library/react';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { act, cleanup, render, fireEvent, screen, within } from '@testing-library/react';
 import type { NavLink } from '~/common';
 import { ActivePanelProvider, DEFAULT_PANEL, activePanelAtom } from '~/Providers';
+import { leaveGuardAtom } from '~/components/Workspace/Page/guard';
+import { createBalanceTestHarness } from 'test/balance';
 
 const mockNewConversation = jest.fn();
 const mockClearMessagesCache = jest.fn();
-
-jest.mock('~/store', () => {
-  const { atom } = jest.requireActual('recoil');
-  let counter = 0;
-  const customShortcutsAtom = atom({
-    key: 'mock-customShortcuts',
-    default: {},
-  });
-  const shortcutsEnabledAtom = atom({
-    key: 'mock-shortcutsEnabled',
-    default: true,
-  });
-  return {
-    __esModule: true,
-    default: {
-      conversationByIndex: () =>
-        atom({ key: `mock-conversationByIndex-${counter++}`, default: null }),
-      conversationIdByIndex: () =>
-        atom({ key: `mock-conversationIdByIndex-${counter++}`, default: null }),
-      customShortcuts: customShortcutsAtom,
-      shortcutsEnabled: shortcutsEnabledAtom,
-    },
-  };
-});
 
 jest.mock('~/hooks', () => ({
   useLocalize: () => (key: string) => key,
@@ -67,13 +43,15 @@ jest.mock('~/hooks/Conversations/useNewChat', () => ({
   }),
 }));
 
-jest.mock('~/utils', () => ({
-  clearMessagesCache: (...args: unknown[]) => mockClearMessagesCache(...args),
-  cn: (...classes: unknown[]) => classes.filter(Boolean).join(' '),
-}));
-
 jest.mock('~/components/Chat/Menus/OpenSidebar', () => ({
   CLOSE_SIDEBAR_ID: 'close-sidebar',
+}));
+
+jest.mock('~/components/Workspace/Toggle', () => ({
+  __esModule: true,
+  default: function WorkspaceToggle() {
+    return <button type="button" data-testid="workspace-navigation-toggle" />;
+  },
 }));
 
 jest.mock('~/components/Nav/AccountSettings', () => ({
@@ -96,7 +74,7 @@ const createLinks = (): NavLink[] => [
   },
 ];
 
-const createQueryClient = () => new QueryClient({ defaultOptions: { queries: { retry: false } } });
+let harness: ReturnType<typeof createBalanceTestHarness>;
 
 function renderPanel({
   expanded = true,
@@ -106,6 +84,8 @@ function renderPanel({
   onNavigate,
   initialPanel = DEFAULT_PANEL,
   switchToHistory = true,
+  showLabels = false,
+  workspace = false,
 }: {
   expanded?: boolean;
   links?: NavLink[];
@@ -114,25 +94,27 @@ function renderPanel({
   onNavigate?: jest.Mock;
   initialPanel?: string;
   switchToHistory?: boolean;
+  showLabels?: boolean;
+  workspace?: boolean;
 } = {}) {
   getDefaultStore().set(activePanelAtom, initialPanel);
 
   const result = render(
     <MemoryRouter>
-      <QueryClientProvider client={createQueryClient()}>
-        <RecoilRoot>
-          <ActivePanelProvider>
-            <ExpandedPanel
-              links={links}
-              expanded={expanded}
-              onCollapse={onCollapse}
-              onExpand={onExpand}
-              onNavigate={onNavigate}
-              switchToHistory={switchToHistory}
-            />
-          </ActivePanelProvider>
-        </RecoilRoot>
-      </QueryClientProvider>
+      <harness.Wrapper>
+        <ActivePanelProvider>
+          <ExpandedPanel
+            links={links}
+            expanded={expanded}
+            onCollapse={onCollapse}
+            onExpand={onExpand}
+            onNavigate={onNavigate}
+            switchToHistory={switchToHistory}
+            showLabels={showLabels}
+            workspace={workspace}
+          />
+        </ActivePanelProvider>
+      </harness.Wrapper>
     </MemoryRouter>,
   );
 
@@ -143,6 +125,78 @@ describe('ExpandedPanel', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     localStorage.clear();
+    harness = createBalanceTestHarness({ jotaiStore: getDefaultStore() });
+  });
+  afterEach(() => {
+    cleanup();
+    harness.client.clear();
+  });
+
+  it.each([true, false])('renders account usage when expanded=%s', async (expanded) => {
+    renderPanel({ expanded });
+    fireEvent.click(await screen.findByRole('button', { name: 'Account usage' }));
+    const card = await screen.findByRole('dialog', { name: 'Account usage' });
+    expect(await within(card).findByTestId('balance-value')).toHaveTextContent('3,100,000 credits');
+    expect(harness.getBalance).toHaveBeenCalledTimes(1);
+  });
+
+  describe('workspace navigation toggle', () => {
+    it('places the workspace toggle directly above new chat', () => {
+      renderPanel({ workspace: true });
+      const panel = screen.getByTestId('new-chat-button').closest('[data-sidebar-labels]');
+      const buttons = panel?.querySelectorAll('button, a') ?? [];
+      const order = Array.from(buttons).map((node) => node.getAttribute('data-testid'));
+      expect(order.indexOf('new-chat-button')).toBe(
+        order.indexOf('workspace-navigation-toggle') + 1,
+      );
+      expect(screen.queryByTestId('close-sidebar-button')).not.toBeInTheDocument();
+      expect(screen.queryByTestId('open-sidebar-button')).not.toBeInTheDocument();
+    });
+  });
+
+  describe('sidebar toggle button', () => {
+    it('collapses without forwarding the click event as an afterSlide callback', () => {
+      const { onCollapse } = renderPanel({ expanded: true });
+      fireEvent.click(screen.getByTestId('close-sidebar-button'));
+      expect(onCollapse).toHaveBeenCalledTimes(1);
+      expect(onCollapse).toHaveBeenCalledWith();
+    });
+
+    it('expands without forwarding the click event', () => {
+      const { onExpand } = renderPanel({ expanded: false });
+      fireEvent.click(screen.getByTestId('open-sidebar-button'));
+      expect(onExpand).toHaveBeenCalledTimes(1);
+      expect(onExpand).toHaveBeenCalledWith();
+    });
+  });
+
+  describe.each([false, true])('navigation with showLabels=%s', (showLabels) => {
+    it('keeps the same accessible actions and panel switching', () => {
+      const { onCollapse } = renderPanel({ showLabels });
+      const history = screen.getByRole('button', { name: 'com_ui_chat_history' });
+      const prompts = screen.getByRole('button', { name: 'com_ui_prompts' });
+      for (const button of [history, prompts, screen.getByTestId('new-chat-button')]) {
+        expect(button.querySelector('[data-sidebar-navigation-label]')).toHaveAttribute(
+          'aria-hidden',
+          String(!showLabels),
+        );
+      }
+      fireEvent.click(prompts);
+      expect(prompts).toHaveAttribute('aria-pressed', 'true');
+      expect(getDefaultStore().get(activePanelAtom)).toBe('prompts');
+      fireEvent.click(prompts);
+      expect(onCollapse).toHaveBeenCalledTimes(1);
+    });
+
+    it('keeps unavailable options disabled', () => {
+      const links = createLinks();
+      links[1].disabled = true;
+      renderPanel({ showLabels, links });
+      const prompts = screen.getByRole('button', { name: 'com_ui_prompts' });
+      expect(prompts).toBeDisabled();
+      fireEvent.click(prompts);
+      expect(getDefaultStore().get(activePanelAtom)).toBe(DEFAULT_PANEL);
+    });
   });
 
   describe('NavIconButton collapse toggle', () => {
@@ -234,6 +288,21 @@ describe('ExpandedPanel', () => {
 
       expect(mockNewConversation).toHaveBeenCalledTimes(1);
       expect(getDefaultStore().get(activePanelAtom)).toBe(DEFAULT_PANEL);
+    });
+
+    it('asks an editor with unsaved edits before a new chat leaves it', () => {
+      const asked: Array<() => void> = [];
+      getDefaultStore().set(leaveGuardAtom, () => (go: () => void) => asked.push(go));
+      try {
+        renderPanel({ expanded: true, initialPanel: 'prompts' });
+        fireEvent.click(screen.getByTestId('new-chat-button'));
+        expect(mockNewConversation).not.toHaveBeenCalled();
+        expect(asked).toHaveLength(1);
+        act(() => asked[0]());
+        expect(mockNewConversation).toHaveBeenCalledTimes(1);
+      } finally {
+        getDefaultStore().set(leaveGuardAtom, null);
+      }
     });
 
     it('does not switch panel on new chat click when setting is disabled', () => {

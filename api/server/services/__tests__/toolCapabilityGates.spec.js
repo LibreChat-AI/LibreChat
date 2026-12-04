@@ -54,13 +54,16 @@ const CLASSIFIED = {
   'packages/api/src/agents/initialize.ts': 4,
 
   // -- Not gates ---------------------------------------------------------------
+  /** Historical-name prediction only: a marker entry and expansion controlled by
+   *  `codeExecutionAvailable`. This helper neither loads nor executes tools. */
+  'packages/api/src/agents/tools.ts': 2,
   /** The upload-resource map entry, and one mention in a doc comment. */
   'packages/api/src/tools/rolePermissions.ts': 2,
   /** Default capability list shipped in config. */
   'packages/data-provider/src/config.ts': 2,
   /** Config normalization only: strips stale `tool_options` when the capability
    *  is off. Execution is gated by the loaders, so this needs no grant. */
-  'api/server/controllers/agents/v1.js': 1,
+  'packages/api/src/agents/creates.ts': 1,
 };
 
 /** @returns {string[]} repo-relative files under `dir`, excluding tests. */

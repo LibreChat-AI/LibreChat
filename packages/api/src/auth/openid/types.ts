@@ -6,6 +6,7 @@ import type {
   OpenIDSessionIdentitySource,
   RefreshTokenBridgeIdentity,
 } from '~/utils/identity';
+import type { TokenRetirementSignals } from '../twoFactor';
 
 export type TokenPreference = 'access_token' | 'id_token';
 export type AsyncVoidCallback = (error?: Error | null) => void;
@@ -22,6 +23,7 @@ export interface OpenIDClaims {
   sub: string;
   oid?: string;
   email?: string;
+  email_verified?: boolean;
   iss?: string;
 }
 
@@ -91,7 +93,7 @@ export interface OpenIDResponse {
   clearCookie?: (name: string) => void;
 }
 
-export interface OpenIDUser extends AuthIdentitySource {
+export interface OpenIDUser extends AuthIdentitySource, TokenRetirementSignals {
   _id?: string | number | { toString(): string };
   id?: string;
   email?: string;
@@ -109,6 +111,7 @@ export interface OpenIDRefreshResolution {
   user?: OpenIDUser | null;
   error?: string | null;
   migration?: boolean;
+  needsEmailBinding?: boolean;
 }
 
 export interface OpenIDLogger {
@@ -140,6 +143,7 @@ export interface RefreshFlightRecord {
   encryptedResult?: string;
   errorMessage?: string;
   expiresAt?: Date | string;
+  usable?: { ownerId?: string; until?: Date | string };
 }
 
 export interface RefreshTokenBridgeInput {

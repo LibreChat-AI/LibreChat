@@ -1,6 +1,6 @@
 import mongoose, { Types } from 'mongoose';
-import { ErrorTypes } from 'librechat-data-provider';
 import { MongoMemoryServer } from 'mongodb-memory-server';
+import { ErrorTypes, SystemRoles } from 'librechat-data-provider';
 import { logger, tenantStorage, createMethods, createModels } from '@librechat/data-schemas';
 import type { IUser, AppConfig, UserMethods } from '@librechat/data-schemas';
 import type { CommandStartedEvent } from 'mongodb';
@@ -8,8 +8,12 @@ import type { FilterQuery } from 'mongoose';
 import {
   findOpenIDUser,
   getOpenIdEmail,
+  isOpenIdEmailVerified,
+  applyOpenIDProfile,
+  bindOpenIdEmailAccount,
   getOpenIdIssuer,
   createOpenIDUser,
+  isOpenIdIssuerMatch,
   normalizeOpenIdIssuer,
 } from './openid';
 import { recordOpenIDUserLookup } from '~/app/metrics';
@@ -46,6 +50,52 @@ describe('normalizeOpenIdIssuer', () => {
   });
 });
 
+describe('isOpenIdIssuerMatch', () => {
+  it('matches after normalization, ignoring a trailing slash', () => {
+    expect(isOpenIdIssuerMatch('https://issuer.example.com', 'https://issuer.example.com/')).toBe(
+      true,
+    );
+  });
+
+  it('matches a {tenantid} template against a concrete tenant segment', () => {
+    expect(
+      isOpenIdIssuerMatch(
+        'https://login.microsoftonline.com/{tenantid}/v2.0',
+        'https://login.microsoftonline.com/11111111-2222-3333-4444-555555555555/v2.0',
+      ),
+    ).toBe(true);
+  });
+
+  it('rejects a template match with an extra path segment', () => {
+    expect(
+      isOpenIdIssuerMatch(
+        'https://login.microsoftonline.com/{tenantid}/v2.0',
+        'https://login.microsoftonline.com/11111111-2222-3333-4444-555555555555/extra/v2.0',
+      ),
+    ).toBe(false);
+  });
+
+  it('rejects a template match against a different host', () => {
+    expect(
+      isOpenIdIssuerMatch(
+        'https://login.microsoftonline.com/{tenantid}/v2.0',
+        'https://attacker.example.com/11111111-2222-3333-4444-555555555555/v2.0',
+      ),
+    ).toBe(false);
+  });
+
+  it('rejects a non-template mismatch', () => {
+    expect(isOpenIdIssuerMatch('https://issuer.example.com', 'https://other.example.com')).toBe(
+      false,
+    );
+  });
+
+  it('rejects when either issuer is missing', () => {
+    expect(isOpenIdIssuerMatch(undefined, 'https://issuer.example.com')).toBe(false);
+    expect(isOpenIdIssuerMatch('https://issuer.example.com', undefined)).toBe(false);
+  });
+});
+
 describe('getOpenIdIssuer', () => {
   const originalOpenIdIssuer = process.env.OPENID_ISSUER;
 
@@ -71,6 +121,33 @@ describe('getOpenIdIssuer', () => {
       getOpenIdIssuer({}, { serverMetadata: () => ({ issuer: 'https://metadata.example.com/' }) }),
     ).toBe('https://metadata.example.com');
     expect(getOpenIdIssuer({})).toBe('https://env.example.com');
+  });
+});
+
+describe('OpenID email evidence', () => {
+  it('accepts only a boolean verification claim for the selected address', () => {
+    const email = 'me@example.com';
+    expect(isOpenIdEmailVerified(email, { email, email_verified: true })).toBe(true);
+    expect(isOpenIdEmailVerified(email, { email, email_verified: 'false' })).toBe(false);
+    expect(
+      isOpenIdEmailVerified(email, { email: 'someone-else@example.com', email_verified: true }),
+    ).toBe(false);
+  });
+
+  it('preserves the stored email on a subject-bound login with an unverified new address', () => {
+    const user = {
+      _id: newId(),
+      email: 'original@example.com',
+      emailVerified: true,
+    } as IUser;
+    const updated = applyOpenIDProfile(user, {
+      openidId: 'subject',
+      email: 'new@example.com',
+      emailVerified: false,
+      name: 'User',
+      username: 'user',
+    });
+    expect(updated).toMatchObject({ email: user.email, emailVerified: true, openidId: 'subject' });
   });
 });
 
@@ -112,6 +189,7 @@ describe('findOpenIDUser', () => {
         openidId: 'openid_123',
         openidIssuer: issuer,
         findUser: mockFindUser,
+        emailVerified: true,
         email: 'user@example.com',
       });
 
@@ -178,6 +256,7 @@ describe('findOpenIDUser', () => {
         openidIssuer: issuer,
         findUser: mockFindUser,
         idOnTheSource: 'source_123',
+        emailVerified: true,
         email: 'user@example.com',
       });
 
@@ -209,6 +288,7 @@ describe('findOpenIDUser', () => {
         openidId: 'openid_123',
         openidIssuer: 'https://issuer.example.com/',
         findUser: mockFindUser,
+        emailVerified: true,
         email: 'user@example.com',
       });
 
@@ -296,6 +376,7 @@ describe('findOpenIDUser', () => {
         openidId: 'openid_123',
         idOnTheSource: 'source_123',
         findUser: mockFindUser,
+        emailVerified: true,
         email: 'user@example.com',
       });
 
@@ -326,6 +407,7 @@ describe('findOpenIDUser', () => {
         openidId: 'openid_123',
         openidIssuer: issuer,
         findUser: mockFindUser,
+        emailVerified: true,
         email: 'user@example.com',
       });
 
@@ -352,6 +434,7 @@ describe('findOpenIDUser', () => {
         openidId: 'openid_123',
         openidIssuer: issuer,
         findUser: mockFindUser,
+        emailVerified: true,
         email: 'user@example.com',
       });
 
@@ -402,6 +485,7 @@ describe('findOpenIDUser', () => {
         openidId: 'openid_123',
         openidIssuer: issuer,
         findUser: mockFindUser,
+        emailVerified: true,
         email: 'user@example.com',
       });
 
@@ -427,6 +511,7 @@ describe('findOpenIDUser', () => {
         openidId: 'openid_123',
         openidIssuer: issuer,
         findUser: mockFindUser,
+        emailVerified: true,
         email: 'user@example.com',
       });
 
@@ -453,6 +538,7 @@ describe('findOpenIDUser', () => {
         openidId: 'openid_123',
         openidIssuer: issuer,
         findUser: mockFindUser,
+        emailVerified: true,
         email: 'user@example.com',
       });
 
@@ -479,6 +565,7 @@ describe('findOpenIDUser', () => {
         openidId: 'openid_123',
         openidIssuer: 'https://issuer-b.example.com',
         findUser: mockFindUser,
+        emailVerified: true,
         email: 'user@example.com',
       });
 
@@ -505,6 +592,7 @@ describe('findOpenIDUser', () => {
         openidId: 'openid_123',
         openidIssuer: 'https://issuer-b.example.com',
         findUser: mockFindUser,
+        emailVerified: true,
         email: 'user@example.com',
       });
 
@@ -525,14 +613,14 @@ describe('findOpenIDUser', () => {
         // No provider and no openidId - needs migration
       } as IUser;
 
-      mockFindUser
-        .mockResolvedValueOnce(null) // Primary condition fails
-        .mockResolvedValueOnce(mockUser); // Email search finds user without openidId
+      process.env.OPENID_ISSUER = issuer;
+      mockFindUser.mockImplementation(async (filter) => (filter.email ? mockUser : null));
 
       const result = await findOpenIDUser({
         openidId: 'openid_123',
         openidIssuer: issuer,
         findUser: mockFindUser,
+        emailVerified: true,
         email: 'user@example.com',
       });
 
@@ -545,6 +633,7 @@ describe('findOpenIDUser', () => {
         },
         error: null,
         migration: true,
+        needsEmailBinding: true,
       });
     });
 
@@ -555,12 +644,14 @@ describe('findOpenIDUser', () => {
         username: 'testuser',
       } as IUser;
 
-      mockFindUser.mockResolvedValueOnce(null).mockResolvedValueOnce(mockUser);
+      process.env.OPENID_ISSUER = issuer;
+      mockFindUser.mockImplementation(async (filter) => (filter.email ? mockUser : null));
 
       const result = await findOpenIDUser({
         openidId: 'openid_123',
         openidIssuer: 'https://issuer.example.com',
         findUser: mockFindUser,
+        emailVerified: true,
         email: 'user@example.com',
       });
 
@@ -573,6 +664,7 @@ describe('findOpenIDUser', () => {
         },
         error: null,
         migration: true,
+        needsEmailBinding: true,
       });
     });
 
@@ -591,6 +683,7 @@ describe('findOpenIDUser', () => {
         openidId: 'openid_123',
         openidIssuer: issuer,
         findUser: mockFindUser,
+        emailVerified: true,
         email: 'user@example.com',
       });
 
@@ -616,6 +709,7 @@ describe('findOpenIDUser', () => {
         openidId: 'openid_123',
         openidIssuer: issuer,
         findUser: mockFindUser,
+        emailVerified: true,
         email: 'user@example.com',
       });
 
@@ -637,6 +731,7 @@ describe('findOpenIDUser', () => {
       await findOpenIDUser({
         openidId: 'openid_123',
         findUser: mockFindUser,
+        emailVerified: true,
         email: 'user@example.com',
         strategyName: 'customStrategy',
       });
@@ -653,6 +748,7 @@ describe('findOpenIDUser', () => {
       await findOpenIDUser({
         openidId: 'openid_123',
         findUser: mockFindUser,
+        emailVerified: true,
         email: 'user@example.com',
       });
 
@@ -698,17 +794,16 @@ describe('findOpenIDUser', () => {
       });
     });
 
-    it('should handle both openidId and idOnTheSource as empty strings', async () => {
+    it('never uses email without a stable OpenID subject', async () => {
       await findOpenIDUser({
         openidId: '',
         findUser: mockFindUser,
         idOnTheSource: '',
         email: 'user@example.com',
+        emailVerified: true,
       });
 
-      // Should skip primary search and go directly to email search
-      expect(mockFindUser).toHaveBeenCalledTimes(1);
-      expect(mockFindUser).toHaveBeenCalledWith({ email: 'user@example.com' });
+      expect(mockFindUser).not.toHaveBeenCalled();
     });
 
     it('should pass email to findUser for case-insensitive lookup (findUser handles normalization)', async () => {
@@ -727,6 +822,7 @@ describe('findOpenIDUser', () => {
         openidId: 'openid_123',
         openidIssuer: issuer,
         findUser: mockFindUser,
+        emailVerified: true,
         email: 'User@Example.COM',
       });
 
@@ -751,31 +847,22 @@ describe('findOpenIDUser', () => {
       expect(recordOpenIDUserLookup).toHaveBeenCalledWith('error', expect.any(Number));
     });
 
-    it('should reject email fallback when openidId is empty and user has a stored openidId', async () => {
-      const mockUser: IUser = {
-        _id: newId(),
-        provider: 'openid',
-        openidId: 'existing-real-id',
-        email: 'user@example.com',
-        username: 'testuser',
-      } as IUser;
-
-      mockFindUser.mockResolvedValueOnce(mockUser);
-
-      const result = await findOpenIDUser({
-        openidId: '',
-        findUser: mockFindUser,
-        email: 'user@example.com',
-      });
-
-      expect(mockFindUser).toHaveBeenCalledTimes(1);
-      expect(mockFindUser).toHaveBeenCalledWith({ email: 'user@example.com' });
-      expect(result).toEqual({
-        user: null,
-        error: ErrorTypes.AUTH_FAILED,
-        migration: false,
-      });
-    });
+    it.each([undefined, false])(
+      'skips email fallback with emailVerified=%s',
+      async (emailVerified) => {
+        mockFindUser.mockResolvedValue(null);
+        const result = await findOpenIDUser({
+          openidId: 'new-subject',
+          openidIssuer: issuer,
+          findUser: mockFindUser,
+          email: 'user@example.com',
+          emailVerified,
+        });
+        expect(result.user).toBeNull();
+        expect(mockFindUser).toHaveBeenCalledTimes(1);
+        expect(mockFindUser).not.toHaveBeenCalledWith({ email: 'user@example.com' });
+      },
+    );
   });
 });
 
@@ -868,7 +955,7 @@ describe('findOpenIDUser Mongo compatibility', () => {
       process.env.OPENID_ISSUER = originalOpenIdIssuer;
     }
     await mongoose.disconnect();
-    await mongoServer.stop();
+    await mongoServer?.stop();
   });
 
   beforeEach(async () => {
@@ -1035,14 +1122,15 @@ describe('createOpenIDUser', () => {
     return { findUser: methods.findUser, email, openidId, openidIssuer: issuer };
   }
 
-  function firstLogin(
-    balance?: { enabled: boolean; startBalance: number },
-    overrides: Partial<Parameters<typeof createOpenIDUser>[0]> = {},
-  ) {
+  /** Answers the new account's config read, then the read of the account a lookup recovers. */
+  function configsFor(newAccount: AppConfig, recovered: AppConfig): void {
+    getAppConfig.mockResolvedValueOnce(newAccount).mockResolvedValueOnce(recovered);
+  }
+
+  function firstLogin(overrides: Partial<Parameters<typeof createOpenIDUser>[0]> = {}) {
     return createOpenIDUser({
       lookup: getLookup(),
       profile,
-      appConfig: appConfigWith(balance),
       getAppConfig,
       getBalanceConfig: (config: AppConfig) => config.balance ?? null,
       createUserIfAbsent: methods.createUserIfAbsent,
@@ -1061,13 +1149,27 @@ describe('createOpenIDUser', () => {
 
   afterAll(async () => {
     await mongoose.disconnect();
-    await mongoServer.stop();
+    await mongoServer?.stop();
   });
 
   beforeEach(async () => {
     jest.clearAllMocks();
+    getAppConfig.mockReset().mockResolvedValue(appConfigWith());
     await mongoose.connection.dropDatabase();
     await User.syncIndexes();
+  });
+
+  it('atomically lets only one provider subject bind a pre-provisioned account', async () => {
+    const account = await User.create({ email, provider: 'openid', role: SystemRoles.USER });
+    const accountRef = { _id: account._id, email: account.email };
+    const winners = await Promise.all(
+      ['subject-one', 'subject-two'].map((subject) =>
+        bindOpenIdEmailAccount(accountRef, subject, issuer, methods.updateUser),
+      ),
+    );
+    expect(winners.filter(Boolean)).toHaveLength(1);
+    const stored = await User.findById(account._id).lean();
+    expect(stored?.openidId).toBe(winners[0] ? 'subject-one' : 'subject-two');
   });
 
   it('resolves concurrent first logins to the one user that was created', async () => {
@@ -1092,7 +1194,7 @@ describe('createOpenIDUser', () => {
       emailVerified: false,
     };
 
-    const { user } = await firstLogin(undefined, {
+    const { user } = await firstLogin({
       lookup: { ...getLookup(), email: renamed.email },
       profile: renamed,
     });
@@ -1101,17 +1203,17 @@ describe('createOpenIDUser', () => {
     expect(user).toEqual(
       expect.objectContaining({
         openidId,
-        email: 'renamed@example.com',
+        email,
         name: 'Renamed',
-        emailVerified: false,
+        emailVerified: true,
       }),
     );
   });
 
   it('credits the start balance once across concurrent first logins', async () => {
-    const balance = { enabled: true, startBalance: 500 };
+    getAppConfig.mockResolvedValue(appConfigWith({ enabled: true, startBalance: 500 }));
 
-    const [{ user }] = await Promise.all([firstLogin(balance), firstLogin(balance)]);
+    const [{ user }] = await Promise.all([firstLogin(), firstLogin()]);
 
     const balances = await mongoose.models.Balance.find({ user: user._id }).lean<
       Array<{ tokenCredits: number }>
@@ -1121,8 +1223,9 @@ describe('createOpenIDUser', () => {
 
   it('fails the recovered login while the winner has not credited its start balance yet', async () => {
     await User.create({ email, provider: 'openid', openidId, openidIssuer: issuer });
+    getAppConfig.mockResolvedValue(appConfigWith({ enabled: true, startBalance: 500 }));
 
-    const login = firstLogin({ enabled: true, startBalance: 500 });
+    const login = firstLogin();
 
     await expect(login).rejects.toThrow(ErrorTypes.AUTH_FAILED);
     expect(await mongoose.models.Balance.countDocuments()).toBe(0);
@@ -1130,8 +1233,9 @@ describe('createOpenIDUser', () => {
 
   it('recovers an account created without a balance when no start balance is configured', async () => {
     await User.create({ email, provider: 'openid', openidId, openidIssuer: issuer });
+    getAppConfig.mockResolvedValue(appConfigWith({ enabled: true, startBalance: 0 }));
 
-    const { user } = await firstLogin({ enabled: true, startBalance: 0 });
+    const { user } = await firstLogin();
 
     expect(user).toEqual(expect.objectContaining({ openidId, email }));
   });
@@ -1140,7 +1244,7 @@ describe('createOpenIDUser', () => {
     await tenantStorage.run({ tenantId }, () =>
       User.create({ email, provider: 'openid', openidId, openidIssuer: issuer }),
     );
-    getAppConfig.mockResolvedValueOnce(appConfigWith(undefined, ['other.example']));
+    configsFor(appConfigWith(), appConfigWith(undefined, ['other.example']));
 
     const login = tenantStorage.run({ tenantId }, () => firstLogin());
 
@@ -1152,7 +1256,7 @@ describe('createOpenIDUser', () => {
     await tenantStorage.run({ tenantId }, () =>
       User.create({ email, provider: 'openid', openidId, openidIssuer: issuer }),
     );
-    getAppConfig.mockResolvedValueOnce(appConfigWith({ enabled: true, startBalance: 500 }));
+    configsFor(appConfigWith(), appConfigWith({ enabled: true, startBalance: 500 }));
 
     const login = await tenantStorage.run({ tenantId }, () => firstLogin());
 
@@ -1163,11 +1267,12 @@ describe('createOpenIDUser', () => {
     await tenantStorage.run({ tenantId }, () =>
       User.create({ email, provider: 'openid', openidId, openidIssuer: issuer }),
     );
-    getAppConfig.mockResolvedValueOnce(appConfigWith({ enabled: false, startBalance: 0 }));
-
-    const login = tenantStorage.run({ tenantId }, () =>
-      firstLogin({ enabled: true, startBalance: 500 }),
+    configsFor(
+      appConfigWith({ enabled: true, startBalance: 500 }),
+      appConfigWith({ enabled: false, startBalance: 0 }),
     );
+
+    const login = tenantStorage.run({ tenantId }, () => firstLogin());
 
     await expect(login).rejects.toThrow(ErrorTypes.AUTH_FAILED);
   });
@@ -1177,12 +1282,56 @@ describe('createOpenIDUser', () => {
       User.create({ email, provider: 'openid', openidId, openidIssuer: issuer }),
     );
     const tenantConfig = appConfigWith(undefined, ['example.com']);
-    getAppConfig.mockResolvedValueOnce(tenantConfig);
+    configsFor(appConfigWith(), tenantConfig);
 
     const login = await tenantStorage.run({ tenantId }, () => firstLogin());
 
     expect(login.appConfig).toBe(tenantConfig);
     expect(login.user).toEqual(expect.objectContaining({ openidId, tenantId }));
+  });
+
+  it("refuses a first login the USER role's domain list excludes, creating nothing", async () => {
+    getAppConfig.mockResolvedValueOnce(appConfigWith(undefined, ['other.example']));
+
+    await expect(firstLogin()).rejects.toThrow('Email domain not allowed');
+    expect(getAppConfig).toHaveBeenCalledWith({
+      role: SystemRoles.USER,
+      skipRuntimeAugmentation: true,
+      failClosed: true,
+    });
+    expect(await User.countDocuments()).toBe(0);
+  });
+
+  it('creates the account in the USER role and reports that this call created it', async () => {
+    const login = await firstLogin({ claimedRole: SystemRoles.ADMIN });
+
+    expect(login.created).toBe(true);
+    expect(login.user).toEqual(expect.objectContaining({ role: SystemRoles.USER }));
+    expect(getAppConfig).toHaveBeenCalledWith({
+      role: SystemRoles.ADMIN,
+      skipRuntimeAugmentation: true,
+      failClosed: true,
+    });
+  });
+
+  it('refuses a first login the role its claims assign excludes, creating nothing', async () => {
+    getAppConfig
+      .mockResolvedValueOnce(appConfigWith({ enabled: true, startBalance: 500 }))
+      .mockResolvedValueOnce(appConfigWith(undefined, ['other.example']));
+
+    await expect(firstLogin({ claimedRole: SystemRoles.ADMIN })).rejects.toThrow(
+      'Email domain not allowed',
+    );
+    expect(await User.countDocuments()).toBe(0);
+    expect(await mongoose.models.Balance.countDocuments()).toBe(0);
+  });
+
+  it('reports a recovered account as not created by this call', async () => {
+    await firstLogin();
+
+    const login = await firstLogin();
+
+    expect(login.created).toBe(false);
   });
 
   it('fails the login when the email was taken by another provider in the meantime', async () => {
@@ -1195,18 +1344,18 @@ describe('createOpenIDUser', () => {
   it('throws when the lookup cannot account for the existing account', async () => {
     await User.create({ email: 'taken@example.com', provider: 'openid', openidId: 'other-sub' });
 
-    const login = firstLogin(undefined, {
+    const login = firstLogin({
       lookup: { findUser: methods.findUser, openidId, openidIssuer: issuer },
       profile: { ...profile, email: 'taken@example.com' },
     });
 
-    await expect(login).rejects.toThrow('conflicts with an account the lookup cannot resolve');
+    await expect(login).rejects.toThrow(ErrorTypes.AUTH_FAILED);
   });
 
   it('rethrows other create failures without a second lookup', async () => {
     const findUser = jest.fn(methods.findUser);
 
-    const login = firstLogin(undefined, {
+    const login = firstLogin({
       lookup: { ...getLookup(), findUser },
       profile: { ...profile, email: 'not-an-email' },
     });
