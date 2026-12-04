@@ -6,12 +6,7 @@ const {
   DEFAULT_SESSION_EXPIRY,
   DEFAULT_REFRESH_TOKEN_EXPIRY,
 } = require('@librechat/data-schemas');
-const {
-  ErrorTypes,
-  SystemRoles,
-  errorsToString,
-  SESSION_HINT_COOKIE,
-} = require('librechat-data-provider');
+const { ErrorTypes, errorsToString, SESSION_HINT_COOKIE } = require('librechat-data-provider');
 const {
   math,
   isEnabled,
@@ -41,13 +36,15 @@ const {
   getOpenIDAppAccessToken,
   getOpenIDBearerAudiences,
   createLogoutUser,
+  withBootstrapRole,
 } = require('@librechat/api');
 const {
   findUser,
   findToken,
   createUser,
   updateUser,
-  countUsers,
+  countUsersForBootstrap,
+  withUserBootstrapLock,
   getUserById,
   findSession,
   createToken,
@@ -395,42 +392,51 @@ const registerUser = async (user, additionalData = {}) => {
     // Tenant administrators must be provisioned through a trusted administrative flow.
     const [existingUser, userCount] = await Promise.all([
       findUser({ email }, 'email _id'),
-      tenantId ? null : countUsers(),
+      tenantId ? null : countUsersForBootstrap(),
     ]);
-    const role =
-      trustedAdditionalData.role ?? (userCount === 0 ? SystemRoles.ADMIN : SystemRoles.USER);
+    const admission = await withBootstrapRole(
+      {
+        role: trustedAdditionalData.role,
+        empty: userCount === 0,
+        count: countUsersForBootstrap,
+        lock: withUserBootstrapLock,
+      },
+      async (role, fence) => {
+        /** Checked before the email-in-use answer, which it must not depend on. */
+        const appConfig = await resolveAppConfigForUser(getAppConfig, { role });
+        if (!isEmailDomainAllowed(email, appConfig?.registration?.allowedDomains)) {
+          logger.error(`[registerUser] [Registration not allowed for a new ${role} account]`);
+          return { result: { status: 403, message: domainNotAllowedMessage } };
+        }
 
-    /** Checked before the email-in-use answer, which it must not depend on. */
-    const appConfig = await resolveAppConfigForUser(getAppConfig, { role });
-    if (!isEmailDomainAllowed(email, appConfig?.registration?.allowedDomains)) {
-      logger.error(`[registerUser] [Registration not allowed for a new ${role} account]`);
-      return { status: 403, message: domainNotAllowedMessage };
+        if (existingUser) {
+          logger.info(`[registerUser] Email in use [User ID: ${existingUser._id}]`);
+          await new Promise((resolve) => setTimeout(resolve, 1000));
+          return { result: { status: 200, message: genericVerificationMessage } };
+        }
+
+        const newUserData = {
+          provider: provider ?? 'local',
+          email,
+          username,
+          name,
+          avatar: null,
+          role,
+          password: await hashSecret(password),
+          ...trustedAdditionalData,
+        };
+        const disableTTL = isEnabled(process.env.ALLOW_UNVERIFIED_EMAIL_LOGIN);
+        await fence?.();
+        const newUser = await createUser(newUserData, appConfig.balance, disableTTL, true);
+        return { newUser };
+      },
+    );
+    if (admission.result) {
+      return admission.result;
     }
-
-    if (existingUser) {
-      logger.info(`[registerUser] Email in use [User ID: ${existingUser._id}]`);
-
-      // Sleep for 1 second
-      await new Promise((resolve) => setTimeout(resolve, 1000));
-      return { status: 200, message: genericVerificationMessage };
-    }
-
-    const newUserData = {
-      provider: provider ?? 'local',
-      email,
-      username,
-      name,
-      avatar: null,
-      role,
-      password: await hashSecret(password),
-      ...trustedAdditionalData,
-    };
-
-    const emailEnabled = checkEmailConfig();
-    const disableTTL = isEnabled(process.env.ALLOW_UNVERIFIED_EMAIL_LOGIN);
-
-    const newUser = await createUser(newUserData, appConfig.balance, disableTTL, true);
+    const { newUser } = admission;
     newUserId = newUser._id;
+    const emailEnabled = checkEmailConfig();
     if (emailEnabled && !newUser.emailVerified) {
       await sendVerificationEmail({
         _id: newUserId,

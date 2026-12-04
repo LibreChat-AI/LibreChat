@@ -1,6 +1,7 @@
 import type { Model } from 'mongoose';
 import type { IResourceLock, ResourceLockAcquireData, ResourceLockReleaseData } from '~/types';
 import { createIndexesWithRetry } from '~/utils/retry';
+import { withStoredLease } from '~/utils/lease';
 import logger from '~/config/winston';
 
 /** A stuck index build must surface as an error instead of hanging the request. */
@@ -38,6 +39,7 @@ export function createResourceLockMethods(
   acquireResourceLock: (data: ResourceLockAcquireData) => Promise<boolean>;
   renewResourceLock: (data: ResourceLockAcquireData) => Promise<boolean>;
   releaseResourceLock: (data: ResourceLockReleaseData) => Promise<boolean>;
+  withUserBootstrapLock: <T>(operation: (fence: () => Promise<void>) => Promise<T>) => Promise<T>;
 } {
   let indexesPromise: Promise<void> | null = null;
 
@@ -136,7 +138,29 @@ export function createResourceLockMethods(
     return result.deletedCount > 0;
   }
 
-  return { acquireResourceLock, renewResourceLock, releaseResourceLock };
+  const locks = { acquireResourceLock, renewResourceLock, releaseResourceLock };
+  function withUserBootstrapLock<T>(
+    operation: (fence: () => Promise<void>) => Promise<T>,
+  ): Promise<T> {
+    return withStoredLease(
+      locks,
+      'user-bootstrap',
+      operation,
+      {
+        busy: () => new Error('Initial user provisioning is busy'),
+        unavailable: (cause?: unknown) => {
+          throw Object.assign(new Error('Initial user provisioning lock is unavailable'), {
+            cause,
+          });
+        },
+        releaseFailure: () =>
+          logger.warn('[ResourceLock] Could not release initial user provisioning lock'),
+      },
+      { waitMs: 12_000, indexBuildWaitMs: 8_000 },
+    );
+  }
+
+  return { ...locks, withUserBootstrapLock };
 }
 
 export type ResourceLockMethods = ReturnType<typeof createResourceLockMethods>;
