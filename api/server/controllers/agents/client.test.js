@@ -21,6 +21,7 @@ const mockStripActivityLabelParts = jest.fn((payload) =>
 );
 
 const { Providers } = require('@librechat/agents');
+const { getTenantId, tenantStorage } = require('@librechat/data-schemas');
 const { Constants, ContentTypes, EModelEndpoint, ErrorTypes } = require('librechat-data-provider');
 const {
   GenerationJobManager,
@@ -6273,6 +6274,60 @@ describe('AgentClient - titleConvo', () => {
       expect(client.options.attachments).toEqual([requestFile]);
     });
 
+    it.each([
+      ['plain', false, false, [0, 0]],
+      ['MCP', true, true, [1, 1]],
+      ['late MCP', false, true, [0, 1]],
+    ])('resolves the config once on demand for %s', async (_name, initial, late, counts) => {
+      if (!initial) {
+        mockAgent.tools = [];
+      }
+      const config = { server3: { serverInstructions: 'Config override' } };
+      const resolve = jest.fn(async () => config);
+      if (late) {
+        resolveConfigServers.mockImplementationOnce((req) => resolve(req, getTenantId()));
+      }
+      const connections = new Map();
+      const children = ['child-a', 'child-b'].map((id) => ({
+        id,
+        instructions: 'Child instructions',
+        requestScopedConnections: connections,
+        toolDefinitions: late
+          ? [{ name: `search${Constants.mcp_delimiter}alias`, serverName: 'server3' }]
+          : [],
+      }));
+      const descriptors = children.map((agent) => ({
+        id: agent.id,
+        resolve: jest.fn().mockResolvedValue(agent),
+      }));
+      mockAgent.lazySubagentConfigs = descriptors;
+      await tenantStorage.run({ tenantId: 'request-tenant' }, () =>
+        client.buildMessages(
+          [{ messageId: 'msg', parentMessageId: null, text: 'Hello', isCreatedByUser: true }],
+          null,
+          {},
+        ),
+      );
+      const before = resolveConfigServers.mock.calls.length;
+      await tenantStorage.run({ tenantId: 'runtime-tenant' }, () =>
+        Promise.all(descriptors.map((descriptor) => descriptor.resolve({}))),
+      );
+      const after = resolveConfigServers.mock.calls.length;
+      expect([before, after]).toEqual(counts);
+      if (!late) {
+        expect(mockFormatInstructions).not.toHaveBeenCalled();
+        return;
+      }
+      expect(resolve).toHaveBeenCalledWith(mockReq, 'request-tenant');
+      for (const agent of children) {
+        expect(mockFormatInstructions).toHaveBeenCalledWith(['server3'], config, mockReq.user, {
+          agentId: agent.id,
+          requestScopedConnections: connections,
+        });
+        expect(agent.instructions).toContain('Test MCP instructions here');
+      }
+    });
+
     it('should await MCP instructions and not include [object Promise] in agent instructions', async () => {
       // Set specific return value for this test
       mockFormatInstructions.mockResolvedValue(
@@ -12350,6 +12405,50 @@ describe('AgentClient - resumeCompletion content protection', () => {
     lateScopedContext.resolve(new Map([['lazy-secondary', '']]));
     await expect(resumePromise).resolves.toBeUndefined();
   });
+
+  it.each([false, true])(
+    'resolves MCP config for a lazy resumed agent (root MCP: %s)',
+    async (rootMCP) => {
+      mockGetAgentCheckpointer.mockResolvedValue({
+        getTuple: jest.fn().mockResolvedValue({
+          checkpoint: { channel_values: { messages: [] } },
+        }),
+      });
+      const context = makeContext(undefined);
+      const config = { child: { serverInstructions: 'Child config instruction' } };
+      resolveConfigServers.mockResolvedValueOnce(config);
+      mockFormatInstructions.mockResolvedValue('MCP instructions');
+      if (rootMCP) {
+        context.options.agent.toolDefinitions = [{ name: `search${Constants.mcp_delimiter}root` }];
+      }
+      const child = {
+        id: 'lazy-secondary',
+        toolDefinitions: [{ name: `search${Constants.mcp_delimiter}child` }],
+      };
+      const descriptor = { id: child.id, resolve: jest.fn().mockResolvedValue(child) };
+      context.options.agent.lazySubagentConfigs = [descriptor];
+      let before;
+      mockCreateRun.mockResolvedValue({
+        resume: jest.fn(async () => {
+          before = resolveConfigServers.mock.calls.length;
+          await descriptor.resolve({});
+        }),
+        getCalibrationRatio: jest.fn(() => 0),
+      });
+
+      await AgentClient.prototype.resumeCompletion.call(context, { resumeValue: {} });
+
+      expect(before).toBe(rootMCP ? 1 : 0);
+      expect(resolveConfigServers).toHaveBeenCalledTimes(1);
+      expect(resolveConfigServers).toHaveBeenCalledWith(context.options.req);
+      expect(mockFormatInstructions).toHaveBeenCalledWith(
+        ['child'],
+        config,
+        context.options.req.user,
+      );
+      expect(child.instructions).toBe('MCP instructions');
+    },
+  );
 
   it('restores scoped file context after a lazy resume agent resolves', async () => {
     mockGetAgentCheckpointer.mockResolvedValue({
