@@ -11,6 +11,7 @@ const adminGroups = require('./admin/groups');
 const adminRoles = require('./admin/roles');
 const adminSkills = require('./admin/skills');
 const adminUsers = require('./admin/users');
+const adminBanners = require('./admin/banners');
 const adminAuditLog = require('./admin/audit');
 const adminEvents = require('./admin/events');
 const endpoints = require('./endpoints');
@@ -65,6 +66,7 @@ module.exports = {
   adminRoles,
   adminSkills,
   adminUsers,
+  adminBanners,
   adminAuditLog,
   adminEvents,
   keys,

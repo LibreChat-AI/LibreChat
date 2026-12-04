@@ -40,6 +40,8 @@ export const SystemCapabilities = {
   /** Reserved — not yet enforced by any middleware. */
   READ_ASSISTANTS: 'read:assistants',
   MANAGE_ASSISTANTS: 'manage:assistants',
+  READ_BANNERS: 'read:banners',
+  MANAGE_BANNERS: 'manage:banners',
   /**
    * Required to list, view, and CSV-export the SystemGrant audit log. Append-only
    * by design, so there is no MANAGE counterpart — modifying historical entries
@@ -104,6 +106,7 @@ export const CapabilityImplications: Partial<Record<BaseSystemCapability, BaseSy
     [SystemCapabilities.MANAGE_SKILLS]: [SystemCapabilities.READ_SKILLS],
     [SystemCapabilities.MANAGE_SHARED_LINKS]: [SystemCapabilities.READ_SHARED_LINKS],
     [SystemCapabilities.MANAGE_ASSISTANTS]: [SystemCapabilities.READ_ASSISTANTS],
+    [SystemCapabilities.MANAGE_BANNERS]: [SystemCapabilities.READ_BANNERS],
     [SystemCapabilities.MANAGE_EVENTS]: [SystemCapabilities.READ_EVENTS],
   };
 
@@ -277,6 +280,8 @@ export const CAPABILITY_CATEGORIES: CapabilityCategory[] = [
     capabilities: [
       SystemCapabilities.ACCESS_ADMIN,
       SystemCapabilities.READ_USAGE,
+      SystemCapabilities.MANAGE_BANNERS,
+      SystemCapabilities.READ_BANNERS,
       SystemCapabilities.READ_INSIGHTS,
       SystemCapabilities.READ_AUDIT_LOG,
       SystemCapabilities.MANAGE_EVENTS,
