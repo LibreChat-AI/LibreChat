@@ -1,5 +1,5 @@
 import { logger } from '@librechat/data-schemas';
-import { PrincipalType, groundmarkConfigSchema } from 'librechat-data-provider';
+import { PrincipalType, groundmarkConfigSchema, stripAgentIdSuffix } from 'librechat-data-provider';
 import type { TGroundmarkIdentity, TGroundmarkOperation } from 'librechat-data-provider';
 import type { GroundmarkSigner } from './signature';
 import type { GroundmarkKeyResult } from './keys';
@@ -105,8 +105,9 @@ const refuse = (
   error: { code, message },
 });
 
-/** A path segment that is still an OpenAPI `{name}` template, as `URL` percent-encodes it. */
-const templateSegment = /^(?:\{|%7B)[^/]+(?:\}|%7D)$/i;
+/** A path segment that still holds an OpenAPI `{name}` template, whole (`{id}`) or embedded
+ * (`prefix-{id}`), as `URL` percent-encodes it. */
+const templateSegment = /(?:\{|%7B)[^/]*?(?:\}|%7D)/i;
 
 function targetOf(url: string): { host: string; protocol: string; pathname: string } | null {
   try {
@@ -119,6 +120,16 @@ function targetOf(url: string): { host: string; protocol: string; pathname: stri
   } catch {
     return null;
   }
+}
+
+/** Whether an allowed literal segment could be what a spec segment with an embedded template,
+ * such as `prefix-{id}`, becomes once its parameter is filled in. */
+function templateMatches(templated: string, allowed: string): boolean {
+  const pattern = templated
+    .split(/(?:\{|%7B)[^/]*?(?:\}|%7D)/i)
+    .map((literal) => literal.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
+    .join('.+');
+  return new RegExp(`^${pattern}$`).test(allowed);
 }
 
 /**
@@ -142,7 +153,7 @@ export function matchesOperation(
     allowed.length === actual.length &&
     allowed.every((part, index) => {
       if (options.template && templateSegment.test(actual[index])) {
-        return true;
+        return /^\{[^}]+\}$/.test(part) || templateMatches(actual[index], part);
       }
       return /^\{[^}]+\}$/.test(part) ? actual[index].length > 0 : part === actual[index];
     })
@@ -151,6 +162,10 @@ export function matchesOperation(
 
 /** Whether any of the user's principals is on the identity's allow-list. */
 function isAllowed(identity: TGroundmarkIdentity, principals: GroundmarkPrincipal[]): boolean {
+  /** User and group ids are hex ObjectIds, which `toString()` gives in lowercase; config may be
+   * written in either case. Role names keep theirs. */
+  const key = (type: string, id: string) =>
+    `${type}:${type === PrincipalType.ROLE ? id : id.toLowerCase()}`;
   const held = new Set<string>();
   for (const { principalType, principalId } of principals) {
     if (
@@ -159,10 +174,10 @@ function isAllowed(identity: TGroundmarkIdentity, principals: GroundmarkPrincipa
         principalType === PrincipalType.GROUP ||
         principalType === PrincipalType.ROLE)
     ) {
-      held.add(`${principalType}:${principalId.toString()}`);
+      held.add(key(principalType, principalId.toString()));
     }
   }
-  return identity.allow.some(({ type, id }) => held.has(`${type}:${id}`));
+  return identity.allow.some(({ type, id }) => held.has(key(type, id)));
 }
 
 export function createGroundmarkResolver(deps: GroundmarkResolverDeps): GroundmarkResolver {
@@ -174,8 +189,12 @@ export function createGroundmarkResolver(deps: GroundmarkResolverDeps): Groundma
   class KeyRefusal extends Error {}
   const signers = new Map<string, Promise<GroundmarkSigner>>();
 
-  const identitiesFor = (agentId: string) =>
-    identities.filter((identity) => identity.agents.includes(agentId));
+  /** An agent in an added conversation runs as `agent_x____1`; its bindings are the saved
+   * agent's. Only saved `agent_…` ids can be bound, so ephemeral agents still match nothing. */
+  const identitiesFor = (agentId: string) => {
+    const saved = stripAgentIdSuffix(agentId);
+    return identities.filter((identity) => identity.agents.includes(saved));
+  };
 
   async function signerFor(identity: TGroundmarkIdentity): Promise<GroundmarkResolution> {
     let pending = signers.get(identity.id);

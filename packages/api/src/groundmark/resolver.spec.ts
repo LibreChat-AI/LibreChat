@@ -317,6 +317,33 @@ describe('Groundmark resolver', () => {
   });
 });
 
+describe('Groundmark resolver ids', () => {
+  it('uses the saved agent bindings for an agent in an added conversation', async () => {
+    const { resolver } = setup();
+    expect(codeOf(await resolver.resolve(request({ agentId: 'agent_buyer____1' })))).toBe('ok');
+    expect(resolver.identitiesFor('agent_buyer____1').map(({ id }) => id)).toEqual(['purchasing']);
+  });
+
+  it('still binds nothing to an ephemeral agent', async () => {
+    const { resolver } = setup();
+    expect(
+      codeOf(await resolver.resolve(request({ agentId: 'openAI__gpt-4o___GPT-4o____1' }))),
+    ).toBe('no_identity');
+  });
+
+  it('matches user and group ids written in uppercase', async () => {
+    const asUser = setup([identity({ allow: [{ type: 'user', id: U1.toUpperCase() }] })]);
+    expect(codeOf(await asUser.resolver.resolve(request()))).toBe('ok');
+    const asGroup = setup([identity({ allow: [{ type: 'group', id: BUYERS.toUpperCase() }] })]);
+    expect(codeOf(await asGroup.resolver.resolve(request()))).toBe('ok');
+  });
+
+  it('keeps role names case-sensitive', async () => {
+    const { resolver } = setup([identity({ allow: [{ type: 'role', id: 'user' }] })]);
+    expect(codeOf(await resolver.resolve(request()))).toBe('user_not_allowed');
+  });
+});
+
 describe('Groundmark resolver permits (tool loading)', () => {
   const limited = (operations: string[]) =>
     setup([identity({ audiences: [{ domain: 'supplier.example.com', operations }] })]);
@@ -345,6 +372,18 @@ describe('Groundmark resolver permits (tool loading)', () => {
     expect(codeOf(await resolver.permits(request(), []))).toBe('user_not_allowed');
     expect(getUserPrincipals).not.toHaveBeenCalled();
     expect(loadKey).not.toHaveBeenCalled();
+  });
+
+  it('keeps a tool whose segment embeds a template, if a filled-in value is allowed', async () => {
+    const { resolver } = limited(['GET /orders/prefix-open']);
+    expect(codeOf(await resolver.permits(tool('GET', '/orders/prefix-{id}')))).toBe('ok');
+    expect(codeOf(await resolver.permits(tool('GET', '/orders/{a}-{b}')))).toBe('ok');
+    expect(codeOf(await resolver.permits(tool('GET', '/orders/other-{id}')))).toBe(
+      'operation_not_allowed',
+    );
+    expect(codeOf(await resolver.permits(tool('GET', '/orders/prefix-{id}.json')))).toBe(
+      'operation_not_allowed',
+    );
   });
 
   it('only lets a template stand in when loading tools, never when signing', async () => {
