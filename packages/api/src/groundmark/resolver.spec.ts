@@ -63,7 +63,19 @@ describe('Groundmark resolver', () => {
     expect(getUserPrincipals).toHaveBeenCalledWith({
       userId: 'u1',
       role: 'USER',
-      idOnTheSource: null,
+      idOnTheSource: undefined,
+    });
+  });
+
+  it('passes a known external id, so Entra group memberships are found', async () => {
+    const { resolver, getUserPrincipals } = setup();
+    await resolver.resolve(
+      request({ user: { id: 'u1', role: 'USER', idOnTheSource: 'entra-oid' } }),
+    );
+    expect(getUserPrincipals).toHaveBeenCalledWith({
+      userId: 'u1',
+      role: 'USER',
+      idOnTheSource: 'entra-oid',
     });
   });
 
