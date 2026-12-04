@@ -656,7 +656,7 @@ function createMessageTokenCounter(
 export async function createCachedTokenCounter(
   encoding: Parameters<typeof Tokenizer.getTokenCount>[1],
 ): Promise<TokenCounter> {
-  const countTokens = await Tokenizer.createExactTokenCounter(encoding ?? 'o200k_base');
+  const countTokens = await Tokenizer.createBudgetTokenCounter(encoding ?? 'o200k_base');
   return markTokenCounterCacheCompatible(createMessageTokenCounter(encoding, countTokens));
 }
 

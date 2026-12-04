@@ -381,7 +381,7 @@ describe('createCachedTokenCounter', () => {
   });
 
   it('enables stable-message reuse in the agents runtime', async () => {
-    const getTokenCount = jest.spyOn(AiTokenizer.prototype, 'count');
+    const getTokenCount = jest.spyOn(AiTokenizer.prototype, 'encode');
     try {
       const tokenCounter = await createCachedTokenCounter('o200k_base');
       const graph = new StandardGraph({
