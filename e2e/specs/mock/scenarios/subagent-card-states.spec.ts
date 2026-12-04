@@ -131,14 +131,17 @@ test('a subagent card chevron honors touch gating, RTL mirroring, and reduced mo
         for (const rule of Array.from(rules)) {
           if (rule instanceof CSSMediaRule) {
             walk(rule.cssRules, [...media, rule.conditionText]);
-          } else if ('cssRules' in rule && rule.cssRules) {
-            walk(rule.cssRules as CSSRuleList, media);
-          } else if (rule instanceof CSSStyleRule) {
+            continue;
+          }
+          if (rule instanceof CSSStyleRule) {
             for (const target of targets) {
               if (rule.selectorText.includes(target)) {
-                found[target] = media;
+                found[target] = [...(found[target] ?? []), ...media];
               }
             }
+          }
+          if ('cssRules' in rule && rule.cssRules != null) {
+            walk(rule.cssRules as CSSRuleList, media);
           }
         }
       };
