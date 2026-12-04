@@ -167,11 +167,6 @@
       "count": 1
     }
   },
-  "client/src/components/Conversations/ConvoLink.tsx": {
-    "shadcn/no-arbitrary-values": {
-      "count": 1
-    }
-  },
   "client/src/components/Conversations/ConvoOptions/ShareButton.tsx": {
     "shadcn/no-restyle": {
       "count": 1

@@ -1,26 +1,16 @@
-/* Keep label layout independent of the rail's changing width. The content stays
- * mounted so reversing the preference also reverses the fade without snapping. */
-[data-sidebar-shell] {
-  transition:
-    width var(--sidebar-navigation-duration, 300ms)
-      var(--sidebar-navigation-easing, cubic-bezier(0.32, 0.72, 0, 1)),
-    min-width var(--sidebar-navigation-duration, 300ms)
-      var(--sidebar-navigation-easing, cubic-bezier(0.32, 0.72, 0, 1)),
-    max-width var(--sidebar-navigation-duration, 300ms)
-      var(--sidebar-navigation-easing, cubic-bezier(0.32, 0.72, 0, 1));
-}
-
+/* Keep label layout independent of the rail's changing width. Desktop shell and
+ * rail widths snap in one layout pass so toggling or resizing never reflows a
+ * long chat transcript frame-by-frame; only compositor opacity fades animate. */
 [data-sidebar-panel-fade='open'] {
-  transition: opacity 200ms ease 80ms;
+  transition: opacity 160ms cubic-bezier(0.23, 1, 0.32, 1);
 }
 
 [data-sidebar-panel-fade='closed'] {
-  transition: opacity 150ms ease;
+  transition: none;
 }
 
 [data-sidebar-labels] {
   overflow: hidden;
-  transition: width var(--sidebar-navigation-duration) var(--sidebar-navigation-easing);
 }
 
 [data-sidebar-labels] [data-testid^='nav-panel-'],
@@ -46,14 +36,28 @@
   opacity: 0;
   visibility: hidden;
   transition:
-    opacity 180ms ease,
-    visibility 180ms;
+    opacity 150ms cubic-bezier(0.23, 1, 0.32, 1),
+    visibility 150ms;
 }
 
 [data-sidebar-labels='true'] [data-sidebar-navigation-label] {
   opacity: 1;
   visibility: visible;
-  transition-delay: 80ms;
+}
+
+/* Mobile drawer resting offsets use CSS `transform` (not Tailwind v4's
+ * standalone `translate` property) so inline swipe/settle transforms override
+ * the closed offset cleanly instead of composing additively with it. */
+#mobile-drawer[data-drawer-state='open'] {
+  transform: translate3d(0, 0, 0);
+}
+
+#mobile-drawer[data-drawer-state='closed'] {
+  transform: translate3d(-100%, 0, 0);
+}
+
+#mobile-drawer[data-drawer-state='closed']:where(:dir(rtl), [dir='rtl'], [dir='rtl'] *) {
+  transform: translate3d(100%, 0, 0);
 }
 
 [data-sidebar-shell][data-sidebar-transition='none'],
