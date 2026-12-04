@@ -1,3 +1,4 @@
+import { ContentTypes } from 'librechat-data-provider';
 import type { FiltersConfig, MessageFilterPiiConfig } from 'librechat-data-provider';
 import type { RequestHandler, Request, Response } from 'express';
 import type { MessageMethods } from '@librechat/data-schemas';
@@ -25,6 +26,7 @@ interface Capture {
   readonly cipher: PrivateTextCipher;
   readonly admission: Promise<boolean>;
   readonly admit: (allowed: boolean) => void;
+  readonly skipModel: () => void;
   readonly admissionState: () => boolean | undefined;
 }
 
@@ -256,6 +258,7 @@ export function createPrivateTextIngress(options: {
         cipher,
         admission,
         admit,
+        skipModel: () => resolveAdmission(false),
         admissionState: () => admissionResult,
       });
       body.text = text;
@@ -463,6 +466,36 @@ export function rejectPrivateTextAdmission(req: object | undefined): void {
   if (req != null) {
     captures.get(req)?.admit(false);
   }
+}
+
+/** Leave a clean no-model turn pending for the parent write, not for auxiliary model calls. */
+export function settlePrivateTextCompletion(
+  req: object | undefined,
+  completed: boolean,
+  signal: AbortSignal | undefined,
+  run: {
+    Graph?: { signal?: AbortSignal | null } | null;
+    getHaltReason?: () => string | undefined;
+    getInterrupt?: () => unknown;
+  } | null | undefined,
+  content: readonly { type: string }[],
+): void {
+  const capture = req == null ? undefined : captures.get(req);
+  if (capture == null || capture.admissionState() !== undefined) {
+    return;
+  }
+  if (
+    !completed ||
+    signal?.aborted ||
+    run?.Graph?.signal?.aborted ||
+    run?.getHaltReason?.() != null ||
+    run?.getInterrupt?.() != null ||
+    content.some((part) => part?.type === ContentTypes.ERROR)
+  ) {
+    capture.admit(false);
+    return;
+  }
+  capture.skipModel();
 }
 
 /** Stop before protected admission owns no persisted turn. Ordinary Stop retains its writer. */
