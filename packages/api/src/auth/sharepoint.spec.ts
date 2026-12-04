@@ -30,10 +30,15 @@ function setup(options = config, sessionBacked = false) {
   const log = jest.fn();
   const clear = jest.fn();
   const getConfig = jest.fn().mockResolvedValue(undefined);
+  const authorize = jest.fn().mockResolvedValue(undefined);
   const deliver: Parameters<typeof createSharePointHandlers>[0]['deliver'] = async (
     _input,
     operation,
-  ) => operation(async (send) => send());
+  ) =>
+    operation(async (send) => {
+      await authorize();
+      return send();
+    });
   const handlers = createSharePointHandlers({
     options: () => options,
     exchange,
@@ -57,7 +62,16 @@ function setup(options = config, sessionBacked = false) {
       res,
     );
   });
-  return { client: request(app), fetch, exchange, assertGeneration, getConfig, log, clear };
+  return {
+    client: request(app),
+    fetch,
+    exchange,
+    assertGeneration,
+    authorize,
+    getConfig,
+    log,
+    clear,
+  };
 }
 
 describe('SharePoint download', () => {
@@ -168,6 +182,18 @@ describe('SharePoint download', () => {
     assertGeneration.mockRejectedValueOnce(createOpenIDRefreshOwnershipError('revoked'));
     await client.get(endpoint).expect(401);
     expect(fetch).not.toHaveBeenCalled();
+    expect(clear).toHaveBeenCalledTimes(1);
+  });
+
+  it('withholds a prepared file when logout wins before response headers are sent', async () => {
+    const { client, fetch, authorize, clear } = setup(config, true);
+    fetch.mockResolvedValueOnce(new Response('private file'));
+    authorize.mockRejectedValueOnce(createOpenIDRefreshOwnershipError('revoked before streaming'));
+
+    const response = await client.get(endpoint).expect(401);
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(response.text).not.toContain('private file');
+    expect(response.headers).not.toHaveProperty('content-disposition');
     expect(clear).toHaveBeenCalledTimes(1);
   });
 });

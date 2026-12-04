@@ -5,9 +5,12 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { SharePointFile } from '~/data-provider/Files';
 import useSharePointDownload from '../useSharePointDownload';
 
+const mockShowToast = jest.fn();
+jest.mock('~/hooks/useLocalize', () => () => () => 'Download failed');
+
 jest.mock('@librechat/client', () => ({
   ...jest.requireActual('@librechat/client'),
-  useToastContext: () => ({ showToast: jest.fn() }),
+  useToastContext: () => ({ showToast: mockShowToast }),
 }));
 
 jest.mock('librechat-data-provider', () => {
@@ -24,7 +27,19 @@ const attachment: SharePointFile = {
   itemId: 'item-1',
 };
 
-afterEach(() => jest.restoreAllMocks());
+afterEach(() => {
+  jest.restoreAllMocks();
+  mockShowToast.mockClear();
+});
+
+function setup(onError?: (error: Error) => void) {
+  const client = new QueryClient();
+  return renderHook(() => useSharePointDownload({ onError }), {
+    wrapper: ({ children }: { children: React.ReactNode }) => (
+      <QueryClientProvider client={client}>{children}</QueryClientProvider>
+    ),
+  });
+}
 
 it('downloads through LibreChat on every batch without requesting a Graph token', async () => {
   const token = jest.spyOn(dataService, 'getGraphApiToken');
@@ -37,12 +52,7 @@ it('downloads through LibreChat on every batch without requesting a Graph token'
     },
     blob: async () => new Blob(['hello']),
   } as Response);
-  const client = new QueryClient();
-  const { result } = renderHook(() => useSharePointDownload(), {
-    wrapper: ({ children }: { children: React.ReactNode }) => (
-      <QueryClientProvider client={client}>{children}</QueryClientProvider>
-    ),
-  });
+  const { result } = setup();
 
   await act(async () => {
     await expect(result.current.downloadSharePointFiles([attachment])).resolves.toHaveLength(1);
@@ -54,4 +64,26 @@ it('downloads through LibreChat on every batch without requesting a Graph token'
     ['drive-1', 'item-1', expect.any(AbortSignal)],
   ]);
   expect(token).not.toHaveBeenCalled();
+});
+
+it('reports failure when the old server returns its HTML shell instead of an attachment', async () => {
+  const download = jest.spyOn(dataService, 'downloadSharePointFile').mockResolvedValue({
+    ok: true,
+    status: 200,
+    headers: { get: () => null },
+    blob: jest.fn(),
+  } as unknown as Response);
+  jest.spyOn(console, 'error').mockImplementation(() => undefined);
+  jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+  const onError = jest.fn();
+  const { result } = setup(onError);
+
+  await act(async () => {
+    await expect(result.current.downloadSharePointFiles([attachment])).resolves.toEqual([]);
+  });
+
+  expect(download).toHaveBeenCalledTimes(1);
+  expect(result.current.error).toBe('Download failed');
+  expect(mockShowToast).toHaveBeenCalledWith(expect.objectContaining({ status: 'error' }));
+  expect(onError).toHaveBeenCalledWith(new Error('Download failed'));
 });

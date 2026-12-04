@@ -2,7 +2,7 @@ import jwt from 'jsonwebtoken';
 import { Agent, fetch } from 'undici';
 import { pipeline } from 'node:stream/promises';
 import { Readable, Transform } from 'node:stream';
-import { DEFAULT_CLIENT_LIMITS, fileConfig, mergeFileConfig } from 'librechat-data-provider';
+import { DEFAULT_CLIENT_LIMITS, fileConfig, mbToBytes } from 'librechat-data-provider';
 import type { AppConfig } from '@librechat/data-schemas';
 import type { Request, Response } from 'express';
 import type { createOpenIDResponseDelivery } from './openid/delivery';
@@ -193,8 +193,8 @@ export function createSharePointHandlers(deps: Dependencies): {
       if (res.destroyed) return;
       const config = await deps.getConfig();
       if (res.destroyed) return;
-      const limit =
-        mergeFileConfig(config?.fileConfig).serverFileSizeLimit ?? fileConfig.serverFileSizeLimit;
+      const limit = config?.fileConfig?.serverFileSizeLimit;
+      const bytes = limit == null ? fileConfig.serverFileSizeLimit : mbToBytes(limit);
       const abort = new AbortController();
       const signal = AbortSignal.any([
         abort.signal,
@@ -227,7 +227,7 @@ export function createSharePointHandlers(deps: Dependencies): {
         }
 
         const length = response.headers.get('content-length');
-        if (length != null && Number(length) > limit) {
+        if (length != null && Number(length) > bytes) {
           await response.body.cancel();
           return reject(413, 'SharePoint file exceeds the server upload limit');
         }
@@ -236,7 +236,7 @@ export function createSharePointHandlers(deps: Dependencies): {
           transform(chunk: Buffer, _encoding, next) {
             received += chunk.byteLength;
             next(
-              received > limit ? new Error('SharePoint file exceeds upload limit') : null,
+              received > bytes ? new Error('SharePoint file exceeds upload limit') : null,
               chunk,
             );
           },

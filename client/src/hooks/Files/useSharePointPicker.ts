@@ -51,7 +51,6 @@ export default function useSharePointPicker({
   const { data: startupConfig } = useGetStartupConfig();
 
   const sharePointBaseUrl = startupConfig?.sharePointBaseUrl;
-
   const isEntraIdUser = user?.provider === 'openid';
 
   const {
@@ -132,17 +131,21 @@ export default function useSharePointPicker({
                 const items = command.items || command.files || [];
 
                 if (items && items.length > 0) {
-                  const selectedFiles = items.map((item: any) => ({
-                    id: item.id || item.shareId || item.driveItem?.id,
-                    name: item.name || item.driveItem?.name,
-                    size: item.size || item.driveItem?.size,
-                    webUrl: item.webUrl || item.driveItem?.webUrl,
-                    driveId:
-                      item.driveId ||
-                      item.parentReference?.driveId ||
-                      item.driveItem?.parentReference?.driveId,
-                    itemId: item.driveItem?.id || item.id,
-                  }));
+                  const selectedFiles = items.map((item: any) => {
+                    const file = item.driveItem ?? item;
+                    return {
+                      id: item.id || item.shareId || file.id,
+                      name: item.name || file.name,
+                      size: item.size ?? file.size,
+                      webUrl: item.webUrl || file.webUrl,
+                      driveId:
+                        file.parentReference?.driveId ||
+                        file.driveId ||
+                        item.parentReference?.driveId ||
+                        item.driveId,
+                      itemId: file.id || item.id,
+                    };
+                  });
 
                   if (onFilesSelected) {
                     onFilesSelected(selectedFiles);

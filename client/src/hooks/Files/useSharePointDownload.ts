@@ -2,6 +2,7 @@ import { useCallback, useState } from 'react';
 import { useToastContext } from '@librechat/client';
 import type { SharePointFile, SharePointBatchProgress } from '~/data-provider/Files';
 import { useSharePointBatchDownload } from '~/data-provider/Files';
+import useLocalize from '~/hooks/useLocalize';
 
 interface UseSharePointDownloadProps {
   onFilesDownloaded?: (files: File[]) => void | Promise<void>;
@@ -20,6 +21,7 @@ export default function useSharePointDownload({
   onError,
 }: UseSharePointDownloadProps = {}): UseSharePointDownloadReturn {
   const { showToast } = useToastContext();
+  const localize = useLocalize();
   const [downloadProgress, setDownloadProgress] = useState<SharePointBatchProgress | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -56,23 +58,28 @@ export default function useSharePointDownload({
           },
         });
 
-        if (downloadedFiles.length > 0) {
-          const failedCount = files.length - downloadedFiles.length;
-          const successMessage =
-            failedCount > 0
-              ? `Downloaded ${downloadedFiles.length}/${files.length} files from SharePoint (${failedCount} failed)`
-              : `Successfully downloaded ${downloadedFiles.length} file(s) from SharePoint`;
-
-          showToast({
-            message: successMessage,
-            status: failedCount > 0 ? 'warning' : 'success',
-            duration: 4000,
-          });
-
-          if (onFilesDownloaded) {
-            await onFilesDownloaded(downloadedFiles);
-          }
+        if (downloadedFiles.length === 0) {
+          const message = localize('com_sources_download_failed');
+          setError(message);
+          setDownloadProgress(null);
+          showToast({ message, status: 'error', duration: 5000 });
+          onError?.(new Error(message));
+          return downloadedFiles;
         }
+
+        const failedCount = files.length - downloadedFiles.length;
+        const successMessage =
+          failedCount > 0
+            ? `Downloaded ${downloadedFiles.length}/${files.length} files from SharePoint (${failedCount} failed)`
+            : `Successfully downloaded ${downloadedFiles.length} file(s) from SharePoint`;
+
+        showToast({
+          message: successMessage,
+          status: failedCount > 0 ? 'warning' : 'success',
+          duration: 4000,
+        });
+
+        await onFilesDownloaded?.(downloadedFiles);
 
         setDownloadProgress(null);
         return downloadedFiles;
@@ -94,7 +101,7 @@ export default function useSharePointDownload({
         throw error;
       }
     },
-    [showToast, batchDownloadMutation, onFilesDownloaded, onError],
+    [showToast, localize, batchDownloadMutation, onFilesDownloaded, onError],
   );
 
   return {
