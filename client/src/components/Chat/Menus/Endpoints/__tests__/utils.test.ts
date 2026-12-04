@@ -1,6 +1,12 @@
 import type { useLocalize } from '~/hooks';
 import type { Endpoint } from '~/common';
-import { filterItems, filterModels, getDisplayValue, getModelName } from '../utils';
+import {
+  filterItems,
+  filterModels,
+  getModelName,
+  getDisplayValue,
+  modelSearchNames,
+} from '../utils';
 
 const agentsEndpoint: Endpoint = {
   value: 'agents',
@@ -105,6 +111,20 @@ describe('label-aware search', () => {
       'claude-opus-4-8',
     ]);
   });
+
+  it('ignores modelLabels on agents endpoints when searching', () => {
+    const agentsWithLabels: Endpoint = {
+      ...agentsEndpoint,
+      models: [{ name: 'agent-1' }],
+      agentNames: { 'agent-1': 'Support Agent' },
+      modelLabels: { 'agent-1': 'Secret Label' },
+    };
+    expect(modelSearchNames(agentsWithLabels, 'agent-1')).toEqual(['Support Agent']);
+    expect(filterItems([agentsWithLabels], 'secret label', undefined, undefined)).toEqual([]);
+    expect(
+      filterModels(agentsWithLabels, ['agent-1'], 'secret label', undefined, undefined),
+    ).toEqual([]);
+  });
 });
 
 describe('getDisplayValue', () => {
@@ -119,5 +139,33 @@ describe('getDisplayValue', () => {
         modelSpecs: [],
       }),
     ).toBe('Opus 4.8');
+  });
+
+  it('falls back to the raw model id when no label is configured', () => {
+    expect(
+      getDisplayValue({
+        localize,
+        mappedEndpoints: [claudeEndpoint],
+        selectedValues: { endpoint: 'Claude', model: 'claude-sonnet-4-6', modelSpec: '' },
+        modelSpecs: [],
+      }),
+    ).toBe('claude-sonnet-4-6');
+  });
+
+  it('keeps model spec labels ahead of modelLabels', () => {
+    expect(
+      getDisplayValue({
+        localize,
+        mappedEndpoints: [claudeEndpoint],
+        selectedValues: { endpoint: 'Claude', model: 'claude-opus-4-8', modelSpec: 'custom-spec' },
+        modelSpecs: [
+          {
+            name: 'custom-spec',
+            label: 'Custom Spec Label',
+            preset: { endpoint: 'Claude', model: 'claude-opus-4-8' },
+          },
+        ],
+      }),
+    ).toBe('Custom Spec Label');
   });
 });

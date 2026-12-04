@@ -340,6 +340,23 @@ describe('endpointSchema modelLabels', () => {
       expect(result.data.modelLabels).toEqual({ 'claude-opus-4-8': 'Opus 4.8' });
     }
   });
+
+  it('stays optional and accepts labels for undeclared models', () => {
+    const omitted = endpointSchema.safeParse(validEndpoint);
+    expect(omitted.success).toBe(true);
+    if (omitted.success) {
+      expect(omitted.data.modelLabels).toBeUndefined();
+    }
+
+    const extra = endpointSchema.safeParse({
+      ...validEndpoint,
+      modelLabels: { 'undeclared-model': 'Undeclared Model' },
+    });
+    expect(extra.success).toBe(true);
+    if (extra.success) {
+      expect(extra.data.modelLabels).toEqual({ 'undeclared-model': 'Undeclared Model' });
+    }
+  });
 });
 
 describe('endpointSchema addParams validation', () => {

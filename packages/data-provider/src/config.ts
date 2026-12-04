@@ -7375,6 +7375,26 @@ export const specialVariables = {
 export type TSpecialVarLabel = `com_ui_special_var_${keyof typeof specialVariables}`;
 
 /**
+ * Looks up the trimmed display label for a model id, returning `undefined`
+ * when unset, inherited from Object.prototype, non-string, or blank.
+ */
+export function getModelLabel(
+  modelLabels: Record<string, string> | null | undefined,
+  modelId: string | null | undefined,
+): string | undefined {
+  if (!modelLabels || !modelId || !Object.prototype.hasOwnProperty.call(modelLabels, modelId)) {
+    return undefined;
+  }
+
+  const label = modelLabels[modelId];
+  if (typeof label !== 'string') {
+    return undefined;
+  }
+
+  return label.trim() || undefined;
+}
+
+/**
  * Retrieves a specific field from the endpoints configuration for a given endpoint key.
  * Does not infer or default any endpoint type when absent.
  */

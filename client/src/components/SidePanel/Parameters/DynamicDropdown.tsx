@@ -132,14 +132,16 @@ function DynamicDropdown({
             onChange={handleChange}
             options={[
               ...(defaultValue == null ? [{ value: UNSET, label: placeholderText }] : []),
-              ...(options ?? []).map((option) => {
-                const key = enumMappings?.[String(option)];
+              ...dropdownOptions.map((option) => {
+                const value = typeof option === 'string' ? option : String(option.value ?? '');
+                const fallbackLabel = typeof option === 'string' ? option : (option.label ?? value);
+                const key = enumMappings?.[value];
                 return {
-                  value: String(option),
+                  value,
                   label:
                     key != null
-                      ? (localize(key as TranslationKeys) ?? String(option))
-                      : String(option),
+                      ? (localize(key as TranslationKeys) ?? fallbackLabel)
+                      : fallbackLabel,
                 };
               }),
             ]}

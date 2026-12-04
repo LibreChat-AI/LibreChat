@@ -15,8 +15,8 @@ import { useGetEndpointsQuery, useListAgentsQuery } from '~/data-provider';
 import { useModelSelectorChatContext } from './ModelSelectorChatContext';
 import useSelectMention from '~/hooks/Input/useSelectMention';
 import { useCatalogReady } from '~/hooks/useCatalogWarmup';
-import useModelSpecs from '~/hooks/Agents/specs';
 import { filterItems, getModelName } from './utils';
+import useModelSpecs from '~/hooks/Agents/specs';
 
 type ModelSelectorContextType = {
   // State
