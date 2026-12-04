@@ -1,5 +1,5 @@
 import { logger } from '@librechat/data-schemas';
-import { AuthTypeEnum } from 'librechat-data-provider';
+import { AuthTypeEnum, createURL } from 'librechat-data-provider';
 import type { ActionRequestSigner } from 'librechat-data-provider';
 import type {
   GroundmarkUser,
@@ -115,5 +115,75 @@ export function createGroundmarkActionSigner(
       coverHeaders: request.coverHeaders,
       nonce: request.nonce,
     });
+  };
+}
+
+/** What an Action tool would send: its spec's server URL, path template, method and operation. */
+export type GroundmarkToolRequest = {
+  domain: string;
+  path: string;
+  method: string;
+  operation?: string;
+};
+
+export type GroundmarkToolFilterParams = Omit<GroundmarkActionSignerParams, 'action' | 'operation'>;
+
+/**
+ * Decides, when an agent loads, which of its Groundmark Action tools to offer: a tool this user
+ * could never get signed (not on the allow-list, an operation the audience does not list, no
+ * identity for the destination) is left out, so the model does not offer what it cannot do.
+ * Tools of other auth types always pass. The user's principals are looked up once per filter.
+ * This only shapes the tool list: every call is still checked when it is signed.
+ */
+export function createGroundmarkToolFilter(
+  params: GroundmarkToolFilterParams,
+): (
+  action: GroundmarkActionSignerParams['action'],
+  request: GroundmarkToolRequest,
+) => Promise<boolean> {
+  let principals: ReturnType<GroundmarkResolverDeps['getUserPrincipals']> | undefined;
+  const userId = params.user?.id ? String(params.user.id) : undefined;
+
+  return async (action, request) => {
+    if (action.metadata?.auth?.type !== AuthTypeEnum.Groundmark) {
+      return true;
+    }
+    const resolver = resolverFor(params.config, params.getUserPrincipals);
+    if (!resolver || !params.agentId) {
+      return false;
+    }
+    let url: string;
+    try {
+      url = createURL(request.domain, request.path);
+    } catch {
+      return false;
+    }
+    try {
+      if (userId && !principals) {
+        principals = params.getUserPrincipals({
+          userId,
+          role: undefined,
+          idOnTheSource: params.user?.idOnTheSource,
+        });
+      }
+      const result = await resolver.permits(
+        {
+          agentId: params.agentId,
+          user: userId ? { id: userId, idOnTheSource: params.user?.idOnTheSource } : null,
+          method: request.method,
+          url,
+          operation: request.operation,
+        },
+        principals ? await principals : undefined,
+      );
+      if (!result.ok) {
+        logger.debug(`[Groundmark] leaving out ${request.operation ?? url}: ${result.error.code}`);
+      }
+      return result.ok;
+    } catch (error) {
+      principals = undefined;
+      logger.error('[Groundmark] lookup_failed: checking which tools to offer threw', error);
+      return false;
+    }
   };
 }

@@ -8,6 +8,7 @@ const {
 } = require('@librechat/agents');
 const {
   createGroundmarkActionSigner,
+  createGroundmarkToolFilter,
   sendEvent,
   getToolkitKey,
   createGitHubCompareRegistry,
@@ -1288,6 +1289,13 @@ async function loadToolDefinitionsWrapper({
     }
 
     const definitions = [];
+    /** Groundmark tools this user could never get signed are left out of what the model sees. */
+    const offerGroundmarkTool = createGroundmarkToolFilter({
+      agentId: agent.id,
+      user: req.user,
+      config: appConfig?.groundmark,
+      getUserPrincipals,
+    });
     const allowedDomains = appConfig?.actions?.allowedDomains;
     const allowedAddresses = appConfig?.actions?.allowedAddresses;
     const normalizedToolNames = new Set(
@@ -1322,7 +1330,10 @@ async function loadToolDefinitionsWrapper({
         continue;
       }
 
-      const { functionSignatures } = openapiToFunction(validationResult.spec, true);
+      const { functionSignatures, requestBuilders } = openapiToFunction(
+        validationResult.spec,
+        true,
+      );
 
       for (const sig of functionSignatures) {
         const toolName = `${sig.name}${actionDelimiter}${normalizedDomain}`;
@@ -1330,6 +1341,9 @@ async function loadToolDefinitionsWrapper({
         const matchesCurrentName = normalizedToolNames.has(toolName);
         const matchesLegacyName = normalizedToolNames.has(legacyToolName);
         if (!matchesCurrentName && !matchesLegacyName) {
+          continue;
+        }
+        if (!(await offerGroundmarkTool(action, requestBuilders[sig.name]))) {
           continue;
         }
 
@@ -2049,6 +2063,13 @@ async function loadAgentTools({
 
   // Now map tools to the processed action sets
   const ActionToolMap = {};
+  /** Groundmark tools this user could never get signed are left out of the agent's tools. */
+  const offerGroundmarkTool = createGroundmarkToolFilter({
+    agentId: agent.id,
+    user: req.user,
+    config: appConfig?.groundmark,
+    getUserPrincipals,
+  });
 
   for (const toolName of _agentTools) {
     if (ToolMap[toolName]) {
@@ -2061,6 +2082,9 @@ async function loadAgentTools({
     }
 
     const { action, encrypted, zodSchema, requestBuilder, functionSignature } = entry;
+    if (!(await offerGroundmarkTool(action, requestBuilder))) {
+      continue;
+    }
     const _allowedAddresses = appConfig?.actions?.allowedAddresses;
     const tool = await createActionTool({
       userId: req.user.id,

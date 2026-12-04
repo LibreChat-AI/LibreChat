@@ -147,7 +147,7 @@ export default function ActionEditor({
   return (
     <FormProvider {...methods}>
       <form className="flex min-h-0 flex-1 flex-col text-sm">
-        <ActionsAuth />
+        <ActionsAuth agentId={agentId} />
         <ActionsInput
           action={action}
           agent_id={agentId}

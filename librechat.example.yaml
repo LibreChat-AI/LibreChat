@@ -788,6 +788,39 @@ actions:
   #   - '127.0.0.1:11434'
   #   - '10.0.0.5:8080'
 
+# Groundmark agent identities: Actions set to Groundmark auth sign their requests with an
+# Ed25519 key whose public half is published in DNSSEC at _agentid.<domain>
+# (RFC 9421 HTTP Message Signatures, draft-noss-jeftovic-groundmark-core). The supplier
+# verifies the signature against DNS and knows which agent is calling.
+# Admin-only: this section cannot be changed by role, group or user overrides.
+# - agents: saved agent ids that may sign with the identity.
+# - allow: who may make it sign, checked before every request. Once a supplier links the
+#   agent to an account, anyone who can make the agent sign can act on that account, so
+#   keep this list as narrow as the account. user/group ids are the 24-character _id;
+#   role is the role name. `public` is not accepted. Tools a user may not sign are left
+#   out of the agent for that user.
+# - audiences: the only hosts signatures are sent to (HTTPS only, host name without
+#   port). operations, when set, lists the requests that may be signed as
+#   "METHOD /full/url/path", where {name} matches one path segment. It is matched against
+#   the request as sent, not the spec's operationId, which agent editors can change.
+# The private key is read from keyEnv (an environment variable holding the PEM) or
+# keyFile, never from this file.
+# groundmark:
+#   identities:
+#     - id: purchasing
+#       domain: agent.example.com
+#       # kid: k1                        # needed once _agentid publishes more than one key
+#       keyEnv: GROUNDMARK_PURCHASING_KEY
+#       agents: ['agent_abc123']
+#       allow:
+#         - { type: group, id: '665f1c2e9b1d4a0012ab34e2' }
+#         - { type: role, id: 'ADMIN' }
+#       audiences:
+#         - domain: supplier.example.com
+#           operations:
+#             - 'GET /agent/orders'
+#             - 'POST /agent/link'
+
 # Custom endpoint baseURL exemption list
 # SECURITY: User-provided baseURLs (`baseURL: 'user_provided'`) are validated against
 # the same SSRF block as Actions and MCP. If your users legitimately point at private

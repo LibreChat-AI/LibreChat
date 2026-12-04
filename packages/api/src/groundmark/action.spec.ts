@@ -1,6 +1,10 @@
 import { PrincipalType } from 'librechat-data-provider';
 import { createPublicKey, generateKeyPairSync, verify } from 'node:crypto';
-import { createGroundmarkActionSigner, GroundmarkRefusedError } from './action';
+import {
+  GroundmarkRefusedError,
+  createGroundmarkToolFilter,
+  createGroundmarkActionSigner,
+} from './action';
 import { buildSignatureBase } from './signature';
 
 jest.mock('@librechat/data-schemas', () => ({
@@ -196,5 +200,70 @@ describe('createGroundmarkActionSigner', () => {
       process.env[KEY_ENV] = privateKey.export({ format: 'pem', type: 'pkcs8' }).toString();
     }
     expect(principals).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('createGroundmarkToolFilter', () => {
+  const groundmark = { metadata: { auth: { type: 'groundmark' } } };
+  const orders = { domain: 'https://supplier.example.com', path: '/agent/orders', method: 'get' };
+
+  it('passes Actions with other auth types without looking anything up', async () => {
+    const principals = jest.fn(buyers);
+    const offer = createGroundmarkToolFilter({
+      agentId: 'agent_buyer',
+      user: { id: U1 },
+      config: config(),
+      getUserPrincipals: principals,
+    });
+    expect(await offer({ metadata: { auth: { type: 'none' } } }, orders)).toBe(true);
+    expect(principals).not.toHaveBeenCalled();
+  });
+
+  it('offers what the user may sign and hides the rest, with one principal lookup', async () => {
+    const principals = jest.fn(buyers);
+    const offer = createGroundmarkToolFilter({
+      agentId: 'agent_buyer',
+      user: { id: U1 },
+      config: config(),
+      getUserPrincipals: principals,
+    });
+    expect(await offer(groundmark, orders)).toBe(true);
+    expect(await offer(groundmark, { ...orders, method: 'delete' })).toBe(false);
+    expect(await offer(groundmark, { ...orders, path: '/agent/link', method: 'post' })).toBe(false);
+    expect(principals).toHaveBeenCalledTimes(1);
+  });
+
+  it('hides every tool from a user off the allow-list', async () => {
+    const offer = createGroundmarkToolFilter({
+      agentId: 'agent_buyer',
+      user: { id: U2 },
+      config: config(),
+      getUserPrincipals: async () => [{ principalType: PrincipalType.USER, principalId: U2 }],
+    });
+    expect(await offer(groundmark, orders)).toBe(false);
+  });
+
+  it.each([
+    ['no agent', { agentId: undefined, user: { id: U1 }, config: config() }],
+    ['no groundmark section', { agentId: 'agent_buyer', user: { id: U1 }, config: undefined }],
+    ['no user', { agentId: 'agent_buyer', user: null, config: config() }],
+  ])('hides Groundmark tools with %s', async (_label, overrides) => {
+    const offer = createGroundmarkToolFilter({ getUserPrincipals: buyers, ...overrides });
+    expect(await offer(groundmark, orders)).toBe(false);
+  });
+
+  it('hides the tool when the lookup fails, and tries again for the next one', async () => {
+    const principals = jest
+      .fn()
+      .mockRejectedValueOnce(new Error('db down'))
+      .mockImplementation(buyers);
+    const offer = createGroundmarkToolFilter({
+      agentId: 'agent_buyer',
+      user: { id: U1 },
+      config: config(),
+      getUserPrincipals: principals,
+    });
+    expect(await offer(groundmark, orders)).toBe(false);
+    expect(await offer(groundmark, orders)).toBe(true);
   });
 });

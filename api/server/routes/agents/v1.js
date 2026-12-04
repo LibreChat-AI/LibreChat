@@ -1,5 +1,10 @@
 const express = require('express');
-const { generateCheckAccess, listModelSpecHandoffs } = require('@librechat/api');
+const { logger } = require('@librechat/data-schemas');
+const {
+  generateCheckAccess,
+  listModelSpecHandoffs,
+  describeGroundmarkIdentities,
+} = require('@librechat/api');
 const { PermissionTypes, Permissions, PermissionBits } = require('librechat-data-provider');
 const {
   configMiddleware,
@@ -85,6 +90,35 @@ router.get(
     resourceIdParam: 'id',
   }),
   v1.getAgentExpanded,
+);
+
+/**
+ * The Groundmark identities librechat.yaml binds to this agent, for the Action auth picker:
+ * domain, keyid, key thumbprint and allowed suppliers. No key material and no allow-list.
+ * @route GET /agents/:id/groundmark
+ * @param {string} req.params.id - Agent identifier.
+ * @returns {{ identities: object[] }} 200 - application/json
+ */
+router.get(
+  '/:id/groundmark',
+  checkAgentAccess,
+  canAccessAgentResource({
+    requiredPermission: PermissionBits.EDIT,
+    resourceIdParam: 'id',
+  }),
+  configMiddleware,
+  async (req, res) => {
+    try {
+      const identities = await describeGroundmarkIdentities({
+        agentId: req.params.id,
+        config: req.config?.groundmark,
+      });
+      res.json({ identities });
+    } catch (error) {
+      logger.error('[Groundmark] describing identities failed', error);
+      res.status(500).json({ message: 'Could not read Groundmark identities' });
+    }
+  },
 );
 
 /**

@@ -57,7 +57,7 @@ const request = (overrides: Record<string, unknown> = {}) => ({
   ...overrides,
 });
 
-const codeOf = (result: Awaited<ReturnType<ReturnType<typeof setup>['resolver']['resolve']>>) =>
+const codeOf = (result: { ok: true } | { ok: false; error: { code: string } }) =>
   result.ok ? 'ok' : result.error.code;
 
 describe('Groundmark resolver', () => {
@@ -314,5 +314,42 @@ describe('Groundmark resolver', () => {
       getUserPrincipals: async () => [],
     });
     expect(codeOf(await resolver.resolve(request()))).toBe('no_identity');
+  });
+});
+
+describe('Groundmark resolver permits (tool loading)', () => {
+  const limited = (operations: string[]) =>
+    setup([identity({ audiences: [{ domain: 'supplier.example.com', operations }] })]);
+  const tool = (method: string, path: string) =>
+    request({ method, url: new URL(path, 'https://supplier.example.com').href });
+
+  it('treats a spec path template as matching any value', async () => {
+    const { resolver } = limited(['GET /orders/{id}', 'GET /orders/open']);
+    expect(codeOf(await resolver.permits(tool('GET', '/orders/{orderId}')))).toBe('ok');
+    expect(codeOf(await resolver.permits(tool('GET', '/orders/{status}')))).toBe('ok');
+  });
+
+  it('still refuses a tool no allowed operation could match', async () => {
+    const { resolver } = limited(['GET /orders/{id}']);
+    expect(codeOf(await resolver.permits(tool('DELETE', '/orders/{id}')))).toBe(
+      'operation_not_allowed',
+    );
+    expect(codeOf(await resolver.permits(tool('GET', '/invoices/{id}')))).toBe(
+      'operation_not_allowed',
+    );
+  });
+
+  it('takes principals from the caller and loads no key', async () => {
+    const { resolver, getUserPrincipals, loadKey } = setup();
+    expect(codeOf(await resolver.permits(request(), memberOfBuyers))).toBe('ok');
+    expect(codeOf(await resolver.permits(request(), []))).toBe('user_not_allowed');
+    expect(getUserPrincipals).not.toHaveBeenCalled();
+    expect(loadKey).not.toHaveBeenCalled();
+  });
+
+  it('only lets a template stand in when loading tools, never when signing', async () => {
+    const { resolver } = limited(['GET /orders/open']);
+    const literal = request({ url: 'https://supplier.example.com/orders/%7Bstatus%7D' });
+    expect(codeOf(await resolver.resolve(literal))).toBe('operation_not_allowed');
   });
 });

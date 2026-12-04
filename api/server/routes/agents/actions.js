@@ -8,6 +8,7 @@ const {
   isActionDomainAllowed,
   legacyActionDomainEncode,
   validateActionOAuthMetadata,
+  validateGroundmarkAction,
   ACTION_CREDENTIAL_REFRESH_MESSAGE,
   buildActionOAuthTokenDeleteQueries,
   blockFilteredActionProjection,
@@ -223,6 +224,19 @@ router.post(
         );
       } catch (error) {
         return res.status(400).json({ message: error.message });
+      }
+
+      const groundmarkCheck = validateGroundmarkAction({
+        auth: plannedUpdate.metadata.auth,
+        rawSpec: plannedUpdate.metadata.raw_spec,
+        agentId: agent_id,
+        config: appConfig?.groundmark,
+      });
+      if (!groundmarkCheck.ok) {
+        return res.status(400).json({
+          message: groundmarkCheck.message,
+          code: `groundmark_${groundmarkCheck.code}`,
+        });
       }
 
       // Force version update since actions are changing

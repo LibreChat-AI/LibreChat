@@ -208,3 +208,19 @@ export type TGroundmarkOperation = z.infer<typeof groundmarkOperationSchema>;
 export type TGroundmarkAudience = z.infer<typeof groundmarkAudienceSchema>;
 export type TGroundmarkIdentity = z.infer<typeof groundmarkIdentitySchema>;
 export type TGroundmarkConfig = z.infer<typeof groundmarkConfigSchema>;
+
+/** What the agent builder may see of an identity bound to the agent: no key material, and not the
+ * allow-list, which names users. */
+export type TGroundmarkIdentitySummary = {
+  id: string;
+  domain: string;
+  kid?: string;
+  /** The `keyid` signatures carry: the domain, or `domain#kid`. */
+  keyid: string;
+  /** RFC 7638 thumbprint of the configured key, which suppliers record on account links; `null`
+   * when the key cannot be loaded. */
+  thumbprint: string | null;
+  audiences: { domain: string; operations?: string[] }[];
+};
+
+export type TAgentGroundmarkResponse = { identities: TGroundmarkIdentitySummary[] };

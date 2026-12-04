@@ -75,16 +75,38 @@ export type GroundmarkResolveRequest = {
   operation?: string;
 };
 
+/** The outcome of the checks alone, before any key is loaded. */
+export type GroundmarkPermission =
+  | { ok: true; value: { identity: TGroundmarkIdentity } }
+  | { ok: false; error: { code: GroundmarkResolveCode; message: string } };
+
 export type GroundmarkResolver = {
   /** Identities bound to an agent, for showing in the builder; no key material. */
   identitiesFor(agentId: string): TGroundmarkIdentity[];
+  /** Every check, then the identity's signer: what a request about to be sent goes through. */
   resolve(request: GroundmarkResolveRequest): Promise<GroundmarkResolution>;
+  /**
+   * Whether a tool could ever be signed for this user, used to leave unsignable tools out when an
+   * agent loads. `url` is built from the spec's path template, and a `{name}` segment in it is taken
+   * to match anything, since its value is not known yet. Pass `principals` to share one lookup
+   * across the tools of a load. `resolve` still decides each call.
+   */
+  permits(
+    request: GroundmarkResolveRequest,
+    principals?: GroundmarkPrincipal[],
+  ): Promise<GroundmarkPermission>;
 };
 
-const refuse = (code: GroundmarkResolveCode, message: string): GroundmarkResolution => ({
+const refuse = (
+  code: GroundmarkResolveCode,
+  message: string,
+): { ok: false; error: { code: GroundmarkResolveCode; message: string } } => ({
   ok: false,
   error: { code, message },
 });
+
+/** A path segment that is still an OpenAPI `{name}` template, as `URL` percent-encodes it. */
+const templateSegment = /^(?:\{|%7B)[^/]+(?:\}|%7D)$/i;
 
 function targetOf(url: string): { host: string; protocol: string; pathname: string } | null {
   try {
@@ -109,6 +131,7 @@ export function matchesOperation(
   operation: TGroundmarkOperation,
   method: string,
   pathname: string,
+  options: { template?: boolean } = {},
 ): boolean {
   if (operation.method !== method.toUpperCase()) {
     return false;
@@ -117,9 +140,12 @@ export function matchesOperation(
   const actual = pathname.split('/');
   return (
     allowed.length === actual.length &&
-    allowed.every((part, index) =>
-      /^\{[^}]+\}$/.test(part) ? actual[index].length > 0 : part === actual[index],
-    )
+    allowed.every((part, index) => {
+      if (options.template && templateSegment.test(actual[index])) {
+        return true;
+      }
+      return /^\{[^}]+\}$/.test(part) ? actual[index].length > 0 : part === actual[index];
+    })
   );
 }
 
@@ -180,7 +206,10 @@ export function createGroundmarkResolver(deps: GroundmarkResolverDeps): Groundma
     }
   }
 
-  async function resolve(request: GroundmarkResolveRequest): Promise<GroundmarkResolution> {
+  async function check(
+    request: GroundmarkResolveRequest,
+    options: { template?: boolean; principals?: GroundmarkPrincipal[] } = {},
+  ): Promise<GroundmarkPermission> {
     const bound = identitiesFor(request.agentId);
     if (bound.length === 0) {
       return refuse('no_identity', `agent ${request.agentId} has no Groundmark identity`);
@@ -212,7 +241,7 @@ export function createGroundmarkResolver(deps: GroundmarkResolverDeps): Groundma
     if (
       audience.operations &&
       !audience.operations.some((operation) =>
-        matchesOperation(operation, request.method, target.pathname),
+        matchesOperation(operation, request.method, target.pathname, options),
       )
     ) {
       const label = request.operation ? ` (${request.operation})` : '';
@@ -224,22 +253,36 @@ export function createGroundmarkResolver(deps: GroundmarkResolverDeps): Groundma
     if (!request.user?.id) {
       return refuse('no_user', 'the run has no LibreChat user to check against the allow-list');
     }
-    const principals = await deps.getUserPrincipals({
-      userId: request.user.id,
-      /** `undefined` makes getUserPrincipals read the current role rather than one captured when
-       * the tools loaded, so revoking a role takes effect on the next call. */
-      role: undefined,
-      /** `undefined` makes getUserPrincipals look the external id up; `null` means none. */
-      idOnTheSource: request.user.idOnTheSource,
-    });
+    const principals =
+      options.principals ??
+      (await deps.getUserPrincipals({
+        userId: request.user.id,
+        /** `undefined` makes getUserPrincipals read the current role rather than one captured when
+         * the tools loaded, so revoking a role takes effect on the next call. */
+        role: undefined,
+        /** `undefined` makes getUserPrincipals look the external id up; `null` means none. */
+        idOnTheSource: request.user.idOnTheSource,
+      }));
     if (!isAllowed(identity, principals)) {
       return refuse(
         'user_not_allowed',
         `user ${request.user.id} is not allowed to use identity ${identity.id}`,
       );
     }
-    return signerFor(identity);
+    return { ok: true, value: { identity } };
   }
 
-  return { identitiesFor, resolve };
+  async function resolve(request: GroundmarkResolveRequest): Promise<GroundmarkResolution> {
+    const permission = await check(request);
+    return permission.ok ? signerFor(permission.value.identity) : permission;
+  }
+
+  async function permits(
+    request: GroundmarkResolveRequest,
+    principals?: GroundmarkPrincipal[],
+  ): Promise<GroundmarkPermission> {
+    return check(request, { template: true, principals });
+  }
+
+  return { identitiesFor, resolve, permits };
 }
