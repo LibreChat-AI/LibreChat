@@ -408,3 +408,55 @@ test('an old owner acknowledgement cannot replace the new owner preview or consu
   expect(screen.getByRole('button', { name: 'com_ui_channel_link_accept' })).toBeEnabled();
   expect(savedTicket().ticket).toBe(ticket);
 });
+
+test('does not mount Link alongside Loading while startup policy is still pending', async () => {
+  authenticated();
+  window.history.replaceState({}, '', `/channels/link#${ticket}`);
+  let resolveConfig!: (value: never) => void;
+  jest.mocked(dataService.getStartupConfig).mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        resolveConfig = resolve;
+      }),
+  );
+  renderRoute();
+  expect(await screen.findByRole('status')).toHaveTextContent('com_ui_channel_link_loading');
+  expect(screen.queryByRole('heading')).not.toBeInTheDocument();
+  expect(document.querySelectorAll('main')).toHaveLength(1);
+  expect(post).not.toHaveBeenCalled();
+
+  await act(async () => {
+    resolveConfig({ interface: {} } as never);
+  });
+  expect(await screen.findByText('U1')).toBeInTheDocument();
+  expect(screen.queryByText('com_ui_channel_link_loading')).not.toBeInTheDocument();
+  expect(document.querySelectorAll('main')).toHaveLength(1);
+});
+
+test('renders only the policy error state without mounting Link when config fails and ticket is absent', async () => {
+  authenticated();
+  jest
+    .mocked(dataService.getStartupConfig)
+    .mockRejectedValueOnce(new Error('private config error'));
+  renderRoute();
+  const alerts = await screen.findAllByRole('alert');
+  expect(alerts).toHaveLength(1);
+  expect(alerts[0]).toHaveTextContent('com_ui_channel_link_error');
+  expect(screen.queryByRole('heading')).not.toBeInTheDocument();
+  expect(document.querySelectorAll('main')).toHaveLength(1);
+});
+
+test('does not mount Loading or Link behind the terms modal while terms are unaccepted', async () => {
+  authenticated();
+  window.history.replaceState({}, '', `/channels/link#${ticket}`);
+  jest.mocked(dataService.getStartupConfig).mockResolvedValue({
+    interface: { termsOfService: { modalAcceptance: true, modalContent: 'Current terms' } },
+  } as never);
+  jest
+    .mocked(dataService.getUserTerms)
+    .mockResolvedValue({ termsAccepted: false, termsAcceptedAt: null });
+  renderRoute();
+  expect(await screen.findByRole('button', { name: 'com_ui_accept' })).toBeInTheDocument();
+  expect(screen.queryByText('com_ui_channel_link_loading')).not.toBeInTheDocument();
+  expect(screen.queryByText('com_ui_channel_link_title')).not.toBeInTheDocument();
+});
