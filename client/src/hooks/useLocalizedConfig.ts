@@ -1,16 +1,25 @@
+import { useCallback } from 'react';
 import { useRecoilValue } from 'recoil';
+import { resolveLocalizedString } from 'librechat-data-provider';
+import type { LocalizedString } from 'librechat-data-provider';
 import store from '~/store';
 
-type LocalizedValue = string | Record<string, string> | undefined;
+type LocalizedValue = LocalizedString | null | undefined;
 
 /**
  * Hook to resolve localized config values based on current user language.
  * Automatically retrieves the current language from Recoil state.
  *
- * @returns A function to resolve localized values
+ * @returns A memoized function to resolve localized values
  */
 export default function useLocalizedConfig() {
-  const lang = useRecoilValue(store.lang);
+  const rawLang = useRecoilValue(store.lang);
+  let lang = rawLang;
+  if (rawLang === 'auto') {
+    lang =
+      (typeof navigator !== 'undefined' ? navigator.language || navigator.languages?.[0] : '') ||
+      'en';
+  }
 
   /**
    * Resolves a localized config value.
@@ -18,19 +27,8 @@ export default function useLocalizedConfig() {
    * @param fallback - Fallback value if config is undefined or language not found
    * @returns The resolved string value
    */
-  return (value: LocalizedValue, fallback: string): string => {
-    if (value === undefined) {
-      return fallback;
-    }
-    if (typeof value === 'string') {
-      return value;
-    }
-    // Extract base language code (e.g., 'de' from 'de-DE')
-    const baseLang = lang?.split('-')[0] ?? 'en';
-
-    // Try exact locale (de-DE), then base language (de), then 'en', then first available
-    return (
-      (lang && value[lang]) || value[baseLang] || value['en'] || Object.values(value)[0] || fallback
-    );
-  };
+  return useCallback(
+    (value: LocalizedValue, fallback = ''): string => resolveLocalizedString(value, lang, fallback),
+    [lang],
+  );
 }

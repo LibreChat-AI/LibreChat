@@ -1088,6 +1088,33 @@ describe('getEphemeralSender', () => {
   test('an empty-string modelLabel short-circuits the chain', () => {
     expect(getEphemeralSender({ modelLabel: '', specLabel: 'Spec Label' })).toBe('');
   });
+
+  test('resolves a localized specLabel object deterministically and falls back when empty', () => {
+    expect(
+      getEphemeralSender({
+        specLabel: { de: 'Schnell', en: 'Fast Model' },
+        modelDisplayLabel: 'Endpoint Label',
+      }),
+    ).toBe('Fast Model');
+    expect(
+      getEphemeralSender({
+        specLabel: { de: 'Schnell' },
+        modelDisplayLabel: 'Endpoint Label',
+      }),
+    ).toBe('Schnell');
+    expect(
+      getEphemeralSender({
+        specLabel: {},
+        modelDisplayLabel: 'Endpoint Label',
+      }),
+    ).toBe('Endpoint Label');
+    expect(
+      getEphemeralSender({
+        modelLabel: 'Custom Label',
+        specLabel: { en: 'Fast Model', de: 'Schnell' },
+      }),
+    ).toBe('Custom Label');
+  });
 });
 
 describe('isConfiguredSender', () => {

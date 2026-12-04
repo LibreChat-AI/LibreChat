@@ -1,5 +1,6 @@
-import type { Agent } from 'librechat-data-provider';
-import type { useLocalize } from '~/hooks';
+import { resolveLocalizedString } from 'librechat-data-provider';
+import type { Agent, TModelSpec } from 'librechat-data-provider';
+import type { useLocalize, useLocalizedConfig } from '~/hooks';
 import type { Endpoint } from '~/common';
 import {
   filterItems,
@@ -50,6 +51,52 @@ describe('model selector utilities', () => {
   it('does not match agents when there are no selectable agent options', () => {
     const results = filterItems([disabledAgentsEndpoint], 'my agents', undefined, undefined);
     expect(results).toEqual([]);
+  });
+
+  it('matches localized model spec labels in any language without cross-locale false positives', () => {
+    const localizedSpec = {
+      name: 'smart-assistant',
+      label: { en: 'Smart Assistant', de: 'Intelligenter Assistent' },
+      preset: { endpoint: 'openAI', model: 'gpt-4o' },
+    } as TModelSpec;
+
+    expect(filterItems([localizedSpec], 'intelligenter', undefined, undefined)).toEqual([
+      localizedSpec,
+    ]);
+    expect(filterItems([localizedSpec], 'smart', undefined, undefined)).toEqual([localizedSpec]);
+    expect(filterItems([localizedSpec], 'assistant intelligenter', undefined, undefined)).toEqual(
+      [],
+    );
+  });
+
+  it('resolves localized model spec labels in getDisplayValue', () => {
+    const localize = ((key: string) => key) as ReturnType<typeof useLocalize>;
+    const getLocalizedValue = ((value, fallback = '') =>
+      resolveLocalizedString(value, 'de-DE', fallback)) as ReturnType<typeof useLocalizedConfig>;
+    const localizedSpec = {
+      name: 'smart-assistant',
+      label: { en: 'Smart Assistant', de: 'Intelligenter Assistent' },
+      preset: { endpoint: 'openAI', model: 'gpt-4o' },
+    } as TModelSpec;
+
+    expect(
+      getDisplayValue({
+        localize,
+        getLocalizedValue,
+        mappedEndpoints: [],
+        modelSpecs: [localizedSpec],
+        selectedValues: { endpoint: 'openAI', model: 'gpt-4o', modelSpec: 'smart-assistant' },
+      }),
+    ).toBe('Intelligenter Assistent');
+
+    expect(
+      getDisplayValue({
+        localize,
+        mappedEndpoints: [],
+        modelSpecs: [localizedSpec],
+        selectedValues: { endpoint: 'openAI', model: 'gpt-4o', modelSpec: 'smart-assistant' },
+      }),
+    ).toBe('Smart Assistant');
   });
 });
 

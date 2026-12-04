@@ -10,6 +10,7 @@ import {
   isEphemeralAgentId,
   isAssistantsEndpoint,
   resolveSpecArtifacts,
+  resolveLocalizedString,
   resolveModelSpecEndpoint,
   resolveSpecSkillsEnabled,
   specOverridesUserToggle,
@@ -736,7 +737,7 @@ export function normalizeModelSpecs(specs: t.TModelSpec[]): t.TModelSpec[] {
   let normalized: t.TModelSpec[] | null = null;
   for (let i = 0; i < specs.length; i++) {
     const spec = specs[i];
-    if (spec.label) {
+    if (resolveLocalizedString(spec.label)) {
       normalized?.push(spec);
       continue;
     }

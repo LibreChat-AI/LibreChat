@@ -4,11 +4,11 @@ import { easings } from '@react-spring/web';
 import { EModelEndpoint } from 'librechat-data-provider';
 import { BirthdayIcon, TooltipAnchor, SplitText, useRemScale } from '@librechat/client';
 import { useChatContext, useAgentsMapContext, useAssistantsMapContext } from '~/Providers';
+import { useLocalize, useAuthContext, useGreeting, useLocalizedConfig } from '~/hooks';
 import AgentContact, { resolveAgentContact } from '~/components/Agents/AgentContact';
 import Description, { isHtmlDescription } from '~/components/ui/Description';
 import { useGetEndpointsQuery, useGetStartupConfig } from '~/data-provider';
 import { getIconEndpoint, getEntity, getModelSpec } from '~/utils';
-import { useLocalize, useAuthContext, useGreeting } from '~/hooks';
 import { useChatSettings } from '~/Providers/ChatSettingsContext';
 import ConvoIcon from '~/components/Endpoints/ConvoIcon';
 import { announceGreetingSettled } from './welcome';
@@ -73,13 +73,19 @@ export default function Landing({ centerFormOnLanding }: { centerFormOnLanding: 
     assistant_id: conversation?.assistant_id,
   });
 
+  const getLocalizedValue = useLocalizedConfig();
   const modelSpec = useMemo(
     () => getModelSpec({ specName: conversation?.spec, startupConfig }),
     [conversation?.spec, startupConfig],
   );
 
-  const brandedSpecLabel = modelSpec?.showOnLanding ? modelSpec.label : '';
-  const brandedSpecDescription = (modelSpec?.showOnLanding && modelSpec.description) || '';
+  const brandedSpecLabel = modelSpec?.showOnLanding
+    ? getLocalizedValue(modelSpec.label, modelSpec.name) || modelSpec.name
+    : '';
+  const brandedSpecDescription =
+    modelSpec?.showOnLanding && modelSpec.description != null
+      ? getLocalizedValue(modelSpec.description, '')
+      : '';
   const isGreetingHeading = startupConfig?.interface?.landingHeading === 'greeting';
   /** Greeting mode drops the entity icon: the header selector already shows it. */
   const showIcon = isTemporary || !isGreetingHeading;

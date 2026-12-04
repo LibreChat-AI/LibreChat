@@ -10,7 +10,13 @@ jest.mock('@librechat/client', () => ({
   ),
 }));
 
-jest.mock('~/hooks', () => ({ useLocalize: () => (key: string) => key }));
+jest.mock('~/hooks', () => ({
+  useLocalize: () => (key: string) => key,
+  useLocalizedConfig:
+    () =>
+    (value: unknown, fallback = '') =>
+      typeof value === 'string' ? value : fallback,
+}));
 jest.mock('~/hooks/useCatalogWarmup', () => ({ activateCatalog: jest.fn() }));
 jest.mock('~/hooks/useKeyboardShortcuts', () => ({
   useShortcutHint: (_: string, label: string) => `${label} (Ctrl+M)`,
