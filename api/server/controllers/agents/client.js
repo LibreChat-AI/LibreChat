@@ -5426,10 +5426,8 @@ class AgentClient extends BaseClient {
       );
       this.compactionSemanticIndexSnapshot =
         restoreCompactionSemanticIndexSnapshot(compactionSemanticIndex);
-      const agents = collectReachableAgents([
-        this.options.agent,
-        ...(this.agentConfigs?.size > 0 ? this.agentConfigs.values() : []),
-      ]);
+      const graphAgents = [this.options.agent, ...(this.agentConfigs?.values() ?? [])];
+      const agents = collectReachableAgents(graphAgents);
       const dynamicToolContexts = getDynamicToolContexts(agents);
       const liveFiles = Array.isArray(this.options.attachments)
         ? [...this.options.attachments]
@@ -5752,7 +5750,7 @@ class AgentClient extends BaseClient {
           },
           require('~/server/services/Schedules').recordMCPToolAuthFailure,
         ),
-        agents,
+        agents: graphAgents,
         conversationId: this.conversationId,
         isTemporary: isTemporaryTurn(this.options.req),
         modelCallbacks: [
