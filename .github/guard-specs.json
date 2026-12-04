@@ -52,6 +52,7 @@
     "client/src/lib/assets/__tests__/inlineRecovery.spec.ts": ["client/index.html"],
     "client/src/lib/assets/__tests__/recovery.spec.tsx": ["client/index.html"],
     "client/src/style.spec.ts": [
+      "client/src/mobile.css",
       "client/src/style.css",
       "client/tailwind.config.cjs",
       "packages/client/src/theme/",
@@ -86,6 +87,9 @@
     "packages/api/src/shared-links/access.model.test.ts": ["formal/authz/vectors/"],
     "packages/client/src/components/AnimatedTabs.spec.tsx": [
       "packages/client/src/components/AnimatedTabs.css"
+    ],
+    "packages/client/src/components/ChoiceCards.spec.tsx": [
+      "packages/client/src/components/ChoiceCards.css"
     ],
     "packages/client/src/components/Progress.spec.tsx": ["packages/client/src/theme/tokens.css"],
     "packages/client/src/components/SegmentedMeter.spec.tsx": [

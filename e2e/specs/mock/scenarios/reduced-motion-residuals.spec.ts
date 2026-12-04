@@ -501,7 +501,8 @@ test.describe('reduced motion residuals', () => {
         expect(reducedSetup.chevProp).toBe('none');
         expect(reducedSetup.chevAnims).toBe(0);
 
-        await page.keyboard.press('Escape');
+        await manifestToggle.click();
+        await setupDialog.getByRole('button', { name: 'Close', exact: true }).click();
         await expect(setupDialog).not.toBeVisible();
 
         /** ChoiceCards pick badge uses crisp ease-out in normal motion and disables animation under reduced motion. */
