@@ -480,9 +480,6 @@
     }
   },
   "client/src/components/Sharing/GenericGrantAccessDialog.tsx": {
-    "shadcn/no-restyle": {
-      "count": 1
-    },
     "shadcn/require-static-classes": {
       "count": 2
     }
@@ -490,11 +487,6 @@
   "client/src/components/Sharing/PeoplePicker/SearchPicker.tsx": {
     "shadcn/no-inline-styles": {
       "count": 1
-    }
-  },
-  "client/src/components/Sharing/PeoplePicker/SelectedPrincipalsList.tsx": {
-    "shadcn/no-restyle": {
-      "count": 4
     }
   },
   "client/src/components/Sharing/PeoplePickerAdminSettings.tsx": {
