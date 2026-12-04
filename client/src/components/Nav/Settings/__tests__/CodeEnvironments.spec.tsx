@@ -6,26 +6,6 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import CodeEnvironments from '../CodeEnvironments';
 
 const mockShowToast = jest.fn();
-let mockEnvironmentsData: {
-  controlPlanes: Array<{ id: string; name: string }>;
-  environments: Array<{
-    resourceId: string;
-    id: string;
-    name: string;
-    type: string;
-    canDelete: boolean;
-  }>;
-};
-let mockStatusQuery: {
-  isLoading: boolean;
-  isError: boolean;
-  data?: {
-    environmentId: string;
-    status: 'offline' | 'starting' | 'ready';
-    sandboxProfile?: string;
-    runtimes?: string[];
-  };
-};
 
 jest.mock('@librechat/client', () => ({
   ...jest.requireActual('@librechat/client'),
@@ -36,105 +16,133 @@ jest.mock('~/hooks', () => ({
   useLocalize: () => (key: string) => key,
 }));
 
-jest.mock('~/data-provider', () => {
-  const actualCodeEnvs = jest.requireActual('~/data-provider/CodeEnvironments');
-  return {
-    ...actualCodeEnvs,
-    useCodeEnvironmentsQuery: () => ({
-      isLoading: false,
-      isError: false,
-      data: mockEnvironmentsData,
-    }),
-    useCodeEnvironmentStatusQuery: () => mockStatusQuery,
-  };
-});
-
 function renderCodeEnvironments() {
   const queryClient = new QueryClient({
-    defaultOptions: { mutations: { retry: false } },
+    defaultOptions: { queries: { retry: false, retryDelay: 0 }, mutations: { retry: false } },
   });
   const utils = render(
     <QueryClientProvider client={queryClient}>
       <CodeEnvironments />
     </QueryClientProvider>,
   );
-  return {
-    queryClient,
-    ...utils,
-    rerenderComponent: () =>
-      utils.rerender(
-        <QueryClientProvider client={queryClient}>
-          <CodeEnvironments />
-        </QueryClientProvider>,
-      ),
-  };
+  return { queryClient, ...utils };
 }
 
-describe('CodeEnvironments status', () => {
+describe('CodeEnvironments', () => {
   beforeEach(() => {
     jest.clearAllMocks();
-    mockStatusQuery = { isLoading: true, isError: false };
-    mockEnvironmentsData = {
-      controlPlanes: [],
-      environments: [
-        {
-          resourceId: 'resource-1',
-          id: 'personal-vm',
-          name: 'Personal VM',
-          type: 'attached',
-          canDelete: false,
-        },
-      ],
-    };
   });
 
   afterEach(() => {
     jest.restoreAllMocks();
   });
 
-  test('shows status discovery while the worker is being checked', () => {
+  test('shows status discovery while the worker is being checked', async () => {
+    jest.spyOn(axios, 'get').mockImplementation((url) => {
+      if (url === '/api/code-environments') {
+        return Promise.resolve({
+          data: {
+            controlPlanes: [],
+            environments: [
+              {
+                resourceId: 'resource-1',
+                id: 'personal-vm',
+                name: 'Personal VM',
+                type: 'attached',
+                canDelete: false,
+              },
+            ],
+          },
+        });
+      }
+      return new Promise(() => {});
+    });
+
     renderCodeEnvironments();
 
-    expect(screen.getByText('com_ui_code_environment_status_checking')).toBeInTheDocument();
+    expect(await screen.findByText('com_ui_code_environment_status_checking')).toBeInTheDocument();
   });
 
-  test('shows ready sandbox and runtime metadata', () => {
-    mockStatusQuery = {
-      isLoading: false,
-      isError: false,
-      data: {
-        environmentId: 'personal-vm',
-        status: 'ready',
-        sandboxProfile: 'native-srt',
-        runtimes: ['bash'],
-      },
-    };
+  test('shows ready sandbox and runtime metadata', async () => {
+    jest.spyOn(axios, 'get').mockImplementation((url) => {
+      if (url === '/api/code-environments') {
+        return Promise.resolve({
+          data: {
+            controlPlanes: [],
+            environments: [
+              {
+                resourceId: 'resource-1',
+                id: 'personal-vm',
+                name: 'Personal VM',
+                type: 'attached',
+                canDelete: false,
+              },
+            ],
+          },
+        });
+      }
+      return Promise.resolve({
+        data: {
+          environmentId: 'personal-vm',
+          status: 'ready',
+          sandboxProfile: 'native-srt',
+          runtimes: ['bash'],
+        },
+      });
+    });
 
     renderCodeEnvironments();
 
-    expect(screen.getByText('com_ui_code_environment_status_ready')).toBeInTheDocument();
+    expect(await screen.findByText('com_ui_code_environment_status_ready')).toBeInTheDocument();
     expect(screen.getByText('native-srt · bash')).toBeInTheDocument();
   });
 
-  test('distinguishes status transport failure from an offline worker', () => {
-    mockStatusQuery = { isLoading: false, isError: true };
-    const { rerenderComponent } = renderCodeEnvironments();
-    expect(screen.getByText('com_ui_code_environment_status_unavailable')).toBeInTheDocument();
+  test('distinguishes status transport failure from an offline worker', async () => {
+    let failStatus = true;
+    jest.spyOn(axios, 'get').mockImplementation((url) => {
+      if (url === '/api/code-environments') {
+        return Promise.resolve({
+          data: {
+            controlPlanes: [],
+            environments: [
+              {
+                resourceId: 'resource-1',
+                id: 'personal-vm',
+                name: 'Personal VM',
+                type: 'attached',
+                canDelete: false,
+              },
+            ],
+          },
+        });
+      }
+      if (failStatus) {
+        return Promise.reject(new Error('network error'));
+      }
+      return Promise.resolve({
+        data: { environmentId: 'personal-vm', status: 'offline' },
+      });
+    });
 
-    mockStatusQuery = {
-      isLoading: false,
-      isError: false,
-      data: { environmentId: 'personal-vm', status: 'offline' },
-    };
-    rerenderComponent();
-    expect(screen.getByText('com_ui_code_environment_status_offline')).toBeInTheDocument();
+    const { queryClient } = renderCodeEnvironments();
+
+    expect(
+      await screen.findByText('com_ui_code_environment_status_unavailable'),
+    ).toBeInTheDocument();
+
+    failStatus = false;
+    await queryClient.refetchQueries();
+    expect(await screen.findByText('com_ui_code_environment_status_offline')).toBeInTheDocument();
   });
 
   test('preserves Pair button label, busy state, and input value across real mutation pending, failure, and retry', async () => {
-    mockEnvironmentsData = {
-      controlPlanes: [{ id: 'plane-1', name: 'Primary Plane' }],
-      environments: [],
-    };
+    jest.spyOn(axios, 'get').mockResolvedValue({
+      data: {
+        controlPlanes: [{ id: 'plane-1', name: 'Primary Plane' }],
+        environments: [],
+      },
+    });
+
     let rejectFirst!: (reason?: unknown) => void;
     let resolveSecond!: (value: { data: unknown }) => void;
     const postSpy = jest
@@ -155,7 +163,7 @@ describe('CodeEnvironments status', () => {
     const { queryClient } = renderCodeEnvironments();
     const invalidateSpy = jest.spyOn(queryClient, 'invalidateQueries');
 
-    const nameInput = screen.getByLabelText('com_ui_name');
+    const nameInput = await screen.findByLabelText('com_ui_name');
     fireEvent.change(nameInput, { target: { value: 'Workstation VM' } });
     const pairButton = screen.getByRole('button', { name: 'com_ui_code_environment_pair' });
     expect(pairButton).toBeEnabled();
@@ -209,23 +217,27 @@ describe('CodeEnvironments status', () => {
   });
 
   test('keeps remove dialog open while real delete mutation is pending, blocks cancel/escape, recovers on error, and closes on retry success', async () => {
-    mockStatusQuery = {
-      isLoading: false,
-      isError: false,
-      data: { environmentId: 'personal-vm', status: 'ready' },
-    };
-    mockEnvironmentsData = {
-      controlPlanes: [],
-      environments: [
-        {
-          resourceId: 'resource-1',
-          id: 'personal-vm',
-          name: 'Personal VM',
-          type: 'attached',
-          canDelete: true,
-        },
-      ],
-    };
+    jest.spyOn(axios, 'get').mockImplementation((url) => {
+      if (url === '/api/code-environments') {
+        return Promise.resolve({
+          data: {
+            controlPlanes: [],
+            environments: [
+              {
+                resourceId: 'resource-1',
+                id: 'personal-vm',
+                name: 'Personal VM',
+                type: 'attached',
+                canDelete: true,
+              },
+            ],
+          },
+        });
+      }
+      return Promise.resolve({
+        data: { environmentId: 'personal-vm', status: 'ready' },
+      });
+    });
 
     let rejectFirst!: (reason?: unknown) => void;
     let resolveSecond!: (value: { data: unknown }) => void;
@@ -247,7 +259,7 @@ describe('CodeEnvironments status', () => {
     const { queryClient } = renderCodeEnvironments();
     const invalidateSpy = jest.spyOn(queryClient, 'invalidateQueries');
 
-    fireEvent.click(screen.getByRole('button', { name: 'com_ui_delete_var' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'com_ui_delete_var' }));
 
     const confirm = await screen.findByRole('button', { name: 'com_ui_delete' });
     const cancel = screen.getByRole('button', { name: /cancel/i });
@@ -255,7 +267,7 @@ describe('CodeEnvironments status', () => {
     fireEvent.click(confirm);
 
     await waitFor(() => expect(confirm).toHaveAttribute('aria-busy', 'true'));
-    expect(deleteSpy).toHaveBeenCalledTimes(1);
+    expect(deleteSpy).toHaveBeenCalledWith('/api/code-environments/personal-vm');
     expect(screen.getByRole('dialog')).toBeInTheDocument();
     expect(confirm).toBeDisabled();
     expect(cancel).toBeDisabled();

@@ -1,18 +1,9 @@
 import React from 'react';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { setCachedTTSAudio, getTTSCacheGeneration } from '~/utils';
+import { clearTTSCache, setCachedTTSAudio, getTTSCacheGeneration } from '~/utils';
 import { DeleteCache } from '../DeleteCache';
 
 const mockShowToast = jest.fn();
-const mockClearTTSCache = jest.fn<Promise<void>, []>();
-
-jest.mock('~/utils', () => {
-  const actual = jest.requireActual('~/utils');
-  return {
-    ...actual,
-    clearTTSCache: () => mockClearTTSCache(),
-  };
-});
 
 jest.mock('@librechat/client', () => ({
   ...jest.requireActual('@librechat/client'),
@@ -31,15 +22,13 @@ describe('DeleteCache', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
-    const actualUtils = jest.requireActual('~/utils');
-    mockClearTTSCache.mockImplementation(() => actualUtils.clearTTSCache());
     has.mockResolvedValue(false);
     del.mockResolvedValue(true);
     Object.defineProperty(globalThis, 'caches', {
       value: { has, delete: del },
       configurable: true,
     });
-    actualUtils.clearTTSCache();
+    clearTTSCache();
   });
 
   afterEach(() => {
@@ -120,16 +109,22 @@ describe('DeleteCache', () => {
     expect(deleteButton()).toBeEnabled();
   });
 
-  it('recovers with an error toast and restored focus if clearing throws unexpectedly', async () => {
+  it('recovers with an error toast and restored focus if Cache Storage access throws', async () => {
     setCachedTTSAudio('key', new Blob(['audio']), getTTSCacheGeneration());
     has.mockResolvedValueOnce(false);
     render(<DeleteCache />);
     await waitFor(() => expect(deleteButton()).toBeEnabled());
 
-    mockClearTTSCache.mockRejectedValueOnce(new Error('storage failure'));
-
     fireEvent.click(deleteButton());
     const confirm = await screen.findByRole('button', { name: 'com_ui_delete' });
+
+    Object.defineProperty(globalThis, 'caches', {
+      get() {
+        throw new Error('SecurityError');
+      },
+      configurable: true,
+    });
+
     fireEvent.click(confirm);
 
     await waitFor(() =>

@@ -1,27 +1,19 @@
 import React from 'react';
 import axios from 'axios';
-import { MemoryRouter } from 'react-router-dom';
+import { QueryKeys } from 'librechat-data-provider';
+import { RecoilRoot, useRecoilValue } from 'recoil';
+import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
-import type { TChatProject } from 'librechat-data-provider';
+import type { TChatProject, TConversation } from 'librechat-data-provider';
 import ProjectDeleteDialog from '../ProjectDeleteDialog';
+import store from '~/store';
 
 const mockShowToast = jest.fn();
-const mockNavigate = jest.fn();
-
-jest.mock('react-router-dom', () => ({
-  ...jest.requireActual('react-router-dom'),
-  useNavigate: () => mockNavigate,
-}));
 
 jest.mock('@librechat/client', () => ({
   ...jest.requireActual('@librechat/client'),
   useToastContext: () => ({ showToast: mockShowToast }),
-}));
-
-jest.mock('recoil', () => ({
-  ...jest.requireActual('recoil'),
-  useRecoilCallback: () => jest.fn(),
 }));
 
 jest.mock('~/hooks', () => ({
@@ -37,17 +29,47 @@ const project: TChatProject = {
   updatedAt: '2026-01-02T00:00:00.000Z',
 };
 
-function renderDialog(initialPath = '/projects') {
+const activeConversation: TConversation = {
+  conversationId: 'conv-1',
+  title: 'Project chat',
+  chatProjectId: 'proj-1',
+  endpoint: null,
+  createdAt: '2026-01-01T00:00:00.000Z',
+  updatedAt: '2026-01-02T00:00:00.000Z',
+};
+
+function ActiveConversationObserver() {
+  const conversation = useRecoilValue(store.conversationByIndex(0));
+  return <div data-testid="active-project-id">{conversation?.chatProjectId ?? 'none'}</div>;
+}
+
+function renderDialog(initialPath = '/projects/proj-1') {
   const queryClient = new QueryClient({
     defaultOptions: { mutations: { retry: false } },
   });
   const onOpenChange = jest.fn();
   const utils = render(
-    <QueryClientProvider client={queryClient}>
-      <MemoryRouter initialEntries={[initialPath]}>
-        <ProjectDeleteDialog open={true} onOpenChange={onOpenChange} project={project} />
-      </MemoryRouter>
-    </QueryClientProvider>,
+    <RecoilRoot
+      initializeState={({ set }) => {
+        set(store.conversationKeysAtom, [0]);
+        set(store.conversationByIndex(0), activeConversation);
+      }}
+    >
+      <QueryClientProvider client={queryClient}>
+        <ActiveConversationObserver />
+        <MemoryRouter initialEntries={[initialPath]}>
+          <Routes>
+            <Route
+              path="/projects/:projectId"
+              element={
+                <ProjectDeleteDialog open={true} onOpenChange={onOpenChange} project={project} />
+              }
+            />
+            <Route path="/projects" element={<div data-testid="projects-index" />} />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>
+    </RecoilRoot>,
   );
   return { ...utils, onOpenChange, queryClient };
 }
@@ -61,7 +83,7 @@ describe('ProjectDeleteDialog', () => {
     jest.restoreAllMocks();
   });
 
-  it('keeps reserved label, busy semantics, and dialog lock while pending, then recovers on error and succeeds on retry', async () => {
+  it('keeps reserved label, busy semantics, and dialog lock while pending, then recovers on error and clears active project state on retry', async () => {
     let rejectFirst!: (reason?: unknown) => void;
     let resolveSecond!: (value: { data: unknown }) => void;
     const deleteSpy = jest
@@ -79,7 +101,10 @@ describe('ProjectDeleteDialog', () => {
           }),
       );
 
-    const { onOpenChange } = renderDialog('/projects/proj-1');
+    const { onOpenChange, queryClient } = renderDialog('/projects/proj-1');
+    const invalidateSpy = jest.spyOn(queryClient, 'invalidateQueries');
+
+    expect(screen.getByTestId('active-project-id')).toHaveTextContent('proj-1');
     const confirm = screen.getByRole('button', { name: 'com_ui_delete' });
     const cancel = screen.getByRole('button', { name: 'com_ui_cancel' });
 
@@ -98,7 +123,7 @@ describe('ProjectDeleteDialog', () => {
     expect(onOpenChange).not.toHaveBeenCalled();
     expect(deleteSpy).toHaveBeenCalledTimes(1);
 
-    // Failure keeps the dialog open, surfaces an error toast, re-enables controls, and restores focus.
+    // Failure keeps the dialog open, preserves active project state, surfaces an error toast, and restores focus.
     rejectFirst(new Error('network failure'));
     await waitFor(() =>
       expect(mockShowToast).toHaveBeenCalledWith(
@@ -110,14 +135,19 @@ describe('ProjectDeleteDialog', () => {
     expect(cancel).toBeEnabled();
     expect(confirm).toHaveFocus();
     expect(onOpenChange).not.toHaveBeenCalled();
+    expect(screen.getByTestId('active-project-id')).toHaveTextContent('proj-1');
 
-    // Retry succeeds, closes the dialog, and navigates away from the deleted project route.
+    // Retry succeeds, closes the dialog, clears the active conversation's project association, invalidates caches, and navigates to /projects.
     fireEvent.click(confirm);
     await waitFor(() => expect(confirm).toHaveAttribute('aria-busy', 'true'));
     expect(deleteSpy).toHaveBeenCalledTimes(2);
     resolveSecond({ data: { deleted: true } });
 
     await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false));
-    expect(mockNavigate).toHaveBeenCalledWith('/projects');
+    await waitFor(() => expect(screen.getByTestId('active-project-id')).toHaveTextContent('none'));
+    expect(await screen.findByTestId('projects-index')).toBeInTheDocument();
+    expect(invalidateSpy).toHaveBeenCalledWith([QueryKeys.project, 'proj-1']);
+    expect(invalidateSpy).toHaveBeenCalledWith([QueryKeys.projects]);
+    expect(invalidateSpy).toHaveBeenCalledWith([QueryKeys.pinnedConversations]);
   });
 });

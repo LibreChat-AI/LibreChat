@@ -1,24 +1,18 @@
 import React from 'react';
 import axios from 'axios';
-import { QueryKeys } from 'librechat-data-provider';
 import { createStore, Provider as JotaiProvider } from 'jotai';
+import { LocalStorageKeys, QueryKeys } from 'librechat-data-provider';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { playgroundSession } from '~/components/Chat/Playground/state';
 import { ClearChats } from '../ClearChats';
 
-const mockClearAllConversationStorage = jest.fn();
 const mockNewConversation = jest.fn();
 const mockShowToast = jest.fn();
 
 jest.mock('@librechat/client', () => ({
   ...jest.requireActual('@librechat/client'),
   useToastContext: () => ({ showToast: mockShowToast }),
-}));
-
-jest.mock('~/utils', () => ({
-  ...jest.requireActual('~/utils'),
-  clearAllConversationStorage: () => mockClearAllConversationStorage(),
 }));
 
 jest.mock('~/hooks', () => ({
@@ -46,13 +40,18 @@ function renderClearChats(jotaiStore = createStore()) {
 describe('ClearChats', () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    localStorage.clear();
   });
 
   afterEach(() => {
     jest.restoreAllMocks();
+    localStorage.clear();
   });
 
-  it('exercises the real clear conversations mutation across pending, error recovery, retry close, and cache invalidation', async () => {
+  it('exercises the real clear conversations mutation across pending, error recovery, retry close, storage cleanup, and cache invalidation', async () => {
+    const draftKey = `${LocalStorageKeys.TEXT_DRAFT}conv-1`;
+    localStorage.setItem(draftKey, 'unsent draft');
+
     let rejectFirst!: (reason?: unknown) => void;
     let resolveSecond!: (value: { data: unknown }) => void;
     const deleteSpy = jest
@@ -94,7 +93,7 @@ describe('ClearChats', () => {
     expect(screen.getByRole('dialog')).toBeInTheDocument();
     expect(deleteSpy).toHaveBeenCalledTimes(1);
 
-    // Error keeps dialog open, shows toast, re-enables buttons, and restores focus.
+    // Error keeps dialog open, preserves local draft storage, shows toast, re-enables buttons, and restores focus.
     rejectFirst(new Error('clear failed'));
     await waitFor(() =>
       expect(mockShowToast).toHaveBeenCalledWith(
@@ -105,16 +104,16 @@ describe('ClearChats', () => {
     expect(confirm).not.toHaveAttribute('aria-busy');
     expect(cancel).toBeEnabled();
     expect(confirm).toHaveFocus();
-    expect(mockClearAllConversationStorage).not.toHaveBeenCalled();
+    expect(localStorage.getItem(draftKey)).toBe('unsent draft');
 
-    // Retry succeeds, invalidates conversation caches, clears storage, starts a new conversation, and closes dialog.
+    // Retry succeeds, invalidates conversation caches, clears conversation localStorage, starts a new conversation, and closes dialog.
     fireEvent.click(confirm);
     await waitFor(() => expect(confirm).toHaveAttribute('aria-busy', 'true'));
     expect(deleteSpy).toHaveBeenCalledTimes(2);
     resolveSecond({ data: { deletedCount: 3 } });
 
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
-    expect(mockClearAllConversationStorage).toHaveBeenCalledTimes(1);
+    expect(localStorage.getItem(draftKey)).toBeNull();
     expect(mockNewConversation).toHaveBeenCalledTimes(1);
     expect(invalidateSpy).toHaveBeenCalledWith([QueryKeys.allConversations]);
     expect(invalidateSpy).toHaveBeenCalledWith([QueryKeys.pinnedConversations]);

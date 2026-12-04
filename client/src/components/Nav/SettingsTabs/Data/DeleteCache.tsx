@@ -78,6 +78,10 @@ export const DeleteCache = ({ disabled = false }: { disabled?: boolean }) => {
         message: localize('com_ui_clear_cache_error'),
         status: 'error',
       });
+      if (mountedRef.current && confirmRef.current && !confirmRef.current.disabled) {
+        restoreFocusRef.current = false;
+        confirmRef.current.focus();
+      }
     } finally {
       pendingRef.current = false;
       if (mountedRef.current) {
