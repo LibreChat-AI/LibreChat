@@ -20,13 +20,13 @@ import {
   useGetStartupConfig,
 } from '~/data-provider';
 import useAssistantListMap from '~/hooks/Assistants/useAssistantListMap';
+import useLocalizedConfig from '~/hooks/useLocalizedConfig';
 import { useCatalogReady } from '~/hooks/useCatalogWarmup';
 import { mapEndpoints, getPresetTitle } from '~/utils';
 import { EndpointIcon } from '~/components/Endpoints';
 import useHasAccess from '~/hooks/Roles/useHasAccess';
 import { filterMentionEndpoints } from './mentions';
 import useModelSpecs from '~/hooks/Agents/specs';
-import { useLocalizedConfig } from '~/hooks';
 
 const defaultInterface = getConfigDefaults().interface;
 
