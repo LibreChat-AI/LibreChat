@@ -401,6 +401,12 @@ test.describe('message row full-width toggle and streaming', () => {
     await expect(toggle).toHaveAttribute('aria-checked', 'false');
     await waitFrames(page, 3);
     await closeSettingsButton(page).click();
+    if ((page.viewportSize()?.width ?? 1280) < 768) {
+      const closeSidebar = page.getByRole('button', { name: 'Close sidebar', exact: true });
+      if (await closeSidebar.isVisible().catch(() => false)) {
+        await closeSidebar.click();
+      }
+    }
 
     const restored = await rows.last().evaluate((el) => ({
       width: el.getBoundingClientRect().width,
