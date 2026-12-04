@@ -10,6 +10,7 @@ import type { OpenIdIssuerSource } from '~/auth/openid';
 import type { OpenIDLogger } from '../types';
 import { resolveBackchannelLogoutConfig, createMemoizedConfigLoader } from './config';
 import { createProviderSessionAuthorizer } from './authorize';
+import { getSafeErrorMetadata } from '~/utils/errors';
 import { getOpenIdIssuer } from '~/auth/openid';
 
 export interface ProviderSessionServiceMethods {
@@ -29,6 +30,9 @@ export interface CreateProviderSessionServiceOptions {
   /** Returns the configured OpenID client ID, read lazily per call so a runtime config change
    *  is picked up without restarting the service. */
   getClientId: () => string | undefined;
+  /** Lifetime of the OpenID login session that holds a pending login's state; the floor of
+   *  `callbackGraceMs`. */
+  getLoginSessionMaxAgeMs: () => number;
   logger: OpenIDLogger;
 }
 
@@ -57,11 +61,12 @@ export function createProviderSessionService({
   getAppConfig,
   getOpenIdClient,
   getClientId,
+  getLoginSessionMaxAgeMs,
   logger,
 }: CreateProviderSessionServiceOptions): ProviderSessionService {
   async function loadBackchannelLogoutConfig(): Promise<ResolvedBackchannelLogoutConfig> {
     const appConfig = await getAppConfig({ baseOnly: true });
-    return resolveBackchannelLogoutConfig(appConfig?.registration);
+    return resolveBackchannelLogoutConfig(appConfig?.registration, getLoginSessionMaxAgeMs());
   }
 
   const getBackchannelLogoutConfig = createMemoizedConfigLoader(loadBackchannelLogoutConfig);
@@ -82,9 +87,10 @@ export function createProviderSessionService({
     try {
       await getBackchannelLogoutConfig();
     } catch (error) {
-      logger.error('[ProviderSession] Startup load of openidBackchannelLogout config failed', {
-        error,
-      });
+      logger.error(
+        '[ProviderSession] Startup load of openidBackchannelLogout config failed',
+        getSafeErrorMetadata(error),
+      );
       throw error;
     }
   }

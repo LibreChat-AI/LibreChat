@@ -159,6 +159,24 @@ describe('establishOpenIDCallbackProviderSession', () => {
     );
   });
 
+  it('redirects a callback older than callbackGraceMs with the login-expired error', async () => {
+    const authorizer = createAuthorizer({
+      establish: jest.fn().mockResolvedValue({ ok: false, code: 'CALLBACK_EXPIRED' }),
+    });
+    const res = createResponse();
+
+    const result = await establishOpenIDCallbackProviderSession(createDeps({ authorizer }), {
+      getClaims: jest.fn().mockReturnValue({ sub: 'sub-1', sid: 'sid-1' }),
+      res,
+      clientDomain: 'http://client.test',
+    });
+
+    expect(result).toEqual({ ok: false });
+    expect(res.redirect).toHaveBeenCalledWith(
+      'http://client.test/login?redirect=false&error=OPENID_LOGIN_EXPIRED',
+    );
+  });
+
   it('redirects with the temporary-unavailable error and reports a denial when the check cannot run', async () => {
     const getClaims = jest.fn().mockReturnValue({ sub: 'sub-1', sid: 'sid-1' });
     const authorizer = createAuthorizer({
@@ -174,7 +192,10 @@ describe('establishOpenIDCallbackProviderSession', () => {
     });
 
     expect(result).toEqual({ ok: false });
-    expect(logger.error).toHaveBeenCalled();
+    expect(logger.error).toHaveBeenCalledWith(
+      '[OAuth] Provider session check unavailable during OpenID callback',
+      { type: 'Error', status: 503 },
+    );
     expect(res.redirect).toHaveBeenCalledWith(
       'http://client.test/login?redirect=false&error=AUTH_SESSION_CHECK_UNAVAILABLE',
     );
@@ -185,6 +206,11 @@ describe('establishOpenIDCallbackProviderSession', () => {
       'a denial',
       { establish: jest.fn().mockResolvedValue({ ok: false, code: 'OPENID_SESSION_ENDED' }) },
       'error=OPENID_SESSION_ENDED&error_description=Provider+session+ended',
+    ],
+    [
+      'a late callback',
+      { establish: jest.fn().mockResolvedValue({ ok: false, code: 'CALLBACK_EXPIRED' }) },
+      'error=OPENID_LOGIN_EXPIRED&error_description=Sign-in+took+too+long',
     ],
     [
       'an unavailable check',

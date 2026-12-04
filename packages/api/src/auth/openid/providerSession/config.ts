@@ -14,14 +14,19 @@ export type ResolvedBackchannelLogoutConfig = Omit<
   callbackGraceMs: number;
 };
 
-/** Resolves `registration.openidBackchannelLogout`, flooring `callbackGraceMs` at the
- *  registration's resolved `oauthStateTtlMs` so it always covers a pending login callback. */
+/** Resolves `registration.openidBackchannelLogout`. `callbackGraceMs` is at least the OAuth state
+ *  lifetime and the OpenID login session lifetime (`loginSessionMaxAgeMs`): an OpenID callback can
+ *  arrive at any time while its login session lives, so a shorter window refuses valid logins. */
 export function resolveBackchannelLogoutConfig(
   registration: BackchannelLogoutRegistration | null | undefined,
+  loginSessionMaxAgeMs = 0,
 ): ResolvedBackchannelLogoutConfig {
   const parsed = openidBackchannelLogoutSchema.parse(registration?.openidBackchannelLogout ?? {});
   const oauthStateTtlMs = registration?.oauthStateTtlMs ?? DEFAULT_OAUTH_STATE_TTL_MS;
-  return { ...parsed, callbackGraceMs: Math.max(parsed.callbackGraceMs ?? 0, oauthStateTtlMs) };
+  return {
+    ...parsed,
+    callbackGraceMs: Math.max(parsed.callbackGraceMs ?? 0, oauthStateTtlMs, loginSessionMaxAgeMs),
+  };
 }
 
 /** Memoizes a successful load for the process lifetime. A rejected load is never cached, so the

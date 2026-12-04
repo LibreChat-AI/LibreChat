@@ -1,4 +1,5 @@
 jest.mock('@librechat/data-schemas', () => ({
+  DEFAULT_SESSION_EXPIRY: 900000,
   logger: { error: jest.fn(), warn: jest.fn(), info: jest.fn(), debug: jest.fn() },
 }));
 jest.mock('~/strategies/openidStrategy', () => ({ getOpenIdConfig: jest.fn() }));

@@ -11,7 +11,15 @@ When the browser client's renewal request is denied, it signs the user out.
 
 The check covers sessions that renew through LibreChat's own refresh token. With
 `OPENID_REUSE_TOKENS` enabled, an OpenID login renews through the provider's refresh token
-instead; LibreChat does not bind or check those sessions.
+instead; LibreChat does not bind or check those sessions. Admin-panel sessions are not covered
+either: an admin-panel OpenID login gets no LibreChat refresh token, and it renews, if at all,
+through the provider's refresh token.
+
+A login whose provider session has a `sid` is refused when its callback arrives more than
+`callbackGraceMs` after the login started. `callbackGraceMs` is never shorter than the OAuth state
+lifetime (`oauthStateTtlMs`) or the OpenID login session lifetime (`SESSION_EXPIRY`, or the
+`OPENID_REUSE_MAX_SESSION_AGE_MS` window when it is longer and `OPENID_REUSE_TOKENS` is on). The
+login page then asks the user to sign in again.
 
 The receiver verifies logout tokens against the provider's key set and caches that set for
 `OPENID_JWKS_URL_CACHE_TIME`. A token signed with a key that the cached set does not have makes

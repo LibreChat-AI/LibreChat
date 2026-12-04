@@ -4,6 +4,7 @@ import { Button, OGDialog, OGDialogTemplate, OpenIDIcon, useToastContext } from 
 import {
   ErrorTypes,
   registerPage,
+  OPENID_LOGIN_EXPIRED,
   OPENID_SESSION_ENDED,
   AUTH_SESSION_CHECK_UNAVAILABLE,
 } from 'librechat-data-provider';
@@ -29,6 +30,7 @@ const oauthErrorKeys: Record<string, TranslationKeys> = {
   [ErrorTypes.AUTH_FAILED]: 'com_auth_error_oauth_failed',
   [ErrorTypes.AUTH_RATE_LIMITED]: 'com_auth_error_login_rl',
   [ErrorTypes.AUTH_BANNED]: 'com_auth_error_login_ban',
+  [OPENID_LOGIN_EXPIRED]: 'com_auth_openid_login_expired',
   [OPENID_SESSION_ENDED]: 'com_auth_openid_session_ended',
   [AUTH_SESSION_CHECK_UNAVAILABLE]: 'com_auth_session_check_unavailable_login',
 };

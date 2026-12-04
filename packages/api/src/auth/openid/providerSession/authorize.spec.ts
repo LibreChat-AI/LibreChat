@@ -65,6 +65,24 @@ describe('createProviderSessionAuthorizer: establish', () => {
     },
   );
 
+  it('record mode: a missing ref is not refused for the callback age', async () => {
+    const methods = makeMethods();
+    const authorizer = createProviderSessionAuthorizer({
+      methods,
+      getConfig: async () => makeConfig({ mode: 'record', callbackGraceMs: 1000 }),
+      logger: makeLogger(),
+      now: () => now,
+    });
+    await expect(
+      authorizer.establish({
+        ref: null,
+        expiresAt,
+        callbackIssuedAt: new Date(now.getTime() - 5000),
+      }),
+    ).resolves.toEqual({ ok: true });
+    expect(methods.establish).not.toHaveBeenCalled();
+  });
+
   it('record mode: a missing ref establishes without calling the database and logs a warning', async () => {
     const methods = makeMethods();
     const logger = makeLogger();

@@ -19,6 +19,7 @@ describe('createProviderSessionService', () => {
       getAppConfig,
       getOpenIdClient: jest.fn(),
       getClientId: jest.fn(),
+      getLoginSessionMaxAgeMs: () => 0,
       logger: makeLogger(),
     });
 
@@ -29,6 +30,21 @@ describe('createProviderSessionService', () => {
     await first.getMode();
     await first.getMode();
     expect(getAppConfig).toHaveBeenCalledTimes(1);
+  });
+
+  it('floors callbackGraceMs at the OpenID login session lifetime', async () => {
+    const service = createProviderSessionService({
+      methods: makeMethods(),
+      getAppConfig: jest.fn().mockResolvedValue({ registration: {} }),
+      getOpenIdClient: jest.fn(),
+      getClientId: jest.fn(),
+      getLoginSessionMaxAgeMs: () => 3_600_000,
+      logger: makeLogger(),
+    });
+
+    await expect(service.getBackchannelLogoutConfig()).resolves.toMatchObject({
+      callbackGraceMs: 3_600_000,
+    });
   });
 
   it('does not cache a failed config load; the next call retries', async () => {
@@ -44,6 +60,7 @@ describe('createProviderSessionService', () => {
       getAppConfig,
       getOpenIdClient: jest.fn(),
       getClientId: jest.fn(),
+      getLoginSessionMaxAgeMs: () => 0,
       logger: makeLogger(),
     });
 
@@ -61,13 +78,14 @@ describe('createProviderSessionService', () => {
       getAppConfig,
       getOpenIdClient: jest.fn(),
       getClientId: jest.fn(),
+      getLoginSessionMaxAgeMs: () => 0,
       logger,
     });
 
     await expect(service.initializeBackchannelLogoutConfig()).rejects.toBe(loadError);
     expect(logger.error).toHaveBeenCalledWith(
       '[ProviderSession] Startup load of openidBackchannelLogout config failed',
-      { error: loadError },
+      { type: 'Error' },
     );
   });
 
@@ -82,6 +100,7 @@ describe('createProviderSessionService', () => {
       getAppConfig,
       getOpenIdClient: jest.fn(),
       getClientId: jest.fn(),
+      getLoginSessionMaxAgeMs: () => 0,
       logger: makeLogger(),
     });
 
@@ -105,6 +124,7 @@ describe('createProviderSessionService', () => {
         getAppConfig: jest.fn(),
         getOpenIdClient: jest.fn(),
         getClientId: () => undefined,
+        getLoginSessionMaxAgeMs: () => 0,
         logger: makeLogger(),
       });
 
@@ -120,6 +140,7 @@ describe('createProviderSessionService', () => {
         getAppConfig: jest.fn(),
         getOpenIdClient,
         getClientId: () => 'librechat',
+        getLoginSessionMaxAgeMs: () => 0,
         logger: makeLogger(),
       });
 
@@ -133,6 +154,7 @@ describe('createProviderSessionService', () => {
         getAppConfig: jest.fn(),
         getOpenIdClient: () => openidClient,
         getClientId: () => 'librechat',
+        getLoginSessionMaxAgeMs: () => 0,
         logger: makeLogger(),
       });
 
@@ -147,6 +169,7 @@ describe('createProviderSessionService', () => {
         getAppConfig: jest.fn(),
         getOpenIdClient: () => openidClient,
         getClientId,
+        getLoginSessionMaxAgeMs: () => 0,
         logger: makeLogger(),
       });
 
@@ -166,6 +189,7 @@ describe('createProviderSessionService', () => {
       getAppConfig: jest.fn(),
       getOpenIdClient: jest.fn(),
       getClientId: jest.fn(),
+      getLoginSessionMaxAgeMs: () => 0,
       logger: makeLogger(),
     });
 
