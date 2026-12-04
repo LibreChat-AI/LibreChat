@@ -364,7 +364,7 @@ export default function ChatRoute() {
 
       hasSetConversation.current = true;
     } else if (initialConvoQuery.data && endpointsQuery.data) {
-      // History can initialize from cache without waiting for the detail fetcher.
+      // Warm history can project the current pick, but cached fields cannot acknowledge it.
       const record = applyDraftApproval(queryClient, initialConvoQuery.data);
       const unresolvedTarget =
         'targetResolutionFailed' in record &&

@@ -4,13 +4,15 @@ import { submissionByIndex } from '@librechat/chat/react';
 import { createMemoryRouter, RouterProvider } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { Constants, EModelEndpoint, QueryKeys } from 'librechat-data-provider';
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
 import type { TConversation, TPreset, TSubmission } from 'librechat-data-provider';
-import { adoptDraftApproval, pickDraftApproval } from '~/utils/draftApproval';
+import { adoptDraftApproval, mergeDraftApproval, pickDraftApproval } from '~/utils/draftApproval';
+import { useRunningConversationsQuery } from '~/data-provider/queries';
 import ChatRoute from '../ChatRoute';
 
 const mockSetConversation = jest.fn();
 const mockFetchConversation = jest.fn();
+const mockGetIfFound = jest.fn();
 const mockPrefetchMessages = jest.fn();
 const mockHasSetConversation = { current: true };
 let mockConversation: Partial<TConversation> | null = { conversationId: 'chat-a' };
@@ -81,6 +83,8 @@ jest.mock('librechat-data-provider', () => {
     dataService: {
       ...actual.dataService,
       getConversationById: (id: string) => mockFetchConversation(id),
+      getConversationIfFound: (id: string) => mockGetIfFound(id),
+      getSharedLink: async () => ({ shareId: null }),
     },
   };
 });
@@ -127,6 +131,8 @@ jest.mock('~/utils', () => {
     getLocalStorageItems: () => ({ lastConversationSetup: {} }),
     hasModelSelection: endpoints.hasModelSelection,
     findConversationInInfinite: jest.requireActual('~/utils/convos').findConversationInInfinite,
+    acceptRunningConversation: jest.requireActual('~/utils/convos').acceptRunningConversation,
+    toSidebarConversation: jest.requireActual('~/utils/conversation').toSidebarConversation,
     isNotFoundError: () => false,
     isTemporaryConversation: () => false,
     clearMessagesCache: jest.fn(),
@@ -330,6 +336,43 @@ it('initializes from a warm history record without losing the assigned draft app
   expect(mockConversation).toEqual(restored);
   await go(1);
   expect(mockConversation).toEqual(other);
+});
+
+it.each([
+  ['saved mode', { codeApprovalMode: 'acceptEdits' as const }],
+  ['saved reply', { lastResponseMessageId: 'later-reply' }],
+])('initializes warm history from a newer %s seeded by the running query', async (_, change) => {
+  const { client, router } = setup(['/c/chat-b', '/c/chat-a']);
+  const key = [QueryKeys.conversation, 'chat-b'];
+  const baseline: TConversation = {
+    conversationId: 'chat-b',
+    title: 'Saved first turn',
+    endpoint: EModelEndpoint.agents,
+    createdAt: '',
+    updatedAt: '',
+    lastResponseMessageId: 'first-reply',
+    codeApprovalMode: 'ask',
+  };
+  const submission = { conversation: { conversationId: Constants.NEW_CONVO } } as TSubmission;
+  pickDraftApproval(client, submission, 'fullAccess');
+  adoptDraftApproval(client, submission, 'chat-b');
+  expect(mergeDraftApproval(client, baseline).codeApprovalMode).toBe('fullAccess');
+
+  const newer = { ...baseline, ...change, title: 'Newer saved record', isShared: false };
+  mockGetIfFound.mockResolvedValueOnce(newer);
+  renderHook(() => useRunningConversationsQuery(['chat-b']), {
+    wrapper: ({ children }) => (
+      <QueryClientProvider client={client}>{children}</QueryClientProvider>
+    ),
+  });
+  await waitFor(() => expect(client.getQueryData(key)).toEqual(newer));
+
+  // History has only the warm record. A later fetch cannot correct its first initialization.
+  mockFetchConversation.mockClear();
+  mockFetchConversation.mockImplementation(() => new Promise(() => {}));
+  await act(async () => router.navigate(-1));
+  expect(mockConversation).toEqual(newer);
+  expect(adoptDraftApproval(client, submission, 'chat-b')).toBeUndefined();
 });
 
 it('keeps the departing composer mounted but hidden until the destination record arrives', async () => {

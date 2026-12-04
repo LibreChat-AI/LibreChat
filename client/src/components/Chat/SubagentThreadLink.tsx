@@ -1,6 +1,6 @@
 import { Button } from '@librechat/client';
 import { ChevronLeft } from 'lucide-react';
-import { useGetConversationByIdQuery } from 'librechat-data-provider/react-query';
+import { useGetConvoIdQuery } from '~/data-provider/queries';
 import { useLocalize, useNavigateToConvo } from '~/hooks';
 import { cn } from '~/utils';
 
@@ -16,9 +16,10 @@ export default function SubagentThreadLink({
   const localize = useLocalize();
   const { navigateToConvo } = useNavigateToConvo();
   const normalizedThreadId = threadId.trim();
-  const { data: targetConversation } = useGetConversationByIdQuery(normalizedThreadId, {
+  const { data: targetConversation } = useGetConvoIdQuery(normalizedThreadId, {
     enabled: normalizedThreadId !== '',
     retry: false,
+    useListCache: false,
   });
   if (normalizedThreadId === '' || targetConversation == null) {
     return null;

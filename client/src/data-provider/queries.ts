@@ -37,7 +37,11 @@ import {
   isNotFoundError,
   toSidebarConversation,
 } from '~/utils';
-import { applyDraftApproval, mergeDraftApproval } from '~/utils/draftApproval';
+import {
+  applyDraftApproval,
+  mergeDraftApproval,
+  fetchConversationRecord,
+} from '~/utils/draftApproval';
 
 export const useGetPresetsQuery = (
   config?: UseQueryOptions<TPreset[]>,
@@ -53,26 +57,29 @@ export const useGetPresetsQuery = (
 
 export const useGetConvoIdQuery = (
   id: string,
-  config?: UseQueryOptions<t.TConversation>,
+  {
+    useListCache = true,
+    ...config
+  }: UseQueryOptions<t.TConversation> & {
+    useListCache?: boolean;
+  } = {},
 ): QueryObserverResult<t.TConversation> => {
   const queryClient = useQueryClient();
 
   return useQuery<t.TConversation>(
     [QueryKeys.conversation, id],
-    async () => {
-      // Try to find in all fetched infinite pages
-      const convosQuery = queryClient.getQueryData<InfiniteData<ConversationCursorData>>(
-        [QueryKeys.allConversations],
-        { exact: false },
-      );
-      const found = findConversationInInfinite(convosQuery, id);
-
-      if (found && found.messages != null) {
-        return applyDraftApproval(queryClient, found);
+    (request) => {
+      if (useListCache) {
+        const convosQuery = queryClient.getQueryData<InfiniteData<ConversationCursorData>>(
+          [QueryKeys.allConversations],
+          { exact: false },
+        );
+        const found = findConversationInInfinite(convosQuery, id);
+        if (found?.messages != null) {
+          return applyDraftApproval(queryClient, found);
+        }
       }
-      // Otherwise, fetch from API
-      const record = await dataService.getConversationById(id);
-      return mergeDraftApproval(queryClient, record);
+      return fetchConversationRecord(queryClient, id, request);
     },
     {
       refetchOnWindowFocus: false,
@@ -153,7 +160,12 @@ export const useRunningConversationsQuery = (
           }
           const conversationKey = [QueryKeys.conversation, conversationId];
           if (queryClient.getQueryData(conversationKey) === undefined) {
-            queryClient.setQueryData(conversationKey, conversation);
+            queryClient.setQueryData(
+              conversationKey,
+              conversation.conversationId === conversationId
+                ? mergeDraftApproval(queryClient, conversation)
+                : conversation,
+            );
           }
         },
         staleTime: RUNNING_CONVERSATION_REFRESH_MS,
