@@ -9,14 +9,7 @@ export function ActionIcon({ icon: Icon, motionEnabled = true, ...props }: Props
   if (Icon === SquarePen) {
     return (
       <Icon {...props} data-icon-motion={motionEnabled ? 'writing' : 'off'}>
-        <path
-          data-part="ink"
-          d="M8 17h6"
-          pathLength="1"
-          strokeDasharray="1"
-          strokeDashoffset="1"
-          opacity="0"
-        />
+        <path data-part="ink" d="M8 17h6" opacity="0" />
       </Icon>
     );
   }
