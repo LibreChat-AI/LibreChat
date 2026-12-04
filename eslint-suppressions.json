@@ -284,17 +284,11 @@
     }
   },
   "client/src/components/Messages/Content/Mermaid/Mermaid.tsx": {
-    "shadcn/no-inline-styles": {
-      "count": 2
-    },
     "shadcn/no-restyle": {
       "count": 5
     }
   },
   "client/src/components/Messages/Content/Mermaid/MermaidDialog.tsx": {
-    "shadcn/no-inline-styles": {
-      "count": 1
-    },
     "shadcn/no-restyle": {
       "count": 24
     }
