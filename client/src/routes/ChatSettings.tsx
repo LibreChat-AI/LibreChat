@@ -13,7 +13,7 @@ import type {
 } from '~/hooks/Chat/contract';
 import { ChatTransportContext, defaultChatTransport } from '~/Providers/ChatTransportContext';
 import { ChatSettingsContext } from '~/Providers/ChatSettingsContext';
-import { resolveClientLang } from '~/hooks/useLocalizedConfig';
+import { resolveClientLocales } from '~/hooks/useLocalizedConfig';
 import { duringRunActionAtom } from '~/store/duringRun';
 import { useGetStartupConfig } from '~/data-provider';
 import store, { useGetEphemeralAgent } from '~/store';
@@ -55,7 +55,7 @@ export default function ChatSettingsProvider({ children }: { children: ReactNode
   const resetVisibleArtifacts = useResetAtom(store.visibleArtifacts);
   const saveDrafts = useRecoilValue<boolean>(store.saveDrafts);
   const rawLang = useRecoilValue(store.lang);
-  const lang = resolveClientLang(rawLang);
+  const lang = useMemo(() => resolveClientLocales(rawLang), [rawLang]);
   const [isTemporary, setIsTemporary] = useRecoilState<boolean>(store.isTemporary);
   const getEphemeralAgent = useGetEphemeralAgent();
   const addedConversation = useRecoilValue(store.conversationByKeySelector(1));

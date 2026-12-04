@@ -120,17 +120,12 @@ describe('normalizeModelSpecs', () => {
     expect(result[1]).not.toBe(invalid);
   });
 
-  it('preserves valid localized label records and replaces empty ones with the spec name', () => {
+  it('preserves localized label records untouched so client and server sender identity stay aligned', () => {
     const localized = spec({ name: 'multi', label: { en: 'Smart', de: 'Schlau' } });
-    const specs = [localized];
+    const emptyRecord = spec({ name: 'empty-obj', label: {} });
+    const emptyVals = spec({ name: 'empty-vals', label: { en: '' } });
+    const specs = [localized, emptyRecord, emptyVals];
     expect(normalizeModelSpecs(specs)).toBe(specs);
-
-    expect(normalizeModelSpecs([spec({ name: 'empty-obj', label: {} })])[0].label).toBe(
-      'empty-obj',
-    );
-    expect(normalizeModelSpecs([spec({ name: 'empty-vals', label: { en: '' } })])[0].label).toBe(
-      'empty-vals',
-    );
   });
 });
 

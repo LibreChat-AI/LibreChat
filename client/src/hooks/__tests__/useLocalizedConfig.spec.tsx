@@ -19,6 +19,10 @@ const createWrapper = (initialLang: string) => {
 };
 
 describe('useLocalizedConfig', () => {
+  beforeEach(() => {
+    localStorage.clear();
+  });
+
   it('resolves localized objects for the active Recoil language and updates on language change', () => {
     const { result } = renderHook(
       () => ({
@@ -44,19 +48,49 @@ describe('useLocalizedConfig', () => {
     expect(result.current.getLocalizedValue(localized, 'fallback')).toBe('Smart Assistant');
   });
 
-  it('resolves auto language using navigator.language', () => {
+  it('resolves auto language using navigator.language including normalized Chinese locales', () => {
     const originalLanguage = navigator.language;
-    Object.defineProperty(navigator, 'language', { value: 'fr-FR', configurable: true });
     try {
-      const { result } = renderHook(() => useLocalizedConfig(), {
+      Object.defineProperty(navigator, 'language', { value: 'fr-FR', configurable: true });
+      const { result: frResult } = renderHook(() => useLocalizedConfig(), {
         wrapper: createWrapper('auto'),
       });
       expect(
-        result.current(
+        frResult.current(
           { en: 'Smart Assistant', fr: 'Assistant intelligent', de: 'Intelligenter Assistent' },
           'fallback',
         ),
       ).toBe('Assistant intelligent');
+
+      Object.defineProperty(navigator, 'language', { value: 'zh-TW', configurable: true });
+      const { result: twResult } = renderHook(() => useLocalizedConfig(), {
+        wrapper: createWrapper('auto'),
+      });
+      expect(twResult.current({ 'zh-Hant': '智慧助手', en: 'Smart Assistant' }, 'fallback')).toBe(
+        '智慧助手',
+      );
+      expect(
+        twResult.current(
+          { 'zh-TW': '台灣助手', 'zh-Hant': '智慧助手', en: 'Smart Assistant' },
+          'fallback',
+        ),
+      ).toBe('台灣助手');
+
+      Object.defineProperty(navigator, 'language', { value: 'zh-CN', configurable: true });
+      const { result: cnResult } = renderHook(() => useLocalizedConfig(), {
+        wrapper: createWrapper('auto'),
+      });
+      expect(cnResult.current({ 'zh-Hans': '智能助手', en: 'Smart Assistant' }, 'fallback')).toBe(
+        '智能助手',
+      );
+
+      Object.defineProperty(navigator, 'language', { value: 'ms-MY', configurable: true });
+      const { result: msResult } = renderHook(() => useLocalizedConfig(), {
+        wrapper: createWrapper('auto'),
+      });
+      expect(msResult.current({ ms: 'Pembantu Pintar', en: 'Smart Assistant' }, 'fallback')).toBe(
+        'Pembantu Pintar',
+      );
     } finally {
       Object.defineProperty(navigator, 'language', {
         value: originalLanguage,
