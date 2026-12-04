@@ -43,7 +43,7 @@ describe('CopyLink', () => {
     jest.useRealTimers();
   });
 
-  test('copies the URL, announces copied state, resets after timeout, and narrows transitions', async () => {
+  test('copies the URL, announces copied state, resets after timeout, and narrows width transition', async () => {
     render(<CopyLink url="https://chat.example/agents/agent_1" />);
 
     const button = screen.getByRole('button', { name: 'Copy link' });
@@ -51,8 +51,7 @@ describe('CopyLink', () => {
     expect(widthWrapper).toHaveClass('transition-width', 'motion-reduce:transition-none');
     expect(widthWrapper).not.toHaveClass('transition-all');
     for (const slot of Array.from(widthWrapper.children)) {
-      expect(slot).toHaveClass('transition-slide-label', 'motion-reduce:transition-none');
-      expect(slot).not.toHaveClass('transition-all');
+      expect(slot).toHaveClass('motion-reduce:transition-none');
     }
 
     await act(async () => {

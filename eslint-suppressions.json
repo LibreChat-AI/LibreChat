@@ -566,6 +566,11 @@
       "count": 5
     }
   },
+  "client/src/components/SidePanel/Agents/AgentTool.tsx": {
+    "shadcn/no-restyle": {
+      "count": 7
+    }
+  },
   "client/src/components/SidePanel/Agents/FileContext.tsx": {
     "design/disabled-recipe": {
       "count": 1

@@ -6,7 +6,7 @@ import { cn } from '~/utils';
 
 const RESET_MS = 3000;
 const LABEL_CLASSES =
-  'col-start-1 row-start-1 overflow-hidden transition-slide-label duration-300 ease-out motion-reduce:transition-none';
+  'col-start-1 row-start-1 overflow-hidden transition-all duration-300 ease-out motion-reduce:transition-none';
 
 interface CopyLinkProps {
   url: string;

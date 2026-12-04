@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { Wrench } from 'lucide-react';
 import { useFormContext } from 'react-hook-form';
 import { useUpdateUserPluginsMutation } from 'librechat-data-provider/react-query';
@@ -14,6 +14,7 @@ import {
 import type { TPlugin } from 'librechat-data-provider';
 import type { AgentForm } from '~/common';
 import { useLocalize } from '~/hooks';
+import { cn } from '~/utils';
 
 export default function AgentTool({
   tool,
@@ -27,6 +28,9 @@ export default function AgentTool({
   const { showToast } = useToastContext();
   const updateUserPlugins = useUpdateUserPluginsMutation();
   const { getValues, setValue } = useFormContext<AgentForm>();
+
+  const [isFocused, setIsFocused] = useState(false);
+  const [isHovering, setIsHovering] = useState(false);
 
   if (!regularTools) {
     return null;
@@ -61,7 +65,18 @@ export default function AgentTool({
 
   return (
     <OGDialog>
-      <div className="group hover:bg-surface-secondary relative flex w-full items-center gap-1 rounded-lg p-1 text-sm">
+      <div
+        className="group hover:bg-surface-secondary relative flex w-full items-center gap-1 rounded-lg p-1 text-sm"
+        onMouseEnter={() => setIsHovering(true)}
+        onMouseLeave={() => setIsHovering(false)}
+        onFocus={() => setIsFocused(true)}
+        onBlur={(e) => {
+          // Check if focus is moving to a child element
+          if (!e.currentTarget.contains(e.relatedTarget)) {
+            setIsFocused(false);
+          }
+        }}
+      >
         <div className="flex grow items-center">
           <div className="flex h-8 w-8 shrink-0 items-center justify-center overflow-hidden rounded-full">
             {currentTool.icon ? (
@@ -82,9 +97,16 @@ export default function AgentTool({
 
         <OGDialogTrigger asChild>
           <Button
-            variant="row-action-reveal"
-            size="icon-xs"
+            variant="ghost"
+            size="icon"
+            className={cn(
+              'h-7 w-7 rounded transition-all duration-200',
+              'focus:opacity-100 focus-visible:opacity-100',
+              isHovering || isFocused ? 'opacity-100' : 'pointer-events-none opacity-0',
+            )}
             aria-label={localize('com_ui_delete_var', { 0: currentTool.name })}
+            tabIndex={0}
+            onFocus={() => setIsFocused(true)}
           >
             <TrashIcon className="h-4 w-4" />
           </Button>

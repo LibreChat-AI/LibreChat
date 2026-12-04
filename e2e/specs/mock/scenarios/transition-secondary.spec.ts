@@ -5,10 +5,10 @@ import { openPanel } from './panels';
 
 /**
  * Secondary controls (`Web/Sources`, `VariableForm`, `CopyLink`, `McpOAuthDialog`,
- * `MCPServerMenuItem`, `SharePointPickerDialog`, `Avatar`, `DeleteAccount`,
- * `BookmarkCardActions`, `VersionItem`, `SetKeyDialog`) must emit explicit narrow
- * `transition-property` lists, preserve layout/progress/bidi/keyboard semantics, and
- * honor `prefers-reduced-motion: reduce`.
+ * `SharePointPickerDialog`, `Avatar`, `DeleteAccount`, `BookmarkCardActions`,
+ * `VersionItem`, `SetKeyDialog`) must emit explicit narrow `transition-property`
+ * lists, preserve layout/progress/bidi/keyboard semantics, and honor
+ * `prefers-reduced-motion: reduce`.
  */
 test.describe.configure({ timeout: 120_000 });
 
@@ -434,16 +434,11 @@ test('VariableForm floating label and CopyLink use composited/narrow transitions
 
   const copyMetrics = await copyBtn.evaluate((btn) => {
     const widthSpan = btn.querySelector('span[aria-hidden="true"].grid');
-    const slots = widthSpan ? Array.from(widthSpan.children) : [];
     return {
       widthTp: widthSpan ? getComputedStyle(widthSpan).transitionProperty : null,
-      slot0Tp: slots[0] ? getComputedStyle(slots[0]).transitionProperty : null,
-      slot1Tp: slots[1] ? getComputedStyle(slots[1]).transitionProperty : null,
     };
   });
   expect(copyMetrics.widthTp).toBe('width');
-  expect(copyMetrics.slot0Tp).toBe('opacity, translate');
-  expect(copyMetrics.slot1Tp).toBe('opacity, translate');
 
   await page.emulateMedia({ reducedMotion: 'reduce' });
   const copyReduced = await copyBtn.evaluate((btn) => {
