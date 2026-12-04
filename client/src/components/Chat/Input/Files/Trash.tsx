@@ -134,11 +134,13 @@ export default function Trash() {
               aria-posinset={row.index + 1}
               aria-setsize={setSize}
               ref={virtualizer.measureElement}
-              className="flex items-center gap-3 px-4 py-2"
+              className="flex items-center gap-2 px-2 py-2 sm:gap-3 sm:px-4"
             >
-              <FileIcon fileType={getFileType(file.type || 'application/octet-stream')} />
+              <span className="shrink-0 max-sm:[&_svg]:size-7">
+                <FileIcon fileType={getFileType(file.type || 'application/octet-stream')} />
+              </span>
               <div className="min-w-0 flex-1">
-                <p className="truncate" title={file.filename}>
+                <p dir="auto" className="truncate" title={file.filename}>
                   {file.filename}
                 </p>
                 <p className="text-text-secondary text-xs sm:hidden">
@@ -153,6 +155,7 @@ export default function Trash() {
                 menuId={'trash-actions-' + file.file_id}
                 isOpen={menu === file.file_id}
                 setIsOpen={(open) => setMenu(open ? file.file_id : undefined)}
+                mountByState
                 trigger={
                   <MenuButton
                     render={<Button variant="row-action" size="icon-xs" />}
