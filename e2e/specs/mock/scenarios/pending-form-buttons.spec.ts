@@ -252,12 +252,19 @@ test.describe('pending form and confirmation button geometry', () => {
           status: 201,
           contentType: 'application/json',
           body: JSON.stringify({
+            environment: {
+              resourceId: 'res-vm-new',
+              id: 'vm-new',
+              name: 'My Test VM',
+              type: 'attached',
+              canDelete: true,
+              canEdit: false,
+            },
             pairing: {
+              workerId: 'worker-new',
               code: 'synthetic-code',
               expiresAt: new Date(Date.now() + 600_000).toISOString(),
-              controlPlaneUrl: 'https://example.test',
-              environmentId: 'vm-new',
-              name: 'My Test VM',
+              endpoint: 'https://example.test',
             },
           }),
         });
