@@ -716,6 +716,7 @@ describe('convertInputToMessages', () => {
         content: [
           {
             type: 'tool_call',
+            responseItemId: 'fc_1',
             tool_call: {
               id: 'call_abc',
               name: 'get_weather',
@@ -754,8 +755,21 @@ describe('convertInputToMessages', () => {
     const result = convertInputToMessages(input);
     expect(result).toHaveLength(1);
     expect(result[0].content).toEqual([
-      { type: 'tool_call', tool_call: { id: 'call_a', name: 'first', args: '{}', output: 'a' } },
-      { type: 'tool_call', tool_call: { id: 'call_b', name: 'second', args: '{}', output: 'b' } },
+      {
+        type: 'tool_call',
+        responseItemId: 'fc_1',
+        tool_call: { id: 'call_a', name: 'first', args: '{}', output: 'a' },
+      },
+      {
+        type: 'tool_call',
+        responseItemId: 'fc_2',
+        tool_call: {
+          id: 'call_b',
+          name: 'second',
+          args: '{}',
+          output: 'b',
+        },
+      },
     ]);
   });
 
@@ -1101,6 +1115,7 @@ describe('content-array function_call_output', () => {
         content: [
           {
             type: 'tool_call',
+            responseItemId: call.id,
             tool_call: {
               id: call.call_id,
               name: call.name,
@@ -1150,9 +1165,11 @@ describe('content-array function_call_output', () => {
         expect.objectContaining({ source: 'file', field: 'name', text: 'report.pdf' }),
       ]),
     );
-    expect(fileFragments([{ type: 'message', role: 'user', content: parts } as InputItem])).toEqual(
-      toolOutput,
-    );
+    for (const type of ['message', undefined] as const) {
+      expect(fileFragments([{ type, role: 'user', content: parts } as InputItem])).toEqual(
+        toolOutput,
+      );
+    }
     expect(
       extractResponseInputFileContent(
         inputFor([{ type: 'input_image', image_url: 'data:image/png;base64,AA==' }]),
@@ -1190,6 +1207,7 @@ describe('client tool continuation replay', () => {
         content: [
           {
             type: 'tool_call',
+            responseItemId: 'fc_1',
             tool_call: {
               id: CALL_ID,
               name: TOOL_NAME,
