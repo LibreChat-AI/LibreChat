@@ -1,6 +1,7 @@
 import { fireEvent, render, screen, within } from '@testing-library/react';
 import type { TModelSpec } from 'librechat-data-provider';
 import type { Endpoint, SelectedValues } from '~/common';
+import { LocaleProvider } from '~/Providers/LocaleContext';
 import { SearchResults } from '../SearchResults';
 
 const mockHandleSelectSpec = jest.fn();
@@ -337,5 +338,24 @@ describe('SearchResults', () => {
 
     expect(screen.queryByRole('menuitem', { name: 'My Agents' })).not.toBeInTheDocument();
     expect(mockHandleSelectEndpoint).not.toHaveBeenCalled();
+  });
+
+  it('renders localized model spec label and description in search results', () => {
+    mockSelectedValues = { endpoint: '', model: '', modelSpec: '' };
+    const spec = {
+      name: 'smart-assistant',
+      label: { en: 'Smart Assistant', de: 'Intelligenter Assistent' },
+      description: { en: 'Best for reasoning', de: 'Ideal zum Nachdenken' },
+      preset: { endpoint: 'openAI', model: 'gpt-4o' },
+    } as TModelSpec;
+
+    render(
+      <LocaleProvider locale="de-DE">
+        <SearchResults results={[spec]} localize={localize} searchValue="smart" />
+      </LocaleProvider>,
+    );
+
+    expect(screen.getByText('Intelligenter Assistent')).toBeInTheDocument();
+    expect(screen.getByText('Ideal zum Nachdenken')).toBeInTheDocument();
   });
 });

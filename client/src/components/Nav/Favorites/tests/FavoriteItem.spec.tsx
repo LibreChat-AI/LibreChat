@@ -1,6 +1,7 @@
 import { render, screen, fireEvent } from '@testing-library/react';
 import type { Agent, TModelSpec } from 'librechat-data-provider';
 import type { FavoriteModel } from '~/store/favorites';
+import { LocaleProvider } from '~/Providers/LocaleContext';
 import FavoriteItem from '../FavoriteItem';
 
 const mockRemoveFavoriteAgent = jest.fn();
@@ -125,6 +126,22 @@ describe('FavoriteItem', () => {
       render(<FavoriteItem type="spec" item={baseSpec} />);
       expect(
         screen.getByRole('button', { name: 'My Model Spec (com_ui_model_spec)' }),
+      ).toBeInTheDocument();
+    });
+
+    it('resolves localized spec labels for display text and aria-label', () => {
+      const localizedSpec: TModelSpec = {
+        ...baseSpec,
+        label: { en: 'Smart Assistant', de: 'Intelligenter Assistent' },
+      };
+      render(
+        <LocaleProvider locale="de-DE">
+          <FavoriteItem type="spec" item={localizedSpec} />
+        </LocaleProvider>,
+      );
+      expect(screen.getByText('Intelligenter Assistent')).toBeInTheDocument();
+      expect(
+        screen.getByRole('button', { name: 'Intelligenter Assistent (com_ui_model_spec)' }),
       ).toBeInTheDocument();
     });
 

@@ -119,6 +119,14 @@ describe('normalizeModelSpecs', () => {
     expect(result[0]).toBe(valid);
     expect(result[1]).not.toBe(invalid);
   });
+
+  it('preserves localized label records untouched so client and server sender identity stay aligned', () => {
+    const localized = spec({ name: 'multi', label: { en: 'Smart', de: 'Schlau' } });
+    const emptyRecord = spec({ name: 'empty-obj', label: {} });
+    const emptyVals = spec({ name: 'empty-vals', label: { en: '' } });
+    const specs = [localized, emptyRecord, emptyVals];
+    expect(normalizeModelSpecs(specs)).toBe(specs);
+  });
 });
 
 describe('getSpecAgentAvatarURL', () => {

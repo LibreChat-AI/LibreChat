@@ -1,7 +1,11 @@
 import React, { Fragment, useCallback, useMemo } from 'react';
 import { CheckCircle2 } from 'lucide-react';
 import { VisuallyHidden } from '@ariakit/react';
-import { isAgentsEndpoint, isAssistantsEndpoint } from 'librechat-data-provider';
+import {
+  isAgentsEndpoint,
+  isAssistantsEndpoint,
+  resolveLocalizedString,
+} from 'librechat-data-provider';
 import type { TModelSpec } from 'librechat-data-provider';
 import type { Endpoint, LocalizeFunction } from '~/common';
 import { EndpointModelItem, VIRTUALIZE_THRESHOLD } from './EndpointModelItem';
@@ -9,6 +13,7 @@ import MarketplaceItem, { marketplaceSearchMatches } from './Marketplace';
 import { useModelSelectorContext } from '../ModelSelectorContext';
 import { CustomMenuItem as MenuItem } from '../CustomMenu';
 import VirtualizedModelList from './VirtualizedModelList';
+import { useLocale } from '~/Providers/LocaleContext';
 import { shouldRenderEndpointOption } from '../utils';
 import { cn, getSpecAgentAvatarURL } from '~/utils';
 import SpecDescription from './SpecDescription';
@@ -173,6 +178,7 @@ interface SearchResultsProps {
 }
 
 export function SearchResults({ results, localize, searchValue }: SearchResultsProps) {
+  const lang = useLocale();
   const { selectedValues, handleSelectSpec, handleSelectEndpoint, endpointsConfig, agentsMap } =
     useModelSelectorContext();
   const { modelSpec: selectedSpec, endpoint: selectedEndpoint } = selectedValues;
@@ -217,6 +223,11 @@ export function SearchResults({ results, localize, searchValue }: SearchResultsP
 
         if (result.kind === 'spec') {
           const { spec } = result;
+          const label = resolveLocalizedString(spec.label, lang, spec.name) || spec.name;
+          const description =
+            spec.description != null
+              ? resolveLocalizedString(spec.description, lang, '') || undefined
+              : undefined;
           return (
             <MenuItem
               key={spec.name}
@@ -226,13 +237,13 @@ export function SearchResults({ results, localize, searchValue }: SearchResultsP
               aria-setsize={listboxSetSize}
               className={cn(
                 'flex w-full cursor-pointer justify-between rounded-lg px-2 text-sm',
-                spec.description ? 'items-start' : 'items-center',
+                description ? 'items-start' : 'items-center',
               )}
             >
               <div
                 className={cn(
                   'flex w-full min-w-0 gap-2 px-1 py-1',
-                  spec.description ? 'items-start' : 'items-center',
+                  description ? 'items-start' : 'items-center',
                 )}
               >
                 {(spec.showIconInMenu ?? true) && (
@@ -245,17 +256,14 @@ export function SearchResults({ results, localize, searchValue }: SearchResultsP
                   </div>
                 )}
                 <div className="flex min-w-0 flex-col gap-1">
-                  <span className="truncate text-start">{spec.label}</span>
-                  <SpecDescription description={spec.description} />
+                  <span className="truncate text-start">{label}</span>
+                  <SpecDescription description={description} />
                 </div>
               </div>
               {selectedSpec === spec.name && (
                 <>
                   <CheckCircle2
-                    className={cn(
-                      'text-text-primary size-4 shrink-0',
-                      spec.description ? 'mt-1' : '',
-                    )}
+                    className={cn('text-text-primary size-4 shrink-0', description ? 'mt-1' : '')}
                     aria-hidden="true"
                   />
                   <VisuallyHidden>{localize('com_a11y_selected')}</VisuallyHidden>

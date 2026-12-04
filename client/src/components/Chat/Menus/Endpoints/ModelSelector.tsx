@@ -12,6 +12,7 @@ import { useShortcutAriaKey, useShortcutHint } from '~/hooks/useKeyboardShortcut
 import { ModelSelectorChatProvider } from './ModelSelectorChatContext';
 import { getSelectedIcon, getDisplayValue } from './utils';
 import { activateCatalog } from '~/hooks/useCatalogWarmup';
+import { useLocale } from '~/Providers/LocaleContext';
 import { CustomMenu as Menu } from './CustomMenu';
 import { isModelSelectorShown } from './shown';
 import DialogManager from './DialogManager';
@@ -40,6 +41,7 @@ export interface ModelSelectorField {
 
 export function ModelSelectorContent({ field }: { field?: ModelSelectorField } = {}) {
   const localize = useLocalize();
+  const lang = useLocale();
   const modelSelectorHint = useShortcutHint('openModelSelector', localize('com_ui_select_model'));
   const modelSelectorAriaKey = useShortcutAriaKey('openModelSelector');
 
@@ -77,12 +79,13 @@ export function ModelSelectorContent({ field }: { field?: ModelSelectorField } =
     () =>
       getDisplayValue({
         localize,
+        lang,
         agentsMap,
         modelSpecs,
         selectedValues,
         mappedEndpoints,
       }),
-    [localize, agentsMap, modelSpecs, selectedValues, mappedEndpoints],
+    [localize, lang, agentsMap, modelSpecs, selectedValues, mappedEndpoints],
   );
 
   /** Label first, then the value shown in the trigger, so it reads "Model, gpt-4o". */

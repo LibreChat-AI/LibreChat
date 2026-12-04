@@ -72,7 +72,8 @@ export default function useTextarea({
   enterToSend: boolean;
 }) {
   const localize = useLocalize();
-  const getSender = useGetSender();
+  const { saveDrafts, lang } = useChatSettings();
+  const getSender = useGetSender(lang);
   const { setValue } = useChatFormContext();
   const isComposing = useRef(false);
   const agentsMap = useAgentsMapContext();
@@ -88,7 +89,6 @@ export default function useTextarea({
   const { openModal } = useUploadModalContext();
   const assistantMap = useAssistantsMapContext();
   const checkHealth = useInteractionHealthCheck();
-  const { saveDrafts } = useChatSettings();
   const pasteLongTextAsFile = useRecoilValue(store.pasteLongTextAsFile);
   const { shortcutsEnabled, submitOverride, yieldedChords } = useComposerBindings();
 
