@@ -1,5 +1,9 @@
 import { request } from 'librechat-data-provider';
-import { GENERATION_PROTOCOL_VERSION, generationProtocolHeaders } from '@librechat/chat';
+import {
+  GENERATION_PROTOCOL_VERSION,
+  generationProtocolHeaders,
+  withGenerationProtocolBody,
+} from '@librechat/chat';
 
 export {
   GENERATION_PROTOCOL_HEADER,
@@ -12,16 +16,6 @@ export type { GenerationProtocolVersion } from '@librechat/chat';
 
 export const withGenerationProtocolQuery = (url: string): string =>
   `${url}${url.includes('?') ? '&' : '?'}generationProtocolVersion=${GENERATION_PROTOCOL_VERSION}`;
-
-const withGenerationProtocolBody = (body: unknown): unknown => {
-  if (body == null || typeof body !== 'object' || Array.isArray(body)) {
-    return body;
-  }
-  return {
-    ...(body as Record<string, unknown>),
-    generationProtocolVersion: GENERATION_PROTOCOL_VERSION,
-  };
-};
 
 type GenerationRequestError = Error & {
   code?: string;
@@ -69,7 +63,11 @@ export async function postGenerationRequest<T>(
         'Content-Type': 'application/json',
         ...generationProtocolHeaders(),
       },
-      body: JSON.stringify(withGenerationProtocolBody(body)),
+      body: JSON.stringify(
+        body != null && typeof body === 'object' && !Array.isArray(body)
+          ? withGenerationProtocolBody(body)
+          : body,
+      ),
       signal: options?.signal,
     });
   } catch (error) {

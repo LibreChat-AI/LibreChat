@@ -8,6 +8,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import {
   QueryKeys,
   Constants,
+  createPayload,
   Providers,
   EModelEndpoint,
   CODE_ENVIRONMENT_DECISION_VERSION,
@@ -27,8 +28,10 @@ import {
   launchedConversationFamily,
 } from '../../generation';
 import { createTurnServices, createTurnCodeInputs } from '../__fixtures__/services';
+import { submitFromComposer } from '../../../components/composer/submit';
 import { siblingIdxFamily, siblingKey } from '../../thread';
 import { activeUsageResponseIdFamily } from '../../usage';
+import { formatPastedText } from '../../../core/files';
 import { isSubmittingFamily } from '../../submission';
 import { useTurns } from '../turns';
 
@@ -269,6 +272,115 @@ describe('useTurns', () => {
     expect(chat.services.releaseFiles).toHaveBeenCalledWith(['temp-1', 'file-1', 'temp-1']);
     expect(chat.params.setFiles).toHaveBeenCalledWith(new Map());
     expect(chat.services.clearFilesToDelete).toHaveBeenCalled();
+  });
+
+  it.each<[string, () => string, string]>([
+    ['UTF-8', () => '🍊'.repeat(800_000), ''],
+    ['JSON escaping', () => '\u0000"\\'.repeat(320_000), ''],
+    ['Markdown fences', () => '`'.repeat(1_050_000), ''],
+    ['other request fields', () => 'a'.repeat(3_000_000), 'é'.repeat(80_000)],
+  ])(
+    'preserves an oversized paste and sends it as an attachment after upload (%s)',
+    (_label, makePaste, quote) => {
+      const paste = makePaste();
+      const file: ExtendedFile = {
+        file_id: 'pending-paste',
+        type: 'text/plain',
+        pastedText: paste,
+        progress: 0.5,
+        size: new TextEncoder().encode(paste).length,
+      };
+      const files = new Map([[file.file_id, file]]);
+      const cancelUploads = jest.fn();
+      const discardFiles = jest.fn();
+      const notifyPasteTooLarge = jest.fn();
+      const chat = setup({
+        files,
+        agent: { provider: EModelEndpoint.openAI, model: 'gpt-5' },
+        services: createTurnServices({ cancelUploads, discardFiles, notifyPasteTooLarge }),
+      });
+      const skillsAtom = pendingManualSkillsByConvoId(conversationId);
+      const quotesAtom = pendingQuotesByConvoId(conversationId);
+      const reasoningAtom = pendingReasoningOverrideFamily(getReasoningStateKey(conversationId, 0));
+      chat.store.set(skillsAtom, ['draft-skill']);
+      chat.store.set(quotesAtom, [quote || 'draft-quote']);
+      chat.store.set(reasoningAtom, reasoning);
+      const draft = { text: 'Review this' };
+      const reset = jest.fn();
+      const submitMessage = (message: typeof draft) => {
+        const sent = chat.turns.ask(message);
+        if (sent !== false) reset();
+        return sent;
+      };
+      const route = {
+        answerMode: { active: false, submitText: jest.fn() },
+        steering: { duringRunActive: false, submitDuringRun: jest.fn() },
+        submitMessage,
+        reset,
+      };
+
+      expect(submitFromComposer(route, draft)).toBe(false);
+      expect(notifyPasteTooLarge).toHaveBeenCalledTimes(1);
+      expect(reset).not.toHaveBeenCalled();
+      expect(chat.submission()).toBeNull();
+      expect(chat.written).toEqual([]);
+      expect(chat.store.get(isSubmittingFamily(0))).toBe(false);
+      expect(chat.store.get(skillsAtom)).toEqual(['draft-skill']);
+      expect(chat.store.get(quotesAtom)).toEqual([quote || 'draft-quote']);
+      expect(chat.store.get(reasoningAtom)).toEqual(reasoning);
+      for (const effect of [
+        cancelUploads,
+        discardFiles,
+        chat.services.releaseFiles,
+        chat.services.clearFilesToDelete,
+        chat.params.setFiles,
+        chat.services.openNewChat,
+      ]) {
+        expect(effect).not.toHaveBeenCalled();
+      }
+      expect(files.get('pending-paste')).toBe(file);
+
+      files.set('pending-paste', {
+        ...file,
+        file_id: 'uploaded-paste',
+        progress: 1,
+        filepath: '/paste.txt',
+      });
+      expect(submitFromComposer(route, draft)).toBeUndefined();
+      expect(reset).toHaveBeenCalledTimes(1);
+      expect(cancelUploads).not.toHaveBeenCalled();
+      expect(chat.params.setFiles).toHaveBeenCalledWith(new Map());
+      expect(chat.services.releaseFiles).toHaveBeenCalledWith([
+        'pending-paste',
+        'uploaded-paste',
+        undefined,
+      ]);
+      expect(createPayload(chat.submission()!).payload).toMatchObject({
+        text: draft.text,
+        files: [expect.objectContaining({ file_id: 'uploaded-paste', filepath: '/paste.txt' })],
+        quotes: [quote || 'draft-quote'],
+        manualSkills: ['draft-skill'],
+        reasoningOverride: reasoning,
+      });
+    },
+  );
+
+  it('sends a fitting pending paste inline without truncating it', () => {
+    const paste = '🍊 "quoted"\\path\n```';
+    const cancelUploads = jest.fn();
+    const notifyPasteTooLarge = jest.fn();
+    const chat = setup({
+      files: new Map([['paste', { file_id: 'paste', progress: 0, size: 25, pastedText: paste }]]),
+      services: createTurnServices({ cancelUploads, notifyPasteTooLarge }),
+    });
+
+    expect(chat.turns.ask({ text: '' })).toBeUndefined();
+    expect(chat.submission()?.userMessage).toMatchObject({
+      text: formatPastedText(paste),
+      files: [],
+    });
+    expect(cancelUploads).toHaveBeenCalledWith(['paste']);
+    expect(notifyPasteTooLarge).not.toHaveBeenCalled();
   });
 
   it('drains queued skills, quotes and reasoning into a fresh send', () => {
