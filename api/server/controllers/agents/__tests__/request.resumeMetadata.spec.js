@@ -5760,7 +5760,7 @@ describe('ResumableAgentController resume metadata', () => {
       );
       mockSaveMessage.mockImplementation(async (_context, message, options) => {
         if (failWrite && options.context.endsWith('finalize failed compaction turn')) {
-          failedWriteRecord = await store.getJob(streamId);
+          failedWriteRecord = { ...(await store.getJob(streamId)) };
           return undefined;
         }
         const saved = { ...rows.get(message.messageId), ...message };
