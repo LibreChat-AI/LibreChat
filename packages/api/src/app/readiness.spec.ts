@@ -13,7 +13,6 @@ import {
   isRedisReady,
 } from './readiness';
 import { startRespServer, waitFor } from '~/cache/__tests__/resp.helper';
-import * as shutdown from './shutdown';
 
 const clients = (overrides: Partial<RedisReadinessClients> = {}): RedisReadinessClients => ({
   useRedis: true,
@@ -110,12 +109,15 @@ describe('createReadinessHandler', () => {
   });
 
   it('returns 503 while draining even with startup complete and Redis connected', () => {
-    const draining = jest.spyOn(shutdown, 'isShutdownInProgress').mockReturnValue(true);
-    try {
-      expect(probe(true, clients())).toEqual({ code: 503, body: 'NOT_READY' });
-    } finally {
-      draining.mockRestore();
-    }
+    expect(
+      respond(
+        createReadinessHandler(
+          () => true,
+          clients(),
+          () => true,
+        ),
+      ),
+    ).toEqual({ code: 503, body: 'NOT_READY' });
   });
 
   it('returns 503 after startup when Redis drops', () => {
@@ -197,24 +199,24 @@ describe('worker startup readiness', () => {
 
 describe('createChatReadinessGate', () => {
   it('allows stop requests but returns a retryable 503 for new turns while draining', async () => {
-    const draining = jest.spyOn(shutdown, 'isShutdownInProgress').mockReturnValue(true);
-    try {
-      const app = express();
-      app.use(createChatReadinessGate(() => true));
-      app.post('/agents', (_req, res) => {
-        res.sendStatus(204);
-      });
-      app.post('/abort', (_req, res) => {
-        res.sendStatus(204);
-      });
-      await request(app)
-        .post('/agents')
-        .expect('Retry-After', '1')
-        .expect(503)
-        .expect(({ body }) => expect(body.code).toBe('SERVER_NOT_READY'));
-      await request(app).post('/abort').expect(204);
-    } finally {
-      draining.mockRestore();
-    }
+    const app = express();
+    app.use(
+      createChatReadinessGate(
+        () => true,
+        () => true,
+      ),
+    );
+    app.post('/agents', (_req, res) => {
+      res.sendStatus(204);
+    });
+    app.post('/abort', (_req, res) => {
+      res.sendStatus(204);
+    });
+    await request(app)
+      .post('/agents')
+      .expect('Retry-After', '1')
+      .expect(503)
+      .expect(({ body }) => expect(body.code).toBe('SERVER_NOT_READY'));
+    await request(app).post('/abort').expect(204);
   });
 });

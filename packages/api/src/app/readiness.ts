@@ -1,7 +1,6 @@
 import type { Request, Response, RequestHandler } from 'express';
 import type { RedisClientType } from '@redis/client';
 import type { Redis, Cluster } from 'ioredis';
-import { isShutdownInProgress } from './shutdown';
 
 type NodeRedisReadiness = Pick<RedisClientType, 'isReady'>;
 
@@ -56,9 +55,9 @@ export function isRedisReady({ useRedis, ioredis, keyv }: RedisReadinessClients)
  * trigger a liveness restart loop.
  */
 export const createReadinessHandler =
-  (isServerReady: () => boolean, redis: RedisReadinessClients) =>
+  (isServerReady: () => boolean, redis: RedisReadinessClients, isDraining = () => false) =>
   (_req: Request, res: Response): void => {
-    if (isShutdownInProgress() || !isServerReady() || !isRedisReady(redis)) {
+    if (isDraining() || !isServerReady() || !isRedisReady(redis)) {
       res.status(503).send('NOT_READY');
       return;
     }
@@ -67,13 +66,9 @@ export const createReadinessHandler =
 
 /** Keep stop requests available and refuse new chat turns before they are accepted. */
 export const createChatReadinessGate =
-  (isServerReady: () => boolean): RequestHandler =>
+  (isServerReady: () => boolean, isDraining: () => boolean): RequestHandler =>
   (req, res, next) => {
-    if (
-      req.method !== 'POST' ||
-      req.path === '/abort' ||
-      (!isShutdownInProgress() && isServerReady())
-    ) {
+    if (req.method !== 'POST' || req.path === '/abort' || (!isDraining() && isServerReady())) {
       next();
       return;
     }

@@ -63,6 +63,7 @@ const {
   configureServerTimeouts,
   createReadinessHandler,
   createChatReadinessGate,
+  isShutdownInProgress,
   keyvRedisClient,
   ioredisClient,
   cacheConfig,
@@ -163,7 +164,7 @@ let serverReady = false;
 let scheduleEngineState = 'starting';
 
 const CHAT_START_RETRY_AFTER_SECONDS = '1';
-const rejectChatStartsUntilReady = createChatReadinessGate(() => serverReady);
+const rejectChatStartsUntilReady = createChatReadinessGate(() => serverReady, isShutdownInProgress);
 
 const rejectScheduleWritesUntilReady = createScheduleWriteGate({
   getState: () => scheduleEngineState,
@@ -421,11 +422,15 @@ const startServer = async () => {
   app.get('/livez', (_req, res) => res.status(200).send('OK'));
   app.get(
     '/readyz',
-    createReadinessHandler(() => serverReady, {
-      useRedis: cacheConfig.USE_REDIS,
-      ioredis: ioredisClient,
-      keyv: keyvRedisClient,
-    }),
+    createReadinessHandler(
+      () => serverReady,
+      {
+        useRedis: cacheConfig.USE_REDIS,
+        ioredis: ioredisClient,
+        keyv: keyvRedisClient,
+      },
+      isShutdownInProgress,
+    ),
   );
 
   /* Middleware */
