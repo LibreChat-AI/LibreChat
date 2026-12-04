@@ -29,19 +29,24 @@ const buildFunction = {
   [EModelEndpoint.azureAssistants]: azureAssistants.buildOptions,
 };
 
+async function loadEndpointConfig(req, endpoint) {
+  if (typeof endpoint !== 'string' || !endpoint) {
+    return;
+  }
+  try {
+    return await getEndpointsConfig(req, endpoint);
+  } catch (error) {
+    logger.error('Error fetching endpoints config in buildEndpointOption', error);
+  }
+}
+
 async function buildEndpointOption(req, res, next) {
   restoreAgentTriggerModelSpec(req);
   const { endpoint, endpointType } = req.body;
   const isAgents =
     isAgentsEndpoint(endpoint) || req.baseUrl.startsWith(EndpointURLs[EModelEndpoint.agents]);
 
-  let endpointsConfig;
-  try {
-    endpointsConfig = await getEndpointsConfig(req);
-  } catch (error) {
-    logger.error('Error fetching endpoints config in buildEndpointOption', error);
-  }
-
+  const endpointsConfig = await loadEndpointConfig(req, endpoint);
   const defaultParamsEndpoint = getDefaultParamsEndpoint(endpointsConfig, endpoint);
 
   let parsedBody;
@@ -168,6 +173,7 @@ async function buildEndpointOption(req, res, next) {
       parsedModel: parsedBody.model,
       isAgent: isAgents,
       endpointsConfig,
+      loadEndpointConfig: endpointsConfig ? (name) => loadEndpointConfig(req, name) : undefined,
       defaultParamsEndpoint,
       appliedModelSpecPrivateFields,
       enforcedModelSpecFields,

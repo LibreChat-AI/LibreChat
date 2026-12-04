@@ -5,15 +5,18 @@ const { config } = require('./EndpointService');
 /**
  * Load async endpoints and return a configuration object
  * @param {AppConfig} appConfig - The app configuration object
+ * @param {string} [selected] - Limit the lookup to this exact catalog key
  * @returns {Promise<Object.<string, EndpointWithOrder>>} An object whose keys are endpoint names and values are objects that contain the endpoint configuration and an order.
  */
-async function loadDefaultEndpointsConfig(appConfig) {
+async function loadDefaultEndpointsConfig(appConfig, selected) {
   const { assistants, azureAssistants, azureOpenAI } = config;
 
   const enabledEndpoints = getEnabledEndpoints();
-  const { google } = enabledEndpoints.includes(EModelEndpoint.google)
-    ? await loadAsyncEndpoints(appConfig)
-    : { google: false };
+  const { google } =
+    (selected == null || selected === EModelEndpoint.google) &&
+    enabledEndpoints.includes(EModelEndpoint.google)
+      ? await loadAsyncEndpoints(appConfig)
+      : { google: false };
 
   const endpointConfig = {
     [EModelEndpoint.openAI]: config[EModelEndpoint.openAI],
@@ -27,7 +30,7 @@ async function loadDefaultEndpointsConfig(appConfig) {
   };
 
   const orderedAndFilteredEndpoints = enabledEndpoints.reduce((config, key, index) => {
-    if (endpointConfig[key]) {
+    if ((selected == null || key === selected) && endpointConfig[key]) {
       config[key] = { ...(endpointConfig[key] ?? {}), order: index };
     }
     return config;

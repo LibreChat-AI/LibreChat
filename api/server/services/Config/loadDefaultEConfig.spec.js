@@ -71,4 +71,26 @@ describe('loadDefaultEndpointsConfig', () => {
       google: { userProvide: false, order: 0 },
     });
   });
+  it.each(['openAI', 'vertexai', 'CustomGoogle'])('does not probe Google for %s', async (name) => {
+    mockGetEnabledEndpoints.mockReturnValue(['google', 'openAI', 'custom']);
+    const loadDefaultEndpointsConfig = require('./loadDefaultEConfig');
+
+    const result = await loadDefaultEndpointsConfig({}, name);
+
+    expect(mockLoadAsyncEndpoints).not.toHaveBeenCalled();
+    expect(result).toEqual(name === 'openAI' ? { openAI: { userProvide: false, order: 1 } } : {});
+  });
+
+  it('retains the Google availability and user-provided credential result when selected', async () => {
+    mockGetEnabledEndpoints.mockReturnValue(['openAI', 'google']);
+    mockLoadAsyncEndpoints.mockResolvedValue({ google: { userProvide: true } });
+    const loadDefaultEndpointsConfig = require('./loadDefaultEConfig');
+
+    expect(await loadDefaultEndpointsConfig({}, 'google')).toEqual({
+      google: { userProvide: true, order: 1 },
+    });
+    mockLoadAsyncEndpoints.mockResolvedValue({ google: false });
+    expect(await loadDefaultEndpointsConfig({}, 'google')).toEqual({});
+    expect(mockLoadAsyncEndpoints).toHaveBeenCalledTimes(2);
+  });
 });
