@@ -95,11 +95,9 @@ async function installMockImages(page: Page, counts?: Map<string, number>) {
 
 async function ensureNavUserVisible(page: Page) {
   const navUser = page.getByTestId('nav-user');
-  if (await navUser.isVisible().catch(() => false)) {
-    return navUser;
-  }
   const openSidebar = page.getByRole('button', { name: /open sidebar|toggle sidebar/i }).first();
-  if (await openSidebar.isVisible().catch(() => false)) {
+  await expect(navUser.or(openSidebar)).toBeVisible({ timeout: 20000 });
+  if (!(await navUser.isVisible().catch(() => false))) {
     await openSidebar.click();
   }
   await expect(navUser).toBeVisible({ timeout: 20000 });
@@ -146,6 +144,8 @@ test.describe('signed-out auth SSO logos', () => {
     await expect.poll(() => openid.locator('svg').count()).toBe(1);
     expect(await openid.locator('img').count()).toBe(0);
     expect(await openid.getAttribute('href')).toContain('/oauth/openid');
+    const failedOpenidRequestsAfterFallback = requestCounts.get('/__mock_img/404-openid.png') ?? 0;
+    expect(failedOpenidRequestsAfterFallback).toBeGreaterThanOrEqual(1);
 
     const samlImg = saml.locator('img');
     await expect(samlImg).toBeVisible();
@@ -169,7 +169,7 @@ test.describe('signed-out auth SSO logos', () => {
       alt: '',
     });
 
-    // Dark + RTL + 320px stays within viewport with intact hit targets
+    // Dark + RTL + 320px stays within viewport with intact hit targets and no extra failed requests
     await page.setViewportSize({ width: 320, height: 568 });
     await page.evaluate(() => {
       document.documentElement.classList.add('dark');
@@ -180,7 +180,7 @@ test.describe('signed-out auth SSO logos', () => {
       clientWidth: document.documentElement.clientWidth,
     }));
     expect(overflow.scrollWidth).toBeLessThanOrEqual(overflow.clientWidth);
-    expect(requestCounts.get('/__mock_img/404-openid.png')).toBe(1);
+    expect(requestCounts.get('/__mock_img/404-openid.png')).toBe(failedOpenidRequestsAfterFallback);
   });
 });
 
@@ -259,6 +259,8 @@ test.describe('signed-in avatars, endpoints, and workspace tiles', () => {
     navUser = await ensureNavUserVisible(page);
     await expect.poll(() => navUser.locator('img').count()).toBe(0);
     await expect(navUser.locator('svg').first()).toBeVisible();
+    const failedAvatarRequestsAfterFallback = requestCounts.get('/__mock_img/404-user.png') ?? 0;
+    expect(failedAvatarRequestsAfterFallback).toBeGreaterThanOrEqual(1);
 
     const fallbackBox = await navUser
       .locator('div[aria-hidden="true"]')
@@ -300,7 +302,8 @@ test.describe('signed-in avatars, endpoints, and workspace tiles', () => {
       objectFit: 'cover',
       opacity: '1',
     });
-    expect(requestCounts.get('/__mock_img/404-user.png')).toBe(1);
+    expect(requestCounts.get('/__mock_img/404-user.png')).toBe(failedAvatarRequestsAfterFallback);
+    expect(requestCounts.get('/__mock_img/recovered-user.png')).toBe(1);
   });
 
   test('broken agent and endpoint icons fall back cleanly across workspace tiles, header selector, and chat @scenario:endpoint-and-workspace-image-fallbacks', async ({

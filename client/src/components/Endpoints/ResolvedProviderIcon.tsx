@@ -28,7 +28,6 @@ export function ResolvedProviderIcon({
         ref={imgRef}
         src={src}
         alt={alt}
-        aria-hidden={alt === '' ? true : undefined}
         width={size}
         height={size}
         className={cn('shrink-0 object-contain', className)}

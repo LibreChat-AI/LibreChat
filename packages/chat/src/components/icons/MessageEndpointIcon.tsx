@@ -75,9 +75,7 @@ function MessageEndpointIconBody(props: IconProps): ReactNode {
       <div className="h-6 max-h-full w-6 max-w-full shrink-0">
         <div
           className="avatar-stroke flex h-full w-full items-center justify-center overflow-hidden rounded-full"
-          role={label !== '' ? 'img' : undefined}
-          aria-label={label !== '' ? label : undefined}
-          aria-hidden={label !== '' ? undefined : true}
+          aria-hidden="true"
         >
           <AssistantIcon tone="tertiary" />
         </div>
@@ -112,9 +110,7 @@ function MessageEndpointIconBody(props: IconProps): ReactNode {
       <div className="h-6 max-h-full w-6 max-w-full shrink-0">
         <div
           className="avatar-stroke flex h-full w-full items-center justify-center overflow-hidden rounded-full"
-          role={label !== '' ? 'img' : undefined}
-          aria-label={label !== '' ? label : undefined}
-          aria-hidden={label !== '' ? undefined : true}
+          aria-hidden="true"
         >
           <Feather className="text-text-tertiary h-2/3 w-2/3" aria-hidden="true" />
         </div>

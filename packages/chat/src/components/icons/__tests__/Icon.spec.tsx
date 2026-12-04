@@ -104,8 +104,8 @@ describe('Icon / UserAvatar', () => {
 });
 
 describe('MessageEndpointIcon fallbacks', () => {
-  it('falls back to the agent Feather mark with accessible name on 404 and recovers on src change', () => {
-    const { rerender } = render(
+  it('falls back to the decorative agent Feather mark on 404 and recovers on src change', () => {
+    const { container, rerender } = render(
       <MessageEndpointIcon
         endpoint={EModelEndpoint.agents}
         iconURL="https://example.com/broken-agent.png"
@@ -119,9 +119,8 @@ describe('MessageEndpointIcon fallbacks', () => {
     expect(img).toHaveClass('object-cover');
     fireEvent.error(img);
 
-    const fallback = screen.getByRole('img', { name: 'Research Agent' });
-    expect(fallback.tagName).toBe('DIV');
-    expect(fallback.querySelector('svg')).not.toBeNull();
+    expect(screen.queryByRole('img')).toBeNull();
+    expect(container.querySelector('svg')).not.toBeNull();
 
     rerender(
       <MessageEndpointIcon
