@@ -257,6 +257,7 @@ test.describe('RTL controls, overflow tooltips, file chips, and auto-refill form
     await hoverAnchor(page, shortFileBtn);
     await page.waitForTimeout(350);
     await expect(page.getByRole('tooltip')).toHaveCount(0);
+    await movePointerAway(page);
 
     const a11y = await new AxeBuilder({ page })
       .withTags(['wcag2a', 'wcag2aa', 'wcag21aa'])
@@ -397,6 +398,7 @@ test.describe('RTL controls, overflow tooltips, file chips, and auto-refill form
     await hoverAnchor(page, shortMemoryTitle);
     await page.waitForTimeout(350);
     await expect(page.getByRole('tooltip')).toHaveCount(0);
+    await movePointerAway(page);
 
     const a11y = await new AxeBuilder({ page })
       .include('main')
@@ -616,6 +618,7 @@ test.describe('RTL controls, overflow tooltips, file chips, and auto-refill form
     await hoverAnchor(page, noExtChip);
     await page.waitForTimeout(350);
     await expect(page.getByRole('tooltip')).toHaveCount(0);
+    await movePointerAway(page);
 
     const a11y = await new AxeBuilder({ page })
       .withTags(['wcag2a', 'wcag2aa', 'wcag21aa'])
