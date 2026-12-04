@@ -1,5 +1,6 @@
 import {
   Constants,
+  getModelLabel,
   EModelEndpoint,
   defaultEndpoints,
   modularEndpoints,
@@ -54,6 +55,8 @@ export const getEntityName = ({
     return isAgent === true ? localize('com_ui_agent') : localize('com_ui_assistant');
   }
 };
+
+export { getModelLabel };
 
 export const getEndpointsFilter = (endpointsConfig: t.TEndpointsConfig) => {
   const filter: Record<string, boolean> = {};

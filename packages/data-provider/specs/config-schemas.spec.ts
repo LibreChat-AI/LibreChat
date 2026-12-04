@@ -303,6 +303,62 @@ describe('endpointSchema deprecated fields', () => {
   });
 });
 
+describe('endpointSchema modelLabels', () => {
+  const validEndpoint = {
+    name: 'CustomEndpoint',
+    apiKey: 'test-key',
+    baseURL: 'https://api.example.com',
+    models: { default: ['claude-opus-4-8'] },
+  };
+
+  it('keeps a declared label map, which is otherwise stripped as an unknown key', () => {
+    const result = endpointSchema.safeParse({
+      ...validEndpoint,
+      modelLabels: { 'claude-opus-4-8': 'Opus 4.8' },
+    });
+    expect(result.success).toBe(true);
+    if (result.success) {
+      expect(result.data.modelLabels).toEqual({ 'claude-opus-4-8': 'Opus 4.8' });
+    }
+  });
+
+  it('rejects a non-string label', () => {
+    const result = endpointSchema.safeParse({
+      ...validEndpoint,
+      modelLabels: { 'claude-opus-4-8': 4.8 },
+    });
+    expect(result.success).toBe(false);
+  });
+
+  it('trims declared labels', () => {
+    const result = endpointSchema.safeParse({
+      ...validEndpoint,
+      modelLabels: { 'claude-opus-4-8': ' Opus 4.8 ' },
+    });
+    expect(result.success).toBe(true);
+    if (result.success) {
+      expect(result.data.modelLabels).toEqual({ 'claude-opus-4-8': 'Opus 4.8' });
+    }
+  });
+
+  it('stays optional and accepts labels for undeclared models', () => {
+    const omitted = endpointSchema.safeParse(validEndpoint);
+    expect(omitted.success).toBe(true);
+    if (omitted.success) {
+      expect(omitted.data.modelLabels).toBeUndefined();
+    }
+
+    const extra = endpointSchema.safeParse({
+      ...validEndpoint,
+      modelLabels: { 'undeclared-model': 'Undeclared Model' },
+    });
+    expect(extra.success).toBe(true);
+    if (extra.success) {
+      expect(extra.data.modelLabels).toEqual({ 'undeclared-model': 'Undeclared Model' });
+    }
+  });
+});
+
 describe('endpointSchema addParams validation', () => {
   const validEndpoint = {
     name: 'CustomEndpoint',

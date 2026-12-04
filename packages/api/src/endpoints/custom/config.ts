@@ -176,8 +176,16 @@ export function loadCustomEndpointsConfig(
         ? resolveServedCustomEndpoints(customEndpoints)
         : selectCustomEndpoint(customEndpoints, name);
     for (const [name, endpoint] of served) {
-      const { baseURL, apiKey, iconURL, modelDisplayLabel, customParams, provider, dropParams } =
-        endpoint;
+      const {
+        baseURL,
+        apiKey,
+        iconURL,
+        modelDisplayLabel,
+        modelLabels,
+        customParams,
+        provider,
+        dropParams,
+      } = endpoint;
 
       const resolvedApiKey = extractEnvVariable(apiKey);
       const resolvedBaseURL = extractEnvVariable(baseURL);
@@ -200,6 +208,7 @@ export function loadCustomEndpointsConfig(
         userProvideURL,
         customParams: resolvedCustomParams,
         modelDisplayLabel,
+        modelLabels,
         iconURL,
         providerId: resolveEndpointProviderId({
           name,

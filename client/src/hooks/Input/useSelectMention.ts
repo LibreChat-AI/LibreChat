@@ -37,7 +37,10 @@ export function mentionEndpoint(
   if (option.type === 'modelSpec') {
     return modelSpecs.find((spec) => spec.name === option.value)?.preset.endpoint;
   }
-  if (option.type === 'model' || option.type === 'endpoint') {
+  if (option.type === 'model') {
+    return option.endpoint ?? option.value;
+  }
+  if (option.type === 'endpoint') {
     return option.value;
   }
   return option.type;
@@ -345,7 +348,11 @@ export default function useSelectMention({
         const modelSpec = modelSpecs.find((spec) => spec.name === key);
         onSelectSpec(modelSpec);
       } else if (option.type === 'model') {
-        onSelectEndpoint(key, { model: option.label });
+        if (option.endpoint != null) {
+          onSelectEndpoint(option.endpoint, { model: key });
+        } else {
+          onSelectEndpoint(key, { model: option.label });
+        }
       } else if (option.type === 'endpoint') {
         onSelectEndpoint(key);
       } else if (isAssistantsEndpoint(option.type)) {
