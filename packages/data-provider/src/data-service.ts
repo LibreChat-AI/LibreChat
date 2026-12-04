@@ -2501,6 +2501,10 @@ export function getAllEffectivePermissions(
 }
 
 // SharePoint Graph API Token
+export function downloadSharePointFile(driveId: string, itemId: string, signal: AbortSignal) {
+  return request.authenticatedFetch(endpoints.sharePointDownload(driveId, itemId), { signal });
+}
+
 export function getGraphApiToken(params: q.GraphTokenParams): Promise<q.GraphTokenResponse> {
   return request.get(endpoints.graphToken(params.scopes));
 }

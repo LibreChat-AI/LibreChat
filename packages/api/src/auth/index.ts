@@ -40,3 +40,4 @@ export * from './limiter';
 export * from './tempuser';
 export * from './resetRequest';
 export * from './rateLimits';
+export * from './sharepoint';

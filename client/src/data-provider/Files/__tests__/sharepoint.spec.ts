@@ -98,20 +98,26 @@ describe('useSharePointBatchDownload', () => {
       React.createElement(QueryClientProvider, { client: queryClient }, children);
 
     const headersByFile: Record<string, string> = {
-      'manual.pdf': 'application/octet-stream',
-      'data.csv': 'text/csv; charset=utf-8',
-      'archive.7z': 'application/octet-stream',
+      i1: 'application/octet-stream',
+      i2: 'text/csv; charset=utf-8',
+      i3: 'application/octet-stream',
     };
 
     global.fetch = jest.fn().mockImplementation((url: string) => {
-      const match = Object.keys(headersByFile).find((name) => url.includes(name));
+      const match = Object.keys(headersByFile).find(
+        (name) => new URL(url, 'https://local.test').searchParams.get('itemId') === name,
+      );
       const contentType = match ? headersByFile[match] : GENERIC_MIME_TYPE;
       return Promise.resolve({
         ok: true,
         status: 200,
         statusText: 'OK',
         headers: {
-          get: (key: string) => (key.toLowerCase() === 'content-type' ? contentType : null),
+          get: (key: string) =>
+            ({
+              'content-disposition': 'attachment',
+              'x-sharepoint-content-type': contentType,
+            })[key] ?? null,
         },
         blob: () => Promise.resolve(new Blob(['sample-bytes'], { type: contentType })),
       });
@@ -122,37 +128,30 @@ describe('useSharePointBatchDownload', () => {
     let downloaded: File[] = [];
     await act(async () => {
       downloaded = await result.current.mutateAsync({
-        accessToken: 'token',
         files: [
           {
             id: '1',
             name: 'manual.pdf',
             size: 12,
             webUrl: 'https://contoso.sharepoint.com/manual.pdf',
-            downloadUrl: 'https://example.test/manual.pdf',
             driveId: 'd1',
             itemId: 'i1',
-            sharePointItem: {},
           },
           {
             id: '2',
             name: 'data.csv',
             size: 12,
             webUrl: 'https://contoso.sharepoint.com/data.csv',
-            downloadUrl: 'https://example.test/data.csv',
             driveId: 'd1',
             itemId: 'i2',
-            sharePointItem: {},
           },
           {
             id: '3',
             name: 'archive.7z',
             size: 12,
             webUrl: 'https://contoso.sharepoint.com/archive.7z',
-            downloadUrl: 'https://example.test/archive.7z',
             driveId: 'd1',
             itemId: 'i3',
-            sharePointItem: {},
           },
         ],
       });
