@@ -1,7 +1,8 @@
-import { memo, useCallback, Suspense } from 'react';
+import { memo, useCallback, useMemo, Suspense } from 'react';
 import { useAtomValue } from 'jotai';
 import { SquarePen } from 'lucide-react';
 import { useLocation } from 'react-router-dom';
+import { EModelEndpoint } from 'librechat-data-provider';
 import { Skeleton, Sidebar, Button, TooltipAnchor, pxToRem } from '@librechat/client';
 import type { CSSProperties, MouseEvent } from 'react';
 import type { NavLink } from '~/common';
@@ -12,6 +13,7 @@ import AgentMarketplaceButton from '~/components/Nav/AgentMarketplaceButton';
 import { CLOSE_SIDEBAR_ID } from '~/components/Chat/Menus/OpenSidebar';
 import useDirection, { inlineSide } from '~/hooks/Nav/useDirection';
 import { leaveGuardAtom } from '~/components/Workspace/Page/guard';
+import { useRailReadiness } from '~/hooks/Nav/useSidebarReadiness';
 import SidebarIcon from '~/components/UnifiedSidebar/icons/Icon';
 import WorkspaceToggle from '~/components/Workspace/Toggle';
 import useNewChat from '~/hooks/Conversations/useNewChat';
@@ -182,6 +184,38 @@ function ExpandedPanel({
   const { active, setActive } = useActivePanel();
   const effectiveActive = resolveActivePanel(active, links);
   const isInsightsRoute = location.pathname.startsWith('/insights');
+  const hasAgentsLink = links.some((link) => link.id === EModelEndpoint.agents);
+  const hasParametersLink = links.some((link) => link.id === 'parameters');
+  const { coreReady, parametersReady, mcpReady } = useRailReadiness({
+    workspace,
+    isInsightsRoute,
+    hasAgentsLink,
+    hasParametersLink,
+  });
+
+  /** Hold capability-gated sections until their deciding queries settle so established
+   *  rail buttons do not jump vertically across sequential hydration waves. */
+  const visibleLinks = useMemo(() => {
+    if (!coreReady) {
+      return [];
+    }
+    let cutoff = links.length;
+    if (!parametersReady) {
+      const tailIndex = links.findIndex(
+        (link) => link.id === 'mcp-builder' || link.id === 'insights',
+      );
+      if (tailIndex >= 0) {
+        cutoff = Math.min(cutoff, tailIndex);
+      }
+    }
+    if (!mcpReady) {
+      const insightsIndex = links.findIndex((link) => link.id === 'insights');
+      if (insightsIndex >= 0) {
+        cutoff = Math.min(cutoff, insightsIndex);
+      }
+    }
+    return cutoff === links.length ? links : links.slice(0, cutoff);
+  }, [coreReady, parametersReady, mcpReady, links]);
 
   const selectedPanel = workspace ? workspacePanel(location.pathname) : effectiveActive;
   const toggleLabel = expanded ? 'com_nav_close_sidebar' : 'com_nav_open_sidebar';
@@ -237,32 +271,47 @@ function ExpandedPanel({
         switchToHistory={switchToHistory}
         showLabels={showLabels}
       />
-      <AgentMarketplaceButton layout={showLabels ? 'labels' : 'icon'} />
-      <div className="border-border-inset mx-2 border-b" />
-      <div className="flex min-h-0 flex-col gap-1 overflow-x-hidden overflow-y-auto">
-        {links.map((link) => (
-          <NavIconButton
-            key={link.id}
-            link={link}
-            isActive={
-              link.id === 'insights'
-                ? isInsightsRoute
-                : !isInsightsRoute && link.id === selectedPanel
-            }
-            expanded={expanded ?? true}
-            setActive={setActive}
-            onExpand={onExpand}
-            onCollapse={onCollapse}
-            onNavigate={onNavigate}
-            onLeaveInsights={isInsightsRoute ? onLeaveInsights : undefined}
-            showLabels={showLabels}
-          />
-        ))}
-      </div>
+      {coreReady ? (
+        <>
+          <AgentMarketplaceButton layout={showLabels ? 'labels' : 'icon'} />
+          <div className="border-border-inset mx-2 border-b" />
+          <div className="flex min-h-0 flex-1 flex-col gap-1 overflow-x-hidden overflow-y-auto">
+            {visibleLinks.map((link) => (
+              <NavIconButton
+                key={link.id}
+                link={link}
+                isActive={
+                  link.id === 'insights'
+                    ? isInsightsRoute
+                    : !isInsightsRoute && link.id === selectedPanel
+                }
+                expanded={expanded ?? true}
+                setActive={setActive}
+                onExpand={onExpand}
+                onCollapse={onCollapse}
+                onNavigate={onNavigate}
+                onLeaveInsights={isInsightsRoute ? onLeaveInsights : undefined}
+                showLabels={showLabels}
+              />
+            ))}
+          </div>
+        </>
+      ) : (
+        <div className="min-h-0 flex-1" data-testid="sidebar-rail-loading" aria-busy="true" />
+      )}
 
-      <div className="mt-auto flex shrink-0 flex-col gap-2">
+      {/* Keep Credits and AccountSettings as sibling flex items below the `flex-1` rail
+          list rather than inside a shared `mt-auto` wrapper: mounting or unmounting Credits
+          then shrinks only the scroll region's bottom without displacing AccountSettings. */}
+      <div className="shrink-0 empty:hidden">
         <Credits />
-        <Suspense fallback={<Skeleton className="h-9 w-9 rounded-lg" />}>
+      </div>
+      <div className="shrink-0">
+        <Suspense
+          fallback={
+            <Skeleton className={showLabels ? 'h-12 w-full rounded-xl' : 'h-9 w-9 rounded-lg'} />
+          }
+        >
           <AccountSettings collapsed={!showLabels} />
         </Suspense>
       </div>
