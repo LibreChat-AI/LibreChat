@@ -17,9 +17,9 @@ import {
 } from '~/hooks';
 import { useGetEndpointsQuery, useGetFavoritesQuery, useListAgentsQuery } from '~/data-provider';
 import { useAgentsMapContext, useAssistantsMapContext, useLiveAnnouncer } from '~/Providers';
+import { filterItems, filterSelectorAgents, getModelName } from './utils';
 import { useModelSelectorChatContext } from './ModelSelectorChatContext';
 import useSelectMention from '~/hooks/Input/useSelectMention';
-import { filterItems, filterSelectorAgents, getModelName } from './utils';
 import { useCatalogReady } from '~/hooks/useCatalogWarmup';
 import useModelSpecs from '~/hooks/Agents/specs';
 

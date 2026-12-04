@@ -50,8 +50,13 @@ export function getModelName(
  * replaces the id on screen and so is searched in its place.
  */
 export function modelSearchNames(endpoint: NamedEndpoint, modelId: string): string[] {
-  const label = getModelLabel(endpoint.modelLabels, modelId);
-  return label ? [label, modelId] : [getModelName(endpoint, modelId) ?? modelId];
+  if (!isAgentsEndpoint(endpoint.value) && !isAssistantsEndpoint(endpoint.value)) {
+    const label = getModelLabel(endpoint.modelLabels, modelId);
+    if (label) {
+      return [label, modelId];
+    }
+  }
+  return [getModelName(endpoint, modelId) ?? modelId];
 }
 
 export function filterItems<
@@ -104,9 +109,11 @@ export function filterItems<
         }
 
         /* A declared label is additive; the id above stays searchable. */
-        const label = getModelLabel(item.modelLabels, modelId.name);
-        if (label?.toLowerCase().includes(searchTermLower)) {
-          return true;
+        if (!isAgentsEndpoint(item.value) && !isAssistantsEndpoint(item.value)) {
+          const label = getModelLabel(item.modelLabels, modelId.name);
+          if (label?.toLowerCase().includes(searchTermLower)) {
+            return true;
+          }
         }
 
         if (isAgentsEndpoint(item.value) && agentsMap && modelId.name in agentsMap) {
@@ -174,9 +181,11 @@ export function filterModels(
 
   return models.filter((modelId) => {
     /* A declared label is additive; the id below stays searchable. */
-    const label = getModelLabel(endpoint.modelLabels, modelId);
-    if (label?.toLowerCase().includes(searchTermLower)) {
-      return true;
+    if (!isAgentsEndpoint(endpoint.value) && !isAssistantsEndpoint(endpoint.value)) {
+      const label = getModelLabel(endpoint.modelLabels, modelId);
+      if (label?.toLowerCase().includes(searchTermLower)) {
+        return true;
+      }
     }
 
     let modelName = modelId;

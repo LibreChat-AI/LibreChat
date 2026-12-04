@@ -64,7 +64,12 @@ export default function Settings({
         className,
       )}
     >
-      <MultiViewComponent conversation={conversation} models={models} isPreset={isPreset} />
+      <MultiViewComponent
+        conversation={conversation}
+        models={models}
+        modelLabels={modelLabels}
+        isPreset={isPreset}
+      />
     </div>
   );
 }

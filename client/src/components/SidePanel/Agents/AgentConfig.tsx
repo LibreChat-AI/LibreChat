@@ -11,13 +11,13 @@ import { useWorkspace } from '~/components/Workspace/presentation';
 import { FieldLabel } from '~/components/Workspace/Page/Field';
 import AgentCategorySelector from './AgentCategorySelector';
 import { useLocalize, useAgentCapabilities } from '~/hooks';
+import { validateEmail, getModelLabel, cn } from '~/utils';
 import AdvancedPanel from './Advanced/AdvancedPanel';
 import { useAgentFileEntries } from './Tools/hooks';
 import { useAgentPanelContext } from '~/Providers';
 import { useProviderIcon } from '~/hooks/Endpoint';
 import VersionPanel from './Version/VersionPanel';
 import ToolsSection from './Tools/ToolsSection';
-import { validateEmail, getModelLabel, cn } from '~/utils';
 import Instructions from './Instructions';
 import FileContext from './FileContext';
 import AgentAvatar from './AgentAvatar';
@@ -65,7 +65,11 @@ export default function AgentConfig({
   const { contextFiles } = useAgentFileEntries();
 
   const providerValue = typeof provider === 'string' ? provider : provider?.value;
-  const modelLabels = getEndpointField(endpointsConfig, providerValue as string, 'modelLabels');
+  const modelLabels = getEndpointField(
+    endpointsConfig,
+    typeof providerValue === 'string' ? providerValue : undefined,
+    'modelLabels',
+  );
   const modelDisplayName = model ? (getModelLabel(modelLabels, model) ?? model) : undefined;
   const { provider: providerId, imageURL } = useProviderIcon({
     endpoint: providerValue as string,

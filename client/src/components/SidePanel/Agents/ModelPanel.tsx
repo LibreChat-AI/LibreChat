@@ -1,8 +1,8 @@
 import React, { useMemo, useState } from 'react';
 import { RotateCcw, X } from 'lucide-react';
 import { Alert, Button } from '@librechat/client';
-import { Controller, useFormContext } from 'react-hook-form';
 import { getEndpointField } from 'librechat-data-provider';
+import { Controller, useFormContext } from 'react-hook-form';
 import type * as t from 'librechat-data-provider';
 import type { AgentForm, AgentModelPanelProps } from '~/common';
 import { groupParameters, hasControl } from '~/components/SidePanel/Parameters/groups';
@@ -89,7 +89,9 @@ export default function ModelPanel({
     setResetCount((count) => count + 1);
   };
 
-  const current = model ? (getModelLabel(modelLabels, model) ?? model) : localize('com_ui_select_model');
+  const current = model
+    ? (getModelLabel(modelLabels, model) ?? model)
+    : localize('com_ui_select_model');
   const resetLabel = localize('com_ui_reset_var', { 0: localize('com_ui_model_parameters') });
   const resetIcon = (
     <RotateCcw

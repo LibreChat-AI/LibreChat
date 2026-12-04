@@ -21,8 +21,8 @@ import {
   useGetStartupConfig,
 } from '~/data-provider';
 import useAssistantListMap from '~/hooks/Assistants/useAssistantListMap';
-import { useCatalogReady } from '~/hooks/useCatalogWarmup';
 import { mapEndpoints, getModelLabel, getPresetTitle } from '~/utils';
+import { useCatalogReady } from '~/hooks/useCatalogWarmup';
 import { EndpointIcon } from '~/components/Endpoints';
 import useHasAccess from '~/hooks/Roles/useHasAccess';
 import { filterMentionEndpoints } from './mentions';
@@ -226,20 +226,23 @@ export default function useMentions({
       ...((interfaceConfig.modelSelect === true && interfaceConfig.presets === true
         ? presets
         : []
-      )?.map((preset, index) => ({
-        value: preset.presetId ?? `preset-${index}`,
-        label: preset.title ?? preset.modelLabel ?? preset.chatGptLabel ?? '',
-        description: getPresetTitle(preset, true),
-        icon: EndpointIcon({
-          conversation: preset,
-          containerClassName: 'avatar-stroke overflow-hidden rounded-full',
-          endpointsConfig: endpointsConfig,
-          context: 'menu-item',
-          assistantMap,
-          size: 20,
-        }),
-        type: 'preset' as const,
-      })) ?? []),
+      )?.map((preset, index) => {
+        const modelLabels = getEndpointField(endpointsConfig, preset.endpoint, 'modelLabels');
+        return {
+          value: preset.presetId ?? `preset-${index}`,
+          label: preset.title ?? preset.modelLabel ?? preset.chatGptLabel ?? '',
+          description: getPresetTitle(preset, true, getModelLabel(modelLabels, preset.model)),
+          icon: EndpointIcon({
+            conversation: preset,
+            containerClassName: 'avatar-stroke overflow-hidden rounded-full',
+            endpointsConfig: endpointsConfig,
+            context: 'menu-item',
+            assistantMap,
+            size: 20,
+          }),
+          type: 'preset' as const,
+        };
+      }) ?? []),
       ...modelOptions,
     ];
 

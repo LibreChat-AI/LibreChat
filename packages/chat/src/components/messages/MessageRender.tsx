@@ -12,8 +12,8 @@ import { parseWakeupMessage } from '../../core/parts/wakeup';
 import { useMessagesHost } from '../../react/messages/host';
 import { hasEventOrigin } from '../../core/parts/origin';
 import { renderMessageIcon } from '../icons/MessageIcon';
+import { resolveHeaderHoverLabel } from './HeaderLabel';
 import { MessageContext } from '../../react/message';
-import { getHeaderHoverLabel } from './HeaderLabel';
 import useMessageActions from './useMessageActions';
 import { renderMessageBody } from './MessageBody';
 import MessageFooter from './MessageFooter';
@@ -72,6 +72,8 @@ function areMessageRenderPropsEqual(prev: MessageRenderProps, next: MessageRende
   return areMessageFieldsEqual(prev.message, next.message) && isSameTailRelation(prev, next);
 }
 
+const noEndpointsConfig = () => undefined;
+
 const MessageRender: NamedExoticComponent<MessageRenderProps> = memo(function MessageRender({
   message: msg,
   siblingIdx,
@@ -87,6 +89,8 @@ const MessageRender: NamedExoticComponent<MessageRenderProps> = memo(function Me
   const localize = useLocalize();
   const host = useMessagesHost();
   const agentsMap = host.useAgentsMap();
+  const { useEndpointsConfig = noEndpointsConfig } = host;
+  const endpointsConfig = useEndpointsConfig() ?? undefined;
   const {
     ask,
     edit,
@@ -196,7 +200,9 @@ const MessageRender: NamedExoticComponent<MessageRenderProps> = memo(function Me
         /** The model is the conversation's agent's, not this author's, so it is not shown. */
         authored != null
           ? undefined
-          : getHeaderHoverLabel(
+          : resolveHeaderHoverLabel(
+              endpointsConfig,
+              msg.endpoint ?? conversation?.endpoint,
               hasConfiguredSender,
               agent?.model,
               assistant?.model,
