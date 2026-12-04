@@ -1682,7 +1682,7 @@ endpoints:
       apiKey: '${MINIMAX_API_KEY}'
       baseURL: 'https://api.minimax.io/v1'
       models:
-        default: ['MiniMax-M3.1-Flash', 'MiniMax-M3']
+        default: ['MiniMax-M4', 'MiniMax-M3.1-Flash', 'MiniMax-M3']
         fetch: false
       titleConvo: true
       titleModel: 'MiniMax-M3.1-Flash'
@@ -1691,7 +1691,7 @@ endpoints:
       customParams:
         includeReasoningHistory: true
 
-    # For mainland China, use https://api.minimaxi.com/v1 as baseURL.
+    # For mainland China, use https://api.minimax.cn/v1 as baseURL.
 
     # OpenRouter Example
     - name: 'OpenRouter'

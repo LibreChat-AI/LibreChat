@@ -1,15 +1,18 @@
 import fs from 'fs';
 import path from 'path';
 import yaml from 'js-yaml';
+import { configSchema } from 'librechat-data-provider';
 import { initializeModel, Providers } from '@librechat/agents';
 import { HumanMessage, ToolMessage } from '@langchain/core/messages';
-import type { TCustomConfig } from 'librechat-data-provider';
+import type { OpenAI } from 'openai';
 import type { OpenAIConfiguration } from '~/types';
 import { getOpenAIConfig } from './config';
 
-const config = yaml.load(
-  fs.readFileSync(path.resolve(__dirname, '../../../../../../librechat.example.yaml'), 'utf8'),
-) as TCustomConfig;
+const config = configSchema.parse(
+  yaml.load(
+    fs.readFileSync(path.resolve(__dirname, '../../../../../librechat.example.yaml'), 'utf8'),
+  ),
+);
 const endpoint = config.endpoints?.custom?.find((entry) => entry.name === 'MiniMax');
 
 const tool = {
@@ -22,9 +25,9 @@ const tool = {
 };
 
 describe('MiniMax example', () => {
-  it('offers Flash first and M3 without replacing the configured catalog remotely', () => {
+  it('offers M4 first and uses Flash for conversation titles', () => {
     expect(endpoint?.models).toEqual({
-      default: ['MiniMax-M3.1-Flash', 'MiniMax-M3'],
+      default: ['MiniMax-M4', 'MiniMax-M3.1-Flash', 'MiniMax-M3'],
       fetch: false,
     });
     expect(endpoint?.titleModel).toBe('MiniMax-M3.1-Flash');
@@ -32,10 +35,14 @@ describe('MiniMax example', () => {
   });
 
   it.each(
-    ['https://api.minimax.io/v1', 'https://api.minimaxi.com/v1'].flatMap((baseURL) =>
-      ['MiniMax-M3.1-Flash', 'MiniMax-M3', 'MiniMax-M2.7', 'my-minimax-deployment'].map(
-        (modelName) => ({ baseURL, modelName }),
-      ),
+    ['https://api.minimax.io/v1', 'https://api.minimax.cn/v1'].flatMap((baseURL) =>
+      [
+        'MiniMax-M4',
+        'MiniMax-M3.1-Flash',
+        'MiniMax-M3',
+        'MiniMax-M2.7',
+        'my-minimax-deployment',
+      ].map((modelName) => ({ baseURL, modelName })),
     ),
   )(
     'sends $modelName unchanged to $baseURL and preserves reasoning and tool history',
@@ -43,7 +50,8 @@ describe('MiniMax example', () => {
       if (!endpoint) {
         throw new Error('Missing MiniMax example');
       }
-      const requests: { url: string; headers: Headers; body: Record<string, any> }[] = [];
+      const requests: { url: string; headers: Headers; body: OpenAI.ChatCompletionCreateParams }[] =
+        [];
       const fetch: NonNullable<NonNullable<OpenAIConfiguration>['fetch']> = async (url, init) => {
         requests.push({
           url: String(url),
@@ -62,7 +70,7 @@ describe('MiniMax example', () => {
                 requests.length === 1
                   ? {
                       role: 'assistant',
-                      content: '<think>Keep this history.</think>',
+                      content: null,
                       reasoning_content: 'Look up the value before answering.',
                       tool_calls: [
                         {
@@ -89,10 +97,12 @@ describe('MiniMax example', () => {
         },
         endpoint.name,
       );
+      const { verbosity, ...clientParams } = llmConfig;
+      expect(verbosity).toBeUndefined();
       const model = initializeModel({
         provider: Providers.OPENAI,
         clientOptions: {
-          ...llmConfig,
+          ...clientParams,
           configuration: { ...configOptions, fetch },
         },
         tools: [tool],
@@ -126,7 +136,7 @@ describe('MiniMax example', () => {
       }
       expect(requests[1].body.messages[1]).toMatchObject({
         role: 'assistant',
-        content: '<think>Keep this history.</think>',
+        content: '',
         reasoning_content: 'Look up the value before answering.',
         tool_calls: [
           {

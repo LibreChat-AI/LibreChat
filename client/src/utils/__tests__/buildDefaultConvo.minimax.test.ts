@@ -4,18 +4,22 @@ import { getLocalStorageItems } from '../localStorage';
 import buildDefaultConvo from '../buildDefaultConvo';
 
 jest.mock('../localStorage', () => ({
-  getLocalStorageItems: jest.fn(() => ({ lastSelectedModel: {}, lastSelectedTools: [] })),
+  getLocalStorageItems: jest.fn(() => ({
+    lastSelectedModel: {},
+    lastSelectedTools: [],
+    lastConversationSetup: null,
+  })),
 }));
 
-const models = ['MiniMax-M3.1-Flash', 'MiniMax-M3'];
-const conversation = {
+const models = ['MiniMax-M4', 'MiniMax-M3.1-Flash', 'MiniMax-M3'];
+const conversation: TConversation = {
   conversationId: 'test',
   title: 'Test',
   createdAt: '2026-10-20T00:00:00Z',
   updatedAt: '2026-10-20T00:00:00Z',
-  endpoint: 'MiniMax',
+  endpoint: 'MiniMax' as EModelEndpoint,
   endpointType: EModelEndpoint.custom,
-} as TConversation;
+};
 
 const build = (model?: string, endpoint = 'MiniMax') =>
   buildDefaultConvo({
@@ -28,15 +32,15 @@ const build = (model?: string, endpoint = 'MiniMax') =>
 describe('MiniMax saved model selection', () => {
   afterEach(() => jest.clearAllMocks());
 
-  it('defaults a fresh conversation to Flash', () => {
-    expect(build().model).toBe('MiniMax-M3.1-Flash');
+  it('defaults a fresh conversation to M4', () => {
+    expect(build().model).toBe('MiniMax-M4');
   });
 
-  it.each(['MiniMax-M3', 'MiniMax-M2.7', 'my-minimax-deployment'])(
-    'preserves the saved model %s without adding it to the ordinary catalog',
+  it.each(['MiniMax-M3.1-Flash', 'MiniMax-M3', 'MiniMax-M2.7', 'my-minimax-deployment'])(
+    'preserves the saved model %s',
     (model) => {
       expect(build(model).model).toBe(model);
-      expect(models).toEqual(['MiniMax-M3.1-Flash', 'MiniMax-M3']);
+      expect(models).toEqual(['MiniMax-M4', 'MiniMax-M3.1-Flash', 'MiniMax-M3']);
     },
   );
 
@@ -44,11 +48,12 @@ describe('MiniMax saved model selection', () => {
     jest.mocked(getLocalStorageItems).mockReturnValueOnce({
       lastSelectedModel: { MiniMax: 'MiniMax-M2.5' },
       lastSelectedTools: [],
-    } as ReturnType<typeof getLocalStorageItems>);
+      lastConversationSetup: null,
+    });
     expect(build().model).toBe('MiniMax-M2.5');
   });
 
-  it('leaves unrelated endpoint fallback behavior unchanged', () => {
-    expect(build('unavailable', 'OtherProvider').model).toBe('MiniMax-M3.1-Flash');
+  it('ignores a model restored from a different endpoint', () => {
+    expect(build('unavailable', 'OtherProvider').model).toBe('MiniMax-M4');
   });
 });
