@@ -384,21 +384,6 @@
       "count": 3
     }
   },
-  "client/src/components/Nav/SettingsTabs/ApiKeys/Admin.tsx": {
-    "shadcn/no-restyle": {
-      "count": 2
-    }
-  },
-  "client/src/components/Nav/SettingsTabs/ApiKeys/ApiKeys.tsx": {
-    "shadcn/no-restyle": {
-      "count": 3
-    }
-  },
-  "client/src/components/Nav/SettingsTabs/ApiKeys/List.tsx": {
-    "shadcn/no-restyle": {
-      "count": 1
-    }
-  },
   "client/src/components/Nav/SettingsTabs/ApiKeys/Reveal.tsx": {
     "shadcn/no-restyle": {
       "count": 1

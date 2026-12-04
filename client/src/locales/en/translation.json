@@ -1627,6 +1627,7 @@
   "com_ui_api_key_expire_90d": "90 days",
   "com_ui_api_key_expire_never": "Never",
   "com_ui_api_key_expired": "Expired",
+  "com_ui_api_key_expired_on": "Expired on {{0}}",
   "com_ui_api_key_expires_in_day": "Expires in 1 day",
   "com_ui_api_key_expires_in_days": "Expires in {{0}} days",
   "com_ui_api_key_expires_on": "Expires on {{0}}",
