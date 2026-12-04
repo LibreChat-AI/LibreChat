@@ -64,6 +64,16 @@ describe('jwtStrategy', () => {
     jwtLogin();
   });
 
+  it.each([{}, { id: [] }, { id: { $ne: null } }, { id: 123 }, { id: ' ' }])(
+    'rejects malformed JWT user IDs without querying the database (%j)',
+    async (payload) => {
+      const { user } = await invokeVerify(payload);
+
+      expect(user).toBe(false);
+      expect(getUserById).not.toHaveBeenCalled();
+    },
+  );
+
   it('coerces missing idOnTheSource to null for local users', async () => {
     getUserById.mockResolvedValue({
       _id: { toString: () => 'user-1' },

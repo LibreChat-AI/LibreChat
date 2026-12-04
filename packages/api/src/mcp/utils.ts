@@ -1,3 +1,4 @@
+import { RE2JS } from 're2js';
 import { logger } from '@librechat/data-schemas';
 import {
   Constants,
@@ -1003,21 +1004,19 @@ const MAX_TOOL_FILTER_REGEX_CACHE_SIZE = 1000;
  * growth across config reloads. A `null` entry marks a pattern that failed to
  * compile; it is logged once and fails closed.
  */
-const compiledToolFilterRegexes = new Map<string, RegExp | null>();
+const compiledToolFilterRegexes = new Map<string, RE2JS | null>();
 
-function getToolFilterRegex(pattern: string): RegExp | null {
+function getToolFilterRegex(pattern: string): RE2JS | null {
   const cached = compiledToolFilterRegexes.get(pattern);
   if (cached !== undefined) {
     return cached;
   }
-  let regex: RegExp | null;
+  let regex: RE2JS | null;
   try {
-    regex = new RegExp(pattern);
+    regex = RE2JS.compile(pattern);
   } catch {
     regex = null;
-    logger.warn(
-      `[MCP] Invalid toolFilter regex pattern "${pattern}"; failing closed for this pattern.`,
-    );
+    logger.warn('[MCP] Invalid or unsupported toolFilter regex; failing closed for this pattern.');
   }
   if (compiledToolFilterRegexes.size >= MAX_TOOL_FILTER_REGEX_CACHE_SIZE) {
     const oldestKey = compiledToolFilterRegexes.keys().next().value;
