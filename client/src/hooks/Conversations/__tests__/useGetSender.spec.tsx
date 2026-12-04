@@ -6,7 +6,6 @@ import type { TStartupConfig, TEndpointsConfig, TEndpointOption } from 'librecha
 import type { ReactNode } from 'react';
 import { startupConfigKey } from '~/data-provider';
 import useGetSender from '../useGetSender';
-import store from '~/store';
 
 const startupConfig = {
   modelSpecs: {
@@ -25,22 +24,16 @@ const endpointsConfig = {
   openAI: {},
 } as unknown as TEndpointsConfig;
 
-const renderGetSender = (options?: { localized?: boolean; lang?: string }) => {
+const renderGetSender = (lang?: string) => {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, enabled: false } },
   });
   queryClient.setQueryData([QueryKeys.endpoints], endpointsConfig);
   queryClient.setQueryData(startupConfigKey(false), startupConfig);
-  const { result } = renderHook(() => useGetSender({ localized: options?.localized }), {
+  const { result } = renderHook(() => useGetSender(lang), {
     wrapper: function Wrapper({ children }: { children: ReactNode }) {
       return (
-        <RecoilRoot
-          initializeState={({ set }) => {
-            if (options?.lang) {
-              set(store.lang, options.lang);
-            }
-          }}
-        >
+        <RecoilRoot>
           <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
         </RecoilRoot>
       );
@@ -81,15 +74,15 @@ describe('useGetSender', () => {
     ).toBe('Fast Qwen');
   });
 
-  it('uses deterministic default for server-matched senders and active UI language when localized', () => {
+  it('uses deterministic default when lang is omitted and resolves against provided lang', () => {
     const option = asOption({
       endpoint: 'Together AI',
       endpointType: EModelEndpoint.custom,
       model: 'Qwen/Qwen2.5-72B-Instruct',
       spec: 'localized-qwen',
     });
-    expect(renderGetSender({ lang: 'de-DE' })(option)).toBe('Fast Qwen');
-    expect(renderGetSender({ localized: true, lang: 'de-DE' })(option)).toBe('Schnelles Qwen');
+    expect(renderGetSender()(option)).toBe('Fast Qwen');
+    expect(renderGetSender('de-DE')(option)).toBe('Schnelles Qwen');
   });
 
   it('lets the explicit modelDisplayLabel beat the family heuristic', () => {

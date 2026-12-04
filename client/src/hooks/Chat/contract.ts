@@ -99,6 +99,8 @@ export type ChatSettings = {
   resetVisibleArtifacts: () => void;
   /** Whether composer text and attachments are kept as drafts across navigation. */
   saveDrafts: boolean;
+  /** Resolved UI language (BCP-47) for display-only localized config values. */
+  lang?: string;
   /** Whether new turns are sent as a temporary chat that the server does not retain. */
   isTemporary: boolean;
   /** Turns temporary chat on or off for the next conversation. */
