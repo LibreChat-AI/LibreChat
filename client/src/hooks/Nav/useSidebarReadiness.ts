@@ -1,4 +1,4 @@
-import { useCallback, useContext, useSyncExternalStore } from 'react';
+import { useCallback, useContext, useEffect, useRef, useSyncExternalStore } from 'react';
 import { useRecoilValue } from 'recoil';
 import { useLocation } from 'react-router-dom';
 import { notifyManager, useQueryClient } from '@tanstack/react-query';
@@ -14,6 +14,7 @@ import {
 } from 'librechat-data-provider';
 import type { TEndpointsConfig, TStartupConfig } from 'librechat-data-provider';
 import type { QueryClient } from '@tanstack/react-query';
+import type { TAuthContext } from '~/common';
 import { startupConfigKey } from '~/data-provider/Endpoints/queries';
 import { AuthContext } from '~/hooks/AuthContext';
 import store from '~/store';
@@ -84,6 +85,31 @@ function useQueryCacheValue<T>(read: () => T): T {
   return useSyncExternalStore(subscribe, read, read);
 }
 
+function isRoleInitialPending(queryClient: QueryClient, auth: TAuthContext | undefined): boolean {
+  if (auth?.roles == null || !auth.isAuthenticated) {
+    return false;
+  }
+  const roleName = auth.user?.role ?? '';
+  if (!roleName || auth.roles[roleName] != null) {
+    return false;
+  }
+  const roleQuery = queryClient.getQueryCache().find([QueryKeys.roles, roleName], { exact: true });
+  return (
+    isQueryInitialPending(queryClient, [QueryKeys.roles, roleName], true) ||
+    (roleQuery?.state.status === 'success' && roleQuery.state.data != null)
+  );
+}
+
+/**
+ * Observes whether the authenticated user's role query is still settling for the
+ * first time without initiating a fetch. Fails open immediately on errors.
+ */
+export function useRoleInitialPending(): boolean {
+  const queryClient = useQueryClient();
+  const auth = useContext(AuthContext);
+  return useQueryCacheValue(() => isRoleInitialPending(queryClient, auth));
+}
+
 /**
  * Tracks when the desktop sidebar rail's capability-gated items have settled so
  * `ExpandedPanel` can commit them without moving established actions vertically.
@@ -105,6 +131,14 @@ export function useRailReadiness({
   const auth = useContext(AuthContext);
   const location = useLocation();
   const endpoint = useRecoilValue(store.conversationEndpointByIndex(0)) ?? undefined;
+  const sessionKey = `${auth?.user?.id ?? ''}:${auth?.user?.role ?? ''}`;
+  const mcpReleasedRef = useRef<{ session: string; released: boolean }>({
+    session: sessionKey,
+    released: false,
+  });
+  if (mcpReleasedRef.current.session !== sessionKey) {
+    mcpReleasedRef.current = { session: sessionKey, released: false };
+  }
 
   const mask = useQueryCacheValue(() => {
     /** Standalone harnesses without `AuthContextProvider` pass static links and no `roles` map. */
@@ -114,16 +148,7 @@ export function useRailReadiness({
 
     const roleName = auth.user?.role ?? '';
     const role = roleName ? auth.roles[roleName] : undefined;
-    const roleQuery = roleName
-      ? queryClient.getQueryCache().find([QueryKeys.roles, roleName], { exact: true })
-      : undefined;
-    const rolePending = Boolean(
-      auth.isAuthenticated &&
-        roleName &&
-        role == null &&
-        (isQueryInitialPending(queryClient, [QueryKeys.roles, roleName], true) ||
-          (roleQuery?.state.status === 'success' && roleQuery.state.data != null)),
-    );
+    const rolePending = isRoleInitialPending(queryClient, auth);
     const configKey = startupConfigKey(Boolean(auth.user));
     const startupPending = isQueryInitialPending(queryClient, configKey, true);
     const endpointsQuery = queryClient
@@ -211,8 +236,17 @@ export function useRailReadiness({
     const mcpPermissions = role?.permissions?.[PermissionTypes.MCP_SERVERS];
     const needsMcpDiscovery =
       mcpPermissions?.[Permissions.USE] === true && mcpPermissions?.[Permissions.CREATE] !== true;
-    if (needsMcpDiscovery && !isInsightsRoute) {
-      if (isQueryInitialPending(queryClient, [QueryKeys.mcpServers], false)) {
+    if (needsMcpDiscovery && !isInsightsRoute && !mcpReleasedRef.current.released) {
+      const mcpQuery = queryClient.getQueryCache().find([QueryKeys.mcpServers], { exact: true });
+      /** Keep Insights held across both catalog warmup (query created while disabled)
+       *  and the initial fetch so deferred discovery never renders Insights and retracts it. */
+      const mcpDiscoveryPending =
+        mcpQuery != null &&
+        mcpQuery.state.status === 'loading' &&
+        mcpQuery.state.dataUpdatedAt === 0 &&
+        mcpQuery.state.errorUpdatedAt === 0 &&
+        mcpQuery.state.fetchFailureCount === 0;
+      if (mcpDiscoveryPending) {
         mcpReady = false;
       }
     }
@@ -222,10 +256,19 @@ export function useRailReadiness({
     );
   });
 
+  const coreReady = (mask & CORE_READY_BIT) !== 0;
+  const parametersReady = (mask & PARAMETERS_READY_BIT) !== 0;
+  const mcpReady = (mask & MCP_READY_BIT) !== 0;
+  useEffect(() => {
+    if (coreReady && parametersReady && mcpReady) {
+      mcpReleasedRef.current = { session: sessionKey, released: true };
+    }
+  }, [coreReady, parametersReady, mcpReady, sessionKey]);
+
   return {
-    coreReady: (mask & CORE_READY_BIT) !== 0,
-    parametersReady: (mask & PARAMETERS_READY_BIT) !== 0,
-    mcpReady: (mask & MCP_READY_BIT) !== 0,
+    coreReady,
+    parametersReady,
+    mcpReady,
   };
 }
 

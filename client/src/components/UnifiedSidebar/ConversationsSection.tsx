@@ -25,9 +25,9 @@ import {
   useScrollFade,
   useProjectsAccess,
 } from '~/hooks';
+import { useRoleInitialPending, useSearchEnabledStatus } from '~/hooks/Nav/useSidebarReadiness';
 import { chatFacetParamsAtom, useFreshLocalDay } from '~/components/Conversations/facets';
 import ProjectsSection from '~/components/Conversations/ProjectsSection';
-import { useSearchEnabledStatus } from '~/hooks/Nav/useSidebarReadiness';
 import { useSignedInTransport } from '~/Providers/ChatTransportContext';
 import ChatFilterMenu from '~/components/Conversations/ChatFilterMenu';
 import PinnedSection from '~/components/Conversations/PinnedSection';
@@ -64,12 +64,14 @@ const ConversationsSection = memo(() => {
    *  query instead of fetching every chat and then again without its project chats. */
   const projects = useProjectsAccess();
   const projectsOff = projects.loaded && !projects.canUse;
+  const rolePending = useRoleInitialPending();
   /** The same projects ProjectsSection reads, so an empty Chats list can tell "every
    *  chat lives under a project" from "this account has nothing yet". Shared key, so
    *  this costs no second request. */
   const {
     data: projectsData,
     isLoading: projectsLoading,
+    isFetching: projectsFetching,
     isSuccess: projectsLoaded,
     isError: projectsFailed,
   } = useProjectsInfiniteQuery(
@@ -77,7 +79,13 @@ const ConversationsSection = memo(() => {
     { enabled: isAuthenticated, staleTime: 30000, cacheTime: 300000 },
   );
   const isProjectsPending =
-    !projectsOff && projectsLoading === true && !projectsLoaded && !projectsFailed;
+    !projectsOff &&
+    (rolePending ||
+      (projects.canUse &&
+        projectsLoading === true &&
+        projectsFetching !== false &&
+        !projectsLoaded &&
+        !projectsFailed));
   /** Only a loaded, empty project list proves the account has nothing yet. While the
    *  projects are loading or failed to load, an empty Chats list claims no more than
    *  that nothing sits outside a project. */

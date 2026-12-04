@@ -16,6 +16,7 @@ import type { TAuthContext } from '~/common';
 import {
   useRailReadiness,
   isQueryInitialPending,
+  useRoleInitialPending,
   useSearchEnabledStatus,
 } from '../useSidebarReadiness';
 import { startupConfigKey } from '~/data-provider/Endpoints/queries';
@@ -409,6 +410,111 @@ describe('useRailReadiness', () => {
 
     await waitFor(() => {
       expect(result.current.mcpReady).toBe(true);
+    });
+  });
+
+  it('holds mcpReady across deferred catalog warmup and never retracts once released', async () => {
+    const client = createClient();
+    client.setQueryData(startupConfigKey(true), { interface: { parameters: false } });
+    client.setQueryData([QueryKeys.endpoints], {});
+    const mcpDeferred = createDeferred<Record<string, unknown>>();
+
+    const nonCreatorAuth = baseAuth({
+      user: { id: 'u3', role: SystemRoles.USER } as TUser,
+      roles: {
+        [SystemRoles.USER]: {
+          ...roleDefaults[SystemRoles.USER],
+          permissions: {
+            ...roleDefaults[SystemRoles.USER].permissions,
+            [PermissionTypes.MCP_SERVERS]: {
+              ...roleDefaults[SystemRoles.USER].permissions[PermissionTypes.MCP_SERVERS],
+              [Permissions.USE]: true,
+              [Permissions.CREATE]: false,
+            },
+          },
+        },
+      },
+    });
+
+    let warmupReleased = false;
+    const WarmedObserver = ({ children }: { children: React.ReactNode }) => {
+      useQuery([QueryKeys.mcpServers], () => mcpDeferred.promise, {
+        enabled: warmupReleased,
+        staleTime: Infinity,
+      });
+      return (
+        <RecoilRoot>
+          <AuthContext.Provider value={nonCreatorAuth}>
+            <MemoryRouter initialEntries={['/c/new']}>{children}</MemoryRouter>
+          </AuthContext.Provider>
+        </RecoilRoot>
+      );
+    };
+
+    const { result, rerender } = renderHook(
+      () => useRailReadiness({ workspace: false, isInsightsRoute: false }),
+      {
+        wrapper: ({ children }) => (
+          <QueryClientProvider client={client}>
+            <WarmedObserver>{children}</WarmedObserver>
+          </QueryClientProvider>
+        ),
+      },
+    );
+
+    /** While catalog warmup keeps `useMCPServersQuery` disabled, mcpReady stays false after observer mounts. */
+    await waitFor(() => {
+      expect(result.current.mcpReady).toBe(false);
+    });
+
+    /** Warmup releases the fetch: mcpReady remains false without flipping true in between. */
+    warmupReleased = true;
+    rerender();
+    expect(result.current.mcpReady).toBe(false);
+
+    await act(async () => {
+      mcpDeferred.resolve({});
+      await mcpDeferred.promise;
+    });
+
+    await waitFor(() => {
+      expect(result.current.mcpReady).toBe(true);
+    });
+
+    /** Once released for this session, a later query reset/refetch must not retract Insights. */
+    const laterDeferred = createDeferred<Record<string, unknown>>();
+    const refetchPromise = client.fetchQuery([QueryKeys.mcpServers], () => laterDeferred.promise);
+    rerender();
+    expect(result.current.mcpReady).toBe(true);
+    laterDeferred.resolve({});
+    await refetchPromise;
+  });
+
+  it('tracks initial role pending state and fails open when the role query errors', async () => {
+    const client = createClient();
+    const roleDeferred = createDeferred<(typeof roleDefaults)[SystemRoles.ADMIN]>();
+    const rolePromise = client
+      .fetchQuery([QueryKeys.roles, SystemRoles.ADMIN], () => roleDeferred.promise)
+      .catch(() => undefined);
+
+    const wrapper = ({ children }: { children: React.ReactNode }) => (
+      <QueryClientProvider client={client}>
+        <RecoilRoot>
+          <AuthContext.Provider value={baseAuth({ roles: {} })}>{children}</AuthContext.Provider>
+        </RecoilRoot>
+      </QueryClientProvider>
+    );
+
+    const { result } = renderHook(() => useRoleInitialPending(), { wrapper });
+    expect(result.current).toBe(true);
+
+    await act(async () => {
+      roleDeferred.reject(new Error('500'));
+      await rolePromise;
+    });
+
+    await waitFor(() => {
+      expect(result.current).toBe(false);
     });
   });
 

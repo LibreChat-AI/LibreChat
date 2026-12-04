@@ -32,6 +32,7 @@ const mockConversationsRender = jest.fn();
 type ProjectsResult = {
   data?: { pages: { projects: unknown[]; nextCursor: null }[]; pageParams: undefined[] };
   isLoading?: boolean;
+  isFetching?: boolean;
   isSuccess: boolean;
   isError?: boolean;
 };
@@ -737,6 +738,7 @@ describe('ConversationsSection desktop search and projects loading stability', (
     mockUseProjectsInfiniteQuery.mockReturnValue({
       data: undefined,
       isLoading: true,
+      isFetching: true,
       isSuccess: false,
     });
 
@@ -748,6 +750,30 @@ describe('ConversationsSection desktop search and projects loading stability', (
         | undefined;
       expect(lastCall?.isProjectsPending).toBe(true);
     } finally {
+      mockUseProjectsInfiniteQuery.mockReset();
+    }
+  });
+
+  it('does not treat a disabled projects query as pending when role loading failed or permissions are absent', async () => {
+    mockConversationsRender.mockClear();
+    const prevAccess = mockProjectsAccess.current;
+    mockProjectsAccess.current = { loaded: false, canUse: false, canCreate: false };
+    mockUseProjectsInfiniteQuery.mockReturnValue({
+      data: undefined,
+      isLoading: true,
+      isFetching: false,
+      isSuccess: false,
+    });
+
+    try {
+      renderSection();
+      await settleRenders();
+      const lastCall = mockConversationsRender.mock.calls.at(-1)?.[0] as
+        | { isProjectsPending?: boolean }
+        | undefined;
+      expect(lastCall?.isProjectsPending).toBe(false);
+    } finally {
+      mockProjectsAccess.current = prevAccess;
       mockUseProjectsInfiniteQuery.mockReset();
     }
   });
