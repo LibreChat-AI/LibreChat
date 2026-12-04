@@ -244,24 +244,47 @@ export default function Artifacts() {
     setIsVisible(true);
   }, []);
 
-  const { handleHandlers, headerHandlers, cancelDragAndSettle, releaseInlineStyles } =
-    useSheetGesture({
-      enabled: isMobile && !isFullscreen,
-      isFullscreen,
-      height,
-      isClosing,
-      prefersReducedMotion,
-      panelRef,
-      backdropRef,
-      handleRef,
-      headerRef,
-      contentInnerRef,
-      footerRef,
-      onHeightCommit: setHeight,
-      onDismissStart: handleDismissStart,
-      onDismissComplete: finishClose,
-      onDismissCancel: handleDismissCancel,
-    });
+  const {
+    handleHandlers,
+    headerHandlers,
+    panelHandlers,
+    cancelDragAndSettle,
+    releaseInlineStyles,
+  } = useSheetGesture({
+    enabled: isMobile && !isFullscreen,
+    isFullscreen,
+    height,
+    isClosing,
+    prefersReducedMotion,
+    panelRef,
+    backdropRef,
+    handleRef,
+    headerRef,
+    contentInnerRef,
+    footerRef,
+    onHeightCommit: setHeight,
+    onDismissStart: handleDismissStart,
+    onDismissComplete: finishClose,
+    onDismissCancel: handleDismissCancel,
+  });
+
+  /* Stop touchstart natively before it bubbles to Root's `paneRef`, where
+   * `useDrawerSwipe` listens natively; React's synthetic `onTouchStart` runs
+   * at `#root` above `paneRef` and cannot block that listener. */
+  useEffect(() => {
+    if (!isMobile || !isMounted) {
+      return;
+    }
+    const container = artifactContainerRef.current;
+    if (container == null) {
+      return;
+    }
+    const stopTouchStart = (event: TouchEvent) => {
+      event.stopPropagation();
+    };
+    container.addEventListener('touchstart', stopTouchStart, { passive: true });
+    return () => container.removeEventListener('touchstart', stopTouchStart);
+  }, [isMobile, isMounted]);
 
   useEffect(() => {
     if (!isMobile && closeTimerRef.current != null) {
@@ -506,7 +529,6 @@ export default function Artifacts() {
           'flex h-full w-full flex-col',
           (!isMobile || isFullscreen) && 'bg-surface-primary',
         )}
-        onTouchStart={isMobile ? (event) => event.stopPropagation() : undefined}
       >
         {/* Mobile backdrop with capped static blur and opacity-only fade */}
         {isMobile && (
@@ -536,6 +558,7 @@ export default function Artifacts() {
           role={isMobile ? 'dialog' : 'region'}
           aria-modal={isMobile || undefined}
           aria-label={currentArtifact.title ?? localize('com_ui_artifacts')}
+          {...(isMobile && !isFullscreen ? panelHandlers : undefined)}
           className={cn(
             'bg-surface-primary text-text-primary flex w-full flex-col text-xl motion-reduce:transition-none',
             isMobile

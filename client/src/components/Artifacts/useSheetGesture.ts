@@ -388,9 +388,16 @@ export default function useSheetGesture(options: UseSheetGestureOptions) {
   );
 
   const startDrag = useCallback(
-    (event: ReactPointerEvent<HTMLElement>, allowInteractiveFilter: boolean) => {
+    (
+      event: ReactPointerEvent<HTMLElement>,
+      allowInteractiveFilter: boolean,
+      onlyWhenClosing = false,
+    ) => {
       const { enabled: isEnabled, height, isClosing, onDismissCancel } = latestRef.current;
       if (!isEnabled || dragRef.current != null || !event.isPrimary) {
+        return;
+      }
+      if (onlyWhenClosing && !isClosing && closeTimerRef.current == null) {
         return;
       }
       if (event.pointerType === 'mouse' && event.button !== 0) {
@@ -475,7 +482,11 @@ export default function useSheetGesture(options: UseSheetGestureOptions) {
   const onPointerMove = useCallback(
     (event: ReactPointerEvent<HTMLElement>) => {
       const drag = dragRef.current;
-      if (drag == null || event.pointerId !== drag.pointerId) {
+      if (
+        drag == null ||
+        event.pointerId !== drag.pointerId ||
+        event.currentTarget !== drag.captureTarget
+      ) {
         return;
       }
 
@@ -514,7 +525,11 @@ export default function useSheetGesture(options: UseSheetGestureOptions) {
   const finishDrag = useCallback(
     (event: ReactPointerEvent<HTMLElement>, cancelled: boolean) => {
       const drag = dragRef.current;
-      if (drag == null || event.pointerId !== drag.pointerId) {
+      if (
+        drag == null ||
+        event.pointerId !== drag.pointerId ||
+        event.currentTarget !== drag.captureTarget
+      ) {
         return;
       }
 
@@ -615,6 +630,10 @@ export default function useSheetGesture(options: UseSheetGestureOptions) {
     headerHandlers: {
       ...sharedPointerHandlers,
       onPointerDown: (event: ReactPointerEvent<HTMLElement>) => startDrag(event, true),
+    },
+    panelHandlers: {
+      ...sharedPointerHandlers,
+      onPointerDown: (event: ReactPointerEvent<HTMLElement>) => startDrag(event, true, true),
     },
     cancelDragAndSettle,
     releaseInlineStyles,

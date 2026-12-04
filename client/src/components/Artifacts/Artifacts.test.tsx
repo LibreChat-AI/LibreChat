@@ -511,9 +511,10 @@ describe('Artifacts panel accessibility', () => {
       expect(dialog.style.transform).toBe('translate3d(0, 240px, 0)');
     });
 
-    it('cancels an in-flight close when re-grabbed and isolates ancestor touchstart', () => {
+    it('cancels an in-flight close when re-grabbed and isolates native ancestor touchstart', () => {
       jest.useFakeTimers();
       const parentTouchStart = jest.fn();
+      const parentRef = React.createRef<HTMLDivElement>();
       render(
         <RecoilRoot
           initializeState={({ set }) => {
@@ -521,18 +522,20 @@ describe('Artifacts panel accessibility', () => {
             set(store.artifactsVisibility, true);
           }}
         >
-          <div onTouchStart={parentTouchStart}>
+          <div ref={parentRef}>
             <ArtifactStateProbe />
             <Artifacts />
           </div>
         </RecoilRoot>,
       );
       act(() => jest.advanceTimersByTime(60));
+      parentRef.current?.addEventListener('touchstart', parentTouchStart);
 
       const dialog = screen.getByRole('dialog', { name: 'Diagram' });
       const separator = screen.getByRole('separator', { name: 'com_ui_resize_artifact_panel' });
-      fireEvent.touchStart(dialog);
+      dialog.dispatchEvent(new Event('touchstart', { bubbles: true }));
       expect(parentTouchStart).not.toHaveBeenCalled();
+      parentRef.current?.removeEventListener('touchstart', parentTouchStart);
 
       fireEvent.click(screen.getByRole('button', { name: 'com_ui_close' }));
       act(() => jest.advanceTimersByTime(100));

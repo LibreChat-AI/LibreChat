@@ -123,8 +123,8 @@ test.describe('mobile artifact sheet drag and dismissal', () => {
           };
         });
 
-        /* Drag down from 90% to ~52% and verify compositor transform + anchored bottom tabs. */
-        await dragHandle(page, 405, 16, 12);
+        /* Drag deliberately from 90% to ~52% (pause before release so it places at 50% rather than flick-dismissing). */
+        await dragHandle(page, 405, 16, 16);
         const midState = await panel.evaluate((node) => {
           const footer = node.querySelector('[role="radiogroup"]')?.parentElement;
           const sep = node.querySelector('[role="separator"]');
@@ -144,6 +144,7 @@ test.describe('mobile artifact sheet drag and dismissal', () => {
         expect(midState.footerBottom).toBeGreaterThanOrEqual(840);
         expect(midState.animatesBackdropFilter).toBe(false);
 
+        await page.waitForTimeout(120);
         await page.mouse.up();
         await expect(separator).toHaveAttribute('aria-valuenow', '50', { timeout: 2000 });
         await expect.poll(() => panel.evaluate((node) => node.style.transform)).toBe('');
@@ -160,11 +161,13 @@ test.describe('mobile artifact sheet drag and dismissal', () => {
         expect(probe?.heightMutations ?? 99).toBeLessThanOrEqual(2);
 
         /* Drag up from 50% to ~98% -> snap to 100%, then back down to 90%. */
-        await dragHandle(page, 14, 14, 10);
+        await dragHandle(page, 14, 14, 14);
+        await page.waitForTimeout(120);
         await page.mouse.up();
         await expect(separator).toHaveAttribute('aria-valuenow', '100', { timeout: 2000 });
 
-        await dragHandle(page, 120, 10, 10);
+        await dragHandle(page, 120, 10, 14);
+        await page.waitForTimeout(120);
         await page.mouse.up();
         await expect(separator).toHaveAttribute('aria-valuenow', '90', { timeout: 2000 });
       } finally {
@@ -202,12 +205,15 @@ test.describe('mobile artifact sheet drag and dismissal', () => {
 
         /* 2) Re-grab mid-close cancels dismissal and keeps the sheet open. */
         await panel.getByRole('button', { name: 'Close', exact: true }).click();
-        await page.waitForTimeout(80);
-        const box = await separator.boundingBox();
+        await page.waitForTimeout(40);
+        const box = await panel.boundingBox();
         expect(box).not.toBeNull();
-        await page.mouse.move(box!.x + box!.width / 2, box!.y + box!.height / 2);
+        const grabX = box!.x + box!.width / 2;
+        const grabY = Math.min(Math.max(box!.y + 24, 120), 820);
+        await page.mouse.move(grabX, grabY);
         await page.mouse.down();
-        await page.mouse.move(box!.x + box!.width / 2, 100, { steps: 6 });
+        await page.mouse.move(grabX, 100, { steps: 8 });
+        await page.waitForTimeout(120);
         await page.mouse.up();
         await page.waitForTimeout(400);
         await expect(panel).toBeVisible();
