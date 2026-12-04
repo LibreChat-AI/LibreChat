@@ -87,6 +87,10 @@ jest.mock('~/server/services/OpenIDRefreshFlight', () => ({
 jest.mock('~/server/services/OpenIDSessionRefresh', () => ({
   refreshOpenIDSession: jest.fn(),
 }));
+const mockResyncOnRefresh = jest.fn();
+jest.mock('~/server/services/GroupResync', () => ({
+  resyncOnRefresh: (...args) => mockResyncOnRefresh(...args),
+}));
 jest.mock('@librechat/api', () => ({
   ...jest.requireActual('@librechat/api'),
   OPENID_EXPIRY_BUFFER_SECONDS: 30,
@@ -979,6 +983,42 @@ describe('refreshController – OpenID path', () => {
     expect(res.status).toHaveBeenCalledWith(200);
   });
 
+  it('hands the refreshed user and access token to the group re-sync, outside the tenant scope', async () => {
+    let tenantDuringResync = 'not called';
+    mockResyncOnRefresh.mockImplementation(() => {
+      tenantDuringResync = mockActiveTenantId;
+    });
+
+    await refreshController(req, res);
+
+    expect(res.status).toHaveBeenCalledWith(200);
+    expect(mockResyncOnRefresh).toHaveBeenCalledTimes(1);
+    expect(mockResyncOnRefresh).toHaveBeenCalledWith(
+      expect.objectContaining({ _id: 'user-db-id', tenantId: 'tenant-1' }),
+      'new-access',
+    );
+    expect(tenantDuringResync).toBeUndefined();
+  });
+
+  it('answers the refresh without waiting for the group re-sync', async () => {
+    mockResyncOnRefresh.mockReturnValue(new Promise(() => {}));
+
+    await refreshController(req, res);
+
+    expect(mockResyncOnRefresh).toHaveBeenCalledTimes(1);
+    expect(res.status).toHaveBeenCalledWith(200);
+    expect(res.send).toHaveBeenCalledWith(expect.objectContaining({ token: 'new-app-token' }));
+  });
+
+  it('offers no user to the group re-sync when the refresh is refused', async () => {
+    findOpenIDUser.mockResolvedValue({ user: null, error: 'AUTH_FAILED', migration: false });
+
+    await refreshController(req, res);
+
+    expect(res.status).toHaveBeenCalledWith(401);
+    expect(mockResyncOnRefresh).toHaveBeenCalledWith(undefined, undefined);
+  });
+
   it('stores a recovery bridge when durable rotation fails after the IdP grant', async () => {
     storeOpenIDSession.mockRejectedValueOnce(new Error('durable transition failed'));
 
@@ -1085,6 +1125,7 @@ describe('refreshController – OpenID path', () => {
     expect(openIdClient.refreshTokenGrant).not.toHaveBeenCalled();
     expect(setOpenIDAuthTokens).not.toHaveBeenCalled();
     expect(storeRefreshTokenBridge).not.toHaveBeenCalled();
+    expect(mockResyncOnRefresh).not.toHaveBeenCalled();
     expect(getUserById).toHaveBeenCalledWith(
       'user-db-id',
       '-password -__v -totpSecret -backupCodes -federatedTokens',

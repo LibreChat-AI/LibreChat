@@ -3,6 +3,7 @@ const mockGetAdminPanelUrl = jest.fn();
 const mockIsAdminPanelRedirect = jest.fn();
 const mockGenerateAdminExchangeCode = jest.fn();
 const mockSyncUserEntraGroupMemberships = jest.fn();
+const mockRecordSync = jest.fn();
 const mockSetAuthTokens = jest.fn();
 const mockSendOpenIDAuthResponse = jest.fn();
 const mockGetLogStores = jest.fn();
@@ -28,6 +29,10 @@ jest.mock('@librechat/api', () => ({
 
 jest.mock('~/server/services/PermissionService', () => ({
   syncUserEntraGroupMemberships: (...args) => mockSyncUserEntraGroupMemberships(...args),
+}));
+
+jest.mock('~/server/services/GroupResync', () => ({
+  recordSync: (...args) => mockRecordSync(...args),
 }));
 
 jest.mock('~/server/services/AuthService', () => ({
@@ -163,6 +168,12 @@ describe('createOAuthHandler', () => {
 
     await handler(req, res, next);
 
+    /** The sign-in sync counts toward the re-sync interval, so the first refresh does not repeat it. */
+    expect(mockSyncUserEntraGroupMemberships).toHaveBeenCalledWith(req.user, 'openid-access-token');
+    expect(mockRecordSync).toHaveBeenCalledWith(req.user);
+    expect(mockRecordSync.mock.invocationCallOrder[0]).toBeGreaterThan(
+      mockSyncUserEntraGroupMemberships.mock.invocationCallOrder[0],
+    );
     /** A sign-in replaces no refresh token; naming its own would let the first refresh rejoin it. */
     expect(mockSendOpenIDAuthResponse).toHaveBeenCalledWith({
       tokenset: req.user.tokenset,

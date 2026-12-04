@@ -61,3 +61,25 @@ describe('permission lease limits', () => {
     expect(configSchema.safeParse({ version: '1.3.1', permissions }).success).toBe(false);
   });
 });
+
+describe('group membership re-sync interval', () => {
+  test('is off unless an operator sets it', () => {
+    const { permissions } = configSchema.parse({ version: '1.3.1', permissions: {} });
+    expect(permissions).not.toHaveProperty('groupSyncIntervalMinutes');
+  });
+
+  test.each([5, 60, 1440])('accepts %s minutes', (groupSyncIntervalMinutes) => {
+    const { permissions } = configSchema.parse({
+      version: '1.3.1',
+      permissions: { groupSyncIntervalMinutes },
+    });
+    expect(permissions?.groupSyncIntervalMinutes).toBe(groupSyncIntervalMinutes);
+  });
+
+  test.each([0, 4, 1441, 7.5, -60, '60'])('rejects %j', (groupSyncIntervalMinutes) => {
+    expect(
+      configSchema.safeParse({ version: '1.3.1', permissions: { groupSyncIntervalMinutes } })
+        .success,
+    ).toBe(false);
+  });
+});
