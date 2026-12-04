@@ -1,6 +1,15 @@
 import React from 'react';
-import { render, screen } from '@testing-library/react';
-import type { TEndpointsConfig, TModelSpec } from 'librechat-data-provider';
+import { RecoilRoot, useSetRecoilState } from 'recoil';
+import { MemoryRouter, Route, Routes } from 'react-router-dom';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { dataService, configSchema, EModelEndpoint } from 'librechat-data-provider';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import type {
+  TConversation,
+  TEndpointsConfig,
+  TModelSpec,
+  TStartupConfig,
+} from 'librechat-data-provider';
 import type { Endpoint } from '~/common';
 import {
   TRIGGER_WIDTH_KEY,
@@ -11,58 +20,61 @@ import {
   writeTriggerWidth,
   isModelSelectorResolving,
 } from '../bounds';
-import { ModelSelectorContent } from '../ModelSelector';
+import { resetCatalogWarmup } from '~/hooks/useCatalogWarmup';
+import AnnouncerContext from '~/Providers/AnnouncerContext';
+import ModelSelector from '../ModelSelector';
+import store from '~/store';
 
-jest.mock('@librechat/client', () => ({
-  Skeleton: ({ className, ...props }: React.HTMLAttributes<HTMLDivElement>) => (
-    <div className={className} {...props} />
-  ),
-  TooltipAnchor: ({ description, render: child }: { description: string; render: JSX.Element }) => (
-    <span data-testid="tooltip" data-description={description}>
-      {child}
-    </span>
-  ),
-}));
+jest.mock('librechat-data-provider', () => {
+  const actual = jest.requireActual('librechat-data-provider');
+  return {
+    ...actual,
+    dataService: {
+      ...actual.dataService,
+      getStartupConfig: jest.fn(),
+      getAIEndpoints: jest.fn(),
+      getModels: jest.fn(),
+      listAgents: jest.fn(),
+      getUserKeyValues: jest.fn(),
+      getUserKeyExpiry: jest.fn(),
+    },
+  };
+});
 
-jest.mock('~/hooks', () => ({ useLocalize: () => (key: string) => key }));
-jest.mock('~/hooks/useCatalogWarmup', () => ({ activateCatalog: jest.fn() }));
-jest.mock('~/hooks/useKeyboardShortcuts', () => ({
-  useShortcutHint: (_: string, label: string) => `${label} (Ctrl+M)`,
-  useShortcutAriaKey: () => 'Control+M',
-}));
+const getStartupConfig = jest.mocked(dataService.getStartupConfig);
+const getAIEndpoints = jest.mocked(dataService.getAIEndpoints);
+const getModels = jest.mocked(dataService.getModels);
+const listAgents = jest.mocked(dataService.listAgents);
 
-const mockContextValue = {
-  selectedValues: { endpoint: 'anthropic', model: 'claude-sonnet-4-5', modelSpec: '' },
-  mappedEndpoints: [] as Endpoint[],
-  modelSpecs: [] as TModelSpec[],
-  endpointsConfig: {} as TEndpointsConfig,
-  setSearchValue: jest.fn(),
-  setSelectedValues: jest.fn(),
-  onOpenChange: jest.fn(),
+const startupConfig: TStartupConfig = {
+  appTitle: 'Test',
+  discordLoginEnabled: false,
+  facebookLoginEnabled: false,
+  githubLoginEnabled: false,
+  googleLoginEnabled: false,
+  openidLoginEnabled: false,
+  appleLoginEnabled: false,
+  samlLoginEnabled: false,
+  passkeyLoginEnabled: false,
+  openidLabel: '',
+  openidImageUrl: '',
+  openidAutoRedirect: false,
+  samlLabel: '',
+  samlImageUrl: '',
+  serverDomain: '',
+  emailLoginEnabled: false,
+  registrationEnabled: false,
+  socialLoginEnabled: false,
+  passwordResetEnabled: false,
+  emailEnabled: false,
+  allowEmailChange: false,
+  showBirthdayIcon: false,
+  helpAndFaqURL: '',
+  sharedLinksEnabled: false,
+  publicSharedLinksEnabled: false,
+  allowAccountDeletion: false,
+  interface: configSchema.parse({ version: '1.3.18' }).interface,
 };
-
-jest.mock('../ModelSelectorContext', () => ({
-  ModelSelectorProvider: ({ children }: { children: React.ReactNode }) => <>{children}</>,
-  useModelSelectorContext: () => mockContextValue,
-}));
-jest.mock('../ModelSelectorChatContext', () => ({
-  ModelSelectorChatProvider: ({ children }: { children: React.ReactNode }) => <>{children}</>,
-  useModelSelectorChatContext: () => ({}),
-}));
-jest.mock('../utils', () => ({
-  getSelectedIcon: () => <span data-testid="provider-icon" />,
-  getDisplayValue: () => mockContextValue.selectedValues.model || 'com_ui_select_model',
-}));
-jest.mock('../components', () => ({
-  renderModelSpecs: () => null,
-  renderEndpoints: () => null,
-  renderSearchResults: () => null,
-  renderCustomGroups: () => null,
-}));
-jest.mock('../DialogManager', () => ({ __esModule: true, default: () => null }));
-jest.mock('../CustomMenu', () => ({
-  CustomMenu: ({ trigger }: { trigger: React.ReactNode }) => <div>{trigger}</div>,
-}));
 
 const baseInput = {
   selectedValues: { endpoint: '', model: '', modelSpec: '' },
@@ -77,13 +89,100 @@ const baseInput = {
   routeConversationPending: false,
 };
 
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+function ConversationBridge({
+  onReady,
+}: {
+  onReady: (setter: (value: TConversation | null) => void) => void;
+}) {
+  const setConversation = useSetRecoilState(store.conversationByIndex(0));
+  onReady(setConversation);
+  return null;
+}
+
+function renderRealModelSelector({
+  config = startupConfig,
+  initialEntry = '/c/new',
+}: {
+  config?: TStartupConfig;
+  initialEntry?: string;
+} = {}) {
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false, cacheTime: 0 } },
+    logger: { log: console.log, warn: console.warn, error: () => undefined },
+  });
+  let setConversation: (value: TConversation | null) => void = () => undefined;
+
+  const result = render(
+    <QueryClientProvider client={queryClient}>
+      <RecoilRoot
+        initializeState={({ set }) => {
+          set(store.queriesEnabled, true);
+          set(store.conversationByIndex(0), null);
+        }}
+      >
+        <AnnouncerContext.Provider
+          value={{ announceAssertive: jest.fn(), announcePolite: jest.fn() }}
+        >
+          <MemoryRouter initialEntries={[initialEntry]}>
+            <Routes>
+              <Route
+                path="/c/:conversationId"
+                element={
+                  <>
+                    <ConversationBridge
+                      onReady={(setter) => {
+                        setConversation = setter;
+                      }}
+                    />
+                    <ModelSelector startupConfig={config} />
+                  </>
+                }
+              />
+            </Routes>
+          </MemoryRouter>
+        </AnnouncerContext.Provider>
+      </RecoilRoot>
+    </QueryClientProvider>,
+  );
+
+  return {
+    ...result,
+    queryClient,
+    setConversation: (conversation: TConversation | null) => setConversation(conversation),
+  };
+}
+
 describe('model selector trigger bounds and resolution', () => {
   beforeEach(() => {
     localStorage.clear();
+    resetCatalogWarmup();
+    getStartupConfig.mockResolvedValue(startupConfig);
+    getAIEndpoints.mockResolvedValue({
+      [EModelEndpoint.anthropic]: { order: 0 },
+      [EModelEndpoint.openAI]: { order: 1 },
+    } as TEndpointsConfig);
+    getModels.mockResolvedValue({
+      [EModelEndpoint.anthropic]: ['claude-sonnet-4-5'],
+      [EModelEndpoint.openAI]: ['gpt-4o'],
+    });
+    listAgents.mockResolvedValue({ data: [], has_more: false } as never);
   });
 
   afterEach(() => {
+    cleanup();
+    jest.useRealTimers();
     jest.restoreAllMocks();
+    resetCatalogWarmup();
     localStorage.clear();
   });
 
@@ -225,16 +324,46 @@ describe('model selector trigger bounds and resolution', () => {
     ).toBe(false);
   });
 
-  it('reserves last-measured trigger width with skeleton placeholders while resolving and keeps icon slot fixed once settled', () => {
+  it('holds cached width across endpoints load and the 150ms conversation handoff, then settles with Ariakit trigger integration', async () => {
+    jest.useFakeTimers();
     writeTriggerWidth(184);
-    const { container, rerender } = render(<ModelSelectorContent resolving />);
+
+    const endpointsDeferred = deferred<TEndpointsConfig>();
+    getAIEndpoints.mockReturnValueOnce(endpointsDeferred.promise);
+
+    const { container, queryClient, setConversation } = renderRealModelSelector();
     const wrapper = container.firstElementChild as HTMLElement;
     const trigger = screen.getByTestId('model-selector-button');
 
     expect(trigger).toHaveAttribute('aria-busy', 'true');
+    expect(trigger).toHaveAttribute('aria-haspopup', 'dialog');
+    expect(trigger).toHaveAttribute('aria-expanded', 'false');
     expect(wrapper).toHaveStyle({ width: '184px' });
     expect(screen.getByTestId('model-selector-skeleton')).toHaveClass('size-5', 'shrink-0');
-    expect(trigger).toHaveTextContent('com_ui_select_model');
+
+    await act(async () => {
+      endpointsDeferred.resolve({
+        [EModelEndpoint.anthropic]: { order: 0 },
+        [EModelEndpoint.openAI]: { order: 1 },
+      } as TEndpointsConfig);
+      await endpointsDeferred.promise;
+    });
+
+    act(() => {
+      setConversation({
+        conversationId: 'new',
+        title: 'New Chat',
+        endpoint: EModelEndpoint.anthropic,
+        model: 'claude-sonnet-4-5',
+        createdAt: '',
+        updatedAt: '',
+      });
+    });
+
+    // Before the real 150ms useSelectorEffects handoff completes, the trigger must remain resolving.
+    expect(trigger).toHaveAttribute('aria-busy', 'true');
+    expect(screen.getByTestId('model-selector-skeleton')).toBeInTheDocument();
+    expect(wrapper).toHaveStyle({ width: '184px' });
 
     jest.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({
       width: 196,
@@ -248,15 +377,55 @@ describe('model selector trigger bounds and resolution', () => {
       toJSON: () => ({}),
     });
 
-    rerender(<ModelSelectorContent resolving={false} />);
+    act(() => {
+      jest.advanceTimersByTime(150);
+    });
+
     expect(trigger).not.toHaveAttribute('aria-busy');
     expect(wrapper.style.width).toBe('');
     expect(screen.queryByTestId('model-selector-skeleton')).not.toBeInTheDocument();
-    expect(screen.getByTestId('provider-icon').parentElement).toHaveClass('size-5', 'shrink-0');
+    expect(trigger.querySelector('div.size-5.shrink-0')).not.toBeNull();
+
     const label = screen.getByText('claude-sonnet-4-5');
     expect(label).toHaveAttribute('dir', 'auto');
     expect(label).toHaveClass('min-w-0', 'truncate', 'text-start');
     expect(trigger).not.toHaveAttribute('dir');
     expect(readTriggerWidth()).toBe(196);
+
+    // Clicking the real Ariakit menu button opens the searchable popover and warms the models catalog.
+    await act(async () => {
+      fireEvent.click(trigger);
+    });
+
+    expect(trigger).toHaveAttribute('aria-expanded', 'true');
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+    expect(screen.getByRole('combobox')).toHaveAttribute('id', 'model-search');
+    expect(getModels).toHaveBeenCalled();
+
+    queryClient.clear();
+  });
+
+  it('settles out of the skeleton when the endpoints request fails', async () => {
+    const endpointsDeferred = deferred<TEndpointsConfig>();
+    getAIEndpoints.mockReturnValueOnce(endpointsDeferred.promise);
+
+    const { queryClient } = renderRealModelSelector();
+    const trigger = screen.getByTestId('model-selector-button');
+
+    expect(trigger).toHaveAttribute('aria-busy', 'true');
+    expect(screen.getByTestId('model-selector-skeleton')).toBeInTheDocument();
+
+    await act(async () => {
+      endpointsDeferred.reject(new Error('endpoints unavailable'));
+      await endpointsDeferred.promise.catch(() => undefined);
+    });
+
+    await waitFor(() => {
+      expect(trigger).not.toHaveAttribute('aria-busy');
+    });
+    expect(screen.queryByTestId('model-selector-skeleton')).not.toBeInTheDocument();
+    expect(trigger.querySelector('span[dir="auto"]')).toBeInTheDocument();
+
+    queryClient.clear();
   });
 });
