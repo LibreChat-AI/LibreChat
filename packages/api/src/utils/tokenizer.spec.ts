@@ -204,6 +204,43 @@ describe('Tokenizer', () => {
       }
     });
 
+    it('keeps the same chunk seams as the regex scan across whitespace boundaries', () => {
+      const space = /\s/u;
+      const whitespace = Array.from({ length: 65536 }, (_, code) =>
+        String.fromCharCode(code),
+      ).filter((character) => space.test(character));
+      const text = [...whitespace, '\u0085', '\u180e', '\u200b', '😀']
+        .map((character) => `${'a'.repeat(255)}${character.repeat(257)}${'z'.repeat(254)}`)
+        .join(' ');
+      const expected: string[] = [];
+      for (let offset = 0; offset < text.length; ) {
+        let end = Math.min(offset + 4096, text.length);
+        let run = 0;
+        let previous = false;
+        for (let index = offset; index < end; index++) {
+          const current = space.test(text[index]);
+          run = current === previous ? run + 1 : 1;
+          previous = current;
+          if (run === 256) {
+            end = index + 1;
+            break;
+          }
+        }
+        const last = text.charCodeAt(end - 1);
+        const next = text.charCodeAt(end);
+        if (last >= 0xd800 && last <= 0xdbff && next >= 0xdc00 && next <= 0xdfff) end--;
+        expected.push(text.slice(offset, end));
+        offset = end;
+      }
+      const count = jest.spyOn(AiTokenizer.prototype, 'count');
+      try {
+        counter(text);
+        expect(count.mock.calls.map(([chunk]) => chunk)).toEqual(expected);
+      } finally {
+        count.mockRestore();
+      }
+    });
+
     it('keeps empty input empty', () => {
       expect(counter('')).toBe(0);
       expect(Tokenizer.getTokenCount('', encoding)).toBe(0);
