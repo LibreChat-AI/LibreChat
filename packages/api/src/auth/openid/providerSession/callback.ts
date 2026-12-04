@@ -1,15 +1,18 @@
-import { AUTH_SESSION_CHECK_UNAVAILABLE, OPENID_SESSION_ENDED } from 'librechat-data-provider';
+import {
+  OPENID_LOGIN_EXPIRED,
+  OPENID_SESSION_ENDED,
+  AUTH_SESSION_CHECK_UNAVAILABLE,
+} from 'librechat-data-provider';
 import type { ProviderSessionRef } from 'librechat-data-provider';
 import type { Response } from 'express';
 import type { ProviderSessionAuthorizer } from './authorize';
+import type { ProviderSessionClaims } from './ref';
 import type { OpenIDLogger } from '../types';
-import {
-  extractProviderSessionRef,
-  providerSessionCredentialExpiry,
-  type ProviderSessionClaims,
-} from './ref';
+import { extractProviderSessionRef, providerSessionCredentialExpiry } from './ref';
 import { isProviderSessionUnavailableError } from './errors';
 import { redirectToAuthFailure } from '~/oauth/callback';
+import { getSafeErrorMetadata } from '~/utils/errors';
+import { CALLBACK_EXPIRED } from './authorize';
 
 export interface OpenIDCallbackProviderSessionDeps {
   authorizer: ProviderSessionAuthorizer;
@@ -37,10 +40,12 @@ export type OpenIDCallbackProviderSessionResult =
   | { ok: false };
 
 type ProviderSessionFailureCode =
+  | typeof OPENID_LOGIN_EXPIRED
   | typeof OPENID_SESSION_ENDED
   | typeof AUTH_SESSION_CHECK_UNAVAILABLE;
 
 const ADMIN_FAILURE_DESCRIPTIONS: Record<ProviderSessionFailureCode, string> = {
+  [OPENID_LOGIN_EXPIRED]: 'Sign-in took too long',
   [OPENID_SESSION_ENDED]: 'Provider session ended',
   [AUTH_SESSION_CHECK_UNAVAILABLE]: 'Session check unavailable',
 };
@@ -88,13 +93,19 @@ export async function establishOpenIDCallbackProviderSession(
     if (outcome.ok) {
       return { ok: true, ref };
     }
-    redirectProviderSessionFailure(input, OPENID_SESSION_ENDED);
+    redirectProviderSessionFailure(
+      input,
+      outcome.code === CALLBACK_EXPIRED ? OPENID_LOGIN_EXPIRED : OPENID_SESSION_ENDED,
+    );
     return { ok: false };
   } catch (error) {
     if (!isProviderSessionUnavailableError(error)) {
       throw error;
     }
-    deps.logger.error('[OAuth] Provider session check unavailable during OpenID callback', error);
+    deps.logger.error(
+      '[OAuth] Provider session check unavailable during OpenID callback',
+      getSafeErrorMetadata(error),
+    );
     redirectProviderSessionFailure(input, AUTH_SESSION_CHECK_UNAVAILABLE);
     return { ok: false };
   }

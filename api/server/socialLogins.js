@@ -5,6 +5,7 @@ const {
   math,
   isEnabled,
   shouldUseSecureCookie,
+  getOpenIdSessionExpiry,
   registerOpenIdWithRetry,
 } = require('@librechat/api');
 const { logger, DEFAULT_SESSION_EXPIRY } = require('@librechat/data-schemas');
@@ -25,21 +26,7 @@ const {
 } = require('~/strategies');
 const { getLogStores } = require('~/cache');
 
-const DEFAULT_OPENID_REUSE_MAX_SESSION_AGE_MS = 15 * 60 * 1000;
 const getSessionExpiry = () => math(process.env.SESSION_EXPIRY, DEFAULT_SESSION_EXPIRY);
-
-const getOpenIdSessionExpiry = () => {
-  const sessionExpiry = getSessionExpiry();
-  if (!isEnabled(process.env.OPENID_REUSE_TOKENS)) {
-    return sessionExpiry;
-  }
-
-  const reuseMaxSessionAge = math(
-    process.env.OPENID_REUSE_MAX_SESSION_AGE_MS,
-    DEFAULT_OPENID_REUSE_MAX_SESSION_AGE_MS,
-  );
-  return Math.max(sessionExpiry, reuseMaxSessionAge);
-};
 
 /**
  * Configures OpenID Connect for the application.

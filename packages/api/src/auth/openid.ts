@@ -1,5 +1,5 @@
-import { logger } from '@librechat/data-schemas';
 import { ErrorTypes, SystemRoles } from 'librechat-data-provider';
+import { logger, DEFAULT_SESSION_EXPIRY } from '@librechat/data-schemas';
 import type { IUser, AppConfig, UserMethods, UserRecord } from '@librechat/data-schemas';
 import type { FilterQuery } from 'mongoose';
 import type {
@@ -11,6 +11,8 @@ import type {
 import type { OpenIDUserLookupResult } from '~/app/metrics';
 import { isMetricsConfigured, recordOpenIDUserLookup } from '~/app/metrics';
 import { createUserOnce } from './provision';
+import { isEnabled } from '~/utils/common';
+import { math } from '~/utils/math';
 
 export type OpenIdEmailClaims = {
   email?: unknown;
@@ -45,6 +47,21 @@ export type OpenIDProfile = {
 };
 
 const OPENID_DISCOVERY_PATH = '/.well-known/openid-configuration';
+const DEFAULT_OPENID_REUSE_MAX_SESSION_AGE_MS = 15 * 60 * 1000;
+
+/** Lifetime of the OpenID login session cookie (`express-session`), which holds a pending login's
+ *  state. With `OPENID_REUSE_TOKENS` it also covers the reuse window. */
+export function getOpenIdSessionExpiry(env: NodeJS.ProcessEnv = process.env): number {
+  const sessionExpiry = math(env.SESSION_EXPIRY, DEFAULT_SESSION_EXPIRY);
+  if (!isEnabled(env.OPENID_REUSE_TOKENS)) {
+    return sessionExpiry;
+  }
+  const reuseMaxSessionAge = math(
+    env.OPENID_REUSE_MAX_SESSION_AGE_MS,
+    DEFAULT_OPENID_REUSE_MAX_SESSION_AGE_MS,
+  );
+  return Math.max(sessionExpiry, reuseMaxSessionAge);
+}
 const LEGACY_ISSUER_FILTERS: Array<FilterQuery<IUser>['openidIssuer']> = [
   { $exists: false },
   null,

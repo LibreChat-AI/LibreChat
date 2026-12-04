@@ -15,6 +15,7 @@ import {
   createOpenIDUser,
   isOpenIdIssuerMatch,
   normalizeOpenIdIssuer,
+  getOpenIdSessionExpiry,
   resolveProviderSessionIssuer,
 } from './openid';
 import { recordOpenIDUserLookup } from '~/app/metrics';
@@ -36,6 +37,42 @@ jest.mock('~/app/metrics', () => ({
   isMetricsConfigured: jest.fn(() => true),
   recordOpenIDUserLookup: jest.fn(),
 }));
+
+describe('getOpenIdSessionExpiry', () => {
+  it('uses SESSION_EXPIRY when OpenID token reuse is disabled', () => {
+    expect(
+      getOpenIdSessionExpiry({
+        SESSION_EXPIRY: '1000 * 60 * 15',
+        OPENID_REUSE_MAX_SESSION_AGE_MS: '1000 * 60 * 60',
+      }),
+    ).toBe(900_000);
+  });
+
+  it('extends to the reuse window when token reuse is enabled', () => {
+    expect(
+      getOpenIdSessionExpiry({
+        SESSION_EXPIRY: '1000 * 60 * 15',
+        OPENID_REUSE_TOKENS: 'true',
+        OPENID_REUSE_MAX_SESSION_AGE_MS: '1000 * 60 * 60',
+      }),
+    ).toBe(3_600_000);
+  });
+
+  it('keeps a longer SESSION_EXPIRY when the reuse window is shorter', () => {
+    expect(
+      getOpenIdSessionExpiry({
+        SESSION_EXPIRY: '1000 * 60 * 60 * 2',
+        OPENID_REUSE_TOKENS: 'true',
+        OPENID_REUSE_MAX_SESSION_AGE_MS: '1000 * 60 * 60',
+      }),
+    ).toBe(7_200_000);
+  });
+
+  it('falls back to the defaults when nothing is set', () => {
+    expect(getOpenIdSessionExpiry({})).toBe(900_000);
+    expect(getOpenIdSessionExpiry({ OPENID_REUSE_TOKENS: 'true' })).toBe(900_000);
+  });
+});
 
 describe('normalizeOpenIdIssuer', () => {
   it('normalizes blank, trailing-slash, and discovery-document issuers', () => {

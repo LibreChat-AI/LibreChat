@@ -9,6 +9,7 @@ const mockSetupOpenId = jest.fn();
 const mockSetupSaml = jest.fn();
 const mockIsEnabled = jest.fn();
 const mockShouldUseSecureCookie = jest.fn(() => true);
+const mockGetOpenIdSessionExpiry = jest.fn(() => 900000);
 const mockRegisterOpenIdWithRetry = jest.fn(
   async ({ setupOpenId, registerJwtStrategy, reuseTokens }) => {
     const config = await setupOpenId();
@@ -50,6 +51,7 @@ jest.mock('@librechat/api', () => ({
   math: (...args) => mockMath(...args),
   isEnabled: (...args) => mockIsEnabled(...args),
   shouldUseSecureCookie: (...args) => mockShouldUseSecureCookie(...args),
+  getOpenIdSessionExpiry: (...args) => mockGetOpenIdSessionExpiry(...args),
   registerOpenIdWithRetry: (...args) => mockRegisterOpenIdWithRetry(...args),
 }));
 jest.mock('@librechat/data-schemas', () => ({
@@ -103,10 +105,9 @@ describe('configureSocialLogins OpenID session expiry', () => {
     jest.useRealTimers();
   });
 
-  it('extends the OpenID session cookie to the reuse window when token reuse is enabled', async () => {
-    process.env.SESSION_EXPIRY = '1000 * 60 * 15';
+  it('sets the OpenID session cookie lifetime from getOpenIdSessionExpiry', async () => {
+    mockGetOpenIdSessionExpiry.mockReturnValueOnce(3600000);
     process.env.OPENID_REUSE_TOKENS = 'true';
-    process.env.OPENID_REUSE_MAX_SESSION_AGE_MS = '1000 * 60 * 60';
     const app = { use: jest.fn() };
 
     await configureSocialLogins(app);
@@ -123,25 +124,8 @@ describe('configureSocialLogins OpenID session expiry', () => {
     expect(mockPassportUse).toHaveBeenCalledWith('openidJwt', 'openid-jwt-strategy');
   });
 
-  it('keeps a longer SESSION_EXPIRY when the reuse window is shorter', async () => {
-    process.env.SESSION_EXPIRY = '1000 * 60 * 60 * 2';
-    process.env.OPENID_REUSE_TOKENS = 'true';
-    process.env.OPENID_REUSE_MAX_SESSION_AGE_MS = '1000 * 60 * 60';
-    const app = { use: jest.fn() };
-
-    await configureSocialLogins(app);
-
-    expect(mockSession).toHaveBeenCalledWith(
-      expect.objectContaining({
-        cookie: expect.objectContaining({ maxAge: 7200000 }),
-      }),
-    );
-  });
-
-  it('uses SESSION_EXPIRY when OpenID token reuse is disabled', async () => {
-    process.env.SESSION_EXPIRY = '1000 * 60 * 15';
+  it('registers no JWT strategy when OpenID token reuse is disabled', async () => {
     process.env.OPENID_REUSE_TOKENS = '';
-    process.env.OPENID_REUSE_MAX_SESSION_AGE_MS = '1000 * 60 * 60';
     const app = { use: jest.fn() };
 
     await configureSocialLogins(app);

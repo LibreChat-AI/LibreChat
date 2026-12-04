@@ -52,6 +52,15 @@ describe('resolveBackchannelLogoutConfig', () => {
       }).callbackGraceMs,
     ).toBe(900_000);
   });
+
+  it('raises callbackGraceMs to cover the OpenID login session lifetime', () => {
+    expect(
+      resolveBackchannelLogoutConfig(
+        { openidBackchannelLogout: { mode: 'record', callbackGraceMs: 30_000 } },
+        3_600_000,
+      ).callbackGraceMs,
+    ).toBe(3_600_000);
+  });
 });
 
 describe('createMemoizedConfigLoader', () => {

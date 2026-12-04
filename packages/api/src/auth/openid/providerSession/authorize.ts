@@ -8,6 +8,7 @@ import type { ProviderSessionRef } from 'librechat-data-provider';
 import type { ResolvedBackchannelLogoutConfig } from './config';
 import type { OpenIDLogger } from '../types';
 import { ProviderSessionUnavailableError } from './errors';
+import { getSafeErrorMetadata } from '~/utils/errors';
 import { hashProviderSessionId } from './ref';
 
 /** A login callback recheck found it older than `callbackGraceMs` allows before establishing. */
@@ -81,7 +82,10 @@ export function createProviderSessionAuthorizer({
     try {
       return await getConfig();
     } catch (error) {
-      logger.error('[providerSession] backchannel-logout config unavailable', { error });
+      logger.error(
+        '[providerSession] backchannel-logout config unavailable',
+        getSafeErrorMetadata(error),
+      );
       throw new ProviderSessionUnavailableError('Provider session check unavailable', {
         cause: error,
       });
@@ -96,11 +100,6 @@ export function createProviderSessionAuthorizer({
       return { ok: true };
     }
 
-    const current = now();
-    if (current.getTime() - input.callbackIssuedAt.getTime() > config.callbackGraceMs) {
-      return { ok: false, code: CALLBACK_EXPIRED };
-    }
-
     if (input.ref == null) {
       /** Logged at login only, not on each refresh: the operator must know the provider sends
        *  no `sid` before a back-channel logout can end this session. */
@@ -109,6 +108,13 @@ export function createProviderSessionAuthorizer({
         { mode: config.mode },
       );
       return { ok: true };
+    }
+
+    /** Only a login with a provider session can be ended by a logout during the callback, so a
+     *  login without one is not refused for its age. */
+    const current = now();
+    if (current.getTime() - input.callbackIssuedAt.getTime() > config.callbackGraceMs) {
+      return { ok: false, code: CALLBACK_EXPIRED };
     }
 
     try {
@@ -131,7 +137,7 @@ export function createProviderSessionAuthorizer({
     } catch (error) {
       logger.warn('[providerSession] establish check unavailable; continuing in record mode', {
         ...refLogMeta(input.ref),
-        error,
+        error: getSafeErrorMetadata(error),
       });
       return { ok: true };
     }
@@ -178,7 +184,7 @@ export function createProviderSessionAuthorizer({
     } catch (error) {
       logger.warn('[providerSession] authorize check unavailable; continuing in record mode', {
         ...refLogMeta(input.ref),
-        error,
+        error: getSafeErrorMetadata(error),
       });
       return { ok: true };
     }

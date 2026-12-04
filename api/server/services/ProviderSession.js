@@ -1,5 +1,5 @@
 const { logger } = require('@librechat/data-schemas');
-const { createProviderSessionService } = require('@librechat/api');
+const { createProviderSessionService, getOpenIdSessionExpiry } = require('@librechat/api');
 const { getOpenIdConfig } = require('~/strategies/openidStrategy');
 const { getAppConfig } = require('~/server/services/Config');
 const {
@@ -24,6 +24,7 @@ const {
   getAppConfig,
   getOpenIdClient: getOpenIdConfig,
   getClientId: () => process.env.OPENID_CLIENT_ID,
+  getLoginSessionMaxAgeMs: () => getOpenIdSessionExpiry(),
   logger,
 });
 
