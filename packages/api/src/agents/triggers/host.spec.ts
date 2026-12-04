@@ -903,6 +903,35 @@ describe('createAgentTriggerExecutionHost continue adapter', () => {
     });
   });
 
+  it('defers a busy subscription continuation before checking its balance', async () => {
+    const envelope = createContinueEnvelope();
+    envelope.event.source = { type: 'subscription', id: 'subscription-1' };
+    const fetcher = fetchMock(async () => response({}));
+    const skipForBalance = jest.fn(async () => true);
+    const busy = new AgentTriggerExecutionError('The conversation is busy.', {
+      mode: 'continue',
+      certainty: 'definite',
+      retryable: true,
+      deferWithoutAttempt: true,
+      code: 'WATCH_CONVERSATION_BUSY',
+      status: 409,
+    });
+    const host = createAgentTriggerExecutionHost(
+      deps(fetcher, {
+        skipForBalance,
+        prepareContinue: async () => {
+          throw busy;
+        },
+      }),
+    );
+    await expect(host.dispatch(envelope)).rejects.toMatchObject({
+      code: 'WATCH_CONVERSATION_BUSY',
+      deferWithoutAttempt: true,
+    });
+    expect(skipForBalance).not.toHaveBeenCalled();
+    expect(fetcher).not.toHaveBeenCalled();
+  });
+
   it.each([undefined, 'ask', 'acceptEdits', 'fullAccess'] as const)(
     'forwards prepared coding mode %s without trusting the event payload',
     async (mode) => {

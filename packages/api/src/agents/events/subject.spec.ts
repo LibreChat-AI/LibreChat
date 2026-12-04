@@ -2048,8 +2048,8 @@ describe("a subscription's runs on record", () => {
     expect(await refusal(inputFor(delivery(subscription.id)))).toBe('binding_mismatch');
   });
 
-  it('counts neither a balance skip nor a pause into the streak', async () => {
-    bounds({ failures: 1 });
+  it('counts a balance skip but does not count a pause into the streak', async () => {
+    bounds({ failures: 2 });
     const subscription = await made();
     const first = await started(subscription);
     await host.settle({
@@ -2068,7 +2068,7 @@ describe("a subscription's runs on record", () => {
       }),
     ).resolves.toBe(true);
     expect(await row(subscription, second.req)).toMatchObject({ status: 'requires_action' });
-    expect(await stored(subscription.id)).toMatchObject({ enabled: true });
+    expect(await stored(subscription.id)).toMatchObject({ enabled: true, failures: 1 });
   });
 
   it('settles nothing for a turn that reports earlier work', async () => {

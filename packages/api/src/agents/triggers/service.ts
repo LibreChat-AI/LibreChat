@@ -92,6 +92,7 @@ export interface AgentTriggerServiceDeps {
   fetch?: AgentTriggerExecutionHostDeps['fetch'];
   getTimezone?: AgentTriggerExecutionHostDeps['getTimezone'];
   prepareContinue?: AgentTriggerExecutionHostDeps['prepareContinue'];
+  skipForBalance?: AgentTriggerExecutionHostDeps['skipForBalance'];
   mintToken?: AgentTriggerExecutionHostDeps['mintToken'];
   timeoutMs?: number;
   methods?: AgentTriggerDeliveryPersistence;
@@ -446,6 +447,7 @@ export function createAgentTriggerService(deps: AgentTriggerServiceDeps = {}): A
     mintToken:
       deps.mintToken ??
       ((principal) => generateAgentTriggerToken(principal.userId, AGENT_TRIGGER_TOKEN_TTL)),
+    skipForBalance: deps.skipForBalance,
     ...(deps.fetch != null && { fetch: deps.fetch }),
     ...(deps.getTimezone != null && { getTimezone: deps.getTimezone }),
     ...(deps.prepareContinue != null && {
