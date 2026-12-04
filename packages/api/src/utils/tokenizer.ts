@@ -9,6 +9,24 @@ const MAX_TOKENIZER_INPUT_LENGTH = 4 * 1024;
 /** Bound BPE's quadratic merge work on uninterrupted text, including whitespace. */
 const MAX_TOKENIZER_RUN_LENGTH = 256;
 const WHITESPACE = /\s/u;
+const LATIN1_WHITESPACE = Uint8Array.from({ length: 256 }, (_, code) =>
+  Number(WHITESPACE.test(String.fromCharCode(code))),
+);
+
+/** ECMAScript whitespace and line terminators above Latin-1. */
+function isWhitespace(code: number): boolean {
+  return code < 256
+    ? LATIN1_WHITESPACE[code] === 1
+    : code === 0x1680 ||
+        (code >= 0x2000 && code <= 0x200a) ||
+        code === 0x2028 ||
+        code === 0x2029 ||
+        code === 0x202f ||
+        code === 0x205f ||
+        code === 0x3000 ||
+        code === 0xfeff;
+}
+
 const LETTER = /[\p{L}\p{M}]/u;
 const NUMBER = /\p{N}/u;
 /** Unbroken runs up to this many UTF-8 bytes cost no more than their length to merge. */
@@ -105,7 +123,7 @@ function countBoundedTokens(text: string, tokenizer: AiTokenizer): number {
     let runLength = 0;
     let previousWhitespace = false;
     for (let index = offset; index < end; index++) {
-      const whitespace = WHITESPACE.test(text[index]);
+      const whitespace = isWhitespace(text.charCodeAt(index));
       runLength = whitespace === previousWhitespace ? runLength + 1 : 1;
       previousWhitespace = whitespace;
       if (runLength >= MAX_TOKENIZER_RUN_LENGTH) {
