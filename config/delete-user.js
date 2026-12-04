@@ -231,6 +231,7 @@ async function gracefulExit(code = 0) {
           deletionAttemptId: deletionAttempt.id,
           tenantId: user.tenantId,
           checkpointer: userAppConfig?.endpoints?.agents?.checkpointer,
+          fileConfig: userAppConfig?.fileConfig,
           keepTransactions: !deleteTx,
         },
         {
