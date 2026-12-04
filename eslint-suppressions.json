@@ -242,7 +242,7 @@
   },
   "client/src/components/Input/SetKeyDialog/SetKeyDialog.tsx": {
     "shadcn/no-restyle": {
-      "count": 3
+      "count": 1
     }
   },
   "client/src/components/Insights/InsightsView.tsx": {
@@ -344,7 +344,7 @@
   },
   "client/src/components/Nav/SettingsTabs/Account/DeleteAccount.tsx": {
     "shadcn/no-restyle": {
-      "count": 13
+      "count": 11
     }
   },
   "client/src/components/Nav/SettingsTabs/Account/TwoFactorAuthentication.tsx": {
@@ -602,11 +602,6 @@
       "count": 1
     }
   },
-  "client/src/components/SidePanel/Agents/Version/VersionItem.tsx": {
-    "shadcn/no-restyle": {
-      "count": 7
-    }
-  },
   "client/src/components/SidePanel/ArtifactsPanel.tsx": {
     "shadcn/no-restyle": {
       "count": 1
@@ -778,7 +773,7 @@
       "count": 1
     },
     "shadcn/no-restyle": {
-      "count": 44
+      "count": 28
     }
   },
   "client/src/components/ui/AdminSettingsDialog.tsx": {

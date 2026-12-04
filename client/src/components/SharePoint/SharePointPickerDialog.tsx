@@ -55,6 +55,16 @@ export default function SharePointPickerDialog({
     // we need to run this effect only when the containerNode or isOpen changes
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [containerNode, isOpen]);
+  const hasDeterminateTotal =
+    downloadProgress != null &&
+    Number.isFinite(downloadProgress.total) &&
+    downloadProgress.total > 0 &&
+    Number.isFinite(downloadProgress.completed);
+  const progressRatio = hasDeterminateTotal
+    ? Math.min(1, Math.max(0, downloadProgress.completed / downloadProgress.total))
+    : 0;
+  const progressPercent = hasDeterminateTotal ? Math.round(progressRatio * 100) : null;
+
   return (
     <OGDialog open={isOpen} onOpenChange={handleOpenChange}>
       {/** The content portals the app's scrim itself. This dialog used to render
@@ -77,7 +87,10 @@ export default function SharePointPickerDialog({
             <div className="bg-surface-overlay/30 absolute inset-0 z-10 flex items-center justify-center rounded-lg backdrop-blur-xs">
               <div className="bg-surface-primary mx-4 w-full max-w-sm rounded-lg p-6 shadow-lg">
                 <div className="text-center">
-                  <div className="border-status-info mx-auto mb-4 h-8 w-8 animate-spin rounded-full border-b-2"></div>
+                  <div
+                    aria-hidden="true"
+                    className="border-status-info mx-auto mb-4 h-8 w-8 animate-spin rounded-full border-b-2 motion-reduce:animate-none"
+                  />
                   <h3 className="text-text-primary mb-2 text-lg font-semibold">
                     {localize('com_files_downloading')}
                   </h3>
@@ -94,21 +107,28 @@ export default function SharePointPickerDialog({
                           {downloadProgress.currentFile}
                         </p>
                       )}
-                      <div className="bg-surface-tertiary h-2 w-full rounded-full">
+                      <div
+                        role="progressbar"
+                        aria-label={localize('com_files_downloading')}
+                        aria-valuemin={0}
+                        aria-valuemax={100}
+                        aria-valuenow={progressPercent ?? undefined}
+                        className="bg-surface-tertiary h-2 w-full overflow-hidden rounded-full"
+                      >
                         <div
-                          className="bg-status-info h-2 rounded-full transition-all duration-300"
+                          className="bg-status-info dir-rtl:origin-right h-full w-full origin-left rounded-full transition-transform duration-300 ease-out motion-reduce:transition-none"
                           style={{
-                            width: `${Math.round((downloadProgress.completed / downloadProgress.total) * 100)}%`,
+                            transform: `scaleX(${progressRatio})`,
                           }}
-                        ></div>
+                        />
                       </div>
-                      <p className="text-text-tertiary text-xs">
-                        {localize('com_files_download_percent_complete', {
-                          0: Math.round(
-                            (downloadProgress.completed / downloadProgress.total) * 100,
-                          ),
-                        })}
-                      </p>
+                      {progressPercent != null && (
+                        <p className="text-text-tertiary text-xs">
+                          {localize('com_files_download_percent_complete', {
+                            0: progressPercent,
+                          })}
+                        </p>
+                      )}
                       {downloadProgress.failed.length > 0 && (
                         <p className="text-text-destructive text-xs">
                           {localize('com_files_download_failed', {

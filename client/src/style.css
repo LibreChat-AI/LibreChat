@@ -1037,3 +1037,11 @@ html[data-input-modality='keyboard'] .animate-popover-top-left {
 .ReactVirtualized__Grid {
   direction: inherit !important;
 }
+
+/* Narrow explicit transition utility for floating form labels (`translate`, `scale`, `color`),
+ * not covered by shared preset tokens. Pair with `motion-reduce:transition-none`. */
+@utility transition-float-label {
+  transition-property: translate, scale, color;
+  transition-timing-function: var(--tw-ease, var(--default-transition-timing-function));
+  transition-duration: var(--tw-duration, var(--default-transition-duration));
+}
