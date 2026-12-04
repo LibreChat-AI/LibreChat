@@ -1,13 +1,77 @@
 import AxeBuilder from '@axe-core/playwright';
 import { expect, test } from '@playwright/test';
 import type { Locator, Page } from '@playwright/test';
-import { accountButton, openSettings, reachableInSidebar } from './ui-scale.helpers';
+import { closeSettingsButton, reachableInSidebar, visible } from './ui-scale.helpers';
 
 test.use({ serviceWorkers: 'block' });
 
 const EASE_OUT = 'cubic-bezier(0.23, 1, 0.32, 1)';
 
 const settingsPanel = (page: Page) => page.locator('[id^="headlessui-dialog-panel-"]');
+
+async function findInViewport(page: Page, locator: Locator): Promise<Locator | null> {
+  const viewport = page.viewportSize();
+  if (!viewport) {
+    return null;
+  }
+  const count = await locator.count();
+  for (let i = 0; i < count; i++) {
+    const candidate = locator.nth(i);
+    const box = await candidate.boundingBox();
+    if (
+      box &&
+      box.width > 0 &&
+      box.height > 0 &&
+      box.x + box.width > 0 &&
+      box.y + box.height > 0 &&
+      box.x < viewport.width &&
+      box.y < viewport.height
+    ) {
+      return candidate;
+    }
+  }
+  return null;
+}
+
+/** Reach the account menu button without double-clicking the mobile drawer opener mid-slide. */
+async function reachAccountButton(page: Page): Promise<Locator> {
+  const navUsers = page.locator('[data-testid="nav-user"]');
+  const openers = page.getByRole('button', { name: 'Open sidebar', exact: true });
+  let found: Locator | null = null;
+  let openedDrawer = false;
+  await expect
+    .poll(
+      async () => {
+        found = await findInViewport(page, navUsers);
+        if (found) {
+          return true;
+        }
+        if (!openedDrawer) {
+          const opener = await findInViewport(page, openers);
+          if (opener) {
+            openedDrawer = true;
+            await opener.click().catch(() => {
+              openedDrawer = false;
+            });
+          }
+        }
+        return false;
+      },
+      { message: 'account menu button should enter the viewport', timeout: 30000 },
+    )
+    .toBe(true);
+  if (!found) {
+    throw new Error('account menu button never became reachable');
+  }
+  return found;
+}
+
+async function openSettings(page: Page) {
+  const account = await reachAccountButton(page);
+  await account.click();
+  await visible(page, 'nav-settings').click();
+  await expect(closeSettingsButton(page)).toBeVisible();
+}
 
 async function openAccountTab(page: Page, panel: Locator) {
   const accountTab = panel.getByRole('tab', { name: 'Account', exact: true });
@@ -147,6 +211,17 @@ test.describe('Settings, Account security, and ShortcutRecorder motion', () => {
     expect(reducedStyles.scrimTP).toBe('none');
     expect(reducedStyles.wrapperTP).toBe('none');
     await page.keyboard.press('Escape');
+    const reducedExitTransitions = await page.evaluate(() => {
+      const p = document.querySelector('[id^="headlessui-dialog-panel-"]');
+      const wrapper = p?.parentElement;
+      const dialogRoot = wrapper?.parentElement;
+      return dialogRoot
+        ? dialogRoot
+            .getAnimations({ subtree: true })
+            .filter((anim) => anim instanceof CSSTransition).length
+        : 0;
+    });
+    expect(reducedExitTransitions).toBe(0);
     await expect(panel).toBeHidden();
   });
 
@@ -227,6 +302,9 @@ test.describe('Settings, Account security, and ShortcutRecorder motion', () => {
       ];
       return route.fulfill({ json: { twoFactorEnabled: true } });
     });
+    await page.route('**/api/auth/2fa/disable', (route) =>
+      route.fulfill({ json: { message: 'disabled' } }),
+    );
     await page.route('**/api/auth/2fa/backup/regenerate', (route) => {
       backupCodes = [
         { codeHash: 'r1', used: false, usedAt: null },
@@ -449,7 +527,7 @@ test.describe('Settings, Account security, and ShortcutRecorder motion', () => {
     test.setTimeout(60_000);
     await page.goto('/c/new');
 
-    const account = await accountButton(page);
+    const account = await reachAccountButton(page);
     await account.click();
     await page.getByRole('menuitem', { name: 'Help' }).click();
     await page.getByRole('menuitem', { name: 'Keyboard shortcuts' }).click();
@@ -473,8 +551,9 @@ test.describe('Settings, Account security, and ShortcutRecorder motion', () => {
       .analyze();
     expect(a11y.violations).toEqual([]);
 
-    // Cancel and repeat under prefers-reduced-motion: reduce.
-    await recorder.press('Escape');
+    // Cancel recording inside the dialog and repeat under prefers-reduced-motion: reduce.
+    await kbDialog.getByRole('button', { name: 'Cancel', exact: true }).click();
+    await expect(editBtn).toBeVisible();
     await page.emulateMedia({ reducedMotion: 'reduce' });
     await editBtn.click();
     await expect(recorder).toBeVisible();
