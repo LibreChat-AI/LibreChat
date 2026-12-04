@@ -39,6 +39,7 @@ import {
   EModelEndpoint,
   ReasoningParameterFormat,
   ReasoningResponseKey,
+  resolveLocalizedString,
 } from '../src/schemas';
 import { specsConfigSchema, tModelSpecSchema, materializeModelSpecEndpoints } from '../src/models';
 import { FileSources } from '../src/types/files';
@@ -2280,6 +2281,42 @@ describe('tModelSpecSchema localized label and description', () => {
   it('rejects non-string values inside a localized label object', () => {
     const result = tModelSpecSchema.safeParse({ ...baseSpec, label: { en: 42 } });
     expect(result.success).toBe(false);
+  });
+});
+
+describe('resolveLocalizedString', () => {
+  it('returns plain strings as-is including empty string', () => {
+    expect(resolveLocalizedString('Smart Assistant', 'de-DE', 'fallback')).toBe('Smart Assistant');
+    expect(resolveLocalizedString('', 'de-DE', 'fallback')).toBe('');
+  });
+
+  it('returns fallback for null or undefined', () => {
+    expect(resolveLocalizedString(undefined, 'en-US', 'fallback')).toBe('fallback');
+    expect(resolveLocalizedString(null, 'en-US', 'fallback')).toBe('fallback');
+  });
+
+  it('resolves exact locale, case-insensitive locale, base language, en, then first non-empty value', () => {
+    const localized = {
+      'de-DE': 'Assistent (DE)',
+      de: 'Assistent',
+      en: 'Assistant',
+      fr: 'Assistant FR',
+    };
+    expect(resolveLocalizedString(localized, 'de-DE', 'fb')).toBe('Assistent (DE)');
+    expect(resolveLocalizedString(localized, 'de-AT', 'fb')).toBe('Assistent');
+    expect(resolveLocalizedString(localized, 'de_AT', 'fb')).toBe('Assistent');
+    expect(resolveLocalizedString(localized, 'es-ES', 'fb')).toBe('Assistant');
+    expect(resolveLocalizedString({ 'de-de': 'Deutsch', de: 'Base' }, 'de-DE', 'fb')).toBe(
+      'Deutsch',
+    );
+    expect(resolveLocalizedString({ fr: '', de: 'Deutsch' }, 'es-ES', 'fb')).toBe('Deutsch');
+  });
+
+  it('falls back when record is empty or all entries are empty, and ignores prototype keys', () => {
+    expect(resolveLocalizedString({}, 'de-DE', 'fallback')).toBe('fallback');
+    expect(resolveLocalizedString({ en: '', de: '' }, 'de-DE', 'fallback')).toBe('fallback');
+    expect(resolveLocalizedString({ en: 'English' }, 'toString', 'fallback')).toBe('English');
+    expect(resolveLocalizedString({ en: 'English' }, 'constructor', 'fallback')).toBe('English');
   });
 });
 

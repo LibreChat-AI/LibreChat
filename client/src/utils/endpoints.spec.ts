@@ -119,6 +119,19 @@ describe('normalizeModelSpecs', () => {
     expect(result[0]).toBe(valid);
     expect(result[1]).not.toBe(invalid);
   });
+
+  it('preserves valid localized label records and replaces empty ones with the spec name', () => {
+    const localized = spec({ name: 'multi', label: { en: 'Smart', de: 'Schlau' } });
+    const specs = [localized];
+    expect(normalizeModelSpecs(specs)).toBe(specs);
+
+    expect(normalizeModelSpecs([spec({ name: 'empty-obj', label: {} })])[0].label).toBe(
+      'empty-obj',
+    );
+    expect(normalizeModelSpecs([spec({ name: 'empty-vals', label: { en: '' } })])[0].label).toBe(
+      'empty-vals',
+    );
+  });
 });
 
 describe('getSpecAgentAvatarURL', () => {

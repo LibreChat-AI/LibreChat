@@ -9,6 +9,8 @@ let mockConversation: Record<string, unknown> | null = null;
 let mockAgentsMap: Record<string, any> | undefined;
 let mockAssistantMap: Record<string, any> | undefined;
 let mockInterfaceConfig: Record<string, unknown> = {};
+let mockModelSpec: Record<string, unknown> | undefined;
+let mockLang = 'en-US';
 
 jest.mock('@react-spring/web', () => ({
   easings: {
@@ -41,20 +43,27 @@ jest.mock('~/data-provider', () => ({
   useGetEndpointsQuery: () => ({ data: {} }),
 }));
 
-jest.mock('~/hooks', () => ({
-  useAuthContext: () => ({ user: undefined }),
-  useGreeting: () => 'Welcome',
-  useLocalize: () => (key: string) => {
-    const translations: Record<string, string> = {
-      com_agents_contact: 'Contact',
-      com_agents_no_contact_available: 'No contact available',
-      com_ui_temporary: 'Temporary Chat',
-      com_ui_temporary_description:
-        "This chat won't appear in your history and will be deleted automatically.",
-    };
-    return translations[key] || key;
-  },
-}));
+jest.mock('~/hooks', () => {
+  const { resolveLocalizedString } = jest.requireActual('librechat-data-provider');
+  return {
+    useAuthContext: () => ({ user: undefined }),
+    useGreeting: () => 'Welcome',
+    useLocalizedConfig:
+      () =>
+      (value: unknown, fallback = '') =>
+        resolveLocalizedString(value, mockLang, fallback),
+    useLocalize: () => (key: string) => {
+      const translations: Record<string, string> = {
+        com_agents_contact: 'Contact',
+        com_agents_no_contact_available: 'No contact available',
+        com_ui_temporary: 'Temporary Chat',
+        com_ui_temporary_description:
+          "This chat won't appear in your history and will be deleted automatically.",
+      };
+      return translations[key] || key;
+    },
+  };
+});
 
 jest.mock('~/utils', () => ({
   CONFIG_HTML_MEDIA_ATTR: {},
@@ -62,7 +71,7 @@ jest.mock('~/utils', () => ({
   cn: (...classes: string[]) => classes.filter(Boolean).join(' '),
   createConfigHtmlSanitizer: () => (html: string) => html,
   getIconEndpoint: ({ endpoint }: { endpoint: string }) => endpoint,
-  getModelSpec: () => undefined,
+  getModelSpec: () => mockModelSpec,
   getEntity: ({
     endpoint,
     agentsMap,
@@ -261,6 +270,8 @@ describe('Landing temporary chat empty state', () => {
 describe('Landing heading', () => {
   beforeEach(() => {
     mockInterfaceConfig = {};
+    mockModelSpec = undefined;
+    mockLang = 'en-US';
     mockConversation = { endpoint: 'agents', agent_id: 'agent-1' };
     mockAgentsMap = {
       'agent-1': { id: 'agent-1', name: 'Data Analyst', description: 'Answers SQL questions' },
@@ -308,5 +319,23 @@ describe('Landing heading', () => {
 
     expect(screen.getByText('Hello there')).toBeInTheDocument();
     expect(screen.queryByText('Data Analyst')).not.toBeInTheDocument();
+  });
+
+  it('resolves localized model spec label and description when showOnLanding is enabled', () => {
+    mockLang = 'de-DE';
+    mockConversation = { endpoint: 'openAI', model: 'gpt-4o', spec: 'smart-assistant' };
+    mockAgentsMap = undefined;
+    mockModelSpec = {
+      name: 'smart-assistant',
+      showOnLanding: true,
+      label: { en: 'Smart Assistant', de: 'Intelligenter Assistent' },
+      description: { en: 'Best for reasoning', de: 'Ideal zum Nachdenken' },
+      preset: { endpoint: 'openAI', model: 'gpt-4o' },
+    };
+
+    renderLanding();
+
+    expect(screen.getByText('Intelligenter Assistent')).toBeInTheDocument();
+    expect(screen.getByText('Ideal zum Nachdenken')).toBeInTheDocument();
   });
 });

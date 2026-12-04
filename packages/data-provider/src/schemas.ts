@@ -21,6 +21,69 @@ export const isUUID = z.guid();
 
 export const localizedStringSchema = z.union([z.string(), z.record(z.string(), z.string())]);
 export type LocalizedString = z.infer<typeof localizedStringSchema>;
+export type LocalizedStringInput = string | Partial<Record<string, string>>;
+
+const ownNonEmpty = (
+  record: Partial<Record<string, string>>,
+  key: string | undefined,
+): string | undefined => {
+  if (!key || !Object.prototype.hasOwnProperty.call(record, key)) {
+    return undefined;
+  }
+  const entry = record[key];
+  return typeof entry === 'string' && entry.length > 0 ? entry : undefined;
+};
+
+const findCaseInsensitive = (
+  record: Partial<Record<string, string>>,
+  target: string | undefined,
+): string | undefined => {
+  if (!target) {
+    return undefined;
+  }
+  const lower = target.toLowerCase();
+  for (const [key, entry] of Object.entries(record)) {
+    if (key.toLowerCase() === lower && typeof entry === 'string' && entry.length > 0) {
+      return entry;
+    }
+  }
+  return undefined;
+};
+
+/**
+ * Resolves a localized config value (plain string or locale-keyed record) to a display string.
+ * For records: checks exact `lang`, base language (e.g. `de` from `de-DE`), `'en'`,
+ * first non-empty own value, and finally `fallback`.
+ */
+export function resolveLocalizedString(
+  value: LocalizedStringInput | null | undefined,
+  lang?: string,
+  fallback = '',
+): string {
+  if (value == null) {
+    return fallback;
+  }
+  if (typeof value === 'string') {
+    return value;
+  }
+  const baseLang = lang?.split(/[-_]/)[0];
+  const matched =
+    ownNonEmpty(value, lang) ??
+    findCaseInsensitive(value, lang) ??
+    ownNonEmpty(value, baseLang) ??
+    findCaseInsensitive(value, baseLang) ??
+    ownNonEmpty(value, 'en') ??
+    findCaseInsensitive(value, 'en');
+  if (matched !== undefined) {
+    return matched;
+  }
+  for (const entry of Object.values(value)) {
+    if (typeof entry === 'string' && entry.length > 0) {
+      return entry;
+    }
+  }
+  return fallback;
+}
 
 export enum AuthType {
   OVERRIDE_AUTH = 'override_auth',

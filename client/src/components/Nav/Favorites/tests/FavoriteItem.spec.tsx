@@ -1,20 +1,28 @@
 import { render, screen, fireEvent } from '@testing-library/react';
-import type { Agent, TModelSpec } from 'librechat-data-provider';
+import type { Agent, LocalizedString, TModelSpec } from 'librechat-data-provider';
 import type { FavoriteModel } from '~/store/favorites';
 import FavoriteItem from '../FavoriteItem';
 
 const mockRemoveFavoriteAgent = jest.fn();
 const mockRemoveFavoriteModel = jest.fn();
 const mockRemoveFavoriteSpec = jest.fn();
+let mockLang = 'en-US';
 
-jest.mock('~/hooks', () => ({
-  useLocalize: () => (key: string) => key,
-  useFavorites: () => ({
-    removeFavoriteAgent: mockRemoveFavoriteAgent,
-    removeFavoriteModel: mockRemoveFavoriteModel,
-    removeFavoriteSpec: mockRemoveFavoriteSpec,
-  }),
-}));
+jest.mock('~/hooks', () => {
+  const { resolveLocalizedString } = jest.requireActual('librechat-data-provider');
+  return {
+    useLocalize: () => (key: string) => key,
+    useLocalizedConfig:
+      () =>
+      (value: LocalizedString | null | undefined, fallback = '') =>
+        resolveLocalizedString(value, mockLang, fallback),
+    useFavorites: () => ({
+      removeFavoriteAgent: mockRemoveFavoriteAgent,
+      removeFavoriteModel: mockRemoveFavoriteModel,
+      removeFavoriteSpec: mockRemoveFavoriteSpec,
+    }),
+  };
+});
 
 jest.mock('~/components/Chat/Menus/Endpoints/components/SpecIcon', () => ({
   __esModule: true,
@@ -126,6 +134,20 @@ describe('FavoriteItem', () => {
       expect(
         screen.getByRole('button', { name: 'My Model Spec (com_ui_model_spec)' }),
       ).toBeInTheDocument();
+    });
+
+    it('resolves localized spec labels for display text and aria-label', () => {
+      mockLang = 'de-DE';
+      const localizedSpec: TModelSpec = {
+        ...baseSpec,
+        label: { en: 'Smart Assistant', de: 'Intelligenter Assistent' },
+      };
+      render(<FavoriteItem type="spec" item={localizedSpec} />);
+      expect(screen.getByText('Intelligenter Assistent')).toBeInTheDocument();
+      expect(
+        screen.getByRole('button', { name: 'Intelligenter Assistent (com_ui_model_spec)' }),
+      ).toBeInTheDocument();
+      mockLang = 'en-US';
     });
 
     it('calls onSelectSpec with the full spec on click', () => {

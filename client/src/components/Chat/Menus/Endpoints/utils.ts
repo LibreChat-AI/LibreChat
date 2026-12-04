@@ -1,6 +1,10 @@
 import React from 'react';
 import { Bot } from 'lucide-react';
-import { isAgentsEndpoint, isAssistantsEndpoint } from 'librechat-data-provider';
+import {
+  isAgentsEndpoint,
+  isAssistantsEndpoint,
+  resolveLocalizedString,
+} from 'librechat-data-provider';
 import type {
   TModelSpec,
   TAgentsMap,
@@ -224,14 +228,9 @@ export const getDisplayValue = ({
     if (!spec) {
       return localize('com_ui_select_model');
     }
-    let label: string;
-    if (getLocalizedValue) {
-      label = getLocalizedValue(spec.label, spec.name);
-    } else if (typeof spec.label === 'string') {
-      label = spec.label;
-    } else {
-      label = spec.label?.['en'] || Object.values(spec.label ?? {})[0] || spec.name;
-    }
+    const label = getLocalizedValue
+      ? getLocalizedValue(spec.label, spec.name)
+      : resolveLocalizedString(spec.label, undefined, spec.name);
     return label || spec.name || localize('com_ui_select_model');
   }
 
