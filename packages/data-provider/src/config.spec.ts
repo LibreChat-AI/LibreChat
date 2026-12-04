@@ -3849,6 +3849,21 @@ describe('DEPLOYMENT_ONLY_CONFIG_PATHS', () => {
     });
   });
 
+  it('keeps the initial administrator lease settings deployment-only and bounded', () => {
+    expect(DEPLOYMENT_ONLY_CONFIG_PATHS['registration.bootstrap']).toBe('operator');
+    expect(
+      configSchema.parse({ version: '1.3.18', registration: { bootstrap: {} } }).registration
+        .bootstrap,
+    ).toEqual({
+      waitMs: 12_000,
+      indexBuildWaitMs: 8_000,
+    });
+    expect(
+      configSchema.safeParse({ version: '1.3.18', registration: { bootstrap: { waitMs: 60_001 } } })
+        .success,
+    ).toBe(false);
+  });
+
   it('overlaps neither the base-only sections nor the base-only paths', () => {
     const baseOnly = new Set<string>([...BASE_ONLY_CONFIG_SECTIONS, ...BASE_ONLY_CONFIG_PATHS]);
     for (const path of Object.keys(DEPLOYMENT_ONLY_CONFIG_PATHS)) {
