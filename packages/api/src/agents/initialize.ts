@@ -1155,12 +1155,8 @@ export interface InitializeAgentDbMethods extends EndpointDbMethods {
    * operator-config names.
    */
   getAccessibleMcpServerNames?: (userId?: string, role?: string) => Promise<string[]>;
-  /** Update usage tracking for multiple files */
-  updateFilesUsage: (
-    files: Array<{ file_id: string }>,
-    fileIds?: string[],
-    options?: { user?: string; tenantId?: string | null },
-  ) => Promise<unknown[]>;
+  /** Record usage without rehydrating the inspected file snapshot. */
+  recordFilesUsage: (files: readonly { file_id: string }[], owner: FileOwnerScope) => Promise<void>;
   /** Get owner-scoped project files with optional content. */
   getProjectFiles: GetProjectFiles;
   /** Get files from database */
@@ -2222,20 +2218,14 @@ export async function initializeAgent(
   /**
    * Usage accounting is the first file mutation. It runs only after every
    * hydrated file in the exact snapshot above has passed endpoint filtering
-   * and current content policy checks. Ignore returned rows so priming cannot
-   * observe a different post-inspection snapshot.
+   * and current content policy checks. Keep both batches awaited and separate
+   * so a failed request batch never starts historical accounting or priming.
    */
-  if (requestFileOwnerId && requestUsageFiles.length > 0) {
-    await db.updateFilesUsage(requestUsageFiles, undefined, {
-      user: requestFileOwnerId,
-      tenantId: user?.tenantId,
-    });
+  if (requestFileOwnerScope && requestUsageFiles.length > 0) {
+    await db.recordFilesUsage(requestUsageFiles, requestFileOwnerScope);
   }
-  if (requestFileOwnerId && toolUsageFiles.length > 0) {
-    await db.updateFilesUsage(toolUsageFiles, undefined, {
-      user: requestFileOwnerId,
-      tenantId: user?.tenantId,
-    });
+  if (requestFileOwnerScope && toolUsageFiles.length > 0) {
+    await db.recordFilesUsage(toolUsageFiles, requestFileOwnerScope);
   }
 
   let runtimeToolResources = agent.tool_resources;
