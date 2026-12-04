@@ -2532,7 +2532,8 @@ describe('ResumableAgentController resume metadata', () => {
     };
     const res = { json: jest.fn(), status: jest.fn(() => res), set: jest.fn() };
 
-    await AgentController(req, res, jest.fn(), jest.fn(), null);
+    const generate = jest.fn();
+    await AgentController(req, res, jest.fn(), jest.fn(), generate);
 
     expect(res.json).toHaveBeenCalledWith({
       streamId: 'orig-stream',
@@ -2542,6 +2543,8 @@ describe('ResumableAgentController resume metadata', () => {
       generationProtocolVersion: 1,
     });
     expect(mockGenerationJobManager.createJob).not.toHaveBeenCalled();
+    expect(require('~/test/helpers/titleTasks').titleTasks.admit).not.toHaveBeenCalled();
+    expect(generate).not.toHaveBeenCalled();
   });
 
   it.each([true, false])(
@@ -7421,6 +7424,83 @@ describe('ResumableAgentController resume metadata', () => {
     expect(mockCheckAndIncrementPendingRequest).not.toHaveBeenCalled();
     expect(mockGenerationJobManager.createJob).not.toHaveBeenCalled();
     expect(mockGenerationJobManager.releaseGeneration).not.toHaveBeenCalled();
+  });
+
+  describe('title admission at startup', () => {
+    const { Constants } = require('librechat-data-provider');
+    const { titleTasks } = require('~/test/helpers/titleTasks');
+    const { createTitleTasks } = jest.requireActual('@librechat/api');
+
+    it.each([
+      ['default-enabled', undefined, {}, 1],
+      ['globally disabled', 'false', {}, 0],
+      ['output protected', 'true', { config: { outputProtection: {} } }, 0],
+      ['unresolved backing endpoint', 'true', { endpoints: { agents: { titleConvo: false } } }, 1],
+    ])(
+      'makes the expected pre-ack title marker calls when %s',
+      async (_name, flag, config, count) => {
+        const env = process.env.TITLE_CONVO;
+        if (flag === undefined) delete process.env.TITLE_CONVO;
+        else process.env.TITLE_CONVO = flag;
+
+        const stored = new Map();
+        const markers = {
+          set: jest.fn(async (key, marker) => {
+            await nextTick();
+            return stored.set(key, marker);
+          }),
+          get: jest.fn(async (key) => stored.get(key)),
+          delete: jest.fn(async (key) => stored.delete(key)),
+        };
+        const tasks = createTitleTasks({
+          markers,
+          stream: { subscribe: () => ({ unsubscribe: jest.fn() }), settle: jest.fn() },
+          logger: { debug: jest.fn(), error: jest.fn() },
+        });
+        const original = titleTasks.admit;
+        const admit = (titleTasks.admit = jest.fn(tasks.admit));
+        const res = createResumableResponse();
+        const snapshots = [];
+        res.once('finish', () => {
+          snapshots.push({
+            writes: markers.set.mock.calls.length,
+            reads: markers.get.mock.calls.length,
+            deletes: markers.delete.mock.calls.length,
+            visible: stored.size,
+          });
+        });
+        const generate = jest.fn();
+        // End after the ack without invoking the provider. The enabled attempt is released.
+        const initialize = jest.fn().mockRejectedValue(new Error('fixture stops after startup'));
+        try {
+          await AgentController(
+            {
+              user: { id: 'user-123' },
+              body: {
+                text: 'First message',
+                messageId: 'user-msg',
+                parentMessageId: Constants.NO_PARENT,
+                conversationId: 'new',
+                endpointOption: { endpoint: 'agents', modelOptions: { model: 'gpt-4.1' } },
+              },
+              config,
+            },
+            res,
+            jest.fn(),
+            initialize,
+            generate,
+          );
+          expect(res.status).toHaveBeenCalledWith(200);
+          expect(snapshots).toEqual([{ writes: count, reads: 0, deletes: 0, visible: count }]);
+          expect(admit).toHaveBeenCalledTimes(count);
+          expect(generate).not.toHaveBeenCalled();
+        } finally {
+          titleTasks.admit = original;
+          if (env === undefined) delete process.env.TITLE_CONVO;
+          else process.env.TITLE_CONVO = env;
+        }
+      },
+    );
   });
 
   describe('immediate title persistence gate', () => {
