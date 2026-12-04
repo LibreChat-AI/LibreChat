@@ -25,7 +25,7 @@ const {
   formatMemoryContext,
   createCachedTokenCounter,
   applyContextToAgent,
-  extractMCPServers,
+  prefetchMCPConfig,
   createMCPConfigResolver,
   isMemoryAgentEnabled,
   recordCollectedUsage,
@@ -2443,9 +2443,7 @@ class AgentClient extends BaseClient {
      */
     const earlySharedContextPromise = Promise.all([
       this.getSharedMemoryContext(),
-      allAgents.some(({ agent }) => extractMCPServers(agent).length > 0)
-        ? resolveMCPConfig()
-        : undefined,
+      prefetchMCPConfig(agentsById.values(), resolveMCPConfig),
     ]);
     void earlySharedContextPromise.catch(() => {});
     assertModelBoundContent({
@@ -5521,9 +5519,7 @@ class AgentClient extends BaseClient {
           endpointsByAgentId: resumeEndpointsByAgentId,
           tokenCountFn: (text) => countTokens(text),
         }),
-        agents.some((agent) => agent?.id && extractMCPServers(agent).length > 0)
-          ? resolveMCPConfig()
-          : undefined,
+        prefetchMCPConfig(agents, resolveMCPConfig),
       ]);
       const resumeScopedAttachmentMap = buildAgentScopedAttachmentMap({
         agentIds: agents.map((agent) => agent?.id).filter(Boolean),

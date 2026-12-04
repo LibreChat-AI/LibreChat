@@ -108,6 +108,18 @@ export function createMCPConfigResolver(resolve: ResolveMCPConfig): ResolveMCPCo
   return () => (pending ??= load());
 }
 
+/** Overlap config resolution with independent work when a loaded agent already needs it. */
+export function prefetchMCPConfig(
+  agents: Iterable<AgentWithTools | undefined>,
+  resolve: ResolveMCPConfig,
+): ReturnType<ResolveMCPConfig> | undefined {
+  for (const agent of agents) {
+    if (agent?.id && extractMCPServers(agent).length > 0) {
+      return resolve();
+    }
+  }
+}
+
 /**
  * Builds stable instructions for an agent by combining agent-specific context and MCP context.
  * Order: baseInstructions -> mcpInstructions
