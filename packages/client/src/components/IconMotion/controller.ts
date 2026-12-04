@@ -116,16 +116,40 @@ export function installIconMotion(doc: Document): () => void {
     const Observer = view.MutationObserver;
     if (typeof Observer !== 'function') return null;
     const { host } = control;
+    const ancestors: Node[] = [];
+    for (let parent = host.parentNode; parent && parent !== doc; parent = parent.parentNode) {
+      ancestors.push(parent);
+    }
+    const ancestorsChanged = (): boolean => {
+      let index = 0;
+      for (let parent = host.parentNode; parent && parent !== doc; parent = parent.parentNode) {
+        if (ancestors[index++] !== parent) return true;
+      }
+      return index !== ancestors.length;
+    };
     const observer = new Observer((records) => {
-      const relevant = records.some(
-        (record) =>
+      let relevant = false;
+      let ancestorRemoval = false;
+      for (const record of records) {
+        if (
           record.type === 'attributes' ||
           record.target === host ||
-          host.contains(record.target) ||
-          record.removedNodes.length > 0,
-      );
-      if (relevant && !isValid(control)) {
+          host.contains(record.target)
+        ) {
+          relevant = true;
+        } else if (record.removedNodes.length > 0) {
+          relevant = true;
+          ancestorRemoval = true;
+        }
+      }
+      if (!relevant) return;
+      if (!isValid(control)) {
         dispose(control);
+        return;
+      }
+      if (ancestorRemoval && ancestorsChanged()) {
+        control.observer?.disconnect();
+        control.observer = observeControl(control);
       }
     });
     observer.observe(host, {
@@ -136,7 +160,7 @@ export function installIconMotion(doc: Document): () => void {
     });
     // Observe only direct child removals and scoped/blocked attributes along the ancestor chain,
     // never subtree:true above the host so sibling DOM updates (such as chat streaming) never wake it.
-    for (let parent = host.parentNode; parent && parent !== doc; parent = parent.parentNode) {
+    for (const parent of ancestors) {
       if (parent instanceof view.Element) {
         observer.observe(parent, {
           childList: true,

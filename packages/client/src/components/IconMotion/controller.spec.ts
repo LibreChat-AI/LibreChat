@@ -151,6 +151,32 @@ it.each(['remove scope', 'move outside'])('cancels active motion on %s', async (
   expect(animations).toHaveLength(2);
 });
 
+it('refreshes ancestor observations when an active control moves between scoped containers', async () => {
+  const scopeA = document.createElement('div');
+  scopeA.setAttribute('data-icon-motion-scope', 'sidebar');
+  const scopeB = document.createElement('div');
+  scopeB.setAttribute('data-icon-motion-scope', 'account-menu');
+  const wrapperB = document.createElement('div');
+  scopeB.append(wrapperB);
+  document.body.append(scopeA, scopeB);
+
+  const button = control('search', false);
+  scopeA.append(button);
+  fire(button, 'pointerover');
+  expect(animations).toHaveLength(2);
+  expect(animations.every((a) => a.playState === 'running')).toBe(true);
+
+  // Move button to another connected motion-scoped container; motion stays active and observes scopeB.
+  wrapperB.append(button);
+  await Promise.resolve();
+  expect(animations.every((a) => a.playState === 'running')).toBe(true);
+
+  // Blocking the new container now cancels active motion and restores inline styles.
+  scopeB.setAttribute('data-icon-motion', 'off');
+  await Promise.resolve();
+  expect(animations.every((a) => a.playState === 'idle')).toBe(true);
+});
+
 it('reverses the current playhead and reuses it on rapid re-entry', () => {
   const button = control();
   fire(button, 'pointerover');
