@@ -390,15 +390,18 @@ describe('Landing customWelcome fallback, overflow and settled cue', () => {
 
     const { container } = renderLanding({ centerFormOnLanding: true });
     const outer = container.firstElementChild as HTMLElement;
+    const content = outer.firstElementChild as HTMLElement;
     const desc = screen.getByText(/extremely-long-unbreakable/);
 
     expect(outer).toHaveClass('w-full', 'pt-14', 'sm:h-auto');
     expect(outer.className).not.toContain('transition-all');
     expect(outer.className).not.toContain('sm:max-h-0');
-    expect(desc).toHaveClass('w-full', 'min-w-0', 'wrap-anywhere');
+    expect(content).toHaveClass('max-w-full', 'min-w-0');
+    expect(content).not.toHaveClass('w-full');
+    expect(desc).toHaveClass('max-w-full', 'min-w-0', 'wrap-anywhere');
     expect(desc.parentElement).toHaveClass(
-      'w-full',
-      'max-w-md',
+      'max-w-full',
+      'sm:max-w-md',
       'min-w-0',
       'motion-reduce:animate-none',
     );

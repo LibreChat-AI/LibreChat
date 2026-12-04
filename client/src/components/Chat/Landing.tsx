@@ -181,10 +181,10 @@ export default function Landing({ centerFormOnLanding }: { centerFormOnLanding: 
     >
       <div
         ref={contentRef}
-        className="flex w-full max-w-3xl min-w-0 flex-col items-center gap-0 px-4 py-2 xl:max-w-4xl"
+        className="flex max-w-full min-w-0 flex-col items-center gap-0 px-4 py-2 md:max-w-3xl xl:max-w-4xl"
       >
         <div
-          className={`flex w-full max-w-full min-w-0 flex-col items-center justify-center gap-2 md:flex-row ${
+          className={`flex max-w-full min-w-0 flex-col items-center justify-center gap-2 md:flex-row ${
             showIcon ? 'min-h-20 md:min-h-11' : 'min-h-9 sm:min-h-11'
           }`}
         >
@@ -239,14 +239,14 @@ export default function Landing({ centerFormOnLanding }: { centerFormOnLanding: 
           )}
         </div>
         {description && (
-          <div className="animate-in fade-in-0 mt-4 w-full max-w-md min-w-0 duration-200 motion-reduce:animate-none">
+          <div className="animate-in fade-in-0 mt-4 max-w-full min-w-0 duration-200 motion-reduce:animate-none sm:max-w-md">
             <Description
               allowMedia
               description={description}
               className={
                 descriptionIsHTML
-                  ? 'text-text-primary flex w-full min-w-0 flex-wrap items-center justify-center gap-2 text-center text-sm font-normal wrap-anywhere [&_img]:inline-block [&_img]:h-4 [&_img]:w-4'
-                  : `w-full min-w-0 text-center text-sm font-normal wrap-anywhere ${isTemporary ? 'text-text-secondary' : 'text-text-primary'}`
+                  ? 'text-text-primary flex max-w-full min-w-0 flex-wrap items-center justify-center gap-2 text-center text-sm font-normal wrap-anywhere [&_img]:inline-block [&_img]:h-4 [&_img]:w-4'
+                  : `max-w-full min-w-0 text-center text-sm font-normal wrap-anywhere ${isTemporary ? 'text-text-secondary' : 'text-text-primary'}`
               }
             />
           </div>
@@ -254,7 +254,7 @@ export default function Landing({ centerFormOnLanding }: { centerFormOnLanding: 
         {!isTemporary && resolveAgentContact(selectedAgent) != null && (
           <AgentContact
             agent={selectedAgent}
-            className="animate-in fade-in-0 mt-2 w-full max-w-md min-w-0 justify-center text-center text-sm duration-200 motion-reduce:animate-none"
+            className="animate-in fade-in-0 mt-2 max-w-full min-w-0 justify-center text-center text-sm duration-200 motion-reduce:animate-none sm:max-w-md"
           />
         )}
       </div>
