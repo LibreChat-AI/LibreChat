@@ -30,23 +30,26 @@ import {
   projectAgentManagementResponse,
 } from './management';
 import {
-  getErrorStatus,
+  prepareAgentWorkspaceUpdate,
+  includesAgentWorkspaceConfiguration,
+  validateAgentCodeEnvironmentAllowlist,
+} from './workspace';
+import {
   toCreatedAgent,
   getAgentReferenceError,
   createAgentErrorResponse,
   isCodeInterpreterCapabilityEnabled,
 } from './creates';
 import {
-  prepareAgentWorkspaceUpdate,
-  includesAgentWorkspaceConfiguration,
-  validateAgentCodeEnvironmentAllowlist,
-} from './workspace';
-import {
   instructionsContentForScan,
   checkInstructionsPromptWrite,
   applyInstructionsPromptUnset,
 } from './instructions/writes';
-import { summarizeValidationIssues, getAgentRouteErrorResponse } from './errors';
+import {
+  summarizeValidationIssues,
+  getAgentRouteErrorResponse,
+  isApprovedAgentConflictError,
+} from './errors';
 import { convertOcrToContextInPlace, mergeAgentOcrConversion } from './legacy';
 import { notFound, checkAccessWithRequestCache } from '../middleware/access';
 import { getRequestAgentAuthorization } from './access';
@@ -581,7 +584,7 @@ function sendError(res: Response, code: AgentManagementErrorCode, error?: unknow
 
 /** Collapses a side-panel status into the Management API's coarser error codes. */
 function mapUpdateStatus(status: number): AgentManagementErrorCode {
-  if (status === 400 || status === 409) {
+  if (status === 400) {
     return 'invalid_request';
   }
   if (status === 401 || status === 403) {
@@ -635,7 +638,7 @@ export function createAgentManagementUpdateHandler(
       return res.status(200).json(projectAgentManagementResponse(result.value));
     } catch (error) {
       logger.error('[AgentManagement] Error updating Agent', getSafeErrorMetadata(error));
-      return sendError(res, getErrorStatus(error) === 409 ? 'invalid_request' : 'internal_error');
+      return sendError(res, isApprovedAgentConflictError(error) ? 'conflict' : 'internal_error');
     }
   };
 }

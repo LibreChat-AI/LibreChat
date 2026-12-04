@@ -707,7 +707,23 @@ describe('Agent Management update handler', () => {
     expect(response.json).toHaveBeenCalledWith({ error: expect.objectContaining({ code }) });
   });
 
-  it('maps shared update conflicts to the stable management error contract', async () => {
+  it('maps an approved update conflict to the stable management error contract', async () => {
+    const conflict = Object.assign(new Error('version detail'), {
+      name: 'AgentRevisionConflictError',
+      statusCode: 409,
+    });
+    const deps = makeManagementDeps({ updateAgent: jest.fn().mockRejectedValue(conflict) });
+    const response = makeResponse();
+
+    await createAgentManagementUpdateHandler(deps)(makeRequest(), response);
+
+    expect(response.status).toHaveBeenCalledWith(409);
+    expect(response.json).toHaveBeenCalledWith({
+      error: { code: 'conflict', message: 'Resource conflict' },
+    });
+  });
+
+  it('maps an unapproved thrown 409 to internal_error', async () => {
     const deps = makeManagementDeps({
       updateAgent: jest
         .fn()
@@ -717,10 +733,78 @@ describe('Agent Management update handler', () => {
 
     await createAgentManagementUpdateHandler(deps)(makeRequest(), response);
 
-    expect(response.status).toHaveBeenCalledWith(400);
+    expect(response.status).toHaveBeenCalledWith(500);
     expect(response.json).toHaveBeenCalledWith({
-      error: { code: 'invalid_request', message: 'Invalid request' },
+      error: { code: 'internal_error', message: 'Internal server error' },
     });
+  });
+
+  it('reports an agent updated after authorization as a 409 conflict', async () => {
+    const saved = await saveAgent();
+    const changedAt = new Date(Date.now() + 60_000);
+    const serviceDeps = makeDeps({
+      updateAgent: async (search, updateData, options) => {
+        await mongoose.models.Agent.collection.updateOne(
+          { id: saved.id },
+          { $set: { updatedAt: changedAt } },
+        );
+        return methods.updateAgent(search, updateData, options).then(toUpdatableAgent);
+      },
+    });
+    const deps = makeManagementDeps({
+      getAgentWithVersionCount: jest.fn(({ id }) => loadAgent(id)),
+      updateAgent: (_req, authorized, input) =>
+        updateAgent(authorized, input, makeContext(serviceDeps)),
+    });
+    const response = makeResponse();
+
+    await createAgentManagementUpdateHandler(deps)(
+      makeRequest({
+        user: owner as unknown as IUser,
+        params: { id: saved.id },
+        body: { name: 'Renamed' },
+      }),
+      response,
+    );
+
+    expect(response.status).toHaveBeenCalledWith(409);
+    expect(response.json).toHaveBeenCalledWith({
+      error: { code: 'conflict', message: 'Resource conflict' },
+    });
+    const current = await mongoose.models.Agent.collection.findOne({ id: saved.id });
+    expect(current?.name).toBe(saved.name);
+    expect(current?.updatedAt).toEqual(changedAt);
+  });
+
+  it('reports an agent deleted before the write as a 409 conflict', async () => {
+    const saved = await saveAgent();
+    const serviceDeps = makeDeps({
+      updateAgent: async (search, updateData, options) => {
+        await mongoose.models.Agent.deleteOne({ id: saved.id });
+        return methods.updateAgent(search, updateData, options).then(toUpdatableAgent);
+      },
+    });
+    const deps = makeManagementDeps({
+      getAgentWithVersionCount: jest.fn(({ id }) => loadAgent(id)),
+      updateAgent: (_req, authorized, input) =>
+        updateAgent(authorized, input, makeContext(serviceDeps)),
+    });
+    const response = makeResponse();
+
+    await createAgentManagementUpdateHandler(deps)(
+      makeRequest({
+        user: owner as unknown as IUser,
+        params: { id: saved.id },
+        body: { name: 'Renamed' },
+      }),
+      response,
+    );
+
+    expect(response.status).toHaveBeenCalledWith(409);
+    expect(response.json).toHaveBeenCalledWith({
+      error: { code: 'conflict', message: 'Resource conflict' },
+    });
+    expect(await methods.getAgent({ id: saved.id })).toBeNull();
   });
 
   it('does not expose errors thrown by the shared update flow', async () => {
