@@ -321,6 +321,20 @@ test.describe('chat interaction loop performance and behavior', () => {
     const artifactImg = artifactCanvas.getByRole('img', { name: en.com_ui_mermaid_diagram });
     await expect(artifactImg).toBeVisible();
 
+    /* On mobile, the Artifact sheet slides up over 300ms; wait for transform/opacity to settle. */
+    await expect
+      .poll(() =>
+        page.locator('#artifact-viewer').evaluate((el) => {
+          const style = getComputedStyle(el);
+          if (style.opacity !== '1') {
+            return false;
+          }
+          const m = new DOMMatrixReadOnly(style.transform === 'none' ? undefined : style.transform);
+          return Math.abs(m.m41) < 0.5 && Math.abs(m.m42) < 0.5;
+        }),
+      )
+      .toBe(true);
+
     const aBox = await artifactCanvas.boundingBox();
     expect(aBox).not.toBeNull();
     const ax = aBox!.x + aBox!.width / 2;
@@ -715,9 +729,8 @@ test.describe('fold rail hover-scoped observers (desktop pointer)', () => {
     /* Static FoldRail trees stay rendered without hover, while useFoldPath observes 0 ancestors. */
     const lastPhasePanel = messagesView(page).getByTestId('activity-phase-panel').last();
     const phaseRail: Locator = lastPhasePanel.locator('> div > [data-testid="fold-rail"]');
-    await expect(
-      phaseRail.locator('[data-testid="fold-rail-tree"] > g > path').first(),
-    ).toBeVisible();
+    await expect(phaseRail.getByTestId('fold-rail-tree')).toBeVisible();
+    await expect(phaseRail).toHaveAttribute('data-centers', /^\d+(?:,\d+)+$/);
 
     await page.evaluate(() => {
       const w = window as unknown as {
@@ -760,8 +773,13 @@ test.describe('fold rail hover-scoped observers (desktop pointer)', () => {
     const nestedRow = nestedPanel.getByRole('button', { name: /^Ran / }).first();
     await nestedRow.hover();
 
+    const centersBefore = (await phaseRail.getAttribute('data-centers')) ?? '';
+    const lastBranchIndex = String(centersBefore.split(',').length - 1);
     await expect(nestedRail).toHaveAttribute('data-fold-lit', '0');
-    await expect(phaseRail).toHaveAttribute('data-fold-lit', '1');
+    await expect(phaseRail).toHaveAttribute('data-fold-lit', lastBranchIndex);
+    const phasePathBefore = await phaseRail.getByTestId('fold-rail-path').getAttribute('d');
+    expect(phasePathBefore).toBeTruthy();
+
     const activeObserves = await page.evaluate(
       () =>
         (window as unknown as { __foldObserver: { ancestorObserves: number } }).__foldObserver
@@ -779,8 +797,12 @@ test.describe('fold rail hover-scoped observers (desktop pointer)', () => {
     await firstGroupHeader.evaluate((el) => (el as HTMLElement).click());
     await expect(firstGroupHeader).toHaveAttribute('aria-expanded', 'true');
     await expect(phaseRail).not.toHaveAttribute('data-fold-lit');
+    await expect.poll(() => phaseRail.getAttribute('data-centers')).not.toBe(centersBefore);
     await nestedRow.hover();
     await expect(nestedRail).toHaveAttribute('data-fold-lit', '0');
-    await expect(phaseRail).toHaveAttribute('data-fold-lit', '1');
+    await expect(phaseRail).toHaveAttribute('data-fold-lit', lastBranchIndex);
+    await expect
+      .poll(() => phaseRail.getByTestId('fold-rail-path').getAttribute('d'))
+      .not.toBe(phasePathBefore);
   });
 });

@@ -6,11 +6,14 @@ export const MAX_ZOOM = 4;
 const ZOOM_STEP = 0.25;
 const KEYBOARD_PAN_STEP = 40;
 const DRAG_THRESHOLD_PX = 3;
+const TOUCH_COMPAT_MOUSE_WINDOW_MS = 500;
 
 interface PanOffset {
   x: number;
   y: number;
 }
+
+type StopDragMode = 'commit' | 'discard' | 'revert';
 
 interface UseMermaidZoomOptions {
   containerRef?: React.RefObject<HTMLDivElement | null>;
@@ -19,6 +22,8 @@ interface UseMermaidZoomOptions {
   includeScaleInTransform?: boolean;
   /** Whether wheel events zoom only with Ctrl/Meta ('modifier') or always ('always'). */
   wheelZoomMode?: 'modifier' | 'always';
+  /** Allow single-finger touch pan always ('always') or only while zoomed in ('zoomed'). */
+  touchPanMode?: 'always' | 'zoomed';
   wheelDep?: unknown;
 }
 
@@ -27,12 +32,23 @@ export function formatMermaidTransform(pan: PanOffset, zoom: number, includeScal
   return includeScale ? `${translate} scale(${zoom})` : translate;
 }
 
+const INTERACTIVE_TARGET_SELECTOR =
+  'button, a, input, textarea, select, [role="button"], [contenteditable="true"]';
+
 function isInteractiveTarget(target: EventTarget | null): boolean {
+  if (target == null || typeof target !== 'object') {
+    return false;
+  }
+  let element: Element | null = null;
+  if ('closest' in target && typeof target.closest === 'function') {
+    element = target as Element;
+  } else if ('parentElement' in target) {
+    element = (target as Node).parentElement;
+  }
   return (
-    target instanceof Element &&
-    target.closest(
-      'button, a, input, textarea, select, [role="button"], [contenteditable="true"]',
-    ) != null
+    element != null &&
+    typeof element.closest === 'function' &&
+    element.closest(INTERACTIVE_TARGET_SELECTOR) != null
   );
 }
 
@@ -41,6 +57,7 @@ export default function useMermaidZoom({
   panLayerRef,
   includeScaleInTransform = true,
   wheelZoomMode = 'modifier',
+  touchPanMode = 'always',
   wheelDep,
 }: UseMermaidZoomOptions = {}) {
   const [zoom, setZoom] = useState(1);
@@ -54,6 +71,8 @@ export default function useMermaidZoom({
   const frameWindowRef = useRef<Window | null>(null);
   const isPanningRef = useRef(false);
   const activePointerIdRef = useRef<number | null>(null);
+  const activePointerTypeRef = useRef<string | null>(null);
+  const lastTouchTimeRef = useRef(0);
   const panStartRef = useRef<PanOffset>({ x: 0, y: 0 });
   const dragOriginPanRef = useRef<PanOffset>({ x: 0, y: 0 });
   const didDragRef = useRef(false);
@@ -89,12 +108,21 @@ export default function useMermaidZoom({
   }, [applyTransform, cancelPendingFrame]);
 
   const stopDrag = useCallback(
-    (commit: boolean) => {
+    (mode: StopDragMode) => {
       const cleanup = dragCleanupRef.current;
       dragCleanupRef.current = null;
       cleanup?.();
 
-      flushPendingPan();
+      if (mode === 'revert') {
+        cancelPendingFrame();
+        pendingPanRef.current = null;
+        const origin = dragOriginPanRef.current;
+        panRef.current = origin;
+        didDragRef.current = false;
+        applyTransform(origin, zoomRef.current);
+      } else {
+        flushPendingPan();
+      }
 
       const container = containerRef?.current;
       const pointerId = activePointerIdRef.current;
@@ -108,17 +136,21 @@ export default function useMermaidZoom({
         }
       }
 
+      if (activePointerTypeRef.current === 'touch') {
+        lastTouchTimeRef.current = Date.now();
+      }
       activePointerIdRef.current = null;
+      activePointerTypeRef.current = null;
       if (isPanningRef.current) {
         isPanningRef.current = false;
         setIsPanning(false);
       }
-      if (commit) {
-        const committed = panRef.current;
-        setPan((prev) => (prev.x === committed.x && prev.y === committed.y ? prev : committed));
+      if (mode === 'commit' || mode === 'revert') {
+        const settled = panRef.current;
+        setPan((prev) => (prev.x === settled.x && prev.y === settled.y ? prev : settled));
       }
     },
-    [containerRef, flushPendingPan],
+    [applyTransform, cancelPendingFrame, containerRef, flushPendingPan],
   );
 
   const applyZoomDelta = useCallback(
@@ -148,7 +180,7 @@ export default function useMermaidZoom({
   }, [applyZoomDelta]);
 
   const handleResetZoom = useCallback(() => {
-    stopDrag(false);
+    stopDrag('discard');
     const resetPan = { x: 0, y: 0 };
     panRef.current = resetPan;
     zoomRef.current = 1;
@@ -194,9 +226,9 @@ export default function useMermaidZoom({
   );
 
   const startDrag = useCallback(
-    (clientX: number, clientY: number, pointerId: number | null) => {
+    (clientX: number, clientY: number, pointerId: number | null, pointerType: string | null) => {
       if (isPanningRef.current) {
-        stopDrag(true);
+        stopDrag('commit');
       }
 
       const container = containerRef?.current;
@@ -208,6 +240,7 @@ export default function useMermaidZoom({
 
       didDragRef.current = false;
       activePointerIdRef.current = pointerId;
+      activePointerTypeRef.current = pointerType;
       dragOriginPanRef.current = panRef.current;
       panStartRef.current = {
         x: clientX - panRef.current.x,
@@ -251,28 +284,36 @@ export default function useMermaidZoom({
         if (activePointerIdRef.current != null && event.pointerId !== activePointerIdRef.current) {
           return;
         }
-        stopDrag(true);
+        stopDrag('commit');
+      };
+      const onPointerCancel = (event: PointerEvent) => {
+        if (activePointerIdRef.current != null && event.pointerId !== activePointerIdRef.current) {
+          return;
+        }
+        /* Native touch scrolling or pinch-zoom cancels the touch pointer; revert any
+         * pre-cancel jitter so scrolling across a diagram never accumulates drift. */
+        stopDrag(activePointerTypeRef.current === 'touch' ? 'revert' : 'commit');
       };
       const onMouseMove = (event: MouseEvent) => {
         onMove(event.clientX, event.clientY);
       };
       const onMouseUp = () => {
-        stopDrag(true);
+        stopDrag('commit');
       };
       const onBlur = () => {
-        stopDrag(true);
+        stopDrag('commit');
       };
 
       if (pointerId != null) {
         eventDocument.addEventListener('pointermove', onPointerMove);
         eventDocument.addEventListener('pointerup', onPointerEnd);
-        eventDocument.addEventListener('pointercancel', onPointerEnd);
+        eventDocument.addEventListener('pointercancel', onPointerCancel);
         container?.addEventListener('lostpointercapture', onPointerEnd);
         eventWindow.addEventListener('blur', onBlur);
         dragCleanupRef.current = () => {
           eventDocument.removeEventListener('pointermove', onPointerMove);
           eventDocument.removeEventListener('pointerup', onPointerEnd);
-          eventDocument.removeEventListener('pointercancel', onPointerEnd);
+          eventDocument.removeEventListener('pointercancel', onPointerCancel);
           container?.removeEventListener('lostpointercapture', onPointerEnd);
           eventWindow.removeEventListener('blur', onBlur);
         };
@@ -292,20 +333,34 @@ export default function useMermaidZoom({
 
   const handlePointerDown = useCallback(
     (e: React.PointerEvent) => {
+      if (e.pointerType === 'touch') {
+        lastTouchTimeRef.current = Date.now();
+      }
+      if (activePointerIdRef.current != null && e.pointerId !== activePointerIdRef.current) {
+        return;
+      }
+      if (e.pointerType === 'touch' && touchPanMode === 'zoomed' && zoomRef.current <= 1) {
+        return;
+      }
       if (e.button !== 0 || isInteractiveTarget(e.target)) {
         return;
       }
-      startDrag(e.clientX, e.clientY, e.pointerId);
+      startDrag(e.clientX, e.clientY, e.pointerId, e.pointerType || null);
     },
-    [startDrag],
+    [startDrag, touchPanMode],
   );
 
   const handleMouseDown = useCallback(
     (e: React.MouseEvent) => {
-      if (isPanningRef.current || e.button !== 0 || isInteractiveTarget(e.target)) {
+      if (
+        isPanningRef.current ||
+        Date.now() - lastTouchTimeRef.current < TOUCH_COMPAT_MOUSE_WINDOW_MS ||
+        e.button !== 0 ||
+        isInteractiveTarget(e.target)
+      ) {
         return;
       }
-      startDrag(e.clientX, e.clientY, null);
+      startDrag(e.clientX, e.clientY, null, 'mouse');
     },
     [startDrag],
   );
@@ -372,7 +427,7 @@ export default function useMermaidZoom({
 
   useEffect(() => {
     return () => {
-      stopDrag(false);
+      stopDrag('discard');
     };
   }, [stopDrag]);
 
@@ -388,8 +443,19 @@ export default function useMermaidZoom({
         applyZoomDelta(delta);
       }
     };
+    const onTouchEnd = (e: PointerEvent) => {
+      if (e.pointerType === 'touch') {
+        lastTouchTimeRef.current = Date.now();
+      }
+    };
     container.addEventListener('wheel', onWheel, { passive: false });
-    return () => container.removeEventListener('wheel', onWheel);
+    container.addEventListener('pointerup', onTouchEnd, { passive: true });
+    container.addEventListener('pointercancel', onTouchEnd, { passive: true });
+    return () => {
+      container.removeEventListener('wheel', onWheel);
+      container.removeEventListener('pointerup', onTouchEnd);
+      container.removeEventListener('pointercancel', onTouchEnd);
+    };
   }, [applyZoomDelta, containerRef, wheelDep, wheelZoomMode]);
 
   return {

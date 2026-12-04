@@ -274,6 +274,7 @@ export const MermaidRenderer = memo(function MermaidRenderer({
   } = useMermaidZoom({
     containerRef,
     panLayerRef,
+    touchPanMode: fillContainer ? 'always' : 'zoomed',
     wheelDep: `${blobUrl}:${isLoading}`,
   });
 
