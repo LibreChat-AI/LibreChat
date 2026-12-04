@@ -345,9 +345,11 @@ test.describe('steering queue and attachment settle motion', () => {
       expect(Math.abs(preAfterWidth - preBeforeWidth)).toBeLessThanOrEqual(1);
 
       // Expanding the grouped files and overflowing text attachment preserves stability.
-      const groupToggle = view.getByRole('button', { name: 'Show 2 files' });
-      await groupToggle.click();
-      await expect(groupToggle).toHaveAttribute('aria-expanded', 'true');
+      await view.getByRole('button', { name: 'Show 2 files' }).click();
+      await expect(view.getByRole('button', { name: 'Hide 2 files' })).toHaveAttribute(
+        'aria-expanded',
+        'true',
+      );
       const showAll = view.getByRole('button', { name: 'Show all' });
       await showAll.click();
       await expect(view.getByRole('button', { name: 'Collapse' })).toHaveAttribute(
