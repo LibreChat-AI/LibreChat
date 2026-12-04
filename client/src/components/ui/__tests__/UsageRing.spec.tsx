@@ -20,4 +20,13 @@ describe('UsageRing', () => {
       'stroke-text-destructive',
     );
   });
+
+  it('uses compact LTR containment for four-character labels like 100% and 99%+', () => {
+    render(<UsageRing ratio={1.42} text="99%+" label="Usage: 142% used" />);
+    const ring = screen.getByRole('img', { name: 'Usage: 142% used' });
+    const text = ring.querySelector('span');
+    expect(text).toHaveTextContent('99%+');
+    expect(text).toHaveAttribute('dir', 'ltr');
+    expect(text).toHaveClass('text-3xs', 'scale-80', 'tracking-tighter', 'truncate');
+  });
 });
