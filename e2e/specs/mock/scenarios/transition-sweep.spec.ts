@@ -427,3 +427,158 @@ test('Exported AnimatedSearchInput, legacy DataTable, shared primitives, and leg
   expect(reduced.btnLegacy.tp).toBe('none');
   expect(reduced.btnNeutral.tp).toBe('none');
 });
+
+const COPYLINK_AGENT = {
+  id: 'agent_transition_sweep_copylink',
+  name: 'Transition Sweep CopyLink Agent',
+  description: 'Synthetic marketplace agent verifying narrowed CopyLink label slide motion.',
+  provider: 'Mock Provider A',
+  model: 'mock-model-a',
+  category: 'general',
+  authorName: 'Test User',
+  createdAt: '2026-12-01T10:00:00.000Z',
+  updatedAt: '2026-12-01T10:00:00.000Z',
+};
+
+test('Agent detail CopyLink label slots use transition-slide, preserve keyboard focus across copy/close, and honor reduced motion @scenario:copylink-label-slide-motion', async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: {
+        writeText: async () => undefined,
+      },
+    });
+  });
+
+  await page.route('**/api/agents/categories*', (route) =>
+    route.fulfill({ json: [{ value: 'general', label: 'General', count: 1 }] }),
+  );
+  await page.route(`**/api/agents/${COPYLINK_AGENT.id}*`, (route) =>
+    route.fulfill({ json: COPYLINK_AGENT }),
+  );
+  await page.route('**/api/agents/marketplace*', (route) =>
+    route.fulfill({ json: { data: [COPYLINK_AGENT], has_more: false, after: null } }),
+  );
+  await page.route(/\/api\/agents(\?.*)?$/, (route) => {
+    if (route.request().method() !== 'GET') {
+      return route.continue();
+    }
+    return route.fulfill({ json: { data: [COPYLINK_AGENT], has_more: false, after: null } });
+  });
+
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  await page.goto('/agents/all', { timeout: 15000 });
+  const cardTrigger = page.getByRole('button', { name: COPYLINK_AGENT.name, exact: true });
+  await expect(cardTrigger).toBeVisible({ timeout: 15000 });
+  await cardTrigger.click();
+
+  const dialog = page.getByRole('dialog');
+  await expect(dialog).toBeVisible({ timeout: 10000 });
+  const copyBtn = dialog.getByRole('button', { name: /Copy link|Link copied/i });
+  await expect(copyBtn).toBeVisible({ timeout: 10000 });
+
+  const readSlots = () =>
+    copyBtn.evaluate((btn) => {
+      const wrapper = btn.querySelector('span[aria-hidden="true"].grid');
+      const slots = wrapper ? Array.from(wrapper.children) : [];
+      return slots.map((el) => {
+        const cs = getComputedStyle(el);
+        return {
+          tp: cs.transitionProperty,
+          td: cs.transitionDuration,
+          opacity: cs.opacity,
+          translate: cs.translate,
+          cls: el.className,
+        };
+      });
+    });
+
+  const beforeNormal = await readSlots();
+  expect(beforeNormal).toHaveLength(2);
+  for (const slot of beforeNormal) {
+    expect(slot.tp).toBe('opacity, translate');
+    expect(slot.td).toBe('0.3s');
+    expect(slot.cls).toContain('transition-slide');
+    expect(slot.cls).toContain('motion-reduce:transition-none');
+    expect(slot.cls).not.toContain('transition-all');
+  }
+
+  await copyBtn.evaluate((btn) => {
+    const wrapper = btn.querySelector('span[aria-hidden="true"].grid');
+    const ran: string[] = [];
+    (btn as HTMLElement & { __slotRuns?: string[] }).__slotRuns = ran;
+    for (const slot of Array.from(wrapper?.children ?? [])) {
+      slot.addEventListener('transitionrun', (event) => {
+        ran.push((event as TransitionEvent).propertyName);
+      });
+    }
+  });
+
+  await copyBtn.focus();
+  await expect(copyBtn).toBeFocused();
+  await page.keyboard.press('Enter');
+
+  await expect(copyBtn).toHaveAttribute('aria-label', /Link copied/i);
+  await expect(copyBtn).toBeFocused();
+  await expect(dialog.locator('[role="status"]').filter({ hasText: /Link copied/i })).toHaveCount(
+    1,
+  );
+  await expect
+    .poll(async () => {
+      const slots = await readSlots();
+      return {
+        idleOpacity: slots[0]?.opacity,
+        copiedOpacity: slots[1]?.opacity,
+        copiedTranslate: slots[1]?.translate,
+      };
+    })
+    .toEqual({ idleOpacity: '0', copiedOpacity: '1', copiedTranslate: '0px' });
+
+  const ranProps = await copyBtn.evaluate(
+    (btn) => (btn as HTMLElement & { __slotRuns?: string[] }).__slotRuns ?? [],
+  );
+  expect(ranProps.length).toBeGreaterThan(0);
+  expect(ranProps.every((prop) => prop === 'opacity' || prop === 'translate')).toBe(true);
+
+  await page.keyboard.press('Escape');
+  await expect(dialog).toBeHidden({ timeout: 5000 });
+
+  // Reduced motion disables slot transitions while preserving copy state and focus
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await cardTrigger.click();
+  await expect(dialog).toBeVisible({ timeout: 10000 });
+  await expect(copyBtn).toBeVisible({ timeout: 10000 });
+
+  const beforeReduced = await readSlots();
+  expect(beforeReduced).toHaveLength(2);
+  for (const slot of beforeReduced) {
+    expect(slot.tp).toBe('none');
+  }
+
+  await copyBtn.evaluate((btn) => {
+    const wrapper = btn.querySelector('span[aria-hidden="true"].grid');
+    const ran: string[] = [];
+    (btn as HTMLElement & { __reducedSlotRuns?: string[] }).__reducedSlotRuns = ran;
+    for (const slot of Array.from(wrapper?.children ?? [])) {
+      slot.addEventListener('transitionrun', (event) => {
+        ran.push((event as TransitionEvent).propertyName);
+      });
+    }
+  });
+
+  await copyBtn.focus();
+  await expect(copyBtn).toBeFocused();
+  await page.keyboard.press('Enter');
+
+  await expect(copyBtn).toHaveAttribute('aria-label', /Link copied/i);
+  await expect(copyBtn).toBeFocused();
+  const reducedRuns = await copyBtn.evaluate(
+    (btn) => (btn as HTMLElement & { __reducedSlotRuns?: string[] }).__reducedSlotRuns ?? [],
+  );
+  expect(reducedRuns).toEqual([]);
+
+  await page.keyboard.press('Escape');
+  await expect(dialog).toBeHidden({ timeout: 5000 });
+});
