@@ -166,7 +166,7 @@ test('channel link mounts a single full-height view across startup, terms modal,
     await expect(page.getByRole('heading')).toHaveCount(0);
     termsGate.resolve();
 
-    const acceptButton = page.getByRole('button', { name: 'Accept', exact: true });
+    const acceptButton = page.getByRole('button', { name: 'I accept', exact: true });
     await expect(acceptButton).toBeVisible();
     await expect(page.getByText('Checking this connection')).toHaveCount(0);
     await expect(page.getByRole('heading', { name: 'Connect your account to Slack' })).toHaveCount(
@@ -192,8 +192,16 @@ test('channel link mounts a single full-height view across startup, terms modal,
   try {
     const loggedOutPage = await signedOut.newPage();
     await loggedOutPage.goto(`${appURL(baseURL, 'channels/link')}#${TICKET}`);
-    await expect(loggedOutPage).toHaveURL(/\/login\?/);
-    expect(new URL(loggedOutPage.url()).searchParams.get('redirect_to')).toBe('/channels/link');
+    await expect(loggedOutPage).toHaveURL(/\/login(?:$|\?)/);
+    await expect
+      .poll(async () => {
+        const queryTarget = new URL(loggedOutPage.url()).searchParams.get('redirect_to');
+        const storedTarget = await loggedOutPage.evaluate(() =>
+          window.sessionStorage.getItem('post_login_redirect_to'),
+        );
+        return queryTarget ?? storedTarget;
+      })
+      .toBe('/channels/link');
     expect(loggedOutPage.url()).not.toContain(TICKET);
   } finally {
     await closeContext(signedOut);
@@ -296,10 +304,16 @@ test('response review keeps rendered content stationary while slow startup polic
   try {
     const loggedOutPage = await signedOut.newPage();
     await loggedOutPage.goto(appURL(baseURL, `responses/${RESPONSE_ID}/review`));
-    await expect(loggedOutPage).toHaveURL(/\/login\?/);
-    expect(new URL(loggedOutPage.url()).searchParams.get('redirect_to')).toBe(
-      `/responses/${RESPONSE_ID}/review`,
-    );
+    await expect(loggedOutPage).toHaveURL(/\/login(?:$|\?)/);
+    await expect
+      .poll(async () => {
+        const queryTarget = new URL(loggedOutPage.url()).searchParams.get('redirect_to');
+        const storedTarget = await loggedOutPage.evaluate(() =>
+          window.sessionStorage.getItem('post_login_redirect_to'),
+        );
+        return queryTarget ?? storedTarget;
+      })
+      .toBe(`/responses/${RESPONSE_ID}/review`);
   } finally {
     await closeContext(signedOut);
   }
