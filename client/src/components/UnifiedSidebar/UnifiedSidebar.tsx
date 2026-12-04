@@ -18,10 +18,7 @@ import {
   MOBILE_DRAWER_WIDTH,
   DRAWER_UNPAINTED,
 } from './constants';
-import useSidebarToggle, {
-  isDesktopToggleInstant,
-  setDesktopToggleInstant,
-} from '~/hooks/Nav/useSidebarToggle';
+import useSidebarToggle, { desktopToggleInstantAtom } from '~/hooks/Nav/useSidebarToggle';
 import { isWorkspaceRoute, workspacePanel } from '~/components/Workspace/presentation';
 import { filesDialogTriggerAtom, showFilesDialogAtom } from '~/store/filesDialog';
 import { MobileHeader, MobileBottomBar, MobileShortcutTargets } from './mobile';
@@ -82,6 +79,7 @@ function UnifiedSidebar({
   const { isSmallScreen, expanded } = useSidebarState();
   const [showFiles, setShowFiles] = useAtom(showFilesDialogAtom);
   const [filesDialogTrigger, setFilesDialogTrigger] = useAtom(filesDialogTriggerAtom);
+  const [desktopToggleInstant, setDesktopToggleInstant] = useAtom(desktopToggleInstantAtom);
   const { setSidebarOpen } = useSidebarToggle();
   const prefersReducedMotion = useMediaQuery('(prefers-reduced-motion: reduce)');
   const [sidebarWidth, setSidebarWidth] = useState(getInitialWidth);
@@ -141,14 +139,12 @@ function UnifiedSidebar({
   renderedWidthRef.current = renderedWidth;
   const renderedResizeNowRef = useRef(Math.round(resizeNow));
   renderedResizeNowRef.current = Math.round(resizeNow);
-  const instantToggle = !isSmallScreen && isDesktopToggleInstant();
+  const instantToggle = !isSmallScreen && desktopToggleInstant;
   const prevPanelExpandedRef = useRef(panelExpanded);
 
   /** When desktop panel collapses while focus sits inside the panel or on the
    *  resize separator, hand focus to the rail's expand trigger instead of
-   *  leaving focus stranded inside an inert hidden region. Also clear any
-   *  single-toggle instant flag on the next frame so subsequent pointer toggles
-   *  keep their subtle opacity reveal. */
+   *  leaving focus stranded inside an inert hidden region. */
   useEffect(() => {
     const collapsedFromOpen = !isSmallScreen && prevPanelExpandedRef.current && !panelExpanded;
     prevPanelExpandedRef.current = panelExpanded;
@@ -161,13 +157,19 @@ function UnifiedSidebar({
           ?.focus();
       }
     }
-    if (!isSmallScreen && isDesktopToggleInstant()) {
-      const frame = requestAnimationFrame(() => {
-        setDesktopToggleInstant(false);
-      });
-      return () => cancelAnimationFrame(frame);
-    }
   }, [panelExpanded, isSmallScreen]);
+
+  /** Clear the single-toggle instant flag on the next frame so subsequent
+   *  pointer toggles keep their subtle opacity reveal. */
+  useEffect(() => {
+    if (isSmallScreen || !desktopToggleInstant) {
+      return;
+    }
+    const frame = requestAnimationFrame(() => {
+      setDesktopToggleInstant(false);
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [isSmallScreen, desktopToggleInstant, setDesktopToggleInstant]);
 
   useEffect(() => {
     if (isSmallScreen || !panelExpanded) {

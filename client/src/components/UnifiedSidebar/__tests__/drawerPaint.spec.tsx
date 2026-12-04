@@ -1,3 +1,4 @@
+import { atom, getDefaultStore } from 'jotai';
 import { MemoryRouter } from 'react-router-dom';
 import { render, fireEvent, act } from '@testing-library/react';
 import type { PointerEvent as ReactPointerEvent, ReactNode, RefObject } from 'react';
@@ -32,16 +33,14 @@ jest.mock('~/hooks/Nav/useSidebarState', () => ({
   default: () => mockSidebarState,
 }));
 
-let mockDesktopToggleInstant = false;
-const mockSetDesktopToggleInstant = jest.fn((value: boolean) => {
-  mockDesktopToggleInstant = value;
-});
+const mockDesktopToggleInstantAtom = atom(false);
 
 jest.mock('~/hooks/Nav/useSidebarToggle', () => ({
   __esModule: true,
   default: () => ({ setSidebarOpen: jest.fn(), toggleSidebar: jest.fn() }),
-  isDesktopToggleInstant: () => mockDesktopToggleInstant,
-  setDesktopToggleInstant: (value: boolean) => mockSetDesktopToggleInstant(value),
+  get desktopToggleInstantAtom() {
+    return mockDesktopToggleInstantAtom;
+  },
 }));
 
 jest.mock('~/hooks/Nav/useUnifiedSidebarLinks', () => ({
@@ -215,8 +214,7 @@ describe('desktop imperative drag resize, instant keyboard toggle, and focus han
     localStorage.clear();
     mockSidebarState.isSmallScreen = false;
     mockSidebarState.expanded = true;
-    mockDesktopToggleInstant = false;
-    mockSetDesktopToggleInstant.mockClear();
+    getDefaultStore().set(mockDesktopToggleInstantAtom, false);
     mockDesktopSidebar.mockClear();
     document.body.style.userSelect = '';
     Object.defineProperty(window, 'innerWidth', { value: 1440, writable: true });
@@ -229,7 +227,7 @@ describe('desktop imperative drag resize, instant keyboard toggle, and focus han
 
   afterEach(() => {
     mockSidebarState.isSmallScreen = true;
-    mockDesktopToggleInstant = false;
+    getDefaultStore().set(mockDesktopToggleInstantAtom, false);
     jest.restoreAllMocks();
   });
 
@@ -357,7 +355,12 @@ describe('desktop imperative drag resize, instant keyboard toggle, and focus han
   });
 
   it('suppresses desktop transition on keyboard toggle and moves focus out of collapsing nav', () => {
-    mockDesktopToggleInstant = true;
+    const queuedFrames: FrameRequestCallback[] = [];
+    (window.requestAnimationFrame as jest.Mock).mockImplementation((cb: FrameRequestCallback) => {
+      queuedFrames.push(cb);
+      return queuedFrames.length;
+    });
+    getDefaultStore().set(mockDesktopToggleInstantAtom, true);
     const { container, rerender, getByTestId } = render(
       <MemoryRouter>
         <UnifiedSidebar switchToHistory />
@@ -365,7 +368,12 @@ describe('desktop imperative drag resize, instant keyboard toggle, and focus han
     );
     const aside = container.querySelector('aside') as HTMLElement;
     expect(aside.getAttribute('data-sidebar-transition')).toBe('none');
-    expect(mockSetDesktopToggleInstant).toHaveBeenCalledWith(false);
+    act(() => {
+      while (queuedFrames.length > 0) {
+        queuedFrames.shift()?.(0);
+      }
+    });
+    expect(getDefaultStore().get(mockDesktopToggleInstantAtom)).toBe(false);
 
     // Focus inside nav, then collapse panel -> focus hands off to open-sidebar-button
     const innerBtn = getByTestId('nav-inner-button');
