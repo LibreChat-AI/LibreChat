@@ -1,0 +1,164 @@
+import { PrincipalType } from 'librechat-data-provider';
+import { createPublicKey, generateKeyPairSync, verify } from 'node:crypto';
+import { createGroundmarkActionSigner, GroundmarkRefusedError } from './action';
+import { buildSignatureBase } from './signature';
+
+jest.mock('@librechat/data-schemas', () => ({
+  ...jest.requireActual('@librechat/data-schemas'),
+  logger: { warn: jest.fn(), info: jest.fn(), error: jest.fn(), debug: jest.fn() },
+}));
+
+const { privateKey } = generateKeyPairSync('ed25519');
+const KEY_ENV = 'GROUNDMARK_ACTION_SPEC_KEY';
+
+const config = () => ({
+  identities: [
+    {
+      id: 'purchasing',
+      domain: 'agent.example.com',
+      keyEnv: KEY_ENV,
+      agents: ['agent_buyer'],
+      allow: [{ type: 'group', id: 'buyers' }],
+      audiences: [{ domain: 'supplier.example.com', operations: ['listOrders'] }],
+    },
+  ],
+});
+
+const groundmarkAction = { metadata: { auth: { type: 'groundmark' } } };
+const buyers = async () => [
+  { principalType: PrincipalType.USER, principalId: 'u1' },
+  { principalType: PrincipalType.GROUP, principalId: 'buyers' },
+];
+const request = {
+  method: 'GET',
+  url: 'https://supplier.example.com/agent/orders?status=open',
+  headers: { 'Content-Type': 'application/json' },
+  coverHeaders: [],
+};
+
+beforeAll(() => {
+  process.env[KEY_ENV] = privateKey.export({ format: 'pem', type: 'pkcs8' }).toString();
+});
+
+afterAll(() => {
+  delete process.env[KEY_ENV];
+});
+
+describe('createGroundmarkActionSigner', () => {
+  it('returns nothing for Actions with other auth types', () => {
+    for (const type of ['none', 'service_http', 'oauth', undefined]) {
+      expect(
+        createGroundmarkActionSigner({
+          action: { metadata: { auth: { type } } },
+          agentId: 'agent_buyer',
+          user: { id: 'u1' },
+          config: config(),
+          getUserPrincipals: buyers,
+        }),
+      ).toBeUndefined();
+    }
+  });
+
+  it('signs for an allowed user with a signature the agent key verifies', async () => {
+    const sign = createGroundmarkActionSigner({
+      action: groundmarkAction,
+      operation: 'listOrders',
+      agentId: 'agent_buyer',
+      user: { id: 'u1', role: 'USER' },
+      config: config(),
+      getUserPrincipals: buyers,
+    })!;
+    const added = await sign(request);
+
+    expect(added['signature-input']).toContain(';keyid="agent.example.com";alg="ed25519"');
+    const params = /^sig1=\(([^)]*)\)(.*)$/.exec(added['signature-input'])!;
+    const components = params[1].split(' ').map((c) => c.slice(1, -1));
+    const values = [...params[2].matchAll(/;([a-z]+)=("[^"]*"|\d+)/g)].map(
+      ([, name, value]) =>
+        [name, value.startsWith('"') ? value.slice(1, -1) : Number(value)] as [
+          string,
+          string | number,
+        ],
+    );
+    const { base } = buildSignatureBase(request, components, values);
+    const raw = Buffer.from(/^sig1=:(.*):$/.exec(added.signature)![1], 'base64');
+    expect(verify(null, Buffer.from(base), createPublicKey(privateKey), raw)).toBe(true);
+  });
+
+  it('refuses a user off the allow-list with a code and no names', async () => {
+    const sign = createGroundmarkActionSigner({
+      action: groundmarkAction,
+      operation: 'listOrders',
+      agentId: 'agent_buyer',
+      user: { id: 'u2' },
+      config: config(),
+      getUserPrincipals: async () => [{ principalType: PrincipalType.USER, principalId: 'u2' }],
+    })!;
+
+    const error = await sign(request).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(GroundmarkRefusedError);
+    expect((error as GroundmarkRefusedError).code).toBe('user_not_allowed');
+    expect((error as Error).message).toBe('Groundmark signing refused (user_not_allowed)');
+  });
+
+  it('refuses an operation the audience does not list', async () => {
+    const sign = createGroundmarkActionSigner({
+      action: groundmarkAction,
+      operation: 'placeOrder',
+      agentId: 'agent_buyer',
+      user: { id: 'u1' },
+      config: config(),
+      getUserPrincipals: buyers,
+    })!;
+    await expect(sign(request)).rejects.toMatchObject({ code: 'operation_not_allowed' });
+  });
+
+  it.each([
+    ['without an agent, as Assistants run', { agentId: undefined, config: config() }],
+    ['without a groundmark section', { agentId: 'agent_buyer', config: undefined }],
+  ])('refuses %s', async (_label, overrides) => {
+    const sign = createGroundmarkActionSigner({
+      action: groundmarkAction,
+      operation: 'listOrders',
+      user: { id: 'u1' },
+      getUserPrincipals: buyers,
+      ...overrides,
+    })!;
+    await expect(sign(request)).rejects.toMatchObject({ code: 'no_identity' });
+  });
+
+  it('refuses a run with no user', async () => {
+    const sign = createGroundmarkActionSigner({
+      action: groundmarkAction,
+      operation: 'listOrders',
+      agentId: 'agent_buyer',
+      user: null,
+      config: config(),
+      getUserPrincipals: buyers,
+    })!;
+    await expect(sign(request)).rejects.toMatchObject({ code: 'no_user' });
+  });
+
+  it('reuses one resolver, and so one key load, per loaded config section', async () => {
+    const section = config();
+    const principals = jest.fn(buyers);
+    const make = () =>
+      createGroundmarkActionSigner({
+        action: groundmarkAction,
+        operation: 'listOrders',
+        agentId: 'agent_buyer',
+        user: { id: 'u1' },
+        config: section,
+        getUserPrincipals: principals,
+      })!;
+    await make()(request);
+    delete process.env[KEY_ENV];
+    try {
+      /** A second resolver would have to read the key again, and now it is gone. */
+      await expect(make()(request)).resolves.toHaveProperty('signature');
+    } finally {
+      process.env[KEY_ENV] = privateKey.export({ format: 'pem', type: 'pkcs8' }).toString();
+    }
+    expect(principals).toHaveBeenCalledTimes(2);
+  });
+});

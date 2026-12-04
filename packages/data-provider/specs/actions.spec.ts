@@ -918,8 +918,9 @@ describe('Authentication Handling', () => {
     });
   });
 
-  it('refuses a Groundmark action instead of sending it unsigned', async () => {
+  it('refuses a Groundmark action without a signer instead of sending it unsigned', async () => {
     mockedAxios.get.mockClear();
+    mockedAxios.request.mockClear();
     const actionRequest = new ActionRequest(
       'https://supplier.example.com',
       '/agent/orders',
@@ -930,10 +931,205 @@ describe('Authentication Handling', () => {
     );
 
     const executor = actionRequest.createExecutor().setParams({ status: 'open' });
-    await expect(executor.setAuth({ auth: { type: AuthTypeEnum.Groundmark } })).rejects.toThrow(
-      GROUNDMARK_SIGNING_UNAVAILABLE,
-    );
+    await executor.setAuth({ auth: { type: AuthTypeEnum.Groundmark } });
+    await expect(executor.execute()).rejects.toThrow(GROUNDMARK_SIGNING_UNAVAILABLE);
     expect(mockedAxios.get).not.toHaveBeenCalled();
+    expect(mockedAxios.request).not.toHaveBeenCalled();
+  });
+});
+
+describe('Groundmark signed execution', () => {
+  const signature = {
+    'signature-input': 'sig1=("@method" "@authority" "@target-uri");created=1',
+    signature: 'sig1=:AAAA:',
+  };
+  let sign: jest.Mock;
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    sign = jest.fn(async (request: { body?: string }) =>
+      request.body ? { ...signature, 'content-digest': 'sha-256=:x:' } : signature,
+    );
+    mockedAxios.request.mockResolvedValue({ status: 200, data: { ok: true } });
+    mockedAxios.isAxiosError.mockImplementation(
+      (error: unknown) => (error as { isAxiosError?: boolean })?.isAxiosError === true,
+    );
+  });
+
+  const groundmarkExecutor = async (
+    method: string,
+    params: Record<string, unknown>,
+    options: {
+      contentType?: string;
+      locations?: Record<string, 'query' | 'path' | 'header' | 'body'>;
+    } = {},
+  ) => {
+    const request = new ActionRequest(
+      'https://supplier.example.com',
+      '/agent/{area}',
+      method,
+      'listOrders',
+      false,
+      options.contentType ?? 'application/json',
+      options.locations,
+    );
+    const executor = request.createExecutor().setParams(params);
+    await executor.setAuth({ auth: { type: AuthTypeEnum.Groundmark } });
+    return executor;
+  };
+
+  it('signs the exact URL it sends, query string included', async () => {
+    const executor = await groundmarkExecutor(
+      'GET',
+      { area: 'orders', status: 'open', tags: ['a b', 'c'] },
+      { locations: { area: 'path', status: 'query', tags: 'query' } },
+    );
+    await executor.execute({ sign });
+
+    const url = 'https://supplier.example.com/agent/orders?status=open&tags=a+b&tags=c';
+    expect(sign).toHaveBeenCalledWith({
+      method: 'GET',
+      url,
+      headers: { 'Content-Type': 'application/json' },
+      body: undefined,
+      coverHeaders: [],
+      nonce: undefined,
+    });
+    const sent = mockedAxios.request.mock.calls[0][0];
+    expect(sent).toMatchObject({ method: 'get', url, data: undefined });
+    expect(sent.params).toBeUndefined();
+    expect(sent.headers).toMatchObject(signature);
+    expect(mockedAxios.get).not.toHaveBeenCalled();
+  });
+
+  it('serializes a JSON body once and sends the bytes it signed', async () => {
+    const executor = await groundmarkExecutor(
+      'POST',
+      { area: 'link', challenge: 'gmlink_abc' },
+      { locations: { area: 'path', challenge: 'body' } },
+    );
+    await executor.execute({ sign });
+
+    const body = '{"challenge":"gmlink_abc"}';
+    expect(sign.mock.calls[0][0].body).toBe(body);
+    const sent = mockedAxios.request.mock.calls[0][0];
+    expect(sent.data).toBe(body);
+    expect(sent.headers['content-digest']).toBe('sha-256=:x:');
+    expect(sent.transformRequest[0](body)).toBe(body);
+  });
+
+  it('form-encodes a urlencoded body', async () => {
+    const executor = await groundmarkExecutor(
+      'POST',
+      { area: 'link', challenge: 'gmlink_abc', note: 'a&b' },
+      {
+        contentType: 'application/x-www-form-urlencoded',
+        locations: { area: 'path', challenge: 'body', note: 'body' },
+      },
+    );
+    await executor.execute({ sign });
+    expect(sign.mock.calls[0][0].body).toBe('challenge=gmlink_abc&note=a%26b');
+  });
+
+  it('refuses a body type it cannot serialize deterministically', async () => {
+    const executor = await groundmarkExecutor(
+      'POST',
+      { area: 'x', file: 'y' },
+      { contentType: 'multipart/form-data', locations: { area: 'path', file: 'body' } },
+    );
+    await expect(executor.execute({ sign })).rejects.toThrow(
+      'cannot sign a multipart/form-data body',
+    );
+    expect(mockedAxios.request).not.toHaveBeenCalled();
+  });
+
+  it('asks the signer to cover headers that tool arguments set', async () => {
+    const executor = await groundmarkExecutor(
+      'GET',
+      { area: 'orders', 'X-Account': 'northwind' },
+      { locations: { area: 'path', 'X-Account': 'header' } },
+    );
+    await executor.execute({ sign });
+    expect(sign.mock.calls[0][0].coverHeaders).toEqual(['X-Account']);
+    expect(sign.mock.calls[0][0].headers['X-Account']).toBe('northwind');
+  });
+
+  it.each(['Signature', 'signature-input', 'Content-Digest'])(
+    'refuses a tool argument that sets the %s header',
+    async (name) => {
+      const executor = await groundmarkExecutor(
+        'GET',
+        { area: 'orders', [name]: 'forged' },
+        { locations: { area: 'path', [name]: 'header' } },
+      );
+      await expect(executor.execute({ sign })).rejects.toThrow(
+        `cannot set the ${name.toLowerCase()} header`,
+      );
+      expect(sign).not.toHaveBeenCalled();
+    },
+  );
+
+  it('answers an Accept-Signature nonce challenge once', async () => {
+    mockedAxios.request
+      .mockRejectedValueOnce({
+        isAxiosError: true,
+        response: {
+          status: 401,
+          headers: { 'accept-signature': 'sig1=("@method" "@target-uri");nonce="n-\\"42\\""' },
+        },
+      })
+      .mockResolvedValueOnce({ status: 200, data: { linked: true } });
+    const executor = await groundmarkExecutor(
+      'POST',
+      { area: 'link', challenge: 'gmlink_abc' },
+      { locations: { area: 'path', challenge: 'body' } },
+    );
+
+    const response = await executor.execute({ sign });
+    expect(response.data).toEqual({ linked: true });
+    expect(sign).toHaveBeenCalledTimes(2);
+    expect(sign.mock.calls[1][0].nonce).toBe('n-"42"');
+    expect(sign.mock.calls[1][0].body).toBe(sign.mock.calls[0][0].body);
+  });
+
+  it('does not retry a 401 without a nonce, or a second 401', async () => {
+    const unauthorized = { isAxiosError: true, response: { status: 401, headers: {} } };
+    mockedAxios.request.mockRejectedValueOnce(unauthorized);
+    const executor = await groundmarkExecutor(
+      'GET',
+      { area: 'orders' },
+      { locations: { area: 'path' } },
+    );
+    await expect(executor.execute({ sign })).rejects.toBe(unauthorized);
+    expect(sign).toHaveBeenCalledTimes(1);
+
+    const challenged = {
+      isAxiosError: true,
+      response: { status: 401, headers: { 'accept-signature': 'sig1=();nonce="n1"' } },
+    };
+    mockedAxios.request.mockRejectedValueOnce(challenged).mockRejectedValueOnce(challenged);
+    const again = await groundmarkExecutor(
+      'GET',
+      { area: 'orders' },
+      { locations: { area: 'path' } },
+    );
+    await expect(again.execute({ sign })).rejects.toBe(challenged);
+    expect(sign).toHaveBeenCalledTimes(3);
+  });
+
+  it('ignores a signer for Actions that are not Groundmark', async () => {
+    mockedAxios.get.mockResolvedValue({ data: {} });
+    const request = new ActionRequest(
+      'https://example.com',
+      '/test',
+      'GET',
+      'op',
+      false,
+      'application/json',
+    );
+    await request.createExecutor().setParams({}).execute({ sign });
+    expect(sign).not.toHaveBeenCalled();
+    expect(mockedAxios.get).toHaveBeenCalled();
   });
 });
 

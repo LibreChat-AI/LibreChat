@@ -7,6 +7,7 @@ const {
   Constants: AgentConstants,
 } = require('@librechat/agents');
 const {
+  createGroundmarkActionSigner,
   sendEvent,
   getToolkitKey,
   createGitHubCompareRegistry,
@@ -147,6 +148,7 @@ const {
   getRoleByName,
   setConvoLaneGit,
   getConvoLaneContext,
+  getUserPrincipals,
   reserveConvoLaneGitSeq,
 } = require('~/models');
 const { getFlowStateManager, getMCPServersRegistry } = require('~/config');
@@ -2076,6 +2078,14 @@ async function loadAgentTools({
       allowedAddresses: _allowedAddresses,
       maxResponseBytes: appConfig?.actions?.maxResponseBytes,
       timeoutMs: getOutboundTimeoutMs(appConfig, 'actionsMs'),
+      signRequest: createGroundmarkActionSigner({
+        action,
+        operation: requestBuilder.operation,
+        agentId: agent.id,
+        user: req.user,
+        config: appConfig?.groundmark,
+        getUserPrincipals,
+      }),
     });
 
     if (!tool) {
@@ -2689,6 +2699,14 @@ async function loadActionToolsForExecution({
       allowedAddresses,
       maxResponseBytes: appConfig?.actions?.maxResponseBytes,
       timeoutMs: getOutboundTimeoutMs(appConfig, 'actionsMs'),
+      signRequest: createGroundmarkActionSigner({
+        action,
+        operation: requestBuilder.operation,
+        agentId: agent?.id,
+        user: req.user,
+        config: appConfig?.groundmark,
+        getUserPrincipals,
+      }),
     });
 
     if (!tool) {
