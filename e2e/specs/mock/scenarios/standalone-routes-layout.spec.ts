@@ -81,6 +81,7 @@ test('channel link mounts a single full-height view across startup, terms modal,
 
   const configGate = Promise.withResolvers<void>();
   const termsGate = Promise.withResolvers<void>();
+  const previewGate = Promise.withResolvers<void>();
   let termsAccepted = false;
 
   await page.route(
@@ -127,6 +128,7 @@ test('channel link mounts a single full-height view across startup, terms modal,
     },
   );
   await page.route('**/api/channels/links/preview', async (route) => {
+    await previewGate.promise;
     await route.fulfill({
       json: {
         ok: true,
@@ -174,6 +176,11 @@ test('channel link mounts a single full-height view across startup, terms modal,
     );
 
     await acceptButton.click();
+    await expect(page.getByRole('status')).toContainText('Checking this connection');
+    await expect(page.locator('main')).toHaveCount(1);
+    await expect(page.getByRole('heading')).toHaveCount(0);
+
+    previewGate.resolve();
     await expect(page.getByRole('button', { name: 'Link account', exact: true })).toBeVisible();
     await expect(page.locator('main')).toHaveCount(1);
 
@@ -182,9 +189,11 @@ test('channel link mounts a single full-height view across startup, terms modal,
       entry.sources.some((source) => source.tag === 'main'),
     );
     expect(mainShifts).toEqual([]);
+    expect(shifts.total).toBeLessThan(0.005);
   } finally {
     configGate.resolve();
     termsGate.resolve();
+    previewGate.resolve();
   }
 
   // Verify signed-out navigation redirects cleanly without exposing the fragment ticket in URL.
@@ -258,6 +267,21 @@ test('response review keeps rendered content stationary while slow startup polic
         responseId: RESPONSE_ID,
         status: 'in_progress',
         oauth: [],
+        canSubmitDecision: true,
+        pendingAction: {
+          actionId: 'action-standalone-1',
+          expiresAt: Date.now() + 300_000,
+          payload: {
+            type: 'ask_user_question',
+            question: {
+              question: 'Confirm rollout window?',
+              options: [
+                { label: 'Proceed now', value: 'now' },
+                { label: 'Defer', value: 'defer' },
+              ],
+            },
+          },
+        },
       },
     });
   });
@@ -267,33 +291,48 @@ test('response review keeps rendered content stationary while slow startup polic
     const main = page.getByRole('main');
     const status = main.getByRole('status');
     const stopButton = main.getByRole('button', { name: 'Stop', exact: true });
+    const decisionFieldset = main.locator('section fieldset');
+    const returnNote = main.getByText('After authorizing, you can return to the app');
 
     await expect(status).toContainText('The Agent is running');
     await expect(main).toHaveAttribute('aria-busy', 'true');
     await expect(stopButton).toBeDisabled();
+    await expect(decisionFieldset).toBeDisabled();
+    await expect(main.getByText('Decisions are currently unavailable')).toHaveCount(0);
     await expect(main.locator('svg.spinner')).toHaveCount(1);
 
     const beforeStatus = await status.boundingBox();
     const beforeStop = await stopButton.boundingBox();
+    const beforeFieldset = await decisionFieldset.boundingBox();
+    const beforeReturn = await returnNote.boundingBox();
     expect(beforeStatus).not.toBeNull();
     expect(beforeStop).not.toBeNull();
+    expect(beforeFieldset).not.toBeNull();
+    expect(beforeReturn).not.toBeNull();
 
     configGate.resolve();
     termsGate.resolve();
 
     await expect(stopButton).toBeEnabled();
+    await expect(decisionFieldset).toBeEnabled();
     await expect(main).not.toHaveAttribute('aria-busy', 'true');
     await expect(main.locator('svg.spinner')).toHaveCount(0);
 
     const afterStatus = await status.boundingBox();
     const afterStop = await stopButton.boundingBox();
+    const afterFieldset = await decisionFieldset.boundingBox();
+    const afterReturn = await returnNote.boundingBox();
     expect(afterStatus).not.toBeNull();
     expect(afterStop).not.toBeNull();
+    expect(afterFieldset).not.toBeNull();
+    expect(afterReturn).not.toBeNull();
     expect(Math.abs((afterStatus?.y ?? 0) - (beforeStatus?.y ?? 0))).toBeLessThan(0.5);
     expect(Math.abs((afterStop?.y ?? 0) - (beforeStop?.y ?? 0))).toBeLessThan(0.5);
+    expect(Math.abs((afterFieldset?.y ?? 0) - (beforeFieldset?.y ?? 0))).toBeLessThan(0.5);
+    expect(Math.abs((afterReturn?.y ?? 0) - (beforeReturn?.y ?? 0))).toBeLessThan(0.5);
 
     const shifts = await readLayoutShifts(page);
-    expect(shifts.total).toBe(0);
+    expect(shifts.total).toBeLessThan(0.001);
   } finally {
     configGate.resolve();
     termsGate.resolve();

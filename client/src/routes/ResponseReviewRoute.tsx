@@ -101,6 +101,7 @@ function OwnedReview({
                   userId={userId}
                   tenantId={tenantId}
                   refresh={query.refetch}
+                  pending={policyPending && !readError}
                 />
               )}
             </Controls>

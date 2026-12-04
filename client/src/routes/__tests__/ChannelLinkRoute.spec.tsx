@@ -460,3 +460,28 @@ test('does not mount Loading or Link behind the terms modal while terms are unac
   expect(screen.queryByText('com_ui_channel_link_loading')).not.toBeInTheDocument();
   expect(screen.queryByText('com_ui_channel_link_title')).not.toBeInTheDocument();
 });
+
+test('keeps the centered loading view until the ticket preview resolves so the card mounts once', async () => {
+  authenticated();
+  window.history.replaceState({}, '', `/channels/link#${ticket}`);
+  let resolvePreview!: (value: { ok: true; value: ChannelLinkView }) => void;
+  post.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        resolvePreview = resolve;
+      }),
+  );
+  renderRoute();
+  await waitFor(() => expect(post).toHaveBeenCalledWith('/api/channels/links/preview', { ticket }));
+  expect(screen.getByRole('status')).toHaveTextContent('com_ui_channel_link_loading');
+  expect(screen.queryByRole('heading')).not.toBeInTheDocument();
+  expect(document.querySelectorAll('main')).toHaveLength(1);
+
+  await act(async () => {
+    resolvePreview({ ok: true, value: pending });
+  });
+  expect(
+    await screen.findByRole('button', { name: 'com_ui_channel_link_accept' }),
+  ).toBeInTheDocument();
+  expect(screen.queryByText('com_ui_channel_link_loading')).not.toBeInTheDocument();
+});

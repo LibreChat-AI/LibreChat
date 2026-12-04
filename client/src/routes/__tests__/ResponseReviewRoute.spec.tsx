@@ -520,3 +520,42 @@ it('does not insert an inline loading row when a review read error arrives befor
   await waitFor(() => expect(screen.getByRole('button', { name: 'com_ui_retry' })).toBeEnabled());
   expect(main).not.toHaveAttribute('aria-busy');
 });
+
+it('does not flash the unavailable decisions notice while startup policy is pending for an actionable question', async () => {
+  let resolveConfig!: (value: never) => void;
+  startup.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        resolveConfig = resolve;
+      }),
+  );
+  getReview.mockResolvedValue(questionView());
+  renderReview();
+
+  const draft = await screen.findByRole('textbox');
+  expect(draft).toBeDisabled();
+  expect(screen.getByRole('button', { name: 'com_ui_stop' })).toBeDisabled();
+  expect(screen.queryByText('com_ui_response_review_disabled')).not.toBeInTheDocument();
+  const main = screen.getByRole('main');
+  expect(main).toHaveAttribute('aria-busy', 'true');
+  expect(main.querySelectorAll('svg.spinner')).toHaveLength(1);
+
+  await act(async () => {
+    resolveConfig({ interface: {} } as never);
+  });
+  await waitFor(() => expect(draft).toBeEnabled());
+  expect(screen.getByRole('button', { name: 'com_ui_stop' })).toBeEnabled();
+  expect(screen.queryByText('com_ui_response_review_disabled')).not.toBeInTheDocument();
+  expect(main).not.toHaveAttribute('aria-busy');
+  expect(main.querySelectorAll('svg.spinner')).toHaveLength(0);
+});
+
+it('shows the unavailable decisions notice when startup policy fails for an actionable question', async () => {
+  startup.mockRejectedValueOnce(new Error('private config failure'));
+  getReview.mockResolvedValue(questionView());
+  renderReview();
+
+  expect(await screen.findByRole('alert')).toHaveTextContent('com_ui_response_review_unavailable');
+  expect(screen.getByText('com_ui_response_review_disabled')).toBeInTheDocument();
+  expect(screen.getByRole('textbox')).toBeDisabled();
+});
