@@ -17,6 +17,7 @@ const {
   findShadowedServerNames,
   agentUpdateSchema,
   agentSubagentsSchema,
+  omitUnchangedSubagents,
   resolveAvatarRefresh,
   applyCachedAvatarUrl,
   collectEdgeAgentIds,
@@ -952,6 +953,14 @@ const updateAgentHandler = async (req, res) => {
       }
     }
 
+    existingAgent ??= await db.getAgent({ id }, {});
+
+    if (!existingAgent) {
+      return res.status(404).json({ error: 'Agent not found' });
+    }
+
+    omitUnchangedSubagents(updateData, existingAgent.subagents);
+
     /** Same guard as the create path: capability on the endpoint,
      *  AND `subagents.enabled === true` on the payload (runtime's
      *  truthy check treats `undefined` / `null` / `false` as
@@ -966,12 +975,6 @@ const updateAgentHandler = async (req, res) => {
 
     // Convert OCR to context in incoming updateData
     convertOcrToContextInPlace(updateData);
-
-    existingAgent ??= await db.getAgent({ id }, {});
-
-    if (!existingAgent) {
-      return res.status(404).json({ error: 'Agent not found' });
-    }
 
     applyAgentInferenceInput(updateData, existingAgent, req.config);
 
