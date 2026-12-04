@@ -4432,7 +4432,7 @@ class AgentClient extends BaseClient {
     });
     const balanceConfig = getBalanceConfig(appConfig);
     const transactionsConfig = getTransactionsConfig(appConfig);
-    let completed = false;
+    let completionContent;
     try {
       if (!abortController) {
         abortController = new AbortController();
@@ -5135,7 +5135,7 @@ class AgentClient extends BaseClient {
       this.metadata = settleOutputTruncation(this.truncationSink, this.contentParts, {
         continued: this.options.req?.body?.isContinued === true,
       });
-      completed = true;
+      completionContent = contentBeforeReshape;
     } catch (err) {
       if (
         err?.code === 'SCHEDULED_HITL_REQUIRES_SHARED_STORE' ||
@@ -5218,10 +5218,10 @@ class AgentClient extends BaseClient {
     } finally {
       settlePrivateTextCompletion(
         this.options.req,
-        completed,
+        completionContent,
         abortController?.signal,
         run,
-        this.contentParts,
+        BaseClient.prototype.getModelBoundUserMessagePersistence.call(this)?.cancel,
       );
       /** An aborted/erroring run can still have completed compaction before
        * the failure; retain that model-visible state for actor reconciliation. */

@@ -471,21 +471,25 @@ export function rejectPrivateTextAdmission(req: object | undefined): void {
 /** Leave a clean no-model turn pending for the parent write, not for auxiliary model calls. */
 export function settlePrivateTextCompletion(
   req: object | undefined,
-  completed: boolean,
+  content: readonly { type: string }[] | undefined,
   signal: AbortSignal | undefined,
-  run: {
-    Graph?: { signal?: AbortSignal | null } | null;
-    getHaltReason?: () => string | undefined;
-    getInterrupt?: () => unknown;
-  } | null | undefined,
-  content: readonly { type: string }[],
+  run:
+    | {
+        Graph?: { signal?: AbortSignal | null } | null;
+        getHaltReason?: () => string | undefined;
+        getInterrupt?: () => unknown;
+      }
+    | null
+    | undefined,
+  cancel?: () => unknown,
 ): void {
   const capture = req == null ? undefined : captures.get(req);
-  if (capture == null || capture.admissionState() !== undefined) {
+  if (capture == null || capture.admissionState() === true) {
     return;
   }
   if (
-    !completed ||
+    capture.admissionState() === false ||
+    content == null ||
     signal?.aborted ||
     run?.Graph?.signal?.aborted ||
     run?.getHaltReason?.() != null ||
@@ -493,6 +497,7 @@ export function settlePrivateTextCompletion(
     content.some((part) => part?.type === ContentTypes.ERROR)
   ) {
     capture.admit(false);
+    cancel?.();
     return;
   }
   capture.skipModel();

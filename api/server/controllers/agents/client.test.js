@@ -2255,6 +2255,7 @@ jest.mock('~/models', () => ({
   getMultiplier: jest.fn(),
   getFiles: jest.fn(),
   getMessages: jest.fn(),
+  saveMessage: jest.fn(),
   getRoleByName: jest.fn(),
   getUserMemories: jest.fn(),
   getFormattedMemories: jest.fn(),
@@ -4530,6 +4531,147 @@ describe('AgentClient - startup telemetry', () => {
       ]),
     );
   });
+});
+
+describe('AgentClient - protected completion without model admission', () => {
+  it.each(['success', 'policy denial', 'halt', 'stream error', 'hidden error', 'abort'])(
+    'settles private-text persistence after %s',
+    async (outcome) => {
+      const api = jest.requireActual('@librechat/api');
+      const { getFiles, saveMessage } = require('~/models');
+      const original = 'Contact fixture@example.invalid';
+      const filters = {
+        messages: {
+          pii: {
+            action: 'redact',
+            fields: ['text'],
+            starterPatterns: [],
+            customPatterns: [
+              {
+                id: 'fixture',
+                label: 'Fixture',
+                regex: 'fixture@example[.]invalid',
+                category: 'email',
+              },
+            ],
+          },
+        },
+      };
+      const req = {
+        path: '/',
+        user: { id: 'user-123' },
+        body: { text: original, clientRequestId: 'protected-completion' },
+        config: { filters, memory: { disabled: true } },
+      };
+      const next = jest.fn();
+      api.createPrivateTextIngress({
+        getFilters: () => filters,
+        getLegacyPii: () => undefined,
+        getKey: () => 'ab'.repeat(32),
+      })(req, { status: jest.fn().mockReturnThis(), json: jest.fn() }, next);
+      expect(next).toHaveBeenCalledTimes(1);
+      expect(req.body.text).not.toContain('fixture@example.invalid');
+
+      const contentParts = [];
+      const client = new AgentClient({
+        req,
+        res: {},
+        endpoint: EModelEndpoint.agents,
+        agent: {
+          id: 'agent-123',
+          provider: Providers.OPENAI,
+          model_parameters: { model: 'gpt-4' },
+          hide_sequential_outputs: true,
+        },
+        contentParts,
+        eventHandlers: {},
+        collectedUsage: [],
+        artifactPromises: [],
+      });
+      client.skipSaveConvo = true;
+      client.shouldSummarize = false;
+      client.maxContextTokens = 4096;
+      client.loadHistory = jest.fn().mockResolvedValue([]);
+      getFiles.mockResolvedValue([]);
+      mockFormatInstructions.mockResolvedValue('');
+      mockIsHITLEnabled.mockReturnValue(false);
+      saveMessage.mockReset().mockImplementation(async (_ctx, message, metadata) => ({
+        ...message,
+        privacyRevision: metadata?.privateText?.revision,
+      }));
+
+      const controller = new AbortController();
+      const onStart = jest.fn();
+      const sideEffect = jest.fn();
+      const auxiliary = api.requirePrivateTextAdmission(req).then(sideEffect, () => {});
+      const processStream = jest.fn(async (_input, config) => {
+        expect(saveMessage).not.toHaveBeenCalled();
+        expect(onStart).not.toHaveBeenCalled();
+        if (outcome === 'policy denial') {
+          // Exercise the real pre-model admission rejection, even if the stream resolves.
+          config.callbacks[0].reject();
+        } else if (outcome === 'stream error') {
+          throw new Error('Fixture stream failure');
+        } else if (outcome === 'hidden error') {
+          contentParts.push({ type: ContentTypes.ERROR, error: 'Fixture stream error' });
+        } else if (outcome === 'abort') {
+          controller.abort();
+        }
+        contentParts.push({ type: ContentTypes.TEXT, text: 'Local response' });
+      });
+      mockCreateRun.mockResolvedValueOnce({
+        processStream,
+        getHaltReason: () => (outcome === 'halt' ? 'prompt_denied' : undefined),
+      });
+      const getReqData = jest.fn();
+      const result = client.sendMessage(req.body.text, {
+        user: req.user.id,
+        parentMessageId: Constants.NO_PARENT,
+        abortController: controller,
+        getReqData,
+        onStart,
+      });
+
+      if (outcome === 'success') {
+        await expect(result).resolves.toMatchObject({ isCreatedByUser: false });
+        const writes = saveMessage.mock.calls.filter(([, message]) => message.isCreatedByUser);
+        expect(writes).toHaveLength(1);
+        const [, message, metadata] = writes[0];
+        expect(message.text).toBe(req.body.text);
+        expect(metadata.privateText).toEqual({
+          envelope: expect.any(Object),
+          revision: expect.any(String),
+        });
+        expect(JSON.stringify(writes)).not.toContain('fixture@example.invalid');
+        expect(onStart).toHaveBeenCalledTimes(1);
+        expect(onStart).toHaveBeenCalledWith(
+          expect.objectContaining({ privacyRevision: metadata.privateText.revision }),
+          expect.any(String),
+          true,
+        );
+        expect(saveMessage.mock.invocationCallOrder[0]).toBeLessThan(
+          onStart.mock.invocationCallOrder[0],
+        );
+        await expect(api.requirePrivateTextAdmission(req)).rejects.toMatchObject({
+          code: 'content_filter_block',
+        });
+      } else {
+        await expect(result).rejects.toMatchObject({ code: 'content_filter_block' });
+        expect(saveMessage).not.toHaveBeenCalled();
+        expect(onStart).not.toHaveBeenCalled();
+        const [{ userMessagePromise }] = getReqData.mock.calls.find(
+          ([data]) => data.userMessagePromise,
+        );
+        await expect(userMessagePromise).resolves.toEqual({});
+        const recovery = jest.fn();
+        await api.savePrivateTextErrorTurn(req, new Error('Fixture recovery'), recovery);
+        expect(recovery).not.toHaveBeenCalled();
+      }
+      expect(processStream).toHaveBeenCalledTimes(1);
+      await auxiliary;
+      expect(sideEffect).not.toHaveBeenCalled();
+    },
+  );
 });
 
 describe('AgentClient - titleConvo', () => {
