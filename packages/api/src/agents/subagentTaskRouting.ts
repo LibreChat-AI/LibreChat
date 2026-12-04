@@ -820,6 +820,9 @@ export class RedisSubagentTaskControlTransport implements SubagentTaskControlTra
         this.lifecycle.signal,
       );
       await this.requireReady();
+      /** Arm this at startup, not on the first child registration. A Node timer
+       * otherwise keeps that generation’s async context alive until shutdown. */
+      this.ensureRegistrationHeartbeat();
     } catch (error) {
       await this.destroy();
       throw error;
@@ -834,7 +837,6 @@ export class RedisSubagentTaskControlTransport implements SubagentTaskControlTra
       ttlMs: positiveInteger(ttlMs, 1),
     };
     this.ownedTasks.set(this.registrationKey(scopeId, taskId), registration);
-    this.ensureRegistrationHeartbeat();
     await this.publishRegistration(registration);
   }
 
