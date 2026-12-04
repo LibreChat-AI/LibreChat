@@ -99,7 +99,7 @@ test.describe('mobile artifact sheet drag and dismissal', () => {
             backdropWillChange: backdropCs?.willChange ?? '',
           };
         });
-        expect(initialStyles.panelTransitionProperty).toBe('transform, opacity');
+        expect(initialStyles.panelTransitionProperty).toBe('transform, translate, opacity');
         expect(initialStyles.backdropTransitionProperty).toBe('opacity');
         expect(initialStyles.backdropFilter).toBe('blur(4px)');
         expect(initialStyles.backdropWillChange).toBe('auto');
@@ -341,7 +341,7 @@ test.describe('mobile artifact sheet drag and dismissal', () => {
             inlineHeight: node.style.height,
           };
         });
-        expect(desktopStyles.transitionProperty).toBe('transform, opacity');
+        expect(desktopStyles.transitionProperty).toBe('transform, translate, opacity');
         expect(desktopStyles.transitionDuration).toBe('0.35s');
         expect(desktopStyles.inlineTransform).toBe('');
         expect(desktopStyles.inlineHeight).toBe('');

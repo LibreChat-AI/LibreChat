@@ -211,6 +211,7 @@ export default function useSheetGesture(options: UseSheetGestureOptions) {
       if (panel != null) {
         panel.style.transition = 'none';
         panel.style.transform = '';
+        panel.style.translate = '';
         panel.style.opacity = '';
         panel.style.willChange = '';
         panel.style.height = restHeight ?? '';
@@ -283,6 +284,7 @@ export default function useSheetGesture(options: UseSheetGestureOptions) {
       if (panel != null) {
         panel.style.transition = 'none';
         panel.style.willChange = 'transform';
+        panel.style.translate = 'none';
         panel.style.opacity = '';
         panel.style.height = `${viewportHeight}px`;
       }

@@ -75,7 +75,6 @@ export default function Artifacts() {
   const openerRef = useRef<HTMLElement | null>(null);
   const hasEnteredRef = useRef(false);
   const closeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const focusRafRef = useRef<number | null>(null);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const refreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [isVisible, setIsVisible] = useState(false);
@@ -126,10 +125,6 @@ export default function Artifacts() {
       if (closeTimerRef.current != null) {
         clearTimeout(closeTimerRef.current);
         closeTimerRef.current = null;
-      }
-      if (focusRafRef.current != null) {
-        cancelAnimationFrame(focusRafRef.current);
-        focusRafRef.current = null;
       }
       if (copyTimerRef.current != null) {
         clearTimeout(copyTimerRef.current);
@@ -186,11 +181,10 @@ export default function Artifacts() {
   const restoreArtifactTriggerFocus = useCallback(() => {
     const opener = openerRef.current;
     const artifactId = currentArtifact?.id;
-    if (focusRafRef.current != null) {
-      cancelAnimationFrame(focusRafRef.current);
-    }
-    focusRafRef.current = requestAnimationFrame(() => {
-      focusRafRef.current = null;
+    /* Intentionally not cancelled on unmount: closing clears artifactsVisibility
+     * and unmounts this component immediately in Presentation/ShareArtifacts,
+     * so the callback must survive unmount to restore focus to the opener. */
+    requestAnimationFrame(() => {
       if (opener?.isConnected) {
         opener.focus();
         return;
@@ -440,6 +434,9 @@ export default function Artifacts() {
   }, [currentArtifact?.content, isUndocked, localize, showToast]);
 
   const handleDragKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (isClosing) {
+      return;
+    }
     let nextHeight = height;
     if (e.key === 'ArrowUp') {
       nextHeight = Math.min(MAX_SHEET_HEIGHT, height + 10);

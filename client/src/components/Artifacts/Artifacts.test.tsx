@@ -349,8 +349,12 @@ describe('Artifacts panel accessibility', () => {
     let originalInnerHeight: PropertyDescriptor | undefined;
     let rafSpy: jest.SpyInstance<number, [FrameRequestCallback]>;
 
-    const renderSheet = (withProbe = false) =>
-      render(
+    const renderSheet = (withProbe = false, unmountOnClose = false) => {
+      const Host = () => {
+        const isVisible = useRecoilValue(store.artifactsVisibility);
+        return unmountOnClose && !isVisible ? null : <Artifacts />;
+      };
+      return render(
         <RecoilRoot
           initializeState={({ set }) => {
             set(store.currentArtifactId, 'mermaid-artifact-1');
@@ -358,9 +362,10 @@ describe('Artifacts panel accessibility', () => {
           }}
         >
           {withProbe && <ArtifactStateProbe />}
-          <Artifacts />
+          <Host />
         </RecoilRoot>,
       );
+    };
 
     const dispatchPointer = (
       target: HTMLElement,
@@ -441,15 +446,25 @@ describe('Artifacts panel accessibility', () => {
       document.body.appendChild(opener);
       opener.focus();
 
-      renderSheet(true);
+      renderSheet(true, true);
       act(() => jest.advanceTimersByTime(60));
 
+      const dialog = screen.getByRole('dialog', { name: 'Diagram' });
       const separator = screen.getByRole('separator', { name: 'com_ui_resize_artifact_panel' });
       dispatchPointer(separator, 'pointerdown', { clientY: 80, timeStamp: 100 });
       dispatchPointer(separator, 'pointermove', { clientY: 160, timeStamp: 140 });
       dispatchPointer(separator, 'pointerup', { clientY: 160, timeStamp: 145 });
-      act(() => jest.advanceTimersByTime(300));
 
+      /* Inline translate neutralizes Tailwind translate-y-full during gesture dismissal,
+       * and pressing an arrow key mid-dismissal must not cancel or wedge the close timer. */
+      expect(dialog.style.translate).toBe('none');
+      fireEvent.keyDown(separator, { key: 'ArrowUp' });
+
+      act(() => jest.advanceTimersByTime(300));
+      /* Flush focus-restoration rAF after Artifacts unmounts (Presentation host behavior). */
+      act(() => jest.advanceTimersByTime(16));
+
+      expect(screen.queryByRole('dialog', { name: 'Diagram' })).not.toBeInTheDocument();
       expect(screen.getByTestId('artifact-state')).toHaveAttribute('data-current-id', '');
       expect(screen.getByTestId('artifact-state')).toHaveAttribute('data-visible', 'false');
       expect(opener).toHaveFocus();
