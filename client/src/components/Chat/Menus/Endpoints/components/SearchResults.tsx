@@ -1,18 +1,23 @@
 import React, { Fragment, useCallback, useMemo } from 'react';
 import { CheckCircle2 } from 'lucide-react';
 import { VisuallyHidden } from '@ariakit/react';
-import { isAgentsEndpoint, isAssistantsEndpoint } from 'librechat-data-provider';
+import {
+  isAgentsEndpoint,
+  isAssistantsEndpoint,
+  resolveLocalizedString,
+} from 'librechat-data-provider';
 import type { TModelSpec } from 'librechat-data-provider';
 import type { Endpoint, LocalizeFunction } from '~/common';
 import { EndpointModelItem, VIRTUALIZE_THRESHOLD } from './EndpointModelItem';
 import MarketplaceItem, { marketplaceSearchMatches } from './Marketplace';
 import { useModelSelectorContext } from '../ModelSelectorContext';
 import { CustomMenuItem as MenuItem } from '../CustomMenu';
-import { useFavorites, useLocalizedConfig } from '~/hooks';
 import VirtualizedModelList from './VirtualizedModelList';
+import { useLocale } from '~/Providers/LocaleContext';
 import { shouldRenderEndpointOption } from '../utils';
 import { cn, getSpecAgentAvatarURL } from '~/utils';
 import SpecDescription from './SpecDescription';
+import { useFavorites } from '~/hooks';
 import SpecIcon from './SpecIcon';
 
 type SearchModel = { name: string; isGlobal?: boolean };
@@ -173,7 +178,7 @@ interface SearchResultsProps {
 }
 
 export function SearchResults({ results, localize, searchValue }: SearchResultsProps) {
-  const getLocalizedValue = useLocalizedConfig();
+  const lang = useLocale();
   const { selectedValues, handleSelectSpec, handleSelectEndpoint, endpointsConfig, agentsMap } =
     useModelSelectorContext();
   const { modelSpec: selectedSpec, endpoint: selectedEndpoint } = selectedValues;
@@ -218,10 +223,10 @@ export function SearchResults({ results, localize, searchValue }: SearchResultsP
 
         if (result.kind === 'spec') {
           const { spec } = result;
-          const label = getLocalizedValue(spec.label, spec.name) || spec.name;
+          const label = resolveLocalizedString(spec.label, lang, spec.name) || spec.name;
           const description =
             spec.description != null
-              ? getLocalizedValue(spec.description, '') || undefined
+              ? resolveLocalizedString(spec.description, lang, '') || undefined
               : undefined;
           return (
             <MenuItem

@@ -1,6 +1,5 @@
-import { resolveLocalizedString } from 'librechat-data-provider';
 import type { TModelSpec } from 'librechat-data-provider';
-import type { useLocalize, useLocalizedConfig } from '~/hooks';
+import type { useLocalize } from '~/hooks';
 import type { Endpoint } from '~/common';
 import { filterItems, getDisplayValue } from '../utils';
 
@@ -64,8 +63,6 @@ describe('model selector utilities', () => {
 
   it('resolves localized model spec labels in getDisplayValue', () => {
     const localize = ((key: string) => key) as ReturnType<typeof useLocalize>;
-    const getLocalizedValue = ((value, fallback = '') =>
-      resolveLocalizedString(value, 'de-DE', fallback)) as ReturnType<typeof useLocalizedConfig>;
     const localizedSpec = {
       name: 'smart-assistant',
       label: { en: 'Smart Assistant', de: 'Intelligenter Assistent' },
@@ -75,7 +72,7 @@ describe('model selector utilities', () => {
     expect(
       getDisplayValue({
         localize,
-        getLocalizedValue,
+        lang: 'de-DE',
         mappedEndpoints: [],
         modelSpecs: [localizedSpec],
         selectedValues: { endpoint: 'openAI', model: 'gpt-4o', modelSpec: 'smart-assistant' },

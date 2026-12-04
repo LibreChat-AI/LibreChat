@@ -7,10 +7,6 @@ import FavoriteItem from '../FavoriteItem';
  *  FavoriteItem.spec.tsx which stubs it to assert layout. */
 jest.mock('~/hooks', () => ({
   useLocalize: () => (key: string) => key,
-  useLocalizedConfig:
-    () =>
-    (value: unknown, fallback = '') =>
-      typeof value === 'string' ? value : fallback,
   useFavorites: () => ({
     removeFavoriteAgent: jest.fn(),
     removeFavoriteModel: jest.fn(),
