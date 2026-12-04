@@ -74,18 +74,21 @@ test.describe('localized model specs', () => {
     await expect(trigger).toBeVisible({ timeout: 15_000 });
     await trigger.click();
 
-    await expect(page.getByText('Intelligenter Assistent', { exact: true })).toBeVisible();
-    await expect(page.getByText('Ideal für komplexe Denkaufgaben', { exact: true })).toBeVisible();
-    await expect(page.getByText('Plain Assistant', { exact: true })).toBeVisible();
+    const localizedOption = page.getByRole('option', { name: /Intelligenter Assistent/ });
+    await expect(localizedOption).toBeVisible();
+    await expect(localizedOption).toContainText('Ideal für komplexe Denkaufgaben');
+    await expect(page.getByRole('option', { name: /Plain Assistant/ })).toBeVisible();
 
     const search = page.locator('#model-search');
     await search.fill('Smart');
-    await expect(page.getByText('Intelligenter Assistent', { exact: true })).toBeVisible();
-    await expect(page.getByText('Ideal für komplexe Denkaufgaben', { exact: true })).toBeVisible();
+    await expect(localizedOption).toBeVisible();
+    await expect(localizedOption).toContainText('Ideal für komplexe Denkaufgaben');
 
-    await page.getByText('Intelligenter Assistent', { exact: true }).click();
+    await localizedOption.click();
     await expect(trigger).toContainText('Intelligenter Assistent');
-    await expect(page.getByText('Ideal für komplexe Denkaufgaben', { exact: true })).toBeVisible();
+    await expect(
+      page.getByText('Ideal für komplexe Denkaufgaben', { exact: true }).first(),
+    ).toBeVisible();
 
     await page.evaluate(() => {
       window.localStorage.setItem('lang', JSON.stringify('en-US'));
@@ -98,11 +101,14 @@ test.describe('localized model specs', () => {
     const triggerAfter = page.getByTestId('model-selector-button').first();
     await expect(triggerAfter).toBeVisible({ timeout: 15_000 });
     await triggerAfter.click();
-    await expect(page.getByText('Smart Assistant', { exact: true })).toBeVisible();
-    await expect(page.getByText('Best for complex reasoning tasks', { exact: true })).toBeVisible();
-    await page.getByText('Smart Assistant', { exact: true }).click();
+    const englishOption = page.getByRole('option', { name: /Smart Assistant/ });
+    await expect(englishOption).toBeVisible();
+    await expect(englishOption).toContainText('Best for complex reasoning tasks');
+    await englishOption.click();
     await expect(triggerAfter).toContainText('Smart Assistant');
-    await expect(page.getByText('Best for complex reasoning tasks', { exact: true })).toBeVisible();
+    await expect(
+      page.getByText('Best for complex reasoning tasks', { exact: true }).first(),
+    ).toBeVisible();
   });
 
   test('validates localized model spec schemas, handoffs, and senders on server packages @scenario:localized-model-spec-server-schema-and-senders', () => {
