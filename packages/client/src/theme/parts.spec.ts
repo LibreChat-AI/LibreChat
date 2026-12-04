@@ -245,3 +245,20 @@ describe('in-flight label sweep in Firefox', () => {
     expect(elsewhere).toMatch(/\.shimmer-copy \{[^}]*animation: shimmer-copy 2s linear infinite;/);
   });
 });
+
+describe('attachment settle styles', () => {
+  it('keeps transform-origin without permanent will-change and scopes transitions to settling', () => {
+    const baseRule = parts.match(/\.attachment-settle\s*\{([^}]*)\}/);
+    expect(baseRule).not.toBeNull();
+    expect(baseRule?.[1]).toContain('transform-origin: center top;');
+    expect(baseRule?.[1]).not.toContain('will-change');
+
+    expect(parts).toMatch(/\.attachment-settle\[data-settle='entering'\]/);
+    expect(parts).toMatch(
+      /\.attachment-settle\[data-settle='settling'\][\s\S]*?opacity 200ms cubic-bezier\(0\.23, 1, 0\.32, 1\)/,
+    );
+    expect(reducedMotion).toContain(".attachment-settle[data-settle='entering']");
+    expect(reducedMotion).toContain(".attachment-settle[data-settle='settling']");
+    expect(reducedMotion).toContain('transition: none;');
+  });
+});

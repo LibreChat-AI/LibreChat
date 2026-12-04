@@ -220,13 +220,35 @@
 }
 
 /**
- * Entrance of a message attachment. `will-change` has no static utility that
- * names both opacity and transform, and an inline style for it is rejected
- * on package components.
+ * Entrance of a message attachment. Keeps the top-edge transform origin and
+ * transitions only opacity and transform during the transient settle phase,
+ * avoiding permanent `will-change` layer hints or `transition: all` on settled
+ * attachments.
  */
 .attachment-settle {
   transform-origin: center top;
-  will-change: opacity, transform;
+}
+
+.attachment-settle[data-settle='entering'] {
+  opacity: 0;
+  transform: translateY(0.5rem);
+}
+
+.attachment-settle[data-settle='settling'] {
+  opacity: 1;
+  transform: translateY(0);
+  transition:
+    opacity 200ms cubic-bezier(0.23, 1, 0.32, 1),
+    transform 200ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .attachment-settle[data-settle='entering'],
+  .attachment-settle[data-settle='settling'] {
+    opacity: 1;
+    transform: none;
+    transition: none;
+  }
 }
 
 /**
