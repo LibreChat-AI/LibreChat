@@ -664,7 +664,16 @@ test('McpOAuthDialog QR grid and SharePointPickerDialog progress preserve geomet
         };
       });
 
-    await expect.poll(async () => (await readProgress()).fillWidth).toBeGreaterThan(0);
+    await expect
+      .poll(async () => {
+        const metrics = await readProgress();
+        return (
+          metrics.trackWidth > 0 &&
+          Math.abs(metrics.fillWidth - metrics.trackWidth / 2) <= 2 &&
+          Math.abs(metrics.leftDelta) <= 1
+        );
+      })
+      .toBe(true);
     const ltr = await readProgress();
     expect(ltr.tp).toContain('transform');
     expect(ltr.tp).not.toBe('all');
@@ -674,6 +683,15 @@ test('McpOAuthDialog QR grid and SharePointPickerDialog progress preserve geomet
     expect(Math.abs(ltr.leftDelta)).toBeLessThanOrEqual(1);
 
     await page.evaluate(() => document.documentElement.setAttribute('dir', 'rtl'));
+    await expect
+      .poll(async () => {
+        const metrics = await readProgress();
+        return (
+          Math.abs(metrics.fillWidth - metrics.trackWidth / 2) <= 2 &&
+          Math.abs(metrics.rightDelta) <= 1
+        );
+      })
+      .toBe(true);
     const rtl = await readProgress();
     expect(Math.abs(rtl.fillWidth - rtl.trackWidth / 2)).toBeLessThanOrEqual(2);
     expect(Math.abs(rtl.rightDelta)).toBeLessThanOrEqual(1);
