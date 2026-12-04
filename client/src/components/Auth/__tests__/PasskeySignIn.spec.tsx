@@ -9,10 +9,6 @@ jest.mock('~/hooks/Auth/usePasskey', () => ({
   usePasskeySignIn: () => ({ signIn: mockSignIn, isSigningIn: mockIsSigningIn }),
 }));
 
-jest.mock('~/hooks', () => ({
-  useLocalize: () => (key: string) => key,
-}));
-
 describe('PasskeySignIn', () => {
   beforeEach(() => {
     jest.clearAllMocks();
@@ -26,9 +22,11 @@ describe('PasskeySignIn', () => {
     expect(button.className).toContain('gap-3');
     expect(button.className).not.toContain('space-x-3');
 
-    const label = screen.getByText('com_auth_passkey_login');
-    expect(label.className).toContain('min-w-0');
-    expect(label.className).toContain('text-start');
+    const label = button.querySelector('p');
+    expect(label).not.toBeNull();
+    expect(label?.textContent).toBeTruthy();
+    expect(label?.className).toContain('min-w-0');
+    expect(label?.className).toContain('text-start');
 
     fireEvent.click(button);
     expect(mockSignIn).toHaveBeenCalledTimes(1);

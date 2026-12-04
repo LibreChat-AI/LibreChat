@@ -102,6 +102,8 @@ type TooltipHandle = {
   hover: (anchor: HTMLElement) => void;
   /** Keyboard focus is on the anchor: show now. */
   focus: (anchor: HTMLElement) => void;
+  /** Focus left the anchor: drop any pending show and hide unless focus moved into the popup. */
+  blur: (relatedTarget: EventTarget | null) => void;
   /** The pointer left or pressed: drop a show that has not happened yet. */
   cancel: () => void;
 };
@@ -176,6 +178,17 @@ const TooltipPopup = memo(function TooltipPopup({
       focus: (anchor) => {
         store.setAnchorElement(anchor);
         store.show();
+      },
+      blur: (relatedTarget) => {
+        cancel();
+        const content = store.getState().contentElement;
+        if (relatedTarget instanceof Node && content?.contains(relatedTarget)) {
+          return;
+        }
+        store.hide();
+        if (active === store) {
+          active = null;
+        }
       },
       cancel,
     });
@@ -296,6 +309,19 @@ function isDisabled(props: { disabled?: boolean; 'aria-disabled'?: boolean | 'tr
   );
 }
 
+/** Whether the anchor holds DOM focus or virtual focus via `aria-activedescendant`. */
+function hasAnchorFocus(element: HTMLElement): boolean {
+  const activeElement = element.ownerDocument.activeElement;
+  if (!activeElement) {
+    return false;
+  }
+  if (activeElement === element) {
+    return true;
+  }
+  const activeDescendant = activeElement.getAttribute('aria-activedescendant');
+  return Boolean(activeDescendant) && activeDescendant === element.id;
+}
+
 /**
  * An element with a tooltip.
  *
@@ -351,7 +377,7 @@ export const TooltipAnchor: ForwardRefExoticComponent<
     if (next == null) {
       return;
     }
-    if (focusedAnchor && focusedAnchor.ownerDocument.activeElement === focusedAnchor) {
+    if (focusedAnchor && hasAnchorFocus(focusedAnchor)) {
       next.focus(focusedAnchor);
     }
     if (hoveredAnchor) {
@@ -449,6 +475,9 @@ export const TooltipAnchor: ForwardRefExoticComponent<
           }
           entered.current = false;
           focused.current = null;
+          if (event.target === event.currentTarget) {
+            handle.current?.blur(event.relatedTarget);
+          }
         }}
       />
       {used && (

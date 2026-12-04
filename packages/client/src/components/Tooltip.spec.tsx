@@ -2,7 +2,7 @@ import React from 'react';
 import '@testing-library/jest-dom';
 import DOMPurify from 'dompurify';
 import * as Ariakit from '@ariakit/react';
-import { act, render, screen, fireEvent } from '@testing-library/react';
+import { act, render, screen, waitFor, fireEvent } from '@testing-library/react';
 import { TooltipAnchor } from './Tooltip';
 
 /** Counts the sanitizers built: the default export is both an instance and their factory. */
@@ -125,6 +125,40 @@ describe('TooltipAnchor', () => {
       expect(renders.count).toBe(mounted + 1);
       /** The element is the one that was hovered: nothing was swapped under the pointer. */
       expect(screen.getByLabelText('Opens')).toBe(anchor);
+    });
+  });
+
+  describe('virtual focus', () => {
+    test('shows and hides for virtual-focused combobox anchors via aria-activedescendant', async () => {
+      render(
+        <Ariakit.ComboboxProvider defaultOpen>
+          <Ariakit.Combobox aria-label="Search items" />
+          <Ariakit.ComboboxPopover>
+            <TooltipAnchor
+              description="Virtual item"
+              tabIndex={-1}
+              render={<Ariakit.ComboboxItem value="virtual-item" />}
+            >
+              Virtual item
+            </TooltipAnchor>
+            <Ariakit.ComboboxItem value="plain-item">Plain item</Ariakit.ComboboxItem>
+          </Ariakit.ComboboxPopover>
+        </Ariakit.ComboboxProvider>,
+      );
+
+      const combobox = await screen.findByRole('combobox', { name: 'Search items' });
+      const virtualOption = await screen.findByRole('option', { name: 'Virtual item' });
+      act(() => combobox.focus());
+      fireEvent.keyDown(combobox, { key: 'ArrowDown' });
+
+      expect(document.activeElement).toBe(combobox);
+      expect(combobox).toHaveAttribute('aria-activedescendant', virtualOption.id);
+      const tooltip = await screen.findByRole('tooltip');
+      expect(tooltip).toHaveTextContent('Virtual item');
+      expect(tooltip).toHaveAttribute('data-open', 'true');
+
+      fireEvent.keyDown(combobox, { key: 'ArrowDown' });
+      await waitFor(() => expect(screen.queryByRole('tooltip')).toBeNull());
     });
   });
 

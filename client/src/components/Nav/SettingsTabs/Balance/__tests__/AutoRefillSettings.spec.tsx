@@ -1,14 +1,11 @@
 import React from 'react';
-import { render, screen, within } from '@testing-library/react';
+import { getDefaultStore } from 'jotai';
+import { act, cleanup, render, screen, within } from '@testing-library/react';
 import AutoRefillSettings, { parseRefillTimestamp } from '../AutoRefillSettings';
 import { balance, response, createBalanceTestHarness } from 'test/balance';
 import { AutoRefill } from '~/components/Nav/Settings/BillingControls';
+import { clockFormatAtom } from '~/store/clockFormat';
 import i18n from '~/locales/i18n';
-
-jest.mock('~/hooks/useClockFormat', () => ({
-  __esModule: true,
-  default: () => true,
-}));
 
 describe('parseRefillTimestamp', () => {
   it('treats absent, empty, and invalid values as unset without flagging sentinel', () => {
@@ -43,7 +40,17 @@ describe('parseRefillTimestamp', () => {
 });
 
 describe('AutoRefillSettings presentation', () => {
+  beforeEach(() => {
+    act(() => {
+      getDefaultStore().set(clockFormatAtom, '12h');
+    });
+  });
+
   afterEach(() => {
+    cleanup();
+    act(() => {
+      getDefaultStore().set(clockFormatAtom, 'system');
+    });
     jest.restoreAllMocks();
   });
 
