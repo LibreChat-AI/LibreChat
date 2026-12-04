@@ -136,17 +136,22 @@ const FileContainer = ({
   );
 
   const name = (
-    <div className={cn('flex max-w-full min-w-0 justify-start', hasTextPreview && 'flex-1')}>
+    <div
+      className={cn(
+        '@container flex max-w-full min-w-0 justify-start',
+        hasTextPreview ? 'flex-1' : 'w-full',
+      )}
+    >
       <span
         ref={nameRef}
         dir="auto"
-        className={cn('flex max-w-full items-baseline', !hasTextPreview && 'font-medium')}
+        className={cn('flex max-w-full min-w-0 items-baseline', !hasTextPreview && 'font-medium')}
       >
         <span data-overflow-target="" className="min-w-0 truncate">
           {stem}
         </span>
         {extension && (
-          <bdi dir="ltr" data-overflow-target="" className="max-w-[45%] shrink-0 truncate">
+          <bdi dir="ltr" data-overflow-target="" className="max-w-[45cqi] shrink-0 truncate">
             {extension}
           </bdi>
         )}

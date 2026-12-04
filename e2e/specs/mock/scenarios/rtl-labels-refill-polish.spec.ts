@@ -26,6 +26,8 @@ const PATHOLOGICAL_EXT_FILE =
   'quarterly-budget-summary.superlongpathologicalextensionname1234567890abcdef';
 const DOTFILE_NAME = '.gitignore';
 const NO_EXT_FILE = 'Makefile';
+const SHORT_JSON_FILE = 'a.json';
+const SHORT_XLSX_FILE = 'x.xlsx';
 const ARABIC_FILE_PDF = 'تقرير_الربع_الثالث_المعتمد_نهائي_للمراجعة_النهائية.pdf';
 
 /**
@@ -55,15 +57,24 @@ async function setDirection(page: Page, dir: 'ltr' | 'rtl'): Promise<void> {
  */
 async function hoverAnchor(page: Page, locator: Locator): Promise<void> {
   await locator.scrollIntoViewIfNeeded();
+  // Let any layout resize or scrollIntoViewIfNeeded scroll event flush before moving the pointer,
+  // because TooltipAnchor resets its `mouseMoving` guard on document `scroll`.
+  await page.evaluate(
+    () =>
+      new Promise<void>((resolve) =>
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+      ),
+  );
   const box = await locator.boundingBox();
   if (!box) {
     throw new Error('Expected tooltip anchor to have a layout box');
   }
   const cx = box.x + Math.min(box.width / 2, 40);
   const cy = box.y + box.height / 2;
-  await page.mouse.move(Math.max(1, cx - 8), cy);
+  // Enter cleanly from outside the target's top/leading edge so `mouseenter` always fires.
+  await page.mouse.move(Math.max(1, box.x - 4), Math.max(1, box.y - 4));
   await page.mouse.move(cx, cy, { steps: 3 });
-  await page.mouse.move(cx + 2, cy, { steps: 2 });
+  await page.mouse.move(cx + 3, cy, { steps: 2 });
 }
 
 async function movePointerAway(page: Page): Promise<void> {
@@ -515,6 +526,13 @@ test.describe('RTL controls, overflow tooltips, file chips, and auto-refill form
               { file_id: 'f4', filename: DOTFILE_NAME, type: 'text/plain', bytes: 128 },
               { file_id: 'f5', filename: NO_EXT_FILE, type: 'text/plain', bytes: 256 },
               { file_id: 'f6', filename: ARABIC_FILE_PDF, type: 'application/pdf', bytes: 1024 },
+              { file_id: 'f7', filename: SHORT_JSON_FILE, type: 'application/json', bytes: 64 },
+              {
+                file_id: 'f8',
+                filename: SHORT_XLSX_FILE,
+                type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+                bytes: 512,
+              },
             ],
           },
         ],
@@ -529,6 +547,8 @@ test.describe('RTL controls, overflow tooltips, file chips, and auto-refill form
     const dotfileChip = page.locator(`button[aria-label="${DOTFILE_NAME}"]`);
     const noExtChip = page.locator(`button[aria-label="${NO_EXT_FILE}"]`);
     const arabicChip = page.locator(`button[aria-label="${ARABIC_FILE_PDF}"]`);
+    const shortJsonChip = page.locator(`button[aria-label="${SHORT_JSON_FILE}"]`);
+    const shortXlsxChip = page.locator(`button[aria-label="${SHORT_XLSX_FILE}"]`);
 
     await expect(pdfChip).toBeVisible({ timeout: 20_000 });
     await expect(csvChip).toBeVisible();
@@ -536,6 +556,8 @@ test.describe('RTL controls, overflow tooltips, file chips, and auto-refill form
     await expect(dotfileChip).toBeVisible();
     await expect(noExtChip).toBeVisible();
     await expect(arabicChip).toBeVisible();
+    await expect(shortJsonChip).toBeVisible();
+    await expect(shortXlsxChip).toBeVisible();
 
     for (const dir of ['ltr', 'rtl'] as const) {
       await setDirection(page, dir);
@@ -600,15 +622,39 @@ test.describe('RTL controls, overflow tooltips, file chips, and auto-refill form
       expect(pathoMetrics.extW).toBeGreaterThan(20);
       expect(pathoMetrics.extW).toBeLessThanOrEqual(pathoMetrics.wrapperW * 0.48 + 1);
 
+      // Short filenames with proportionally long extensions (a.json, x.xlsx) stay fully visible
+      // because the 45cqi cap resolves against the available filename column, not intrinsic width.
+      for (const [chip, ext] of [
+        [shortJsonChip, '.json'],
+        [shortXlsxChip, '.xlsx'],
+      ] as const) {
+        const shortMetrics = await chip.evaluate((button) => {
+          const parts = Array.from(button.querySelectorAll<HTMLElement>('[data-overflow-target]'));
+          return parts.map((el) => ({
+            text: el.textContent,
+            clientW: el.clientWidth,
+            scrollW: el.scrollWidth,
+          }));
+        });
+        expect(shortMetrics).toHaveLength(2);
+        expect(shortMetrics[1].text).toBe(ext);
+        expect(shortMetrics[0].scrollW).toBeLessThanOrEqual(shortMetrics[0].clientW + 1);
+        expect(shortMetrics[1].scrollW).toBeLessThanOrEqual(shortMetrics[1].clientW + 1);
+      }
+
       // Dotfile and no-extension files stay single-piece without bogus splits.
       await expect(dotfileChip.locator('[data-overflow-target]')).toHaveCount(1);
       await expect(noExtChip.locator('[data-overflow-target]')).toHaveCount(1);
     }
 
-    // Overflowing chip shows TooltipAnchor with full filename; unclipped dotfile/no-ext stay silent.
+    // Overflowing chip shows TooltipAnchor with full filename; unclipped short/dotfile/no-ext stay silent.
     await hoverAnchor(page, pdfChip);
     await expect(page.getByRole('tooltip')).toHaveText(LONG_FILE_PDF);
     await movePointerAway(page);
+    await expect(page.getByRole('tooltip')).toHaveCount(0);
+
+    await hoverAnchor(page, shortJsonChip);
+    await page.waitForTimeout(350);
     await expect(page.getByRole('tooltip')).toHaveCount(0);
 
     await hoverAnchor(page, dotfileChip);

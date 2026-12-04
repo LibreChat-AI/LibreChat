@@ -408,9 +408,34 @@ describe('splitFilename and FileContainer overflow presentation', () => {
     expect(targets[1].tagName).toBe('BDI');
     expect(targets[1]).toHaveTextContent('.csv');
     expect(targets[1]).toHaveAttribute('dir', 'ltr');
-    expect(targets[1].className).toContain('max-w-[45%]');
+    expect(targets[1].className).toContain('max-w-[45cqi]');
     expect(targets[1].className).toContain('shrink-0');
+    expect(targets[0].parentElement?.parentElement?.className).toContain('@container');
+    expect(targets[0].parentElement?.parentElement?.className).toContain('w-full');
     expect(container.querySelector(`[title="${filename}"]`)).toBeNull();
+  });
+
+  it('caps extension width against the available filename column rather than short intrinsic text width', () => {
+    const { container, rerender } = render(
+      <FileContainer file={baseFile({ filename: 'a.json' })} />,
+    );
+    const column = container.querySelector('.\\@container');
+    expect(column).not.toBeNull();
+    expect(column?.className).toContain('w-full');
+    const ext = container.querySelector('bdi');
+    expect(ext).toHaveTextContent('.json');
+    expect(ext?.className).toContain('max-w-[45cqi]');
+    expect(ext?.className).not.toContain('max-w-[45%]');
+
+    rerender(
+      <FileContainer
+        file={baseFile({ filename: 'x.xlsx', type: 'text/plain' })}
+        textPreview="preview snippet"
+      />,
+    );
+    const previewColumn = container.querySelector('.\\@container');
+    expect(previewColumn?.className).toContain('flex-1');
+    expect(container.querySelector('bdi')).toHaveTextContent('.xlsx');
   });
 
   it('renders dotfiles and extensionless files in a single dir=auto target without splitting', () => {
