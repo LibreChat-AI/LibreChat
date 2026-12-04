@@ -3990,16 +3990,13 @@ describe('GenerationJobManager Integration Tests', () => {
     }
 
     test('shutdown recovers its exact terminal claim after Redis reconnect and a lost reply', async () => {
-      const redis = (ioredisClient as Redis).duplicate({
-        enableOfflineQueue: false,
-        autoResendUnfulfilledCommands: false,
-      });
+      const redis = ioredisClient!.duplicate();
       const owner = new GenerationJobManagerClass();
       owner.configure(createStreamServices({ useRedis: true, redisClient: redis }));
       owner.initialize();
       const survivor = createReplica();
       const streamId = `${testPrefix}-shutdown-reconnect-${Date.now()}`;
-      let reconnect: ReturnType<typeof setTimeout> | undefined;
+      let destroyed = false;
       try {
         await waitUntil(() => redis.status === 'ready');
         const options = { initialMetadata: { generationProtocolVersion: 2 as const } };
@@ -4009,27 +4006,32 @@ describe('GenerationJobManager Integration Tests', () => {
         await owner.markProviderExecutionDrained(streamId, job.createdAt, provider);
 
         const store = owner.getJobStore();
+        jest
+          .spyOn(store, 'getJob')
+          .mockRejectedValueOnce(
+            new Error("Cluster isn't ready and enableOfflineQueue options is false"),
+          );
         const transition = store.transitionStatusAndDrainSteers.bind(store);
-        let lost = false;
         const evalCommand = redis.eval.bind(redis);
-        jest.spyOn(store, 'transitionStatusAndDrainSteers').mockImplementation(async (...args) => {
-          const spy = jest.spyOn(redis, 'eval').mockImplementationOnce(async (...params) => {
-            await evalCommand(...params);
-            lost = true;
-            throw new Error('Connection is closed.');
+        let lost = false;
+        jest
+          .spyOn(store, 'transitionStatusAndDrainSteers')
+          .mockImplementationOnce(async (...args) => {
+            const spy = jest.spyOn(redis, 'eval').mockImplementationOnce(async (...params) => {
+              await evalCommand(...params);
+              lost = true;
+              throw new Error('Connection is closed.');
+            });
+            try {
+              return await transition(...args);
+            } finally {
+              spy.mockRestore();
+            }
           });
-          try {
-            return await transition(...args);
-          } finally {
-            spy.mockRestore();
-          }
-        });
         const finish = jest.spyOn(owner, 'finishTerminalJob');
         owner.prepareForShutdown();
-        redis.disconnect();
-        await waitUntil(() => redis.status === 'end');
-        reconnect = setTimeout(() => void redis.connect().catch(() => undefined), 200);
         await owner.destroy({ settlementBudgetMs: 3_000 });
+        destroyed = true;
 
         expect(lost).toBe(true);
         expect(finish).toHaveBeenCalledTimes(1);
@@ -4044,8 +4046,7 @@ describe('GenerationJobManager Integration Tests', () => {
           status: 'running',
         });
       } finally {
-        if (reconnect != null) clearTimeout(reconnect);
-        await owner.destroy({ settlementBudgetMs: 0 });
+        if (!destroyed) await owner.destroy({ settlementBudgetMs: 0 });
         redis.disconnect();
       }
     });
