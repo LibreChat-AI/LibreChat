@@ -2969,15 +2969,6 @@ Please follow these instructions when using tools from the respective MCP server
     const userId = context.user.id;
     const logPrefix = `[MCP][User: ${userId}][${serverName}]`;
     return this.runAppOperation({ serverName, ...context }, async (connection, options) => {
-      if (
-        !isToolAllowed(toolName, connection.toolFilter) ||
-        !isToolAllowed(toolName, context.connectionTarget.serverConfig.toolFilter)
-      ) {
-        throw new McpError(
-          ErrorCode.InvalidRequest,
-          `${logPrefix} Tool "${toolName}" is not available on server "${serverName}".`,
-        );
-      }
       const cacheKey = this.cacheScope(serverName, connection, userId);
       if (!this.isToolCacheFresh(cacheKey, connection)) {
         await this.populateToolCaches(connection, cacheKey, options.signal);
@@ -2988,7 +2979,11 @@ Please follow these instructions when using tools from the respective MCP server
           `${logPrefix} Tool catalog for server "${serverName}" is not currently available.`,
         );
       }
-      if (!this.knownToolNamesCache.get(cacheKey)?.has(toolName)) {
+      if (
+        !this.knownToolNamesCache.get(cacheKey)?.has(toolName) ||
+        !isToolAllowed(toolName, connection.toolFilter) ||
+        !isToolAllowed(toolName, context.connectionTarget.serverConfig.toolFilter)
+      ) {
         throw new McpError(
           ErrorCode.InvalidRequest,
           `${logPrefix} Tool "${toolName}" is not available on server "${serverName}".`,

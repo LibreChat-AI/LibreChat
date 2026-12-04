@@ -3560,6 +3560,57 @@ describe('ToolService - Action Capability Gating', () => {
       }
     });
 
+    it.each(['create_worktree', 'remove_worktree'])(
+      'discovers workspace capabilities for standalone %s',
+      async (name) => {
+        const capabilities = [
+          AgentCapabilities.tools,
+          AgentCapabilities.execute_code,
+          AgentCapabilities.stateful_code_sessions,
+        ];
+        const req = createMockReq(capabilities);
+        req.config.endpoints[EModelEndpoint.agents].statefulCodeSessions = {
+          environments: [
+            attachedEnvironment({ configSchema: { admission: { durableRequests: true } } }),
+          ],
+        };
+        mockGetEndpointsConfig.mockResolvedValue(createEndpointsConfig(capabilities));
+        mockResolveCodeExecutionWorkspaceContext.mockImplementationOnce(
+          async ({ context, requiresLiveCapabilities }) =>
+            requiresLiveCapabilities
+              ? {
+                  ...context,
+                  codeWorkspace: {
+                    environmentId: 'personal-machine',
+                    workspaceId: 'project-a',
+                    linkedWorktrees: true,
+                    operations: ['create_worktree', 'remove_worktree'],
+                  },
+                }
+              : context,
+        );
+
+        const { loadedTools } = await loadToolsForExecution({
+          req,
+          res: {},
+          agent: {
+            id: 'attached-agent',
+            tools: [Tools.execute_code],
+            stateful_code_sessions: true,
+            code_environment_id: 'personal-machine',
+          },
+          toolNames: [name],
+          toolRegistry: new Map([[name, { name, toolType: 'builtin' }]]),
+          actionsEnabled: false,
+        });
+
+        expect(mockResolveCodeExecutionWorkspaceContext).toHaveBeenCalledWith(
+          expect.objectContaining({ requiresLiveCapabilities: true }),
+        );
+        expect(loadedTools.map((tool) => tool.name)).toEqual([name]);
+      },
+    );
+
     it('loads bash execution through the attached worker transport', async () => {
       const capabilities = [
         AgentCapabilities.tools,

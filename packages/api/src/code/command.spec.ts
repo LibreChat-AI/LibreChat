@@ -120,7 +120,7 @@ describe('attached workspace Bash contract', () => {
       'Any other call, with or without cwd, is checkout-wide: it waits for all running worktree calls and blocks new ones until it finishes, as do file tools on paths outside .worktrees/<name>.',
     );
     expect(laneCwd).toContain(
-      'Reserve checkout-wide calls for creating, pruning or removing worktrees, batching any git fetch they need into the same call.',
+      'Use create_worktree and remove_worktree when available so siblings can keep running.',
     );
   });
 

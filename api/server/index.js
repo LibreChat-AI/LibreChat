@@ -62,6 +62,8 @@ const {
   registerBackgroundTaskShutdown,
   configureServerTimeouts,
   createReadinessHandler,
+  createChatReadinessGate,
+  isShutdownInProgress,
   keyvRedisClient,
   ioredisClient,
   cacheConfig,
@@ -161,20 +163,8 @@ let serverReady = false;
 /** @type {import('@librechat/api').ScheduleEngineState} */
 let scheduleEngineState = 'starting';
 
-const SERVER_NOT_READY_CODE = 'SERVER_NOT_READY';
 const CHAT_START_RETRY_AFTER_SECONDS = '1';
-
-const rejectChatStartsUntilReady = (req, res, next) => {
-  if (serverReady || req.method !== 'POST' || req.path === '/abort') {
-    return next();
-  }
-
-  res.set('Retry-After', CHAT_START_RETRY_AFTER_SECONDS);
-  return res.status(503).json({
-    code: SERVER_NOT_READY_CODE,
-    error: 'Server is still starting. Please retry shortly.',
-  });
-};
+const rejectChatStartsUntilReady = createChatReadinessGate(() => serverReady, isShutdownInProgress);
 
 const rejectScheduleWritesUntilReady = createScheduleWriteGate({
   getState: () => scheduleEngineState,
@@ -432,11 +422,15 @@ const startServer = async () => {
   app.get('/livez', (_req, res) => res.status(200).send('OK'));
   app.get(
     '/readyz',
-    createReadinessHandler(() => serverReady, {
-      useRedis: cacheConfig.USE_REDIS,
-      ioredis: ioredisClient,
-      keyv: keyvRedisClient,
-    }),
+    createReadinessHandler(
+      () => serverReady,
+      {
+        useRedis: cacheConfig.USE_REDIS,
+        ioredis: ioredisClient,
+        keyv: keyvRedisClient,
+      },
+      isShutdownInProgress,
+    ),
   );
 
   /* Middleware */

@@ -54,6 +54,8 @@ export const CODE_WORKSPACE_OPERATIONS = [
   'execute_command',
   /** Copies a Code API stored object into the workspace; sent only when advertised. */
   'import_file',
+  'create_worktree',
+  'remove_worktree',
 ] as const;
 export const CODE_WORKSPACE_INSTANCE_TYPES = ['git_worktree'] as const;
 export const CODE_WORKSPACE_CHECKOUT_MODES = ['source', 'isolated'] as const;
