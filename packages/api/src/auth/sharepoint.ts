@@ -5,6 +5,7 @@ import { Readable, Transform } from 'node:stream';
 import { DEFAULT_CLIENT_LIMITS, fileConfig, mbToBytes } from 'librechat-data-provider';
 import type { AppConfig } from '@librechat/data-schemas';
 import type { Request, Response } from 'express';
+import type { Dispatcher } from 'undici';
 import type { createOpenIDResponseDelivery } from './openid/delivery';
 import type { OpenIDRequest, OpenIDUser } from './openid/types';
 import { isOpenIDRefreshOwnershipError, createOpenIDRefreshOwnershipError } from './openid/errors';
@@ -39,6 +40,7 @@ type Dependencies = {
   clear: (req: PickerRequest, res: Response, user?: string, tenant?: string) => void;
   getConfig: () => Promise<Pick<AppConfig, 'fileConfig' | 'config'> | undefined>;
   log: (metadata: ReturnType<typeof getSafeErrorMetadata>) => void;
+  proxy: (target: string | URL) => Dispatcher | undefined;
   request?: typeof fetch;
 };
 
@@ -110,7 +112,7 @@ function validId(value: unknown): value is string {
   return typeof value === 'string' && itemId.test(value) && value !== '.' && value !== '..';
 }
 
-const dispatcher = new Agent({ connect: createSSRFSafeUndiciConnect() });
+const direct = new Agent({ connect: createSSRFSafeUndiciConnect() });
 
 export function createSharePointHandlers(deps: Dependencies): {
   picker: Handler;
@@ -207,7 +209,7 @@ export function createSharePointHandlers(deps: Dependencies): {
       try {
         const url = `${graph}/v1.0/drives/${driveId}/items/${itemId}/content`;
         let response = await request(url, {
-          dispatcher,
+          dispatcher: deps.proxy(url) ?? direct,
           signal,
           redirect: 'manual',
           headers: { Authorization: `Bearer ${token.access_token}` },
@@ -217,7 +219,11 @@ export function createSharePointHandlers(deps: Dependencies): {
           const redirect = trustedUrl(response.headers.get('location') ?? '', downloadHost);
           await response.body?.cancel();
           if (!redirect) return reject(502, 'SharePoint file download failed');
-          response = await request(redirect, { dispatcher, signal, redirect: 'error' });
+          response = await request(redirect, {
+            dispatcher: deps.proxy(redirect) ?? direct,
+            signal,
+            redirect: 'error',
+          });
         }
         if (response.status !== 200 || !response.body) {
           await response.body?.cancel();

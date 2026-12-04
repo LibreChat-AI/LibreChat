@@ -1,8 +1,9 @@
 import express from 'express';
 import request from 'supertest';
-import { Response } from 'undici';
+import { Agent, ProxyAgent, Response } from 'undici';
 import type { OpenIDUser } from './openid/types';
 import { createOpenIDRefreshOwnershipError } from './openid/errors';
+import { getProxyDispatcherForUrl } from '~/utils/proxy';
 import { createSharePointHandlers } from './sharepoint';
 
 const config = {
@@ -47,6 +48,7 @@ function setup(options = config, sessionBacked = false) {
     clear,
     getConfig,
     log,
+    proxy: getProxyDispatcherForUrl,
     request: fetch,
   });
   const app = express();
@@ -116,6 +118,28 @@ describe('SharePoint download', () => {
       'x-sharepoint-content-type': 'text/html',
     });
     expect(response.headers).not.toHaveProperty('location');
+  });
+
+  it('uses the configured proxy for Graph and honors NO_PROXY for the validated redirect', async () => {
+    const env = jest.replaceProperty(process, 'env', {
+      ...process.env,
+      PROXY: 'http://127.0.0.1:4040',
+      no_proxy: '.sharepoint.com',
+    });
+    try {
+      const { client, fetch } = setup();
+      fetch
+        .mockResolvedValueOnce(new Response(null, { status: 302, headers: { location } }))
+        .mockResolvedValueOnce(new Response('file'));
+
+      const response = await client.get(endpoint).expect(200);
+      expect(response.body.toString()).toBe('file');
+      expect(fetch.mock.calls[0][1].dispatcher).toBeInstanceOf(ProxyAgent);
+      expect(fetch.mock.calls[1][1].dispatcher).toBeInstanceOf(Agent);
+      expect(fetch.mock.calls[1][1]).not.toHaveProperty('headers');
+    } finally {
+      env.restore();
+    }
   });
 
   it.each([

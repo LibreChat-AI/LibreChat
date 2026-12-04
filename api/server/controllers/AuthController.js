@@ -9,6 +9,7 @@ const {
   confirmOpenIdEmailBinding,
   createOpenIDResponseDelivery,
   createSharePointHandlers,
+  getProxyDispatcherForUrl,
   isOpenIDRefreshOwnershipError,
   isOpenIDSessionMissingError,
   isOpenIDSessionIdentityMatch,
@@ -547,6 +548,7 @@ const { picker: graphTokenController, download: sharePointDownloadController } =
       }),
     clear: clearOpenIDAuthTokens,
     getConfig: getAppConfig,
+    proxy: getProxyDispatcherForUrl,
     log: (metadata) => logger.error('[sharePoint] Integration request failed', metadata),
   });
 
