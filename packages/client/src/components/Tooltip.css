@@ -54,7 +54,7 @@
   transition: none;
 }
 
-.tooltip[data-instant]:not([data-placing]) {
+.tooltip[data-instant][data-open]:not([data-placing]) {
   opacity: 1;
 }
 
@@ -67,7 +67,7 @@
     transition: none;
   }
 
-  .tooltip:not([data-placing]) {
+  .tooltip[data-open]:not([data-placing]) {
     opacity: 1;
   }
 }

@@ -190,6 +190,8 @@ const TooltipPopup = memo(function TooltipPopup({
         if (relatedTarget instanceof Node && content?.contains(relatedTarget)) {
           return;
         }
+        store.setState('animated', false);
+        store.setState('animating', false);
         store.hide();
         if (active === store) {
           active = null;
