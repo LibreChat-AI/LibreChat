@@ -1,7 +1,7 @@
 import { expect, test } from '@playwright/test';
 import type { Page } from '@playwright/test';
 import { NEW_CHAT_PATH, modelSelectorTrigger } from '../helpers';
-import { openSettings } from './ui-scale.helpers';
+import { closeSettingsButton, openAppearanceSettings } from './ui-scale.helpers';
 
 /**
  * Shared primitives (`Button`, `Dropdown`, `Progress`, `Tabs`, `composer`, `AnimatedSearchInput`,
@@ -163,7 +163,7 @@ test('Landing composer, chat header, and code-block actions avoid transition-all
   expect(chatControls.bad).toEqual([]);
 });
 
-test('Scroll-to-bottom uses ease-out exit curve and synchronized 180ms/140ms enter/exit lifecycle @scenario:scroll-button-ease-out-exit-timing', async ({
+test('Scroll-to-bottom uses ease-out exit curve synchronized with its 300ms/180ms enter/exit lifecycle @scenario:scroll-button-ease-out-exit-timing', async ({
   page,
 }) => {
   await page.emulateMedia({ reducedMotion: 'no-preference' });
@@ -194,28 +194,32 @@ test('Scroll-to-bottom uses ease-out exit curve and synchronized 180ms/140ms ent
   });
 
   expect(normalStyles.enterActive.tp).toBe('opacity, transform');
-  expect(normalStyles.enterActive.td).toBe('0.18s, 0.18s');
+  expect(normalStyles.enterActive.td).toBe('0.3s, 0.3s');
   expect(normalStyles.enterActive.ttf).toBe(
-    'cubic-bezier(0.23, 1, 0.32, 1), cubic-bezier(0.23, 1, 0.32, 1)',
+    'cubic-bezier(0.22, 1, 0.36, 1), cubic-bezier(0.22, 1, 0.36, 1)',
   );
   expect(normalStyles.exitActive.tp).toBe('opacity, transform');
-  expect(normalStyles.exitActive.td).toBe('0.14s, 0.14s');
+  expect(normalStyles.exitActive.td).toBe('0.18s, 0.18s');
   expect(normalStyles.exitActive.ttf).toBe(
-    'cubic-bezier(0.23, 1, 0.32, 1), cubic-bezier(0.23, 1, 0.32, 1)',
+    'cubic-bezier(0.22, 1, 0.36, 1), cubic-bezier(0.22, 1, 0.36, 1)',
   );
   expect(normalStyles.exitActive.ttf).not.toContain('cubic-bezier(0.4, 0, 1, 1)');
 
-  // Scroll up to mount and settle the live Scroll to bottom control, then click to return
-  await pane.evaluate((el) => {
-    el.scrollTop = 0;
-  });
-  const scrollBtn = page.getByRole('button', { name: 'Scroll to bottom' });
+  // Scroll up to Turn 1 to mount and settle the floating Scroll to bottom control (excluding the nav rail marker)
+  await page
+    .getByText('Prompt turn 1: verify narrowed transitions across chat chrome and code blocks.', {
+      exact: true,
+    })
+    .scrollIntoViewIfNeeded();
+  const scrollBtn = page
+    .getByRole('button', { name: 'Scroll to bottom' })
+    .and(page.locator(':not([data-msg-id])'));
   await expect(scrollBtn).toBeVisible({ timeout: 10000 });
   await expect(scrollBtn).toBeEnabled({ timeout: 5000 });
   await scrollBtn.click();
   await expect(scrollBtn).toBeHidden({ timeout: 5000 });
 
-  // Reduced motion drops transform and completes opacity fade within the 140ms exit window
+  // Reduced motion drops transform and completes opacity fade within the 180ms exit window
   await page.emulateMedia({ reducedMotion: 'reduce' });
   const reducedStyles = await page.evaluate(() => {
     const el = document.createElement('div');
@@ -231,7 +235,7 @@ test('Scroll-to-bottom uses ease-out exit curve and synchronized 180ms/140ms ent
     return out;
   });
   expect(reducedStyles.tp).toBe('opacity');
-  expect(reducedStyles.td).toBe('0.12s');
+  expect(reducedStyles.td).toBe('0.15s');
   expect(reducedStyles.transform).toBe('none');
 });
 
@@ -242,26 +246,7 @@ test('Settings Dropdown and ModelSelector CustomMenu floating label avoid transi
   await page.goto(NEW_CHAT_PATH, { timeout: 15000 });
   await expect(page.getByTestId('composer-surface')).toBeVisible({ timeout: 15000 });
 
-  // 1. Settings Dropdown computed transitionProperty
-  await openSettings(page);
-  const combobox = page.locator('[role="dialog"] [role="combobox"]').first();
-  await expect(combobox).toBeVisible({ timeout: 10000 });
-
-  const dropdownNormal = await combobox.evaluate((el) => {
-    const cs = getComputedStyle(el);
-    return { tp: cs.transitionProperty, td: cs.transitionDuration, cls: el.className };
-  });
-  expect(dropdownNormal.cls).not.toContain('transition-all');
-  expect(dropdownNormal.tp).not.toBe('all');
-  expect(dropdownNormal.tp).toContain('background-color');
-
-  await page.emulateMedia({ reducedMotion: 'reduce' });
-  const dropdownReduced = await combobox.evaluate((el) => getComputedStyle(el).transitionProperty);
-  expect(dropdownReduced).toBe('none');
-  await page.emulateMedia({ reducedMotion: 'no-preference' });
-  await page.keyboard.press('Escape');
-
-  // 2. ModelSelector CustomMenu floating combobox label (LTR and RTL)
+  // 1. ModelSelector CustomMenu floating combobox label (LTR and RTL)
   const trigger = modelSelectorTrigger(page);
   await expect(trigger).toBeVisible({ timeout: 10000 });
   await trigger.click();
@@ -284,35 +269,39 @@ test('Settings Dropdown and ModelSelector CustomMenu floating label avoid transi
   expect(resting.tp).toContain('scale');
   expect(resting.tp).not.toBe('all');
 
+  await label.evaluate((el) => {
+    const record: string[] = [];
+    (el as HTMLElement & { __ranTransitions?: string[] }).__ranTransitions = record;
+    el.addEventListener('transitionrun', (event) => {
+      record.push((event as TransitionEvent).propertyName);
+    });
+  });
+
   await searchInput.fill('mock');
+  await expect.poll(async () => label.evaluate((el) => getComputedStyle(el).scale)).toBe('0.857');
   await expect
     .poll(async () => label.evaluate((el) => getComputedStyle(el).translate))
-    .not.toBe('none');
+    .toMatch(/^-4px\s/);
 
   const liftedLtr = await label.evaluate((el) => {
     const cs = getComputedStyle(el);
-    const layoutAnims = document.getAnimations({ subtree: true }).filter((anim) => {
-      const prop = (anim as CSSTransition).transitionProperty;
-      return anim.effect?.target === el && (prop === 'top' || prop === 'left' || prop === 'right');
-    });
+    const ran = (el as HTMLElement & { __ranTransitions?: string[] }).__ranTransitions ?? [];
     return {
       top: cs.top,
       translate: cs.translate,
       scale: cs.scale,
-      layoutAnimsCount: layoutAnims.length,
+      layoutRan: ran.filter((prop) => prop === 'top' || prop === 'left' || prop === 'right'),
     };
   });
   expect(liftedLtr.top).toBe(resting.top);
-  expect(liftedLtr.layoutAnimsCount).toBe(0);
+  expect(liftedLtr.layoutRan).toEqual([]);
   expect(liftedLtr.scale).toBe('0.857');
 
-  // RTL check: origin flips to right edge and translate X mirrors positive
+  // RTL check: origin flips to right edge and translate X settles positive
   await page.evaluate(() => document.documentElement.setAttribute('dir', 'rtl'));
-  const liftedRtl = await label.evaluate((el) => {
-    const cs = getComputedStyle(el);
-    return { translate: cs.translate, transformOrigin: cs.transformOrigin };
-  });
-  expect(liftedRtl.translate.startsWith('4px')).toBe(true);
+  await expect
+    .poll(async () => label.evaluate((el) => getComputedStyle(el).translate))
+    .toMatch(/^4px\s/);
   await page.evaluate(() => document.documentElement.removeAttribute('dir'));
 
   await searchInput.fill('');
@@ -320,6 +309,26 @@ test('Settings Dropdown and ModelSelector CustomMenu floating label avoid transi
     .poll(async () => label.evaluate((el) => getComputedStyle(el).translate))
     .toBe('none');
   await page.keyboard.press('Escape');
+
+  // 2. Settings Dropdown computed transitionProperty
+  await openAppearanceSettings(page);
+  const combobox = page.locator('[role="dialog"] [role="combobox"]').first();
+  await expect(combobox).toBeVisible({ timeout: 10000 });
+
+  const dropdownNormal = await combobox.evaluate((el) => {
+    const cs = getComputedStyle(el);
+    return { tp: cs.transitionProperty, td: cs.transitionDuration, cls: el.className };
+  });
+  expect(dropdownNormal.cls).not.toContain('transition-all');
+  expect(dropdownNormal.tp).not.toBe('all');
+  expect(dropdownNormal.tp).toContain('background-color');
+
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  const dropdownReduced = await combobox.evaluate((el) => getComputedStyle(el).transitionProperty);
+  expect(dropdownReduced).toBe('none');
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  await closeSettingsButton(page).click();
+  await expect(closeSettingsButton(page)).toBeHidden({ timeout: 5000 });
 });
 
 test('Exported AnimatedSearchInput, legacy DataTable, shared primitives, and legacy CSS buttons emit narrow transitions and obey reduced motion @scenario:exported-search-and-datatable-motion', async ({

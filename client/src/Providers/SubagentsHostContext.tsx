@@ -217,7 +217,7 @@ function JumpToLatest({ visible, onClick, maximizeChatSpace }: SubagentJumpToLat
   return (
     <CSSTransition
       in={visible}
-      timeout={{ enter: 180, exit: 140 }}
+      timeout={{ enter: 300, exit: 180 }}
       classNames="scroll-animation"
       unmountOnExit={true}
       appear={true}

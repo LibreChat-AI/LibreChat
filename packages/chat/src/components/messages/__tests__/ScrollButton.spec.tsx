@@ -12,9 +12,9 @@ beforeAll(initEnglish);
 const CONVO_ID = 'convo-1';
 /** `visibilityDebounceRate` in the component, plus the exit transition. */
 const VISIBILITY_DEBOUNCE = 150;
-const EXIT_TRANSITION = 140;
-/** Matches `.scroll-animation-enter-active` in `@librechat/chat/style.css`. */
-const ENTER_TRANSITION = 180;
+const EXIT_TRANSITION = 180;
+/** The enter transition, `--resize-dur` in the app's styles. */
+const ENTER_TRANSITION = 300;
 
 class MockIntersectionObserver {
   static instances: MockIntersectionObserver[] = [];
