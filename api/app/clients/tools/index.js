@@ -1,7 +1,6 @@
 const manifest = require('./manifest');
 
 // Structured Tools
-const DALLE3 = require('./structured/DALLE3');
 const FluxAPI = require('./structured/FluxAPI');
 const WaveSpeedAPI = require('./structured/WaveSpeedAPI');
 const OpenWeather = require('./structured/OpenWeather');
@@ -17,7 +16,6 @@ const createGeminiImageTool = require('./structured/GeminiImageGen');
 module.exports = {
   ...manifest,
   // Structured Tools
-  DALLE3,
   FluxAPI,
   WaveSpeedAPI,
   OpenWeather,

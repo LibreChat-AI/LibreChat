@@ -1,16 +1,23 @@
 import { z } from 'zod';
-import type {
-  TMessageContentParts,
-  AgentSubagentGraph,
-  FunctionToolCall,
-  FunctionTool,
-} from './types/assistants';
+import type { StoredContentPart } from './types/content';
+import type { AgentSubagentGraph } from './types/agents';
 import type { SearchResultData } from './types/web';
+import type { FunctionTool } from './types/tools';
 import type { TFile } from './types/files';
+import {
+  CODE_ENVIRONMENT_MODES,
+  CODE_WORKSPACE_ID_PATTERN,
+  CODE_WORKSPACE_CHECKOUT_MODES,
+  MAX_AGENT_CODE_ENVIRONMENT_CHOICES,
+  MAX_ADDITIONAL_CODE_WORKSPACES,
+} from './code/workspace';
+import { userSubmittedMessageFieldPathSchema } from './filters';
 import { TFeedback, feedbackSchema } from './feedback';
-import { Tools } from './types/assistants';
+import { CODE_APPROVAL_MODES } from './code/approval';
+import { getGeminiForegroundLimits } from './gemini';
+import { Tools } from './types/tools';
 
-export const isUUID = z.string().uuid();
+export const isUUID = z.guid();
 
 export enum AuthType {
   OVERRIDE_AUTH = 'override_auth',
@@ -112,7 +119,41 @@ export const inputTokensIncludesCache = (provider?: string | null): boolean => {
 };
 
 export const isDocumentSupportedProvider = (provider?: string | null): boolean => {
-  return documentSupportedProviders.has(provider ?? '');
+  const normalized = provider?.toLowerCase() ?? '';
+  return Array.from(documentSupportedProviders).some(
+    (candidate) => candidate.toLowerCase() === normalized,
+  );
+};
+
+/**
+ * Endpoints whose encoders actually build native audio/video payloads. Narrower than
+ * `documentSupportedProviders`: a provider can accept PDFs and still emit nothing for
+ * media, in which case the upload has to fall back to text/STT.
+ */
+export const mediaSupportedProviders = new Set<string>([
+  EModelEndpoint.google,
+  Providers.VERTEXAI,
+  Providers.OPENROUTER,
+]);
+
+export const isMediaSupportedProvider = (provider?: string | null): boolean => {
+  return mediaSupportedProviders.has(provider?.toLowerCase() ?? '');
+};
+
+/**
+ * Built-in endpoint and provider identifiers. A name outside this set is a custom
+ * endpoint whose real provider is resolved at request time, so its capabilities
+ * cannot be judged from the name alone.
+ */
+const knownProviderIdentifiers = new Set<string>([
+  ...Object.values(EModelEndpoint),
+  ...Object.values(Providers),
+  ...Object.values(EModelEndpoint).map((provider) => provider.toLowerCase()),
+  ...Object.values(Providers).map((provider) => provider.toLowerCase()),
+]);
+
+export const isKnownProviderIdentifier = (provider?: string | null): boolean => {
+  return knownProviderIdentifiers.has(provider?.toLowerCase() ?? '');
 };
 
 export const paramEndpoints = new Set<EModelEndpoint | string>([
@@ -146,6 +187,11 @@ export const getModelKey = (endpoint: EModelEndpoint | string, model: string) =>
     const provider = [parts[0], parts[1]].find((part) =>
       Object.values(BedrockProviders).includes(part as BedrockProviders),
     );
+    /** A bare `claude-*` ID (one mapped to an inference profile) names no provider,
+     *  so it is keyed by its family, the way `bedrockInputParser` already reads it. */
+    if (provider == null && model.includes('claude')) {
+      return BedrockProviders.Anthropic;
+    }
     return (provider ?? parts[0]) as BedrockProviders;
   }
   return model;
@@ -237,6 +283,9 @@ export enum AnthropicEffort {
  *   omit by default (Opus 4.7+), leave the field off for older models.
  * - `'summarized'` - always request a post-hoc summary of the reasoning.
  * - `'omitted'` - always suppress reasoning content. Slightly lower latency.
+ * - `'updates'` - return only the progress notes Claude writes between tool
+ *   calls (mid-thinking display updates); reasoning blocks stay empty. Needs
+ *   the `thinking-display-updates-2026-08-18` beta header.
  *
  * See https://platform.claude.com/docs/en/about-claude/models/whats-new-claude-4-7#thinking-content-omitted-by-default
  */
@@ -244,6 +293,7 @@ export enum ThinkingDisplay {
   auto = 'auto',
   summarized = 'summarized',
   omitted = 'omitted',
+  updates = 'updates',
 }
 
 /**
@@ -278,6 +328,7 @@ export enum ThinkingLevel {
   low = 'low',
   medium = 'medium',
   high = 'high',
+  xhigh = 'xhigh',
 }
 
 /** OpenAI Responses API `reasoning.mode` (GPT-5.6+). */
@@ -319,6 +370,37 @@ export const eThinkingLevelSchema = z.nativeEnum(ThinkingLevel);
 export const eReasoningModeSchema = z.nativeEnum(ReasoningMode);
 export const eReasoningContextSchema = z.nativeEnum(ReasoningContext);
 
+export const reasoningOverrideSchema = z.discriminatedUnion('key', [
+  z
+    .object({
+      key: z.literal('reasoning_effort'),
+      value: eReasoningEffortSchema,
+    })
+    .strict(),
+  z
+    .object({
+      key: z.literal('effort'),
+      value: eAnthropicEffortSchema,
+    })
+    .strict(),
+  z
+    .object({
+      key: z.literal('thinkingLevel'),
+      value: eThinkingLevelSchema,
+    })
+    .strict(),
+  z
+    .object({
+      key: z.literal('thinkingBudget'),
+      /* No fixed ceiling: an operator's paramDefinitions may widen the range,
+         and the request is checked against the resolved range server-side. */
+      value: z.number().int().min(-1).max(Number.MAX_SAFE_INTEGER),
+    })
+    .strict(),
+]);
+
+export type TReasoningOverride = z.infer<typeof reasoningOverrideSchema>;
+
 export const defaultAssistantFormValues = {
   assistant: '',
   id: '',
@@ -353,17 +435,28 @@ export const defaultAgentFormValues = {
   [Tools.web_search]: false,
   [Tools.memory]: false,
   stateful_code_environment: 'user' as const,
+  code_environment_id: undefined as string | null | undefined,
+  code_environment_ids: [] as string[],
+  code_workspace_id: undefined as string | undefined,
+  code_additional_workspace_ids: undefined as string[] | undefined,
+  repositoryInstructions: undefined as 'prefer' | 'defer' | 'off' | undefined,
   category: 'general',
   support_contact: {
     name: '',
     email: '',
   },
+  conversation_starters: [] as string[],
   /** Optional allowlist. Only applies when `skills_enabled === true`.
    *  Empty/undefined + enabled = full catalog; non-empty + enabled = narrow to ids. */
   skills: undefined as string[] | undefined,
   /** Master toggle for skill use on this agent. `true` activates skills
    *  (full catalog unless `skills` narrows it). Anything else = inactive. */
   skills_enabled: undefined as boolean | undefined,
+  /** Enables runtime skill creation without exposing an existing skill catalog. */
+  skill_authoring_enabled: undefined as boolean | undefined,
+  text_only: undefined as boolean | undefined,
+  /** Explicit catalog scope. Missing preserves the legacy enabled + empty = all behavior. */
+  skills_scope: undefined as SkillsScope | undefined,
   /** `undefined` = feature disabled by default (no subagent tool injected). */
   subagents: undefined as
     | {
@@ -390,7 +483,9 @@ export const ImageVisionTool: FunctionTool = {
   },
 };
 
-export const isImageVisionTool = (tool: FunctionTool | FunctionToolCall) =>
+/** Structural on purpose: accepts assistants tools/tool calls and agents function tool
+ *  calls alike — the check only ever reads `type` and `function.name`. */
+export const isImageVisionTool = (tool: { type?: string; function?: { name?: string } }) =>
   tool.type === 'function' && tool.function?.name === ImageVisionTool.function?.name;
 
 export const openAISettings = {
@@ -454,6 +549,10 @@ const GOOGLE_LEGACY_MAX_OUTPUT = 8192 as const;
  * (2.0 and earlier, including legacy image models) and Gemma retain the 8K limit.
  */
 const getGoogleMaxOutputTokens = (modelName: string): number => {
+  const limits = getGeminiForegroundLimits(modelName);
+  if (limits) {
+    return limits.output;
+  }
   if (/gemini-(?:2\.5|[3-9]|\d{2,})/i.test(modelName)) {
     if (/image/i.test(modelName)) {
       return GOOGLE_IMAGE_MAX_OUTPUT;
@@ -463,9 +562,51 @@ const getGoogleMaxOutputTokens = (modelName: string): number => {
   return GOOGLE_LEGACY_MAX_OUTPUT;
 };
 
+/**
+ * Per-model thinking budget bounds, documented in
+ * `com_endpoint_google_thinking_budget`: Gemini 2.5 Pro accepts 128-32,768,
+ * Flash accepts 0-24,576, and Flash Lite accepts 512-24,576. The generic
+ * 32,000 in the shared definition both under-limits Pro and lets invalid
+ * Flash values through.
+ *
+ * `-1` remains the "decide automatically" sentinel and is not part of these
+ * floors. Callers must keep `range.min` at -1 and apply `min` only to
+ * non-negative values.
+ */
+const GOOGLE_THINKING_BUDGET_PRO_MAX = 32768 as const;
+const GOOGLE_THINKING_BUDGET_FLASH_MAX = 24576 as const;
+const GOOGLE_THINKING_BUDGET_PRO_MIN = 128 as const;
+const GOOGLE_THINKING_BUDGET_FLASH_MIN = 0 as const;
+const GOOGLE_THINKING_BUDGET_FLASH_LITE_MIN = 512 as const;
+
+export type GoogleThinkingBudgetBounds = { min: number; max: number };
+
+export const getGoogleThinkingBudgetBounds = (
+  modelName: string,
+): GoogleThinkingBudgetBounds | undefined => {
+  if (!/gemini-2\.5/i.test(modelName)) {
+    return undefined;
+  }
+  if (/flash[-_.]?lite/i.test(modelName)) {
+    return { min: GOOGLE_THINKING_BUDGET_FLASH_LITE_MIN, max: GOOGLE_THINKING_BUDGET_FLASH_MAX };
+  }
+  if (/flash/i.test(modelName)) {
+    return { min: GOOGLE_THINKING_BUDGET_FLASH_MIN, max: GOOGLE_THINKING_BUDGET_FLASH_MAX };
+  }
+  if (/pro/i.test(modelName)) {
+    return { min: GOOGLE_THINKING_BUDGET_PRO_MIN, max: GOOGLE_THINKING_BUDGET_PRO_MAX };
+  }
+  return undefined;
+};
+
 export const googleSettings = {
   model: {
     default: 'gemini-1.5-flash-latest' as const,
+  },
+  maxContextTokens: {
+    min: 10 as const,
+    max: 2000000 as const,
+    step: 1000 as const,
   },
   maxOutputTokens: {
     min: 1 as const,
@@ -520,6 +661,8 @@ const DEFAULT_MAX_OUTPUT = 8192 as const;
 const LEGACY_ANTHROPIC_MAX_OUTPUT = 4096 as const;
 const CLAUDE_SONNET_128K_OUTPUT_PATTERN =
   /claude-sonnet[-.]?(?:4[-.]?(?:[6-9]|\d{2})|[5-9]|\d{2,})(?=$|[^0-9])/;
+const CLAUDE_HAIKU_128K_OUTPUT_PATTERN =
+  /claude-haiku[-.]?(?:5[-.]?(?:[5-9]|\d{2})|[6-9]|\d{2,})(?=$|[^0-9])/;
 
 /**
  * Claude "Mythos-class" model families — new top-level classes (peers of
@@ -580,7 +723,10 @@ export const anthropicSettings = {
         return ANTHROPIC_MAX_OUTPUT;
       }
 
-      if (CLAUDE_SONNET_128K_OUTPUT_PATTERN.test(modelName)) {
+      if (
+        CLAUDE_SONNET_128K_OUTPUT_PATTERN.test(modelName) ||
+        CLAUDE_HAIKU_128K_OUTPUT_PATTERN.test(modelName)
+      ) {
         return ANTHROPIC_MAX_OUTPUT;
       }
 
@@ -613,7 +759,10 @@ export const anthropicSettings = {
         return value;
       }
 
-      if (CLAUDE_SONNET_128K_OUTPUT_PATTERN.test(modelName)) {
+      if (
+        CLAUDE_SONNET_128K_OUTPUT_PATTERN.test(modelName) ||
+        CLAUDE_HAIKU_128K_OUTPUT_PATTERN.test(modelName)
+      ) {
         if (value > ANTHROPIC_MAX_OUTPUT) {
           return ANTHROPIC_MAX_OUTPUT;
         }
@@ -681,7 +830,12 @@ export const anthropicSettings = {
   },
   thinkingDisplay: {
     default: ThinkingDisplay.auto,
-    options: [ThinkingDisplay.auto, ThinkingDisplay.summarized, ThinkingDisplay.omitted],
+    options: [
+      ThinkingDisplay.auto,
+      ThinkingDisplay.summarized,
+      ThinkingDisplay.omitted,
+      ThinkingDisplay.updates,
+    ],
   },
   web_search: {
     default: false as const,
@@ -765,6 +919,9 @@ export const tPluginSchema = z.object({
   chatMenu: z.boolean().optional(),
   isButton: z.boolean().optional(),
   toolkit: z.boolean().optional(),
+  /** Raw upstream tool name when the model-facing key stripped a redundant
+   *  server-name prefix — proves upstream identity for legacy id migration. */
+  serverToolName: z.string().optional(),
 });
 
 export type TPlugin = z.infer<typeof tPluginSchema>;
@@ -784,7 +941,127 @@ export const tExampleSchema = z.object({
 
 export type TExample = z.infer<typeof tExampleSchema>;
 
+/** Compact context-fading tier persisted beside a message's calibration ratio. */
+const agentFadingTierSchema = z.object({
+  v: z.union([z.literal(1), z.literal(2)]),
+  budgetTokens: z.number().positive(),
+  masked: z.boolean(),
+});
+
+const tTriggerEventSchema = z.object({
+  type: z.string(),
+  /** ISO 8601. */
+  occurredAt: z.string(),
+});
+
+/**
+ * What an outside event was about, on the first message of the turn an event subscription
+ * started: the pull request it concerns and what was said about it. Copied from the verified
+ * event, field by field and bounded. Its text was written by people outside the deployment,
+ * so a model is given it only as labelled data, never as part of the prompt.
+ */
+const triggerDetailFields = {
+  /** The account that caused the event. */
+  actor: z.string(),
+  /** True when that account is a bot, such as an app's own. */
+  bot: z.boolean().optional(),
+  /** The page of the review, the comment or the pull request. */
+  url: z.string().optional(),
+  /** The pull request's title. */
+  title: z.string().optional(),
+  /** A review's verdict, a check suite's conclusion, or `merged` or `closed`. */
+  state: z.string().optional(),
+  /** An excerpt of the review's or comment's text. */
+  text: z.string().optional(),
+  /** The commit the event applies to. */
+  sha: z.string().optional(),
+  /** The branch the pull request merges into. */
+  branch: z.string().optional(),
+  /** The pull request's labels. */
+  labels: z.array(z.string()).optional(),
+};
+
+const triggerItemFields = {
+  /**
+   * `owner/name` of the repository, as it read when the event was sent. With `number`, on an
+   * event about a pull request or a GitHub issue; absent on one about another kind of item,
+   * which has `item`.
+   */
+  repo: z.string().optional(),
+  /** The pull request's or issue's number in that repository. */
+  number: z.number().optional(),
+  /**
+   * With `repo` and `number`, `issue` on an event about a GitHub issue. Absent on one about a
+   * pull request, which every turn before issues were offered is.
+   */
+  kind: z.literal('issue').optional(),
+  /**
+   * The item as its provider spells it, such as a Linear issue's `ENG-123`, on an event that
+   * is not about a pull request. Display text; never an identity.
+   */
+  item: z.string().optional(),
+};
+
+/** Another event answered by this turn; absent item fields inherit the root's item. */
+export const tTriggerDetailEventSchema = tTriggerEventSchema.extend({
+  ...triggerItemFields,
+  ...triggerDetailFields,
+});
+
+export type TTriggerDetailEvent = z.infer<typeof tTriggerDetailEventSchema>;
+
+export const tTriggerDetailSchema = z.object({
+  ...triggerItemFields,
+  ...triggerDetailFields,
+  /**
+   * On a turn that answers several events at once: the others, oldest
+   * first. The fields beside this one describe the event the turn's delivery carried. A client
+   * that does not know the field shows that one event alone.
+   */
+  more: z.array(tTriggerDetailEventSchema).optional(),
+});
+
+export type TTriggerDetail = z.infer<typeof tTriggerDetailSchema>;
+
+/**
+ * What a sender posted, on the first message of the turn an event about no item started, such
+ * as a delivery from a webhook source. Copied from the verified delivery and bounded. Its text
+ * was written outside the deployment, so a model is given it only as labelled data.
+ */
+export const tTriggerNoticeSchema = z.object({
+  /** The sender's own name for the event, such as `invoice.paid`, when it gave one. */
+  kind: z.string().optional(),
+  /** An excerpt of the body, when it is text short enough to keep. */
+  text: z.string().optional(),
+  /** The body's size in bytes as it arrived. */
+  bytes: z.number().optional(),
+});
+
+export type TTriggerNotice = z.infer<typeof tTriggerNoticeSchema>;
+
+/**
+ * What started a turn no person sent, on the turn's first message. The server writes it from
+ * the run it verified and returns it to the conversation's owner alone: no request sets it,
+ * and it is left out of shared links and exports. A model reads none of it but `detail`,
+ * which it is given as labelled data. Later servers may add fields; none is renamed or removed.
+ */
+export const tMessageTriggerSchema = z.object({
+  /** The event whose delivery started the turn. */
+  event: tTriggerEventSchema,
+  /** The schedule or API key the run acts for. Absent on a turn the server began for a chat. */
+  subject: z.object({ kind: z.string(), id: z.string() }).optional(),
+  /** On a turn that reports background work: the event that began the run the work belongs to. */
+  origin: z.object({ event: tTriggerEventSchema }).optional(),
+  /** On a turn an event subscription started: what the event was about. */
+  detail: tTriggerDetailSchema.optional(),
+  /** On a turn an event subscription started from an event about no item: what was posted. */
+  notice: tTriggerNoticeSchema.optional(),
+});
+
+export type TMessageTrigger = z.infer<typeof tMessageTriggerSchema>;
+
 export const tMessageSchema = z.object({
+  playgroundOrigin: z.boolean().optional(),
   messageId: z.string(),
   endpoint: z.string().optional(),
   clientId: z.string().nullable().optional(),
@@ -800,6 +1077,16 @@ export const tMessageSchema = z.object({
   /** @deprecated */
   generation: z.string().nullable().optional(),
   isCreatedByUser: z.boolean(),
+  /** Opaque revision of the separately authorized owner display. */
+  privacyRevision: z.string().optional(),
+  /** True when the complete stored row came from outside the model. */
+  isUserSubmitted: z.boolean().optional(),
+  trigger: tMessageTriggerSchema.optional(),
+  /** JSON pointers to caller-authored fields in an otherwise mixed model response. */
+  artifactRevisions: z.record(z.string(), z.number().int().nonnegative()).optional(),
+  userSubmittedPaths: z.array(z.string().startsWith('/')).optional(),
+  /** Exact HITL message-field identity for caller-authored values stored in mixed responses. */
+  userSubmittedMessageFieldPaths: z.array(userSubmittedMessageFieldPathSchema).optional(),
   isTemporary: z.boolean().optional(),
   expiredAt: z.string().nullable().optional(),
   error: z.boolean().optional(),
@@ -822,7 +1109,7 @@ export const tMessageSchema = z.object({
   iconURL: z.string().nullable().optional(),
   feedback: feedbackSchema.optional(),
   /** metadata */
-  metadata: z.record(z.unknown()).optional(),
+  metadata: z.record(z.string(), z.unknown()).optional(),
   /** Output tokens for assistant messages, calibrated prompt-side estimate for user messages */
   tokenCount: z.number().optional(),
   contextMeta: z
@@ -839,6 +1126,15 @@ export const tMessageSchema = z.object({
         .describe(
           'Tokenizer encoding used when this ratio was computed (e.g. "claude", "o200k_base")',
         ),
+      fading: agentFadingTierSchema
+        .optional()
+        .describe(
+          'Latched context-fading tier of the default agent; seeds the next run so the provider projection of history keeps the same bytes',
+        ),
+      fadingTiers: z
+        .array(agentFadingTierSchema.extend({ agentId: z.string().min(1) }))
+        .optional()
+        .describe('Latched context-fading tiers keyed by agent ID, stored as entries'),
     })
     .optional(),
   /**
@@ -866,6 +1162,8 @@ export const tMessageSchema = z.object({
    * request time and counted in the user message token count.
    */
   quotes: z.array(z.string()).optional(),
+  /** Request-scoped reasoning selection that produced this user turn. */
+  reasoningOverride: reasoningOverrideSchema.optional(),
 });
 
 /**
@@ -876,6 +1174,28 @@ export const tMessageSchema = z.object({
 export enum MemoryScope {
   user = 'user',
   agent = 'agent',
+}
+
+/** Catalog exposure for a persisted agent with skills enabled. */
+export enum SkillsScope {
+  all = 'all',
+  selected = 'selected',
+  none = 'none',
+}
+
+/** Resolves explicit and legacy persisted-agent skill catalog states. */
+export function resolveAgentSkillsScope(
+  skills: readonly string[] | undefined,
+  enabled: boolean | undefined,
+  scope: SkillsScope | undefined,
+): SkillsScope {
+  if (enabled !== true) {
+    return SkillsScope.none;
+  }
+  if (scope !== undefined) {
+    return scope;
+  }
+  return (skills ?? []).length > 0 ? SkillsScope.selected : SkillsScope.all;
 }
 
 export type MemoryArtifact = {
@@ -890,15 +1210,48 @@ export type MemoryArtifact = {
 export type UIResource = {
   resourceId: string;
   uri: string;
+  name?: string;
   mimeType?: string;
   text?: string;
+  serverName?: string;
+  toolName?: string;
+  /** Opaque server-issued binding required for executable MCP App callbacks. */
+  serverBinding?: string;
+  structuredContent?: Record<string, unknown>;
+  content?: unknown[];
+  csp?: {
+    connectDomains?: string[];
+    resourceDomains?: string[];
+    frameDomains?: string[];
+    baseUriDomains?: string[];
+  };
+  permissions?: {
+    camera?: Record<string, never>;
+    microphone?: Record<string, never>;
+    geolocation?: Record<string, never>;
+    clipboardWrite?: Record<string, never>;
+  };
+  toolArgs?: Record<string, unknown>;
+  isError?: boolean;
+  resultMeta?: Record<string, unknown>;
   [key: string]: unknown;
+};
+
+export type WorkspaceChange = {
+  profile: 'stateful';
+  operation: 'created' | 'updated';
+  path: string;
 };
 
 export type TAttachmentMetadata = {
   type?: Tools;
   messageId: string;
   toolCallId: string;
+  /** Saved-agent owner when provider tool-call ids repeat across handoffs. */
+  agentId?: string;
+  /** Host run-step owner when one agent repeats a provider tool-call id. */
+  stepId?: string;
+  workspaceChange?: WorkspaceChange;
   [Tools.memory]?: MemoryArtifact;
   [Tools.ui_resources]?: UIResource[];
   [Tools.web_search]?: SearchResultData;
@@ -915,13 +1268,16 @@ export type TAttachment =
       TAttachmentMetadata);
 
 export type TMessage = z.input<typeof tMessageSchema> & {
+  hasCheckpointSummary?: boolean;
   children?: TMessage[];
-  content?: TMessageContentParts[];
+  content?: StoredContentPart[];
   files?: Partial<TFile>[];
   depth?: number;
   siblingIndex?: number;
   attachments?: TAttachment[];
   clientTimestamp?: string;
+  /** Client-only durable branch anchor while this message is an optimistic response. */
+  clientQueueParentMessageId?: string;
   feedback?: TFeedback;
 };
 
@@ -947,7 +1303,10 @@ const DocumentType: z.ZodType<DocumentTypeValue> = z.lazy(() =>
     z.number(),
     z.string(),
     z.array(z.lazy(() => DocumentType)),
-    z.record(z.lazy(() => DocumentType)),
+    z.record(
+      z.string(),
+      z.lazy(() => DocumentType),
+    ),
   ]),
 );
 
@@ -974,7 +1333,35 @@ export const tConversationSchema = z.object({
   pinned: z.boolean().optional(),
   /** Server-derived: an active shared link exists for this conversation. Not persisted. */
   isShared: z.boolean().optional(),
+  /** Server-derived on list rows: the listing replica returned the code decision. Not persisted. */
+  codeDecisionListed: z.boolean().optional(),
+  codeApprovalMode: z.enum(CODE_APPROVAL_MODES).optional(),
+  codeEnvironmentMode: z.enum(CODE_ENVIRONMENT_MODES).optional(),
+  codeWorkspaces: z
+    .array(
+      z
+        .object({
+          environmentId: z.string().regex(CODE_WORKSPACE_ID_PATTERN),
+          workspaceId: z.string().regex(CODE_WORKSPACE_ID_PATTERN),
+          checkout: z.enum(CODE_WORKSPACE_CHECKOUT_MODES).optional(),
+          additionalWorkspaceIds: z
+            .array(z.string().regex(CODE_WORKSPACE_ID_PATTERN))
+            .min(1)
+            .max(MAX_ADDITIONAL_CODE_WORKSPACES)
+            .optional(),
+          agentIds: z
+            .array(z.string().regex(CODE_WORKSPACE_ID_PATTERN))
+            .min(1)
+            .max(MAX_AGENT_CODE_ENVIRONMENT_CHOICES)
+            .optional(),
+        })
+        .strict(),
+    )
+    .optional(),
   title: z.string().nullable().or(z.literal('New Chat')).default('New Chat'),
+  /** Server-owned title authority; ordinary chat saves cannot set or clear it. */
+  titleSetByUser: z.boolean().optional(),
+  titleRevision: z.number().int().nonnegative().optional(),
   user: z.string().optional(),
   messages: z.array(z.string()).optional(),
   tools: z.union([z.array(tPluginSchema), z.array(z.string())]).optional(),
@@ -1010,6 +1397,16 @@ export const tConversationSchema = z.object({
   chatProjectId: z.string().nullable().optional(),
   createdAt: z.string(),
   updatedAt: z.string(),
+  /** Set only when an assistant message is persisted; drives the unseen-reply indicator. */
+  lastResponseAt: z.string().optional(),
+  /** Durable messageId of the assistant reply named by `lastResponseAt`. */
+  lastResponseMessageId: z.string().optional(),
+  /** True only while `lastResponseAt` is the synthetic marker from "mark unread". */
+  lastResponseIsManual: z.boolean().optional(),
+  /** True: manual reminder; false: real reply; absent: legacy/unknown intent. */
+  isMarkedUnread: z.boolean().optional(),
+  /** Read acknowledgement; epoch is the explicit unseen-reply watermark. */
+  lastSeenAt: z.string().optional(),
   /* Files */
   resendFiles: z.boolean().optional(),
   file_ids: z.array(z.string()).optional(),
@@ -1041,6 +1438,7 @@ export const tConversationSchema = z.object({
   agent_id: z.string().optional(),
   /** Durable parent/child navigation for a subagent thread. */
   subagentThread: subagentThreadLineageSchema.optional(),
+  messageDeletionLocked: z.boolean().optional(),
   /* AWS Bedrock */
   region: z.string().optional(),
   maxTokens: coerceNumber.optional(),
@@ -1050,7 +1448,7 @@ export const tConversationSchema = z.object({
   additional_instructions: z.string().optional(),
   append_current_datetime: z.boolean().optional(),
   /** Used to overwrite active conversation settings when saving a Preset */
-  presetOverride: z.record(z.unknown()).optional(),
+  presetOverride: z.record(z.string(), z.unknown()).optional(),
   stop: z.array(z.string()).optional(),
   /* frontend components */
   greeting: z.string().optional(),
@@ -1074,6 +1472,15 @@ export const tPresetSchema = tConversationSchema
     createdAt: true,
     updatedAt: true,
     title: true,
+    titleSetByUser: true,
+    titleRevision: true,
+    /* Runtime unseen-reply state must not ride into presets: applying one would stamp
+       stale timestamps back onto conversations. */
+    lastResponseAt: true,
+    lastResponseMessageId: true,
+    lastResponseIsManual: true,
+    isMarkedUnread: true,
+    lastSeenAt: true,
   })
   .merge(
     z.object({
@@ -1262,6 +1669,11 @@ export type TConversation = z.infer<typeof tConversationSchema> & {
   disableParams?: boolean;
 };
 
+export type TConversationDetail = TConversation & {
+  /** The stored conversation was returned because target resolution threw. */
+  targetResolutionFailed?: true;
+};
+
 export const tSharedLinkSchema = z.object({
   conversationId: z.string(),
   shareId: z.string(),
@@ -1294,6 +1706,7 @@ export const googleBaseSchema = tConversationSchema.pick({
   examples: true,
   temperature: true,
   maxOutputTokens: true,
+  resendFiles: true,
   artifacts: true,
   topP: true,
   topK: true,
@@ -1312,34 +1725,6 @@ export const googleBaseSchema = tConversationSchema.pick({
 export const googleSchema = googleBaseSchema
   .transform((obj: Partial<TConversation>) => removeNullishValues(obj, true))
   .catch(() => ({}));
-
-/**
-   * TODO: Map the following fields:
-  - presence_penalty -> presencePenalty
-  - frequency_penalty -> frequencyPenalty
-  - stop -> stopSequences
-   */
-export const googleGenConfigSchema = z
-  .object({
-    maxOutputTokens: coerceNumber.optional(),
-    temperature: coerceNumber.optional(),
-    topP: coerceNumber.optional(),
-    topK: coerceNumber.optional(),
-    presencePenalty: coerceNumber.optional(),
-    frequencyPenalty: coerceNumber.optional(),
-    stopSequences: z.array(z.string()).optional(),
-    thinkingConfig: z
-      .object({
-        includeThoughts: z.boolean().optional(),
-        thinkingBudget: coerceNumber.optional(),
-        thinkingLevel: z.string().optional(),
-      })
-      .optional(),
-    web_search: z.boolean().optional(),
-    url_context: z.boolean().optional(),
-  })
-  .strip()
-  .optional();
 
 export function removeNullishValues<T extends Record<string, unknown>>(
   obj: T,

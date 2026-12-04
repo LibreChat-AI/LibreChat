@@ -1,8 +1,7 @@
-import { ContentTypes, ToolCallTypes } from 'librechat-data-provider';
-
-import type { TMessage, TMessageContentParts } from 'librechat-data-provider';
+import { getActivityLabelPart, getActivityLabelText } from '@librechat/chat';
+import { ContentTypes, ToolCallTypes, stripOpaqueReasoning } from 'librechat-data-provider';
+import type { StoredContentPart, TMessage, TMessageContentParts } from 'librechat-data-provider';
 import type { LocalizeFunction } from '~/common';
-import { getActivityLabelPart, getActivityLabelText } from '~/utils/activityLabels';
 
 export type ExportFormat = 'text' | 'md';
 export type MessageContentExport = [] | [sender: string, text: string];
@@ -20,7 +19,7 @@ type ExportSummaryContentPart = Omit<SummaryContentPart, 'content'> & {
 };
 
 export type ExportableContentPart =
-  | Exclude<TMessageContentParts, SummaryContentPart>
+  | Exclude<StoredContentPart, SummaryContentPart>
   | ExportSummaryContentPart
   | TextDeltaContentPart;
 
@@ -136,7 +135,8 @@ export function formatMessageContent({
   }
 
   if (content.type === ContentTypes.THINK) {
-    const reasoning = stripThinkTags(getTextValue(content.think));
+    /** Encrypted provider reasoning is not something the reader can use. */
+    const reasoning = stripThinkTags(stripOpaqueReasoning(getTextValue(content.think)));
     if (reasoning.trim().length === 0) {
       return [];
     }

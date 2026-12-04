@@ -1,12 +1,14 @@
 const { logger } = require('@librechat/data-schemas');
 const { EModelEndpoint } = require('librechat-data-provider');
 const {
+  fetchModels,
   mergeHeaders,
   getAnthropicModels,
   getBedrockModels,
   getAppConfigOptionsFromUser,
   getOpenAIModels,
   getGoogleModels,
+  configuredModelList,
 } = require('@librechat/api');
 const { getAppConfig } = require('./app');
 
@@ -35,17 +37,21 @@ async function loadDefaultModels(req) {
 
     const [openAI, anthropic, azureOpenAI, assistants, azureAssistants, google, bedrock] =
       await Promise.all([
-        getOpenAIModels({ user: req.user.id, headers: openAIHeaders, userObject: req.user }).catch(
-          (error) => {
-            logger.error('Error fetching OpenAI models:', error);
-            return [];
-          },
-        ),
+        getOpenAIModels({
+          user: req.user.id,
+          headers: openAIHeaders,
+          userObject: req.user,
+          configuredModels: configuredModelList(appConfig, EModelEndpoint.openAI),
+        }).catch((error) => {
+          logger.error('Error fetching OpenAI models:', error);
+          return [];
+        }),
         getAnthropicModels({
           user: req.user.id,
           vertexModels: vertexConfig?.modelNames,
           headers: anthropicHeaders,
           userObject: req.user,
+          configuredModels: configuredModelList(appConfig, EModelEndpoint.anthropic),
         }).catch((error) => {
           logger.error('Error fetching Anthropic models:', error);
           return [];
@@ -62,7 +68,14 @@ async function loadDefaultModels(req) {
           logger.error('Error fetching Azure OpenAI Assistants API models:', error);
           return [];
         }),
-        Promise.resolve(getGoogleModels()).catch((error) => {
+        getGoogleModels({
+          configuredModels: configuredModelList(appConfig, EModelEndpoint.google),
+          fetch: appConfig?.endpoints?.[EModelEndpoint.google]?.fetch,
+          apiKey: process.env.GOOGLE_KEY,
+          reverseProxyUrl: process.env.GOOGLE_REVERSE_PROXY,
+          envModels: process.env.GOOGLE_MODELS,
+          fetchModels,
+        }).catch((error) => {
           logger.error('Error getting Google models:', error);
           return [];
         }),

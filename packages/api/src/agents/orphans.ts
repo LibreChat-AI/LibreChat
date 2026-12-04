@@ -1,6 +1,8 @@
 import { EToolResources } from 'librechat-data-provider';
 import type { AgentToolResources } from 'librechat-data-provider';
 
+import { convertOcrToContextInPlace } from './legacy';
+
 /**
  * Every `EToolResources` member that can carry `file_ids` on an agent document.
  * `code_interpreter` is intentionally omitted — it's part of `EToolResources`
@@ -41,6 +43,38 @@ export function collectToolResourceFileIds(
 }
 
 /**
+ * Converts client-hydrated file objects into identifiers and removes the
+ * untrusted object payloads. Runtime file records must always be reloaded from
+ * canonical storage after the normal ownership checks.
+ */
+export function normalizeToolResourceFiles(
+  tool_resources: AgentToolResources | undefined | null,
+): AgentToolResources | undefined | null {
+  if (!tool_resources) {
+    return tool_resources;
+  }
+  for (const key of TOOL_RESOURCE_KEYS) {
+    const resource = tool_resources[key];
+    if (!resource) {
+      continue;
+    }
+    const ids = new Set(Array.isArray(resource.file_ids) ? resource.file_ids : []);
+    if (Array.isArray(resource.files)) {
+      for (const file of resource.files) {
+        if (typeof file?.file_id === 'string') {
+          ids.add(file.file_id);
+        }
+      }
+    }
+    if (ids.size > 0 || Array.isArray(resource.file_ids)) {
+      resource.file_ids = Array.from(ids);
+    }
+    delete resource.files;
+  }
+  return tool_resources;
+}
+
+/**
  * Removes the given file_ids from every tool_resource category on the provided
  * tool_resources object. Mutates in place and also returns the same reference
  * for convenience. Returns the count of removed references.
@@ -67,4 +101,47 @@ export function stripFileIdsFromToolResources(
     removedCount += before - resource.file_ids.length;
   }
   return { tool_resources, removedCount };
+}
+
+/**
+ * Builds the `tool_resources` an Agent copy starts from. Every agent-scoped
+ * file partition the source holds is carried onto the duplicate, so Code
+ * Interpreter, File Search and image-edit uploads survive the copy instead of
+ * being dropped. Returns `undefined` when the source holds none, which leaves
+ * the Agent schema default in place.
+ *
+ * Each partition is copied rather than aliased, so the ownership pruning the
+ * duplicate path runs afterwards cannot reach back into the source document.
+ * Ownership itself is decided there, not here.
+ *
+ * Legacy `ocr` uploads fold into `context` through the same converter the rest
+ * of the Agent pipeline uses.
+ */
+export function resolveDuplicateToolResources(
+  tool_resources: AgentToolResources | undefined | null,
+): AgentToolResources | undefined {
+  if (!tool_resources || typeof tool_resources !== 'object' || Array.isArray(tool_resources)) {
+    return undefined;
+  }
+  const duplicate: AgentToolResources = {};
+  for (const key of TOOL_RESOURCE_KEYS) {
+    const resource = tool_resources[key];
+    if (!resource || typeof resource !== 'object' || Array.isArray(resource)) {
+      continue;
+    }
+    duplicate[key] = {
+      ...resource,
+      ...(Array.isArray(resource.file_ids) && { file_ids: [...resource.file_ids] }),
+      ...(Array.isArray(resource.files) && { files: [...resource.files] }),
+      ...('vector_store_ids' in resource &&
+        Array.isArray(resource.vector_store_ids) && {
+          vector_store_ids: [...resource.vector_store_ids],
+        }),
+    };
+  }
+  if (Object.keys(duplicate).length === 0) {
+    return undefined;
+  }
+  convertOcrToContextInPlace({ tool_resources: duplicate });
+  return duplicate;
 }

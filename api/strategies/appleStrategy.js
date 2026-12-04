@@ -1,6 +1,7 @@
 const jwt = require('jsonwebtoken');
 const { logger } = require('@librechat/data-schemas');
 const { Strategy: AppleStrategy } = require('passport-apple');
+const { createOAuthStateStore, deferStateToStore } = require('@librechat/api');
 const socialLogin = require('./socialLogin');
 
 /**
@@ -18,7 +19,10 @@ const getProfileDetails = ({ idToken, profile }) => {
 
   const decoded = jwt.decode(idToken);
 
-  logger.debug(`Decoded Apple JWT: ${JSON.stringify(decoded, null, 2)}`);
+  if (!decoded || typeof decoded !== 'object') {
+    logger.error('Failed to decode idToken');
+    throw new Error('idToken is invalid');
+  }
 
   return {
     email: decoded.email,
@@ -28,7 +32,7 @@ const getProfileDetails = ({ idToken, profile }) => {
     name: decoded.name
       ? `${decoded.name.firstName} ${decoded.name.lastName}`
       : profile.displayName || null,
-    emailVerified: true, // Apple verifies the email
+    emailVerified: decoded.email_verified === true || decoded.email_verified === 'true',
   };
 };
 
@@ -45,11 +49,21 @@ const getAppleConfig = (callbackURL) => ({
   passReqToCallback: false,
 });
 
-const appleStrategy = () =>
-  new AppleStrategy(
-    getAppleConfig(`${process.env.DOMAIN_SERVER}${process.env.APPLE_CALLBACK_URL}`),
+/**
+ * Apple returns with a cross-site form POST, so its state cookie must be `SameSite=None`.
+ * @param {Omit<import('@librechat/api').OAuthStateStoreOptions, 'provider'>} stateOptions
+ */
+const appleStrategy = (stateOptions) => {
+  const strategy = new AppleStrategy(
+    {
+      ...getAppleConfig(`${process.env.DOMAIN_SERVER}${process.env.APPLE_CALLBACK_URL}`),
+      store: createOAuthStateStore({ ...stateOptions, provider: 'apple', crossSiteCallback: true }),
+    },
     appleLogin,
   );
+  deferStateToStore(strategy);
+  return strategy;
+};
 
 const appleAdminStrategy = () =>
   new AppleStrategy(
@@ -59,3 +73,4 @@ const appleAdminStrategy = () =>
 
 module.exports = appleStrategy;
 module.exports.appleAdminLogin = appleAdminStrategy;
+module.exports.getProfileDetails = getProfileDetails;

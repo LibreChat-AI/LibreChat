@@ -4,6 +4,7 @@ import { ChevronDown } from 'lucide-react';
 import { DropdownPopup, buttonVariants } from '@librechat/client';
 import type { NavLink } from '~/common';
 import type * as t from '~/common';
+import SidebarIcon from '~/components/UnifiedSidebar/icons/Icon';
 import { useActivePanel, resolveActivePanel } from '~/Providers';
 import { useLocalize } from '~/hooks';
 import { cn } from '~/utils';
@@ -38,8 +39,12 @@ function Switcher({
         id: `nav-panel-${link.id}`,
         label: localize(link.title),
         ariaChecked: link.id === activeId,
-        className: link.id === activeId ? 'bg-surface-active-alt' : undefined,
-        icon: <link.icon className="size-5 text-text-primary" aria-hidden="true" />,
+        className: link.id === activeId ? 'bg-surface-nav-selected' : undefined,
+        icon: (
+          <span className="text-text-primary flex" aria-hidden="true">
+            <SidebarIcon icon={link.icon} className="size-5" />
+          </span>
+        ),
         onClick: () => {
           if (link.onClick) {
             link.onClick();
@@ -75,8 +80,8 @@ function Switcher({
       isOpen={isOpen}
       setIsOpen={setIsOpen}
       items={items}
-      className="min-w-[240px]"
-      iconClassName="mr-2 size-5"
+      minWidth="15rem"
+      iconClassName="me-2 size-5"
       trigger={
         <Ariakit.MenuButton
           data-testid="panel-switcher-button"
@@ -90,15 +95,17 @@ function Switcher({
            */
           className={cn(
             buttonVariants({ variant: 'ghost' }),
-            'h-10 min-w-0 flex-1 justify-start px-2 text-text-primary',
+            'text-text-primary h-10 min-w-0 flex-1 justify-start px-2',
           )}
         >
-          <activeLink.icon className="size-5 flex-shrink-0" aria-hidden="true" />
+          <SidebarIcon icon={activeLink.icon} className="size-5 shrink-0" />
           {/* Grows so the chevron settles on the trailing edge rather than trailing the label. */}
-          <span className="flex-1 truncate text-left text-sm font-medium">
+          <span className="flex-1 truncate text-start text-sm font-medium">
             {localize(activeLink.title)}
           </span>
-          <ChevronDown className="size-4 flex-shrink-0 text-text-secondary" aria-hidden="true" />
+          <span className="text-text-secondary flex shrink-0" aria-hidden="true">
+            <SidebarIcon icon={ChevronDown} className="size-4" />
+          </span>
         </Ariakit.MenuButton>
       }
     />

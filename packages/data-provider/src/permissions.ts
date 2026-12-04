@@ -68,6 +68,18 @@ export enum PermissionTypes {
    * Type for Shared Link Permissions
    */
   SHARED_LINKS = 'SHARED_LINKS',
+  /**
+   * Type for Scheduled Chats Permissions
+   */
+  SCHEDULES = 'SCHEDULES',
+  /**
+   * Type for Chat Project Permissions
+   */
+  PROJECTS = 'PROJECTS',
+  /**
+   * Type for Agent Event Subscriptions Permissions
+   */
+  AGENT_EVENTS = 'AGENT_EVENTS',
 }
 
 /**
@@ -92,10 +104,22 @@ export const PERMISSION_TYPE_INTERFACE_FIELDS: Record<PermissionTypes, string> =
   [PermissionTypes.REMOTE_AGENTS]: 'remoteAgents',
   [PermissionTypes.SKILLS]: 'skills',
   [PermissionTypes.SHARED_LINKS]: 'sharedLinks',
+  [PermissionTypes.SCHEDULES]: 'schedules',
+  [PermissionTypes.PROJECTS]: 'projects',
+  [PermissionTypes.AGENT_EVENTS]: 'agentEvents',
 };
 
 /** Set of interface config field names that correspond to role permissions. */
 export const INTERFACE_PERMISSION_FIELDS = new Set(Object.values(PERMISSION_TYPE_INTERFACE_FIELDS));
+
+/**
+ * Interface fields that seed a permission (use/create) BUT also carry runtime
+ * config that must survive DB/tenant/user overrides. For these, override
+ * sanitizers strip only the permission sub-keys (use/create) from the object
+ * form and PRESERVE the boolean form — for `schedules`, `interface.schedules: false`
+ * is the runtime feature disable that `getLimits` reads, not a permission toggle.
+ */
+export const RUNTIME_CONFIG_INTERFACE_FIELDS = new Set<string>(['schedules']);
 
 /**
  * YAML sub-keys within composite interface permission fields that map to permission bits.
@@ -245,6 +269,40 @@ export const skillPermissionsSchema = z.object({
 });
 export type TSkillPermissions = z.infer<typeof skillPermissionsSchema>;
 
+export const schedulesPermissionsSchema = z.object({
+  [Permissions.USE]: z.boolean().default(true),
+  [Permissions.CREATE]: z.boolean().default(true),
+});
+export type TSchedulesPermissions = z.infer<typeof schedulesPermissionsSchema>;
+
+export const projectsPermissionsSchema = z.object({
+  [Permissions.USE]: z.boolean().default(true),
+  [Permissions.CREATE]: z.boolean().default(true),
+});
+export type TProjectsPermissions = z.infer<typeof projectsPermissionsSchema>;
+
+/**
+ * Whether a role's stored permissions allow a Chat Projects action. Projects predate the
+ * permission type, so a role with no `PROJECTS` entry, or one missing the field, holds the
+ * schema default (allowed) instead of losing projects on upgrade. `USE` is required for every
+ * action, so a role that may create but not use projects may do neither.
+ */
+export function hasProjectsPermission(
+  permissions: Partial<Record<string, Partial<Record<string, boolean>> | undefined>> | undefined,
+  permission: Permissions.USE | Permissions.CREATE,
+): boolean {
+  const stored = permissions?.[PermissionTypes.PROJECTS];
+  const allows = (field: Permissions.USE | Permissions.CREATE) => stored?.[field] ?? true;
+  return allows(Permissions.USE) && (permission === Permissions.USE || allows(permission));
+}
+
+/** Off until an operator turns it on: a subscription runs an agent on text outsiders write. */
+export const agentEventsPermissionsSchema = z.object({
+  [Permissions.USE]: z.boolean().default(false),
+  [Permissions.CREATE]: z.boolean().default(false),
+});
+export type TAgentEventsPermissions = z.infer<typeof agentEventsPermissionsSchema>;
+
 export const sharedLinksPermissionsSchema = z.object({
   [Permissions.CREATE]: z.boolean().default(true),
   [Permissions.SHARE]: z.boolean().default(true),
@@ -270,4 +328,7 @@ export const permissionsSchema = z.object({
   [PermissionTypes.REMOTE_AGENTS]: remoteAgentsPermissionsSchema,
   [PermissionTypes.SKILLS]: skillPermissionsSchema,
   [PermissionTypes.SHARED_LINKS]: sharedLinksPermissionsSchema,
+  [PermissionTypes.SCHEDULES]: schedulesPermissionsSchema,
+  [PermissionTypes.PROJECTS]: projectsPermissionsSchema,
+  [PermissionTypes.AGENT_EVENTS]: agentEventsPermissionsSchema,
 });

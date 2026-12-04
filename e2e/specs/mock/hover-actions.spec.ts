@@ -51,7 +51,7 @@ test.describe('message hover actions', () => {
 
     const streaming = assistantTurn(page);
     const streamingEdit = streaming.locator('button[id^="edit-"]');
-    const streamingFork = streaming.getByRole('button', { name: 'Open Fork Menu' });
+    const streamingFork = page.getByRole('menuitem', { name: 'Fork', exact: true });
 
     /** Pin the window: if the stream already settled, every assertion below
      *  would be checking the wrong state and pass for the wrong reason. */
@@ -64,6 +64,13 @@ test.describe('message hover actions', () => {
     await expect(streamingEdit).toHaveCount(0);
     await expect(streamingFork).toHaveCount(0);
 
+    /** What the withheld actions leave behind is the elapsed-time indicator,
+     *  ticking once per second in the slot they reclaim when the answer lands. */
+    const streamingElapsed = streaming.getByTestId('stream-elapsed');
+    await expect(streamingElapsed).toHaveText(/^\d+s$/);
+    const firstReading = (await streamingElapsed.textContent()) ?? '';
+    await expect(streamingElapsed).not.toHaveText(firstReading, { timeout: 5000 });
+
     /** The settled turn above carries the positive control: the toolbar system is
      *  mounted and working, so the absences above read as "withheld" rather than
      *  "nothing rendered yet". */
@@ -71,8 +78,10 @@ test.describe('message hover actions', () => {
 
     /** ...and the response earns them back, or "withheld" would just be "gone". */
     await expect(stopButton(page)).toBeHidden({ timeout: 60000 });
+    await expect(streamingElapsed).toHaveCount(0);
     await expect(streamingCopy).toBeEnabled();
     await expect(streamingEdit).toBeEnabled();
+    await streaming.getByRole('button', { name: 'More options' }).click();
     await expect(streamingFork).toBeEnabled();
   });
 
@@ -101,7 +110,7 @@ test.describe('message hover actions', () => {
       .filter({ has: page.locator('.user-turn') })
       .first();
     const editButton = row.locator('button[id^="edit-"]');
-    const forkButton = row.getByRole('button', { name: 'Open Fork Menu' });
+    const forkButton = row.getByRole('button', { name: 'More options' });
 
     /** Baseline: an idle action really does fade, so the assertions below are
      *  measuring the active state rather than a row that never hides anything. */
@@ -152,7 +161,7 @@ test.describe('message hover actions', () => {
       .filter({ has: page.locator('.user-turn') })
       .first();
     const editButton = row.locator('button[id^="edit-"]');
-    const forkButton = row.getByRole('button', { name: 'Open Fork Menu' });
+    const forkButton = row.getByRole('button', { name: 'More options' });
     const copyButton = row.getByRole('button', { name: 'Copy to clipboard' });
 
     await row.hover();
@@ -176,7 +185,7 @@ test.describe('message hover actions', () => {
      *  Escape hands focus back to the trigger, so drop it before measuring the fade
      *  or `group-focus-within` keeps the row lit on its own. */
     await page.keyboard.press('Escape');
-    await expect(page.locator('.popover-animate')).toHaveCount(0);
+    await expect(page.getByRole('menu', { name: 'Fork', exact: true })).toHaveCount(0);
     await page.locator('body').click({ position: { x: 5, y: 5 } });
     await page.mouse.move(0, 0);
     await expect(copyButton).toHaveCSS('opacity', '0');

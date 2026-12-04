@@ -17,6 +17,7 @@ const accessRoleSchema: Schema<IAccessRole> = new Schema<IAccessRole>(
       type: String,
       enum: [
         'agent',
+        'codeEnvironment',
         'project',
         'file',
         'promptGroup',
@@ -24,6 +25,7 @@ const accessRoleSchema: Schema<IAccessRole> = new Schema<IAccessRole>(
         'remoteAgent',
         'skill',
         'sharedLink',
+        'eventConnection',
       ],
       required: true,
       default: 'agent',

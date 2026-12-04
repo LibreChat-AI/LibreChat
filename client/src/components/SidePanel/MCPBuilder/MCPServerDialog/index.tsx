@@ -1,31 +1,13 @@
 import React, { useState, useEffect } from 'react';
-import { Copy, CopyCheck } from 'lucide-react';
-import {
-  SystemRoles,
-  Permissions,
-  ResourceType,
-  PermissionBits,
-  PermissionTypes,
-} from 'librechat-data-provider';
-import {
-  Label,
-  Input,
-  Button,
-  Spinner,
-  TrashIcon,
-  useToastContext,
-  OGDialog,
-  OGDialogTitle,
-  OGDialogHeader,
-  OGDialogFooter,
-  OGDialogContent,
-  OGDialogTemplate,
-} from '@librechat/client';
-import { useAuthContext, useHasAccess, useResourcePermissions, MCPServerDefinition } from '~/hooks';
+import { ResourceType } from 'librechat-data-provider';
+import { Button, Spinner, TrashIcon, OGDialog, OGDialogTemplate } from '@librechat/client';
+import type { MCPServerDefinition } from '~/hooks';
 import { GenericGrantAccessDialog } from '~/components/Sharing';
 import { useMCPServerForm } from './hooks/useMCPServerForm';
-import { useLocalize, useCopyToClipboard } from '~/hooks';
+import { useMCPShare } from './hooks/useMCPShare';
+import RedirectDialog from './RedirectDialog';
 import MCPServerForm from './MCPServerForm';
+import { useLocalize } from '~/hooks';
 
 interface MCPServerDialogProps {
   open: boolean;
@@ -43,13 +25,9 @@ export default function MCPServerDialog({
   server,
 }: MCPServerDialogProps) {
   const localize = useLocalize();
-  const { user } = useAuthContext();
-  const { showToast } = useToastContext();
 
   // State for dialogs
-  const [isCopying, setIsCopying] = useState(false);
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
-  const [showRedirectUriDialog, setShowRedirectUriDialog] = useState(false);
   const [createdServerId, setCreatedServerId] = useState<string | null>(null);
 
   // Form hook
@@ -58,7 +36,6 @@ export default function MCPServerDialog({
     onSuccess: (serverName, isOAuth) => {
       if (isOAuth) {
         setCreatedServerId(serverName);
-        setShowRedirectUriDialog(true);
       } else {
         onOpenChange(false);
         setTimeout(() => {
@@ -83,30 +60,7 @@ export default function MCPServerDialog({
     }
   }, [open, resetForm]);
 
-  // Permissions
-  const hasAccessToShareMcpServers = useHasAccess({
-    permissionType: PermissionTypes.MCP_SERVERS,
-    permission: Permissions.SHARE,
-  });
-
-  const { hasPermission, isLoading: permissionsLoading } = useResourcePermissions(
-    ResourceType.MCPSERVER,
-    server?.dbId || '',
-  );
-
-  const canShareThisServer = hasPermission(PermissionBits.SHARE);
-
-  const shouldShowShareButton =
-    server &&
-    (user?.role === SystemRoles.ADMIN || canShareThisServer) &&
-    hasAccessToShareMcpServers &&
-    !permissionsLoading;
-
-  const redirectUri = createdServerId
-    ? `${window.location.origin}/api/mcp/${createdServerId}/oauth/callback`
-    : '';
-
-  const copyLink = useCopyToClipboard({ text: redirectUri });
+  const shouldShowShareButton = useMCPShare(server);
 
   return (
     <>
@@ -129,67 +83,13 @@ export default function MCPServerDialog({
         />
       </OGDialog>
 
-      {/* Post-creation redirect URI dialog */}
-      <OGDialog
-        open={showRedirectUriDialog}
-        onOpenChange={(isOpen) => {
-          setShowRedirectUriDialog(isOpen);
-          if (!isOpen) {
-            onOpenChange(false);
-            setCreatedServerId(null);
-          }
+      <RedirectDialog
+        serverName={createdServerId}
+        onClose={() => {
+          onOpenChange(false);
+          setCreatedServerId(null);
         }}
-      >
-        <OGDialogContent showCloseButton={false} className="w-11/12 max-w-lg">
-          <OGDialogHeader>
-            <OGDialogTitle>{localize('com_ui_mcp_server_created')}</OGDialogTitle>
-          </OGDialogHeader>
-          <div className="space-y-4">
-            <p className="text-sm">{localize('com_ui_redirect_uri_instructions')}</p>
-
-            <div className="space-y-2">
-              <Label htmlFor="redirect-uri-input" className="text-sm font-medium">
-                {localize('com_ui_redirect_uri')}
-              </Label>
-              <div className="flex items-center gap-2">
-                <Input
-                  id="redirect-uri-input"
-                  type="text"
-                  readOnly
-                  value={redirectUri}
-                  className="flex-1 text-text-secondary"
-                />
-                <Button
-                  size="icon"
-                  variant="outline"
-                  onClick={() => {
-                    if (isCopying) return;
-                    if (!copyLink(setIsCopying)) return;
-                    showToast({ message: localize('com_ui_copied_to_clipboard') });
-                  }}
-                  disabled={isCopying || !redirectUri}
-                  className="p-0"
-                  aria-label={localize('com_ui_copy_link')}
-                >
-                  {isCopying ? <CopyCheck className="size-4" /> : <Copy className="size-4" />}
-                </Button>
-              </div>
-            </div>
-            <OGDialogFooter>
-              <Button
-                variant="default"
-                onClick={() => {
-                  setShowRedirectUriDialog(false);
-                  onOpenChange(false);
-                  setCreatedServerId(null);
-                }}
-              >
-                {localize('com_ui_done')}
-              </Button>
-            </OGDialogFooter>
-          </div>
-        </OGDialogContent>
-      </OGDialog>
+      />
 
       {/* Main Dialog */}
       <OGDialog open={open} onOpenChange={onOpenChange} triggerRef={triggerRef}>
@@ -213,8 +113,8 @@ export default function MCPServerDialog({
             isEditMode ? (
               <div className="flex items-center gap-2">
                 <Button
-                  variant="destructive"
-                  size="sm"
+                  variant="destructive-soft"
+                  size="icon"
                   aria-label={localize('com_ui_delete_mcp_server_name', {
                     0: server?.config?.title || server?.serverName || '',
                   })}
@@ -228,6 +128,7 @@ export default function MCPServerDialog({
                     resourceDbId={server.dbId}
                     resourceName={server.config.title || ''}
                     resourceType={ResourceType.MCPSERVER}
+                    buttonClassName="h-theme-button"
                   />
                 )}
               </div>

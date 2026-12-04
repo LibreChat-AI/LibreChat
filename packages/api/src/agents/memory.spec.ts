@@ -1,21 +1,35 @@
 import { Types } from 'mongoose';
-import { Tools, MemoryScope } from 'librechat-data-provider';
 import { Run, Providers, GraphEvents } from '@librechat/agents';
+import { AIMessage, ToolMessage, HumanMessage } from '@librechat/agents/langchain/messages';
+import { Tools, MemoryScope, EModelEndpoint, AgentCapabilities } from 'librechat-data-provider';
+import type { BaseMessage } from '@librechat/agents/langchain/messages';
+import type { FiltersConfig } from 'librechat-data-provider';
+import type { RuntimeProviderName } from '@librechat/agents';
 import type { IUser } from '@librechat/data-schemas';
 import type { Response } from 'express';
+import type { ServerRequest } from '~/types';
 import {
   processMemory,
+  selectMemoryWindow,
+  memoryInstructions,
+  MEMORY_REVIEW_REMINDER,
+  formatMemoryContext,
   createMemoryProcessor,
   createMemoryTool,
   getMemoryAgentId,
   getRequestMemories,
+  buildInlineMemoryTool,
   createDeleteMemoryTool,
   invalidateRequestMemories,
   agentHasInlineMemoryTools,
   buildInlineMemoryContext,
 } from './memory';
 import { GenerationJobManager } from '~/stream/GenerationJobManager';
+import Tokenizer from '~/utils/tokenizer';
 
+jest.mock('~/middleware/access', () => ({
+  checkAccess: jest.fn().mockResolvedValue(true),
+}));
 jest.mock('~/stream/GenerationJobManager');
 
 const mockCreateSafeUser = jest.fn((user) => ({
@@ -66,6 +80,12 @@ jest.mock('~/utils', () => ({
     getTokenCount: jest.fn(() => 10),
   },
   createSafeUser: (user: unknown) => mockCreateSafeUser(user),
+  getSafeErrorMetadata: (error: unknown) => ({
+    type:
+      error != null && typeof error === 'object' && (error as { name?: unknown }).name === 'Error'
+        ? 'Error'
+        : 'Object',
+  }),
   resolveConfigHeaders: (opts: unknown) => mockResolveConfigHeaders(opts as never),
 }));
 
@@ -136,6 +156,7 @@ describe('Memory attachment generation fencing', () => {
       memoryMethods: {
         setMemory: jest.fn(),
         deleteMemory: jest.fn(),
+        getUserMemories: jest.fn().mockResolvedValue([]),
         getFormattedMemories: jest.fn().mockResolvedValue({
           withKeys: '',
           withoutKeys: '',
@@ -144,7 +165,7 @@ describe('Memory attachment generation fencing', () => {
       },
     });
 
-    await runMemory([]);
+    await runMemory!([]);
 
     expect(GenerationJobManager.emitChunk).toHaveBeenCalledWith(
       'conversation-1',
@@ -209,7 +230,7 @@ describe('Memory Agent Header Resolution', () => {
 
   it('should resolve environment variables in custom endpoint headers', async () => {
     const llmConfig = {
-      provider: 'custom',
+      provider: 'custom' as RuntimeProviderName,
       model: 'gpt-4o-mini',
       configuration: {
         defaultHeaders: {
@@ -244,7 +265,7 @@ describe('Memory Agent Header Resolution', () => {
 
   it('should resolve user placeholders in custom endpoint headers', async () => {
     const llmConfig = {
-      provider: 'custom',
+      provider: 'custom' as RuntimeProviderName,
       model: 'gpt-4o-mini',
       configuration: {
         defaultHeaders: {
@@ -267,6 +288,7 @@ describe('Memory Agent Header Resolution', () => {
       instructions: 'test instructions',
       llmConfig,
       user: testUser,
+      tenantId: 'request-tenant',
     });
 
     expect(Run.create as jest.Mock).toHaveBeenCalled();
@@ -275,11 +297,14 @@ describe('Memory Agent Header Resolution', () => {
       'X-User-Identifier': 'test@example.com',
       'X-User-ID': 'user-123',
     });
+    expect(mockResolveConfigHeaders).toHaveBeenCalledWith(
+      expect.objectContaining({ tenantId: 'request-tenant' }),
+    );
   });
 
   it('should handle mixed environment variables and user placeholders', async () => {
     const llmConfig = {
-      provider: 'custom',
+      provider: 'custom' as RuntimeProviderName,
       model: 'gpt-4o-mini',
       configuration: {
         defaultHeaders: {
@@ -316,7 +341,7 @@ describe('Memory Agent Header Resolution', () => {
 
   it('should resolve env vars when user is undefined', async () => {
     const llmConfig = {
-      provider: 'custom',
+      provider: 'custom' as RuntimeProviderName,
       model: 'gpt-4o-mini',
       configuration: {
         defaultHeaders: {
@@ -446,6 +471,13 @@ describe('Memory Agent Header Resolution', () => {
     // For Bedrock, instructions should NOT be passed to graphConfig
     expect(runConfig.graphConfig.instructions).toBeUndefined();
     expect(runConfig.graphConfig.additional_instructions).toBeUndefined();
+
+    const { processStream } = (Run.create as jest.Mock).mock.results[0].value;
+    const [{ messages }] = processStream.mock.calls[0];
+    expect(messages).toHaveLength(1);
+    expect(messages[0].content).toBe(
+      `test instructions\n\n# Existing memory:\nexisting memory\n\ntest chat content\n\n${MEMORY_REVIEW_REMINDER}`,
+    );
   });
 
   it('should pass instructions to graphConfig for non-Bedrock providers', async () => {
@@ -575,6 +607,174 @@ describe('Memory Agent Header Resolution', () => {
     });
   });
 
+  it.each([
+    [Providers.ANTHROPIC, 'claude-haiku-5-5'],
+    [Providers.ANTHROPIC, 'claude-sonnet-5-5'],
+    [Providers.ANTHROPIC, 'claude-opus-4-7'],
+    [Providers.BEDROCK, 'anthropic.claude-sonnet-5-v1:0'],
+  ])(
+    'should omit sampling parameters for %s model %s that rejects them',
+    async (provider, model) => {
+      await processMemory({
+        res: mockRes,
+        userId: 'user-123',
+        setMemory: mockMemoryMethods.setMemory,
+        deleteMemory: mockMemoryMethods.deleteMemory,
+        messages: [],
+        memory: 'existing memory',
+        messageId: 'msg-123',
+        conversationId: 'conv-123',
+        validKeys: ['preferences'],
+        instructions: 'test instructions',
+        llmConfig: { provider, model, topP: 0.9, topK: 40 },
+        user: testUser,
+      });
+
+      const { llmConfig: sent } = (Run.create as jest.Mock).mock.calls[0][0].graphConfig;
+      expect(sent.model).toBe(model);
+      expect(sent.temperature).toBeUndefined();
+      expect(sent.topP).toBeUndefined();
+      expect(sent.topK).toBeUndefined();
+    },
+  );
+
+  it('should omit temperature and nested sampling fields for Bedrock models that reject them even with thinking', async () => {
+    const additionalModelRequestFields = {
+      thinking: { type: 'adaptive' },
+      top_k: 40,
+      top_p: 0.9,
+      temperature: 0.5,
+    };
+
+    await processMemory({
+      res: mockRes,
+      userId: 'user-123',
+      setMemory: mockMemoryMethods.setMemory,
+      deleteMemory: mockMemoryMethods.deleteMemory,
+      messages: [],
+      memory: 'existing memory',
+      messageId: 'msg-123',
+      conversationId: 'conv-123',
+      validKeys: ['preferences'],
+      instructions: 'test instructions',
+      llmConfig: {
+        provider: Providers.BEDROCK,
+        model: 'us.anthropic.claude-sonnet-5-v1:0',
+        additionalModelRequestFields,
+      } as Record<string, unknown>,
+      user: testUser,
+    });
+
+    const { llmConfig: sent } = (Run.create as jest.Mock).mock.calls[0][0].graphConfig;
+    expect(sent.temperature).toBeUndefined();
+    expect(sent.additionalModelRequestFields).toEqual({
+      thinking: { type: 'adaptive' },
+    });
+    expect(additionalModelRequestFields).toEqual({
+      thinking: { type: 'adaptive' },
+      top_k: 40,
+      top_p: 0.9,
+      temperature: 0.5,
+    });
+  });
+
+  it('should drop additionalModelRequestFields when stripping sampling params leaves it empty', async () => {
+    const additionalModelRequestFields = { top_k: 40 };
+
+    await processMemory({
+      res: mockRes,
+      userId: 'user-123',
+      setMemory: mockMemoryMethods.setMemory,
+      deleteMemory: mockMemoryMethods.deleteMemory,
+      messages: [],
+      memory: 'existing memory',
+      messageId: 'msg-123',
+      conversationId: 'conv-123',
+      validKeys: ['preferences'],
+      instructions: 'test instructions',
+      llmConfig: {
+        provider: Providers.BEDROCK,
+        model: 'anthropic.claude-sonnet-5-v1:0',
+        additionalModelRequestFields,
+      } as Record<string, unknown>,
+      user: testUser,
+    });
+
+    const { llmConfig: sent } = (Run.create as jest.Mock).mock.calls[0][0].graphConfig;
+    expect(sent.temperature).toBeUndefined();
+    expect(sent.additionalModelRequestFields).toBeUndefined();
+    expect(additionalModelRequestFields).toEqual({ top_k: 40 });
+  });
+
+  it('should strip sampling fields from Anthropic invocationKwargs without mutating caller config', async () => {
+    const invocationKwargs = {
+      temperature: 0.5,
+      top_p: 0.9,
+      top_k: 40,
+      metadata: { user_id: 'user-123' },
+    };
+
+    await processMemory({
+      res: mockRes,
+      userId: 'user-123',
+      setMemory: mockMemoryMethods.setMemory,
+      deleteMemory: mockMemoryMethods.deleteMemory,
+      messages: [],
+      memory: 'existing memory',
+      messageId: 'msg-123',
+      conversationId: 'conv-123',
+      validKeys: ['preferences'],
+      instructions: 'test instructions',
+      llmConfig: {
+        provider: Providers.ANTHROPIC,
+        model: 'claude-opus-4-7',
+        invocationKwargs,
+      } as Record<string, unknown>,
+      user: testUser,
+    });
+
+    const { llmConfig: sent } = (Run.create as jest.Mock).mock.calls[0][0].graphConfig;
+    expect(sent.temperature).toBeUndefined();
+    expect(sent.invocationKwargs).toEqual({
+      metadata: { user_id: 'user-123' },
+    });
+    expect(invocationKwargs).toEqual({
+      temperature: 0.5,
+      top_p: 0.9,
+      top_k: 40,
+      metadata: { user_id: 'user-123' },
+    });
+  });
+
+  it('should strip sampling parameters for Anthropic with adaptive thinking enabled', async () => {
+    await processMemory({
+      res: mockRes,
+      userId: 'user-123',
+      setMemory: mockMemoryMethods.setMemory,
+      deleteMemory: mockMemoryMethods.deleteMemory,
+      messages: [],
+      memory: 'existing memory',
+      messageId: 'msg-123',
+      conversationId: 'conv-123',
+      validKeys: ['preferences'],
+      instructions: 'test instructions',
+      llmConfig: {
+        provider: Providers.ANTHROPIC,
+        model: 'claude-opus-4-6',
+        topP: 0.9,
+        topK: 40,
+        thinking: { type: 'adaptive' },
+      } as Record<string, unknown>,
+      user: testUser,
+    });
+
+    const { llmConfig: sent } = (Run.create as jest.Mock).mock.calls[0][0].graphConfig;
+    expect(sent.temperature).toBeUndefined();
+    expect(sent.topP).toBeUndefined();
+    expect(sent.topK).toBeUndefined();
+    expect(sent.thinking).toEqual({ type: 'adaptive' });
+  });
+
   it('should not modify temperature for Anthropic without thinking enabled', async () => {
     const llmConfig = {
       provider: Providers.ANTHROPIC,
@@ -670,6 +870,25 @@ describe('createMemoryTool tokenLimit enforcement', () => {
     expect(setMemory).toHaveBeenCalledTimes(2);
   });
 
+  it('stores the real token count for a long value written before the tokenizer loads', async () => {
+    const tokenizer = Tokenizer as unknown as {
+      tokenizersCache: Record<string, unknown>;
+      loadingPromises: Record<string, unknown>;
+    };
+    delete tokenizer.tokenizersCache.o200k_base;
+    delete tokenizer.loadingPromises.o200k_base;
+    const setMemory = jest.fn().mockResolvedValue({ ok: true });
+    /** Over the 4 KiB slice length, where the cold-start estimate is the byte length. */
+    const value = 'The user prefers concise answers about gardening. '.repeat(100).trim();
+    const tool = createMemoryTool({ userId: 'user-1', setMemory, tokenLimit: 5000 });
+
+    await tool.invoke({ key: 'k1', value });
+
+    const count = await Tokenizer.createExactTokenCounter('o200k_base');
+    expect(setMemory).toHaveBeenCalledWith(expect.objectContaining({ tokenCount: count(value) }));
+    expect(count(value)).toBeLessThan(Buffer.byteLength(value, 'utf8') / 2);
+  });
+
   it('rejects values longer than charLimit without writing', async () => {
     const setMemory = jest.fn().mockResolvedValue({ ok: true });
     const tool = createMemoryTool({ userId: 'user-1', setMemory, charLimit: 10 });
@@ -693,6 +912,32 @@ describe('createMemoryTool tokenLimit enforcement', () => {
 
     await tool.invoke({ key: 'k1', value });
     await tool.invoke({ key: 'k1', value });
+
+    expect(setMemory).toHaveBeenCalledTimes(2);
+  });
+
+  it('treats a persisted key as a replacement in a new tool instance', async () => {
+    const setMemory = jest.fn().mockResolvedValue({ ok: true });
+    /** ~100 tokens; adding this value to its previous version would exceed the
+     *  limit, while replacing it correctly remains within the limit. */
+    const value = 'word '.repeat(100).trim();
+    const firstTool = createMemoryTool({
+      userId: 'user-1',
+      setMemory,
+      tokenLimit: 150,
+    });
+
+    await firstTool.invoke({ key: 'k1', value });
+
+    const secondTool = createMemoryTool({
+      userId: 'user-1',
+      setMemory,
+      tokenLimit: 150,
+      totalTokens: 100,
+      tokenCountsByKey: new Map([['k1', 100]]),
+    });
+
+    await secondTool.invoke({ key: 'k1', value });
 
     expect(setMemory).toHaveBeenCalledTimes(2);
   });
@@ -731,6 +976,131 @@ describe('createMemoryTool tokenLimit enforcement', () => {
   });
 });
 
+describe('memory token limit guidance', () => {
+  it('describes the aggregate limit and never reports negative remaining capacity', async () => {
+    const [, process] = await createMemoryProcessor({
+      res: { headersSent: false, write: jest.fn() } as unknown as Response,
+      userId: 'user-1',
+      messageId: 'message-1',
+      conversationId: 'conversation-1',
+      config: { tokenLimit: 100 },
+      memoryMethods: {
+        setMemory: jest.fn().mockResolvedValue({ ok: true }),
+        deleteMemory: jest.fn().mockResolvedValue({ ok: true }),
+        getUserMemories: jest.fn().mockResolvedValue([]),
+        getFormattedMemories: jest.fn().mockResolvedValue({
+          withKeys: 'existing memory',
+          withoutKeys: 'existing memory',
+          totalTokens: 150,
+          tokenCountsByKey: new Map([['preferences', 150]]),
+        }),
+      },
+    });
+
+    await process!([]);
+
+    const runCalls = (Run.create as jest.Mock).mock.calls;
+    const runConfig = runCalls[runCalls.length - 1][0];
+    expect(runConfig.graphConfig.instructions).toContain(
+      'Maximum 100 tokens across all memory values.',
+    );
+    expect(runConfig.graphConfig.additional_instructions).toContain('Remaining capacity: 0 tokens');
+  });
+});
+
+describe('buildInlineMemoryTool content filtering', () => {
+  it('keeps a legacy-only message filter scoped to ingress messages', async () => {
+    const setMemory = jest.fn().mockResolvedValue({ ok: true });
+    const req = {
+      config: {
+        endpoints: {
+          [EModelEndpoint.agents]: {
+            capabilities: [AgentCapabilities.memory],
+          },
+        },
+        memory: {
+          disabled: false,
+        },
+        messageFilter: {
+          pii: {
+            customPatterns: [
+              {
+                id: 'organization-token',
+                label: 'secret token',
+                regex: 'ORG-[A-Z]+',
+              },
+            ],
+          },
+        },
+      },
+      user: {
+        id: 'user-1',
+        personalization: {
+          memories: true,
+        },
+      },
+    } as ServerRequest;
+
+    const memoryTool = await buildInlineMemoryTool({
+      toolName: 'set_memory',
+      req,
+      agent: {
+        tools: [AgentCapabilities.memory],
+      },
+      userId: 'user-1',
+      memoryMethods: {
+        setMemory,
+        deleteMemory: jest.fn(),
+        getFormattedMemories: jest.fn(),
+      },
+      getRoleByName: jest.fn(),
+    });
+
+    expect(memoryTool).not.toBeNull();
+    await memoryTool?.func({ key: 'preferences', value: 'Keep ORG-SECRET' });
+
+    expect(setMemory).toHaveBeenCalledTimes(1);
+    expect(setMemory).toHaveBeenCalledWith(
+      expect.objectContaining({
+        key: 'preferences',
+        value: 'Keep ORG-SECRET',
+      }),
+    );
+  });
+});
+
+describe('buildInlineMemoryTool read failure', () => {
+  it('refuses a limited write when current usage could not be read', async () => {
+    const setMemory = jest.fn();
+    const getFormattedMemories = jest.fn().mockResolvedValue({
+      withKeys: undefined,
+      withoutKeys: undefined,
+      totalTokens: 0,
+      readFailed: true,
+    });
+    const req = {
+      config: {
+        endpoints: { [EModelEndpoint.agents]: { capabilities: [AgentCapabilities.memory] } },
+        memory: { disabled: false, tokenLimit: 100 },
+      },
+      user: { id: 'user-1', personalization: { memories: true } },
+    } as ServerRequest;
+
+    const memoryTool = await buildInlineMemoryTool({
+      toolName: 'set_memory',
+      req,
+      agent: { tools: [AgentCapabilities.memory] },
+      userId: 'user-1',
+      memoryMethods: { setMemory, deleteMemory: jest.fn(), getFormattedMemories },
+      getRoleByName: jest.fn(),
+    });
+
+    expect(memoryTool).toBeNull();
+    expect(getFormattedMemories).toHaveBeenCalledTimes(1);
+    expect(setMemory).not.toHaveBeenCalled();
+  });
+});
+
 describe('agentHasInlineMemoryTools', () => {
   it('returns false for a nullish agent', () => {
     expect(agentHasInlineMemoryTools(null)).toBe(false);
@@ -752,6 +1122,31 @@ describe('agentHasInlineMemoryTools', () => {
     expect(agentHasInlineMemoryTools({ tools: [{ name: 'memory' }] })).toBe(true);
     expect(agentHasInlineMemoryTools({ tools: ['execute_code'] })).toBe(false);
     expect(agentHasInlineMemoryTools({ tools: [] })).toBe(false);
+  });
+});
+
+describe('formatMemoryContext', () => {
+  it('distinguishes unavailable memory from an eligible empty store', () => {
+    expect(formatMemoryContext(undefined)).toBeUndefined();
+    expect(formatMemoryContext('')).toBe(memoryInstructions);
+    expect(memoryInstructions).toMatch(/persistent memory.*across conversations/i);
+    expect(memoryInstructions).not.toContain('automatically stores');
+    expect(memoryInstructions).not.toContain('No existing memories');
+    expect(memoryInstructions).not.toMatch(/librechat/i);
+  });
+
+  it('omits the empty-store notice when the caller opts out of announcing it', () => {
+    expect(formatMemoryContext('', { announceEmpty: false })).toBeUndefined();
+    expect(formatMemoryContext(undefined, { announceEmpty: false })).toBeUndefined();
+    expect(formatMemoryContext('name: Danny', { announceEmpty: false })).toBe(
+      `${memoryInstructions}\n\n# Existing memory about the user:\nname: Danny`,
+    );
+  });
+
+  it('includes existing memories without losing the capability guidance', () => {
+    expect(formatMemoryContext('name: Danny')).toBe(
+      `${memoryInstructions}\n\n# Existing memory about the user:\nname: Danny`,
+    );
   });
 });
 
@@ -781,6 +1176,74 @@ describe('buildInlineMemoryContext', () => {
     });
   });
 
+  it('announces persistent memory before an inline agent has saved anything', async () => {
+    const getFormattedMemories = jest.fn().mockResolvedValue({
+      withKeys: '',
+      withoutKeys: '',
+      totalTokens: 0,
+    });
+    const context = await buildInlineMemoryContext({
+      agent: { id: 'agent_memory', memoryToolsRegistered: true },
+      req: {} as never,
+      userId: 'user-1',
+      memoryAvailable: true,
+      getFormattedMemories,
+    });
+
+    expect(context).toBe(memoryInstructions);
+    expect(context).not.toContain('# Existing memory about the user:');
+    expect(getFormattedMemories).toHaveBeenCalledWith({
+      userId: 'user-1',
+      agentId: undefined,
+    });
+  });
+
+  it('does not load or announce memory when permission is denied', async () => {
+    const getFormattedMemories = jest.fn();
+    await expect(
+      buildInlineMemoryContext({
+        agent: { id: 'agent_memory', memoryToolsRegistered: true },
+        req: {} as never,
+        userId: 'user-1',
+        memoryAvailable: false,
+        getFormattedMemories,
+      }),
+    ).resolves.toBe('');
+    expect(getFormattedMemories).not.toHaveBeenCalled();
+  });
+
+  it('keeps failed loads distinct from an empty store', async () => {
+    const getFormattedMemories = jest.fn().mockRejectedValue(new Error('read failed'));
+    await expect(
+      buildInlineMemoryContext({
+        agent: { id: 'agent_memory', memoryToolsRegistered: true },
+        req: {} as never,
+        userId: 'user-1',
+        memoryAvailable: true,
+        getFormattedMemories,
+      }),
+    ).resolves.toBe('');
+  });
+
+  it('suppresses guidance when a real database read is marked as failed', async () => {
+    const getFormattedMemories = jest.fn().mockResolvedValue({
+      withKeys: undefined,
+      withoutKeys: undefined,
+      totalTokens: 0,
+      readFailed: true,
+    });
+    await expect(
+      buildInlineMemoryContext({
+        agent: { id: 'agent_memory', memoryToolsRegistered: true },
+        req: {} as never,
+        userId: 'user-1',
+        memoryAvailable: true,
+        getFormattedMemories,
+      }),
+    ).resolves.toBe('');
+    expect(getFormattedMemories).toHaveBeenCalledTimes(1);
+  });
+
   it('does not load memories when inline tools are unavailable', async () => {
     const getFormattedMemories = jest.fn();
     await expect(
@@ -793,6 +1256,37 @@ describe('buildInlineMemoryContext', () => {
       }),
     ).resolves.toBe('');
     expect(getFormattedMemories).not.toHaveBeenCalled();
+  });
+});
+
+describe('createMemoryProcessor read failure', () => {
+  it('skips extraction and reuses the failed snapshot within the request', async () => {
+    const req = {};
+    const getFormattedMemories = jest.fn().mockResolvedValue({
+      withKeys: undefined,
+      withoutKeys: undefined,
+      totalTokens: 0,
+      readFailed: true,
+    });
+    const result = await createMemoryProcessor({
+      req,
+      res: { headersSent: false, write: jest.fn() } as unknown as Response,
+      userId: 'user-1',
+      messageId: 'message-1',
+      conversationId: 'conversation-1',
+      memoryMethods: {
+        setMemory: jest.fn(),
+        deleteMemory: jest.fn(),
+        getUserMemories: jest.fn(),
+        getFormattedMemories,
+      },
+    });
+    expect(result).toEqual([undefined, undefined]);
+    await expect(
+      getRequestMemories({ req, userId: 'user-1', getFormattedMemories }),
+    ).resolves.toMatchObject({ readFailed: true, withKeys: undefined, withoutKeys: undefined });
+    expect(getFormattedMemories).toHaveBeenCalledTimes(1);
+    expect(Run.create).not.toHaveBeenCalled();
   });
 });
 
@@ -853,5 +1347,439 @@ describe('getMemoryAgentId', () => {
     expect(getMemoryAgentId({ id: 'agent_a____1', memory_scope: MemoryScope.agent })).toBe(
       'agent_a',
     );
+  });
+});
+
+describe('memory model-bound content preflight', () => {
+  const res = {
+    write: jest.fn(),
+    end: jest.fn(),
+    headersSent: false,
+  } as unknown as Response;
+  const setMemory = jest.fn().mockResolvedValue({ ok: true });
+  const deleteMemory = jest.fn().mockResolvedValue({ ok: true });
+  const baseArgs = {
+    res,
+    userId: 'user-1',
+    setMemory,
+    deleteMemory,
+    messages: [],
+    memory: '',
+    messageId: 'message-1',
+    conversationId: 'conversation-1',
+    instructions: 'Safe memory instructions',
+  };
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+  });
+
+  it('blocks a canonical memory key before creating a model run', async () => {
+    const rawValue = 'PRIVATE-MEMORY-KEY';
+
+    await processMemory({
+      ...baseArgs,
+      memory: `1. ["key": "${rawValue}"]. ["value": "safe"]`,
+      memoryEntries: [{ key: rawValue, value: 'safe' }],
+      filters: {
+        memories: {
+          pii: {
+            fields: ['key'],
+            starterPatterns: [],
+            customPatterns: [{ id: 'private', label: 'private value', regex: rawValue }],
+          },
+        },
+      },
+    });
+
+    expect(Run.create).not.toHaveBeenCalled();
+  });
+
+  it('conservatively checks flattened memory for direct callers without canonical rows', async () => {
+    const rawValue = 'PRIVATE-FLATTENED-KEY';
+
+    await processMemory({
+      ...baseArgs,
+      memory: `["key": "${rawValue}"]`,
+      filters: {
+        memories: {
+          pii: {
+            fields: ['key'],
+            starterPatterns: [],
+            customPatterns: [{ id: 'private', label: 'private value', regex: rawValue }],
+          },
+        },
+      },
+    });
+
+    expect(Run.create).not.toHaveBeenCalled();
+  });
+
+  it('checks human input and agent configuration without classifying model output as submitted', async () => {
+    const rawValue = 'PRIVATE-MEMORY-INPUT';
+    const filters: FiltersConfig = {
+      messages: {
+        pii: {
+          fields: ['text'],
+          starterPatterns: [],
+          customPatterns: [{ id: 'private', label: 'private value', regex: rawValue }],
+        },
+      },
+    };
+
+    await processMemory({
+      ...baseArgs,
+      messages: [new HumanMessage(rawValue)],
+      filters,
+    });
+    expect(Run.create).not.toHaveBeenCalled();
+
+    jest.clearAllMocks();
+    await processMemory({
+      ...baseArgs,
+      messages: [new AIMessage(rawValue)],
+      filters,
+    });
+    expect(Run.create).toHaveBeenCalledTimes(1);
+  });
+
+  it('uses role-preserving inspection messages for a flattened memory prompt', async () => {
+    const rawValue = 'PRIVATE-MEMORY-MODEL-OUTPUT';
+    const filters: FiltersConfig = {
+      messages: {
+        pii: {
+          fields: ['text'],
+          starterPatterns: [],
+          customPatterns: [{ id: 'private', label: 'private value', regex: rawValue }],
+        },
+      },
+    };
+
+    await processMemory({
+      ...baseArgs,
+      messages: [new HumanMessage(`# Current Chat:\n\nAI: ${rawValue}`)],
+      inspectionMessages: [new HumanMessage('Safe user input'), new AIMessage(rawValue)],
+      filters,
+    });
+
+    expect(Run.create).toHaveBeenCalledTimes(1);
+  });
+
+  it('fails closed when canonical memory rows cannot be loaded under active policy', async () => {
+    const getUserMemories = jest.fn().mockRejectedValue(new Error('database unavailable'));
+
+    await expect(
+      createMemoryProcessor({
+        res,
+        userId: 'user-1',
+        messageId: 'message-1',
+        conversationId: 'conversation-1',
+        filters: {
+          memories: {
+            pii: {
+              fields: ['key'],
+              starterPatterns: ['sk_prefix'],
+            },
+          },
+        },
+        memoryMethods: {
+          setMemory,
+          deleteMemory,
+          getUserMemories,
+          getFormattedMemories: jest.fn().mockResolvedValue({
+            withKeys: 'formatted memory',
+            withoutKeys: 'memory',
+            totalTokens: 1,
+          }),
+        },
+      }),
+    ).rejects.toThrow('database unavailable');
+    expect(getUserMemories).toHaveBeenCalledTimes(1);
+    expect(Run.create).not.toHaveBeenCalled();
+  });
+});
+
+describe('automatic memory canonical token trust', () => {
+  const token = `[EMAIL_1_${'a'.repeat(32)}]`;
+  const filters: FiltersConfig = {
+    messages: {
+      pii: {
+        fields: ['text', 'content_part'],
+        starterPatterns: [],
+        customPatterns: [{ id: 'hex', label: 'Credential', regex: '[a-f0-9]{32}' }],
+      },
+    },
+  };
+  it.each([true, false])('admits only verified generated tokens, trusted: %s', async (trusted) => {
+    await processMemory({
+      res: {} as Response,
+      userId: 'owner',
+      messageId: 'response',
+      conversationId: 'conversation',
+      messages: [new HumanMessage(token)],
+      inspectionMessages: [new HumanMessage(token)],
+      privateTextTokens: trusted ? new Set([token]) : undefined,
+      memory: '',
+      instructions: 'Extract explicitly requested memories',
+      filters,
+      setMemory: jest.fn(),
+      deleteMemory: jest.fn(),
+    });
+    expect(Run.create).toHaveBeenCalledTimes(trusted ? 1 : 0);
+  });
+  it('still rejects raw credentials surrounding a trusted token', async () => {
+    await processMemory({
+      res: {} as Response,
+      userId: 'owner',
+      messageId: 'response',
+      conversationId: 'conversation',
+      messages: [new HumanMessage(`${token} ${'b'.repeat(32)}`)],
+      privateTextTokens: new Set([token]),
+      memory: '',
+      instructions: 'Extract',
+      filters,
+      setMemory: jest.fn(),
+      deleteMemory: jest.fn(),
+    });
+    expect(Run.create).not.toHaveBeenCalled();
+  });
+});
+
+it('does not invoke automatic extraction when its generation has already aborted', async () => {
+  const controller = new AbortController();
+  controller.abort();
+  await processMemory({
+    res: {} as Response,
+    userId: 'owner',
+    messageId: 'response',
+    conversationId: 'conversation',
+    messages: [new HumanMessage('Safe')],
+    memory: '',
+    instructions: 'Extract',
+    signal: controller.signal,
+    setMemory: jest.fn(),
+    deleteMemory: jest.fn(),
+  });
+  expect(Run.create).not.toHaveBeenCalled();
+});
+
+it('forwards generation cancellation into the automatic memory SDK run', async () => {
+  const controller = new AbortController();
+  const processStream = jest.fn(async () => 'success');
+  (Run.create as jest.Mock).mockReturnValueOnce({ processStream });
+  await processMemory({
+    res: {} as Response,
+    userId: 'owner',
+    messageId: 'response',
+    conversationId: 'conversation',
+    messages: [new HumanMessage('Safe')],
+    memory: '',
+    instructions: 'Extract',
+    signal: controller.signal,
+    setMemory: jest.fn(),
+    deleteMemory: jest.fn(),
+  });
+  expect(processStream).toHaveBeenCalledWith(
+    expect.anything(),
+    expect.objectContaining({ signal: controller.signal }),
+  );
+});
+
+describe('processMemory review reminder', () => {
+  it('appends the reminder after the transcript for non-Bedrock providers', async () => {
+    await processMemory({
+      res: {} as Response,
+      userId: 'owner',
+      messageId: 'response',
+      conversationId: 'conversation',
+      messages: [new HumanMessage('# Current Chat:\n\nHuman: What are my campaigns?')],
+      memory: '',
+      instructions: 'Extract',
+      llmConfig: { provider: Providers.OPENAI, model: 'gpt-4o-mini' },
+      setMemory: jest.fn(),
+      deleteMemory: jest.fn(),
+    });
+
+    const runConfig = (Run.create as jest.Mock).mock.calls[0][0];
+    expect(runConfig.graphConfig.instructions).toBe('Extract');
+    const { processStream } = (Run.create as jest.Mock).mock.results[0].value;
+    const [{ messages }] = processStream.mock.calls[0];
+    expect(messages).toHaveLength(1);
+    expect(messages[0].content).toBe(
+      `# Current Chat:\n\nHuman: What are my campaigns?\n\n${MEMORY_REVIEW_REMINDER}`,
+    );
+  });
+});
+
+describe('selectMemoryWindow', () => {
+  const toolCall = (id: string, name: string) =>
+    new AIMessage({ content: '', tool_calls: [{ id, name, args: {} }] });
+  const toolResult = (id: string, content: string) =>
+    new ToolMessage({ content, tool_call_id: id });
+  const contents = (messages: BaseMessage[]) => messages.map((message) => message.content);
+
+  it('drops tool exchanges so the window keeps the user turns', () => {
+    const window = selectMemoryWindow(
+      [
+        new HumanMessage('How many rows for Canada?'),
+        toolCall('1', 'submit_query'),
+        toolResult('1', '{"query_id":"q1"}'),
+        toolCall('2', 'get_query_status'),
+        toolResult('2', '{"state":"FINISHED"}'),
+        toolCall('3', 'get_query_results'),
+        toolResult('3', '[[95820092]]'),
+        new AIMessage('Canada has 95,820,092 rows.'),
+        new HumanMessage('Remember that I work on org 499'),
+      ],
+      5,
+    );
+
+    expect(contents(window)).toEqual([
+      'How many rows for Canada?',
+      'Canada has 95,820,092 rows.',
+      'Remember that I work on org 499',
+    ]);
+  });
+
+  it('counts only conversational messages toward the window size', () => {
+    const window = selectMemoryWindow(
+      [
+        new HumanMessage('Message 1'),
+        new AIMessage('Response 1'),
+        toolCall('1', 'lookup'),
+        toolResult('1', 'payload one'),
+        toolCall('2', 'lookup'),
+        toolResult('2', 'payload two'),
+        new HumanMessage('Message 2'),
+      ],
+      3,
+    );
+
+    expect(contents(window)).toEqual(['Message 1', 'Response 1', 'Message 2']);
+  });
+
+  it('keeps the last conversational messages when the tail is all tool exchanges', () => {
+    const window = selectMemoryWindow(
+      [
+        new HumanMessage('Message 1'),
+        new AIMessage('Response 1'),
+        new HumanMessage('Message 2'),
+        toolCall('1', 'lookup'),
+        toolResult('1', 'payload one'),
+        toolCall('2', 'lookup'),
+        toolResult('2', 'payload two'),
+      ],
+      2,
+    );
+
+    expect(contents(window)).toEqual(['Response 1', 'Message 2']);
+  });
+
+  it('keeps the newest messages when the window has no user message', () => {
+    const window = selectMemoryWindow(
+      [
+        new HumanMessage('Message 1'),
+        new AIMessage('Step 1'),
+        new AIMessage('Step 2'),
+        new AIMessage('Step 3'),
+        new AIMessage('Step 4'),
+      ],
+      3,
+    );
+
+    expect(contents(window)).toEqual(['Step 2', 'Step 3', 'Step 4']);
+  });
+
+  it('keeps a short reply together with the assistant message it answers', () => {
+    const window = selectMemoryWindow(
+      [
+        new HumanMessage('Message 1'),
+        new AIMessage('Should I remember that you prefer metric units?'),
+        new HumanMessage('Yes'),
+      ],
+      2,
+    );
+
+    expect(contents(window)).toEqual(['Should I remember that you prefer metric units?', 'Yes']);
+  });
+
+  it('returns every conversational message when the window is larger than the history', () => {
+    const messages = [new AIMessage('Welcome!'), new HumanMessage('Hi')];
+
+    const window = selectMemoryWindow(messages, 50);
+
+    expect(window).toEqual(messages);
+    expect(window[0]).toBe(messages[0]);
+    expect(window[1]).toBe(messages[1]);
+  });
+
+  it.each([0, -3, Number.NaN])('keeps the whole chat for a window size of %s', (size) => {
+    const window = selectMemoryWindow(
+      [
+        new HumanMessage('Message 1'),
+        toolCall('1', 'lookup'),
+        toolResult('1', 'payload'),
+        new AIMessage('Response 1'),
+        new HumanMessage('Message 2'),
+      ],
+      size,
+    );
+
+    expect(contents(window)).toEqual(['Message 1', 'Response 1', 'Message 2']);
+  });
+
+  it('rounds a fractional window size down', () => {
+    const window = selectMemoryWindow(
+      [new HumanMessage('Message 1'), new AIMessage('Response 1'), new HumanMessage('Message 2')],
+      2.5,
+    );
+
+    expect(contents(window)).toEqual(['Response 1', 'Message 2']);
+  });
+
+  it('returns an empty window when there is nothing conversational to review', () => {
+    expect(selectMemoryWindow([], 5)).toEqual([]);
+    expect(selectMemoryWindow([toolCall('1', 'lookup'), toolResult('1', 'payload')], 5)).toEqual(
+      [],
+    );
+  });
+
+  it('keeps the text of AI messages that also call tools, without the call payload', () => {
+    const message = new AIMessage({
+      content: [
+        { type: 'text', text: 'Let me check the status.' },
+        { type: 'tool_use', id: '1', name: 'get_query_status', input: {} },
+      ],
+      tool_calls: [{ id: '1', name: 'get_query_status', args: {} }],
+    });
+
+    const [, kept] = selectMemoryWindow([new HumanMessage('Status?'), message], 5);
+
+    expect(kept._getType()).toBe('ai');
+    expect(kept.content).toBe('Let me check the status.');
+    expect((kept as AIMessage).tool_calls ?? []).toHaveLength(0);
+  });
+
+  it('keeps only the text of AI messages with reasoning and tool-use blocks', () => {
+    const window = selectMemoryWindow(
+      [
+        new HumanMessage('Status?'),
+        new AIMessage({
+          content: [
+            { type: 'thinking', thinking: 'PRIVATE-REASONING' },
+            { type: 'tool_use', id: '1', name: 'get_query_status', input: {} },
+          ],
+        }),
+        new AIMessage({
+          content: [
+            { type: 'thinking', thinking: 'PRIVATE-REASONING' },
+            { type: 'text', text: 'It finished.' },
+          ],
+        }),
+      ],
+      5,
+    );
+
+    expect(contents(window)).toEqual(['Status?', 'It finished.']);
   });
 });

@@ -13,11 +13,13 @@ const VersionButton = ({ setActivePanel }: VersionButtonProps) => {
   return (
     <Button
       variant="subtle"
+      size="dense"
+      shape="theme"
       onClick={() => setActivePanel(Panel.version)}
       aria-label={localize('com_ui_agent_version')}
-      className="h-9 w-full px-3"
+      className="h-9 w-full"
     >
-      <History className="h-4 w-4" strokeWidth={1.75} aria-hidden="true" />
+      <History className="size-theme-icon" strokeWidth={1.75} aria-hidden="true" />
       {localize('com_ui_agent_version')}
     </Button>
   );

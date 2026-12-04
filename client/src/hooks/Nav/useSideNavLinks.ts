@@ -1,9 +1,11 @@
 import { useMemo } from 'react';
-import { MCPIcon, AttachmentIcon, OpenAIMinimalIcon } from '@librechat/client';
+import { useNavigate } from 'react-router-dom';
+import { MCPIcon, OpenAIMinimalIcon } from '@librechat/client';
 import {
   Bot,
   Brain,
   Bookmark,
+  Workflow,
   NotebookPen,
   ScrollText,
   ArrowRightToLine,
@@ -25,15 +27,25 @@ import {
   useGetAgentsConfig,
   useHasAccess,
 } from '~/hooks';
-import MCPBuilderPanel from '~/components/SidePanel/MCPBuilder/MCPBuilderPanel';
-import AgentPanelSwitch from '~/components/SidePanel/Agents/AgentPanelSwitch';
-import BookmarkPanel from '~/components/SidePanel/Bookmarks/BookmarkPanel';
-import PanelSwitch from '~/components/SidePanel/Builder/PanelSwitch';
-import Parameters from '~/components/SidePanel/Parameters/Panel';
-import { MemoryPanel } from '~/components/SidePanel/Memories';
-import FilesPanel from '~/components/SidePanel/Files/Panel';
-import { PromptsAccordion } from '~/components/Prompts';
+import { schedulesEnabled } from '~/components/SidePanel/Schedules/enabled';
+import PromptsPanel from '~/components/SidePanel/Prompts/Panel';
+import { useGetStartupConfig } from '~/data-provider';
 import { SkillsAccordion } from '~/components/Skills';
+import { lazyWithRecovery } from '~/lib/assets/lazy';
+
+/** No panel renders until its tab is opened, so none of them belongs in the boot bundle. */
+const MCPBuilderPanel = lazyWithRecovery(
+  () => import('~/components/SidePanel/MCPBuilder/MCPBuilderPanel'),
+);
+const AgentPanelSwitch = lazyWithRecovery(
+  () => import('~/components/SidePanel/Agents/AgentPanelSwitch'),
+);
+const BookmarkPanel = lazyWithRecovery(
+  () => import('~/components/SidePanel/Bookmarks/BookmarkPanel'),
+);
+const PanelSwitch = lazyWithRecovery(() => import('~/components/SidePanel/Builder/PanelSwitch'));
+const Parameters = lazyWithRecovery(() => import('~/components/SidePanel/Parameters/Panel'));
+const MemoryPanel = lazyWithRecovery(() => import('~/components/SidePanel/Memories/MemoryPanel'));
 
 export default function useSideNavLinks({
   hidePanel,
@@ -43,6 +55,7 @@ export default function useSideNavLinks({
   interfaceConfig,
   endpointsConfig,
   includeHidePanel = true,
+  workspace = false,
 }: {
   hidePanel?: () => void;
   keyProvided: boolean;
@@ -51,6 +64,7 @@ export default function useSideNavLinks({
   interfaceConfig: Partial<TInterfaceConfig>;
   endpointsConfig: TEndpointsConfig;
   includeHidePanel?: boolean;
+  workspace?: boolean;
 }) {
   const hasAccessToPrompts = useHasAccess({
     permissionType: PermissionTypes.PROMPTS,
@@ -88,6 +102,17 @@ export default function useSideNavLinks({
     permissionType: PermissionTypes.MCP_SERVERS,
     permission: Permissions.CREATE,
   });
+  const hasAccessToSchedules = useHasAccess({
+    permissionType: PermissionTypes.SCHEDULES,
+    permission: Permissions.USE,
+  });
+  const hasAccessToEvents = useHasAccess({
+    permissionType: PermissionTypes.AGENT_EVENTS,
+    permission: Permissions.USE,
+  });
+  const navigate = useNavigate();
+  const { data: startupConfig } = useGetStartupConfig();
+  const eventsEnabled = startupConfig?.agentEventsEnabled === true;
   const { availableMCPServers } = useMCPServerManager();
 
   const { agentsConfig } = useGetAgentsConfig({ endpointsConfig });
@@ -99,7 +124,7 @@ export default function useSideNavLinks({
     if (
       endpointsConfig?.[EModelEndpoint.agents] &&
       hasAccessToAgents &&
-      hasAccessToCreateAgents &&
+      (hasAccessToCreateAgents || workspace) &&
       endpointsConfig[EModelEndpoint.agents].disableBuilder !== true
     ) {
       links.push({
@@ -140,13 +165,30 @@ export default function useSideNavLinks({
       });
     }
 
+    // Schedules and event subscriptions are managed together on the Automations page. Scheduled
+    // chats are default-OFF: `schedulesEnabled` mirrors the server's getLimits, so the entry never
+    // offers what the backend rejects. Events count only where the deployment turned them on.
+    if (
+      (hasAccessToSchedules && schedulesEnabled(interfaceConfig.schedules)) ||
+      (hasAccessToEvents && eventsEnabled)
+    ) {
+      links.push({
+        title: 'com_ui_automations',
+        label: '',
+        icon: Workflow,
+        id: 'automations',
+        navigates: true,
+        onClick: () => navigate('/automations'),
+      });
+    }
+
     if (hasAccessToPrompts) {
       links.push({
         title: 'com_ui_prompts',
         label: '',
         icon: NotebookPen,
         id: 'prompts',
-        Component: PromptsAccordion,
+        Component: PromptsPanel,
       });
     }
 
@@ -169,14 +211,6 @@ export default function useSideNavLinks({
         Component: BookmarkPanel,
       });
     }
-
-    links.push({
-      title: 'com_sidepanel_attach_files',
-      label: '',
-      icon: AttachmentIcon,
-      id: 'files',
-      Component: FilesPanel,
-    });
 
     if (
       interfaceConfig.parameters === true &&
@@ -223,11 +257,17 @@ export default function useSideNavLinks({
     keyProvided,
     hasAccessToAgents,
     hasAccessToCreateAgents,
+    workspace,
     hasAccessToPrompts,
     hasAccessToSkills,
     skillsEnabled,
     hasAccessToMemories,
     hasAccessToReadMemories,
+    hasAccessToSchedules,
+    hasAccessToEvents,
+    eventsEnabled,
+    navigate,
+    interfaceConfig.schedules,
     interfaceConfig.parameters,
     endpointType,
     hasAccessToBookmarks,

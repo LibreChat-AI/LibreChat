@@ -3,7 +3,7 @@ import { Variable, ChevronRight } from 'lucide-react';
 import { specialVariables } from 'librechat-data-provider';
 import type { TSpecialVarLabel } from 'librechat-data-provider';
 import { getSpecialVariableIcon } from '~/components/Prompts/utils';
-import { extractUniqueVariables } from '~/utils';
+import { extractUniqueVariables, cn } from '~/utils';
 import { useLocalize } from '~/hooks';
 
 interface ParsedVariable {
@@ -37,7 +37,7 @@ const DropdownVariableCard = ({ parsed }: { parsed: ParsedVariable }) => {
 
   return (
     <div
-      className="bg-surface-secondary/50 rounded-lg border border-border-medium p-2.5 hover:bg-surface-secondary"
+      className="border-border-light bg-surface-secondary/50 hover:bg-surface-secondary rounded-lg border p-2.5"
       role="listitem"
       aria-label={localize('com_ui_variable_with_options', {
         name: parsed.name,
@@ -45,11 +45,14 @@ const DropdownVariableCard = ({ parsed }: { parsed: ParsedVariable }) => {
       })}
     >
       <div className="mb-2 flex items-center gap-2">
-        <div className="flex size-6 items-center justify-center rounded-md bg-surface-tertiary">
-          <ChevronRight className="size-3.5 text-text-secondary" aria-hidden="true" />
+        <div className="bg-surface-tertiary flex size-6 items-center justify-center rounded-md">
+          <ChevronRight
+            className="text-text-secondary size-3.5 rtl:-scale-x-100"
+            aria-hidden="true"
+          />
         </div>
-        <span className="text-sm font-medium text-text-primary">{parsed.name}</span>
-        <span className="rounded-full bg-surface-tertiary px-1.5 py-0.5 text-[10px] font-medium text-text-secondary">
+        <span className="text-text-primary text-sm font-medium">{parsed.name}</span>
+        <span className="bg-surface-tertiary text-text-secondary text-3xs rounded-full px-1.5 py-0.5 font-medium">
           {parsed.options.length} {localize('com_ui_options')}
         </span>
       </div>
@@ -61,7 +64,7 @@ const DropdownVariableCard = ({ parsed }: { parsed: ParsedVariable }) => {
         {parsed.options.map((option, index) => (
           <span
             key={index}
-            className="rounded-md border border-border-medium bg-transparent px-2 py-0.5 text-xs text-text-secondary transition-colors hover:bg-surface-secondary"
+            className="border-border-light text-text-secondary hover:bg-surface-secondary rounded-md border bg-transparent px-2 py-0.5 text-xs transition-colors"
             role="listitem"
           >
             {option}
@@ -82,16 +85,16 @@ const SpecialVariableChip = ({ parsed }: { parsed: ParsedVariable }) => {
 
   return (
     <div
-      className="group flex items-start gap-2 rounded-lg border border-border-medium bg-transparent p-2 hover:bg-surface-secondary"
+      className="group border-border-light hover:bg-surface-secondary flex items-start gap-2 rounded-lg border bg-transparent p-2"
       role="listitem"
       aria-label={displayLabel}
     >
-      <div className="flex size-6 shrink-0 items-center justify-center rounded-md bg-surface-tertiary">
-        <Icon className="size-3.5 text-text-secondary" aria-hidden="true" />
+      <div className="bg-surface-tertiary flex size-6 shrink-0 items-center justify-center rounded-md">
+        <Icon className="text-text-secondary size-3.5" aria-hidden="true" />
       </div>
       <div className="min-w-0 flex-1">
-        <span className="text-xs font-medium text-text-primary">{displayLabel}</span>
-        {description && <p className="mt-0.5 text-[11px] text-text-secondary">{description}</p>}
+        <span className="text-text-primary text-xs font-medium">{displayLabel}</span>
+        {description && <p className="text-text-secondary text-2xs mt-0.5">{description}</p>}
       </div>
     </div>
   );
@@ -99,16 +102,24 @@ const SpecialVariableChip = ({ parsed }: { parsed: ParsedVariable }) => {
 
 const SimpleVariableChip = ({ parsed }: { parsed: ParsedVariable }) => (
   <span
-    className="bg-surface-secondary/50 inline-flex items-center gap-1.5 rounded-lg border border-border-medium px-2.5 py-1.5 text-xs font-medium text-text-primary hover:bg-surface-tertiary"
+    className="border-border-light bg-surface-secondary/50 text-text-primary hover:bg-surface-tertiary inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium"
     role="listitem"
   >
-    <Variable className="size-3 text-text-secondary" aria-hidden="true" />
+    <Variable className="text-text-secondary size-3" aria-hidden="true" />
     <span className="max-w-32 truncate">{parsed.name}</span>
   </span>
 );
 
-const PromptVariables = ({ promptText }: { promptText: string }) => {
+const PromptVariables = ({
+  promptText,
+  bare = false,
+}: {
+  promptText: string;
+  /** Drops the frame and heading, for a section that already carries its own. */
+  bare?: boolean;
+}) => {
   const localize = useLocalize();
+  const frame = 'border-border-light';
 
   const variables = useMemo(() => {
     return extractUniqueVariables(promptText || '');
@@ -137,64 +148,68 @@ const PromptVariables = ({ promptText }: { promptText: string }) => {
     return null;
   }
 
+  const list = (
+    <div
+      className={cn('flex flex-col gap-4', !bare && 'p-3')}
+      role="list"
+      aria-label={localize('com_ui_prompt_variables_list')}
+    >
+      {specialVars.length > 0 && (
+        <section aria-label={localize('com_ui_special_variables')}>
+          <h5 className="text-text-secondary text-2xs mb-2 font-medium tracking-wide uppercase">
+            {localize('com_ui_special_variables')}
+          </h5>
+          <div className="grid gap-2 sm:grid-cols-2">
+            {specialVars.map((parsed, index) => (
+              <SpecialVariableChip key={`special-${index}`} parsed={parsed} />
+            ))}
+          </div>
+        </section>
+      )}
+
+      {dropdownVariables.length > 0 && (
+        <section aria-label={localize('com_ui_dropdown_variables')}>
+          <h5 className="text-text-secondary text-2xs mb-2 font-medium tracking-wide uppercase">
+            {localize('com_ui_dropdown_variables')}
+          </h5>
+          <div className="flex flex-col gap-2">
+            {dropdownVariables.map((parsed, index) => (
+              <DropdownVariableCard key={`dropdown-${index}`} parsed={parsed} />
+            ))}
+          </div>
+        </section>
+      )}
+
+      {simpleVariables.length > 0 && (
+        <section aria-label={localize('com_ui_text_variables')}>
+          <h5 className="text-text-secondary text-2xs mb-2 font-medium tracking-wide uppercase">
+            {localize('com_ui_text_variables')}
+          </h5>
+          <div className="flex flex-wrap gap-2">
+            {simpleVariables.map((parsed, index) => (
+              <SimpleVariableChip key={`simple-${index}`} parsed={parsed} />
+            ))}
+          </div>
+        </section>
+      )}
+    </div>
+  );
+
+  if (bare) {
+    return list;
+  }
+
   return (
-    <div className="overflow-hidden rounded-xl border border-border-medium">
-      <header className="flex items-center justify-between border-b border-border-medium p-3">
+    <div className={cn(frame, 'overflow-hidden rounded-xl border')}>
+      <header className={cn(frame, 'flex items-center border-b p-3')}>
         <div className="flex items-center gap-2">
-          <Variable className="size-4 text-text-secondary" aria-hidden="true" />
-          <h4 className="text-sm font-semibold text-text-primary">
+          <Variable className="text-text-secondary size-4" aria-hidden="true" />
+          <h4 className="text-text-primary text-sm font-semibold">
             {localize('com_ui_variables')}
           </h4>
         </div>
-        <span className="flex size-6 items-center justify-center rounded-full bg-surface-tertiary text-xs font-medium tabular-nums text-text-secondary">
-          {variables.length}
-        </span>
       </header>
-
-      <div
-        className="flex flex-col gap-4 p-3"
-        role="list"
-        aria-label={localize('com_ui_prompt_variables_list')}
-      >
-        {specialVars.length > 0 && (
-          <section aria-label={localize('com_ui_special_variables')}>
-            <h5 className="mb-2 text-[11px] font-medium uppercase tracking-wide text-text-secondary">
-              {localize('com_ui_special_variables')}
-            </h5>
-            <div className="grid gap-2 sm:grid-cols-2">
-              {specialVars.map((parsed, index) => (
-                <SpecialVariableChip key={`special-${index}`} parsed={parsed} />
-              ))}
-            </div>
-          </section>
-        )}
-
-        {dropdownVariables.length > 0 && (
-          <section aria-label={localize('com_ui_dropdown_variables')}>
-            <h5 className="mb-2 text-[11px] font-medium uppercase tracking-wide text-text-secondary">
-              {localize('com_ui_dropdown_variables')}
-            </h5>
-            <div className="flex flex-col gap-2">
-              {dropdownVariables.map((parsed, index) => (
-                <DropdownVariableCard key={`dropdown-${index}`} parsed={parsed} />
-              ))}
-            </div>
-          </section>
-        )}
-
-        {simpleVariables.length > 0 && (
-          <section aria-label={localize('com_ui_text_variables')}>
-            <h5 className="mb-2 text-[11px] font-medium uppercase tracking-wide text-text-secondary">
-              {localize('com_ui_text_variables')}
-            </h5>
-            <div className="flex flex-wrap gap-2">
-              {simpleVariables.map((parsed, index) => (
-                <SimpleVariableChip key={`simple-${index}`} parsed={parsed} />
-              ))}
-            </div>
-          </section>
-        )}
-      </div>
+      {list}
     </div>
   );
 };

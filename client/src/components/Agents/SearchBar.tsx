@@ -1,6 +1,5 @@
-import React, { useState, useEffect, useCallback } from 'react';
-import { Search, X } from 'lucide-react';
-import { Button, Input } from '@librechat/client';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
+import { FilterInput } from '@librechat/client';
 import { useDebounce, useLocalize } from '~/hooks';
 
 /**
@@ -11,7 +10,10 @@ interface SearchBarProps {
   value: string;
   /** Callback fired when the search query changes */
   onSearch: (query: string) => void;
-  /** Additional CSS classes */
+  /**
+   * Additional CSS classes for the wrapper. The component carries no width cap of
+   * its own, so the caller owns sizing (e.g. `max-w-[420px]` in a toolbar row).
+   */
   className?: string;
 }
 
@@ -25,14 +27,19 @@ interface SearchBarProps {
 const SearchBar: React.FC<SearchBarProps> = ({ value, onSearch, className = '' }) => {
   const localize = useLocalize();
   const [searchTerm, setSearchTerm] = useState(value);
+  const [syncedValue, setSyncedValue] = useState(value);
+  const inputRef = useRef<HTMLInputElement>(null);
+
+  /* Adopt a search changed from outside (a Clear button, browser history) during render.
+     Done in an effect, the debounce below would still hold the old text in that pass and
+     write it straight back. */
+  if (value !== syncedValue) {
+    setSyncedValue(value);
+    setSearchTerm(value);
+  }
 
   // Debounced search value (300ms delay)
   const debouncedSearchTerm = useDebounce(searchTerm, 300);
-
-  // Update internal state when props change
-  useEffect(() => {
-    setSearchTerm(value);
-  }, [value]);
 
   // Trigger search when debounced value changes
   useEffect(() => {
@@ -60,51 +67,29 @@ const SearchBar: React.FC<SearchBarProps> = ({ value, onSearch, className = '' }
     onSearch('');
     // Also clear local state
     setSearchTerm('');
+    inputRef.current?.focus();
   }, [onSearch]);
 
   return (
-    <div className={`relative w-full max-w-4xl ${className}`} role="search">
-      <label htmlFor="agent-search" className="sr-only">
-        {localize('com_agents_search_instructions')}
-      </label>
-      <Input
-        id="agent-search"
+    <div className={`relative w-full ${className}`} role="search">
+      <FilterInput
+        inputId="agent-search"
+        label={localize('com_agents_search_aria')}
         type="text"
+        ref={inputRef}
         value={searchTerm}
         onChange={handleChange}
-        placeholder={localize('com_agents_search_placeholder')}
-        className="h-12 rounded-xl border-border-medium bg-transparent pl-12 pr-12 text-lg text-text-primary shadow-md transition-[border-color,box-shadow] duration-200 placeholder:text-text-secondary focus:border-border-heavy focus:shadow-lg focus:ring-0"
-        aria-label={localize('com_agents_search_aria')}
+        className="focus-visible:ring-text-primary focus-visible:ring-2 focus-visible:ring-inset"
+        onClear={handleClear}
         aria-describedby="search-instructions search-results-count"
         autoComplete="off"
         spellCheck="false"
       />
 
-      <div className="absolute inset-y-0 left-0 flex items-center pl-4" aria-hidden="true">
-        <Search className="size-5 text-text-secondary" />
-      </div>
       {/* Hidden instructions for screen readers */}
       <div id="search-instructions" className="sr-only">
         {localize('com_agents_search_instructions')}
       </div>
-      {/* Show clear button only when search has value - Google style */}
-      {searchTerm && (
-        <Button
-          variant="ghost"
-          size="icon"
-          type="button"
-          onClick={handleClear}
-          className="group absolute right-4 top-1/2 flex size-5 -translate-y-1/2 items-center justify-center rounded-full transition-colors duration-200 focus:outline-none focus:ring-2 focus:ring-text-primary focus:ring-offset-2"
-          aria-label={localize('com_agents_clear_search')}
-          title={localize('com_agents_clear_search')}
-        >
-          <X
-            className="size-5 text-text-secondary transition-colors duration-200 group-hover:text-text-primary"
-            strokeWidth={2.5}
-            aria-hidden="true"
-          />
-        </Button>
-      )}
     </div>
   );
 };

@@ -1,8 +1,11 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
-import axios from 'axios';
-import type { AxiosRequestConfig } from 'axios';
+import axios, { AxiosHeaders } from 'axios';
+import type { AxiosRequestConfig, AxiosResponse } from 'axios';
 import type * as t from './types';
+import { TWO_FACTOR_ENROLLMENT_REQUIRED_CODE } from './config';
+import { persistTwoFactorSetupToken } from './twoFactor';
 import { setTokenHeader } from './headers-helpers';
+import { getClientLimit } from './clientLimits';
 import * as endpoints from './api-endpoints';
 
 async function _get<T>(url: string, options?: AxiosRequestConfig): Promise<T> {
@@ -10,12 +13,16 @@ async function _get<T>(url: string, options?: AxiosRequestConfig): Promise<T> {
   return response.data;
 }
 
-async function _getResponse<T>(url: string, options?: AxiosRequestConfig): Promise<T> {
-  return await axios.get(url, { ...options });
+async function _getResponse<T = unknown>(
+  url: string,
+  options?: AxiosRequestConfig,
+): Promise<AxiosResponse<T>> {
+  return await axios.get<T>(url, { ...options });
 }
 
-async function _post(url: string, data?: any) {
+async function _post(url: string, data?: any, options?: AxiosRequestConfig) {
   const response = await axios.post(url, JSON.stringify(data), {
+    ...options,
     headers: { 'Content-Type': 'application/json' },
   });
   return response.data;
@@ -73,14 +80,17 @@ type RetryableAxiosRequestConfig = AxiosRequestConfig & { _retry?: boolean };
 type AuthRecoveryState = {
   lastRedirectStartedAt: number;
   refreshPromise: Promise<string | null> | null;
+  /** Registered by the app: true while a failed logout may still hold the refresh cookie. */
+  logoutPending?: () => boolean;
 };
 
 type AuthRecoveryWindow = Window & {
   __librechatAuthRecovery?: AuthRecoveryState;
 };
 
+/** A hung refresh gates every API call through the deduped recovery promise, so it must reject. */
 const refreshToken = (retry?: boolean): Promise<t.TRefreshTokenResponse | undefined> =>
-  _post(endpoints.refreshToken(retry));
+  _post(endpoints.refreshToken(retry), undefined, { timeout: getClientLimit('refreshMs') });
 
 const SHARE_PAGE_PATH_REGEX = /^\/share\/[^/]+\/?$/;
 const SHARED_MESSAGES_PATH_REGEX = /^\/api\/share\/[^/]+$/;
@@ -185,6 +195,90 @@ const isAuthRedirectInProgress = () => {
   );
 };
 
+/** Stream transports surface the body as text, while axios and fetch have already parsed it. */
+const parseSetupPayload = (payload: unknown): unknown => {
+  if (typeof payload !== 'string') {
+    return payload;
+  }
+
+  try {
+    return JSON.parse(payload);
+  } catch {
+    return null;
+  }
+};
+
+const getTwoFactorSetupToken = (payload: unknown): string | null => {
+  if (typeof payload !== 'object' || payload == null) {
+    return null;
+  }
+
+  const response = payload as {
+    code?: unknown;
+    twoFASetupRequired?: unknown;
+    tempToken?: unknown;
+  };
+  if (
+    response.code !== TWO_FACTOR_ENROLLMENT_REQUIRED_CODE ||
+    response.twoFASetupRequired !== true ||
+    typeof response.tempToken !== 'string' ||
+    !response.tempToken.trim()
+  ) {
+    return null;
+  }
+
+  return response.tempToken.trim();
+};
+
+/**
+ * The setup token and the bearer it replaces are both tab-scoped, so a hand-off another tab
+ * started does nothing for this one: once the bearer is dropped, 401s skip recovery and the tab
+ * would stay on the app until reloaded. Only this tab's own navigation dedupes the hand-off.
+ */
+const isTabRedirectInProgress = () => {
+  const startedAt = getAuthRecoveryState().lastRedirectStartedAt;
+  return startedAt > 0 && Date.now() - startedAt < AUTH_REDIRECT_DEDUPE_MS;
+};
+
+const redirectToTwoFactorSetupOnce = (tempToken: string) => {
+  const isDurable = persistTwoFactorSetupToken(tempToken);
+  setTokenHeader(undefined);
+  if (isTabRedirectInProgress()) {
+    return;
+  }
+
+  const loginRedirect = endpoints.buildLoginRedirectUrl();
+  const redirectTo = new URL(loginRedirect, window.location.origin).searchParams.get('redirect_to');
+  const searchParams = new URLSearchParams();
+  if (redirectTo) {
+    searchParams.set('redirect_to', redirectTo);
+  }
+  const query = searchParams.toString();
+
+  const href = `${endpoints.apiBaseUrl()}/login/2fa/setup${query ? `?${query}` : ''}`;
+  setAuthRedirectStartedAt();
+  window.dispatchEvent(
+    new CustomEvent(AUTH_REDIRECT_EVENT, { detail: { href, inDocument: !isDurable } }),
+  );
+  if (isDurable) {
+    window.location.href = href;
+    return;
+  }
+
+  /**
+   * Session storage refused the token, so only the in-memory mirror holds it and replacing the
+   * document would throw it away, stranding the setup screen on its expired state. Move the router
+   * instead: the history entry is the same one the hard navigation would have produced, and the
+   * router picks it up either from this event or, if it has yet to mount, from the location.
+   *
+   * The document surviving is also why the event above reports the hand-off as in-document: the
+   * session this redirect replaces would otherwise live on in whatever state the app already
+   * holds, which a replaced document would have discarded.
+   */
+  window.history.pushState(null, '', href);
+  window.dispatchEvent(new PopStateEvent('popstate'));
+};
+
 const dispatchAuthRecoveryEvent = (state: 'started' | 'finished') => {
   window.dispatchEvent(new CustomEvent(AUTH_RECOVERY_EVENT, { detail: { state } }));
 };
@@ -209,6 +303,11 @@ const startAuthRecovery = (retryRefresh?: boolean) => {
   dispatchAuthRecoveryEvent('started');
   state.refreshPromise = refreshToken(retryRefresh)
     .then((response) => {
+      const setupToken = getTwoFactorSetupToken(response);
+      if (setupToken) {
+        redirectToTwoFactorSetupOnce(setupToken);
+        return null;
+      }
       const token = response?.token ?? '';
       if (!token) {
         return null;
@@ -224,6 +323,11 @@ const startAuthRecovery = (retryRefresh?: boolean) => {
   return state.refreshPromise;
 };
 
+/** The app owns the logout mark; the interceptor only asks whether one is set. */
+const setLogoutPendingCheck = (check: () => boolean) => {
+  getAuthRecoveryState().logoutPending = check;
+};
+
 const redirectToLoginOnce = () => {
   if (isAuthRedirectInProgress()) {
     return;
@@ -231,16 +335,37 @@ const redirectToLoginOnce = () => {
 
   const href = endpoints.apiBaseUrl() + endpoints.buildLoginRedirectUrl();
   setAuthRedirectStartedAt();
-  window.dispatchEvent(new CustomEvent(AUTH_REDIRECT_EVENT, { detail: { href } }));
+  window.dispatchEvent(
+    new CustomEvent(AUTH_REDIRECT_EVENT, { detail: { href, inDocument: false } }),
+  );
   window.location.href = href;
 };
 
-const getBearerToken = () => {
-  const authorization = axios.defaults.headers.common['Authorization'];
+const parseBearerToken = (authorization: unknown) => {
   if (typeof authorization !== 'string' || !authorization.startsWith('Bearer ')) {
     return null;
   }
   return authorization.slice('Bearer '.length);
+};
+
+const getBearerToken = () => parseBearerToken(axios.defaults.headers.common['Authorization']);
+
+const getRequestBearerToken = ({ headers }: AxiosRequestConfig) =>
+  parseBearerToken(
+    headers instanceof AxiosHeaders ? headers.get('Authorization') : headers?.['Authorization'],
+  );
+
+/**
+ * A request dispatched before a refresh settled can be answered after it. That 401 describes the
+ * bearer the request carried, not the one now in use, so the request is replayed with the current
+ * bearer instead of starting a second refresh for a session that has already recovered.
+ */
+const getSupersedingToken = (sentToken: string | null) => {
+  if (!sentToken || getAuthRecoveryState().refreshPromise) {
+    return null;
+  }
+  const currentToken = getBearerToken();
+  return currentToken && currentToken !== sentToken ? currentToken : null;
 };
 
 const getJwtExpiryMs = (token: string) => {
@@ -302,20 +427,59 @@ const withAuthorization = (options: RequestInit | undefined, token: string | nul
   return { ...options, headers };
 };
 
+/**
+ * Enforcement reaches the SSE hooks as an error event rather than a `Response`, because the stream
+ * transport is a raw `XMLHttpRequest` with neither the axios interceptor nor `_authenticatedFetch`
+ * in front of it. They hand the event body here so an enrollment 403 opens setup instead of being
+ * reported as a generic transport failure and retried against a condition that cannot clear.
+ */
+const redirectIfTwoFactorSetupPayload = (payload: unknown): boolean => {
+  const setupToken = getTwoFactorSetupToken(parseSetupPayload(payload));
+  if (!setupToken) {
+    return false;
+  }
+
+  redirectToTwoFactorSetupOnce(setupToken);
+  return true;
+};
+
+const redirectIfTwoFactorSetupRequired = async (response: Response): Promise<boolean> => {
+  if (response.status !== 403) {
+    return false;
+  }
+
+  return redirectIfTwoFactorSetupPayload(
+    await response
+      .clone()
+      .json()
+      .catch(() => null),
+  );
+};
+
+const needsAuthRecovery = (response: Response, url: string) =>
+  response.status === 401 &&
+  !isAuthRecoveryEndpoint(url) &&
+  !isAuthRedirectInProgress() &&
+  getBearerToken() != null;
+
 async function _authenticatedFetch(url: string, options?: RequestInit): Promise<Response> {
   if (typeof window === 'undefined') {
     return fetch(url, options);
   }
 
   const token = (await refreshBeforeRequest(url)) ?? getBearerToken();
-  const response = await fetch(url, withAuthorization(options, token));
-  if (
-    response.status !== 401 ||
-    isAuthRecoveryEndpoint(url) ||
-    isAuthRedirectInProgress() ||
-    !getBearerToken()
-  ) {
+  let response = await fetch(url, withAuthorization(options, token));
+  if ((await redirectIfTwoFactorSetupRequired(response)) || !needsAuthRecovery(response, url)) {
     return response;
+  }
+
+  const supersedingToken = getSupersedingToken(token);
+  if (supersedingToken) {
+    await response.body?.cancel().catch(() => undefined);
+    response = await fetch(url, withAuthorization(options, supersedingToken));
+    if ((await redirectIfTwoFactorSetupRequired(response)) || !needsAuthRecovery(response, url)) {
+      return response;
+    }
   }
 
   let refreshedToken: string | null;
@@ -332,10 +496,17 @@ async function _authenticatedFetch(url: string, options?: RequestInit): Promise<
   }
 
   await response.body?.cancel().catch(() => undefined);
-  return fetch(url, withAuthorization(options, refreshedToken));
+  const retriedResponse = await fetch(url, withAuthorization(options, refreshedToken));
+  await redirectIfTwoFactorSetupRequired(retriedResponse);
+  return retriedResponse;
 }
 
 if (typeof window !== 'undefined') {
+  /** Auth is a bearer token and no route reads an XSRF header. Axios 1.21+ otherwise awaits
+   *  `cookieStore.get` before every same-origin send, and a browser whose cookie store never
+   *  answers then strands every request behind it. */
+  axios.defaults.withXSRFToken = false;
+
   axios.interceptors.request.use(async (config) => {
     const token = await refreshBeforeRequest(config.url);
     if (token) {
@@ -355,6 +526,14 @@ if (typeof window !== 'undefined') {
         return Promise.reject(error);
       }
 
+      if (error.response.status === 403) {
+        const setupToken = getTwoFactorSetupToken(error.response.data);
+        if (setupToken) {
+          redirectToTwoFactorSetupOnce(setupToken);
+          return Promise.reject(error);
+        }
+      }
+
       const isRefreshRequest = originalRequest.url?.includes('/api/auth/refresh') === true;
       if (isAuthRecoveryEndpoint(originalRequest.url) && !isRefreshRequest) {
         return Promise.reject(error);
@@ -367,15 +546,23 @@ if (typeof window !== 'undefined') {
       /** Skip refresh when the Authorization header has been cleared (e.g. during logout),
        *  but allow the shared link data request to proceed so private shares can still
        *  recover auth/redirect without unrelated share-page queries forcing login. */
-      if (
-        !axios.defaults.headers.common['Authorization'] &&
-        !(
-          isSharePage() &&
-          (isSharedMessagesRequest(originalRequest.url, originalRequest.method) ||
-            isShareForkRequest(originalRequest.url, originalRequest.method))
-        )
-      ) {
-        return Promise.reject(error);
+      if (!axios.defaults.headers.common['Authorization']) {
+        if (
+          !(
+            isSharePage() &&
+            (isSharedMessagesRequest(originalRequest.url, originalRequest.method) ||
+              isShareForkRequest(originalRequest.url, originalRequest.method))
+          )
+        ) {
+          return Promise.reject(error);
+        }
+        /** A failed logout may have left the refresh cookie: a refresh would sign that account
+         *  back in, so the viewer signs in again, as a signed-out viewer would. Only a 401
+         *  leads to a refresh; other errors, such as a missing share, reach the page. */
+        if (error.response.status === 401 && getAuthRecoveryState().logoutPending?.() === true) {
+          redirectToLoginOnce();
+          return Promise.reject(error);
+        }
       }
 
       if (isAuthRedirectInProgress()) {
@@ -383,6 +570,14 @@ if (typeof window !== 'undefined') {
       }
 
       if (error.response.status === 401 && !originalRequest._retry) {
+        const supersedingToken = isRefreshRequest
+          ? null
+          : getSupersedingToken(getRequestBearerToken(originalRequest));
+        if (supersedingToken) {
+          setRequestAuthorizationHeader(originalRequest, supersedingToken);
+          return axios(originalRequest);
+        }
+
         const hasActiveRecovery = getAuthRecoveryState().refreshPromise != null;
         if (!hasActiveRecovery) {
           console.warn('401 error, refreshing token');
@@ -429,4 +624,6 @@ export default {
   authenticatedFetch: _authenticatedFetch,
   refreshToken,
   dispatchTokenUpdatedEvent,
+  redirectIfTwoFactorSetupPayload,
+  setLogoutPendingCheck,
 };

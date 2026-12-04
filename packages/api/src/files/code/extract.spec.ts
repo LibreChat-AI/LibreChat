@@ -1,12 +1,24 @@
 import * as os from 'os';
 import * as path from 'path';
+import { logger } from '@librechat/data-schemas';
 import {
+  extractCodeArtifactRawText,
+  extractCodeArtifactInspectionText,
   extractCodeArtifactText,
   getExtractedTextFormat,
   resolveMaxTextExtractBytes,
   MAX_TEXT_CACHE_BYTES,
   MAX_TEXT_EXTRACT_BYTES,
 } from './extract';
+import { parseDocument } from '~/files/documents/crud';
+
+jest.mock('@librechat/data-schemas', () => ({
+  logger: {
+    debug: jest.fn(),
+    warn: jest.fn(),
+    error: jest.fn(),
+  },
+}));
 
 const docxText = '__DOCX_PARSED__';
 /* parseDocument throws on any originalname containing this token, so
@@ -36,14 +48,17 @@ jest.mock('~/files/documents/crud', () => ({
  * whether to call the dispatcher at all. We pass through to the real
  * implementation so the gate routes the same files in tests as in prod. */
 const mockOfficeHtml = jest.fn(
-  async (_buffer: Buffer, _name: string, _mime: string) => null as string | null,
+  async (_buffer: Buffer, _name: string, _mime: string, _options?: unknown) =>
+    null as string | null,
 );
 jest.mock('~/files/documents/html', () => {
   const actual =
     jest.requireActual<typeof import('~/files/documents/html')>('~/files/documents/html');
   return {
-    bufferToOfficeHtml: (buffer: Buffer, name: string, mime: string) =>
-      mockOfficeHtml(buffer, name, mime),
+    bufferToOfficeHtml: (buffer: Buffer, name: string, mime: string, options?: unknown) =>
+      options === undefined
+        ? mockOfficeHtml(buffer, name, mime)
+        : mockOfficeHtml(buffer, name, mime, options),
     officeHtmlBucket: actual.officeHtmlBucket,
   };
 });
@@ -192,6 +207,7 @@ describe('extractCodeArtifactText', () => {
         ['report.docx', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'],
         ['data.xlsx', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'],
         ['legacy.xls', 'application/vnd.ms-excel'],
+        ['workbook.xlsb', 'application/vnd.ms-excel.sheet.binary.macroenabled.12'],
         ['sheet.ods', 'application/vnd.oasis.opendocument.spreadsheet'],
       ];
       for (const [name, mime] of cases) {
@@ -516,6 +532,157 @@ describe('extractCodeArtifactText', () => {
   });
 });
 
+describe('extractCodeArtifactRawText', () => {
+  it('returns the full inspectable text beyond the preview cache limit', () => {
+    const suffix = 'BLOCK-LATE';
+    const buffer = Buffer.from(`${'a'.repeat(MAX_TEXT_CACHE_BYTES + 1024)}${suffix}`);
+
+    const text = extractCodeArtifactRawText(buffer, 'utf8-text');
+
+    expect(text).toHaveLength(buffer.length);
+    expect(text?.endsWith(suffix)).toBe(true);
+    expect(text).not.toContain('…[truncated]');
+  });
+
+  it('rejects binary, unsupported, and oversized raw content', () => {
+    expect(extractCodeArtifactRawText(Buffer.from([0x00, 0x01]), 'utf8-text')).toBeNull();
+    expect(extractCodeArtifactRawText(Buffer.from('text'), 'document')).toBeNull();
+    expect(
+      extractCodeArtifactRawText(Buffer.alloc(MAX_TEXT_EXTRACT_BYTES + 1, 'a'), 'utf8-text'),
+    ).toBeNull();
+  });
+});
+
+describe('extractCodeArtifactInspectionText', () => {
+  beforeEach(() => {
+    mockOfficeHtml.mockReset();
+    parseDocumentCalls.length = 0;
+  });
+
+  it('forwards officeHtmlOptions from extractCodeArtifactText to bufferToOfficeHtml', async () => {
+    mockOfficeHtml.mockResolvedValueOnce('<html>pptx</html>');
+    const buffer = Buffer.from('PK');
+    const options = { metafileLimits: { maxConvertMs: 2500 } };
+    const html = await extractCodeArtifactText(
+      buffer,
+      'deck.pptx',
+      'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+      'presentation',
+      options,
+    );
+    expect(html).toBe('<html>pptx</html>');
+    expect(mockOfficeHtml).toHaveBeenCalledWith(
+      buffer,
+      'deck.pptx',
+      'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+      options,
+    );
+  });
+
+  it('returns complete plain text beyond the persisted preview cache limit', async () => {
+    const suffix = 'BLOCK-LATE';
+    const buffer = Buffer.from(`${'a'.repeat(MAX_TEXT_CACHE_BYTES + 1024)}${suffix}`);
+
+    const result = await extractCodeArtifactInspectionText(
+      buffer,
+      'output.txt',
+      'text/plain',
+      'utf8-text',
+    );
+
+    expect(result.complete).toBe(true);
+    expect(result.text?.endsWith(suffix)).toBe(true);
+    expect(result.text).not.toContain('…[truncated]');
+  });
+
+  it('returns complete parsed document text when the derived output fits the inspection limit', async () => {
+    const result = await extractCodeArtifactInspectionText(
+      Buffer.from('%PDF'),
+      'report.pdf',
+      'application/pdf',
+      'document',
+    );
+
+    expect(result).toEqual({
+      text: docxText,
+      complete: true,
+    });
+  });
+
+  it('remaps .xlsb to canonical XLSB MIME for document inspection when sniffed as zip', async () => {
+    jest.mocked(parseDocument).mockClear();
+    const result = await extractCodeArtifactInspectionText(
+      Buffer.from('PK'),
+      'workbook.xlsb',
+      'application/zip',
+      'document',
+    );
+
+    expect(result).toEqual({
+      text: docxText,
+      complete: true,
+    });
+    expect(jest.mocked(parseDocument).mock.calls[0]?.[0]?.file?.mimetype).toBe(
+      'application/vnd.ms-excel.sheet.binary.macroenabled.12',
+    );
+  });
+
+  it('marks parsed document text incomplete when the derived output exceeds the inspection limit', async () => {
+    const suffix = 'BLOCK-DOCUMENT-SUFFIX';
+    const text = `${'a'.repeat(MAX_TEXT_EXTRACT_BYTES + 1)}${suffix}`;
+    jest.mocked(parseDocument).mockResolvedValueOnce({
+      filename: 'large.pdf',
+      bytes: Buffer.byteLength(text),
+      filepath: 'document_parser',
+      text,
+      images: [],
+    });
+
+    const result = await extractCodeArtifactInspectionText(
+      Buffer.from('%PDF'),
+      'large.pdf',
+      'application/pdf',
+      'document',
+    );
+
+    expect(result.complete).toBe(false);
+    expect(result.text).toContain('…[truncated]');
+    expect(result.text).not.toContain(suffix);
+  });
+
+  it('marks an oversized office preview banner as incomplete', async () => {
+    mockOfficeHtml.mockResolvedValueOnce('x'.repeat(MAX_TEXT_CACHE_BYTES + 1));
+
+    const result = await extractCodeArtifactInspectionText(
+      Buffer.from('PK'),
+      'slides.pptx',
+      'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+      'presentation',
+    );
+
+    expect(result.complete).toBe(false);
+    expect(result.text).toContain('Preview exceeds the size limit');
+  });
+
+  it('keeps parser diagnostics free of generated filenames and parser errors', async () => {
+    jest.mocked(parseDocument).mockRejectedValueOnce(new Error('PRIVATE-PARSER-ERROR'));
+
+    await expect(
+      extractCodeArtifactInspectionText(
+        Buffer.from('%PDF'),
+        'PRIVATE-FILENAME.pdf',
+        'application/pdf',
+        'document',
+      ),
+    ).resolves.toEqual({ text: null, complete: false });
+
+    expect(logger.debug).toHaveBeenCalledWith(
+      '[extractCodeArtifactInspectionText] Artifact inspection failed',
+    );
+    expect(JSON.stringify(jest.mocked(logger.debug).mock.calls)).not.toContain('PRIVATE-');
+  });
+});
+
 /* `getExtractedTextFormat` is the trust-flag classifier consumed by
  * `processCodeOutput` (api/server/services/Files/Code/process.js) to
  * persist `textFormat` on the file record. The client's security gate
@@ -528,7 +695,9 @@ describe('getExtractedTextFormat', () => {
     ['report.docx', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'],
     ['data.csv', 'text/csv'],
     ['workbook.xlsx', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'],
+    ['macros.xlsm', 'application/vnd.ms-excel.sheet.macroEnabled.12'],
     ['legacy.xls', 'application/vnd.ms-excel'],
+    ['workbook.xlsb', 'application/vnd.ms-excel.sheet.binary.macroenabled.12'],
     ['sheet.ods', 'application/vnd.oasis.opendocument.spreadsheet'],
     ['slides.pptx', 'application/vnd.openxmlformats-officedocument.presentationml.presentation'],
   ])('returns "html" for office path %s (%s)', (name, mime) => {
@@ -549,6 +718,16 @@ describe('getExtractedTextFormat', () => {
      * XLS upload with a legacy MIME ever lands on the HTML bucket
      * without `textFormat: 'html'`. */
     expect(getExtractedTextFormat(name, mime, text)).toBe('html');
+  });
+
+  it('returns "html" for an extensionless XLSB MIME', () => {
+    expect(
+      getExtractedTextFormat(
+        'noext',
+        'application/vnd.ms-excel.sheet.binary.macroenabled.12',
+        '<table></table>',
+      ),
+    ).toBe('html');
   });
 
   it('returns "text" for plain UTF-8 outputs (notes, source code, JSON)', () => {

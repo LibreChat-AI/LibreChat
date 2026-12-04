@@ -2,7 +2,7 @@ import dayjs from 'dayjs';
 import utc from 'dayjs/plugin/utc.js';
 import timezonePlugin from 'dayjs/plugin/timezone.js';
 import type { ZodIssue } from 'zod';
-import type * as a from './types/assistants';
+import type * as a from './types/content';
 import type * as s from './schemas';
 import type * as t from './types';
 import {
@@ -10,10 +10,11 @@ import {
   openRouterSchema,
   googleSchema,
   EModelEndpoint,
+  isAgentsEndpoint,
+  isAssistantsEndpoint,
   Providers,
   anthropicSchema,
   assistantSchema,
-  // agentsSchema,
   compactAgentsSchema,
   compactGoogleSchema,
   compactAssistantSchema,
@@ -67,10 +68,6 @@ const getFallbackEndpointSchema = <TSchema>(
     : undefined;
   return overrideSchema ?? schemas[endpointType];
 };
-
-// const schemaCreators: Record<EModelEndpoint, (customSchema: DefaultSchemaValues) => EndpointSchema> = {
-//   [EModelEndpoint.google]: createGoogleSchema,
-// };
 
 /** Get the enabled endpoints from the `ENDPOINTS` environment variable */
 export function getEnabledEndpoints() {
@@ -378,7 +375,7 @@ export const parseCompactConvo = ({
 };
 
 export function parseTextParts(
-  contentParts: Array<a.TMessageContentParts | undefined>,
+  contentParts: Array<a.StoredContentPart | undefined>,
   skipReasoning: boolean = false,
   options?: { includeSteer?: boolean },
 ): string {
@@ -414,6 +411,40 @@ export function parseTextParts(
   return result;
 }
 
+const thinkingBlockPattern = /:::thinking([\s\S]*?):::/;
+
+/**
+ * Splits legacy plain-text reasoning from the answer exactly as the message view renders it:
+ * the first `:::thinking ... :::` block becomes the collapsible Thoughts, the rest is the answer.
+ */
+export function parseThinkingContent(text: string): {
+  thinkingContent: string;
+  regularContent: string;
+} {
+  const thinkingMatch = text.match(thinkingBlockPattern);
+  return {
+    thinkingContent: thinkingMatch ? thinkingMatch[1].trim() : '',
+    regularContent: thinkingMatch ? text.replace(thinkingBlockPattern, '').trim() : text,
+  };
+}
+
+/**
+ * The text Read Aloud speaks for a message: the answer the message view shows, never its
+ * reasoning. Covers both reasoning shapes the UI collapses into Thoughts: `think` content parts
+ * and the legacy `:::thinking ... :::` block in plain text.
+ */
+export function getSpeechText(message: {
+  content?: Array<a.StoredContentPart | undefined> | string | null;
+  text?: string | null;
+}): string {
+  if (Array.isArray(message.content) && message.content.length > 0) {
+    return parseTextParts(message.content, true).trim();
+  }
+  const text =
+    typeof message.content === 'string' && message.content ? message.content : message.text;
+  return parseThinkingContent(text ?? '').regularContent.trim();
+}
+
 export const SEPARATORS = ['.', '?', '!', '۔', '。', '‥', ';', '¡', '¿', '\n', '```'];
 
 export function findLastSeparatorIndex(text: string, separators = SEPARATORS): number {
@@ -444,6 +475,103 @@ function applyTimezone(value: dayjs.Dayjs, timezone?: string): dayjs.Dayjs {
   }
 }
 
+/**
+ * Fields on the user object that may be expanded via
+ * `{{LIBRECHAT_USER_<FIELD>}}` placeholders inside a prompt template
+ * (e.g. modelSpecs `promptPrefix`, agent instructions, prompts).
+ *
+ * The set is intentionally limited to non-sensitive identity fields and
+ * mirrors the core identity allowlist used by MCP/header placeholder
+ * resolution in `@librechat/api`. Placeholders for fields that are missing
+ * on the user object are left intact (matching the existing
+ * `{{current_user}}` contract).
+ */
+export const librechatUserFields = ['id', 'name', 'username', 'email', 'provider', 'role'] as const;
+
+export type LibreChatUserField = (typeof librechatUserFields)[number];
+
+export type SpecialVarsUser = Partial<t.TUser> & {
+  _id?: string | { toString?: () => string };
+};
+
+const LIBRECHAT_USER_PREFIX = 'librechat_user_';
+const LIBRECHAT_USER_FIELD_SET = new Set<string>(librechatUserFields);
+const SPECIAL_VAR_PATTERN =
+  /{{\s*(current_date|current_datetime|iso_datetime|current_user|librechat_user_[a-z]+)\s*}}/gi;
+const USER_VAR_PATTERN = /{{\s*(current_user|librechat_user_[a-z]+)\s*}}/gi;
+
+/**
+ * Returns true when `variable` (case-insensitive, trimmed) names an allowlisted
+ * `LIBRECHAT_USER_<FIELD>` prompt placeholder.
+ */
+export function isLibreChatUserVar(variable: string): boolean {
+  const normalized = variable.trim().toLowerCase();
+  if (!normalized.startsWith(LIBRECHAT_USER_PREFIX)) {
+    return false;
+  }
+  return LIBRECHAT_USER_FIELD_SET.has(normalized.slice(LIBRECHAT_USER_PREFIX.length));
+}
+
+function readUserField(user: SpecialVarsUser, field: LibreChatUserField): string | undefined {
+  const raw = user[field];
+  if (typeof raw === 'string' && raw !== '') {
+    return raw;
+  }
+  if (field === 'id') {
+    const rawId = raw !== undefined && raw !== null && raw !== '' ? raw : user._id;
+    if (typeof rawId === 'string' && rawId !== '') {
+      return rawId;
+    }
+    if (rawId != null && typeof rawId === 'object' && typeof rawId.toString === 'function') {
+      const value = rawId.toString();
+      if (value && value !== '[object Object]') {
+        return value;
+      }
+    }
+  }
+  return undefined;
+}
+
+function resolveUserVarValue(user: SpecialVarsUser, normalizedName: string): string | undefined {
+  if (normalizedName === 'current_user') {
+    return readUserField(user, 'name');
+  }
+  if (!normalizedName.startsWith(LIBRECHAT_USER_PREFIX)) {
+    return undefined;
+  }
+  const field = normalizedName.slice(LIBRECHAT_USER_PREFIX.length);
+  if (!LIBRECHAT_USER_FIELD_SET.has(field)) {
+    return undefined;
+  }
+  return readUserField(user, field as LibreChatUserField);
+}
+
+/**
+ * Returns the distinct user-sourced values that `replaceSpecialVars` substitutes
+ * into `text` for `{{current_user}}` and `{{LIBRECHAT_USER_<FIELD>}}`.
+ */
+export function extractResolvedUserVarValues({
+  text,
+  user,
+}: {
+  text: string;
+  user?: SpecialVarsUser | null;
+}): string[] {
+  if (!text || !user || !text.includes('{{')) {
+    return [];
+  }
+  const values: string[] = [];
+  const seen = new Set<string>();
+  for (const match of text.matchAll(USER_VAR_PATTERN)) {
+    const value = resolveUserVarValue(user, match[1].toLowerCase());
+    if (value != null && !seen.has(value)) {
+      seen.add(value);
+      values.push(value);
+    }
+  }
+  return values;
+}
+
 export function replaceSpecialVars({
   text,
   user,
@@ -451,32 +579,42 @@ export function replaceSpecialVars({
   timezone,
 }: {
   text: string;
-  user?: t.TUser | null;
+  user?: SpecialVarsUser | null;
   now?: string | number | Date;
   timezone?: string;
 }) {
-  let result = text;
-  if (!result) {
-    return result;
+  if (!text || !text.includes('{{')) {
+    return text;
   }
 
-  const now = applyTimezone(inputNow != null ? dayjs(inputNow) : dayjs(), timezone);
-  const weekdayName = now.format('dddd');
+  let cachedNow: dayjs.Dayjs | undefined;
+  const getNow = () => {
+    if (!cachedNow) {
+      cachedNow = applyTimezone(inputNow != null ? dayjs(inputNow) : dayjs(), timezone);
+    }
+    return cachedNow;
+  };
 
-  const currentDate = now.format('YYYY-MM-DD');
-  result = result.replace(/{{\s*current_date\s*}}/gi, `${currentDate} (${weekdayName})`);
-
-  const currentDatetime = now.format('YYYY-MM-DD HH:mm:ss Z');
-  result = result.replace(/{{\s*current_datetime\s*}}/gi, `${currentDatetime} (${weekdayName})`);
-
-  const isoDatetime = now.toISOString();
-  result = result.replace(/{{\s*iso_datetime\s*}}/gi, isoDatetime);
-
-  if (user && user.name) {
-    result = result.replace(/{{\s*current_user\s*}}/gi, user.name);
-  }
-
-  return result;
+  return text.replace(SPECIAL_VAR_PATTERN, (match, rawName: string) => {
+    const name = rawName.toLowerCase();
+    switch (name) {
+      case 'current_date': {
+        const now = getNow();
+        return `${now.format('YYYY-MM-DD')} (${now.format('dddd')})`;
+      }
+      case 'current_datetime': {
+        const now = getNow();
+        return `${now.format('YYYY-MM-DD HH:mm:ss Z')} (${now.format('dddd')})`;
+      }
+      case 'iso_datetime':
+        return getNow().toISOString();
+      default:
+        if (!user) {
+          return match;
+        }
+        return resolveUserVarValue(user, name) ?? match;
+    }
+  });
 }
 
 /**
@@ -505,6 +643,72 @@ export function getEphemeralSender({
 }): string {
   return modelLabel ?? specLabel ?? modelDisplayLabel ?? '';
 }
+
+/** Built-in endpoints; anything else in `endpoint` is a custom endpoint's own name. */
+const builtInEndpoints = new Set<string>(Object.values(EModelEndpoint));
+
+/**
+ * Whether a persisted `sender` is a label someone configured rather than the
+ * model-derived name `getResponseSender` produces.
+ *
+ * The sender is the one thing that records which it was: `resolveSender` writes an
+ * agent's name, then the `getEphemeralSender` chain (`modelLabel` → a model spec's
+ * `label` → an endpoint's `modelDisplayLabel`), and falls back to `getResponseSender`
+ * only when none of those is set. Asking the message rather than the conversation
+ * settles three things a settings lookup cannot: labels that live in config a caller
+ * may not hold, labels an endpoint ignores (Anthropic keeps reading `Claude` whatever
+ * `chatGptLabel` says, and matches here), and labels changed since the message was
+ * written — its header still shows the sender it was written under.
+ *
+ * Equality is the test, so the only way to be wrong is a stored name that no longer
+ * matches what the current heuristics produce, which withholds a model rather than
+ * revealing one.
+ */
+export const isConfiguredSender = ({
+  sender,
+  endpoint,
+  endpointType,
+  model,
+  isCreatedByUser,
+}: {
+  sender?: string | null;
+  endpoint?: EModelEndpoint | string | null;
+  endpointType?: EModelEndpoint | string | null;
+  model?: string | null;
+  isCreatedByUser?: boolean | null;
+}): boolean => {
+  /** A user turn is headed by the person who wrote it, so it has no model to withhold
+   *  and its `User` sender would never match a derived name. */
+  if (isCreatedByUser === true) {
+    return false;
+  }
+  /** Agents and assistants are named by whoever authored them: the header shows that
+   *  name whether or not the response stored a sender, and `getResponseSender` has no
+   *  branch to derive one. */
+  if (isAgentsEndpoint(endpoint) || isAssistantsEndpoint(endpoint)) {
+    return true;
+  }
+  if (sender == null || sender === '') {
+    return false;
+  }
+  /** A custom endpoint carries its own configured name in `endpoint`, which
+   *  `getResponseSender` recognizes only through `endpointType`. */
+  const resolvedType =
+    endpointType ??
+    (endpoint != null && !builtInEndpoints.has(endpoint) ? EModelEndpoint.custom : undefined);
+  const derived = getResponseSender({
+    endpoint: endpoint as EModelEndpoint,
+    endpointType: resolvedType as EModelEndpoint,
+    model,
+  });
+  /** An endpoint this cannot name — an older message stored without one, say — says
+   *  nothing either way, and reading that silence as "configured" would withhold the
+   *  model from every unlabelled row it reached. */
+  if (derived === '') {
+    return false;
+  }
+  return sender !== derived;
+};
 
 /**
  * Encodes an ephemeral agent ID from endpoint, model, optional sender, and optional index.
@@ -615,9 +819,7 @@ export function isEphemeralAgentId(agentId: string | null | undefined): boolean 
  * stripAgentIdSuffix('openAI__gpt-4o___GPT-4o____1') // => 'openAI__gpt-4o___GPT-4o'
  * stripAgentIdSuffix('agent_abc123') // => 'agent_abc123' (unchanged)
  */
-export function stripAgentIdSuffix(agentId: string): string {
-  return agentId.replace(/____\d+$/, '');
-}
+export { stripAgentIdSuffix } from './agents/identity';
 
 /**
  * Appends an index suffix (____N) to an agent ID.
@@ -627,6 +829,4 @@ export function stripAgentIdSuffix(agentId: string): string {
  * appendAgentIdSuffix('agent_abc123', 1) // => 'agent_abc123____1'
  * appendAgentIdSuffix('openAI__gpt-4o___GPT-4o', 1) // => 'openAI__gpt-4o___GPT-4o____1'
  */
-export function appendAgentIdSuffix(agentId: string, index: number): string {
-  return `${agentId}____${index}`;
-}
+export { appendAgentIdSuffix } from './agents/identity';

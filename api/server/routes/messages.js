@@ -1,38 +1,155 @@
 const express = require('express');
 const { v4: uuidv4 } = require('uuid');
-const { logger, CLIENT_MESSAGE_SELECT } = require('@librechat/data-schemas');
+const { logger, CLIENT_MESSAGE_SELECT, MEILI_SEARCH_LIMIT } = require('@librechat/data-schemas');
+const { feedbackSchema, isAssistantsEndpoint } = require('librechat-data-provider');
 const {
-  ContentTypes,
-  feedbackSchema,
-  isAssistantsEndpoint,
-  stripReasoningLabelMetadata,
-} = require('librechat-data-provider');
-const {
-  unescapeLaTeX,
+  historyOwnership,
+  handleArtifactEdit,
+  handleDeleteMessage,
+  playgroundHandler,
+  createPlaygroundAuthor,
+  checkAccess,
+  requirePlayground,
+  sendHistoryReadError,
+  handleMessageEdit,
+  GenerationJobManager,
   countTokens,
   sendFeedbackScore,
   traceIdForMessage,
   mergeQuotedTextForCount,
+  requireFeedbackEnabled,
   CHILD_THREAD_READ_ONLY_ERROR,
   isSubagentThreadWriteBlocked,
+  createContentFilter,
+  extractFeedbackContent,
+  extractStoredMessageContent,
+  assertStoredMessageMutationAllowed,
+  assertChatMutationAllowed,
+  assertStoredMessageBranchAllowed,
+  reportLocatorTraversalFailure,
+  mergeUserSubmittedPaths,
+  mergeUserSubmittedMessageFieldPaths,
+  isContentFilterError,
+  withoutServerRecords,
+  createPrivateTextView,
+  stripPrivateMessageFields,
+  applyForcedRetention,
+  prepareToolCallPreviews,
+  createToolCallPartHandler,
+  createSubagentAttachmentCallsHandler,
+  rejectToolCallPreviewWrites,
+  resolveMessagesPageSize,
+  awaitPageSize,
+  withMessageToolCallPreviews,
 } = require('@librechat/api');
 const subagentThreadTaskStore = require('~/server/services/Endpoints/agents/subagentThreadStore');
+const { getAppConfig, getEndpointsConfig } = require('~/server/services/Config');
 const { findAllArtifacts, replaceArtifactContent } = require('~/server/services/Artifacts/update');
 const {
   requireJwtAuth,
   validateMessageReq,
   configMiddleware,
   sendValidationResponse,
+  canReadActiveJobConversation,
+  createMessageRequestValidation,
   prepareMessageRequestValidation,
 } = require('~/server/middleware');
 const db = require('~/models');
 
-const router = express.Router();
-router.use(requireJwtAuth);
+const retentionStore = { stampForcedRetention: db.stampForcedRetention };
 
-async function rejectSubagentThreadWrite(req, res, conversationId) {
+const router = express.Router();
+const filterStoredMessageContent = createContentFilter({
+  messageCount: 1,
+  onTraversalFailure: reportLocatorTraversalFailure,
+  getFilters: (req) => req.config?.filters,
+  getMessageRoles: (req) => [req.body?.role],
+  getOpaqueFileInput: (req) => req.body,
+  getFiles: db.getFiles,
+  extract: (req) => extractStoredMessageContent(req.body),
+});
+const filterFeedbackContent = createContentFilter({
+  onTraversalFailure: reportLocatorTraversalFailure,
+  getFilters: (req) => req.config?.filters,
+  extract: (req) => extractFeedbackContent(req.body),
+});
+const toolCallPreviewDeps = { getAppConfig };
+const readToolCallPart = createToolCallPartHandler({
+  getMessages: db.getMessages,
+  validate: (req) => createMessageRequestValidation(req, { activeJobMessageRead: true }),
+  sendValidationResponse: (res, result) => sendValidationResponse(res, result),
+});
+const readSubagentAttachmentCalls = createSubagentAttachmentCallsHandler({
+  getMessages: db.getMessages,
+  validate: (req) => createMessageRequestValidation(req, { activeJobMessageRead: true }),
+  sendValidationResponse: (res, result) => sendValidationResponse(res, result),
+});
+const messageMutationMiddleware = [validateMessageReq, configMiddleware];
+const storedMessageMutationMiddleware = [
+  validateMessageReq,
+  rejectToolCallPreviewWrites,
+  configMiddleware,
+  filterStoredMessageContent,
+];
+
+router.use(requireJwtAuth);
+const playground = {
+  resolveAuthor: createPlaygroundAuthor({
+    checkAccess,
+    getRoleByName: db.getRoleByName,
+    getEndpointsConfig,
+    getModelsConfig: (...args) =>
+      require('~/server/controllers/ModelController').getModelsConfig(...args),
+    getAgentWithVersionCount: db.getAgentWithVersionCount,
+    checkPermission: (...args) =>
+      require('~/server/services/PermissionService').checkPermission(...args),
+  }),
+  retentionStore,
+  lease: db,
+  getPlayground: db.getPlayground,
+  changePlayground: db.changePlayground,
+  jobs: GenerationJobManager,
+  logger,
+};
+router.get(
+  '/playground/:conversationId',
+  configMiddleware,
+  requirePlayground,
+  validateMessageReq,
+  playgroundHandler(false, playground),
+);
+router.post(
+  '/playground/:conversationId',
+  configMiddleware,
+  requirePlayground,
+  validateMessageReq,
+  rejectToolCallPreviewWrites,
+  filterStoredMessageContent,
+  playgroundHandler(true, playground),
+);
+router.post(
+  '/:conversationId/owner-text',
+  createPrivateTextView({
+    read: db.getPrivateMessageTexts,
+    getKey: () => process.env.CREDS_KEY ?? '',
+  }),
+);
+
+async function rejectSubagentThreadWrite(
+  req,
+  res,
+  conversationId,
+  reason = { error: CHILD_THREAD_READ_ONLY_ERROR },
+) {
   const blocked = await isSubagentThreadWriteBlocked(
-    { getConvo: db.getConvo, store: subagentThreadTaskStore },
+    {
+      getConvo: async (...args) => {
+        const conversation = await db.getConvo(...args);
+        req.resolvedConversation = conversation;
+        return conversation;
+      },
+      store: subagentThreadTaskStore,
+    },
     {
       userId: req.user.id,
       conversationId,
@@ -44,7 +161,7 @@ async function rejectSubagentThreadWrite(req, res, conversationId) {
   if (!blocked) {
     return false;
   }
-  res.status(409).json({ error: CHILD_THREAD_READ_ONLY_ERROR });
+  res.status(409).json(reason);
   return true;
 }
 
@@ -60,7 +177,8 @@ router.get('/', async (req, res) => {
       messageId,
       search,
     } = req.query;
-    const pageSize = parseInt(pageSizeRaw, 10) || 25;
+    /** Starts beside the ownership read; it never rejects and falls back to the default ceiling. */
+    const pageSizeRead = resolveMessagesPageSize(req.user, pageSizeRaw, toolCallPreviewDeps);
 
     let response;
     const sortField = ['endpoint', 'createdAt', 'updatedAt'].includes(sortBy)
@@ -68,20 +186,77 @@ router.get('/', async (req, res) => {
       : 'createdAt';
     const sortOrder = sortDirection === 'asc' ? 1 : -1;
 
-    if (conversationId && messageId) {
-      const messages = await db.getMessages({ conversationId, messageId, user });
-      response = { messages: messages?.length ? [messages[0]] : [], nextCursor: null };
-    } else if (conversationId) {
-      response = await db.getMessagesByCursor(
-        { conversationId, user },
-        { sortField, sortOrder, limit: pageSize, cursor },
+    let scopedMessageRead;
+    const previewToolCalls = prepareToolCallPreviews(req, toolCallPreviewDeps);
+    if (typeof conversationId === 'string') {
+      const ownershipRead = db.getConvoOwnership(user, conversationId);
+      const pageSize = await awaitPageSize(pageSizeRead, ownershipRead);
+      /** Client-facing reads never expose server-private fields such as `contextMeta`. */
+      const messageRead = messageId
+        ? db.getMessages({ conversationId, messageId, user }, CLIENT_MESSAGE_SELECT, {
+            ownership: ownershipRead,
+          })
+        : db.getMessagesByCursor(
+            { conversationId, user },
+            {
+              sortField,
+              sortOrder,
+              limit: pageSize,
+              cursor,
+              select: CLIENT_MESSAGE_SELECT,
+              ownership: ownershipRead,
+            },
+          );
+      scopedMessageRead = Promise.resolve(messageRead).then(
+        (value) => ({ ok: true, value }),
+        (error) => ({ ok: false, error }),
       );
+
+      const conversation = await ownershipRead;
+      const canReadActiveJob =
+        conversation == null &&
+        !messageId &&
+        (await canReadActiveJobConversation(req, conversationId));
+      if ((!conversation && !canReadActiveJob) || conversation?.subagentThread != null) {
+        return res.status(404).json({ error: 'Conversation not found' });
+      }
+    } else if (conversationId) {
+      return res.status(404).json({ error: 'Conversation not found' });
+    }
+
+    if (conversationId && messageId) {
+      const messageResult = await scopedMessageRead;
+      if (!messageResult.ok) {
+        throw messageResult.error;
+      }
+      const messages = messageResult.value;
+      response = {
+        messages: await previewToolCalls(messages?.length ? [messages[0]] : []),
+        nextCursor: null,
+      };
+    } else if (conversationId) {
+      const messageResult = await scopedMessageRead;
+      if (!messageResult.ok) {
+        throw messageResult.error;
+      }
+      response = {
+        ...messageResult.value,
+        messages: await previewToolCalls(messageResult.value.messages),
+      };
     } else if (search) {
-      const searchResults = await db.searchMessages(search, { filter: `user = "${user}"` }, true);
+      const pageSize = await pageSizeRead;
+      const searchResults = await db.searchMessages(
+        search,
+        {
+          filter: `user = "${user}"`,
+          limit: Math.min(pageSize, MEILI_SEARCH_LIMIT),
+        },
+        true,
+      );
 
       const messages = searchResults.hits || [];
 
-      const result = await db.getConvosQueried(req.user.id, messages, cursor);
+      const result = await db.getConvosQueried(req.user.id, messages, cursor, pageSize);
 
       const messageIds = [];
       const cleanedMessages = [];
@@ -93,10 +268,13 @@ router.get('/', async (req, res) => {
         }
       }
 
-      const dbMessages = await db.getMessages({
-        user,
-        messageId: { $in: messageIds },
-      });
+      const dbMessages = await db.getMessages(
+        {
+          user,
+          messageId: { $in: messageIds },
+        },
+        CLIENT_MESSAGE_SELECT,
+      );
 
       const dbMessageMap = {};
       for (const dbMessage of dbMessages) {
@@ -107,9 +285,11 @@ router.get('/', async (req, res) => {
       for (const message of cleanedMessages) {
         const convo = result.convoMap[message.conversationId];
         const dbMessage = dbMessageMap[message.messageId];
+        /** Search may hydrate server-private fields; only a public projection leaves. */
+        const publicHit = stripPrivateMessageFields(message);
 
         activeMessages.push({
-          ...message,
+          ...publicHit,
           title: convo.title,
           conversationId: message.conversationId,
           model: convo.model,
@@ -126,8 +306,7 @@ router.get('/', async (req, res) => {
 
     res.status(200).json(response);
   } catch (error) {
-    logger.error('Error fetching messages:', error);
-    res.status(500).json({ error: 'Internal server error' });
+    return sendHistoryReadError(res, error, logger);
   }
 });
 
@@ -141,7 +320,17 @@ router.get('/', async (req, res) => {
  * @param {string} req.body.agentId - The agentId to filter content by
  * @returns {TMessage} The newly created branch message
  */
-router.post('/branch', async (req, res) => {
+/**
+ * Projects a saved row for a client response. The context meta stays in the
+ * database for the next turn; no client-facing read or write response carries it.
+ * @param {TMessage} message
+ * @returns {TMessage}
+ */
+function toClientMessage(message) {
+  return stripPrivateMessageFields(message);
+}
+
+router.post('/branch', configMiddleware, async (req, res) => {
   try {
     const { messageId, agentId } = req.body;
     const userId = req.user.id;
@@ -176,10 +365,41 @@ router.post('/branch', async (req, res) => {
 
     /** @type {Array<import('librechat-data-provider').TMessageContentParts>} */
     const filteredContent = [];
-    for (const part of sourceMessage.content) {
+    const sourceUserSubmittedPaths = Array.isArray(sourceMessage.userSubmittedPaths)
+      ? sourceMessage.userSubmittedPaths.filter((path) => typeof path === 'string')
+      : [];
+    const sourceUserSubmittedMessageFieldPaths = Array.isArray(
+      sourceMessage.userSubmittedMessageFieldPaths,
+    )
+      ? sourceMessage.userSubmittedMessageFieldPaths.filter(
+          (entry) => entry != null && typeof entry.path === 'string',
+        )
+      : [];
+    const remappedUserSubmittedPaths = sourceUserSubmittedPaths.filter((path) =>
+      path.startsWith('/attachments/'),
+    );
+    const remappedUserSubmittedMessageFieldPaths = [];
+    for (let sourceIndex = 0; sourceIndex < sourceMessage.content.length; sourceIndex++) {
+      const part = sourceMessage.content[sourceIndex];
       if (part?.agentId === agentId) {
+        const targetIndex = filteredContent.length;
         const { agentId: _a, groupId: _g, ...cleanPart } = part;
         filteredContent.push(cleanPart);
+        const sourcePrefix = `/content/${sourceIndex}`;
+        const targetPrefix = `/content/${targetIndex}`;
+        for (const path of sourceUserSubmittedPaths) {
+          if (path === sourcePrefix || path.startsWith(`${sourcePrefix}/`)) {
+            remappedUserSubmittedPaths.push(`${targetPrefix}${path.slice(sourcePrefix.length)}`);
+          }
+        }
+        for (const entry of sourceUserSubmittedMessageFieldPaths) {
+          if (entry.path === sourcePrefix || entry.path.startsWith(`${sourcePrefix}/`)) {
+            remappedUserSubmittedMessageFieldPaths.push({
+              ...entry,
+              path: `${targetPrefix}${entry.path.slice(sourcePrefix.length)}`,
+            });
+          }
+        }
       }
     }
 
@@ -199,16 +419,41 @@ router.post('/branch', async (req, res) => {
       endpoint: sourceMessage.endpoint,
       sender: sourceMessage.sender,
       iconURL: sourceMessage.iconURL,
+      // Server-private context meta (calibration and fading tier) travels with the branch so
+      // the next turn seeds its pruner the same way it would from the source response.
+      ...(sourceMessage.contextMeta != null && { contextMeta: sourceMessage.contextMeta }),
+      ...(typeof sourceMessage.isUserSubmitted === 'boolean' && {
+        isUserSubmitted: sourceMessage.isUserSubmitted,
+      }),
+      ...(remappedUserSubmittedPaths.length > 0 && {
+        userSubmittedPaths: mergeUserSubmittedPaths(remappedUserSubmittedPaths),
+      }),
+      ...(remappedUserSubmittedMessageFieldPaths.length > 0 && {
+        userSubmittedMessageFieldPaths: mergeUserSubmittedMessageFieldPaths(
+          remappedUserSubmittedMessageFieldPaths,
+        ),
+      }),
       content: filteredContent,
       unfinished: false,
       error: false,
       user: userId,
     };
 
+    await assertStoredMessageBranchAllowed(
+      {
+        filters: req.config?.filters,
+        legacyPii: req.config?.messageFilter?.pii,
+        message: newMessage,
+        user: req.user,
+      },
+      { getFiles: db.getFiles, onTraversalFailure: reportLocatorTraversalFailure },
+    );
+
     const savedMessage = await db.saveMessage(
       {
         userId: req?.user?.id,
-        isTemporary: req?.body?.isTemporary,
+        isTemporary: sourceMessage.isTemporary,
+        expiredAt: sourceMessage.expiredAt,
         interfaceConfig: req?.config?.interfaceConfig,
       },
       newMessage,
@@ -219,109 +464,59 @@ router.post('/branch', async (req, res) => {
       return res.status(500).json({ error: 'Failed to save branch message' });
     }
 
-    res.status(201).json(savedMessage);
-  } catch (error) {
-    logger.error('Error creating branch message:', error);
-    res.status(500).json({ error: 'Internal server error' });
-  }
-});
-
-router.post('/artifact/:messageId', async (req, res) => {
-  try {
-    const { messageId } = req.params;
-    const { index, original, updated } = req.body;
-
-    if (typeof index !== 'number' || index < 0 || original == null || updated == null) {
-      return res.status(400).json({ error: 'Invalid request parameters' });
-    }
-
-    const message = await db.getMessage({ user: req.user.id, messageId });
-    if (!message) {
-      return res.status(404).json({ error: 'Message not found' });
-    }
-
-    if (await rejectSubagentThreadWrite(req, res, message.conversationId)) {
-      return;
-    }
-
-    const artifacts = findAllArtifacts(message);
-    if (index >= artifacts.length) {
-      return res.status(400).json({ error: 'Artifact index out of bounds' });
-    }
-
-    // Unescape LaTeX preprocessing done by the frontend
-    // The frontend escapes $ signs for display, but the database has unescaped versions
-    const unescapedOriginal = unescapeLaTeX(original);
-    const unescapedUpdated = unescapeLaTeX(updated);
-
-    const targetArtifact = artifacts[index];
-    let updatedText = null;
-
-    if (targetArtifact.source === 'content') {
-      const part = message.content[targetArtifact.partIndex];
-      updatedText = replaceArtifactContent(
-        part.text,
-        targetArtifact,
-        unescapedOriginal,
-        unescapedUpdated,
-      );
-      if (updatedText) {
-        part.text = updatedText;
-      }
-    } else {
-      updatedText = replaceArtifactContent(
-        message.text,
-        targetArtifact,
-        unescapedOriginal,
-        unescapedUpdated,
-      );
-      if (updatedText) {
-        message.text = updatedText;
-      }
-    }
-
-    if (!updatedText) {
-      return res.status(400).json({ error: 'Original content not found in target artifact' });
-    }
-
-    const savedMessage = await db.saveMessage(
-      {
-        userId: req?.user?.id,
-        isTemporary: req?.body?.isTemporary,
+    await applyForcedRetention(retentionStore, {
+      ctx: {
+        userId,
+        isTemporary: sourceMessage.isTemporary,
+        expiredAt: savedMessage.expiredAt ?? sourceMessage.expiredAt,
         interfaceConfig: req?.config?.interfaceConfig,
       },
-      {
-        messageId,
-        conversationId: message.conversationId,
-        text: message.text,
-        content: message.content,
-        user: req.user.id,
-      },
-      { context: 'POST /api/messages/artifact/:messageId' },
-    );
-
-    res.status(200).json({
-      conversationId: savedMessage.conversationId,
-      content: savedMessage.content,
-      text: savedMessage.text,
+      conversationId: sourceMessage.conversationId,
+      messageId: savedMessage.messageId,
     });
+
+    res.status(201).json(withMessageToolCallPreviews(req, toClientMessage(savedMessage)));
   } catch (error) {
-    logger.error('Error editing artifact:', error);
-    res.status(500).json({ error: 'Internal server error' });
+    if (isContentFilterError(error)) {
+      return res.status(error.statusCode).json(error.body);
+    }
+    return sendHistoryReadError(res, error, logger, 'Error creating branch message:');
   }
 });
+
+const artifactEditDeps = {
+  getMessage: db.getMessage,
+  saveMessage: db.saveMessage,
+  rejectSubagentThreadWrite,
+  assertStoredMessageMutationAllowed,
+  findAllArtifacts,
+  replaceArtifactContent,
+  mergeUserSubmittedPaths,
+  applyForcedRetention,
+  retentionStore,
+  withMessageToolCallPreviews,
+  isContentFilterError,
+};
+router.post('/artifact/:messageId', configMiddleware, (req, res) =>
+  handleArtifactEdit(req, res, artifactEditDeps),
+);
 
 router.get('/:conversationId', prepareMessageRequestValidation, async (req, res) => {
   try {
     const { conversationId } = req.params;
     const validation = req.messageRequestValidation;
+    const previewToolCalls = prepareToolCallPreviews(req, toolCallPreviewDeps);
     // This intentionally starts a user-scoped read before validation resolves;
     // the response remains gated on validation success below.
     const messagesPromise = validation.shouldFetchMessages
-      ? db.getMessages({ conversationId, user: req.user.id }, CLIENT_MESSAGE_SELECT).then(
-          (messages) => ({ messages }),
-          (error) => ({ error }),
-        )
+      ? db
+          .getMessages({ conversationId, user: req.user.id }, CLIENT_MESSAGE_SELECT, {
+            ownership: historyOwnership(validation),
+          })
+          .then(
+            (messages) => ({ messages }),
+            (error) => ({ error }),
+          )
       : null;
 
     const validationResult = await validation.promise;
@@ -335,27 +530,37 @@ router.get('/:conversationId', prepareMessageRequestValidation, async (req, res)
     }
 
     const messages = messagesResult?.messages ?? [];
-    res.status(200).json(messages);
+    res.status(200).json(await previewToolCalls(messages));
   } catch (error) {
-    logger.error('Error fetching messages:', error);
-    res.status(500).json({ error: 'Internal server error' });
+    return sendHistoryReadError(res, error, logger);
   }
 });
 
-router.post('/:conversationId', validateMessageReq, async (req, res) => {
+router.post('/:conversationId', storedMessageMutationMiddleware, async (req, res) => {
   try {
     if (await rejectSubagentThreadWrite(req, res, req.params.conversationId)) {
       return;
     }
-    const message = { ...req.body, conversationId: req.params.conversationId };
+    /** Trace sampling and what started a turn are records only the server writes. */
+    const message = withoutServerRecords({
+      ...req.body,
+      conversationId: req.params.conversationId,
+    });
+    delete message.isUserSubmitted;
+    delete message.userSubmittedPaths;
+    delete message.userSubmittedMessageFieldPaths;
+    /** Server-private run state: a client-authored row must never seed a run's
+     * calibration or fading tiers, so the field only ever comes from the server. */
+    delete message.contextMeta;
     const reqCtx = {
       userId: req?.user?.id,
-      isTemporary: req?.body?.isTemporary,
+      isTemporary: req.resolvedConversation?.isTemporary ?? req?.body?.isTemporary,
+      expiredAt: req.resolvedConversation?.expiredAt,
       interfaceConfig: req?.config?.interfaceConfig,
     };
     const savedMessage = await db.saveMessage(
       reqCtx,
-      { ...message, user: req.user.id },
+      { ...message, user: req.user.id, isUserSubmitted: true },
       { context: 'POST /api/messages/:conversationId' },
     );
     if (!savedMessage) {
@@ -369,8 +574,9 @@ router.post('/:conversationId', validateMessageReq, async (req, res) => {
     };
     await db.saveConvo(reqCtx, conversationUpdate, {
       context: 'POST /api/messages/:conversationId',
+      ...(savedMessage._id != null ? { appendMessageIds: [savedMessage._id] } : {}),
     });
-    res.status(201).json(savedMessage);
+    res.status(201).json(toClientMessage(savedMessage));
   } catch (error) {
     logger.error('Error saving message:', error);
     res.status(500).json({ error: 'Internal server error' });
@@ -383,107 +589,44 @@ router.get('/:conversationId/:messageId', validateMessageReq, async (req, res) =
     const message = await db.getMessages(
       { conversationId, messageId, user: req.user.id },
       CLIENT_MESSAGE_SELECT,
+      { ownership: historyOwnership(req.messageRequestValidation) },
     );
     if (!message) {
       return res.status(404).json({ error: 'Message not found' });
     }
     res.status(200).json(message);
   } catch (error) {
-    logger.error('Error fetching message:', error);
-    res.status(500).json({ error: 'Internal server error' });
+    return sendHistoryReadError(res, error, logger);
   }
 });
 
-router.put('/:conversationId/:messageId', validateMessageReq, async (req, res) => {
-  try {
-    const { conversationId, messageId } = req.params;
-    const message = (
-      await db.getMessages(
-        { messageId, user: req.user.id },
-        'conversationId content tokenCount quotes isCreatedByUser',
-      )
-    )?.[0];
-    if (!message || message.conversationId !== conversationId) {
-      return res.status(404).json({ error: 'Message not found' });
-    }
-    if (await rejectSubagentThreadWrite(req, res, message.conversationId)) {
-      return;
-    }
-    const { text, index, model } = req.body;
+router.get('/:conversationId/:messageId/parts/:partIndex', readToolCallPart);
+router.get('/:conversationId/:messageId/subagent-calls', readSubagentAttachmentCalls);
 
-    if (index === undefined) {
-      /** A user turn's persisted `quotes` are re-prepended into the prompt on
-       *  every send, but this edit only changes `text`. Count the merged
-       *  text+quotes so the stored `tokenCount` stays authoritative (matching the
-       *  send path); a plain text-only count under-reports by the quote block. */
-      const textToCount = mergeQuotedTextForCount(
-        text,
-        message.quotes,
-        message.isCreatedByUser === true,
-      );
-      const tokenCount = await countTokens(textToCount, model);
-      const result = await db.updateMessage(req?.user?.id, { messageId, text, tokenCount });
-      return res.status(200).json(result);
-    }
-
-    if (typeof index !== 'number' || index < 0) {
-      return res.status(400).json({ error: 'Invalid index' });
-    }
-
-    const existingContent = message.content;
-    if (!Array.isArray(existingContent) || index >= existingContent.length) {
-      return res.status(400).json({ error: 'Invalid index' });
-    }
-
-    const updatedContent = [...existingContent];
-    if (!updatedContent[index]) {
-      return res.status(400).json({ error: 'Content part not found' });
-    }
-
-    const currentPartType = updatedContent[index].type;
-    if (currentPartType !== ContentTypes.TEXT && currentPartType !== ContentTypes.THINK) {
-      return res.status(400).json({ error: 'Cannot update non-text content' });
-    }
-
-    /** A text part is `string | { value, annotations }`. The Assistants thread sync
-     *  persists the structured form with its file citations intact, and the editor
-     *  reads it through the same union, so an edit has to be written into `value`
-     *  rather than over the whole part. The same object is what gets counted below,
-     *  and the tokenizer measures `length`, which an object does not have. */
-    const currentPart = updatedContent[index];
-    const currentValue = currentPart[currentPartType];
-    const isStructuredValue = currentValue != null && typeof currentValue === 'object';
-    const oldText = isStructuredValue ? (currentValue.value ?? '') : currentValue;
-    const editedPart = {
-      ...currentPart,
-      [currentPartType]: isStructuredValue ? { ...currentValue, value: text } : text,
-    };
-    updatedContent[index] =
-      currentPartType === ContentTypes.THINK ? stripReasoningLabelMetadata(editedPart) : editedPart;
-
-    let tokenCount = message.tokenCount;
-    if (tokenCount !== undefined) {
-      const oldTokenCount = await countTokens(oldText, model);
-      const newTokenCount = await countTokens(text, model);
-      tokenCount = Math.max(0, tokenCount - oldTokenCount) + newTokenCount;
-    }
-
-    const result = await db.updateMessage(req?.user?.id, {
-      messageId,
-      content: updatedContent,
-      tokenCount,
-    });
-    return res.status(200).json(result);
-  } catch (error) {
-    logger.error('Error updating message:', error);
-    res.status(500).json({ error: 'Internal server error' });
-  }
-});
+const messageEditDeps = {
+  getMessages: db.getMessages,
+  updateMessage: db.updateMessage,
+  countTokens,
+  mergeQuotedTextForCount,
+  assertStoredMessageMutationAllowed,
+  assertChatMutationAllowed,
+  mergeUserSubmittedPaths,
+  applyForcedRetention,
+  rejectSubagentThreadWrite,
+  isContentFilterError,
+  logger,
+  retentionStore,
+};
+router.put('/:conversationId/:messageId', messageMutationMiddleware, (req, res) =>
+  handleMessageEdit(req, res, messageEditDeps),
+);
 
 router.put(
   '/:conversationId/:messageId/feedback',
   validateMessageReq,
   configMiddleware,
+  requireFeedbackEnabled,
+  filterFeedbackContent,
   async (req, res) => {
     try {
       const { conversationId, messageId } = req.params;
@@ -506,11 +649,12 @@ router.put(
       // Best-effort: Assistants messages do not have deterministic AgentRun traces.
       if (!isAssistantsEndpoint(updatedMessage.endpoint)) {
         sendFeedbackScore({
-          traceId: traceIdForMessage(messageId),
+          traceId: traceIdForMessage(updatedMessage.langfuseRunId ?? messageId),
           sampled: updatedMessage.langfuseSampled,
           destinationIds: updatedMessage.langfuseDestinationIds,
           feedback: updatedMessage.feedback,
           appConfig: req.config,
+          isTemporary: updatedMessage.isTemporary,
           metadata: {
             messageId: updatedMessage.messageId ?? messageId,
             parentMessageId: updatedMessage.parentMessageId,
@@ -526,6 +670,12 @@ router.put(
         }).catch((err) => logger.error('[langfuse] feedback score failed:', err));
       }
 
+      await applyForcedRetention(retentionStore, {
+        ctx: { userId: req?.user?.id, interfaceConfig: req?.config?.interfaceConfig },
+        conversationId: updatedMessage.conversationId,
+        messageId,
+      });
+
       res.json({
         messageId,
         conversationId,
@@ -538,18 +688,14 @@ router.put(
   },
 );
 
-router.delete('/:conversationId/:messageId', validateMessageReq, async (req, res) => {
-  try {
-    const { conversationId, messageId } = req.params;
-    if (await rejectSubagentThreadWrite(req, res, conversationId)) {
-      return;
-    }
-    await db.deleteMessages({ messageId, conversationId, user: req.user.id });
-    res.status(204).send();
-  } catch (error) {
-    logger.error('Error deleting message:', error);
-    res.status(500).json({ error: 'Internal server error' });
-  }
-});
+router.delete('/:conversationId/:messageId', validateMessageReq, (req, res) =>
+  handleDeleteMessage(req, res, {
+    rejectSubagentThreadWrite,
+    jobs: GenerationJobManager,
+    remove: db.deleteMessage,
+    lease: db,
+    logger,
+  }),
+);
 
 module.exports = router;

@@ -150,7 +150,7 @@ describe('Langfuse feedback scores', () => {
       name: 'user-feedback',
       value: 1,
       dataType: 'BOOLEAN',
-      comment: 'helpful — nice',
+      comment: 'helpful: nice',
       observationId: 'observation-id',
       metadata: {
         rating: 'thumbsUp',
@@ -164,6 +164,49 @@ describe('Langfuse feedback scores', () => {
     });
     expect(JSON.parse(init?.body as string).metadata).not.toHaveProperty('empty');
     expect(JSON.parse(init?.body as string).metadata).not.toHaveProperty('missing');
+  });
+
+  it('suppresses feedback content under metricsOnly privacy', async () => {
+    const { sendFeedbackScore } = await loadFeedback();
+
+    await sendFeedbackScore({
+      traceId: 'trace-id',
+      feedback: {
+        rating: 'thumbsDown',
+        tag: 'wrong',
+        text: 'the answer leaked my key',
+      },
+      metadata: {
+        messageId: 'message-id',
+        conversationId: 'conversation-id',
+        userId: 'user-id',
+        sender: 'Alice Example',
+        endpoint: 'agents',
+        tokenCount: 42,
+      },
+      appConfig: appConfigWithLangfuse({
+        privacy: { mode: 'metricsOnly' },
+      }),
+    });
+
+    const [, init] = getFetchMock().mock.calls[0];
+    const body = JSON.parse(init?.body as string);
+    expect(body).toMatchObject({
+      id: 'feedback-trace-id',
+      traceId: 'trace-id',
+      name: 'user-feedback',
+      value: 0,
+      dataType: 'BOOLEAN',
+    });
+    expect(body.comment).toBeUndefined();
+    expect(body.metadata).toEqual({
+      rating: 'thumbsDown',
+      messageId: 'message-id',
+      conversationId: 'conversation-id',
+      userId: 'user-id',
+      endpoint: 'agents',
+      tokenCount: 42,
+    });
   });
 
   it('posts feedback scores to the configured Langfuse host', async () => {
@@ -257,6 +300,41 @@ describe('Langfuse feedback scores', () => {
     });
 
     expect(getFetchMock()).not.toHaveBeenCalled();
+  });
+
+  it('does not score a temporary chat unless the deployment opts in', async () => {
+    const { sendFeedbackScore } = await loadFeedback();
+    const score = { traceId: 'trace-id', feedback: { rating: 'thumbsUp' as const } };
+
+    await sendFeedbackScore({ ...score, isTemporary: true });
+    expect(getFetchMock()).not.toHaveBeenCalled();
+
+    await sendFeedbackScore({
+      ...score,
+      isTemporary: true,
+      appConfig: { langfuse: { trace: { temporaryChats: true } } } as AppConfig,
+    });
+    expect(getFetchMock()).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not score a stored permanent row once retention forces chats temporary', async () => {
+    const { sendFeedbackScore } = await loadFeedback();
+    const score = { traceId: 'trace-id', feedback: { rating: 'thumbsUp' as const } };
+    const interfaceConfig = { retentionMode: 'ephemeral' };
+
+    await sendFeedbackScore({
+      ...score,
+      isTemporary: false,
+      appConfig: { interfaceConfig } as AppConfig,
+    });
+    expect(getFetchMock()).not.toHaveBeenCalled();
+
+    await sendFeedbackScore({
+      ...score,
+      isTemporary: false,
+      appConfig: { interfaceConfig, langfuse: { trace: { temporaryChats: true } } } as AppConfig,
+    });
+    expect(getFetchMock()).toHaveBeenCalledTimes(1);
   });
 
   it('preserves a sampled trace when the sample rate decreases', async () => {
@@ -391,6 +469,81 @@ describe('Langfuse feedback scores', () => {
 
     expect(destinationIds).toHaveLength(1);
     expect(getFetchMock()).toHaveBeenCalledTimes(1);
+  });
+
+  it('records the sampling decision of the run a failed turn stands for', async () => {
+    process.env.LANGFUSE_SAMPLE_RATE = '0.5';
+    await loadFeedback();
+    const { getLangfuseTraceMessageFields } = await import('./destinations');
+    const { isLangfuseTraceSampled } = await import('./policy');
+    const { traceIdForMessage } = await import('./trace');
+    const ids = Array.from({ length: 64 }, (_, index) => `id-${index}`);
+    const sampled = (id: string) => isLangfuseTraceSampled(traceIdForMessage(id));
+    const runId = ids.find(sampled) as string;
+    const rowId = ids.find((id) => !sampled(id)) as string;
+
+    await expect(getLangfuseTraceMessageFields(undefined, rowId, { runId })).resolves.toEqual({
+      langfuseCentralTraceExportEnabled: true,
+      langfuseSampled: true,
+      langfuseDestinationIds: [expect.any(String)],
+      langfuseRunId: runId,
+    });
+    await expect(getLangfuseTraceMessageFields(undefined, runId)).resolves.not.toHaveProperty(
+      'langfuseRunId',
+    );
+    await expect(getLangfuseTraceMessageFields(undefined, rowId)).resolves.toMatchObject({
+      langfuseSampled: false,
+    });
+  });
+
+  it('names the run of a failed turn only when that run was created', async () => {
+    await loadFeedback();
+    const { getFailedTurnTraceFields } = await import('./destinations');
+
+    await expect(
+      getFailedTurnTraceFields(undefined, {
+        messageId: 'user-1_',
+        runId: 'run-1',
+        runCreated: false,
+      }),
+    ).resolves.toEqual({});
+    await expect(
+      getFailedTurnTraceFields(undefined, { messageId: 'user-1_', runId: null, runCreated: true }),
+    ).resolves.toEqual({});
+    await expect(
+      getFailedTurnTraceFields(undefined, {
+        messageId: 'user-1_',
+        runId: 'run-1',
+        runCreated: true,
+      }),
+    ).resolves.toMatchObject({ langfuseSampled: true, langfuseRunId: 'run-1' });
+  });
+
+  it('records a temporary turn as untraced unless the deployment opts in', async () => {
+    await loadFeedback();
+    const { getFailedTurnTraceFields, getLangfuseTraceMessageFields } = await import(
+      './destinations'
+    );
+    const optIn = { langfuse: { trace: { temporaryChats: true } } } as AppConfig;
+
+    await expect(
+      getLangfuseTraceMessageFields(undefined, 'message-1', { isTemporary: true }),
+    ).resolves.toEqual({
+      langfuseCentralTraceExportEnabled: true,
+      langfuseSampled: false,
+      langfuseDestinationIds: [],
+    });
+    await expect(
+      getFailedTurnTraceFields(undefined, {
+        messageId: 'user-1_',
+        runId: 'run-1',
+        runCreated: true,
+        isTemporary: true,
+      }),
+    ).resolves.toMatchObject({ langfuseSampled: false, langfuseRunId: 'run-1' });
+    await expect(
+      getLangfuseTraceMessageFields(optIn, 'message-1', { isTemporary: true }),
+    ).resolves.toMatchObject({ langfuseSampled: true });
   });
 
   it('keeps the central destination identity stable when credentials rotate', async () => {

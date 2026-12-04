@@ -1,10 +1,9 @@
 import { OptionTypes } from 'librechat-data-provider';
-import { Label, TextareaAutosize, HoverCard, HoverCardTrigger } from '@librechat/client';
+import { Label, TextareaAutosize } from '@librechat/client';
 import type { DynamicSettingProps } from 'librechat-data-provider';
 import { useLocalize, useDebouncedInput, useParameterEffects, TranslationKeys } from '~/hooks';
 import { useChatContext } from '~/Providers';
-import OptionHover from './OptionHover';
-import { ESide } from '~/common';
+import ParamInfo from './ParamInfo';
 import { cn } from '~/utils';
 
 function DynamicTextarea({
@@ -26,7 +25,9 @@ function DynamicTextarea({
   const localize = useLocalize();
   const { preset } = useChatContext();
 
-  const [setInputValue, inputValue, setLocalValue] = useDebouncedInput<string | null>({
+  const [setInputValue, inputValue, setLocalValue, flushInputValue] = useDebouncedInput<
+    string | null
+  >({
     optionKey: settingKey,
     initialValue:
       optionType !== OptionTypes.Custom
@@ -51,16 +52,16 @@ function DynamicTextarea({
         columnSpan != null ? `col-span-${columnSpan}` : 'col-span-full'
       }`}
     >
-      <HoverCard openDelay={300}>
-        <HoverCardTrigger className="grid w-full items-center gap-2">
-          <div className="flex w-full justify-between">
+      <div className="grid h-full w-full content-between items-center gap-2">
+        <div className="flex w-full justify-between">
+          <span className="flex items-center gap-1">
             <Label
               htmlFor={`${settingKey}-dynamic-textarea`}
-              className="text-left text-xs font-medium"
+              className="text-start text-xs font-medium"
             >
               {labelCode ? (localize(label as TranslationKeys) ?? label) : label || settingKey}{' '}
               {showDefault && (
-                <small className="opacity-40">
+                <small className="high-contrast:opacity-100 opacity-40">
                   (
                   {typeof defaultValue === 'undefined' || !(defaultValue as string).length
                     ? localize('com_endpoint_default_blank')
@@ -69,34 +70,34 @@ function DynamicTextarea({
                 </small>
               )}
             </Label>
-          </div>
-          <TextareaAutosize
-            id={`${settingKey}-dynamic-textarea`}
-            disabled={readonly}
-            value={inputValue ?? ''}
-            onChange={setInputValue}
-            aria-label={localize(label as TranslationKeys)}
-            placeholder={
-              placeholderCode
-                ? (localize(placeholder as TranslationKeys) ?? placeholder)
-                : placeholder
-            }
-            className={cn(
-              'flex max-h-[138px] min-h-[100px] w-full resize-none rounded-lg border border-border-light bg-surface-secondary px-3 py-2 text-sm focus:outline-none',
-            )}
-          />
-        </HoverCardTrigger>
-        {description && (
-          <OptionHover
-            description={
-              descriptionCode
-                ? (localize(description as TranslationKeys) ?? description)
-                : description
-            }
-            side={ESide.Left}
-          />
-        )}
-      </HoverCard>
+            <ParamInfo description={description} descriptionCode={descriptionCode} />
+          </span>
+        </div>
+        <TextareaAutosize
+          focusOutline="hidden"
+          id={`${settingKey}-dynamic-textarea`}
+          /** The field is measured by a shadow copy of itself, and the panel mounts
+           *  before the sidebar has settled on a width, so that measurement can come
+           *  back as one word per line. Capping the rows lets the library clamp its
+           *  own answer instead of leaving a CSS max-height to hide a wrong one. */
+          minRows={3}
+          maxRows={8}
+          disabled={readonly}
+          value={inputValue ?? ''}
+          onChange={setInputValue}
+          /** Clicking Save blurs this first, so the pending edit is committed
+           *  before submitPreset reads the preset. */
+          onBlur={flushInputValue}
+          aria-label={localize(label as TranslationKeys)}
+          placeholder={
+            placeholderCode
+              ? (localize(placeholder as TranslationKeys) ?? placeholder)
+              : placeholder
+          }
+          variant="field"
+          className={cn('max-h-[13.75rem] min-h-[4.75rem] resize-none py-2')}
+        />
+      </div>
     </div>
   );
 }

@@ -1,7 +1,7 @@
 import { useState, useId, useMemo, useCallback } from 'react';
 import * as Menu from '@ariakit/react/menu';
 import { useFormContext } from 'react-hook-form';
-import { DropdownPopup } from '@librechat/client';
+import { Button, DropdownPopup } from '@librechat/client';
 import { specialVariables } from 'librechat-data-provider';
 import { ChevronDown, Check, Sparkles } from 'lucide-react';
 import type { TSpecialVarLabel } from 'librechat-data-provider';
@@ -87,7 +87,7 @@ export default function VariablesDropdown({
               </div>
               <div className="min-w-0 flex-1">
                 <span className={`text-sm font-medium ${labelClass}`}>{localize(labelKey)}</span>
-                <p className="mt-0.5 text-xs text-text-secondary">{localize(descKey)}</p>
+                <p className="text-text-secondary mt-0.5 text-xs">{localize(descKey)}</p>
               </div>
             </div>
           ),
@@ -100,10 +100,6 @@ export default function VariablesDropdown({
     () => variableKeys.filter((key) => usedVariables.has(key)).length,
     [usedVariables],
   );
-
-  const buttonClass = isMenuOpen
-    ? 'border-border-heavy bg-surface-tertiary text-text-primary'
-    : 'border-border-medium bg-surface-secondary text-text-primary hover:bg-surface-tertiary';
 
   return (
     <div className={className}>
@@ -120,26 +116,21 @@ export default function VariablesDropdown({
             id={triggerId}
             onMouseDown={(e) => e.preventDefault()}
             aria-label={localize('com_ui_add_special_variables')}
-            className={`group flex h-8 items-center gap-1.5 rounded-lg bg-transparent px-2 text-sm ${buttonClass}`}
+            render={<Button type="button" variant="outline" size="xs" />}
           >
-            <Sparkles className="size-3.5 text-text-secondary" aria-hidden="true" />
-            <span className="hidden text-xs font-medium sm:inline">
-              {localize('com_ui_special_variables')}
-            </span>
+            <Sparkles className="text-text-secondary size-3.5" aria-hidden="true" />
+            <span className="max-sm:sr-only">{localize('com_ui_special_variables')}</span>
             {usedCount > 0 && (
-              <span className="flex size-4 items-center justify-center rounded-full bg-surface-tertiary text-[10px] font-medium text-text-secondary">
+              <span className="bg-surface-tertiary text-text-secondary text-3xs flex size-4 items-center justify-center rounded-full font-medium">
                 {usedCount}
               </span>
             )}
-            <ChevronDown
-              className={`size-3 transition-transform duration-200 ${isMenuOpen ? 'rotate-180' : ''}`}
-              aria-hidden="true"
-            />
+            <ChevronDown className="size-3" aria-hidden="true" />
           </Menu.MenuButton>
         }
         items={items}
         menuId={menuId}
-        className="z-50 w-64"
+        className="z-50 w-[min(16rem,90vw)]"
         itemClassName="px-2 py-1"
       />
     </div>

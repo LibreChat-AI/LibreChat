@@ -1,5 +1,5 @@
 import { useState, useRef, useCallback } from 'react';
-import { Pencil, Trash2 } from 'lucide-react';
+import { ArrowDown, ArrowUp, Pencil, Trash2 } from 'lucide-react';
 import {
   Button,
   OGDialog,
@@ -12,13 +12,25 @@ import type { TConversationTag } from 'librechat-data-provider';
 import { useDeleteConversationTagMutation } from '~/data-provider';
 import { BookmarkEditDialog } from '~/components/Bookmarks';
 import { NotificationSeverity } from '~/common';
+import { rowActionSlotClasses } from '~/utils';
 import { useLocalize } from '~/hooks';
 
 interface BookmarkCardActionsProps {
   bookmark: TConversationTag;
+  /** The keyboard route to what dragging does; absent where the bookmark cannot go further. */
+  onMoveEarlier?: () => void;
+  onMoveLater?: () => void;
+  /** Hold the actions' width while hidden, as on a page tile, so revealing them on hover
+   *  fades them in instead of pushing the text beside them. */
+  pinned?: boolean;
 }
 
-export default function BookmarkCardActions({ bookmark }: BookmarkCardActionsProps) {
+export default function BookmarkCardActions({
+  bookmark,
+  onMoveEarlier,
+  onMoveLater,
+  pinned = false,
+}: BookmarkCardActionsProps) {
   const localize = useLocalize();
   const { showToast } = useToastContext();
 
@@ -47,7 +59,43 @@ export default function BookmarkCardActions({ bookmark }: BookmarkCardActionsPro
   }, [bookmark.tag, deleteBookmarkMutation]);
 
   return (
-    <div className="flex items-center gap-1">
+    <div className={rowActionSlotClasses({ open: pinned || editOpen || deleteOpen })}>
+      {/* Move buttons: only where the bookmark can go that way, never greyed out. */}
+      {onMoveEarlier != null && (
+        <TooltipAnchor
+          description={localize('com_ui_bookmarks_move_earlier')}
+          side="top"
+          render={
+            <Button
+              type="button"
+              variant="row-action-reveal"
+              size="icon-xs"
+              aria-label={localize('com_ui_bookmarks_move_earlier')}
+              onClick={onMoveEarlier}
+            >
+              <ArrowUp className="size-4" aria-hidden="true" />
+            </Button>
+          }
+        />
+      )}
+      {onMoveLater != null && (
+        <TooltipAnchor
+          description={localize('com_ui_bookmarks_move_later')}
+          side="top"
+          render={
+            <Button
+              type="button"
+              variant="row-action-reveal"
+              size="icon-xs"
+              aria-label={localize('com_ui_bookmarks_move_later')}
+              onClick={onMoveLater}
+            >
+              <ArrowDown className="size-4" aria-hidden="true" />
+            </Button>
+          }
+        />
+      )}
+
       {/* Edit button */}
       <BookmarkEditDialog
         context="BookmarkCardActions"
@@ -63,9 +111,10 @@ export default function BookmarkCardActions({ bookmark }: BookmarkCardActionsPro
             render={
               <Button
                 ref={editTriggerRef}
-                variant="ghost"
-                size="icon"
-                className="size-7"
+                type="button"
+                variant="row-action-reveal"
+                size="icon-xs"
+                data-open={editOpen || undefined}
                 aria-label={localize('com_ui_bookmarks_edit')}
                 onClick={() => setEditOpen(true)}
               >
@@ -85,9 +134,10 @@ export default function BookmarkCardActions({ bookmark }: BookmarkCardActionsPro
             render={
               <Button
                 ref={deleteTriggerRef}
-                variant="ghost"
-                size="icon"
-                className="size-7"
+                type="button"
+                variant="row-action-reveal"
+                size="icon-xs"
+                data-open={deleteOpen || undefined}
                 aria-label={localize('com_ui_bookmarks_delete')}
                 onClick={() => setDeleteOpen(true)}
               >
@@ -99,16 +149,20 @@ export default function BookmarkCardActions({ bookmark }: BookmarkCardActionsPro
         <OGDialogTemplate
           showCloseButton={false}
           title={localize('com_ui_bookmarks_delete')}
-          className="max-w-[450px]"
+          className="max-w-[28.125rem]"
           main={
-            <p className="text-left text-sm text-text-secondary">
-              {localize('com_ui_bookmark_delete_confirm')} <strong>{bookmark.tag}</strong>
+            <p className="text-text-secondary text-start text-sm">
+              {localize('com_ui_bookmark_delete_confirm')}{' '}
+              {/* The name is the user's and can be one unbroken run of characters. It
+                  wraps on its own spaces first and breaks inside a word only when a
+                  run cannot fit, which also stops it setting the dialog's width. */}
+              <strong className="wrap-anywhere">{bookmark.tag}</strong>
             </p>
           }
           selection={{
             selectHandler: confirmDelete,
             selectClasses:
-              'bg-surface-destructive text-white transition-all duration-200 hover:bg-surface-destructive-hover',
+              'bg-surface-destructive text-text-on-status transition-all duration-200 hover:bg-surface-destructive-hover',
             selectText: localize('com_ui_delete'),
           }}
         />

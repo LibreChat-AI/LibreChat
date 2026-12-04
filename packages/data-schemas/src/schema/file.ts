@@ -1,7 +1,31 @@
 import mongoose, { Schema } from 'mongoose';
 import { FileContext, FileSources } from 'librechat-data-provider';
+import type { RunFileProvenance, CodeOutputProvenance } from 'librechat-data-provider';
 import type { IMongoFile } from '~/types';
 import { codeEnvRefMapSchema, codeEnvRefSchema } from './codeEnvRef';
+
+const runFileProvenanceSchema = new Schema<RunFileProvenance>(
+  {
+    runId: { type: String, required: true },
+    executionId: { type: String, required: true },
+    agentId: { type: String, required: true },
+    parentExecutionId: { type: String },
+    parentAgentId: { type: String },
+    recipientAgentIds: { type: [String], default: undefined },
+    sourceFileId: { type: String, required: true },
+    publishedAt: { type: String, required: true },
+    inputFileIds: { type: [String], required: true },
+  },
+  { _id: false },
+);
+
+const codeOutputProvenanceSchema = new Schema<CodeOutputProvenance>(
+  {
+    messageId: { type: String, required: true },
+    sha256: { type: String, required: true, match: /^[a-f0-9]{64}$/ },
+  },
+  { _id: false },
+);
 
 const file: Schema<IMongoFile> = new Schema(
   {
@@ -36,15 +60,26 @@ const file: Schema<IMongoFile> = new Schema(
       type: String,
       required: true,
     },
+    originalName: String,
     filepath: {
       type: String,
       required: true,
     },
+    trashedAt: Date,
+    trashUploadExpiry: Date,
+    purgeAfter: Date,
+    purgeStartedAt: Date,
+    purgeRetryable: Boolean,
     storageKey: {
       type: String,
     },
     storageRegion: {
       type: String,
+    },
+    storageOperations: {
+      provisioning: { type: [String], default: undefined },
+      deleting: { type: String, default: undefined },
+      deletionPending: { type: Boolean, default: undefined },
     },
     object: {
       type: String,
@@ -53,6 +88,15 @@ const file: Schema<IMongoFile> = new Schema(
     },
     embedded: {
       type: Boolean,
+    },
+    embeddingOwnersTrackedAt: {
+      type: Date,
+      default: undefined,
+      immutable: true,
+    },
+    embeddingOwnersComplete: {
+      type: Boolean,
+      default: undefined,
     },
     type: {
       type: String,
@@ -119,12 +163,22 @@ const file: Schema<IMongoFile> = new Schema(
     width: Number,
     height: Number,
     metadata: {
+      codeOutput: { type: codeOutputProvenanceSchema, default: undefined },
+      runFile: {
+        type: runFileProvenanceSchema,
+        default: undefined,
+        immutable: true,
+      },
       codeEnvRef: {
         type: codeEnvRefSchema,
         default: undefined,
       },
       codeEnvRefs: {
         type: codeEnvRefMapSchema,
+        default: undefined,
+      },
+      codeEnvSource: {
+        type: codeEnvRefSchema,
         default: undefined,
       },
       /** Dispatch-order stamp of the last writer (or claimant, on insert):
@@ -135,6 +189,51 @@ const file: Schema<IMongoFile> = new Schema(
         type: Number,
         default: undefined,
       },
+      /** Vector namespaces this file has been embedded into. Vectors are stored per
+       *  entity, so a duplicated agent needs its own embedding even though the record
+       *  is shared. */
+      embeddedEntities: {
+        type: [String],
+        default: undefined,
+      },
+      /** Retains the code destination when confirmed deletion clears its pointers. */
+      codeDestination: {
+        type: Boolean,
+        default: undefined,
+      },
+      /** Retains the search destination when confirmed deletion clears its vectors. */
+      searchDestination: {
+        type: Boolean,
+        default: undefined,
+      },
+      /** The user named this file's destination, through the chooser or by requesting a
+       *  tool resource, so the destinations absent from the record were declined rather
+       *  than deferred. Unlike the endpoint setting, which the next turn may resolve
+       *  differently, the choice belongs to the file. */
+      destinationChosen: {
+        type: Boolean,
+        default: undefined,
+      },
+      /** The type the delivery route was resolved against, kept when conversion changes
+       *  the stored type so a later resolution asks the same question. */
+      routingMimeType: {
+        type: String,
+        default: undefined,
+      },
+      /** Copies placed in attached workspaces, keyed by opaque target digests; written only
+       *  through `recordFileWorkspaceImport`. Mixed for the same dotted-key reason as
+       *  `codeEnvRefs`. */
+      workspaceImports: {
+        type: Schema.Types.Mixed,
+        default: undefined,
+      },
+    },
+    llmDeliveryPath: {
+      /* What upload time inferred about delivery, from the endpoint and MIME type it saw.
+       * Not a contract: the executing agent, its provider and its tools are all decided
+       * per turn, so a reader that needs the real destination resolves it there. */
+      type: String,
+      enum: ['provider', 'text', 'none'],
     },
     expiresAt: {
       /* Short-lived upload TTL managed by MongoDB. This is separate from
@@ -152,6 +251,28 @@ const file: Schema<IMongoFile> = new Schema(
        * backing storage first, then removes this metadata record. */
       type: Date,
     },
+    deletionAttempts: {
+      /* Consecutive failed sweep deletions, driving the backoff below. A
+       * file at or past `FILE_RETENTION_SWEEP_MAX_ATTEMPTS` is parked
+       * rather than retried on the ordinary ladder. */
+      type: Number,
+    },
+    deletionRetryAt: {
+      /* Earliest next sweep attempt, backed off from `deletionAttempts`.
+       * The sweep's only hold: a deadline, never a flag, so a record reused
+       * for different content can be delayed but not stranded. */
+      type: Date,
+    },
+    retentionHold: {
+      /* Set while a permanent holder keeps a file that retention would
+       * otherwise have expired: the file has no `expiredAt`, and this is
+       * the latest of the deadline it had, a dated holder's, and a day
+       * after a holder last took it, so it can be dated again once nothing
+       * permanent references it. Absent on every other file, so a plain
+       * library upload is never touched. */
+      type: Date,
+      select: false,
+    },
   },
   {
     timestamps: true,
@@ -159,10 +280,52 @@ const file: Schema<IMongoFile> = new Schema(
 );
 
 file.index({ expiredAt: 1 });
+file.index(
+  { user: 1, tenantId: 1, context: 1, _id: -1 },
+  { name: 'project_file_picker', partialFilterExpression: { embedded: true } },
+);
+file.index(
+  { user: 1, tenantId: 1, context: 1, _id: -1 },
+  {
+    name: 'project_file_picker_search_destination',
+    partialFilterExpression: { 'metadata.searchDestination': true },
+  },
+);
+file.index({ user: 1, tenantId: 1, trashedAt: 1, updatedAt: -1, _id: -1 });
+file.index({ user: 1, tenantId: 1, trashedAt: 1, originalName: 1, filename: 1, _id: 1 });
+file.index({ user: 1, tenantId: 1, trashedAt: 1, bytes: -1, _id: -1 });
+file.index({ user: 1, tenantId: 1, trashedAt: 1, context: 1, source: 1 });
+file.index(
+  { user: 1, tenantId: 1, trashedAt: 1, originalName: 1, _id: 1 },
+  { partialFilterExpression: { originalName: { $type: 'string' } } },
+);
 file.index({ createdAt: 1, updatedAt: 1 });
 file.index(
   { filename: 1, conversationId: 1, context: 1, tenantId: 1 },
   { unique: true, partialFilterExpression: { context: FileContext.execute_code } },
 );
+file.index(
+  {
+    user: 1,
+    tenantId: 1,
+    conversationId: 1,
+    'metadata.runFile.runId': 1,
+    'metadata.runFile.executionId': 1,
+    'metadata.runFile.agentId': 1,
+    'metadata.runFile.sourceFileId': 1,
+  },
+  {
+    name: 'run_artifact_identity',
+    unique: true,
+    partialFilterExpression: { context: FileContext.run_artifact },
+  },
+);
+
+file.index(
+  { user: 1, tenantId: 1, trashedAt: -1, _id: -1 },
+  { partialFilterExpression: { trashedAt: { $exists: true } } },
+);
+file.index({ purgeAfter: 1 }, { partialFilterExpression: { purgeAfter: { $exists: true } } });
+file.index({ retentionHold: 1 }, { partialFilterExpression: { retentionHold: { $exists: true } } });
 
 export default file;

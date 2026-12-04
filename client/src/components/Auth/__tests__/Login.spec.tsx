@@ -8,8 +8,16 @@ import * as authMutations from '~/data-provider/Auth/mutations';
 import * as authQueries from '~/data-provider/Auth/queries';
 import AuthLayout from '~/components/Auth/AuthLayout';
 import Login from '~/components/Auth/Login';
+import { retryLogout } from '~/utils';
 
 jest.mock('librechat-data-provider/react-query');
+
+const mockShowToast = jest.fn();
+
+jest.mock('@librechat/client', () => ({
+  ...jest.requireActual('@librechat/client'),
+  useToastContext: () => ({ showToast: mockShowToast }),
+}));
 
 const mockStartupConfig = {
   isFetching: false,
@@ -204,4 +212,75 @@ test('Navigates to / on successful login', async () => {
   await userEvent.click(submitButton);
 
   waitFor(() => expect(window.location.pathname).toBe('/'));
+});
+
+test('keeps the form submitting while a logout retry is in flight, and sends one login', async () => {
+  let answer: () => void = () => undefined;
+  retryLogout(
+    () =>
+      new Promise((resolve) => {
+        answer = () => resolve({});
+      }),
+  );
+  const mutate = jest.fn();
+  const { getByLabelText } = setup({
+    // @ts-ignore - we don't need all parameters of the QueryObserverResult
+    useLoginUserReturnValue: { isLoading: false, mutate, isError: false },
+  });
+
+  const passwordInput = getByLabelText(/password/i);
+  const submitButton = getByTestId(document.body, 'login-button');
+  await userEvent.type(getByLabelText(/email/i), 'test@test.com');
+  await userEvent.type(passwordInput, 'password');
+  await userEvent.click(submitButton);
+  await waitFor(() => expect(submitButton).toBeDisabled());
+
+  await userEvent.click(submitButton);
+  await userEvent.type(passwordInput, '{Enter}');
+  expect(submitButton).toBeDisabled();
+  expect(mutate).not.toHaveBeenCalled();
+
+  answer();
+  await waitFor(() => expect(submitButton).toBeEnabled());
+  expect(mutate).toHaveBeenCalledTimes(1);
+});
+
+describe('OAuth rejection redirects', () => {
+  const enterAt = (search: string) => {
+    window.history.pushState({}, '', `/login${search}`);
+  };
+
+  afterEach(() => {
+    mockShowToast.mockClear();
+    window.history.pushState({}, '', '/login');
+  });
+
+  test.each([
+    [
+      'auth_rate_limited',
+      'Too many login attempts in a short amount of time. Please try again later.',
+    ],
+    ['auth_banned', 'Your account has been temporarily banned due to violations of our service.'],
+    ['auth_failed', 'Authentication failed. Please check your login method and try again.'],
+  ])('surfaces a localized toast for %s and clears the query', async (code, message) => {
+    enterAt(`?redirect=false&error=${code}`);
+
+    setup();
+
+    await waitFor(() => expect(mockShowToast).toHaveBeenCalledWith({ message, status: 'error' }));
+    await waitFor(() => expect(window.location.search).not.toContain('error='));
+    expect(window.location.search).not.toContain('redirect=');
+  });
+
+  test.each(['toString', 'constructor', 'unmapped_code'])(
+    'ignores the unmapped error code %s',
+    async (code) => {
+      enterAt(`?error=${code}`);
+
+      setup();
+
+      await waitFor(() => expect(getByTestId(document.body, 'login-button')).toBeInTheDocument());
+      expect(mockShowToast).not.toHaveBeenCalled();
+    },
+  );
 });

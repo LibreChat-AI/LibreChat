@@ -1,19 +1,24 @@
 import { logger } from '@librechat/data-schemas';
-import { Constants, normalizeServerName } from 'librechat-data-provider';
+import { Constants, normalizeServerName, stripServerNamePrefixes } from 'librechat-data-provider';
 import type { JsonSchemaType } from '@librechat/data-schemas';
 import type { MCPConnection } from '~/mcp/connection';
 import type * as t from '~/mcp/types';
 import {
   hasCustomUserVars,
+  applyRequestHeaders,
   hasRuntimeContextPlaceholders,
   hasRuntimeUrlPlaceholders,
+  toCatalogConnectionConfig,
   isUserSourced,
+  isToolAllowed,
 } from '~/mcp/utils';
 import { isMCPDomainAllowed, extractMCPServerDomain } from '~/auth/domain';
 import { normalizeJsonSchema, resolveJsonSchemaRefs } from '~/mcp/zod';
+import { isDirectOpenIDBearerRecoveryEnabled } from '~/mcp/openid';
 import { MCPConnectionFactory } from '~/mcp/MCPConnectionFactory';
 import { MCPDomainNotAllowedError } from '~/mcp/errors';
 import { detectOAuthRequirement } from '~/mcp/oauth';
+import { isToolHiddenFromModel } from '~/mcp/apps';
 import { isEnabled } from '~/utils';
 
 /**
@@ -54,7 +59,7 @@ export class MCPServerInspector {
       throw new MCPDomainNotAllowedError(domain ?? 'unknown');
     }
 
-    const useSSRFProtection = !Array.isArray(allowedDomains) || allowedDomains.length === 0;
+    const useSSRFProtection = true;
     const start = Date.now();
     const inspector = new MCPServerInspector(
       serverName,
@@ -73,6 +78,12 @@ export class MCPServerInspector {
     this.warnOnUnrestrictedRuntimeUrl();
     await this.detectOAuth();
 
+    /** Startup inspection is catalog work with no chat request, so the chat-only
+     *  headers come off before BOTH the eligibility gate and the probe. Left on,
+     *  a `{{LIBRECHAT_BODY_*}}` placeholder there fails
+     *  `hasRuntimeContextPlaceholders` and skips inspection altogether — the
+     *  very outcome `requestHeaders` exists to avoid. */
+    const catalogConfig = toCatalogConnectionConfig(this.config);
     if (
       this.config.startup !== false &&
       !this.config.requiresOAuth &&
@@ -80,14 +91,15 @@ export class MCPServerInspector {
       // user-provided API key is supplied per-user at connect time; an unauthenticated
       // probe here would 401 against a bearer server and fail inspection
       this.config.apiKey?.source !== 'user' &&
-      !hasRuntimeContextPlaceholders(this.config) &&
+      !hasRuntimeContextPlaceholders(catalogConfig) &&
       !this.config.obo
     ) {
       let tempConnection = false;
       if (!this.connection) {
         tempConnection = true;
         this.connection = await MCPConnectionFactory.create({
-          serverConfig: this.config,
+          serverConfig: catalogConfig,
+          serverDefinition: this.config,
           serverName: this.serverName,
           dbSourced: isUserSourced(this.config),
           useSSRFProtection: this.useSSRFProtection,
@@ -123,6 +135,11 @@ export class MCPServerInspector {
   }
 
   private async detectOAuth(): Promise<void> {
+    if (isDirectOpenIDBearerRecoveryEnabled(applyRequestHeaders(this.config))) {
+      this.config.requiresOAuth = false;
+      this.config.oauthMetadata = null;
+      return;
+    }
     if (this.config.requiresOAuth != null) return;
     if (hasRuntimeUrlPlaceholders(this.config)) return;
     if (this.config.url == null || this.config.startup === false) {
@@ -158,40 +175,65 @@ export class MCPServerInspector {
     const capabilities = this.connection!.client.getServerCapabilities();
     this.config.capabilities = JSON.stringify(capabilities);
     const tools = await this.connection!.fetchTools();
-    this.config.tools = tools.map((tool) => tool.name).join(', ');
+    this.config.tools = tools
+      .filter((tool) => isToolAllowed(tool.name, this.config.toolFilter))
+      .map((tool) => tool.name)
+      .join(', ');
   }
 
   private async fetchToolFunctions(): Promise<void> {
     this.config.toolFunctions = (
-      await MCPServerInspector.getToolCatalog(this.serverName, this.connection!)
+      await MCPServerInspector.getToolCatalog(
+        this.serverName,
+        this.connection!,
+        undefined,
+        undefined,
+        this.config.toolFilter,
+      )
     ).tools;
   }
 
   /**
    * Converts server tools to LibreChat-compatible tool functions format, keeping the ordering
    * reserved before the `tools/list` that produced them. App-level publishers need that
-   * revision — a catalog write that cannot be ordered against concurrent replicas is dropped.
+   * revision - a catalog write that cannot be ordered against concurrent replicas is dropped.
    * @param serverName - The name of the server
    * @param connection - The MCP connection
+   * @param deadlineMs - Optional absolute deadline for tools/list pagination
+   * @param signal - Optional abort signal for tools/list requests
+   * @param toolFilter - Optional include/exclude filter applied to the server's tools
    */
   public static async getToolCatalog(
     serverName: string,
     connection: MCPConnection,
+    deadlineMs?: number,
+    signal?: AbortSignal,
+    toolFilter?: t.MCPOptions['toolFilter'],
   ): Promise<{ tools: t.LCAvailableTools; publicationRevision?: string }> {
-    const snapshot = await connection.fetchOrderedToolsSnapshot();
+    const snapshot = await connection.fetchOrderedToolsSnapshot(deadlineMs, signal);
     if (!snapshot.complete) {
       throw new Error(`Incomplete tools/list snapshot for MCP server ${serverName}`);
     }
-    const { tools } = snapshot;
+    const effectiveFilter = toolFilter ?? connection.toolFilter;
+    const tools = snapshot.tools.filter((tool) => isToolAllowed(tool.name, effectiveFilter));
 
     const toolFunctions: t.LCAvailableTools = {};
     /** Model-facing key: must match the runtime instance name, which embeds
      *  the normalized server name (see `createToolInstance` in MCP.js). */
     const keyServerName = normalizeServerName(serverName);
+    const keyToolNames = stripServerNamePrefixes(
+      tools.map((tool) => tool.name),
+      keyServerName,
+    );
     tools.forEach((tool) => {
-      const name = `${tool.name}${Constants.mcp_delimiter}${keyServerName}`;
+      if (isToolHiddenFromModel(tool)) {
+        return;
+      }
+      const keyToolName = keyToolNames.get(tool.name) ?? tool.name;
+      const name = `${keyToolName}${Constants.mcp_delimiter}${keyServerName}`;
       toolFunctions[name] = {
         type: 'function',
+        ...(keyToolName !== tool.name && { serverToolName: tool.name }),
         ['function']: {
           name,
           description: tool.description,

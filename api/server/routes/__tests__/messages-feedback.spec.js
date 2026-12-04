@@ -6,13 +6,25 @@ jest.mock('@librechat/agents', () => ({
 }));
 
 jest.mock('@librechat/api', () => ({
+  ...jest.requireActual('../__test-utils__/playground'),
+  prepareToolCallPreviews: jest.fn(() => (messages) => Promise.resolve(messages)),
+  createToolCallPartHandler: jest.fn(() => (_req, res) => res.status(404).end()),
+  createSubagentAttachmentCallsHandler: jest.fn(() => (_req, res) => res.status(404).end()),
+  rejectToolCallPreviewWrites: (_req, _res, next) => next(),
+  withMessageToolCallPreviews: (_req, message) => message,
   unescapeLaTeX: jest.fn((value) => value),
   countTokens: jest.fn().mockResolvedValue(10),
+  createPrivateTextView: jest.fn(() => (_req, _res, next) => next()),
+  createContentFilter: jest.fn(() => (req, res, next) => next()),
   sendFeedbackScore: jest.fn().mockResolvedValue(undefined),
   traceIdForMessage: jest.fn((messageId) => `trace-${messageId}`),
   CHILD_THREAD_READ_ONLY_ERROR: 'Child thread is view-only.',
   isSubagentThreadWriteBlocked: jest.fn().mockResolvedValue(false),
+  requireFeedbackEnabled: jest.fn((req, res, next) => next()),
+  applyForcedRetention: jest.fn(),
 }));
+
+jest.mock('~/server/services/Config', () => ({ getAppConfig: jest.fn() }));
 
 jest.mock('~/server/services/Endpoints/agents/subagentThreadStore', () => ({}));
 
@@ -65,7 +77,7 @@ jest.mock('~/db/models', () => ({
 
 describe('PUT /:conversationId/:messageId/feedback', () => {
   let app;
-  const { sendFeedbackScore } = require('@librechat/api');
+  const { sendFeedbackScore, requireFeedbackEnabled } = require('@librechat/api');
   const { updateMessage } = require('~/models');
 
   beforeAll(() => {
@@ -82,6 +94,7 @@ describe('PUT /:conversationId/:messageId/feedback', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
+    requireFeedbackEnabled.mockImplementation((req, res, next) => next());
     updateMessage.mockImplementation((userId, { messageId, feedback }) =>
       Promise.resolve({
         messageId,
@@ -132,6 +145,51 @@ describe('PUT /:conversationId/:messageId/feedback', () => {
     );
   });
 
+  it('passes a temporary message to the scorer as temporary', async () => {
+    updateMessage.mockImplementationOnce((userId, { messageId, feedback }) =>
+      Promise.resolve({
+        messageId,
+        conversationId: 'conversation-1',
+        endpoint: 'agents',
+        isTemporary: true,
+        feedback,
+      }),
+    );
+
+    const response = await request(app)
+      .put('/api/messages/conversation-1/message-1/feedback')
+      .send({ feedback: { rating: 'thumbsDown', tag: 'other' } });
+
+    expect(response.status).toBe(200);
+    expect(sendFeedbackScore).toHaveBeenCalledWith(expect.objectContaining({ isTemporary: true }));
+  });
+
+  it('scores the trace of the run a failed turn stands for', async () => {
+    updateMessage.mockImplementationOnce((userId, { messageId, feedback }) =>
+      Promise.resolve({
+        messageId,
+        conversationId: 'conversation-1',
+        endpoint: 'agents',
+        langfuseSampled: true,
+        langfuseDestinationIds: ['destination-1'],
+        langfuseRunId: 'run-1',
+        feedback,
+      }),
+    );
+
+    const response = await request(app)
+      .put('/api/messages/conversation-1/user-1_/feedback')
+      .send({ feedback: { rating: 'thumbsDown', tag: 'other' } });
+
+    expect(response.status).toBe(200);
+    expect(sendFeedbackScore).toHaveBeenCalledWith(
+      expect.objectContaining({
+        traceId: 'trace-run-1',
+        metadata: expect.objectContaining({ messageId: 'user-1_' }),
+      }),
+    );
+  });
+
   it.each([
     ['an object tag', { rating: 'thumbsDown', tag: { key: 'inaccurate' } }],
     ['a tag for the opposite rating', { rating: 'thumbsUp', tag: 'inaccurate' }],
@@ -143,6 +201,21 @@ describe('PUT /:conversationId/:messageId/feedback', () => {
 
     expect(response.status).toBe(400);
     expect(response.body).toEqual({ error: 'Invalid feedback' });
+    expect(updateMessage).not.toHaveBeenCalled();
+    expect(sendFeedbackScore).not.toHaveBeenCalled();
+  });
+
+  it('gates the route on the shared feedback-enabled middleware', async () => {
+    requireFeedbackEnabled.mockImplementationOnce((req, res) =>
+      res.status(403).json({ error: 'Feedback is disabled' }),
+    );
+
+    const response = await request(app)
+      .put('/api/messages/conversation-1/message-1/feedback')
+      .send({ feedback: { rating: 'thumbsUp', tag: 'accurate_reliable' } });
+
+    expect(response.status).toBe(403);
+    expect(response.body).toEqual({ error: 'Feedback is disabled' });
     expect(updateMessage).not.toHaveBeenCalled();
     expect(sendFeedbackScore).not.toHaveBeenCalled();
   });

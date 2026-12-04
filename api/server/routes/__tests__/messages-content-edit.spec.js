@@ -7,14 +7,32 @@ jest.mock('@librechat/agents', () => ({
 }));
 
 jest.mock('@librechat/api', () => ({
+  ...jest.requireActual('../__test-utils__/playground'),
+  prepareToolCallPreviews: jest.fn(() => (messages) => Promise.resolve(messages)),
+  createToolCallPartHandler: jest.fn(() => (_req, res) => res.status(404).end()),
+  createSubagentAttachmentCallsHandler: jest.fn(() => (_req, res) => res.status(404).end()),
+  rejectToolCallPreviewWrites: (_req, _res, next) => next(),
+  withMessageToolCallPreviews: (_req, message) => message,
   unescapeLaTeX: jest.fn((value) => value),
   countTokens: jest.fn().mockResolvedValue(2),
+  createPrivateTextView: jest.fn(() => (_req, _res, next) => next()),
+  createContentFilter: jest.fn(() => (_req, _res, next) => next()),
   sendFeedbackScore: jest.fn().mockResolvedValue(undefined),
   traceIdForMessage: jest.fn((messageId) => `trace-${messageId}`),
   mergeQuotedTextForCount: jest.fn((text) => text),
+  assertStoredMessageMutationAllowed: jest.fn(),
+  assertChatMutationAllowed: jest.fn(),
+  assertStoredMessageBranchAllowed: jest.fn(),
+  mergeUserSubmittedPaths: (...lists) => [...new Set(lists.flat().filter(Boolean))],
+  mergeUserSubmittedMessageFieldPaths: (...lists) => lists.flat().filter(Boolean),
+  isContentFilterError: jest.fn(() => false),
   CHILD_THREAD_READ_ONLY_ERROR: 'Child thread is view-only.',
   isSubagentThreadWriteBlocked: jest.fn().mockResolvedValue(false),
+  requireFeedbackEnabled: (req, res, next) => next(),
+  applyForcedRetention: jest.fn(),
 }));
+
+jest.mock('~/server/services/Config', () => ({ getAppConfig: jest.fn() }));
 
 jest.mock('~/server/services/Endpoints/agents/subagentThreadStore', () => ({}));
 
@@ -29,6 +47,8 @@ jest.mock('@librechat/data-schemas', () => ({
 }));
 
 jest.mock('~/models', () => ({
+  saveConvo: jest.fn(),
+  saveMessage: jest.fn(),
   getMessages: jest.fn(),
   updateMessage: jest.fn(),
 }));
@@ -48,7 +68,8 @@ jest.mock('~/server/middleware', () => ({
 
 describe('PUT /:conversationId/:messageId content edit', () => {
   let app;
-  const { getMessages, updateMessage } = require('~/models');
+  const { getMessages, saveConvo, saveMessage, updateMessage } = require('~/models');
+  const { assertStoredMessageMutationAllowed } = require('@librechat/api');
 
   beforeAll(() => {
     const messagesRouter = require('../messages');
@@ -64,6 +85,21 @@ describe('PUT /:conversationId/:messageId content edit', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     updateMessage.mockResolvedValue({ messageId: 'message-1' });
+    saveMessage.mockResolvedValue({ messageId: 'message-1', conversationId: 'conversation-1' });
+    saveConvo.mockResolvedValue({ conversationId: 'conversation-1' });
+  });
+
+  it('saves an inserted turn through the same validated edit route', async () => {
+    getMessages.mockResolvedValue([{ conversationId: 'conversation-1', playgroundOrigin: true }]);
+    const response = await request(app)
+      .put('/api/messages/conversation-1/message-1')
+      .send({ text: 'Changed' });
+    expect(response.status).toBe(200);
+    expect(updateMessage).toHaveBeenCalledWith(
+      'user-1',
+      expect.objectContaining({ text: 'Changed' }),
+      { editPublishedTurn: true },
+    );
   });
 
   it('preserves content-part metadata when editing its text', async () => {
@@ -100,6 +136,32 @@ describe('PUT /:conversationId/:messageId content edit', () => {
           tool_call_ids: ['tool-1'],
         },
       ],
+      userSubmittedPaths: ['/content/0/text'],
+    });
+  });
+
+  it('inspects the finalized edited part without reclassifying untouched model siblings', async () => {
+    getMessages.mockResolvedValue([
+      {
+        conversationId: 'conversation-1',
+        tokenCount: 10,
+        content: [
+          { type: ContentTypes.TEXT, text: 'Original response', phase: 'commentary' },
+          { type: ContentTypes.TEXT, text: 'PRIVATE-MODEL-SIBLING', phase: 'final' },
+        ],
+      },
+    ]);
+
+    const response = await request(app)
+      .put('/api/messages/conversation-1/message-1')
+      .send({ index: 0, text: 'Edited response', model: 'gpt-5' });
+
+    expect(response.status).toBe(200);
+    expect(assertStoredMessageMutationAllowed).toHaveBeenNthCalledWith(1, undefined, {
+      content: [{ text: 'Edited response' }],
+    });
+    expect(assertStoredMessageMutationAllowed).toHaveBeenNthCalledWith(2, undefined, {
+      content: [{ type: ContentTypes.TEXT, text: 'Edited response', phase: 'commentary' }],
     });
   });
 
@@ -139,6 +201,7 @@ describe('PUT /:conversationId/:messageId content edit', () => {
           agentId: 'agent-1',
         },
       ],
+      userSubmittedPaths: ['/content/0/think'],
     });
   });
 
@@ -183,6 +246,7 @@ describe('PUT /:conversationId/:messageId content edit', () => {
           text: { value: 'Edited response', annotations },
         },
       ],
+      userSubmittedPaths: ['/content/0/text'],
     });
     expect(countTokens).toHaveBeenCalledWith('Original response', 'gpt-5');
   });

@@ -10,6 +10,119 @@ import {
   sendMessage,
 } from './helpers';
 
+type SelectionTarget = {
+  /** Needle whose first character begins the range. */
+  from: string;
+  /** Needle whose last character ends it, when the range spans two messages. */
+  to?: string;
+  /** Place the range on the document selection rather than only measuring it. */
+  select?: boolean;
+  /** Dispatch the `mouseup` `QuoteButton` listens for once the range is placed. */
+  emitMouseUp?: boolean;
+};
+
+/**
+ * Resolve a needle — or a pair of them spanning two messages — to a DOM Range
+ * inside the most recent `.message-render` containing it, optionally placing it
+ * on the document selection, and return the viewport midpoint of its first
+ * word.
+ *
+ * The lookup matches each message's *flattened* text rather than one text node,
+ * because a needle is routinely spread over several: while a reply streams, the
+ * smooth-streaming fade wraps every word of the animated message in its own
+ * `<span>`, so `E2E opening paragraph` lives in three sibling text nodes until
+ * the turn settles and the blocks re-render unwrapped. Flattening concatenates
+ * exactly what `textContent` reports — the string the host was located by — and
+ * the match's offsets are mapped back onto the nodes they came from, so every
+ * gesture here works in both DOMs instead of throwing for the entire window in
+ * which the reply is fully readable but not yet settled.
+ */
+function resolveSelection(page: Page, target: SelectionTarget) {
+  return page.evaluate(({ from, to, select, emitMouseUp }) => {
+    type TextRun = { node: Node; start: number };
+
+    /** Text nodes of `host` in document order, each with its offset into the
+     *  host's text — the concatenation is exactly `host.textContent`. */
+    const flatten = (host: Element) => {
+      const walker = document.createTreeWalker(host, NodeFilter.SHOW_TEXT);
+      const runs: TextRun[] = [];
+      let text = '';
+      for (let node = walker.nextNode(); node != null; node = walker.nextNode()) {
+        const value = node.nodeValue ?? '';
+        if (value === '') {
+          continue;
+        }
+        runs.push({ node, start: text.length });
+        text += value;
+      }
+      return { runs, text };
+    };
+
+    /** Range boundary for a flattened offset, by binary search: a streaming
+     *  paragraph carries one text node per word, so this is not a short list. */
+    const boundaryAt = (runs: TextRun[], offset: number) => {
+      let low = 0;
+      let high = runs.length - 1;
+      let found = 0;
+      while (low <= high) {
+        const mid = (low + high) >> 1;
+        if (runs[mid].start <= offset) {
+          found = mid;
+          low = mid + 1;
+        } else {
+          high = mid - 1;
+        }
+      }
+      return { node: runs[found].node, offset: offset - runs[found].start };
+    };
+
+    const locate = (needle: string) => {
+      const renders = Array.from(document.querySelectorAll('.message-render'));
+      const host = [...renders].reverse().find((el) => (el.textContent ?? '').includes(needle));
+      if (!host) {
+        throw new Error(`No message contains: ${needle}`);
+      }
+      const { runs, text } = flatten(host);
+      const index = text.indexOf(needle);
+      if (index === -1) {
+        throw new Error(`No text node contains: ${needle}`);
+      }
+      return { runs, index };
+    };
+
+    const head = locate(from);
+    const tail = to == null ? head : locate(to);
+    const start = boundaryAt(head.runs, head.index);
+    const end = boundaryAt(tail.runs, tail.index + (to ?? from).length);
+
+    const range = document.createRange();
+    range.setStart(start.node, start.offset);
+    range.setEnd(end.node, end.offset);
+    if (select === true) {
+      const selection = window.getSelection();
+      if (!selection) {
+        throw new Error('Selection API unavailable');
+      }
+      selection.removeAllRanges();
+      selection.addRange(range);
+      if (emitMouseUp === true) {
+        document.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
+      }
+    }
+
+    const firstWord = from.match(/^\S+/)?.[0] ?? from;
+    const afterFirst = boundaryAt(head.runs, head.index + firstWord.length);
+    const wordRange = document.createRange();
+    wordRange.setStart(start.node, start.offset);
+    wordRange.setEnd(afterFirst.node, afterFirst.offset);
+    const box = [...wordRange.getClientRects()].find((rect) => rect.width > 0 && rect.height > 0);
+    if (!box) {
+      throw new Error(`No visible text rect contains: ${from}`);
+    }
+    return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+  }, target);
+}
+
 /**
  * Place a real DOM Selection over `needle` inside the most recent
  * `.message-render` that contains it, then dispatch `mouseup` so the
@@ -22,70 +135,20 @@ import {
  * needs a mouse-less path.
  */
 async function selectMessageText(page: Page, needle: string, emitMouseUp = true) {
-  await page.evaluate(
-    ({ text, emitMouseUp: withMouse }) => {
-      const renders = Array.from(document.querySelectorAll('.message-render'));
-      const host = [...renders].reverse().find((el) => (el.textContent ?? '').includes(text));
-      if (!host) {
-        throw new Error(`No message contains: ${text}`);
-      }
-      const walker = document.createTreeWalker(host, NodeFilter.SHOW_TEXT);
-      let node = walker.nextNode();
-      while (node) {
-        const value = node.nodeValue ?? '';
-        const index = value.indexOf(text);
-        if (index !== -1) {
-          const range = document.createRange();
-          range.setStart(node, index);
-          range.setEnd(node, index + text.length);
-          const selection = window.getSelection();
-          if (!selection) {
-            throw new Error('Selection API unavailable');
-          }
-          selection.removeAllRanges();
-          selection.addRange(range);
-          if (withMouse) {
-            document.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
-          }
-          return;
-        }
-        node = walker.nextNode();
-      }
-      throw new Error(`No text node contains: ${text}`);
-    },
-    { text: needle, emitMouseUp },
-  );
+  await resolveSelection(page, { from: needle, select: true, emitMouseUp });
 }
 
 /**
- * Viewport coordinates of the first character of `needle` inside the most
+ * Viewport coordinates of the first word of `needle` inside the most
  * recent message containing it. Measuring the `needle` text node itself (not
  * the first text node in `.message-render`, which may be a `select-none`
  * screen-reader/model-label header) keeps the gesture on the actual reply word,
- * not metadata or whitespace.
+ * not metadata or whitespace. The first whole word (not a one-character
+ * caret-edge range) keeps the click inside a glyph across font and layout
+ * differences.
  */
 function measureNeedle(page: Page, needle: string) {
-  return page.evaluate((text) => {
-    const renders = Array.from(document.querySelectorAll('.message-render'));
-    const host = [...renders].reverse().find((el) => (el.textContent ?? '').includes(text));
-    if (!host) {
-      throw new Error(`No message contains: ${text}`);
-    }
-    const walker = document.createTreeWalker(host, NodeFilter.SHOW_TEXT);
-    let node = walker.nextNode();
-    while (node && !(node.nodeValue ?? '').includes(text)) {
-      node = walker.nextNode();
-    }
-    if (!node) {
-      throw new Error(`No text node contains: ${text}`);
-    }
-    const index = (node.nodeValue ?? '').indexOf(text);
-    const range = document.createRange();
-    range.setStart(node, index);
-    range.setEnd(node, index + 1);
-    const r = range.getBoundingClientRect();
-    return { x: r.x + r.width / 2, y: r.y + r.height / 2 };
-  }, needle);
+  return resolveSelection(page, { from: needle });
 }
 
 /**
@@ -99,30 +162,24 @@ async function doubleClickWord(page: Page, needle: string) {
 }
 
 /**
- * Wait for the reply to stop re-rendering before selecting text inside it.
+ * Wait for the turn to settle before selecting text inside its reply.
  *
  * Distinct from the settle window `QuoteButton` applies to a *selection*: this
- * is the reply itself still streaming. A markdown re-render swaps out the text
- * node the selection points at, which collapses it — so a double-click landing
- * mid-stream loses its selection before the popup can be clicked, and every
- * `toPass` retry loses the same race rather than recovering from it.
+ * is the reply itself still streaming. It streams as per-word `<span>`s, and the
+ * commit that ends the turn re-renders its blocks unwrapped, replacing every text
+ * node a range could point at. A selection made just before that commit collapses
+ * with them and hides the popup for good, so the attempt that straddles it is
+ * lost: the press waits out `POPUP_PRESS_TIMEOUT` for a popup that never comes
+ * back, and only a retry can add the quote.
  *
- * `sendMessage` resolves on the stream *response*, not on the final render, so
- * the wait has to be explicit.
+ * `sendMessage` resolves on the stream *response*, and the reply's words being
+ * visible (or its text holding still, which it does before the commit) says
+ * nothing about that commit. The stop control leaving does: it goes in the same one.
  */
-async function waitForReplyToSettle(page: Page, needle: string) {
-  const readReply = () =>
-    page.evaluate((text) => {
-      const renders = Array.from(document.querySelectorAll('.message-render'));
-      const host = [...renders].reverse().find((el) => (el.textContent ?? '').includes(text));
-      return host?.textContent ?? '';
-    }, needle);
-
-  await expect(async () => {
-    const before = await readReply();
-    await page.waitForTimeout(250);
-    expect(await readReply()).toBe(before);
-  }).toPass({ timeout: 20000 });
+async function waitForReplyToSettle(page: Page) {
+  await expect(page.getByRole('button', { name: 'Stop generating' })).toBeHidden({
+    timeout: 20000,
+  });
 }
 
 /**
@@ -144,40 +201,28 @@ async function tripleClickText(page: Page, needle: string) {
  * block-overhang cases around it.
  */
 async function selectAcrossMessages(page: Page, fromNeedle: string, toNeedle: string) {
-  await page.evaluate(
-    ({ from, to }) => {
-      const findText = (text: string) => {
-        const renders = Array.from(document.querySelectorAll('.message-render'));
-        const host = [...renders].reverse().find((el) => (el.textContent ?? '').includes(text));
-        if (!host) {
-          throw new Error(`No message contains: ${text}`);
-        }
-        const walker = document.createTreeWalker(host, NodeFilter.SHOW_TEXT);
-        let node = walker.nextNode();
-        while (node && !(node.nodeValue ?? '').includes(text)) {
-          node = walker.nextNode();
-        }
-        if (!node) {
-          throw new Error(`No text node contains: ${text}`);
-        }
-        return { node, index: (node.nodeValue ?? '').indexOf(text) };
-      };
+  await resolveSelection(page, { from: fromNeedle, to: toNeedle, select: true, emitMouseUp: true });
+}
 
-      const start = findText(from);
-      const end = findText(to);
-      const range = document.createRange();
-      range.setStart(start.node, start.index);
-      range.setEnd(end.node, end.index + to.length);
-      const selection = window.getSelection();
-      if (!selection) {
-        throw new Error('Selection API unavailable');
-      }
-      selection.removeAllRanges();
-      selection.addRange(range);
-      document.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
-    },
-    { from: fromNeedle, to: toNeedle },
-  );
+/**
+ * How many messages the live selection actually covers.
+ *
+ * "No popup for a cross-message selection" only means anything while the
+ * selection is still crossing messages: a re-render that swaps out the nodes a
+ * range points at collapses it, and a collapsed selection keeps the popup away
+ * for a reason that has nothing to do with the boundary clamping under test.
+ */
+function selectedMessageCount(page: Page) {
+  return page.evaluate(() => {
+    const selection = window.getSelection();
+    if (!selection || selection.rangeCount === 0 || selection.isCollapsed) {
+      return 0;
+    }
+    const range = selection.getRangeAt(0);
+    return Array.from(document.querySelectorAll('.message-render')).filter((element) =>
+      range.intersectsNode(element),
+    ).length;
+  });
 }
 
 /** Viewport-relative bottom edge of the live selection. */
@@ -240,7 +285,14 @@ function scrollSelectionTo(page: Page, needle: string, fraction: number) {
 }
 
 const addToChat = (page: Page) => page.getByTestId('add-to-chat-button');
-const pendingChips = (page: Page) => page.getByTestId('pending-quote-chips');
+/**
+ * Bound for pressing the popup inside a `toPass` retry. A press has no timeout of its own, so
+ * when the selection clears between the visibility check and the press (the commit that settles
+ * the reply does it, see `waitForReplyToSettle`), the press waits for a popup that is gone and
+ * spends the whole retry budget in one attempt. Failing it lets the next attempt select again.
+ */
+const POPUP_PRESS_TIMEOUT = 3000;
+const pendingChips = (page: Page) => page.getByTestId('composer-chip-quote');
 const messageQuotes = (page: Page) => messagesView(page).getByTestId('message-quotes');
 
 /** A phone's context options, minus `defaultBrowserType` — Playwright refuses
@@ -271,6 +323,7 @@ async function seedParagraphReply(page: Page) {
   const response = await sendMessage(page, PARAGRAPHS_PROMPT);
   expect(response.ok()).toBeTruthy();
   await expect(messagesView(page).getByText(CLOSING_PARAGRAPH)).toBeVisible({ timeout: 20000 });
+  await waitForReplyToSettle(page);
 }
 
 /** The mock model echoes this when a blockquote containing the token reached the prompt. */
@@ -278,23 +331,25 @@ const QUOTE_ASSERTION_PASSED = 'E2E quote assertion passed: reply';
 
 /**
  * Select `needle` inside a message and add it as a quote, asserting the pending
- * chip count reaches `expectedCount`. Retried as a unit: a pending selection is
- * dismissed on any scroll/layout shift (e.g. auto-scroll after a new message),
+ * chip count reaches `expectedCount`. The turn settles first, so the select never
+ * straddles the commit that replaces the reply's text nodes. Retried as a unit
+ * after that: a pending selection is still dismissed on a scroll or layout shift,
  * which is correct UX but races with a scripted select+click — `toPass` re-runs
  * the select+click until the chip commits. Dedup keeps re-runs idempotent.
  */
 async function addQuote(page: Page, needle: string, expectedCount: number) {
+  await waitForReplyToSettle(page);
   await expect(async () => {
     await selectMessageText(page, needle);
     const button = addToChat(page);
     await expect(button).toBeVisible({ timeout: 3000 });
-    await button.click();
-    await expect(pendingChips(page)).toHaveAttribute('data-quote-count', String(expectedCount));
+    await button.click({ timeout: POPUP_PRESS_TIMEOUT });
+    await expect(pendingChips(page)).toHaveCount(expectedCount);
   }).toPass({ timeout: 30000 });
 }
 
 test.describe('quote references', () => {
-  test('merges a quoted excerpt into the model turn, pins it to the message, and persists across reload', async ({
+  test('merges a quoted excerpt into the model turn, pins it to the message, and persists across reload @scenario:quoted-excerpt-reaches-the-model-and-persists', async ({
     page,
   }) => {
     test.setTimeout(120000);
@@ -338,7 +393,7 @@ test.describe('quote references', () => {
     const response = await sendMessage(page, 'seed for dblclick');
     expect(response.ok()).toBeTruthy();
     await expect(mockReply(page)).toBeVisible({ timeout: 20000 });
-    await waitForReplyToSettle(page, MOCK_REPLY_TEXT);
+    await waitForReplyToSettle(page);
 
     // A real double-click selects the word under the cursor. Chromium commits
     // that selection on `dblclick`, AFTER `mouseup` fires, so only a `dblclick`
@@ -349,8 +404,8 @@ test.describe('quote references', () => {
       await doubleClickWord(page, MOCK_REPLY_TEXT);
       const button = addToChat(page);
       await expect(button).toBeVisible({ timeout: 3000 });
-      await button.click();
-      await expect(pendingChips(page)).toHaveAttribute('data-quote-count', '1');
+      await button.click({ timeout: POPUP_PRESS_TIMEOUT });
+      await expect(pendingChips(page)).toHaveCount(1);
     }).toPass({ timeout: 30000 });
 
     // The quoted excerpt is a word from the reply, not empty.
@@ -373,8 +428,8 @@ test.describe('quote references', () => {
       await tripleClickText(page, CLOSING_PARAGRAPH);
       const button = addToChat(page);
       await expect(button).toBeVisible({ timeout: 3000 });
-      await button.click();
-      await expect(pendingChips(page)).toHaveAttribute('data-quote-count', '1');
+      await button.click({ timeout: POPUP_PRESS_TIMEOUT });
+      await expect(pendingChips(page)).toHaveCount(1);
     }).toPass({ timeout: 30000 });
 
     // The excerpt is the closing paragraph itself, not the overhang.
@@ -387,8 +442,26 @@ test.describe('quote references', () => {
 
     // Clamping the block-boundary overhang must not soften this: here visible
     // text from both the user's message and the reply is selected.
-    await selectAcrossMessages(page, PARAGRAPHS_PROMPT, OPENING_PARAGRAPH);
-    await expect(addToChat(page)).toBeHidden({ timeout: 5000 });
+    //
+    // Retried as a unit, and re-checked at the end: the reply's blocks
+    // re-render when the turn settles (the streaming fade unwraps its per-word
+    // spans), which swaps out the nodes the range points at and collapses it.
+    // An attempt only counts once the selection the popup judged was still the
+    // cross-message one, so a collapse cannot pass this test by default.
+    await expect(async () => {
+      await selectAcrossMessages(page, PARAGRAPHS_PROMPT, OPENING_PARAGRAPH);
+
+      // Sit out the settle interval before asserting. `toBeHidden` is satisfied
+      // by an element that has not been created *yet*, so checking straight away
+      // would pass before the timer had a chance to publish anything.
+      await page.waitForTimeout(SETTLE_OBSERVATION_MS);
+      expect(
+        await selectedMessageCount(page),
+        'the selection must outlive the settle wait, still crossing two messages',
+      ).toBeGreaterThan(1);
+      await expect(addToChat(page)).toBeHidden();
+      await expect(pendingChips(page)).toHaveCount(0);
+    }).toPass({ timeout: 30000 });
   });
 
   test('keeps the popup pinned to the selection while the chat scrolls', async ({ page }) => {
@@ -397,14 +470,15 @@ test.describe('quote references', () => {
     await page.setViewportSize({ width: 900, height: 500 });
     await seedParagraphReply(page);
 
+    let beforeY = 0;
     await expect(async () => {
       await scrollSelectionTo(page, OPENING_PARAGRAPH, 0.75);
       await selectMessageText(page, OPENING_PARAGRAPH);
       await expect(addToChat(page)).toBeVisible({ timeout: 3000 });
+      const before = await addToChat(page).boundingBox();
+      expect(before).not.toBeNull();
+      beforeY = before!.y;
     }).toPass({ timeout: 30000 });
-
-    const before = await addToChat(page).boundingBox();
-    expect(before).not.toBeNull();
 
     // Scrolling used to dismiss the popup on the first event, which the chat's
     // own auto-scroll fires constantly while streaming. It now follows instead.
@@ -415,7 +489,7 @@ test.describe('quote references', () => {
     await expect(async () => {
       const after = await addToChat(page).boundingBox();
       expect(after).not.toBeNull();
-      expect(Math.abs(after!.y - before!.y)).toBeGreaterThan(Math.abs(moved) / 2);
+      expect(Math.abs(after!.y - beforeY)).toBeGreaterThan(Math.abs(moved) / 2);
     }).toPass({ timeout: 5000 });
 
     // Still the right excerpt after travelling with the text.
@@ -510,12 +584,11 @@ test.describe('quote references', () => {
     await expect(addToChat(page)).toBeHidden({ timeout: 5000 });
   });
 
-  test('collapses multiple selections into one chip with a hover popup, and removes one', async ({
+  test('stages each selection as its own chip in the tray, and removes one @scenario:staged-quotes-show-as-chips-and-remove-one', async ({
     page,
   }) => {
     test.setTimeout(120000);
     const firstMessage = 'quote target alpha';
-    const popup = page.getByTestId('quote-selections-popup');
 
     await page.goto(NEW_CHAT_PATH, { timeout: 10000 });
     await selectMockEndpoint(page, MOCK_ENDPOINTS[0]);
@@ -528,37 +601,31 @@ test.describe('quote references', () => {
     await addQuote(page, MOCK_REPLY_TEXT, 1);
     await addQuote(page, firstMessage, 2);
 
-    // Composer shows a single collapsed "2 selections" chip, not a row of two.
-    await expect(pendingChips(page)).toContainText('2 selections');
+    // The tray holds one chip per excerpt, each carrying its own text.
+    await expect(
+      pendingChips(page).filter({ hasText: new RegExp(MOCK_REPLY_TEXT, 'i') }),
+    ).toHaveCount(1);
+    await expect(pendingChips(page).filter({ hasText: firstMessage })).toHaveCount(1);
 
-    // Hovering the collapsed chip reveals a popup listing every excerpt.
-    await pendingChips(page).getByRole('listitem').hover();
-    await expect(popup).toBeVisible({ timeout: 5000 });
-    await expect(popup).toContainText(MOCK_REPLY_TEXT);
-    await expect(popup).toContainText(firstMessage);
-
-    // Remove the reply from the popup; one selection remains and collapses back
-    // to its excerpt text.
-    await popup
-      .getByRole('listitem')
-      .filter({ hasText: MOCK_REPLY_TEXT })
+    // Remove the reply's chip; the other excerpt stays staged.
+    await pendingChips(page)
+      .filter({ hasText: new RegExp(MOCK_REPLY_TEXT, 'i') })
       .getByRole('button', { name: /remove quote/i })
       .click();
-    await expect(pendingChips(page)).toHaveAttribute('data-quote-count', '1');
+    await expect(pendingChips(page)).toHaveCount(1);
     await expect(pendingChips(page)).toContainText(firstMessage);
-    await expect(pendingChips(page)).not.toContainText(MOCK_REPLY_TEXT);
+    await expect(pendingChips(page)).not.toContainText(new RegExp(MOCK_REPLY_TEXT, 'i'));
 
     // Send; only the remaining quote pins to the new user message.
     const followUp = await sendMessage(page, 'expand on this');
     expect(followUp.ok()).toBeTruthy();
     await expect(messageQuotes(page)).toContainText(firstMessage);
-    await expect(messageQuotes(page)).not.toContainText(MOCK_REPLY_TEXT);
+    await expect(messageQuotes(page)).not.toContainText(new RegExp(MOCK_REPLY_TEXT, 'i'));
   });
 
-  test('opens the selections popup via keyboard and closes on Escape', async ({ page }) => {
+  test('removes a staged quote via keyboard', async ({ page }) => {
     test.setTimeout(120000);
     const firstMessage = 'quote target beta';
-    const popup = page.getByTestId('quote-selections-popup');
 
     await page.goto(NEW_CHAT_PATH, { timeout: 10000 });
     await selectMockEndpoint(page, MOCK_ENDPOINTS[0]);
@@ -569,25 +636,16 @@ test.describe('quote references', () => {
     await addQuote(page, MOCK_REPLY_TEXT, 1);
     await addQuote(page, firstMessage, 2);
 
-    // The collapsed pill is a focusable disclosure: focus + Enter opens it.
-    const trigger = pendingChips(page).getByRole('button', { name: '2 selections' });
-    await trigger.focus();
-    await expect(trigger).toBeFocused();
+    // Each chip's remove control is a real focusable button: focus + Enter
+    // removes just that excerpt without touching the pointer.
+    const removeButton = pendingChips(page)
+      .filter({ hasText: new RegExp(MOCK_REPLY_TEXT, 'i') })
+      .getByRole('button', { name: /remove quote/i });
+    await removeButton.focus();
+    await expect(removeButton).toBeFocused();
     await page.keyboard.press('Enter');
-    await expect(popup).toBeVisible({ timeout: 5000 });
-    await expect(popup).toContainText(MOCK_REPLY_TEXT);
-    await expect(popup).toContainText(firstMessage);
-
-    // Opening via keyboard moves focus into the popup (first excerpt's remove ×).
-    await expect(popup.getByRole('button').first()).toBeFocused();
-
-    // Escape closes it and returns focus to the composer (NOT the page top, the
-    // bug this guards against). `document.activeElement` must be a real control.
-    await page.keyboard.press('Escape');
-    await expect(popup).toBeHidden();
-    await expect(page.getByRole('textbox', { name: 'Message input' })).toBeFocused();
-    const focusTag = await page.evaluate(() => document.activeElement?.tagName ?? 'NONE');
-    expect(focusTag).not.toBe('BODY');
+    await expect(pendingChips(page)).toHaveCount(1);
+    await expect(pendingChips(page)).toContainText(firstMessage);
   });
 
   test('re-merges a persisted quote into later-turn history (durable)', async ({ page }) => {
@@ -637,7 +695,11 @@ test.describe('quote references on touch devices', () => {
 
   /** Long-press equivalent: touch the text, then select it without any mouse event. */
   async function touchSelect(page: Page, needle: string) {
-    await messagesView(page).getByText(needle).scrollIntoViewIfNeeded();
+    await messagesView(page)
+      .locator('.message-render')
+      .filter({ hasText: needle })
+      .last()
+      .scrollIntoViewIfNeeded();
     const point = await measureNeedle(page, needle);
     /** Drop any earlier selection *before* the press. Chromium answers a
      *  synthetic tap with compatibility mouse events, and a leftover selection
@@ -673,9 +735,9 @@ test.describe('quote references on touch devices', () => {
     expect(popup!.height).toBeGreaterThanOrEqual(44);
 
     // Tapping has to commit before the tap dismisses the selection out from
-    // under the click — the second reason this was unusable on a phone.
+    // under the click, the second reason this was unusable on a phone.
     await addToChat(page).tap();
-    await expect(pendingChips(page)).toHaveAttribute('data-quote-count', '1');
+    await expect(pendingChips(page)).toHaveCount(1);
     await expect(pendingChips(page)).toContainText(CLOSING_PARAGRAPH);
   });
 
@@ -687,13 +749,14 @@ test.describe('quote references on touch devices', () => {
     const seeded = await sendMessage(page, 'seed for touch quote');
     expect(seeded.ok()).toBeTruthy();
     await expect(mockReply(page)).toBeVisible({ timeout: 20000 });
+    await waitForReplyToSettle(page);
 
     await expect(async () => {
       await touchSelect(page, MOCK_REPLY_TEXT);
       const button = addToChat(page);
       await expect(button).toBeVisible({ timeout: 5000 });
-      await button.tap();
-      await expect(pendingChips(page)).toHaveAttribute('data-quote-count', '1');
+      await button.tap({ timeout: POPUP_PRESS_TIMEOUT });
+      await expect(pendingChips(page)).toHaveCount(1);
     }).toPass({ timeout: 30000 });
 
     // End to end from a finger: the mock model confirms the blockquote arrived.

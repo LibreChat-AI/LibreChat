@@ -1,0 +1,49 @@
+/* Keep label layout independent of the rail's changing width. The content stays
+ * mounted so reversing the preference also reverses the fade without snapping. */
+[data-sidebar-labels] {
+  overflow: hidden;
+  transition: width var(--sidebar-navigation-duration) var(--sidebar-navigation-easing);
+}
+
+[data-sidebar-labels] [data-testid^='nav-panel-'],
+[data-sidebar-labels] [data-testid='new-chat-button'],
+[data-sidebar-labels] [data-testid='nav-agents-marketplace-button'],
+[data-sidebar-labels] [data-testid='open-sidebar-button'],
+[data-sidebar-labels] [data-testid='close-sidebar-button'] {
+  position: relative;
+  justify-content: flex-start;
+  padding-inline: 0.4375rem;
+  height: 2.25rem;
+  min-height: 2.25rem;
+  padding-block: 0;
+}
+
+[data-sidebar-navigation-label] {
+  position: absolute;
+  inset-inline-start: 2.5rem;
+  width: 10rem;
+  overflow-wrap: anywhere;
+  text-align: start;
+  white-space: normal;
+  opacity: 0;
+  visibility: hidden;
+  transition:
+    opacity 180ms ease,
+    visibility 180ms;
+}
+
+[data-sidebar-labels='true'] [data-sidebar-navigation-label] {
+  opacity: 1;
+  visibility: visible;
+  transition-delay: 80ms;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-sidebar-labels] {
+    transition: none;
+  }
+
+  [data-sidebar-navigation-label] {
+    transition: none;
+  }
+}

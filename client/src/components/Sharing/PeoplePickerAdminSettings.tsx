@@ -29,10 +29,10 @@ const PeoplePickerAdminSettings = () => {
     <Button
       type="button"
       variant="outline"
-      className="gap-2 rounded-lg font-medium"
+      className="font-medium"
       aria-label={localize('com_ui_admin_settings')}
     >
-      <ShieldEllipsis className="size-4" aria-hidden="true" />
+      <ShieldEllipsis className="size-theme-icon" aria-hidden="true" />
       {localize('com_ui_admin_settings')}
     </Button>
   );
@@ -46,7 +46,6 @@ const PeoplePickerAdminSettings = () => {
       menuId="people-picker-role-dropdown"
       mutation={mutation}
       trigger={trigger}
-      showAdminWarning={false}
     />
   );
 };

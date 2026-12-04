@@ -1,0 +1,630 @@
+/**
+ * @jest-environment jsdom
+ */
+import React from 'react';
+import { FormProvider, useForm } from 'react-hook-form';
+import { act, fireEvent, render, waitFor } from '@testing-library/react';
+import { EModelEndpoint, agentParamSettings } from 'librechat-data-provider';
+import type {
+  DynamicSettingProps,
+  TEndpointsConfig,
+  TStartupConfig,
+} from 'librechat-data-provider';
+import type { UseFormReturn } from 'react-hook-form';
+import type { AgentForm } from '~/common';
+import { WorkspaceContext } from '~/components/Workspace/presentation';
+import ModelPanel from './ModelPanel';
+
+const mockWebSearchAllowed = jest.fn(() => true);
+
+const mockEndpoints = jest.fn<TEndpointsConfig, []>(() => ({}));
+const mockStartupConfig = jest.fn<Partial<TStartupConfig>, []>(() => ({}));
+
+jest.mock('@librechat/client', () => ({
+  Label: ({ children }: React.PropsWithChildren) => <span>{children}</span>,
+  InfoHoverCard: () => null,
+  Alert: ({ children, role = 'alert' }: React.HTMLAttributes<HTMLDivElement>) => (
+    <div role={role}>{children}</div>
+  ),
+  Switch: ({
+    id,
+    checked,
+    disabled,
+    onCheckedChange,
+    'aria-label': ariaLabel,
+  }: {
+    id?: string;
+    checked: boolean;
+    disabled?: boolean;
+    onCheckedChange: (value: boolean) => void;
+    'aria-label'?: string;
+  }) => (
+    <button
+      id={id}
+      type="button"
+      role="switch"
+      aria-checked={checked}
+      disabled={disabled}
+      aria-label={ariaLabel}
+      onClick={() => onCheckedChange(!checked)}
+    />
+  ),
+  HoverCard: ({ children }: { children: React.ReactNode }) => <>{children}</>,
+  HoverCardPortal: ({ children }: { children: React.ReactNode }) => <>{children}</>,
+  HoverCardTrigger: ({ children }: { children: React.ReactNode }) => <>{children}</>,
+  HoverCardContent: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
+  CircleHelpIcon: () => null,
+  Button: ({
+    children,
+    onClick,
+    type,
+    'aria-label': ariaLabel,
+  }: React.ButtonHTMLAttributes<HTMLButtonElement>) => (
+    <button type={type} onClick={onClick} aria-label={ariaLabel}>
+      {children}
+    </button>
+  ),
+}));
+
+/** The packed layout has its own suite; here it only has to be what a full page draws. */
+jest.mock('~/components/SidePanel/Parameters/Packed', () => ({
+  __esModule: true,
+  default: ({ sections }: { sections: Array<{ id: string }> }) => (
+    <div data-testid="parameters-packed">{sections.map((section) => section.id).join(',')}</div>
+  ),
+}));
+
+/** The chat's selector, driven by the form. Its own behavior has its own suite; here it
+ *  only has to be the one control this page offers for the provider and the model. */
+jest.mock('./ModelSelect', () => ({
+  __esModule: true,
+  default: ({ providers }: { providers: Array<{ value: string }> }) => (
+    <button type="button" id="provider" data-testid="model-select">
+      {providers.map((provider) => provider.value).join(',')}
+    </button>
+  ),
+}));
+
+jest.mock('~/components/SidePanel/Parameters/components', () => {
+  const Stub = ({ settingKey }: { settingKey: string }) => (
+    <div data-testid={`param-${settingKey}`} />
+  );
+  const Switch = jest.requireActual('~/components/SidePanel/Parameters/DynamicSwitch').default;
+  return {
+    componentMapping: {
+      slider: Stub,
+      switch: (props: DynamicSettingProps) =>
+        props.settingKey === 'web_search' || props.settingKey === 'useResponsesApi' ? (
+          <Switch {...props} />
+        ) : (
+          <Stub settingKey={props.settingKey} />
+        ),
+      input: Stub,
+      tags: Stub,
+      textarea: Stub,
+      combobox: Stub,
+      dropdown: Stub,
+      checkbox: Stub,
+    },
+  };
+});
+
+jest.mock('~/data-provider', () => ({
+  useGetEndpointsQuery: () => ({ data: mockEndpoints() }),
+  useGetStartupConfig: () => ({ data: mockStartupConfig() }),
+  useReasoningCapabilitiesQuery: () => ({ data: undefined }),
+}));
+
+jest.mock('~/Providers', () => ({
+  useChatContext: () => ({ preset: null }),
+  useLiveAnnouncer: () => ({ announcePolite: jest.fn() }),
+}));
+
+jest.mock('~/hooks', () => ({
+  useLocalize: () => (key: string) => key,
+  useHasAccess: () => mockWebSearchAllowed(),
+  useParameterEffects: jest.requireActual('~/hooks/Conversations/useParameterEffects').default,
+}));
+
+jest.mock('~/utils', () => ({
+  cn: (...classes: Array<string | false | undefined>) => classes.filter(Boolean).join(' '),
+}));
+
+function TestForm({
+  defaultModel = '',
+  defaultModelParameters = {},
+  defaultProvider = '',
+  formRef,
+  modelsError = false,
+  modelsReady,
+  providers = [{ label: 'Custom', value: 'custom' }],
+  setActivePanel = jest.fn(),
+}: {
+  defaultModel?: string;
+  defaultModelParameters?: Partial<AgentForm['model_parameters']>;
+  defaultProvider?: string;
+  formRef?: React.MutableRefObject<UseFormReturn<AgentForm> | null>;
+  /** The catalogue belongs to the selector in the form now; this view only learns whether
+   *  it is ready. Kept in the fixture so each case still states what it assumes. */
+  models: Record<string, string[]>;
+  modelsError?: boolean;
+  modelsReady: boolean;
+  providers?: Array<{ label: string; value: string }>;
+  setActivePanel?: jest.Mock;
+}) {
+  const methods = useForm<AgentForm>({
+    defaultValues: {
+      provider: defaultProvider,
+      model: defaultModel,
+      model_parameters: defaultModelParameters as AgentForm['model_parameters'],
+    },
+  });
+
+  if (formRef) {
+    formRef.current = methods;
+  }
+
+  return (
+    <FormProvider {...methods}>
+      <ModelPanel
+        providers={providers}
+        modelsError={modelsError}
+        modelsReady={modelsReady}
+        setActivePanel={setActivePanel}
+      />
+    </FormProvider>
+  );
+}
+
+describe('ModelPanel', () => {
+  beforeEach(() => {
+    localStorage.clear();
+    mockEndpoints.mockReturnValue({});
+    mockStartupConfig.mockReturnValue({});
+    mockWebSearchAllowed.mockReturnValue(true);
+  });
+
+  it('updates Responses routing from the native web-search form field without rewriting it', () => {
+    const endpoint = EModelEndpoint.openAI;
+    const model = 'gpt-6-cyber';
+    mockEndpoints.mockReturnValue({
+      [endpoint]: {
+        order: 0,
+        responsesApiRouting: {
+          [model]: {
+            default: false,
+            on: true,
+            off: false,
+            withWebSearch: { default: true, on: true, off: true },
+          },
+        },
+      },
+    });
+    const formRef: React.MutableRefObject<UseFormReturn<AgentForm> | null> = { current: null };
+    const { getByRole } = render(
+      <TestForm
+        defaultProvider={endpoint}
+        defaultModel={model}
+        defaultModelParameters={{ useResponsesApi: false }}
+        formRef={formRef}
+        models={{ [endpoint]: [model] }}
+        modelsReady={true}
+      />,
+    );
+    const responses = getByRole('switch', { name: 'com_endpoint_use_responses_api' });
+    const search = getByRole('switch', { name: 'com_ui_web_search' });
+    expect(responses).not.toBeChecked();
+    expect(responses).toBeEnabled();
+    fireEvent.click(search);
+    expect(responses).toBeChecked();
+    expect(responses).toBeDisabled();
+    expect(formRef.current?.getValues('model_parameters')).toEqual({
+      web_search: true,
+      useResponsesApi: false,
+    });
+    fireEvent.click(search);
+    expect(responses).not.toBeChecked();
+    expect(responses).toBeEnabled();
+  });
+
+  it('explains a denied native search control without changing saved model parameters', () => {
+    mockWebSearchAllowed.mockReturnValue(false);
+    const formRef: React.MutableRefObject<UseFormReturn<AgentForm> | null> = { current: null };
+    const parameters = { web_search: true, useResponsesApi: true };
+    const { getByRole, queryByRole, rerender } = render(
+      <TestForm
+        defaultProvider={EModelEndpoint.openAI}
+        defaultModel="gpt-4o"
+        defaultModelParameters={parameters}
+        formRef={formRef}
+        models={{ [EModelEndpoint.openAI]: ['gpt-4o'] }}
+        modelsReady={true}
+      />,
+    );
+
+    expect(getByRole('status')).toHaveTextContent('com_ui_native_web_search_denied');
+    expect(formRef.current?.getValues('model_parameters')).toEqual(parameters);
+
+    mockWebSearchAllowed.mockReturnValue(true);
+    rerender(
+      <TestForm
+        defaultProvider={EModelEndpoint.openAI}
+        defaultModel="gpt-4o"
+        defaultModelParameters={parameters}
+        formRef={formRef}
+        models={{ [EModelEndpoint.openAI]: ['gpt-4o'] }}
+        modelsReady={true}
+      />,
+    );
+    expect(queryByRole('status')).toBeNull();
+    expect(formRef.current?.getValues('model_parameters')).toEqual(parameters);
+  });
+
+  it('explains why native search is unavailable even before the agent requests it', () => {
+    mockWebSearchAllowed.mockReturnValue(false);
+    const { getByRole } = render(
+      <TestForm
+        defaultProvider={EModelEndpoint.openAI}
+        defaultModel="gpt-4o"
+        models={{ [EModelEndpoint.openAI]: ['gpt-4o'] }}
+        modelsReady={true}
+      />,
+    );
+    expect(getByRole('status')).toHaveTextContent('com_ui_native_web_search_denied');
+  });
+
+  it('does not show a search warning for a provider without native search', () => {
+    mockWebSearchAllowed.mockReturnValue(false);
+    const { queryByRole } = render(
+      <TestForm defaultProvider="removed-provider" models={{}} modelsReady={true} />,
+    );
+    expect(queryByRole('status')).toBeNull();
+  });
+
+  it('declares the agent text-only from the switch below the model', () => {
+    const formRef: React.MutableRefObject<UseFormReturn<AgentForm> | null> = { current: null };
+    const { getByRole, getByText } = render(
+      <TestForm
+        defaultProvider="custom"
+        defaultModel="custom-model"
+        formRef={formRef}
+        models={{ custom: ['custom-model'] }}
+        modelsReady={true}
+      />,
+    );
+
+    const toggle = getByRole('switch', { name: 'com_ui_agent_text_only' });
+    expect(toggle).toHaveAttribute('aria-checked', 'false');
+    expect(getByText('com_ui_agent_text_only_info')).toBeInTheDocument();
+    fireEvent.click(toggle);
+    expect(formRef.current?.getValues('text_only')).toBe(true);
+    expect(toggle).toHaveAttribute('aria-checked', 'true');
+    fireEvent.click(toggle);
+    expect(formRef.current?.getValues('text_only')).toBe(false);
+  });
+
+  it('marks the view busy while the catalogue is still loading', () => {
+    const { container } = render(
+      <TestForm defaultProvider="custom" models={{}} modelsReady={false} />,
+    );
+
+    expect(container.firstChild).toHaveAttribute('aria-busy', 'true');
+  });
+
+  it('explains the failure when the catalogue cannot be loaded', () => {
+    const { getByRole, container } = render(
+      <TestForm defaultProvider="custom" models={{}} modelsError={true} modelsReady={true} />,
+    );
+
+    expect(getByRole('alert')).toHaveTextContent('com_error_models_not_loaded');
+    expect(container.firstChild).toHaveAttribute('aria-busy', 'false');
+  });
+
+  it('offers one selector for the provider and model in place of the two dropdowns', () => {
+    const { container, getByTestId, queryByTestId } = render(
+      <TestForm
+        defaultProvider="custom"
+        defaultModel="custom-model"
+        models={{ custom: ['custom-model'] }}
+        modelsReady={true}
+        providers={[
+          { label: 'Custom', value: 'custom' },
+          { label: 'Other', value: 'other' },
+        ]}
+      />,
+    );
+
+    expect(getByTestId('model-select')).toHaveTextContent('custom,other');
+    expect(container.querySelector('label[for="provider"]')).not.toBeNull();
+    expect(container.querySelector('#model')).toBeNull();
+    expect(container.querySelectorAll('label:not([for="agent-text-only"])')).toHaveLength(1);
+    expect(queryByTestId('parameters-model')).toBeNull();
+  });
+
+  it('shows the parameters alone on a full page, naming the model as context', () => {
+    const { getByRole, getByTestId, queryByTestId } = render(
+      <WorkspaceContext.Provider value={true}>
+        <TestForm
+          defaultProvider="custom"
+          defaultModel="custom-model"
+          models={{ custom: ['custom-model'] }}
+          modelsReady={true}
+        />
+      </WorkspaceContext.Provider>,
+    );
+
+    expect(getByRole('heading', { name: 'com_ui_model_parameters' })).toBeInTheDocument();
+    expect(getByTestId('parameters-model')).toHaveTextContent('custom-model');
+    expect(queryByTestId('model-select')).toBeNull();
+  });
+
+  /** A dialog over a wide page has room a panel does not, so it packs the sections and
+   *  moves the two ways out of it into the title line. */
+  it('packs the parameters on a full page, with Reset and Close in the title line', () => {
+    const formRef: React.MutableRefObject<UseFormReturn<AgentForm> | null> = { current: null };
+    const setActivePanel = jest.fn();
+    const { container, getByRole, getByTestId } = render(
+      <WorkspaceContext.Provider value={true}>
+        <TestForm
+          defaultProvider={EModelEndpoint.openAI}
+          defaultModel="gpt-4o"
+          defaultModelParameters={{ temperature: 0.5 }}
+          formRef={formRef}
+          models={{ [EModelEndpoint.openAI]: ['gpt-4o'] }}
+          modelsReady={true}
+          setActivePanel={setActivePanel}
+        />
+      </WorkspaceContext.Provider>,
+    );
+
+    expect(getByTestId('parameters-packed')).toHaveTextContent('sampling');
+    expect(container.querySelector('section')).toBeNull();
+    const header = container.querySelector('header') as HTMLElement;
+    const reset = getByRole('button', { name: /com_ui_reset_var/ });
+    expect(header).toContainElement(reset);
+    expect(reset).toHaveTextContent('com_ui_reset');
+
+    fireEvent.click(reset);
+    expect(formRef.current?.getValues('model_parameters')).toEqual({});
+    /* A parameter change alone is an edit: leaving asks first and a chat saves it first. */
+    expect(formRef.current?.getFieldState('model_parameters').isDirty).toBe(true);
+
+    fireEvent.click(getByRole('button', { name: 'com_ui_close' }));
+    expect(setActivePanel).toHaveBeenCalledWith('builder');
+  });
+
+  it('keeps the panel layout and its Reset under the parameters in the side panel', () => {
+    const { container, getByRole, queryByTestId } = render(
+      <TestForm
+        defaultProvider={EModelEndpoint.openAI}
+        defaultModel="gpt-4o"
+        models={{ [EModelEndpoint.openAI]: ['gpt-4o'] }}
+        modelsReady={true}
+      />,
+    );
+
+    expect(queryByTestId('parameters-packed')).toBeNull();
+    expect(container.querySelector('section')).not.toBeNull();
+    const reset = getByRole('button', { name: /com_ui_reset_var/ });
+    expect(container.querySelector('header')).not.toContainElement(reset);
+  });
+
+  it('asks for a model on a full page when none has been chosen yet', () => {
+    const { getByTestId } = render(
+      <WorkspaceContext.Provider value={true}>
+        <TestForm models={{}} modelsReady={true} />
+      </WorkspaceContext.Provider>,
+    );
+    expect(getByTestId('parameters-model')).toHaveTextContent('com_ui_select_model');
+  });
+
+  it.each([
+    [EModelEndpoint.anthropic, 'claude-opus-5'],
+    [EModelEndpoint.bedrock, 'global.anthropic.claude-opus-5'],
+  ])(
+    'preserves saved %s settings through model switches and a restored form',
+    (provider, previousModel) => {
+      const saved = {
+        thinking: false,
+        thinkingBudget: 4096,
+        temperature: 0.7,
+        topP: 0.9,
+        topK: 40,
+      };
+      const formRef: React.MutableRefObject<UseFormReturn<AgentForm> | null> = { current: null };
+      const renderForm = (model: string, parameters = saved) => (
+        <TestForm
+          defaultProvider={provider}
+          defaultModel={model}
+          defaultModelParameters={parameters}
+          formRef={formRef}
+          models={{ [provider]: [previousModel, `${previousModel}-5`] }}
+          modelsReady={true}
+        />
+      );
+      const { unmount } = render(renderForm(previousModel));
+      act(() => formRef.current?.setValue('model', `${previousModel}-5`));
+      expect(formRef.current?.getValues('model_parameters')).toEqual(saved);
+      act(() => formRef.current?.setValue('model', previousModel));
+      expect(formRef.current?.getValues('model_parameters')).toEqual(saved);
+      act(() => formRef.current?.setValue('model', `${previousModel}-5`));
+      const restored = JSON.parse(JSON.stringify(formRef.current?.getValues('model_parameters')));
+      unmount();
+      render(renderForm(`${previousModel}-5`, restored));
+      expect(formRef.current?.getValues('model_parameters')).toEqual(saved);
+    },
+  );
+
+  it('clears the parameters and spins the reset icon one turn on every press', () => {
+    const formRef: React.MutableRefObject<UseFormReturn<AgentForm> | null> = { current: null };
+    const { getByRole, container } = render(
+      <TestForm
+        defaultProvider={EModelEndpoint.openAI}
+        defaultModel="gpt-4o"
+        defaultModelParameters={{ temperature: 0.5 }}
+        formRef={formRef}
+        models={{ [EModelEndpoint.openAI]: ['gpt-4o'] }}
+        modelsReady={true}
+      />,
+    );
+    const reset = getByRole('button', { name: /com_ui_reset_var/ });
+    const icon = () => reset.querySelector('svg');
+
+    expect(icon()).not.toHaveClass('animate-reset-spin');
+    const first = icon();
+
+    fireEvent.click(reset);
+    expect(formRef.current?.getValues('model_parameters')).toEqual({});
+    /* A parameter change alone is an edit: leaving asks first and a chat saves it first. */
+    expect(formRef.current?.getFieldState('model_parameters').isDirty).toBe(true);
+    expect(icon()).toHaveClass('animate-reset-spin');
+    expect(icon()).not.toBe(first);
+
+    const afterFirst = icon();
+    fireEvent.click(reset);
+    expect(icon()).toHaveClass('animate-reset-spin');
+    expect(icon()).not.toBe(afterFirst);
+    expect(container.querySelectorAll('.animate-reset-spin')).toHaveLength(1);
+  });
+
+  it('prunes a saved model_parameters value once its endpoint drops the matching param', async () => {
+    mockStartupConfig.mockReturnValue({
+      endpointsDropParamsMap: { [EModelEndpoint.openAI]: ['topP'] },
+    });
+
+    const formRef: React.MutableRefObject<UseFormReturn<AgentForm> | null> = { current: null };
+    render(
+      <TestForm
+        defaultProvider={EModelEndpoint.openAI}
+        defaultModel="gpt-4o"
+        defaultModelParameters={{ model: 'deployment-override', temperature: 0.5, top_p: 0.9 }}
+        formRef={formRef}
+        models={{ [EModelEndpoint.openAI]: ['gpt-4o'] }}
+        modelsReady={true}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(formRef.current?.getValues('model_parameters')).toEqual({
+        model: 'deployment-override',
+        temperature: 0.5,
+      });
+    });
+  });
+
+  it('keeps a saved model_parameters value while its control is still visible', () => {
+    const formRef: React.MutableRefObject<UseFormReturn<AgentForm> | null> = { current: null };
+    render(
+      <TestForm
+        defaultProvider={EModelEndpoint.openAI}
+        defaultModel="gpt-4o"
+        defaultModelParameters={{ temperature: 0.5, top_p: 0.9 }}
+        formRef={formRef}
+        models={{ [EModelEndpoint.openAI]: ['gpt-4o'] }}
+        modelsReady={true}
+      />,
+    );
+
+    expect(formRef.current?.getValues('model_parameters')).toEqual({
+      temperature: 0.5,
+      top_p: 0.9,
+    });
+  });
+
+  it('keeps saved model_parameters when the provider has no known parameter settings', () => {
+    const formRef: React.MutableRefObject<UseFormReturn<AgentForm> | null> = { current: null };
+    render(
+      <TestForm
+        defaultProvider="removed-provider"
+        defaultModel="removed-model"
+        defaultModelParameters={{ temperature: 0.5, top_p: 0.9 }}
+        formRef={formRef}
+        models={{ 'removed-provider': ['removed-model'] }}
+        modelsReady={true}
+      />,
+    );
+
+    expect(formRef.current?.getValues('model_parameters')).toEqual({
+      temperature: 0.5,
+      top_p: 0.9,
+    });
+  });
+
+  it('gives a numeric parameter one of the two columns', () => {
+    const { getByTestId } = render(
+      <TestForm
+        defaultProvider={EModelEndpoint.openAI}
+        defaultModel="gpt-4o"
+        models={{ [EModelEndpoint.openAI]: ['gpt-4o'] }}
+        modelsReady={true}
+      />,
+    );
+
+    expect(getByTestId('param-maxContextTokens').parentElement).toHaveClass('col-span-1');
+  });
+
+  it('gives a toggle one of the two columns', () => {
+    const { getByTestId } = render(
+      <TestForm
+        defaultProvider={EModelEndpoint.openAI}
+        defaultModel="gpt-4o"
+        models={{ [EModelEndpoint.openAI]: ['gpt-4o'] }}
+        modelsReady={true}
+      />,
+    );
+
+    expect(getByTestId('param-resendFiles').parentElement).toHaveClass('col-span-1');
+  });
+
+  it('gives free text the whole row', () => {
+    const { getByTestId } = render(
+      <TestForm
+        defaultProvider={EModelEndpoint.openAI}
+        defaultModel="gpt-4o"
+        models={{ [EModelEndpoint.openAI]: ['gpt-4o'] }}
+        modelsReady={true}
+      />,
+    );
+
+    expect(getByTestId('param-stop').parentElement).toHaveClass('col-span-2');
+  });
+
+  it('files the parameters under the same headings as the chat panel', () => {
+    const { getByRole } = render(
+      <TestForm
+        defaultProvider={EModelEndpoint.openAI}
+        defaultModel="gpt-4o"
+        models={{ [EModelEndpoint.openAI]: ['gpt-4o'] }}
+        modelsReady={true}
+      />,
+    );
+
+    expect(getByRole('heading', { name: 'com_ui_params_limits' })).toBeInTheDocument();
+  });
+
+  it('prunes saved model_parameters when every known setting is dropped', async () => {
+    mockStartupConfig.mockReturnValue({
+      endpointsDropParamsMap: {
+        [EModelEndpoint.openAI]: (agentParamSettings[EModelEndpoint.openAI] ?? []).map(
+          ({ key }) => key,
+        ),
+      },
+    });
+
+    const formRef: React.MutableRefObject<UseFormReturn<AgentForm> | null> = { current: null };
+    render(
+      <TestForm
+        defaultProvider={EModelEndpoint.openAI}
+        defaultModel="gpt-4o"
+        defaultModelParameters={{ temperature: 0.5, top_p: 0.9 }}
+        formRef={formRef}
+        models={{ [EModelEndpoint.openAI]: ['gpt-4o'] }}
+        modelsReady={true}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(formRef.current?.getValues('model_parameters')).toEqual({});
+    });
+  });
+});

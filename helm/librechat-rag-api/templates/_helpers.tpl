@@ -56,10 +56,3 @@ Create the name of the service account to use
 {{- default "default" .Values.serviceAccount.name }}
 {{- end }}
 {{- end }}
-
-
-{{- define "rag.dbsecretValue" -}}
-{{- $secret :=  .Values.postgresql.auth.existingSecret -}}
-{{- $key := "password" -}}
-{{- printf "%s" (include "exec" (dict "command" "kubectl" "args" (list "get" "secret" $secret "-o=jsonpath={.data." $key "}"))) | b64enc -}}
-{{- end -}}

@@ -1,4 +1,5 @@
 const express = require('express');
+const { adminSamlRelay } = require('~/strategies/samlStrategy');
 const passport = require('passport');
 const crypto = require('node:crypto');
 const openIdClient = require('openid-client');
@@ -12,6 +13,10 @@ const {
 } = require('@librechat/data-schemas');
 const {
   isEnabled,
+  TENANT_CONTEXT_REQUIRED,
+  createPreAuthTenantGuard,
+  requirePreAuthTenantContext,
+  selectLoginAuth,
   getAdminPanelUrl,
   exchangeAdminCode,
   createSetBalanceConfig,
@@ -34,6 +39,7 @@ const {
   getUserById,
   upsertBalanceFields,
 } = require('~/models');
+const { getLdapConfig } = require('~/server/services/Config/ldap');
 const { getAppConfig } = require('~/server/services/Config');
 const getLogStores = require('~/cache/getLogStores');
 const { getOpenIdConfig } = require('~/strategies');
@@ -153,13 +159,22 @@ function buildGoogleAdminRefreshDeps(sessionExpiry) {
   };
 }
 
+const loginAuth = selectLoginAuth({
+  ldap: getLdapConfig(),
+  directory: middleware.requireLdapAuth,
+  local: middleware.requireLocalAuth,
+});
+
 router.post(
   '/login/local',
+  preAuthTenantMiddleware,
+  requirePreAuthTenantContext,
   middleware.logHeaders,
+  middleware.requireSameOrigin,
   middleware.loginLimiter,
   middleware.checkBan,
   middleware.validateEmailLogin,
-  middleware.requireLocalAuth,
+  loginAuth,
   tenantContextMiddleware,
   requireAdminAccess,
   setBalanceConfig,
@@ -230,24 +245,34 @@ function retrievePkceChallenge(provider) {
  * OpenID Admin Routes
  * ────────────────────────────────────────────── */
 
-router.get('/oauth/openid', requireOpenIdConfig, async (req, res, next) => {
-  const state = generateState();
-  const cache = getLogStores(CacheKeys.ADMIN_OAUTH_EXCHANGE);
-  const stored = await storeAndStripChallenge(cache, req, state, 'openid');
-  if (!stored) {
-    return res.redirect(
-      `${getAdminPanelUrl()}/auth/openid/callback?error=pkce_store_failed&error_description=Failed+to+store+PKCE+challenge`,
-    );
-  }
+router.get(
+  '/oauth/openid',
+  preAuthTenantMiddleware,
+  requirePreAuthTenantContext,
+  requireOpenIdConfig,
+  async (req, res, next) => {
+    const state = generateState();
+    const cache = getLogStores(CacheKeys.ADMIN_OAUTH_EXCHANGE);
+    const stored = await storeAndStripChallenge(cache, req, state, 'openid');
+    if (!stored) {
+      return res.redirect(
+        `${getAdminPanelUrl()}/auth/openid/callback?error=pkce_store_failed&error_description=Failed+to+store+PKCE+challenge`,
+      );
+    }
 
-  return passport.authenticate('openidAdmin', {
-    session: false,
-    state,
-  })(req, res, next);
-});
+    return passport.authenticate('openidAdmin', {
+      session: false,
+      state,
+    })(req, res, next);
+  },
+);
 
 router.get(
   '/oauth/openid/callback',
+  preAuthTenantMiddleware,
+  createPreAuthTenantGuard({
+    failureRedirect: `${getAdminPanelUrl()}/auth/openid/callback?error=${TENANT_CONTEXT_REQUIRED}&error_description=Tenant+context+required+in+strict+isolation+mode`,
+  }),
   (req, res, next) => {
     req.oauthState = typeof req.query.state === 'string' ? req.query.state : undefined;
     next();
@@ -270,29 +295,39 @@ router.get(
  * SAML Admin Routes
  * ────────────────────────────────────────────── */
 
-router.get('/oauth/saml', requireAdminStrategy('samlAdmin', 'SAML'), async (req, res, next) => {
-  const state = generateState();
-  const cache = getLogStores(CacheKeys.ADMIN_OAUTH_EXCHANGE);
-  const stored = await storeAndStripChallenge(cache, req, state, 'saml');
-  if (!stored) {
-    return res.redirect(
-      `${getAdminPanelUrl()}/auth/saml/callback?error=pkce_store_failed&error_description=Failed+to+store+PKCE+challenge`,
-    );
-  }
+router.get(
+  '/oauth/saml',
+  preAuthTenantMiddleware,
+  requirePreAuthTenantContext,
+  requireAdminStrategy('samlAdmin', 'SAML'),
+  adminSamlRelay.start,
+  async (req, res, next) => {
+    const state = req.oauthState;
+    const cache = getLogStores(CacheKeys.ADMIN_OAUTH_EXCHANGE);
+    const stored = await storeAndStripChallenge(cache, req, state, 'saml');
+    if (!stored) {
+      return res.redirect(
+        `${getAdminPanelUrl()}/auth/saml/callback?error=pkce_store_failed&error_description=Failed+to+store+PKCE+challenge`,
+      );
+    }
 
-  return passport.authenticate('samlAdmin', {
-    session: false,
-    additionalParams: { RelayState: state },
-  })(req, res, next);
-});
+    return passport.authenticate('samlAdmin', {
+      session: false,
+      additionalParams: { RelayState: state },
+    })(req, res, next);
+  },
+);
 
 router.post(
   '/oauth/saml/callback',
-  (req, res, next) => {
-    req.oauthState = typeof req.body.RelayState === 'string' ? req.body.RelayState : undefined;
-    next();
-  },
+  preAuthTenantMiddleware,
+  createPreAuthTenantGuard({
+    failureRedirect: `${getAdminPanelUrl()}/auth/saml/callback?error=${TENANT_CONTEXT_REQUIRED}&error_description=Tenant+context+required+in+strict+isolation+mode`,
+  }),
   requireAdminStrategy('samlAdmin', 'SAML'),
+  adminSamlRelay.verify(
+    `${getAdminPanelUrl()}/auth/saml/callback?error=auth_failed&error_description=Authentication+failed`,
+  ),
   passport.authenticate('samlAdmin', {
     failureRedirect: `${getAdminPanelUrl()}/auth/saml/callback?error=auth_failed&error_description=Authentication+failed`,
     failureMessage: true,
@@ -312,6 +347,8 @@ router.post(
 
 router.get(
   '/oauth/google',
+  preAuthTenantMiddleware,
+  requirePreAuthTenantContext,
   requireAdminStrategy('googleAdmin', 'Google'),
   async (req, res, next) => {
     const state = generateState();
@@ -335,6 +372,10 @@ router.get(
 
 router.get(
   '/oauth/google/callback',
+  preAuthTenantMiddleware,
+  createPreAuthTenantGuard({
+    failureRedirect: `${getAdminPanelUrl()}/auth/google/callback?error=${TENANT_CONTEXT_REQUIRED}&error_description=Tenant+context+required+in+strict+isolation+mode`,
+  }),
   (req, res, next) => {
     req.oauthState = typeof req.query.state === 'string' ? req.query.state : undefined;
     next();
@@ -359,6 +400,8 @@ router.get(
 
 router.get(
   '/oauth/github',
+  preAuthTenantMiddleware,
+  requirePreAuthTenantContext,
   requireAdminStrategy('githubAdmin', 'GitHub'),
   async (req, res, next) => {
     const state = generateState();
@@ -380,6 +423,10 @@ router.get(
 
 router.get(
   '/oauth/github/callback',
+  preAuthTenantMiddleware,
+  createPreAuthTenantGuard({
+    failureRedirect: `${getAdminPanelUrl()}/auth/github/callback?error=${TENANT_CONTEXT_REQUIRED}&error_description=Tenant+context+required+in+strict+isolation+mode`,
+  }),
   (req, res, next) => {
     req.oauthState = typeof req.query.state === 'string' ? req.query.state : undefined;
     next();
@@ -404,6 +451,8 @@ router.get(
 
 router.get(
   '/oauth/discord',
+  preAuthTenantMiddleware,
+  requirePreAuthTenantContext,
   requireAdminStrategy('discordAdmin', 'Discord'),
   async (req, res, next) => {
     const state = generateState();
@@ -425,6 +474,10 @@ router.get(
 
 router.get(
   '/oauth/discord/callback',
+  preAuthTenantMiddleware,
+  createPreAuthTenantGuard({
+    failureRedirect: `${getAdminPanelUrl()}/auth/discord/callback?error=${TENANT_CONTEXT_REQUIRED}&error_description=Tenant+context+required+in+strict+isolation+mode`,
+  }),
   (req, res, next) => {
     req.oauthState = typeof req.query.state === 'string' ? req.query.state : undefined;
     next();
@@ -449,6 +502,8 @@ router.get(
 
 router.get(
   '/oauth/facebook',
+  preAuthTenantMiddleware,
+  requirePreAuthTenantContext,
   requireAdminStrategy('facebookAdmin', 'Facebook'),
   async (req, res, next) => {
     const state = generateState();
@@ -470,6 +525,10 @@ router.get(
 
 router.get(
   '/oauth/facebook/callback',
+  preAuthTenantMiddleware,
+  createPreAuthTenantGuard({
+    failureRedirect: `${getAdminPanelUrl()}/auth/facebook/callback?error=${TENANT_CONTEXT_REQUIRED}&error_description=Tenant+context+required+in+strict+isolation+mode`,
+  }),
   (req, res, next) => {
     req.oauthState = typeof req.query.state === 'string' ? req.query.state : undefined;
     next();
@@ -492,24 +551,34 @@ router.get(
  * Apple Admin Routes (POST callback)
  * ────────────────────────────────────────────── */
 
-router.get('/oauth/apple', requireAdminStrategy('appleAdmin', 'Apple'), async (req, res, next) => {
-  const state = generateState();
-  const cache = getLogStores(CacheKeys.ADMIN_OAUTH_EXCHANGE);
-  const stored = await storeAndStripChallenge(cache, req, state, 'apple');
-  if (!stored) {
-    return res.redirect(
-      `${getAdminPanelUrl()}/auth/apple/callback?error=pkce_store_failed&error_description=Failed+to+store+PKCE+challenge`,
-    );
-  }
+router.get(
+  '/oauth/apple',
+  preAuthTenantMiddleware,
+  requirePreAuthTenantContext,
+  requireAdminStrategy('appleAdmin', 'Apple'),
+  async (req, res, next) => {
+    const state = generateState();
+    const cache = getLogStores(CacheKeys.ADMIN_OAUTH_EXCHANGE);
+    const stored = await storeAndStripChallenge(cache, req, state, 'apple');
+    if (!stored) {
+      return res.redirect(
+        `${getAdminPanelUrl()}/auth/apple/callback?error=pkce_store_failed&error_description=Failed+to+store+PKCE+challenge`,
+      );
+    }
 
-  return passport.authenticate('appleAdmin', {
-    session: false,
-    state,
-  })(req, res, next);
-});
+    return passport.authenticate('appleAdmin', {
+      session: false,
+      state,
+    })(req, res, next);
+  },
+);
 
 router.post(
   '/oauth/apple/callback',
+  preAuthTenantMiddleware,
+  createPreAuthTenantGuard({
+    failureRedirect: `${getAdminPanelUrl()}/auth/apple/callback?error=${TENANT_CONTEXT_REQUIRED}&error_description=Tenant+context+required+in+strict+isolation+mode`,
+  }),
   (req, res, next) => {
     req.oauthState = typeof req.body.state === 'string' ? req.body.state : undefined;
     next();

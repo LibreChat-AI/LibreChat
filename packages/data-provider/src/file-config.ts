@@ -1,7 +1,14 @@
 import { z } from 'zod';
 import type { EndpointFileConfig, FileConfig, RegexLike } from './types/files';
+import type { ResponsesApiRouting } from './types';
 import { EModelEndpoint, isAgentsEndpoint, isDocumentSupportedProvider } from './schemas';
+import { gpt6Tier, gpt6Release, gptPointReleaseFamily } from './families';
 import { normalizeEndpointName } from './utils';
+
+/** Parallel storage deletions during rollback of a failed skill archive import. */
+export const DEFAULT_SKILL_IMPORT_CLEANUP_CONCURRENCY = 8;
+/** Parallel provider deletions during a whole-Skill cleanup pass. */
+export const DEFAULT_SKILL_DELETION_CLEANUP_CONCURRENCY = 8;
 
 export const supportsFiles = {
   [EModelEndpoint.openAI]: true,
@@ -25,6 +32,8 @@ export const excelFileTypes = [
   'application/xls',
   'application/x-xls',
   'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  'application/vnd.ms-excel.sheet.macroEnabled.12',
+  'application/vnd.ms-excel.sheet.binary.macroenabled.12', // .xlsb - Excel Binary Workbook
 ];
 
 export const fullMimeTypesList = [
@@ -54,6 +63,8 @@ export const fullMimeTypesList = [
   'image/png',
   'image/heic',
   'image/heif',
+  'image/svg',
+  'image/svg+xml',
   'application/x-tar',
   'application/x-sh',
   'application/typescript',
@@ -121,6 +132,8 @@ export const codeInterpreterMimeTypesList = [
   'image/png',
   'image/heic',
   'image/heif',
+  'image/svg',
+  'image/svg+xml',
   'application/x-tar',
   'application/typescript',
   'application/xml',
@@ -177,6 +190,104 @@ export const bedrockDocumentFormats: Record<string, BedrockDocumentFormat> = {
   'text/markdown': 'md',
 };
 
+/**
+ * Whether an upload belongs to the conversation rather than to the agent. The value
+ * arrives from multipart form data, so it can be the string "false", which is truthy.
+ * Shared so the route, the authorization check and processing cannot disagree about it.
+ */
+export const isMessageFileUpload = (value?: boolean | string | null): boolean =>
+  value === true || value === 'true';
+
+/**
+ * Whether the upload's conversation uses the Responses API, which decides whether Azure
+ * can carry a document natively. Multipart form data has no booleans, so it arrives as
+ * the string "true".
+ */
+export const isResponsesApiUpload = (value?: boolean | string | null): boolean =>
+  value === true || value === 'true';
+
+/**
+ * The name a file carries inside the code sandbox.
+ *
+ * Image uploads are converted to the configured output type while the record keeps the
+ * original filename, so the extension has to follow the stored bytes or the sandbox
+ * decoder is handed a mismatch. Provisioning and priming both resolve the mount path
+ * from here: deriving it twice under different rules leaves a later turn advertising a
+ * path that does not exist in the sandbox.
+ */
+export const resolveSandboxFilename = (filename: string, mimeType?: string | null): string => {
+  if (!mimeType?.startsWith('image/')) {
+    return filename;
+  }
+  const subtype = mimeType.slice('image/'.length);
+  if (!['webp', 'png', 'jpeg', 'gif'].includes(subtype)) {
+    return filename;
+  }
+  const accepted = subtype === 'jpeg' ? ['.jpg', '.jpeg'] : [`.${subtype}`];
+  const lastDot = filename.lastIndexOf('.');
+  const currentExt = lastDot > 0 ? filename.slice(lastDot).toLowerCase() : '';
+  if (accepted.includes(currentExt)) {
+    return filename;
+  }
+  const base = lastDot > 0 ? filename.slice(0, lastDot) : filename;
+  return `${base}${accepted[0]}`;
+};
+
+/**
+ * The Responses setting a turn actually runs on. A saved agent's own record wins, since
+ * execution reads its model parameters; a conversation only answers for itself. Upload
+ * and delivery must agree here, or a document is stored as raw provider content and then
+ * re-resolved to text it has no extraction for.
+ */
+export const resolveUseResponsesApi = (
+  agentValue?: boolean | null,
+  conversationValue?: boolean | null,
+): boolean | undefined => agentValue ?? conversationValue ?? undefined;
+
+/** Models whose native OpenAI and Azure execution defaults to Responses. Keep
+ * this shared with client upload routing so documents follow the API that the
+ * backend will actually invoke. Explicit false remains an opt-out. */
+export const prefersResponsesApiByModel = (model?: string | null): boolean =>
+  gpt6Tier(model) != null;
+
+/** The server has transport and administrator settings the browser cannot see.
+ * Missing policy never enables model-based uploads (including during upgrades). */
+export const resolveEffectiveUseResponsesApi = ({
+  value,
+  endpoint,
+  model,
+  routing,
+  webSearch,
+}: {
+  value?: boolean | null;
+  endpoint?: string | null;
+  model?: string | null;
+  routing?: ResponsesApiRouting;
+  webSearch?: boolean | null;
+}): boolean | undefined => {
+  if (endpoint !== EModelEndpoint.openAI && endpoint !== EModelEndpoint.azureOpenAI) {
+    return value ?? undefined;
+  }
+  let policy = model ? routing?.[model] : undefined;
+  /** A native point release follows its family until the server lists it. Azure
+   * routing is keyed by configured deployments, so a family's policy there says
+   * nothing about a release that is not deployed. */
+  const releaseFamily =
+    endpoint === EModelEndpoint.openAI && model ? gptPointReleaseFamily(model) : undefined;
+  if (!policy && releaseFamily) {
+    policy = routing?.[releaseFamily];
+  }
+  const tier = gpt6Tier(model);
+  if (!policy && tier) {
+    policy = routing?.[`gpt-6-${tier}-*`] ?? routing?.[`${gpt6Release(model)}-*`];
+  }
+  policy ??= routing?.['*'];
+  if (!policy) return value ?? undefined;
+  if (webSearch && policy.withWebSearch) policy = policy.withWebSearch;
+  if (value == null) return policy.default;
+  return value ? policy.on : policy.off;
+};
+
 export const isBedrockDocumentType = (mimeType?: string): boolean =>
   mimeType != null && mimeType in bedrockDocumentFormats;
 
@@ -214,7 +325,7 @@ export const isAnthropicDocumentType = (mimeType?: string): boolean =>
   mimeType === 'application/pdf' || isAnthropicTextDocumentType(mimeType);
 
 export const excelMimeTypes =
-  /^application\/(vnd\.ms-excel|msexcel|x-msexcel|x-ms-excel|x-excel|x-dos_ms_excel|xls|x-xls|vnd\.openxmlformats-officedocument\.spreadsheetml\.sheet)$/;
+  /^application\/(vnd\.ms-excel|msexcel|x-msexcel|x-ms-excel|x-excel|x-dos_ms_excel|xls|x-xls|vnd\.openxmlformats-officedocument\.spreadsheetml\.sheet|vnd\.ms-excel\.sheet\.macro[Ee]nabled\.12|vnd\.ms-excel\.sheet\.binary\.macro[Ee]nabled\.12)$/;
 
 export const textMimeTypes =
   /^(text\/(x-c|x-csharp|tab-separated-values|x-c\+\+|x-h|x-java|html|markdown|x-php|x-python|x-script\.python|x-ruby|x-tex|plain|css|vtt|javascript|csv|xml|calendar))$/;
@@ -223,6 +334,12 @@ export const applicationMimeTypes =
   /^(application\/(epub\+zip|csv|json|msword|pdf|x-tar|x-sh|x-zip-compressed|typescript|sql|yaml|x-parquet|vnd\.apache\.parquet|vnd\.coffeescript|vnd\.openxmlformats-officedocument\.(wordprocessingml\.document|presentationml\.(presentation|template)|spreadsheetml\.sheet)|vnd\.oasis\.opendocument\.(text|spreadsheet|presentation|graphics)|xml|zip))$/;
 
 export const imageMimeTypes = /^image\/(jpeg|gif|png|webp|heic|heif)$/;
+
+export const svgMimeTypes = /^image\/(svg|svg\+xml)$/;
+
+/** Whether a MIME type names an SVG image, ignoring parameters and casing. */
+export const isSvgMimeType = (mimeType?: string | null): boolean =>
+  mimeType != null && svgMimeTypes.test(mimeType.split(';', 1)[0].trim().toLowerCase());
 
 export const audioMimeTypes =
   /^audio\/(mp3|mpeg|mpeg3|wav|wave|x-wav|ogg|vorbis|mp4|m4a|x-m4a|flac|x-flac|webm|aac|wma|opus)$/;
@@ -249,7 +366,7 @@ export const documentParserMimeTypes = [
   /^application\/vnd\.oasis\.opendocument\.text$/,
 ];
 
-export const defaultTextMimeTypes = [/^[\w.-]+\/[\w.-]+$/];
+export const defaultTextMimeTypes = [/^[\w.-]+\/[\w.+-]+$/];
 
 export const defaultSTTMimeTypes = [audioMimeTypes];
 
@@ -261,9 +378,11 @@ export const supportedMimeTypes = [
   videoMimeTypes,
   audioMimeTypes,
   /** Supported by LC Code Interpreter API */
-  /^image\/(svg|svg\+xml)$/,
+  svgMimeTypes,
   /** .eml email files */
   /^message\/rfc822$/,
+  /* .msg (application/vnd.ms-outlook) is deliberately absent: it is an OLE2 binary with no
+   * built-in extractor, so it is inferable but only accepted where an operator opts in. */
 ];
 
 export const codeInterpreterMimeTypes = [
@@ -271,6 +390,7 @@ export const codeInterpreterMimeTypes = [
   excelMimeTypes,
   applicationMimeTypes,
   imageMimeTypes,
+  svgMimeTypes,
 ];
 
 export const codeTypeMapping: { [key: string]: string } = {
@@ -291,10 +411,13 @@ export const codeTypeMapping: { [key: string]: string } = {
   zip: 'application/zip', // .zip - ZIP archive
   txt: 'text/plain', // .txt - Plain text file
   log: 'text/plain', // .log - Log file
+  rst: 'text/plain', // .rst - reStructuredText document
   csv: 'text/csv', // .csv - Comma-separated values
   tsv: 'text/tab-separated-values', // .tsv - Tab-separated values
   parquet: 'application/x-parquet', // .parquet - Apache Parquet columnar storage
   json: 'application/json', // .json - JSON file
+  jsonl: 'text/plain', // .jsonl - JSON Lines
+  ndjson: 'text/plain', // .ndjson - Newline-delimited JSON
   xml: 'application/xml', // .xml - XML file
   html: 'text/html', // .html - HTML file
   htm: 'text/html', // .htm - HTML file
@@ -321,6 +444,7 @@ export const codeTypeMapping: { [key: string]: string } = {
   cljc: 'text/plain', // .cljc - Clojure common source
   elm: 'text/plain', // .elm - Elm source
   eml: 'message/rfc822', // .eml - Email message (RFC 822)
+  msg: 'application/vnd.ms-outlook', // .msg - Outlook email message
   erl: 'text/plain', // .erl - Erlang source
   hrl: 'text/plain', // .hrl - Erlang header
   ex: 'text/plain', // .ex - Elixir source
@@ -350,6 +474,7 @@ export const codeTypeMapping: { [key: string]: string } = {
   conf: 'text/plain', // .conf - Config file
   env: 'text/plain', // .env - Environment file
   properties: 'text/plain', // .properties - Java properties
+  csproj: 'text/plain', // .csproj - MSBuild project file
   graphql: 'text/plain', // .graphql - GraphQL schema/query
   gql: 'text/plain', // .gql - GraphQL schema/query
   proto: 'text/plain', // .proto - Protocol Buffers
@@ -365,6 +490,11 @@ export const codeTypeMapping: { [key: string]: string } = {
   psm1: 'text/plain', // .psm1 - PowerShell module
   bat: 'text/plain', // .bat - Batch script
   cmd: 'text/plain', // .cmd - Windows command script
+  reg: 'text/plain', // .reg - Windows Registry Editor file
+  ahk: 'text/plain', // .ahk - AutoHotkey script
+  vbs: 'text/plain', // .vbs - VBScript
+  vb: 'text/plain', // .vb - Visual Basic source
+  bas: 'text/plain', // .bas - BASIC source
   asm: 'text/plain', // .asm - Assembly source
   s: 'text/plain', // .s - Assembly source
   v: 'text/plain', // .v - V or Verilog source
@@ -374,6 +504,8 @@ export const codeTypeMapping: { [key: string]: string } = {
   d: 'text/plain', // .d - D source
   pas: 'text/plain', // .pas - Pascal source
   pp: 'text/plain', // .pp - Pascal/Puppet source
+  dpr: 'text/plain', // .dpr - Delphi project source
+  dfm: 'text/plain', // .dfm - Delphi form definition
   f90: 'text/plain', // .f90 - Fortran 90 source
   f95: 'text/plain', // .f95 - Fortran 95 source
   f03: 'text/plain', // .f03 - Fortran 2003 source
@@ -396,6 +528,8 @@ export const codeTypeMapping: { [key: string]: string } = {
   docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', // .docx - Word
   xls: 'application/vnd.ms-excel', // .xls - Excel (legacy)
   xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', // .xlsx - Excel
+  xlsm: 'application/vnd.ms-excel.sheet.macroEnabled.12', // .xlsm - Excel macro-enabled
+  xlsb: 'application/vnd.ms-excel.sheet.binary.macroenabled.12', // .xlsb - Excel Binary Workbook
   ppt: 'application/vnd.ms-powerpoint', // .ppt - PowerPoint (legacy)
   pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation', // .pptx - PowerPoint
   potx: 'application/vnd.openxmlformats-officedocument.presentationml.template', // .potx - PowerPoint template
@@ -409,6 +543,7 @@ export const codeTypeMapping: { [key: string]: string } = {
 export const imageTypeMapping: { [key: string]: string } = {
   heic: 'image/heic',
   heif: 'image/heif',
+  svg: 'image/svg+xml',
 };
 
 /** Normalizes non-standard MIME types that browsers may report to their canonical forms */
@@ -420,22 +555,72 @@ export const mimeTypeAliases: Readonly<Record<string, string>> = {
   'application/x-shellscript': 'application/x-sh',
   /** libmagic, i.e. `file --mime-type` */
   'text/x-shellscript': 'application/x-sh',
+  /** freedesktop shared-mime-info and Windows registries for .vbs, .vb, .bas */
+  'text/vbscript': 'text/plain',
+  'text/vbs': 'text/plain',
+  'text/x-vbscript': 'text/plain',
+  'application/x-vbscript': 'text/plain',
+  'text/x-vb': 'text/plain',
+  'text/x-basic': 'text/plain',
+  /** freedesktop shared-mime-info and IANA MIME types for .rst */
+  'text/x-rst': 'text/plain',
+  'text/prs.fallenstein.rst': 'text/plain',
+  /** freedesktop shared-mime-info MIME type for .reg */
+  'text/x-ms-regedit': 'text/plain',
+  /** JSON Lines / NDJSON types reported by some OS registries and HTTP clients */
+  'application/jsonl': 'text/plain',
+  'application/jsonlines': 'text/plain',
+  'application/x-jsonlines': 'text/plain',
+  'application/ndjson': 'text/plain',
+  'application/x-ndjson': 'text/plain',
+  /** freedesktop shared-mime-info (Chrome and Firefox on Linux) and `file-type` */
+  'application/vnd.ms-excel.sheet.macroenabled.12':
+    'application/vnd.ms-excel.sheet.macroEnabled.12',
+  /** IANA and Windows Excel casing variant for .xlsb (looked up by lowercased base type) */
+  'application/vnd.ms-excel.sheet.binary.macroenabled.12':
+    'application/vnd.ms-excel.sheet.binary.macroenabled.12',
+  /** Some Windows clients with Outlook installed report .msg as x-msg */
+  'application/x-msg': 'application/vnd.ms-outlook',
 };
 
+const extensionlessCodeNames = new Set(['dockerfile', 'makefile']);
+
+function lookupOwn(map: Readonly<Record<string, string>>, key: string): string | undefined {
+  return Object.prototype.hasOwnProperty.call(map, key) ? map[key] : undefined;
+}
+
 /**
- * Infers the MIME type from a file's extension when the browser doesn't recognize it,
- * and normalizes known non-standard MIME type aliases to their canonical forms.
+ * Infers the MIME type from a file's extension when the browser reports no type or only the
+ * generic `application/octet-stream`, and normalizes known non-standard MIME type aliases to
+ * their canonical forms.
  * @param fileName - The file name including its extension
  * @param currentType - The MIME type reported by the browser (may be empty string)
  * @returns The normalized or inferred MIME type; empty string if unresolvable
  */
 export function inferMimeType(fileName: string, currentType: string): string {
-  if (currentType) {
-    return mimeTypeAliases[currentType] ?? currentType;
+  const raw = currentType ?? '';
+  const base = raw.split(';')[0].trim().toLowerCase();
+  const normalized = base ? (lookupOwn(mimeTypeAliases, base) ?? raw) : raw;
+
+  if (base && base !== 'application/octet-stream') {
+    return normalized;
   }
 
-  const extension = fileName.split('.').pop()?.toLowerCase() ?? '';
-  return codeTypeMapping[extension] || imageTypeMapping[extension] || currentType;
+  const name = (fileName ?? '').split(/[\\/]/).pop() ?? '';
+  const dot = name.lastIndexOf('.');
+  let key = '';
+  if (dot >= 0) {
+    key = name.slice(dot + 1).toLowerCase();
+  } else {
+    const lower = name.toLowerCase();
+    if (extensionlessCodeNames.has(lower)) {
+      key = lower;
+    }
+  }
+
+  return (
+    (key && (lookupOwn(codeTypeMapping, key) || lookupOwn(imageTypeMapping, key))) || normalized
+  );
 }
 
 export const retrievalMimeTypes = [
@@ -450,6 +635,8 @@ export const mbToBytes = (mb: number): number => mb * megabyte;
 const defaultSizeLimit = mbToBytes(512);
 const defaultSkillImportSizeLimit = mbToBytes(50);
 const defaultTokenLimit = 100000;
+const defaultContextSizeLimit = mbToBytes(128);
+const defaultContextCharLimit = 1_000_000;
 const assistantsFileConfig = {
   fileLimit: 10,
   fileSizeLimit: defaultSizeLimit,
@@ -458,7 +645,25 @@ const assistantsFileConfig = {
   disabled: false,
 };
 
+/** Default limits for server-side PPTX EMF/WMF metafile SVG conversion. */
+export const DEFAULT_PPTX_METAFILE_LIMITS = {
+  maxEntries: 64,
+  maxEntryBytes: 512 * 1024,
+  maxTotalBytes: 8 * megabyte,
+  maxRecords: 10_000,
+  maxCanvasDimension: 2048,
+  maxSvgBytes: 256 * 1024,
+  maxTotalSvgBytes: 384 * 1024,
+  maxConvertMs: 1000,
+  maxStartupMs: 10_000,
+  maxIdleWorkers: 1,
+  idleWorkerMs: 30_000,
+} as const;
+
 export const fileConfig = {
+  retainedFileCleanup: false,
+  deletionRetryLimit: 5,
+  vectorDeletionConcurrency: 4,
   endpoints: {
     [EModelEndpoint.assistants]: assistantsFileConfig,
     [EModelEndpoint.azureAssistants]: assistantsFileConfig,
@@ -480,10 +685,17 @@ export const fileConfig = {
   },
   skills: {
     fileSizeLimit: defaultSkillImportSizeLimit,
+    importCleanupConcurrency: DEFAULT_SKILL_IMPORT_CLEANUP_CONCURRENCY,
+    deletionCleanupConcurrency: DEFAULT_SKILL_DELETION_CLEANUP_CONCURRENCY,
+  },
+  pptxMetafile: {
+    ...DEFAULT_PPTX_METAFILE_LIMITS,
   },
   serverFileSizeLimit: defaultSizeLimit,
   avatarSizeLimit: mbToBytes(2),
   fileTokenLimit: defaultTokenLimit,
+  fileContextSizeLimit: defaultContextSizeLimit,
+  fileContextCharLimit: defaultContextCharLimit,
   clientImageResize: {
     enabled: false,
     maxWidth: 1900,
@@ -505,7 +717,30 @@ export const fileConfig = {
   },
 };
 
-const supportedMimeTypesSchema = z.array(z.string()).optional();
+export const supportedMimeTypesSchema = z
+  .array(
+    z.string().superRefine((pattern, context) => {
+      try {
+        compileMimeRegex(pattern);
+      } catch {
+        context.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: 'Invalid MIME type regex: not supported by the configured regex engine',
+        });
+      }
+    }),
+  )
+  .optional();
+
+export const DefaultLLMDeliveryPath = z.enum(['provider', 'text', 'none']);
+export type TDefaultLLMDeliveryPath = z.infer<typeof DefaultLLMDeliveryPath>;
+
+export const defaultLLMDeliveryPathSchema = z.object({
+  fallback: DefaultLLMDeliveryPath.optional(),
+  overrides: z.record(z.string(), DefaultLLMDeliveryPath).optional(),
+});
+export type TDefaultLLMDeliveryPathConfig = z.infer<typeof defaultLLMDeliveryPathSchema>;
+type TDeliveryPathOverrides = NonNullable<TDefaultLLMDeliveryPathConfig['overrides']>;
 
 export const endpointFileConfigSchema = z.object({
   disabled: z.boolean().optional(),
@@ -513,18 +748,51 @@ export const endpointFileConfigSchema = z.object({
   fileSizeLimit: z.number().min(0).optional(),
   totalSizeLimit: z.number().min(0).optional(),
   supportedMimeTypes: supportedMimeTypesSchema.optional(),
+  defaultLLMDeliveryPath: defaultLLMDeliveryPathSchema.optional(),
+  legacyFileUploadUX: z.boolean().optional(),
+  textFallbackWithoutTools: z.boolean().optional(),
 });
 
 const skillFileConfigSchema = z.object({
   fileSizeLimit: z.number().min(0).optional(),
+  importCleanupConcurrency: z.number().int().positive().optional(),
+  deletionCleanupConcurrency: z.number().int().positive().optional(),
 });
 
+export const pptxMetafileConfigSchema = z.object({
+  maxEntries: z.number().int().min(0).optional(),
+  maxEntryBytes: z.number().int().positive().optional(),
+  maxTotalBytes: z.number().int().positive().optional(),
+  maxRecords: z.number().int().positive().optional(),
+  maxCanvasDimension: z.number().int().positive().optional(),
+  maxSvgBytes: z.number().int().positive().optional(),
+  maxTotalSvgBytes: z.number().int().positive().optional(),
+  maxConvertMs: z.number().int().positive().optional(),
+  maxStartupMs: z.number().int().positive().optional(),
+  maxIdleWorkers: z.number().int().min(0).optional(),
+  idleWorkerMs: z.number().int().min(0).optional(),
+});
+
+export type TPptxMetafileConfig = z.infer<typeof pptxMetafileConfigSchema>;
+
 export const fileConfigSchema = z.object({
-  endpoints: z.record(endpointFileConfigSchema).optional(),
+  /** Enable only after every replica and rollback target reads retained file destinations. */
+  retainedFileCleanup: z.boolean().optional(),
+  /** Maximum automatic retries per discarded upload, persisted across tab reloads. */
+  deletionRetryLimit: z.number().int().positive().optional(),
+  /** UTC cutoff chosen after all legacy writers and rollback targets are retired. */
+  vectorOwnershipTrackingStart: z.string().datetime().optional(),
+  vectorDeletionConcurrency: z.number().int().min(1).max(16).optional(),
+  endpoints: z.record(z.string(), endpointFileConfigSchema).optional(),
   skills: skillFileConfigSchema.optional(),
+  pptxMetafile: pptxMetafileConfigSchema.optional(),
   serverFileSizeLimit: z.number().min(0).optional(),
   avatarSizeLimit: z.number().min(0).optional(),
   fileTokenLimit: z.number().min(0).optional(),
+  fileContextSizeLimit: z.number().min(0).optional(),
+  fileContextCharLimit: z.number().min(0).optional(),
+  codeEnvLivenessSafeWindowMs: z.number().min(0).optional(),
+  legacySearchProbeTimeoutMs: z.number().min(1).optional(),
   imageGeneration: z
     .object({
       percentage: z.number().min(0).max(100).optional(),
@@ -549,6 +817,14 @@ export const fileConfigSchema = z.object({
       supportedMimeTypes: supportedMimeTypesSchema.optional(),
     })
     .optional(),
+  stt: z
+    .object({
+      supportedMimeTypes: supportedMimeTypesSchema.optional(),
+    })
+    .optional(),
+  defaultLLMDeliveryPath: defaultLLMDeliveryPathSchema.optional(),
+  legacyFileUploadUX: z.boolean().optional(),
+  textFallbackWithoutTools: z.boolean().optional(),
 });
 
 export type TFileConfig = z.infer<typeof fileConfigSchema>;
@@ -561,9 +837,17 @@ export type TFileConfig = z.infer<typeof fileConfigSchema>;
  */
 let compileMimeRegex: (pattern: string) => RegexLike = (pattern) => new RegExp(pattern);
 
+type DynamicFileConfig = z.infer<typeof fileConfigSchema>;
+
+/** Merged results are memoized per `dynamic` object identity; callers must treat them as read-only. */
+let mergedConfigCache = new WeakMap<DynamicFileConfig, FileConfig>();
+let staticMergedConfig: FileConfig | undefined;
+
 /** Override the MIME-pattern compiler; the server injects a linear-time engine at startup. */
 export const setFileConfigRegexCompiler = (compile: (pattern: string) => RegexLike): void => {
   compileMimeRegex = compile;
+  mergedConfigCache = new WeakMap();
+  staticMergedConfig = undefined;
 };
 
 /** Returned when every configured pattern fails to compile, so consumers that read an empty
@@ -597,6 +881,18 @@ export const isPermissiveMimeConfig = (types?: RegexLike[]): boolean => {
     return false;
   }
   return types.some((regex) => regex.test('x-librechat/x-probe'));
+};
+
+/**
+ * Detects whether an endpoint's `supportedMimeTypes` were set by the admin rather than inherited
+ * from the built-in default list. Inheritance is signaled by referential identity with
+ * `supportedMimeTypes`, which `mergeWithDefault` preserves for unconfigured endpoints.
+ */
+export const isExplicitMimeConfig = (types?: RegexLike[]): types is RegexLike[] => {
+  if (!types || types.length === 0) {
+    return false;
+  }
+  return types !== supportedMimeTypes;
 };
 
 /** The kind of content a provider upload path can actually send to the model. */
@@ -690,6 +986,8 @@ const documentMimeExtensions: ReadonlyArray<readonly [string, readonly string[]]
   ['application/xls', ['.xls']],
   ['application/x-xls', ['.xls']],
   ['application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', ['.xlsx']],
+  ['application/vnd.ms-excel.sheet.macroEnabled.12', ['.xlsm']],
+  ['application/vnd.ms-excel.sheet.binary.macroenabled.12', ['.xlsb']],
   ['application/vnd.ms-powerpoint', ['.ppt']],
   ['application/vnd.openxmlformats-officedocument.presentationml.presentation', ['.pptx']],
   ['application/vnd.openxmlformats-officedocument.presentationml.template', ['.potx']],
@@ -714,7 +1012,15 @@ const documentMimeExtensions: ReadonlyArray<readonly [string, readonly string[]]
   ['text/html', ['.html', '.htm']],
   ['text/calendar', ['.ics']],
   ['message/rfc822', ['.eml']],
+  ['application/vnd.ms-outlook', ['.msg']],
 ];
+
+/** Preferred extension for a known document MIME type, including its leading dot. */
+export function getDocumentFileExtension(mimeType?: string): string | undefined {
+  const normalized = mimeType?.split(';', 1)[0].trim().toLowerCase();
+  const canonical = normalized === 'text/comma-separated-values' ? 'text/csv' : normalized;
+  return documentMimeExtensions.find(([type]) => type.toLowerCase() === canonical)?.[1][0];
+}
 
 const documentMimeSet = new Set(documentMimeExtensions.map(([mimeType]) => mimeType));
 
@@ -871,7 +1177,81 @@ function mergeWithDefault(
     fileSizeLimit: endpointConfig.fileSizeLimit ?? defaultConfig.fileSizeLimit,
     totalSizeLimit: endpointConfig.totalSizeLimit ?? defaultConfig.totalSizeLimit,
     supportedMimeTypes: endpointConfig.supportedMimeTypes ?? defaultMimeTypes,
+    defaultLLMDeliveryPath: mergeDeliveryPathConfig(
+      endpointConfig.defaultLLMDeliveryPath,
+      defaultConfig.defaultLLMDeliveryPath,
+    ),
+    legacyFileUploadUX: endpointConfig.legacyFileUploadUX ?? defaultConfig.legacyFileUploadUX,
+    textFallbackWithoutTools:
+      endpointConfig.textFallbackWithoutTools ?? defaultConfig.textFallbackWithoutTools,
   };
+}
+
+/**
+ * Deep-merges delivery-path config so an endpoint that supplies only one override
+ * still inherits the default's fallback and shared overrides. Whole-object
+ * replacement would silently drop the inherited routing.
+ */
+function mergeDeliveryPathConfig(
+  endpointValue?: TDefaultLLMDeliveryPathConfig,
+  defaultValue?: TDefaultLLMDeliveryPathConfig,
+): TDefaultLLMDeliveryPathConfig | undefined {
+  if (!endpointValue) {
+    return defaultValue;
+  }
+  if (!defaultValue) {
+    return endpointValue;
+  }
+  /* An endpoint fallback terminates resolution after that endpoint's own overrides,
+   * so inheriting the lower layer's overrides would promote them above it. Only when
+   * the endpoint declares no fallback does resolution continue downward, and then the
+   * merged map reproduces the chain exactly: endpoint overrides, default overrides,
+   * default fallback. */
+  if (endpointValue.fallback != null) {
+    return endpointValue;
+  }
+  const hasOverrides = endpointValue.overrides != null || defaultValue.overrides != null;
+  return {
+    ...(defaultValue.fallback != null ? { fallback: defaultValue.fallback } : {}),
+    ...(hasOverrides
+      ? { overrides: { ...shadowByWildcard(defaultValue.overrides, endpointValue.overrides) } }
+      : {}),
+  };
+}
+
+/**
+ * Flattens two override layers into one map that still resolves like the layered chain.
+ * Resolution reads exact keys before wildcards, so a plain spread would let a lower
+ * layer's `image/png` outrank the upper layer's `image/*`. Dropping the entries an
+ * upper wildcard covers restores precedence without changing how lookups work.
+ */
+function shadowByWildcard(
+  lower?: TDeliveryPathOverrides,
+  upper?: TDeliveryPathOverrides,
+): TDeliveryPathOverrides {
+  if (!lower) {
+    return { ...upper };
+  }
+  const upperWildcards = new Set<string>();
+  for (const key in upper) {
+    if (key.endsWith('/*')) {
+      upperWildcards.add(key.slice(0, -1));
+    }
+  }
+  if (upperWildcards.size === 0) {
+    return { ...lower, ...upper };
+  }
+  const retained: TDeliveryPathOverrides = {};
+  for (const key in lower) {
+    const isShadowed =
+      !key.endsWith('/*') &&
+      upperWildcards.has(key.slice(0, key.indexOf('/') + 1)) &&
+      upper?.[key] == null;
+    if (!isShadowed) {
+      retained[key] = lower[key];
+    }
+  }
+  return { ...retained, ...upper };
 }
 
 export function getEndpointFileConfig(params: {
@@ -886,11 +1266,21 @@ export function getEndpointFileConfig(params: {
   }
 
   /** Compute an effective default by merging user-configured default over the base default */
-  const baseDefaultConfig = fileConfig.endpoints.default;
+  const baseDefaultConfig: EndpointFileConfig = fileConfig.endpoints.default;
+  const globalDefaultConfig: EndpointFileConfig = {
+    ...baseDefaultConfig,
+    defaultLLMDeliveryPath: mergeDeliveryPathConfig(
+      mergedFileConfig.defaultLLMDeliveryPath,
+      baseDefaultConfig.defaultLLMDeliveryPath,
+    ),
+    legacyFileUploadUX: mergedFileConfig.legacyFileUploadUX ?? baseDefaultConfig.legacyFileUploadUX,
+    textFallbackWithoutTools:
+      mergedFileConfig.textFallbackWithoutTools ?? baseDefaultConfig.textFallbackWithoutTools,
+  };
   const userDefaultConfig = mergedFileConfig.endpoints.default;
   const defaultConfig = userDefaultConfig
-    ? mergeWithDefault(userDefaultConfig, baseDefaultConfig, 'default')
-    : baseDefaultConfig;
+    ? mergeWithDefault(userDefaultConfig, globalDefaultConfig, 'default')
+    : globalDefaultConfig;
 
   const normalizedEndpoint = normalizeEndpointName(endpoint ?? '');
   const standardEndpoints = new Set([
@@ -976,7 +1366,19 @@ export function getEndpointFileConfig(params: {
   return defaultConfig;
 }
 
-export function mergeFileConfig(dynamic: z.infer<typeof fileConfigSchema> | undefined): FileConfig {
+export function mergeFileConfig(dynamic: DynamicFileConfig | undefined): FileConfig {
+  if (!dynamic) {
+    return (staticMergedConfig ??= buildMergedFileConfig(undefined));
+  }
+  let merged = mergedConfigCache.get(dynamic);
+  if (!merged) {
+    merged = buildMergedFileConfig(dynamic);
+    mergedConfigCache.set(dynamic, merged);
+  }
+  return merged;
+}
+
+function buildMergedFileConfig(dynamic: DynamicFileConfig | undefined): FileConfig {
   const mergedConfig: FileConfig = {
     ...fileConfig,
     endpoints: {
@@ -984,6 +1386,9 @@ export function mergeFileConfig(dynamic: z.infer<typeof fileConfigSchema> | unde
     },
     skills: {
       ...fileConfig.skills,
+    },
+    pptxMetafile: {
+      ...fileConfig.pptxMetafile,
     },
     ocr: {
       ...fileConfig.ocr,
@@ -1002,6 +1407,33 @@ export function mergeFileConfig(dynamic: z.infer<typeof fileConfigSchema> | unde
     return mergedConfig;
   }
 
+  if (dynamic.retainedFileCleanup !== undefined) {
+    mergedConfig.retainedFileCleanup = dynamic.retainedFileCleanup;
+  }
+
+  if (dynamic.deletionRetryLimit !== undefined) {
+    mergedConfig.deletionRetryLimit = dynamic.deletionRetryLimit;
+  }
+
+  if (dynamic.vectorOwnershipTrackingStart !== undefined) {
+    mergedConfig.vectorOwnershipTrackingStart = dynamic.vectorOwnershipTrackingStart;
+  }
+  if (dynamic.vectorDeletionConcurrency !== undefined) {
+    mergedConfig.vectorDeletionConcurrency = dynamic.vectorDeletionConcurrency;
+  }
+
+  if (dynamic.defaultLLMDeliveryPath !== undefined) {
+    mergedConfig.defaultLLMDeliveryPath = dynamic.defaultLLMDeliveryPath;
+  }
+
+  if (dynamic.legacyFileUploadUX !== undefined) {
+    mergedConfig.legacyFileUploadUX = dynamic.legacyFileUploadUX;
+  }
+
+  if (dynamic.textFallbackWithoutTools !== undefined) {
+    mergedConfig.textFallbackWithoutTools = dynamic.textFallbackWithoutTools;
+  }
+
   if (dynamic.serverFileSizeLimit !== undefined) {
     mergedConfig.serverFileSizeLimit = mbToBytes(dynamic.serverFileSizeLimit);
   }
@@ -1014,10 +1446,39 @@ export function mergeFileConfig(dynamic: z.infer<typeof fileConfigSchema> | unde
     mergedConfig.fileTokenLimit = dynamic.fileTokenLimit;
   }
 
+  if (dynamic.fileContextSizeLimit !== undefined) {
+    mergedConfig.fileContextSizeLimit = mbToBytes(dynamic.fileContextSizeLimit);
+  }
+
+  if (dynamic.fileContextCharLimit !== undefined) {
+    mergedConfig.fileContextCharLimit = dynamic.fileContextCharLimit;
+  }
+
+  if (dynamic.skills?.importCleanupConcurrency !== undefined) {
+    mergedConfig.skills = {
+      ...mergedConfig.skills,
+      importCleanupConcurrency: dynamic.skills.importCleanupConcurrency,
+    };
+  }
+
+  if (dynamic.skills?.deletionCleanupConcurrency !== undefined) {
+    mergedConfig.skills = {
+      ...mergedConfig.skills,
+      deletionCleanupConcurrency: dynamic.skills.deletionCleanupConcurrency,
+    };
+  }
+
   if (dynamic.skills?.fileSizeLimit !== undefined) {
     mergedConfig.skills = {
       ...mergedConfig.skills,
       fileSizeLimit: mbToBytes(dynamic.skills.fileSizeLimit),
+    };
+  }
+
+  if (dynamic.pptxMetafile !== undefined) {
+    mergedConfig.pptxMetafile = {
+      ...mergedConfig.pptxMetafile,
+      ...dynamic.pptxMetafile,
     };
   }
 
@@ -1049,6 +1510,17 @@ export function mergeFileConfig(dynamic: z.infer<typeof fileConfigSchema> | unde
     };
     if (textMimeTypes) {
       mergedConfig.text.supportedMimeTypes = convertStringsToRegex(textMimeTypes);
+    }
+  }
+
+  if (dynamic.stt !== undefined) {
+    const { supportedMimeTypes: sttMimeTypes, ...sttRest } = dynamic.stt;
+    mergedConfig.stt = {
+      ...mergedConfig.stt,
+      ...sttRest,
+    };
+    if (sttMimeTypes) {
+      mergedConfig.stt.supportedMimeTypes = convertStringsToRegex(sttMimeTypes);
     }
   }
 
@@ -1100,6 +1572,18 @@ export function mergeFileConfig(dynamic: z.infer<typeof fileConfigSchema> | unde
       mergedEndpoint.supportedMimeTypes = convertStringsToRegex(
         dynamicEndpoint.supportedMimeTypes as unknown as string[],
       );
+    }
+
+    if (dynamicEndpoint.defaultLLMDeliveryPath !== undefined) {
+      mergedEndpoint.defaultLLMDeliveryPath = dynamicEndpoint.defaultLLMDeliveryPath;
+    }
+
+    if (dynamicEndpoint.legacyFileUploadUX !== undefined) {
+      mergedEndpoint.legacyFileUploadUX = dynamicEndpoint.legacyFileUploadUX;
+    }
+
+    if (dynamicEndpoint.textFallbackWithoutTools !== undefined) {
+      mergedEndpoint.textFallbackWithoutTools = dynamicEndpoint.textFallbackWithoutTools;
     }
   }
 

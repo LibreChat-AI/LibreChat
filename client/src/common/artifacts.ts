@@ -14,6 +14,9 @@ export const MERMAID_ARTIFACT_TYPE = 'application/vnd.mermaid' as const;
  * the rendered preview `content`.
  */
 export interface ArtifactDownload {
+  /** Original attachment name; null means the attachment supplied no filename. */
+  filename?: string | null;
+  mimeType?: string;
   filepath?: string;
   file_id?: string;
   source?: string;
@@ -23,6 +26,7 @@ export interface ArtifactDownload {
 export interface Artifact {
   id: string;
   lastUpdateTime: number;
+  revision?: number;
   index?: number;
   messageId?: string;
   identifier?: string;

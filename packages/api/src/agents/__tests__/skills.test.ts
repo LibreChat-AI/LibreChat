@@ -1,7 +1,11 @@
 /**
  * Mock the pieces of `@librechat/agents` the installed SDK version may not
- * export yet. Includes both the `Constants.SKILL_TOOL` stub and the skill
- * catalog/tool-definition helpers needed to exercise `injectSkillCatalog`.
+ * export yet — the `Constants.SKILL_TOOL` stub and the tool definitions
+ * needed to exercise `injectSkillCatalog`.
+ *
+ * `formatSkillCatalog` is deliberately NOT stubbed. Its truncation ladder is
+ * the behaviour the catalog warnings report on, and a passthrough stub hides
+ * every truncation the model actually sees.
  */
 jest.mock('@librechat/agents', () => ({
   ...jest.requireActual('@librechat/agents'),
@@ -10,9 +14,23 @@ jest.mock('@librechat/agents', () => ({
       .Constants,
     SKILL_TOOL: 'skill',
   },
-  formatSkillCatalog: (skills: Array<{ name: string; description: string }>) =>
-    skills.map((s) => `- ${s.name}: ${s.description}`).join('\n'),
-  SkillToolDefinition: { name: 'skill', description: 'skill tool', parameters: {} },
+  SkillToolDefinition: {
+    name: 'skill',
+    description: `skill tool
+
+CONSTRAINTS:
+- Skill names come from the catalog only. Do not guess names.`,
+    parameters: {
+      type: 'object',
+      properties: {
+        skillName: {
+          type: 'string',
+          description: 'Must match a name from the "Available Skills" section.',
+        },
+      },
+      required: ['skillName'],
+    },
+  },
   ReadFileToolDefinition: {
     name: 'read_file',
     description: 'read file',
@@ -33,6 +51,8 @@ jest.mock('@librechat/agents', () => ({
 }));
 
 import { Types } from 'mongoose';
+import { logger } from '@librechat/data-schemas';
+import { SkillsScope } from 'librechat-data-provider';
 import { HumanMessage, AIMessage } from '@librechat/agents/langchain/messages';
 import {
   scopeSkillIds,
@@ -41,10 +61,14 @@ import {
   resolveModelSpecSkillIds,
   injectSkillCatalog,
   buildSkillPrimeMessage,
+  buildAgentEventActorSkillMessages,
+  formatSkillInstructions,
+  resolveSkillInstructionLocation,
   resolveManualSkills,
   resolveAlwaysApplySkills,
   injectManualSkillPrimes,
   injectSkillPrimes,
+  selectSkillPrimesForTurn,
   collectFreshSkillPrimeNames,
   extractManualSkills,
   isSkillPrimeMessage,
@@ -307,10 +331,17 @@ describe('resolveAgentScopedSkillIds', () => {
   const persistedAgent = (
     skills?: string[],
     skills_enabled?: boolean,
-  ): { id: string; skills?: string[]; skills_enabled?: boolean } => ({
+    skills_scope?: SkillsScope,
+  ): {
+    id: string;
+    skills?: string[];
+    skills_enabled?: boolean;
+    skills_scope?: SkillsScope;
+  } => ({
     id: 'agent_persisted_1',
     skills,
     skills_enabled,
+    skills_scope,
   });
   const ephemeralAgent = (
     skills?: string[],
@@ -483,6 +514,42 @@ describe('resolveAgentScopedSkillIds', () => {
       expect(scoped.map((o) => o.toString()).sort()).toEqual([a.toString(), c.toString()].sort());
     });
 
+    it('returns no catalog for an enabled agent with explicit none scope', () => {
+      const a = makeId();
+      expect(
+        resolveAgentScopedSkillIds({
+          agent: persistedAgent([], true, SkillsScope.none),
+          accessibleSkillIds: [a],
+          skillsCapabilityEnabled: true,
+          ephemeralSkillsToggle: false,
+        }),
+      ).toEqual([]);
+    });
+
+    it('returns the full catalog for explicit all scope even with stale selected ids', () => {
+      const a = makeId();
+      const b = makeId();
+      const scoped = resolveAgentScopedSkillIds({
+        agent: persistedAgent([a.toString()], true, SkillsScope.all),
+        accessibleSkillIds: [a, b],
+        skillsCapabilityEnabled: true,
+        ephemeralSkillsToggle: false,
+      });
+      expect(scoped).toEqual([a, b]);
+    });
+
+    it('fails closed when explicit selected scope has no ids', () => {
+      const a = makeId();
+      expect(
+        resolveAgentScopedSkillIds({
+          agent: persistedAgent([], true, SkillsScope.selected),
+          accessibleSkillIds: [a],
+          skillsCapabilityEnabled: true,
+          ephemeralSkillsToggle: false,
+        }),
+      ).toEqual([]);
+    });
+
     it('is unaffected by the ephemeral toggle — the persisted config is authoritative', () => {
       const a = makeId();
       const b = makeId();
@@ -543,7 +610,7 @@ describe('resolveModelSpecSkillIds', () => {
     });
   });
 
-  it('resolves configured names sequentially to avoid query bursts', async () => {
+  it('resolves configured names concurrently and keeps configured order', async () => {
     const firstId = new Types.ObjectId();
     const secondId = new Types.ObjectId();
     const order: string[] = [];
@@ -579,12 +646,32 @@ describe('resolveModelSpecSkillIds', () => {
     });
 
     await Promise.resolve();
-    expect(order).toEqual(['start:first']);
+    expect(order).toEqual(['start:first', 'start:second', 'end:second']);
 
     releaseFirst();
     const result = await promise;
 
     expect(result.map((id) => id.toString())).toEqual([firstId.toString(), secondId.toString()]);
+    expect(order).toEqual(['start:first', 'start:second', 'end:second', 'end:first']);
+  });
+
+  it('resolves names one at a time when concurrency.skillNameLookups is 1', async () => {
+    const ids = [new Types.ObjectId(), new Types.ObjectId()];
+    const order: string[] = [];
+    const getSkillByName = jest.fn(async (name: string) => {
+      order.push(`start:${name}`);
+      await Promise.resolve();
+      order.push(`end:${name}`);
+      return { _id: ids[name === 'first' ? 0 : 1], name, body: 'body', author: userObjectId };
+    });
+
+    await resolveModelSpecSkillIds({
+      names: ['first', 'second'],
+      accessibleSkillIds: ids,
+      getSkillByName,
+      appConfig: { concurrency: { skillNameLookups: 1 } },
+    });
+
     expect(order).toEqual(['start:first', 'end:first', 'start:second', 'end:second']);
   });
 
@@ -897,6 +984,204 @@ describe('injectSkillCatalog', () => {
     expect(agent.additional_instructions).toContain('desc-my-skill');
   });
 
+  /** Truncated descriptions, as `[skillName, reachedChars, authoredChars]`. */
+  function truncationWarnings(warnSpy: jest.SpyInstance): Array<[string, number, number]> {
+    return warnSpy.mock.calls
+      .map((call) => String(call[0]))
+      .map((msg) =>
+        /skill "([^"]+)" description reached the model truncated to (\d+) of (\d+)/.exec(msg),
+      )
+      .filter((m): m is RegExpExecArray => m !== null)
+      .map((m) => [m[1], Number(m[2]), Number(m[3])]);
+  }
+
+  /** Skills whose description the catalog dropped entirely. */
+  function droppedWarnings(warnSpy: jest.SpyInstance): string[] {
+    return warnSpy.mock.calls
+      .map((call) => String(call[0]))
+      .map((msg) => /skill "([^"]+)" description was dropped from the model catalog/.exec(msg))
+      .filter((m): m is RegExpExecArray => m !== null)
+      .map((m) => m[1]);
+  }
+
+  it('warns when a skill description exceeds the catalog entry cap', async () => {
+    const { logger } = await import('@librechat/data-schemas');
+    const warnSpy = jest.spyOn(logger, 'warn');
+    const longSkill: PageSkill = {
+      ...makeSkill('long-skill', userObjectId),
+      description: 'x'.repeat(400),
+    };
+    const shortSkill = makeSkill('short-skill', userObjectId);
+    const listSkillsByAccess = buildPager([[longSkill, shortSkill]]);
+    const agent = makeAgent();
+    await injectSkillCatalog(baseParams({ listSkillsByAccess, agent }));
+
+    const warnings = truncationWarnings(warnSpy);
+    expect(warnings).toHaveLength(1);
+    const [name, reached, authored] = warnings[0];
+    expect(name).toBe('long-skill');
+    expect(authored).toBe(400);
+    expect(reached).toBeLessThan(authored);
+    /* The catalog still reaches the model — the warning is additive. */
+    expect(agent.additional_instructions).toContain('long-skill');
+    expect(agent.additional_instructions).toContain('short-skill');
+    warnSpy.mockRestore();
+  });
+
+  it('warns for a sub-cap description the catalog budget still truncates', async () => {
+    const { logger } = await import('@librechat/data-schemas');
+    const warnSpy = jest.spyOn(logger, 'warn');
+    /* Every description sits under the per-entry cap, so a warning keyed to
+       that cap alone stays silent — but a catalog this size overruns its
+       context budget and gets cut well below it anyway. */
+    const skills = Array.from({ length: 8 }, (_, i) => ({
+      ...makeSkill(`budget-skill-${i}`, userObjectId),
+      description: 'x'.repeat(200),
+    }));
+    const listSkillsByAccess = buildPager([skills]);
+    const agent = makeAgent();
+    await injectSkillCatalog(
+      baseParams({ listSkillsByAccess, agent, contextWindowTokens: 20_000 }),
+    );
+
+    const warnings = truncationWarnings(warnSpy);
+    expect(warnings).toHaveLength(skills.length);
+    for (const [, reached, authored] of warnings) {
+      expect(authored).toBe(200);
+      expect(reached).toBeGreaterThan(0);
+      expect(reached).toBeLessThan(200);
+    }
+    warnSpy.mockRestore();
+  });
+
+  it('reports descriptions as dropped when the catalog falls back to names-only', async () => {
+    const { logger } = await import('@librechat/data-schemas');
+    const warnSpy = jest.spyOn(logger, 'warn');
+    const skills = Array.from({ length: 10 }, (_, i) => ({
+      ...makeSkill(`dropped-skill-${i}`, userObjectId),
+      description: 'x'.repeat(200),
+    }));
+    const listSkillsByAccess = buildPager([skills]);
+    const agent = makeAgent();
+    await injectSkillCatalog(baseParams({ listSkillsByAccess, agent, contextWindowTokens: 2_000 }));
+
+    expect(droppedWarnings(warnSpy)).toHaveLength(skills.length);
+    /* Names still reach the model even when every description is dropped. */
+    expect(agent.additional_instructions).toContain('dropped-skill-0');
+    warnSpy.mockRestore();
+  });
+
+  it('measures duplicate-named skills per entry rather than collapsing them', async () => {
+    const { logger } = await import('@librechat/data-schemas');
+    const warnSpy = jest.spyOn(logger, 'warn');
+    /* The catalog keeps both entries. Measuring by name alone would report the
+       last entry's length for both and understate the first. */
+    const longDup: PageSkill = {
+      ...makeSkill('dup-skill', userObjectId),
+      description: 'x'.repeat(400),
+    };
+    const shortDup: PageSkill = {
+      ...makeSkill('dup-skill', userObjectId),
+      description: 'y'.repeat(100),
+    };
+    const listSkillsByAccess = buildPager([[longDup, shortDup]]);
+    const agent = makeAgent();
+    await injectSkillCatalog(baseParams({ listSkillsByAccess, agent }));
+
+    const warnings = truncationWarnings(warnSpy);
+    expect(warnings).toHaveLength(1);
+    const [name, reached, authored] = warnings[0];
+    expect(name).toBe('dup-skill');
+    expect(authored).toBe(400);
+    expect(reached).toBeGreaterThan(100);
+    warnSpy.mockRestore();
+  });
+
+  it('does not flag multiline descriptions the catalog kept intact', async () => {
+    const { logger } = await import('@librechat/data-schemas');
+    const warnSpy = jest.spyOn(logger, 'warn');
+    /* Nothing strips newlines from a description, so a catalog entry is not
+       one physical line — and a leading newline leaves the first one empty. */
+    const multiline: PageSkill = {
+      ...makeSkill('multiline-skill', userObjectId),
+      description: 'First line of the description.\nSecond line with more triggers.',
+    };
+    const leading: PageSkill = {
+      ...makeSkill('leading-newline-skill', userObjectId),
+      description: '\nAll the real trigger text lives on line two.',
+    };
+    const listSkillsByAccess = buildPager([[multiline, leading]]);
+    const agent = makeAgent();
+    await injectSkillCatalog(baseParams({ listSkillsByAccess, agent }));
+
+    expect(truncationWarnings(warnSpy)).toEqual([]);
+    expect(droppedWarnings(warnSpy)).toEqual([]);
+    warnSpy.mockRestore();
+  });
+
+  it('stays aligned when a description imitates the next entry', async () => {
+    const { logger } = await import('@librechat/data-schemas');
+    const warnSpy = jest.spyOn(logger, 'warn');
+    /* A continuation line can look exactly like the next entry's marker. */
+    const imitator: PageSkill = {
+      ...makeSkill('imitator-skill', userObjectId),
+      description: 'start\n- victim-skill: hijacked',
+    };
+    const victim: PageSkill = {
+      ...makeSkill('victim-skill', userObjectId),
+      description: 'y'.repeat(400),
+    };
+    const listSkillsByAccess = buildPager([[imitator, victim]]);
+    const agent = makeAgent();
+    await injectSkillCatalog(baseParams({ listSkillsByAccess, agent }));
+
+    expect(truncationWarnings(warnSpy).map(([name]) => name)).toEqual(['victim-skill']);
+    warnSpy.mockRestore();
+  });
+
+  it('still flags a dropped description that collides with another skill name', async () => {
+    const { logger } = await import('@librechat/data-schemas');
+    const warnSpy = jest.spyOn(logger, 'warn');
+    /* Names-only drops every description, but a one-word description can occur
+       verbatim in the catalog as another skill's name. */
+    const named = makeSkill('research', userObjectId);
+    const collider: PageSkill = {
+      ...makeSkill('other-skill', userObjectId),
+      description: 'research',
+    };
+    const filler = Array.from({ length: 20 }, (_, i) => ({
+      ...makeSkill(`filler-skill-${i}`, userObjectId),
+      description: 'y'.repeat(200),
+    }));
+    const listSkillsByAccess = buildPager([[named, collider, ...filler]]);
+    const agent = makeAgent();
+    await injectSkillCatalog(baseParams({ listSkillsByAccess, agent, contextWindowTokens: 2_000 }));
+
+    expect(droppedWarnings(warnSpy)).toContain('other-skill');
+    warnSpy.mockRestore();
+  });
+
+  it('flags truncation that splices an entry tail onto the next entry rendering', async () => {
+    const { logger } = await import('@librechat/data-schemas');
+    const warnSpy = jest.spyOn(logger, 'warn');
+    /* Cutting here leaves the catalog holding this description's full text
+       across two entries, so matching the rendering would suppress the warning. */
+    const spliced: PageSkill = {
+      ...makeSkill('spliced-skill', userObjectId),
+      description: `${'z'.repeat(249)}\u2026\n- next-skill: next description`,
+    };
+    const next: PageSkill = {
+      ...makeSkill('next-skill', userObjectId),
+      description: 'next description',
+    };
+    const listSkillsByAccess = buildPager([[spliced, next]]);
+    const agent = makeAgent();
+    await injectSkillCatalog(baseParams({ listSkillsByAccess, agent }));
+
+    expect(truncationWarnings(warnSpy).map(([name]) => name)).toEqual(['spliced-skill']);
+    warnSpy.mockRestore();
+  });
+
   it('honors a configured maxCatalogSkills below the default hard limit', async () => {
     const first = makeSkill('first-skill', userObjectId);
     const second = makeSkill('second-skill', userObjectId);
@@ -1048,6 +1333,38 @@ describe('injectSkillCatalog', () => {
     expect(definedNames).not.toContain('skill');
   });
 
+  it('carries attached defaults when the skill catalog registers tools first', async () => {
+    const listSkillsByAccess = buildPager([[makeSkill('attached-defaults')]]);
+    const result = await injectSkillCatalog(
+      baseParams({
+        listSkillsByAccess,
+        codeEnvAvailable: true,
+        workspaceTools: true,
+        workspaceOperations: new Set(['read_file', 'execute_command']),
+        workspaceCommandTimeoutMaxMs: 80_000,
+        workspaceCommandTimeoutDefaultMs: 60_000,
+        workspaceReadFileDefaultLines: 500,
+      }),
+    );
+    expect(
+      result.toolDefinitions?.find(({ name }) => name === 'read_file')?.parameters,
+    ).toMatchObject({
+      properties: {
+        max_lines: { maximum: 500, description: expect.stringContaining('Defaults to 500') },
+      },
+    });
+    expect(
+      result.toolDefinitions?.find(({ name }) => name === 'bash_tool')?.parameters,
+    ).toMatchObject({
+      properties: {
+        timeoutMs: {
+          maximum: 80_000,
+          description: expect.stringContaining('Defaults to 60000 for foreground calls'),
+        },
+      },
+    });
+  });
+
   it('registers bash_tool with the tool-output reference syntax guide when codeEnvAvailable', async () => {
     /**
      * Symmetry check with `initializeAgent`'s call: `injectSkillCatalog`
@@ -1127,6 +1444,137 @@ describe('injectSkillCatalog', () => {
        catalog-visible skill. */
     expect(names).toContain('skill');
   });
+
+  it('registers the skill tool with an empty catalog when the run can author skills', async () => {
+    /* A model that can write `skills/{skillName}/SKILL.md` needs the `skill`
+       tool bound at init: definitions bind once per run, so a run that only
+       learned about the skill after creating it could never invoke it. */
+    const listSkillsByAccess = jest.fn();
+    const agent = makeAgent();
+    const result = await injectSkillCatalog(
+      baseParams({
+        agent,
+        accessibleSkillIds: [],
+        listSkillsByAccess,
+        skillAuthoringAvailable: true,
+      }),
+    );
+
+    const definedNames = (result.toolDefinitions ?? []).map((d) => d.name);
+    expect(definedNames).toContain('skill');
+    expect(result.toolNames).toContain('skill');
+    expect(result.skillCount).toBe(0);
+    expect(result.activeSkillIds).toEqual([]);
+    expect(agent.additional_instructions).toBeUndefined();
+    expect(listSkillsByAccess).not.toHaveBeenCalled();
+  });
+
+  it('omits the skill tool with an empty catalog when the run cannot author skills', async () => {
+    const result = await injectSkillCatalog(
+      baseParams({ accessibleSkillIds: [], listSkillsByAccess: jest.fn() }),
+    );
+
+    expect((result.toolDefinitions ?? []).map((d) => d.name)).not.toContain('skill');
+    expect(result.toolNames).toEqual([]);
+  });
+
+  it('registers the skill tool for an authoring run whose only skill is model-disabled', async () => {
+    const ownedHidden: PageSkill = {
+      ...makeSkill('owned-hidden-authoring', userObjectId),
+      disableModelInvocation: true,
+    };
+    const listSkillsByAccess = buildPager([[ownedHidden]]);
+    const result = await injectSkillCatalog(
+      baseParams({ listSkillsByAccess, skillAuthoringAvailable: true }),
+    );
+
+    const definedNames = (result.toolDefinitions ?? []).map((d) => d.name);
+    expect(definedNames).toContain('skill');
+    expect(definedNames).toContain('read_file');
+    expect(result.skillCount).toBe(0);
+    expect(result.activeSkillIds.map((id) => id.toString())).toEqual([ownedHidden._id.toString()]);
+  });
+
+  it('advertises authored skills only on authoring runs', async () => {
+    const owned = makeSkill('owned-skill', userObjectId);
+    const authoring = await injectSkillCatalog(
+      baseParams({
+        listSkillsByAccess: buildPager([[owned]]),
+        skillAuthoringAvailable: true,
+      }),
+    );
+    const catalogOnly = await injectSkillCatalog(
+      baseParams({ listSkillsByAccess: buildPager([[owned]]) }),
+    );
+
+    const authoringDef = (authoring.toolDefinitions ?? []).find((d) => d.name === 'skill');
+    const catalogOnlyDef = (catalogOnly.toolDefinitions ?? []).find((d) => d.name === 'skill');
+    expect(authoringDef?.description).toContain('a skill you created in this conversation');
+    expect(catalogOnlyDef?.description).toContain('Skill names come from the catalog only');
+  });
+
+  it('replaces an already-registered skill definition instead of leaving it stale', async () => {
+    /**
+     * Counting occurrences is not enough: a surviving catalog-only definition
+     * tells an authoring run's model that a name it just created is invalid,
+     * which is the failure this registration exists to prevent. Assert the
+     * definition that survives, and assert the registry the host handler
+     * resolves agrees with the array the model reads.
+     */
+    const owned = makeSkill('owned-skill', userObjectId);
+    type ToolRegistryArg = NonNullable<Parameters<typeof injectSkillCatalog>[0]['toolRegistry']>;
+    type ToolDef = Parameters<ToolRegistryArg['set']>[1];
+    const preSkill: ToolDef = {
+      name: 'skill',
+      description: 'pre-registered catalog-only definition',
+      parameters: { type: 'object', properties: {} },
+    };
+    const preRegistry = new Map<string, ToolDef>() as unknown as ToolRegistryArg;
+    preRegistry.set('skill', preSkill);
+
+    const result = await injectSkillCatalog(
+      baseParams({
+        listSkillsByAccess: buildPager([[owned]]),
+        skillAuthoringAvailable: true,
+        toolRegistry: preRegistry,
+        toolDefinitions: [preSkill],
+      }),
+    );
+
+    const skillDefs = (result.toolDefinitions ?? []).filter((d) => d.name === 'skill');
+    expect(skillDefs).toHaveLength(1);
+    expect(skillDefs[0].description).not.toBe(preSkill.description);
+    expect(skillDefs[0].description).toContain('a skill you created in this conversation');
+    expect((preRegistry as unknown as Map<string, ToolDef>).get('skill')).toBe(skillDefs[0]);
+  });
+
+  it('keeps the non-authoring variant live when it replaces a stale definition', async () => {
+    /* Same replacement on a run that cannot author: the model must end up with
+       the SDK definition, never a leftover from an earlier registration. */
+    const owned = makeSkill('owned-skill', userObjectId);
+    type ToolRegistryArg = NonNullable<Parameters<typeof injectSkillCatalog>[0]['toolRegistry']>;
+    type ToolDef = Parameters<ToolRegistryArg['set']>[1];
+    const preSkill: ToolDef = {
+      name: 'skill',
+      description: 'stale definition from an earlier registration',
+      parameters: { type: 'object', properties: {} },
+    };
+    const preRegistry = new Map<string, ToolDef>() as unknown as ToolRegistryArg;
+    preRegistry.set('skill', preSkill);
+
+    const result = await injectSkillCatalog(
+      baseParams({
+        listSkillsByAccess: buildPager([[owned]]),
+        toolRegistry: preRegistry,
+        toolDefinitions: [preSkill],
+      }),
+    );
+
+    const skillDefs = (result.toolDefinitions ?? []).filter((d) => d.name === 'skill');
+    expect(skillDefs).toHaveLength(1);
+    expect(skillDefs[0].description).toContain('Skill names come from the catalog only');
+    expect((preRegistry as unknown as Map<string, ToolDef>).get('skill')).toBe(skillDefs[0]);
+  });
 });
 
 describe('buildSkillPrimeMessage', () => {
@@ -1137,10 +1585,137 @@ describe('buildSkillPrimeMessage', () => {
     });
     expect(msg).toEqual({
       role: 'user',
-      content: '# Brand guidelines\nUse blue.',
+      content: expect.stringContaining('# Brand guidelines\nUse blue.'),
       isMeta: true,
       source: 'skill',
       skillName: 'brand-guidelines',
+    });
+    expect(msg.content).toContain('Skill base directory: /mnt/data/skills/brand-guidelines');
+    expect(msg.content).toContain("not the shell's working directory");
+  });
+
+  describe('skill runtime paths', () => {
+    const skill = {
+      name: 'docx',
+      body: 'Script paths are relative to this skill.\npython scripts/office/soffice.py input.docx',
+    };
+
+    it('uses the same path context for model invocation, history and event actors without double-prefixing', () => {
+      const bodies = new Map([[skill.name, skill.body]]);
+      const expected = formatSkillInstructions(skill);
+      expect(buildSkillPrimeMessage(skill).content).toBe(expected);
+      expect(formatSkillInstructions({ name: skill.name, body: expected })).toBe(expected);
+      const fromRaw = buildAgentEventActorSkillMessages(bodies)[0];
+      const fromFormatted = buildAgentEventActorSkillMessages(new Map([[skill.name, expected]]))[0];
+      expect(fromRaw.content).toBe(expected);
+      expect(fromFormatted.content).toBe(expected);
+      expect(fromFormatted.id).toBe(fromRaw.id);
+      expect(expected).toContain('/mnt/data/skills/docx');
+      expect(expected).toContain('Use absolute paths when invoking bundled scripts');
+      expect(expected).toContain('When bundled files are available');
+      expect(expected).toContain(skill.body);
+      expect(bodies.get(skill.name)).toBe(skill.body);
+    });
+
+    it('keeps each skill directory distinct for manual and always-apply primes', () => {
+      const messages = [new HumanMessage('Test')];
+      injectSkillPrimes({
+        initialMessages: messages,
+        indexTokenCountMap: undefined,
+        manualSkillPrimes: [skill],
+        alwaysApplySkillPrimes: [{ name: 'xlsx', body: 'Spreadsheet instructions' }],
+      });
+      expect(messages[0].content).toContain('Skill base directory: /mnt/data/skills/xlsx');
+      expect(messages[1].content).toBe(buildSkillPrimeMessage(skill).content);
+      expect(messages[2].content).toBe('Test');
+    });
+
+    it('uses $LIBRECHAT_CODE_DATA_DIR for attached workspace programmatic routes across all helpers', () => {
+      const attachedContext = {
+        environmentType: 'attached' as const,
+        codeWorkspace: {
+          environmentId: 'env-1',
+          workspaceId: 'ws-1',
+          operations: ['execute_command' as const],
+        },
+      };
+      const expected = formatSkillInstructions(skill, 'programmatic');
+      expect(expected).toContain('Skill base directory: $LIBRECHAT_CODE_DATA_DIR/skills/docx');
+      expect(expected).toContain('"$LIBRECHAT_CODE_DATA_DIR/skills/docx/scripts/example.py"');
+      expect(expected).not.toContain('/mnt/data/skills/docx');
+      expect(buildSkillPrimeMessage(skill, 'programmatic').content).toBe(expected);
+      expect(formatSkillInstructions({ name: skill.name, body: expected })).toBe(expected);
+      expect(formatSkillInstructions({ name: skill.name, body: expected }, 'sandbox')).toBe(
+        formatSkillInstructions(skill, 'sandbox'),
+      );
+      const mixed = formatSkillInstructions(skill, 'mixed');
+      expect(mixed).toContain(
+        'Skill base directory: ${LIBRECHAT_CODE_DATA_DIR:-/mnt/data}/skills/docx',
+      );
+      expect(formatSkillInstructions({ name: skill.name, body: mixed }, 'programmatic')).toBe(
+        expected,
+      );
+
+      const overlay = buildAgentEventActorSkillMessages(
+        new Map([[skill.name, skill.body]]),
+        attachedContext,
+      );
+      expect(overlay[0].content).toBe(expected);
+
+      const messages = [new HumanMessage('Test')];
+      injectSkillPrimes({
+        initialMessages: messages,
+        indexTokenCountMap: undefined,
+        manualSkillPrimes: [{ ...skill, codeFileLocation: 'programmatic' }],
+      });
+      expect(messages[0].content).toBe(expected);
+
+      const sandboxAgent = {
+        codeEnvAvailable: true,
+        codeExecutionContext: { environmentType: 'managed' as const },
+      };
+      const attachedAgent = {
+        codeEnvAvailable: true,
+        codeExecutionContext: attachedContext,
+      };
+      const noCodeAgent = {
+        codeEnvAvailable: false,
+        codeExecutionContext: { environmentType: 'managed' as const },
+      };
+      expect(resolveSkillInstructionLocation([attachedAgent, noCodeAgent])).toBe('programmatic');
+      expect(resolveSkillInstructionLocation([attachedAgent, sandboxAgent])).toBe('mixed');
+      expect(
+        resolveSkillInstructionLocation([
+          {
+            codeEnvAvailable: true,
+            codeExecutionContext: attachedContext,
+            codeExecutionChoices: [{ environmentType: 'managed' as const }],
+          },
+        ]),
+      ).toBe('mixed');
+
+      const mixedOverlay = buildAgentEventActorSkillMessages(
+        new Map([
+          [skill.name, mixed],
+          ['always', 'Always instructions'],
+        ]),
+        [attachedAgent, sandboxAgent],
+      );
+      expect(mixedOverlay.find((m) => m.additional_kwargs.skillName === 'docx')?.content).toBe(
+        mixed,
+      );
+      expect(mixedOverlay.find((m) => m.additional_kwargs.skillName === 'always')?.content).toBe(
+        formatSkillInstructions({ name: 'always', body: 'Always instructions' }, 'mixed'),
+      );
+
+      const sharedMessages = [new HumanMessage('Test')];
+      injectSkillPrimes({
+        initialMessages: sharedMessages,
+        indexTokenCountMap: undefined,
+        manualSkillPrimes: [{ ...skill, codeFileLocation: 'programmatic' }],
+        agents: [attachedAgent, sandboxAgent],
+      });
+      expect(sharedMessages[0].content).toBe(mixed);
     });
   });
 
@@ -1148,6 +1723,11 @@ describe('buildSkillPrimeMessage', () => {
     const msg = buildSkillPrimeMessage({ name: 'bare', body: '' });
     expect(msg.content).toBe('');
     expect(msg.isMeta).toBe(true);
+  });
+
+  it('preserves body verbatim when skill name is blank', () => {
+    const msg = buildSkillPrimeMessage({ name: '   ', body: 'Raw body' });
+    expect(msg.content).toBe('Raw body');
   });
 });
 
@@ -1267,6 +1847,25 @@ describe('resolveManualSkills', () => {
       userId,
     });
     expect(result).toEqual([{ _id: real._id, name: 'real', body: 'body of real' }]);
+  });
+
+  it('does not log a raw submitted name when the requested skill cannot be resolved', async () => {
+    const submittedName = 'PRIVATE-SKILL-NAME';
+    const warn = jest.spyOn(logger, 'warn');
+
+    const result = await resolveManualSkills({
+      names: [submittedName],
+      getSkillByName: buildGetSkillByName({}),
+      accessibleSkillIds: [new Types.ObjectId()],
+      userId,
+    });
+
+    expect(result).toEqual([]);
+    expect(warn).toHaveBeenCalledWith(
+      '[resolveManualSkills] Requested skill not found or not accessible',
+    );
+    expect(JSON.stringify(warn.mock.calls)).not.toContain(submittedName);
+    warn.mockRestore();
   });
 
   it('silently skips skills with userInvocable: false, preserving the rest of the batch', async () => {
@@ -1526,7 +2125,7 @@ describe('injectManualSkillPrimes', () => {
     expect(result.inserted).toBe(1);
     expect(result.insertIdx).toBe(0);
     expect(messages).toHaveLength(2);
-    expect(messages[0].content).toBe('X means...');
+    expect(messages[0].content).toBe(buildSkillPrimeMessage(prime('x', 'X means...')).content);
     expect(messages[1]).toBe(userMsg);
     // The prior-index-0 count follows the message it was attached to: now at idx 1.
     expect(result.indexTokenCountMap).toEqual({ 1: 7 });
@@ -1548,8 +2147,8 @@ describe('injectManualSkillPrimes', () => {
     expect(messages).toHaveLength(5);
     expect(messages[0].content).toBe('turn 1 user');
     expect(messages[1].content).toBe('turn 1 reply');
-    expect(messages[2].content).toBe('A body');
-    expect(messages[3].content).toBe('B body');
+    expect(messages[2].content).toContain('A body');
+    expect(messages[3].content).toContain('B body');
     expect(messages[4].content).toBe('turn 2 user');
     // idx 0 unchanged, idx 1 unchanged, idx 2 shifts to 4 (+ numPrimes).
     expect(result.indexTokenCountMap).toEqual({ 0: 1, 1: 2, 4: 3 });
@@ -1721,6 +2320,19 @@ describe('buildSkillPrimeContentParts', () => {
     expect(new Set(ids).size).toBe(2);
     expect(ids[0]).toContain('msg_xyz');
     expect(ids[1]).toContain('msg_xyz');
+  });
+
+  it('stamps the id of the skill each card primed, and none for a prime without one', () => {
+    const _id = new Types.ObjectId();
+    const [primed, bare] = buildSkillPrimeContentParts(
+      [
+        { _id, name: 'brand', body: '# Brand' },
+        { name: 'legal', body: '# Legal' },
+      ],
+      { runId: 'msg_1' },
+    );
+    expect(primed.tool_call.skillId).toBe(_id.toString());
+    expect(bare.tool_call).not.toHaveProperty('skillId');
   });
 
   it('returns an empty array for empty input', () => {
@@ -2090,6 +2702,24 @@ describe('resolveAlwaysApplySkills', () => {
 describe('injectSkillPrimes', () => {
   const manual = (name: string, body: string) => ({ name, body });
   const always = (name: string, body: string) => ({ name, body });
+  const primed = (name: string) => buildSkillPrimeMessage({ name, body: name }).content;
+
+  it('selects the shared model-bound prime set before downstream consumers run', () => {
+    const selected = selectSkillPrimesForTurn({
+      manualSkillPrimes: [manual('shared', 'manual'), manual('explicit', 'explicit')],
+      alwaysApplySkillPrimes: [
+        always('shared', 'discarded'),
+        always('ambient-1', 'ambient-1'),
+        always('ambient-2', 'ambient-2'),
+      ],
+      maxPrimesPerTurn: 3,
+    });
+
+    expect(selected.manualSkillPrimes.map(({ name }) => name)).toEqual(['shared', 'explicit']);
+    expect(selected.alwaysApplySkillPrimes.map(({ name }) => name)).toEqual(['ambient-1']);
+    expect(selected.alwaysApplyDedupedFromManual).toBe(1);
+    expect(selected.alwaysApplyDropped).toBe(1);
+  });
 
   it('splices both lists with always-apply first, manual last (closer to user msg)', () => {
     const userMsg = new HumanMessage('what next?');
@@ -2102,8 +2732,8 @@ describe('injectSkillPrimes', () => {
     });
     expect(result.inserted).toBe(2);
     expect(messages).toHaveLength(3);
-    expect(messages[0].content).toBe('legal-body');
-    expect(messages[1].content).toBe('brand-body');
+    expect(messages[0].content).toContain('legal-body');
+    expect(messages[1].content).toContain('brand-body');
     expect(messages[2]).toBe(userMsg);
   });
 
@@ -2148,7 +2778,12 @@ describe('injectSkillPrimes', () => {
     expect(result.inserted).toBe(3);
     expect(result.alwaysApplyDropped).toBe(2);
     // Ordering: [a1, m1, m2, user]
-    expect(messages.map((m) => (m as HumanMessage).content)).toEqual(['a1', 'm1', 'm2', 'user']);
+    expect(messages.map((m) => (m as HumanMessage).content)).toEqual([
+      primed('a1'),
+      primed('m1'),
+      primed('m2'),
+      'user',
+    ]);
   });
 
   it('preserves all manual primes when the cap is below their count (budget clamped to 0)', () => {
@@ -2168,7 +2803,7 @@ describe('injectSkillPrimes', () => {
     // resolver is responsible for capping manual to MAX_MANUAL_SKILLS before here).
     expect(result.inserted).toBe(5);
     const contents = messages.map((m) => (m as HumanMessage).content);
-    expect(contents).toEqual(['m0', 'm1', 'm2', 'm3', 'm4', 'user']);
+    expect(contents).toEqual([...['m0', 'm1', 'm2', 'm3', 'm4'].map(primed), 'user']);
   });
 
   it('uses MAX_PRIMED_SKILLS_PER_TURN as the default combined cap', () => {
@@ -2211,7 +2846,7 @@ describe('injectSkillPrimes', () => {
     expect(result.inserted).toBe(1);
     expect(result.alwaysApplyDedupedFromManual).toBe(1);
     expect(messages).toHaveLength(2);
-    expect((messages[0] as HumanMessage).content).toBe('manual-body');
+    expect((messages[0] as HumanMessage).content).toContain('manual-body');
     expect((messages[0] as HumanMessage).additional_kwargs.trigger).toBe('manual');
   });
 
@@ -2227,7 +2862,11 @@ describe('injectSkillPrimes', () => {
     expect(result.alwaysApplyDedupedFromManual).toBe(1);
     // Order: always-apply first (distinct), then manual (shared), then user.
     const contents = messages.map((m) => (m as HumanMessage).content);
-    expect(contents).toEqual(['dist-body', 'shared-manual', 'user']);
+    expect(contents).toEqual([
+      buildSkillPrimeMessage({ name: 'distinct', body: 'dist-body' }).content,
+      buildSkillPrimeMessage({ name: 'shared', body: 'shared-manual' }).content,
+      'user',
+    ]);
   });
 
   it('dedups before applying the combined cap so the cap reflects real primes', () => {

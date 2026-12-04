@@ -1,11 +1,37 @@
 import { useRecoilValue } from 'recoil';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query';
 import { FileSources, QueryKeys, DynamicQueryKeys, dataService } from 'librechat-data-provider';
 import type { QueryObserverResult, UseQueryOptions } from '@tanstack/react-query';
 import type t from 'librechat-data-provider';
+import {
+  addFileToCache,
+  getDownloadFilename,
+  registerDownloadFilename,
+  unregisterDownloadFilename,
+} from '~/utils';
 import { isEphemeralAgent } from '~/common';
-import { addFileToCache } from '~/utils';
 import store from '~/store';
+
+export function useFileCatalog(filter: t.FileCatalogFilter, enabled: boolean) {
+  const queriesEnabled = useRecoilValue(store.queriesEnabled);
+  return useInfiniteQuery(
+    [QueryKeys.fileCatalog, filter],
+    ({ pageParam, signal }) => dataService.getFileCatalog(filter, pageParam, signal),
+    {
+      enabled: enabled && queriesEnabled,
+      getNextPageParam: (page) => page.nextCursor ?? undefined,
+    },
+  );
+}
+
+export function useFileCatalogPreview(search: string, enabled: boolean) {
+  const queriesEnabled = useRecoilValue(store.queriesEnabled);
+  return useQuery(
+    [QueryKeys.fileCatalog, 'preview', search],
+    ({ signal }) => dataService.getFileCatalog({ search, view: 'all' }, undefined, signal),
+    { enabled: enabled && queriesEnabled },
+  );
+}
 
 export const useGetFiles = <TData = t.TFile[] | boolean>(
   config?: UseQueryOptions<t.TFile[], unknown, TData>,
@@ -18,6 +44,48 @@ export const useGetFiles = <TData = t.TFile[] | boolean>(
     ...config,
     enabled: (config?.enabled ?? true) === true && queriesEnabled,
   });
+};
+
+export const useFilesInfiniteQuery = (
+  params: t.FileListFilter & { limit?: number },
+  config?: { enabled?: boolean },
+) => {
+  const queriesEnabled = useRecoilValue<boolean>(store.queriesEnabled);
+  return useInfiniteQuery<t.FileListPage>(
+    [QueryKeys.filesPage, params],
+    ({ pageParam, signal }) =>
+      dataService.getFilesPage({ ...params, cursor: pageParam as string | undefined }, signal),
+    {
+      getNextPageParam: (page) => page.nextCursor ?? undefined,
+      refetchOnWindowFocus: false,
+      refetchOnReconnect: false,
+      retry: 1,
+      enabled: (config?.enabled ?? true) && queriesEnabled,
+    },
+  );
+};
+
+/**
+ * A short, server-sorted page of the user's files for surfaces that only show
+ * a handful of recent uploads (composer palette). Kept on a separate query key
+ * so it never replaces the full `QueryKeys.files` list used by the files panel.
+ */
+export const useGetRecentFiles = <TData = t.TFile[]>(
+  limit: number,
+  config?: UseQueryOptions<t.TFile[], unknown, TData>,
+): QueryObserverResult<TData, unknown> => {
+  const queriesEnabled = useRecoilValue<boolean>(store.queriesEnabled);
+  return useQuery<t.TFile[], unknown, TData>(
+    [QueryKeys.files, 'recent', limit],
+    () => dataService.getFiles({ limit }),
+    {
+      refetchOnWindowFocus: false,
+      refetchOnReconnect: false,
+      refetchOnMount: false,
+      ...config,
+      enabled: (config?.enabled ?? true) === true && queriesEnabled && limit > 0,
+    },
+  );
 };
 
 export const useGetAgentFiles = <TData = t.TFile[]>(
@@ -56,6 +124,7 @@ export const useGetFileConfig = <TData = t.TFileConfig>(
 type FileDownloadOptions = {
   source?: string | null;
   direct?: boolean;
+  purpose?: 'download' | 'preview';
 };
 
 export const isDirectDownloadSource = (source?: string | null): boolean =>
@@ -65,6 +134,7 @@ export const revokeDownloadURL = (url?: string | null): void => {
   if (!url?.startsWith('blob:')) {
     return;
   }
+  unregisterDownloadFilename(url);
   window.URL.revokeObjectURL(url);
 };
 
@@ -75,7 +145,13 @@ export const useFileDownload = (
 ): QueryObserverResult<string> => {
   const queryClient = useQueryClient();
   return useQuery(
-    [QueryKeys.fileDownload, file_id, options.source ?? '', options.direct ?? true],
+    [
+      QueryKeys.fileDownload,
+      file_id,
+      options.source ?? '',
+      options.direct ?? true,
+      options.purpose ?? 'download',
+    ],
     async () => {
       if (!userId || !file_id) {
         console.warn('No user ID provided for file download');
@@ -104,6 +180,10 @@ export const useFileDownload = (
           return downloadURL;
         }
 
+        registerDownloadFilename(
+          downloadURL,
+          getDownloadFilename(metadata.filename, metadata.file_id, metadata.source),
+        );
         addFileToCache(queryClient, metadata);
       } catch (e) {
         console.error('Error parsing file metadata, skipped updating file query cache', e);
@@ -126,9 +206,10 @@ export const useFileDownload = (
 export const useSharedFileDownload = (
   shareId?: string,
   file_id?: string,
+  purpose: 'download' | 'preview' = 'download',
 ): QueryObserverResult<string> => {
   return useQuery(
-    [QueryKeys.fileDownload, 'share', shareId ?? '', file_id ?? ''],
+    [QueryKeys.fileDownload, 'share', shareId ?? '', file_id ?? '', purpose],
     async () => {
       if (!shareId || !file_id) {
         return;
@@ -142,6 +223,26 @@ export const useSharedFileDownload = (
     },
   );
 };
+
+/** Preview consumers share immutable bytes, never a revocable download URL. */
+export const useFilePreviewBlob = (
+  userId?: string,
+  fileId?: string,
+  shareId?: string,
+): QueryObserverResult<Blob> =>
+  useQuery(
+    [QueryKeys.fileDownload, 'previewBlob', shareId ? 'share' : 'owner', shareId ?? userId, fileId],
+    async () => {
+      if (!fileId || (!shareId && !userId)) {
+        throw new Error('Preview identity unavailable');
+      }
+      const response = shareId
+        ? await dataService.getSharedFileDownload(shareId, fileId)
+        : await dataService.getFileDownload(userId!, fileId);
+      return response.data;
+    },
+    { enabled: false, retry: false, cacheTime: 0 },
+  );
 
 export const useCodeOutputDownload = (url = ''): QueryObserverResult<string> => {
   return useQuery(

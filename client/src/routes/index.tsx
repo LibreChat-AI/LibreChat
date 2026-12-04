@@ -1,25 +1,26 @@
-import { createBrowserRouter, Navigate, Outlet } from 'react-router-dom';
+import { createBrowserRouter, matchRoutes, Navigate, Outlet } from 'react-router-dom';
 import {
   Login,
   VerifyEmail,
   Registration,
   ResetPassword,
-  ApiErrorWatcher,
   TwoFactorScreen,
+  TwoFactorSetupScreen,
   RequestPasswordReset,
 } from '~/components/Auth';
-import { MarketplaceProvider } from '~/components/Agents/MarketplaceContext';
-import AgentMarketplace from '~/components/Agents/Marketplace';
 import { OAuthSuccess, OAuthError } from '~/components/OAuth';
 import { AuthContextProvider } from '~/hooks/AuthContext';
+import { importWithRecovery } from '~/lib/assets/lazy';
 import RouteErrorBoundary from './RouteErrorBoundary';
+import { stage } from '~/components/Events/pending';
+import ChannelLinkRoute from './ChannelLinkRoute';
 import StartupLayout from './Layouts/Startup';
+import { codeSetupRoute } from './CodeSetup';
 import LoginLayout from './Layouts/Login';
 import dashboardRoutes from './Dashboard';
 import WithRum from '~/lib/rum/WithRum';
-import ShareRoute from './ShareRoute';
+import ShareEntry from './ShareEntry';
 import ChatRoute from './ChatRoute';
-import Search from './Search';
 import Root from './Root';
 
 const AuthLayout = () => (
@@ -27,43 +28,102 @@ const AuthLayout = () => (
     <WithRum>
       <Outlet />
     </WithRum>
-    <ApiErrorWatcher />
   </AuthContextProvider>
 );
 
 const loadInlinePromptsView = () =>
-  import('~/components/Prompts/layouts/InlinePromptsView').then((m) => ({
+  importWithRecovery(() => import('./Prompts')).then((m) => ({
     Component: m.default,
   }));
 
 const loadSkillsView = () =>
-  import('~/components/Skills/layouts/SkillsView').then((m) => ({
+  importWithRecovery(() => import('./Skills')).then((m) => ({
+    Component: m.default,
+  }));
+
+const loadWorkspace = () =>
+  importWithRecovery(() => import('~/components/Workspace/Workspace')).then((m) => ({
     Component: m.default,
   }));
 
 const loadInsightsView = () =>
-  import('~/components/Insights').then((m) => ({
+  importWithRecovery(() => import('~/components/Insights')).then((m) => ({
     Component: m.default,
   }));
 
 const loadProjectsView = () =>
-  import('~/components/Projects').then((m) => ({
-    Component: m.ProjectsView,
+  importWithRecovery(() => import('~/components/Projects')).then((m) => ({
+    Component: m.ProjectsRoute,
   }));
 
 const loadProjectWorkspace = () =>
-  import('~/components/Projects').then((m) => ({
-    Component: m.ProjectWorkspace,
+  importWithRecovery(() => import('~/components/Projects')).then((m) => ({
+    Component: m.ProjectWorkspaceRoute,
   }));
+
+/** These render messages (search results and reviewed conversations) or the agent marketplace,
+ *  none of which a fresh chat shows, so they load when first visited; `ShareEntry` does the
+ *  same for shared links. */
+const loadResponseReview = () =>
+  importWithRecovery(() => import('./ResponseReviewRoute')).then((m) => ({
+    Component: m.default,
+  }));
+
+/** Where a provider returns after an install; nothing of it is needed until someone connects. */
+const loadEventsConnect = () =>
+  importWithRecovery(() => import('./EventsConnect')).then((m) => ({ Component: m.default }));
+
+/** Everything that runs an agent unattended: schedules and event subscriptions together. */
+const loadAutomations = () =>
+  importWithRecovery(() => import('./Automations')).then((m) => ({ Component: m.default }));
+const loadEventsRedirect = () =>
+  importWithRecovery(() => import('./Automations')).then((m) => ({
+    Component: m.EventsRedirect,
+  }));
+
+const loadSearch = () =>
+  importWithRecovery(() => import('./Search')).then((m) => ({ Component: m.default }));
+
+const loadMarketplace = () =>
+  importWithRecovery(() => import('./Marketplace')).then((m) => ({ Component: m.default }));
 
 const baseEl = document.querySelector('base');
 const baseHref = baseEl?.getAttribute('href') || '/';
 
+const eventsConnectPath = 'events/connect/:provider?';
+if (window.location.search || window.location.hash) {
+  const [match] =
+    matchRoutes([{ path: eventsConnectPath }], window.location.pathname, baseHref) ?? [];
+  if (match != null) {
+    stage(match.params.provider);
+  }
+}
+
 export const router = createBrowserRouter(
   [
     {
+      path: 'responses/:responseId/review',
+      lazy: loadResponseReview,
+      errorElement: <RouteErrorBoundary />,
+    },
+    {
+      path: eventsConnectPath,
+      lazy: loadEventsConnect,
+      errorElement: <RouteErrorBoundary />,
+    },
+    {
+      path: 'events',
+      lazy: loadEventsRedirect,
+      errorElement: <RouteErrorBoundary />,
+    },
+    {
+      path: 'channels/link',
+      element: <ChannelLinkRoute />,
+      errorElement: <RouteErrorBoundary />,
+    },
+    {
       path: 'share/:shareId',
-      element: <ShareRoute />,
+      element: <ShareEntry />,
       errorElement: <RouteErrorBoundary />,
     },
     {
@@ -109,92 +169,102 @@ export const router = createBrowserRouter(
       errorElement: <RouteErrorBoundary />,
       children: [
         {
-          path: '/',
-          element: <LoginLayout />,
+          errorElement: <RouteErrorBoundary />,
           children: [
             {
-              path: 'login',
-              element: <Login />,
+              path: '/',
+              element: <LoginLayout />,
+              children: [
+                {
+                  path: 'login',
+                  element: <Login />,
+                },
+                {
+                  path: 'login/2fa',
+                  element: <TwoFactorScreen />,
+                },
+                {
+                  path: 'login/2fa/setup',
+                  element: <TwoFactorSetupScreen />,
+                },
+              ],
             },
+            dashboardRoutes,
+            codeSetupRoute,
             {
-              path: 'login/2fa',
-              element: <TwoFactorScreen />,
-            },
-          ],
-        },
-        dashboardRoutes,
-        {
-          path: '/',
-          element: <Root />,
-          children: [
-            {
-              index: true,
-              element: <Navigate to="/c/new" replace={true} />,
-            },
-            {
-              path: 'c/:conversationId?',
-              element: <ChatRoute />,
-            },
-            {
-              path: 'search',
-              element: <Search />,
-            },
-            {
-              path: 'prompts',
-              element: <Navigate to="/c/new" replace={true} />,
-            },
-            {
-              /** Prompts are created from a dialog, so there is no "new" page to land on */
-              path: 'prompts/new',
-              element: <Navigate to="/c/new" replace={true} />,
-            },
-            {
-              path: 'prompts/:promptId',
-              lazy: loadInlinePromptsView,
-            },
-            {
-              path: 'skills',
-              lazy: loadSkillsView,
-            },
-            {
-              path: 'insights',
-              lazy: loadInsightsView,
-            },
-            {
-              path: 'skills/new',
-              lazy: loadSkillsView,
-            },
-            {
-              path: 'skills/:skillId',
-              lazy: loadSkillsView,
-            },
-            {
-              path: 'skills/:skillId/edit',
-              lazy: loadSkillsView,
-            },
-            {
-              path: 'projects',
-              lazy: loadProjectsView,
-            },
-            {
-              path: 'projects/:projectId',
-              lazy: loadProjectWorkspace,
-            },
-            {
-              path: 'agents',
-              element: (
-                <MarketplaceProvider>
-                  <AgentMarketplace />
-                </MarketplaceProvider>
-              ),
-            },
-            {
-              path: 'agents/:category',
-              element: (
-                <MarketplaceProvider>
-                  <AgentMarketplace />
-                </MarketplaceProvider>
-              ),
+              path: '/',
+              element: <Root />,
+              children: [
+                {
+                  index: true,
+                  element: <Navigate to="/c/new" replace={true} />,
+                },
+                {
+                  path: 'c/:conversationId?',
+                  element: <ChatRoute />,
+                },
+                {
+                  path: 'search',
+                  lazy: loadSearch,
+                },
+                {
+                  path: 'workspace/:section',
+                  lazy: loadWorkspace,
+                },
+                {
+                  path: 'prompts',
+                  element: <Navigate to="/c/new" replace={true} />,
+                },
+                {
+                  /** Prompts are created from a dialog, so there is no "new" page to land on */
+                  path: 'prompts/new',
+                  element: <Navigate to="/c/new" replace={true} />,
+                },
+                {
+                  path: 'prompts/:promptId',
+                  lazy: loadInlinePromptsView,
+                },
+                {
+                  path: 'skills',
+                  lazy: loadSkillsView,
+                },
+                {
+                  path: 'insights',
+                  lazy: loadInsightsView,
+                },
+                {
+                  path: 'automations',
+                  lazy: loadAutomations,
+                },
+                {
+                  path: 'skills/new',
+                  lazy: loadSkillsView,
+                },
+                {
+                  path: 'skills/:skillId',
+                  lazy: loadSkillsView,
+                },
+                {
+                  path: 'skills/:skillId/edit',
+                  lazy: loadSkillsView,
+                },
+                {
+                  path: 'projects',
+                  lazy: loadProjectsView,
+                },
+                {
+                  path: 'projects/:projectId',
+                  lazy: loadProjectWorkspace,
+                },
+                {
+                  path: 'agents',
+                  lazy: loadMarketplace,
+                },
+                {
+                  path: 'agents/:category',
+                  lazy: loadMarketplace,
+                },
+              ],
             },
           ],
         },

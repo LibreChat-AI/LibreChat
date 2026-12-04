@@ -1,30 +1,49 @@
 import { Bookmark } from 'lucide-react';
+import { EmptyState } from '@librechat/client';
+import { NoMatches, ErrorCard } from '~/components/ui';
 import { useLocalize } from '~/hooks';
 
 interface BookmarkEmptyStateProps {
+  isError?: boolean;
+  onRetry?: () => void;
   isFiltered?: boolean;
+  onClearFilter?: () => void;
 }
 
-export default function BookmarkEmptyState({ isFiltered = false }: BookmarkEmptyStateProps) {
+export default function BookmarkEmptyState({
+  isError = false,
+  onRetry,
+  isFiltered = false,
+  onClearFilter,
+}: BookmarkEmptyStateProps) {
   const localize = useLocalize();
 
+  if (isError) {
+    /* A failed load is a full-width card, not an empty state: nothing is missing,
+       something went wrong. */
+    return (
+      <ErrorCard
+        message={localize('com_ui_bookmarks_load_error')}
+        action={{ label: localize('com_ui_retry'), onClick: onRetry }}
+      />
+    );
+  }
+
+  if (isFiltered) {
+    return (
+      <NoMatches
+        icon={Bookmark}
+        message={localize('com_ui_no_bookmarks_match')}
+        onClear={onClearFilter}
+      />
+    );
+  }
+
   return (
-    <div className="flex flex-col items-center justify-center rounded-lg border border-border-light bg-transparent p-6 text-center">
-      <div className="mb-2 flex size-10 items-center justify-center rounded-full bg-surface-tertiary">
-        <Bookmark className="size-5 text-text-secondary" aria-hidden="true" />
-      </div>
-      {isFiltered ? (
-        <p className="text-sm text-text-secondary">{localize('com_ui_no_bookmarks_match')}</p>
-      ) : (
-        <>
-          <p className="text-sm font-medium text-text-primary">
-            {localize('com_ui_no_bookmarks_title')}
-          </p>
-          <p className="mt-0.5 text-xs text-text-secondary">
-            {localize('com_ui_add_first_bookmark')}
-          </p>
-        </>
-      )}
-    </div>
+    <EmptyState
+      icon={Bookmark}
+      title={localize('com_ui_no_bookmarks_title')}
+      description={localize('com_ui_add_first_bookmark')}
+    />
   );
 }

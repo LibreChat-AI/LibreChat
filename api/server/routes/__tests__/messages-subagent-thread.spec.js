@@ -3,16 +3,38 @@ const request = require('supertest');
 
 const mockIsSubagentThreadWriteBlocked = jest.fn();
 
-jest.mock('@librechat/agents', () => ({ sleep: jest.fn() }));
+jest.mock('@librechat/agents', () => ({
+  ...jest.requireActual('@librechat/agents'),
+  sleep: jest.fn(),
+}));
 
 jest.mock('@librechat/api', () => ({
+  ...jest.requireActual('../__test-utils__/playground'),
+  handleArtifactEdit: jest.requireActual('../../../../packages/api/src/artifacts/edit')
+    .handleArtifactEdit,
+  prepareToolCallPreviews: jest.fn(() => (messages) => Promise.resolve(messages)),
+  handleDeleteMessage: jest.requireActual('@librechat/api').handleDeleteMessage,
+  createToolCallPartHandler: jest.fn(() => (_req, res) => res.status(404).end()),
+  createSubagentAttachmentCallsHandler: jest.fn(() => (_req, res) => res.status(404).end()),
+  rejectToolCallPreviewWrites: (_req, _res, next) => next(),
+  withMessageToolCallPreviews: (_req, message) => message,
+  withoutServerRecords: jest.fn((message) => message),
+  createPrivateTextView: jest.fn(() => (_req, _res, next) => next()),
+  createContentFilter: jest.fn(() => (_req, _res, next) => next()),
   unescapeLaTeX: jest.fn((value) => value),
   countTokens: jest.fn().mockResolvedValue(1),
   sendFeedbackScore: jest.fn().mockResolvedValue(undefined),
   traceIdForMessage: jest.fn((messageId) => `trace-${messageId}`),
   mergeQuotedTextForCount: jest.fn((text) => text),
+  assertStoredMessageMutationAllowed: jest.fn(),
+  assertChatMutationAllowed: jest.fn(),
+  assertStoredMessageBranchAllowed: jest.fn(),
+  mergeUserSubmittedPaths: (...lists) => [...new Set(lists.flat().filter(Boolean))],
+  mergeUserSubmittedMessageFieldPaths: (...lists) => lists.flat().filter(Boolean),
+  isContentFilterError: jest.fn(() => false),
   CHILD_THREAD_READ_ONLY_ERROR: 'This subagent thread is view-only.',
   isSubagentThreadWriteBlocked: (...args) => mockIsSubagentThreadWriteBlocked(...args),
+  requireFeedbackEnabled: (req, res, next) => next(),
 }));
 
 jest.mock('@librechat/data-schemas', () => ({
@@ -36,11 +58,13 @@ jest.mock('~/models', () => ({
   saveConvo: jest.fn(),
   saveMessage: jest.fn(),
   updateMessage: jest.fn(),
-  deleteMessages: jest.fn(),
+  deleteMessage: jest.fn(),
   getConvosQueried: jest.fn(),
   searchMessages: jest.fn(),
   getMessagesByCursor: jest.fn(),
 }));
+
+jest.mock('~/server/services/Config', () => ({ getAppConfig: jest.fn() }));
 
 jest.mock('~/server/services/Endpoints/agents/subagentThreadStore', () => ({
   isThreadActiveForOwner: jest.fn(),
@@ -114,12 +138,13 @@ describe('message mutation policy for durable subagent threads', () => {
     ]);
 
     expect(responses.map((response) => response.status)).toEqual([409, 409, 409, 409, 409]);
-    for (const response of responses) {
+    for (const response of responses.filter((_, index) => index !== 2)) {
       expect(response.body).toEqual({ error: 'This subagent thread is view-only.' });
     }
+    expect(responses[2].body.code).toBe('agent_history_locked');
     expect(mockIsSubagentThreadWriteBlocked).toHaveBeenCalledTimes(5);
     expect(mockIsSubagentThreadWriteBlocked).toHaveBeenCalledWith(
-      expect.objectContaining({ getConvo: db.getConvo }),
+      expect.objectContaining({ getConvo: expect.any(Function) }),
       {
         userId: 'owner-user',
         conversationId: 'child-conversation',
@@ -129,7 +154,7 @@ describe('message mutation policy for durable subagent threads', () => {
     expect(db.saveMessage).not.toHaveBeenCalled();
     expect(db.saveConvo).not.toHaveBeenCalled();
     expect(db.updateMessage).not.toHaveBeenCalled();
-    expect(db.deleteMessages).not.toHaveBeenCalled();
+    expect(db.deleteMessage).not.toHaveBeenCalled();
   });
 
   it('authorizes edits against the message owner conversation, not a writable URL', async () => {

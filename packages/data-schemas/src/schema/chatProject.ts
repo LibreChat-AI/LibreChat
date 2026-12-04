@@ -1,4 +1,8 @@
 import { Schema } from 'mongoose';
+import {
+  MAX_CHAT_PROJECT_DESCRIPTION_LENGTH_CEILING,
+  MAX_CHAT_PROJECT_INSTRUCTIONS_LENGTH_CEILING,
+} from 'librechat-data-provider';
 import type { IChatProjectDocument } from '~/types';
 
 const chatProjectSchema: Schema<IChatProjectDocument> = new Schema<IChatProjectDocument>(
@@ -14,7 +18,21 @@ const chatProjectSchema: Schema<IChatProjectDocument> = new Schema<IChatProjectD
       type: String,
       default: '',
       trim: true,
-      maxlength: 1000,
+      maxlength: MAX_CHAT_PROJECT_DESCRIPTION_LENGTH_CEILING,
+    },
+    instructions: {
+      type: String,
+      default: '',
+      maxlength: MAX_CHAT_PROJECT_INSTRUCTIONS_LENGTH_CEILING,
+    },
+    contextRevision: {
+      type: Number,
+      default: 0,
+      min: 0,
+    },
+    file_ids: {
+      type: [String],
+      default: [],
     },
     user: {
       type: String,
@@ -39,6 +57,11 @@ const chatProjectSchema: Schema<IChatProjectDocument> = new Schema<IChatProjectD
       type: String,
       index: true,
     },
+    /** Claimed only while `projects.maxProjectsPerUser` is set; see the index below. */
+    slot: {
+      type: Number,
+      min: 0,
+    },
   },
   { timestamps: true },
 );
@@ -46,5 +69,12 @@ const chatProjectSchema: Schema<IChatProjectDocument> = new Schema<IChatProjectD
 chatProjectSchema.index({ user: 1, name: 1, _id: 1 });
 chatProjectSchema.index({ user: 1, createdAt: -1, _id: -1 });
 chatProjectSchema.index({ user: 1, lastConversationAt: -1, _id: -1 });
+/** Enforces `projects.maxProjectsPerUser` atomically: each capped create claims the lowest free
+ *  slot in [0, max), and two creates racing for the same slot collide here, so one retries.
+ *  Keyed by tenant too, as the reads are, so one id in two tenants holds two sets of slots. */
+chatProjectSchema.index(
+  { user: 1, tenantId: 1, slot: 1 },
+  { unique: true, partialFilterExpression: { slot: { $exists: true } } },
+);
 
 export default chatProjectSchema;

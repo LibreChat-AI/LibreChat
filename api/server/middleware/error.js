@@ -1,8 +1,14 @@
 const crypto = require('crypto');
 const { logger } = require('@librechat/data-schemas');
 const { parseConvo } = require('librechat-data-provider');
-const { sendEvent, handleError, sanitizeMessageForTransmit } = require('@librechat/api');
-const { saveMessage, getMessages, getConvo } = require('~/models');
+const {
+  sendEvent,
+  handleError,
+  historyOwner,
+  announceErrorTurn,
+  sanitizeMessageForTransmit,
+} = require('@librechat/api');
+const { saveMessage, getMessages, getConvo, stampConvoLastResponse } = require('~/models');
 
 /**
  * Processes an error with provided options, saves the error message and sends a corresponding SSE response
@@ -47,10 +53,12 @@ const sendError = async (req, res, options, callback) => {
   }
 
   if (shouldSaveMessage) {
-    await saveMessage(
+    const isTemporary = req?.resolvedConversation?.isTemporary ?? req?.body?.isTemporary;
+    const savedError = await saveMessage(
       {
         userId: req?.user?.id,
-        isTemporary: req?.body?.isTemporary,
+        isTemporary,
+        expiredAt: req?.resolvedConversation?.expiredAt,
         interfaceConfig: req?.config?.interfaceConfig,
       },
       { ...errorMessage, user },
@@ -58,6 +66,19 @@ const sendError = async (req, res, options, callback) => {
         context: 'api/server/utils/streamResponse.js - sendError',
       },
     );
+    const conversation = await announceErrorTurn(
+      { stampConvoLastResponse },
+      {
+        userId: historyOwner(req, user),
+        conversationId,
+        messageId: savedError?.messageId,
+        isTemporary: isTemporary === true,
+        context: 'sendError',
+      },
+    );
+    if (conversation) {
+      errorMessage.conversation = conversation;
+    }
   }
 
   if (!errorMessage.error) {
@@ -65,8 +86,8 @@ const sendError = async (req, res, options, callback) => {
     let query = [],
       convo = {};
     try {
-      query = await getMessages(requestMessage);
-      convo = await getConvo(user, conversationId);
+      query = await getMessages({ ...requestMessage, user: historyOwner(req, user) });
+      convo = await getConvo(historyOwner(req, user), conversationId);
     } catch (err) {
       logger.error('[sendError] Error retrieving conversation data:', err);
       convo = parseConvo(errorMessage);

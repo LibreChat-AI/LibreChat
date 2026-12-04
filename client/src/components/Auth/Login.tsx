@@ -1,18 +1,29 @@
 import { useEffect, useState } from 'react';
-import { OpenIDIcon, useToastContext } from '@librechat/client';
 import { ErrorTypes, registerPage } from 'librechat-data-provider';
 import { useOutletContext, useSearchParams, useLocation } from 'react-router-dom';
+import { Button, OGDialog, OGDialogTemplate, OpenIDIcon, useToastContext } from '@librechat/client';
 import type { TLoginLayoutContext } from '~/common';
+import type { TranslationKeys } from '~/hooks';
+import MarkdownLite from '~/components/Chat/Messages/Content/MarkdownLite';
 import { getLoginError, persistRedirectToSession } from '~/utils';
 import { ErrorMessage } from '~/components/Auth/ErrorMessage';
 import SocialButton from '~/components/Auth/SocialButton';
+import { hasPublishedPolicies } from '~/utils/policies';
 import { useAuthContext } from '~/hooks/AuthContext';
 import { useLocalize } from '~/hooks';
 import LoginForm from './LoginForm';
+import Footer from './Footer';
 
 interface LoginLocationState {
   redirect_to?: string;
 }
+
+/** Error codes the server appends to the login redirect when an OAuth navigation is rejected. */
+const oauthErrorKeys: Record<string, TranslationKeys> = {
+  [ErrorTypes.AUTH_FAILED]: 'com_auth_error_oauth_failed',
+  [ErrorTypes.AUTH_RATE_LIMITED]: 'com_auth_error_login_rl',
+  [ErrorTypes.AUTH_BANNED]: 'com_auth_error_login_ban',
+};
 
 function Login() {
   const localize = useLocalize();
@@ -38,9 +49,14 @@ function Login() {
     }
 
     const oauthError = searchParams?.get('error');
-    if (oauthError && oauthError === ErrorTypes.AUTH_FAILED) {
+    /** `hasOwn` keeps an attacker-supplied `?error=toString` off the prototype chain. */
+    const oauthErrorKey =
+      oauthError != null && Object.hasOwn(oauthErrorKeys, oauthError)
+        ? oauthErrorKeys[oauthError]
+        : undefined;
+    if (oauthErrorKey != null) {
       showToast({
-        message: localize('com_auth_error_oauth_failed'),
+        message: localize(oauthErrorKey),
         status: 'error',
       });
       const newParams = new URLSearchParams(searchParams);
@@ -64,12 +80,65 @@ function Login() {
     startupConfig?.serverDomain &&
     !isAutoRedirectDisabled;
 
+  const terms = startupConfig?.interface?.termsOfService;
+  const requiresConsent =
+    shouldAutoRedirect && (terms?.modalAcceptance === true || hasPublishedPolicies(startupConfig));
+
   useEffect(() => {
-    if (shouldAutoRedirect) {
+    if (shouldAutoRedirect && !requiresConsent) {
       console.log('Auto-redirecting to OpenID provider...');
       window.location.href = `${startupConfig.serverDomain}/oauth/openid`;
     }
-  }, [shouldAutoRedirect, startupConfig]);
+  }, [shouldAutoRedirect, requiresConsent, startupConfig]);
+
+  if (requiresConsent) {
+    return (
+      <OGDialog open onOpenChange={(open) => !open && setIsAutoRedirectDisabled(true)}>
+        <OGDialogTemplate
+          title={localize('com_auth_sign_in')}
+          className="w-11/12 max-w-md"
+          showCancelButton={false}
+          description={localize('com_auth_openid_review_policy', {
+            0: startupConfig.openidLabel || 'OpenID',
+          })}
+          main={
+            <>
+              {terms?.modalAcceptance && terms.modalContent && (
+                <section
+                  className="max-h-[45vh] overflow-auto"
+                  tabIndex={0}
+                  aria-label={terms.modalTitle || localize('com_ui_terms_of_service')}
+                >
+                  <MarkdownLite
+                    content={
+                      Array.isArray(terms.modalContent)
+                        ? terms.modalContent.join('\n')
+                        : terms.modalContent
+                    }
+                  />
+                </section>
+              )}
+              <Footer startupConfig={startupConfig} />
+            </>
+          }
+          buttons={
+            <>
+              <Button variant="outline" onClick={() => setIsAutoRedirectDisabled(true)}>
+                {localize('com_ui_decline')}
+              </Button>
+              <Button
+                onClick={() => {
+                  window.location.href = `${startupConfig.serverDomain}/oauth/openid`;
+                }}
+              >
+                {localize('com_ui_continue')}
+              </Button>
+            </>
+          }
+        />
+      </OGDialog>
+    );
+  }
 
   if (shouldAutoRedirect) {
     return (
@@ -110,12 +179,12 @@ function Login() {
         />
       )}
       {startupConfig?.registrationEnabled === true && (
-        <p className="my-4 text-center text-sm font-light text-text-secondary">
+        <p className="text-text-secondary my-4 text-center text-sm font-light">
           {' '}
           {localize('com_auth_no_account')}{' '}
           <a
             href={registerPage()}
-            className="inline-flex p-1 text-sm font-medium text-accent-primary underline decoration-transparent transition-all duration-200 hover:text-accent-primary-hover hover:decoration-accent-primary-hover focus:text-accent-primary-hover focus:decoration-accent-primary-hover"
+            className="text-accent-primary hover:text-accent-primary-hover hover:decoration-accent-primary-hover focus:text-accent-primary-hover focus:decoration-accent-primary-hover inline-flex p-1 text-sm font-medium underline decoration-transparent transition-all duration-200"
           >
             {localize('com_auth_sign_up')}
           </a>

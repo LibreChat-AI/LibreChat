@@ -1,28 +1,49 @@
 import { Brain } from 'lucide-react';
+import { EmptyState } from '@librechat/client';
+import { NoMatches, ErrorCard } from '~/components/ui';
 import { useLocalize } from '~/hooks';
 
 interface MemoryEmptyStateProps {
+  isError?: boolean;
+  onRetry?: () => void;
   isFiltered?: boolean;
+  onClearFilter?: () => void;
 }
 
-export default function MemoryEmptyState({ isFiltered = false }: MemoryEmptyStateProps) {
+export default function MemoryEmptyState({
+  isError = false,
+  onRetry,
+  isFiltered = false,
+  onClearFilter,
+}: MemoryEmptyStateProps) {
   const localize = useLocalize();
 
+  if (isError) {
+    /* A failed load is a full-width card, not an empty state: nothing is missing,
+       something went wrong. */
+    return (
+      <ErrorCard
+        message={localize('com_ui_memories_error')}
+        action={{ label: localize('com_ui_retry'), onClick: onRetry }}
+      />
+    );
+  }
+
+  if (isFiltered) {
+    return (
+      <NoMatches
+        icon={Brain}
+        message={localize('com_ui_no_memories_match')}
+        onClear={onClearFilter}
+      />
+    );
+  }
+
   return (
-    <div className="flex flex-col items-center justify-center rounded-lg border border-border-light bg-transparent p-6 text-center">
-      <div className="mb-2 flex size-10 items-center justify-center rounded-full bg-surface-tertiary">
-        <Brain className="size-5 text-text-secondary" aria-hidden="true" />
-      </div>
-      {isFiltered ? (
-        <p className="text-sm text-text-secondary">{localize('com_ui_no_memories_match')}</p>
-      ) : (
-        <>
-          <p className="text-sm font-medium text-text-primary">
-            {localize('com_ui_no_memories_title')}
-          </p>
-          <p className="mt-0.5 text-xs text-text-secondary">{localize('com_ui_no_memories')}</p>
-        </>
-      )}
-    </div>
+    <EmptyState
+      icon={Brain}
+      title={localize('com_ui_no_memories_title')}
+      description={localize('com_ui_no_memories')}
+    />
   );
 }

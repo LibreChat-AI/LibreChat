@@ -1,6 +1,6 @@
 import React from 'react';
-import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { render, screen } from '@testing-library/react';
 import '@testing-library/jest-dom';
 import SearchBar from '../SearchBar';
 
@@ -18,12 +18,12 @@ describe('SearchBar', () => {
     mockOnSearch.mockClear();
   });
 
-  it('renders with correct placeholder', () => {
+  it('names the field by what it searches, as its placeholder', () => {
     render(<SearchBar value="" onSearch={mockOnSearch} />);
-
-    const input = screen.getByRole('textbox');
-    expect(input).toBeInTheDocument();
-    expect(input).toHaveAttribute('placeholder', 'com_agents_search_placeholder');
+    expect(screen.getByRole('textbox', { name: 'com_agents_search_aria' })).toHaveAttribute(
+      'placeholder',
+      'com_agents_search_aria',
+    );
   });
 
   it('displays the provided value', () => {
@@ -46,14 +46,14 @@ describe('SearchBar', () => {
   it('shows clear button when there is text', () => {
     render(<SearchBar value="test" onSearch={mockOnSearch} />);
 
-    const clearButton = screen.getByRole('button', { name: 'com_agents_clear_search' });
+    const clearButton = screen.getByRole('button', { name: 'Clear search' });
     expect(clearButton).toBeInTheDocument();
   });
 
   it('does not show clear button when text is empty', () => {
     render(<SearchBar value="" onSearch={mockOnSearch} />);
 
-    const clearButton = screen.queryByRole('button', { name: 'com_agents_clear_search' });
+    const clearButton = screen.queryByRole('button', { name: 'Clear search' });
     expect(clearButton).not.toBeInTheDocument();
   });
 
@@ -61,7 +61,7 @@ describe('SearchBar', () => {
     render(<SearchBar value="test" onSearch={mockOnSearch} />);
 
     const input = screen.getByRole('textbox');
-    const clearButton = screen.getByRole('button', { name: 'com_agents_clear_search' });
+    const clearButton = screen.getByRole('button', { name: 'Clear search' });
 
     // Verify initial state
     expect(input).toHaveValue('test');
@@ -90,13 +90,6 @@ describe('SearchBar', () => {
     expect(input).toHaveAttribute('aria-label', 'com_agents_search_aria');
   });
 
-  it('applies custom className', () => {
-    render(<SearchBar value="" onSearch={mockOnSearch} className="custom-class" />);
-
-    const container = screen.getByRole('textbox').closest('div');
-    expect(container).toHaveClass('custom-class');
-  });
-
   it('prevents form submission on clear button click', async () => {
     const handleSubmit = jest.fn();
 
@@ -106,7 +99,7 @@ describe('SearchBar', () => {
       </form>,
     );
 
-    const clearButton = screen.getByRole('button', { name: 'com_agents_clear_search' });
+    const clearButton = screen.getByRole('button', { name: 'Clear search' });
     await user.click(clearButton);
 
     expect(handleSubmit).not.toHaveBeenCalled();
@@ -128,12 +121,18 @@ describe('SearchBar', () => {
     render(<SearchBar value="test" onSearch={mockOnSearch} />);
 
     const input = screen.getByRole('textbox');
-    const clearButton = screen.getByRole('button', { name: 'com_agents_clear_search' });
+    const clearButton = screen.getByRole('button', { name: 'Clear search' });
 
     input.focus();
     await user.click(clearButton);
 
-    // Input should still be in the document and ready for new input
-    expect(input).toBeInTheDocument();
+    expect(input).toHaveFocus();
+  });
+
+  it('does not send the old text back when the search is cleared from outside', () => {
+    const { rerender } = render(<SearchBar value="abc" onSearch={mockOnSearch} />);
+    rerender(<SearchBar value="" onSearch={mockOnSearch} />);
+    expect(mockOnSearch).not.toHaveBeenCalledWith('abc');
+    expect(screen.getByRole('textbox')).toHaveValue('');
   });
 });

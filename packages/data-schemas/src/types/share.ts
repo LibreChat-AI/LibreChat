@@ -19,22 +19,38 @@ export interface SharedFileSnapshot {
   width?: number;
   height?: number;
   model?: string;
+  /** Determines whether the shared renderer previews the original object or
+   * the extracted text served by the share-scoped preview route. Null marks a
+   * legacy snapshot checked without a matching live file; do not retry on each view. */
+  llmDeliveryPath?: 'provider' | 'text' | 'none' | null;
   /** Deferred-preview generation marker captured at share time. The share routes
    * refuse to serve when the live file's revision no longer matches (the file_id
    * was reused/overwritten by a later turn), so a link can't surface post-share
    * content. */
   previewRevision?: string;
+  /** Stable generation marker stamped whenever a source artifact is dispatched.
+   * Unlike `updatedAt`, preview finalization does not change this value. */
+  sourceDispatchedAt?: number;
   tenantId?: string;
 }
 
 export interface ISharedLink {
+  __v?: number;
   _id?: Types.ObjectId;
   conversationId: string;
   title?: string;
+  spec?: string;
   user?: string;
   messages?: Types.ObjectId[];
   shareId?: string;
   targetMessageId?: string;
+  fixedMessageSet?: boolean;
+  playgroundFence?: number;
+  playgroundSnapshot?: {
+    operation: string;
+    parents: { messageId: string; parentMessageId: string }[];
+  };
+  publicParents?: { messageId: string; parentMessageId: string }[];
   expiredAt?: Date;
   createdAt?: Date;
   updatedAt?: Date;
@@ -49,6 +65,8 @@ export interface ISharedLink {
   snapshotFiles?: boolean;
   /** Per-share file snapshot referenced by the share-scoped file routes. */
   fileSnapshots?: SharedFileSnapshot[];
+  /** The key the link was created for, cleared once it no longer holds it; never selected. */
+  claim?: string;
 }
 
 export interface ShareServiceError extends Error {
@@ -77,6 +95,10 @@ export type SharedMessage = Pick<
   | 'content'
   | 'iconURL'
   | 'isCreatedByUser'
+  | 'isUserSubmitted'
+  | 'playgroundOrigin'
+  | 'userSubmittedPaths'
+  | 'userSubmittedMessageFieldPaths'
   | 'createdAt'
   | 'updatedAt'
   | 'tokenCount'
@@ -86,6 +108,7 @@ export type SharedMessage = Pick<
   | 'manualSkills'
   | 'alwaysAppliedSkills'
   | 'quotes'
+  | 'reasoningOverride'
 > & {
   model?: string;
   files?: SharedFile[];
@@ -108,6 +131,9 @@ export interface SharedMessagesResult {
   messages: Array<SharedMessage>;
   shareId: string;
   title?: string;
+  /** Whether the shared messages show a configured sender label, so the share view can
+   * withhold the model on hover as the chat view does. */
+  hasConfiguredSender?: boolean;
   createdAt?: Date;
   updatedAt?: Date;
 }

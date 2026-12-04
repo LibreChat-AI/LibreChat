@@ -51,7 +51,6 @@ const geminiImageGenJsonSchema: ExtendedJsonSchema = {
   properties: {
     prompt: {
       type: 'string',
-      maxLength: 32000,
       description: getGeminiImageGenPromptDescription(),
     },
     image_ids: {

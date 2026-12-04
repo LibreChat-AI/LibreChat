@@ -1,21 +1,12 @@
-import { memo, useEffect, useId, useLayoutEffect, useRef } from 'react';
-import { Download } from 'lucide-react';
-import {
-  useRecoilCallback,
-  useRecoilState,
-  useRecoilValue,
-  useResetRecoilState,
-  useSetRecoilState,
-} from 'recoil';
+import { memo, useEffect, useLayoutEffect, useRef } from 'react';
 import type { TAttachment, TFile, TAttachmentMetadata } from 'librechat-data-provider';
 import type { Artifact } from '~/common';
-import FilePreview from '~/components/Chat/Input/Files/FilePreview';
-import { isCodeOnlyArtifact } from '~/utils/artifacts';
+import { useMessagePartsHost } from '~/Providers/MessagePartsHostContext';
+import { artifactRowKind, isCodeOnlyArtifact } from '~/utils/artifacts';
+import useToolArtifactClaim, { isStrictlyNewer } from './claim';
 import { displayFilename } from './attachmentTypes';
 import { useAttachmentLink } from './LogLink';
-import { useLocalize } from '~/hooks';
-import { cn, getFileType } from '~/utils';
-import store from '~/store';
+import ArtifactRow from './ArtifactRow';
 
 interface ToolArtifactCardProps {
   attachment: TAttachment;
@@ -27,30 +18,33 @@ interface ToolArtifactCardProps {
  *
  * Three effects, separately scoped:
  *
- *  1. **Dedup claim** (`useLayoutEffect`, runs synchronously before
- *     paint). The same file can appear in multiple tool calls within a
- *     single message (e.g. the agent reads back what it just wrote) or
- *     across messages. Each card claims `toolArtifactClaim(artifact.id)`
- *     with its unique component-instance key on mount; the latest card
- *     to mount wins, so older duplicates re-render to `null`. The atom
- *     is family-keyed by artifact id, so claims for unrelated artifacts
- *     don't trigger re-renders here. Cleanup releases the claim if it's
- *     still ours so a subsequent re-mount can take it.
+ *  1. **Dedup claim** (`useToolArtifactClaim`, via `useLayoutEffect`
+ *     inside it, runs synchronously before paint). The same file can
+ *     appear in multiple tool calls within a single message (e.g. the
+ *     agent reads back what it just wrote) or across messages. The
+ *     shared hook scopes the claim to the mounting message (falling
+ *     back to the bare artifact id where no message is known), so the
+ *     same file shows one card per message instead of one card total.
+ *     Within one message the latest card to mount wins, so older
+ *     duplicates re-render to `null`.
  *
  *  2. **Self-heal registration** subscribes to the per-id selector
  *     `artifactByIdSelector(artifact.id)` and writes only when the
- *     entry is missing or the cached content/type/title drifted. The
+ *     entry is missing or the cached content/type/title drifted AND
+ *     this card's version is at least as new (`lastUpdateTime`). The
  *     panel's `useArtifacts` hook resets `artifactsState` on close, so
  *     this re-fires deterministically once the slice transitions back
- *     to `undefined` — without the no-deps render-loop pattern. The
- *     write is also gated on `isMyClaim`, making the registration
- *     single-writer per id: when two cards exist for the same file
- *     across turns, only the latest (claim-holder) updates state.
- *     Without that guard, both cards would observe each other's write
- *     and trade overwrites in a loop.
+ *     to `undefined` without the no-deps render-loop pattern. A
+ *     strictly newer version always wins regardless of mount order;
+ *     when two versions share a `lastUpdateTime` (no timestamp signal),
+ *     the tie breaks on a separate global "latest mount" claim kept
+ *     only for this purpose, scoped to the id alone so it survives
+ *     across messages. That single-writer tie-break stops two cards for
+ *     the same file from observing each other's write and trading
+ *     overwrites in a loop.
  *
- *  3. **Focus + open on mount** (deps: artifact.id, artifact.type) —
- *     gated on `isSubmitting` captured at first render via a ref AND
+ *  3. **Focus + open on ownership change** (deps: artifact.id, artifact.type, ownerMessageId) —
+ *     gated on this message's `isSubmitting` captured on mount AND
  *     on `artifact.type !== CODE`. A card mounted *during* streaming
  *     for a rich-preview bucket (HTML, React, Markdown, plain text)
  *     steals panel focus and forces `artifactsVisibility = true` so
@@ -68,90 +62,76 @@ interface ToolArtifactCardProps {
  *     of context.
  */
 const ToolArtifactCard = memo(({ attachment, artifact }: ToolArtifactCardProps) => {
-  const localize = useLocalize();
-  const claimKey = useId();
+  const {
+    useMessage,
+    useArtifactPanel,
+    useToolArtifactClaim: useGlobalClaim,
+  } = useMessagePartsHost();
+  const { isSubmitting, messageId } = useMessage();
+  const ownerMessageId = messageId || attachment.messageId || '';
   const file = attachment as TFile & TAttachmentMetadata;
   const fileId = file.file_id;
-  const setVisible = useSetRecoilState(store.artifactsVisibility);
-  const setArtifacts = useSetRecoilState(store.artifactsState);
-  const setCurrentArtifactId = useSetRecoilState(store.currentArtifactId);
-  const resetCurrentArtifactId = useResetRecoilState(store.currentArtifactId);
-  const currentArtifactId = useRecoilValue(store.currentArtifactId);
-  const existingEntry = useRecoilValue(store.artifactByIdSelector(artifact.id));
-  const [claim, setClaim] = useRecoilState(store.toolArtifactClaim(artifact.id));
+  const {
+    currentArtifactId,
+    registered: existingEntry,
+    register,
+    open,
+    close,
+    consumeJustResolved,
+  } = useArtifactPanel(artifact.id);
+  const { isMyClaim: canRender, claimKey } = useToolArtifactClaim(artifact.id);
+  // Global (message-independent) claim, used only as the registration
+  // tie-break below, never for the render-null gate. Reuses the same
+  // `claimKey` as the display claim above so the two never fight over the
+  // same atom entry in the no-message fallback, where both keys collapse
+  // to `toolArtifactClaim(artifact.id)`.
+  const [globalClaim, setGlobalClaim] = useGlobalClaim(artifact.id);
+  const isMyGlobalClaim = globalClaim === claimKey;
   const isSelected = artifact.id === currentArtifactId;
-  const isMyClaim = claim === claimKey;
-  /* Read+reset on mount only — `useRecoilCallback` avoids subscribing
-   * to the per-file_id flag (no re-renders when other files resolve).
-   * The deferred-preview hook flips this to `true` on the pending→ready
-   * edge; we consume it once and reset, so repeat mounts (panel close
-   * then reopen, history scroll) don't auto-open a second time. */
-  const consumeJustResolved = useRecoilCallback(
-    ({ snapshot, reset }) =>
-      (id: string) => {
-        const flagged = snapshot.getLoadable(store.previewJustResolved(id)).valueMaybe() ?? false;
-        if (flagged) {
-          reset(store.previewJustResolved(id));
-        }
-        return flagged;
-      },
-    [],
-  );
-  /**
-   * Captured at first render via a non-subscribing snapshot read so the
-   * downstream effect doesn't re-fire (and the component doesn't
-   * re-render) every time `isSubmittingFamily(0)` flips. Cards that mount
-   * mid-stream stay "fresh" for the rest of their lifetime; cards that
-   * mount post-stream stay "history" even if the user sends a new
-   * message while this card stays mounted.
-   */
-  const readInitialIsSubmitting = useRecoilCallback(
-    ({ snapshot }) =>
-      () =>
-        // `valueMaybe()` returns `undefined` if the atom is in an error
-        // or loading state instead of throwing — defensive against an
-        // upstream selector failure surfacing during card mount. The
-        // `?? false` default is correct because a card we can't classify
-        // as streaming is one we should treat as history (don't steal
-        // focus / open the panel).
-        snapshot.getLoadable(store.isSubmittingFamily(0)).valueMaybe() ?? false,
-    [],
-  );
-  const mountedDuringStreamRef = useRef<boolean | null>(null);
-  if (mountedDuringStreamRef.current === null) {
-    mountedDuringStreamRef.current = readInitialIsSubmitting();
+  /* `consumeJustResolved` reads and resets only this response's flag, without
+   * subscribing to other file or message flags. The deferred-preview hook flips
+   * it to `true` on the pending→ready edge; we consume it once, so repeat mounts
+   * (panel close then reopen, history scroll) don't auto-open a second time. */
+  /** Positional reconciliation can reuse this card for another response with the same file ID. */
+  const mountedDuringStreamRef = useRef({ ownerMessageId, isSubmitting: isSubmitting === true });
+  if (mountedDuringStreamRef.current.ownerMessageId !== ownerMessageId) {
+    mountedDuringStreamRef.current = { ownerMessageId, isSubmitting: isSubmitting === true };
   }
 
   useLayoutEffect(() => {
-    // Always (re)claim on mount — a later card for the same id displaces
-    // an earlier one, so the chip migrates to the most recent mention.
-    setClaim(claimKey);
+    // Always (re)claim the global slot on mount to keep latest-mount
+    // semantics as the tie-break input for the registration effect below,
+    // independent of which message a card renders under.
+    setGlobalClaim(claimKey);
     return () => {
       // Only release when the claim is still ours; if a sibling already
       // took over we don't want to clobber its claim.
-      setClaim((prev) => (prev === claimKey ? null : prev));
+      setGlobalClaim((prev) => (prev === claimKey ? null : prev));
     };
-  }, [claimKey, setClaim]);
+  }, [claimKey, setGlobalClaim]);
 
   useEffect(() => {
-    // Only the claim-winner writes. Two cards with the same `artifact.id`
-    // but divergent content (same file_id reused across turns) would
-    // otherwise see each other's write through `existingEntry`, detect
-    // drift, and trade overwrites in a loop. Gating on `isMyClaim`
-    // makes registration single-writer per id.
-    if (!isMyClaim) {
-      return;
-    }
-    if (
+    const contentDrifted = !(
       existingEntry != null &&
       existingEntry.content === artifact.content &&
       existingEntry.type === artifact.type &&
       existingEntry.title === artifact.title
-    ) {
+    );
+    // Always register when absent or strictly newer (even if content matches,
+    // so `lastUpdateTime` advances and older intermediate cards cannot later
+    // overwrite this version). On a timestamp tie, fall back to the global
+    // "latest mount" claim so sibling cards converge on a single writer.
+    const shouldRegister =
+      existingEntry == null ||
+      isStrictlyNewer(artifact, existingEntry) ||
+      (contentDrifted &&
+        artifact.lastUpdateTime === existingEntry.lastUpdateTime &&
+        isMyGlobalClaim);
+    if (!shouldRegister) {
       return;
     }
-    setArtifacts((prev) => ({ ...(prev ?? {}), [artifact.id]: artifact }));
-  }, [artifact, existingEntry, isMyClaim, setArtifacts]);
+    register(artifact);
+  }, [artifact, existingEntry, isMyGlobalClaim, register]);
 
   useEffect(() => {
     if (isCodeOnlyArtifact(artifact.type)) {
@@ -165,8 +145,8 @@ const ToolArtifactCard = memo(({ attachment, artifact }: ToolArtifactCardProps) 
       return;
     }
     /* Two paths qualify the card for auto-open:
-     *   1. Streaming-time mount — ref captured `isSubmitting === true`
-     *      at first render. The card is part of the live response, so
+     *   1. Streaming-time ownership — ref captured `isSubmitting === true`
+     *      when this message became the owner. The card is part of the live response, so
      *      the legacy "panel pops open as artifacts arrive" UX applies.
      *   2. Just-resolved deferred preview — `useAttachmentPreviewSync`
      *      sets a one-shot flag on the pending→ready edge. The
@@ -178,18 +158,18 @@ const ToolArtifactCard = memo(({ attachment, artifact }: ToolArtifactCardProps) 
      * History mounts (file already resolved on page load) hit neither
      * path, so the panel stays closed on navigation — no jarring
      * auto-open just from scrolling past an old artifact. */
-    const justResolved = fileId ? consumeJustResolved(fileId) : false;
-    if (!mountedDuringStreamRef.current && !justResolved) {
+    const justResolved =
+      fileId && ownerMessageId ? consumeJustResolved(ownerMessageId, fileId) : false;
+    if (!mountedDuringStreamRef.current.isSubmitting && !justResolved) {
       return;
     }
     // Streaming arrival or just-resolved preview: focus the new artifact
-    // AND force the panel visible. Without `setVisible(true)`, a session
+    // AND force the panel visible. Without revealing it, a session
     // where the user had previously closed the panel (visibility=false)
     // would surface the selection in the chip ("click to close") but
-    // never actually open — `Presentation` gates rendering on visibility.
-    setCurrentArtifactId(artifact.id);
-    setVisible(true);
-  }, [artifact.id, artifact.type, fileId, consumeJustResolved, setCurrentArtifactId, setVisible]);
+    // never actually open: `Presentation` gates rendering on visibility.
+    open(artifact.id);
+  }, [artifact.id, artifact.type, fileId, ownerMessageId, consumeJustResolved, open]);
 
   const { handleDownload } = useAttachmentLink({
     href: attachment.filepath ?? '',
@@ -201,72 +181,34 @@ const ToolArtifactCard = memo(({ attachment, artifact }: ToolArtifactCardProps) 
 
   const handleOpen = () => {
     if (isSelected) {
-      resetCurrentArtifactId();
-      setVisible(false);
+      close();
       return;
     }
     // Registration already happened in the mount effect; the click only
     // needs to focus + reveal the panel for users who have closed it.
-    setCurrentArtifactId(artifact.id);
-    setVisible(true);
+    open(artifact.id);
   };
 
-  // Another card with the same artifact id has the active claim — render
-  // nothing here, that card is the canonical chip for this file.
-  if (claim != null && !isMyClaim) {
+  // Another card holds the message-scoped display claim for this file;
+  // render nothing here so that row stays the canonical trigger.
+  if (!canRender) {
     return null;
   }
 
-  const fileType = getFileType('artifact');
-  const actionLabel = isSelected
-    ? localize('com_ui_click_to_close')
-    : localize('com_ui_artifact_click');
-  const visibleFilename = displayFilename(attachment.filename);
   // The artifact's stored `title` mirrors the on-disk `filename` for
   // tool artifacts, so re-derive the user-facing label rather than
   // showing the collision-suffixed name.
   const visibleTitle = displayFilename(artifact.title);
 
   return (
-    <div className="group relative my-2 inline-flex max-w-fit items-stretch gap-px overflow-hidden rounded-xl text-sm text-text-primary shadow-sm">
-      <button
-        type="button"
-        onClick={handleOpen}
-        aria-pressed={isSelected}
-        className={cn(
-          'relative overflow-hidden rounded-l-xl transition-all duration-200 hover:bg-surface-hover active:scale-[0.99]',
-          {
-            'border-border-medium bg-surface-hover': isSelected,
-            'border-border-light bg-surface-tertiary': !isSelected,
-          },
-        )}
-      >
-        <div className="w-fit p-2">
-          <div className="flex flex-row items-center gap-2">
-            <FilePreview fileType={fileType} className="relative" />
-            <div className="overflow-hidden text-left">
-              <div className="truncate font-medium" title={visibleFilename}>
-                {visibleTitle}
-              </div>
-              <div className="truncate text-xs text-text-secondary">{actionLabel}</div>
-            </div>
-          </div>
-        </div>
-      </button>
-      <button
-        type="button"
-        onClick={handleDownload}
-        aria-label={`${localize('com_ui_download')} ${visibleFilename}`}
-        title={localize('com_ui_download')}
-        className={cn(
-          'flex shrink-0 items-center justify-center px-3 transition-colors duration-200',
-          'rounded-r-xl bg-surface-tertiary text-text-secondary hover:bg-surface-hover hover:text-text-primary',
-          'border-l border-border-light focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-border-heavy',
-        )}
-      >
-        <Download className="size-4" aria-hidden="true" />
-      </button>
-    </div>
+    <ArtifactRow
+      title={visibleTitle}
+      kind={artifactRowKind(artifact)}
+      isSelected={isSelected}
+      onOpen={handleOpen}
+      onDownload={handleDownload}
+      artifactId={artifact.id}
+    />
   );
 });
 

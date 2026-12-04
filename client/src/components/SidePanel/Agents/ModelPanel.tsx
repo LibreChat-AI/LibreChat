@@ -1,264 +1,210 @@
-import React, { useMemo, useEffect } from 'react';
-import keyBy from 'lodash/keyBy';
-import { ChevronLeft, RotateCcw } from 'lucide-react';
-import { Button, ControlCombobox } from '@librechat/client';
-import { useFormContext, useWatch, Controller } from 'react-hook-form';
-import {
-  alternateName,
-  getSettingsKeys,
-  getEndpointField,
-  LocalStorageKeys,
-  SettingDefinition,
-  agentParamSettings,
-  applyModelAwareDefaults,
-} from 'librechat-data-provider';
+import React, { useMemo, useState } from 'react';
+import { RotateCcw, X } from 'lucide-react';
+import { Alert, Button } from '@librechat/client';
+import { Controller, useFormContext } from 'react-hook-form';
 import type * as t from 'librechat-data-provider';
-import type { AgentForm, AgentModelPanelProps, StringOption } from '~/common';
+import type { AgentForm, AgentModelPanelProps } from '~/common';
+import { groupParameters, hasControl } from '~/components/SidePanel/Parameters/groups';
 import { componentMapping } from '~/components/SidePanel/Parameters/components';
-import { useGetEndpointsQuery } from '~/data-provider';
+import { useWorkspace } from '~/components/Workspace/presentation';
+import Sections from '~/components/SidePanel/Parameters/Sections';
+import Packed from '~/components/SidePanel/Parameters/Packed';
+import BackButton from '~/components/SidePanel/BackButton';
+import useModelParameters from './useModelParameters';
 import { useLiveAnnouncer } from '~/Providers';
+import { ToggleSetting } from './Advanced/ui';
+import ModelSelect from './ModelSelect';
 import { useLocalize } from '~/hooks';
 import { Panel } from '~/common';
 import { cn } from '~/utils';
 
+/**
+ * The agent's model and its parameters.
+ *
+ * In the side panel this is the model page: one selector for the endpoint and the model,
+ * the same one the chat header uses, with the parameters beneath it. On a full page the
+ * selector sits in the form itself, so this view opens over it with the parameters alone,
+ * packed into rows, and names the model as context beside its title.
+ */
 export default function ModelPanel({
   providers,
+  modelsError,
+  modelsReady,
   setActivePanel,
-  models: modelsData,
-}: Pick<AgentModelPanelProps, 'models' | 'providers' | 'setActivePanel'>) {
+}: Pick<AgentModelPanelProps, 'providers' | 'modelsError' | 'modelsReady' | 'setActivePanel'>) {
   const localize = useLocalize();
+  const workspace = useWorkspace();
   const { announcePolite } = useLiveAnnouncer();
 
   const { control, setValue } = useFormContext<AgentForm>();
-
-  const model = useWatch({ control, name: 'model' });
-  const providerOption = useWatch({ control, name: 'provider' });
-  const modelParameters = useWatch({ control, name: 'model_parameters' });
-
-  const provider = useMemo(() => {
-    const value =
-      typeof providerOption === 'string'
-        ? providerOption
-        : (providerOption as StringOption | undefined)?.value;
-    return value ?? '';
-  }, [providerOption]);
-  const models = useMemo(
-    () => (provider ? (modelsData[provider] ?? []) : []),
-    [modelsData, provider],
-  );
-
-  useEffect(() => {
-    const _model = model ?? '';
-    if (provider && _model) {
-      const modelExists = models.includes(_model);
-      if (!modelExists) {
-        const newModels = modelsData[provider] ?? [];
-        setValue('model', newModels[0] ?? '');
-      }
-      localStorage.setItem(LocalStorageKeys.LAST_AGENT_MODEL, _model);
-      localStorage.setItem(LocalStorageKeys.LAST_AGENT_PROVIDER, provider);
-    }
-
-    if (provider && !_model) {
-      setValue('model', models[0] ?? '');
-    }
-  }, [provider, models, modelsData, setValue, model]);
-
-  const { data: endpointsConfig = {} } = useGetEndpointsQuery();
+  const { model, provider, modelParameters, endpointsConfig, parameterSettings, webSearchAllowed } =
+    useModelParameters();
+  const modelsPending = !modelsReady && !modelsError;
 
   const bedrockRegions = useMemo(() => {
     return endpointsConfig?.[provider]?.availableRegions ?? [];
   }, [endpointsConfig, provider]);
 
-  const endpointType = useMemo(
-    () => getEndpointField(endpointsConfig, provider, 'type'),
-    [provider, endpointsConfig],
+  /** The rendered set omits role-gated controls; `parameterSettings.parameters`
+   *  stays complete so the pruning in `useModelParameters` still recognises them. */
+  const { visibleParameters: parameters } = parameterSettings;
+  const webSearchBlocked =
+    !webSearchAllowed &&
+    (modelParameters?.web_search === true ||
+      parameterSettings.parameters.some((parameter) => parameter.key === 'web_search'));
+
+  /** Same grouping as the chat panel: region choices are filled in first, and a
+   *  control with nothing to render is dropped so no section stands empty. */
+  const sections = useMemo(
+    () =>
+      groupParameters(
+        (parameters ?? [])
+          .map((setting) =>
+            setting.key === 'region' && bedrockRegions.length > 0
+              ? { ...setting, options: bedrockRegions }
+              : setting,
+          )
+          .filter((setting) => componentMapping[setting.component] != null && hasControl(setting)),
+      ),
+    [parameters, bedrockRegions],
   );
 
-  const parameters = useMemo((): SettingDefinition[] => {
-    const customParams = endpointsConfig[provider]?.customParams ?? {};
-    const [combinedKey, endpointKey] = getSettingsKeys(endpointType ?? provider, model ?? '');
-    const overriddenEndpointKey = customParams.defaultParamsEndpoint ?? endpointKey;
-    const defaultParams =
-      agentParamSettings[combinedKey] ?? agentParamSettings[overriddenEndpointKey] ?? [];
-    const overriddenParams = endpointsConfig[provider]?.customParams?.paramDefinitions ?? [];
-    const overriddenParamsMap = keyBy(overriddenParams, 'key');
-    const modelAwareParams = applyModelAwareDefaults(
-      defaultParams.filter((param) => param != null),
-      overriddenEndpointKey,
-      model ?? '',
-    );
-    return modelAwareParams.map(
-      (param) => (overriddenParamsMap[param.key] as SettingDefinition) ?? param,
-    );
-  }, [endpointType, endpointsConfig, model, provider]);
-
   const setOption = (optionKey: keyof t.AgentModelParameters) => (value: t.AgentParameterValue) => {
-    setValue(`model_parameters.${optionKey}`, value);
+    /* Marked dirty so leaving or starting a chat counts a parameter change as an edit. */
+    setValue(`model_parameters.${optionKey}`, value, { shouldDirty: true });
   };
 
+  /** Remounting the icon with a new key replays its one-turn spin on every press. */
+  const [resetCount, setResetCount] = useState(0);
   const handleResetParameters = () => {
-    setValue('model_parameters', {} as t.AgentModelParameters);
+    setValue('model_parameters', {} as t.AgentModelParameters, { shouldDirty: true });
     announcePolite({ message: localize('com_ui_model_parameters_reset'), isStatus: true });
+    setResetCount((count) => count + 1);
   };
 
+  const current = model ? model : localize('com_ui_select_model');
+  const resetLabel = localize('com_ui_reset_var', { 0: localize('com_ui_model_parameters') });
+  const resetIcon = (
+    <RotateCcw
+      key={resetCount}
+      className={cn('h-4 w-4 motion-reduce:animate-none', resetCount > 0 && 'animate-reset-spin')}
+      strokeWidth={1.75}
+      aria-hidden="true"
+    />
+  );
   return (
-    <div className="mb-1 flex w-full flex-col gap-3 text-sm">
-      <header className="grid grid-cols-[auto_1fr_auto] items-center gap-2 pt-1">
-        <Button
-          variant="outline"
-          size="icon"
-          onClick={() => setActivePanel(Panel.builder)}
-          aria-label={localize('com_ui_back_to_builder')}
-          className="h-10 w-10 flex-shrink-0 rounded-xl text-text-secondary hover:bg-surface-secondary hover:text-text-primary"
-        >
-          <ChevronLeft className="h-5 w-5" strokeWidth={1.75} aria-hidden="true" />
-        </Button>
-        <h2 className="text-center text-base font-semibold text-text-primary">
-          {localize('com_ui_model_parameters')}
-        </h2>
-        <span aria-hidden="true" className="h-10 w-10" />
-      </header>
-      <div>
-        {/* Endpoint aka Provider for Agents */}
-        <div className="mb-3">
-          <label
-            id="provider-label"
-            className="mb-1 block text-[11px] font-medium uppercase tracking-wide text-text-secondary"
-            htmlFor="provider"
+    <div
+      className={cn('flex w-full flex-col text-sm', workspace ? 'gap-4' : 'mb-1 gap-3')}
+      aria-busy={modelsPending}
+    >
+      {workspace ? (
+        /* One line over the form it opens on: what this is, which model it is for, and
+          the two ways to be done with it. */
+        <header className="flex items-center gap-2">
+          <div className="flex min-w-0 flex-1 flex-col sm:flex-row sm:items-baseline sm:gap-2">
+            <h2 className="text-text-primary shrink-0 text-base font-semibold">
+              {localize('com_ui_model_parameters')}
+            </h2>
+            <p className="text-text-secondary truncate text-sm" data-testid="parameters-model">
+              {current}
+            </p>
+          </div>
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            className="shrink-0"
+            aria-label={resetLabel}
+            onClick={handleResetParameters}
           >
-            {localize('com_ui_provider')} <span className="text-red-500">*</span>
-          </label>
-          <Controller
-            name="provider"
-            control={control}
-            rules={{ required: true, minLength: 1 }}
-            render={({ field, fieldState: { error } }) => {
-              const value =
-                typeof field.value === 'string'
-                  ? field.value
-                  : ((field.value as StringOption)?.value ?? '');
-              const display =
-                typeof field.value === 'string'
-                  ? field.value
-                  : ((field.value as StringOption)?.label ?? '');
-
-              return (
-                <>
-                  <ControlCombobox
-                    selectedValue={value}
-                    displayValue={alternateName[display] ?? display}
-                    selectPlaceholder={localize('com_ui_select_provider')}
-                    searchPlaceholder={localize('com_ui_select_search_provider')}
-                    setValue={field.onChange}
-                    items={providers.map((provider) => ({
-                      label: typeof provider === 'string' ? provider : provider.label,
-                      value: typeof provider === 'string' ? provider : provider.value,
-                    }))}
-                    className={cn(error ? 'border-2 border-red-500' : '')}
-                    ariaLabel={localize('com_ui_provider')}
-                    isCollapsed={false}
-                    showCarat={true}
-                  />
-                  {error && (
-                    <span className="mt-1 text-xs text-red-500" role="alert">
-                      {localize('com_ui_field_required')}
-                    </span>
-                  )}
-                </>
-              );
-            }}
+            {resetIcon}
+            {localize('com_ui_reset')}
+          </Button>
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-theme"
+            className="shrink-0"
+            aria-label={localize('com_ui_close')}
+            onClick={() => setActivePanel(Panel.builder)}
+          >
+            <X className="size-4" aria-hidden="true" />
+          </Button>
+        </header>
+      ) : (
+        <header className="grid grid-cols-[auto_1fr_auto] items-center gap-2 pt-1">
+          <BackButton onClick={() => setActivePanel(Panel.builder)} />
+          <h2 className="text-text-primary text-center text-base font-semibold">
+            {localize('com_ui_model_parameters')}
+          </h2>
+          <span
+            aria-hidden="true"
+            className="size-theme-button min-h-theme-target min-w-theme-target"
           />
-        </div>
-        {/* Model */}
-        <div className="mb-3">
+        </header>
+      )}
+      {!workspace && (
+        <div>
           <label
             id="model-label"
-            className={cn(
-              'mb-1 block text-[11px] font-medium uppercase tracking-wide text-text-secondary',
-              !provider && 'opacity-60',
-            )}
-            htmlFor="model"
+            className="text-text-secondary text-2xs mb-1 block font-medium tracking-wide uppercase"
+            htmlFor="provider"
           >
-            {localize('com_ui_model')} <span className="text-red-500">*</span>
+            {localize('com_ui_model')}{' '}
+            <span className="text-text-destructive" aria-hidden="true">
+              *
+            </span>
           </label>
-          <Controller
-            name="model"
-            control={control}
-            rules={{ required: true, minLength: 1 }}
-            render={({ field, fieldState: { error } }) => {
-              return (
-                <>
-                  <ControlCombobox
-                    selectedValue={field.value || ''}
-                    selectPlaceholder={
-                      provider
-                        ? localize('com_ui_select_model')
-                        : localize('com_ui_select_provider_first')
-                    }
-                    searchPlaceholder={localize('com_ui_select_model')}
-                    setValue={field.onChange}
-                    items={models.map((model) => ({
-                      label: model,
-                      value: model,
-                    }))}
-                    disabled={!provider}
-                    className={cn('disabled:opacity-50', error ? 'border-2 border-red-500' : '')}
-                    ariaLabel={localize('com_ui_model')}
-                    isCollapsed={false}
-                    showCarat={true}
-                  />
-                  {provider && error && (
-                    <span className="mt-1 text-xs text-red-500" role="alert">
-                      {localize('com_ui_field_required')}
-                    </span>
-                  )}
-                </>
-              );
-            }}
-          />
-        </div>
-      </div>
-      {/* Model Parameters */}
-      {parameters && (
-        <div className="h-auto max-w-full">
-          <div className="grid grid-cols-2 gap-3">
-            {/* This is the parent element containing all settings */}
-            {/* Below is an example of an applied dynamic setting, each be contained by a div with the column span specified */}
-            {parameters.map((setting) => {
-              const Component = componentMapping[setting.component];
-              if (!Component) {
-                return null;
-              }
-              const { key, default: defaultValue, ...rest } = setting;
-
-              if (key === 'region' && bedrockRegions.length) {
-                rest.options = bedrockRegions;
-              }
-
-              return (
-                <Component
-                  key={key}
-                  settingKey={key}
-                  defaultValue={defaultValue}
-                  {...rest}
-                  setOption={setOption as t.TSetOption}
-                  conversation={modelParameters as Partial<t.TConversation>}
-                />
-              );
-            })}
-          </div>
+          <ModelSelect providers={providers} labelledBy="model-label" />
         </div>
       )}
-      {/* Reset Parameters Button */}
-      <Button
-        variant="outline"
-        onClick={handleResetParameters}
-        className="mt-2 h-9 w-full rounded-xl px-4 font-medium text-text-secondary hover:bg-surface-secondary hover:text-text-primary"
-      >
-        <RotateCcw className="h-4 w-4" strokeWidth={1.75} aria-hidden="true" />
-        {localize('com_ui_reset_var', { 0: localize('com_ui_model_parameters') })}
-      </Button>
+      <Controller
+        name="text_only"
+        control={control}
+        render={({ field }) => (
+          <ToggleSetting
+            id="agent-text-only"
+            label={localize('com_ui_agent_text_only')}
+            checked={field.value === true}
+            onCheckedChange={field.onChange}
+            info={<p>{localize('com_ui_agent_text_only_info')}</p>}
+          />
+        )}
+      />
+      {modelsError && <Alert variant="error">{localize('com_error_models_not_loaded')}</Alert>}
+      {webSearchBlocked && (
+        <Alert variant="warning" role="status">
+          {localize('com_ui_native_web_search_denied')}
+        </Alert>
+      )}
+      {/* Model Parameters */}
+      {sections.length > 0 && workspace && (
+        <Packed
+          sections={sections}
+          setOption={setOption as t.TSetOption}
+          conversation={modelParameters as Partial<t.TConversation>}
+        />
+      )}
+      {sections.length > 0 && !workspace && (
+        <div className="h-auto max-w-full">
+          <Sections
+            sections={sections}
+            setOption={setOption as t.TSetOption}
+            conversation={modelParameters as Partial<t.TConversation>}
+          />
+        </div>
+      )}
+      {/* On a page Reset sits in the title line; a panel keeps it under the parameters. */}
+      {!workspace && (
+        <Button
+          variant="outline"
+          onClick={handleResetParameters}
+          className="text-text-secondary hover:bg-surface-secondary mt-2 h-9 w-full rounded-xl font-medium"
+        >
+          {resetIcon}
+          {resetLabel}
+        </Button>
+      )}
     </div>
   );
 }

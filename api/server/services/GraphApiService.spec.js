@@ -26,17 +26,30 @@ jest.mock('~/server/services/Files/strategies', () => ({
 
 const mongoose = require('mongoose');
 const client = require('openid-client');
+const { getOpenIdProxyDispatcher } = require('@librechat/api');
 const { MongoMemoryServer } = require('mongodb-memory-server');
 const { Client } = require('@microsoft/microsoft-graph-client');
 const { getOpenIdConfig } = require('~/strategies/openidStrategy');
 const getLogStores = require('~/cache/getLogStores');
 const GraphApiService = require('./GraphApiService');
 
+const PROXY_ENV_KEYS = [
+  'PROXY',
+  'proxy',
+  'HTTP_PROXY',
+  'http_proxy',
+  'HTTPS_PROXY',
+  'https_proxy',
+  'NO_PROXY',
+  'no_proxy',
+];
+
 describe('GraphApiService', () => {
   let mongoServer;
   let mockGraphClient;
   let mockTokensCache;
   let mockOpenIdConfig;
+  let savedProxyEnv;
 
   beforeAll(async () => {
     mongoServer = await MongoMemoryServer.create();
@@ -46,17 +59,30 @@ describe('GraphApiService', () => {
 
   afterAll(async () => {
     await mongoose.disconnect();
-    await mongoServer.stop();
+    await mongoServer?.stop();
   });
 
   afterEach(() => {
     // Clean up environment variables
     delete process.env.OPENID_GRAPH_SCOPES;
+    for (const key of PROXY_ENV_KEYS) {
+      if (savedProxyEnv?.[key] === undefined) {
+        delete process.env[key];
+      } else {
+        process.env[key] = savedProxyEnv[key];
+      }
+    }
   });
 
   beforeEach(async () => {
     jest.clearAllMocks();
     await mongoose.connection.dropDatabase();
+
+    savedProxyEnv = {};
+    for (const key of PROXY_ENV_KEYS) {
+      savedProxyEnv[key] = process.env[key];
+      delete process.env[key];
+    }
 
     // Set up environment variable for People.Read scope
     process.env.OPENID_GRAPH_SCOPES = 'User.Read,People.Read,Group.Read.All';
@@ -154,7 +180,82 @@ describe('GraphApiService', () => {
       expect(Client.init).toHaveBeenCalledWith({
         authProvider: expect.any(Function),
       });
+      const done = jest.fn();
+      Client.init.mock.calls[0][0].authProvider(done);
+      expect(done).toHaveBeenCalledWith(null, 'mocked-graph-token');
       expect(result).toBe(mockGraphClient);
+    });
+
+    it('should pass the OpenID proxy dispatcher to the Graph client when PROXY is set', async () => {
+      process.env.PROXY = 'http://proxy.internal:8080';
+
+      await GraphApiService.createGraphClient('test-access-token', 'test-user-id');
+
+      expect(Client.init).toHaveBeenCalledWith({
+        authProvider: expect.any(Function),
+        fetchOptions: { dispatcher: getOpenIdProxyDispatcher() },
+      });
+    });
+
+    it('should pass the OpenID proxy dispatcher to the Graph client when HTTPS_PROXY is set', async () => {
+      process.env.HTTPS_PROXY = 'http://https-proxy.internal:8443';
+
+      await GraphApiService.createGraphClient('test-access-token', 'test-user-id');
+
+      expect(Client.init).toHaveBeenCalledWith({
+        authProvider: expect.any(Function),
+        fetchOptions: { dispatcher: getOpenIdProxyDispatcher() },
+      });
+    });
+
+    it('does not exchange or cache a token after a cancelled cache read resolves late', async () => {
+      const controller = new AbortController();
+      let complete;
+      mockTokensCache.get.mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            complete = resolve;
+          }),
+      );
+      const work = GraphApiService.createGraphClient(
+        'test-token',
+        'test-subject',
+        controller.signal,
+      );
+      const rejected = work.catch((error) => error);
+      await new Promise((resolve) => setImmediate(resolve));
+      controller.abort(new Error('Directory deadline'));
+      expect(await rejected).toMatchObject({ message: 'Directory deadline' });
+      complete(null);
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(client.genericGrantRequest).not.toHaveBeenCalled();
+      expect(mockTokensCache.set).not.toHaveBeenCalled();
+      expect(Client.init).not.toHaveBeenCalled();
+    });
+
+    it('does not cache a late token after exchange cancellation', async () => {
+      const controller = new AbortController();
+      mockTokensCache.get.mockResolvedValueOnce(null);
+      let complete;
+      client.genericGrantRequest.mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            complete = resolve;
+          }),
+      );
+      const work = GraphApiService.createGraphClient(
+        'test-token',
+        'test-subject',
+        controller.signal,
+      );
+      const rejected = work.catch((error) => error);
+      await new Promise((resolve) => setImmediate(resolve));
+      controller.abort(new Error('Directory deadline'));
+      expect(await rejected).toMatchObject({ message: 'Directory deadline' });
+      complete({ access_token: 'late-test-token', expires_in: 3600 });
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(mockTokensCache.set).not.toHaveBeenCalled();
+      expect(Client.init).not.toHaveBeenCalled();
     });
 
     it('should handle token exchange errors gracefully', async () => {
@@ -208,10 +309,12 @@ describe('GraphApiService', () => {
         );
       }
 
+      /** The entry expires 30s (OPENID_EXPIRY_BUFFER_SECONDS) before the credential it holds, so a
+       *  token served from cache cannot expire in transit and 401 against Graph. */
       expect(mockTokensCache.set).toHaveBeenCalledWith(
         'test-user:graph',
         { access_token: 'mocked-graph-token' },
-        3600000,
+        3570000,
       );
 
       expect(result).toBe('mocked-graph-token');
@@ -646,158 +749,6 @@ describe('GraphApiService', () => {
       const result = await GraphApiService.getGroupMembers('token', 'user', 'group-id');
 
       expect(result).toEqual([]);
-    });
-  });
-
-  describe('testGraphApiAccess', () => {
-    beforeEach(() => {
-      jest.clearAllMocks();
-    });
-
-    it('should test all permissions and return success results', async () => {
-      // Mock successful responses for all tests
-      mockGraphClient.get
-        .mockResolvedValueOnce({ id: 'user-123', displayName: 'Test User' }) // /me test
-        .mockResolvedValueOnce({ value: [] }) // people OrganizationUser test
-        .mockResolvedValueOnce({ value: [] }) // people UnifiedGroup test
-        .mockResolvedValueOnce({ value: [] }) // /users endpoint test
-        .mockResolvedValueOnce({ value: [] }); // /groups endpoint test
-
-      const result = await GraphApiService.testGraphApiAccess('token', 'user');
-
-      expect(result).toEqual({
-        userAccess: true,
-        peopleAccess: true,
-        groupsAccess: true,
-        usersEndpointAccess: true,
-        groupsEndpointAccess: true,
-        errors: [],
-      });
-
-      // Verify all endpoints were tested
-      expect(mockGraphClient.api).toHaveBeenCalledWith('/me');
-      expect(mockGraphClient.api).toHaveBeenCalledWith('/me/people');
-      expect(mockGraphClient.api).toHaveBeenCalledWith('/users');
-      expect(mockGraphClient.api).toHaveBeenCalledWith('/groups');
-      expect(mockGraphClient.filter).toHaveBeenCalledWith(
-        "personType/subclass eq 'OrganizationUser'",
-      );
-      expect(mockGraphClient.filter).toHaveBeenCalledWith("personType/subclass eq 'UnifiedGroup'");
-      expect(mockGraphClient.search).toHaveBeenCalledWith('"displayName:test"');
-    });
-
-    it('should handle partial failures and record errors', async () => {
-      // Mock mixed success/failure responses
-      mockGraphClient.get
-        .mockResolvedValueOnce({ id: 'user-123', displayName: 'Test User' }) // /me success
-        .mockRejectedValueOnce(new Error('People access denied')) // people OrganizationUser fail
-        .mockResolvedValueOnce({ value: [] }) // people UnifiedGroup success
-        .mockRejectedValueOnce(new Error('Users endpoint access denied')) // /users fail
-        .mockResolvedValueOnce({ value: [] }); // /groups success
-
-      const result = await GraphApiService.testGraphApiAccess('token', 'user');
-
-      expect(result).toEqual({
-        userAccess: true,
-        peopleAccess: false,
-        groupsAccess: true,
-        usersEndpointAccess: false,
-        groupsEndpointAccess: true,
-        errors: [
-          'People.Read (OrganizationUser): People access denied',
-          'Users endpoint: Users endpoint access denied',
-        ],
-      });
-    });
-
-    it('should handle complete Graph client creation failure', async () => {
-      // Mock token exchange failure to test error handling
-      if (client.genericGrantRequest) {
-        client.genericGrantRequest.mockRejectedValue(new Error('Token exchange failed'));
-      }
-
-      const result = await GraphApiService.testGraphApiAccess('invalid-token', 'user');
-
-      expect(result).toEqual({
-        userAccess: false,
-        peopleAccess: false,
-        groupsAccess: false,
-        usersEndpointAccess: false,
-        groupsEndpointAccess: false,
-        errors: ['Token exchange failed'],
-      });
-    });
-
-    it('should record all permission errors', async () => {
-      // Mock all requests to fail
-      mockGraphClient.get
-        .mockRejectedValueOnce(new Error('User.Read denied'))
-        .mockRejectedValueOnce(new Error('People.Read OrganizationUser denied'))
-        .mockRejectedValueOnce(new Error('People.Read UnifiedGroup denied'))
-        .mockRejectedValueOnce(new Error('Users directory access denied'))
-        .mockRejectedValueOnce(new Error('Groups directory access denied'));
-
-      const result = await GraphApiService.testGraphApiAccess('token', 'user');
-
-      expect(result).toEqual({
-        userAccess: false,
-        peopleAccess: false,
-        groupsAccess: false,
-        usersEndpointAccess: false,
-        groupsEndpointAccess: false,
-        errors: [
-          'User.Read: User.Read denied',
-          'People.Read (OrganizationUser): People.Read OrganizationUser denied',
-          'People.Read (UnifiedGroup): People.Read UnifiedGroup denied',
-          'Users endpoint: Users directory access denied',
-          'Groups endpoint: Groups directory access denied',
-        ],
-      });
-    });
-
-    it('should test new endpoints with correct search patterns', async () => {
-      // Mock successful responses for endpoint testing
-      mockGraphClient.get
-        .mockResolvedValueOnce({ id: 'user-123', displayName: 'Test User' }) // /me
-        .mockResolvedValueOnce({ value: [] }) // people OrganizationUser
-        .mockResolvedValueOnce({ value: [] }) // people UnifiedGroup
-        .mockResolvedValueOnce({ value: [] }) // /users
-        .mockResolvedValueOnce({ value: [] }); // /groups
-
-      await GraphApiService.testGraphApiAccess('token', 'user');
-
-      // Verify /users endpoint test
-      expect(mockGraphClient.api).toHaveBeenCalledWith('/users');
-      expect(mockGraphClient.search).toHaveBeenCalledWith('"displayName:test"');
-      expect(mockGraphClient.select).toHaveBeenCalledWith('id,displayName,userPrincipalName');
-
-      // Verify /groups endpoint test
-      expect(mockGraphClient.api).toHaveBeenCalledWith('/groups');
-      expect(mockGraphClient.select).toHaveBeenCalledWith('id,displayName,mail');
-    });
-
-    it('should handle endpoint-specific permission failures', async () => {
-      // Mock specific endpoint failures
-      mockGraphClient.get
-        .mockResolvedValueOnce({ id: 'user-123', displayName: 'Test User' }) // /me success
-        .mockResolvedValueOnce({ value: [] }) // people OrganizationUser success
-        .mockResolvedValueOnce({ value: [] }) // people UnifiedGroup success
-        .mockRejectedValueOnce(new Error('Insufficient privileges')) // /users fail (User.Read.All needed)
-        .mockRejectedValueOnce(new Error('Access denied to groups')); // /groups fail (Group.Read.All needed)
-
-      const result = await GraphApiService.testGraphApiAccess('token', 'user');
-
-      expect(result).toEqual({
-        userAccess: true,
-        peopleAccess: true,
-        groupsAccess: true,
-        usersEndpointAccess: false,
-        groupsEndpointAccess: false,
-        errors: [
-          'Users endpoint: Insufficient privileges',
-          'Groups endpoint: Access denied to groups',
-        ],
-      });
     });
   });
 });
