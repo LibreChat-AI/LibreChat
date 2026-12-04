@@ -16,8 +16,12 @@ import type {
 } from 'librechat-data-provider';
 import type { ParsedServerConfig } from '~/mcp/types';
 import type { RequestBody } from '~/types';
+import {
+  filterUserApiKeyHeaders,
+  isApiKeyHeaderOverridden,
+  isGeneratedUserApiKeyVariable,
+} from './headers';
 import { capturePersistedToolOptions, retainToolOptionsLimits } from '~/agents/options';
-import { isApiKeyHeaderOverridden, isGeneratedUserApiKeyVariable } from './headers';
 import { isDirectOpenIDBearerRecoveryEnabled } from '~/mcp/openid';
 import { ALLOWED_BODY_FIELDS, isPluginSourced } from '~/utils/env';
 import { isEnabled } from '~/utils/common';
@@ -452,27 +456,34 @@ export function applyRequestHeaders<T extends MCPOptions>(config: T): T {
   const carrier = config as T & {
     headers?: Record<string, string>;
     requestHeaders?: Record<string, string>;
+    dbId?: string;
+    source?: ParsedServerConfig['source'];
   };
   if (carrier.requestHeaders == null) {
     return config;
   }
 
+  const requestHeaders =
+    carrier.dbId || carrier.source === 'user'
+      ? filterUserApiKeyHeaders(carrier.requestHeaders)
+      : carrier.requestHeaders;
   const merged = {
     ...carrier,
-    headers: mergeHeaderMaps(carrier.headers, carrier.requestHeaders),
+    requestHeaders,
+    headers: mergeHeaderMaps(carrier.headers, requestHeaders),
   };
-  if (carrier.apiKey && isApiKeyHeaderOverridden(carrier.apiKey, carrier.requestHeaders)) {
+  if (carrier.apiKey && isApiKeyHeaderOverridden(carrier.apiKey, requestHeaders)) {
     /** Keep the explicit auth mode, but disarm its lower-priority header injection. */
     merged.apiKey = { ...carrier.apiKey, key: undefined };
   }
   if (carrier.customUserVars) {
-    const required = new Set(requiredCustomUserVars(carrier));
+    const required = new Set(requiredCustomUserVars({ ...carrier, requestHeaders }));
     merged.customUserVars = Object.fromEntries(
       Object.entries(carrier.customUserVars).filter(([key]) => required.has(key)),
     );
   }
-  delete merged.requestHeaders;
-  return merged;
+  const { requestHeaders: _, ...runtime } = merged;
+  return runtime as T;
 }
 
 /**

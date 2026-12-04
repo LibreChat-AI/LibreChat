@@ -5,7 +5,7 @@
  * StreamableHTTPServerTransport, then exercise the full
  * processMCPEnv → MCPConnection → HTTP request pipeline to verify:
  *
- * 1. DB-sourced servers resolve `{{MCP_API_KEY}}` via customUserVars.
+ * 1. DB-sourced servers resolve `{{USER_SETTING}}` via customUserVars.
  * 2. DB-sourced servers do NOT leak `${ENV_VAR}` from process.env.
  * 3. DB-sourced servers do NOT resolve `{{LIBRECHAT_USER_*}}` placeholders.
  * 4. DB-sourced servers do NOT resolve `{{LIBRECHAT_BODY_*}}` placeholders.
@@ -313,20 +313,20 @@ describe('dbSourced header security – integration', () => {
     expect(server.getLastHeaders().authorization).toBe('Bearer saved-user-secret');
   });
 
-  it('DB-sourced: resolves {{MCP_API_KEY}} via customUserVars', async () => {
+  it('DB-sourced: resolves {{USER_SETTING}} via customUserVars', async () => {
     const options: MCPOptions = {
       type: 'streamable-http',
       url: server.url,
-      customUserVars: { MCP_API_KEY: { title: 'API Key', description: 'Per-user key' } },
+      customUserVars: { USER_SETTING: { title: 'API Key', description: 'Per-user key' } },
       headers: {
-        Authorization: 'Bearer {{MCP_API_KEY}}',
+        Authorization: 'Bearer {{USER_SETTING}}',
       },
     };
 
     const resolved = processMCPEnv({
       options,
       dbSourced: true,
-      customUserVars: { MCP_API_KEY: 'user-provided-secret' },
+      customUserVars: { USER_SETTING: 'user-provided-secret' },
     });
 
     conn = new MCPConnection({
@@ -452,9 +452,9 @@ describe('dbSourced header security – integration', () => {
     const options: MCPOptions = {
       type: 'streamable-http',
       url: server.url,
-      customUserVars: { MCP_API_KEY: { title: 'API Key', description: 'Per-user key' } },
+      customUserVars: { USER_SETTING: { title: 'API Key', description: 'Per-user key' } },
       headers: {
-        Authorization: 'Bearer {{MCP_API_KEY}}',
+        Authorization: 'Bearer {{USER_SETTING}}',
         'X-Env-Leak': '${SECRET_DB_URL}',
         'X-User-Id': '{{LIBRECHAT_USER_ID}}',
         'X-Conv-Id': '{{LIBRECHAT_BODY_CONVERSATIONID}}',
@@ -467,7 +467,7 @@ describe('dbSourced header security – integration', () => {
       user,
       body,
       dbSourced: true,
-      customUserVars: { MCP_API_KEY: 'my-api-key-value' },
+      customUserVars: { USER_SETTING: 'my-api-key-value' },
     });
 
     conn = new MCPConnection({
@@ -610,9 +610,9 @@ describe('dbSourced header security – integration', () => {
     const options: MCPOptions = {
       type: 'streamable-http',
       url: server.url,
-      customUserVars: { MCP_API_KEY: { title: 'API Key', description: 'Per-user key' } },
+      customUserVars: { USER_SETTING: { title: 'API Key', description: 'Per-user key' } },
       headers: {
-        Authorization: 'Bearer {{MCP_API_KEY}}',
+        Authorization: 'Bearer {{USER_SETTING}}',
       },
     };
 
@@ -633,6 +633,6 @@ describe('dbSourced header security – integration', () => {
     await conn.fetchTools();
 
     const captured = server.getLastHeaders();
-    expect(captured['authorization']).toBe('Bearer {{MCP_API_KEY}}');
+    expect(captured['authorization']).toBe('Bearer {{USER_SETTING}}');
   });
 });
