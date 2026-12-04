@@ -13,6 +13,7 @@ import type {
   TEndpointsConfig,
   TAssistantsMap,
   TStartupConfig,
+  ProviderId,
   Assistant,
   Agent,
 } from 'librechat-data-provider';
@@ -20,8 +21,9 @@ import type { AgentCatalogQueryResult } from '~/data-provider/Agents/queries';
 import type { ProviderIconResolution } from './useProviderIcon';
 import type { Endpoint } from '~/common';
 import { useModelCatalog, useGetEndpointsQuery, useListAssistantsQuery } from '~/data-provider';
+import { ResolvedProviderIcon } from '~/components/Endpoints/ResolvedProviderIcon';
+import { resolveProviderIcon, resolveFallbackProvider } from './useProviderIcon';
 import { useHasAccess, useShowMarketplace } from '~/hooks';
-import { resolveProviderIcon } from './useProviderIcon';
 import { mapEndpoints } from '~/utils';
 
 const defaultInterface = getConfigDefaults().interface;
@@ -35,6 +37,7 @@ export const createEndpointIcon = (
   endpoint: string,
   { provider, imageURL }: ProviderIconResolution,
   model?: string,
+  fallbackProvider?: ProviderId | null,
 ): React.ReactNode => {
   if (endpoint === EModelEndpoint.agents) {
     return React.createElement(Feather, { size: artSize, className: artClassName });
@@ -45,9 +48,13 @@ export const createEndpointIcon = (
   }
 
   if (imageURL != null) {
-    return React.createElement('img', {
-      src: imageURL,
-      alt: `${endpoint} Icon`,
+    return React.createElement(ResolvedProviderIcon, {
+      provider,
+      fallbackProvider,
+      imageURL,
+      model,
+      size: artSize,
+      alt: endpoint ? `${endpoint} Icon` : '',
       className: artClassName,
     });
   }
@@ -179,7 +186,12 @@ export const useEndpoints = ({
               void query.refetch();
             }
           : undefined,
-        icon: createEndpointIcon(ep, resolveProviderIcon({ endpoint: ep, endpointsConfig })),
+        icon: createEndpointIcon(
+          ep,
+          resolveProviderIcon({ endpoint: ep, endpointsConfig }),
+          undefined,
+          resolveFallbackProvider({ endpoint: ep, endpointsConfig }),
+        ),
       };
 
       if (ep === EModelEndpoint.agents && showAgentMarketplace) {

@@ -1,9 +1,10 @@
-import { ProviderIcon } from '@librechat/client';
+import { ProviderIcon, useImageLoad } from '@librechat/client';
 import type { ProviderId } from 'librechat-data-provider';
 import { cn } from '~/utils';
 
 export function ResolvedProviderIcon({
   provider,
+  fallbackProvider,
   imageURL,
   size = 20,
   className,
@@ -11,23 +12,37 @@ export function ResolvedProviderIcon({
   alt = '',
 }: {
   provider?: ProviderId | null;
+  fallbackProvider?: ProviderId | null;
   imageURL?: string | null;
   size?: number;
   className?: string;
   model?: string | null;
   alt?: string;
 }) {
-  if (imageURL) {
+  const { src, showImage, imgRef, onLoad, onError } = useImageLoad(imageURL);
+
+  if (showImage && src != null) {
     return (
       <img
-        src={imageURL}
+        key={src}
+        ref={imgRef}
+        src={src}
         alt={alt}
         width={size}
         height={size}
-        className={cn('object-contain', className)}
+        className={cn('shrink-0 object-contain', className)}
+        onLoad={onLoad}
+        onError={onError}
       />
     );
   }
 
-  return <ProviderIcon provider={provider} model={model} size={size} className={className} />;
+  return (
+    <ProviderIcon
+      provider={provider ?? fallbackProvider}
+      model={model}
+      size={size}
+      className={className}
+    />
+  );
 }

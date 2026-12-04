@@ -1,11 +1,11 @@
 import React, { useMemo } from 'react';
 import { Pin, PinOff } from 'lucide';
-import { MorphIcon } from '@librechat/client';
 import { VisuallyHidden } from '@ariakit/react';
 import { CheckCircle2, EarthIcon } from 'lucide-react';
+import { MorphIcon, useImageLoad } from '@librechat/client';
 import { isAgentsEndpoint, isAssistantsEndpoint } from 'librechat-data-provider';
 import type { Endpoint } from '~/common';
-import { resolveProviderIcon } from '~/hooks/Endpoint/useProviderIcon';
+import { resolveProviderIcon, resolveFallbackProvider } from '~/hooks/Endpoint/useProviderIcon';
 import { createEndpointIcon } from '~/hooks/Endpoint/useEndpoints';
 import { useModelSelectorContext } from '../ModelSelectorContext';
 import { CustomMenuItem as MenuItem } from '../CustomMenu';
@@ -77,6 +77,8 @@ function EndpointModelItemComponent({
   const isAgentOrAssistant =
     isAgentsEndpoint(endpoint.value) || isAssistantsEndpoint(endpoint.value);
 
+  const avatarImage = useImageLoad(avatarUrl);
+
   /** A gateway lists models from many makers, so each row shows its own maker's mark. */
   const modelIcon = useMemo(
     () =>
@@ -86,15 +88,26 @@ function EndpointModelItemComponent({
             endpoint.value,
             resolveProviderIcon({ endpoint: endpoint.value, endpointsConfig }),
             modelId,
+            resolveFallbackProvider({ endpoint: endpoint.value, endpointsConfig }),
           ),
     [isAgentOrAssistant, endpoint.value, endpointsConfig, modelId],
   );
 
   const renderAvatar = () => {
-    if (avatarUrl) {
+    if (avatarImage.showImage && avatarImage.src != null) {
+      const label = modelName ?? '';
       return (
         <div className="flex h-5 w-5 shrink-0 items-center justify-center overflow-hidden rounded-full">
-          <img src={avatarUrl} alt={modelName ?? ''} className="h-full w-full object-cover" />
+          <img
+            key={avatarImage.src}
+            ref={avatarImage.imgRef}
+            src={avatarImage.src}
+            alt={label}
+            aria-hidden={label === '' ? true : undefined}
+            className="h-full w-full object-cover"
+            onLoad={avatarImage.onLoad}
+            onError={avatarImage.onError}
+          />
         </div>
       );
     }
