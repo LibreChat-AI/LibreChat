@@ -8,7 +8,12 @@ const {
   isAgentsEndpoint,
   isEphemeralAgentId,
 } = require('librechat-data-provider');
-const { notFound, accessDenied, resolveModelSpecForEndpoint } = require('@librechat/api');
+const {
+  notFound,
+  accessDenied,
+  beginPrimaryAgentAccess,
+  resolveModelSpecForEndpoint,
+} = require('@librechat/api');
 const { checkPermission } = require('~/server/services/PermissionService');
 const { canAccessResource } = require('./canAccessResource');
 const db = require('~/models');
@@ -50,7 +55,7 @@ const resolveAgentIdFromBody = async (agentCustomId) => {
  * @param {number} requiredPermission - Permission bit(s) required
  * @param {import('express').Request} req
  * @param {import('express').Response} res - Written on deny; continuation called on allow
- * @param {Function} continuation - Called when the permission check passes
+ * @param {Function} continuation - Receives the ACL-resolved document, if any, on success
  * @returns {Promise<void>}
  */
 const checkAgentResourceAccess = (agentId, requiredPermission, req, res, continuation) => {
@@ -64,9 +69,10 @@ const checkAgentResourceAccess = (agentId, requiredPermission, req, res, continu
   const tempReq = {
     ...req,
     params: { ...req.params, agent_id: agentId },
+    resourceAccess: undefined,
   };
 
-  return middleware(tempReq, res, continuation);
+  return middleware(tempReq, res, () => continuation(tempReq.resourceAccess?.resourceInfo));
 };
 
 /**
@@ -167,6 +173,7 @@ const canAccessAgentFromBody = (options) => {
 
   return async (req, res, next) => {
     try {
+      const remember = beginPrimaryAgentAccess(req);
       const { endpoint, agent_id } = req.body;
       let agentId = resolveEnforcedAgentId(req, endpoint) ?? agent_id;
 
@@ -181,13 +188,16 @@ const canAccessAgentFromBody = (options) => {
         });
       }
 
-      const afterPrimaryCheck = () => addedConvoMiddleware(req, res, next);
-
       if (isEphemeralAgentId(agentId)) {
-        return afterPrimaryCheck();
+        return addedConvoMiddleware(req, res, next);
       }
 
-      return checkAgentResourceAccess(agentId, requiredPermission, req, res, afterPrimaryCheck);
+      return checkAgentResourceAccess(agentId, requiredPermission, req, res, (agent) => {
+        return addedConvoMiddleware(req, res, () => {
+          remember(agentId, agent);
+          return next();
+        });
+      });
     } catch (error) {
       logger.error('Failed to validate agent access permissions', error);
       return res.status(500).json({
