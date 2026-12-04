@@ -324,12 +324,21 @@ test.describe('message row full-width toggle and streaming', () => {
       ).length;
       const last = elements[elements.length - 1];
       const rect = last.getBoundingClientRect();
-      const parentRect = last.parentElement?.getBoundingClientRect();
+      const maxWidth = getComputedStyle(last).maxWidth;
+      const parent = last.parentElement;
+      const parentStyle = parent ? getComputedStyle(parent) : null;
+      const parentInnerWidth =
+        parent && parentStyle
+          ? parent.getBoundingClientRect().width -
+            parseFloat(parentStyle.paddingLeft) -
+            parseFloat(parentStyle.paddingRight)
+          : 0;
+      const hasReadingCap = maxWidth !== 'none' && maxWidth !== '100%';
       return {
         transitionsWithMaxWidth,
         width: rect.width,
-        maxWidth: getComputedStyle(last).maxWidth,
-        canWiden: parentRect != null && parentRect.width > rect.width + 4,
+        maxWidth,
+        canWiden: hasReadingCap && parentInnerWidth > rect.width + 4,
       };
     });
     expect(baseline.transitionsWithMaxWidth).toBe(0);
