@@ -63,7 +63,7 @@ export default function MCPServerMenuItem({
       aria-describedby={description ? descriptionId : undefined}
       className={cn(
         'group flex w-full cursor-pointer items-center gap-3 rounded-lg px-2.5 py-2',
-        'outline-hidden transition-all duration-150',
+        'duration-theme-fast outline-hidden transition-colors ease-out motion-reduce:transition-none',
         'hover:bg-surface-hover data-[active-item]:bg-surface-hover',
         isSelected && 'bg-surface-active-alt',
       )}
