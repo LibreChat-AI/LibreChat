@@ -141,6 +141,37 @@ export function isStandaloneSseConflict(error: unknown): boolean {
   );
 }
 
+/** Rejections of the request that would have opened an SSE stream, before any response arrived. */
+const sseOpenRejections = new WeakSet<object>();
+
+/**
+ * Records that `error` is the network rejecting a Streamable HTTP `GET`. The error keeps its
+ * identity, so every other classifier still sees it as it was thrown.
+ */
+export function markSseOpenRejection(error: unknown): void {
+  if (error != null && typeof error === 'object') {
+    sseOpenRejections.add(error);
+  }
+}
+
+/**
+ * Whether a Streamable HTTP SSE stream could not be opened: the `GET` was rejected outright, or
+ * answered with a status the SDK reports as a failure to open the stream.
+ *
+ * The stream is optional — requests and their responses travel over `POST` — so this alone says
+ * nothing about the session. A status that does (`400`/`404` for a lost session, `409` for a
+ * stale stream, `401`/`403`) is the caller's to recognize first.
+ */
+export function isSseOpenFailure(error: unknown): boolean {
+  if (error == null || typeof error !== 'object') {
+    return false;
+  }
+  return (
+    sseOpenRejections.has(error) ||
+    (error instanceof StreamableHTTPError && error.message.includes(SDK_SSE_OPEN_FAILED))
+  );
+}
+
 export interface SSEErrorDetails {
   message: string;
   code?: number;
