@@ -5740,9 +5740,11 @@ describe('ResumableAgentController resume metadata', () => {
       const anchor = { messageId: 'anchor', conversationId: streamId, text: 'Keep this' };
       const rows = new Map([[anchor.messageId, anchor]]);
       let job;
+      let registration;
       let failedWriteRecord;
       mockGenerationJobManager.createJob.mockImplementation(async (...args) => {
         job = await manager.createJob(...args);
+        registration = jest.spyOn(job.emitter, 'on');
         return job;
       });
       mockGenerationJobManager.getJobStore.mockReturnValue(store);
@@ -5775,7 +5777,9 @@ describe('ResumableAgentController resume metadata', () => {
             job.createdAt,
           );
           manager.setContentParts(streamId, content);
-          const [disconnect] = job.emitter.listeners('allSubscribersLeft');
+          const [, disconnect] = registration.mock.calls.find(
+            ([event]) => event === 'allSubscribersLeft',
+          );
           await disconnect(content);
           expect(rows.get('response-msg')).toMatchObject({ unfinished: true, error: false });
           // The inner handler's stop check throws on this non-Error rejection.
