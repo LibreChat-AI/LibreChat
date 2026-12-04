@@ -163,6 +163,7 @@ function ExpandedPanel({
   switchToHistory,
   showLabels = false,
   workspace = false,
+  animateLayout = true,
 }: {
   links: NavLink[];
   expanded?: boolean;
@@ -173,6 +174,7 @@ function ExpandedPanel({
   switchToHistory: boolean;
   showLabels?: boolean;
   workspace?: boolean;
+  animateLayout?: boolean;
 }) {
   const localize = useLocalize();
   const tooltipSide = inlineSide(useDirection(), 'end');
@@ -190,6 +192,7 @@ function ExpandedPanel({
   return (
     <div
       data-sidebar-labels={showLabels}
+      data-sidebar-transition={animateLayout ? undefined : 'none'}
       className="border-border-light bg-surface-sidebar flex h-full shrink-0 flex-col gap-2 border-e px-2 py-2"
       style={
         {

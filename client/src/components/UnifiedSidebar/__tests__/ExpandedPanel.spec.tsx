@@ -152,6 +152,44 @@ describe('ExpandedPanel', () => {
       expect(screen.queryByTestId('close-sidebar-button')).not.toBeInTheDocument();
       expect(screen.queryByTestId('open-sidebar-button')).not.toBeInTheDocument();
     });
+
+    it('disables rail transitions while animateLayout is false', () => {
+      const { rerender } = render(
+        <MemoryRouter>
+          <harness.Wrapper>
+            <ActivePanelProvider>
+              <ExpandedPanel
+                links={createLinks()}
+                expanded={false}
+                switchToHistory={true}
+                showLabels={false}
+                animateLayout={false}
+              />
+            </ActivePanelProvider>
+          </harness.Wrapper>
+        </MemoryRouter>,
+      );
+
+      const rail = screen.getByTestId('new-chat-button').closest('[data-sidebar-labels]');
+      expect(rail).toHaveAttribute('data-sidebar-transition', 'none');
+
+      rerender(
+        <MemoryRouter>
+          <harness.Wrapper>
+            <ActivePanelProvider>
+              <ExpandedPanel
+                links={createLinks()}
+                expanded={false}
+                switchToHistory={true}
+                showLabels={true}
+                animateLayout={true}
+              />
+            </ActivePanelProvider>
+          </harness.Wrapper>
+        </MemoryRouter>,
+      );
+      expect(rail).not.toHaveAttribute('data-sidebar-transition');
+    });
   });
 
   describe('sidebar toggle button', () => {

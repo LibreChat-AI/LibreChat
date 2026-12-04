@@ -4,7 +4,7 @@ import { useForm } from 'react-hook-form';
 import { ChatProvider } from '@librechat/chat/react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { Button, pxToRem, useRemScale, useMediaQuery } from '@librechat/client';
-import type { ReactNode } from 'react';
+import type { CSSProperties, ReactNode } from 'react';
 import type { ChatFormValues } from '~/common';
 import {
   COLLAPSED_WIDTH,
@@ -18,12 +18,12 @@ import {
   MOBILE_DRAWER_WIDTH,
   DRAWER_UNPAINTED,
 } from './constants';
+import { isWorkspaceRoute, workspacePanel } from '~/components/Workspace/presentation';
 import { filesDialogTriggerAtom, showFilesDialogAtom } from '~/store/filesDialog';
 import { MobileHeader, MobileBottomBar, MobileShortcutTargets } from './mobile';
 import AgentMarketplaceButton from '~/components/Nav/AgentMarketplaceButton';
 import { MyFilesModal } from '~/components/Chat/Input/Files/MyFilesModal';
 import useUnifiedSidebarLinks from '~/hooks/Nav/useUnifiedSidebarLinks';
-import { workspacePanel } from '~/components/Workspace/presentation';
 import { ChatFormProvider, ActivePanelProvider } from '~/Providers';
 import useSidebarToggle from '~/hooks/Nav/useSidebarToggle';
 import useSidebarState from '~/hooks/Nav/useSidebarState';
@@ -32,6 +32,7 @@ import { createResizeMeasure } from './resize';
 import { useLocalize } from '~/hooks';
 import Sidebar from './Sidebar';
 import { cn } from '~/utils';
+import './navigation.css';
 
 function getInitialWidth(): number {
   const saved = localStorage.getItem('side:width');
@@ -58,6 +59,7 @@ function UnifiedSidebar({
   switchToHistory,
   showLabels = false,
   presentation = 'panel',
+  configSettled = true,
 }: {
   isSliding?: boolean;
   /** The user's "new chat returns to the chat list" preference. App-global
@@ -66,6 +68,9 @@ function UnifiedSidebar({
   /** Effective layout, resolved against any enforced organization setting by the host. */
   showLabels?: boolean;
   presentation?: 'panel' | 'workspace';
+  /** False while initial startup config is still loading; suppresses width transitions
+   *  until after the resolved layout commits so config hydration never animates layout. */
+  configSettled?: boolean;
 }) {
   const localize = useLocalize();
   const location = useLocation();
@@ -79,14 +84,34 @@ function UnifiedSidebar({
   const [viewportWidth, setViewportWidth] = useState(() => window.innerWidth);
   const remScale = useRemScale();
   const [isResizing, setIsResizing] = useState(false);
+  const [allowLayoutTransition, setAllowLayoutTransition] = useState(configSettled);
   const resizeHandlers = useRef<{ move: (e: MouseEvent) => void; up: () => void } | null>(null);
+
+  /** Defer enabling CSS width transitions until one animation frame after startup config
+   *  has settled so any late per-tenant/override layout update snaps once instead of
+   *  animating across multiple layout-shift frames, while user toggles keep animating. */
+  useEffect(() => {
+    if (!configSettled) {
+      setAllowLayoutTransition(false);
+      return;
+    }
+    if (allowLayoutTransition) {
+      return;
+    }
+    const frame = requestAnimationFrame(() => {
+      setAllowLayoutTransition(true);
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [configSettled, allowLayoutTransition]);
 
   const links = useUnifiedSidebarLinks();
   const isInsightsRoute = location.pathname.startsWith('/insights');
+  const isWorkspacePath = isWorkspaceRoute(location.pathname);
   const workspaceActiveId =
     presentation === 'workspace' ? workspacePanel(location.pathname) : undefined;
   const routeActiveId = isInsightsRoute ? 'insights' : workspaceActiveId;
-  const panelExpanded = expanded && !isInsightsRoute && presentation !== 'workspace';
+  const panelExpanded =
+    expanded && !isInsightsRoute && !isWorkspacePath && presentation !== 'workspace';
   const railWidth = showLabels ? LABELED_WIDTH : COLLAPSED_WIDTH;
   /** Stored widths describe the compact layout, so switching labels preserves panel space. */
   const labelWidth = railWidth - COLLAPSED_WIDTH;
@@ -335,18 +360,22 @@ function UnifiedSidebar({
       <ActivePanelProvider>
         <aside
           data-icon-motion-scope="sidebar"
-          /* Reduced motion drops the width animation; the class outranks the inline transition. */
+          data-sidebar-shell=""
+          data-sidebar-transition={
+            isResizing || prefersReducedMotion || !allowLayoutTransition ? 'none' : undefined
+          }
           className="relative flex h-full shrink-0 overflow-hidden motion-reduce:transition-none!"
-          style={{
-            width: pxToRem(panelExpanded ? sidebarWidth + labelWidth : railWidth),
-            minWidth: panelExpanded
-              ? `min(${pxToRem(EXPANDED_MIN + labelWidth)}, calc(40% + ${pxToRem(labelWidth)}))`
-              : pxToRem(railWidth),
-            maxWidth: panelExpanded ? `calc(40% + ${pxToRem(labelWidth)})` : pxToRem(railWidth),
-            transition: isResizing
-              ? 'none'
-              : `width ${TRANSITION_MS}ms ${EASING}, min-width ${TRANSITION_MS}ms ${EASING}, max-width ${TRANSITION_MS}ms ${EASING}`,
-          }}
+          style={
+            {
+              width: pxToRem(panelExpanded ? sidebarWidth + labelWidth : railWidth),
+              minWidth: panelExpanded
+                ? `min(${pxToRem(EXPANDED_MIN + labelWidth)}, calc(40% + ${pxToRem(labelWidth)}))`
+                : pxToRem(railWidth),
+              maxWidth: panelExpanded ? `calc(40% + ${pxToRem(labelWidth)})` : pxToRem(railWidth),
+              '--sidebar-navigation-duration': `${TRANSITION_MS}ms`,
+              '--sidebar-navigation-easing': EASING,
+            } as CSSProperties
+          }
           aria-label={localize('com_nav_control_panel')}
         >
           <Sidebar
@@ -361,6 +390,7 @@ function UnifiedSidebar({
             switchToHistory={switchToHistory}
             showLabels={showLabels}
             workspace={presentation === 'workspace'}
+            animateLayout={allowLayoutTransition && !prefersReducedMotion}
             onResizeStart={handleResizeStart}
             onResizeKeyboard={handleResizeKeyboard}
           />
