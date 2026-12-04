@@ -277,6 +277,8 @@ test.describe('marketplace card motion and narrow category navigation', () => {
 
     await page.setViewportSize({ width: 320, height: 568 });
     await page.route('**/api/agents/categories', async (route) => {
+      // Exceed SmartLoader's 100ms delay so the skeleton mounts first and tabs swap in afterward.
+      await new Promise((resolve) => setTimeout(resolve, 200));
       await route.fulfill({
         status: 200,
         contentType: 'application/json',
@@ -392,7 +394,7 @@ test.describe('marketplace card motion and narrow category navigation', () => {
       await expect(page.locator('#search-results-count')).toHaveText(
         'Showing 1 agent in All category',
       );
-      await expect(page.getByRole('list')).toHaveAttribute(
+      await expect(page.getByRole('tabpanel').getByRole('list')).toHaveAttribute(
         'aria-label',
         'Showing 1 agent in All category',
       );
@@ -407,7 +409,7 @@ test.describe('marketplace card motion and narrow category navigation', () => {
       await expect(page.locator('#search-results-count')).toHaveText(
         'Showing 2 agents in All category',
       );
-      await expect(page.getByRole('list')).toHaveAttribute(
+      await expect(page.getByRole('tabpanel').getByRole('list')).toHaveAttribute(
         'aria-label',
         'Showing 2 agents in All category',
       );

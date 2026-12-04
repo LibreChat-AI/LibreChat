@@ -75,21 +75,21 @@ const CategoryTabs: React.FC<CategoryTabsProps> = ({
   const localize = useLocalize();
   const isSmallScreen = useMediaQuery('(max-width: 768px)');
   const reducedMotion = useMediaQuery('(prefers-reduced-motion: reduce)');
-  const tablistRef = useRef<HTMLDivElement>(null);
+  const [tablist, setTablist] = useState<HTMLDivElement | null>(null);
   const startButtonRef = useRef<HTMLButtonElement>(null);
   const endButtonRef = useRef<HTMLButtonElement>(null);
   const [scrollState, setScrollState] = useState<TabScrollState>(INITIAL_SCROLL_STATE);
 
   const syncScrollState = useCallback(() => {
-    const next = isSmallScreen ? readTabScrollState(tablistRef.current) : INITIAL_SCROLL_STATE;
+    const next = isSmallScreen ? readTabScrollState(tablist) : INITIAL_SCROLL_STATE;
     const active = document.activeElement;
     if (
       (!next.start && startButtonRef.current != null && active === startButtonRef.current) ||
       (!next.end && endButtonRef.current != null && active === endButtonRef.current)
     ) {
       const fallback =
-        tablistRef.current?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]') ??
-        tablistRef.current?.querySelector<HTMLElement>('[role="tab"]');
+        tablist?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]') ??
+        tablist?.querySelector<HTMLElement>('[role="tab"]');
       fallback?.focus({ preventScroll: true });
     }
     setScrollState((current) =>
@@ -97,22 +97,18 @@ const CategoryTabs: React.FC<CategoryTabsProps> = ({
         ? current
         : next,
     );
-  }, [isSmallScreen]);
+  }, [isSmallScreen, tablist]);
 
   useEffect(() => {
-    if (!isSmallScreen) {
+    if (!isSmallScreen || tablist == null) {
       setScrollState(INITIAL_SCROLL_STATE);
       return;
     }
-    const element = tablistRef.current;
     syncScrollState();
-    if (element == null) {
-      return;
-    }
-    element.addEventListener('scroll', syncScrollState, { passive: true });
+    tablist.addEventListener('scroll', syncScrollState, { passive: true });
     const resizeObserver =
       typeof ResizeObserver !== 'undefined' ? new ResizeObserver(syncScrollState) : null;
-    resizeObserver?.observe(element);
+    resizeObserver?.observe(tablist);
     const dirObserver =
       typeof MutationObserver !== 'undefined' ? new MutationObserver(syncScrollState) : null;
     dirObserver?.observe(document.documentElement, {
@@ -120,18 +116,18 @@ const CategoryTabs: React.FC<CategoryTabsProps> = ({
       attributeFilter: ['dir'],
     });
     return () => {
-      element.removeEventListener('scroll', syncScrollState);
+      tablist.removeEventListener('scroll', syncScrollState);
       resizeObserver?.disconnect();
       dirObserver?.disconnect();
     };
-  }, [categories, isSmallScreen, isLoading, syncScrollState]);
+  }, [categories, isSmallScreen, tablist, syncScrollState]);
 
   useEffect(() => {
-    if (!isSmallScreen || !activeTab) {
+    if (!isSmallScreen || !activeTab || tablist == null) {
       return;
     }
     const tab = document.getElementById(`category-tab-${activeTab}`);
-    if (tab && tablistRef.current?.contains(tab)) {
+    if (tab && tablist.contains(tab)) {
       tab.scrollIntoView?.({
         block: 'nearest',
         inline: 'nearest',
@@ -139,26 +135,25 @@ const CategoryTabs: React.FC<CategoryTabsProps> = ({
       });
     }
     syncScrollState();
-  }, [activeTab, categories, isSmallScreen, syncScrollState]);
+  }, [activeTab, categories, isSmallScreen, tablist, syncScrollState]);
 
   const scrollTabs = useCallback(
     (direction: 'start' | 'end') => {
-      const element = tablistRef.current;
-      if (element == null) {
+      if (tablist == null) {
         return;
       }
-      const rtl = getComputedStyle(element).direction === 'rtl';
-      const step = Math.max(MIN_SCROLL_STEP, Math.round(element.clientWidth * SCROLL_STEP_RATIO));
+      const rtl = getComputedStyle(tablist).direction === 'rtl';
+      const step = Math.max(MIN_SCROLL_STEP, Math.round(tablist.clientWidth * SCROLL_STEP_RATIO));
       const sign = direction === 'end' ? 1 : -1;
       const delta = (rtl ? -sign : sign) * step;
-      if (typeof element.scrollBy === 'function') {
-        element.scrollBy({ left: delta, behavior: reducedMotion ? 'auto' : 'smooth' });
+      if (typeof tablist.scrollBy === 'function') {
+        tablist.scrollBy({ left: delta, behavior: reducedMotion ? 'auto' : 'smooth' });
       } else {
-        element.scrollLeft += delta;
+        tablist.scrollLeft += delta;
       }
       syncScrollState();
     },
-    [reducedMotion, syncScrollState],
+    [reducedMotion, syncScrollState, tablist],
   );
 
   /** Helper function to get category display name from database data */
@@ -274,7 +269,7 @@ const CategoryTabs: React.FC<CategoryTabsProps> = ({
         </Button>
       )}
       <div
-        ref={tablistRef}
+        ref={setTablist}
         data-category-tabs-fade={fadeEdge}
         className={cn(
           'min-h-8 min-w-0 flex-1',

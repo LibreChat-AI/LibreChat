@@ -421,5 +421,70 @@ describe('CategoryTabs', () => {
       expect(screen.queryByRole('button', { name: 'Scroll left' })).not.toBeInTheDocument();
       expect(document.activeElement).toBe(document.getElementById('category-tab-promoted'));
     });
+
+    it('attaches scroll observers when categories load after SmartLoader displays the skeleton', () => {
+      jest.useFakeTimers();
+      mockMatchMedia(true);
+
+      const observed: Element[] = [];
+      let resizeCallback: ResizeObserverCallback | null = null;
+      const originalResizeObserver = global.ResizeObserver;
+      global.ResizeObserver = class MockResizeObserver {
+        constructor(callback: ResizeObserverCallback) {
+          resizeCallback = callback;
+        }
+
+        observe(target: Element) {
+          observed.push(target);
+        }
+
+        unobserve() {}
+
+        disconnect() {}
+      } as unknown as typeof ResizeObserver;
+
+      try {
+        const { rerender } = render(
+          <CategoryTabs
+            categories={[]}
+            activeTab="promoted"
+            isLoading={true}
+            onChange={mockOnChange}
+          />,
+        );
+
+        // Wait past SmartLoader's 100ms delay so the skeleton replaces the tablist.
+        act(() => {
+          jest.advanceTimersByTime(150);
+        });
+        expect(screen.queryByRole('tablist')).not.toBeInTheDocument();
+
+        // Data arrives while SmartLoader still displays the skeleton on the initial commit,
+        // then SmartLoader's own state transition mounts the tablist.
+        rerender(
+          <CategoryTabs
+            categories={mockCategories}
+            activeTab="promoted"
+            isLoading={false}
+            onChange={mockOnChange}
+          />,
+        );
+
+        const tablist = screen.getByRole('tablist');
+        expect(observed).toContain(tablist);
+
+        Object.defineProperty(tablist, 'clientWidth', { configurable: true, value: 240 });
+        Object.defineProperty(tablist, 'scrollWidth', { configurable: true, value: 800 });
+        Object.defineProperty(tablist, 'scrollLeft', { configurable: true, value: 0 });
+
+        act(() => {
+          resizeCallback?.([], {} as ResizeObserver);
+        });
+        expect(screen.getByRole('button', { name: 'Scroll right' })).toBeInTheDocument();
+        expect(tablist).toHaveAttribute('data-category-tabs-fade', 'right');
+      } finally {
+        global.ResizeObserver = originalResizeObserver;
+      }
+    });
   });
 });

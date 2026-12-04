@@ -108,6 +108,12 @@ const AgentDetailContent: React.FC<AgentDetailContentProps> = ({
 
   const animateDialog = !reducedMotion;
   const forceMountDialog = morph != null && animateDialog;
+  let dialogMotion: 'static' | 'animated' | 'standalone' = 'standalone';
+  if (!animateDialog) {
+    dialogMotion = 'static';
+  } else if (morph != null) {
+    dialogMotion = 'animated';
+  }
   const phase = morph ?? 'open';
   const contact = resolveAgentContact(agent);
   const richDescription = isHtmlDescription(agent.description);
@@ -157,7 +163,7 @@ const AgentDetailContent: React.FC<AgentDetailContentProps> = ({
     <OGDialogContent
       bare
       forceMount={forceMountDialog ? true : undefined}
-      data-agent-detail-dialog={animateDialog ? 'animated' : 'static'}
+      data-agent-detail-dialog={dialogMotion}
       className="inset-0 m-auto h-fit w-11/12 max-w-3xl data-[state=closed]:pointer-events-none"
       overlayClassName="data-[state=closed]:pointer-events-none"
       showCloseButton={false}
@@ -169,7 +175,7 @@ const AgentDetailContent: React.FC<AgentDetailContentProps> = ({
     >
       <div
         data-phase={phase}
-        data-agent-detail-surface={animateDialog ? phase : undefined}
+        data-agent-detail-surface={dialogMotion === 'animated' ? phase : undefined}
         style={
           {
             '--agent-morph-x': `${originOffset.x}px`,

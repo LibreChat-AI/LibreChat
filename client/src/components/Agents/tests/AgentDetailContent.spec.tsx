@@ -270,6 +270,40 @@ describe('AgentDetailContent', () => {
     expect(within(screen.getByRole('dialog')).getByText(refreshed.description)).toBeInTheDocument();
   });
 
+  it('uses standalone dialog animations when rendered without morph and static mode under reduced motion', () => {
+    const standalone = renderDetail(baseAgent);
+    const standaloneDialog = screen.getByRole('dialog');
+    expect(standaloneDialog).toHaveAttribute('data-agent-detail-dialog', 'standalone');
+    expect(standaloneDialog.querySelector('[data-agent-detail-surface]')).toBeNull();
+    standalone.unmount();
+
+    const morphed = renderDetail(baseAgent, '/app', 'open');
+    const morphedDialog = screen.getByRole('dialog');
+    expect(morphedDialog).toHaveAttribute('data-agent-detail-dialog', 'animated');
+    expect(morphedDialog.querySelector('[data-agent-detail-surface="open"]')).not.toBeNull();
+    morphed.unmount();
+
+    const originalMatchMedia = window.matchMedia;
+    window.matchMedia = jest.fn().mockImplementation((query: string) => ({
+      matches: query === '(prefers-reduced-motion: reduce)',
+      media: query,
+      onchange: null,
+      addListener: jest.fn(),
+      removeListener: jest.fn(),
+      addEventListener: jest.fn(),
+      removeEventListener: jest.fn(),
+      dispatchEvent: jest.fn(),
+    }));
+    try {
+      renderDetail(baseAgent);
+      const reducedStandalone = screen.getByRole('dialog');
+      expect(reducedStandalone).toHaveAttribute('data-agent-detail-dialog', 'static');
+      expect(reducedStandalone.querySelector('[data-agent-detail-surface]')).toBeNull();
+    } finally {
+      window.matchMedia = originalMatchMedia;
+    }
+  });
+
   it('disables surface and scrim transition classes under prefers-reduced-motion', () => {
     const originalMatchMedia = window.matchMedia;
     window.matchMedia = jest.fn().mockImplementation((query: string) => ({

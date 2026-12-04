@@ -46,10 +46,71 @@
   transition-duration: 150ms;
 }
 
+@keyframes agent-detail-fade-in {
+  from {
+    opacity: 0;
+    transform: scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes agent-detail-fade-out {
+  from {
+    opacity: 1;
+    transform: scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: scale(0.96);
+  }
+}
+
+@keyframes agent-scrim-fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes agent-scrim-fade-out {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0;
+  }
+}
+
+[data-agent-detail-dialog='standalone'][data-state='open'] {
+  animation: agent-detail-fade-in 200ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+[data-agent-detail-dialog='standalone'][data-state='closed'] {
+  animation: agent-detail-fade-out 150ms cubic-bezier(0.23, 1, 0.32, 1) forwards;
+}
+
+[data-state='open']:has(+ [data-agent-detail-dialog='standalone']) {
+  animation: agent-scrim-fade-in 200ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+[data-state='closed']:has(+ [data-agent-detail-dialog='standalone']) {
+  animation: agent-scrim-fade-out 150ms cubic-bezier(0.23, 1, 0.32, 1) forwards;
+}
+
 @media (prefers-reduced-motion: reduce) {
   [data-state]:has(+ [data-agent-detail-dialog='animated']),
   [data-agent-detail-surface] {
     transition: none;
+  }
+
+  [data-agent-detail-dialog='standalone'],
+  [data-state]:has(+ [data-agent-detail-dialog='standalone']) {
+    animation: none;
   }
 }
 
