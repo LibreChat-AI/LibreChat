@@ -22,6 +22,7 @@ export const isUUID = z.guid();
 export const localizedStringSchema = z.union([z.string(), z.record(z.string(), z.string())]);
 export type LocalizedString = z.infer<typeof localizedStringSchema>;
 export type LocalizedStringInput = string | Partial<Record<string, string>>;
+export type LocalizedLocaleInput = string | ReadonlyArray<string | null | undefined>;
 
 const ownNonEmpty = (
   record: Partial<Record<string, string>>,
@@ -52,12 +53,12 @@ const findCaseInsensitive = (
 
 /**
  * Resolves a localized config value (plain string or locale-keyed record) to a display string.
- * For records: checks exact `lang`, base language (e.g. `de` from `de-DE`), `'en'`,
- * first non-empty own value, and finally `fallback`.
+ * For records: checks exact candidate locales in order, then their base languages (e.g. `de` from
+ * `de-DE`), then `'en'`, then the first non-empty own value, and finally `fallback`.
  */
 export function resolveLocalizedString(
   value: LocalizedStringInput | null | undefined,
-  lang?: string,
+  lang?: LocalizedLocaleInput,
   fallback = '',
 ): string {
   if (value == null) {
@@ -66,16 +67,29 @@ export function resolveLocalizedString(
   if (typeof value === 'string') {
     return value;
   }
-  const baseLang = lang?.split(/[-_]/)[0];
-  const matched =
-    ownNonEmpty(value, lang) ??
-    findCaseInsensitive(value, lang) ??
-    ownNonEmpty(value, baseLang) ??
-    findCaseInsensitive(value, baseLang) ??
-    ownNonEmpty(value, 'en') ??
-    findCaseInsensitive(value, 'en');
-  if (matched !== undefined) {
-    return matched;
+  const candidates = Array.isArray(lang) ? lang : [lang];
+  for (const candidate of candidates) {
+    if (!candidate) {
+      continue;
+    }
+    const exact = ownNonEmpty(value, candidate) ?? findCaseInsensitive(value, candidate);
+    if (exact !== undefined) {
+      return exact;
+    }
+  }
+  for (const candidate of candidates) {
+    if (!candidate) {
+      continue;
+    }
+    const baseLang = candidate.split(/[-_]/)[0];
+    const base = ownNonEmpty(value, baseLang) ?? findCaseInsensitive(value, baseLang);
+    if (base !== undefined) {
+      return base;
+    }
+  }
+  const english = ownNonEmpty(value, 'en') ?? findCaseInsensitive(value, 'en');
+  if (english !== undefined) {
+    return english;
   }
   for (const entry of Object.values(value)) {
     if (typeof entry === 'string' && entry.length > 0) {

@@ -2368,6 +2368,26 @@ describe('resolveLocalizedString', () => {
     expect(resolveLocalizedString({ fr: '', de: 'Deutsch' }, 'es-ES', 'fb')).toBe('Deutsch');
   });
 
+  it('prefers exact region over normalized candidate locales, and normalized locales over base/en', () => {
+    expect(
+      resolveLocalizedString(
+        { 'zh-TW': '台灣', 'zh-Hant': '繁體', zh: '中文', en: 'English' },
+        ['zh-TW', 'zh-Hant'],
+        'fb',
+      ),
+    ).toBe('台灣');
+    expect(
+      resolveLocalizedString(
+        { 'zh-Hant': '繁體', zh: '中文', en: 'English' },
+        ['zh-TW', 'zh-Hant'],
+        'fb',
+      ),
+    ).toBe('繁體');
+    expect(
+      resolveLocalizedString({ 'zh-Hans': '简体', en: 'English' }, ['zh-CN', 'zh-Hans'], 'fb'),
+    ).toBe('简体');
+  });
+
   it('falls back when record is empty or all entries are empty, and ignores prototype keys', () => {
     expect(resolveLocalizedString({}, 'de-DE', 'fallback')).toBe('fallback');
     expect(resolveLocalizedString({ en: '', de: '' }, 'de-DE', 'fallback')).toBe('fallback');

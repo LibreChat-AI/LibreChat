@@ -1,6 +1,6 @@
 import { useCallback } from 'react';
 import { resolveSender } from '@librechat/chat';
-import type { TEndpointOption } from 'librechat-data-provider';
+import type { TEndpointOption, LocalizedLocaleInput } from 'librechat-data-provider';
 import { useGetEndpointsQuery, useGetStartupConfig } from '~/data-provider';
 
 /**
@@ -10,7 +10,7 @@ import { useGetEndpointsQuery, useGetStartupConfig } from '~/data-provider';
  * localized model spec labels follow the user's language; omit it when matching the server's
  * persisted `message.sender`.
  */
-export default function useGetSender(lang?: string) {
+export default function useGetSender(lang?: LocalizedLocaleInput) {
   const { data: startupConfig } = useGetStartupConfig();
   const { data: endpointsConfig } = useGetEndpointsQuery();
   return useCallback(

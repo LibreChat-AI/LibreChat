@@ -1,10 +1,9 @@
 import React from 'react';
-import { RecoilRoot, useSetRecoilState } from 'recoil';
-import { renderHook, act } from '@testing-library/react';
+import { renderHook } from '@testing-library/react';
 import { EModelEndpoint } from 'librechat-data-provider';
-import type { TModelSpec } from 'librechat-data-provider';
+import type { LocalizedLocaleInput, TModelSpec } from 'librechat-data-provider';
+import { ChatSettingsContext, defaultChatSettings } from '~/Providers/ChatSettingsContext';
 import useMentions from '../useMentions';
-import store from '~/store';
 
 const mockLocalizedSpecs: TModelSpec[] = [
   {
@@ -55,41 +54,30 @@ jest.mock('~/components/Endpoints', () => ({
   EndpointIcon: () => null,
 }));
 
-const createWrapper = (initialLang: string) => {
-  return function Wrapper({ children }: { children: React.ReactNode }) {
-    return (
-      <RecoilRoot
-        initializeState={({ set }) => {
-          set(store.lang, initialLang);
-        }}
-      >
-        {children}
-      </RecoilRoot>
-    );
-  };
-};
-
 describe('useMentions localized modelSpecs', () => {
-  it('resolves localized label and description for modelSpec mentions and updates with language', () => {
-    const { result } = renderHook(
-      () => ({
-        mentions: useMentions({ assistantMap: {}, includeAssistants: false }),
-        setLang: useSetRecoilState(store.lang),
-      }),
-      { wrapper: createWrapper('de-DE') },
+  it('resolves localized label and description from host ChatSettingsContext lang', () => {
+    let currentLang: LocalizedLocaleInput = 'de-DE';
+    const Wrapper = ({ children }: { children: React.ReactNode }) => (
+      <ChatSettingsContext.Provider value={{ ...defaultChatSettings, lang: currentLang }}>
+        {children}
+      </ChatSettingsContext.Provider>
     );
 
-    const specOption = result.current.mentions.options.find(
+    const { result, rerender } = renderHook(
+      () => useMentions({ assistantMap: {}, includeAssistants: false }),
+      { wrapper: Wrapper },
+    );
+
+    const specOption = result.current.options.find(
       (opt) => opt.type === 'modelSpec' && opt.value === 'smart-assistant',
     );
     expect(specOption?.label).toBe('Intelligenter Assistent');
     expect(specOption?.description).toBe('Ideal zum Nachdenken');
 
-    act(() => {
-      result.current.setLang('en-US');
-    });
+    currentLang = 'en-US';
+    rerender();
 
-    const updatedOption = result.current.mentions.options.find(
+    const updatedOption = result.current.options.find(
       (opt) => opt.type === 'modelSpec' && opt.value === 'smart-assistant',
     );
     expect(updatedOption?.label).toBe('Smart Assistant');

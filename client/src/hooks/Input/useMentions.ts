@@ -9,6 +9,7 @@ import {
   getConfigDefaults,
   isAssistantsEndpoint,
   getEndpointField,
+  resolveLocalizedString,
   resolveModelSpecEndpoint,
 } from 'librechat-data-provider';
 import type { TAssistantsMap, TEndpointsConfig } from 'librechat-data-provider';
@@ -23,6 +24,7 @@ import {
 import useAssistantListMap from '~/hooks/Assistants/useAssistantListMap';
 import { mapEndpoints, getModelLabel, getPresetTitle } from '~/utils';
 import useLocalizedConfig from '~/hooks/useLocalizedConfig';
+import { useChatSettings } from '~/Providers/ChatSettingsContext';
 import { useCatalogReady } from '~/hooks/useCatalogWarmup';
 import { EndpointIcon } from '~/components/Endpoints';
 import useHasAccess from '~/hooks/Roles/useHasAccess';
@@ -63,7 +65,7 @@ export default function useMentions({
   assistantMap: TAssistantsMap;
   includeAssistants: boolean;
 }) {
-  const getLocalizedValue = useLocalizedConfig();
+  const { lang } = useChatSettings();
   const agentsReady = useCatalogReady('agents');
   const hasAgentAccess = useHasAccess({
     permissionType: PermissionTypes.AGENTS,
@@ -185,10 +187,10 @@ export default function useMentions({
     const mentions = [
       ...(modelSpecs.length > 0 ? modelSpecs : []).map((modelSpec) => ({
         value: modelSpec.name,
-        label: getLocalizedValue(modelSpec.label, modelSpec.name) || modelSpec.name,
+        label: resolveLocalizedString(modelSpec.label, lang, modelSpec.name) || modelSpec.name,
         description:
           modelSpec.description != null
-            ? getLocalizedValue(modelSpec.description, '') || undefined
+            ? resolveLocalizedString(modelSpec.description, lang, '') || undefined
             : undefined,
         icon: EndpointIcon({
           conversation: {
@@ -262,8 +264,8 @@ export default function useMentions({
     validEndpointSet,
     endpointsConfig,
     assistantListMap,
+    lang,
     includeAssistants,
-    getLocalizedValue,
     interfaceConfig.presets,
     interfaceConfig.modelSelect,
   ]);
