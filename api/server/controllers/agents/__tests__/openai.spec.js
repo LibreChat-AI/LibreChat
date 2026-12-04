@@ -499,7 +499,7 @@ jest.mock('~/models', () => ({
   getProjectFiles: jest.fn(),
   getFiles: jest.fn(),
   getMessages: jest.fn(),
-  updateFilesUsage: jest.fn(),
+  recordFilesUsage: jest.fn(),
   getUserKeyValues: jest.fn(),
   getUserCodeFiles: jest.fn(),
   getToolFilesByIds: jest.fn(),

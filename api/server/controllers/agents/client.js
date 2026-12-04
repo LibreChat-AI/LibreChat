@@ -3299,7 +3299,7 @@ class AgentClient extends BaseClient {
         getConvoFiles: db.getConvoFiles,
         getConvoExcludedFiles: db.getConvoExcludedFiles,
         getAccessibleMcpServerNames,
-        updateFilesUsage: db.updateFilesUsage,
+        recordFilesUsage: db.recordFilesUsage,
         getUserKeyValues: db.getUserKeyValues,
         getToolFilesByIds: db.getToolFilesByIds,
         getCodeGeneratedFiles: db.getCodeGeneratedFiles,

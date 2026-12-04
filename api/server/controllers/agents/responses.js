@@ -643,7 +643,7 @@ const executeResponse = async (envelope, { req, res }) => {
         getUserKey: db.getUserKey,
         getMessages: db.getMessages,
         getAccessibleMcpServerNames,
-        updateFilesUsage: db.updateFilesUsage,
+        recordFilesUsage: db.recordFilesUsage,
         getUserKeyValues: db.getUserKeyValues,
         getUserCodeFiles: db.getUserCodeFiles,
         getDeferredProvisionFiles: db.getDeferredProvisionFiles,

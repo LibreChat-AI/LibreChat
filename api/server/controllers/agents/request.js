@@ -1932,7 +1932,7 @@ const ResumableAgentController = async (req, res, next, initializeClient, genera
      * invocation exists, so an accepted HTTP result can never retire text that
      * died between job creation and provider startup. */
     title = await admitTurnTitle(
-      generateTitle && { tasks: titleTasks, generate: generateTitle },
+      generateTitle && { tasks: titleTasks, generate: generateTitle, env: process.env },
       req,
       { conversationId, parentMessageId, isNewConvo },
     );
