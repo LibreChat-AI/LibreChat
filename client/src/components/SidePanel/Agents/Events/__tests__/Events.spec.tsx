@@ -527,6 +527,24 @@ describe('Events', () => {
     expect(screen.getByTestId('automations-new')).toHaveAttribute('aria-disabled', 'true');
   });
 
+  it('shows the subscription limit refusal when creating an event', async () => {
+    service.createAgentEventSubscription.mockRejectedValueOnce(
+      Object.assign(new Error('raw server text'), {
+        isAxiosError: true,
+        response: { data: { code: 'subscription_limit' } },
+      }),
+    );
+    renderEvents();
+    await addEvent();
+    const dialog = await screen.findByRole('dialog');
+    await userEvent.click(
+      within(dialog).getByRole('checkbox', { name: 'com_ui_events_type_review' }),
+    );
+    await userEvent.type(within(dialog).getByLabelText('com_ui_events_prompt'), 'Read it.');
+    await userEvent.click(within(dialog).getByRole('button', { name: 'com_ui_save' }));
+    expect(await within(dialog).findByText('com_ui_events_error_limit')).toBeInTheDocument();
+  });
+
   describe('filing new conversations in projects', () => {
     const project = {
       _id: '507f1f77bcf86cd799439011',

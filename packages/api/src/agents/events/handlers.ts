@@ -58,6 +58,8 @@ import { preview } from './preview';
 /** The fallback when the deployment sets no rule for who may start a run. */
 export const DEFAULT_SUBSCRIPTION_ACTORS: SubscriptionActors = 'write';
 
+const DEFAULT_MAX_PER_USER = 50;
+
 /**
  * What an owner's request about a subscription can fail with. `agent_unavailable`: the agent
  * is gone or the owner may not run it. `connection_not_found`: no connection of the caller's
@@ -76,6 +78,7 @@ export type SubscriptionCode =
   | 'connection_unavailable'
   | 'subscription_not_found'
   | 'subscription_conflict'
+  | 'subscription_limit'
   | 'project_unavailable'
   | 'project_selection_unavailable'
   | 'agent_unavailable'
@@ -90,6 +93,7 @@ const statuses: Record<SubscriptionCode, number> = {
   connection_unavailable: 503,
   subscription_not_found: 404,
   subscription_conflict: 409,
+  subscription_limit: 409,
   project_unavailable: 404,
   project_selection_unavailable: 409,
   agent_unavailable: 403,
@@ -98,7 +102,7 @@ const statuses: Record<SubscriptionCode, number> = {
 };
 
 export interface SubscriptionHandlersDeps {
-  subscriptions: Pick<Subscriptions, 'create' | 'get' | 'list' | 'update' | 'remove'>;
+  subscriptions: Pick<Subscriptions, 'createWithSlot' | 'get' | 'list' | 'update' | 'remove'>;
   /** The caller's tenant's connections; neither reads another tenant's. */
   connections: Pick<Connections, 'get' | 'list'>;
   /** The caller's access to an agent now. */
@@ -400,13 +404,19 @@ const shapes = (patch: Shaped & { events?: unknown }): boolean =>
  * did not exist.
  */
 export function createSubscriptionHandlers(deps: SubscriptionHandlersDeps): SubscriptionHandlers {
-  const projectSelectionEnabled = async () =>
-    deps.projects != null &&
-    (await deps.getAppConfig?.({ baseOnly: true }))?.endpoints?.agents?.events?.projectSelection ===
-      true;
+  const eventConfig = async () =>
+    (await deps.getAppConfig?.({ baseOnly: true }))?.endpoints?.agents?.events;
 
-  async function checkProject(user: IUser, id: string, selecting: boolean): Promise<void> {
-    if (selecting && !(await projectSelectionEnabled()))
+  const projectSelectionEnabled = async (config?: ReturnType<typeof eventConfig>) =>
+    deps.projects != null && (await (config ?? eventConfig()))?.projectSelection === true;
+
+  async function checkProject(
+    user: IUser,
+    id: string,
+    selecting: boolean,
+    config?: ReturnType<typeof eventConfig>,
+  ): Promise<void> {
+    if (selecting && !(await projectSelectionEnabled(config)))
       throw new Refusal('project_selection_unavailable');
     const projects = deps.projects;
     if (projects == null) throw new Refusal('project_unavailable');
@@ -614,10 +624,12 @@ export function createSubscriptionHandlers(deps: SubscriptionHandlersDeps): Subs
       const parsed = subscriptionCreateSchema.safeParse(req.body);
       if (!parsed.success) throw new Refusal('subscription_invalid');
       const input = parsed.data;
-      const [target] = await Promise.all([
+      const config = eventConfig();
+      const [target, settings] = await Promise.all([
         connection(input.connection, req.user),
+        config,
         agent(input.agentId, req.user),
-        input.chatProjectId != null && checkProject(req.user, input.chatProjectId, true),
+        input.chatProjectId != null && checkProject(req.user, input.chatProjectId, true, config),
       ]);
       events(input.events, target);
       fits(input, target);
@@ -627,11 +639,13 @@ export function createSubscriptionHandlers(deps: SubscriptionHandlersDeps): Subs
         input.actors ?? preferred(target, deps.actors?.(req.user) ?? DEFAULT_SUBSCRIPTION_ACTORS);
       const group = input.group ?? grouping(target);
       fitsWindow({ ...input, group }, target);
-      const subscription = await deps.subscriptions.create(req.user.id, {
-        ...input,
-        actors,
-        ...(group != null && { group }),
-      });
+      const max = settings?.maxPerUser ?? DEFAULT_MAX_PER_USER;
+      const subscription = await deps.subscriptions.createWithSlot(
+        req.user.id,
+        { ...input, actors, ...(group != null && { group }) },
+        max,
+      );
+      if (subscription === 'limit') throw new Refusal('subscription_limit');
       if (target.kind === 'github_token') await deps.tokens?.changed(target.id);
       res.status(201).json(subscription);
     }),
