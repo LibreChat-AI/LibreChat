@@ -4639,7 +4639,7 @@ describe('AgentClient - protected completion without model admission', () => {
         const [, message, metadata] = writes[0];
         expect(message.text).toBe(req.body.text);
         expect(metadata.privateText).toEqual({
-          envelope: expect.any(Object),
+          envelope: expect.stringMatching(/^v1:/),
           revision: expect.any(String),
         });
         expect(JSON.stringify(writes)).not.toContain('fixture@example.invalid');
