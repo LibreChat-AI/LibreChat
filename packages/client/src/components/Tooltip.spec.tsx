@@ -237,7 +237,9 @@ describe('TooltipAnchor', () => {
       fireEvent.mouseEnter(one);
       fireEvent.mouseMove(one);
       await settle(600);
-      expect(screen.getByRole('tooltip')).toHaveTextContent('One');
+      const firstTooltip = screen.getByRole('tooltip');
+      expect(firstTooltip).toHaveTextContent('One');
+      expect(firstTooltip).not.toHaveAttribute('data-instant');
 
       const two = screen.getByLabelText('Two');
       fireEvent.mouseLeave(one);
@@ -246,8 +248,90 @@ describe('TooltipAnchor', () => {
         fireEvent.mouseMove(two);
       });
       await settle(50);
-      const shown = screen.getAllByRole('tooltip').map((tip) => tip.textContent);
-      expect(shown).toContain('Two');
+      const tips = screen.getAllByRole('tooltip');
+      expect(tips).toHaveLength(1);
+      expect(tips[0]).toHaveTextContent('Two');
+      expect(tips[0]).toHaveAttribute('data-instant');
+    });
+
+    test('opens keyboard-focused tooltips instantaneously and restores animated cold hover after', async () => {
+      render(
+        <TooltipAnchor description="Toggle" aria-label="Toggle" side="right" render={<button />} />,
+      );
+      const anchor = screen.getByLabelText('Toggle');
+      fireEvent.keyDown(document.body, { key: 'Tab' });
+      act(() => anchor.focus());
+      await settle(50);
+
+      const focusedTip = screen.getByRole('tooltip');
+      expect(focusedTip).toHaveTextContent('Toggle');
+      expect(focusedTip).toHaveAttribute('data-instant');
+      expect(focusedTip.getAttribute('data-side')).toMatch(/^(top|bottom|left|right)$/);
+
+      fireEvent.keyDown(anchor, { key: 'Escape' });
+      await settle(50);
+      expect(screen.queryByRole('tooltip')).toBeNull();
+
+      // Wait past skipTimeout so the subsequent pointer hover is cold.
+      await settle(400);
+      fireEvent.mouseMove(document.body);
+      fireEvent.mouseEnter(anchor);
+      fireEvent.mouseMove(anchor);
+      await settle(600);
+      const coldTip = screen.getByRole('tooltip');
+      expect(coldTip).toHaveTextContent('Toggle');
+      expect(coldTip).not.toHaveAttribute('data-instant');
+    });
+
+    test('sets data-side from actual placement including clipped-edge flips', async () => {
+      const clientWidth = jest
+        .spyOn(document.documentElement, 'clientWidth', 'get')
+        .mockReturnValue(1024);
+      const clientHeight = jest
+        .spyOn(document.documentElement, 'clientHeight', 'get')
+        .mockReturnValue(768);
+      const rectSpy = jest
+        .spyOn(HTMLElement.prototype, 'getBoundingClientRect')
+        .mockImplementation(function (this: HTMLElement) {
+          if (
+            this.getAttribute('role') === 'tooltip' ||
+            this.querySelector('[role="tooltip"]') != null
+          ) {
+            return new DOMRect(0, 0, 120, 32);
+          }
+          if (this.getAttribute('aria-label') === 'Clipped') {
+            return new DOMRect(400, 4, 40, 32);
+          }
+          return new DOMRect(400, 300, 40, 32);
+        });
+      try {
+        const right = render(<TooltipAnchor description="Right" aria-label="Right" side="right" />);
+        const rightAnchor = screen.getByLabelText('Right');
+        fireEvent.mouseEnter(rightAnchor);
+        fireEvent.mouseMove(rightAnchor);
+        await settle(600);
+        expect(screen.getByRole('tooltip')).toHaveAttribute('data-side', 'right');
+        right.unmount();
+
+        const left = render(<TooltipAnchor description="Left" aria-label="Left" side="left" />);
+        const leftAnchor = screen.getByLabelText('Left');
+        fireEvent.mouseEnter(leftAnchor);
+        fireEvent.mouseMove(leftAnchor);
+        await settle(600);
+        expect(screen.getByRole('tooltip')).toHaveAttribute('data-side', 'left');
+        left.unmount();
+
+        render(<TooltipAnchor description="Clipped" aria-label="Clipped" side="top" />);
+        const clippedAnchor = screen.getByLabelText('Clipped');
+        fireEvent.mouseEnter(clippedAnchor);
+        fireEvent.mouseMove(clippedAnchor);
+        await settle(600);
+        expect(screen.getByRole('tooltip')).toHaveAttribute('data-side', 'bottom');
+      } finally {
+        rectSpy.mockRestore();
+        clientWidth.mockRestore();
+        clientHeight.mockRestore();
+      }
     });
   });
 
