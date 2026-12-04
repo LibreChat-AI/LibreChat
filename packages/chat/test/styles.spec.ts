@@ -93,6 +93,12 @@ describe('the stylesheets behind the package’s classes', () => {
     for (const [, animation] of css.matchAll(/animation:\s*([\w-]+)/g)) {
       expect(css).toMatch(new RegExp(`@keyframes ${animation}\\s*\\{`));
     }
+    expect(css).toMatch(
+      /\.fade-in\s*\{\s*animation:\s*fadeInWithOutTranslate 200ms cubic-bezier\(0\.23, 1, 0\.32, 1\);/,
+    );
+    expect(css).toMatch(
+      /@media \(prefers-reduced-motion: reduce\)\s*\{\s*\.fade-in\s*\{\s*animation-name:\s*none;\s*\}\s*\}/,
+    );
   });
 
   it('finds a class the app’s components carry too in the client package’s stylesheet', () => {

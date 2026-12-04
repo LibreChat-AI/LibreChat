@@ -88,7 +88,10 @@ export function ManifestView({
               onClick={() => setOpen((value) => !value)}
             >
               <ChevronDown
-                className={cn('size-4 transition-transform duration-200', !open && '-rotate-90')}
+                className={cn(
+                  'size-4 transition-transform duration-200 ease-(--resize-ease) motion-reduce:transition-none',
+                  !open && '-rotate-90',
+                )}
                 aria-hidden="true"
               />
               {localize(
@@ -164,8 +167,8 @@ export default function ChannelSetup({
           className="bg-surface-tertiary h-1.5 overflow-hidden rounded-full"
         >
           <div
-            className="bg-surface-inverted h-full rounded-full transition-all duration-500 ease-out motion-reduce:transition-none"
-            style={{ width: `${progress}%` }}
+            className="bg-surface-inverted dir-rtl:origin-right h-full w-full origin-left rounded-full transition-transform duration-250 ease-(--resize-ease) motion-reduce:transition-none"
+            style={{ transform: `scaleX(${progress / 100})` }}
           />
         </div>
         <ol className="flex justify-between text-xs">
