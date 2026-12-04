@@ -1,9 +1,10 @@
 import React from 'react';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import axios from 'axios';
+import { QueryKeys } from 'librechat-data-provider';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query';
 import { RevokeKeys } from '../RevokeKeys';
 
-const mockRevokeAllUserKeys = jest.fn();
 const mockShowToast = jest.fn();
 
 jest.mock('@librechat/client', () => ({
@@ -11,27 +12,31 @@ jest.mock('@librechat/client', () => ({
   useToastContext: () => ({ showToast: mockShowToast }),
 }));
 
-jest.mock('librechat-data-provider/react-query', () => {
-  const { useMutation } = jest.requireActual('@tanstack/react-query');
-  return {
-    ...jest.requireActual('librechat-data-provider/react-query'),
-    useRevokeAllUserKeysMutation: () => useMutation(() => mockRevokeAllUserKeys()),
-  };
-});
-
 jest.mock('~/hooks', () => ({
   useLocalize: () => (key: string) => key,
 }));
 
-function renderRevokeKeys(props: React.ComponentProps<typeof RevokeKeys> = {}) {
+function UserKeyObserver({ fetchKey }: { fetchKey: () => Promise<{ expiresAt: string | null }> }) {
+  useQuery([QueryKeys.name, 'openAI'], fetchKey, { retry: false });
+  return null;
+}
+
+function renderRevokeKeys(
+  props: React.ComponentProps<typeof RevokeKeys> = {},
+  fetchKey?: () => Promise<{ expiresAt: string | null }>,
+) {
   const queryClient = new QueryClient({
-    defaultOptions: { mutations: { retry: false } },
+    defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
-  return render(
-    <QueryClientProvider client={queryClient}>
-      <RevokeKeys {...props} />
-    </QueryClientProvider>,
-  );
+  return {
+    queryClient,
+    ...render(
+      <QueryClientProvider client={queryClient}>
+        {fetchKey && <UserKeyObserver fetchKey={fetchKey} />}
+        <RevokeKeys {...props} />
+      </QueryClientProvider>,
+    ),
+  };
 }
 
 describe('RevokeKeys', () => {
@@ -39,10 +44,15 @@ describe('RevokeKeys', () => {
     jest.clearAllMocks();
   });
 
-  it('keeps the confirmation dialog open with reserved button label while pending, recovers on error, and closes on retry success', async () => {
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  it('exercises the real revoke mutation including awaited key invalidation, error recovery, and retry close', async () => {
     let rejectFirst!: (reason?: unknown) => void;
-    let resolveSecond!: (value: unknown) => void;
-    mockRevokeAllUserKeys
+    let resolveSecond!: (value: { data: unknown }) => void;
+    const deleteSpy = jest
+      .spyOn(axios, 'delete')
       .mockImplementationOnce(
         () =>
           new Promise((_resolve, reject) => {
@@ -56,8 +66,21 @@ describe('RevokeKeys', () => {
           }),
       );
 
+    let resolveInvalidatedKey!: (value: { expiresAt: string | null }) => void;
+    const fetchKey = jest
+      .fn<Promise<{ expiresAt: string | null }>, []>()
+      .mockResolvedValueOnce({ expiresAt: '2026-12-31T00:00:00.000Z' })
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveInvalidatedKey = resolve;
+          }),
+      );
+
     const setDialogOpen = jest.fn();
-    renderRevokeKeys({ setDialogOpen });
+    const { queryClient } = renderRevokeKeys({ setDialogOpen }, fetchKey);
+    const invalidateSpy = jest.spyOn(queryClient, 'invalidateQueries');
+    await waitFor(() => expect(fetchKey).toHaveBeenCalledTimes(1));
 
     const trigger = screen.getByRole('button', { name: 'com_ui_revoke_info' });
     fireEvent.click(trigger);
@@ -68,6 +91,7 @@ describe('RevokeKeys', () => {
     fireEvent.click(confirm);
 
     await waitFor(() => expect(confirm).toHaveAttribute('aria-busy', 'true'));
+    expect(deleteSpy).toHaveBeenCalledWith('/api/keys?all=true');
     expect(screen.getByRole('dialog')).toBeInTheDocument();
     expect(confirm).toBeDisabled();
     expect(cancel).toBeDisabled();
@@ -78,7 +102,7 @@ describe('RevokeKeys', () => {
     fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' });
     fireEvent.click(confirm);
     expect(screen.getByRole('dialog')).toBeInTheDocument();
-    expect(mockRevokeAllUserKeys).toHaveBeenCalledTimes(1);
+    expect(deleteSpy).toHaveBeenCalledTimes(1);
 
     // Failure shows toast, keeps dialog open, re-enables buttons, and restores focus for retry.
     rejectFirst(new Error('revoke failed'));
@@ -93,13 +117,27 @@ describe('RevokeKeys', () => {
     expect(confirm).toHaveFocus();
     expect(setDialogOpen).not.toHaveBeenCalled();
 
-    // Retry succeeds and closes both the confirmation dialog and optional parent dialog.
+    // Retry succeeds: stays pending and open while awaited invalidateUserKey refetches.
     fireEvent.click(confirm);
     await waitFor(() => expect(confirm).toHaveAttribute('aria-busy', 'true'));
-    expect(mockRevokeAllUserKeys).toHaveBeenCalledTimes(2);
-    resolveSecond({});
+    expect(deleteSpy).toHaveBeenCalledTimes(2);
+    resolveSecond({ data: {} });
+
+    await waitFor(() => expect(fetchKey).toHaveBeenCalledTimes(2));
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+    expect(confirm).toHaveAttribute('aria-busy', 'true');
+    expect(confirm).toBeDisabled();
+    expect(setDialogOpen).not.toHaveBeenCalled();
+
+    // Once user-key invalidation settles, dialog closes and dependent caches are invalidated.
+    resolveInvalidatedKey({ expiresAt: null });
 
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
     expect(setDialogOpen).toHaveBeenCalledWith(false);
+    expect(invalidateSpy).toHaveBeenCalledWith([QueryKeys.name]);
+    expect(invalidateSpy).toHaveBeenCalledWith([QueryKeys.assistantDocs]);
+    expect(invalidateSpy).toHaveBeenCalledWith([QueryKeys.mcpTools]);
+    expect(invalidateSpy).toHaveBeenCalledWith([QueryKeys.actions]);
+    expect(invalidateSpy).toHaveBeenCalledWith([QueryKeys.tools]);
   });
 });

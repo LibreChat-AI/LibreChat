@@ -1,11 +1,11 @@
 import React from 'react';
+import axios from 'axios';
 import { MemoryRouter } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type { TChatProject } from 'librechat-data-provider';
 import ProjectDeleteDialog from '../ProjectDeleteDialog';
 
-const mockDeleteProject = jest.fn();
 const mockShowToast = jest.fn();
 const mockNavigate = jest.fn();
 
@@ -17,14 +17,6 @@ jest.mock('react-router-dom', () => ({
 jest.mock('@librechat/client', () => ({
   ...jest.requireActual('@librechat/client'),
   useToastContext: () => ({ showToast: mockShowToast }),
-}));
-
-jest.mock('librechat-data-provider', () => ({
-  ...jest.requireActual('librechat-data-provider'),
-  dataService: {
-    ...jest.requireActual('librechat-data-provider').dataService,
-    deleteProject: (...args: unknown[]) => mockDeleteProject(...args),
-  },
 }));
 
 jest.mock('recoil', () => ({
@@ -57,7 +49,7 @@ function renderDialog(initialPath = '/projects') {
       </MemoryRouter>
     </QueryClientProvider>,
   );
-  return { ...utils, onOpenChange };
+  return { ...utils, onOpenChange, queryClient };
 }
 
 describe('ProjectDeleteDialog', () => {
@@ -65,10 +57,15 @@ describe('ProjectDeleteDialog', () => {
     jest.clearAllMocks();
   });
 
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
   it('keeps reserved label, busy semantics, and dialog lock while pending, then recovers on error and succeeds on retry', async () => {
     let rejectFirst!: (reason?: unknown) => void;
-    let resolveSecond!: (value: unknown) => void;
-    mockDeleteProject
+    let resolveSecond!: (value: { data: unknown }) => void;
+    const deleteSpy = jest
+      .spyOn(axios, 'delete')
       .mockImplementationOnce(
         () =>
           new Promise((_resolve, reject) => {
@@ -89,6 +86,7 @@ describe('ProjectDeleteDialog', () => {
     fireEvent.click(confirm);
 
     await waitFor(() => expect(confirm).toHaveAttribute('aria-busy', 'true'));
+    expect(deleteSpy).toHaveBeenCalledWith('/api/projects/proj-1');
     expect(confirm).toBeDisabled();
     expect(cancel).toBeDisabled();
     expect(screen.getByText('com_ui_delete')).toHaveClass('opacity-0');
@@ -98,7 +96,7 @@ describe('ProjectDeleteDialog', () => {
     fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' });
     fireEvent.click(confirm);
     expect(onOpenChange).not.toHaveBeenCalled();
-    expect(mockDeleteProject).toHaveBeenCalledTimes(1);
+    expect(deleteSpy).toHaveBeenCalledTimes(1);
 
     // Failure keeps the dialog open, surfaces an error toast, re-enables controls, and restores focus.
     rejectFirst(new Error('network failure'));
@@ -116,8 +114,8 @@ describe('ProjectDeleteDialog', () => {
     // Retry succeeds, closes the dialog, and navigates away from the deleted project route.
     fireEvent.click(confirm);
     await waitFor(() => expect(confirm).toHaveAttribute('aria-busy', 'true'));
-    expect(mockDeleteProject).toHaveBeenCalledTimes(2);
-    resolveSecond({ deleted: true });
+    expect(deleteSpy).toHaveBeenCalledTimes(2);
+    resolveSecond({ data: { deleted: true } });
 
     await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false));
     expect(mockNavigate).toHaveBeenCalledWith('/projects');
