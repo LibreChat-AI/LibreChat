@@ -287,13 +287,18 @@ test.describe('workspace editor and history motion', () => {
       await expect(authDialog.locator('#auth-api-key')).toBeVisible();
       await assertNoHeightAnimOrClip();
 
-      /** Validation blocks Done when API key is empty and focuses the required field. */
+      /** Validation blocks Done when required API key or Custom header is empty and focuses the invalid field. */
       await authDialog.getByRole('button', { name: 'Done', exact: true }).click();
       await expect(authDialog).toBeVisible();
       await expect(authDialog.locator('#auth-api-key')).toBeFocused();
 
       const apiKey = `e2e-motion-key-${token6()}`;
       await authDialog.locator('#auth-api-key').fill(apiKey);
+      await authDialog.getByRole('button', { name: 'Done', exact: true }).click();
+      await expect(authDialog).toBeVisible();
+      await expect(authDialog.locator('#auth-custom-header')).toBeFocused();
+
+      await authDialog.locator('#auth-custom-header').fill('X-Motion-Key');
       await authDialog.getByRole('button', { name: 'Done', exact: true }).click();
       await expect(authDialog).toBeHidden();
       await expect(itemDialog.getByRole('button', { name: /^API Key/i })).toBeVisible();
