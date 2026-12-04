@@ -529,16 +529,17 @@ html {
   display: flex;
   flex-direction: column;
   height: 0;
-  transition: all 0.24s cubic-bezier(0, 0, 0.2, 1);
+  transition-property: transform, opacity;
+  transition-duration: 200ms;
+  transition-timing-function: cubic-bezier(0.23, 1, 0.32, 1);
 }
 
 .toast-root[data-state='open'] {
-  -webkit-animation: toast-open 0.24s cubic-bezier(0.175, 0.885, 0.32, 1.175) both;
-  animation: toast-open 0.24s cubic-bezier(0.175, 0.885, 0.32, 1.175) both;
+  animation: toast-open 200ms cubic-bezier(0.23, 1, 0.32, 1) both;
 }
 .toast-root[data-state='closed'] {
-  -webkit-animation: toast-close 0.12s cubic-bezier(0.4, 0, 1, 1) both;
-  animation: toast-close 0.12s cubic-bezier(0.4, 0, 1, 1) both;
+  animation: toast-close 150ms cubic-bezier(0.23, 1, 0.32, 1) both;
+  pointer-events: none;
 }
 .toast-root .alert-root {
   box-shadow:
@@ -547,43 +548,37 @@ html {
   flex-shrink: 0;
   pointer-events: all;
 }
-
-@-webkit-keyframes toast-open {
-  0% {
-    opacity: 0;
-    -webkit-transform: translateY(-100%);
-    transform: translateY(-100%);
-  }
-  to {
-    -webkit-transform: translateY(0);
-    transform: translateY(0);
-  }
+.toast-root[data-state='closed'] .alert-root {
+  pointer-events: none;
 }
+
 @keyframes toast-open {
   0% {
     opacity: 0;
-    -webkit-transform: translateY(-100%);
-    transform: translateY(-100%);
+    transform: translateY(-12px) scale(0.98);
   }
   to {
-    -webkit-transform: translateY(0);
-    transform: translateY(0);
-  }
-}
-@-webkit-keyframes toast-close {
-  0% {
     opacity: 1;
-  }
-  to {
-    opacity: 0;
+    transform: translateY(0) scale(1);
   }
 }
 @keyframes toast-close {
   0% {
     opacity: 1;
+    transform: translateY(0) scale(1);
   }
   to {
     opacity: 0;
+    transform: translateY(-6px) scale(0.98);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .toast-root,
+  .toast-root[data-state='open'],
+  .toast-root[data-state='closed'] {
+    animation: none;
+    transition: none;
   }
 }
 
