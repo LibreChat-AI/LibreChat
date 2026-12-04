@@ -637,16 +637,18 @@ export function getEphemeralSender({
   modelLabel,
   specLabel,
   modelDisplayLabel,
+  lang,
 }: {
   modelLabel?: string | null;
   specLabel?: s.LocalizedStringInput | null;
   modelDisplayLabel?: string | null;
+  lang?: string;
 }): string {
   let resolvedSpecLabel: string | undefined;
   if (typeof specLabel === 'string') {
     resolvedSpecLabel = specLabel;
   } else if (specLabel != null) {
-    resolvedSpecLabel = resolveLocalizedString(specLabel) || undefined;
+    resolvedSpecLabel = resolveLocalizedString(specLabel, lang) || undefined;
   }
   return modelLabel ?? resolvedSpecLabel ?? modelDisplayLabel ?? '';
 }

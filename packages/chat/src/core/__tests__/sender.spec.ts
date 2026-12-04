@@ -39,6 +39,7 @@ describe('resolveSender', () => {
     ] as TModelSpec[];
     const option = { ...together, spec: 'localized-qwen' };
     expect(resolveSender(option, endpointsConfig, localizedSpecs)).toBe('Fast Qwen');
+    expect(resolveSender(option, endpointsConfig, localizedSpecs, 'de-DE')).toBe('Schnelles Qwen');
   });
 
   it('lets the endpoint modelDisplayLabel beat the family heuristic', () => {

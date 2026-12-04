@@ -6,6 +6,15 @@ import store from '~/store';
 
 type LocalizedValue = LocalizedString | null | undefined;
 
+export function resolveClientLang(rawLang: string): string {
+  if (rawLang !== 'auto') {
+    return rawLang;
+  }
+  return (
+    (typeof navigator !== 'undefined' ? navigator.language || navigator.languages?.[0] : '') || 'en'
+  );
+}
+
 /**
  * Hook to resolve localized config values based on current user language.
  * Automatically retrieves the current language from Recoil state.
@@ -14,12 +23,7 @@ type LocalizedValue = LocalizedString | null | undefined;
  */
 export default function useLocalizedConfig() {
   const rawLang = useRecoilValue(store.lang);
-  let lang = rawLang;
-  if (rawLang === 'auto') {
-    lang =
-      (typeof navigator !== 'undefined' ? navigator.language || navigator.languages?.[0] : '') ||
-      'en';
-  }
+  const lang = resolveClientLang(rawLang);
 
   /**
    * Resolves a localized config value.
