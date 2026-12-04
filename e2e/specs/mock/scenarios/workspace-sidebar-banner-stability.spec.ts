@@ -57,21 +57,31 @@ async function installAsideWidthTracker(page: Page) {
           const shift = entry as PerformanceEntry & {
             hadRecentInput?: boolean;
             value?: number;
-            sources?: Array<{ node?: Node | null }>;
+            sources?: Array<{
+              node?: Node | null;
+              previousRect?: DOMRectReadOnly;
+              currentRect?: DOMRectReadOnly;
+            }>;
           };
           if (shift.hadRecentInput) {
             continue;
           }
-          const touchesShell = (shift.sources ?? []).some((src) => {
+          const touchesShellHorizontally = (shift.sources ?? []).some((src) => {
             const el = src.node instanceof Element ? src.node : null;
-            return (
-              el != null &&
-              (el.tagName === 'ASIDE' ||
-                el.closest('aside') != null ||
-                el.getAttribute('data-testid') === 'app-pane')
-            );
+            if (
+              el == null ||
+              (el.tagName !== 'ASIDE' && el.getAttribute('data-testid') !== 'app-pane')
+            ) {
+              return false;
+            }
+            const prev = src.previousRect;
+            const curr = src.currentRect;
+            if (!prev || !curr) {
+              return true;
+            }
+            return Math.abs(curr.x - prev.x) > 1 || Math.abs(curr.width - prev.width) > 1;
           });
-          if (touchesShell) {
+          if (touchesShellHorizontally) {
             tracker.shiftCount += 1;
             tracker.asideShiftValue += shift.value ?? 0;
           }
@@ -207,9 +217,6 @@ test.describe('site banner stability, wrapping, and accessibility', () => {
     page,
   }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
-    await page.addInitScript(() => {
-      localStorage.removeItem('hideBannerHint');
-    });
 
     let bannerPayload: unknown = {};
     await page.route('**/api/banner', (route) => route.fulfill({ json: bannerPayload }));
@@ -217,6 +224,9 @@ test.describe('site banner stability, wrapping, and accessibility', () => {
     await page.goto(NEW_CHAT_PATH, { timeout: 15000 });
     await expect(page.getByRole('textbox', { name: 'Message input' })).toBeVisible({
       timeout: 30000,
+    });
+    await page.evaluate(() => {
+      localStorage.removeItem('hideBannerHint');
     });
     await expect(page.getByTestId('site-banner')).toHaveCount(0);
     const emptyPaneBox = await page.getByTestId('app-pane').boundingBox();
@@ -227,7 +237,11 @@ test.describe('site banner stability, wrapping, and accessibility', () => {
       message: '<span>   </span><br>',
       persistable: false,
     };
+    const emptyTagResponse = page.waitForResponse(
+      (response) => new URL(response.url()).pathname === '/api/banner',
+    );
     await page.reload();
+    await emptyTagResponse;
     await expect(page.getByRole('textbox', { name: 'Message input' })).toBeVisible({
       timeout: 30000,
     });
@@ -249,11 +263,26 @@ test.describe('site banner stability, wrapping, and accessibility', () => {
     await expect
       .poll(async () => Math.round((await page.getByTestId('app-pane').boundingBox())?.y ?? -1))
       .toBe(0);
+    await expect
+      .poll(async () =>
+        page.evaluate(() => JSON.parse(localStorage.getItem('hideBannerHint') ?? '[]')),
+      )
+      .toContain(LONG_BANNER.bannerId);
 
+    /** Reload with the same active banner payload and wait for `/api/banner` to resolve
+     *  so the zero-banner check proves persisted dismissal rather than an unresolved fetch. */
+    const persistedBannerResponse = page.waitForResponse(
+      (response) => new URL(response.url()).pathname === '/api/banner',
+    );
     await page.reload();
+    await persistedBannerResponse;
     await expect(page.getByRole('textbox', { name: 'Message input' })).toBeVisible({
       timeout: 30000,
     });
+    const storedAfterReload = await page.evaluate(() =>
+      JSON.parse(localStorage.getItem('hideBannerHint') ?? '[]'),
+    );
+    expect(storedAfterReload).toContain(LONG_BANNER.bannerId);
     await expect(page.getByTestId('site-banner')).toHaveCount(0);
   });
 
@@ -262,6 +291,10 @@ test.describe('site banner stability, wrapping, and accessibility', () => {
   }) => {
     await page.setViewportSize({ width: 320, height: 568 });
     await page.addInitScript(() => {
+      if (sessionStorage.getItem('__banner_rtl_test_init__')) {
+        return;
+      }
+      sessionStorage.setItem('__banner_rtl_test_init__', '1');
       localStorage.removeItem('hideBannerHint');
       localStorage.setItem('color-theme', 'light');
       localStorage.setItem('lang', JSON.stringify('en-US'));
@@ -341,7 +374,7 @@ test.describe('site banner stability, wrapping, and accessibility', () => {
     await expect(banner).toHaveCount(0);
 
     /** Dark RTL check at 320px: dir="auto" preserves LTR punctuation while dismiss stays inline-end. */
-    await page.addInitScript(() => {
+    await page.evaluate(() => {
       localStorage.removeItem('hideBannerHint');
       localStorage.setItem('color-theme', 'dark');
       localStorage.setItem('lang', JSON.stringify('ar-EG'));

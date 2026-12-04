@@ -1,18 +1,21 @@
 import React from 'react';
-import { RecoilRoot } from 'recoil';
+import { Provider, createStore } from 'jotai';
 import userEvent from '@testing-library/user-event';
 import '@testing-library/jest-dom/extend-expect';
 import { render, screen } from '@testing-library/react';
 import type { TBannerResponse } from 'librechat-data-provider';
 import * as miscDataProvider from '~/data-provider/Misc/queries';
 import { Banner } from '../Banner';
-import store from '~/store';
 
 jest.mock('~/hooks', () => ({
   useLocalize: () => (key: string) => key,
 }));
 
-function renderBanner(banner: unknown, initialHidden: string[] = []) {
+function renderBanner(banner: unknown, initialHidden?: string[]) {
+  if (initialHidden !== undefined) {
+    localStorage.setItem('hideBannerHint', JSON.stringify(initialHidden));
+  }
+  const store = createStore();
   const spy = jest.spyOn(miscDataProvider, 'useGetBannerQuery').mockReturnValue({
     data: banner as TBannerResponse,
     isLoading: false,
@@ -20,13 +23,9 @@ function renderBanner(banner: unknown, initialHidden: string[] = []) {
   } as ReturnType<typeof miscDataProvider.useGetBannerQuery>);
 
   const utils = render(
-    <RecoilRoot
-      initializeState={({ set }) => {
-        set(store.hideBannerHint, initialHidden);
-      }}
-    >
+    <Provider store={store}>
       <Banner />
-    </RecoilRoot>,
+    </Provider>,
   );
 
   return { ...utils, spy };
@@ -131,5 +130,20 @@ describe('Banner', () => {
     expect(screen.getByRole('region', { name: 'com_ui_announcement_banner' })).toBeInTheDocument();
     expect(screen.getByText('Required legal notice')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'com_ui_dismiss_banner' })).not.toBeInTheDocument();
+  });
+
+  it('recovers gracefully when stored hideBannerHint is malformed non-array JSON', async () => {
+    const user = userEvent.setup();
+    localStorage.setItem('hideBannerHint', '"unexpected"');
+    renderBanner({
+      bannerId: 'maint-corrupt',
+      message: 'Maintenance notice',
+      persistable: false,
+    });
+
+    expect(screen.getByText('Maintenance notice')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'com_ui_dismiss_banner' }));
+    expect(screen.queryByRole('region')).not.toBeInTheDocument();
+    expect(JSON.parse(localStorage.getItem('hideBannerHint') ?? '[]')).toEqual(['maint-corrupt']);
   });
 });

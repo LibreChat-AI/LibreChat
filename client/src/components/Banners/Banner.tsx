@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
+import { useAtom } from 'jotai';
 import { XIcon } from 'lucide-react';
-import { useRecoilState } from 'recoil';
 import { Button, cn } from '@librechat/client';
 import {
   CONFIG_HTML_TEXT_TAGS,
@@ -9,14 +9,15 @@ import {
   createConfigHtmlTextSanitizer,
 } from '~/utils/configHtml';
 import { useGetBannerQuery } from '~/data-provider';
+import { dismissedBannersAtom } from './dismissed';
 import { useLocalize } from '~/hooks';
-import store from '~/store';
 
 export const Banner = () => {
   const localize = useLocalize();
   const { data: banner } = useGetBannerQuery();
-  const [hideBannerHint, setHideBannerHint] = useRecoilState<string[]>(store.hideBannerHint);
+  const [dismissed, setDismissed] = useAtom(dismissedBannersAtom);
   const [dismissedFallback, setDismissedFallback] = useState(false);
+  const dismissedIds = Array.isArray(dismissed) ? dismissed : [];
 
   const sanitize = useMemo(
     () =>
@@ -46,7 +47,7 @@ export const Banner = () => {
 
   const isDismissed =
     !banner?.persistable &&
-    (banner?.bannerId ? hideBannerHint.includes(banner.bannerId) : dismissedFallback);
+    (banner?.bannerId ? dismissedIds.includes(banner.bannerId) : dismissedFallback);
 
   if (!banner || !hasVisibleContent || isDismissed) {
     return null;
@@ -58,9 +59,10 @@ export const Banner = () => {
     }
 
     if (banner.bannerId) {
-      if (!hideBannerHint.includes(banner.bannerId)) {
-        setHideBannerHint([...hideBannerHint, banner.bannerId]);
-      }
+      setDismissed((prev) => {
+        const list = Array.isArray(prev) ? prev : [];
+        return list.includes(banner.bannerId) ? list : [...list, banner.bannerId];
+      });
       return;
     }
 
