@@ -139,6 +139,7 @@ function connect(frame: HTMLIFrameElement, channelId: string) {
       Object.assign(new Event('message'), {
         data: { type: 'initialize', channelId },
         source: frame.contentWindow,
+        origin: new URL(frame.contentDocument!.querySelector('form')!.action).origin,
         ports: [port],
       }),
     );

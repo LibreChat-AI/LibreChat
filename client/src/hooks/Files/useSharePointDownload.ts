@@ -2,7 +2,6 @@ import { useCallback, useState } from 'react';
 import { useToastContext } from '@librechat/client';
 import type { SharePointFile, SharePointBatchProgress } from '~/data-provider/Files';
 import { useSharePointBatchDownload } from '~/data-provider/Files';
-import useSharePointToken from './useSharePointToken';
 
 interface UseSharePointDownloadProps {
   onFilesDownloaded?: (files: File[]) => void | Promise<void>;
@@ -24,11 +23,6 @@ export default function useSharePointDownload({
   const [downloadProgress, setDownloadProgress] = useState<SharePointBatchProgress | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  const { getToken } = useSharePointToken({
-    enabled: false,
-    purpose: 'Download',
-  });
-
   const batchDownloadMutation = useSharePointBatchDownload();
 
   const downloadSharePointFiles = useCallback(
@@ -41,11 +35,6 @@ export default function useSharePointDownload({
       setDownloadProgress({ completed: 0, total: files.length, failed: [] });
 
       try {
-        const accessToken = (await getToken())?.access_token;
-        if (!accessToken) {
-          throw new Error('Failed to obtain SharePoint access token');
-        }
-
         showToast({
           message: `Downloading ${files.length} file(s) from SharePoint...`,
           status: 'info',
@@ -54,7 +43,6 @@ export default function useSharePointDownload({
 
         const downloadedFiles = await batchDownloadMutation.mutateAsync({
           files,
-          accessToken,
           onProgress: (progress) => {
             setDownloadProgress(progress);
 
@@ -106,7 +94,7 @@ export default function useSharePointDownload({
         throw error;
       }
     },
-    [getToken, showToast, batchDownloadMutation, onFilesDownloaded, onError],
+    [showToast, batchDownloadMutation, onFilesDownloaded, onError],
   );
 
   return {
