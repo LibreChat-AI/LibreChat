@@ -4578,7 +4578,7 @@ class AgentClient extends BaseClient {
         payload,
       );
       const tokenCounter = withRetainedAnswerTokenCounter(
-        await createCachedTokenCounter(this.getEncoding()),
+        await createCachedTokenCounter(this.getEncoding(), agentsEConfig?.tokenCountCache),
         this.getEncoding(),
       );
 
@@ -5409,7 +5409,7 @@ class AgentClient extends BaseClient {
       }
 
       const tokenCounter = withRetainedAnswerTokenCounter(
-        await createCachedTokenCounter(this.getEncoding()),
+        await createCachedTokenCounter(this.getEncoding(), agentsEConfig?.tokenCountCache),
         this.getEncoding(),
       );
       this.compactionSemanticIndexSnapshot =

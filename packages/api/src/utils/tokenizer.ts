@@ -203,13 +203,34 @@ class Tokenizer {
   }
 
   /** Keeps the request path usable after a tokenizer failure, without mixing partial counts. */
-  async createBudgetTokenCounter(encoding: EncodingName): Promise<(text: string) => number> {
+  async createBudgetTokenCounter(
+    encoding: EncodingName,
+    wrap?: (count: (text: string) => number) => (text: string) => number,
+  ): Promise<(text: string) => number> {
     try {
       await this.initEncoding(encoding);
     } catch {
       this.warnCountFailure(encoding);
     }
-    return (text) => this.getTokenCount(text, encoding);
+    if (wrap == null) return (text) => this.getTokenCount(text, encoding);
+    const count = wrap((text) => {
+      const tokenizer = this.tokenizersCache[encoding];
+      if (tokenizer == null) throw new Error('Tokenizer unavailable');
+      try {
+        return countBoundedTokens(text, tokenizer);
+      } catch (error) {
+        this.handleCountError(encoding, tokenizer);
+        throw error;
+      }
+    });
+    return (text) => {
+      try {
+        return count(text);
+      } catch {
+        this.warmEncoding(encoding);
+        return estimateUnavailableTokenCount(text);
+      }
+    };
   }
 
   getTokenCount(text: string, encoding: EncodingName = 'o200k_base'): number {
