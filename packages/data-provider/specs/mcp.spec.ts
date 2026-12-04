@@ -798,6 +798,22 @@ describe('MCP schemas', () => {
       }
     });
 
+    it('should accept skip_offline_access_consent_prompt = true', () => {
+      const result = MCPOptionsSchema.safeParse({
+        type: 'streamable-http',
+        url: 'https://mcp-server.com/http',
+        oauth: {
+          scope: 'https://graph.microsoft.com/Mail.Read offline_access',
+          skip_offline_access_consent_prompt: true,
+        },
+      });
+
+      expect(result.success).toBe(true);
+      if (result.success && result.data.oauth) {
+        expect(result.data.oauth.skip_offline_access_consent_prompt).toBe(true);
+      }
+    });
+
     it('should treat forward_audience_on_refresh as optional', () => {
       const result = MCPOptionsSchema.safeParse({
         type: 'streamable-http',
