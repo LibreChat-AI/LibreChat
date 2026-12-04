@@ -64,6 +64,7 @@ const {
   logAgentMemorySnapshot,
   getCodeWorkspaceSelectionErrorDetails,
   getAgentErrorMetadata,
+  getSafeErrorMetadata,
   shouldPersistEventInitializationError,
   getInitializedAgentJobMetadata,
   ensureEventTurnConversation,
@@ -1882,6 +1883,24 @@ const ResumableAgentController = async (req, res, next, initializeClient, genera
       createdAt: jobCreatedAt,
       provider: providerExecutionId,
       signal: job.abortController.signal,
+      failure: {
+        req,
+        read: () => ({
+          content: client?.contentParts,
+          turn: {
+            conversationId,
+            endpointOption,
+            isNewConvo,
+            liveUserMessage: userMessage,
+            liveResponseMessageId,
+            runCreated: client?.run != null,
+            sender: client?.sender,
+            initialAgentId: verifiedInitialAgentId,
+          },
+        }),
+        save: saveErrorTurn,
+        settle: () => disconnectSnapshots.settle(),
+      },
     });
     await finalization.begin();
     acceptAgentStartupTelemetry(req, streamId);
@@ -3390,27 +3409,7 @@ const ResumableAgentController = async (req, res, next, initializeClient, genera
           try {
             // completeJob first wins running -> error and atomically parks
             // steers, then publishes. A competing abort/pause emits nothing.
-            ownsScheduledFailure =
-              (await finalization.fail(
-                generationError,
-                () => client?.contentParts,
-                (receivedContent) =>
-                  savePrivateTextErrorTurn(req, error, () =>
-                    saveErrorTurn(req, {
-                      conversationId,
-                      endpointOption,
-                      isNewConvo,
-                      errorText: generationError,
-                      liveUserMessage: userMessage,
-                      liveResponseMessageId,
-                      receivedContent,
-                      runCreated: client?.run != null,
-                      sender: client?.sender,
-                      initialAgentId: verifiedInitialAgentId,
-                    }),
-                  ),
-                disconnectSnapshots.settle,
-              )) === true;
+            ownsScheduledFailure = (await finalization.fail(error, generationError)) === true;
             /** A true completion means this owner won the terminal CAS and
              * the beforeErrorPublication barrier above finished. Only that
              * combination proves the failed-turn rows are durable enough to
@@ -3456,7 +3455,8 @@ const ResumableAgentController = async (req, res, next, initializeClient, genera
     void startGeneration()
       .catch(async (err) => {
         logger.error(
-          `[ResumableAgentController] Unhandled error in background generation: ${err.message}`,
+          '[ResumableAgentController] Unhandled error in background generation',
+          getSafeErrorMetadata(err),
         );
         startupTelemetry?.end('error', err);
         if (!res.headersSent) {
@@ -3467,21 +3467,23 @@ const ResumableAgentController = async (req, res, next, initializeClient, genera
             generationProtocolVersion,
           );
         }
-        let errorFinalized = false;
-        if (!pausePersistenceFailed) {
-          errorFinalized =
-            (await GenerationJobManager.completeJob(
-              streamId,
-              getUserFacingGenerationError(err, req.config, 'Generation failed'),
-              jobCreatedAt,
-            ).catch((completeErr) => {
+        const errorFinalized =
+          (await finalization
+            .failBackground(
+              err,
+              () => getUserFacingGenerationError(err, req.config, 'Generation failed'),
+              {
+                pausePersistenceFailed,
+                isCompaction,
+              },
+            )
+            .catch((completeErr) => {
               logger.warn(
                 '[ResumableAgentController] completeJob failed during background-error cleanup',
                 completeErr,
               );
               return false;
             })) === true;
-        }
         if (
           (errorFinalized || (pausePersistenceFailed && pausePersistenceFailureFinalized)) &&
           !scheduleTerminalOutcomeRecorded

@@ -254,9 +254,8 @@ const mockCleanupMCPRequestContextForReq = jest.fn(async (req) => {
 });
 
 jest.mock('@librechat/data-schemas', () => ({
+  ...jest.requireActual('@librechat/data-schemas'),
   logger: mockLogger,
-  createChatExpirationDate: jest.requireActual('@librechat/data-schemas').createChatExpirationDate,
-  redactMessage: jest.requireActual('@librechat/data-schemas').redactMessage,
 }));
 
 jest.mock('@librechat/api', () => ({
@@ -5727,6 +5726,130 @@ describe('ResumableAgentController resume metadata', () => {
         expect.stringContaining('Terminal persistence failed'),
         expect.objectContaining({ message: expectedError }),
       );
+    },
+  );
+
+  it.each([false, true])(
+    'settles an escaped compaction failure before cleanup (required write fails: %s)',
+    async (failWrite) => {
+      const { GenerationJobManagerClass } = jest.requireActual('@librechat/api');
+      const manager = new GenerationJobManagerClass();
+      const store = manager.getJobStore();
+      const streamId = 'conversation-123';
+      const content = [{ type: 'think', think: 'Choosing what to summarize' }];
+      const anchor = { messageId: 'anchor', conversationId: streamId, text: 'Keep this' };
+      const rows = new Map([[anchor.messageId, anchor]]);
+      let job;
+      let registration;
+      let failedWriteRecord;
+      mockGenerationJobManager.createJob.mockImplementation(async (...args) => {
+        job = await manager.createJob(...args);
+        registration = jest.spyOn(job.emitter, 'on');
+        return job;
+      });
+      mockGenerationJobManager.getJobStore.mockReturnValue(store);
+      mockGenerationJobManager.getResumeState.mockImplementation(
+        manager.getResumeState.bind(manager),
+      );
+      mockGenerationJobManager.updateMetadata.mockImplementation(
+        manager.updateMetadata.bind(manager),
+      );
+      mockGenerationJobManager.completeJob.mockImplementation(manager.completeJob.bind(manager));
+      mockGetMessages.mockImplementation(async ({ messageId }) =>
+        rows.has(messageId) ? [rows.get(messageId)] : [],
+      );
+      mockSaveMessage.mockImplementation(async (_context, message, options) => {
+        if (failWrite && options.context.endsWith('finalize failed compaction turn')) {
+          failedWriteRecord = { ...(await store.getJob(streamId)) };
+          return undefined;
+        }
+        const saved = { ...rows.get(message.messageId), ...message };
+        rows.set(message.messageId, saved);
+        return saved;
+      });
+      const client = {
+        options: {},
+        sendMessage: jest.fn(async (_text, options) => {
+          options.onStart(anchor, 'response-msg');
+          await manager.updateMetadata(
+            streamId,
+            { responseMessageId: 'response-msg', userMessage: anchor },
+            job.createdAt,
+          );
+          manager.setContentParts(streamId, content);
+          const [, disconnect] = registration.mock.calls.find(
+            ([event]) => event === 'allSubscribersLeft',
+          );
+          await disconnect(content);
+          expect(rows.get('response-msg')).toMatchObject({ unfinished: true, error: false });
+          // The inner handler's stop check throws on this non-Error rejection.
+          throw null;
+        }),
+      };
+      const finish = jest.spyOn(manager, 'finishTerminalJob');
+      try {
+        await AgentController(
+          {
+            user: { id: 'user-123' },
+            body: {
+              text: '',
+              compact: true,
+              messageId: anchor.messageId,
+              parentMessageId: anchor.messageId,
+              conversationId: streamId,
+              endpointOption: { endpoint: 'agents', modelOptions: { model: 'gpt-4.1' } },
+            },
+            config: {},
+          },
+          createResumableResponse(),
+          jest.fn(),
+          jest.fn().mockResolvedValue({ client }),
+          null,
+        );
+        await nextTick();
+
+        expect(mockLogger.error).toHaveBeenCalledWith(
+          expect.stringContaining('Unhandled error in background generation'),
+          { type: 'Error' },
+        );
+        if (failWrite) {
+          expect(failedWriteRecord).toMatchObject({
+            status: 'error',
+            terminalPersistencePending: true,
+          });
+        }
+        const record = await store.getJob(streamId);
+        expect(record).toMatchObject({ status: 'error' });
+        expect(record.terminalPersistencePending).not.toBe(true);
+        expect(JSON.parse(record.finalEvent)).toMatchObject({ final: true, reconcile: true });
+        expect(rows.get(anchor.messageId)).toBe(anchor);
+        expect(rows.get('response-msg')).toMatchObject({
+          messageId: 'response-msg',
+          parentMessageId: anchor.messageId,
+          unfinished: false,
+          error: true,
+          content: expect.arrayContaining([
+            expect.objectContaining({ type: 'error', initiatedBy: 'user' }),
+          ]),
+        });
+        const writes = mockSaveMessage.mock.calls;
+        const settled = writes.findIndex(
+          ([, message, options]) =>
+            message.unfinished === false &&
+            options.context.endsWith(
+              failWrite ? 'disconnect snapshot' : 'finalize failed compaction turn',
+            ),
+        );
+        expect(settled).toBeGreaterThan(0);
+        expect(finish).toHaveBeenCalledTimes(1);
+        expect(mockSaveMessage.mock.invocationCallOrder[settled]).toBeLessThan(
+          finish.mock.invocationCallOrder[0],
+        );
+        expect(mockDisposeClient).toHaveBeenCalledWith(client);
+        expect(mockDecrementPendingRequest).toHaveBeenCalledWith('user-123');
+      } finally {
+        await manager.destroy({ settlementBudgetMs: 0 });
+      }
     },
   );
 
