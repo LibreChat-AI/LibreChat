@@ -467,16 +467,13 @@ describe('BaseClient', () => {
         row('x', 'a1', true),
       ];
       const looped = [row('a', 'b'), row('b', 'a'), row('c', 'a')];
-      const linksFor = (parentMessageId, rows) => ({
-        user: 'user-1',
-        conversationId,
-        parentMessageId,
-        rows: rows.map((stored) => ({
-          messageId: stored.messageId,
-          parentMessageId: stored.parentMessageId,
-          isCreatedByUser: stored.isCreatedByUser,
-        })),
-      });
+      const { prepareHistoryBranch, walkBranch } = require('@librechat/api');
+      const linksFor = (head, rows) =>
+        prepareHistoryBranch(
+          { user: 'user-1', conversationId, parentMessageId: head },
+          walkBranch(rows, head),
+          rows.length,
+        );
       /** Answers the filters `loadHistory` issues from the conversation as stored. */
       const storedConversation = (rows) => async (filter) =>
         rows.filter(
@@ -501,7 +498,7 @@ describe('BaseClient', () => {
       const messageIds = (messages) => messages.map((message) => message.messageId);
 
       test('fetches only the active branch, and hands that branch to the history consumer', async () => {
-        const req = { branchLinks: linksFor('a2b', branched) };
+        const req = { historyBranch: linksFor('a2b', branched) };
         const client = clientFor(req);
         getMessages.mockImplementationOnce(storedConversation(branched));
 
@@ -519,7 +516,7 @@ describe('BaseClient', () => {
           'u2b',
           'a2b',
         ]);
-        expect(req.branchLinks).toBeUndefined();
+        expect(req.historyBranch).toBeUndefined();
       });
 
       test('reads the whole conversation when the request carries no links', async () => {
@@ -533,8 +530,8 @@ describe('BaseClient', () => {
       test.each([
         ['a linear conversation', linear, linear, 'a2', false],
         ['a branched conversation', branched, branched, 'a2b', true],
-        ['a broken chain', broken, broken, 'a2', true],
-        ['a cycle', looped, looped, 'b', true],
+        ['a broken chain', broken, broken, 'a2', false],
+        ['a cycle', looped, looped, 'b', false],
         ['a head the links do not know', [...branched, row('a3', 'a2b')], branched, 'a3', false],
         [
           'a message deleted between the two reads',
@@ -546,10 +543,8 @@ describe('BaseClient', () => {
       ])(
         'returns the history a whole read returns for %s',
         async (_label, stored, linked, head, narrowed) => {
-          const req = { branchLinks: linksFor(head, linked) };
-          getMessages
-            .mockImplementationOnce(storedConversation(stored))
-            .mockImplementationOnce(storedConversation(stored));
+          const req = { historyBranch: linksFor(head, linked) };
+          getMessages.mockImplementation(storedConversation(stored));
 
           const fromLinks = await clientFor(req).loadHistory(conversationId, head);
           const fromWholeRead = await clientFor({}).loadHistory(conversationId, head);
@@ -558,18 +553,18 @@ describe('BaseClient', () => {
           expect(messageIds(fromLinks)).toEqual(messageIds(fromWholeRead));
           expect(fromLinks).toEqual(fromWholeRead);
           expect(getMessages.mock.calls[0][0].messageId != null).toBe(narrowed);
-          expect(getMessages.mock.calls[1]).toEqual(wholeConversationQuery);
+          expect(getMessages.mock.lastCall).toEqual(wholeConversationQuery);
         },
       );
 
       test('reads the whole conversation when the history starts from another head, as an edit does', async () => {
-        const req = { branchLinks: linksFor('a2b', branched) };
+        const req = { historyBranch: linksFor('a2b', branched) };
         getMessages.mockImplementationOnce(storedConversation(branched));
 
         await clientFor(req).loadHistory(conversationId, 'a2');
 
         expect(getMessages).toHaveBeenCalledWith(...wholeConversationQuery);
-        expect(req.branchLinks).toBeUndefined();
+        expect(req.historyBranch).toBeUndefined();
       });
     });
   });
