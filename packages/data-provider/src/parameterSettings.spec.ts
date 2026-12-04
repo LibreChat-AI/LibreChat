@@ -1,5 +1,6 @@
 import type { TModelReasoning, TReasoningCapabilityMap } from './types';
 import type { SettingDefinition } from './generate';
+import type { ResponsesApiRouting } from './types';
 import {
   paramSettings,
   agentParamSettings,
@@ -28,6 +29,60 @@ const thinkingBudget = (params: SettingDefinition[]) =>
 const hasSetting = (params: SettingDefinition[], key: string) =>
   params.some((param) => param.key === key);
 
+describe('Responses API settings routing', () => {
+  it.each([
+    [EModelEndpoint.openAI, 'gpt-6-cyber'],
+    [EModelEndpoint.openAI, 'gpt-6-sol'],
+    [EModelEndpoint.openAI, 'gpt-6.2-sol'],
+    [EModelEndpoint.openAI, 'gpt-6-terra'],
+    [EModelEndpoint.azureOpenAI, 'gpt-6-luna'],
+  ])('selects the web-search policy for %s %s only when enabled', (endpoint, model) => {
+    const base = { default: false, on: true, off: false };
+    const search = { default: true, on: false, off: true };
+    const routing = { [model]: { ...base, withWebSearch: search } };
+    const setting = (webSearch?: boolean, policy: ResponsesApiRouting = routing) =>
+      applyModelAwareDefaults(
+        paramSettings[endpoint]!,
+        endpoint,
+        model,
+        policy,
+        undefined,
+        webSearch,
+      ).find(({ key }) => key === 'useResponsesApi');
+
+    expect(setting(true)).toMatchObject({
+      default: search.default,
+      enumMappings: { true: search.on, false: search.off },
+    });
+    for (const webSearch of [false, undefined]) {
+      expect(setting(webSearch)).toMatchObject({
+        default: base.default,
+        enumMappings: { true: base.on, false: base.off },
+      });
+    }
+    expect(setting(true, { [model]: base })).toEqual(setting(false));
+  });
+
+  it.each([
+    [EModelEndpoint.openAI, 'gpt-5.6'],
+    [EModelEndpoint.azureOpenAI, 'gpt-6-cyber'],
+    [EModelEndpoint.custom, 'gpt-6-sol'],
+  ])('does not enable routing for unsupported %s %s settings', (endpoint, model) => {
+    const routing = {
+      '*': {
+        default: false,
+        on: true,
+        off: false,
+        withWebSearch: { default: true, on: true, off: true },
+      },
+    };
+    const settings = paramSettings[EModelEndpoint.openAI]!;
+    expect(applyModelAwareDefaults(settings, endpoint, model, routing, undefined, true)).toEqual(
+      applyModelAwareDefaults(settings, endpoint, model),
+    );
+  });
+});
+
 describe('applyModelAwareDefaults', () => {
   it.each([[googleParams], [agentParamSettings[EModelEndpoint.google] as SettingDefinition[]]])(
     'offers Hydrogen controls in chat and Agents',
@@ -47,6 +102,24 @@ describe('applyModelAwareDefaults', () => {
       }
     },
   );
+  it.each([[googleParams], [agentParamSettings[EModelEndpoint.google] as SettingDefinition[]]])(
+    'offers Neon thinking levels without budget and sampling controls in chat and Agents',
+    (settings) => {
+      const result = applyModelAwareDefaults(settings, EModelEndpoint.google, 'gemini-4-neon');
+      expect(maxOut(result)).toMatchObject({ default: 65536, range: { max: 65536 } });
+      expect(result.find((setting) => setting.key === 'thinkingLevel')?.options).toEqual([
+        '',
+        'low',
+        'medium',
+        'high',
+        'xhigh',
+      ]);
+      for (const key of ['temperature', 'topP', 'topK', 'thinkingBudget']) {
+        expect(hasSetting(result, key)).toBe(false);
+      }
+    },
+  );
+
   it('resolves the Google maxOutputTokens default for current Gemini models', () => {
     const result = applyModelAwareDefaults(googleParams, EModelEndpoint.google, 'gemini-2.5-pro');
     expect(maxOut(result)?.default).toBe(65535);

@@ -80,6 +80,8 @@ type RetryableAxiosRequestConfig = AxiosRequestConfig & { _retry?: boolean };
 type AuthRecoveryState = {
   lastRedirectStartedAt: number;
   refreshPromise: Promise<string | null> | null;
+  /** Registered by the app: true while a failed logout may still hold the refresh cookie. */
+  logoutPending?: () => boolean;
 };
 
 type AuthRecoveryWindow = Window & {
@@ -321,6 +323,11 @@ const startAuthRecovery = (retryRefresh?: boolean) => {
   return state.refreshPromise;
 };
 
+/** The app owns the logout mark; the interceptor only asks whether one is set. */
+const setLogoutPendingCheck = (check: () => boolean) => {
+  getAuthRecoveryState().logoutPending = check;
+};
+
 const redirectToLoginOnce = () => {
   if (isAuthRedirectInProgress()) {
     return;
@@ -539,15 +546,23 @@ if (typeof window !== 'undefined') {
       /** Skip refresh when the Authorization header has been cleared (e.g. during logout),
        *  but allow the shared link data request to proceed so private shares can still
        *  recover auth/redirect without unrelated share-page queries forcing login. */
-      if (
-        !axios.defaults.headers.common['Authorization'] &&
-        !(
-          isSharePage() &&
-          (isSharedMessagesRequest(originalRequest.url, originalRequest.method) ||
-            isShareForkRequest(originalRequest.url, originalRequest.method))
-        )
-      ) {
-        return Promise.reject(error);
+      if (!axios.defaults.headers.common['Authorization']) {
+        if (
+          !(
+            isSharePage() &&
+            (isSharedMessagesRequest(originalRequest.url, originalRequest.method) ||
+              isShareForkRequest(originalRequest.url, originalRequest.method))
+          )
+        ) {
+          return Promise.reject(error);
+        }
+        /** A failed logout may have left the refresh cookie: a refresh would sign that account
+         *  back in, so the viewer signs in again, as a signed-out viewer would. Only a 401
+         *  leads to a refresh; other errors, such as a missing share, reach the page. */
+        if (error.response.status === 401 && getAuthRecoveryState().logoutPending?.() === true) {
+          redirectToLoginOnce();
+          return Promise.reject(error);
+        }
       }
 
       if (isAuthRedirectInProgress()) {
@@ -610,4 +625,5 @@ export default {
   refreshToken,
   dispatchTokenUpdatedEvent,
   redirectIfTwoFactorSetupPayload,
+  setLogoutPendingCheck,
 };

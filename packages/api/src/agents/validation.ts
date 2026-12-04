@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { isValidObjectIdString } from '@librechat/data-schemas';
 import {
   CODE_WORKSPACE_ID_PATTERN,
+  MAX_ADDITIONAL_CODE_WORKSPACES,
   MAX_AGENT_CODE_ENVIRONMENT_CHOICES,
   MemoryScope,
   SkillsScope,
@@ -45,6 +46,11 @@ const agentCodeWorkspaceIdSchema: z.ZodUnion<readonly [z.ZodLiteral<''>, z.ZodSt
   z.literal(''),
   z.string().regex(CODE_WORKSPACE_ID_PATTERN),
 ]);
+
+const agentAdditionalWorkspaceIdsSchema: z.ZodArray<z.ZodString> = z
+  .array(z.string().regex(CODE_WORKSPACE_ID_PATTERN))
+  .max(MAX_ADDITIONAL_CODE_WORKSPACES)
+  .refine((ids) => new Set(ids).size === ids.length, 'Additional workspace IDs must be unique');
 
 /** Avatar schema shared between create and update */
 export const agentAvatarSchema: z.ZodObject<{
@@ -289,6 +295,7 @@ type AgentBaseShape = {
   skills_enabled: z.ZodOptional<z.ZodBoolean>;
   skill_authoring_enabled: z.ZodOptional<z.ZodBoolean>;
   skills_scope: z.ZodOptional<z.ZodEnum<typeof SkillsScope>>;
+  text_only: z.ZodOptional<z.ZodBoolean>;
   memory_scope: z.ZodOptional<z.ZodEnum<typeof MemoryScope>>;
   /** @deprecated Use edges instead */
   agent_ids: z.ZodOptional<z.ZodArray<z.ZodString>>;
@@ -300,6 +307,7 @@ type AgentBaseShape = {
   code_environment_id: z.ZodOptional<z.ZodString>;
   code_environment_ids: z.ZodOptional<typeof agentCodeEnvironmentIdsSchema>;
   code_workspace_id: z.ZodOptional<typeof agentCodeWorkspaceIdSchema>;
+  code_additional_workspace_ids: z.ZodOptional<typeof agentAdditionalWorkspaceIdsSchema>;
   repositoryInstructions: z.ZodOptional<EnumOf<'prefer' | 'defer' | 'off'>>;
   git_identity: typeof agentGitIdentitySchema;
   sdk_runtime: z.ZodOptional<z.ZodNullable<typeof sdkRuntimeBindingSchema>>;
@@ -326,6 +334,7 @@ export const agentBaseSchema: z.ZodObject<AgentBaseShape> = z.object({
   skills_enabled: z.boolean().optional(),
   skill_authoring_enabled: z.boolean().optional(),
   skills_scope: z.nativeEnum(SkillsScope).optional(),
+  text_only: z.boolean().optional(),
   memory_scope: z.nativeEnum(MemoryScope).optional(),
   /** @deprecated Use edges instead */
   agent_ids: z.array(z.string()).optional(),
@@ -337,6 +346,7 @@ export const agentBaseSchema: z.ZodObject<AgentBaseShape> = z.object({
   code_environment_id: agentCodeEnvironmentIdSchema.optional(),
   code_environment_ids: agentCodeEnvironmentIdsSchema.optional(),
   code_workspace_id: agentCodeWorkspaceIdSchema.optional(),
+  code_additional_workspace_ids: agentAdditionalWorkspaceIdsSchema.optional(),
   repositoryInstructions: z.enum(['prefer', 'defer', 'off']).optional(),
   git_identity: agentGitIdentitySchema,
   artifacts: z.string().optional(),
@@ -375,6 +385,7 @@ export const agentUpdateSchema: z.ZodObject<
   avatar: z.union([agentAvatarSchema, z.null()]).optional(),
   code_environment_id: agentCodeEnvironmentIdSchema.nullable().optional(),
   code_workspace_id: agentCodeWorkspaceIdSchema.optional(),
+  code_additional_workspace_ids: agentAdditionalWorkspaceIdsSchema.optional(),
   repositoryInstructions: z.enum(['prefer', 'defer', 'off']).optional(),
   git_identity: agentGitIdentityUpdateSchema,
   provider: z.string().optional(),

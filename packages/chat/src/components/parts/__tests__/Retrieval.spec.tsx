@@ -10,24 +10,10 @@ import type { FilesHost } from '../../../react/files';
 import { createMessagePartsHost } from '../../../__fixtures__/partsHost';
 import { MessagePartsHostProvider } from '../../../react/host';
 import { FilesHostProvider } from '../../../react/files';
+import { initEnglish } from '../../../__fixtures__/i18n';
 import RetrievalCall from '../Retrieval';
 
-const TRANSLATIONS: Record<string, string> = {
-  com_ui_preview: 'Preview',
-  com_ui_relevance: 'Relevance',
-  com_file_pages: 'Pages: {{pages}}',
-  com_ui_retrieved_files: 'Searched your files',
-  com_ui_searching_files: 'Searching your files',
-};
-
-jest.mock('@librechat/client', () => ({
-  ...jest.requireActual('@librechat/client'),
-  useLocalize: () => (key: string, values?: Record<string, string>) =>
-    Object.entries(values ?? {}).reduce(
-      (text, [name, value]) => text.replace(`{{${name}}}`, value),
-      TRANSLATIONS[key] ?? key,
-    ),
-}));
+beforeAll(initEnglish);
 
 const EXCERPT = 'Revenue grew twelve percent.';
 const OUTPUT = ['File: quarterly-report.pdf', 'Relevance: 0.92', `Content: ${EXCERPT}`].join('\n');
@@ -199,5 +185,50 @@ describe('RetrievalCall', () => {
 
     expect(screen.getByRole('button', { name: 'Searched your files' })).toBeDisabled();
     expect(screen.queryByText(EXCERPT)).not.toBeInTheDocument();
+  });
+
+  it('uses the document icon rather than the code icon for OOXML word files', () => {
+    const docxAttachments = [
+      {
+        type: 'file_search',
+        toolCallId: 'tool-2',
+        file_search: {
+          sources: [
+            {
+              fileId: 'file-2',
+              fileName: 'proposal.docx',
+              relevance: 0.88,
+              content: EXCERPT,
+              metadata: {
+                fileType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+                storageType: 'local',
+              },
+            },
+            {
+              fileId: 'file-3',
+              fileName: 'feed.xml',
+              relevance: 0.75,
+              content: EXCERPT,
+              metadata: {
+                fileType: 'application/atom+xml',
+                storageType: 'local',
+              },
+            },
+          ],
+        },
+      },
+    ] as unknown as TAttachment[];
+
+    renderRetrieval({
+      props: { output: undefined, attachments: docxAttachments },
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Searched your files' }));
+
+    const docxRow = screen.getByRole('button', { name: 'Preview: proposal.docx' }).parentElement;
+    const xmlRow = screen.getByRole('button', { name: 'Preview: feed.xml' }).parentElement;
+    expect(docxRow?.querySelector('svg.lucide-file-text')).toBeInTheDocument();
+    expect(docxRow?.querySelector('svg.lucide-file-code')).toBeNull();
+    expect(xmlRow?.querySelector('svg.lucide-file-code')).toBeInTheDocument();
   });
 });

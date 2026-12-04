@@ -31,6 +31,7 @@ const {
   getPluginHookSource,
   setPluginHookSource,
   ATTACHMENT_ONLY_TEXT,
+  buildSkillPrimeMessage,
 } = require('@librechat/api');
 const BaseClient = require('~/app/clients/BaseClient');
 const AgentClient = require('./client');
@@ -394,7 +395,8 @@ describe('AgentClient - event actor history adapter', () => {
         source: 'skill',
         messages: [
           expect.objectContaining({
-            content: 'Analyze carefully.',
+            content: buildSkillPrimeMessage({ name: 'analysis', body: 'Analyze carefully.' })
+              .content,
             additional_kwargs: expect.objectContaining({
               source: 'skill',
               skillName: 'analysis',
@@ -464,6 +466,144 @@ describe('AgentClient - event actor history adapter', () => {
     });
   });
 
+  it('does not double-prefix already formatted skill bodies returned by primeInvokedSkills', async () => {
+    const formattedBody = buildSkillPrimeMessage({
+      name: 'analysis',
+      body: 'Analyze carefully.',
+    }).content;
+    const skillManifest = [{ id: 'skill-1', name: 'analysis', version: 3 }];
+    const primeInvokedSkills = jest.fn().mockResolvedValue({
+      skillManifest,
+      skills: new Map([['analysis', formattedBody]]),
+    });
+    const client = Object.create(AgentClient.prototype);
+    client.options = {
+      req: { config: {} },
+      primeInvokedSkills,
+    };
+    client.getEventActorContext = jest.fn().mockResolvedValue({
+      fingerprint,
+      skillManifest,
+    });
+
+    const context = await client.prepareEventActorContext({
+      contextFingerprint: fingerprint,
+      skillManifest,
+    });
+
+    expect(context.checkpointMessageOverlay.messages).toEqual([
+      expect.objectContaining({
+        content: formattedBody,
+        additional_kwargs: expect.objectContaining({
+          source: 'skill',
+          skillName: 'analysis',
+        }),
+      }),
+    ]);
+  });
+
+  it('formats event-actor root Skill primes under $LIBRECHAT_CODE_DATA_DIR on an attached workspace', async () => {
+    const client = Object.create(AgentClient.prototype);
+    client.options = {
+      req: { config: {} },
+      agent: {
+        codeExecutionContext: {
+          environmentType: 'attached',
+          codeWorkspace: {
+            environmentId: 'env-1',
+            workspaceId: 'ws-1',
+            operations: ['execute_command'],
+          },
+        },
+      },
+    };
+    client.eventActorAgentContextSources = [
+      {
+        id: 'root-agent',
+        alwaysApplySkillPrimes: [
+          { _id: 'root-skill', name: 'root-skill', version: 1, body: 'Root instructions.' },
+        ],
+      },
+    ];
+    client.getEventActorContext = jest.fn().mockResolvedValue({ fingerprint });
+
+    const context = await client.prepareEventActorContext({ contextFingerprint: fingerprint });
+
+    expect(context.checkpointMessageOverlay.messages).toEqual([
+      expect.objectContaining({
+        content: buildSkillPrimeMessage(
+          { name: 'root-skill', body: 'Root instructions.' },
+          'programmatic',
+        ).content,
+        additional_kwargs: expect.objectContaining({ skillName: 'root-skill' }),
+      }),
+    ]);
+  });
+
+  it('preserves mixed-route skill paths in event-actor overlays when reachable agents span attached and sandbox routes', async () => {
+    const mixedHistorical = buildSkillPrimeMessage(
+      { name: 'analysis', body: 'Analyze carefully.' },
+      'mixed',
+    ).content;
+    const skillManifest = [{ id: 'skill-1', name: 'analysis', version: 3 }];
+    const client = Object.create(AgentClient.prototype);
+    client.options = {
+      req: { config: {} },
+      primeInvokedSkills: jest.fn().mockResolvedValue({
+        skillManifest,
+        skills: new Map([['analysis', mixedHistorical]]),
+      }),
+      agent: {
+        id: 'root-agent',
+        codeEnvAvailable: true,
+        codeExecutionContext: {
+          environmentType: 'attached',
+          codeWorkspace: {
+            environmentId: 'env-1',
+            workspaceId: 'ws-1',
+            operations: ['execute_command'],
+          },
+        },
+      },
+    };
+    client.agentConfigs = new Map([
+      [
+        'sandbox-handoff',
+        {
+          id: 'sandbox-handoff',
+          codeEnvAvailable: true,
+          codeExecutionContext: { environmentType: 'managed' },
+        },
+      ],
+    ]);
+    client.eventActorAgentContextSources = [
+      {
+        id: 'root-agent',
+        alwaysApplySkillPrimes: [
+          { _id: 'root-skill', name: 'root-skill', version: 1, body: 'Root instructions.' },
+        ],
+      },
+    ];
+    client.getEventActorContext = jest.fn().mockResolvedValue({ fingerprint, skillManifest });
+
+    const context = await client.prepareEventActorContext({
+      contextFingerprint: fingerprint,
+      skillManifest,
+    });
+
+    expect(context.checkpointMessageOverlay.messages).toEqual([
+      expect.objectContaining({
+        content: mixedHistorical,
+        additional_kwargs: expect.objectContaining({ skillName: 'analysis' }),
+      }),
+      expect.objectContaining({
+        content: buildSkillPrimeMessage({ name: 'root-skill', body: 'Root instructions.' }, 'mixed')
+          .content,
+        additional_kwargs: expect.objectContaining({ skillName: 'root-skill' }),
+      }),
+    ]);
+  });
+
   it('replays only root Skill primes into the global checkpoint overlay', async () => {
     const client = Object.create(AgentClient.prototype);
     client.options = { req: { config: {} } };
@@ -487,7 +627,7 @@ describe('AgentClient - event actor history adapter', () => {
 
     expect(context.checkpointMessageOverlay.messages).toEqual([
       expect.objectContaining({
-        content: 'Root instructions.',
+        content: buildSkillPrimeMessage({ name: 'root-skill', body: 'Root instructions.' }).content,
         additional_kwargs: expect.objectContaining({ skillName: 'root-skill' }),
       }),
     ]);
@@ -4772,7 +4912,49 @@ describe('AgentClient - titleConvo', () => {
           enabled: true,
         },
         messageId: 'response-123',
+        endpointTokenConfig: undefined,
+        crossEndpoint: true,
       });
+    });
+
+    it('should forward the title endpoint token config with crossEndpoint: true when titleEndpoint is freeOfCharge', async () => {
+      mockReq.config = {
+        endpoints: {
+          [EModelEndpoint.openAI]: {
+            titleEndpoint: 'FreeTitles',
+            titleModel: 'llama3-small',
+          },
+          [EModelEndpoint.custom]: [
+            {
+              name: 'FreeTitles',
+              apiKey: 'ollama',
+              baseURL: 'http://localhost:11434/v1',
+              models: { default: ['llama3-small'] },
+              freeOfCharge: true,
+            },
+          ],
+        },
+      };
+
+      const text = 'Test conversation text';
+      const abortController = new AbortController();
+
+      await client.titleConvo({ text, abortController });
+
+      expect(client.recordCollectedUsage).toHaveBeenCalledWith(
+        expect.objectContaining({
+          context: 'title',
+          crossEndpoint: true,
+          endpointTokenConfig: expect.objectContaining({
+            '*': expect.objectContaining({
+              prompt: 0,
+              completion: 0,
+              write: 0,
+              read: 0,
+            }),
+          }),
+        }),
+      );
     });
 
     it('should return the generated title', async () => {
@@ -6165,13 +6347,11 @@ describe('AgentClient - titleConvo', () => {
       });
     });
 
-    it('should handle MCP instructions with ephemeral agent', async () => {
-      // Set specific return value for this test
+    it('should derive MCP instructions from loaded tools even when ephemeralAgent.mcp lists other servers', async () => {
       mockFormatInstructions.mockResolvedValue(
-        '# Ephemeral MCP Instructions\n\nSpecial ephemeral instructions',
+        '# Loaded MCP Instructions\n\nInstructions for loaded servers',
       );
 
-      // Set up ephemeral agent with MCP servers
       mockReq.body.ephemeralAgent = {
         mcp: ['ephemeral-server1', 'ephemeral-server2'],
       };
@@ -6191,19 +6371,36 @@ describe('AgentClient - titleConvo', () => {
         additional_instructions: null,
       });
 
-      // Verify formatInstructionsForContext was called with ephemeral server names
-      expect(mockFormatInstructions).toHaveBeenCalledWith(
-        ['ephemeral-server1', 'ephemeral-server2'],
-        {},
-        mockReq.user,
-      );
-
-      // Verify no [object Promise] in instructions
+      expect(mockFormatInstructions).toHaveBeenCalledWith(['server1', 'server2'], {}, mockReq.user);
       expect(client.options.agent.instructions).not.toContain('[object Promise]');
+      expect(client.options.agent.instructions).toContain('# Loaded MCP Instructions');
+      expect(client.options.agent.instructions).toContain('Instructions for loaded servers');
+    });
 
-      // Verify ephemeral MCP instructions are included
-      expect(client.options.agent.instructions).toContain('# Ephemeral MCP Instructions');
-      expect(client.options.agent.instructions).toContain('Special ephemeral instructions');
+    it('should not fetch MCP instructions from ephemeralAgent.mcp when no MCP tools loaded', async () => {
+      client.options.agent.tools = [];
+      client.options.agent.toolDefinitions = [];
+      mockReq.body.ephemeralAgent = {
+        mcp: ['ephemeral-server1', 'ephemeral-server2'],
+      };
+
+      const messages = [
+        {
+          messageId: 'msg-1',
+          parentMessageId: null,
+          sender: 'User',
+          text: 'Test ephemeral with no loaded tools',
+          isCreatedByUser: true,
+        },
+      ];
+
+      await client.buildMessages(messages, null, {
+        instructions: 'Ephemeral instructions',
+        additional_instructions: null,
+      });
+
+      expect(mockFormatInstructions).not.toHaveBeenCalled();
+      expect(client.options.agent.instructions).toBe('Base agent instructions');
     });
 
     it('should handle empty MCP instructions gracefully', async () => {
@@ -7135,6 +7332,141 @@ describe('AgentClient - titleConvo', () => {
         expect.objectContaining({ prompt: expect.any(Array) }),
       );
     });
+
+    it.each([
+      ['text-only wakeup', true, [], ['retained']],
+      ['new upload', true, ['fresh'], ['retained', 'fresh']],
+      ['explicit reattachment', true, ['covered'], ['retained', 'covered']],
+      ['visual follow-up before compaction', false, [], ['covered', 'retained']],
+    ])(
+      'keeps screenshot provenance on the Responses wire: %s',
+      async (text, compacted, named, expectedIds) => {
+        const { selectChatMessageAttachments } = require('@librechat/api');
+        const { formatAgentMessages, initializeModel } = jest.requireActual('@librechat/agents');
+        const screenshot = (id) => ({
+          ...makeUploadedFile(id, `${id}.png`, 'image/png'),
+          filepath: `https://fixture.invalid/${id}.png`,
+          llmDeliveryPath: 'provider',
+          metadata: { codeEnvRef: { kind: 'user', id: 'user-123', file_id: id } },
+        });
+        const covered = screenshot('covered');
+        const retained = screenshot('retained');
+        const fresh = screenshot('fresh');
+        const requested = [covered, retained, fresh].filter((file) => named.includes(file.file_id));
+        const mixed = [...new Set([...requested, covered, retained])];
+        client.options.resendFiles = true;
+        Object.assign(
+          client.options,
+          selectChatMessageAttachments({
+            requestAttachments: mixed,
+            currentRequestAttachments: requested,
+          }),
+        );
+        client.options.currentRequestAttachments = requested;
+        require('~/models').getFiles.mockResolvedValue([covered, retained]);
+        client.addImageURLs = jest.fn(async (message, files) => {
+          message.image_urls = files.map((file) => ({
+            type: 'image_url',
+            image_url: { url: file.filepath },
+          }));
+          return files;
+        });
+
+        const source = (file, parentMessageId) => ({
+          messageId: file.file_id,
+          parentMessageId,
+          sender: 'User',
+          isCreatedByUser: true,
+          text: `Original ${file.file_id}`,
+          files: [{ file_id: file.file_id }],
+        });
+        const checkpoint = {
+          messageId: 'checkpoint',
+          parentMessageId: retained.file_id,
+          sender: 'Assistant',
+          isCreatedByUser: false,
+          content: [
+            ...(compacted
+              ? [
+                  {
+                    type: ContentTypes.SUMMARY,
+                    content: [{ type: ContentTypes.TEXT, text: 'Earlier context.' }],
+                    tokenCount: 6,
+                    boundary: { stepId: 'summary-step', stepIndex: 0 },
+                    coverage: { retainedFromMessageId: retained.file_id },
+                  },
+                ]
+              : []),
+            { type: ContentTypes.TEXT, text: 'Previous reply.' },
+          ],
+        };
+        const history = await client.addPreviousAttachments([
+          source(covered, Constants.NO_PARENT),
+          source(retained, covered.file_id),
+          checkpoint,
+        ]);
+        history.push({
+          messageId: 'latest',
+          parentMessageId: checkpoint.messageId,
+          sender: 'User',
+          isCreatedByUser: true,
+          text,
+        });
+        const { prompt } = await client.buildMessages(history, 'latest', {});
+        const { messages, summary } = formatAgentMessages(prompt);
+        expect(summary?.text).toBe(compacted ? 'Earlier context.' : undefined);
+
+        const fetch = jest.fn(async (url, init) => {
+          expect(new URL(url).pathname).toBe('/v1/responses');
+          const { input } = JSON.parse(init.body);
+          const placement = input.flatMap(({ content }) => {
+            if (!Array.isArray(content)) return [];
+            const labels = content
+              .filter(({ type }) => type === 'input_text')
+              .map(({ text }) => text);
+            return content
+              .filter(({ type }) => type === 'input_image')
+              .map(({ image_url }) => ({
+                id: new URL(image_url).pathname.slice(1, -4),
+                text: labels[0],
+              }));
+          });
+          expect(placement).toEqual(
+            expectedIds.map((id) => ({
+              id,
+              text: named.includes(id) ? text : `Original ${id}`,
+            })),
+          );
+          return Response.json({
+            id: 'resp_test',
+            object: 'response',
+            status: 'completed',
+            output: [],
+          });
+        });
+        const llm = initializeModel({
+          provider: Providers.OPENAI,
+          clientOptions: {
+            model: 'gpt-5',
+            apiKey: 'test-key',
+            streaming: false,
+            maxRetries: 0,
+            useResponsesApi: true,
+            configuration: { fetch },
+          },
+        });
+        await llm.invoke(messages);
+        expect(fetch).toHaveBeenCalledTimes(1);
+        expect(
+          client.getTurnConversationFields(
+            client.options,
+            client.conversationId,
+            { files: named },
+            'test',
+          ).endpointOptions.files,
+        ).toEqual([...new Set([...named, 'covered', 'retained'])]);
+      },
+    );
 
     it('counts resubmitted historical files during steering without mutating rejected state', () => {
       const historical = Array.from({ length: 11 }, (_, index) =>
@@ -8413,6 +8745,169 @@ describe('AgentClient - titleConvo', () => {
       expect(client.memoryPayload).toBeNull();
     });
 
+    describe('context updates', () => {
+      const history = () => [
+        {
+          messageId: 'msg-1',
+          parentMessageId: null,
+          sender: 'User',
+          text: 'First question',
+          isCreatedByUser: true,
+          createdAt: '2026-03-09T20:00:00.000Z',
+          tokenCount: 5,
+        },
+        {
+          messageId: 'msg-2',
+          parentMessageId: 'msg-1',
+          sender: 'Assistant',
+          text: 'First answer',
+          isCreatedByUser: false,
+          createdAt: '2026-03-09T20:00:10.000Z',
+          tokenCount: 5,
+        },
+        {
+          messageId: 'msg-3',
+          parentMessageId: 'msg-2',
+          sender: 'User',
+          text: 'Next question',
+          isCreatedByUser: true,
+        },
+      ];
+
+      beforeEach(() => {
+        mockReq.config.endpoints = {
+          [EModelEndpoint.agents]: { promptCache: { stableContext: true } },
+        };
+        mockReq.conversationCreatedAt = '2026-03-09T20:00:00.000Z';
+        mockReq.turnStartedAt = Date.parse('2026-03-10T09:00:00.000Z');
+        mockReq.body.timezone = 'UTC';
+        mockAgent.dynamicToolContextMap = { web_search: 'Conversation Date & Time: ...' };
+        require('@librechat/api').countFormattedMessageTokens.mockImplementation(({ content }) =>
+          String(content).includes('<context_update>') ? 90 : 10,
+        );
+      });
+
+      it('announces a later date in the prompt copy only, where the prompt states a date', async () => {
+        const result = await client.buildMessages(history(), 'msg-3', {});
+
+        expect(result.prompt[0].content).toBe('First question');
+        expect(result.prompt[2].content).toBe(
+          '<context_update>\nCurrent date changed to: 2026-03-10 (Tuesday)\n</context_update>\n\nNext question',
+        );
+        expect(result.tokenCountMap['msg-3']).toBe(10);
+        expect(client.indexTokenCountMap[2]).toBe(90);
+        expect(client.memoryPayload[2].content).toBe('Next question');
+
+        mockAgent.dynamicToolContextMap = {};
+        const withoutDate = await client.buildMessages(history(), 'msg-3', {});
+        expect(withoutDate.prompt[2].content).toBe('Next question');
+      });
+
+      it('reuses rows with no prompt-only content in the memory payload', async () => {
+        const { prompt } = await client.buildMessages(history(), 'msg-3', {});
+
+        expect(client.memoryPayload[0]).toBe(prompt[0]);
+        expect(client.memoryPayload[1]).toBe(prompt[1]);
+        expect(client.memoryPayload[2]).not.toBe(prompt[2]);
+      });
+
+      it('stamps every user message with its send time with promptMessageTimestamps', async () => {
+        mockReq.config.endpoints = { [EModelEndpoint.agents]: { promptMessageTimestamps: true } };
+
+        const result = await client.buildMessages(history(), 'msg-3', {});
+
+        expect(result.prompt[0].content).toBe(
+          '<context_update>\nMessage sent: 2026-03-09 20:00:00 +00:00 (Monday)\n</context_update>\n\nFirst question',
+        );
+        expect(result.prompt[2].content).toBe(
+          '<context_update>\nMessage sent: 2026-03-10 09:00:00 +00:00 (Tuesday)\n</context_update>\n\nNext question',
+        );
+        expect(client.memoryPayload[0].content).toBe('First question');
+      });
+
+      it('builds the prompt exactly as upstream without the settings', async () => {
+        mockReq.config.endpoints = {};
+        client.options.agent.additional_instructions = 'Agent context';
+
+        const result = await client.buildMessages(history(), 'msg-3', {});
+
+        expect({
+          prompt: result.prompt,
+          tokenCountMap: result.tokenCountMap,
+          indexTokenCountMap: client.indexTokenCountMap,
+          memoryPayload: client.memoryPayload,
+          instructions: client.options.agent.instructions,
+          additional_instructions: client.options.agent.additional_instructions,
+        }).toMatchInlineSnapshot(`
+          {
+            "additional_instructions": "Agent context",
+            "indexTokenCountMap": {
+              "0": 5,
+              "1": 5,
+              "2": 10,
+            },
+            "instructions": "Primary instructions",
+            "memoryPayload": null,
+            "prompt": [
+              {
+                "content": "First question",
+                "messageId": "msg-1",
+                "role": "user",
+              },
+              {
+                "content": "First answer",
+                "messageId": "msg-2",
+                "role": "assistant",
+              },
+              {
+                "content": "Next question",
+                "messageId": "msg-3",
+                "role": "user",
+              },
+            ],
+            "tokenCountMap": {
+              "msg-1": 5,
+              "msg-2": 5,
+              "msg-3": 10,
+            },
+          }
+        `);
+      });
+
+      it('compares the first message after a summary with the conversation start date', async () => {
+        const messages = history();
+        messages[1].content = [{ type: ContentTypes.SUMMARY, text: 'Earlier talk' }];
+        messages.splice(
+          1,
+          0,
+          {
+            messageId: 'msg-0a',
+            parentMessageId: 'msg-1',
+            sender: 'Assistant',
+            text: 'Old answer',
+            isCreatedByUser: false,
+            tokenCount: 5,
+          },
+          {
+            messageId: 'msg-0b',
+            parentMessageId: 'msg-0a',
+            sender: 'User',
+            text: 'Morning question',
+            isCreatedByUser: true,
+            createdAt: '2026-03-10T08:00:00.000Z',
+            tokenCount: 5,
+          },
+        );
+        messages[3].parentMessageId = 'msg-0b';
+
+        const result = await client.buildMessages(messages, 'msg-3', {});
+
+        expect(result.prompt[4].content).toBe(
+          '<context_update>\nCurrent date changed to: 2026-03-10 (Tuesday)\n</context_update>\n\nNext question',
+        );
+      });
+    });
+
     it("gives the model a subscription's event after its prompt, recounted, and keeps it from memory", async () => {
       const { countFormattedMessageTokens } = require('@librechat/api');
       countFormattedMessageTokens.mockImplementation(({ content }) => {
@@ -9074,6 +9569,90 @@ describe('AgentClient - titleConvo', () => {
       expect(processedMessage.content).toContain('Response 3');
       expect(processedMessage.content).not.toContain('Message 1');
       expect(processedMessage.content).not.toContain('Response 1');
+    });
+
+    it('should keep user turns in the window when the history contains tool calls', async () => {
+      const {
+        AIMessage,
+        ToolMessage,
+        HumanMessage,
+      } = require('@librechat/agents/langchain/messages');
+      const toolCall = (id) =>
+        new AIMessage({ content: '', tool_calls: [{ id, name: 'get_query_status', args: {} }] });
+      const messages = [
+        new HumanMessage('Remember that I work on org 499'),
+        toolCall('1'),
+        new ToolMessage({ content: 'QUEUED', tool_call_id: '1' }),
+        toolCall('2'),
+        new ToolMessage({ content: 'FINISHED', tool_call_id: '2' }),
+        new AIMessage('Noted.'),
+      ];
+
+      // Window size is set to 3 in mockReq
+      await client.runMemory(messages);
+
+      expect(mockProcessMemory).toHaveBeenCalledTimes(1);
+      const [[processedMessage], inspectionMessages] = mockProcessMemory.mock.calls[0];
+      expect(processedMessage.content).toContain('Human: Remember that I work on org 499');
+      expect(processedMessage.content).toContain('AI: Noted.');
+      expect(processedMessage.content).not.toContain('get_query_status');
+      expect(processedMessage.content).not.toContain('Tool:');
+      expect(inspectionMessages).toHaveLength(2);
+    });
+
+    it('should hand the memory agent the newest turn after a formatted tool turn', async () => {
+      const { formatAgentMessages } = jest.requireActual('@librechat/agents');
+      const toolCall = (id, name, output) => ({
+        type: ContentTypes.TOOL_CALL,
+        tool_call: { id, name, args: '{}', output },
+      });
+      const { messages } = formatAgentMessages([
+        { role: 'user', content: 'How many rows for Canada?' },
+        {
+          role: 'assistant',
+          content: [
+            toolCall('1', 'submit_query', '{"query_id":"q1"}'),
+            toolCall('2', 'get_query_results', '[[95820092]]'),
+            { type: ContentTypes.TEXT, text: 'Canada has 95,820,092 rows.' },
+          ],
+        },
+        { role: 'user', content: 'Remember that I work on org 499' },
+      ]);
+
+      // Window size is set to 3 in mockReq; the tool exchange must not use any of it
+      await client.runMemory(messages);
+
+      expect(mockProcessMemory).toHaveBeenCalledTimes(1);
+      const [[processedMessage], inspectionMessages] = mockProcessMemory.mock.calls[0];
+      expect(processedMessage.content).toContain('Human: How many rows for Canada?');
+      expect(processedMessage.content).toContain('AI: Canada has 95,820,092 rows.');
+      expect(processedMessage.content).toContain('Human: Remember that I work on org 499');
+      expect(processedMessage.content).not.toContain('submit_query');
+      expect(processedMessage.content).not.toContain('Tool:');
+      expect(inspectionMessages).toHaveLength(3);
+    });
+
+    it('should not let skill primes take a place in the memory window', async () => {
+      const { AIMessage, HumanMessage } = require('@librechat/agents/langchain/messages');
+      const messages = [
+        new HumanMessage('Message 1'),
+        new AIMessage('Response 1'),
+        new HumanMessage('Message 2'),
+        new HumanMessage({
+          content: 'SKILL-BODY-INSTRUCTIONS',
+          additional_kwargs: { source: 'skill' },
+        }),
+      ];
+
+      // Window size is set to 3 in mockReq
+      await client.runMemory(messages);
+
+      expect(mockProcessMemory).toHaveBeenCalledTimes(1);
+      const [[processedMessage]] = mockProcessMemory.mock.calls[0];
+      expect(processedMessage.content).toContain('Human: Message 1');
+      expect(processedMessage.content).toContain('AI: Response 1');
+      expect(processedMessage.content).toContain('Human: Message 2');
+      expect(processedMessage.content).not.toContain('SKILL-BODY-INSTRUCTIONS');
     });
 
     it('should cap memory input tokens and preserve recent content', async () => {

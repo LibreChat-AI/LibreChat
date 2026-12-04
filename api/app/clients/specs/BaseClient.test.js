@@ -1,7 +1,13 @@
 const os = require('os');
 const fs = require('fs');
 const path = require('path');
-const { Constants, ContentTypes, FileSources, EModelEndpoint } = require('librechat-data-provider');
+const {
+  Constants,
+  Providers,
+  ContentTypes,
+  FileSources,
+  EModelEndpoint,
+} = require('librechat-data-provider');
 const BaseClientClass = require('../BaseClient');
 const {
   ContentFilterError,
@@ -291,6 +297,88 @@ describe('BaseClient', () => {
     expect(result.messagesToRefine.length - 1).toEqual(expectedIndex);
     expect(result.remainingContextTokens).toBe(expectedRemainingContextTokens);
     expect(result.messagesToRefine).toEqual(expectedMessagesToRefine);
+  });
+
+  describe('regeneration prompt timestamps', () => {
+    const storedAt = new Date('2026-03-09T20:00:00.000Z');
+
+    it.each(['0', '1'])(
+      'only reads a root user timestamp when the override reuses a row (index %s)',
+      async (index) => {
+        const conversationId = 'timestamp-root';
+        const messageId = 'preallocated-question';
+        getMessages
+          .mockClear()
+          .mockResolvedValue([
+            { messageId, conversationId, isCreatedByUser: true, createdAt: storedAt },
+          ]);
+        const client = initializeFakeClient(
+          apiKey,
+          {
+            ...options,
+            req: {
+              body: { overrideUserMessageId: `${messageId}${Constants.COMMON_DIVIDER}${index}` },
+              config: { endpoints: { agents: { promptMessageTimestamps: true } } },
+            },
+          },
+          [],
+        );
+        client.loadHistory = BaseClientClass.prototype.loadHistory;
+        const { userMessage } = await client.handleStartMethods('Question', {
+          user: 'timestamp-owner',
+          conversationId,
+          parentMessageId: Constants.NO_PARENT,
+          preallocatedUserMessageId: messageId,
+        });
+
+        expect(getMessages).toHaveBeenCalledTimes(index === '0' ? 0 : 1);
+        expect(userMessage.createdAt).toBe(index === '0' ? undefined : storedAt);
+        getMessages.mockResolvedValue([]);
+      },
+    );
+
+    it.each([Constants.NO_PARENT, 'previous-answer'])(
+      'keeps the creation time of the reused user row with parent %s',
+      async (parentMessageId) => {
+        const conversationId = 'timestamp-conversation';
+        const user = 'timestamp-owner';
+        const messageId = 'original-question';
+        const rows = [
+          ...(parentMessageId === Constants.NO_PARENT
+            ? []
+            : [{ messageId: parentMessageId, text: 'Earlier reply', conversationId }]),
+          { messageId, conversationId, isCreatedByUser: true, createdAt: storedAt },
+        ];
+        getMessages.mockClear().mockResolvedValueOnce(rows);
+        const client = initializeFakeClient(
+          apiKey,
+          {
+            ...options,
+            req: { config: { endpoints: { agents: { promptMessageTimestamps: true } } } },
+          },
+          [],
+        );
+        client.loadHistory = BaseClientClass.prototype.loadHistory;
+        const { userMessage } = await client.handleStartMethods('Try this again', {
+          user,
+          conversationId,
+          parentMessageId,
+          overrideParentMessageId: messageId,
+          preallocatedUserMessageId: messageId,
+          isRegenerate: true,
+        });
+
+        expect(userMessage).toMatchObject({ messageId, createdAt: storedAt });
+        expect(client.currentMessages.map((row) => row.messageId)).toEqual(
+          parentMessageId === Constants.NO_PARENT ? [] : [parentMessageId],
+        );
+        expect(getMessages).toHaveBeenCalledTimes(1);
+        expect(getMessages).toHaveBeenCalledWith(
+          expect.objectContaining({ conversationId, user }),
+          expect.any(String),
+        );
+      },
+    );
   });
 
   describe('loadHistory', () => {
@@ -1887,6 +1975,7 @@ describe('BaseClient', () => {
       expect(TestClient.loadHistory).toHaveBeenCalledWith(
         opts.conversationId,
         opts.parentMessageId,
+        undefined,
       );
     });
 
@@ -2759,6 +2848,53 @@ describe('BaseClient', () => {
         );
       }
       expect(getConvo).not.toHaveBeenCalled();
+    });
+
+    test('saveMessageToDatabase inserts the turn user message at the turn start time', async () => {
+      const user = { id: 'user-id' };
+      const turnStartedAt = Date.parse('2026-03-10T09:00:00.000Z');
+      const req = {
+        user,
+        body: {},
+        turnStartedAt,
+        config: { endpoints: { agents: { promptCache: { stableContext: true } } } },
+      };
+      saveMessage.mockReset().mockResolvedValue({ messageId: 'msg-1' });
+      saveConvo.mockReset().mockResolvedValue({ conversationId: 'convo-id' });
+
+      TestClient = initializeFakeClient(apiKey, { ...options, endpoint: 'openai', req }, []);
+
+      await TestClient.saveMessageToDatabase(
+        { messageId: 'msg-1', conversationId: 'convo-id', isCreatedByUser: true, text: 'hi' },
+        { endpoint: 'openai' },
+        user,
+      );
+      expect(saveMessage).toHaveBeenLastCalledWith(
+        expect.any(Object),
+        expect.any(Object),
+        expect.objectContaining({ createdAtOnInsert: new Date(turnStartedAt) }),
+      );
+
+      await TestClient.saveMessageToDatabase(
+        { messageId: 'response-1', conversationId: 'convo-id', text: 'reply' },
+        { endpoint: 'openai' },
+        user,
+      );
+      expect(saveMessage.mock.lastCall[2]).not.toHaveProperty('createdAtOnInsert');
+
+      TestClient = initializeFakeClient(
+        apiKey,
+        { ...options, endpoint: 'openai', req: { ...req, config: {} } },
+        [],
+      );
+      await TestClient.saveMessageToDatabase(
+        { messageId: 'msg-2', conversationId: 'convo-id', isCreatedByUser: true, text: 'hi' },
+        { endpoint: 'openai' },
+        user,
+      );
+      expect(saveMessage.mock.lastCall[2]).not.toHaveProperty('createdAtOnInsert');
+      saveMessage.mockReset();
+      saveConvo.mockReset();
     });
 
     test('userMessagePromise is awaited before saving response message', async () => {
@@ -4333,6 +4469,84 @@ describe('BaseClient', () => {
             citations: { enabled: true },
           },
         },
+      ]);
+    });
+  });
+
+  describe('addAudios and addVideos for agents that share the history', () => {
+    const audio = Buffer.from('RIFF recorded memo');
+    const video = Buffer.from('ftypmp42 recorded clip');
+    const files = {
+      audio: {
+        file_id: 'file-memo',
+        filename: 'memo.wav',
+        filepath: '/uploads/user-1/memo.wav',
+        source: FileSources.local,
+        type: 'audio/wav',
+        bytes: audio.length,
+      },
+      video: {
+        file_id: 'file-clip',
+        filename: 'clip.mp4',
+        filepath: '/uploads/user-1/clip.mp4',
+        source: FileSources.local,
+        type: 'video/mp4',
+        bytes: video.length,
+      },
+    };
+    let uploads;
+
+    beforeAll(async () => {
+      uploads = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'uploads-'));
+      await fs.promises.mkdir(path.join(uploads, 'user-1'));
+      await fs.promises.writeFile(path.join(uploads, 'user-1', 'memo.wav'), audio);
+      await fs.promises.writeFile(path.join(uploads, 'user-1', 'clip.mp4'), video);
+    });
+
+    afterAll(() => fs.promises.rm(uploads, { recursive: true, force: true }));
+
+    beforeEach(() => {
+      TestClient.options = {
+        endpoint: EModelEndpoint.agents,
+        req: { config: { paths: { uploads } } },
+        agent: {
+          provider: Providers.OPENROUTER,
+          endpoint: 'OpenRouter',
+          model_parameters: { model: 'google/gemini-2.5-flash' },
+        },
+      };
+      TestClient.agentConfigs = undefined;
+    });
+
+    it("encodes the primary agent's own parts when no other agent reads the history", async () => {
+      const message = {};
+      await TestClient.addAudios(message, [files.audio]);
+      await TestClient.addVideos(message, [files.video]);
+
+      expect(message.audios).toEqual([
+        { type: 'input_audio', input_audio: { data: audio.toString('base64'), format: 'wav' } },
+      ]);
+      expect(message.videos).toEqual([
+        {
+          type: 'video_url',
+          video_url: { url: `data:video/mp4;base64,${video.toString('base64')}` },
+        },
+      ]);
+    });
+
+    it('encodes Gemini parts when a chained agent cannot read OpenAI-compatible audio and video', async () => {
+      TestClient.agentConfigs = new Map([
+        ['agent_gpt', { provider: EModelEndpoint.openAI, model_parameters: { model: 'gpt-4.1' } }],
+      ]);
+      const message = {};
+      await TestClient.addAudios(message, [files.audio]);
+      await TestClient.addVideos(message, [files.video]);
+
+      expect(message.audios).toEqual([
+        { type: 'media', mimeType: 'audio/wav', data: audio.toString('base64') },
+      ]);
+      expect(message.videos).toEqual([
+        { type: 'media', mimeType: 'video/mp4', data: video.toString('base64') },
       ]);
     });
   });

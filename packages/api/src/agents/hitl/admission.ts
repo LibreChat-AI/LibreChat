@@ -585,8 +585,12 @@ export function canAgentGraphPause({
   return asksUserQuestion;
 }
 
-/** What a scheduled run that could pause is missing where it cannot. */
-/** What keeps a run from pausing. `unattended`: its subject's runs never pause. */
+/**
+ * What keeps a run that could pause from pausing here. `shared_store` and
+ * `durable_checkpointer`: what the deployment lacks to hold a pause for a schedule's run or an
+ * event subscription's. `unattended`: the turn is on no run's record, as the one that reports
+ * a subscription run's background work is, so nothing would hold its pause.
+ */
 export type ScheduledPauseGap = 'shared_store' | 'durable_checkpointer' | 'unattended';
 
 /** Whether a run keeps its pause and resume wiring, and whether its checkpoints may be pruned. */

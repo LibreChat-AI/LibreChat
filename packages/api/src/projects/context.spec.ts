@@ -20,6 +20,96 @@ const missingResources = (fileIds: string[]): CanonicalProjectResource[] =>
   }));
 
 describe('resolveChatProjectContext', () => {
+  it('keeps stored instructions out of the turn when projects.maxInstructionsLength is 0', async () => {
+    const getChatProject = jest.fn().mockResolvedValue(project);
+    const context = await resolveChatProjectContext(
+      { userId: 'user-a', requestedProjectId: 'project-a', includeResources: false },
+      {
+        getConvo: jest.fn(),
+        getChatProject,
+        getProjectFiles,
+        projectsConfig: { maxInstructionsLength: 0 },
+      },
+    );
+
+    expect(context).toEqual(expect.objectContaining({ projectId: 'project-a', instructions: '' }));
+    expect(context?.file_ids).toEqual(['file-a']);
+  });
+
+  it.each([
+    ['files.enabled: false', { files: { enabled: false } }],
+    ['maxFiles: 0', { maxFiles: 0 }],
+  ])('keeps attached files out of the turn with %s', async (_label, projectsConfig) => {
+    const context = await resolveChatProjectContext(
+      { userId: 'user-a', requestedProjectId: 'project-a' },
+      {
+        getConvo: jest.fn(),
+        getChatProject: jest.fn().mockResolvedValue(project),
+        getProjectFiles,
+        projectsConfig,
+      },
+    );
+
+    expect(context?.file_ids).toEqual([]);
+    expect(context?.resources).toEqual([]);
+    expect(context?.instructions).toBe('Use the project policy.');
+  });
+
+  describe('without PROJECTS.USE', () => {
+    const canUseProjects = jest.fn().mockResolvedValue(false);
+
+    it('runs a filed conversation outside its project without reading it', async () => {
+      const getChatProject = jest.fn().mockResolvedValue(project);
+      const context = await resolveChatProjectContext(
+        {
+          userId: 'user-a',
+          conversationId: 'conversation-a',
+          resolvedConversation: { conversationId: 'conversation-a', chatProjectId: 'project-a' },
+        },
+        { getConvo: jest.fn(), getChatProject, getProjectFiles, canUseProjects },
+      );
+
+      expect(context).toBeNull();
+      expect(getChatProject).not.toHaveBeenCalled();
+    });
+
+    it('drops a requested project on a new chat instead of failing the turn', async () => {
+      const getChatProject = jest.fn().mockResolvedValue(project);
+      const context = await resolveChatProjectContext(
+        { userId: 'user-a', requestedProjectId: 'project-a', resolvedConversation: null },
+        { getConvo: jest.fn(), getChatProject, getProjectFiles, canUseProjects },
+      );
+
+      expect(context).toBeNull();
+      expect(getChatProject).not.toHaveBeenCalled();
+    });
+
+    it('does not read the role for a chat outside any project', async () => {
+      const check = jest.fn().mockResolvedValue(false);
+      await resolveChatProjectContext(
+        { userId: 'user-a', requestedProjectId: null, resolvedConversation: null },
+        { getConvo: jest.fn(), getChatProject: jest.fn(), getProjectFiles, canUseProjects: check },
+      );
+
+      expect(check).not.toHaveBeenCalled();
+    });
+
+    it('keeps the project when the role allows it', async () => {
+      const getChatProject = jest.fn().mockResolvedValue(project);
+      const context = await resolveChatProjectContext(
+        { userId: 'user-a', requestedProjectId: 'project-a', includeResources: false },
+        {
+          getConvo: jest.fn(),
+          getChatProject,
+          getProjectFiles,
+          canUseProjects: jest.fn().mockResolvedValue(true),
+        },
+      );
+
+      expect(context?.instructions).toBe('Use the project policy.');
+    });
+  });
+
   it('uses existing conversation membership over a request project override', async () => {
     const getChatProject = jest.fn().mockResolvedValue(project);
     const context = await resolveChatProjectContext(

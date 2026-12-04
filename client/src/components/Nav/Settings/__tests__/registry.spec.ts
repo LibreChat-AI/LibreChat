@@ -18,6 +18,7 @@ const settingsContext: SettingsContextValue = {
   hasPrompts: false,
   isLocalProvider: true,
   emailEnabled: true,
+  allowNameChange: true,
   allowEmailChange: true,
   passkeyLoginEnabled: false,
   hasPullRequestConnect: false,
@@ -71,6 +72,12 @@ describe('settings registry', () => {
     }
   });
 
+  it('offers display name editing only when enabled', () => {
+    const entry = registry.find((setting) => setting.id === 'displayName');
+    expect(entry?.show?.(settingsContext)).toBe(true);
+    expect(entry?.show?.({ ...settingsContext, allowNameChange: false })).toBe(false);
+  });
+
   it('offers the analytics consent toggle only when GTM is configured', () => {
     const entry = registry.find((e) => e.id === 'analyticsConsent');
     expect(entry?.show?.(settingsContext)).toBe(false);
@@ -84,21 +91,18 @@ describe('settings registry', () => {
   });
 
   describe('setting applicability', () => {
-    it.each(['usernameDisplay', 'saveBadgesState'])(
+    it.each(['usernameDisplay', 'saveBadgesState', 'advancedPrompts'])(
       'does not offer the obsolete %s control',
       (id) => {
         expect(registry.find((entry) => entry.id === id)).toBeUndefined();
       },
     );
 
-    it.each(['advancedPrompts', 'alwaysMakeProd', 'autoSendPrompts'])(
-      'offers %s only with prompt access',
-      (id) => {
-        const entry = registry.find((setting) => setting.id === id);
-        expect(entry?.show?.(settingsContext)).toBe(false);
-        expect(entry?.show?.({ ...settingsContext, hasPrompts: true })).toBe(true);
-      },
-    );
+    it.each(['alwaysMakeProd', 'autoSendPrompts'])('offers %s only with prompt access', (id) => {
+      const entry = registry.find((setting) => setting.id === id);
+      expect(entry?.show?.(settingsContext)).toBe(false);
+      expect(entry?.show?.({ ...settingsContext, hasPrompts: true })).toBe(true);
+    });
 
     it.each(['playbackRate', 'cacheTTS'])('offers %s only for external speech synthesis', (id) => {
       const entry = registry.find((setting) => setting.id === id);

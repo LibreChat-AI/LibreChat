@@ -69,6 +69,17 @@ beforeEach(async () => {
   jest.restoreAllMocks();
 });
 
+it.each([undefined, 'previous'])(
+  'keeps the resumed revision %s after retention reloads the conversation',
+  (revision) => {
+    const ctx = getConversationWriteContext({
+      observedHistory: { revision },
+      resolvedConversation: { messageHistoryRevision: 'current' },
+    });
+    expect(ctx.messageHistoryRevision).toBe(revision);
+  },
+);
+
 describe('seedTurnConversation', () => {
   it('creates the row a deferred first message has not written yet', async () => {
     const userId = new mongoose.Types.ObjectId().toString();

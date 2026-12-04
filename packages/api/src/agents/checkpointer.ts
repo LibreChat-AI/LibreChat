@@ -609,8 +609,9 @@ export async function hasDurableAgentInterruptCheckpoint(
 }
 
 /**
- * One saver per process, built lazily on first use so `setup()` (index creation)
- * runs exactly once. Keyed by the resolved settings so a config change rebuilds.
+ * One saver per process, warmed during server startup before readiness so
+ * `setup()` (index creation) runs off the first chat turn, and keyed by the
+ * resolved settings so a config change rebuilds.
  */
 let saverPromise: Promise<LazyMongoSaver | undefined> | undefined;
 let cachedKey: string | undefined;

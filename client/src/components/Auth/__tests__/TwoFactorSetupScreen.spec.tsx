@@ -13,6 +13,7 @@ import type { TUser } from 'librechat-data-provider';
 import TwoFactorSetupScreen from '../TwoFactorSetupScreen';
 import StartupLayout from '~/routes/Layouts/Startup';
 import { getPostLoginRedirect } from '~/utils';
+import { retryLogout } from '~/utils/logout';
 
 const mockEnableMutate = jest.fn();
 const mockConfirmMutate = jest.fn();
@@ -643,6 +644,36 @@ describe('TwoFactorSetupScreen', () => {
       });
     });
     expect(mockCompleteAuthentication).toHaveBeenCalledWith('auth-token', { id: 'user-1' });
+  });
+
+  it('finalizes only after the logout retry in flight has answered', async () => {
+    let answer: () => void = () => undefined;
+    retryLogout(
+      () =>
+        new Promise<void>((resolve) => {
+          answer = resolve;
+        }),
+    );
+    renderScreen();
+    reachBackupPhase();
+    fireEvent.click(screen.getByTestId('download'));
+    fireEvent.click(screen.getByTestId('complete'));
+    act(() => {
+      mockAcknowledgeMutate.mock.calls[0][1].onSuccess({ finalizationToken: 'finalization-token' });
+    });
+
+    expect(mockFinalizeMutate).not.toHaveBeenCalled();
+    expect(screen.getByRole('button', { name: 'com_auth_back_to_login' })).toBeDisabled();
+
+    await act(async () => {
+      answer();
+    });
+
+    expect(mockFinalizeMutate).toHaveBeenCalledWith(
+      { finalizationToken: 'finalization-token' },
+      expect.anything(),
+    );
+    expect(screen.getByRole('button', { name: 'com_auth_back_to_login' })).toBeEnabled();
   });
 
   /** A consumed one-time nonce answers 400, unlike the 401 an unusable setup token returns. */

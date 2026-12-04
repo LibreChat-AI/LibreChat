@@ -16,6 +16,14 @@ const DEFAULT_REDIS_CLUSTER_URI = [7001, 7002, 7003]
   .map((port) => `redis://127.0.0.1:${port}`)
   .join(',');
 const DEFAULT_REDIS_KEY_PREFIX = 'LibreChatE2E';
+/**
+ * Global setup signs in once and every test of the run loads that state, so the refresh token in
+ * it has to outlast the whole run, not one test: one pass over the mock suite takes hours on a
+ * single worker, and a verify matrix runs several. A `NODE_ENV=CI` server renews the cookie of the
+ * browser that asks, never the saved file, so a token that lapses mid-run leaves every later test
+ * on the sign-in page.
+ */
+const DEFAULT_REFRESH_TOKEN_EXPIRY = String(48 * 60 * 60 * 1000);
 const PASSTHROUGH_ENV_KEYS = [
   'APPDATA',
   'CI',
@@ -156,7 +164,7 @@ export function getBaseE2EEnv(): Record<string, string> {
     SEARCH: 'false',
     SESSION_EXPIRY: process.env.SESSION_EXPIRY ?? '3600000',
     ALLOW_REGISTRATION: 'true',
-    REFRESH_TOKEN_EXPIRY: process.env.REFRESH_TOKEN_EXPIRY ?? '3600000',
+    REFRESH_TOKEN_EXPIRY: process.env.REFRESH_TOKEN_EXPIRY ?? DEFAULT_REFRESH_TOKEN_EXPIRY,
     /** Playwright's Node-side requests keep idle sockets indefinitely; see `keepalive.js`. */
     HTTP_KEEP_ALIVE_TIMEOUT_MS: '0',
     ...getStreamStoreEnv(),

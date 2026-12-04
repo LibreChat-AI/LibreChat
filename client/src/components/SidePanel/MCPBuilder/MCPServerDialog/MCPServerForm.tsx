@@ -13,25 +13,30 @@ interface MCPServerFormProps {
   formHook: ReturnType<typeof useMCPServerForm>;
 }
 
-export default function MCPServerForm({ formHook }: MCPServerFormProps) {
-  const { methods, isEditMode, server } = formHook;
-
+/**
+ * Lockdown applies when a user without CONFIGURE_OBO opens an OBO server in
+ * edit mode. Mirrors the backend allowlist policy: every field outside title,
+ * description, and iconPath is read-only (URL, transport, auth, trust). Any
+ * other change would let the user redirect OBO tokens to an arbitrary endpoint.
+ */
+export function useOboLocked(
+  control: ReturnType<typeof useMCPServerForm>['methods']['control'],
+  isEditMode: boolean,
+): boolean {
   const canConfigureObo = useHasAccess({
     permissionType: PermissionTypes.MCP_SERVERS,
     permission: Permissions.CONFIGURE_OBO,
   });
-
-  /**
-   * Lockdown applies when a user without CONFIGURE_OBO opens an OBO server in
-   * edit mode. Mirrors the backend allowlist policy: every field outside title,
-   * description, and iconPath is read-only (URL, transport, auth, trust). Any
-   * other change would let the user redirect OBO tokens to an arbitrary endpoint.
-   */
   const authType = useWatch<MCPServerFormData, 'auth.auth_type'>({
-    control: methods.control,
+    control,
     name: 'auth.auth_type',
   });
-  const isOboLockedReadOnly = isEditMode && authType === AuthTypeEnum.OBO && !canConfigureObo;
+  return isEditMode && authType === AuthTypeEnum.OBO && !canConfigureObo;
+}
+
+export default function MCPServerForm({ formHook }: MCPServerFormProps) {
+  const { methods, isEditMode, server } = formHook;
+  const isOboLockedReadOnly = useOboLocked(methods.control, isEditMode);
 
   return (
     <FormProvider {...methods}>

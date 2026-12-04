@@ -123,6 +123,18 @@ const reconcileFirstPage = (
   return pagesChanged || pageParamsChanged ? { ...current, pages, pageParams } : current;
 };
 
+const discoverReplies = (
+  queryClient: QueryClient,
+  discovered: readonly string[] = [],
+  limit: number = REPLY_NOTIFICATION_DEFAULTS.pollLimit,
+) =>
+  queryClient.fetchInfiniteQuery({
+    queryKey: [QueryKeys.allConversations, { isArchived: false, replyDiscovery: true }],
+    meta: { replyDiscovery: discovered },
+    queryFn: () => dataService.listConversations({ isArchived: false, limit }),
+    getNextPageParam: () => undefined,
+  });
+
 /**
  * Refresh the visible sidebar and the unfiltered cache read by global reply indicators.
  *
@@ -193,12 +205,7 @@ const refreshConversationLists = async (
     invalidation,
     ...refreshes,
     queryClient.invalidateQueries([QueryKeys.pinnedConversations]),
-    queryClient.fetchInfiniteQuery({
-      queryKey: [QueryKeys.allConversations, { isArchived: false, replyDiscovery: true }],
-      meta: { replyDiscovery: discovered },
-      queryFn: () => dataService.listConversations({ isArchived: false, limit }),
-      getNextPageParam: () => undefined,
-    }),
+    discoverReplies(queryClient, discovered, limit),
   ]);
 };
 
@@ -492,6 +499,25 @@ export default function useReplyWatcher() {
   }, [activeJobIds, queryClient]);
 
   useEffect(() => {
+    const cache = queryClient.getQueryCache();
+    const scopedKey = [QueryKeys.allConversations, { projectId: 'unassigned' }];
+    const seed = () => void discoverReplies(queryClient).catch(() => {});
+    if (cache.find(scopedKey, { exact: false })) {
+      seed();
+      return;
+    }
+
+    // The sidebar may mount after the watcher. Only its project filter needs a startup read.
+    const unsubscribe = cache.subscribe((event) => {
+      if (event.type === 'added' && cache.find(scopedKey, { exact: false })) {
+        unsubscribe();
+        seed();
+      }
+    });
+    return unsubscribe;
+  }, [queryClient]);
+
+  useEffect(() => {
     /* Sidebar dots are unconditional, even when every optional away alert is disabled. The
        operator's poll limit bounds the away poll only; the focused refresh reads a full server
        page, so a lowered limit cannot starve the unseen count behind a filtered list. */
@@ -534,83 +560,64 @@ export default function useReplyWatcher() {
         if (!isCurrent()) {
           return;
         }
-        const unknownStamps = new Map<string, string>();
-        const unknownConvos: Array<Partial<TConversation>> = [];
-        let hasNewlyUnknownConversation = false;
+        const merge = (convo: Partial<TConversation>) =>
+          mergeTimestamps(queryClient, convo, aggregateRevealedRef.current, false, isCurrent);
+        const pending: Promise<void>[] = [];
+        const missing = new Set<string>();
+        const discovery = new Map<string, (typeof conversations)[number]>();
 
+        let needsRefresh = false;
         for (const convo of conversations) {
-          if (!isCurrent()) {
-            return;
-          }
           const { conversationId, lastResponseAt } = convo;
-          if (!conversationId) {
+          if (!conversationId || !lastResponseAt) {
             continue;
           }
-          if (findConvoInAllQueries(queryClient, conversationId)) {
-            await mergeTimestamps(
-              queryClient,
-              convo,
-              aggregateRevealedRef.current,
-              false,
-              isCurrent,
-            );
+          if (isConvoInAggregateCaches(queryClient, conversationId)) {
+            pending.push(merge(convo));
             continue;
           }
-          /* A conversation started on another device has no row here to merge into, and hand-
-             inserting one would fight the list's own ordering and pagination state, so the
-             list is refetched instead. Nothing to reveal without a reply stamp. */
-          if (!lastResponseAt) {
+          const cached = findConvoInAllQueries(queryClient, conversationId);
+          if (!cached) {
+            missing.add(conversationId);
+          }
+          const attempted = cached ? aggregateRevealedRef.current : unknownIdsRef.current;
+          if (cached && attempted.get(conversationId) === lastResponseAt) {
+            pending.push(merge(convo));
             continue;
           }
-          unknownStamps.set(conversationId, lastResponseAt);
-          unknownConvos.push(convo);
-          if (unknownIdsRef.current.get(conversationId) !== lastResponseAt) {
-            hasNewlyUnknownConversation = true;
+          discovery.set(conversationId, convo);
+          needsRefresh ||= attempted.get(conversationId) !== lastResponseAt;
+        }
+        for (const id of unknownIdsRef.current.keys()) {
+          if (!missing.has(id)) {
+            unknownIdsRef.current.delete(id);
           }
         }
 
-        /* A conversation that dropped off the page, or that some other path has since cached,
-           starts over: its next appearance here is worth an attempt again. */
-        for (const conversationId of [...unknownIdsRef.current.keys()]) {
-          if (!unknownStamps.has(conversationId)) {
-            unknownIdsRef.current.delete(conversationId);
-          }
-        }
-
-        if (!isCurrent() || !hasNewlyUnknownConversation) {
-          return;
-        }
-        /* Attempts are recorded only once the refetch meant to reveal them has succeeded.
-           Recording them first would let a transient list failure mute those conversations for
-           good: every later poll would read them as already attempted and never invalidate
-           again, even after the network recovered. */
-        await refreshConversationLists(queryClient, [...unknownStamps.keys()], pollLimit);
-        if (!isCurrent() || didListRefreshFail(queryClient)) {
-          return;
-        }
-
-        for (const convo of unknownConvos) {
-          if (!isCurrent()) {
+        const reveal = async () => {
+          if (!needsRefresh) {
             return;
           }
-          const conversationId = convo.conversationId as string;
-          if (findConvoInAllQueries(queryClient, conversationId)) {
-            /* Revealed: merge it now rather than waiting a tick, and forget the attempt. */
-            unknownIdsRef.current.delete(conversationId);
-            await mergeTimestamps(
-              queryClient,
-              convo,
-              aggregateRevealedRef.current,
-              false,
-              isCurrent,
-            );
-            continue;
+          await refreshConversationLists(queryClient, [...discovery.keys()], pollLimit);
+          if (!isCurrent() || didListRefreshFail(queryClient)) {
+            return;
           }
-          /* The row moved beyond the refreshed pages. Retry a new reply stamp without
-             refetching on every tick for this one; covering larger batches needs an unseen
-             query rather than repeatedly widening the list. */
-          unknownIdsRef.current.set(conversationId, unknownStamps.get(conversationId) as string);
-        }
+          await Promise.all(
+            [...discovery].map(([conversationId, convo]) => {
+              const { lastResponseAt } = convo;
+              if (!findConvoInAllQueries(queryClient, conversationId)) {
+                unknownIdsRef.current.set(conversationId, lastResponseAt!);
+                return;
+              }
+              unknownIdsRef.current.delete(conversationId);
+              aggregateRevealedRef.current.set(conversationId, lastResponseAt!);
+              return merge(convo);
+            }),
+          );
+        };
+
+        pending.push(reveal());
+        await Promise.all(pending);
       } catch {
         /* Offline or a dropped connection; the next tick retries. */
       }

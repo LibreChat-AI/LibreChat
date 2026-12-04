@@ -235,8 +235,13 @@ export function validateOAuthCsrf(
   flowId: string,
   cookiePath: string,
 ): boolean {
-  const cookie = (req.cookies as Record<string, string> | undefined)?.[OAUTH_CSRF_COOKIE];
   res.clearCookie(OAUTH_CSRF_COOKIE, { path: getOAuthCookiePath(cookiePath) });
+  return matchesOAuthCsrf(req, flowId);
+}
+
+/** Checks the binding without issuing a cookie mutation. */
+export function matchesOAuthCsrf(req: Request, flowId: string): boolean {
+  const cookie = (req.cookies as Record<string, string> | undefined)?.[OAUTH_CSRF_COOKIE];
   if (typeof cookie !== 'string' || !cookie) {
     return false;
   }

@@ -59,6 +59,22 @@ describe('mermaid config', () => {
       expect(files['/components/ui/MermaidDiagram.tsx']).toContain('securityLevel: "strict"');
     });
 
+    it('includes suppressErrorRendering in generated component', () => {
+      const files = getMermaidFiles(content, true);
+      expect(files['/components/ui/MermaidDiagram.tsx']).toContain('suppressErrorRendering: true');
+    });
+
+    it('uses unique diagram IDs, cleans up temp containers, and guards stale renders', () => {
+      const files = getMermaidFiles(content, true);
+      const component = files['/components/ui/MermaidDiagram.tsx'];
+      expect(component).toContain(
+        'const diagramId = "mermaid-diagram-" + (++renderIdRef.current);',
+      );
+      expect(component).toContain('document.getElementById("d" + diagramId)?.remove();');
+      expect(component).toContain('let cancelled = false;');
+      expect(component).toContain('cancelled = true;');
+    });
+
     it('includes all required file keys', () => {
       const files = getMermaidFiles(content, true);
       expect(files['diagram.mmd']).toBe(content);

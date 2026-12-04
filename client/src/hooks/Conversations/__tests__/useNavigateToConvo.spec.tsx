@@ -3,8 +3,14 @@ import { QueryKeys, EModelEndpoint } from 'librechat-data-provider';
 import { render, screen, act, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { BrowserRouter, useLocation, useNavigate } from 'react-router-dom';
-import type { TConversation, TConversationDetail, TEndpointsConfig } from 'librechat-data-provider';
+import type {
+  TConversation,
+  TConversationDetail,
+  TEndpointsConfig,
+  TSubmission,
+} from 'librechat-data-provider';
 import useNavigateToConvo, { supersedeNavigation } from '../useNavigateToConvo';
+import { adoptDraftApproval, pickDraftApproval } from '~/utils/draftApproval';
 import { useRunningConversationsQuery } from '~/data-provider/queries';
 import { updateConvoInAllQueries } from '~/utils';
 import { SetConvoProvider } from '~/Providers';
@@ -29,6 +35,8 @@ jest.mock('librechat-data-provider', () => ({
   dataService: {
     ...jest.requireActual('librechat-data-provider').dataService,
     getConversationById: (...args: unknown[]) => mockGetConversationById(...(args as [string])),
+    /* The Running row asks for the same record without a 404 for an unwritten chat. */
+    getConversationIfFound: (...args: unknown[]) => mockGetConversationById(...(args as [string])),
     getSharedLink: jest.fn().mockResolvedValue({ shareId: null, success: true }),
   },
 }));
@@ -212,6 +220,29 @@ const settle = async (id: string, outcome: TConversationDetail | { status: numbe
 };
 
 describe('useNavigateToConvo', () => {
+  it('reopens a saved draft pick without changing a neighboring chat or server history', async () => {
+    const client = renderHarness([recordB, recordC]);
+    const submission = { conversation: {} } as TSubmission;
+    const saved = { ...recordB, codeApprovalMode: 'ask' } as TConversation;
+    pickDraftApproval(client, submission, 'acceptEdits');
+    adoptDraftApproval(client, submission, B);
+    act(() => screen.getByTestId('go-b').click());
+    expect(currentConvo()?.codeApprovalMode).toBe('acceptEdits');
+    await settle(B, saved);
+
+    act(() => screen.getByTestId('go-c').click());
+    expect(currentConvo()?.conversationId).toBe(C);
+    expect(currentConvo()?.codeApprovalMode).toBeUndefined();
+    await settle(C, recordC);
+    act(() => screen.getByTestId('go-b').click());
+    expect(currentConvo()).toMatchObject({
+      codeApprovalMode: 'acceptEdits',
+      promptPrefix: recordB.promptPrefix,
+    });
+    await settle(B, saved);
+    expect(saved.codeApprovalMode).toBe('ask');
+  });
+
   it('waits for the detail when the cached record has no recovered target', async () => {
     const recovered = { ...recordB, spec: retiredRow.spec };
     renderHarness([retiredRow]);

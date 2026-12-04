@@ -251,7 +251,7 @@ function Bar({
     setCatalogOpenRevision((revision) => revision + 1);
   }, []);
   const favorites = useToolFavorites();
-  const allEntries = usePaletteEntries({
+  const { entries: allEntries, retrySkills } = usePaletteEntries({
     conversationId,
     agentId,
     enabled: showTools || agentId != null,
@@ -368,7 +368,7 @@ function Bar({
             </span>
           ) : undefined
         }
-        onRemove={pinnedInactive ? entry.onUnpin : entry.onSelect}
+        onRemove={pinnedInactive ? () => entry.onPinChange?.(false) : entry.onSelect}
         removeLabel={
           pinnedInactive
             ? localize('com_ui_unpin')
@@ -415,12 +415,12 @@ function Bar({
         </div>
       </div>
       <div ref={rowRef} className={rowClass}>
-        {/* Never unmounted, so its glyph can turn into the close mark rather
-            than one icon being swapped for another. */}
-        <span ref={plusRef} className="shrink-0">
+        {/* The same control handles attachments and cancelling dictation. */}
+        <span ref={plusRef} className="shrink-0" data-icon-motion="off">
           <Palette
             index={index}
             entries={entries}
+            retrySkills={retrySkills}
             disabled={disabled}
             dictating={dictating}
             onOpened={onPaletteOpen}
@@ -465,7 +465,11 @@ function Bar({
             each takes over the job next to it (stop, and stop-and-send) rather
             than being replaced by a control that slides in somewhere else. Only
             what has no job during a recording actually moves. */}
-        <div ref={controlsRef} className="ms-auto flex shrink-0 items-center gap-1.5">
+        <div
+          ref={controlsRef}
+          className="ms-auto flex shrink-0 items-center gap-1.5"
+          data-icon-motion="off"
+        >
           {/* One cell holding both: the settled controls drop out of it as the
               elapsed time rises into their place, and the row keeps one width
               throughout so nothing beside it shifts. */}

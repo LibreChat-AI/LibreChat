@@ -1,3 +1,4 @@
+const { getAppConfig } = require('~/server/services/Config');
 const cookies = require('cookie');
 const { logger, runAsSystem, tenantStorage } = require('@librechat/data-schemas');
 const {
@@ -5,6 +6,7 @@ const {
   isEnabled,
   createResetPasswordController,
   createAuthIdentityContext,
+  confirmOpenIdEmailBinding,
   createOpenIDRefreshOwnershipError,
   createOpenIDResponseDelivery,
   isOpenIDRefreshOwnershipError,
@@ -210,6 +212,7 @@ const resetPasswordController = createResetPasswordController({
 });
 
 const refreshLocalSession = createLocalRefreshHandler({
+  getAppConfig,
   userProjection: AUTH_REFRESH_USER_PROJECTION,
   getUserById,
   findSession,
@@ -365,6 +368,13 @@ const refreshController = async (req, res) => {
               resolvedUserId: user._id.toString(),
             },
           );
+          clearSessionHintCookie(res);
+          return res.status(401).redirect('/login');
+        }
+
+        if (
+          !(await confirmOpenIdEmailBinding(refreshResult, claims.sub, openidIssuer, updateUser))
+        ) {
           clearSessionHintCookie(res);
           return res.status(401).redirect('/login');
         }

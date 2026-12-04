@@ -3,6 +3,7 @@ import { parseWakeupMessage } from '@librechat/chat';
 import {
   SubRow,
   MessageRow,
+  Wakeup,
   WakeupRow,
   AuthorHeader,
   SiblingSwitch,
@@ -16,7 +17,6 @@ import SearchContent, {
 import { MessageContext, useShareContext, useAgentsMapContext } from '~/Providers';
 import MessageContent from '~/components/Chat/Messages/Content/MessageContent';
 import { getHeaderPrefixForScreenReader, getMessageAriaLabel } from '~/utils';
-import Wakeup from '~/components/Chat/Messages/Content/Wakeup';
 import { useAttachments, useLocalize } from '~/hooks';
 import MultiMessage from './MultiMessage';
 import Icon from './MessageIcon';

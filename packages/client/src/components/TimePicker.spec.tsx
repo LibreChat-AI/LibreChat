@@ -191,3 +191,34 @@ describe('MinutePicker', () => {
     }
   });
 });
+
+describe('TimePicker placement', () => {
+  const noop = () => undefined;
+
+  it('keeps the columns beside the trigger by default, for a dialog to host them', async () => {
+    const user = userEvent.setup();
+    const { container } = render(
+      <TimePicker hour={9} minute={0} hour12={true} labels={LABELS} onChange={noop} />,
+    );
+    await user.click(screen.getByRole('button'));
+    expect(container).toContainElement(screen.getByRole('radiogroup', { name: 'Hour' }));
+  });
+
+  it('renders the columns on the body when asked, out of any containing block', async () => {
+    const user = userEvent.setup();
+    const { container } = render(
+      <TimePicker
+        hour={9}
+        minute={0}
+        hour12={true}
+        labels={LABELS}
+        onChange={noop}
+        portal={true}
+      />,
+    );
+    await user.click(screen.getByRole('button'));
+    const column = screen.getByRole('radiogroup', { name: 'Hour' });
+    expect(container).not.toContainElement(column);
+    expect(document.body).toContainElement(column);
+  });
+});

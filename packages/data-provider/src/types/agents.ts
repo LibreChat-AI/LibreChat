@@ -30,6 +30,14 @@ export {
 export type { StatefulCodeEnvironment } from '../stateful-code';
 
 export namespace Agents {
+  export interface TerminalOutcome {
+    createdAt: number;
+    status: 'complete' | 'aborted' | 'error';
+    userMessageId: string;
+    responseMessageId: string;
+    clientRequestId?: string;
+  }
+
   export type MessageType = 'human' | 'ai' | 'generic' | 'system' | 'function' | 'tool' | 'remove';
 
   export type ImageDetail = 'auto' | 'low' | 'high';
@@ -140,6 +148,8 @@ export namespace Agents {
     argsTruncated?: true;
     /** Length of the full serialized `args`, present with `argsTruncated`. */
     argsLength?: number;
+    /** Preserves the requested execution mode if a subagent's argument preview omits it. */
+    subagentBackgroundRequested?: true;
     /** The server left out `subagent_content`; the full value loads on demand. */
     subagentContentOmitted?: true;
     /** Number of top-level parts in the omitted `subagent_content`. */
@@ -416,6 +426,8 @@ export namespace Agents {
      * so a reconnecting client can rebuild its pending-steer chips.
      */
     pendingSteers?: TPendingSteer[];
+    /** This generation accepted manual compaction; its run steps show if it has started. */
+    pendingCompaction?: true;
   }
   /**
    * Represents a run step delta i.e. any changed fields on a run step during
@@ -1172,6 +1184,9 @@ export type Agent = {
   edges?: GraphEdge[];
   end_after_tools?: boolean;
   hide_sequential_outputs?: boolean;
+  /** Treats the agent's model as unable to read images, so the run gives it a short text note
+   *  in place of each image. Off leaves the decision to librechat.yaml. */
+  text_only?: boolean;
   /** Per-agent opt-in for stateful code sessions (requires the app-level capability). */
   stateful_code_sessions?: boolean;
   /** Stateful workspace sharing scope. Defaults to one workspace per user. */
@@ -1183,6 +1198,8 @@ export type Agent = {
   code_environment_ids?: string[];
   /** Default attached workspace for new chats; empty means no agent default. */
   code_workspace_id?: string;
+  /** Additional roots on the default workspace’s machine, preselected for new chats. */
+  code_additional_workspace_ids?: string[];
   repositoryInstructions?: 'prefer' | 'defer' | 'off';
   /** Non-secret Git authorship injected into this agent's sandboxed commands. */
   git_identity?: AgentGitIdentity | null;
@@ -1252,6 +1269,7 @@ export type AgentCreateParams = {
   | 'code_environment_id'
   | 'code_environment_ids'
   | 'code_workspace_id'
+  | 'code_additional_workspace_ids'
   | 'repositoryInstructions'
   | 'artifacts'
   | 'recursion_limit'
@@ -1265,6 +1283,7 @@ export type AgentCreateParams = {
   | 'skills_scope'
   | 'subagents'
   | 'memory_scope'
+  | 'text_only'
 >;
 
 export type AgentUpdateParams = {
@@ -1293,6 +1312,7 @@ export type AgentUpdateParams = {
   | 'code_environment_ids'
   | 'git_identity'
   | 'code_workspace_id'
+  | 'code_additional_workspace_ids'
   | 'repositoryInstructions'
   | 'artifacts'
   | 'recursion_limit'
@@ -1306,6 +1326,7 @@ export type AgentUpdateParams = {
   | 'skills_scope'
   | 'subagents'
   | 'memory_scope'
+  | 'text_only'
 >;
 
 /**

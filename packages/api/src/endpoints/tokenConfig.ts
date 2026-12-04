@@ -1,15 +1,23 @@
 import { logger } from '@librechat/data-schemas';
-import { Providers, EModelEndpoint, normalizeEndpointName } from 'librechat-data-provider';
+import {
+  Providers,
+  isGeminiNeon,
+  isGeminiHydrogen,
+  ErrorTypes,
+  EModelEndpoint,
+  normalizeEndpointName,
+} from 'librechat-data-provider';
 import type { TModelsConfig, TTokenConfigMap, TEndpoint } from 'librechat-data-provider';
 import type { AppConfig } from '@librechat/data-schemas';
 import type { Response } from 'express';
 import type { EndpointTokenConfig, ServerRequest } from '~/types';
 import type { RequestModelsConfigResult } from './config/service';
 import type { TokenomicsDeps } from '~/endpoints/pricing';
-import { getTokenConfigKey } from '~/endpoints/custom/initialize';
+import { getTokenConfigKey, toFreeTokenConfig } from '~/endpoints/custom/initialize';
 import { getGoogleTokenConfig } from '~/endpoints/google/pricing';
 import { buildTokenConfigMap } from '~/endpoints/pricing';
 import { getSafeErrorMetadata } from '~/utils/errors';
+import { resolveGoogleAuth } from './google/auth';
 import { tokenConfigCache } from '~/cache';
 
 export interface ResolveTokenConfigParams {
@@ -81,16 +89,19 @@ export async function resolveTokenConfigMap(
     if (!name || !Object.prototype.hasOwnProperty.call(modelsConfig, name)) {
       continue;
     }
+    let resolvedConfig: EndpointTokenConfig | undefined;
     if (endpointConfig.tokenConfig != null) {
-      endpointTokenConfigs[name] = endpointConfig.tokenConfig as EndpointTokenConfig;
-      continue;
+      resolvedConfig = endpointConfig.tokenConfig as EndpointTokenConfig;
+    } else {
+      /** Model fetches and chat initialization both store under this key,
+       *  user-scoped whenever the fetched config can be user-specific */
+      const tokenKey = getTokenConfigKey(endpointConfig, name, userId, tenantId);
+      resolvedConfig = (await cache.get(tokenKey)) as EndpointTokenConfig | undefined;
     }
-    /** Model fetches and chat initialization both store under this key —
-     *  user-scoped whenever the fetched config can be user-specific */
-    const tokenKey = getTokenConfigKey(endpointConfig, name, userId, tenantId);
-    const cached = (await cache.get(tokenKey)) as EndpointTokenConfig | undefined;
-    if (cached) {
-      endpointTokenConfigs[name] = cached;
+    if (endpointConfig.freeOfCharge === true) {
+      endpointTokenConfigs[name] = toFreeTokenConfig(resolvedConfig);
+    } else if (resolvedConfig) {
+      endpointTokenConfigs[name] = resolvedConfig;
     }
   }
 
@@ -103,16 +114,45 @@ export async function resolveTokenConfigMap(
 export type GoogleBillingConfig = Pick<
   ResolveTokenConfigParams,
   'googleUsesVertex' | 'googleLocation'
->;
+> & { userUsesVertex?: (userId: string) => Promise<boolean> };
 
 /** Resolve existing deployment settings at the application wiring boundary. */
-export function getGoogleBillingConfig(environment: {
-  GOOGLE_KEY?: string;
-  GOOGLE_LOC?: string;
-}): GoogleBillingConfig {
+export function getGoogleBillingConfig(
+  environment: {
+    GOOGLE_KEY?: string;
+    GOOGLE_LOC?: string;
+  },
+  getUserKey?: (params: { userId: string; name: string; activeOnly: boolean }) => Promise<string>,
+): GoogleBillingConfig {
   return {
     googleUsesVertex: !environment.GOOGLE_KEY?.trim(),
     googleLocation: environment.GOOGLE_LOC,
+    ...(environment.GOOGLE_KEY === 'user_provided' &&
+      getUserKey && {
+        async userUsesVertex(userId: string) {
+          let credentials: string;
+          try {
+            credentials = await getUserKey({
+              userId,
+              name: EModelEndpoint.google,
+              activeOnly: true,
+            });
+          } catch (error) {
+            if (
+              error instanceof Error &&
+              error.message === JSON.stringify({ type: ErrorTypes.NO_USER_KEY })
+            )
+              return false;
+            throw error;
+          }
+          try {
+            return Boolean(resolveGoogleAuth(credentials).projectId);
+          } catch {
+            // An unusable saved credential cannot select Vertex for a Google request.
+            return false;
+          }
+        },
+      }),
   };
 }
 
@@ -145,13 +185,25 @@ export function createTokenConfigController(
       if (!result.ok) {
         return res.status(result.status).json({ error: result.error });
       }
+      const billing = deps.googleBillingConfig;
+      const needsUserMode =
+        (endpoint == null || endpoint === EModelEndpoint.google) &&
+        req.config?.interfaceConfig?.contextCost === true &&
+        !!billing?.userUsesVertex &&
+        !!billing.googleLocation &&
+        billing.googleLocation !== 'global' &&
+        result.modelsConfig.google?.some((model) => isGeminiNeon(model) || isGeminiHydrogen(model));
       const map = await resolveTokenConfigMap(
         {
           appConfig: req.config,
           modelsConfig: result.modelsConfig,
           userId: req.user.id,
           tenantId: req.user.tenantId,
-          ...deps.googleBillingConfig,
+          googleLocation: billing?.googleLocation,
+          googleUsesVertex:
+            needsUserMode && billing?.userUsesVertex
+              ? await billing.userUsesVertex(req.user.id)
+              : billing?.googleUsesVertex,
         },
         deps,
       );

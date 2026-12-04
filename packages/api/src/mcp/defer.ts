@@ -214,7 +214,11 @@ export function createMCPOAuthDeferral({
     if (!serverConfig.oauthToolCatalog?.length) {
       return null;
     }
-    const catalog = formatMCPServerTools(serverName, serverConfig.oauthToolCatalog);
+    const catalog = formatMCPServerTools(
+      serverName,
+      serverConfig.oauthToolCatalog,
+      serverConfig.toolFilter,
+    );
     if (!qualifies(serverName, serverConfig, catalog)) {
       return null;
     }

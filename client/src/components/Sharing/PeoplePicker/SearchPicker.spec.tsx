@@ -79,13 +79,15 @@ test('selects a portaled option with the keyboard while keeping virtual focus in
   expect(screen.getByRole('dialog')).toBeInTheDocument();
 });
 
-test('Escape dismisses the list first and the modal on the next press', async () => {
+test('Escape dismisses the list and clears the search first, and the modal on the next press', async () => {
   const { user } = page();
   const input = screen.getByRole('combobox');
   await user.click(input);
   await screen.findByRole('listbox');
+  expect(input).toHaveValue('al');
   await user.keyboard('{Escape}');
   await waitFor(() => expect(screen.queryByRole('listbox')).not.toBeInTheDocument());
+  expect(input).toHaveValue('');
   expect(input).toHaveFocus();
   expect(input).toHaveAttribute('aria-expanded', 'false');
   expect(screen.getByRole('dialog')).toBeInTheDocument();
@@ -118,4 +120,31 @@ test('clicking another field dismisses only the list', async () => {
   await waitFor(() => expect(screen.queryByRole('listbox')).not.toBeInTheDocument());
   expect(screen.getByRole('dialog')).toBeInTheDocument();
   expect(pick).not.toHaveBeenCalled();
+});
+
+test('outside a dialog, Escape clears the search and is marked handled for the container', async () => {
+  const onQueryChange = jest.fn();
+  render(
+    <SearchPicker
+      label="Search people"
+      options={[alice]}
+      renderOptions={(option) => <div>{option.name}</div>}
+      query="al"
+      onQueryChange={onQueryChange}
+      onPick={jest.fn()}
+    />,
+  );
+  const user = userEvent.setup();
+  const input = screen.getByRole('combobox');
+  await user.click(input);
+  await screen.findByRole('listbox');
+  const handled: boolean[] = [];
+  const container = (event: KeyboardEvent) => handled.push(event.defaultPrevented);
+  document.addEventListener('keydown', container);
+  await user.keyboard('{Escape}');
+  document.removeEventListener('keydown', container);
+  await waitFor(() => expect(screen.queryByRole('listbox')).not.toBeInTheDocument());
+  expect(input).toHaveValue('');
+  expect(onQueryChange).toHaveBeenLastCalledWith('');
+  expect(handled).toEqual([true]);
 });

@@ -37,6 +37,12 @@ jest.mock('@librechat/api', () => ({
 
 jest.mock('~/server/services/PluginService', () => mockPluginService);
 
+/** The image toolkit factory always yields both tools; the loader is expected
+ *  to narrow the result to the tools the agent actually selected. */
+jest.mock('../structured/OpenAIImageTools', () =>
+  jest.fn(async () => [{ name: 'image_gen_oai' }, { name: 'image_edit_oai' }]),
+);
+
 jest.mock('~/server/services/Config', () => ({
   getAppConfig: jest.fn().mockResolvedValue({
     // Default app config for tool tests
@@ -557,6 +563,55 @@ describe('Tool Handlers', () => {
       );
     });
 
+    it('resolves endpoint imageInputMimeTypes preferring agent.endpoint over mutated agent.provider', async () => {
+      const serverName = 'vision-server';
+      const toolKey = `screenshot${Constants.mcp_delimiter}${serverName}`;
+      const serverConfig = {
+        type: 'streamable-http',
+        url: 'https://vision.example.com/mcp',
+        source: 'yaml',
+      };
+      mockGetServerConfig.mockResolvedValue(serverConfig);
+      mockCreateMCPTool.mockResolvedValue({ name: toolKey });
+
+      const req = {
+        user: { id: fakeUser._id.toString(), role: 'USER' },
+        config: {
+          fileConfig: {
+            endpoints: {
+              'My Gateway': { supportedMimeTypes: ['^image\\/(png|webp)$'] },
+            },
+          },
+        },
+      };
+
+      await loadTools({
+        user: fakeUser._id.toString(),
+        agent: { id: 'agent_1', endpoint: 'My Gateway', provider: 'openAI', model: 'vision-v1' },
+        tools: [toolKey],
+        options: { req },
+      });
+
+      expect(mockCreateMCPTool).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          imageInputMimeTypes: ['image/png', 'image/webp'],
+        }),
+      );
+
+      await loadTools({
+        user: fakeUser._id.toString(),
+        agent: { id: 'agent_2', provider: 'My Gateway', model: 'vision-v1' },
+        tools: [toolKey],
+        options: { req },
+      });
+
+      expect(mockCreateMCPTool).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          imageInputMimeTypes: ['image/png', 'image/webp'],
+        }),
+      );
+    });
+
     it('resolves normalized tool keys back to the raw server for config lookups', async () => {
       /** Model-facing keys embed `normalizeServerName(server)`, while the
        *  registry/config/cache are keyed by the raw config name — a
@@ -1014,6 +1069,56 @@ describe('Tool Handlers', () => {
           toolKey: secondToolKey,
         }),
       );
+    });
+  });
+
+  describe('image_gen_oai toolkit', () => {
+    const createOpenAIImageTools = require('../structured/OpenAIImageTools');
+
+    beforeEach(() => {
+      process.env.IMAGE_GEN_OAI_API_KEY = 'test-key';
+      createOpenAIImageTools.mockClear();
+    });
+
+    afterEach(() => {
+      delete process.env.IMAGE_GEN_OAI_API_KEY;
+    });
+
+    it('exposes only image_edit_oai for an edit-only agent', async () => {
+      const { loadedTools } = await loadTools({
+        user: fakeUser._id,
+        tools: ['image_edit_oai'],
+        options: { tool_resources: {}, req: { body: {} } },
+      });
+
+      expect(loadedTools.map((tool) => tool.name)).toEqual(['image_edit_oai']);
+    });
+
+    it('keeps both tools when the toolkit is selected', async () => {
+      const { loadedTools } = await loadTools({
+        user: fakeUser._id,
+        tools: ['image_gen_oai'],
+        options: { tool_resources: {}, req: { body: {} } },
+      });
+
+      expect(loadedTools.map((tool) => tool.name).sort()).toEqual([
+        'image_edit_oai',
+        'image_gen_oai',
+      ]);
+    });
+
+    it('deduplicates tools when both toolkit and child are selected', async () => {
+      const { loadedTools } = await loadTools({
+        user: fakeUser._id,
+        tools: ['image_gen_oai', 'image_edit_oai'],
+        options: { tool_resources: {}, req: { body: {} } },
+      });
+
+      expect(createOpenAIImageTools).toHaveBeenCalledTimes(1);
+      expect(loadedTools.map((tool) => tool.name).sort()).toEqual([
+        'image_edit_oai',
+        'image_gen_oai',
+      ]);
     });
   });
 

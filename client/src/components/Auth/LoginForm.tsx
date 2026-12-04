@@ -17,7 +17,7 @@ import { validateEmail } from '~/utils';
 import { useLocalize } from '~/hooks';
 
 type TLoginFormProps = {
-  onSubmit: (data: TLoginUser) => void;
+  onSubmit: (data: TLoginUser) => void | Promise<void>;
   startupConfig: TStartupConfig;
   error: Pick<TAuthContext, 'error'>['error'];
   setError: Pick<TAuthContext, 'setError'>['setError'];

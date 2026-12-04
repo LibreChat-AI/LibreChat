@@ -27,6 +27,7 @@ import { InMemoryJobStore } from '~/stream/implementations/InMemoryJobStore';
 import { RedisJobStore } from '~/stream/implementations/RedisJobStore';
 import { createStreamServices } from '~/stream/createStreamServices';
 import { GenerationJobManager } from '~/stream/GenerationJobManager';
+import { waitUntil } from '~/cache/__tests__/outage.helper';
 
 /** Suppress winston Console transport output (survives jest.resetModules) */
 jest.spyOn(console, 'log').mockImplementation();
@@ -1174,15 +1175,10 @@ describe('GenerationJobManager Integration Tests', () => {
   });
 
   describeRedis('Sequential Event Ordering (Redis)', () => {
-    /**
-     * These tests verify that events are delivered in strict sequential order
-     * when using Redis mode. This is critical because:
-     * 1. LLM streaming tokens must arrive in order for coherent output
-     * 2. Tool call argument deltas must be concatenated in order
-     * 3. Run step events must precede their deltas
-     *
-     * The fix: emitChunk now awaits Redis publish to ensure ordered delivery.
-     */
+    afterEach(async () => {
+      await GenerationJobManager.destroy();
+    });
+
     test('should maintain strict order for rapid sequential emits', async () => {
       jest.resetModules();
 
@@ -1206,7 +1202,7 @@ describe('GenerationJobManager Integration Tests', () => {
         }
       });
 
-      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(subscription).not.toBeNull();
 
       // Emit 30 events rapidly - with await, they must arrive in order
       for (let i = 0; i < 30; i++) {
@@ -1216,16 +1212,13 @@ describe('GenerationJobManager Integration Tests', () => {
         });
       }
 
-      await new Promise((resolve) => setTimeout(resolve, 300));
+      await waitUntil(() => receivedIndices.length >= 30);
 
       // Verify all events arrived in correct order
       expect(receivedIndices.length).toBe(30);
       for (let i = 0; i < 30; i++) {
         expect(receivedIndices[i]).toBe(i);
       }
-
-      subscription?.unsubscribe();
-      await GenerationJobManager.destroy();
     });
 
     test('should maintain order for tool call argument deltas', async () => {
@@ -1254,7 +1247,7 @@ describe('GenerationJobManager Integration Tests', () => {
         }
       });
 
-      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(subscription).not.toBeNull();
 
       // Simulate streaming JSON args: {"code": "print('hello')"}
       const argChunks = ['{"', 'code', '": "', 'print', "('", 'hello', "')", '"}'];
@@ -1272,14 +1265,10 @@ describe('GenerationJobManager Integration Tests', () => {
         });
       }
 
-      await new Promise((resolve) => setTimeout(resolve, 300));
+      await waitUntil(() => receivedArgs.length >= argChunks.length);
 
-      // This was the original bug - args would arrive scrambled without await
       expect(receivedArgs).toEqual(argChunks);
       expect(receivedArgs.join('')).toBe(`{"code": "print('hello')"}`);
-
-      subscription?.unsubscribe();
-      await GenerationJobManager.destroy();
     });
 
     test('should maintain order: on_run_step before on_run_step_delta', async () => {
@@ -1303,7 +1292,7 @@ describe('GenerationJobManager Integration Tests', () => {
         receivedEvents.push(data.event);
       });
 
-      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(subscription).not.toBeNull();
 
       // Emit in correct order: step first, then deltas
       await GenerationJobManager.emitChunk(streamId, {
@@ -1332,7 +1321,7 @@ describe('GenerationJobManager Integration Tests', () => {
         data: { id: 'step-1', result: { content: '{}' } },
       });
 
-      await new Promise((resolve) => setTimeout(resolve, 300));
+      await waitUntil(() => receivedEvents.length >= 4);
 
       // Verify ordering: step -> deltas -> completed
       expect(receivedEvents).toEqual([
@@ -1341,9 +1330,6 @@ describe('GenerationJobManager Integration Tests', () => {
         'on_run_step_delta',
         'on_run_step_completed',
       ]);
-
-      subscription?.unsubscribe();
-      await GenerationJobManager.destroy();
     });
 
     test('should not block other streams when awaiting emitChunk', async () => {
@@ -1380,7 +1366,8 @@ describe('GenerationJobManager Integration Tests', () => {
         }
       });
 
-      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(sub1).not.toBeNull();
+      expect(sub2).not.toBeNull();
 
       // Emit to both streams concurrently (simulating two LLM responses)
       const emitPromises: Promise<void>[] = [];
@@ -1400,7 +1387,7 @@ describe('GenerationJobManager Integration Tests', () => {
       }
       await Promise.all(emitPromises);
 
-      await new Promise((resolve) => setTimeout(resolve, 300));
+      await waitUntil(() => stream1Events.length >= 10 && stream2Events.length >= 10);
 
       // Each stream should have all events, in order within their stream
       expect(stream1Events.length).toBe(10);
@@ -1411,10 +1398,6 @@ describe('GenerationJobManager Integration Tests', () => {
         expect(stream1Events[i]).toBe(i);
         expect(stream2Events[i]).toBe(i * 100);
       }
-
-      sub1?.unsubscribe();
-      sub2?.unsubscribe();
-      await GenerationJobManager.destroy();
     });
   });
 

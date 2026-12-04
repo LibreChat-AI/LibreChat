@@ -1,31 +1,20 @@
-import { useMemo } from 'react';
 import { createInstance } from 'i18next';
 import { hasParallelLanes } from '@librechat/chat';
 import en from '@librechat/chat/locales/en.json';
 import { PortalProvider, ThemeProvider } from '@librechat/client';
+import { initReactI18next, I18nextProvider } from 'react-i18next';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { initReactI18next, I18nextProvider, useTranslation } from 'react-i18next';
-import {
-  useMessageContext,
-  emptyToolCallChrome,
-  MessagePartsHostProvider,
-} from '@librechat/chat/react';
-import {
-  ContentRow,
-  useAttachments,
-  AttachmentGroup,
-  contentPartsRenderer,
-} from '@librechat/chat/components';
-import type { ApprovalResumeHost, MessagePartsHost, ToolCallChrome } from '@librechat/chat/react';
+import { createMessagePartsHost, MessagePartsHostProvider } from '@librechat/chat/react';
+import { ContentRow, useAttachments, contentPartsRenderer } from '@librechat/chat/components';
+import type { ApprovalResumeHost, MessagePartsHost } from '@librechat/chat/react';
 import type { ContentPartsSlots } from '@librechat/chat/components';
-import type { PtcTrace } from '@librechat/chat';
 import type { ReactNode } from 'react';
 
 /**
  * An app that is not LibreChat, drawing a conversation with `@librechat/chat` alone: the package's
- * rows and parts, its compiled stylesheet, its shipped strings and the client package's theme. Every
- * member a host has to supply is filled here with what such an app has, which for a page with no
- * server is very little: no user, no files, no agents, no MCP servers.
+ * rows and parts, its compiled stylesheet, its shipped strings and the client package's theme. A
+ * page with no server has no user, files, agents or MCP servers, so its host names only the two
+ * things it does know and takes the package's own for every other member.
  */
 
 const i18n = createInstance();
@@ -37,30 +26,6 @@ void i18n.use(initReactI18next).init({
 });
 
 const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-
-const NO_STEER: [boolean, (steerId: string) => void] = [false, () => undefined];
-const NO_CLAIM: [string | null, () => void] = [null, () => undefined];
-/** The trace a programmatic tool call shows with no live run behind it. The package names this
- *  value internally but does not export it, so a host writes it out. */
-const NO_TRACE: PtcTrace = { entries: [], dropped: 0 };
-const USER_TEXT = {
-  enableUserMsgMarkdown: true,
-  collapseLongUserMessages: true,
-  usernameDisplay: false,
-};
-
-/** The tool card's strings and its attachment row, from the package and the shipped strings. */
-function useToolCallChrome(): ToolCallChrome {
-  const { t } = useTranslation();
-  return useMemo(
-    () => ({
-      ...emptyToolCallChrome(),
-      localize: (key, values) => t(key, values),
-      renderAttachments: (attachments) => <AttachmentGroup attachments={attachments} />,
-    }),
-    [t],
-  );
-}
 
 /**
  * MCP Apps are the host's to run. This page has no App runtime, so it marks where each one goes;
@@ -84,39 +49,14 @@ const resume: ApprovalResumeHost = {
   readMessages: () => null,
 };
 
-/** The settings follow LibreChat's defaults, so a difference the check finds is the package's. */
-export const outsideHost: MessagePartsHost = {
-  useMessage: () => {
-    const { messageId, isSubmitting, isLatestMessage, nextType, conversationId, partIndex } =
-      useMessageContext();
-    return { messageId, isSubmitting, isLatestMessage, nextType, conversationId, partIndex };
-  },
+/**
+ * Every member left out is the package's own, which follows LibreChat's default settings, so a
+ * difference the check finds is the package's.
+ */
+export const outsideHost: MessagePartsHost = createMessagePartsHost({
   renderContentParts: contentPartsRenderer(outsideSlots),
-  renderFilePreview: () => null,
-  useSmoothStreaming: () => false,
-  useAgent: () => undefined,
-  renderAgentIcon: () => null,
-  renderAgentAvatar: () => null,
-  useFontSize: () => 'text-base',
-  useShowThinking: () => false,
-  useAutoExpandTools: () => false,
-  useLaTeXParsing: () => true,
-  useChatDirection: () => 'auto',
-  useUserTextPreferences: () => USER_TEXT,
-  useUser: () => undefined,
-  useFileMap: () => undefined,
-  useToast: () => () => undefined,
-  useSandboxStarting: () => false,
-  usePtcTrace: () => NO_TRACE,
-  useToolArtifactClaim: () => NO_CLAIM,
-  useSteerEscalating: () => false,
-  usePaneConversationId: () => null,
-  useLiveAppliedSteer: () => NO_STEER,
-  useShare: () => ({}),
-  useLoadedSkill: () => undefined,
-  useToolCallChrome,
   useApprovalResumeHost: () => resume,
-};
+});
 
 /** The providers an outside app wraps the chat in, per the package README. */
 export function OutsideProviders({ children }: { children: ReactNode }) {

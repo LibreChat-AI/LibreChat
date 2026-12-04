@@ -10,23 +10,10 @@ import { createMessagePartsHost } from '../../../__fixtures__/partsHost';
 import { MessagePartsHostProvider } from '../../../react/host';
 import Attachment, { AttachmentGroup } from '../Attachment';
 import { FilesHostProvider } from '../../../react/files';
+import { initEnglish } from '../../../__fixtures__/i18n';
 import { HiddenAttachmentsContext } from '../media';
 
-const TRANSLATIONS: Record<string, string> = {
-  com_ui_download: 'Download',
-  com_ui_n_files: '{{0}} files',
-  com_ui_show_n_files: 'Show {{0}} files',
-  com_ui_hide_n_files: 'Hide {{0}} files',
-};
-
-jest.mock('@librechat/client', () => ({
-  ...jest.requireActual('@librechat/client'),
-  useLocalize: () => (key: string, values?: Record<string, string>) =>
-    Object.entries(values ?? {}).reduce(
-      (text, [name, value]) => text.replace(`{{${name}}}`, value),
-      TRANSLATIONS[key] ?? key,
-    ),
-}));
+beforeAll(initEnglish);
 
 const baseHost: FilesHost = {
   renderEndpointIcon: () => null,
@@ -172,6 +159,65 @@ describe('AttachmentGroup', () => {
 
     expect(screen.queryByRole('button', { name: /files$/ })).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'results.zip' })).toBeInTheDocument();
+  });
+});
+
+describe('AttachmentGroup identity dedup', () => {
+  it('collapses two attachments sharing a file identity into a single, non-folded row', () => {
+    renderRow(
+      <AttachmentGroup
+        attachments={[
+          file({ file_id: 'dup', filename: 'report.pptx' }),
+          file({ file_id: 'dup', filename: 'report.pptx' }),
+        ]}
+      />,
+    );
+
+    expect(screen.queryByRole('button', { name: /^Show \d+ files$/ })).not.toBeInTheDocument();
+    expect(screen.getAllByRole('button', { name: 'report.pptx' })).toHaveLength(1);
+  });
+
+  it('folds distinct identities only, using the last occurrence for a repeated identity', () => {
+    renderRow(
+      <AttachmentGroup
+        attachments={[
+          file({ file_id: 'dup', filename: 'old-name.zip' }),
+          file({ file_id: 'other', filename: 'notes.zip' }),
+          file({ file_id: 'dup', filename: 'new-name.zip' }),
+        ]}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Show 2 files' }));
+
+    expect(screen.getByRole('button', { name: 'new-name.zip' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'old-name.zip' })).not.toBeInTheDocument();
+  });
+
+  it('keeps id-less files with the same name but different filepaths as two rows', () => {
+    renderRow(
+      <AttachmentGroup
+        attachments={[
+          file({ file_id: undefined, filename: 'output.csv', filepath: '/uploads/a/output.csv' }),
+          file({ file_id: undefined, filename: 'output.csv', filepath: '/uploads/b/output.csv' }),
+        ]}
+      />,
+    );
+
+    expect(screen.getByRole('button', { name: 'Show 2 files' })).toBeInTheDocument();
+  });
+
+  it('collapses id-less files sharing the same filepath into one row', () => {
+    renderRow(
+      <AttachmentGroup
+        attachments={[
+          file({ file_id: undefined, filename: 'output.csv', filepath: '/uploads/a/output.csv' }),
+          file({ file_id: undefined, filename: 'output.csv', filepath: '/uploads/a/output.csv' }),
+        ]}
+      />,
+    );
+
+    expect(screen.queryByRole('button', { name: /^Show \d+ files$/ })).not.toBeInTheDocument();
   });
 });
 

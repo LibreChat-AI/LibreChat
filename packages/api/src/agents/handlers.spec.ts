@@ -33,6 +33,7 @@ import { ContentFilterError } from '../middleware/contentFilter';
 import { WorkspaceToolHttpError } from '../code/workspace';
 import { createAttachedWorkspaceBashTool, stampCommandExecutor } from '../code/command';
 import { createCodeApiUploadRegistry } from '~/utils';
+import { MODEL_ONLY_ARTIFACT_KEY } from './tools';
 
 function createMockTool(
   name: string,
@@ -2185,12 +2186,14 @@ describe('createToolExecuteHandler', () => {
     function createPrimingSkillHandler(
       skillName: string,
       batchUploadCodeEnvFiles: NonNullable<ToolExecuteOptions['batchUploadCodeEnvFiles']>,
+      codeExecutionContext?: Record<string, unknown>,
     ) {
       const loadTools: ToolExecuteOptions['loadTools'] = jest.fn(async () => ({
         loadedTools: [],
         configurable: {
           accessibleSkillIds: skillsInScope(),
           codeEnvAvailable: true,
+          ...(codeExecutionContext ? { codeExecutionContext } : {}),
           req: {
             user: { id: 'user-1', tenantId: 'tenant-1' },
             app: { locals: { codeApiUploadRegistry: createCodeApiUploadRegistry() } },
@@ -2580,6 +2583,38 @@ describe('createToolExecuteHandler', () => {
       expect(result.content).toContain('/mnt/data/skills/note-fail-skill/');
       expect(result.content).toContain('read_file');
       expect(result.artifact).toBeUndefined();
+    });
+
+    it('uses $LIBRECHAT_CODE_DATA_DIR for injected skill instructions and unavailability notes on attached workspaces', async () => {
+      const batchUploadCodeEnvFiles = jest.fn(async () => {
+        throw new Error('Request failed with status code 429');
+      });
+      const handler = createPrimingSkillHandler('attached-skill', batchUploadCodeEnvFiles, {
+        baseUrl: 'https://attached.example.com/v1',
+        codeSessionKey: 'execute_code:attached',
+        executionProfile: 'stateful',
+        statefulSessions: true,
+        environmentType: 'attached',
+        codeWorkspace: {
+          environmentId: 'env-1',
+          workspaceId: 'ws-1',
+          operations: ['execute_command'],
+        },
+      });
+
+      const [result] = await invokeHandler(handler, [
+        {
+          id: 'call_attached_prime_fail',
+          name: Constants.SKILL_TOOL,
+          args: { skillName: 'attached-skill' },
+        },
+      ]);
+
+      expect(result.status).toBe('success');
+      expect(result.injectedMessages?.[0].content).toContain(
+        'Skill base directory: $LIBRECHAT_CODE_DATA_DIR/skills/attached-skill',
+      );
+      expect(result.content).toContain('$LIBRECHAT_CODE_DATA_DIR/skills/attached-skill/');
     });
 
     it('omits the unavailability note when file priming succeeds', async () => {
@@ -6907,7 +6942,13 @@ describe('createToolExecuteHandler', () => {
       const followUpFiles = readSandboxFile.mock.calls[1][0].files;
       expect(followUpFiles).toEqual([
         skillRef,
-        { id: 'file-note', name: 'note.md', kind: 'user', storage_session_id: 'sess-write' },
+        {
+          id: 'file-note',
+          resource_id: 'file-note',
+          name: 'note.md',
+          kind: 'user',
+          storage_session_id: 'sess-write',
+        },
       ]);
       expect(writeSandboxFile.mock.calls[1][0].files).toEqual(followUpFiles);
       expect(writeSandboxFile.mock.calls[1][0].session_id).toBe('sess-write');
@@ -6950,11 +6991,19 @@ describe('createToolExecuteHandler', () => {
       expect(writeSandboxFile.mock.calls[1][0].files).toEqual([
         {
           id: 'file-legacy',
+          resource_id: 'file-legacy',
           name: 'legacy.md',
+          kind: 'user',
           session_id: 'store-legacy',
           storage_session_id: 'store-legacy',
         },
-        { id: 'file-fresh', name: 'fresh.md', storage_session_id: 'sess-exec' },
+        {
+          id: 'file-fresh',
+          resource_id: 'file-fresh',
+          name: 'fresh.md',
+          kind: 'user',
+          storage_session_id: 'sess-exec',
+        },
       ]);
     });
 
@@ -6988,7 +7037,134 @@ describe('createToolExecuteHandler', () => {
       ]);
 
       expect(writeSandboxFile.mock.calls[1][0].files).toEqual([
-        { id: 'file-dup', name: 'dup.md', storage_session_id: 'store-1', kind: 'user' },
+        {
+          id: 'file-dup',
+          resource_id: 'file-dup',
+          name: 'dup.md',
+          storage_session_id: 'store-1',
+          kind: 'user',
+        },
+      ]);
+    });
+
+    it('mounts an output ref with the resource identity codeapi requires', async () => {
+      /* Output refs from `/exec` carry no `resource_id` (optional on
+       * `FileRef`), but codeapi validates it on every mounted input file
+       * (`CodeEnvFile`) and rejects the whole call with a 400 when it is
+       * missing. ToolNode normalizes refs before code calls mount them, so
+       * only a second authoring call in the same batch hit this. */
+      const readSandboxFile = jest.fn(async (_params: SandboxIoParams) => {
+        throw new Error('cat: /mnt/data/out.md: No such file or directory');
+      });
+      const writeSandboxFile = jest.fn(async (_params: SandboxIoParams) => ({
+        stdout: 'WROTE 2 bytes to /mnt/data/out.md\n',
+        session_id: 'sess-exec',
+        files: [{ id: 'file-out', name: 'out.md' }],
+      }));
+      const handler = makeSandboxAuthoringHandler({ readSandboxFile, writeSandboxFile });
+
+      await invokeHandler(handler, [
+        {
+          id: 'call_out_1',
+          name: 'create_file',
+          args: { path: '/mnt/data/out.md', content: 'hi' },
+        } as unknown as ToolCallRequest,
+        {
+          id: 'call_out_2',
+          name: 'create_file',
+          args: { path: '/mnt/data/out.md', content: 'hi again', overwrite: true },
+        } as unknown as ToolCallRequest,
+      ]);
+
+      const mounted = [
+        {
+          id: 'file-out',
+          resource_id: 'file-out',
+          name: 'out.md',
+          kind: 'user',
+          storage_session_id: 'sess-exec',
+        },
+      ];
+      expect(readSandboxFile.mock.calls[1][0].files).toEqual(mounted);
+      expect(writeSandboxFile.mock.calls[1][0].files).toEqual(mounted);
+    });
+
+    it('preserves existing non-user identity when an echoed ref omits kind and resource_id', async () => {
+      const skillRef = {
+        id: 'skill-file-1',
+        resource_id: 'skill-1',
+        name: 'SKILL.md',
+        kind: 'skill' as const,
+        version: 7,
+        storage_session_id: 'store-skill',
+      };
+      const agentRef = {
+        id: 'agent-file-1',
+        resource_id: 'agent-1',
+        name: 'shared.csv',
+        kind: 'agent' as const,
+        storage_session_id: 'store-agent',
+      };
+      const readSandboxFile = jest.fn(async (_params: SandboxIoParams) => {
+        throw new Error('cat: /mnt/data/out.md: No such file or directory');
+      });
+      const writeSandboxFile = jest.fn(async (_params: SandboxIoParams) => ({
+        stdout: 'WROTE 2 bytes to /mnt/data/out.md\n',
+        session_id: 'sess-exec',
+        files: [
+          {
+            id: 'skill-file-1',
+            name: 'SKILL.md',
+            storage_session_id: 'store-skill',
+            inherited: true as const,
+          },
+          {
+            id: 'agent-file-1',
+            name: 'shared.csv',
+            storage_session_id: 'store-agent',
+            inherited: true as const,
+          },
+          { id: 'file-empty-res', name: 'out.md', kind: 'user' as const, resource_id: '' },
+          { id: 'orphan-agent-file', name: 'orphan.csv', kind: 'agent' as const },
+        ],
+      }));
+      const handler = makeSandboxAuthoringHandler({ readSandboxFile, writeSandboxFile });
+      const codeSessionContext = {
+        session_id: 'sess-prev',
+        files: [skillRef, agentRef],
+      };
+
+      await invokeHandler(handler, [
+        {
+          id: 'call_echo_1',
+          name: 'create_file',
+          args: { path: '/mnt/data/out.md', content: 'hi' },
+          codeSessionContext,
+        } as unknown as ToolCallRequest,
+        {
+          id: 'call_echo_2',
+          name: 'create_file',
+          args: { path: '/mnt/data/out.md', content: 'hi again', overwrite: true },
+          codeSessionContext,
+        } as unknown as ToolCallRequest,
+      ]);
+
+      expect(readSandboxFile.mock.calls[1][0].files).toEqual([
+        { ...skillRef, inherited: true },
+        { ...agentRef, inherited: true },
+        {
+          id: 'file-empty-res',
+          resource_id: 'file-empty-res',
+          name: 'out.md',
+          kind: 'user',
+          storage_session_id: 'sess-exec',
+        },
+        {
+          id: 'orphan-agent-file',
+          name: 'orphan.csv',
+          kind: 'agent',
+          storage_session_id: 'sess-exec',
+        },
       ]);
     });
 
@@ -8357,6 +8533,11 @@ describe('createToolExecuteHandler', () => {
       const sandboxFiles = [
         { id: 'file-queued', name: 'queued.txt', storage_session_id: 'sess-new' },
       ];
+      const mountedFiles = sandboxFiles.map((file) => ({
+        ...file,
+        resource_id: file.id,
+        kind: 'user',
+      }));
       const readSandboxFile = jest.fn(
         async ({
           session_id,
@@ -8371,7 +8552,7 @@ describe('createToolExecuteHandler', () => {
           }
 
           expect(session_id).toBe('sess-new');
-          expect(files).toEqual(sandboxFiles);
+          expect(files).toEqual(mountedFiles);
           return { content: 'hello world\n' };
         },
       );
@@ -8392,7 +8573,7 @@ describe('createToolExecuteHandler', () => {
             expect(content).toBe('hello world\n');
           } else {
             expect(session_id).toBe('sess-new');
-            expect(files).toEqual(sandboxFiles);
+            expect(files).toEqual(mountedFiles);
             expect(content).toBe('goodbye world\n');
           }
           return {
@@ -8778,6 +8959,59 @@ describe('createToolExecuteHandler', () => {
         expect(results[1].content).toEqual(results[0].content);
         expect(results[1].artifact).toEqual(results[0].artifact);
       }
+    });
+
+    it('returns a skill image to the model without attaching it to the chat', async () => {
+      const image = Buffer.from(
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
+        'base64',
+      );
+      const handler = createToolExecuteHandler({
+        loadTools: async () => ({
+          loadedTools: [],
+          configurable: {
+            req: { user: { id: 'user-1' }, config: {} },
+            accessibleSkillIds: skillsInScope(),
+          },
+        }),
+        getSkillByName: async () => ({
+          _id: '507f1f77bcf86cd799439011' as unknown as never,
+          name: 'image-skill',
+          body: '# Image',
+          fileCount: 1,
+          version: 1,
+        }),
+        getSkillFileByPath: async (_id, relativePath) => ({
+          mimeType: 'image/png',
+          bytes: image.length,
+          isBinary: true,
+          filepath: `/storage/${relativePath}`,
+          source: 'local',
+          relativePath,
+        }),
+        getStrategyFunctions: () => ({
+          getDownloadStream: async () => Readable.from(image),
+        }),
+      });
+
+      const [result] = await invokeHandler(handler, [
+        {
+          id: 'skill-image',
+          name: Constants.READ_FILE,
+          args: { path: 'skills/image-skill/chart.png' },
+        },
+      ]);
+
+      expect(result.status).toBe('success');
+      expect(result.artifact).toMatchObject({
+        [MODEL_ONLY_ARTIFACT_KEY]: true,
+        content: [
+          {
+            type: 'image_url',
+            image_url: { url: `data:image/png;base64,${image.toString('base64')}` },
+          },
+        ],
+      });
     });
 
     it('refuses incomplete or oversized sandbox text instead of reporting a false EOF', async () => {
@@ -10664,8 +10898,9 @@ describe('createToolExecuteHandler', () => {
       /**
        * `read_file` on a sandbox image returns the bytes as an `image_url`
        * artifact the model can see. The SDK folds `artifact.content` into
-       * the model-visible message and the host tool-end callback saves the
-       * same data URL as a viewable attachment. `readSandboxFile` (the text
+       * the model-visible message; the model-only marker keeps the host
+       * tool-end callback from re-attaching the read to the chat on every
+       * call. `readSandboxFile` (the text
        * `cat` path) must NOT be used — its JSON transport corrupts image
        * bytes, which was the matplotlib-shape mojibake regression.
        */
@@ -10709,6 +10944,7 @@ describe('createToolExecuteHandler', () => {
         expect(result.content).toContain('Image:');
         expect(result.content).toContain('image/png');
         expect(result.artifact).toMatchObject({
+          [MODEL_ONLY_ARTIFACT_KEY]: true,
           content: [{ type: 'image_url', image_url: { url: `data:image/png;base64,${PNG_B64}` } }],
         });
       });

@@ -12,6 +12,8 @@ export interface ResourceLockAcquireData {
   ttlMs: number;
   /** Longest wait for the lock index to be ready; defaults to a short internal bound. */
   readyWaitMs?: number;
+  /** Maximum time allowed for the shared index build and this caller’s readiness check. */
+  indexBuildWaitMs?: number;
 }
 
 export interface ResourceLockReleaseData {

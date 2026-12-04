@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import type { TMessageContentParts } from './types/content';
+import type { StoredContentPart } from './types/content';
 import type { AgentSubagentGraph } from './types/agents';
 import type { SearchResultData } from './types/web';
 import type { FunctionTool } from './types/tools';
@@ -9,11 +9,12 @@ import {
   CODE_WORKSPACE_ID_PATTERN,
   CODE_WORKSPACE_CHECKOUT_MODES,
   MAX_AGENT_CODE_ENVIRONMENT_CHOICES,
+  MAX_ADDITIONAL_CODE_WORKSPACES,
 } from './code/workspace';
-import { isGeminiHydrogen, GEMINI_HYDROGEN_OUTPUT_TOKENS } from './gemini';
 import { userSubmittedMessageFieldPathSchema } from './filters';
 import { TFeedback, feedbackSchema } from './feedback';
 import { CODE_APPROVAL_MODES } from './code/approval';
+import { getGeminiForegroundLimits } from './gemini';
 import { Tools } from './types/tools';
 
 export const isUUID = z.guid();
@@ -437,6 +438,7 @@ export const defaultAgentFormValues = {
   code_environment_id: undefined as string | null | undefined,
   code_environment_ids: [] as string[],
   code_workspace_id: undefined as string | undefined,
+  code_additional_workspace_ids: undefined as string[] | undefined,
   repositoryInstructions: undefined as 'prefer' | 'defer' | 'off' | undefined,
   category: 'general',
   support_contact: {
@@ -452,6 +454,7 @@ export const defaultAgentFormValues = {
   skills_enabled: undefined as boolean | undefined,
   /** Enables runtime skill creation without exposing an existing skill catalog. */
   skill_authoring_enabled: undefined as boolean | undefined,
+  text_only: undefined as boolean | undefined,
   /** Explicit catalog scope. Missing preserves the legacy enabled + empty = all behavior. */
   skills_scope: undefined as SkillsScope | undefined,
   /** `undefined` = feature disabled by default (no subagent tool injected). */
@@ -546,8 +549,9 @@ const GOOGLE_LEGACY_MAX_OUTPUT = 8192 as const;
  * (2.0 and earlier, including legacy image models) and Gemma retain the 8K limit.
  */
 const getGoogleMaxOutputTokens = (modelName: string): number => {
-  if (isGeminiHydrogen(modelName)) {
-    return GEMINI_HYDROGEN_OUTPUT_TOKENS;
+  const limits = getGeminiForegroundLimits(modelName);
+  if (limits) {
+    return limits.output;
   }
   if (/gemini-(?:2\.5|[3-9]|\d{2,})/i.test(modelName)) {
     if (/image/i.test(modelName)) {
@@ -956,11 +960,7 @@ const tTriggerEventSchema = z.object({
  * event, field by field and bounded. Its text was written by people outside the deployment,
  * so a model is given it only as labelled data, never as part of the prompt.
  */
-export const tTriggerDetailSchema = z.object({
-  /** `owner/name` of the repository, as it read when the event was sent. */
-  repo: z.string(),
-  /** The pull request's number in that repository. */
-  number: z.number(),
+const triggerDetailFields = {
   /** The account that caused the event. */
   actor: z.string(),
   /** True when that account is a bot, such as an app's own. */
@@ -979,9 +979,65 @@ export const tTriggerDetailSchema = z.object({
   branch: z.string().optional(),
   /** The pull request's labels. */
   labels: z.array(z.string()).optional(),
+};
+
+const triggerItemFields = {
+  /**
+   * `owner/name` of the repository, as it read when the event was sent. With `number`, on an
+   * event about a pull request or a GitHub issue; absent on one about another kind of item,
+   * which has `item`.
+   */
+  repo: z.string().optional(),
+  /** The pull request's or issue's number in that repository. */
+  number: z.number().optional(),
+  /**
+   * With `repo` and `number`, `issue` on an event about a GitHub issue. Absent on one about a
+   * pull request, which every turn before issues were offered is.
+   */
+  kind: z.literal('issue').optional(),
+  /**
+   * The item as its provider spells it, such as a Linear issue's `ENG-123`, on an event that
+   * is not about a pull request. Display text; never an identity.
+   */
+  item: z.string().optional(),
+};
+
+/** Another event answered by this turn; absent item fields inherit the root's item. */
+export const tTriggerDetailEventSchema = tTriggerEventSchema.extend({
+  ...triggerItemFields,
+  ...triggerDetailFields,
+});
+
+export type TTriggerDetailEvent = z.infer<typeof tTriggerDetailEventSchema>;
+
+export const tTriggerDetailSchema = z.object({
+  ...triggerItemFields,
+  ...triggerDetailFields,
+  /**
+   * On a turn that answers several events at once: the others, oldest
+   * first. The fields beside this one describe the event the turn's delivery carried. A client
+   * that does not know the field shows that one event alone.
+   */
+  more: z.array(tTriggerDetailEventSchema).optional(),
 });
 
 export type TTriggerDetail = z.infer<typeof tTriggerDetailSchema>;
+
+/**
+ * What a sender posted, on the first message of the turn an event about no item started, such
+ * as a delivery from a webhook source. Copied from the verified delivery and bounded. Its text
+ * was written outside the deployment, so a model is given it only as labelled data.
+ */
+export const tTriggerNoticeSchema = z.object({
+  /** The sender's own name for the event, such as `invoice.paid`, when it gave one. */
+  kind: z.string().optional(),
+  /** An excerpt of the body, when it is text short enough to keep. */
+  text: z.string().optional(),
+  /** The body's size in bytes as it arrived. */
+  bytes: z.number().optional(),
+});
+
+export type TTriggerNotice = z.infer<typeof tTriggerNoticeSchema>;
 
 /**
  * What started a turn no person sent, on the turn's first message. The server writes it from
@@ -998,11 +1054,14 @@ export const tMessageTriggerSchema = z.object({
   origin: z.object({ event: tTriggerEventSchema }).optional(),
   /** On a turn an event subscription started: what the event was about. */
   detail: tTriggerDetailSchema.optional(),
+  /** On a turn an event subscription started from an event about no item: what was posted. */
+  notice: tTriggerNoticeSchema.optional(),
 });
 
 export type TMessageTrigger = z.infer<typeof tMessageTriggerSchema>;
 
 export const tMessageSchema = z.object({
+  playgroundOrigin: z.boolean().optional(),
   messageId: z.string(),
   endpoint: z.string().optional(),
   clientId: z.string().nullable().optional(),
@@ -1024,6 +1083,7 @@ export const tMessageSchema = z.object({
   isUserSubmitted: z.boolean().optional(),
   trigger: tMessageTriggerSchema.optional(),
   /** JSON pointers to caller-authored fields in an otherwise mixed model response. */
+  artifactRevisions: z.record(z.string(), z.number().int().nonnegative()).optional(),
   userSubmittedPaths: z.array(z.string().startsWith('/')).optional(),
   /** Exact HITL message-field identity for caller-authored values stored in mixed responses. */
   userSubmittedMessageFieldPaths: z.array(userSubmittedMessageFieldPathSchema).optional(),
@@ -1208,8 +1268,9 @@ export type TAttachment =
       TAttachmentMetadata);
 
 export type TMessage = z.input<typeof tMessageSchema> & {
+  hasCheckpointSummary?: boolean;
   children?: TMessage[];
-  content?: TMessageContentParts[];
+  content?: StoredContentPart[];
   files?: Partial<TFile>[];
   depth?: number;
   siblingIndex?: number;
@@ -1283,6 +1344,11 @@ export const tConversationSchema = z.object({
           environmentId: z.string().regex(CODE_WORKSPACE_ID_PATTERN),
           workspaceId: z.string().regex(CODE_WORKSPACE_ID_PATTERN),
           checkout: z.enum(CODE_WORKSPACE_CHECKOUT_MODES).optional(),
+          additionalWorkspaceIds: z
+            .array(z.string().regex(CODE_WORKSPACE_ID_PATTERN))
+            .min(1)
+            .max(MAX_ADDITIONAL_CODE_WORKSPACES)
+            .optional(),
           agentIds: z
             .array(z.string().regex(CODE_WORKSPACE_ID_PATTERN))
             .min(1)
@@ -1372,6 +1438,7 @@ export const tConversationSchema = z.object({
   agent_id: z.string().optional(),
   /** Durable parent/child navigation for a subagent thread. */
   subagentThread: subagentThreadLineageSchema.optional(),
+  messageDeletionLocked: z.boolean().optional(),
   /* AWS Bedrock */
   region: z.string().optional(),
   maxTokens: coerceNumber.optional(),

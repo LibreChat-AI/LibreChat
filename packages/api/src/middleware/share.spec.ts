@@ -145,6 +145,75 @@ describe('createSharePolicyMiddleware', () => {
     expect(res.status).not.toHaveBeenCalled();
   });
 
+  it('lets whoever manages events share a connection with everyone, and nobody else', async () => {
+    const { checkSharePublicAccess, checkShareAccess } = createSharePolicyMiddleware({
+      getRoleByName,
+      hasCapability,
+    });
+    getRoleByName.mockResolvedValue(createRole({}));
+    const request = () =>
+      createRequest({
+        params: { resourceType: ResourceType.EVENT_CONNECTION },
+        body: { public: true },
+      });
+
+    const denied = createResponse();
+    await checkSharePublicAccess(request(), denied, next);
+    expect(denied.status).toHaveBeenCalledWith(403);
+    expect(next).not.toHaveBeenCalled();
+
+    hasCapability.mockResolvedValue(true);
+    const allowed = createResponse();
+    await checkSharePublicAccess(request(), allowed, next);
+    await checkShareAccess(request(), allowed, next);
+    expect(allowed.status).not.toHaveBeenCalled();
+    expect(next).toHaveBeenCalledTimes(2);
+  });
+
+  it("lets a connection's owner share it with people, the ACL having checked them", async () => {
+    const { checkShareAccess, checkSharePublicAccess } = createSharePolicyMiddleware({
+      getRoleByName,
+      hasCapability,
+    });
+    getRoleByName.mockResolvedValue(createRole({}));
+    const people = createRequest({
+      params: { resourceType: ResourceType.EVENT_CONNECTION },
+      body: { updated: [{ type: PrincipalType.USER }] },
+    });
+    const res = createResponse();
+    await checkShareAccess(people, res, next);
+    await checkSharePublicAccess(people, res, next);
+    expect(res.status).not.toHaveBeenCalled();
+    expect(next).toHaveBeenCalledTimes(2);
+
+    // Sharing it with everyone still takes the management capability.
+    const everyone = createResponse();
+    await checkSharePublicAccess(
+      createRequest({
+        params: { resourceType: ResourceType.EVENT_CONNECTION },
+        body: { public: true },
+      }),
+      everyone,
+      next,
+    );
+    expect(everyone.status).toHaveBeenCalledWith(403);
+  });
+
+  it('keeps public sharing of other types to the role, whatever capability the user holds', async () => {
+    const { checkSharePublicAccess } = createSharePolicyMiddleware({
+      getRoleByName,
+      hasCapability,
+    });
+    hasCapability.mockResolvedValue(true);
+    getRoleByName.mockResolvedValue(
+      createRole({ [PermissionTypes.SKILLS]: { [Permissions.SHARE_PUBLIC]: false } }),
+    );
+    const res = createResponse();
+    await checkSharePublicAccess(createRequest({ body: { public: true } }), res, next);
+    expect(res.status).toHaveBeenCalledWith(403);
+    expect(next).not.toHaveBeenCalled();
+  });
+
   it('still requires SHARE_PUBLIC when public sharing is enabled', async () => {
     const { checkSharePublicAccess } = createSharePolicyMiddleware({
       getRoleByName,

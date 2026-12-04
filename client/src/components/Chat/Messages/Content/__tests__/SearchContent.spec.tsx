@@ -3,7 +3,7 @@ import { RecoilRoot } from 'recoil';
 import { render as rtlRender, screen } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { ContentTypes, ErrorTypes, ViolationTypes } from 'librechat-data-provider';
-import type { TMessage, TMessageContentParts } from 'librechat-data-provider';
+import type { TAttachment, TMessage, TMessageContentParts } from 'librechat-data-provider';
 import SearchContent, {
   rendersMarkdownLite,
 } from '~/components/Chat/Messages/Content/SearchContent';
@@ -42,10 +42,21 @@ jest.mock('@librechat/chat/dist/components/errors/ErrorText.cjs', () => {
   };
 });
 
-jest.mock('../MarkdownLite', () => ({
-  __esModule: true,
-  default: ({ content }: { content: string }) => <div data-testid="markdown-lite">{content}</div>,
-}));
+jest.mock('../MarkdownLite', () => {
+  const { useMediaContext } = jest.requireActual('~/Providers/MediaContext');
+  function MockMarkdownLite({ content }: { content: string }) {
+    const { filesByName } = useMediaContext();
+    return (
+      <div data-testid="markdown-lite" data-files={[...(filesByName?.keys() ?? [])].join(',')}>
+        {content}
+      </div>
+    );
+  }
+  return {
+    __esModule: true,
+    default: MockMarkdownLite,
+  };
+});
 
 const message = (overrides: Partial<TMessage> = {}): TMessage =>
   ({ messageId: 'm', text: 'hi', ...overrides }) as TMessage;
@@ -145,5 +156,23 @@ describe('SearchContent', () => {
       'data-source-agent',
       'agent_writer',
     );
+  });
+
+  it('publishes MediaContext filesByName for message attachments', () => {
+    const deck = {
+      filename: 'deck.pptx',
+      filepath: '/api/share/s1/files/f1',
+      file_id: 'f1',
+    } as unknown as TAttachment;
+    render(
+      <RecoilRoot>
+        <SearchContent
+          message={message({ text: 'See [deck](/mnt/data/deck.pptx)' })}
+          attachments={[deck]}
+        />
+      </RecoilRoot>,
+    );
+
+    expect(screen.getByTestId('markdown-lite')).toHaveAttribute('data-files', 'deck.pptx');
   });
 });

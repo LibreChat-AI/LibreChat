@@ -20,6 +20,7 @@ type StorageFile = {
   user?: { toString(): string };
   tenantId?: string;
   updatedAt?: Date | string;
+  expiredAt?: Date | string | null;
   embedded?: boolean;
   metadata?: Record<string, unknown>;
 };

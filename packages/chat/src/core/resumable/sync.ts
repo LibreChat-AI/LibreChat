@@ -19,6 +19,7 @@ import type {
 } from 'librechat-data-provider';
 import type { StreamContext } from './terminal';
 import type { StepEvent } from '../reducer';
+import { recordCompaction, recordCompactionStep } from './compaction';
 import { getStepEventId, isOAuthStepEvent } from './events';
 import { buildResumeEventSubmission } from './resume';
 import { placeResumedResponse } from './placement';
@@ -78,8 +79,12 @@ export function handleSync(ctx: StreamContext, data: ChatSyncFrame): void {
 
   const pendingOAuthPrompts = data.resumeState?.pendingOAuthPrompts ?? [];
   const pendingOAuthStepIds = new Set(pendingOAuthPrompts.map((prompt) => prompt.stepId));
+  if (data.resumeState?.pendingCompaction === true) {
+    recordCompaction(ctx, 'queued');
+  }
   if (data.resumeState?.runSteps) {
     for (const runStep of data.resumeState.runSteps) {
+      recordCompactionStep(ctx, runStep);
       if (pendingOAuthStepIds.has(runStep.id)) {
         continue;
       }
@@ -208,6 +213,9 @@ export function handleSync(ctx: StreamContext, data: ChatSyncFrame): void {
       } else if (replayEvent.event === ReasoningLabelEvents.ON_REASONING_LABEL_ATTEMPT) {
         // Durable provider-call budget reservations never render.
       } else if (replayEvent.event != null) {
+        if (replayEvent.event === StepEvents.ON_RUN_STEP) {
+          recordCompactionStep(ctx, replayEvent.data as Agents.RunStep);
+        }
         if (
           replayEvent.event === StepEvents.ON_MESSAGE_DELTA ||
           replayEvent.event === StepEvents.ON_REASONING_DELTA
@@ -258,6 +266,9 @@ export function handleSync(ctx: StreamContext, data: ChatSyncFrame): void {
       } else if (pendingEvent.event === ReasoningLabelEvents.ON_REASONING_LABEL_ATTEMPT) {
         // Durable provider-call budget reservations never render.
       } else if (pendingEvent.event != null) {
+        if (pendingEvent.event === StepEvents.ON_RUN_STEP) {
+          recordCompactionStep(ctx, pendingEvent.data);
+        }
         if (
           pendingEvent.event === StepEvents.ON_MESSAGE_DELTA ||
           pendingEvent.event === StepEvents.ON_REASONING_DELTA

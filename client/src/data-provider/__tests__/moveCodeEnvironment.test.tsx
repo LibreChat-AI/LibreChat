@@ -1,10 +1,10 @@
 import { createElement } from 'react';
 import { AxiosError } from 'axios';
 import { Provider, createStore } from 'jotai';
-import { dataService, QueryKeys } from 'librechat-data-provider';
 import { act, renderHook, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query';
-import type { TConversation } from 'librechat-data-provider';
+import { Constants, dataService, EModelEndpoint, QueryKeys } from 'librechat-data-provider';
+import type { TConversation, TSubmission } from 'librechat-data-provider';
 import type { AxiosResponse } from 'axios';
 import type { ReactNode } from 'react';
 import {
@@ -13,6 +13,7 @@ import {
   useConversationCodeEnvironmentRecovery,
   useReconcileConversationCodeEnvironmentMutation,
 } from '../CodeEnvironments';
+import { adoptDraftApproval, applyDraftApproval, pickDraftApproval } from '~/utils/draftApproval';
 
 jest.mock('librechat-data-provider', () => {
   const actual = jest.requireActual('librechat-data-provider');
@@ -98,7 +99,7 @@ describe('conversation-scoped decision recovery', () => {
         { store },
         createElement(QueryClientProvider, { client: queryClient }, children),
       );
-    return renderHook(
+    const hook = renderHook(
       () => ({
         change: useMoveConversationCodeEnvironmentMutation(setConversation),
         reconcile: useReconcileConversationCodeEnvironmentMutation(setConversation),
@@ -108,6 +109,7 @@ describe('conversation-scoped decision recovery', () => {
       }),
       { wrapper },
     );
+    return { ...hook, queryClient };
   };
 
   it('blocks only the conversation being changed and unblocks after settlement', async () => {
@@ -161,6 +163,51 @@ describe('conversation-scoped decision recovery', () => {
     };
     expect(update(changed)).toBe(changed);
   });
+
+  it.each([
+    ['mode', { codeApprovalMode: 'acceptEdits' as const }],
+    ['reply', { lastResponseMessageId: 'next-reply' }],
+  ])(
+    'caches the failed first turn’s draft pick until a newer server %s arrives',
+    async (_field, change) => {
+      const { result, queryClient } = setup();
+      const conversationId = 'convo-1';
+      const key = [QueryKeys.conversation, conversationId];
+      const attempted = { codeEnvironmentMode: 'attached' as const, codeWorkspaces: [vm] };
+      const persisted: TConversation = {
+        conversationId,
+        endpoint: EModelEndpoint.agents,
+        agent_id: 'workspace-agent',
+        title: 'Recovered first turn',
+        createdAt: '',
+        updatedAt: '',
+        codeApprovalMode: 'fullAccess',
+        codeEnvironmentMode: 'attached',
+        codeWorkspaces: [mac],
+        lastResponseMessageId: 'first-reply',
+      };
+      const submission = {
+        conversation: { ...persisted, ...attempted, conversationId: Constants.NEW_CONVO },
+      } as TSubmission;
+      pickDraftApproval(queryClient, submission, 'ask');
+      adoptDraftApproval(queryClient, submission, conversationId);
+      queryClient.setQueryData(key, { ...persisted, ...attempted, codeApprovalMode: 'ask' });
+
+      jest.mocked(dataService.getConversationById).mockResolvedValueOnce(persisted);
+      await act(async () => {
+        await result.current.reconcile.mutateAsync({ conversationId, attempted });
+      });
+      expect(queryClient.getQueryData(key)).toEqual({ ...persisted, codeApprovalMode: 'ask' });
+
+      const newer = { ...persisted, ...change };
+      jest.mocked(dataService.getConversationById).mockResolvedValueOnce(newer);
+      await act(async () => {
+        await result.current.reconcile.mutateAsync({ conversationId, attempted });
+      });
+      expect(queryClient.getQueryData(key)).toEqual(newer);
+      expect(applyDraftApproval(queryClient, persisted)).toBe(persisted);
+    },
+  );
 
   it('blocks retries while the authoritative decision is being read', async () => {
     let finish!: (value: TConversation) => void;

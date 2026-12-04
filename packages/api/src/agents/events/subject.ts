@@ -1,38 +1,48 @@
+import { logger } from '@librechat/data-schemas';
 import {
   Permissions,
   PermissionTypes,
+  readScheduleMCPOutcomes,
+  subscriptionShape,
   SUBSCRIPTION_APPROVAL_REASON,
   DEFAULT_RUN_GRANT_LIFETIME_HOURS,
 } from 'librechat-data-provider';
 import type {
+  RunGrantFailureReason,
+  ScheduleMCPOutcome,
+  SubscriptionIdentity,
+  Subscription,
+  Connection,
+} from 'librechat-data-provider';
+import type {
+  TriggerRunGeneration,
   RunGrantStorage,
   RecordedRunRef,
   Subscriptions,
   TriggerRuns,
   IUser,
 } from '@librechat/data-schemas';
-import type {
-  ScheduleMCPOutcome,
-  SubscriptionIdentity,
-  Subscription,
-  Connection,
-} from 'librechat-data-provider';
 import type { RunGrantExecutionFactory, PolicyWording } from '~/agents/authority/execution';
 import type { SubjectAdapter, SubjectInput, Settle } from '~/agents/authority/subject';
 import type { PreflightDeps, PreflightOptions } from '~/agents/authority/preflight';
+import type { EventProjectDeps, EventProjectRequest } from './project';
 import type { ExecutionContext } from '~/agents/authority/context';
 import type { RunGrantService } from '~/agents/authority/service';
 import type { RunGrantOfferDeps } from '~/agents/authority/offer';
 import type { CheckAccessParams } from '~/middleware/access';
 import type { AgentAccess } from '~/schedules/access';
 import type { RunSettings } from './settings';
+import type { ReplyDeps } from './reply';
+import { replyInstructions, deliverReply, replies, replyTarget } from './reply';
 import { createRunGrantExecution } from '~/agents/authority/execution';
 import { createRunGrantService } from '~/agents/authority/service';
+import { admitEventProject, restoreEventProject } from './project';
 import { RunGrantPolicyError } from '~/agents/authority/policy';
 import { createPreflight } from '~/agents/authority/preflight';
 import { createRunGrantOffer } from '~/agents/authority/offer';
 import { createReadyCache } from '~/agents/authority/ready';
 import { getAppConfigOptionsFromUser } from '~/app/service';
+import { getSafeErrorMetadata } from '~/utils/errors';
 import { checkAccess } from '~/middleware/access';
 import { runSettings } from './settings';
 
@@ -44,7 +54,8 @@ export const SUBSCRIPTION_WORDING: PolicyWording = {
 
 export interface SubscriptionInput extends SubjectInput {
   /** The request the trigger host made for the delivery, as the subscription's owner. */
-  req: SubjectInput['req'] & { user?: { id: string; tenantId?: string; role?: string } };
+  req: SubjectInput['req'] &
+    EventProjectRequest & { user?: { id: string; tenantId?: string; role?: string } };
 }
 
 type Adapter = SubjectAdapter<SubscriptionIdentity, SubscriptionInput>;
@@ -63,13 +74,14 @@ function named({ executionContext }: SubscriptionInput): string | undefined {
  * for a request it claims.
  */
 export function subscriptionSubject(
-  getHost: () => Pick<SubscriptionHost, 'resolve' | 'execution' | 'settle'>,
+  getHost: () => Pick<SubscriptionHost, 'resolve' | 'execution' | 'settle' | 'close'>,
 ): Adapter {
   return {
     kind: 'subscription',
     claims: (input) => named(input) != null,
     resolve: (input) => getHost().resolve(input),
     settle: (run) => getHost().settle(run),
+    close: (run) => getHost().close(run),
     get execution() {
       return getHost().execution;
     },
@@ -89,21 +101,59 @@ export type SubscriptionPreflight = (
   options: Omit<PreflightOptions<SubscriptionIdentity>, 'identity'> & { subscriptionId: string },
 ) => Promise<ScheduleMCPOutcome[]>;
 
-/** Why a subscription's delivery was not run, beside the refusal its grant check reads as. */
-export type RunRefusalCode = 'blocked' | 'duplicate' | 'capped';
+/** The grant failure each refusal by the run record reads as to the run host. */
+const RECORD = {
+  blocked: 'dependency_unavailable',
+  duplicate: 'binding_mismatch',
+  capped: 'binding_mismatch',
+  ended: 'binding_mismatch',
+  project_unavailable: 'binding_mismatch',
+} as const satisfies Record<string, RunGrantFailureReason>;
 
 /**
- * A subscription's delivery its run record refused. `blocked`: the record cannot hold the
- * run's row yet. `duplicate`: this delivery already has a run. `capped`: the subscription has
- * started as many runs this hour as it may. Never retried: a retry would be refused the same.
+ * Why a subscription's turn was not run: a refusal by its run record, or the reason the
+ * subscription or its grant refused it with.
+ */
+export type RunRefusalCode = keyof typeof RECORD | RunGrantFailureReason;
+
+/** Whether a refusal is the run record's own, which reads as another grant failure. */
+const recorded = (code: RunRefusalCode): code is keyof typeof RECORD => code in RECORD;
+
+/**
+ * A turn of a subscription's run that the subscription's host refused, by its own code.
+ * From the run record: `blocked`, the record cannot hold the run's row yet; `duplicate`, this
+ * delivery already has a run; `capped`, the subscription has started as many runs this hour
+ * as it may; `ended`, the run a resume would continue is no longer active on record. From
+ * the subscription and its grant: the grant failure's own reason, such as `binding_mismatch`
+ * for one that is off or edited since its grant, `provider_missing` for a connection that is
+ * not active, `rbac_denied` for an owner who lost the agent or whom the subscription's
+ * connection is no longer shared with.
+ *
+ * Every one is expected, never retried, and logged once by the host that raises it, as a
+ * warning that names the subscription. Whoever catches one says nothing more above debug.
  */
 export class RunRefusal extends RunGrantPolicyError {
   readonly refusal: RunRefusalCode;
   constructor(refusal: RunRefusalCode, agentId?: string) {
-    super(refusal === 'blocked' ? 'dependency_unavailable' : 'binding_mismatch', '', agentId);
+    super(recorded(refusal) ? RECORD[refusal] : refusal, '', agentId);
     this.name = 'RunRefusal';
     this.refusal = refusal;
+    // Said in its own words wherever it is logged or stored. The grant failure it extends is
+    // only how the run host knows not to start the run, and that failure's label and server
+    // list are an MCP server's: a subscription that is off is not a server to sign in to.
+    this.message = `${RUN_REFUSED}: ${refusal}`;
+    this.stack = `${this.name}: ${this.message}`;
   }
+}
+
+/** What the message of a `RunRefusal` starts with, before its own code. */
+export const RUN_REFUSED = 'subscription_run_refused';
+const REFUSED = new RegExp(`^${RUN_REFUSED}: ([a-z_]+)$`);
+
+/** Which of a run's turns a trigger is, as a refusal of it is logged. */
+function turnOf(source: { resumed: boolean; origin?: unknown }): string {
+  if (source.resumed) return 'resume';
+  return source.origin ? 'report' : 'delivery';
 }
 
 /**
@@ -148,11 +198,30 @@ const REASONS: Readonly<Record<string, string>> = {
   'Request aborted during initialization': 'initialization_aborted',
 };
 
-/** The code a run's row keeps for how it ended; nothing for a run that names no error. */
+/**
+ * The code a run's row keeps for how it ended; nothing for a run that names no error. A run
+ * refused where it was put under its subscription keeps the refusal's own reason, which is
+ * one of a fixed set: the refusal's server, agent and wording are not kept.
+ */
 export function runReason(error?: string): string | undefined {
   if (!error) return undefined;
-  return REASONS[error] ?? 'run_failed';
+  const fixed = REASONS[error] ?? REFUSED.exec(error)?.[1];
+  if (fixed) return fixed;
+  return readScheduleMCPOutcomes(error).find((outcome) => outcome.reason)?.reason ?? 'run_failed';
 }
+
+/**
+ * The reason a paused run's row keeps when the generation that waited is gone: its owner did
+ * not answer before the job store let the paused generation go, or a later turn took its place.
+ */
+export const APPROVAL_EXPIRED = 'approval_expired';
+
+/** What a resumed turn left its generation's job as, read as how the run was left. */
+const LEFT: Readonly<Record<string, Pick<Settle, 'status' | 'error'>>> = {
+  requires_action: { status: 'requires_action' },
+  error: { status: 'error', error: 'Resumed run failed' },
+  aborted: { status: 'interrupted', error: 'Scheduled run was stopped' },
+};
 
 /** The generation job store, asked for one conversation's current generation. */
 export interface JobSource {
@@ -163,15 +232,25 @@ export interface JobSource {
 }
 
 export interface SubscriptionHost extends Pick<Adapter, 'resolve'> {
-  /** Records how a turn of a subscription's run ended. */
+  restoreEventProject: (
+    job: Parameters<typeof restoreEventProject>[0],
+  ) => ReturnType<typeof restoreEventProject>;
+
+  /**
+   * Records how a turn of a subscription's run ended, on the row of the generation the turn
+   * ran in: the request that started the run, or one that resumes it, on any replica.
+   */
   settle: NonNullable<Adapter['settle']>;
+  /** Records how a resumed turn left the run, read from its generation's job. */
+  close: NonNullable<Adapter['close']>;
   /** The deployment's bounds on a subscription's runs, as its config now sets them. */
   bounds: () => Promise<RunSettings>;
   /**
    * Finishes the subscription runs nobody else will: an active run whose own generation is no
    * longer running or paused, ended as interrupted, which does not count into its streak, and
-   * an ended run whose subscription step never landed. Only a settle records a run's real
-   * outcome. Run as the system; answers how many it finished.
+   * an ended run whose subscription step never landed. A run whose generation waits for its
+   * owner is left paused for as long as the generation is kept. Only a settle records a run's
+   * real outcome. Run as the system; answers how many it finished.
    */
   reconcile: () => Promise<number>;
   /** What the owner may allow the subscription's runs, and the grant they made. */
@@ -201,15 +280,37 @@ export function createSubscriptionHost(deps: {
   getRoleByName: CheckAccessParams['getRoleByName'];
   /** The owner's access to the agent now. Only `ok` lets a run start or a grant be made. */
   access: (agentId: string, user: IUser) => Promise<AgentAccess>;
+  projects?: Omit<EventProjectDeps, 'getRoleByName' | 'getSubscription' | 'loadOwner'>;
+  /**
+   * Whether the owner may still use the subscription's connection: it is shared with them.
+   * Asked for every turn, so a share taken back stops the runs. Absent, every connection of
+   * the tenant is usable, as before sharing.
+   */
+  usable?: (connection: Connection, user: IUser) => Promise<boolean>;
   /** The record a subscription's runs are kept in. */
   runs: Pick<
     TriggerRuns,
-    'reserve' | 'skip' | 'pause' | 'finish' | 'settled' | 'stranded' | 'count'
+    | 'get'
+    | 'reserve'
+    | 'skip'
+    | 'pause'
+    | 'resume'
+    | 'finish'
+    | 'settled'
+    | 'stranded'
+    | 'count'
+    | 'answering'
+    | 'answered'
   >;
   /** The subscription's hourly count and failure streak. */
   usage: Pick<Subscriptions, 'take' | 'tally'>;
   /** The generation job store: which generation a run is, and whether it still runs. */
   jobs: JobSource;
+  /**
+   * Whether a run of this owner can pause for their approval and wait: what a schedule's run
+   * needs to. Absent, it cannot, and a grant offers no tool to ask about.
+   */
+  canPauseRuns?: (user: IUser) => Promise<boolean>;
   /**
    * The longest a grant this owner makes may last, in hours, as the deployment sets it.
    * Absent, the default every grant has. It bounds the grant only: no value lifts the need
@@ -220,6 +321,11 @@ export function createSubscriptionHost(deps: {
   enrollment: Omit<RunGrantOfferDeps, 'findUser' | 'canUseRoot' | 'canUseMCP'>;
   /** What checking that the servers a run needs are ready reads and connects with. */
   readiness?: Omit<PreflightDeps<SubscriptionIdentity>, 'execution'>;
+  /**
+   * What posting a run's answer back where its event came from needs. Absent, no run of any
+   * subscription replies.
+   */
+  reply?: Omit<ReplyDeps, 'runs'>;
 }): SubscriptionHost {
   // Ready listings this process reuses for subscriptions alone: schedules and keys keep none.
   // How long one is reused is the deployment's `endpoints.agents.events.readyTtlSeconds`, which
@@ -239,6 +345,11 @@ export function createSubscriptionHost(deps: {
     if (!user || (user.tenantId ?? null) !== identity.tenantId) return null;
     user.id = identity.ownerId;
     return user;
+  };
+  const verification = {
+    getSubscription: deps.getSubscription,
+    getRoleByName: deps.getRoleByName,
+    loadOwner,
   };
   /** Whether the owner's role still allows event subscriptions, and they may run the agent. */
   const canUseAgent = async (agentId: string, user: IUser): Promise<boolean> => {
@@ -294,9 +405,12 @@ export function createSubscriptionHost(deps: {
       resolveEnrollment: offer.targets,
       resolveTools: offer.tools,
       resolveServers: offer.servers,
-      // A subscription's run does not pause for its owner: nothing yet records the run again
-      // when a resume finishes it, so a call that would ask first is refused instead.
-      canPause: async () => false,
+      // A run that asks its owner first waits for them as a schedule's does, so a tool to ask
+      // about is offered only where the deployment can hold that wait.
+      canPause: async (identity) => {
+        const user = await loadOwner(identity, source.findUser);
+        return user != null && (await deps.canPauseRuns?.(user)) === true;
+      },
     });
   };
   const service = createService({
@@ -304,7 +418,7 @@ export function createSubscriptionHost(deps: {
     getAppConfig: deps.enrollment.getAppConfig,
   });
 
-  const execution = createRunGrantExecution<SubscriptionIdentity>({
+  const granted = createRunGrantExecution<SubscriptionIdentity>({
     storage: {
       ...deps.storage,
       // A grant made for an earlier revision of the subscription is not one a run can be put
@@ -345,9 +459,26 @@ export function createSubscriptionHost(deps: {
     // A call the server refused for the owner's sign-in: that server is checked afresh next time.
     rejected: (identity, server) => ready.forget(identity.ownerId, server),
   });
+  /**
+   * The same, as a run is put under it. A run that cannot be put under its subscription's
+   * grant, because the grant was made for the subscription as it stood before an edit or the
+   * subscription is gone, is refused in the subscription's own words and logged here once.
+   * Anything unexpected reaches the caller as it is.
+   */
+  const execution: RunGrantExecutionFactory<SubscriptionIdentity> = {
+    resolve: granted.resolve,
+    async attach(context, identity, ...rest) {
+      const placed = await granted.attach(context, identity, ...rest).catch((error: unknown) => {
+        if (!(error instanceof RunGrantPolicyError) || error instanceof RunRefusal) throw error;
+        throw refusal(error.failure.reason, identity);
+      });
+      if (!placed) throw refusal('binding_mismatch', identity);
+      return placed;
+    },
+  };
   const check =
     deps.readiness &&
-    createPreflight<SubscriptionIdentity>({ ...deps.readiness, execution }, {}, ready);
+    createPreflight<SubscriptionIdentity>({ ...deps.readiness, execution: granted }, {}, ready);
   const preflight: SubscriptionPreflight | undefined =
     check &&
     ((agentId, principal, { subscriptionId, ...options }) =>
@@ -362,13 +493,89 @@ export function createSubscriptionHost(deps: {
         },
       }));
 
-  /** The requests that put a run on record, each the only one that may settle it. */
-  const started = new WeakSet<object>();
+  /**
+   * The generation running in a request's conversation: the one the request created for a
+   * delivery, or the paused one a resume continues. Its key and when it was created name it
+   * among every turn of the conversation, and the run's row holds both.
+   */
+  async function generating(
+    req: SubscriptionInput['req'],
+  ): Promise<Required<TriggerRunGeneration> | undefined> {
+    const id = req.body?.conversationId;
+    if (typeof id !== 'string' || !id) return undefined;
+    const job = await deps.jobs.getJobStore()?.getJob(id);
+    return job == null ? undefined : { conversationId: id, jobCreatedAt: new Date(job.createdAt) };
+  }
 
   const settings = async (): Promise<RunSettings> =>
     runSettings(
       (await deps.enrollment.getAppConfig({ baseOnly: true }))?.endpoints?.agents?.events,
     );
+
+  /**
+   * Where the run posts its answer back, kept on its row: for a subscription that asks to reply
+   * on a provider that can, and for an item that waits on an answer whatever was asked, such as
+   * a Linear agent session. Nothing for an event about no item, or with no reply configured.
+   */
+  async function answers(
+    subscription: Subscription,
+    connection: Connection,
+    req: SubscriptionInput['req'],
+  ): Promise<{ reply?: { item: string; thread?: string } }> {
+    if (deps.reply == null) return {};
+    const body = req.body as {
+      agentTrigger?: { detail?: unknown };
+      agentEvent?: { detail?: unknown };
+    };
+    const target = replyTarget(body?.agentTrigger?.detail ?? body?.agentEvent?.detail);
+    if (target == null) return {};
+    const asked =
+      subscription.window?.scope !== 'group' &&
+      replies(subscription) &&
+      subscriptionShape(connection).reply === true;
+    const awaited =
+      !asked && (await deps.reply.source(connection))?.reply?.awaits?.(target) === true;
+    return asked || awaited ? { reply: target } : {};
+  }
+
+  /**
+   * Where a refused delivery's answer would have gone, for an item that waits on one whatever
+   * its subscription chose; `null` for any other, which is told nothing of a run that never was.
+   */
+  async function awaited(
+    subscription: Subscription,
+    req: SubscriptionInput['req'],
+  ): Promise<{ item: string; thread?: string } | null> {
+    if (deps.reply == null) return null;
+    const body = req.body as { agentTrigger?: { detail?: unknown } };
+    const target = replyTarget(body?.agentTrigger?.detail);
+    if (target == null) return null;
+    const connection = await deps.getConnection(subscription.connection);
+    const source = connection == null ? null : await deps.reply.source(connection);
+    return source?.reply?.awaits?.(target) === true ? target : null;
+  }
+
+  /**
+   * Posts an ended run's answer back, after its outcome landed. Not awaited by the turn that
+   * settled it: the chat route's cleanup runs on, and the post is claimed on the row first.
+   */
+  function answer(ref: RunRef, owner: string, status: string): void {
+    const reply = deps.reply;
+    if (reply == null) return;
+    void deliverReply(
+      { ...reply, runs: deps.runs },
+      {
+        ref,
+        key: ref.delivery.key,
+        owner,
+        status,
+        connection: async () => {
+          const subscription = await deps.getSubscription(ref.subject.id, owner);
+          return subscription == null ? null : deps.getConnection(subscription.connection);
+        },
+      },
+    );
+  }
 
   /**
    * Puts a delivery's first turn on record, inside its subscription's hourly cap. A delivery
@@ -381,38 +588,130 @@ export function createSubscriptionHost(deps: {
     subscription: Subscription,
     owner: IUser,
     req: SubscriptionInput['req'],
+    connection: Connection,
   ) {
-    const { agentId } = subscription;
     // The conversation is the generation's own key, fixed before the run is initialized, so
     // a sweep can ask whether the run's generation still lives from the moment it is on record.
     const conversationId = req.body?.conversationId;
     const named = typeof conversationId === 'string' && conversationId ? conversationId : undefined;
     // The generation this request created for the run, before the run was initialized: a later
-    // turn in the same conversation is another generation, created at another time.
-    const job = named ? await deps.jobs.getJobStore()?.getJob(named) : undefined;
+    // turn in the same conversation is another generation, created at another time. The row
+    // holds it, and it is what a later settle of the run is held to.
+    const generation = await generating(req);
+    const { reply } = await answers(subscription, connection, req);
     const row = {
       user: owner.id as never,
       ...(owner.tenantId != null && { tenantId: owner.tenantId }),
       ...(named && { conversationId: named }),
-      ...(job != null && { jobCreatedAt: new Date(job.createdAt) }),
+      ...(generation && { jobCreatedAt: generation.jobCreatedAt }),
       firedAt: new Date(),
       configRevision: subscription.revision,
+      ...(reply != null && { reply }),
     };
     const bounds = await settings();
     const perHour = Math.min(subscription.cap?.perHour ?? bounds.perHour, bounds.maxPerHour);
     if (!(await deps.usage.take(subscription.id, owner.id, perHour))) {
-      await deps.runs.skip(ref, { ...row, status: 'skipped_cap' });
-      throw new RunRefusal('capped', agentId);
+      const capped = await deps.runs.skip(ref, { ...row, status: 'skipped_cap' });
+      // An item that waits on an answer, such as a Linear session already told an agent is on
+      // it, is told no run will come: only when this skip is what the row now holds, never for
+      // a replay of a run that already ran.
+      if (capped != null && !('conflict' in capped)) answer(ref, owner.id, 'skipped_cap');
+      throw refusal('capped', identityOf(subscription));
     }
     const reserved = await deps.runs.reserve(ref, row);
     if ('conflict' in reserved) {
-      throw new RunRefusal(reserved.conflict === 'blocked' ? 'blocked' : 'duplicate', agentId);
+      const code = reserved.conflict === 'blocked' ? 'blocked' : 'duplicate';
+      throw refusal(code, identityOf(subscription));
     }
-    started.add(req);
+    return reply;
   }
 
-  /** The subscription's own step for a run that ended: its failure streak, then the mark. */
+  /** The subscription a refusal is logged for, and the agent it reads as refusing. */
+  function identityOf({ id, agentId }: Subscription): { subscriptionId: string; agentId: string } {
+    return { subscriptionId: id, agentId };
+  }
+
+  /**
+   * A turn the host refuses, logged here and nowhere else above debug: once, as a warning,
+   * under what happened and for which subscription, with no stack. Every refusal the host
+   * raises is made here, so none reaches a log as an error or under an MCP label.
+   */
+  function refusal(
+    code: RunRefusalCode,
+    { subscriptionId, agentId }: { subscriptionId: string; agentId?: string },
+    turn = 'run',
+  ): RunRefusal {
+    logger.warn(`[events] subscription ${subscriptionId}: ${turn} refused (${code})`);
+    return new RunRefusal(code, agentId);
+  }
+
+  /**
+   * Leaves a row for a delivery refused before its run began, so its owner can see that an
+   * event arrived and why nothing ran. It is a skip: no run started, so it is never retried
+   * and counts neither for nor against the failure streak. Nothing is written while the
+   * record cannot hold a subscription's row, or for a delivery that already has one. A row
+   * that cannot be written does not change the refusal.
+   */
+  async function decline(
+    ref: RunRef,
+    subscription: Subscription,
+    reason: RunRefusalCode,
+    req: SubscriptionInput['req'],
+  ): Promise<void> {
+    try {
+      const waiting = await awaited(subscription, req);
+      const written = await deps.runs.skip(ref, {
+        user: subscription.user as never,
+        ...(subscription.tenantId != null && { tenantId: subscription.tenantId }),
+        configRevision: subscription.revision,
+        status: 'refused',
+        error: reason,
+        ...(waiting != null && { reply: waiting }),
+      });
+      // Nothing of the subscription's own is owed for it, so no sweep has to come back.
+      if (written != null && !('conflict' in written)) await deps.runs.settled(ref);
+      // An item that waits on an answer, such as a Linear session told an agent took it up, is
+      // told no run will come.
+      if (waiting != null) answer(ref, subscription.user, 'refused');
+    } catch (error) {
+      logger.warn(
+        '[events] a refused delivery could not be put on record',
+        getSafeErrorMetadata(error),
+      );
+    }
+  }
+
+  /**
+   * Moves the paused run a resume continues back among the started ones. The run is the one
+   * its row says this generation is; a resume of a run that ended meanwhile, as one whose
+   * approval was left too long does, is refused before any tool it approved is run.
+   */
+  async function resume(ref: RunRef, req: SubscriptionInput['req'], agentId: string) {
+    const generation = await generating(req);
+    const resumed = generation ? await deps.runs.resume(ref, generation) : null;
+    if (resumed == null)
+      throw refusal('ended', { subscriptionId: ref.subject.id, agentId }, 'resume');
+    return resumed.reply;
+  }
+
+  /**
+   * Ends the run a resume would have continued, when the subscription is no longer live: it
+   * is interrupted, as a schedule turned off before its approval is, and keeps why.
+   */
+  async function halt(ref: RunRef, owner: string, req: SubscriptionInput['req'], reason: string) {
+    const generation = await generating(req);
+    if (!generation) return;
+    const ended = await deps.runs.finish(ref, { status: 'interrupted', error: reason, generation });
+    if (ended != null) await account(ref, owner, ended.status, ended.revision);
+  }
+
+  /**
+   * The subscription's own step for a run that ended: its answer posted back, its failure
+   * streak, then the mark. Every path that ends a run comes through here: a settle, a halt, the
+   * sweep. The post is claimed on the row, so a path taken twice posts once.
+   */
   async function account(ref: RunRef, owner: string, status: string, revision?: number) {
+    answer(ref, owner, status);
     const count = counted(status);
     // The row records that its run was counted, by the one writer that marks it, so a replay
     // counts nothing however many runs were counted since. Marked first: a crash before the
@@ -427,18 +726,35 @@ export function createSubscriptionHost(deps: {
     await deps.runs.settled(ref);
   }
 
+  /**
+   * Whether a write that changed nothing was refused only because the run had already ended:
+   * the row is this generation's. A row of another generation, or none, was never this turn's
+   * to settle.
+   */
+  async function own(ref: RunRef, generation: TriggerRunGeneration): Promise<boolean> {
+    const row = await deps.runs.get(ref, ['jobCreatedAt']);
+    return row?.jobCreatedAt != null && +row.jobCreatedAt === +generation.jobCreatedAt;
+  }
+
   async function settle(run: Settle): Promise<boolean> {
     const ref = recordOf(run.executionContext);
     const owner = run.executionContext?.principal.userId;
-    // Only the request that put the run on record settles it. A delivery refused as a duplicate
-    // names the same row, which belongs to the request still running it.
-    if (!ref || !owner || !run.request || !started.has(run.request)) return true;
+    // A run is settled by the generation its row holds, not by which request or replica the
+    // turn ran on: the request that started it, or one that resumes it after a restart. A
+    // delivery refused as a duplicate names the same row from another generation, and a turn
+    // that created no generation put no run on record.
+    if (!ref || !owner || run.jobCreatedAt == null) return true;
+    const generation: TriggerRunGeneration = {
+      jobCreatedAt: new Date(run.jobCreatedAt),
+      ...(run.conversationId && { conversationId: run.conversationId }),
+    };
     if (run.status === 'requires_action') {
       const held = await deps.runs.pause(ref, {
         ...(run.conversationId && { conversationId: run.conversationId }),
         ...(run.checkpointNamespace && { checkpointNamespace: run.checkpointNamespace }),
+        generation,
       });
-      return held != null;
+      return held != null || !(await own(ref, generation));
     }
     const reason = runReason(run.error);
     const ended = await deps.runs.finish(ref, {
@@ -446,18 +762,31 @@ export function createSubscriptionHost(deps: {
       ...(reason && { error: reason }),
       ...(run.conversationId && { conversationId: run.conversationId }),
       ...(run.clearConversationId && { clearConversationId: true }),
+      generation,
     });
-    if (ended == null) return false;
+    if (ended == null) return !(await own(ref, generation));
     await account(ref, owner, ended.status, ended.revision);
     return true;
   }
 
-  /** Whether the generation a run was reserved with is the one still running or paused. */
-  async function live(run: { conversationId?: string; jobCreatedAt?: Date }): Promise<boolean> {
-    if (!run.conversationId || run.jobCreatedAt == null) return false;
+  async function close(run: Omit<Settle, 'status' | 'error'>): Promise<boolean> {
+    if (!recordOf(run.executionContext) || !run.conversationId || run.jobCreatedAt == null)
+      return true;
     const job = await deps.jobs.getJobStore()?.getJob(run.conversationId);
-    if (job == null || job.createdAt !== new Date(run.jobCreatedAt).getTime()) return false;
-    return job.status === 'running' || job.status === 'requires_action';
+    // Gone, or another generation's: the sweep ends the run. Still running, it was handed on;
+    // complete, its turn said how it ended.
+    const left = job?.createdAt === run.jobCreatedAt ? LEFT[job.status] : undefined;
+    return left == null ? true : settle({ ...run, ...left });
+  }
+
+  /** The job of the generation a run was reserved with, while the store still holds it. */
+  async function jobOf(run: {
+    conversationId?: string;
+    jobCreatedAt?: Date;
+  }): Promise<{ status: string } | undefined> {
+    if (!run.conversationId || run.jobCreatedAt == null) return undefined;
+    const job = await deps.jobs.getJobStore()?.getJob(run.conversationId);
+    return job != null && job.createdAt === new Date(run.jobCreatedAt).getTime() ? job : undefined;
   }
 
   async function reconcile(): Promise<number> {
@@ -468,13 +797,27 @@ export function createSubscriptionHost(deps: {
       try {
         let status: string = run.status;
         if (run.status === 'started' || run.status === 'requires_action') {
-          if (await live(run)) continue;
+          const job = await jobOf(run);
+          if (job?.status === 'running') continue;
+          if (job?.status === 'requires_action') {
+            // Its generation waits for the owner, and the run waits with it for as long as the
+            // job store keeps the generation. A pause that never reached the row is put there.
+            if (run.status === 'started' && run.jobCreatedAt != null)
+              await deps.runs.pause(ref, { generation: { jobCreatedAt: run.jobCreatedAt } });
+            continue;
+          }
           // Its own generation is gone or ended without a settle: nothing here knows how the run
-          // went, so it is interrupted, which counts neither for nor against the streak.
-          const written = await deps.runs.finish(ref, { status: 'interrupted' });
+          // went, so it is interrupted, which counts neither for nor against the streak. A run
+          // that was waiting for its owner when its generation went was not answered in time.
+          const written = await deps.runs.finish(ref, {
+            status: 'interrupted',
+            ...(run.status === 'requires_action' && job == null && { error: APPROVAL_EXPIRED }),
+          });
           if (written == null) continue;
           status = written.status;
         }
+        // An ended run whose answer was never posted, by this sweep or before a crash, is posted
+        // by its accounting; one already claimed posts nothing.
         await account(ref as RunRef, run.owner, status, run.revision);
         finished++;
       } catch {
@@ -485,10 +828,12 @@ export function createSubscriptionHost(deps: {
   }
 
   return {
+    restoreEventProject: (job) => restoreEventProject(job, verification),
     service,
     execution,
     ...(preflight && { preflight }),
     settle,
+    close,
     reconcile,
     bounds: settings,
     async resolve(input) {
@@ -501,7 +846,7 @@ export function createSubscriptionHost(deps: {
       // A run that names a subscription is under it or does not start: a request with no
       // owner, no agent, or nowhere to hold the check is not a reason to run unrestricted.
       if (source?.type !== 'trigger' || !user || !agentId || !context)
-        throw new RunGrantPolicyError('binding_mismatch', '', agentId);
+        throw refusal('binding_mismatch', { subscriptionId, agentId });
       const identity: SubscriptionIdentity = {
         subscriptionId,
         ownerId: user.id,
@@ -509,25 +854,80 @@ export function createSubscriptionHost(deps: {
         agentId,
         invocationMode: 'delegated',
       };
-      const [subscription, owner] = await Promise.all([
-        deps.getSubscription(subscriptionId, user.id),
-        loadOwner(identity),
-      ]);
-      // Gone, for another agent, or turned off. That it is this owner's, in this tenant, is
-      // held by the grant's own read below, which finds nothing for anyone else.
-      if (!subscription || !owner || subscription.agentId !== agentId || !subscription.enabled)
-        throw new RunGrantPolicyError('binding_mismatch', '', agentId);
-      const [connection, allowed] = await Promise.all([
-        deps.getConnection(subscription.connection),
-        canUseAgent(agentId, owner),
-      ]);
-      if (connection?.status !== 'active')
-        throw new RunGrantPolicyError('provider_missing', '', agentId);
-      if (!allowed) throw new RunGrantPolicyError('rbac_denied', '', agentId);
-      // A delivery's first turn is put on record; a resume and a turn that reports earlier
-      // work belong to a run already there.
-      const ref = source.resumed ? undefined : recordOf(executionContext);
-      if (ref) await start(ref, subscription, owner, req);
+      const ref = recordOf(executionContext);
+      /** Which of a run's turns this is, as its refusal is logged. */
+      const turn = turnOf(source);
+      /**
+       * Refuses the turn, in the subscription's own words. A delivery's own turn leaves a row
+       * that says why, where there is a subscription of this owner to file it under: one that
+       * is gone, or whose owner is, has nobody to show it to.
+       */
+      const refuse = async (
+        reason: RunRefusalCode,
+        subscription?: Subscription | null,
+      ): Promise<never> => {
+        if (ref && !source.resumed && subscription) await decline(ref, subscription, reason, req);
+        throw refusal(reason, identity, turn);
+      };
+      /** The subscription and its owner, while the subscription is live; refused otherwise. */
+      const admit = async () => {
+        const [subscription, owner] = await Promise.all([
+          deps.getSubscription(subscriptionId, user.id),
+          loadOwner(identity),
+        ]);
+        if (
+          !subscription ||
+          !owner ||
+          subscription.user !== owner.id ||
+          (subscription.tenantId ?? null) !== identity.tenantId
+        )
+          return refuse('binding_mismatch');
+        if (subscription.agentId !== agentId || !subscription.enabled)
+          return refuse('binding_mismatch', subscription);
+        // Whether the connection is shared with the owner is asked as soon as it is read,
+        // beside whether they may run the agent, so neither waits on the other.
+        const [[connection, shared], allowed] = await Promise.all([
+          deps.getConnection(subscription.connection).then(async (found) => {
+            const usable = found != null && deps.usable ? await deps.usable(found, owner) : true;
+            return [found, usable] as const;
+          }),
+          canUseAgent(agentId, owner),
+        ]);
+        if (connection?.status !== 'active') return refuse('provider_missing', subscription);
+        if (!allowed) return refuse('rbac_denied', subscription);
+        // The owner may run the agent, but the connection the event came through has to be
+        // shared with them too: otherwise its events reach someone it was never shared with.
+        if (!shared) return refuse('rbac_denied', subscription);
+        if (ref != null && !source.resumed) {
+          const reason = await admitEventProject(
+            req,
+            owner,
+            subscription,
+            identity,
+            deps.projects && {
+              ...deps.projects,
+              ...verification,
+            },
+          );
+          if (reason != null) return refuse(reason, subscription);
+        }
+        return { subscription, owner, connection };
+      };
+      const { subscription, owner, connection } = await admit().catch(async (error: unknown) => {
+        // The run a resume would continue does not wait on a subscription that is not live.
+        if (ref && source.resumed && error instanceof RunGrantPolicyError)
+          await halt(ref, user.id, req, error.failure.reason);
+        throw error;
+      });
+      // A delivery's first turn is put on record, and a resume moves its paused run back; a
+      // turn that reports earlier work belongs to a run that already ended.
+      let instructions: string | undefined;
+      if (ref != null) {
+        const reply = source.resumed
+          ? await resume(ref, req, agentId)
+          : await start(ref, subscription, owner, req, connection);
+        if (reply != null) instructions = replyInstructions(reply, connection);
+      }
       return {
         identity,
         context,
@@ -536,6 +936,15 @@ export function createSubscriptionHost(deps: {
         require: 'run',
         agentId,
         options: {
+          ...(instructions != null && { instructions }),
+          ...(ref != null &&
+            !source.resumed &&
+            subscription.codeWorkspaces != null && {
+              workspaceDefaults: {
+                revision: subscription.revision,
+                selections: subscription.codeWorkspaces,
+              },
+            }),
           // A turn that reports earlier work is addressed to the agent that began it.
           ...(source.origin && { completion: true }),
           // Only a resumed run can carry approvals: a fresh delivery has asked nobody yet.

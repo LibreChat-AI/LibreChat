@@ -28,11 +28,6 @@ export interface ConfigFieldDetail {
   sensitive?: boolean;
 }
 
-export enum PromptsEditorMode {
-  SIMPLE = 'simple',
-  ADVANCED = 'advanced',
-}
-
 export enum STTEndpoints {
   browser = 'browser',
   external = 'external',
@@ -70,6 +65,8 @@ export type NavLink = {
   icon: LucideIcon | React.FC;
   Component?: React.ComponentType;
   onClick?: (e?: React.MouseEvent) => void;
+  /** The action leaves the page it is on, so an editor with unsaved edits is asked first. */
+  navigates?: boolean;
   variant?: 'default' | 'ghost';
   disabled?: boolean;
   id: string;
@@ -324,7 +321,7 @@ export type TAuthContext = {
   isAuthenticated: boolean;
   isAuthReady: boolean;
   error: string | undefined;
-  login: (data: t.TLoginUser) => void;
+  login: (data: t.TLoginUser) => void | Promise<void>;
   logout: (redirect?: string) => void;
   completeAuthentication: (token: string, user: t.TUser) => void;
   setError: React.Dispatch<React.SetStateAction<string | undefined>>;
@@ -344,21 +341,7 @@ export type TAuthConfig = {
   optional?: boolean;
 };
 
-export type IconProps = Pick<t.TMessage, 'isCreatedByUser' | 'model'> &
-  Pick<t.TConversation, 'chatGptLabel' | 'modelLabel'> & {
-    size?: number;
-    button?: boolean;
-    iconURL?: string;
-    message?: boolean;
-    className?: string;
-    iconClassName?: string;
-    endpoint?: t.EModelEndpoint | string | null;
-    endpointType?: t.EModelEndpoint | null;
-    endpointsConfig?: t.TEndpointsConfig | null;
-    assistantName?: string;
-    agentName?: string;
-    error?: boolean;
-  };
+export type { IconProps } from '@librechat/chat/components';
 
 export type Option = Record<string, unknown> & {
   label?: string;

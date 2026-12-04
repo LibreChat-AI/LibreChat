@@ -659,8 +659,11 @@ describe('AccessControlService', () => {
         updatedPrincipals: [],
         grantedBy: grantedById,
         leaseTtlMs: 12_345,
+        leaseIndexBuildWaitMs: 4_000,
       });
-      expect(acquire).toHaveBeenCalledWith(expect.objectContaining({ ttlMs: 12_345 }));
+      expect(acquire).toHaveBeenCalledWith(
+        expect.objectContaining({ ttlMs: 12_345, indexBuildWaitMs: 4_000 }),
+      );
       acquire.mockRestore();
     });
 

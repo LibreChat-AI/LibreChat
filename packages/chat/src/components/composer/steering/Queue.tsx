@@ -22,6 +22,7 @@ import {
   TextQuote,
   CirclePlay,
   CirclePause,
+  ScrollText,
   GripVertical,
   TriangleAlert,
   MessageSquarePlus,
@@ -46,6 +47,7 @@ import { useQueuedTurnPortal } from './QueuedTurnPortal';
 import EscalateNowButton from '../EscalateNowButton';
 
 const DRAG_TYPE = 'queued-message';
+const EMPTY_QUEUE: QueuedMessage[] = [];
 
 /** One timing for a row entering or leaving the rail, so a message that sends reads as
  *  the rail closing up behind it rather than a row vanishing. */
@@ -66,6 +68,7 @@ interface DragItem {
 export interface QueueProps {
   steering: SteeringControls;
   conversationId: string;
+  compactionQueued?: boolean;
   onRestoreToComposer: RestoreToComposer;
   /** Whether the composer would take this conversation's words right now. */
   canRestoreToComposer: (conversationId: string) => boolean;
@@ -158,10 +161,21 @@ function QueueRow({
     | 'com_ui_queued_turn_reconciliation_required'
     | 'com_ui_steer_delivery_unconfirmed'
     | 'com_ui_queued_turn_failed' = 'com_ui_queued_turn_failed';
+  /** Why the row is in that state, for a status the label alone does not explain. */
+  let statusHint:
+    | 'com_ui_queued_turn_reconciliation_hint'
+    | 'com_ui_queued_turn_unconfirmed_hint'
+    | undefined;
   if (isIndeterminate) {
     statusLabel = 'com_ui_queued_turn_reconciliation_required';
+    statusHint = 'com_ui_queued_turn_reconciliation_hint';
   } else if (isUnconfirmed) {
     statusLabel = 'com_ui_steer_delivery_unconfirmed';
+  } else if (isRejected && message.server?.errorCode === 'ADMISSION_UNCONFIRMED') {
+    /* Gave up waiting to confirm an admission: the words may or may not have
+       reached the agent, so the owner checks the conversation before resending. */
+    statusLabel = 'com_ui_steer_delivery_unconfirmed';
+    statusHint = 'com_ui_queued_turn_unconfirmed_hint';
   }
   /* A server-owned row is a durable ordering boundary. Local rows may move
      only within their contiguous local segment; the client cannot persist a
@@ -649,7 +663,12 @@ function QueueRow({
           </span>
         )}
         {(isRejected || isUnconfirmed || isIndeterminate) && (
-          <span className="text-status-warning shrink-0 text-xs">{localize(statusLabel)}</span>
+          <span
+            className="text-status-warning shrink-0 text-xs"
+            title={statusHint != null ? localize(statusHint) : undefined}
+          >
+            {localize(statusLabel)}
+          </span>
         )}
         {heldByUser && !revealed && (
           <span className="text-text-secondary shrink-0 text-xs">
@@ -727,6 +746,7 @@ function QueueRow({
 function Queue({
   steering,
   conversationId,
+  compactionQueued = false,
   onRestoreToComposer,
   canRestoreToComposer,
   onStartNewChat,
@@ -739,7 +759,8 @@ function Queue({
      shared constant id would duplicate the element and point every handle's
      `aria-describedby` at whichever copy the document happened to keep. */
   const reorderHintId = useId();
-  const queued = useAtomValue(queuedMessagesByConvoId(steering.queueKey));
+  const messages = useAtomValue(queuedMessagesByConvoId(steering.queueKey));
+  const queued = steering.enabled ? messages : EMPTY_QUEUE;
   const pendingSteers = useAtomValue(pendingSteersByConvoId(conversationId));
   const escalating = useAtomValue(escalatingSteerFamily(conversationId));
   /* Only one interrupt can be unresolved at a time: a second arm would seal the
@@ -778,7 +799,9 @@ function Queue({
       : -1;
 
   const reduceMotion = useReducedMotion();
-  const showRail = queued.length > (portaledIndex >= 0 ? 1 : 0);
+  const showMessages = queued.length > (portaledIndex >= 0 ? 1 : 0);
+  const showRail = compactionQueued || showMessages;
+  const compactionLabel = compactionQueued ? localize('com_ui_context_compaction_queued') : '';
 
   const renderRow = (message: QueuedMessage, index: number, portalElement?: HTMLSpanElement) => (
     <QueueRow
@@ -807,6 +830,9 @@ function Queue({
 
   return (
     <>
+      <span aria-live="polite" aria-atomic="true" className="sr-only">
+        {compactionLabel}
+      </span>
       <AnimatePresence initial={false}>
         {showRail && (
           /* Inset by the composer's corner radius (`mx-6`, 1.5rem) so the rail's sides land
@@ -822,10 +848,24 @@ function Queue({
             className="mx-6 -mb-px overflow-hidden"
           >
             <div className="border-border-light bg-surface-secondary rounded-t-2xl border border-b-0">
+              {compactionQueued && (
+                <div
+                  data-testid="queued-compaction-row"
+                  aria-hidden="true"
+                  className={cn(
+                    'text-text-primary flex min-h-11 items-center gap-1.5 px-2.5 py-1.5 text-sm',
+                    showMessages && 'border-border-light border-b',
+                  )}
+                >
+                  <ScrollText className="text-text-secondary size-4 shrink-0" />
+                  <span>{compactionLabel}</span>
+                </div>
+              )}
               <div
                 role="list"
                 aria-label={localize('com_ui_queued_messages')}
-                data-testid="composer-queue"
+                aria-hidden={!showMessages}
+                data-testid={showMessages ? 'composer-queue' : undefined}
                 className="flex flex-col"
               >
                 <AnimatePresence initial={false}>

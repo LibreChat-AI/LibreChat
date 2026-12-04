@@ -191,6 +191,19 @@ describe.each([false, true])('Redis outage recovery (cluster=%s)', (cluster) => 
     attachment.unsubscribe();
   }, 15_000);
 
+  const keyvExhausted = (): boolean => {
+    const keyv = clients?.keyvRedisClient;
+    if (!keyv) {
+      return false;
+    }
+    if ('isReady' in keyv) {
+      return !keyv.isOpen;
+    }
+    return (
+      keyv.masters.length > 0 && keyv.masters.every((master) => master.client?.isOpen === false)
+    );
+  };
+
   it('honors an explicit finite reconnect budget and remains not ready', async () => {
     process.env.REDIS_RETRY_MAX_ATTEMPTS = '2';
     await connect();
@@ -200,12 +213,16 @@ describe.each([false, true])('Redis outage recovery (cluster=%s)', (cluster) => 
     await subscriber.subscribe('finite-events');
     server!.block();
     await waitUntil(() => !ready());
-    await sleep(2000);
+    await waitUntil(
+      () =>
+        clients!.ioredisClient!.status === 'end' && subscriber?.status === 'end' && keyvExhausted(),
+    );
     server!.restore();
     await sleep(500);
     expect(ready()).toBe(false);
-    expect(clients!.ioredisClient!.status).not.toBe('ready');
-    expect(subscriber.status).not.toBe('ready');
+    expect(clients!.ioredisClient!.status).toBe('end');
+    expect(subscriber.status).toBe('end');
+    expect(keyvExhausted()).toBe(true);
     expect(
       isRedisReady({
         useRedis: true,

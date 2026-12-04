@@ -1,3 +1,4 @@
+import { z } from 'zod';
 import { createServer } from 'node:http';
 import { Agent, errors, fetch } from 'undici';
 import { ErrorTypes } from 'librechat-data-provider';
@@ -20,12 +21,15 @@ import {
   isStepLimitError,
   getModelStreamFailure,
   resolveModelStreamError,
+  summarizeValidationIssues,
 } from './errors';
 import { MCPAuthenticationRejectedError, MCPAuthenticationRefreshError } from '~/mcp/errors';
 import { createTerminalRunErrorObserver } from './failures/terminal';
+import { RunGrantPolicyError } from '~/agents/authority/policy';
 import { OboTokenResolutionError } from '~/mcp/oauth/obo';
 import { assertToolOptionsWithinLimits } from './options';
 import { OpenIDReauthRequiredError } from '~/utils/oidc';
+import { RunRefusal } from '~/agents/events/subject';
 
 describe('isFatalAgentInitializationError', () => {
   it('never downgrades a persisted option-limit violation to optional-tool fallback', () => {
@@ -351,6 +355,49 @@ describe('isStepLimitError', () => {
 
 describe('getAgentErrorMetadata', () => {
   it.each([
+    'binding_mismatch',
+    'provider_missing',
+    'rbac_denied',
+    'blocked',
+    'capped',
+    'ended',
+  ] as const)(
+    "names a turn a subscription refused (%s) by its own code, never the grant failure's",
+    (refusal) => {
+      const error = new RunRefusal(refusal, 'agent_1');
+      // To the run host it is a grant failure, with that failure's MCP status and HTTP status.
+      expect(error.code).toMatch(/^mcp_/);
+      const named = { status: error.statusCode, code: ErrorTypes.SUBSCRIPTION_RUN_REFUSED };
+      expect(getAgentErrorMetadata(error)).toEqual(named);
+      // One fixed word, so a content policy that withholds other codes still tells it.
+      expect(getAgentErrorMetadata(error, true)).toEqual(named);
+    },
+  );
+
+  it('leaves the same grant failure for a schedule or an MCP server as it was', () => {
+    const error = new RunGrantPolicyError('binding_mismatch', 'server-a', 'agent_1');
+    expect(error.code).toMatch(/^mcp_/);
+    expect(getAgentErrorMetadata(error)).toEqual({ status: 403, code: error.code });
+    expect(getAgentErrorMetadata(error, true)).toEqual({ status: 403 });
+  });
+
+  it('does not take an error that only borrows the name for a refusal', () => {
+    const borrowed = Object.assign(new Error('not a refusal'), {
+      name: 'RunRefusal',
+      statusCode: 403,
+      code: 'ERR_OTHER',
+    });
+    expect(getAgentErrorMetadata(borrowed)).toEqual({ status: 403, code: 'ERR_OTHER' });
+    const odd = Object.assign(new Error('odd'), {
+      name: 'RunRefusal',
+      refusal: 'Not A Code',
+      statusCode: 403,
+      code: 'ERR_OTHER',
+    });
+    expect(getAgentErrorMetadata(odd)).toEqual({ status: 403, code: 'ERR_OTHER' });
+  });
+
+  it.each([
     [new OpenIDReauthRequiredError('Sign in again'), 401, undefined],
     [new MCPAuthenticationRejectedError('private', false), 403, 'MCP_AUTHENTICATION_REJECTED'],
     [new MCPAuthenticationRefreshError(), 503, 'MCP_AUTHENTICATION_REFRESH_FAILED'],
@@ -610,5 +657,37 @@ describe('model stream failures', () => {
     );
 
     expect(getModelStreamFailure(hostile)).toBe('stalled');
+  });
+});
+
+describe('summarizeValidationIssues', () => {
+  it('keeps each code and a string top-level field, and nothing an issue quotes', () => {
+    const marker = 'submitted-text-marker';
+    const result = z
+      .object({
+        name: z.string(),
+        tool_options: z.record(z.string(), z.object({ enabled: z.boolean() })),
+        graph: z.string().refine(() => false, { message: `Graph "${marker}" is invalid` }),
+      })
+      .safeParse({ name: 42, tool_options: { [marker]: { enabled: marker } }, graph: marker });
+    expect(result.success).toBe(false);
+    if (result.success) return;
+
+    const summary = summarizeValidationIssues(result.error.issues);
+
+    expect(summary).toEqual([
+      { code: 'invalid_type', field: 'name' },
+      { code: 'invalid_type', field: 'tool_options' },
+      { code: 'custom', field: 'graph' },
+    ]);
+    expect(JSON.stringify(summary)).not.toContain(marker);
+  });
+
+  it('omits the field when the first path segment is not a string', () => {
+    const result = z.array(z.string()).safeParse([1]);
+    expect(result.success).toBe(false);
+    if (result.success) return;
+
+    expect(summarizeValidationIssues(result.error.issues)).toEqual([{ code: 'invalid_type' }]);
   });
 });

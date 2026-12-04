@@ -137,6 +137,21 @@ describe('AgentSelect resetAgentForm', () => {
     expect(methods?.getValues('instructionsPrompt')).toEqual(stub);
   });
 
+  it.each([true, undefined])("loads the agent's text-only switch as %s", async (textOnly) => {
+    let methods: UseFormReturn<AgentForm> | undefined;
+
+    render(
+      <Harness
+        agent={createAgent({ text_only: textOnly })}
+        defaultValues={{ text_only: true }}
+        onMethods={(m) => (methods = m)}
+      />,
+    );
+
+    await waitFor(() => expect(methods?.getValues('id')).toBe('agent_1'));
+    expect(methods?.getValues('text_only')).toBe(textOnly);
+  });
+
   it('maps an agent with no link to Inline mode with a null prompt', async () => {
     let methods: UseFormReturn<AgentForm> | undefined;
 
@@ -242,5 +257,50 @@ describe('AgentSelect ownership filter', () => {
     );
     fireEvent.click(screen.getByRole('button', { name: 'com_agents_my_agents' }));
     expect(screen.getByText('Shared agent')).toBeInTheDocument();
+  });
+});
+
+describe('AgentSelect routed selection', () => {
+  /** One stable query, as the real one is, so the form resets once. */
+  const routedQuery = {
+    data: createAgent({ id: 'agent_1' }),
+    isSuccess: true,
+  } as unknown as QueryObserverResult<Agent>;
+
+  function Routed({
+    routed,
+    setCurrentAgentId,
+  }: {
+    routed: boolean;
+    setCurrentAgentId: jest.Mock;
+  }) {
+    const methods = useForm<AgentForm>();
+    return (
+      <FormProvider {...methods}>
+        <AgentSelect
+          agentQuery={routedQuery}
+          selectedAgentId="agent_view_only"
+          setCurrentAgentId={setCurrentAgentId}
+          createMutation={
+            { reset: jest.fn() } as unknown as UseMutationResult<Agent, Error, AgentCreateParams>
+          }
+          defaultStatefulCodeEnvironment="user"
+          routed={routed}
+        />
+      </FormProvider>
+    );
+  }
+
+  it('keeps a routed agent the viewer can only see instead of falling back to a new one', async () => {
+    const setCurrentAgentId = jest.fn();
+    render(<Routed routed={true} setCurrentAgentId={setCurrentAgentId} />);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(setCurrentAgentId).not.toHaveBeenCalled();
+  });
+
+  it('still drops an agent it cannot find when the switcher itself picks', async () => {
+    const setCurrentAgentId = jest.fn();
+    render(<Routed routed={false} setCurrentAgentId={setCurrentAgentId} />);
+    await waitFor(() => expect(setCurrentAgentId).toHaveBeenCalledWith(undefined));
   });
 });

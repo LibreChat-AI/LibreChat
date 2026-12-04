@@ -4,6 +4,8 @@ const {
   checkAccess,
   createGitHubCompareTool,
   getProxyDispatcher,
+  deduplicateToolsByName,
+  filterSelectedToolkitTools,
   toolkitParent,
   toolRolePermissions,
   checkToolRolePermission,
@@ -27,6 +29,7 @@ const {
   ASK_USER_QUESTION_TOOL_NAME,
   resolveWebSearchSSRFAgents,
   buildWebSearchDynamicContext,
+  getPromptTime,
   codeExecutionAuthHeaders,
   getCodeFileLocation,
   withRequestCodeInputs,
@@ -180,14 +183,17 @@ const loadTools = async ({
       if (toolContext) {
         dynamicToolContextMap.image_edit_oai = toolContext;
       }
-      return createOpenAIImageTools({
-        ...authValues,
-        isAgent: !!agent,
-        req: options.req,
-        imageOutputType,
-        fileStrategy,
-        imageFiles,
-      });
+      return filterSelectedToolkitTools(
+        await createOpenAIImageTools({
+          ...authValues,
+          isAgent: !!agent,
+          req: options.req,
+          imageOutputType,
+          fileStrategy,
+          imageFiles,
+        }),
+        tools,
+      );
     },
     gemini_image_gen: async (_toolContextMap, dynamicToolContextMap) => {
       const authFields = getAuthFields('gemini_image_gen');
@@ -416,7 +422,9 @@ const loadTools = async ({
       );
       requestedTools[tool] = async () => {
         toolContextMap[tool] = buildWebSearchContext();
-        dynamicToolContextMap[tool] = buildWebSearchDynamicContext(options.req?.turnStartedAt);
+        dynamicToolContextMap[tool] = buildWebSearchDynamicContext(
+          getPromptTime(options.req?.config, options.req),
+        );
         return createSearchTool({
           ...result.authResult,
           httpAgent,
@@ -580,7 +588,9 @@ const loadTools = async ({
     }
   }
 
-  const loadedTools = (await Promise.all(toolPromises)).flatMap((plugin) => plugin || []);
+  const loadedTools = deduplicateToolsByName(
+    (await Promise.all(toolPromises)).flatMap((plugin) => plugin || []),
+  );
   const safeUser = createSafeUser(options.req?.user);
   const admittedAppConfig = options.req?.config;
   const admittedMCPAppsPolicy = resolveMCPAppsPolicy(
@@ -626,6 +636,8 @@ const loadTools = async ({
       userId: user,
       requestedTools: requestedMCPTools,
       availableTools: options.mcpAvailableTools,
+      fileConfig: options.req?.config?.fileConfig,
+      endpoint: agent?.endpoint,
       createTools: createMCPTools,
       createTool: createMCPTool,
       getAvailableTools: (userId, serverName, config) =>

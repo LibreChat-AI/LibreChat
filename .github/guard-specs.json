@@ -7,6 +7,9 @@
     ],
     "api/server/experimental.spec.js": ["api/server/experimental.js", "api/server/index.js"],
     "api/server/index.spec.js": ["api/server/index.js", "api/server/experimental.js"],
+    "api/server/middleware/accessResources/canAccessResource.model.spec.js": [
+      "formal/authz/vectors/"
+    ],
     "api/server/persistence.spec.js": ["api/server/index.js", "api/server/experimental.js"],
     "api/server/routes/agents/__tests__/openapi.contract.spec.js": [
       "packages/api/openapi/agents.openapi.json"
@@ -46,6 +49,7 @@
       "packages/chat/src/components/",
       "packages/client/src/components/"
     ],
+    "client/src/lib/assets/__tests__/inlineRecovery.spec.ts": ["client/index.html"],
     "client/src/lib/assets/__tests__/recovery.spec.tsx": ["client/index.html"],
     "client/src/style.spec.ts": [
       "client/src/style.css",
@@ -55,20 +59,31 @@
       "package-lock.json"
     ],
     "client/src/utils/__tests__/mcpSandbox.spec.ts": ["client/public/mcp-sandbox.html"],
+    "packages/api/src/acl/bits.test.ts": [
+      "api/",
+      "packages/api/src/",
+      "packages/data-schemas/src/"
+    ],
     "packages/api/src/admin/meta.spec.ts": ["packages/data-provider/package.json"],
     "packages/api/src/admin/secrets.runtime.spec.ts": [
       "packages/api/src/app/",
       "packages/api/src/langfuse/utils.ts",
       "packages/api/src/web/web.ts"
     ],
+    "packages/api/src/agents/events/boundary.spec.ts": [
+      "packages/api/src/admin/connections.ts",
+      "packages/api/src/agents/events/"
+    ],
     "packages/api/src/agents/tools.spec.ts": ["e2e/setup/fake-model.js"],
     "packages/api/src/channels/deployment.spec.ts": [".env.example"],
     "packages/api/src/code/agent.spec.ts": ["api/", "packages/api/src/"],
     "packages/api/src/code/setup/bridge.spec.ts": ["vendor/code/"],
+    "packages/api/src/files/documents/crud.spec.ts": ["packages/api/src/files/documents/"],
     "packages/api/src/files/documents/html.spec.ts": ["packages/api/src/files/documents/"],
     "packages/api/src/files/documents/libreoffice.spec.ts": ["packages/api/src/files/documents/"],
     "packages/api/src/files/documents/spreadsheet.spec.ts": ["packages/api/src/files/documents/"],
     "packages/api/src/mcp/__tests__/sandbox.test.ts": ["client/public/mcp-sandbox.html"],
+    "packages/api/src/shared-links/access.model.test.ts": ["formal/authz/vectors/"],
     "packages/client/src/components/Progress.spec.tsx": ["packages/client/src/theme/tokens.css"],
     "packages/client/src/components/SegmentedMeter.spec.tsx": [
       "packages/client/src/theme/tokens.css"

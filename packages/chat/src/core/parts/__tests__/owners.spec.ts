@@ -1,5 +1,5 @@
 import { ContentTypes, Tools } from 'librechat-data-provider';
-import type { TAttachment, TMessageContentParts } from 'librechat-data-provider';
+import type { StoredContentPart, TAttachment, TMessageContentParts } from 'librechat-data-provider';
 import {
   partStepId,
   partAgentId,
@@ -237,7 +237,7 @@ describe('collectPartAttachments', () => {
     const latest = { ...file('call_0', 'report.csv'), bytes: 2 } as TAttachment;
     const anonymous = { toolCallId: 'call_1' } as unknown as TAttachment;
     const parts = [call('call_0'), undefined, call('call_1')];
-    const files = new Map<TMessageContentParts | undefined, TAttachment[]>([
+    const files = new Map<StoredContentPart | undefined, TAttachment[]>([
       [parts[0], [first, other, latest]],
       [parts[2], [anonymous, anonymous]],
     ]);

@@ -3,6 +3,7 @@ import type { Connection, Subscription, SubscriptionUpdate } from 'librechat-dat
 import type { SubscriptionRecord } from '~/models/subscription';
 import { createAgentEventSubscriptionModel } from '~/models/subscription';
 import { tenantPartitionFilter } from '~/models/plugins/tenantIsolation';
+import { createAgentEventWatchModel } from '~/models/watch';
 import { createChannelIndexGate } from './channelIndexes';
 import { runAsSystem } from '~/config/tenantContext';
 
@@ -10,17 +11,29 @@ import { runAsSystem } from '~/config/tenantContext';
 const EDITABLE = [
   'events',
   'filters',
+  'when',
   'target',
+  'group',
+  'after',
   'prompt',
   'actors',
   'bots',
   'cap',
   'window',
+  'codeWorkspaces',
+  'chatProjectId',
   'enabled',
+  'watch',
 ] as const;
 
 /** A subscription before it is stored: every field the store does not assign. */
-export type SubscriptionDraft = Omit<Subscription, 'id' | 'user' | 'tenantId' | 'revision'>;
+export type SubscriptionDraft = Omit<
+  Subscription,
+  'id' | 'user' | 'tenantId' | 'revision' | 'watch'
+> & {
+  /** Left out, the agent may not follow pull requests under it. */
+  watch?: boolean;
+};
 
 /** An owner's edit. A `null` clears a field that may be left out. */
 export type SubscriptionPatch = Omit<SubscriptionUpdate, 'expectedRevision'>;
@@ -56,9 +69,9 @@ export type Subscriptions = {
     patch: SubscriptionPatch,
     expected?: number,
   ) => Promise<SubscriptionWrite>;
-  /** Deletes an owner's subscription; `false` when the owner had none by that id. */
+  /** Deletes an owner's subscription and its watches; `false` when the owner had none by that id. */
   remove: (id: string, owner: string) => Promise<boolean>;
-  /** Deletes every subscription an owner has, and answers how many there were. */
+  /** Deletes every subscription and watch an owner has, and answers how many subscriptions there were. */
   purge: (owner: string) => Promise<number>;
   /**
    * The enabled subscriptions on a connection that listen for an event type. It reads the
@@ -95,6 +108,17 @@ export type Subscriptions = {
     threshold: number,
     at?: Date,
   ) => Promise<{ suspended: boolean }>;
+  /**
+   * How many subscriptions listen to a connection, every owner's, on or off. Like `match`, it
+   * reads the connection's own tenant whatever scope the caller is in.
+   */
+  count: (connection: Pick<Connection, 'id' | 'tenantId'>) => Promise<number>;
+  /**
+   * Every enabled subscription on a connection, whatever it listens for: what a token
+   * connection's webhooks have to deliver. Like `match`, it reads the connection's own tenant
+   * whatever scope the caller is in.
+   */
+  listening: (connection: Pick<Connection, 'id' | 'tenantId'>) => Promise<Subscription[]>;
 };
 
 function view(row: SubscriptionRecord): Subscription {
@@ -106,13 +130,19 @@ function view(row: SubscriptionRecord): Subscription {
     agentId: row.agentId,
     events: row.events,
     ...(row.filters != null && { filters: row.filters }),
+    ...(row.when != null && { when: row.when }),
     target: row.target,
+    ...(row.group != null && { group: row.group }),
+    ...(row.after != null && row.after.length > 0 && { after: row.after }),
     prompt: row.prompt,
     actors: row.actors,
     bots: row.bots,
     ...(row.cap != null && { cap: row.cap }),
     ...(row.window != null && { window: row.window }),
+    ...(row.codeWorkspaces != null && { codeWorkspaces: row.codeWorkspaces }),
+    ...(row.chatProjectId != null && { chatProjectId: row.chatProjectId }),
     enabled: row.enabled,
+    watch: row.watch === true,
     revision: row.revision,
     ...(row.suspended != null && {
       suspended: {
@@ -139,6 +169,7 @@ function hourOf(at: Date): Date {
 
 export function createSubscriptions(mongoose: typeof import('mongoose')): Subscriptions {
   const Model = createAgentEventSubscriptionModel(mongoose);
+  const Watches = createAgentEventWatchModel(mongoose);
   const indexed = createChannelIndexGate(() => [Model]);
 
   async function create(owner: string, draft: SubscriptionDraft): Promise<Subscription> {
@@ -150,13 +181,19 @@ export function createSubscriptions(mongoose: typeof import('mongoose')): Subscr
       agentId: draft.agentId,
       events: draft.events,
       filters: draft.filters,
+      when: draft.when,
       target: draft.target,
+      group: draft.group,
+      after: draft.after,
       prompt: draft.prompt,
       actors: draft.actors,
       bots: draft.bots,
       cap: draft.cap,
       window: draft.window,
+      codeWorkspaces: draft.codeWorkspaces,
+      chatProjectId: draft.chatProjectId,
       enabled: draft.enabled,
+      watch: draft.watch === true,
       revision: 0,
     });
     return view(doc.toObject());
@@ -190,9 +227,11 @@ export function createSubscriptions(mongoose: typeof import('mongoose')): Subscr
       if (value === null) unset[field] = 1;
       else if (value !== undefined) set[field] = value;
     }
-    /** Turning it on or off changes nothing the owner granted against. */
+    /** Turning it on or off, or letting the agent follow pull requests under it, changes nothing
+     * the owner granted against: the same agent runs under the same grant either way. */
     const activation =
-      Object.keys(unset).length === 0 && Object.keys(set).every((field) => field === 'enabled');
+      Object.keys(unset).length === 0 &&
+      Object.keys(set).every((field) => field === 'enabled' || field === 'watch');
     // An owner turning it on takes back what the server turned off, and starts the streak over.
     if (set.enabled === true) {
       unset.suspended = 1;
@@ -223,11 +262,14 @@ export function createSubscriptions(mongoose: typeof import('mongoose')): Subscr
 
   async function remove(id: string, owner: string): Promise<boolean> {
     const { deletedCount } = await Model.deleteOne({ id, user: owner });
+    // Its watches follow pull requests under its grant; without it they can continue nothing.
+    if (deletedCount === 1) await Watches.deleteMany({ subscription: id, user: owner });
     return deletedCount === 1;
   }
 
   async function purge(owner: string): Promise<number> {
     const { deletedCount } = await Model.deleteMany({ user: owner });
+    await Watches.deleteMany({ user: owner });
     return deletedCount;
   }
 
@@ -245,6 +287,21 @@ export function createSubscriptions(mongoose: typeof import('mongoose')): Subscr
         ...(connection.tenantId
           ? { tenantId: connection.tenantId }
           : tenantPartitionFilter('Subscription match')),
+      }).lean<SubscriptionRecord[]>();
+      return rows.map(view);
+    });
+  }
+
+  async function listening(
+    connection: Pick<Connection, 'id' | 'tenantId'>,
+  ): Promise<Subscription[]> {
+    return runAsSystem(async () => {
+      const rows = await Model.find({
+        connection: connection.id,
+        enabled: true,
+        ...(connection.tenantId
+          ? { tenantId: connection.tenantId }
+          : tenantPartitionFilter('Subscription listening')),
       }).lean<SubscriptionRecord[]>();
       return rows.map(view);
     });
@@ -314,5 +371,16 @@ export function createSubscriptions(mongoose: typeof import('mongoose')): Subscr
     return { suspended: modifiedCount === 1 };
   }
 
-  return { create, get, list, update, remove, purge, match, take, tally };
+  async function count(connection: Pick<Connection, 'id' | 'tenantId'>): Promise<number> {
+    return runAsSystem(() =>
+      Model.countDocuments({
+        connection: connection.id,
+        ...(connection.tenantId
+          ? { tenantId: connection.tenantId }
+          : tenantPartitionFilter('Subscription count')),
+      }),
+    );
+  }
+
+  return { create, get, list, update, remove, purge, match, listening, take, tally, count };
 }

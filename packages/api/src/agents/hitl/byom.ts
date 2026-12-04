@@ -21,6 +21,7 @@ import {
   FILE_AUTHORING_TOOL_NAMES,
   isCodeSessionToolName,
 } from '~/agents/tools';
+import { isWorktreeLifecycleTool, WORKTREE_LIFECYCLE_TOOLS } from '~/code/worktree-tools';
 import { isSkillFilePath } from '~/agents/skills';
 
 const BYOM_FILE_WRITE_TOOLS = new Set<string>([
@@ -44,6 +45,7 @@ export function isStatefulCodeEnvironmentToolName(name: string): boolean {
     name === Constants.READ_FILE ||
     BYOM_FILE_WRITE_TOOLS.has(name) ||
     BYOM_COMMAND_EXECUTION_TOOLS.has(name) ||
+    isWorktreeLifecycleTool(name) ||
     isCodeSessionToolName(name, FILE_AUTHORING_TOOL_NAMES)
   );
 }
@@ -52,6 +54,7 @@ export type AttachedCodeEnvironmentPolicySettings = {
   configSchema?: CodeEnvironmentUserConfigSchema;
   settings?: CodeEnvironmentUserSettings;
   skillAuthoringAvailable?: boolean;
+  worktreeLifecycleAvailable?: boolean;
 };
 
 type PermissionCategory = 'fileWrite' | 'commandExecution';
@@ -230,6 +233,13 @@ export function collectAttachedCodeEnvironmentAgentIds(
   return attachedAgentIds;
 }
 
+function hasWorktreeLifecycleTools(agent: CodeEnvironmentPolicyAgent): boolean {
+  return WORKTREE_LIFECYCLE_TOOLS.some(
+    (name) =>
+      agent.toolRegistry?.has(name) || agent.toolDefinitions?.some((tool) => tool.name === name),
+  );
+}
+
 export function collectAttachedCodeEnvironmentPolicySettings(
   roots: readonly (CodeEnvironmentPolicyAgent | null | undefined)[],
 ): Map<string, AttachedCodeEnvironmentPolicySettings> {
@@ -240,6 +250,7 @@ export function collectAttachedCodeEnvironmentPolicySettings(
         configSchema: agent.codeExecutionContext.codeEnvironmentConfigSchema,
         settings: agent.codeExecutionContext.codeEnvironmentSettings,
         skillAuthoringAvailable: agent.skillAuthoringAvailable === true,
+        ...(hasWorktreeLifecycleTools(agent) ? { worktreeLifecycleAvailable: true } : {}),
       });
     }
   }
@@ -261,6 +272,7 @@ export function collectAttachedCodeRoutePolicies(
         configSchema: context?.codeEnvironmentConfigSchema,
         settings: context?.codeEnvironmentSettings,
         skillAuthoringAvailable: agent.skillAuthoringAvailable === true,
+        ...(hasWorktreeLifecycleTools(agent) ? { worktreeLifecycleAvailable: true } : {}),
       }));
     if (agent.id && policies.length > 0) {
       policiesByAgentId.set(agent.id, [...(policiesByAgentId.get(agent.id) ?? []), ...policies]);
@@ -419,6 +431,7 @@ export function buildAttachedCodeEnvironmentAdmissionHooks(
 ): ResolvedToolApprovalHook[] {
   const hook = createAttachedCodeEnvironmentPolicyHook(attachedAgentIds, settingsByAgentId, mode);
   const hooks: ResolvedToolApprovalHook[] = [];
+  const askLifecycleAgents = new Set<string>();
   const askFileAgents = new Set<string>();
   const askCommandAgents = new Set<string>();
   const skillAuthoringAgents = new Set<string>();
@@ -429,6 +442,15 @@ export function buildAttachedCodeEnvironmentAdmissionHooks(
       policies.some((policy) => permissionDecision(policy, category, mode) === 'ask');
     if (asks('fileWrite')) askFileAgents.add(agentId);
     if (asks('commandExecution')) askCommandAgents.add(agentId);
+    if (
+      policies.some(
+        (policy) =>
+          policy?.worktreeLifecycleAvailable === true &&
+          (permissionDecision(policy, 'fileWrite', mode) === 'ask' ||
+            permissionDecision(policy, 'commandExecution', mode) === 'ask'),
+      )
+    )
+      askLifecycleAgents.add(agentId);
     if (policies.some((policy) => policy?.skillAuthoringAvailable === true)) {
       skillAuthoringAgents.add(agentId);
     }
@@ -447,6 +469,14 @@ export function buildAttachedCodeEnvironmentAdmissionHooks(
       matcher: exactToolMatcher(BYOM_COMMAND_EXECUTION_TOOLS),
       agentIds: askCommandAgents,
       toolNames: [...BYOM_COMMAND_EXECUTION_TOOLS],
+    });
+  }
+  if (askLifecycleAgents.size > 0) {
+    hooks.push({
+      hook,
+      matcher: exactToolMatcher(new Set(WORKTREE_LIFECYCLE_TOOLS)),
+      agentIds: askLifecycleAgents,
+      toolNames: [...WORKTREE_LIFECYCLE_TOOLS],
     });
   }
   if (skillAuthoringAgents.size > 0) {
@@ -494,8 +524,9 @@ function attachedCodeEnvironmentPolicyHook(
   mode?: CodeApprovalMode,
 ): HookCallback<'PreToolUse'> {
   return async (input) => {
+    const lifecycle = isWorktreeLifecycleTool(input.toolName);
     let category: PermissionCategory | undefined;
-    if (BYOM_FILE_WRITE_TOOLS.has(input.toolName)) {
+    if (lifecycle || BYOM_FILE_WRITE_TOOLS.has(input.toolName)) {
       category = 'fileWrite';
     } else if (BYOM_COMMAND_EXECUTION_TOOLS.has(input.toolName)) {
       category = 'commandExecution';
@@ -524,11 +555,12 @@ function attachedCodeEnvironmentPolicyHook(
         reason: `${input.toolName} could not be attributed to an attached code environment`,
       };
     }
-    const decision = permissionDecision(
-      settingsByAgentId.get(input.executingAgentId),
-      category,
-      mode,
-    );
+    const settings = settingsByAgentId.get(input.executingAgentId);
+    let decision = permissionDecision(settings, category, mode);
+    if (lifecycle && decision !== 'deny') {
+      const command = permissionDecision(settings, 'commandExecution', mode);
+      if (command === 'deny' || decision === 'allow') decision = command;
+    }
     if (decision === 'allow') {
       return { decision };
     }

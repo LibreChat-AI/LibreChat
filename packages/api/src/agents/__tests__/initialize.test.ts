@@ -36,7 +36,10 @@ jest.mock('@librechat/agents', () => ({
 import { Providers } from '@librechat/agents';
 import { createHash } from 'node:crypto';
 import { logger } from '@librechat/data-schemas';
-import { createRepositoryInstructionLoader } from '../../code/instructions';
+import {
+  createRepositoryInstructionLoader,
+  createRepositoryInstructionSource,
+} from '../../code/instructions';
 import {
   Tools,
   Constants,
@@ -53,7 +56,13 @@ import {
   setFileConfigRegexCompiler,
 } from 'librechat-data-provider';
 import type { AppConfig, IMongoFile } from '@librechat/data-schemas';
-import type { Agent, TFile, FiltersConfig, AgentInstructionsPrompt } from 'librechat-data-provider';
+import type {
+  Agent,
+  TFile,
+  TModelSpec,
+  FiltersConfig,
+  AgentInstructionsPrompt,
+} from 'librechat-data-provider';
 import type { ServerRequest, InitializeResultBase, EndpointTokenConfig } from '~/types';
 import type { ResolveLinkedInstructions } from '../instructions/linked';
 import type { InitializeAgentDbMethods } from '../initialize';
@@ -105,6 +114,8 @@ const mockGetThreadData = jest.fn();
 jest.mock('~/utils', () => ({
   createCodeApiRateLimitBudget: (...args: unknown[]) =>
     jest.requireActual('~/utils').createCodeApiRateLimitBudget(...args),
+  getSafeErrorMetadata: (...args: unknown[]) =>
+    jest.requireActual('~/utils').getSafeErrorMetadata(...args),
   extractLibreChatParams: (...args: unknown[]) => mockExtractLibreChatParams(...args),
   getModelMaxTokens: (...args: unknown[]) => mockGetModelMaxTokens(...args),
   optionalChainWithEmptyCheck: (...args: unknown[]) => mockOptionalChainWithEmptyCheck(...args),
@@ -146,12 +157,14 @@ jest.mock('../../middleware/modelBoundContent', () => {
 });
 
 import { initializeAgent } from '../initialize';
+import { getOpenAILLMConfig } from '~/endpoints/openai/llm';
 import { createProvisionFilesCallback } from '~/files/provision/callback';
 import { createFileProvisionRecovery } from '~/files/operations';
 import { selectCodeFiles } from '~/files/code/priming';
 import { primeResources } from '../resources';
 import { isFatalAgentInitializationError } from '../errors';
 import { canAgentGraphPause } from '../hitl/admission';
+import { ContentFilterError } from '~/middleware/contentFilter';
 import { configureFileConfigRegexEngine } from '../../files/regexEngine';
 
 const realUtils = jest.requireActual<typeof import('~/utils')>('~/utils');
@@ -330,14 +343,19 @@ describe('initializeAgent — execution context', () => {
       );
       loadTools.mockResolvedValue({
         toolDefinitions: [],
-        repositoryInstructionSource: {
-          load: createRepositoryInstructionLoader(),
+        repositoryInstructionSource: createRepositoryInstructionSource({
+          // Built without the mode, like a tool loader that drops it: initialization enforces it.
+          loader: createRepositoryInstructionLoader(),
           enabled: true,
           principalId: `test-${mode}`,
           context: {
             environmentType: 'attached',
             baseUrl: 'https://code.example/v1',
+            codeSessionKey: 'session',
+            executionProfile: 'stateful',
+            statefulSessions: true,
             codeWorkspace: {
+              environmentId: 'machine',
               workspaceId: 'primary',
               operations: ['read_file'],
               instructions: [
@@ -350,8 +368,8 @@ describe('initializeAgent — execution context', () => {
               ],
             },
           },
-          authHeaders,
-        },
+          getAuthHeaders: authHeaders,
+        }),
       });
       const result = await initializeAgent(
         {
@@ -365,10 +383,11 @@ describe('initializeAgent — execution context', () => {
         },
         db,
       );
+      expect(loadTools).toHaveBeenCalledWith(
+        expect.objectContaining({ repositoryInstructions: mode }),
+      );
       if (mode === 'off') {
         expect(result.instructions).toBe('Agent conventions');
-        expect(authHeaders).not.toHaveBeenCalled();
-        expect(fetchSpy).not.toHaveBeenCalled();
       } else {
         expect(result.instructions).toContain('Repository conventions');
         expect(result.instructions).toMatch(/^Agent conventions\n\nRepository-provided/);
@@ -2233,6 +2252,127 @@ describe('initializeAgent — stable and dynamic instruction fields', () => {
     );
   });
 
+  it('builds the instruction fields exactly as upstream without stableContext', async () => {
+    const { generateArtifactsPrompt } = jest.requireMock('~/prompts') as {
+      generateArtifactsPrompt: jest.Mock;
+    };
+    generateArtifactsPrompt.mockReturnValueOnce('Artifact guidance');
+    const { agent, req, res, loadTools, db } = createMocks();
+    loadTools.mockResolvedValueOnce({
+      tools: [],
+      toolContextMap: { web_search: 'Web search instructions' },
+      dynamicToolContextMap: { web_search: 'Conversation Date & Time: turn' },
+      toolDefinitions: [],
+      hasDeferredTools: false,
+    });
+    agent.instructions = 'Today is {{current_date}}, at {{current_datetime}}.';
+    agent.additional_instructions = 'Agent context';
+    agent.artifacts = 'enabled' as never;
+    req.conversationCreatedAt = '2026-08-25T10:00:00.000Z';
+    req.turnStartedAt = new Date('2026-08-31T06:20:00.000Z').getTime();
+    req.body = { timezone: 'Europe/Moscow' };
+
+    const result = await initializeAgent(
+      {
+        req,
+        res,
+        agent,
+        loadTools,
+        endpointOption: { endpoint: EModelEndpoint.agents },
+        allowedProviders: new Set([Providers.OPENAI]),
+        isInitialAgent: true,
+      },
+      db,
+    );
+
+    expect({
+      instructions: result.instructions,
+      additional_instructions: result.additional_instructions,
+      toolContextMap: result.toolContextMap,
+      dynamicToolContextMap: result.dynamicToolContextMap,
+    }).toMatchInlineSnapshot(`
+      {
+        "additional_instructions": "Agent context
+
+      Today is 2026-08-31 (Monday), at 2026-08-31 09:20:00 +03:00 (Monday).
+
+      Artifact guidance",
+        "dynamicToolContextMap": {
+          "web_search": "Conversation Date & Time: turn",
+        },
+        "instructions": undefined,
+        "toolContextMap": {
+          "web_search": "Web search instructions",
+        },
+      }
+    `);
+  });
+
+  it('anchors temporal special vars to the conversation start with stableContext', async () => {
+    const { agent, req, res, loadTools, db } = createMocks();
+    agent.instructions = 'Today is {{current_date}}.';
+    agent.additional_instructions = 'Agent context';
+    req.config = { endpoints: { agents: { promptCache: { stableContext: true } } } } as never;
+    req.conversationCreatedAt = '2026-08-25T10:00:00.000Z';
+    req.turnStartedAt = new Date('2026-08-31T06:20:00.000Z').getTime();
+    req.body = { timezone: 'UTC' };
+
+    const result = await initializeAgent(
+      {
+        req,
+        res,
+        agent,
+        loadTools,
+        endpointOption: { endpoint: EModelEndpoint.agents },
+        allowedProviders: new Set([Providers.OPENAI]),
+        isInitialAgent: true,
+      },
+      db,
+    );
+
+    expect(result.instructions).toBeUndefined();
+    expect(result.additional_instructions).toBe('Agent context');
+    expect(result.dynamicToolContextMap).toEqual({
+      agent_temporal_instructions: 'Today is 2026-08-25 (Tuesday).',
+    });
+  });
+
+  it('checks resolved temporal instructions against the agent instruction policy', async () => {
+    const { agent, req, res, loadTools, db } = createMocks();
+    agent.instructions = 'Today is {{current_date}}.';
+    Object.assign(req, {
+      conversationCreatedAt: '2026-08-25T10:00:00.000Z',
+      body: { timezone: 'UTC' },
+      config: {
+        endpoints: { agents: { promptCache: { stableContext: true } } },
+        filters: {
+          agentInstructions: {
+            pii: {
+              starterPatterns: [],
+              customPatterns: [{ id: 'test-date', label: 'Blocked date', regex: '2026-08-25' }],
+              fields: ['additional_instructions'],
+            },
+          },
+        },
+      },
+    });
+
+    await expect(
+      initializeAgent(
+        {
+          req,
+          res,
+          agent,
+          loadTools,
+          endpointOption: { endpoint: EModelEndpoint.agents },
+          allowedProviders: new Set([Providers.OPENAI]),
+          isInitialAgent: true,
+        },
+        db,
+      ),
+    ).rejects.toThrow(ContentFilterError);
+  });
+
   it('resolves a handoff preset template in the turn timezone and keeps it in the dynamic tail', async () => {
     const { agent: primary, req, res, loadTools, db } = createMocks();
     if (!req.config) throw new Error('Missing fixture configuration');
@@ -2294,6 +2434,34 @@ describe('initializeAgent — stable and dynamic instruction fields', () => {
     );
 
     expect(result.instructions).toBe('You are helping Test User.');
+    expect(result.additional_instructions).toBeUndefined();
+  });
+
+  it('expands LIBRECHAT_USER_* placeholders in stable agent instructions', async () => {
+    const { agent, req, res, loadTools, db } = createMocks();
+    agent.instructions =
+      'USERNAME={{LIBRECHAT_USER_USERNAME}} USER_ID={{LIBRECHAT_USER_ID}} ROLE={{LIBRECHAT_USER_ROLE}}';
+    req.user = {
+      _id: 'mongo-user-7',
+      name: 'Test User',
+      username: 'tuser',
+      role: 'USER',
+    } as never;
+
+    const result = await initializeAgent(
+      {
+        req,
+        res,
+        agent,
+        loadTools,
+        endpointOption: { endpoint: EModelEndpoint.agents },
+        allowedProviders: new Set([Providers.OPENAI]),
+        isInitialAgent: true,
+      },
+      db,
+    );
+
+    expect(result.instructions).toBe('USERNAME=tuser USER_ID=mongo-user-7 ROLE=USER');
     expect(result.additional_instructions).toBeUndefined();
   });
 
@@ -3043,6 +3211,119 @@ describe('initializeAgent — maxContextTokens', () => {
     // but Math.max(1024, ...) clamps it
     expect(result.maxContextTokens).toBe(1024);
   });
+
+  describe('output limit moved into modelKwargs (GPT-5+ OpenAI configs)', () => {
+    const modelDefault = 263000;
+
+    async function getContextBudgets(llmConfig: Record<string, unknown>) {
+      const { agent, req, res, loadTools, db } = createMocks({
+        maxContextTokens: undefined,
+        modelDefault,
+      });
+      mockGetProviderConfig.mockReturnValue({
+        getOptions: jest
+          .fn()
+          .mockResolvedValue({ llmConfig: { model: 'test-model', ...llmConfig } }),
+        overrideProvider: Providers.OPENAI,
+      });
+
+      const result = await initializeAgent(
+        {
+          req,
+          res,
+          agent,
+          loadTools,
+          endpointOption: { endpoint: EModelEndpoint.agents },
+          allowedProviders: new Set([Providers.OPENAI]),
+          isInitialAgent: true,
+        },
+        db,
+      );
+      return {
+        baseContextTokens: result.baseContextTokens,
+        maxContextTokens: result.maxContextTokens,
+      };
+    }
+
+    it('reserves modelKwargs.max_output_tokens (Responses API)', async () => {
+      const { baseContextTokens, maxContextTokens } = await getContextBudgets({
+        useResponsesApi: true,
+        modelKwargs: { max_output_tokens: 128000 },
+      });
+      expect(baseContextTokens).toBe(modelDefault - 128000);
+      expect(maxContextTokens).toBe(Math.round((modelDefault - 128000) * 0.95));
+    });
+
+    it('reserves modelKwargs.max_completion_tokens (Chat Completions)', async () => {
+      const { baseContextTokens, maxContextTokens } = await getContextBudgets({
+        modelKwargs: { max_completion_tokens: 128000 },
+      });
+      expect(baseContextTokens).toBe(modelDefault - 128000);
+      expect(maxContextTokens).toBe(Math.round((modelDefault - 128000) * 0.95));
+    });
+
+    it('prefers the nested field matching useResponsesApi when both are present', async () => {
+      const responses = await getContextBudgets({
+        useResponsesApi: true,
+        modelKwargs: { max_output_tokens: 64000, max_completion_tokens: 128000 },
+      });
+      expect(responses.baseContextTokens).toBe(modelDefault - 64000);
+
+      const chat = await getContextBudgets({
+        useResponsesApi: false,
+        modelKwargs: { max_output_tokens: 64000, max_completion_tokens: 128000 },
+      });
+      expect(chat.baseContextTokens).toBe(modelDefault - 128000);
+    });
+
+    it('prefers top-level output limits over modelKwargs', async () => {
+      const withMaxTokens = await getContextBudgets({
+        maxTokens: 4096,
+        modelKwargs: { max_completion_tokens: 128000 },
+      });
+      expect(withMaxTokens.baseContextTokens).toBe(modelDefault - 4096);
+
+      const withMaxOutputTokens = await getContextBudgets({
+        maxOutputTokens: 8192,
+        modelKwargs: { max_output_tokens: 128000 },
+      });
+      expect(withMaxOutputTokens.baseContextTokens).toBe(modelDefault - 8192);
+    });
+
+    it('reserves nothing when no output limit is set or when nested limit is null', async () => {
+      const empty = await getContextBudgets({ modelKwargs: {} });
+      expect(empty.baseContextTokens).toBe(modelDefault);
+
+      const nullable = await getContextBudgets({
+        useResponsesApi: true,
+        modelKwargs: { max_output_tokens: null },
+      });
+      expect(nullable.baseContextTokens).toBe(modelDefault);
+    });
+
+    it.each([
+      { label: 'Responses API', useResponsesApi: true },
+      { label: 'Chat Completions', useResponsesApi: false },
+    ])(
+      'reserves normalized GPT-5 output limit from getOpenAILLMConfig ($label)',
+      async ({ useResponsesApi }) => {
+        const { llmConfig } = getOpenAILLMConfig({
+          apiKey: 'test-key',
+          streaming: true,
+          modelOptions: {
+            model: 'gpt-5',
+            max_tokens: 128000,
+            useResponsesApi,
+          },
+        });
+        const { baseContextTokens, maxContextTokens } = await getContextBudgets(
+          llmConfig as Record<string, unknown>,
+        );
+        expect(baseContextTokens).toBe(modelDefault - 128000);
+        expect(maxContextTokens).toBe(Math.round((modelDefault - 128000) * 0.95));
+      },
+    );
+  });
 });
 
 describe('initializeAgent — manual skill priming (Phase 3)', () => {
@@ -3107,6 +3388,68 @@ describe('initializeAgent — manual skill priming (Phase 3)', () => {
     expect(getSkillByName).toHaveBeenCalledWith('brand-guidelines', [skillId], {
       preferUserInvocable: true,
     });
+  });
+
+  it('tags manualSkillPrimes with programmatic codeFileLocation on an attached workspace', async () => {
+    const { agent, req, res, loadTools, db } = createMocks();
+    agent.skills_enabled = true;
+    agent.tools = [Tools.execute_code];
+    req.config = {
+      endpoints: {
+        [EModelEndpoint.agents]: {
+          capabilities: [AgentCapabilities.skills, AgentCapabilities.execute_code],
+        },
+      },
+    } as unknown as ServerRequest['config'];
+    const { Types } = await import('mongoose');
+    const skillId = new Types.ObjectId();
+    const ownerAuthor = {
+      toString: () => req.user?.id,
+    } as unknown as import('mongoose').Types.ObjectId;
+    const getSkillByName: InitializeAgentDbMethods['getSkillByName'] = jest.fn().mockResolvedValue({
+      _id: skillId,
+      name: 'brand-guidelines',
+      body: '# Brand guidelines\nUse blue.',
+      author: ownerAuthor,
+    });
+    const attachedLoadTools = jest.fn().mockResolvedValue({
+      ...(await loadTools({} as never)),
+      codeExecutionContext: {
+        codeSessionKey: 'execute_code:attached',
+        executionProfile: 'stateful',
+        statefulSessions: true,
+        environmentType: 'attached',
+        codeWorkspace: {
+          environmentId: 'env-1',
+          workspaceId: 'ws-1',
+          operations: ['execute_command'],
+        },
+      },
+    });
+
+    const result = await initializeAgent(
+      {
+        req,
+        res,
+        agent,
+        loadTools: attachedLoadTools,
+        endpointOption: { endpoint: EModelEndpoint.agents },
+        allowedProviders: new Set([Providers.OPENAI]),
+        isInitialAgent: true,
+        accessibleSkillIds: [skillId],
+        manualSkills: ['brand-guidelines'],
+      },
+      { ...db, listSkillsByAccess: emptyListSkillsByAccess, getSkillByName },
+    );
+
+    expect(result.manualSkillPrimes).toEqual([
+      {
+        _id: skillId,
+        name: 'brand-guidelines',
+        body: '# Brand guidelines\nUse blue.',
+        codeFileLocation: 'programmatic',
+      },
+    ]);
   });
 
   it('leaves manualSkillPrimes undefined when no manualSkills are provided', async () => {
@@ -3547,6 +3890,11 @@ describe('initializeAgent — skill `allowed-tools` union (Phase 6)', () => {
     expect(loadTools).toHaveBeenCalledTimes(2);
     expect(loadTools.mock.calls[0][0].tools).toEqual(['web_search', 'mcp__broken__tool']);
     expect(loadTools.mock.calls[1][0].tools).toEqual(['web_search']);
+
+    expect(loadTools.mock.calls[0][0].prefetchRepositoryInstructions).toEqual(expect.any(Function));
+    expect(loadTools.mock.calls[1][0].prefetchRepositoryInstructions).toBe(
+      loadTools.mock.calls[0][0].prefetchRepositoryInstructions,
+    );
 
     /* Agent's own tool survives; the broken extra is silently dropped. */
     const definedNames = result.toolDefinitions?.map((d) => d.name) ?? [];
@@ -8161,5 +8509,480 @@ describe('initializeAgent — files the conversation leaves out', () => {
 
     expect(getToolFilesByIds.mock.calls[0][0]).toEqual([kept.file_id, left.file_id]);
     expect(result).not.toHaveProperty('excludedFiles');
+  });
+});
+
+describe('initializeAgent: image input declarations', () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+  });
+
+  const initializeOn = async (
+    customEndpointConfig: Record<string, unknown>,
+    modelSpec?: TModelSpec,
+    textOnly?: boolean,
+  ) => {
+    const { agent, req, res, loadTools, db } = createMocks({
+      provider: 'LiteLLM',
+      overrideProvider: Providers.OPENAI,
+      model: 'qwen3',
+    });
+    agent.text_only = textOnly;
+    mockGetProviderConfig.mockReturnValue({
+      getOptions: jest.fn().mockResolvedValue({ llmConfig: { model: 'qwen3' } }),
+      overrideProvider: Providers.OPENAI,
+      customEndpointConfig,
+    });
+    return initializeAgent(
+      {
+        req,
+        res,
+        agent,
+        loadTools,
+        endpointOption: { endpoint: EModelEndpoint.agents },
+        modelSpec,
+        allowedProviders: new Set([Providers.OPENAI, 'LiteLLM']),
+        isInitialAgent: true,
+      },
+      db,
+    );
+  };
+
+  it("declares the agent's model text-only from its entry in the custom endpoint", async () => {
+    const result = await initializeOn({
+      name: 'LiteLLM',
+      models: { default: ['gpt-4o', { name: 'qwen3', vision: false }] },
+    });
+
+    expect(result.vision).toBe(false);
+  });
+
+  it('lets the model spec the agent runs under outrank its endpoint', async () => {
+    const result = await initializeOn(
+      { name: 'LiteLLM', vision: false, models: { default: ['qwen3'] } },
+      {
+        name: 'qwen',
+        label: 'Qwen',
+        vision: true,
+        preset: { endpoint: 'LiteLLM', model: 'qwen3' },
+      } as TModelSpec,
+    );
+
+    expect(result.vision).toBe(true);
+  });
+
+  it("lets the agent's own text-only switch outrank its spec and endpoint", async () => {
+    const result = await initializeOn(
+      { name: 'LiteLLM', vision: true, models: { default: ['qwen3'] } },
+      {
+        name: 'qwen',
+        label: 'Qwen',
+        vision: true,
+        preset: { endpoint: 'LiteLLM', model: 'qwen3' },
+      } as TModelSpec,
+      true,
+    );
+
+    expect(result.vision).toBe(false);
+  });
+
+  it('declares nothing when the configuration says nothing', async () => {
+    const result = await initializeOn({ name: 'LiteLLM', models: { default: ['qwen3'] } });
+
+    expect(result).not.toHaveProperty('vision');
+  });
+});
+
+describe('initializeAgent: conversation image fallback for image-edit tools', () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+    mockExtractLibreChatParams.mockReset();
+    mockGetThreadData.mockReset();
+  });
+
+  const setup = () => {
+    const mocks = createMocks();
+    mockExtractLibreChatParams.mockReturnValue({
+      resendFiles: false,
+      maxContextTokens: undefined,
+      modelOptions: { model: 'test-model' },
+    });
+    const { filterFilesByEndpointRuntimeConfig } = jest.requireMock('~/files') as {
+      filterFilesByEndpointRuntimeConfig: jest.Mock;
+    };
+    filterFilesByEndpointRuntimeConfig.mockImplementation(
+      (_appConfig: unknown, { files }: { files: IMongoFile[] }) => files ?? [],
+    );
+    return mocks;
+  };
+
+  const makeImage = (file_id: string, filename = `${file_id}.png`): IMongoFile =>
+    ({
+      file_id,
+      filename,
+      filepath: `/uploads/${filename}`,
+      type: 'image/png',
+      bytes: 1024,
+      width: 640,
+      height: 480,
+      user: 'user-1',
+    }) as unknown as IMongoFile;
+
+  const lastPrimedArg = (primeResources: jest.Mock) =>
+    primeResources.mock.calls[primeResources.mock.calls.length - 1]?.[0];
+
+  it('primes active-branch uploaded and generated images for image_edit_oai in a single hydration query', async () => {
+    const realUtils = jest.requireActual('~/utils') as typeof import('~/utils');
+    mockGetThreadData.mockImplementationOnce(realUtils.getThreadData);
+
+    const { primeResources } = jest.requireMock('../resources') as { primeResources: jest.Mock };
+    const { agent, req, res, loadTools, db } = setup();
+    agent.tools = ['image_edit_oai'];
+
+    const uploaded = makeImage('img-upload');
+    const generated = makeImage('img-generated');
+    const sibling = makeImage('img-sibling');
+    const excluded = makeImage('img-excluded');
+    const doc = {
+      file_id: 'doc-1',
+      filename: 'notes.pdf',
+      type: 'application/pdf',
+      bytes: 512,
+      user: 'user-1',
+    } as unknown as IMongoFile;
+
+    const allFiles = new Map<string, IMongoFile>(
+      [uploaded, generated, sibling, excluded, doc].map((file) => [file.file_id, file]),
+    );
+    const getFiles = jest
+      .fn()
+      .mockImplementation(async (filter: { file_id: { $in: string[] } }) =>
+        filter.file_id.$in.map((id) => allFiles.get(id)).filter((file) => file != null),
+      );
+    const getMessages = jest.fn().mockResolvedValue([
+      {
+        messageId: 'm1',
+        parentMessageId: Constants.NO_PARENT,
+        files: [
+          { file_id: uploaded.file_id },
+          { file_id: excluded.file_id },
+          { file_id: doc.file_id },
+        ],
+      },
+      {
+        messageId: 'm2',
+        parentMessageId: 'm1',
+        attachments: [{ file_id: generated.file_id }],
+      },
+      {
+        messageId: 'm-sibling',
+        parentMessageId: 'm1',
+        files: [{ file_id: sibling.file_id }],
+      },
+    ]);
+    const getConvoExcludedFiles = jest.fn().mockResolvedValue([excluded.file_id]);
+
+    await initializeAgent(
+      {
+        req,
+        res,
+        agent,
+        loadTools,
+        conversationId: 'conv-1',
+        parentMessageId: 'm2',
+        endpointOption: { endpoint: EModelEndpoint.agents },
+        allowedProviders: new Set([Providers.OPENAI]),
+        isInitialAgent: true,
+      },
+      { ...db, getFiles, getMessages, getConvoExcludedFiles },
+    );
+
+    expect(getMessages).toHaveBeenCalledWith(
+      { conversationId: 'conv-1' },
+      'messageId parentMessageId files attachments',
+    );
+    expect(getFiles).toHaveBeenCalledTimes(1);
+    const primedArg = lastPrimedArg(primeResources);
+    expect(primedArg.conversationImageFiles.map((f: IMongoFile) => f.file_id)).toEqual([
+      generated.file_id,
+      uploaded.file_id,
+    ]);
+  });
+
+  it('does not prime conversation images on a root turn, for an isolated run, or without an image-edit tool', async () => {
+    const { primeResources } = jest.requireMock('../resources') as { primeResources: jest.Mock };
+    const uploaded = makeImage('img-upload');
+
+    // Root turn
+    {
+      const { agent, req, res, loadTools, db } = setup();
+      agent.tools = ['image_edit_oai'];
+      (db.getConvoFiles as jest.Mock).mockResolvedValueOnce([uploaded.file_id]);
+      const getMessages = jest.fn().mockResolvedValue([]);
+
+      await initializeAgent(
+        {
+          req,
+          res,
+          agent,
+          loadTools,
+          conversationId: 'conv-1',
+          parentMessageId: String(Constants.NO_PARENT),
+          endpointOption: { endpoint: EModelEndpoint.agents },
+          allowedProviders: new Set([Providers.OPENAI]),
+          isInitialAgent: true,
+        },
+        { ...db, getMessages },
+      );
+
+      expect(getMessages).not.toHaveBeenCalled();
+      expect(lastPrimedArg(primeResources).conversationImageFiles).toBeUndefined();
+    }
+
+    // Isolated run with authorizedRunFiles
+    {
+      const { agent, req, res, loadTools, db } = setup();
+      agent.tools = ['image_edit_oai'];
+      const getMessages = jest.fn().mockResolvedValue([]);
+
+      await initializeAgent(
+        {
+          req,
+          res,
+          agent,
+          loadTools,
+          conversationId: 'conv-1',
+          parentMessageId: 'm2',
+          authorizedRunFiles: [],
+          endpointOption: { endpoint: EModelEndpoint.agents },
+          allowedProviders: new Set([Providers.OPENAI]),
+          isInitialAgent: true,
+        },
+        { ...db, getMessages },
+      );
+
+      expect(getMessages).not.toHaveBeenCalled();
+      expect(lastPrimedArg(primeResources).conversationImageFiles).toBeUndefined();
+    }
+
+    // Agent without any image-edit tool
+    {
+      const { agent, req, res, loadTools, db } = setup();
+      agent.tools = ['calculator'];
+      const getMessages = jest.fn().mockResolvedValue([]);
+
+      await initializeAgent(
+        {
+          req,
+          res,
+          agent,
+          loadTools,
+          conversationId: 'conv-1',
+          parentMessageId: 'm2',
+          endpointOption: { endpoint: EModelEndpoint.agents },
+          allowedProviders: new Set([Providers.OPENAI]),
+          isInitialAgent: true,
+        },
+        { ...db, getMessages },
+      );
+
+      expect(getMessages).not.toHaveBeenCalled();
+      expect(lastPrimedArg(primeResources).conversationImageFiles).toBeUndefined();
+    }
+  });
+
+  it('skips conversation image fallback when the current request already attaches an image', async () => {
+    const realUtils = jest.requireActual('~/utils') as typeof import('~/utils');
+    mockGetThreadData.mockImplementationOnce(realUtils.getThreadData);
+
+    const { primeResources } = jest.requireMock('../resources') as { primeResources: jest.Mock };
+    const { agent, req, res, loadTools, db } = setup();
+    agent.tools = ['image_edit_oai'];
+
+    const prior = makeImage('img-prior');
+    const current = makeImage('img-current');
+    const allFiles = new Map([
+      [prior.file_id, prior],
+      [current.file_id, current],
+    ]);
+    const getFiles = jest
+      .fn()
+      .mockImplementation(async (filter: { file_id: { $in: string[] } }) =>
+        filter.file_id.$in.map((id) => allFiles.get(id)).filter((file) => file != null),
+      );
+    const getMessages = jest.fn().mockResolvedValue([
+      {
+        messageId: 'm1',
+        parentMessageId: Constants.NO_PARENT,
+        files: [{ file_id: prior.file_id }],
+      },
+    ]);
+
+    await initializeAgent(
+      {
+        req,
+        res,
+        agent,
+        loadTools,
+        conversationId: 'conv-1',
+        parentMessageId: 'm1',
+        requestFiles: [current],
+        endpointOption: { endpoint: EModelEndpoint.agents },
+        allowedProviders: new Set([Providers.OPENAI]),
+        isInitialAgent: true,
+      },
+      { ...db, getFiles, getMessages },
+    );
+
+    expect(getMessages).not.toHaveBeenCalled();
+    expect(lastPrimedArg(primeResources).conversationImageFiles).toBeUndefined();
+  });
+
+  it('drops conversation images rejected by endpoint file config or content policy without failing the turn', async () => {
+    const { primeResources } = jest.requireMock('../resources') as { primeResources: jest.Mock };
+    const { agent, req, res, loadTools, db } = setup();
+    agent.tools = ['gemini_image_gen'];
+    req.config = {
+      ...req.config,
+      filters: {
+        files: {
+          pii: {
+            starterPatterns: [],
+            customPatterns: [
+              {
+                id: 'secret',
+                label: 'secret value',
+                regex: 'SECRET-[A-Z]+',
+              },
+            ],
+          },
+        },
+      },
+    } as typeof req.config;
+
+    const blocked = makeImage('img-secret', 'SECRET-DIAGRAM.png');
+    const allowed = makeImage('img-ok', 'ok.png');
+    (db.getConvoFiles as jest.Mock).mockResolvedValueOnce([blocked.file_id, allowed.file_id]);
+    const byId = new Map([
+      [blocked.file_id, blocked],
+      [allowed.file_id, allowed],
+    ]);
+    const getFiles = jest
+      .fn()
+      .mockImplementation(async (filter: { file_id: { $in: string[] } }) =>
+        filter.file_id.$in.map((id) => byId.get(id)).filter((file) => file != null),
+      );
+
+    await initializeAgent(
+      {
+        req,
+        res,
+        agent,
+        loadTools,
+        conversationId: 'conv-1',
+        endpointOption: { endpoint: EModelEndpoint.agents },
+        allowedProviders: new Set([Providers.OPENAI]),
+        isInitialAgent: true,
+      },
+      { ...db, getFiles },
+    );
+
+    const primedArg = lastPrimedArg(primeResources);
+    const screened = primedArg.screenConversationImageFiles(
+      primedArg.conversationImageFiles,
+    ) as IMongoFile[];
+    expect(screened.map((f) => f.file_id)).toEqual([allowed.file_id]);
+  });
+
+  it('shares the totalSizeLimit budget across persistent files, fallback conversation images, and project files', async () => {
+    const { primeResources } = jest.requireMock('../resources') as { primeResources: jest.Mock };
+    const { filterFilesByEndpointRuntimeConfig } = jest.requireMock('~/files') as {
+      filterFilesByEndpointRuntimeConfig: jest.Mock;
+    };
+    const { agent, req, res, loadTools, db } = setup();
+    agent.tools = ['image_edit_oai', EToolResources.file_search];
+    req.config = {
+      ...req.config,
+      endpoints: {
+        agents: {
+          capabilities: [AgentCapabilities.file_search],
+        },
+      },
+    } as typeof req.config;
+    const projectFile: ProjectFileRecord = {
+      _id: '507f1f77bcf86cd799439012',
+      file_id: 'project-doc',
+      filename: 'proj.txt',
+      filepath: '/uploads/proj.txt',
+      object: 'file',
+      type: 'text/plain',
+      bytes: 4096,
+      usage: 0,
+      user: 'user-1',
+      embedded: true,
+      context: FileContext.message_attachment,
+      expiredAt: undefined,
+      createdAt: new Date('2020-01-01'),
+      updatedAt: new Date('2020-01-01'),
+    };
+    req.chatProjectContext = {
+      projectId: 'project-1',
+      contextRevision: 1,
+      instructions: '',
+      file_ids: [projectFile.file_id],
+      resources: [toCanonicalProjectResource(projectFile)],
+    } as unknown as ServerRequest['chatProjectContext'];
+
+    const persistentDoc = {
+      file_id: 'persistent-doc',
+      filename: 'guide.pdf',
+      type: 'application/pdf',
+      bytes: 8000,
+      user: 'user-1',
+    } as unknown as IMongoFile;
+    const convImage = {
+      ...makeImage('img-conv', 'conv.png'),
+      bytes: 5000,
+    } as unknown as IMongoFile;
+
+    (db.getConvoFiles as jest.Mock).mockResolvedValueOnce([convImage.file_id]);
+    const getFiles = jest.fn().mockResolvedValue([convImage]);
+    const getProjectFiles = jest.fn().mockResolvedValue([projectFile]);
+
+    primeResources.mockImplementationOnce(
+      async (args: {
+        screenPersistentFiles?: (files: unknown[]) => unknown[];
+        screenConversationImageFiles?: (files: unknown[]) => unknown[];
+        conversationImageFiles?: unknown[];
+      }) => {
+        args.screenPersistentFiles?.([persistentDoc]);
+        args.screenConversationImageFiles?.(args.conversationImageFiles ?? []);
+        return { attachments: [], tool_resources: {} };
+      },
+    );
+
+    await initializeAgent(
+      {
+        req,
+        res,
+        agent,
+        loadTools,
+        conversationId: 'conv-1',
+        endpointOption: { endpoint: EModelEndpoint.agents },
+        allowedProviders: new Set([Providers.OPENAI]),
+        isInitialAgent: true,
+        fileSearchAvailable: true,
+        useChatProjectContext: true,
+      },
+      { ...db, getFiles, getProjectFiles },
+    );
+
+    const calls = filterFilesByEndpointRuntimeConfig.mock.calls.map(
+      (call: unknown[]) => call[1] as { files: Array<{ file_id: string }>; consumedBytes?: number },
+    );
+    const convCall = calls.find((c) => c.files.some((f) => f.file_id === convImage.file_id));
+    const projectCall = calls.find((c) => c.files.some((f) => f.file_id === projectFile.file_id));
+    expect(convCall?.consumedBytes).toBe(8000);
+    expect(projectCall?.consumedBytes).toBe(13000);
   });
 });

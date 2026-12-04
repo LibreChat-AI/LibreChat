@@ -189,7 +189,8 @@ describe('HoverButtons edit affordance', () => {
       thread: [userMessage, errorMessage],
     });
 
-    expect(screen.queryByRole('button', { name: 'Open Fork Menu' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'More options' }));
+    expect(screen.queryByRole('menuitem', { name: 'Fork' })).toBeNull();
     expect(container.querySelector(`#edit-${errorMessage.messageId}`)).toBeNull();
   });
 
@@ -680,8 +681,9 @@ describe('HoverButtons feedback affordance', () => {
   it('offers feedback on a settled response when a handler is supplied', () => {
     renderSettledResponse(jest.fn());
 
-    expect(screen.getByRole('button', { name: 'Love this' })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Needs improvement' })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'More options' }));
+    expect(screen.getByRole('menuitem', { name: 'Love this' })).toBeInTheDocument();
+    expect(screen.getByRole('menuitem', { name: 'Needs improvement' })).toBeInTheDocument();
   });
 
   /** `useMessageActions` withholds the handler when `interface.feedback` is false, so
@@ -689,8 +691,9 @@ describe('HoverButtons feedback affordance', () => {
   it('hides feedback when no handler is supplied', () => {
     renderSettledResponse();
 
-    expect(screen.queryByRole('button', { name: 'Love this' })).toBeNull();
-    expect(screen.queryByRole('button', { name: 'Needs improvement' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'More options' }));
+    expect(screen.queryByRole('menuitem', { name: 'Love this' })).toBeNull();
+    expect(screen.queryByRole('menuitem', { name: 'Needs improvement' })).toBeNull();
     expect(screen.getByTestId('copy-response-button')).toBeInTheDocument();
   });
 });

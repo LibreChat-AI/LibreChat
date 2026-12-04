@@ -7,6 +7,9 @@ import {
   set,
   reviewSubmitted,
   pullRequestClosed,
+  issueReopened,
+  issueOpened,
+  plainIssueCommentCreated,
   issueCommentCreated,
   checkSuiteCompleted,
   reviewCommentCreated,
@@ -17,12 +20,19 @@ import { github } from './provider';
 const SECRET = 'whsec-example-0123456789abcdef';
 const DELIVERY = '72d3162e-cc78-11e3-81ab-4c9367dc0958';
 
-const fixtures: Record<AgentEventType, () => Payload> = {
+/** GitHub's stored event types, which these fixtures cover; a webhook source's is read elsewhere. */
+type Type = Extract<AgentEventType, `github.${string}`>;
+const TYPES = AGENT_EVENT_TYPES.filter((type): type is Type => type.startsWith('github.'));
+
+const fixtures: Record<Type, () => Payload> = {
   'github.pull_request_review.submitted': reviewSubmitted,
   'github.pull_request_review_comment.created': reviewCommentCreated,
   'github.issue_comment.created': issueCommentCreated,
   'github.check_suite.completed': checkSuiteCompleted,
   'github.pull_request.closed': pullRequestClosed,
+  'github.issues.opened': issueOpened,
+  'github.issues.reopened': issueReopened,
+  'github.issues.commented': plainIssueCommentCreated,
 };
 
 function sign(body: Uint8Array, secret = SECRET): string {
@@ -241,11 +251,11 @@ describe('github.verify', () => {
 });
 
 describe('github.parse', () => {
-  it.each(AGENT_EVENT_TYPES)('reads %s as the catalog does', (type) => {
+  it.each(TYPES)('reads %s as the catalog does', (type) => {
     const payload = fixtures[type]();
     const outcome = github.parse(verified(bytes(payload), catalog[type].event));
     expect(outcome).toEqual(normalize('github', catalog[type].event, payload));
-    expect(outcome.ok).toBe(true);
+    expect(outcome.ok && outcome.value[0].type).toBe(type);
   });
 
   it('passes the caller its limits', () => {
@@ -309,9 +319,9 @@ describe('github.parse', () => {
    * The event header is not signed. Every real body is offered under every other listed
    * event's name: none may become an event, or a sender could relabel a captured delivery.
    */
-  describe.each(AGENT_EVENT_TYPES)('a %s body', (type) => {
+  describe.each(TYPES)('a %s body', (type) => {
     const others = [
-      ...new Set(AGENT_EVENT_TYPES.map((other) => catalog[other].event)),
+      ...new Set(TYPES.map((other) => catalog[other].event)),
       'issues',
       'check_run',
       'pull_request_review_thread',
@@ -321,5 +331,63 @@ describe('github.parse', () => {
       const outcome = github.parse(verified(bytes(fixtures[type]()), event));
       expect(outcome.ok).toBe(false);
     });
+  });
+});
+
+describe('github.lifecycle', () => {
+  /** `X-GitHub-Event: installation` as GitHub documents it: the whole installation object. */
+  const installation = (action: string, id: number | string = 4400): Payload => ({
+    action,
+    installation: {
+      id,
+      app_id: 12345,
+      account: { login: 'example-org', id: 9001, type: 'Organization' },
+      target_type: 'Organization',
+    },
+    sender: { login: 'example-admin', id: 5009, type: 'User' },
+  });
+
+  it.each(['deleted', 'suspend', 'unsuspend', 'created', 'new_permissions_accepted'])(
+    'reads %s as a change to the install, whatever the action',
+    (action) => {
+      const result = github.lifecycle(verified(bytes(installation(action)), 'installation'));
+      expect(result).toEqual({ installation: '4400' });
+    },
+  );
+
+  it('reads no change from a body with no action', () => {
+    const { action: _action, ...body } = installation('deleted');
+    expect(github.lifecycle(verified(bytes(body), 'installation'))).toBeNull();
+  });
+
+  it('reads no change from a delivery of another event', () => {
+    expect(github.lifecycle(verified(bytes(reviewSubmitted()), 'pull_request_review'))).toBeNull();
+  });
+
+  it.each([
+    ['an id that is not a number', installation('deleted', '4400')],
+    ['an id of zero', installation('deleted', 0)],
+    ['an installation that is only an id', { action: 'deleted', installation: { id: 4400 } }],
+    [
+      'an installation with no account',
+      {
+        action: 'deleted',
+        installation: { id: 4400, app_id: 12345 },
+      },
+    ],
+    ['a body naming a repository', { ...installation('deleted'), repository: { id: 1 } }],
+  ])('reads no change from %s', (_name, body) => {
+    expect(github.lifecycle(verified(bytes(body), 'installation'))).toBeNull();
+  });
+
+  it('reads no change from a body that is not JSON', () => {
+    expect(github.lifecycle(verified(Buffer.from('{"action":'), 'installation'))).toBeNull();
+  });
+
+  it('throws for an object that verify did not return', () => {
+    const forged = { provider: 'github' as const, digest: 'a'.repeat(64), event: 'installation' };
+    expect(() => github.lifecycle(forged)).toThrow(
+      'Only a delivery that verify passed can be read',
+    );
   });
 });

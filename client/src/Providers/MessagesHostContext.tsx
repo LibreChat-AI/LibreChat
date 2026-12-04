@@ -1,6 +1,7 @@
 import { useCallback, useMemo, useRef } from 'react';
-import { useAtomValue } from 'jotai';
+import { useSetAtom, useAtomValue } from 'jotai';
 import { useRecoilState, useRecoilValue } from 'recoil';
+import { coveredByCompaction } from 'librechat-data-provider';
 import { EventSubagentActivityGroup } from '@librechat/chat/components';
 import { useUpdateFeedbackMutation } from 'librechat-data-provider/react-query';
 import {
@@ -26,24 +27,25 @@ import {
   useCopyMessageToClipboard,
 } from '~/hooks';
 import { useSelectedSender, useHideSelectedAuthor } from '~/components/Chat/Menus/Endpoints/shown';
-import { useForkConvoMutation, useCachedMessages } from '~/data-provider';
+import { useForkConvoMutation, useCachedMessages, useGetEndpointsQuery } from '~/data-provider';
+import EventSubscription from '~/components/Chat/Messages/Content/EventSubscription';
+import { runPlaygroundAction } from '~/components/Chat/Playground/state';
 import EditMessage from '~/components/Chat/Messages/Content/EditMessage';
 import useConversationSeenSource from '~/hooks/Conversations/seenSource';
 import useGetAddedConvo from '~/hooks/Conversations/useGetAddedConvo';
 import { useOptionalMessagesOperations } from './MessagesViewContext';
 import { PrivateText } from '~/components/Chat/Messages/PrivateText';
 import { FLAT_THREAD } from '~/components/Chat/Messages/Thread/flag';
+import DeleteDialog from '~/components/Chat/Messages/DeleteDialog';
 import MessageAudio from '~/components/Chat/Messages/MessageAudio';
 import MessageUsage from '~/components/Chat/Input/TokenUsage/Turn';
 import { useAssistantsMapContext } from './AssistantsMapContext';
-import MessageIcon from '~/components/Chat/Messages/MessageIcon';
-import Wakeup from '~/components/Chat/Messages/Content/Wakeup';
 import { useFileMapContext } from '~/Providers/FileMapContext';
-import Files from '~/components/Chat/Messages/Content/Files';
 import { useScreenshot } from '~/hooks/ScreenshotContext';
 import { useAgentsMapContext } from './AgentsMapContext';
 import useClockFormat from '~/hooks/useClockFormat';
 import { autoScrollAtom } from '~/store/autoScroll';
+import { useShareContext } from './ShareContext';
 import store from '~/store';
 
 function useAppForkPreferences(): ForkPreferences {
@@ -66,6 +68,7 @@ function useAppForkPreferences(): ForkPreferences {
 /** The events ride on the mutation's own callbacks, not `mutate`'s, so the fork still opens and
  *  reports when the row that started it unmounted before the server answered. */
 function useAppForkConversation(): ForkConversation {
+  const run = useSetAtom(runPlaygroundAction);
   const { navigateToConvo } = useNavigateToConvo();
   const events = useRef<ForkEvents | null>(null);
   const { mutate } = useForkConvoMutation({
@@ -77,10 +80,12 @@ function useAppForkConversation(): ForkConversation {
   });
   return useCallback<ForkConversation>(
     (request, next) => {
-      events.current = next;
-      mutate(request);
+      run(() => {
+        events.current = next;
+        mutate(request);
+      });
     },
-    [mutate],
+    [mutate, run],
   );
 }
 
@@ -100,6 +105,23 @@ function useAppMessageCopy({ message, searchResults, variant }: MessageCopyInput
 
 function useAppGetMessages(): () => TMessage[] | undefined {
   return useOptionalMessagesOperations().getMessages;
+}
+
+const coveredMessages = new WeakMap<TMessage[], Set<string>>();
+
+function useIsCompactionCovered(conversationId: string | null | undefined, messageId: string) {
+  const select = useCallback(
+    (rows: TMessage[]) => {
+      let covered = coveredMessages.get(rows);
+      if (!covered) {
+        covered = coveredByCompaction(rows);
+        coveredMessages.set(rows, covered);
+      }
+      return covered.has(messageId);
+    },
+    [messageId],
+  );
+  return useCachedMessages(conversationId ?? '', select).data === true;
 }
 
 function useAppConversationMessages(
@@ -139,15 +161,22 @@ function AppMessageAudio(props: MessageAudioProps) {
  *  file map, and the row pieces that still live here: the message body, wake-up card, owner's text, step
  *  limit notice, author header and the subagent activity group. Registered as the default when this module loads, so rows read it on every route, the
  *  shared view included. */
+/** The endpoints config the message icons read; a public share link has none to fetch. */
+function useEndpointsConfig() {
+  const { isSharedConvo } = useShareContext();
+  return useGetEndpointsQuery({ enabled: isSharedConvo !== true }).data;
+}
+
 export const appMessagesHost: MessagesHost = {
+  renderDeleteDialog: (props) => <DeleteDialog {...props} />,
   useHour12: useClockFormat,
-  renderFiles: (message) => <Files message={message} />,
   useForkPreferences: useAppForkPreferences,
   useForkConversation: useAppForkConversation,
   useMessageCopy: useAppMessageCopy,
   useGetMessages: useAppGetMessages,
   useHasPendingTurn: useAppHasPendingTurn,
   useConversationMessages: useAppConversationMessages,
+  useIsCompactionCovered,
   useAssistant: useAppAssistant,
   useGetAddedConvo,
   useStreamedAttachments,
@@ -157,15 +186,15 @@ export const appMessagesHost: MessagesHost = {
   useScreenshotTarget: () => useScreenshot().screenshotTargetRef,
   useAutoScroll: () => useAtomValue(autoScrollAtom),
   useSeenSource: useConversationSeenSource,
-  renderMessageIcon: (props) => <MessageIcon {...props} />,
+  useEndpointsConfig,
   useMaximizeChatSpace: () => useRecoilValue(store.maximizeChatSpace),
   useFlatThread: () => FLAT_THREAD,
   useHideSelectedAuthor,
   useSelectedSender,
   useAgentsMap: useAgentsMapContext,
   renderMessageEditor: (props) => <EditMessage {...props} />,
-  renderWakeup: (props) => <Wakeup {...props} />,
   renderPrivateText: (props) => <PrivateText {...props} />,
+  renderEventSubscription: (props) => <EventSubscription {...props} />,
   renderActivity: (props) => <EventSubagentActivityGroup {...props} />,
   useFileMap: useFileMapContext,
 };

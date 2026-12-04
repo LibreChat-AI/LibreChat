@@ -149,6 +149,83 @@ function Harness({
   );
 }
 
+/**
+ * A recorder, an audio graph and a microphone, all fake. Every capture of the device is a
+ * stoppable track in `captures`, so a test can count how many were opened and how many
+ * were let go.
+ */
+function installMicrophone() {
+  const recorderDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'MediaRecorder');
+  const devicesDescriptor = Object.getOwnPropertyDescriptor(navigator, 'mediaDevices');
+  const audioContextDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'AudioContext');
+  const captures: jest.Mock[] = [];
+  class TestRecorder extends EventTarget {
+    static isTypeSupported = () => true;
+
+    state: RecordingState = 'inactive';
+
+    start() {
+      this.state = 'recording';
+    }
+
+    stop() {
+      this.state = 'inactive';
+      this.dispatchEvent(new Event('stop'));
+    }
+  }
+  class TestAudioContext {
+    state: AudioContextState = 'running';
+
+    close() {
+      this.state = 'closed';
+      return Promise.resolve();
+    }
+
+    createMediaStreamSource() {
+      return { connect: () => undefined };
+    }
+
+    createAnalyser() {
+      return { fftSize: 1024, getByteTimeDomainData: (buffer: Uint8Array) => buffer.fill(128) };
+    }
+  }
+  Object.defineProperty(globalThis, 'MediaRecorder', { configurable: true, value: TestRecorder });
+  Object.defineProperty(globalThis, 'AudioContext', {
+    configurable: true,
+    value: TestAudioContext,
+  });
+  Object.defineProperty(navigator, 'mediaDevices', {
+    configurable: true,
+    value: {
+      getUserMedia: async () => {
+        const stop = jest.fn();
+        captures.push(stop);
+        return { getTracks: () => [{ stop }] };
+      },
+    },
+  });
+  return {
+    captures,
+    restore: () => {
+      if (recorderDescriptor) {
+        Object.defineProperty(globalThis, 'MediaRecorder', recorderDescriptor);
+      } else {
+        Reflect.deleteProperty(globalThis, 'MediaRecorder');
+      }
+      if (devicesDescriptor) {
+        Object.defineProperty(navigator, 'mediaDevices', devicesDescriptor);
+      } else {
+        Reflect.deleteProperty(navigator, 'mediaDevices');
+      }
+      if (audioContextDescriptor) {
+        Object.defineProperty(globalThis, 'AudioContext', audioContextDescriptor);
+      } else {
+        Reflect.deleteProperty(globalThis, 'AudioContext');
+      }
+    },
+  };
+}
+
 function mountComposer(
   conversation = initialConversation,
   {
@@ -702,55 +779,7 @@ describe('ChatForm URL submission', () => {
   });
 
   it('disables recording send during URL preparation without disabling stop', async () => {
-    const recorderDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'MediaRecorder');
-    const devicesDescriptor = Object.getOwnPropertyDescriptor(navigator, 'mediaDevices');
-    const audioContextDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'AudioContext');
-    const tracks: jest.Mock[] = [];
-    class TestRecorder extends EventTarget {
-      static isTypeSupported = () => true;
-
-      state: RecordingState = 'inactive';
-
-      start() {
-        this.state = 'recording';
-      }
-
-      stop() {
-        this.state = 'inactive';
-        this.dispatchEvent(new Event('stop'));
-      }
-    }
-    class TestAudioContext {
-      state: AudioContextState = 'running';
-
-      close() {
-        this.state = 'closed';
-        return Promise.resolve();
-      }
-
-      createMediaStreamSource() {
-        return { connect: () => undefined };
-      }
-
-      createAnalyser() {
-        return { fftSize: 1024, getByteTimeDomainData: (buffer: Uint8Array) => buffer.fill(128) };
-      }
-    }
-    Object.defineProperty(globalThis, 'MediaRecorder', { configurable: true, value: TestRecorder });
-    Object.defineProperty(globalThis, 'AudioContext', {
-      configurable: true,
-      value: TestAudioContext,
-    });
-    Object.defineProperty(navigator, 'mediaDevices', {
-      configurable: true,
-      value: {
-        getUserMedia: async () => {
-          const stop = jest.fn();
-          tracks.push(stop);
-          return { getTracks: () => [{ stop }] };
-        },
-      },
-    });
+    const microphone = installMicrophone();
     setDraft({ id: getNewConversationDraftId(), value: 'unsent draft' });
     const view = mountComposer(initialConversation, { speechSettingsInitialized: true });
     try {
@@ -763,18 +792,59 @@ describe('ChatForm URL submission', () => {
       expect(screen.getByRole('button', { name: 'Send message' })).toBeDisabled();
       expect(screen.getByRole('button', { name: 'Stop' })).not.toBeDisabled();
       await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Stop' })));
-      expect(tracks[0]).toHaveBeenCalledTimes(1);
+      expect(microphone.captures).toHaveLength(1);
+      expect(microphone.captures[0]).toHaveBeenCalledTimes(1);
       expect(ask).not.toHaveBeenCalled();
     } finally {
       view.unmount();
-      if (recorderDescriptor)
-        Object.defineProperty(globalThis, 'MediaRecorder', recorderDescriptor);
-      else Reflect.deleteProperty(globalThis, 'MediaRecorder');
-      if (devicesDescriptor) Object.defineProperty(navigator, 'mediaDevices', devicesDescriptor);
-      else Reflect.deleteProperty(navigator, 'mediaDevices');
-      if (audioContextDescriptor)
-        Object.defineProperty(globalThis, 'AudioContext', audioContextDescriptor);
-      else Reflect.deleteProperty(globalThis, 'AudioContext');
+      microphone.restore();
+    }
+  });
+
+  /* An empty draft draws the live waveform in place of the placeholder, and the trace
+     listens on a capture of its own beside the recorder's. However the take ends, both
+     have to be let go of together: a capture left running keeps the browser's recording
+     indicator on behind a composer that no longer offers a way to stop it. */
+  it.each([
+    ['stopped', async () => fireEvent.click(screen.getByRole('button', { name: 'Stop' }))],
+    ['cancelled', async () => fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))],
+  ])('lets go of the recorder and the waveform together when a take is %s', async (_how, end) => {
+    const microphone = installMicrophone();
+    const view = mountComposer(initialConversation, { speechSettingsInitialized: true });
+    try {
+      await act(async () =>
+        fireEvent.click(screen.getByRole('button', { name: 'Use microphone' })),
+      );
+      expect(view.container.querySelector('canvas')).not.toBeNull();
+      expect(microphone.captures.length).toBeGreaterThan(1);
+
+      await act(end);
+
+      for (const stopped of microphone.captures) {
+        expect(stopped).toHaveBeenCalledTimes(1);
+      }
+    } finally {
+      view.unmount();
+      microphone.restore();
+    }
+  });
+
+  it('lets go of the recorder and the waveform together when the composer is left mid-take', async () => {
+    const microphone = installMicrophone();
+    const view = mountComposer(initialConversation, { speechSettingsInitialized: true });
+    try {
+      await act(async () =>
+        fireEvent.click(screen.getByRole('button', { name: 'Use microphone' })),
+      );
+      expect(microphone.captures.length).toBeGreaterThan(1);
+
+      view.unmount();
+
+      for (const stopped of microphone.captures) {
+        expect(stopped).toHaveBeenCalledTimes(1);
+      }
+    } finally {
+      microphone.restore();
     }
   });
 
@@ -784,7 +854,7 @@ describe('ChatForm URL submission', () => {
     expect(screen.getByTestId('text-input')).toHaveValue('hi');
     expect(screen.getByTestId('text-input')).toBeDisabled();
     expect(screen.getByTestId('send-button')).toBeDisabled();
-    expect(screen.getByText('Sending...')).toHaveAttribute('role', 'status');
+    expect(screen.getByText('Sending...').closest('[role="status"]')).not.toBeNull();
     await act(async () => {
       fireEvent.submit(screen.getByTestId('text-input').closest('form') as HTMLFormElement);
     });
@@ -796,10 +866,9 @@ describe('ChatForm URL submission', () => {
     await act(async () => jest.advanceTimersByTime(100));
     await act(async () => jest.advanceTimersByTime(3000));
     expect(screen.getByTestId('text-input')).toHaveValue('hi');
-    expect(screen.getByText(/Chat settings could not be applied/)).toHaveAttribute(
-      'role',
-      'status',
-    );
+    expect(
+      screen.getByText(/Chat settings could not be applied/).closest('[role="status"]'),
+    ).not.toBeNull();
     expect(ask).not.toHaveBeenCalled();
     await act(async () => {
       fireEvent.submit(screen.getByTestId('text-input').closest('form') as HTMLFormElement);

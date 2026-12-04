@@ -23,21 +23,32 @@ export type {
 } from './components/contentTypes';
 export { partRenderers, extendPartRenderers } from './components/partRenderers';
 export { ParallelColumns, ParallelContentRenderer } from './components/Parallel';
+export { default as ColumnHeader } from './components/ColumnHeader';
 export {
   withFullToolCall,
   PreviewedToolCallPart,
   isPreviewedToolCallPart,
 } from './components/parts/hydration';
+export type { ParallelColumnsProps, ParallelContentRendererProps } from './components/Parallel';
 export type {
-  ParallelColumnsProps,
   ParallelColumnHeaderProps,
-  ParallelContentRendererProps,
-} from './components/Parallel';
+  ColumnBranchOutcome,
+  UseColumnBranch,
+  ColumnBranch,
+} from './components/ColumnHeader';
 export { default as Text } from './components/Text';
 export { default as Summary } from './components/Summary';
 export { default as EmptyText } from './components/EmptyText';
 export { default as AgentUpdate } from './components/AgentUpdate';
 export { default as CollapsibleText } from './components/CollapsibleText';
+export { default as MessageIcon, renderMessageIcon } from './components/icons/MessageIcon';
+export { default as AuthorIcon } from './components/icons/Icon';
+export { default as ConvoIconURL } from './components/icons/ConvoIconURL';
+export { default as MessageEndpointIcon } from './components/icons/MessageEndpointIcon';
+export { URLIcon } from './components/icons/URLIcon';
+export type { IconProps } from './components/icons/types';
+export type { URLIconProps } from './components/icons/URLIcon';
+export type { ConvoIconURLProps } from './components/icons/ConvoIconURL';
 export {
   MessageBody,
   DisplayMessage,
@@ -157,6 +168,7 @@ export type { RunStepDurationLabels } from './components/messages/duration';
 export { default as MessageFiles } from './components/messages/Files';
 export { default as MessageRow } from './components/messages/MessageRow';
 export { default as WakeupRow } from './components/messages/WakeupRow';
+export { default as Wakeup, renderWakeup } from './components/messages/Wakeup';
 export { default as PendingTurn } from './components/messages/PendingTurn';
 export type { PendingTurnProps } from './components/messages/PendingTurn';
 export { default as PendingSteers } from './components/messages/PendingSteers';
@@ -166,6 +178,8 @@ export { getMessageRowWidthClass } from './components/messages/width';
 export { isValidTimestamp, getMessageTimestamp } from './components/messages/time';
 export type { MessageTimestamp as MessageTimestampParts } from './components/messages/time';
 export { default as Fork } from './components/messages/Fork';
+export { default as Flyout } from './components/messages/Flyout';
+export type { FlyoutProps } from './components/messages/Flyout';
 export { default as Feedback } from './components/messages/Feedback';
 export { default as MinimalHoverButtons } from './components/messages/MinimalHoverButtons';
 export { default as HoverButtons } from './components/messages/HoverButtons';
@@ -242,6 +256,7 @@ export { default as useDownloadCode } from './components/parts/useDownloadCode';
 export type { CodeBlockProps } from './components/parts/CodeBlock';
 export type { CodeBarProps, RunCodeProps } from './components/parts/CodeBar';
 export { markdownElements, markdownPreviewElements } from './components/markdown/elements';
+export { sandboxUrlTransform } from './components/markdown/url';
 export { default as MarkdownBlocks } from './components/markdown/Blocks';
 export { default as MarkdownLite } from './components/markdown/Lite';
 export { default as MarkdownErrorBoundary } from './components/markdown/Boundary';

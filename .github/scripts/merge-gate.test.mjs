@@ -232,7 +232,7 @@ test('the Playwright merge group matrix is the pull request profile with no lane
   const profile = JSON.parse(selector.env.FULL_INCLUDE);
   const queued = simulate(workflow, mergeGroup());
   assert.deepEqual(queued.e2e_shards.matrix, profile);
-  assert.equal(profile.include.length, 42);
+  assert.equal(profile.include.length, 44);
   assert.deepEqual(ran(queued).sort(), [
     'e2e',
     'e2e_shards',

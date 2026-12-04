@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { useSetAtom, useAtomValue } from 'jotai';
 import { useClearConversationsMutation } from 'librechat-data-provider/react-query';
 import {
   OGDialogTemplate,
@@ -8,24 +9,29 @@ import {
   OGDialogTrigger,
   Spinner,
 } from '@librechat/client';
+import { playgroundSession, runPlaygroundAction } from '~/components/Chat/Playground/state';
 import { clearAllConversationStorage } from '~/utils';
 import { useLocalize, useNewConvo } from '~/hooks';
 
 export const ClearChats = () => {
   const localize = useLocalize();
+  const run = useSetAtom(runPlaygroundAction);
+  const saving = useAtomValue(playgroundSession)?.saving;
   const [open, setOpen] = useState(false);
   const { newConversation } = useNewConvo();
   const clearConvosMutation = useClearConversationsMutation();
 
   const clearConvos = () => {
-    clearConvosMutation.mutate(
-      {},
-      {
-        onSuccess: () => {
-          clearAllConversationStorage();
-          newConversation();
+    run(() =>
+      clearConvosMutation.mutate(
+        {},
+        {
+          onSuccess: () => {
+            clearAllConversationStorage();
+            newConversation();
+          },
         },
-      },
+      ),
     );
   };
 
@@ -36,6 +42,7 @@ export const ClearChats = () => {
         <OGDialogTrigger asChild>
           <Button
             aria-labelledby="clear-all-chats-label"
+            disabled={saving}
             variant="destructive-soft"
             onClick={() => setOpen(true)}
           >
@@ -53,6 +60,7 @@ export const ClearChats = () => {
           }
           selection={{
             selectHandler: clearConvos,
+            isLoading: saving || clearConvosMutation.isLoading,
             selectClasses:
               'bg-surface-destructive text-text-on-status transition-all duration-200 hover:bg-surface-destructive-hover',
             selectText: clearConvosMutation.isLoading ? <Spinner /> : localize('com_ui_delete'),

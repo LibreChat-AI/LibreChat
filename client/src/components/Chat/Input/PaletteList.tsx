@@ -1,5 +1,11 @@
-import { AutoSizer, List } from 'react-virtualized';
+import { AutoSizer, List, defaultCellRangeRenderer } from 'react-virtualized';
 import type { PaletteListHandle, PaletteListProps } from '@librechat/chat/react';
+import type { GridCellRangeRenderer } from 'react-virtualized';
+
+/** New catalog rows can move a file to a different index during a scroll. Reusing the old
+ *  cell at that index would draw two rows with the same React key. */
+const renderCells: GridCellRangeRenderer = (range) =>
+  defaultCellRangeRenderer({ ...range, cellCache: {} });
 
 /** The windowed list is a class component. The palette only needs its row-cache reset, so the
  *  instance is stored as that handle rather than as the list's own type. */
@@ -46,6 +52,7 @@ export default function PaletteList({
           containerProps={{ 'aria-rowcount': rowCount }}
           tabIndex={-1}
           scrollToIndex={scrollToIndex}
+          cellRangeRenderer={renderCells}
           rowRenderer={rowRenderer}
           rowHeight={rowHeight}
           height={height}

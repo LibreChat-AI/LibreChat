@@ -145,7 +145,7 @@ test.describe('skill call identity', () => {
       await expandSkill(page, name);
       await expect(view.getByText(instructions)).toBeVisible();
       await view.getByRole('button', { name: 'Open skill' }).click();
-      await expect(page).toHaveURL(new RegExp(`/skills/${skill._id}`));
+      await expect(page).toHaveURL(new RegExp(`[?&]skill=${skill._id}`));
     } finally {
       await deleteSkill(page, token, skill._id);
     }
@@ -195,7 +195,7 @@ test.describe('skill call identity', () => {
       await expandSkill(page, name);
       await expect(view.getByText(instructions)).toBeVisible();
       await view.getByRole('button', { name: 'Open skill' }).click();
-      await expect(page).toHaveURL(new RegExp(`/skills/${skill._id}`));
+      await expect(page).toHaveURL(new RegExp(`[?&]skill=${skill._id}`));
     } finally {
       await deleteSkill(page, token, skill._id);
     }

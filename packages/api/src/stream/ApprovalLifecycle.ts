@@ -35,6 +35,8 @@ export interface ApprovalLifecycleCallbacks {
 export interface ApprovalPauseOptions {
   discoveredTools?: string[];
   authoredSkills?: AuthoredSkillBinding[];
+  /** Skills the turn's branch had invoked before it; primed again on resume. */
+  invokedSkills?: string[];
   activityPhaseSnapshot?: ActivityPhaseSnapshot;
   compactionSemanticIndex?: ICompactionSemanticIndexProjection;
   /** Calibration and fading state at the pause; seeds the resumed run's pruner. */
@@ -162,6 +164,9 @@ export class ApprovalLifecycle {
             ? { discoveredTools: [...discoveredTools] }
             : {}),
           ...(options.authoredSkills != null ? { authoredSkills: options.authoredSkills } : {}),
+          ...(options.invokedSkills != null && options.invokedSkills.length > 0
+            ? { invokedSkills: [...options.invokedSkills] }
+            : {}),
           ...(activityPhaseSnapshot != null ? { activityPhaseSnapshot } : {}),
           ...(compactionSemanticIndex != null ? { compactionSemanticIndex } : {}),
           ...(contextMeta != null ? { contextMeta } : {}),
