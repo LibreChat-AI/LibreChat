@@ -95,10 +95,11 @@ async function patchConfig(page: Page, overrides: Record<string, unknown>) {
   });
 }
 
-async function patchUser(page: Page, overrides: Record<string, unknown>) {
+async function patchUser(page: Page, getOverrides: () => Record<string, unknown>) {
   const apply = async (route: Parameters<Parameters<Page['route']>[1]>[0]) => {
     const response = await route.fetch();
     const data = (await response.json()) as Record<string, unknown>;
+    const overrides = getOverrides();
     const next =
       'user' in data && data.user && typeof data.user === 'object'
         ? { ...data, user: { ...(data.user as Record<string, unknown>), ...overrides } }
@@ -109,8 +110,8 @@ async function patchUser(page: Page, overrides: Record<string, unknown>) {
       body: JSON.stringify(next),
     });
   };
-  await page.route('**/api/user', apply);
-  await page.route('**/api/auth/refresh', apply);
+  await page.route(/\/api\/user(?:\?.*)?$/, apply);
+  await page.route(/\/api\/auth\/refresh(?:\?.*)?$/, apply);
 }
 
 async function grantRolePermissions(page: Page, overrides: Record<string, unknown>) {
@@ -168,9 +169,10 @@ test.describe('narrow sharing, account, and memories controls', () => {
       releaseEventsAccess = resolve;
     });
 
-    await patchConfig(page, { agentEventsEnabled: true });
-    await patchUser(page, { name: LONG_NAME, email: LONG_EMAIL });
-    await page.route('**/api/agents/events/setup/access', async (route) => {
+    let userOverrides: Record<string, unknown> = { name: LONG_NAME, email: LONG_EMAIL };
+    await patchConfig(page, { agentEventsEnabled: true, interface: { sidebarLabels: true } });
+    await patchUser(page, () => userOverrides);
+    await page.route(/\/api\/agents\/events\/setup\/access(?:\?.*)?$/, async (route) => {
       accessCalls += 1;
       await eventsGate;
       await route.fulfill({
@@ -191,6 +193,15 @@ test.describe('narrow sharing, account, and memories controls', () => {
     await expect(menu).toBeVisible();
     await expect(page.getByTestId('nav-event-connections-loading')).toBeVisible();
     expect(accessCalls).toBe(1);
+
+    await page.evaluate(() =>
+      Promise.all(
+        document
+          .getAnimations()
+          .filter((animation) => animation.effect?.getComputedTiming().iterations !== Infinity)
+          .map((animation) => animation.finished.catch(() => null)),
+      ),
+    );
 
     const settingsItem = page.getByTestId('nav-settings');
     const logoutItem = menu.getByRole('menuitem', { name: 'Log out' });
@@ -232,12 +243,18 @@ test.describe('narrow sharing, account, and memories controls', () => {
     await page.keyboard.press('Escape');
     await expect(menu).toBeHidden();
 
-    await patchUser(page, { name: '   ', username: '', email: '   ' });
+    userOverrides = { name: '   ', username: '', email: '   ' };
     await page.reload({ timeout: 15_000 });
     await openSidebar(page);
     const fallbackTrigger = page.getByTestId('nav-user').filter({ visible: true }).first();
     await expect(fallbackTrigger).toBeVisible();
-    await expect(fallbackTrigger).toContainText('USER');
+    if ((page.viewportSize()?.width ?? 0) > 768) {
+      await expect(fallbackTrigger).toContainText('USER');
+    }
+    await fallbackTrigger.click();
+    const fallbackMenu = page.getByRole('menu');
+    await expect(fallbackMenu).toBeVisible();
+    await expect(fallbackMenu.getByRole('note')).toHaveText('USER');
   });
 
   test('memories cards cap long agent badges and UsageRing keeps over-100% text inside the ring @scenario:memories-card-and-usage-ring', async ({
@@ -350,12 +367,12 @@ test.describe('narrow sharing, account, and memories controls', () => {
     page,
   }) => {
     await patchConfig(page, { insightsEnabled: true, interface: { agents: true } });
-    await patchUser(page, { role: 'ADMIN' });
+    await patchUser(page, () => ({ role: 'ADMIN' }));
     await grantRolePermissions(page, {
       AGENTS: { USE: true, CREATE: true, SHARED_GLOBAL: true },
       PEOPLE_PICKER: { VIEW_USERS: true, VIEW_GROUPS: true, VIEW_ROLES: true },
     });
-    await page.route('**/api/agents', async (route) => {
+    await page.route(/\/api\/agents(?:\?.*)?$/, async (route) => {
       if (route.request().method() !== 'GET') {
         await route.continue();
         return;
@@ -366,50 +383,51 @@ test.describe('narrow sharing, account, and memories controls', () => {
         body: JSON.stringify({ data: [SYNTHETIC_AGENT], has_more: false }),
       });
     });
-    await page.route(`**/api/agents/${SYNTHETIC_AGENT.id}*`, async (route) => {
-      await route.fulfill({
-        status: 200,
-        contentType: 'application/json',
-        body: JSON.stringify(SYNTHETIC_AGENT),
-      });
-    });
-    await page.route('**/api/access-roles/*', async (route) => {
-      await route.fulfill({
-        status: 200,
-        contentType: 'application/json',
-        body: JSON.stringify(AGENT_ROLES),
-      });
-    });
-    await page.route('**/api/permissions/agent/*/roles', async (route) => {
+    await page.route(
+      new RegExp(`/api/agents/${SYNTHETIC_AGENT.id}(?:/expanded)?(?:\\?.*)?$`),
+      async (route) => {
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify(SYNTHETIC_AGENT),
+        });
+      },
+    );
+    await page.route(/\/api\/access-roles\//, async (route) => {
       await route.fulfill({
         status: 200,
         contentType: 'application/json',
         body: JSON.stringify(AGENT_ROLES),
       });
     });
-    await page.route('**/api/permissions/agent/*/effective', async (route) => {
+    await page.route(/\/api\/permissions\/agent\/(?:[^/]+\/)?roles(?:\?.*)?$/, async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify(AGENT_ROLES),
+      });
+    });
+    await page.route(/\/api\/permissions\/agent\/[^/]+\/effective(?:\?.*)?$/, async (route) => {
       await route.fulfill({
         status: 200,
         contentType: 'application/json',
         body: JSON.stringify({ permissionBits: 15 }),
       });
     });
-    await page.route('**/api/permissions/agent/*', async (route) => {
-      const path = new URL(route.request().url()).pathname;
-      if (path.endsWith('/roles') || path.endsWith('/effective')) {
-        await route.fallback();
-        return;
-      }
-      await route.fulfill({
-        status: 200,
-        contentType: 'application/json',
-        body: JSON.stringify({
-          principals: SYNTHETIC_PRINCIPALS,
-          public: false,
-          publicAccessRoleId: 'agent_viewer',
-        }),
-      });
-    });
+    await page.route(
+      new RegExp(`/api/permissions/agent/${SYNTHETIC_AGENT._id}(?:\\?.*)?$`),
+      async (route) => {
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            principals: SYNTHETIC_PRINCIPALS,
+            public: false,
+            publicAccessRoleId: 'agent_viewer',
+          }),
+        });
+      },
+    );
 
     for (const viewport of [
       { width: 780, height: 800 },
