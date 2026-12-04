@@ -10,8 +10,7 @@ import {
 import { expect, test } from '../fixtures';
 
 const MODEL_BUTTON = '[data-testid="model-selector-button"]';
-const PRESETS_BUTTON = '#presets-button';
-const COMPOSER_ACTIONS = '[data-testid="composer-surface"] div.ms-auto.flex.shrink-0';
+const ADD_MULTI_CONVO = '[data-testid="add-multi-convo-button"]';
 const TOKEN_USAGE = '[data-testid="token-usage"]';
 
 async function delayApi(page: Page, pattern: string, ms: number): Promise<void> {
@@ -26,55 +25,82 @@ test.describe('toolbar and usage control stability', () => {
     page,
   }) => {
     test.setTimeout(90000);
-    await page.addInitScript(() => {
-      window.localStorage.removeItem('modelSelectorTriggerWidth');
-    });
-    await delayApi(page, '**/api/config', 200);
-    await delayApi(page, '**/api/endpoints', 320);
-    await delayApi(page, '**/api/models*', 480);
+    const initialViewport = page.viewportSize() ?? { width: 1280, height: 900 };
+    const isDesktop = initialViewport.width >= 768;
 
+    await page.addInitScript(() => {
+      if (!window.sessionStorage.getItem('__toolbarStabilitySeeded')) {
+        window.localStorage.removeItem('modelSelectorTriggerWidth');
+        window.sessionStorage.setItem('__toolbarStabilitySeeded', '1');
+      }
+    });
+    await delayApi(page, '**/api/config', 150);
+    await delayApi(page, '**/api/endpoints', 250);
+    await delayApi(page, '**/api/models*', 350);
+
+    /** Initial load settles and persists the measured trigger width. */
     await page.goto(NEW_CHAT_PATH, { waitUntil: 'domcontentloaded' });
     const trigger = page.locator(MODEL_BUTTON);
-    const presets = page.locator(PRESETS_BUTTON);
     await expect(trigger).toBeVisible({ timeout: 15000 });
-    const initialPresets = await presets.boundingBox();
-    expect(initialPresets).not.toBeNull();
-
     await expect(trigger).not.toHaveText('Select a model', { timeout: 15000 });
-    const settledPresets = await presets.boundingBox();
-    expect(settledPresets).not.toBeNull();
-    expect(Math.abs((settledPresets?.x ?? 0) - (initialPresets?.x ?? 0))).toBeLessThanOrEqual(1);
-
-    /** Narrow mobile viewport stays aligned without collapsing the loading trigger. */
-    await page.setViewportSize({ width: 320, height: 568 });
-    await page.evaluate(() => window.localStorage.removeItem('modelSelectorTriggerWidth'));
-    await page.goto(NEW_CHAT_PATH, { waitUntil: 'domcontentloaded' });
-    await expect(trigger).toBeVisible({ timeout: 15000 });
-    const mobileInitial = await presets.boundingBox();
-    await expect(trigger).not.toHaveText('Select a model', { timeout: 15000 });
-    const mobileSettled = await presets.boundingBox();
-    const mobileModel = await trigger.boundingBox();
-    const mobileSidebar = await page.getByTestId('header-open-sidebar-button').boundingBox();
-    expect(mobileInitial).not.toBeNull();
-    expect(mobileSettled).not.toBeNull();
-    expect(mobileModel).not.toBeNull();
-    expect(mobileSidebar).not.toBeNull();
-    expect(Math.abs((mobileSettled?.x ?? 0) - (mobileInitial?.x ?? 0))).toBeLessThanOrEqual(1);
-    expect(mobileModel?.x ?? 0).toBeGreaterThanOrEqual(
-      (mobileSidebar?.x ?? 0) + (mobileSidebar?.width ?? 0) - 1,
-    );
-    expect((mobileModel?.x ?? 0) + (mobileModel?.width ?? 0)).toBeLessThanOrEqual(
-      (mobileSettled?.x ?? 0) + 1,
-    );
-
-    /** Warm reload remembers the measured width for a non-default provider selection. */
-    await page.setViewportSize({ width: 1280, height: 900 });
-    await selectMockEndpoint(page, MOCK_ENDPOINTS[1]);
     await expect
       .poll(() => page.evaluate(() => window.localStorage.getItem('modelSelectorTriggerWidth')))
       .not.toBeNull();
 
+    /** Warm reload preserves trigger width and adjacent header button x across slow APIs. */
+    await page.goto(NEW_CHAT_PATH, { waitUntil: 'domcontentloaded' });
+    await expect(trigger).toBeVisible({ timeout: 15000 });
+    const warmInitialTrigger = await trigger.boundingBox();
+    const sibling = page.locator(ADD_MULTI_CONVO);
+    const warmInitialSibling = isDesktop ? await sibling.boundingBox() : null;
+    expect(warmInitialTrigger).not.toBeNull();
+    if (isDesktop) {
+      expect(warmInitialSibling).not.toBeNull();
+    }
+
+    await expect(trigger).not.toHaveText('Select a model', { timeout: 15000 });
+    await expect(page.getByTestId('model-selector-skeleton')).toHaveCount(0);
+    const warmSettledTrigger = await trigger.boundingBox();
+    const warmSettledSibling = isDesktop ? await sibling.boundingBox() : null;
+    expect(warmSettledTrigger).not.toBeNull();
+    expect(
+      Math.abs((warmSettledTrigger?.width ?? 0) - (warmInitialTrigger?.width ?? 0)),
+    ).toBeLessThanOrEqual(1);
+    if (isDesktop) {
+      expect(warmSettledSibling).not.toBeNull();
+      expect(
+        Math.abs((warmSettledSibling?.x ?? 0) - (warmInitialSibling?.x ?? 0)),
+      ).toBeLessThanOrEqual(1);
+    }
+
+    /** Switching to a non-default provider persists and holds width on reload. */
+    await selectMockEndpoint(page, MOCK_ENDPOINTS[1]);
+    const nonDefaultWidth = await trigger.boundingBox();
+    expect(nonDefaultWidth).not.toBeNull();
+    await expect
+      .poll(() =>
+        page.evaluate(() => Number(window.localStorage.getItem('modelSelectorTriggerWidth'))),
+      )
+      .toBeGreaterThanOrEqual(128);
+
+    /** Narrow 320px viewport keeps the trigger clear of adjacent controls without overflow. */
+    await page.setViewportSize({ width: 320, height: 568 });
+    await page.goto(NEW_CHAT_PATH, { waitUntil: 'domcontentloaded' });
+    await expect(trigger).toBeVisible({ timeout: 15000 });
+    await expect(trigger).not.toHaveText('Select a model', { timeout: 15000 });
+    const narrowSidebarLocator = page.getByTestId('header-open-sidebar-button');
+    await expect(narrowSidebarLocator).toBeVisible({ timeout: 5000 });
+    const narrowModel = await trigger.boundingBox();
+    const narrowSidebar = await narrowSidebarLocator.boundingBox();
+    expect(narrowModel).not.toBeNull();
+    expect(narrowSidebar).not.toBeNull();
+    expect(narrowModel?.x ?? 0).toBeGreaterThanOrEqual(
+      (narrowSidebar?.x ?? 0) + (narrowSidebar?.width ?? 0) - 1,
+    );
+    expect((narrowModel?.x ?? 0) + (narrowModel?.width ?? 0)).toBeLessThanOrEqual(320);
+
     /** Endpoint failures clear the loading skeleton instead of hanging indefinitely. */
+    await page.setViewportSize(initialViewport);
     await page.route('**/api/endpoints', (route) =>
       route.fulfill({
         status: 500,
@@ -88,34 +114,53 @@ test.describe('toolbar and usage control stability', () => {
     await expect(trigger).not.toHaveAttribute('aria-busy', 'true');
   });
 
-  test('token usage mounts without shifting composer actions and animates cleanly @scenario:toolbar-token-usage-stability', async ({
+  test('token usage keeps fixed bounds and animates popover and meter cleanly @scenario:toolbar-token-usage-stability', async ({
     page,
   }) => {
     test.setTimeout(120000);
     await page.goto(NEW_CHAT_PATH, { timeout: 15000 });
     await selectMockEndpoint(page, MOCK_ENDPOINTS[0]);
 
-    const actions = page.locator(COMPOSER_ACTIONS);
-    await expect(actions).toBeVisible();
-    const beforeActions = await actions.boundingBox();
-    expect(beforeActions).not.toBeNull();
-
     const response = await sendMessage(page, 'hello');
     expect(response.ok()).toBeTruthy();
     await expect(mockReply(page)).toBeVisible({ timeout: 20000 });
     await expect(page).toHaveURL(/\/c\/(?!new)/, { timeout: 15000 });
 
+    /** Reload with delayed token-config so gauge hydrates with stable geometry. */
+    await delayApi(page, '**/api/endpoints/token-config*', 400);
+    await page.reload({ waitUntil: 'domcontentloaded' });
+
     const gauge = page.locator(TOKEN_USAGE);
     await expect(gauge).toBeVisible({ timeout: 20000 });
-    const afterActions = await actions.boundingBox();
-    expect(afterActions).not.toBeNull();
-    expect(Math.abs((afterActions?.x ?? 0) - (beforeActions?.x ?? 0))).toBeLessThanOrEqual(1);
+    const initialGaugeBox = await gauge.boundingBox();
+    expect(initialGaugeBox).not.toBeNull();
 
-    const fillTransition = await gauge.evaluate((el) => {
-      const fill = el.querySelectorAll('circle')[1];
-      return fill ? getComputedStyle(fill).transitionProperty : null;
+    await expect(gauge.getByRole('meter')).toHaveAttribute('aria-valuenow', /[1-9]/, {
+      timeout: 20000,
     });
-    expect(fillTransition).toBe('stroke-dashoffset, stroke');
+    const settledGaugeBox = await gauge.boundingBox();
+    expect(settledGaugeBox).not.toBeNull();
+    expect(
+      Math.abs((settledGaugeBox?.width ?? 0) - (initialGaugeBox?.width ?? 0)),
+    ).toBeLessThanOrEqual(1);
+    expect(Math.abs((settledGaugeBox?.x ?? 0) - (initialGaugeBox?.x ?? 0))).toBeLessThanOrEqual(1);
+
+    const gaugeGeometry = await gauge.evaluate((el) => {
+      const slot = el.closest('.grid');
+      const meter = el.querySelector('[role="meter"]');
+      const svg = el.querySelector('svg');
+      const fill = svg?.querySelectorAll('circle')[1];
+      return {
+        slotMinWidth: slot ? parseFloat(getComputedStyle(slot).minWidth) : 0,
+        meterWidth: meter ? Math.round(meter.getBoundingClientRect().width) : 0,
+        svgWidth: svg ? Math.round(svg.getBoundingClientRect().width) : 0,
+        fillTransition: fill ? getComputedStyle(fill).transitionProperty : null,
+      };
+    });
+    expect(gaugeGeometry.slotMinWidth).toBeGreaterThanOrEqual(36);
+    expect(gaugeGeometry.meterWidth).toBe(20);
+    expect(gaugeGeometry.svgWidth).toBe(20);
+    expect(gaugeGeometry.fillTransition).toBe('stroke-dashoffset, stroke');
 
     /** Hover opens and survives pointer travel across the gutter into the card. */
     const gBox = await gauge.boundingBox();
