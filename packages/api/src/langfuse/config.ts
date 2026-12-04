@@ -6,6 +6,7 @@ import {
   hasLangfuseEnvCredentials,
   isLangfuseCentralMediaUploadDisabled,
   isLangfuseFanoutEnabled,
+  isLangfuseMetricsOnlyPrivacy,
   isLangfusePrivacyMaskingSupported,
   isLangfuseTenantExportEnabled,
   isLangfuseTraceAllowed,
@@ -94,14 +95,11 @@ function applyCentralEnvConfig(langfuse: LangfuseRunConfigWithTraceAttributes): 
   }
 }
 
-/** Active only for `metricsOnly`; `full` and absent both keep current behavior. */
-function resolveActivePrivacy(
-  privacy?: NonNullable<AppConfig['langfuse']>['privacy'],
-): LangfuseRunConfig['privacy'] {
-  if (privacy?.mode !== 'metricsOnly') {
+function resolveActivePrivacy(appConfig?: AppConfig): LangfuseRunConfig['privacy'] {
+  if (!isLangfuseMetricsOnlyPrivacy(appConfig)) {
     return undefined;
   }
-  const redactionText = normalizeString(privacy.redactionText);
+  const redactionText = normalizeString(appConfig?.langfuse?.privacy?.redactionText);
   return redactionText != null ? { mode: 'metricsOnly', redactionText } : { mode: 'metricsOnly' };
 }
 
@@ -303,7 +301,7 @@ export function buildLangfuseConfig({
 } = {}): LangfuseRunConfig {
   const normalizedTenantId = normalizeString(tenantId);
   const config = appConfig?.langfuse;
-  const privacy = resolveActivePrivacy(config?.privacy);
+  const privacy = resolveActivePrivacy(appConfig);
 
   const langfuse: LangfuseRunConfigWithTraceAttributes = {
     deterministicTraceId: true,

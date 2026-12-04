@@ -155,10 +155,10 @@ describe('Langfuse privacy across the agents runtime', () => {
     expect(missing).toEqual([]);
   });
 
-  it('exports spans without any marker under metricsOnly', async () => {
+  it('exports spans without any content marker by default', async () => {
     expect(isLangfusePrivacyMaskingSupported()).toBe(true);
 
-    const spans = await exportRun({ privacy: { mode: 'metricsOnly' } }, 'privacy-metrics-only');
+    const spans = await exportRun({}, 'privacy-metrics-only');
 
     expect(spans.length).toBeGreaterThan(0);
     const exported = serialize(spans);

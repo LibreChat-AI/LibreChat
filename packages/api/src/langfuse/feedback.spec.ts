@@ -130,6 +130,7 @@ describe('Langfuse feedback scores', () => {
         missing: undefined,
       },
       observationId: 'observation-id',
+      appConfig: { langfuse: { privacy: { mode: 'full' } } } as AppConfig,
     });
 
     expect(getFetchMock()).toHaveBeenCalledWith(
@@ -377,6 +378,7 @@ describe('Langfuse feedback scores', () => {
       appConfig: {
         langfuse: {
           enabled: true,
+          privacy: { mode: 'full' },
           publicKey: 'tenant-public-key',
           secretKey: encryptedTenantSecret(),
           destination: 'eu',
