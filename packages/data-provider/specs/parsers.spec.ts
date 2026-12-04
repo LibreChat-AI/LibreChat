@@ -1098,6 +1098,13 @@ describe('getEphemeralSender', () => {
     ).toBe('Fast Model');
     expect(
       getEphemeralSender({
+        specLabel: { de: 'Schnell', en: 'Fast Model' },
+        modelDisplayLabel: 'Endpoint Label',
+        lang: 'de-DE',
+      }),
+    ).toBe('Schnell');
+    expect(
+      getEphemeralSender({
         specLabel: { de: 'Schnell' },
         modelDisplayLabel: 'Endpoint Label',
       }),

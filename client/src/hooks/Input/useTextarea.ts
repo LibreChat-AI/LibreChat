@@ -72,7 +72,7 @@ export default function useTextarea({
   enterToSend: boolean;
 }) {
   const localize = useLocalize();
-  const getSender = useGetSender();
+  const getSender = useGetSender({ localized: true });
   const { setValue } = useChatFormContext();
   const isComposing = useRef(false);
   const agentsMap = useAgentsMapContext();

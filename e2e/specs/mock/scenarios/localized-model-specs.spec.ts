@@ -89,6 +89,10 @@ test.describe('localized model specs', () => {
     await expect(
       page.getByText('Ideal für komplexe Denkaufgaben', { exact: true }).first(),
     ).toBeVisible();
+    await expect(page.locator('#prompt-textarea')).toHaveAttribute(
+      'placeholder',
+      /Intelligenter Assistent/,
+    );
 
     await page.evaluate(() => {
       window.localStorage.setItem('lang', JSON.stringify('en-US'));

@@ -13,6 +13,7 @@ export function resolveSender(
   endpointOption: TEndpointOption,
   endpointsConfig: TEndpointsConfig | undefined,
   modelSpecs: TModelSpec[] | undefined,
+  lang?: string,
 ): string {
   const { modelDisplayLabel } = endpointsConfig?.[endpointOption.endpoint ?? ''] ?? {};
   if (isAgentsEndpoint(endpointOption.endpoint)) {
@@ -24,6 +25,7 @@ export function resolveSender(
     modelLabel: endpointOption.modelLabel,
     specLabel: modelSpec?.label,
     modelDisplayLabel,
+    lang,
   });
   return sender || getResponseSender({ ...endpointOption, modelDisplayLabel });
 }
