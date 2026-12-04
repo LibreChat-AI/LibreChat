@@ -1,12 +1,12 @@
 import { render, screen, fireEvent } from '@testing-library/react';
-import type { LocalizedString, TModelSpec } from 'librechat-data-provider';
+import type { TModelSpec } from 'librechat-data-provider';
+import { LocaleProvider } from '~/Providers/LocaleContext';
 import { ModelSpecItem } from '../ModelSpecItem';
 
 const mockHandleSelectSpec = jest.fn();
 const mockToggleFavoriteSpec = jest.fn();
 let mockIsFavoriteSpec = false;
 let mockIsActive = false;
-let mockLang = 'en-US';
 
 jest.mock('~/components/Chat/Menus/Endpoints/ModelSelectorContext', () => ({
   useModelSelectorContext: () => ({
@@ -32,21 +32,14 @@ jest.mock('../SpecIcon', () => ({
   default: () => <span data-testid="spec-icon" />,
 }));
 
-jest.mock('~/hooks', () => {
-  const { resolveLocalizedString } = jest.requireActual('librechat-data-provider');
-  return {
-    useLocalize: () => (key: string) => key,
-    useLocalizedConfig:
-      () =>
-      (value: LocalizedString | null | undefined, fallback = '') =>
-        resolveLocalizedString(value, mockLang, fallback),
-    useFavorites: () => ({
-      isFavoriteSpec: () => mockIsFavoriteSpec,
-      toggleFavoriteSpec: mockToggleFavoriteSpec,
-    }),
-    useIsActiveItem: () => ({ ref: { current: null }, isActive: mockIsActive }),
-  };
-});
+jest.mock('~/hooks', () => ({
+  useLocalize: () => (key: string) => key,
+  useFavorites: () => ({
+    isFavoriteSpec: () => mockIsFavoriteSpec,
+    toggleFavoriteSpec: mockToggleFavoriteSpec,
+  }),
+  useIsActiveItem: () => ({ ref: { current: null }, isActive: mockIsActive }),
+}));
 
 const baseSpec: TModelSpec = {
   name: 'my-spec',
@@ -62,7 +55,6 @@ describe('ModelSpecItem', () => {
     jest.clearAllMocks();
     mockIsFavoriteSpec = false;
     mockIsActive = false;
-    mockLang = 'en-US';
   });
 
   it('renders the spec label and icon', () => {
@@ -72,18 +64,24 @@ describe('ModelSpecItem', () => {
   });
 
   it('renders localized label and description for the active language', () => {
-    mockLang = 'de-DE';
     const localizedSpec: TModelSpec = {
       ...baseSpec,
       label: { en: 'Smart Assistant', de: 'Intelligenter Assistent' },
       description: { en: 'Best for reasoning', de: 'Ideal zum Nachdenken' },
     };
-    const { rerender } = render(<ModelSpecItem spec={localizedSpec} isSelected={false} />);
+    const { rerender } = render(
+      <LocaleProvider locale="de-DE">
+        <ModelSpecItem spec={localizedSpec} isSelected={false} />
+      </LocaleProvider>,
+    );
     expect(screen.getByText('Intelligenter Assistent')).toBeInTheDocument();
     expect(screen.getByText('Ideal zum Nachdenken')).toBeInTheDocument();
 
-    mockLang = 'fr-FR';
-    rerender(<ModelSpecItem spec={localizedSpec} isSelected={false} />);
+    rerender(
+      <LocaleProvider locale="fr-FR">
+        <ModelSpecItem spec={localizedSpec} isSelected={false} />
+      </LocaleProvider>,
+    );
     expect(screen.getByText('Smart Assistant')).toBeInTheDocument();
     expect(screen.getByText('Best for reasoning')).toBeInTheDocument();
   });

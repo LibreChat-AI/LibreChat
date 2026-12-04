@@ -3,11 +3,13 @@ import { Pin, PinOff } from 'lucide';
 import { CheckCircle2 } from 'lucide-react';
 import { MorphIcon } from '@librechat/client';
 import { VisuallyHidden } from '@ariakit/react';
+import { resolveLocalizedString } from 'librechat-data-provider';
 import type { TModelSpec } from 'librechat-data-provider';
-import { useFavorites, useLocalize, useIsActiveItem, useLocalizedConfig } from '~/hooks';
+import { useFavorites, useLocalize, useIsActiveItem } from '~/hooks';
 import { useModelSelectorContext } from '../ModelSelectorContext';
 import OverflowTooltip from '~/components/ui/OverflowTooltip';
 import { CustomMenuItem as MenuItem } from '../CustomMenu';
+import { useLocale } from '~/Providers/LocaleContext';
 import { cn, getSpecAgentAvatarURL } from '~/utils';
 import SpecDescription from './SpecDescription';
 import SpecIcon from './SpecIcon';
@@ -22,7 +24,7 @@ interface ModelSpecItemProps {
 
 export function ModelSpecItem({ spec, isSelected, posInSet, setSize }: ModelSpecItemProps) {
   const localize = useLocalize();
-  const getLocalizedValue = useLocalizedConfig();
+  const lang = useLocale();
   const { handleSelectSpec, endpointsConfig, agentsMap } = useModelSelectorContext();
   const { isFavoriteSpec, toggleFavoriteSpec } = useFavorites();
   const { showIconInMenu = true } = spec;
@@ -31,9 +33,11 @@ export function ModelSpecItem({ spec, isSelected, posInSet, setSize }: ModelSpec
   const { ref: itemRef, isActive } = useIsActiveItem<HTMLDivElement>();
 
   const isFavorite = isFavoriteSpec(spec.name);
-  const label = getLocalizedValue(spec.label, spec.name) || spec.name;
+  const label = resolveLocalizedString(spec.label, lang, spec.name) || spec.name;
   const description =
-    spec.description != null ? getLocalizedValue(spec.description, '') || undefined : undefined;
+    spec.description != null
+      ? resolveLocalizedString(spec.description, lang, '') || undefined
+      : undefined;
 
   const handleFavoriteClick = (e: React.MouseEvent) => {
     e.stopPropagation();

@@ -12,8 +12,9 @@ import type {
   TAssistantsMap,
   LocalizedString,
   TEndpointsConfig,
+  LocalizedLocaleInput,
 } from 'librechat-data-provider';
-import type { useLocalize, useLocalizedConfig } from '~/hooks';
+import type { useLocalize } from '~/hooks';
 import SelectedModelAvatar from '~/components/Chat/Menus/Endpoints/components/SelectedModelAvatar';
 import { resolveProviderIcon, resolveFallbackProvider } from '~/hooks/Endpoint/useProviderIcon';
 import SpecIcon from '~/components/Chat/Menus/Endpoints/components/SpecIcon';
@@ -289,14 +290,14 @@ export function getSelectedIcon({
 
 export const getDisplayValue = ({
   localize,
-  getLocalizedValue,
+  lang,
   mappedEndpoints,
   selectedValues,
   modelSpecs,
   agentsMap,
 }: {
   localize: ReturnType<typeof useLocalize>;
-  getLocalizedValue?: ReturnType<typeof useLocalizedConfig>;
+  lang?: LocalizedLocaleInput;
   selectedValues: SelectedValues;
   mappedEndpoints: Endpoint[];
   modelSpecs: TModelSpec[];
@@ -307,9 +308,7 @@ export const getDisplayValue = ({
     if (!spec) {
       return localize('com_ui_select_model');
     }
-    const label = getLocalizedValue
-      ? getLocalizedValue(spec.label, spec.name)
-      : resolveLocalizedString(spec.label, undefined, spec.name);
+    const label = resolveLocalizedString(spec.label, lang, spec.name);
     return label || spec.name || localize('com_ui_select_model');
   }
 

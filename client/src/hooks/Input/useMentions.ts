@@ -23,7 +23,6 @@ import {
 } from '~/data-provider';
 import useAssistantListMap from '~/hooks/Assistants/useAssistantListMap';
 import { mapEndpoints, getModelLabel, getPresetTitle } from '~/utils';
-import useLocalizedConfig from '~/hooks/useLocalizedConfig';
 import { useChatSettings } from '~/Providers/ChatSettingsContext';
 import { useCatalogReady } from '~/hooks/useCatalogWarmup';
 import { EndpointIcon } from '~/components/Endpoints';

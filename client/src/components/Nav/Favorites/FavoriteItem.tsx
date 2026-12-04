@@ -1,12 +1,13 @@
 import React from 'react';
-import { EModelEndpoint, getEndpointField } from 'librechat-data-provider';
+import { EModelEndpoint, getEndpointField, resolveLocalizedString } from 'librechat-data-provider';
 import type { Agent, TModelSpec, TEndpointsConfig } from 'librechat-data-provider';
 import type { FavoriteModel } from '~/store/favorites';
 import SpecIcon from '~/components/Chat/Menus/Endpoints/components/SpecIcon';
-import { useFavorites, useLocalize, useLocalizedConfig } from '~/hooks';
 import UnpinButton from '~/components/Conversations/UnpinButton';
 import MinimalIcon from '~/components/Endpoints/MinimalIcon';
 import { getModelLabel, renderAgentAvatar } from '~/utils';
+import { useLocale } from '~/Providers/LocaleContext';
+import { useFavorites, useLocalize } from '~/hooks';
 
 type Kwargs = {
   model?: string;
@@ -49,7 +50,7 @@ type FavoriteItemProps = AgentFavoriteProps | ModelFavoriteProps | SpecFavoriteP
 export default function FavoriteItem(props: FavoriteItemProps) {
   const { onRemoveFocus, keyShortcuts } = props;
   const localize = useLocalize();
-  const getLocalizedValue = useLocalizedConfig();
+  const lang = useLocale();
   const { removeFavoriteAgent, removeFavoriteModel, removeFavoriteSpec } = useFavorites();
 
   const handleSelect = () => {
@@ -124,7 +125,7 @@ export default function FavoriteItem(props: FavoriteItemProps) {
     name = props.item.name ?? '';
     typeLabel = localize('com_ui_agent');
   } else if (props.type === 'spec') {
-    name = getLocalizedValue(props.item.label, props.item.name) || props.item.name;
+    name = resolveLocalizedString(props.item.label, lang, props.item.name) || props.item.name;
     typeLabel = localize('com_ui_model_spec');
   } else {
     const modelLabels = getEndpointField(props.endpointsConfig, props.item.endpoint, 'modelLabels');
