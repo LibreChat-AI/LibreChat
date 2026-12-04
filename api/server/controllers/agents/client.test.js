@@ -11448,6 +11448,32 @@ describe('AgentClient - resumeCompletion content protection', () => {
     require('~/models').getFiles.mockReset().mockResolvedValue([]);
   });
 
+  it('rebuilds cyclic handoffs without promoting subagents to graph roots', async () => {
+    mockGetAgentCheckpointer.mockResolvedValue({
+      getTuple: jest.fn().mockResolvedValue({
+        checkpoint: { channel_values: { messages: [] } },
+      }),
+    });
+    const resume = jest.fn().mockResolvedValue(undefined);
+    mockCreateRun.mockResolvedValue({ resume, getCalibrationRatio: jest.fn(() => 0) });
+    const context = makeContext(undefined);
+    const primary = context.options.agent;
+    const handoff = { ...primary, id: 'agent-handoff' };
+    primary.edges = [
+      { from: primary.id, to: handoff.id },
+      { from: handoff.id, to: primary.id },
+    ];
+    primary.subagentAgentConfigs = [{ ...handoff, id: 'agent-subagent' }];
+    context.agentConfigs.set(handoff.id, handoff);
+
+    await AgentClient.prototype.resumeCompletion.call(context, { resumeValue: {} });
+
+    const { agents } = mockCreateRun.mock.calls[0][0];
+    expect(agents.map(({ id }) => id)).toEqual([primary.id, handoff.id]);
+    expect(AgentClient.getStartingAgentIds(agents)).toEqual([primary.id]);
+    expect(resume).toHaveBeenCalledTimes(1);
+  });
+
   it('blocks checkpoint user content before rebuilding the run', async () => {
     mockGetAgentCheckpointer.mockResolvedValue({
       getTuple: jest.fn().mockResolvedValue({
