@@ -163,6 +163,7 @@ describe('agent update reads', () => {
 
     expect(response.status).toBe(200);
     expect(response.body).toMatchObject({ id: agent.id, name: 'Renamed', version: 2 });
+    expect(response.body).not.toHaveProperty('versions');
     expect(db.getAgentWithVersionCount).toHaveBeenCalledTimes(1);
     expect(db.getAgent).not.toHaveBeenCalled();
   });
@@ -175,6 +176,20 @@ describe('agent update reads', () => {
     expect(response.body.versions).toBeUndefined();
     expect(db.getAgentWithVersionCount).toHaveBeenCalledTimes(1);
     expect(db.getAgent).not.toHaveBeenCalled();
+  });
+
+  it('omits the favorite counters from an empty side-panel update', async () => {
+    await mongoose.models.Agent.updateOne(
+      { id: agent.id },
+      { $set: { favoriteCount: 4, favoriteRaisedAt: new Date() } },
+    );
+
+    const response = await request(createPanelApp()).patch(`/api/agents/${agent.id}`).send({});
+
+    expect(response.status).toBe(200);
+    expect(response.body).toMatchObject({ id: agent.id, version: 1 });
+    expect(response.body).not.toHaveProperty('favoriteCount');
+    expect(response.body).not.toHaveProperty('favoriteRaisedAt');
   });
 
   it('does not load the version history for a side-panel update without EDIT', async () => {

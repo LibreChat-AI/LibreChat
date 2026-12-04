@@ -62,8 +62,9 @@ import { replaceEdgeSourceId } from './edges';
 /** Update refusals use the same codes, details and HTTP mapping as create refusals. */
 export type UpdateAgentError = CreateAgentError;
 
-/** The saved agent as the editor sees it: version count, string author, restricted links. */
-export type UpdatedAgent = UpdatableAgent & { version: number };
+/** The saved agent as the editor sees it: version count without the history, string author,
+ *  restricted links. */
+export type UpdatedAgent = Omit<UpdatableAgent, 'versions'> & { version: number };
 
 export type UpdateAgentResult =
   | { ok: true; value: UpdatedAgent }
@@ -78,11 +79,14 @@ export type UpdatableAgent = Omit<CreatedAgent, 'instructionsPrompt'> & {
   instructionsPrompt?: AgentInstructionsPrompt | null;
 };
 
-/** Adapts a stored agent, or its absence, at the caller's database binding. */
-export function toUpdatableAgent(
-  agent: Parameters<typeof toCreatedAgent>[0] | null,
-): UpdatableAgent | null {
-  return agent ? (toCreatedAgent(agent) as UpdatableAgent) : null;
+type StoredAgent = Parameters<typeof toCreatedAgent>[0];
+
+/** Adapts a stored agent, or its absence, at the caller's database binding. A loader that
+ *  cannot return null gives a non-null record. */
+export function toUpdatableAgent<A extends StoredAgent | null>(
+  agent: A,
+): A extends null ? null : UpdatableAgent {
+  return (agent ? toCreatedAgent(agent) : null) as A extends null ? null : UpdatableAgent;
 }
 
 /** Request-bound collaborators supplied by the caller; this module reads no app state. */
@@ -105,7 +109,7 @@ export interface UpdateAgentDeps
       updatingUserId: string;
       expectedMCPAccess: { names: string[]; updatedAt?: Date };
     },
-  ) => Promise<UpdatableAgent | null>;
+  ) => Promise<UpdatableAgent>;
   instructionsPromptAccess: Pick<
     InstructionsPromptAccess,
     'validateLinkWrite' | 'presentForEditor'
@@ -277,15 +281,18 @@ async function applyMCPToolAccess(
   updateData.mcpServerNames = Array.from(resolvedServerNames);
 }
 
-/** Version count, string author (kept only for the owner), owner contacts, restricted links. */
+/**
+ * Version count in place of the history, string author (kept only for the owner), owner
+ * contacts, restricted links. A saved write and an unchanged record have the same shape.
+ */
 async function presentUpdatedAgent(
   saved: UpdatableAgent,
   ctx: UpdateAgentContext,
 ): Promise<UpdatedAgent> {
-  const { author, ...fields } = saved;
+  const { author, versions, ...fields } = saved;
   const updatedAgent: UpdatedAgent = {
     ...fields,
-    version: Array.isArray(saved.versions) ? saved.versions.length : (saved.version ?? 0),
+    version: Array.isArray(versions) ? versions.length : (saved.version ?? 0),
   };
   if (author) {
     updatedAgent.author = author;
@@ -466,9 +473,6 @@ async function runUpdateAgent(
           },
         })
       : existingAgent;
-  if (!saved) {
-    throw new Error(`Agent ${id} was not found during update`);
-  }
   return { ok: true, value: await presentUpdatedAgent(saved, ctx) };
 }
 
@@ -522,7 +526,13 @@ export function createAgentUpdateHandler(
 ): (req: Request, res: Response) => Promise<Response> {
   return async function update(req: Request, res: Response): Promise<Response> {
     try {
-      const authorized = getRequestAgentAuthorization<'EDIT', UpdatableAgent>(req, 'EDIT');
+      const authorized = getRequestAgentAuthorization<'EDIT', UpdatableAgent>(
+        req,
+        req.params.id,
+        'EDIT',
+      );
+      /** The access middleware stores no authorization when a manage-agents user names a
+       *  missing agent; it passes that request on, and this is its reply. */
       if (!authorized) {
         return res.status(404).json(notFound(ResourceType.AGENT));
       }
@@ -624,7 +634,7 @@ export function createAgentManagementUpdateHandler(
       }
       return res.status(200).json(projectAgentManagementResponse(result.value));
     } catch (error) {
-      logger.error('[AgentManagement] Error updating Agent', error);
+      logger.error('[AgentManagement] Error updating Agent', getSafeErrorMetadata(error));
       return sendError(res, getErrorStatus(error) === 409 ? 'invalid_request' : 'internal_error');
     }
   };

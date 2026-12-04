@@ -4,7 +4,7 @@ const { checkPermission } = require('~/server/services/PermissionService');
 const { getAgent, getAgentWithVersionCount } = require('~/models');
 
 const deps = {
-  getAgent: (agentId) => getAgent({ id: agentId }),
+  getAgent: (agentId) => getAgent({ id: agentId }).then(toUpdatableAgent),
   getAgentWithVersionCount: (agentId) =>
     getAgentWithVersionCount({ id: agentId }).then(toUpdatableAgent),
   hasCapability,
@@ -22,8 +22,8 @@ const deps = {
  * @returns {Function} Express middleware function
  *
  * @example
- * router.patch('/agents/:agent_id',
- *   canAccessAgentResource({ requiredPermission: 2, resourceIdParam: 'agent_id' }),
+ * router.patch('/agents/:id',
+ *   canAccessAgentResource({ requiredPermission: 2, includeVersionCount: true }),
  *   updateAgent
  * );
  */

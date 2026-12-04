@@ -821,7 +821,7 @@ const getAgentVersionsHandler = async (req, res) => {
     return res.status(200).json(presentedVersions);
   } catch (error) {
     logger.error('[/Agents/:id/versions] Error retrieving agent versions', error);
-    res.status(500).json({ error: error.message });
+    res.status(500).json({ error: 'Failed to get agent versions' });
   }
 };
 

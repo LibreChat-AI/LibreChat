@@ -167,23 +167,25 @@ export async function authorizeAgent<
   return { ok: true, value: new AgentAuthorization<GrantedAgentAccess<Q>, T>(agent) };
 }
 
-/** Authorizations the agent route middleware granted, by request. Not stored on the request
- *  object, so request serialization and `req.resourceAccess` stay unchanged. The middleware's
- *  levels come from a bitmask, so the stored brand claims no level; `levels` records them. */
+/** Authorizations the agent route middleware granted, by request and then by agent ID. Not
+ *  stored on the request object, so request serialization and `req.resourceAccess` stay
+ *  unchanged. The middleware's levels come from a bitmask, so the stored brand claims no
+ *  level; `levels` records them. */
 const requestAuthorizations = new WeakMap<
   object,
-  { levels: readonly AgentAccessLevel[]; authorization: AuthorizedAgent<never> }
+  Map<string, { levels: readonly AgentAccessLevel[]; authorization: AuthorizedAgent<never> }>
 >();
 
 /**
- * The agent the route middleware authorized on `req`, when its check covered every level in
- * `required`; otherwise `null`. `T` is the record type of the middleware's agent loader.
+ * The agent `agentId` that the route middleware authorized on `req`, when its check covered
+ * every level in `required`; otherwise `null`. `T` is the record type of the middleware's
+ * agent loader.
  */
 export function getRequestAgentAuthorization<
   const Q extends AgentAccessRequirement,
   T extends AgentAccessRecord = AgentAccessRecord,
->(req: object, required: Q): AuthorizedAgent<GrantedAgentAccess<Q>, T> | null {
-  const granted = requestAuthorizations.get(req);
+>(req: object, agentId: string, required: Q): AuthorizedAgent<GrantedAgentAccess<Q>, T> | null {
+  const granted = requestAuthorizations.get(req)?.get(agentId);
   if (!granted) {
     return null;
   }
@@ -307,7 +309,9 @@ export function createAgentAccessMiddleware<T extends AgentAccessRecord>(
       }
 
       const { agent } = result.value;
-      requestAuthorizations.set(req, { levels: required, authorization: result.value });
+      const granted = requestAuthorizations.get(req) ?? new Map();
+      granted.set(agentId, { levels: required, authorization: result.value });
+      requestAuthorizations.set(req, granted);
       req.resourceAccess = {
         resourceType: ResourceType.AGENT,
         resourceId: agent._id,

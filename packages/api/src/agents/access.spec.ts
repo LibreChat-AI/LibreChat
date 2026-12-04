@@ -438,23 +438,50 @@ describe('createAgentAccessMiddleware', () => {
       user: owner,
     } as unknown as AgentAccessRequest<AgentRecord>;
 
-    expect(getRequestAgentAuthorization(req, 'EDIT')).toBeNull();
+    expect(getRequestAgentAuthorization(req, agent.id, 'EDIT')).toBeNull();
     await middleware(req, makeResponse(), jest.fn());
 
-    const authorized = getRequestAgentAuthorization<'EDIT', AgentRecord>(req, 'EDIT');
+    const authorized = getRequestAgentAuthorization<'EDIT', AgentRecord>(req, agent.id, 'EDIT');
     expect(authorized?.agent.id).toBe(agent.id);
     expect(authorized?.agent).toBe(req.resourceAccess?.resourceInfo);
-    expect(getRequestAgentAuthorization(req, 'VIEW')).toBeNull();
-    expect(getRequestAgentAuthorization(req, ['EDIT', 'DELETE'])).toBeNull();
-    expect(getRequestAgentAuthorization({}, 'EDIT')).toBeNull();
+    expect(getRequestAgentAuthorization(req, agent.id, 'VIEW')).toBeNull();
+    expect(getRequestAgentAuthorization(req, agent.id, ['EDIT', 'DELETE'])).toBeNull();
+    expect(getRequestAgentAuthorization({}, agent.id, 'EDIT')).toBeNull();
 
     const widened: AgentAccessLevel[] = ['EDIT'];
-    const fromWidened = getRequestAgentAuthorization<AgentAccessLevel[], AgentRecord>(req, widened);
+    const fromWidened = getRequestAgentAuthorization<AgentAccessLevel[], AgentRecord>(
+      req,
+      agent.id,
+      widened,
+    );
     expect(fromWidened?.agent.id).toBe(agent.id);
     // @ts-expect-error A widened level array claims no level, so it is not an EDIT brand.
     const asEdit: AuthorizedAgent<'EDIT'> | null = fromWidened;
     expect(asEdit).toBe(fromWidened);
     expect(getAgent).toHaveBeenCalledTimes(1);
+  });
+
+  it('returns an authorization only for the agent it was granted on', async () => {
+    const owner = await createUser();
+    const agentA = await createAgentFor(owner);
+    const agentB = await createAgentFor(owner);
+    await grant(owner, agentA, PermissionBits.VIEW | PermissionBits.EDIT);
+    await grant(owner, agentB, PermissionBits.VIEW | PermissionBits.EDIT);
+    const middleware = createAgentAccessMiddleware(
+      { requiredPermission: PermissionBits.EDIT },
+      deps,
+    );
+    const req = {
+      params: { id: agentA.id },
+      user: owner,
+    } as unknown as AgentAccessRequest<AgentRecord>;
+
+    await middleware(req, makeResponse(), jest.fn());
+
+    expect(
+      getRequestAgentAuthorization<'EDIT', AgentRecord>(req, agentA.id, 'EDIT')?.agent.id,
+    ).toBe(agentA.id);
+    expect(getRequestAgentAuthorization(req, agentB.id, 'EDIT')).toBeNull();
   });
 
   it('passes a manage-agents user on a missing agent to the route handler', async () => {
@@ -472,7 +499,7 @@ describe('createAgentAccessMiddleware', () => {
     expect(next).toHaveBeenCalled();
     expect(res.status).not.toHaveBeenCalled();
     expect(req.resourceAccess).toBeUndefined();
-    expect(getRequestAgentAuthorization(req, 'VIEW')).toBeNull();
+    expect(getRequestAgentAuthorization(req, 'agent_missing', 'VIEW')).toBeNull();
   });
 
   it('sends the existing 404 body for a missing agent without the capability', async () => {

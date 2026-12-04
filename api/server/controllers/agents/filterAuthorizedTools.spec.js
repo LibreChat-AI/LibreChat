@@ -83,12 +83,14 @@ const { getMCPServersRegistry } = require('~/config');
 const { toUpdatableAgent, createAgentAccessMiddleware } = require('@librechat/api');
 const db = require('~/models');
 
-/** The PATCH route authorizes and loads the agent before the handler runs. These tests cover
- *  the handler, so the authorization grants every agent and passes a missing one through. */
+/** The PATCH route authorizes and loads the agent before the handler runs, with the same
+ *  version-count loader as `routes/agents/v1.js`. These tests cover the handler, so the
+ *  authorization grants every agent and passes a missing one through. */
 const authorizeUpdate = createAgentAccessMiddleware(
-  { requiredPermission: PermissionBits.EDIT },
+  { requiredPermission: PermissionBits.EDIT, includeVersionCount: true },
   {
-    getAgent: (agentId) => db.getAgent({ id: agentId }, {}).then(toUpdatableAgent),
+    getAgentWithVersionCount: (agentId) =>
+      db.getAgentWithVersionCount({ id: agentId }).then(toUpdatableAgent),
     hasCapability: async () => true,
     checkPermission: async () => true,
   },

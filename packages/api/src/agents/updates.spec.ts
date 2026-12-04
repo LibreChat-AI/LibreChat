@@ -75,12 +75,12 @@ async function saveAgent(fields: Record<string, unknown> = {}): Promise<Updatabl
   return toUpdatableAgent(stored) as UpdatableAgent;
 }
 
-/** The full-document loader the side-panel PATCH route authorizes with. */
-const loadFullAgent = (id: string) => methods.getAgent({ id }, {}).then(toUpdatableAgent);
+/** The version-count loader the side-panel PATCH route authorizes with. */
+const loadAgent = (id: string) => methods.getAgentWithVersionCount({ id }).then(toUpdatableAgent);
 
 async function authorize(
   agentId: string,
-  getAgent: (id: string) => Promise<UpdatableAgent | null> = loadFullAgent,
+  getAgent: (id: string) => Promise<UpdatableAgent | null> = loadAgent,
 ): Promise<AuthorizedAgent<'EDIT', UpdatableAgent>> {
   const result = await authorizeAgent(
     { user: owner, agentId, required: 'EDIT' },
@@ -155,8 +155,8 @@ describe('updateAgent service', () => {
     if (!result.ok) return;
     expect(result.value).toMatchObject({ id: saved.id, name: 'Renamed', author: ownerId });
     expect(result.value.version).toBe(2);
-    expect(getAgentSpy).toHaveBeenCalledTimes(1);
-    expect(getAgentWithVersionCountSpy).not.toHaveBeenCalled();
+    expect(getAgentWithVersionCountSpy).toHaveBeenCalledTimes(1);
+    expect(getAgentSpy).not.toHaveBeenCalled();
     expect(deps.updateAgent).toHaveBeenCalledWith(
       { id: saved.id },
       expect.objectContaining({ name: 'Renamed' }),
@@ -198,10 +198,10 @@ describe('updateAgent service', () => {
     expect(result.value).toMatchObject({ id: saved.id, name: 'Saved Agent', version: 1 });
   });
 
-  it('reports the loaded version count when the loader omits the version history', async () => {
+  it('reports a version count without the history when the loader returns the history', async () => {
     const saved = await saveAgent();
     const authorized = await authorize(saved.id, (id) =>
-      methods.getAgentWithVersionCount({ id }).then(toUpdatableAgent),
+      methods.getAgent({ id }, {}).then(toUpdatableAgent),
     );
 
     const result = await updateAgent(authorized, {}, makeContext());
@@ -209,7 +209,26 @@ describe('updateAgent service', () => {
     expect(result.ok).toBe(true);
     if (!result.ok) return;
     expect(result.value.version).toBe(1);
-    expect(result.value.versions).toBeUndefined();
+    expect(result.value).not.toHaveProperty('versions');
+  });
+
+  it('gives a saved write and an unchanged record the same version fields', async () => {
+    const saved = await saveAgent();
+
+    const written = await updateAgent(
+      await authorize(saved.id),
+      { name: 'Renamed' },
+      makeContext(),
+    );
+    const unchanged = await updateAgent(await authorize(saved.id), {}, makeContext());
+
+    expect(written.ok && unchanged.ok).toBe(true);
+    if (!written.ok || !unchanged.ok) return;
+    expect(written.value).not.toHaveProperty('versions');
+    expect(unchanged.value).not.toHaveProperty('versions');
+    expect(written.value.version).toBe(2);
+    expect(unchanged.value.version).toBe(2);
+    expect(Object.keys(written.value).sort()).toEqual(Object.keys(unchanged.value).sort());
   });
 
   it('returns invalid_request with the schema issues for a malformed payload', async () => {
@@ -431,7 +450,7 @@ describe('updateAgent service', () => {
     const viewOnly = await authorizeAgent(
       { user: owner, agentId: saved.id, required: 'VIEW' },
       {
-        getAgent: loadFullAgent,
+        getAgent: loadAgent,
         hasCapability: async () => false,
         checkPermission: async () => true,
       },
@@ -794,10 +813,15 @@ describe('side-panel update handler', () => {
       updateAgent: (_req, authorized, input) => updateAgent(authorized, input, makeContext()),
     },
   ) {
-    const getAgent = jest.fn(loadFullAgent);
+    const getAgent = jest.fn(loadAgent);
     const middleware = createAgentAccessMiddleware(
-      { requiredPermission: PermissionBits.EDIT },
-      { getAgent, hasCapability: async () => false, checkPermission: async () => true },
+      { requiredPermission: PermissionBits.EDIT, includeVersionCount: true },
+      {
+        getAgent: jest.fn(),
+        getAgentWithVersionCount: getAgent,
+        hasCapability: async () => false,
+        checkPermission: async () => true,
+      },
     );
     const req = { params: { id: agentId }, user: owner, body } as unknown as Request;
     const res = makeResponse();
@@ -894,7 +918,7 @@ describe('side-panel update handler', () => {
 
     expect(res.status).toHaveBeenCalledWith(409);
     expect(res.json).toHaveBeenCalledWith({
-      error: 'Agent changed during Action update; reload and try again',
+      error: 'Agent changed during update; reload and try again',
     });
   });
 
