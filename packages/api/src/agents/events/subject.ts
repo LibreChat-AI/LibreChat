@@ -25,6 +25,7 @@ import type {
 import type { RunGrantExecutionFactory, PolicyWording } from '~/agents/authority/execution';
 import type { SubjectAdapter, SubjectInput, Settle } from '~/agents/authority/subject';
 import type { PreflightDeps, PreflightOptions } from '~/agents/authority/preflight';
+import type { AgentTriggerExecutionHostDeps } from '~/agents/triggers/host';
 import type { EventProjectDeps, EventProjectRequest } from './project';
 import type { ExecutionContext } from '~/agents/authority/context';
 import type { RunGrantService } from '~/agents/authority/service';
@@ -37,6 +38,7 @@ import { replyInstructions, deliverReply, replies, replyTarget } from './reply';
 import { createRunGrantExecution } from '~/agents/authority/execution';
 import { createRunGrantService } from '~/agents/authority/service';
 import { admitEventProject, restoreEventProject } from './project';
+import { SUBSCRIPTION_SOURCE } from '~/agents/authority/context';
 import { RunGrantPolicyError } from '~/agents/authority/policy';
 import { createPreflight } from '~/agents/authority/preflight';
 import { createRunGrantOffer } from '~/agents/authority/offer';
@@ -176,12 +178,12 @@ function recordOf(executionContext?: ExecutionContext): RunRef | undefined {
 /** A subscription's run, found by its delivery's key. */
 type RunRef = RecordedRunRef & { readonly delivery: { readonly key: string } };
 
-/** How a run that ended counts into its subscription's failure streak; a skip counts not at all. */
+/** How a run outcome counts into its subscription's failure streak. */
 function counted(status: string): { failed: boolean } | undefined {
   if (status === 'success') return { failed: false };
   // As for a schedule: an interrupted run, stopped, preempted or cut off by a restart, neither
   // counts as a failure nor ends the streak.
-  if (status === 'error') return { failed: true };
+  if (status === 'error' || status === 'skipped_balance') return { failed: true };
   return undefined;
 }
 
@@ -232,6 +234,7 @@ export interface JobSource {
 }
 
 export interface SubscriptionHost extends Pick<Adapter, 'resolve'> {
+  skipForBalance: NonNullable<AgentTriggerExecutionHostDeps['skipForBalance']>;
   restoreEventProject: (
     job: Parameters<typeof restoreEventProject>[0],
   ) => ReturnType<typeof restoreEventProject>;
@@ -287,6 +290,7 @@ export function createSubscriptionHost(deps: {
    * the tenant is usable, as before sharing.
    */
   usable?: (connection: Connection, user: IUser) => Promise<boolean>;
+  isOutOfBalance?: (owner: IUser) => Promise<boolean>;
   /** The record a subscription's runs are kept in. */
   runs: Pick<
     TriggerRuns,
@@ -827,7 +831,69 @@ export function createSubscriptionHost(deps: {
     return finished;
   }
 
+  const skipForBalance: SubscriptionHost['skipForBalance'] = async (envelope, context) => {
+    const check = deps.isOutOfBalance;
+    const { source, occurredAt, payload } = envelope.event;
+    if (!check || source.type !== SUBSCRIPTION_SOURCE) return false;
+    const ownerId = envelope.principal.userId;
+    const tenantId = envelope.principal.tenantId ?? null;
+    const ref: RunRef = {
+      subject: { kind: 'subscription', id: source.id },
+      delivery: { key: context.idempotencyKey, event: { occurredAt } },
+    };
+    const accountSkip = (revision?: number) =>
+      account(ref, ownerId, 'skipped_balance', revision).catch((error: unknown) => {
+        logger.warn('[events] balance skip bookkeeping deferred', getSafeErrorMetadata(error));
+      });
+    const existing = await deps.runs.get(ref, ['status', 'owner', 'revision']);
+    if (existing != null) {
+      if (existing.status !== 'skipped_balance' || existing.owner !== ownerId) return false;
+      await accountSkip(existing.revision);
+      return true;
+    }
+    const [subscription, owner] = await Promise.all([
+      deps.getSubscription(source.id, ownerId),
+      loadOwner({ ownerId, tenantId }),
+    ]);
+    if (
+      !subscription?.enabled ||
+      !owner ||
+      subscription.user !== ownerId ||
+      (subscription.tenantId ?? null) !== tenantId ||
+      subscription.agentId !== envelope.target.agentId ||
+      !(await check(owner))
+    )
+      return false;
+
+    const [connection, allowed] = await Promise.all([
+      deps.getConnection(subscription.connection),
+      canUseAgent(subscription.agentId, owner),
+    ]);
+    if (
+      !allowed ||
+      connection?.status !== 'active' ||
+      (deps.usable && !(await deps.usable(connection, owner)))
+    )
+      return false;
+
+    context.signal?.throwIfAborted();
+    const reply = deps.reply && replyTarget(payload);
+    const written = await deps.runs.skip(ref, {
+      user: ownerId as never,
+      ...(tenantId != null && { tenantId }),
+      ...(envelope.mode === 'continue' && { conversationId: envelope.target.conversationId }),
+      configRevision: subscription.revision,
+      status: 'skipped_balance',
+      ...(reply && { reply }),
+    });
+    if (written == null) return false; // Another outcome already owns this delivery.
+    if ('conflict' in written) throw new Error('Subscription run store is not ready');
+    await accountSkip(written.revision);
+    return true;
+  };
+
   return {
+    skipForBalance,
     restoreEventProject: (job) => restoreEventProject(job, verification),
     service,
     execution,

@@ -37,6 +37,7 @@ function startedHandling(
     !('bindingId' in envelope.target) ||
     result.mode !== 'continue' ||
     result.status === 'settled' ||
+    result.status === 'skipped_balance' ||
     result.streamId == null ||
     result.generationCreatedAt == null
   ) {

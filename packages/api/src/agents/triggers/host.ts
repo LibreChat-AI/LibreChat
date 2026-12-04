@@ -164,10 +164,20 @@ export interface AgentTriggerContinueResult {
   responseMessageId?: string;
 }
 
+export interface AgentTriggerBalanceSkip {
+  mode: 'fire' | 'continue';
+  status: 'skipped_balance';
+  conversationId?: string;
+  streamId?: never;
+  generationCreatedAt?: never;
+  responseMessageId?: never;
+}
+
 export type AgentTriggerExecutionResult =
   | AgentTriggerContinueResult
   | AgentTriggerFireResult
-  | AgentTriggerSteerResult;
+  | AgentTriggerSteerResult
+  | AgentTriggerBalanceSkip;
 
 export interface AgentTriggerExecutionHostDeps {
   /** Trusted root URL for this LibreChat server. */
@@ -185,6 +195,11 @@ export interface AgentTriggerExecutionHostDeps {
     envelope: AgentContinueTriggerEnvelope,
     context: AgentTriggerDispatchContext,
   ) => MaybePromise<AgentTriggerContinuePreparation | undefined>;
+  /** Source-owned admission that can settle a delivery before contacting chat. */
+  skipForBalance?: (
+    envelope: AgentFireTriggerEnvelope | AgentContinueTriggerEnvelope,
+    context: AgentTriggerDispatchContext,
+  ) => Promise<boolean>;
   fetch?: AgentTriggerFetch;
   /** Total bound for setup, admission, and the bounded response read. */
   timeoutMs?: number;
@@ -622,19 +637,19 @@ function startRun(
   context: AgentTriggerDispatchContext,
   deps: AgentTriggerExecutionHostDeps,
   timeoutMs: number,
-): Promise<AgentTriggerFireResult>;
+): Promise<AgentTriggerFireResult | AgentTriggerBalanceSkip>;
 function startRun(
   envelope: AgentContinueTriggerEnvelope,
   context: AgentTriggerDispatchContext,
   deps: AgentTriggerExecutionHostDeps,
   timeoutMs: number,
-): Promise<AgentTriggerContinueResult>;
+): Promise<AgentTriggerContinueResult | AgentTriggerBalanceSkip>;
 async function startRun(
-  envelope: AgentContinueTriggerEnvelope | AgentFireTriggerEnvelope,
+  envelope: AgentFireTriggerEnvelope | AgentContinueTriggerEnvelope,
   context: AgentTriggerDispatchContext,
   deps: AgentTriggerExecutionHostDeps,
   timeoutMs: number,
-): Promise<AgentTriggerContinueResult | AgentTriggerFireResult> {
+): Promise<AgentTriggerContinueResult | AgentTriggerFireResult | AgentTriggerBalanceSkip> {
   const mode = envelope.mode;
   const detachedCompletion =
     mode === 'continue' &&
@@ -654,6 +669,23 @@ async function startRun(
   const scope = abortScope(context.signal, timeoutMs);
   let preparation: AgentTriggerContinuePreparation | undefined;
   try {
+    const skipForBalance = deps.skipForBalance;
+    if (
+      envelope.event.source.type === SUBSCRIPTION_SOURCE &&
+      skipForBalance &&
+      (await setupValue(
+        () => skipForBalance(envelope, { ...context, signal: scope.signal }),
+        mode,
+        scope,
+        context.signal,
+      ))
+    ) {
+      const conversationId =
+        envelope.mode === 'continue'
+          ? envelope.target.conversationId
+          : envelope.run?.conversationId;
+      return { mode, status: 'skipped_balance', ...(conversationId && { conversationId }) };
+    }
     preparation =
       mode === 'continue' && deps.prepareContinue != null
         ? await setupValue(
