@@ -197,7 +197,8 @@ const buttonVariantRecipe = cva(
          * rows stay `rounded-lg`; this sits one step inside them, so it
          * overrides the base radius rather than matching its host.
          */
-        'row-action': 'rounded-md hover:bg-surface-hover-alt hover:text-text-primary',
+        'row-action':
+          'rounded-md hover:bg-surface-hover-alt hover:text-text-primary aria-expanded:bg-surface-hover-alt aria-expanded:text-text-primary data-[state=open]:bg-surface-hover-alt data-[state=open]:text-text-primary',
         /** A row action revealed by hover or keyboard focus, and kept visible
          * while its dialog or menu is open. Any touchscreen, including the one on
          * a 2-in-1 whose trackpad reports hover, always sees it. */

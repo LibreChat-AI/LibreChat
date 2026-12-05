@@ -369,4 +369,36 @@ describe('File library DataTable', () => {
       window.URL.revokeObjectURL = originalRevokeObjectURL;
     }
   });
+
+  it('keeps the row menu trigger active while open and left-aligns all row menu items', async () => {
+    const user = userEvent.setup();
+    renderTable({ data: makeFiles(2), total: 2, hasNextPage: false });
+    const actionsTrigger = screen.getByRole('button', {
+      name: 'com_files_action_for:{"action":"com_assistants_actions","name":"Document 000.txt"}',
+    });
+    expect(actionsTrigger).toHaveAttribute('aria-expanded', 'false');
+    expect(actionsTrigger).toHaveClass('aria-expanded:bg-surface-hover-alt');
+
+    await user.click(actionsTrigger);
+    expect(actionsTrigger).toHaveAttribute('aria-expanded', 'true');
+
+    const details = await screen.findByRole('menuitem', { name: 'com_ui_details' });
+    const download = screen.getByRole('menuitem', { name: 'com_ui_download' });
+    const remove = screen.getByRole('menuitem', { name: 'com_ui_delete' });
+
+    for (const item of [details, download, remove]) {
+      expect(item).toHaveClass('justify-start', 'text-start', 'font-normal');
+      expect(item).not.toHaveClass('justify-center');
+    }
+    expect(details.tagName).toBe('BUTTON');
+    expect(remove.tagName).toBe('BUTTON');
+  });
+
+  it('centers the empty state inside the Files table container', () => {
+    renderTable({ data: [], total: 0, hasNextPage: false });
+    const list = document.getElementById('my-files-list');
+    expect(list).toHaveClass('flex', 'flex-col');
+    expect(list?.querySelector('[data-empty-state]')).toHaveClass('flex-1');
+    expect(screen.getByText('com_files_empty_library')).toBeInTheDocument();
+  });
 });

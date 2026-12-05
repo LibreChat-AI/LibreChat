@@ -355,6 +355,10 @@ describe('Button', () => {
       'p-0',
       'rounded-md',
       'hover:bg-surface-hover-alt',
+      'aria-expanded:bg-surface-hover-alt',
+      'aria-expanded:text-text-primary',
+      'data-[state=open]:bg-surface-hover-alt',
+      'data-[state=open]:text-text-primary',
     );
     expect(button).not.toHaveClass('rounded-lg');
   });

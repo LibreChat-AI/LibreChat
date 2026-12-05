@@ -292,7 +292,7 @@ const FilesGrid = memo(function FilesGrid({
       tabIndex={-1}
       role="region"
       aria-label={localize('com_nav_my_files')}
-      className="border-border-light relative min-h-0 flex-1 overflow-x-hidden overflow-y-auto rounded-md border"
+      className="border-border-light relative flex min-h-0 flex-1 flex-col overflow-x-hidden overflow-y-auto rounded-md border"
     >
       {isLoading && rows.length === 0 ? (
         <Loading />
@@ -322,84 +322,82 @@ const FilesGrid = memo(function FilesGrid({
                 </TableRow>
               ))}
             </TableHeader>
-            <TableBody
-              className="w-full"
-              onKeyDown={handleBodyKeyDown}
-              onMouseDown={() => {
-                pendingFocusRef.current = null;
-              }}
-            >
-              {rows.length ? (
-                <>
-                  {paddingTop > 0 && (
-                    <tr aria-hidden="true">
-                      <td colSpan={visibleColumnCount} style={{ height: paddingTop }} />
-                    </tr>
-                  )}
-                  {virtualRows.map((virtualRow) => {
-                    const row = rows[virtualRow.index];
-                    if (!row) {
-                      return null;
-                    }
-                    return (
-                      <TableRow
-                        selectable
-                        key={virtualRow.key}
-                        ref={rowVirtualizer.measureElement}
-                        data-index={virtualRow.index}
-                        aria-rowindex={virtualRow.index + 2}
-                        data-state={row.getIsSelected() && 'selected'}
-                      >
-                        {row.getVisibleCells().map((cell) => (
-                          <TableCell
-                            key={cell.id}
-                            data-col={cell.column.id}
-                            size="compact"
-                            className={cn(
-                              cell.column.id === 'select' ? 'overflow-visible' : 'overflow-hidden',
-                            )}
-                          >
-                            {cell.column.id === 'actions' ? (
-                              <Actions
-                                file={row.original}
-                                onDelete={onDelete}
-                                deleting={isDeleting}
-                              />
-                            ) : (
-                              flexRender(cell.column.columnDef.cell, cell.getContext())
-                            )}
-                          </TableCell>
-                        ))}
-                      </TableRow>
-                    );
-                  })}
-                  {paddingBottom > 0 && (
-                    <tr aria-hidden="true">
-                      <td colSpan={visibleColumnCount} style={{ height: paddingBottom }} />
-                    </tr>
-                  )}
-                </>
-              ) : (
-                <TableRow>
-                  <TableCell colSpan={visibleColumnCount} className="h-24 text-center">
-                    <EmptyState
-                      icon={Folder}
-                      title={
-                        hasActiveFilters
-                          ? localize('com_files_no_results')
-                          : localize('com_files_empty_library')
-                      }
-                    />
-                    {hasActiveFilters && (
-                      <Button variant="link" onClick={onClearAllFilters}>
-                        {localize('com_ui_clear_filters')}
-                      </Button>
-                    )}
-                  </TableCell>
-                </TableRow>
-              )}
-            </TableBody>
+            {rows.length > 0 && (
+              <TableBody
+                className="w-full"
+                onKeyDown={handleBodyKeyDown}
+                onMouseDown={() => {
+                  pendingFocusRef.current = null;
+                }}
+              >
+                {paddingTop > 0 && (
+                  <tr aria-hidden="true">
+                    <td colSpan={visibleColumnCount} style={{ height: paddingTop }} />
+                  </tr>
+                )}
+                {virtualRows.map((virtualRow) => {
+                  const row = rows[virtualRow.index];
+                  if (!row) {
+                    return null;
+                  }
+                  return (
+                    <TableRow
+                      selectable
+                      key={virtualRow.key}
+                      ref={rowVirtualizer.measureElement}
+                      data-index={virtualRow.index}
+                      aria-rowindex={virtualRow.index + 2}
+                      data-state={row.getIsSelected() && 'selected'}
+                    >
+                      {row.getVisibleCells().map((cell) => (
+                        <TableCell
+                          key={cell.id}
+                          data-col={cell.column.id}
+                          size="compact"
+                          className={cn(
+                            cell.column.id === 'select' ? 'overflow-visible' : 'overflow-hidden',
+                          )}
+                        >
+                          {cell.column.id === 'actions' ? (
+                            <Actions
+                              file={row.original}
+                              onDelete={onDelete}
+                              deleting={isDeleting}
+                            />
+                          ) : (
+                            flexRender(cell.column.columnDef.cell, cell.getContext())
+                          )}
+                        </TableCell>
+                      ))}
+                    </TableRow>
+                  );
+                })}
+                {paddingBottom > 0 && (
+                  <tr aria-hidden="true">
+                    <td colSpan={visibleColumnCount} style={{ height: paddingBottom }} />
+                  </tr>
+                )}
+              </TableBody>
+            )}
           </Table>
+          {rows.length === 0 && (
+            <EmptyState
+              icon={Folder}
+              className="flex-1"
+              title={
+                hasActiveFilters
+                  ? localize('com_files_no_results')
+                  : localize('com_files_empty_library')
+              }
+              action={
+                hasActiveFilters ? (
+                  <Button variant="link" onClick={onClearAllFilters}>
+                    {localize('com_ui_clear_filters')}
+                  </Button>
+                ) : undefined
+              }
+            />
+          )}
           <span role="status" aria-live="polite" className="sr-only">
             {pagesLoaded > 1 && localize('com_files_loaded', { count: rows.length })}
           </span>

@@ -189,7 +189,8 @@ describe('model selector trigger bounds and resolution', () => {
   it('clamps and persists measured trigger widths safely', () => {
     expect(clampTriggerWidth(NaN)).toBeNull();
     expect(clampTriggerWidth(0)).toBeNull();
-    expect(clampTriggerWidth(90)).toBe(MIN_TRIGGER_WIDTH);
+    expect(clampTriggerWidth(30)).toBe(MIN_TRIGGER_WIDTH);
+    expect(clampTriggerWidth(74)).toBe(74);
     expect(clampTriggerWidth(182.4)).toBe(182);
     expect(clampTriggerWidth(500)).toBe(MAX_TRIGGER_WIDTH);
 
@@ -383,6 +384,8 @@ describe('model selector trigger bounds and resolution', () => {
 
     expect(trigger).not.toHaveAttribute('aria-busy');
     expect(wrapper.style.width).toBe('');
+    expect(wrapper).toHaveClass('max-w-[60vw]', 'sm:max-w-xs');
+    expect(wrapper).not.toHaveClass('sm:min-w-[8.5rem]');
     expect(screen.queryByTestId('model-selector-skeleton')).not.toBeInTheDocument();
     expect(trigger.querySelector('div.size-5.shrink-0')).not.toBeNull();
 

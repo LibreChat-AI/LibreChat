@@ -178,11 +178,11 @@ export function ModelSelectorContent({
   return (
     <div
       style={showSkeleton && cachedWidth != null ? { width: `${cachedWidth}px` } : undefined}
-      className={
-        field
-          ? 'relative flex w-full min-w-0 flex-col gap-2'
-          : 'relative flex max-w-[60vw] min-w-0 flex-col gap-2 sm:max-w-xs sm:min-w-[8.5rem]'
-      }
+      className={cn(
+        'relative flex min-w-0 flex-col gap-2',
+        field ? 'w-full' : 'max-w-[60vw] sm:max-w-xs',
+        showSkeleton && cachedWidth == null && 'sm:min-w-[8.5rem]',
+      )}
     >
       <Menu
         className="justify-start"
