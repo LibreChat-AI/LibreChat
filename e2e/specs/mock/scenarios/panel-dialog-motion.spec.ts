@@ -26,7 +26,7 @@ async function openFileLibrary(page: Page) {
 }
 
 test.describe('panel and dialog motion', () => {
-  test('switching to another rail panel plays the panel enter @scenario:rail-panel-enter-animates', async ({
+  test('switching to another rail panel plays the panel enter @scenario:switching-to-another-rail-panel-plays-the-panel-enter', async ({
     page,
     isMobile,
   }) => {
@@ -39,7 +39,7 @@ test.describe('panel and dialog motion', () => {
     await expect.poll(() => running(page, '[data-panel-transition]')).toContain('enter');
   });
 
-  test('a dialog the parent unmounts while open still plays its exit @scenario:dialog-exit-animates-when-unmounted', async ({
+  test('a dialog the parent unmounts while open still plays its exit @scenario:a-dialog-the-parent-unmounts-while-open-still-plays-its-exit', async ({
     page,
   }) => {
     await page.goto(NEW_CHAT_PATH, { timeout: 15000 });
@@ -54,7 +54,7 @@ test.describe('panel and dialog motion', () => {
   test.describe('reduced motion', () => {
     test.use({ reducedMotion: 'reduce' });
 
-    test('panels and dialogs appear without motion when reduced motion is on @scenario:panel-dialog-motion-reduced', async ({
+    test('panels and dialogs appear without motion when reduced motion is on @scenario:panels-and-dialogs-appear-without-motion-when-reduced-motion-is-on', async ({
       page,
       isMobile,
     }) => {
