@@ -4,6 +4,7 @@ import type {
   RestoreBindingRequest,
   RestoreBindingScope,
   RestoreBindingStore,
+  RestoreRunAdmission,
 } from '@librechat/data-schemas';
 import type { CodeExecutionContext } from '~/agents/execution';
 import { CodeWorkspaceSelectionError, resolveCodeExecutionWorkspaceContext } from './capabilities';
@@ -55,32 +56,27 @@ type Routing = Pick<
   Parameters<typeof resolveCodeExecutionWorkspaceContext>[0],
   'environments' | 'getAppConfig'
 >;
-type Conversation = NonNullable<Awaited<ReturnType<RestoreBindingStore['readForRun']>>>;
-
-/** Read the fenced, owner-only snapshot and run normal capability checks before applying the
- * persisted selector to the primary checkout. Pairing identity is not in environment config;
- * the opt-in host must independently prove it is still current, with no deployment fallback. */
+/** Build a route only from the winning claim's snapshot. The caller keeps the grant even if
+ * capability or pairing checks fail; routing failure is not durable drain evidence. */
 export async function resolveRestoreBindingRun({
-  scope: input,
-  store,
+  admission,
   environments,
   getAppConfig,
   pairingIsCurrent,
 }: Routing & {
-  scope: RestoreBindingScope;
-  store: Pick<RestoreBindingStore, 'readForRun'>;
+  admission: RestoreRunAdmission;
   pairingIsCurrent(
     scope: RestoreBindingScope,
-    lane: NonNullable<Conversation['codeRestoredLane']>,
+    lane: RestoreRunAdmission['grant']['request']['expected']['lane'],
   ): Promise<boolean>;
-}): Promise<CodeExecutionContext | null> {
-  const scope = structuredClone(input);
-  const conversation = await store.readForRun(scope);
-  if (conversation?.codeEnvironmentMode !== 'attached') return null;
-  const selection = conversation.codeWorkspaces?.[0];
+}): Promise<CodeExecutionContext> {
+  const { grant, binding } = structuredClone(admission);
+  const { scope, expected } = grant.request;
+  const selection = binding.codeWorkspaces?.[0];
   if (
+    binding.codeEnvironmentMode !== 'attached' ||
     !selection ||
-    conversation.codeWorkspaces?.length !== 1 ||
+    binding.codeWorkspaces?.length !== 1 ||
     selection.checkout !== 'isolated' ||
     selection.agentIds != null ||
     selection.additionalWorkspaceIds != null
@@ -94,34 +90,31 @@ export async function resolveRestoreBindingRun({
     environments,
     userId: scope.user,
     conversationId: scope.conversationId,
-    workspaceSelections: conversation.codeWorkspaces,
+    workspaceSelections: binding.codeWorkspaces,
   });
   if (context.environmentType !== 'attached' || context.environmentId !== selection.environmentId) {
     throw new CodeWorkspaceSelectionError('worker_unavailable');
   }
-  const lane = conversation.codeRestoredLane;
-  if (lane != null) {
-    const environment = environments?.find(({ id }) => id === selection.environmentId);
-    if (
-      lane.environmentId !== selection.environmentId ||
-      lane.checkout !== selection.workspaceId ||
-      lane.worker !== context.bridgeWorkerId ||
-      environment?.owner !== 'principal' ||
-      lane.controlPlane !== environment.controlPlaneId ||
-      !/^[a-f0-9]{64}$/.test(lane.incarnation) ||
-      !(await pairingIsCurrent(structuredClone(scope), structuredClone(lane)))
-    ) {
-      throw new CodeWorkspaceSelectionError('worker_unavailable');
-    }
+  const lane = expected.lane;
+  const environment = environments?.find(({ id }) => id === selection.environmentId);
+  if (
+    lane.checkout !== selection.workspaceId ||
+    lane.worker !== context.bridgeWorkerId ||
+    environment?.owner !== 'principal' ||
+    lane.controlPlane !== environment.controlPlaneId ||
+    !(await pairingIsCurrent(scope, structuredClone(lane)))
+  ) {
+    throw new CodeWorkspaceSelectionError('worker_unavailable');
   }
   const resolved = await resolveCodeExecutionWorkspaceContext({
     context,
-    persistedSelections: conversation.codeWorkspaces,
+    persistedSelections: binding.codeWorkspaces,
     environments,
     getAppConfig,
   });
-  if (lane == null) return resolved;
   const workspace = resolved.codeWorkspace;
   if (workspace?.workspaceInstanceId == null) throw new CodeWorkspaceSelectionError('unsupported');
-  return { ...resolved, codeWorkspace: { ...workspace, workspaceInstanceId: lane.incarnation } };
+  const incarnation = binding.codeRestoredLane?.incarnation ?? workspace.workspaceInstanceId;
+  if (incarnation !== lane.incarnation) throw new CodeWorkspaceSelectionError('invalid');
+  return { ...resolved, codeWorkspace: { ...workspace, workspaceInstanceId: incarnation } };
 }

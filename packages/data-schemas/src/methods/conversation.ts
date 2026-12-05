@@ -105,6 +105,7 @@ const LANE_PRIVATE_FIELDS = [
   'laneGitSeq',
   'codeAttachmentEpoch',
   'codeRestoreGrant',
+  'codeRunGrant',
   'codeRestoreCommit',
   'codeRestoredLane',
 ] as const;
@@ -3654,13 +3655,14 @@ export function createConversationMethods(
           codeEnvironmentMode: expected.codeEnvironmentMode ?? { $in: [null] },
           codeWorkspaces: expected.codeWorkspaces ?? { $in: [null] },
           codeEnvironmentRevision: expected.codeEnvironmentRevision ?? { $in: [null] },
+          codeRestoreGrant: { $exists: false },
+          codeRunGrant: { $exists: false },
         },
         /** The reported lane belongs to the workspace being replaced, so it goes with it. */
         codeEnvironmentMode === 'attached'
           ? {
               $set: { codeEnvironmentMode, codeWorkspaces },
               $unset: {
-                codeRestoreGrant: 1,
                 codeRestoreCommit: 1,
                 ...(preserveLane ? {} : { laneGit: 1, codeRestoredLane: 1 }),
               },
@@ -3671,7 +3673,6 @@ export function createConversationMethods(
               $unset: {
                 codeWorkspaces: 1,
                 laneGit: 1,
-                codeRestoreGrant: 1,
                 codeRestoreCommit: 1,
                 codeRestoredLane: 1,
               },
