@@ -5,6 +5,8 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { render, screen, waitFor, within } from '@testing-library/react';
 import type { AdminConnection, EventSetupAccess, TStartupConfig } from 'librechat-data-provider';
 import { leaveGuardAtom } from '~/components/Workspace/Page/guard';
+import { useEventSetupAccess } from '~/data-provider/Events';
+import { settingsOpenAtom } from '~/components/Nav/Settings';
 import SettingsConnections from '../SettingsConnections';
 import { eventConnectionsDialogAtom } from '../state';
 
@@ -151,10 +153,11 @@ describe('SettingsConnections', () => {
     expect(store.get(eventConnectionsDialogAtom)).toBeNull();
   });
 
-  it('guards OAuth redirects through leaveGuardAtom when an editor has unsaved edits', async () => {
+  it('closes Settings and the Connections dialog before invoking leaveGuardAtom on OAuth redirect', async () => {
     const user = userEvent.setup();
     const store = createStore();
     const guard = jest.fn();
+    store.set(settingsOpenAtom, true);
     store.set(leaveGuardAtom, () => guard);
     store.set(eventConnectionsDialogAtom, { nonce: 2, provider: 'github' });
     service.startAgentEventInstall.mockResolvedValue({
@@ -169,6 +172,61 @@ describe('SettingsConnections', () => {
       await within(dialog).findByRole('button', { name: 'com_ui_events_connect_github' }),
     );
     await waitFor(() => expect(guard).toHaveBeenCalledTimes(1));
+    expect(store.get(settingsOpenAtom)).toBe(false);
+    expect(screen.queryByRole('dialog', { name: 'com_ui_events_connections' })).toBeNull();
+  });
+
+  it('does not loop retries when mounting the access-error row and keeps it mounted during manual Retry', async () => {
+    const user = userEvent.setup();
+    const retry: { resolve: ((value: EventSetupAccess) => void) | null } = { resolve: null };
+    service.getAgentEventSetupAccess
+      .mockRejectedValueOnce(new Error('down'))
+      .mockImplementationOnce(
+        () =>
+          new Promise<EventSetupAccess>((resolve) => {
+            retry.resolve = resolve;
+          }),
+      );
+
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+      logger: { log: () => {}, warn: () => {}, error: () => {} },
+    });
+    const store = createStore();
+
+    function GatedHost() {
+      const setup = useEventSetupAccess(true);
+      const show =
+        setup.isError ||
+        setup.errorUpdatedAt > setup.dataUpdatedAt ||
+        setup.data?.read === true ||
+        setup.data?.manage === true ||
+        setup.data?.use === true;
+      return show ? <SettingsConnections /> : null;
+    }
+
+    render(
+      <QueryClientProvider client={client}>
+        <JotaiProvider store={store}>
+          <GatedHost />
+        </JotaiProvider>
+      </QueryClientProvider>,
+    );
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('com_ui_events_connections_error');
+    // Second observer mounted without triggering an automatic retry loop.
+    expect(service.getAgentEventSetupAccess).toHaveBeenCalledTimes(1);
+
+    await user.click(screen.getByRole('button', { name: 'com_ui_retry' }));
+    await waitFor(() => expect(service.getAgentEventSetupAccess).toHaveBeenCalledTimes(2));
+    // Row stays mounted while the manual retry is in flight.
+    expect(screen.getByTestId('settings-event-connections')).toBeInTheDocument();
+
+    retry.resolve?.({ read: true, manage: true });
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'com_ui_events_connections_setup' })).toBeEnabled(),
+    );
+    expect(screen.queryByRole('alert')).toBeNull();
   });
 
   it('discards a pending dialog request on access error so Retry does not unexpectedly pop the dialog', async () => {

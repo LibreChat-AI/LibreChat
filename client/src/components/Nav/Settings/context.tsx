@@ -60,6 +60,7 @@ export function useSettingsContext(): SettingsContextValue {
   const hasEventConnections =
     eventsOn &&
     (eventSetup.isError ||
+      (eventSetup.errorUpdatedAt ?? 0) > (eventSetup.dataUpdatedAt ?? 0) ||
       eventSetup.data?.read === true ||
       eventSetup.data?.manage === true ||
       eventSetup.data?.use === true);
