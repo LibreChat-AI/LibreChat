@@ -714,13 +714,25 @@ describe('EventPanelEditor', () => {
       prompt: 'Check every pull request',
       revision: 1,
     };
-    service.createAgentEventSubscription.mockResolvedValueOnce(created);
+    let stored: Subscription = created;
+    service.createAgentEventSubscription.mockImplementationOnce(async () => {
+      service.getAgentEventSubscriptions.mockImplementation(
+        async () =>
+          ({
+            subscriptions: [stored],
+            connections: [githubConnection],
+            placeholders: true,
+          }) as never,
+      );
+      return created;
+    });
 
     const second = renderEditor({
       subscription: undefined,
       initialProvider: 'github',
       agentId: 'agent-1',
     });
+    expect(second.jotaiStore.get(leaveGuardAtom)).toBeNull();
     fireEvent.click(screen.getByRole('combobox', { name: 'Start a run when' }));
     fireEvent.click(screen.getByRole('option', { name: 'A pull request review is submitted' }));
     fireEvent.change(screen.getByLabelText('Instructions'), {
@@ -741,5 +753,51 @@ describe('EventPanelEditor', () => {
     expect(screen.queryByRole('button', { name: 'Create' })).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
     expect(second.jotaiStore.get(leaveGuardAtom)).toBeNull();
+
+    // Adopted trigger stays connected to live query updates for Active toggles and auto-suspension.
+    service.updateAgentEventSubscription.mockImplementation(async (_id, payload) => {
+      stored = {
+        ...stored,
+        ...(payload.enabled !== undefined && { enabled: payload.enabled }),
+        revision: stored.revision + 1,
+      };
+      return stored;
+    });
+
+    const activeSwitch = screen.getByRole('switch', { name: 'Active' });
+    expect(activeSwitch).toBeChecked();
+    fireEvent.click(activeSwitch);
+    await waitFor(() => {
+      expect(service.updateAgentEventSubscription).toHaveBeenCalledWith('sub-created', {
+        enabled: false,
+        expectedRevision: 1,
+      });
+      expect(activeSwitch).not.toBeChecked();
+    });
+
+    fireEvent.click(activeSwitch);
+    await waitFor(() => {
+      expect(service.updateAgentEventSubscription).toHaveBeenCalledWith('sub-created', {
+        enabled: true,
+        expectedRevision: 2,
+      });
+      expect(activeSwitch).toBeChecked();
+    });
+    second.unmount();
+
+    // Selecting a connection or agent on a new subscription marks the draft dirty.
+    const secondConnection: ConnectionChoice = {
+      ...githubConnection,
+      id: 'conn-gh-2',
+      account: 'beta-org',
+    };
+    const third = renderEditor({
+      subscription: undefined,
+      connections: [githubConnection, secondConnection],
+    });
+    expect(third.jotaiStore.get(leaveGuardAtom)).toBeNull();
+    fireEvent.click(screen.getByRole('combobox', { name: 'Connection' }));
+    fireEvent.click(screen.getByRole('option', { name: 'GitHub · acme-org' }));
+    expect(third.jotaiStore.get(leaveGuardAtom)).not.toBeNull();
   });
 });

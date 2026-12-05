@@ -40,6 +40,7 @@ import {
   EventRecentRuns,
   EventTypeField,
 } from './EventFields';
+import { useAllEventSubscriptions, useEventGrant } from '~/data-provider/Events';
 import Placeholders from '~/components/SidePanel/Agents/Events/Placeholders';
 import { grantLabels } from '~/components/SidePanel/Agents/Events/labels';
 import EventGrant from '~/components/SidePanel/Agents/Events/EventGrant';
@@ -50,7 +51,6 @@ import useDrawerViewport from '~/hooks/Nav/useDrawerViewport';
 import useSidebarToggle from '~/hooks/Nav/useSidebarToggle';
 import BackButton from '~/components/SidePanel/BackButton';
 import Status from '~/components/Workspace/Page/Status';
-import { useEventGrant } from '~/data-provider/Events';
 import useAgentsMap from '~/hooks/Agents/useAgentsMap';
 import Leave from '~/components/Workspace/Page/Leave';
 import { PanelFooter } from '~/components/ui';
@@ -109,12 +109,18 @@ export default function EventPanelEditor({
     round: 0,
     focus: true,
   });
+  const adoptedQuery = useAllEventSubscriptions(subscription == null && saved.subscription != null);
+  const live =
+    subscription ??
+    (saved.subscription != null
+      ? adoptedQuery.data?.subscriptions.find((item) => item.id === saved.subscription?.id)
+      : undefined);
 
   return (
     <EventPanelBody
       key={saved.round}
       base={saved.subscription}
-      live={subscription}
+      live={live}
       initialProvider={initialProvider}
       agentId={agentId}
       connections={connections}
@@ -127,7 +133,7 @@ export default function EventPanelEditor({
       onDeleted={onDeleted}
       onDiscarded={() =>
         setSaved((prev) => ({
-          subscription: subscription ?? prev.subscription,
+          subscription: live ?? prev.subscription,
           round: prev.round + 1,
           focus: false,
         }))
