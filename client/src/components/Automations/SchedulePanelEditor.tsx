@@ -46,6 +46,8 @@ import useScheduleForm from '~/components/SidePanel/Schedules/form';
 import Authorize from '~/components/SidePanel/Schedules/Authorize';
 import { FieldLabel } from '~/components/Workspace/Page/Field';
 import Consent from '~/components/SidePanel/Schedules/Consent';
+import useDrawerViewport from '~/hooks/Nav/useDrawerViewport';
+import useSidebarToggle from '~/hooks/Nav/useSidebarToggle';
 import BackButton from '~/components/SidePanel/BackButton';
 import Status from '~/components/Workspace/Page/Status';
 import { useScheduleRunHistory } from '~/data-provider';
@@ -143,7 +145,19 @@ function SchedulePanelBody({
 }) {
   const localize = useLocalize();
   const navigate = useNavigate();
+  const isSmallScreen = useDrawerViewport();
+  const { setSidebarOpen } = useSidebarToggle();
   const { i18n } = useTranslation();
+  const navigateMain = useCallback(
+    (to: string) => {
+      if (isSmallScreen) {
+        setSidebarOpen(false, () => navigate(to));
+        return;
+      }
+      navigate(to);
+    },
+    [isSmallScreen, setSidebarOpen, navigate],
+  );
   const titleId = useId();
   const triggerHeadingId = useId();
   const runsHeadingId = useId();
@@ -325,7 +339,7 @@ function SchedulePanelBody({
     const targetId = savedSchedule?.id ?? (current != null && !isNew ? current.id : 'new');
     askOtherLeaveGuards(() => {
       onBack();
-      navigate(`/automations?schedule=${encodeURIComponent(targetId)}`);
+      navigateMain(`/automations?schedule=${encodeURIComponent(targetId)}`);
     });
   };
   const cronProblem = cadence.cronIsValid ? null : localize('com_ui_schedule_cron_invalid');
@@ -423,7 +437,9 @@ function SchedulePanelBody({
                 fallbackAgentId={base?.agent_id ?? selectedAgentId}
                 agentNames={f.mcpRecoveryOutcomes.length > 0 ? agents.names : agentNames}
                 onOpenAgent={(ownerId) =>
-                  askBeforeLeaving(() => navigate(`/c/new?agent_id=${encodeURIComponent(ownerId)}`))
+                  askBeforeLeaving(() =>
+                    navigateMain(`/c/new?agent_id=${encodeURIComponent(ownerId)}`),
+                  )
                 }
               />
             </Alert>
@@ -892,7 +908,7 @@ function SchedulePanelBody({
                     size="xs"
                     onClick={() =>
                       askBeforeLeaving(() =>
-                        navigate(
+                        navigateMain(
                           `/automations?automation=schedule:${encodeURIComponent(current.id)}`,
                         ),
                       )
@@ -957,7 +973,7 @@ function SchedulePanelBody({
                               size="xs"
                               onClick={() =>
                                 askBeforeLeaving(() =>
-                                  navigate(`/c/${encodeURIComponent(run.conversationId!)}`),
+                                  navigateMain(`/c/${encodeURIComponent(run.conversationId!)}`),
                                 )
                               }
                             >
