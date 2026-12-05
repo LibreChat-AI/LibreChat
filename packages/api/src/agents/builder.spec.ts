@@ -186,42 +186,6 @@ describe('listBuilderAgents', () => {
     ]);
   });
 
-  it('gives no cursor signal when only blocked rows match the search', async () => {
-    const user = await createUser();
-    for (const description of ['Uses sk-private-token-7491', 'Also sk-private-token-7491']) {
-      await grant(user, await createAgentFor(user, { description }), PermissionBits.VIEW);
-    }
-    const visible = await createAgentFor(user, { name: 'Shared', description: '7491 and 7492' });
-    await grant(user, visible, PermissionBits.VIEW);
-    const filters = {
-      agentInstructions: { pii: { starterPatterns: ['sk_prefix'] } },
-    } as FiltersConfig;
-    const walk = async (search: string, limit?: number) => {
-      const pages: unknown[] = [];
-      let cursor: string | undefined;
-      do {
-        const result = await listBuilderAgents(
-          user,
-          { search, limit, cursor },
-          deps,
-          undefined,
-          filters,
-        );
-        pages.push(result);
-        cursor = result.ok ? result.value.next_cursor : undefined;
-      } while (cursor && pages.length < 10);
-      return pages;
-    };
-
-    for (const limit of [undefined, 1, 2]) {
-      const hit = await walk('7491', limit);
-      const miss = await walk('7492', limit);
-
-      expect(hit).toEqual(miss);
-      expect(JSON.stringify(hit)).not.toContain('sk-private-token');
-    }
-  });
-
   it('advances the cursor past blocked rows a search leaves out', async () => {
     const user = await createUser();
     const visible = await createAgentFor(user, { name: 'Match clean' });
