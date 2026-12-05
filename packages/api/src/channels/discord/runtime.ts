@@ -57,6 +57,18 @@ const disabledProvider: DiscordProviderClient = {
   exchangeGuild: async () => refused,
 };
 
+export function createDiscordProviderFactory(deps: {
+  fetch: (url: string, init: RequestInit) => Promise<Response>;
+  publicBaseUrl?: string;
+}): (config: DiscordHttpConfig) => DiscordProviderClient {
+  const redirectUri = getOAuthCallbackUrl(
+    deps.publicBaseUrl || 'http://localhost:3080',
+    DISCORD_CALLBACK_PATH,
+  );
+  return (config) =>
+    createDiscordProviderClient({ fetch: deps.fetch, config: { ...config, redirectUri } });
+}
+
 export function createDiscordManagementRuntime(
   deps: Omit<SlackWorkspaceAdminDependencies, 'findUser'> & {
     findUser: (filter: { _id: string }) => ReturnType<SlackWorkspaceAdminDependencies['findUser']>;
@@ -77,6 +89,7 @@ export function createDiscordManagementRuntime(
 ): DiscordManagementHandlers {
   const publicBaseUrl = deps.publicBaseUrl || 'http://localhost:3080';
   const clientBaseUrl = deps.clientBaseUrl || publicBaseUrl;
+  const providerFor = createDiscordProviderFactory(deps);
   const logError = (metadata: SafeErrorMetadata) =>
     deps.logger.error('[DiscordManagement] Operation failed', metadata);
   const canManage = createSlackWorkspaceAdminGuard({
@@ -105,15 +118,7 @@ export function createDiscordManagementRuntime(
           } else res.sendStatus(404);
           return;
         }
-        const provider = config.enabled
-          ? createDiscordProviderClient({
-              fetch: deps.fetch,
-              config: {
-                ...config,
-                redirectUri: getOAuthCallbackUrl(publicBaseUrl, DISCORD_CALLBACK_PATH),
-              },
-            })
-          : disabledProvider;
+        const provider = config.enabled ? providerFor(config) : disabledProvider;
         const service = createDiscordManagementService({
           ...deps,
           provider,

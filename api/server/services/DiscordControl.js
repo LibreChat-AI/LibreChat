@@ -2,6 +2,8 @@ const mongoose = require('mongoose');
 const {
   createDiscordIngressRuntime,
   createDiscordBrowserConsent,
+  createDiscordPersonalLinks,
+  createDiscordProviderFactory,
   createDiscordAgentAccess,
   createDiscordExecutionRuntime,
   createProxyAwareFetch,
@@ -9,6 +11,8 @@ const {
 } = require('@librechat/api');
 const {
   createDiscordApplicationLookup,
+  createDiscordApplicationStorage,
+  createDiscordGuildStorage,
   createDiscordAdmissionLookup,
   createDiscordAckMarker,
   createDiscordBindingStorage,
@@ -29,13 +33,28 @@ const common = {
   slackToken: () => process.env.CHANNEL_SERVICE_TOKEN,
   credentialKey: () => process.env.CREDS_KEY,
 };
+const access = createDiscordAgentAccess({ access: db, findUser: db.findUser });
+const bindings = createDiscordBindingStorage(mongoose);
+const consent = createDiscordConsentStorage(mongoose);
 module.exports = {
+  personal: createDiscordPersonalLinks({
+    applications: createDiscordApplicationStorage(mongoose),
+    guilds: createDiscordGuildStorage(mongoose),
+    bindings,
+    consent,
+    readSettings,
+    canUse: access,
+    provider: createDiscordProviderFactory({
+      publicBaseUrl: process.env.DOMAIN_SERVER,
+      fetch: createProxyAwareFetch(),
+    }),
+  }),
   browser: createDiscordBrowserConsent({
     ...common,
     readSettings,
-    consent: createDiscordConsentStorage(mongoose),
-    bindings: createDiscordBindingStorage(mongoose),
-    canUse: createDiscordAgentAccess({ access: db, findUser: db.findUser }),
+    consent,
+    bindings,
+    canUse: access,
   }),
   ...createDiscordIngressRuntime({
     ...common,
@@ -47,8 +66,8 @@ module.exports = {
     ...common,
     readAppConfig: getAppConfig,
     effects: createDiscordEffectStorage.bind(null, mongoose),
-    consent: createDiscordConsentStorage(mongoose),
-    bindings: createDiscordBindingStorage(mongoose),
+    consent,
+    bindings,
     pause: createDiscordWebhookPause(mongoose),
     access: db,
     findUser: db.findUser,
