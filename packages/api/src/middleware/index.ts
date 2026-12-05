@@ -44,3 +44,4 @@ export * from './promptResolveLimiter';
 export * from './resourceLimiters';
 export * from './denial';
 export * from './backchannelLogoutLimiter';
+export * from './adminRefreshLimiter';
