@@ -1,5 +1,6 @@
-import { useMemo } from 'react';
+import { useEffect, useMemo } from 'react';
 import { useRecoilValue } from 'recoil';
+import { useAtomValue, useSetAtom } from 'jotai';
 import {
   AgentCapabilities,
   Permissions,
@@ -11,7 +12,10 @@ import { useGetStartupConfig, usePullRequestConnectionStatus } from '~/data-prov
 import useProviderKeys from '../SettingsTabs/ProviderKeys/useProviderKeys';
 import { useHasAccess, useAuthContext, useGetAgentsConfig } from '~/hooks';
 import usePersonalizationAccess from '~/hooks/usePersonalizationAccess';
+import { eventConnectionsDialogAtom } from '~/components/Events/state';
+import { useEventSetupAccess } from '~/data-provider/Events';
 import { hasAnalyticsGtmId } from '~/store/analytics';
+import { settingsOpenAtom } from '../Settings';
 import store from '~/store';
 
 export function useSettingsContext(): SettingsContextValue {
@@ -20,6 +24,16 @@ export function useSettingsContext(): SettingsContextValue {
   const { agentsConfig } = useGetAgentsConfig();
   const pullRequestConnection = usePullRequestConnectionStatus();
   const { hasAnyPersonalizationFeature, hasMemoryOptOut } = usePersonalizationAccess();
+  const eventsOn = startupConfig?.agentEventsEnabled === true;
+  const eventSetup = useEventSetupAccess(eventsOn);
+  const settingsOpen = useAtomValue(settingsOpenAtom);
+  const setEventConnectionsDialog = useSetAtom(eventConnectionsDialogAtom);
+
+  useEffect(() => {
+    if (!settingsOpen) {
+      setEventConnectionsDialog(null);
+    }
+  }, [settingsOpen, setEventConnectionsDialog]);
 
   const hasRemoteAgents = useHasAccess({
     permissionType: PermissionTypes.REMOTE_AGENTS,
@@ -43,6 +57,13 @@ export function useSettingsContext(): SettingsContextValue {
   const allowNameChange = startupConfig?.allowNameChange === true;
   const allowEmailChange = startupConfig?.allowEmailChange === true;
   const passkeyLoginEnabled = startupConfig?.passkeyLoginEnabled === true;
+  const hasEventConnections =
+    eventsOn &&
+    (eventSetup.isError ||
+      (eventSetup.errorUpdatedAt ?? 0) > (eventSetup.dataUpdatedAt ?? 0) ||
+      eventSetup.data?.read === true ||
+      eventSetup.data?.manage === true ||
+      eventSetup.data?.use === true);
   /** Also while a stored grant outlives its app, so it can still be disconnected. */
   const hasPullRequestConnect =
     pullRequestConnection?.connected === true ||
@@ -95,6 +116,7 @@ export function useSettingsContext(): SettingsContextValue {
       allowNameChange,
       allowEmailChange,
       passkeyLoginEnabled,
+      hasEventConnections,
       hasPullRequestConnect,
       isTwoFactorPolicyProvider: twoFactorPolicyProvider,
       twoFactorEnabled,
@@ -126,6 +148,7 @@ export function useSettingsContext(): SettingsContextValue {
       allowNameChange,
       allowEmailChange,
       passkeyLoginEnabled,
+      hasEventConnections,
       hasPullRequestConnect,
       twoFactorPolicyProvider,
       twoFactorEnabled,

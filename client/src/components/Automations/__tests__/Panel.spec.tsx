@@ -6,7 +6,9 @@ import type { ConnectionChoice, Subscription, TSchedule } from 'librechat-data-p
 import type { ReactNode } from 'react';
 import { automationsAgentFilterAtom, automationsTargetAtom } from '../state';
 import { WorkspaceContext } from '~/components/Workspace/presentation';
+import { eventConnectionsDialogAtom } from '~/components/Events/state';
 import { leaveGuardAtom } from '~/components/Workspace/Page/guard';
+import { settingsOpenAtom } from '~/components/Nav/Settings';
 import AutomationsPanel from '../Panel';
 
 const mockNavigate = jest.fn();
@@ -284,7 +286,7 @@ function renderPanel({
       </JotaiProvider>
     </QueryClientProvider>
   );
-  return render(<AutomationsPanel />, { wrapper: Wrapper });
+  return { ...render(<AutomationsPanel />, { wrapper: Wrapper }), jotaiStore };
 }
 
 describe('AutomationsPanel', () => {
@@ -345,8 +347,8 @@ describe('AutomationsPanel', () => {
     expect(screen.getByText('Morning briefing')).toBeInTheDocument();
   });
 
-  it('shows Create menu with connected providers and Connect for unconnected providers', () => {
-    renderPanel();
+  it('shows Create menu with connected providers and opens Settings for unconnected providers and Connections footer', () => {
+    const { jotaiStore } = renderPanel();
 
     fireEvent.click(screen.getByTestId('automations-create-menu'));
     expect(screen.getByRole('menuitem', { name: 'Schedule' })).toBeInTheDocument();
@@ -354,7 +356,17 @@ describe('AutomationsPanel', () => {
     expect(screen.getByRole('menuitem', { name: 'Linear · Connect' })).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('menuitem', { name: 'Linear · Connect' }));
-    expect(mockNavigate).toHaveBeenCalledWith('/automations?tab=connections');
+    expect(jotaiStore.get(settingsOpenAtom)).toBe(true);
+    expect(jotaiStore.get(eventConnectionsDialogAtom)).toMatchObject({
+      nonce: expect.any(Number),
+      provider: 'linear',
+    });
+
+    jotaiStore.set(settingsOpenAtom, false);
+    jotaiStore.set(eventConnectionsDialogAtom, null);
+    fireEvent.click(screen.getByRole('button', { name: 'Connections' }));
+    expect(jotaiStore.get(settingsOpenAtom)).toBe(true);
+    expect(jotaiStore.get(eventConnectionsDialogAtom)).toBeNull();
   });
 
   it('opens AlertDialog when deleting from row More menu and executes non-optimistic toggle', async () => {

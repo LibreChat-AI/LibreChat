@@ -29,6 +29,7 @@ import ClockFormatSelector from '../SettingsTabs/General/ClockFormatSelector';
 import ImportConversations from '../SettingsTabs/Data/ImportConversations';
 import AnalyticsConsentToggle from '../SettingsTabs/Data/AnalyticsConsent';
 import WeekStartSelector from '../SettingsTabs/General/WeekStartSelector';
+import SettingsConnections from '~/components/Events/SettingsConnections';
 import { ArchiveAllChats } from '../SettingsTabs/Data/ArchiveAllChats';
 import { toggleControl, ThemeSetting, LangSetting } from './controls';
 import BackupCodesItem from '../SettingsTabs/Account/BackupCodesItem';
@@ -866,6 +867,15 @@ export const registry: SettingEntry[] = [
     labelKey: 'com_ui_channel_link_personal',
     keywords: ['slack', 'channel', 'identity', 'link', 'revoke'],
     Component: LinksSettings,
+  },
+  {
+    id: 'eventConnections',
+    tab: ACCOUNT,
+    section: 'connections',
+    labelKey: 'com_ui_events_connections_title',
+    keywords: ['automations', 'events', 'github', 'linear', 'webhook', 'connect', 'disconnect'],
+    show: (ctx) => ctx.hasEventConnections,
+    Component: SettingsConnections,
   },
   {
     id: 'pullRequestAccount',
