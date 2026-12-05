@@ -178,10 +178,13 @@ export default function Automations({
       ),
     );
   }
-  const summaryText =
-    parts.length > 1
-      ? `${localize('com_ui_automations_agent_count_other', { count: totalCount })} (${parts.join(', ')})`
-      : parts[0];
+  const countLabel = localize(
+    totalCount === 1
+      ? 'com_ui_automations_agent_count_one'
+      : 'com_ui_automations_agent_count_other',
+    { count: totalCount },
+  );
+  const summaryText = parts.length > 1 ? `${countLabel} (${parts.join(', ')})` : parts[0];
 
   return (
     <section
