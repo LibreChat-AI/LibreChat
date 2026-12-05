@@ -7,7 +7,7 @@ const request = require('supertest');
 const { MongoMemoryServer } = require('mongodb-memory-server');
 const mongoose = require('mongoose');
 
-const mockTestRoot = path.join(os.tmpdir(), `librechat-csp-test-${process.pid}`);
+const mockTestRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'librechat-csp-test-'));
 const mockDistDir = path.join(mockTestRoot, 'dist-csp');
 const mockFontsDir = path.join(mockTestRoot, 'fonts-csp');
 const mockAssetsDir = path.join(mockTestRoot, 'assets-csp');
@@ -139,6 +139,7 @@ describe('Content Security Policy', () => {
     }
     await mongoServer?.stop();
     await mongoose.disconnect();
+    fs.rmSync(mockTestRoot, { recursive: true, force: true });
   });
 
   it('sends an enforcing policy whose nonce matches the served scripts', async () => {

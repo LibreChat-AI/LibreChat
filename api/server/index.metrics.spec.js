@@ -7,7 +7,7 @@ const request = require('supertest');
 const { MongoMemoryServer } = require('mongodb-memory-server');
 const mongoose = require('mongoose');
 
-const mockTestRoot = path.join(os.tmpdir(), `librechat-metrics-test-${process.pid}`);
+const mockTestRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'librechat-metrics-test-'));
 const mockDistDir = path.join(mockTestRoot, 'dist');
 const mockFontsDir = path.join(mockTestRoot, 'fonts');
 const mockAssetsDir = path.join(mockTestRoot, 'assets');
