@@ -23,9 +23,21 @@ export interface RejectionStore {
   increment(key: string): Promise<unknown>;
 }
 
+const REJECTED = 'backchannelLogoutRejected';
+
+/** Counts a non-`4xx` answer against the limit when the request caused it, such as a `503` for a
+ *  signing key that could not be checked yet. */
+export function markRejection(res: Response): void {
+  res.locals[REJECTED] = true;
+}
+
 /** A response that counts against the limit: a rejected request, but not a `429` (already
- *  over the limit) and not a `5xx` (the receiver could not finish, so the provider may retry). */
+ *  over the limit) and not a `5xx` (the receiver could not finish, so the provider may retry),
+ *  unless `markRejection` marked it. */
 function isRejection(res: Response): boolean {
+  if (res.locals[REJECTED] === true) {
+    return true;
+  }
   return res.statusCode >= 400 && res.statusCode < 500 && res.statusCode !== 429;
 }
 

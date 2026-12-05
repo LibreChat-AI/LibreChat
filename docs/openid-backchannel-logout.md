@@ -24,12 +24,16 @@ login page then asks the user to sign in again.
 The receiver verifies logout tokens against the provider's key set and caches that set for
 `OPENID_JWKS_URL_CACHE_TIME`. A token signed with a key that the cached set does not have makes
 the receiver fetch the set again, at most once per `jwksRefetchIntervalMs` (default 10 seconds).
-So a key rotation is found by the first logout token signed with the new key, and tokens with
-random key IDs cannot make the receiver fetch more often than that.
+So tokens with random key IDs cannot make the receiver fetch more often than that. A token is
+refused with `400` for an unknown key only after the receiver fetched the set for that token.
+Within the interval after a fetch, the receiver answers `503` instead, because the key can be a
+rotated key that the provider published after that fetch. That `503` counts against the rate
+limit. A provider that does not retry a failed delivery can lose a logout signed with a new key
+within that interval; a lower `jwksRefetchIntervalMs` makes the interval shorter.
 
-The receiver's rate limit (`rateLimit`) counts only requests it rejects with a `4xx` status.
-Valid deliveries, deliveries still in progress, and `5xx` answers do not count, so a mass
-sign-out or a database outage does not use up the limit.
+The receiver's rate limit (`rateLimit`) counts only requests it rejects: `4xx` answers, and the
+`503` for a key it could not check yet. Valid deliveries, deliveries still in progress, and other
+`5xx` answers do not count, so a mass sign-out or a database outage does not use up the limit.
 
 ## Provider setup
 
@@ -40,8 +44,8 @@ logout, another connected application in the same browser) actually sends a `sid
 before relying on it.
 
 **Keycloak**: set the client's back-channel logout URL to the same endpoint and enable "Backchannel
-logout session required" so Keycloak includes `sid`. Keycloak retries a failed delivery a bounded
-number of times with its own backoff; it does not retry indefinitely.
+logout session required" so Keycloak includes `sid`. In testing, Keycloak did not retry a failed
+delivery, so do not rely on a `503` answer being delivered again.
 
 ## Rollout
 
