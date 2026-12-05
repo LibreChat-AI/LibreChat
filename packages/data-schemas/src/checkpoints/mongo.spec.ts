@@ -212,6 +212,38 @@ test('journal acknowledgement keeps a concurrently refreshed receipt and wire-co
   expect(await journal.reclaim({ ...first, version: 'newer' })).toBe(1);
 });
 
+test('journal reads pin the primary so a lagging replica cannot answer them', async () => {
+  const journal = createCheckpointDeletionJournal();
+  const prototype = mongoose.mongo.Collection.prototype as unknown as Record<string, unknown>;
+  const find = jest.spyOn(prototype, 'find' as never) as jest.Spied<
+    typeof mongoose.mongo.Collection.prototype.find
+  >;
+  const findOne = jest.spyOn(prototype, 'findOne' as never) as jest.Spied<
+    typeof mongoose.mongo.Collection.prototype.findOne
+  >;
+  const cursors: unknown[] = [];
+  try {
+    await journal.retained('owner', 'tenant', 'root');
+    await journal.hasPending('owner', 'tenant', 'root');
+  } finally {
+    for (const result of [...find.mock.results, ...findOne.mock.results]) {
+      const value = result.value as {
+        cursorOptions?: { readPreference?: { mode: string } };
+      } | null;
+      if (value?.cursorOptions?.readPreference != null) cursors.push(value);
+    }
+    find.mockRestore();
+    findOne.mockRestore();
+  }
+  expect(cursors.length).toBe(2);
+  for (const cursor of cursors) {
+    expect(
+      (cursor as { cursorOptions: { readPreference: { mode: string } } }).cursorOptions
+        .readPreference,
+    ).toEqual({ mode: 'primary' });
+  }
+});
+
 test.each(['conversations', 'messages', 'toolcalls', 'sharedlinks'])(
   'retains deletion evidence while %s persistence exists',
   async (name) => {
