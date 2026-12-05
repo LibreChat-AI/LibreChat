@@ -1,34 +1,31 @@
 import { expect } from '@playwright/test';
 import type { Locator, Page } from '@playwright/test';
 import { openAgentBuilder } from './agents.helpers';
+import { openPanel } from './scenarios/panels';
 
 /**
- * Schedules are managed on the Automations page, which retired the Schedules side panel. Opens it
- * listing one trigger (schedules by default) and resolves once the page and its list are drawn.
+ * Automations live in the Automations side panel. Opens the panel and resolves once the list
+ * has finished its initial load.
  */
-export async function openAutomations(page: Page, trigger = 'schedule'): Promise<Locator> {
-  await page.goto(`/automations${trigger ? `?trigger=${encodeURIComponent(trigger)}` : ''}`, {
+export async function openAutomations(page: Page): Promise<Locator> {
+  if (!page.url().includes('/c/')) {
+    await page.goto('/c/new', { timeout: 15_000 });
+  }
+  await openPanel(page, 'automations', 'Automations');
+  const panel = page.getByTestId('automations-panel');
+  await expect(panel).toBeVisible({ timeout: 15_000 });
+  await expect(panel.locator('[aria-busy="true"]')).toHaveCount(0, {
     timeout: 15_000,
   });
-  const heading = page.getByRole('heading', { level: 1, name: 'Automations' });
-  await expect(heading).toBeVisible({ timeout: 15_000 });
-  // A focused page, as a person's is: React Query holds a failed query's retries while the
-  // document has no focus, which reaching the page by address alone leaves it without.
-  await heading.click();
-  const list = page.getByRole('tabpanel', { name: 'Automations' });
-  await expect(list).toBeVisible({ timeout: 15_000 });
-  await expect(list.getByRole('status').filter({ hasText: 'Loading...' })).toHaveCount(0, {
-    timeout: 15_000,
-  });
-  return page.locator('body');
+  return panel;
 }
 
-/** The New automation button on the Automations page. */
+/** The New automation menu trigger in the Automations side panel. */
 export function newAutomation(page: Page): Locator {
-  return page.getByTestId('automations-new');
+  return page.getByTestId('automations-create-menu');
 }
 
-/** Opens a new schedule's page through New automation; resolves to its form. */
+/** Opens a new schedule in the Automations side panel editor; resolves to its form. */
 export async function startSchedule(page: Page): Promise<Locator> {
   await newAutomation(page).click();
   await page.getByRole('menuitem', { name: 'Schedule', exact: true }).click();
@@ -38,8 +35,8 @@ export async function startSchedule(page: Page): Promise<Locator> {
 }
 
 /**
- * Opens a new schedule's dialog from an agent's builder, the one place the dialog is still used:
- * the builder is too narrow for the page. Resolves to the dialog.
+ * Opens a new schedule's dialog from an agent's builder (retained until PR 3 moves Agent Builder
+ * automations to the side panel). Resolves to the dialog.
  */
 export async function startAgentSchedule(page: Page, agentName: string): Promise<Locator> {
   const builder = await openAgentBuilder(page);

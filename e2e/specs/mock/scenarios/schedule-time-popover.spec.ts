@@ -1,7 +1,7 @@
 import { expect, test } from '@playwright/test';
 import type { Locator, Page } from '@playwright/test';
 import { getAccessToken, requestJson, uniqueName } from '../helpers';
-import { openAutomations, startSchedule, startAgentSchedule } from '../automations.helpers';
+import { startAgentSchedule } from '../automations.helpers';
 import { cleanupAgent } from '../agents.helpers';
 import type { AgentSummary } from '../agents.helpers';
 
@@ -12,10 +12,12 @@ import type { AgentSummary } from '../agents.helpers';
  * scenario measures the popover against that field.
  */
 
-/** The schedule's page, where Automations starts one. */
+/** The schedule's full-page editor. */
 async function openSchedulePage(page: Page): Promise<Locator> {
-  await openAutomations(page);
-  return startSchedule(page);
+  await page.goto('/automations?schedule=new', { timeout: 15_000 });
+  const form = page.getByRole('form', { name: 'New schedule' });
+  await expect(form).toBeVisible({ timeout: 15_000 });
+  return form;
 }
 
 /** The popover surface holding a picker column, wherever it is rendered. */

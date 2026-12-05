@@ -49,6 +49,7 @@ import { useWorkspace } from '~/components/Workspace/presentation';
 import GuardedLink from '~/components/Workspace/Page/GuardedLink';
 import { useConnectionText } from '~/components/Events/Provider';
 import { Tile, TileGrid } from '~/components/Workspace/Tile';
+import SchedulePanelEditor from './SchedulePanelEditor';
 import useAgentsMap from '~/hooks/Agents/useAgentsMap';
 import { automationsAgentFilterAtom } from './state';
 import { useLiveAnnouncer } from '~/Providers';
@@ -183,14 +184,16 @@ export default function AutomationsPanel() {
 
   const [search, setSearch] = useState('');
   const [rowError, setRowError] = useState<string | null>(null);
+  const [editingScheduleId, setEditingScheduleId] = useState<string | null>(null);
 
-  // Temporary PR 1 bridges into today's event dialogs until PR 3 moves event editing into the panel.
+  // Temporary bridges into today's event dialogs until PR 3 moves event editing into the panel.
   const [editingSubscription, setEditingSubscription] = useState<Subscription | null>(null);
   const [grantItem, setGrantItem] = useState<AutomationItem | null>(null);
   const [creatingProvider, setCreatingProvider] = useState<ConnectionProvider | null>(null);
   const [pickedAgent, setPickedAgent] = useState('');
   const [agentChosen, setAgentChosen] = useState(false);
   const panelRef = useRef<HTMLElement | null>(null);
+  const pendingFocusScheduleIdRef = useRef<string | null>(null);
   const dialogTriggerRef = useRef<HTMLButtonElement | null>(null);
   const grantTriggerRef = useRef<HTMLButtonElement | null>(null);
   const createTriggerRef = useRef<HTMLButtonElement>(null);
@@ -327,7 +330,12 @@ export default function AutomationsPanel() {
     (item: AutomationItem, opener: HTMLButtonElement | null) => {
       setRowError(null);
       if (item.kind === 'schedule') {
-        askBeforeLeaving(() => navigate(`/automations?schedule=${encodeURIComponent(item.id)}`));
+        if (workspace) {
+          askBeforeLeaving(() => navigate(`/automations?schedule=${encodeURIComponent(item.id)}`));
+          return;
+        }
+        pendingFocusScheduleIdRef.current = item.id;
+        setEditingScheduleId(item.id);
         return;
       }
       if (item.subscription != null) {
@@ -341,14 +349,19 @@ export default function AutomationsPanel() {
         setEditingSubscription(item.subscription);
       }
     },
-    [askBeforeLeaving, navigate, canCreateEvents],
+    [workspace, askBeforeLeaving, navigate, canCreateEvents],
   );
 
   const handlePickCreate = useCallback(
     (trigger: CreateTrigger, itemEl: HTMLButtonElement | null = null) => {
       setRowError(null);
       if (trigger === 'schedule') {
-        askBeforeLeaving(() => navigate('/automations?schedule=new'));
+        if (workspace) {
+          askBeforeLeaving(() => navigate('/automations?schedule=new'));
+          return;
+        }
+        pendingFocusScheduleIdRef.current = 'new';
+        setEditingScheduleId('new');
         return;
       }
       createItemTriggerRef.current = itemEl ?? createTriggerRef.current;
@@ -356,7 +369,7 @@ export default function AutomationsPanel() {
       setAgentChosen(agentFilter != null && agentFilter !== '');
       setCreatingProvider(trigger);
     },
-    [askBeforeLeaving, navigate, agentFilter],
+    [workspace, askBeforeLeaving, navigate, agentFilter],
   );
 
   const handleConnect = useCallback(() => {
@@ -406,7 +419,7 @@ export default function AutomationsPanel() {
       {workspace && (
         <>
           <Button asChild variant="ghost" size="sm">
-            <GuardedLink to="/automations?tab=activity">
+            <GuardedLink to="/automations">
               <History className="size-4" aria-hidden="true" />
               {localize('com_ui_events_activity')}
             </GuardedLink>
@@ -593,6 +606,52 @@ export default function AutomationsPanel() {
     );
   };
 
+  const restoreFocusAfterEditor = useCallback((targetId: string | null) => {
+    requestAnimationFrame(() => {
+      const container = panelRef.current;
+      if (targetId != null && targetId !== 'new' && container != null) {
+        const match = container.querySelector<HTMLButtonElement>(
+          `[data-automation-id="${CSS.escape(targetId)}"][data-automation-kind="schedule"] button`,
+        );
+        if (match != null) {
+          match.focus();
+          return;
+        }
+      }
+      if (createTriggerRef.current?.isConnected) {
+        createTriggerRef.current.focus();
+        return;
+      }
+      container?.focus();
+    });
+  }, []);
+
+  if (!workspace && editingScheduleId != null) {
+    const editingSchedule =
+      editingScheduleId === 'new'
+        ? undefined
+        : schedules.data?.schedules.find((schedule) => schedule.id === editingScheduleId);
+    return (
+      <SchedulePanelEditor
+        key={editingScheduleId}
+        schedule={editingSchedule}
+        agentId={agentFilter ?? undefined}
+        consentEnabled={schedules.data?.limits.mcpConsent === true}
+        onBack={() => {
+          const targetId = pendingFocusScheduleIdRef.current;
+          pendingFocusScheduleIdRef.current = null;
+          setEditingScheduleId(null);
+          restoreFocusAfterEditor(targetId);
+        }}
+        onDeleted={() => {
+          pendingFocusScheduleIdRef.current = null;
+          setEditingScheduleId(null);
+          restoreFocusAfterEditor(null);
+        }}
+      />
+    );
+  }
+
   return (
     <section
       ref={panelRef}
@@ -670,7 +729,7 @@ export default function AutomationsPanel() {
         <PanelFooter>
           <div className="flex w-full items-center justify-between gap-2">
             <Button asChild variant="ghost" size="sm">
-              <GuardedLink to="/automations?tab=activity">
+              <GuardedLink to="/automations">
                 <History className="size-4" aria-hidden="true" />
                 {localize('com_ui_events_activity')}
               </GuardedLink>
