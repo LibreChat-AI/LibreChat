@@ -1,5 +1,6 @@
+import { useEffect } from 'react';
 import { Navigate, useLocation, useSearchParams } from 'react-router-dom';
-import AutomationsBody from '~/components/Automations/Page';
+import { useOpenEventConnections } from '~/components/Events/state';
 import Schedule from '~/components/Automations/Schedule';
 import Activity from '~/components/Automations/Activity';
 import Event from '~/components/Automations/Event';
@@ -22,14 +23,30 @@ function rewriteLegacyActivityParams(params: URLSearchParams, scopeEveryone: boo
 
 /**
  * Automations page: `/automations` is Activity, `?schedule=` opens the full-page schedule editor,
- * `?subscription=` opens the full-page event trigger editor, and legacy tab URLs redirect cleanly.
- * `?tab=connections` stays wired to the legacy page until PR 4 moves Connections into Settings.
+ * `?subscription=` opens the full-page event trigger editor, and legacy tab URLs redirect cleanly
+ * (`?tab=connections` opens Settings > Account > Connected accounts).
  */
 export default function Automations() {
   const [params, setParams] = useSearchParams();
+  const openEventConnections = useOpenEventConnections();
   const schedule = params.get('schedule');
   const subscription = params.get('subscription');
   const tab = params.get('tab');
+
+  useEffect(() => {
+    if (tab !== 'connections') {
+      return;
+    }
+    openEventConnections({ openDialog: true });
+    setParams(
+      (prev) => {
+        const next = new URLSearchParams(prev);
+        next.delete('tab');
+        return next;
+      },
+      { replace: true },
+    );
+  }, [tab, openEventConnections, setParams]);
 
   if (tab === 'activity') {
     const next = rewriteLegacyActivityParams(params, false);
@@ -76,10 +93,6 @@ export default function Automations() {
         }
       />
     );
-  }
-
-  if (tab === 'connections') {
-    return <AutomationsBody />;
   }
 
   return <Activity />;
