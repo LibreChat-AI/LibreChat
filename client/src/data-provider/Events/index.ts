@@ -1,5 +1,11 @@
 import { QueryKeys, MutationKeys, dataService } from 'librechat-data-provider';
-import { useQuery, useMutation, useQueryClient, useInfiniteQuery } from '@tanstack/react-query';
+import {
+  useQuery,
+  useQueries,
+  useMutation,
+  useQueryClient,
+  useInfiniteQuery,
+} from '@tanstack/react-query';
 import type {
   SubscriptionTestResult,
   EventActivityPage,
@@ -211,9 +217,15 @@ export function useEventConnections(enabled = true) {
 
 export function useEventSubscriptionMutations(agentId?: string) {
   const queryClient = useQueryClient();
-  const refresh = () => {
-    void queryClient.invalidateQueries([QueryKeys.agentEventSubscriptions, agentId]);
-    // The Events page lists every agent's subscriptions together.
+  const refresh = (targetAgentId?: string) => {
+    const scoped = targetAgentId ?? agentId;
+    if (scoped != null) {
+      void queryClient.invalidateQueries([QueryKeys.agentEventSubscriptions, scoped]);
+    } else {
+      // A caller without an agent scope (such as the panel list) refreshes every per-agent key too.
+      void queryClient.invalidateQueries([QueryKeys.agentEventSubscriptions]);
+    }
+    // The Automations panel and views read every agent's subscriptions together under the null key.
     void queryClient.invalidateQueries([QueryKeys.agentEventSubscriptions, null]);
     // An edit can leave a grant behind, so every grant this agent's subscriptions hold is read again.
     void queryClient.invalidateQueries([QueryKeys.agentEventSubscriptionGrant]);
@@ -225,29 +237,57 @@ export function useEventSubscriptionMutations(agentId?: string) {
   const create = useMutation(
     [MutationKeys.createAgentEventSubscription],
     (payload: SubscriptionCreateInput) => dataService.createAgentEventSubscription(payload),
-    { onSettled: refresh },
+    { onSettled: (_data, _error, payload) => refresh(payload.agentId) },
   );
   const update = useMutation(
     [MutationKeys.updateAgentEventSubscription],
-    ({ id, payload }: { id: string; payload: SubscriptionUpdateInput }) =>
+    ({ id, payload }: { id: string; payload: SubscriptionUpdateInput; agentId?: string }) =>
       dataService.updateAgentEventSubscription(id, payload),
-    { onSettled: refresh },
+    { onSettled: (data, _error, variables) => refresh(data?.agentId ?? variables.agentId) },
   );
   const remove = useMutation(
     [MutationKeys.deleteAgentEventSubscription],
     (id: string) => dataService.deleteAgentEventSubscription(id),
-    { onSettled: refresh },
+    { onSettled: () => refresh() },
   );
   return { create, update, remove };
 }
 
 /** The grant one subscription holds: what its runs may use. */
-export function useEventGrant(id: string) {
+export function useEventGrant(id: string, enabled = true) {
   return useQuery<RunGrantView>(
     [QueryKeys.agentEventSubscriptionGrant, id],
     () => dataService.getAgentEventSubscriptionGrant(id),
-    { retry: false, refetchOnWindowFocus: true },
+    { enabled: enabled && Boolean(id), retry: false, refetchOnWindowFocus: true },
   );
+}
+
+/** Reads every listed subscription's grant state in parallel so lists can group attention items before rendering. */
+export function useEventGrants(
+  ids: readonly string[],
+  enabled = true,
+): Map<string, RunGrantView['state']> {
+  const results = useQueries({
+    queries: enabled
+      ? ids.map((id) => ({
+          queryKey: [QueryKeys.agentEventSubscriptionGrant, id],
+          queryFn: () => dataService.getAgentEventSubscriptionGrant(id),
+          retry: false,
+          refetchOnWindowFocus: true,
+        }))
+      : [],
+  });
+  const states = new Map<string, RunGrantView['state']>();
+  if (!enabled) {
+    return states;
+  }
+  ids.forEach((id, index) => {
+    const state = results[index]?.data?.state;
+    if (state != null) {
+      states.set(id, state);
+    }
+  });
+  return states;
 }
 
 export function useEventGrantMutations(id: string) {

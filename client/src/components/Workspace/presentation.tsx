@@ -40,5 +40,8 @@ export function workspacePanel(pathname: string): string | undefined {
   if (/^\/prompts(?:\/|$)/.test(pathname)) {
     return 'prompts';
   }
+  if (/^\/automations(?:\/|$)/.test(pathname)) {
+    return 'automations';
+  }
   return undefined;
 }
