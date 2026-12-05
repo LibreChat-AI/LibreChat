@@ -752,12 +752,17 @@ export default function AutomationsPanel() {
         </section>
       );
     }
+    const resolvedEventAgentId = editor.agentId ?? agentFilter ?? undefined;
     return (
       <EventPanelEditor
-        key={`event:${editor.id}:${editor.provider ?? ''}`}
+        key={
+          editor.id === 'new'
+            ? `event:new:${editor.provider ?? ''}:${resolvedEventAgentId ?? ''}`
+            : `event:${editor.id}`
+        }
         subscription={editingSubscription}
         initialProvider={editor.provider}
-        agentId={editor.agentId ?? agentFilter ?? undefined}
+        agentId={resolvedEventAgentId}
         connections={connectionChoices}
         decided={subscriptions.data?.actors}
         placeholders={subscriptions.data?.placeholders === true}

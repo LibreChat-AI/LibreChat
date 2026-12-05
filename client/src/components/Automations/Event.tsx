@@ -144,12 +144,15 @@ function EventEditorRoute({
     );
   }
 
+  const parsedProvider = parseProvider(provider);
+  const resolvedAgentId = agentId || undefined;
+
   return (
     <EventPage
-      key={id}
+      key={isNew ? `new:${parsedProvider ?? ''}:${resolvedAgentId ?? ''}` : id}
       subscription={resolved}
-      initialProvider={parseProvider(provider)}
-      agentId={agentId || undefined}
+      initialProvider={parsedProvider}
+      agentId={resolvedAgentId}
       connections={connections.data ?? []}
       decided={subscriptions.data?.actors}
       placeholders={subscriptions.data?.placeholders === true}

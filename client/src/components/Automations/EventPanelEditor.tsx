@@ -115,9 +115,15 @@ export default function EventPanelEditor({
       placeholders={placeholders}
       ruleLimit={ruleLimit}
       removed={removed}
-      shouldAutoFocus={true}
+      shouldAutoFocus={saved.round === 0}
       onBack={onBack}
       onDeleted={onDeleted}
+      onDiscarded={() =>
+        setSaved((prev) => ({
+          subscription: subscription ?? prev.subscription,
+          round: prev.round + 1,
+        }))
+      }
       onSaved={(next) => setSaved((prev) => ({ subscription: next, round: prev.round + 1 }))}
     />
   );
@@ -136,6 +142,7 @@ function EventPanelBody({
   shouldAutoFocus,
   onBack,
   onDeleted,
+  onDiscarded,
   onSaved,
 }: {
   base?: Subscription;
@@ -150,6 +157,7 @@ function EventPanelBody({
   shouldAutoFocus: boolean;
   onBack: () => void;
   onDeleted: (id: string) => void;
+  onDiscarded: () => void;
   onSaved: (subscription: Subscription) => void;
 }) {
   const localize = useLocalize();
@@ -210,13 +218,13 @@ function EventPanelBody({
     ruleLimit,
     onDone: (done) => {
       cancelPendingLeave.current = null;
+      onSaved(done);
       if (isNew) {
         const next = afterSave.current ?? onBack;
         afterSave.current = null;
         next(done);
         return;
       }
-      onSaved(done);
       afterSave.current?.(done);
       afterSave.current = null;
     },
@@ -780,6 +788,7 @@ function EventPanelBody({
         onDiscard={() => {
           const next = pendingLeave;
           setPendingLeave(null);
+          onDiscarded();
           next?.go();
         }}
         onSave={() => {
