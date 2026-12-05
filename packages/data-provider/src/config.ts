@@ -3116,6 +3116,15 @@ export const endpointSchema = baseEndpointSchema.merge(
     models: z.object({
       default: z.array(modelItemSchema).min(1),
       fetch: z.boolean().optional(),
+      /** Exact IDs or prefixes ending in `*`, applied to discovery and fallback when fetching. */
+      exclude: z
+        .array(
+          z
+            .string()
+            .trim()
+            .regex(/^[^*\s]+\*?$/, 'Use a model ID or a prefix ending in *'),
+        )
+        .optional(),
       /**
        * Timeout in milliseconds when fetching models from this endpoint.
        * Defaults to 5000 ms (max 300000 ms).

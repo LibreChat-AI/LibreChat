@@ -329,6 +329,30 @@ describe('tenant-scoped custom endpoints', () => {
   });
 });
 
+describe('custom endpoint model exclusions', () => {
+  const endpoint = {
+    name: 'Test Gateway',
+    apiKey: 'test-key',
+    baseURL: 'https://gateway.example',
+    models: { default: ['model-a'], fetch: true },
+  };
+
+  it('preserves exact IDs and prefix rules in the app config', () => {
+    const exclude = ['vendor/model.v2', 'preview-*'];
+    const config = configSchema.parse({
+      version: '1.2.1',
+      endpoints: { custom: [{ ...endpoint, models: { ...endpoint.models, exclude } }] },
+    });
+    expect(config.endpoints?.custom?.[0].models?.exclude).toEqual(exclude);
+    expect(endpointSchema.parse(endpoint).models.exclude).toBeUndefined();
+  });
+
+  it.each(['', ' ', '*', '*-preview', 'pre*view', 'preview-**'])('rejects %j', (rule) => {
+    const models = { ...endpoint.models, exclude: [rule] };
+    expect(endpointSchema.safeParse({ ...endpoint, models }).success).toBe(false);
+  });
+});
+
 describe('agent model response timeouts', () => {
   it('ships finite defaults and accepts explicit overrides including disabled timeouts', () => {
     expect(agentsEndpointSchema.parse({})).toMatchObject({
