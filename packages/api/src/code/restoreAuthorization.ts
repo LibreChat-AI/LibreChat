@@ -1,7 +1,5 @@
-import { SYSTEM_TENANT_ID, isReservedTenantId, tenantStorage } from '@librechat/data-schemas';
+import { SYSTEM_TENANT_ID, isReservedTenantId } from '@librechat/data-schemas';
 import type { ServerRequest } from '~/types/http';
-import { getCodeApiAuthHeaders, getCodeApiTenantId, isCodeApiJwtAuthEnabled } from '~/auth/codeapi';
-import { isEnabled } from '~/utils/common';
 
 type Scope = { user: string; tenantId?: string; conversationId: string };
 
@@ -21,7 +19,19 @@ type Worker = Pick<Binding, 'environmentId' | 'controlPlaneId' | 'workerId' | 'p
   tenant: string;
 };
 
+type Context = { userId?: string; tenantId?: string };
+
+type Signing = {
+  tenant: (req: ServerRequest) => string;
+  /** A signed worker-scoped bearer only. Never return a static credential. */
+  bearer: (req: ServerRequest, workerId: string) => Promise<string | undefined>;
+};
+
 interface RestoreAuthorizationDeps {
+  strictTenantIsolation: boolean;
+  getContext: () => Context | undefined;
+  /** Null when signed Code API authentication is disabled. */
+  signing: Signing | null;
   /** Read only the exact visible owner chat in this partition, excluding aliases and child chats.
    * Null means no such chat; a row without a binding means no attested source was selected. */
   readOwnedChat: (scope: Scope) => Promise<{ binding?: Binding } | null>;
@@ -34,11 +44,15 @@ type Result =
   | { state: 'not_found' | 'unavailable' }
   | { state: 'authorized'; scope: Scope; binding: Binding; authorization: string };
 
-function owner(req: ServerRequest, conversationId: string): Scope | null {
+function owner(
+  req: ServerRequest,
+  conversationId: string,
+  context: Context | undefined,
+  strict: boolean,
+): Scope | null {
   if (req.authStrategy !== 'jwt' && req.authStrategy !== 'openidJwt') return null;
   const user = req.user?.id;
   const tenantId = req.user?.tenantId || undefined;
-  const context = tenantStorage.getStore();
   if (
     !user?.trim() ||
     !conversationId ||
@@ -47,7 +61,7 @@ function owner(req: ServerRequest, conversationId: string): Scope | null {
     (tenantId != null && tenantId.trim() !== tenantId) ||
     tenantId === SYSTEM_TENANT_ID ||
     isReservedTenantId(tenantId) ||
-    (!tenantId && isEnabled(process.env.TENANT_ISOLATION_STRICT))
+    (!tenantId && strict)
   ) {
     return null;
   }
@@ -76,17 +90,20 @@ function valid(binding: Binding): boolean {
 export function createRestoreAuthorization({
   readOwnedChat,
   resolveWorker,
+  strictTenantIsolation,
+  getContext,
+  signing,
 }: RestoreAuthorizationDeps) {
   return async (req: ServerRequest, conversationId: string): Promise<Result> => {
-    const scope = owner(req, conversationId);
+    const scope = owner(req, conversationId, getContext(), strictTenantIsolation);
     if (!scope) return { state: 'not_found' };
     const chat = await readOwnedChat(scope);
     if (!chat) return { state: 'not_found' };
     const binding = chat.binding;
-    if (!binding || !valid(binding) || !isCodeApiJwtAuthEnabled()) {
+    if (!binding || !valid(binding) || signing == null) {
       return { state: 'unavailable' };
     }
-    const tenant = getCodeApiTenantId(req);
+    const tenant = signing.tenant(req);
     const worker = await resolveWorker(scope, binding);
     if (
       worker?.owner !== 'principal' ||
@@ -100,9 +117,9 @@ export function createRestoreAuthorization({
     ) {
       return { state: 'unavailable' };
     }
-    const { Authorization } = await getCodeApiAuthHeaders(req, binding.workerId);
-    return Authorization
-      ? { state: 'authorized', scope, binding, authorization: Authorization }
+    const authorization = await signing.bearer(req, binding.workerId);
+    return authorization
+      ? { state: 'authorized', scope, binding, authorization }
       : { state: 'unavailable' };
   };
 }

@@ -1,6 +1,7 @@
 import { generateKeyPairSync, verify } from 'node:crypto';
 import { SYSTEM_TENANT_ID, tenantStorage } from '@librechat/data-schemas';
 import type { ServerRequest } from '~/types/http';
+import { getCodeApiAuthHeaders, getCodeApiTenantId, isCodeApiJwtAuthEnabled } from '~/auth/codeapi';
 import { createRestoreAuthorization } from './restoreAuthorization';
 
 const owner = { user: 'owner', tenantId: 'tenant-a', conversationId: 'chat' };
@@ -49,10 +50,28 @@ function verifyClaims(authorization: string, claims: object) {
 let readOwnedChat: jest.MockedFunction<Deps['readOwnedChat']>;
 let resolveWorker: jest.MockedFunction<Deps['resolveWorker']>;
 
-function check(req = request(owner), context = { userId: owner.user, tenantId: owner.tenantId }) {
-  return tenantStorage.run(context, () =>
-    createRestoreAuthorization({ readOwnedChat, resolveWorker })(req, owner.conversationId),
-  );
+function authorize(strictTenantIsolation = true) {
+  return createRestoreAuthorization({
+    readOwnedChat,
+    resolveWorker,
+    strictTenantIsolation,
+    getContext: () => tenantStorage.getStore(),
+    signing: isCodeApiJwtAuthEnabled()
+      ? {
+          tenant: getCodeApiTenantId,
+          bearer: async (req, workerId) =>
+            (await getCodeApiAuthHeaders(req, workerId)).Authorization,
+        }
+      : null,
+  });
+}
+
+function check(
+  req = request(owner),
+  context = { userId: owner.user, tenantId: owner.tenantId },
+  strict = true,
+) {
+  return tenantStorage.run(context, () => authorize(strict)(req, owner.conversationId));
 }
 
 beforeEach(() => {
@@ -117,9 +136,7 @@ it.each(['other-user', 'other-tenant'])(
 
 it('rejects unauthenticated, programmatic, mismatched, reserved and strict tenantless contexts before reading', async () => {
   const withoutTenant = { user: owner.user, tenantId: '' };
-  await expect(
-    createRestoreAuthorization({ readOwnedChat, resolveWorker })(request(owner), 'chat'),
-  ).resolves.toEqual({ state: 'not_found' });
+  await expect(authorize()(request(owner), 'chat')).resolves.toEqual({ state: 'not_found' });
   for (const [req, context] of [
     [request(owner, 'apiKey'), { userId: owner.user, tenantId: owner.tenantId }],
     [request(owner), { userId: 'other', tenantId: owner.tenantId }],
@@ -139,7 +156,11 @@ it('keeps the legacy storage partition separate from the bridge tenant claim', a
   process.env.TENANT_ISOLATION_STRICT = 'false';
   readOwnedChat.mockResolvedValue({ binding });
   resolveWorker.mockResolvedValue({ ...worker, tenant: 'single-tenant-claim' });
-  const result = await check(request({ user: owner.user }), { userId: owner.user, tenantId: '' });
+  const result = await check(
+    request({ user: owner.user }),
+    { userId: owner.user, tenantId: '' },
+    false,
+  );
   expect(readOwnedChat).toHaveBeenCalledWith({ ...owner, tenantId: undefined });
   if (result.state !== 'authorized') throw new Error('Expected worker authorization');
   verifyClaims(result.authorization, {
