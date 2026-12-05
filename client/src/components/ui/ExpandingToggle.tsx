@@ -9,7 +9,7 @@ export default function ExpandingToggle({
   label,
   pressed,
   onPressedChange,
-  disabled,
+  disabled = false,
 }: {
   label: string;
   pressed: boolean;
@@ -21,10 +21,15 @@ export default function ExpandingToggle({
       type="button"
       variant="ghost"
       size="bare"
-      onClick={() => onPressedChange(!pressed)}
+      onClick={() => {
+        if (disabled) {
+          return;
+        }
+        onPressedChange(!pressed);
+      }}
       aria-label={label}
       aria-pressed={pressed}
-      disabled={disabled}
+      aria-disabled={disabled || undefined}
       className="group h-8 shrink-0"
     >
       {/* One child, so the check and the name sit flush without the Button's own gap. */}

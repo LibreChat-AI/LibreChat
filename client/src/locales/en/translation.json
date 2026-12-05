@@ -3098,6 +3098,7 @@
   "com_ui_prompt_category_info": "Files the prompt under a category so it is easier to find in the list.",
   "com_ui_prompt_command_info": "Type / followed by this command in a chat to insert the prompt. Lowercase letters, numbers and hyphens only. The name is used when it is empty.",
   "com_ui_prompt_command_placeholder": "command-name",
+  "com_ui_prompt_create_error": "There was an error creating the prompt",
   "com_ui_prompt_delete": "Delete prompt",
   "com_ui_prompt_delete_confirm": "Are you sure you want to delete the '{{0}}' prompt?",
   "com_ui_prompt_delete_error": "There was an error deleting the prompt",

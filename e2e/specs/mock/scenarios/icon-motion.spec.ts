@@ -328,24 +328,49 @@ test.describe('IconMotion rendering cost, keyboard, and touch behavior', () => {
       return;
     }
 
-    // Fine-pointer hover plays with preserved 720ms writing timing and reverses cleanly on rapid exit/re-entry.
-    await newChat.hover();
-    await page.waitForTimeout(140);
-    const entering = await svgAnimationsOf(newChat);
-    expect(entering.length).toBe(2);
-    expect(entering.every((anim) => anim.playbackRate === 1 && anim.duration === 720)).toBe(true);
+    // Keep the pointer events and WAAPI sampling in the same browser task sequence.
+    const motion = await newChat.evaluate(async (host) => {
+      const animations = () =>
+        host.getAnimations({ subtree: true }).filter((animation) => {
+          const target = (animation.effect as KeyframeEffect | null)?.target;
+          return target?.closest('svg') != null;
+        });
+      const pointer = (type: 'pointerover' | 'pointerout') =>
+        host.dispatchEvent(new PointerEvent(type, { bubbles: true, pointerType: 'mouse' }));
+      const ready = (items: Animation[]) => Promise.all(items.map((item) => item.ready));
 
-    await page.mouse.move(900, 450);
-    await page.waitForTimeout(40);
-    const reversing = await svgAnimationsOf(newChat);
-    expect(reversing.length).toBe(2);
-    expect(reversing.every((anim) => anim.playbackRate < 0)).toBe(true);
+      pointer('pointerover');
+      const entering = animations();
+      await ready(entering);
+      const forward = entering.map((animation) => ({
+        rate: animation.playbackRate,
+        duration: animation.effect?.getTiming().duration,
+      }));
 
-    await newChat.hover();
-    await page.waitForTimeout(40);
-    const reentered = await svgAnimationsOf(newChat);
-    expect(reentered.length).toBe(2);
-    expect(reentered.every((anim) => anim.playbackRate === 1)).toBe(true);
+      // Exit at a known in-flight position, not after a wall-clock delay on the runner.
+      for (const animation of entering) {
+        animation.currentTime = 140;
+      }
+      pointer('pointerout');
+      const reversing = animations();
+      await ready(reversing);
+      const reverse = animations().map((animation) => ({
+        original: entering.includes(animation),
+        backwards: animation.playbackRate < 0,
+      }));
+
+      pointer('pointerover');
+      await ready(animations());
+      const reentry = animations().map((animation) => ({
+        original: reversing.includes(animation),
+        rate: animation.playbackRate,
+      }));
+      return { forward, reverse, reentry };
+    });
+
+    expect(motion.forward).toEqual(Array(2).fill({ rate: 1, duration: 720 }));
+    expect(motion.reverse).toEqual(Array(2).fill({ original: true, backwards: true }));
+    expect(motion.reentry).toEqual(Array(2).fill({ original: true, rate: 1 }));
   });
 
   test('honors reduced motion, portal unmount and revisit, disabled state, and WAAPI-unavailable fallback @scenario:icon-motion-lifecycle-reduced-motion-and-waapi-fallback', async ({
