@@ -128,7 +128,7 @@ services:
       - .env
 
   extraction-init:
-    image: ${EXTRACTION_IMAGE:-librechat-extraction:local}
+    image: ${EXTRACTION_IMAGE:-localhost/librechat-extraction:local}
     pull_policy: never
     command: ['node', 'dist/provision.js']
     healthcheck:
@@ -147,7 +147,7 @@ services:
       - extraction-credentials:/run/extraction
 
   extraction:
-    image: ${EXTRACTION_IMAGE:-librechat-extraction:local}
+    image: ${EXTRACTION_IMAGE:-localhost/librechat-extraction:local}
     build:
       context: ${EXTRACTION_BUILD_CONTEXT:-https://github.com/LibreChat-AI/code-interpreter.git#94eb01e5c30b308acef7c2348c0e8db313e12660}
       dockerfile: packages/extraction/Dockerfile
