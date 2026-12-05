@@ -1,3 +1,4 @@
+import { isValidMemoryKey } from 'librechat-data-provider';
 import type { MemoriesResponse, TUserMemory, MemoryArtifact } from 'librechat-data-provider';
 import type { TranslationKeys } from '~/hooks/useLocalize';
 
@@ -16,9 +17,6 @@ type MemoryKeyErrorParams = {
 type MemoryApiError = {
   response?: { data?: { error?: string } };
 };
-
-/** Mirrors the `key` validator on the memory schema in `packages/data-schemas`. */
-export const MEMORY_KEY_PATTERN = /^[a-z_]+$/;
 
 /** Usage totals track the shared personal pool only; agent-partition
  *  writes never affect the personal usage badge. */
@@ -44,12 +42,12 @@ export function getMemoryKeyError({
     return 'com_ui_field_required';
   }
 
-  if (!MEMORY_KEY_PATTERN.test(trimmed)) {
-    return 'com_ui_memory_key_validation';
-  }
-
   if (trimmed === originalKey) {
     return null;
+  }
+
+  if (!isValidMemoryKey(trimmed)) {
+    return 'com_ui_memory_key_validation';
   }
 
   const isTaken = memories?.some(
