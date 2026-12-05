@@ -52,12 +52,11 @@ test.describe('panel and dialog motion', () => {
   });
 
   test.describe('reduced motion', () => {
-    test.use({ reducedMotion: 'reduce' });
-
     test('panels and dialogs appear without motion when reduced motion is on @scenario:panels-and-dialogs-appear-without-motion-when-reduced-motion-is-on', async ({
       page,
       isMobile,
     }) => {
+      await page.emulateMedia({ reducedMotion: 'reduce' });
       await page.goto(NEW_CHAT_PATH, { timeout: 15000 });
       if (!isMobile) {
         await openSidebar(page);
