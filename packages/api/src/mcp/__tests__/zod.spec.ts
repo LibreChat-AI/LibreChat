@@ -2951,6 +2951,7 @@ describe('sanitizeGeminiSchema', () => {
       if: { properties: { mode: { const: 'a' } } },
       then: { required: ['ids'] },
       else: { required: [] },
+      not: { required: ['mode'] },
       unevaluatedProperties: false,
     } as any;
 
@@ -2970,6 +2971,7 @@ describe('sanitizeGeminiSchema', () => {
         if: { type: 'string' },
         then: { type: 'string' },
         contains: { type: 'string' },
+        not: { type: 'boolean' },
       },
       required: ['if'],
     } as any;

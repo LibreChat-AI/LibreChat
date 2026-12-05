@@ -262,6 +262,10 @@ export async function loadToolDefinitions(
     return isGoogle ? sanitizeGeminiSchema(normalized) : normalized;
   };
 
+  /** Sanitizes built-in and toolkit schemas for Gemini/Vertex without touching other providers. */
+  const buildBuiltInParameters = (schema?: JsonSchemaType): JsonSchemaType | undefined =>
+    isGoogle && schema ? sanitizeGeminiSchema(schema) : schema;
+
   const emptyResult: LoadToolDefinitionsResult = {
     toolDefinitions: [],
     toolRegistry: new Map(),
@@ -374,7 +378,7 @@ export async function loadToolDefinitions(
         builtInToolDefs.push({
           name: toolName,
           description: registryDef.description,
-          parameters: registryDef.schema as JsonSchemaType | undefined,
+          parameters: buildBuiltInParameters(registryDef.schema as JsonSchemaType | undefined),
         });
       }
 
@@ -390,7 +394,7 @@ export async function loadToolDefinitions(
             builtInToolDefs.push({
               name: extra,
               description: extraDef.description,
-              parameters: extraDef.schema as JsonSchemaType | undefined,
+              parameters: buildBuiltInParameters(extraDef.schema as JsonSchemaType | undefined),
             });
           }
         }
@@ -524,9 +528,11 @@ export async function loadToolDefinitions(
     return {
       name: def.name,
       description: def.description,
-      /** OpenAPI-derived schemas can carry keywords Gemini/Vertex rejects, like MCP schemas. */
+      /** OpenAPI-derived schemas can carry refs, `x-*` vendor extensions, and keywords Gemini/Vertex rejects. */
       parameters:
-        isGoogle && def.parameters ? sanitizeGeminiSchema(def.parameters) : def.parameters,
+        isGoogle && def.parameters
+          ? sanitizeGeminiSchema(normalizeJsonSchema(resolveJsonSchemaRefs(def.parameters)))
+          : def.parameters,
     };
   });
 
