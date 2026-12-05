@@ -1,9 +1,12 @@
 import { useRef } from 'react';
+import { RecoilRoot } from 'recoil';
 import { MemoryRouter } from 'react-router-dom';
+import { ToastProvider } from '@librechat/client';
 import { createStore, Provider as JotaiProvider } from 'jotai';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { act, fireEvent, render, screen, within } from '@testing-library/react';
-import type { TSchedule } from 'librechat-data-provider';
+import { dataService, Permissions, PermissionTypes } from 'librechat-data-provider';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import type { TSchedule, TUser } from 'librechat-data-provider';
 import type { ReactNode } from 'react';
 import {
   leaveGuardAtom,
@@ -11,40 +14,31 @@ import {
   useSaveShortcut,
 } from '~/components/Workspace/Page/guard';
 import SchedulePanelEditor from '../SchedulePanelEditor';
+import { AuthContext } from '~/hooks/AuthContext';
 
 const mockNavigate = jest.fn();
-const mockShowToast = jest.fn();
-const mockToggle = jest.fn();
-const mockRunNow = jest.fn();
-const mockDeleteMutate = jest.fn();
-const mockCreateMutate = jest.fn();
-const mockUpdateMutate = jest.fn();
-
-let mockToggleError: string | null = null;
-let mockCanWrite = true;
 
 jest.mock('react-router-dom', () => ({
   ...jest.requireActual('react-router-dom'),
   useNavigate: () => mockNavigate,
 }));
 
-jest.mock('@librechat/client', () => {
-  const actual = jest.requireActual('@librechat/client');
-  return {
-    ...actual,
-    useToastContext: () => ({ showToast: mockShowToast }),
-  };
-});
+jest.mock('react-i18next', () => ({
+  Trans: ({ children }: { children?: ReactNode }) => children ?? null,
+  useTranslation: () => ({ t: (key: string) => key, i18n: { language: 'en-US' } }),
+}));
 
 jest.mock('~/Providers', () => ({
+  useAgentsMapContext: () => ({ 'agent-1': { name: 'Daily Digest' } }),
   useLiveAnnouncer: () => ({
     announcePolite: jest.fn(),
     announceAssertive: jest.fn(),
   }),
 }));
 
-jest.mock('~/hooks', () => ({
-  useLocalize: () => (key: string, values?: Record<string, string | number>) => {
+jest.mock('~/hooks/useLocalize', () => ({
+  __esModule: true,
+  default: () => (key: string, values?: Record<string, string | number>) => {
     const map: Record<string, string> = {
       com_ui_schedule_new: 'New schedule',
       com_ui_schedule_edit: 'Edit schedule',
@@ -62,6 +56,8 @@ jest.mock('~/hooks', () => ({
       com_ui_automations_next_run_in: `Next run ${values?.[0] ?? ''}`,
       com_ui_schedule_paused: 'Paused',
       com_ui_schedule_run_now: 'Run now',
+      com_ui_schedule_run_now_started: 'Run started.',
+      com_ui_schedule_enable_blocked: 'Schedule could not be turned on.',
       com_ui_schedule_delete: 'Delete schedule',
       com_ui_schedule_mcp_strict: 'Require ready MCP servers',
       com_ui_schedule_mcp_strict_note: 'Skip run if an MCP server is unavailable.',
@@ -78,6 +74,7 @@ jest.mock('~/hooks', () => ({
       com_ui_cancel: 'Cancel',
       com_ui_close: 'Close',
       com_ui_open: 'Open',
+      com_ui_error: 'Something went wrong.',
       com_ui_events_activity_run_success: 'Ran',
       com_agents_editor_leave_title: 'Leave without saving?',
       com_agents_editor_leave_discard: 'Discard',
@@ -88,102 +85,26 @@ jest.mock('~/hooks', () => ({
     };
     return map[key] ?? key;
   },
-  useHasAccess: () => mockCanWrite,
-  useClockFormat: () => true,
-  useWeekStart: () => 0,
-  useProjectsAccess: () => ({ canUse: false }),
 }));
 
-jest.mock('~/data-provider', () => ({
-  useListAgentsQuery: () => ({
-    data: [{ id: 'agent-1', name: 'Daily Digest' }],
-  }),
-  useSchedulesQuery: () => ({
-    data: {
-      schedules: [],
-      limits: { maxPerUser: 10, minIntervalMinutes: 5, requireProject: false, placeholders: false },
-    },
-  }),
-  useScheduleRunHistory: () => ({
-    data: {
-      pages: [
-        {
-          runs: [
-            {
-              id: 'run-1',
-              scheduleId: 'sched-1',
-              scheduledFor: '2026-12-05T08:00:00Z',
-              firedAt: '2026-12-05T08:00:02Z',
-              status: 'success',
-              conversationId: 'convo-1',
-            },
-          ],
-        },
-      ],
-    },
-  }),
-  useProjectQuery: () => ({ data: undefined }),
-  useCreateScheduleMutation: () => ({
-    mutate: mockCreateMutate,
-    isLoading: false,
-    isError: false,
-    reset: jest.fn(),
-  }),
-  useUpdateScheduleMutation: () => ({
-    mutate: mockUpdateMutate,
-    isLoading: false,
-    isError: false,
-    reset: jest.fn(),
-  }),
-  useDeleteScheduleMutation: () => ({
-    mutate: mockDeleteMutate,
-    isLoading: false,
-  }),
+jest.mock('librechat-data-provider', () => ({
+  ...jest.requireActual('librechat-data-provider'),
+  dataService: {
+    ...jest.requireActual('librechat-data-provider').dataService,
+    getSchedules: jest.fn(),
+    getScheduleRunHistory: jest.fn(),
+    createSchedule: jest.fn(),
+    updateSchedule: jest.fn(),
+    deleteSchedule: jest.fn(),
+    runScheduleNow: jest.fn(),
+    listAgents: jest.fn(),
+    getAgentById: jest.fn(),
+    listProjects: jest.fn(),
+    getStartupConfig: jest.fn(),
+  },
 }));
 
-jest.mock('~/data-provider/Schedules/consent', () => ({
-  useScheduleMCPOfferRefresh: () => jest.fn(),
-  useScheduleMCPConsentMutations: () => ({
-    confirm: { mutate: jest.fn(), isLoading: false, isError: false, reset: jest.fn() },
-  }),
-}));
-
-jest.mock('~/components/SidePanel/Schedules/useScheduleProjects', () => ({
-  useChatProjectPicker: () => ({
-    items: [],
-    namesById: new Map(),
-    hasNextPage: false,
-    fetchNextPage: jest.fn(),
-    isFetchingNextPage: false,
-    isError: false,
-    retry: jest.fn(),
-  }),
-}));
-
-jest.mock('~/components/SidePanel/Schedules/actions', () => ({
-  __esModule: true,
-  default: () => ({
-    outcomes: [],
-    disabledLabel: null,
-    toggle: mockToggle,
-    toggling: false,
-    toggleError: mockToggleError,
-    clearToggleError: jest.fn(),
-    runNow: mockRunNow,
-    running: false,
-  }),
-}));
-
-jest.mock('~/components/SidePanel/Schedules/view', () => ({
-  __esModule: true,
-  default: () => ({
-    agentName: 'Daily Digest',
-    cadenceText: 'Runs daily at 8:00 AM',
-    nextRun: { relative: 'in 3 hours', full: 'Tomorrow at 8:00 AM' },
-    rowState: { tone: 'running', label: null },
-    agentsMap: { 'agent-1': { name: 'Daily Digest' } },
-  }),
-}));
+const service = jest.mocked(dataService);
 
 const sampleSchedule: TSchedule = {
   id: 'sched-1',
@@ -202,17 +123,51 @@ const sampleSchedule: TSchedule = {
   updatedAt: '2026-12-01T00:00:00Z',
 };
 
-function renderEditor(props: Partial<Parameters<typeof SchedulePanelEditor>[0]> = {}) {
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+function makeAuth(canWrite: boolean) {
+  return {
+    isAuthenticated: true,
+    user: { id: 'user-1', role: 'USER' } as TUser,
+    roles: {
+      USER: {
+        name: 'USER',
+        permissions: {
+          [PermissionTypes.SCHEDULES]: {
+            [Permissions.USE]: true,
+            [Permissions.CREATE]: canWrite,
+          },
+        },
+      },
+    },
+  };
+}
+
+function createQueryClient() {
+  return new QueryClient({
+    defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+    logger: { log: () => {}, warn: () => {}, error: () => {} },
+  });
+}
+
+function renderEditor(
+  props: Partial<Parameters<typeof SchedulePanelEditor>[0]> = {},
+  { canWrite = true }: { canWrite?: boolean } = {},
+) {
+  const queryClient = createQueryClient();
   const jotaiStore = createStore();
   const onBack = jest.fn();
   const onDeleted = jest.fn();
   const Wrapper = ({ children }: { children: ReactNode }) => (
-    <QueryClientProvider client={queryClient}>
-      <JotaiProvider store={jotaiStore}>
-        <MemoryRouter>{children}</MemoryRouter>
-      </JotaiProvider>
-    </QueryClientProvider>
+    <RecoilRoot>
+      <AuthContext.Provider value={makeAuth(canWrite) as never}>
+        <QueryClientProvider client={queryClient}>
+          <JotaiProvider store={jotaiStore}>
+            <ToastProvider>
+              <MemoryRouter>{children}</MemoryRouter>
+            </ToastProvider>
+          </JotaiProvider>
+        </QueryClientProvider>
+      </AuthContext.Provider>
+    </RecoilRoot>
   );
   const result = render(
     <SchedulePanelEditor
@@ -224,22 +179,74 @@ function renderEditor(props: Partial<Parameters<typeof SchedulePanelEditor>[0]> 
     />,
     { wrapper: Wrapper },
   );
-  return { ...result, onBack, onDeleted, jotaiStore };
+  return { ...result, onBack, onDeleted, jotaiStore, queryClient };
 }
 
 describe('SchedulePanelEditor', () => {
   beforeEach(() => {
     jest.clearAllMocks();
-    mockToggleError = null;
-    mockCanWrite = true;
+    service.listAgents.mockResolvedValue({
+      data: [{ id: 'agent-1', name: 'Daily Digest' }],
+    } as never);
+    service.listProjects.mockResolvedValue({ projects: [] } as never);
+    service.getStartupConfig.mockResolvedValue({} as never);
+    service.getSchedules.mockResolvedValue({
+      schedules: [sampleSchedule],
+      limits: { maxPerUser: 10, minIntervalMinutes: 5, requireProject: false, placeholders: false },
+    } as never);
+    service.getScheduleRunHistory.mockResolvedValue({
+      runs: [
+        {
+          id: 'run-1',
+          scheduleId: 'sched-1',
+          scheduledFor: '2026-12-05T08:00:00Z',
+          firedAt: '2026-12-05T08:00:02Z',
+          status: 'success',
+          conversationId: 'convo-1',
+        },
+      ],
+    } as never);
+    service.updateSchedule.mockImplementation(async (_id, payload) => ({
+      ...sampleSchedule,
+      ...(payload.name !== undefined && { name: payload.name }),
+      ...(payload.enabled !== undefined && { enabled: payload.enabled }),
+      configRevision: (sampleSchedule.configRevision ?? 0) + 1,
+    }));
+    service.runScheduleNow.mockResolvedValue({ started: true } as never);
+    service.deleteSchedule.mockResolvedValue(undefined as never);
   });
 
-  it('auto-focuses the name field, expands to full page, shows Recent runs with View all, and deletes via AlertDialog', async () => {
-    renderEditor();
+  it('auto-focuses name, expands, runs real toggle/runNow/save-revision/delete mutations, and shows Recent runs', async () => {
+    let stored: TSchedule = { ...sampleSchedule, configRevision: 2 };
+    service.getSchedules.mockImplementation(
+      async () =>
+        ({
+          schedules: [stored],
+          limits: {
+            maxPerUser: 10,
+            minIntervalMinutes: 5,
+            requireProject: false,
+            placeholders: false,
+          },
+        }) as never,
+    );
+    service.updateSchedule.mockImplementation(async (_id, payload) => {
+      stored = {
+        ...stored,
+        ...(payload.name !== undefined && { name: payload.name }),
+        ...(payload.enabled !== undefined && { enabled: payload.enabled }),
+        configRevision: (stored.configRevision ?? 0) + 1,
+      };
+      return stored;
+    });
+
+    renderEditor({ schedule: stored });
 
     const nameInput = screen.getByLabelText(/Name/i);
     expect(nameInput).toHaveFocus();
     expect(nameInput).toHaveValue('Morning briefing');
+
+    expect(await screen.findByRole('button', { name: 'Open' })).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: 'Open in full page' }));
     expect(mockNavigate).toHaveBeenCalledWith('/automations?schedule=sched-1');
@@ -247,20 +254,42 @@ describe('SchedulePanelEditor', () => {
     fireEvent.click(screen.getByRole('button', { name: 'View all' }));
     expect(mockNavigate).toHaveBeenCalledWith('/automations?automation=schedule:sched-1');
 
+    // Real Active switch mutation through useScheduleActions -> useUpdateScheduleMutation
     fireEvent.click(screen.getByRole('switch', { name: 'Active' }));
-    expect(mockToggle).toHaveBeenCalledWith(false);
+    await waitFor(() =>
+      expect(service.updateSchedule).toHaveBeenCalledWith('sched-1', { enabled: false }),
+    );
 
+    // Subsequent edit & Save adopts the revision returned by the Active toggle (revision 3)
+    fireEvent.change(nameInput, { target: { value: 'Evening briefing' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() =>
+      expect(service.updateSchedule).toHaveBeenCalledWith(
+        'sched-1',
+        expect.objectContaining({
+          name: 'Evening briefing',
+          expectedConfigRevision: 3,
+        }),
+      ),
+    );
+
+    // Real Run now mutation through useScheduleActions -> useRunScheduleNowMutation
+    fireEvent.click(screen.getByRole('button', { name: 'Run now' }));
+    await waitFor(() => expect(service.runScheduleNow).toHaveBeenCalledWith('sched-1'));
+
+    // Real Delete mutation via AlertDialog
     fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
     const dialog = await screen.findByRole('alertdialog');
     fireEvent.click(within(dialog).getByRole('button', { name: 'Delete' }));
-    expect(mockDeleteMutate).toHaveBeenCalledWith('sched-1', expect.any(Object));
+    await waitFor(() => expect(service.deleteSchedule).toHaveBeenCalledWith('sched-1'));
   });
 
-  it('prompts before discarding unsaved edits on Back and displays inline toggle errors', () => {
-    mockToggleError = 'Schedule could not be turned on.';
-    const { onBack } = renderEditor();
+  it('prompts before discarding unsaved edits on Back and displays real inline toggle errors', async () => {
+    service.updateSchedule.mockRejectedValueOnce({ response: { status: 400 } });
+    const { onBack } = renderEditor({ schedule: { ...sampleSchedule, enabled: false } });
 
-    expect(screen.getByRole('alert')).toHaveTextContent('Schedule could not be turned on.');
+    fireEvent.click(screen.getByRole('switch', { name: 'Active' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Schedule could not be turned on.');
 
     fireEvent.change(screen.getByLabelText(/Name/i), { target: { value: 'Updated briefing' } });
     fireEvent.click(screen.getByRole('button', { name: 'Back to automations' }));
@@ -269,6 +298,14 @@ describe('SchedulePanelEditor', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Discard' }));
     expect(onBack).toHaveBeenCalledTimes(1);
+  });
+
+  it('renders read-only controls via real useHasAccess when CREATE permission is absent', () => {
+    renderEditor({}, { canWrite: false });
+    expect(screen.getAllByText('View only').length).toBeGreaterThan(0);
+    expect(screen.queryByRole('button', { name: 'Save' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Run now' })).not.toBeInTheDocument();
+    expect(screen.getByRole('switch', { name: 'Active' })).toBeDisabled();
   });
 
   it('registers with leaveGuardAtom when dirty so external panel switches ask before discarding', () => {
@@ -351,7 +388,7 @@ describe('SchedulePanelEditor', () => {
     expect(jotaiStore.get(leaveGuardAtom)).toBe(pageAsked);
   });
 
-  it('asks a dirty sibling editor before navigating via Expand, View all, or recent run links', () => {
+  it('asks a dirty sibling editor before navigating via Expand, View all, or recent run links', async () => {
     const siblingGuard = jest.fn((go: () => void) => {
       pendingGo = go;
     });
@@ -362,24 +399,32 @@ describe('SchedulePanelEditor', () => {
       return null;
     }
 
-    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const queryClient = createQueryClient();
     const jotaiStore = createStore();
     const onBack = jest.fn();
     render(
-      <QueryClientProvider client={queryClient}>
-        <JotaiProvider store={jotaiStore}>
-          <MemoryRouter>
-            <SiblingDirtyEditor />
-            <SchedulePanelEditor
-              schedule={sampleSchedule}
-              consentEnabled={false}
-              onBack={onBack}
-              onDeleted={jest.fn()}
-            />
-          </MemoryRouter>
-        </JotaiProvider>
-      </QueryClientProvider>,
+      <RecoilRoot>
+        <AuthContext.Provider value={makeAuth(true) as never}>
+          <QueryClientProvider client={queryClient}>
+            <JotaiProvider store={jotaiStore}>
+              <ToastProvider>
+                <MemoryRouter>
+                  <SiblingDirtyEditor />
+                  <SchedulePanelEditor
+                    schedule={sampleSchedule}
+                    consentEnabled={false}
+                    onBack={onBack}
+                    onDeleted={jest.fn()}
+                  />
+                </MemoryRouter>
+              </ToastProvider>
+            </JotaiProvider>
+          </QueryClientProvider>
+        </AuthContext.Provider>
+      </RecoilRoot>,
     );
+
+    expect(await screen.findByRole('button', { name: 'Open' })).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: 'Open in full page' }));
     expect(siblingGuard).toHaveBeenCalledTimes(1);
