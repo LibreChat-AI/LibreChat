@@ -118,6 +118,26 @@ export async function hasEntityEmbeddings({
   return Array.isArray(data) && data.some(([chunk]) => chunk?.metadata?.user_id === entity_id);
 }
 
+/**
+ * What the RAG API's delete route answers once it has looked the requested ids up in the
+ * request's scope and found one missing. A deletion names a single id, so this reports that file
+ * absent from that scope.
+ */
+const RAG_IDS_NOT_FOUND = 'One or more IDs not found';
+
+function isAbsentFromScope(error: unknown): boolean {
+  if (error == null || typeof error !== 'object' || !('response' in error)) return false;
+  const { response } = error;
+  if (response == null || typeof response !== 'object' || !('data' in response)) return false;
+  const { data } = response;
+  return (
+    data != null &&
+    typeof data === 'object' &&
+    'detail' in data &&
+    data.detail === RAG_IDS_NOT_FOUND
+  );
+}
+
 /** A skipped or failed request must never be reported as a removed vector copy. */
 export function createVectorFileDeleter({
   baseUrl,
@@ -186,9 +206,12 @@ export function createVectorFileDeleter({
               ...outboundRequestBudget(getOutboundTimeoutMs(req.config, 'ragMs'), 'ragMs'),
             });
           } catch (error) {
-            // A 404 can mean a wrong scope. Only a successful inventory can establish absence,
-            // including when a prior attempt removed just some of the namespaces.
             if (getSafeErrorMetadata(error).status !== 404) throw error;
+            // The RAG API's own answer is its lookup of this one file in this request's scope:
+            // the predicate its inventory applies, without listing everything the scope owns.
+            if (isAbsentFromScope(error)) return;
+            // Any other 404 can come from a gateway or a missing route. Only a successful
+            // inventory can establish absence there.
             const { data } = await httpClient.get<string[]>(`${baseUrl}/ids`, {
               ...config,
               headers: headers(),
