@@ -3122,6 +3122,12 @@ export const endpointSchema = baseEndpointSchema.merge(
        */
       fetchTimeoutMs: z.number().int().positive().max(MAX_MODEL_FETCH_TIMEOUT_MS).optional(),
       userIdQuery: z.boolean().optional(),
+      /**
+       * Use the context window each model reports in the fetched list (llama.cpp
+       * `meta.n_ctx`, vLLM `max_model_len`, `context_length`) ahead of the built-in
+       * model map. Requires `fetch`; a static `tokenConfig` still takes precedence.
+       */
+      fetchTokenConfig: z.boolean().optional(),
     }),
     vision: visionSchema,
     iconURL: z.string().optional(),

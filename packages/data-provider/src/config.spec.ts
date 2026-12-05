@@ -327,6 +327,28 @@ describe('tenant-scoped custom endpoints', () => {
       },
     );
   });
+
+  describe('custom endpoint reported context windows', () => {
+    it('accepts models.fetchTokenConfig and leaves it unset by default', () => {
+      const custom = {
+        ...endpoint,
+        models: { default: ['test-model'], fetch: true, fetchTokenConfig: true },
+      };
+      expect(endpointSchema.parse(custom).models.fetchTokenConfig).toBe(true);
+      expect(
+        endpointSchema.parse({ ...endpoint, models: { default: ['test-model'] } }).models
+          .fetchTokenConfig,
+      ).toBeUndefined();
+    });
+
+    it('rejects a non-boolean models.fetchTokenConfig', () => {
+      const custom = {
+        ...endpoint,
+        models: { default: ['test-model'], fetch: true, fetchTokenConfig: 'yes' },
+      };
+      expect(endpointSchema.safeParse(custom).success).toBe(false);
+    });
+  });
 });
 
 describe('agent model response timeouts', () => {

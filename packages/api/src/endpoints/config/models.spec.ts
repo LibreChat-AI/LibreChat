@@ -864,3 +864,74 @@ describe('createLoadConfigModels – scoped discovery', () => {
     expect(getUserKeyValues).not.toHaveBeenCalled();
   });
 });
+
+describe('createLoadConfigModels – reported context windows', () => {
+  const fetchModels = jest.fn().mockResolvedValue([]);
+  const req = { user: { id: 'user-1' }, config: undefined } as unknown as ServerRequest;
+
+  const load = (endpoints: Array<Record<string, unknown>>, userKey?: Record<string, string>) =>
+    createLoadConfigModels({
+      getAppConfig: jest.fn().mockResolvedValue({
+        endpoints: { [EModelEndpoint.custom]: endpoints },
+      }),
+      getUserKeyValues: jest.fn().mockResolvedValue(userKey),
+      fetchModels,
+    })(req);
+
+  beforeEach(() => {
+    fetchModels.mockReset().mockResolvedValue([]);
+  });
+
+  it('asks fetchModels for reported contexts only when the endpoint opts in', async () => {
+    await load([
+      {
+        name: 'LlamaCpp',
+        baseURL: 'http://llama.example.com:8080/v1',
+        apiKey: 'sk-llama',
+        models: { default: ['m'], fetch: true, fetchTokenConfig: true },
+      },
+      {
+        name: 'Gateway',
+        baseURL: 'https://gateway.example.com/v1',
+        apiKey: 'sk-gateway',
+        models: { default: ['m'], fetch: true },
+      },
+    ]);
+
+    const byName = new Map(fetchModels.mock.calls.map(([args]) => [args.name, args]));
+    expect(byName.get('LlamaCpp')).toMatchObject({ reportedContext: true });
+    expect(byName.get('Gateway')).toMatchObject({ reportedContext: false });
+  });
+
+  it('forwards the opt-in for user-provided credential endpoints', async () => {
+    await load(
+      [
+        {
+          name: 'UserLlama',
+          baseURL: 'user_provided',
+          apiKey: 'user_provided',
+          models: { default: ['m'], fetch: true, fetchTokenConfig: true },
+        },
+      ],
+      { apiKey: 'user-sk', baseURL: 'https://user-llama.example.com/v1' },
+    );
+
+    expect(fetchModels).toHaveBeenCalledWith(
+      expect.objectContaining({ name: 'UserLlama', reportedContext: true }),
+    );
+  });
+
+  it('does NOT coalesce endpoints that differ only in fetchTokenConfig', async () => {
+    const shared = { baseURL: 'http://llama.example.com:8080/v1', apiKey: 'sk-llama' };
+    await load([
+      { name: 'Plain', ...shared, models: { default: ['m'], fetch: true } },
+      {
+        name: 'Reported',
+        ...shared,
+        models: { default: ['m'], fetch: true, fetchTokenConfig: true },
+      },
+    ]);
+
+    expect(fetchModels).toHaveBeenCalledTimes(2);
+  });
+});
