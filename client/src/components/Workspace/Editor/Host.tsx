@@ -14,8 +14,8 @@ const PromptDialog = lazy(() => import('~/components/Prompts/dialogs/PromptDialo
 
 /** Opens a skill or a prompt in a dialog over whatever the person is looking at, from the
  *  `?skill=` and `?promptId=` search params, so the chat stays where it is and the editor can be
- *  linked to and survives a reload. `?skill=new` makes a skill and `?promptId=new` a prompt; `?file=` opens one of its
- *  files. A workspace page opens the same items in its own section instead. */
+ *  linked to and survives a reload. `?skill=new` makes a skill and `?promptId=new` a prompt;
+ *  `?file=` opens one of a skill's files. A workspace page opens the same items in its own section instead. */
 export default function EditorHost() {
   const [params, setParams] = useSearchParams();
   const skillId = params.get('skill');

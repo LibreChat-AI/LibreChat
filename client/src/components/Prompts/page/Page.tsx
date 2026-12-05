@@ -50,8 +50,9 @@ interface PromptPageProps {
   onOpen?: (id: string) => void;
 }
 
-/** One page for a prompt: to create it, and a form for whoever may edit it, and the same page, read-only and
- *  without Save, for whoever may not or when another service owns its content. */
+/** One page for a prompt: to create it, and to edit it. It is a form for whoever may edit and
+ *  the same page, read-only and without Save, for whoever may not or when another service owns
+ *  its content. */
 export default function PromptPage({ promptId, onLeave, onOpen }: PromptPageProps) {
   const workspace = useWorkspace();
   const mobile = useDrawerViewport();
