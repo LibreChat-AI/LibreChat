@@ -43,12 +43,9 @@ async function main(): Promise<void> {
     let startWorker: () => Promise<void>;
     let startSocket: (() => Promise<SocketConnection>) | undefined;
     if (bootstrap.mode === 'discord') {
-      application = await DiscordGatewayApp.start(bootstrap.config, logger, controller.signal);
-      startWorker = () =>
-        new Promise<void>((resolve) => {
-          if (controller.signal.aborted) resolve();
-          else controller.signal.addEventListener('abort', () => resolve(), { once: true });
-        });
+      const gateway = await DiscordGatewayApp.start(bootstrap.config, logger, controller.signal);
+      application = gateway;
+      startWorker = gateway.run;
     } else if (bootstrap.mode === 'shared') {
       const client = new WorkspaceClient(bootstrap.config);
       const settings = await client.bootstrap(controller.signal);

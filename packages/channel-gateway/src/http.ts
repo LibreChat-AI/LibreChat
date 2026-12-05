@@ -5,6 +5,7 @@ import { SLACK_REQUEST_MAX_BYTES } from './events';
 export interface WebhookReply {
   status: number;
   body: object;
+  onFinish?: () => void;
 }
 export interface WebhookHeaders {
   signature?: unknown;
@@ -97,6 +98,7 @@ export class WebhookHTTPServer {
         path,
       );
       controller.signal.throwIfAborted();
+      if (reply.onFinish) response.once('finish', reply.onFinish);
       send(reply.status, reply.body);
     } catch {
       this.options.log.warn(this.options.ingress?.failureEvent ?? 'slack_delivery_not_accepted');
