@@ -1,6 +1,7 @@
 import {
   OPENID_LOGIN_EXPIRED,
   OPENID_SESSION_ENDED,
+  OPENID_SESSION_ID_MISSING,
   AUTH_SESSION_CHECK_UNAVAILABLE,
 } from 'librechat-data-provider';
 import type { ProviderSessionRef } from 'librechat-data-provider';
@@ -42,13 +43,25 @@ export type OpenIDCallbackProviderSessionResult =
 type ProviderSessionFailureCode =
   | typeof OPENID_LOGIN_EXPIRED
   | typeof OPENID_SESSION_ENDED
+  | typeof OPENID_SESSION_ID_MISSING
   | typeof AUTH_SESSION_CHECK_UNAVAILABLE;
 
 const ADMIN_FAILURE_DESCRIPTIONS: Record<ProviderSessionFailureCode, string> = {
   [OPENID_LOGIN_EXPIRED]: 'Sign-in took too long',
   [OPENID_SESSION_ENDED]: 'Provider session ended',
+  [OPENID_SESSION_ID_MISSING]: 'Provider session ID missing',
   [AUTH_SESSION_CHECK_UNAVAILABLE]: 'Session check unavailable',
 };
+
+function providerSessionFailureCode(code: string): ProviderSessionFailureCode {
+  if (code === CALLBACK_EXPIRED) {
+    return OPENID_LOGIN_EXPIRED;
+  }
+  if (code === OPENID_SESSION_ID_MISSING) {
+    return OPENID_SESSION_ID_MISSING;
+  }
+  return OPENID_SESSION_ENDED;
+}
 
 function redirectProviderSessionFailure(
   input: Pick<OpenIDCallbackProviderSessionInput, 'res' | 'clientDomain' | 'adminCallbackUrl'>,
@@ -77,6 +90,21 @@ export async function establishOpenIDCallbackProviderSession(
 
     const claims = input.getClaims();
     const client = deps.getProviderSessionClient();
+    if (!client) {
+      /** A LibreChat configuration fault, not a missing `sid`: the client ID or issuer that
+       *  scopes the provider session could not be resolved. */
+      deps.logger.error(
+        '[OAuth] OpenID provider-session client unresolved (client ID or issuer); check the OpenID configuration',
+        { mode },
+      );
+      if (mode === 'enforce') {
+        redirectToAuthFailure(input.res, {
+          clientDomain: input.clientDomain,
+          authFailedError: AUTH_SESSION_CHECK_UNAVAILABLE,
+        });
+        return { ok: false };
+      }
+    }
     const ref = client
       ? extractProviderSessionRef(claims, { issuer: client.issuer, clientId: client.clientId })
       : null;
@@ -93,10 +121,12 @@ export async function establishOpenIDCallbackProviderSession(
     if (outcome.ok) {
       return { ok: true, ref };
     }
-    redirectProviderSessionFailure(
-      input,
-      outcome.code === CALLBACK_EXPIRED ? OPENID_LOGIN_EXPIRED : OPENID_SESSION_ENDED,
-    );
+    if (outcome.code === OPENID_SESSION_ID_MISSING) {
+      deps.logger.warn(
+        '[OAuth] OpenID callback carried no provider session id (sid); denied by backchannel-logout enforcement',
+      );
+    }
+    redirectProviderSessionFailure(input, providerSessionFailureCode(outcome.code));
     return { ok: false };
   } catch (error) {
     if (!isProviderSessionUnavailableError(error)) {

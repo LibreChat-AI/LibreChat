@@ -6,6 +6,7 @@ import {
   registerPage,
   OPENID_LOGIN_EXPIRED,
   OPENID_SESSION_ENDED,
+  OPENID_SESSION_ID_MISSING,
   AUTH_SESSION_CHECK_UNAVAILABLE,
 } from 'librechat-data-provider';
 import type { TLoginLayoutContext } from '~/common';
@@ -32,6 +33,7 @@ const oauthErrorKeys: Record<string, TranslationKeys> = {
   [ErrorTypes.AUTH_BANNED]: 'com_auth_error_login_ban',
   [OPENID_LOGIN_EXPIRED]: 'com_auth_openid_login_expired',
   [OPENID_SESSION_ENDED]: 'com_auth_openid_session_ended',
+  [OPENID_SESSION_ID_MISSING]: 'com_auth_openid_session_id_missing',
   [AUTH_SESSION_CHECK_UNAVAILABLE]: 'com_auth_session_check_unavailable_login',
 };
 
