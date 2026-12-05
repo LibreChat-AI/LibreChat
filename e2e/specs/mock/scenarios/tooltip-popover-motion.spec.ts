@@ -296,6 +296,9 @@ test.describe('tooltip and popover motion, positioning, and reduced motion', () 
     await acctBtn.click();
     const acctMenu = page.getByRole('menu').filter({ has: page.getByTestId('nav-settings') });
     await expect(acctMenu).toBeVisible();
+    // The portaled submenu is positioned from the Help item's scaled rect. Wait for the
+    // parent entrance to settle before opening it so both bounds use the same geometry.
+    await expect(acctMenu).toHaveCSS('scale', '1');
 
     const helpTrigger = acctMenu.getByRole('menuitem', { name: 'Help' });
     await helpTrigger.click();
@@ -356,7 +359,8 @@ test.describe('tooltip and popover motion, positioning, and reduced motion', () 
       });
       await acctBtn.click();
       await expect(acctMenu).toBeVisible();
-      await acctMenu.getByRole('menuitem', { name: 'Help' }).click();
+      await expect(acctMenu).toHaveCSS('scale', '1');
+      await helpTrigger.click();
       await expect(helpSubmenu).toBeVisible();
       const rtlParentBox = await acctMenu.boundingBox();
       const rtlSubBox = await helpSubmenu.boundingBox();
