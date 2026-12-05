@@ -84,10 +84,14 @@ export default function Activity() {
     canEveryone && (onlyEveryone || requestedScope === 'everyone') ? 'everyone' : 'mine';
   const automationParam = params.get('automation') ?? 'all';
   const [resultFilter, setResultFilter] = useState<ActivityResultFilter>('all');
-  const [nextPageError, setNextPageError] = useState<{ history: boolean; feed: boolean }>({
+  const [nextPageError, setNextPageError] = useState<{
+    history: boolean;
+    feedScope: ActivityScope | null;
+  }>({
     history: false,
-    feed: false,
+    feedScope: null,
   });
+  const feedNextPageError = nextPageError.feedScope === scope;
 
   const awaitingEveryoneAccess =
     isAuthenticated &&
@@ -205,7 +209,7 @@ export default function Activity() {
   );
 
   const setScope = (next: string) => {
-    setNextPageError({ history: false, feed: false });
+    setNextPageError({ history: false, feedScope: null });
     setParams((prev) => {
       const copy = new URLSearchParams(prev);
       if (next === 'everyone') {
@@ -251,7 +255,7 @@ export default function Activity() {
   const scheduleFailed =
     includeScheduleRuns && (schedules.isError || history.isError || nextPageError.history);
   const eventFailed =
-    (includeEventFeed && (feed.isError || nextPageError.feed)) ||
+    (includeEventFeed && (feed.isError || feedNextPageError)) ||
     (includeSubscriptions && subscriptions.isError);
   const failed = accessFailed || scheduleFailed || eventFailed;
   const retrying =
@@ -283,17 +287,20 @@ export default function Activity() {
       );
     }
     if (includeEventFeed && feed.hasNextPage === true) {
-      setNextPageError((prev) => (prev.feed ? { ...prev, feed: false } : prev));
+      const requestScope = scope;
+      setNextPageError((prev) =>
+        prev.feedScope === requestScope ? { ...prev, feedScope: null } : prev,
+      );
       tasks.push(
         Promise.resolve(feed.fetchNextPage()).then((res) => {
           if (res?.isError) {
-            setNextPageError((prev) => ({ ...prev, feed: true }));
+            setNextPageError((prev) => ({ ...prev, feedScope: requestScope }));
           }
         }),
       );
     }
     await Promise.all(tasks);
-  }, [includeScheduleRuns, includeEventFeed, history, feed]);
+  }, [includeScheduleRuns, includeEventFeed, scope, history, feed]);
 
   const retry = () => {
     if (accessFailed) {
@@ -316,11 +323,12 @@ export default function Activity() {
       void subscriptions.refetch();
     }
     if (includeEventFeed) {
-      if (nextPageError.feed && feed.hasNextPage === true) {
-        setNextPageError((prev) => ({ ...prev, feed: false }));
+      if (feedNextPageError && feed.hasNextPage === true) {
+        const requestScope = scope;
+        setNextPageError((prev) => ({ ...prev, feedScope: null }));
         void Promise.resolve(feed.fetchNextPage()).then((res) => {
           if (res?.isError) {
-            setNextPageError((prev) => ({ ...prev, feed: true }));
+            setNextPageError((prev) => ({ ...prev, feedScope: requestScope }));
           }
         });
       } else if (feed.isError) {
