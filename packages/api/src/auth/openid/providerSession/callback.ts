@@ -13,8 +13,8 @@ import { extractProviderSessionRef, providerSessionCredentialExpiry } from './re
 import { isProviderSessionUnavailableError } from './errors';
 import { redirectToAuthFailure } from '~/oauth/callback';
 import { getSafeErrorMetadata } from '~/utils/errors';
-import { CALLBACK_EXPIRED } from './authorize';
 import { toOpenIDLogArgument } from '../errors';
+import { CALLBACK_EXPIRED } from './authorize';
 
 export interface OpenIDCallbackProviderSessionDeps {
   authorizer: ProviderSessionAuthorizer;
