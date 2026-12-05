@@ -985,7 +985,7 @@ export function createSubagentCompletionWakeupResolver({
         return sibling.status === 'acquired' ? { member, message: sibling.message } : null;
       }),
     );
-    const siblings = [];
+    const siblings: { member: SubagentCompletionMember; message: IMessage }[] = [];
     for (const result of collected) {
       if (result.status === 'rejected') {
         await release();
