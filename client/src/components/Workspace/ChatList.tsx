@@ -1,4 +1,5 @@
 import { memo, useCallback, useLayoutEffect, useMemo, useRef } from 'react';
+import { atom, useStore } from 'jotai';
 import { MessagesSquare } from 'lucide-react';
 import { EmptyState, Spinner } from '@librechat/client';
 import type { TConversation } from 'librechat-data-provider';
@@ -42,23 +43,25 @@ interface ChatListProps {
   onRetry: () => void;
 }
 
-/** The workspace page unmounts when a chat opens, so the scroll offset has to
- *  outlive the list. One slot is enough: a new listing starts at the top, and
- *  only the listing that was open when the reader left is restored. */
 /** The heading pinned chats sit under; also the key DateLabel reads its name from. */
 const PINNED_CHATS_GROUP = 'com_ui_pinned';
 
-const retainedScroll: { key: string; top: number; rows: GridMeasurements } = {
-  key: '',
-  top: 0,
-  rows: [],
-};
-const FRESH = { top: 0, rows: [] as GridMeasurements };
+interface Place {
+  /** The listing the place belongs to. */
+  key: string;
+  /** How far the reader had scrolled. */
+  top: number;
+  /** How tall each row had measured. Rows the reader scrolled past are not measured again, so an
+   *  offset alone lands on the rows `TILE_HEIGHT` puts there, not the ones they saw. */
+  rows: GridMeasurements;
+}
 
-/** Where the reader left the listing `key` and how tall its rows measured, or a fresh list's top.
- *  The sizes matter as much as the offset: rows the reader scrolled past are not measured again,
- *  so an offset alone lands on the rows `TILE_HEIGHT` puts there, not the ones they saw. */
-const savedPlace = (key: string) => (retainedScroll.key === key ? retainedScroll : FRESH);
+/** The workspace page unmounts when a chat opens, so the place the reader left has to outlive the
+ *  list. One slot is enough: a new listing starts at the top, and only the listing that was open
+ *  when the reader left is restored. Read through the store and never subscribed to, since it
+ *  changes with every scroll. */
+const placeAtom = atom<Place>({ key: '', top: 0, rows: [] });
+const FRESH = { top: 0, rows: [] as GridMeasurements };
 
 function ChatList({
   conversations,
@@ -81,6 +84,7 @@ function ChatList({
     () => new Set(activeJobsData?.activeJobIds ?? []),
     [activeJobsData?.activeJobIds],
   );
+  const store = useStore();
   const scrollerRef = useRef<HTMLDivElement | null>(null);
   const scrollKeyRef = useRef(scrollKey);
   scrollKeyRef.current = scrollKey;
@@ -89,6 +93,15 @@ function ChatList({
   const restoredKeyRef = useRef<string | null>(null);
   const hasRows = conversations.length > 0 || (pinnedConversations?.length ?? 0) > 0;
 
+  /** Where the reader left the listing `key`, or a fresh list's top. */
+  const savedPlace = useCallback(
+    (key: string) => {
+      const place = store.get(placeAtom);
+      return place.key === key ? place : FRESH;
+    },
+    [store],
+  );
+
   useLayoutEffect(() => {
     const node = scrollerRef.current;
     if (node == null || !hasRows || restoredKeyRef.current === scrollKey) {
@@ -96,26 +109,29 @@ function ChatList({
     }
     restoredKeyRef.current = scrollKey;
     const { top, rows } = savedPlace(scrollKey);
-    retainedScroll.key = scrollKey;
-    retainedScroll.top = top;
-    retainedScroll.rows = rows;
+    store.set(placeAtom, { key: scrollKey, top, rows });
     node.scrollTop = top;
-  }, [hasRows, scrollKey]);
+  }, [hasRows, scrollKey, savedPlace, store]);
 
-  const retainRows = useCallback((rows: GridMeasurements) => {
-    if (restoredKeyRef.current === scrollKeyRef.current) {
-      retainedScroll.key = scrollKeyRef.current;
-      retainedScroll.rows = rows;
-    }
-  }, []);
+  const retainRows = useCallback(
+    (rows: GridMeasurements) => {
+      if (restoredKeyRef.current === scrollKeyRef.current) {
+        store.set(placeAtom, (place) => ({ ...place, key: scrollKeyRef.current, rows }));
+      }
+    },
+    [store],
+  );
 
   const retainView = useCallback(() => {
     const node = scrollerRef.current;
     if (node != null && restoredKeyRef.current === scrollKeyRef.current) {
-      retainedScroll.key = scrollKeyRef.current;
-      retainedScroll.top = node.scrollTop;
+      store.set(placeAtom, (place) => ({
+        ...place,
+        key: scrollKeyRef.current,
+        top: node.scrollTop,
+      }));
     }
-  }, []);
+  }, [store]);
 
   const openConversation = useCallback(
     (after?: () => void) => {
@@ -250,8 +266,8 @@ function ChatList({
       aria-busy={isLoading || isFetchingNextPage}
       onScroll={(event) => {
         if (restoredKeyRef.current === scrollKeyRef.current) {
-          retainedScroll.key = scrollKeyRef.current;
-          retainedScroll.top = event.currentTarget.scrollTop;
+          const top = event.currentTarget.scrollTop;
+          store.set(placeAtom, (place) => ({ ...place, key: scrollKeyRef.current, top }));
         }
       }}
     >
