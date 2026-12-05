@@ -116,6 +116,13 @@ export default function EventPanelEditor({
       ? adoptedQuery.data?.subscriptions.find((item) => item.id === saved.subscription?.id)
       : undefined);
 
+  const gone =
+    subscription == null &&
+    saved.subscription != null &&
+    adoptedQuery.data != null &&
+    !adoptedQuery.isFetching &&
+    live == null;
+
   return (
     <EventPanelBody
       key={saved.round}
@@ -127,7 +134,7 @@ export default function EventPanelEditor({
       decided={decided}
       placeholders={placeholders}
       ruleLimit={ruleLimit}
-      removed={removed}
+      removed={removed || gone}
       shouldAutoFocus={saved.focus}
       onBack={onBack}
       onDeleted={onDeleted}
@@ -298,7 +305,7 @@ function EventPanelBody({
   }, [f.hasDeliveryError]);
 
   const unsaved = f.isDirty && !readOnly;
-  useSaveShortcut(formRef, !readOnly, f.isSaving);
+  useSaveShortcut(formRef, !readOnly, f.isSaving || removed);
   useUnloadGuard(unsaved);
 
   const registerGuard = useCallback((go: () => void, onCancel?: () => void) => {
@@ -435,7 +442,9 @@ function EventPanelBody({
         onSubmit={(event) => {
           event.preventDefault();
           event.stopPropagation();
-          f.submit();
+          if (!removed) {
+            f.submit();
+          }
         }}
         className="flex min-h-0 flex-1 flex-col overflow-hidden"
       >
@@ -478,6 +487,7 @@ function EventPanelBody({
                   type="button"
                   variant="outline"
                   size="xs"
+                  disabled={removed || f.toggling || f.isSaving}
                   onClick={() => setGrantOpen(true)}
                 >
                   {localize('com_ui_events_grant_title')}
@@ -672,7 +682,7 @@ function EventPanelBody({
                   type="button"
                   variant="outline"
                   size="sm"
-                  disabled={removed}
+                  disabled={removed || f.toggling || f.isSaving}
                   onClick={() => setGrantOpen(true)}
                 >
                   <ShieldCheck className="size-4" aria-hidden="true" />
@@ -712,7 +722,7 @@ function EventPanelBody({
                       type="button"
                       variant="ghost"
                       size="icon-button-sm"
-                      disabled={removed}
+                      disabled={removed || f.toggling || f.isSaving}
                       aria-label={localize('com_ui_delete')}
                       onClick={() => setDeleting(true)}
                     >
@@ -737,7 +747,7 @@ function EventPanelBody({
                       type="button"
                       variant="ghost"
                       size="icon-button-sm"
-                      disabled={removed}
+                      disabled={removed || f.toggling || f.isSaving}
                       aria-label={localize('com_ui_delete')}
                       onClick={() => setDeleting(true)}
                     >

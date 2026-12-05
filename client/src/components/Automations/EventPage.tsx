@@ -203,7 +203,7 @@ function EventPageBody({
       ? grantLabels[grantState as keyof typeof grantLabels]
       : undefined;
 
-  useSaveShortcut(formRef, !readOnly, f.isSaving);
+  useSaveShortcut(formRef, !readOnly, f.isSaving || removed);
 
   useEffect(() => {
     if (round > 0 && document.activeElement === document.body) {
@@ -289,7 +289,7 @@ function EventPageBody({
                 type="button"
                 variant="outline"
                 size="icon-button-sm"
-                disabled={removed}
+                disabled={removed || f.toggling || f.isSaving}
                 aria-label={localize('com_ui_delete')}
                 onClick={() => setDeleting(true)}
               >
@@ -356,7 +356,13 @@ function EventPageBody({
           <Alert variant="warning">
             <div className="flex items-center justify-between gap-2">
               <span>{localize(grantWarningKey)}</span>
-              <Button type="button" variant="outline" size="xs" onClick={() => setGrantOpen(true)}>
+              <Button
+                type="button"
+                variant="outline"
+                size="xs"
+                disabled={removed || f.toggling || f.isSaving}
+                onClick={() => setGrantOpen(true)}
+              >
                 {localize('com_ui_events_grant_title')}
               </Button>
             </div>
@@ -373,7 +379,9 @@ function EventPageBody({
           onSubmit={(event) => {
             event.preventDefault();
             event.stopPropagation();
-            f.submit();
+            if (!removed) {
+              f.submit();
+            }
           }}
           aria-label={heading}
           data-page-form=""
@@ -504,7 +512,7 @@ function EventPageBody({
                         type="button"
                         variant="outline"
                         size="sm"
-                        disabled={removed}
+                        disabled={removed || f.toggling || f.isSaving}
                         onClick={() => setGrantOpen(true)}
                       >
                         <ShieldCheck className="size-4" aria-hidden="true" />

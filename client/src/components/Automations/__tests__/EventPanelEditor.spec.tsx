@@ -406,6 +406,40 @@ describe('EventPanelEditor', () => {
     await waitFor(() => expect(service.deleteAgentEventSubscription).toHaveBeenCalledWith('sub-1'));
   });
 
+  it('disables Tool access and Delete while an Active toggle is in flight', async () => {
+    let finish: (value: Subscription) => void = () => undefined;
+    service.updateAgentEventSubscription.mockImplementationOnce(
+      () =>
+        new Promise<Subscription>((resolve) => {
+          finish = resolve;
+        }),
+    );
+    service.getAgentEventSubscriptionGrant.mockResolvedValue(makeGrant('changed'));
+    renderEditor();
+
+    expect(await screen.findByText('Changed: allow tools again')).toBeInTheDocument();
+    const tools = () => screen.getAllByRole('button', { name: 'Tool access' });
+    expect(tools()).toHaveLength(2);
+    const remove = () => screen.getAllByRole('button', { name: 'Delete' });
+    expect(tools().every((button) => !button.hasAttribute('disabled'))).toBe(true);
+    expect(remove().every((button) => !button.hasAttribute('disabled'))).toBe(true);
+
+    fireEvent.click(screen.getByRole('switch', { name: 'Active' }));
+    await waitFor(() => expect(service.updateAgentEventSubscription).toHaveBeenCalled());
+    await waitFor(() =>
+      expect(tools().every((button) => button.hasAttribute('disabled'))).toBe(true),
+    );
+    expect(remove().every((button) => button.hasAttribute('disabled'))).toBe(true);
+
+    await act(async () => {
+      finish({ ...existingSub, enabled: false, revision: 5 });
+    });
+    await waitFor(() =>
+      expect(tools().every((button) => !button.hasAttribute('disabled'))).toBe(true),
+    );
+    expect(remove().every((button) => !button.hasAttribute('disabled'))).toBe(true);
+  });
+
   it('uses the live revision for the Active switch after Tool access bumps revision', async () => {
     const user = userEvent.setup();
     let stored: Subscription = { ...existingSub, revision: 4 };
@@ -783,6 +817,17 @@ describe('EventPanelEditor', () => {
       });
       expect(activeSwitch).toBeChecked();
     });
+
+    // An adopted trigger that later disappears from a successful refetch is treated as removed.
+    service.getAgentEventSubscriptions.mockImplementation(
+      async () =>
+        ({ subscriptions: [], connections: [githubConnection], placeholders: true }) as never,
+    );
+    await act(async () => {
+      await second.queryClient.invalidateQueries();
+    });
+    await waitFor(() => expect(screen.getByRole('switch', { name: 'Active' })).toBeDisabled());
+    expect(screen.getByRole('button', { name: 'Delete' })).toBeDisabled();
     second.unmount();
 
     // Selecting a connection or agent on a new subscription marks the draft dirty.

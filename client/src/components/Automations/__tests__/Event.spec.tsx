@@ -1,7 +1,7 @@
 import { MemoryRouter } from 'react-router-dom';
 import userEvent from '@testing-library/user-event';
 import { createStore, Provider as JotaiProvider } from 'jotai';
-import { render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { dataService, SUBSCRIPTION_SHAPES } from 'librechat-data-provider';
 import type { ConnectionChoice, Subscription } from 'librechat-data-provider';
@@ -43,6 +43,7 @@ jest.mock('librechat-data-provider', () => ({
     getAgentEventConnections: jest.fn(),
     getAgentEventSubscriptionGrant: jest.fn(),
     getAgentEventSubscriptionRuns: jest.fn(),
+    updateAgentEventSubscription: jest.fn(),
   },
 }));
 
@@ -162,5 +163,90 @@ describe('Event full-page route', () => {
     );
     expect(screen.getByRole('switch', { name: 'com_ui_automations_active' })).toBeDisabled();
     expect(screen.getByRole('button', { name: 'com_ui_delete' })).toBeDisabled();
+  });
+
+  it('disables Tool access and Delete while an Active toggle is in flight', async () => {
+    service.getAgentEventConnections.mockResolvedValue({ connections: [linearConnection] });
+    service.getAgentEventSubscriptionGrant.mockResolvedValue({
+      ...(await service.getAgentEventSubscriptionGrant('sub-lin')),
+      state: 'changed',
+    });
+    let finish: (value: Subscription) => void = () => undefined;
+    service.updateAgentEventSubscription.mockImplementationOnce(
+      () =>
+        new Promise<Subscription>((resolve) => {
+          finish = resolve;
+        }),
+    );
+
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+      logger: { log: () => {}, warn: () => {}, error: () => {} },
+    });
+
+    render(
+      <QueryClientProvider client={client}>
+        <JotaiProvider store={createStore()}>
+          <MemoryRouter>
+            <Event id="sub-lin" onLeave={jest.fn()} />
+          </MemoryRouter>
+        </JotaiProvider>
+      </QueryClientProvider>,
+    );
+
+    const activeSwitch = await screen.findByRole('switch', { name: 'com_ui_automations_active' });
+    const tools = () => screen.getAllByRole('button', { name: 'com_ui_events_grant_title' });
+    const remove = () => screen.getByRole('button', { name: 'com_ui_delete' });
+    await waitFor(() => expect(tools()).toHaveLength(2));
+    expect(tools().every((button) => button.hasAttribute('disabled'))).toBe(false);
+    expect(remove()).toBeEnabled();
+
+    fireEvent.click(activeSwitch);
+    await waitFor(() =>
+      expect(tools().every((button) => button.hasAttribute('disabled'))).toBe(true),
+    );
+    expect(remove()).toBeDisabled();
+
+    await act(async () => {
+      finish({ ...linearSub, enabled: false, revision: 2 });
+    });
+    await waitFor(() =>
+      expect(tools().every((button) => !button.hasAttribute('disabled'))).toBe(true),
+    );
+    expect(remove()).toBeEnabled();
+  });
+
+  it('does not submit with the save shortcut after the subscription disappears', async () => {
+    service.getAgentEventConnections.mockResolvedValue({ connections: [linearConnection] });
+    service.getAgentEventSubscriptions
+      .mockResolvedValueOnce({ subscriptions: [linearSub], rules: 10, placeholders: true })
+      .mockResolvedValueOnce({ subscriptions: [], rules: 10, placeholders: true });
+
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+      logger: { log: () => {}, warn: () => {}, error: () => {} },
+    });
+
+    render(
+      <QueryClientProvider client={client}>
+        <JotaiProvider store={createStore()}>
+          <MemoryRouter>
+            <Event id="sub-lin" onLeave={jest.fn()} />
+          </MemoryRouter>
+        </JotaiProvider>
+      </QueryClientProvider>,
+    );
+
+    const prompt = await screen.findByDisplayValue('Triage new Linear issues.');
+    fireEvent.change(prompt, { target: { value: 'Triage and label new Linear issues.' } });
+
+    await client.invalidateQueries();
+    expect(await screen.findByRole('alert')).toBeInTheDocument();
+
+    fireEvent.keyDown(prompt, { key: 's', ctrlKey: true });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    });
+    expect(service.updateAgentEventSubscription).not.toHaveBeenCalled();
   });
 });
