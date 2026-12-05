@@ -12,6 +12,13 @@ jest.mock('~/components/Automations/Schedule', () => ({
   default: ({ id }: { id: string }) => <div data-testid="schedule-view">{id}</div>,
 }));
 
+jest.mock('~/components/Automations/Event', () => ({
+  __esModule: true,
+  default: ({ id, provider }: { id: string; provider?: string | null }) => (
+    <div data-testid="event-view">{provider ? `${id}:${provider}` : id}</div>
+  ),
+}));
+
 jest.mock('~/components/Automations/Page', () => ({
   __esModule: true,
   default: () => <div data-testid="legacy-page" />,
@@ -43,6 +50,15 @@ describe('Automations route and redirects', () => {
   it('renders full-page Schedule editor when ?schedule= is set', () => {
     renderRoute('/automations?schedule=sched-42');
     expect(screen.getByTestId('schedule-view')).toHaveTextContent('sched-42');
+  });
+
+  it('renders full-page Event editor when ?subscription= is set', () => {
+    const first = renderRoute('/automations?subscription=sub-9');
+    expect(screen.getByTestId('event-view')).toHaveTextContent('sub-9');
+    first.unmount();
+
+    renderRoute('/automations?subscription=new&provider=github');
+    expect(screen.getByTestId('event-view')).toHaveTextContent('new:github');
   });
 
   it('redirects ?tab=activity to /automations and ?tab=all to /automations?scope=everyone', () => {

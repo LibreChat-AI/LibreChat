@@ -292,6 +292,10 @@ jest.mock('./Page/Back', () => ({
   __esModule: true,
   default: () => <div data-testid="agent-back" />,
 }));
+jest.mock('./Page/Leaving', () => ({
+  __esModule: true,
+  default: () => null,
+}));
 
 // Mock react-hook-form to capture form submission
 let mockFormSubmitHandler: (() => void) | null = null;

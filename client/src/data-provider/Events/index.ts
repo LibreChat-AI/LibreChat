@@ -37,7 +37,9 @@ import type { QueryClient } from '@tanstack/react-query';
 /** The caller's event subscriptions on one agent. Idle until the agent is saved. */
 export function useEventSubscriptions(agentId?: string) {
   return useQuery<SubscriptionsResponse, unknown, Subscription[]>(
-    [QueryKeys.agentEventSubscriptions, agentId],
+    // Coerce undefined to '' so disabled per-agent queries never collide on JSON hash with
+    // useAllEventSubscriptions' [key, null] entry (which would leave queryKey[1] === undefined).
+    [QueryKeys.agentEventSubscriptions, agentId ?? ''],
     () => dataService.getAgentEventSubscriptions(agentId),
     {
       enabled: Boolean(agentId),
@@ -87,7 +89,7 @@ export function useEventActivityFeed(scope: 'mine' | 'tenant', enabled = true) {
  */
 export function useEventsRecorded(agentId?: string): boolean {
   const { data } = useQuery<SubscriptionsResponse, unknown, boolean>(
-    [QueryKeys.agentEventSubscriptions, agentId],
+    [QueryKeys.agentEventSubscriptions, agentId ?? ''],
     () => dataService.getAgentEventSubscriptions(agentId),
     {
       enabled: Boolean(agentId),
@@ -106,7 +108,7 @@ export function useEventsRecorded(agentId?: string): boolean {
  */
 export function useEventActors(agentId?: string): readonly SubscriptionActors[] | undefined {
   const { data } = useQuery<SubscriptionsResponse, unknown, SubscriptionActors[] | undefined>(
-    [QueryKeys.agentEventSubscriptions, agentId],
+    [QueryKeys.agentEventSubscriptions, agentId ?? ''],
     () => dataService.getAgentEventSubscriptions(agentId),
     {
       enabled: Boolean(agentId),
@@ -125,7 +127,7 @@ export function useEventActors(agentId?: string): readonly SubscriptionActors[] 
  */
 export function useEventPlaceholders(agentId?: string): boolean {
   const { data } = useQuery<SubscriptionsResponse, unknown, boolean>(
-    [QueryKeys.agentEventSubscriptions, agentId],
+    [QueryKeys.agentEventSubscriptions, agentId ?? ''],
     () => dataService.getAgentEventSubscriptions(agentId),
     {
       enabled: Boolean(agentId),
@@ -143,7 +145,7 @@ export function useEventPlaceholders(agentId?: string): boolean {
  */
 export function useEventRuleLimit(agentId?: string): number | undefined {
   const { data } = useQuery<SubscriptionsResponse, unknown, number | undefined>(
-    [QueryKeys.agentEventSubscriptions, agentId],
+    [QueryKeys.agentEventSubscriptions, agentId ?? ''],
     () => dataService.getAgentEventSubscriptions(agentId),
     {
       enabled: Boolean(agentId),
@@ -226,7 +228,10 @@ export function useEventSubscriptionMutations(agentId?: string) {
       void queryClient.invalidateQueries([QueryKeys.agentEventSubscriptions]);
     }
     // The Automations panel and views read every agent's subscriptions together under the null key.
-    void queryClient.invalidateQueries([QueryKeys.agentEventSubscriptions, null]);
+    void queryClient.invalidateQueries({
+      queryKey: [QueryKeys.agentEventSubscriptions, null],
+      exact: true,
+    });
     // An edit can leave a grant behind, so every grant this agent's subscriptions hold is read again.
     void queryClient.invalidateQueries([QueryKeys.agentEventSubscriptionGrant]);
     // Whether a watch is live or paused follows its subscription, so every conversation's list is read again.

@@ -1,25 +1,32 @@
-import { useId, useRef } from 'react';
+import { useId } from 'react';
+import { useSetAtom } from 'jotai';
 import { Info } from 'lucide-react';
+import { useNavigate } from 'react-router-dom';
 import { Alert, Button, InfoHoverCard } from '@librechat/client';
+import { PermissionTypes, Permissions } from 'librechat-data-provider';
+import type { CreateTrigger } from '~/components/Automations/CreateMenu';
 import {
-  useEventActors,
   useEventConnections,
-  useEventPlaceholders,
   useEventSetupAccess,
   useEventSubscriptions,
   useEventsRecorded,
 } from '~/data-provider/Events';
-import { useChatProjectNames } from '~/components/SidePanel/Schedules/useScheduleProjects';
-import { ConnectionSettings, EventNotices, useEventFocus } from './Events/Events';
-import ScheduleCard from '~/components/SidePanel/Schedules/ScheduleCard';
+import { automationsAgentFilterAtom, automationsTargetAtom } from '~/components/Automations/state';
+import useWorkspacePresentation from '~/hooks/Nav/useWorkspacePresentation';
+import { useAskBeforeLeaving } from '~/components/Workspace/Page/guard';
 import useRunSync from '~/components/SidePanel/Schedules/useRunSync';
-import Create from '~/components/Automations/Create';
+import { ConnectionSettings, EventNotices } from './Events/Events';
+import { activePanelAtom } from '~/Providers/ActivePanelContext';
+import CreateMenu from '~/components/Automations/CreateMenu';
+import { useHasAccess, useLocalize } from '~/hooks';
 import { useSchedulesQuery } from '~/data-provider';
-import Open from '~/components/Automations/Open';
-import EventCard from './Events/EventCard';
-import { useLocalize } from '~/hooks';
 
-/** The viewer’s schedules and event subscriptions for this agent. */
+/**
+ * The viewer's automations summary for this agent inside Agent Builder:
+ * shows a count of schedules and event triggers, a Manage action that opens the Automations panel
+ * filtered to this agent, and an Add menu that opens the unified Automations editor with this
+ * agent preset.
+ */
 export default function Automations({
   agentId,
   canSchedules,
@@ -36,33 +43,88 @@ export default function Automations({
 }) {
   const localize = useLocalize();
   const id = useId();
-  const section = useRef<HTMLElement>(null);
+  const navigate = useNavigate();
+  const workspace = useWorkspacePresentation();
+  const askBeforeLeaving = useAskBeforeLeaving();
+  const setAgentFilter = useSetAtom(automationsAgentFilterAtom);
+  const setTarget = useSetAtom(automationsTargetAtom);
+  const setActivePanel = useSetAtom(activePanelAtom);
+
+  const mayCreateSchedules = useHasAccess({
+    permissionType: PermissionTypes.SCHEDULES,
+    permission: Permissions.CREATE,
+  });
+  const canCreateSchedules = canSchedules && mayCreateSchedules;
+
   const eventAgent = canEvents ? agentId : undefined;
   const subscriptions = useEventSubscriptions(eventAgent);
   const connections = useEventConnections(eventAgent != null);
   const choices = connections.data ?? [];
-  const actors = useEventActors(eventAgent);
-  const placeholders = useEventPlaceholders(eventAgent);
   const recorded = useEventsRecorded(eventAgent);
   const access = useEventSetupAccess(canEvents).data;
   const disconnected = eventAgent != null && connections.isSuccess && connections.data.length === 0;
   const canManage = access?.manage === true;
   const showSettings = canEvents && access != null && (disconnected ? canManage : access.read);
-  useEventFocus(section, eventAgent, subscriptions.data);
 
   const schedules = useSchedulesQuery({ enabled: canSchedules });
-  /**
-   * A schedule that fires while the builder stays open puts its chat in the sidebar, as the
-   * Automations page does. With both mounted each announces the same runs: the admission watch
-   * takes an announced run once, a surface's release is re-announced by the other on its next
-   * poll, and the conversation list refetches once however many invalidate it.
-   */
   useRunSync(canSchedules ? schedules.data?.schedules : undefined, schedules.dataUpdatedAt);
-  const projectNames = useChatProjectNames(canSchedules && agentId != null);
+
   const mine =
     canSchedules && agentId != null
       ? (schedules.data?.schedules ?? []).filter((schedule) => schedule.agent_id === agentId)
       : [];
+  const eventCount = eventAgent != null ? (subscriptions.data?.length ?? 0) : 0;
+  const scheduleCount = mine.length;
+  const totalCount = scheduleCount + eventCount;
+
+  const maxPerUser = schedules.data?.limits.maxPerUser;
+  const atScheduleLimit =
+    maxPerUser !== undefined && (schedules.data?.schedules.length ?? 0) >= maxPerUser;
+
+  const openManage = () => {
+    if (agentId == null) {
+      return;
+    }
+    askBeforeLeaving(() => {
+      if (workspace) {
+        navigate(`/workspace/automations?agent=${encodeURIComponent(agentId)}`);
+        return;
+      }
+      setAgentFilter(agentId);
+      setActivePanel('automations');
+    });
+  };
+
+  const handlePickCreate = (trigger: CreateTrigger) => {
+    if (agentId == null) {
+      return;
+    }
+    askBeforeLeaving(() => {
+      if (trigger === 'schedule') {
+        if (workspace) {
+          navigate(`/automations?schedule=new&agent=${encodeURIComponent(agentId)}`);
+          return;
+        }
+        setAgentFilter(agentId);
+        setTarget({ kind: 'schedule', id: 'new', agentId });
+        setActivePanel('automations');
+        return;
+      }
+      if (workspace) {
+        navigate(
+          `/automations?subscription=new&provider=${encodeURIComponent(trigger)}&agent=${encodeURIComponent(agentId)}`,
+        );
+        return;
+      }
+      setAgentFilter(agentId);
+      setTarget({ kind: 'event', id: 'new', provider: trigger, agentId });
+      setActivePanel('automations');
+    });
+  };
+
+  const handleConnect = () => {
+    askBeforeLeaving(() => navigate('/automations?tab=connections'));
+  };
 
   let scheduleNotice;
   if (canSchedules && agentId != null) {
@@ -86,7 +148,7 @@ export default function Automations({
           {localize('com_ui_automations_schedule_loading')}
         </p>
       );
-    } else if (!canEvents && mine.length === 0) {
+    } else if (!canEvents && scheduleCount === 0) {
       scheduleNotice = (
         <p className="text-text-secondary text-xs">
           {localize('com_ui_automations_schedule_empty')}
@@ -95,13 +157,40 @@ export default function Automations({
     }
   }
 
+  const parts: string[] = [];
+  if (scheduleCount > 0) {
+    parts.push(
+      localize(
+        scheduleCount === 1
+          ? 'com_ui_automations_agent_schedules_one'
+          : 'com_ui_automations_agent_schedules_other',
+        { count: scheduleCount },
+      ),
+    );
+  }
+  if (eventCount > 0) {
+    parts.push(
+      localize(
+        eventCount === 1
+          ? 'com_ui_automations_agent_events_one'
+          : 'com_ui_automations_agent_events_other',
+        { count: eventCount },
+      ),
+    );
+  }
+  const countLabel = localize(
+    totalCount === 1
+      ? 'com_ui_automations_agent_count_one'
+      : 'com_ui_automations_agent_count_other',
+    { count: totalCount },
+  );
+  const summaryText = parts.length > 1 ? `${countLabel} (${parts.join(', ')})` : parts[0];
+
   return (
     <section
-      ref={section}
-      tabIndex={-1}
       aria-labelledby={`${id}-heading`}
       data-testid="agent-automations"
-      className="ring-focus-subtle mb-3 flex flex-col gap-2 rounded-lg outline-hidden focus:ring-2"
+      className="mb-3 flex flex-col gap-2"
     >
       <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
         <div className="flex min-w-0 items-center gap-1.5">
@@ -123,29 +212,34 @@ export default function Automations({
               labelled={disconnected}
             />
           )}
-          <Open />
-          {/* Keyed by the agent, so a dialog opened for one agent never stays open on the next. */}
           {agentId != null && (
-            <Create
-              key={`create:${agentId}`}
-              agents={[]}
-              agent={agentId}
-              compact={true}
-              allowSchedule={canSchedules}
-              eventSource={
-                canEvents &&
-                canCreateEvents &&
-                subscriptions.data != null &&
-                connections.data != null
-                  ? {
-                      connections: connections.data,
-                      actors,
-                      placeholders,
-                      ready: subscriptions.isSuccess && connections.isSuccess,
-                    }
-                  : null
-              }
-            />
+            <>
+              <Button
+                type="button"
+                variant="section-add"
+                size="xs"
+                onClick={openManage}
+                data-testid="agent-automations-manage"
+              >
+                {localize('com_ui_automations_manage')}
+              </Button>
+              <CreateMenu
+                key={`create:${agentId}`}
+                menuId={`agent-automations-create-${agentId}`}
+                testId="automations-new"
+                compact={true}
+                hideUnconnected={true}
+                canSchedule={canCreateSchedules}
+                atScheduleLimit={atScheduleLimit}
+                canEvents={
+                  canEvents && canCreateEvents && subscriptions.isSuccess && connections.isSuccess
+                }
+                canSetup={false}
+                connections={choices}
+                onPick={handlePickCreate}
+                onConnect={handleConnect}
+              />
+            </>
           )}
         </div>
       </div>
@@ -163,35 +257,10 @@ export default function Automations({
         />
       )}
       {scheduleNotice}
-      {(mine.length > 0 || (eventAgent != null && !!subscriptions.data?.length)) && (
-        <ul data-testid="agent-automation-list" className="flex flex-col gap-0.5">
-          {mine.map((schedule) => (
-            <li key={schedule.id} data-schedule={schedule.id}>
-              <ScheduleCard
-                schedule={schedule}
-                pipeline={true}
-                consentEnabled={schedules.data?.limits.mcpConsent === true}
-                projectName={
-                  schedule.chatProjectId
-                    ? (projectNames.get(schedule.chatProjectId) ?? schedule.chatProjectId)
-                    : null
-                }
-              />
-            </li>
-          ))}
-          {eventAgent != null &&
-            subscriptions.data?.map((subscription) => (
-              <EventCard
-                key={subscription.id}
-                agentId={eventAgent}
-                subscription={subscription}
-                connections={choices}
-                canWrite={canCreateEvents}
-                decided={actors}
-                placeholders={placeholders}
-              />
-            ))}
-        </ul>
+      {agentId != null && summaryText != null && (
+        <p data-testid="agent-automations-summary" className="text-text-secondary text-xs">
+          {summaryText}
+        </p>
       )}
     </section>
   );

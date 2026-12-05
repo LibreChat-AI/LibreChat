@@ -370,7 +370,11 @@ function UnifiedSidebar({
        * the account menu stays mounted and merely `hidden` — so matching those
        * too would suppress Escape for the drawer permanently.
        */
-      if (document.querySelector('[role="menu"]:not([hidden])') != null) {
+      if (
+        document.querySelector(
+          '[role="menu"]:not([hidden]), [role="listbox"]:not([hidden]), [role="combobox"][aria-expanded="true"]',
+        ) != null
+      ) {
         return;
       }
       handleCollapse();

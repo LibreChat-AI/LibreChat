@@ -2,8 +2,15 @@ import { QueryKeys } from 'librechat-data-provider';
 import { act, renderHook } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { ReactNode } from 'react';
-import { staleEventRuns, useEventGrantMutations, useEventSubscriptionMutations } from '../index';
+import {
+  staleEventRuns,
+  useAllEventSubscriptions,
+  useEventGrantMutations,
+  useEventSubscriptionMutations,
+  useEventSubscriptions,
+} from '../index';
 
+const mockGetSubscriptions = jest.fn();
 const mockCreate = jest.fn();
 const mockUpdate = jest.fn();
 const mockDelete = jest.fn();
@@ -16,6 +23,7 @@ jest.mock('librechat-data-provider', () => {
     ...actual,
     dataService: {
       ...actual.dataService,
+      getAgentEventSubscriptions: (...args: unknown[]) => mockGetSubscriptions(...args),
       createAgentEventSubscription: (...args: unknown[]) => mockCreate(...args),
       updateAgentEventSubscription: (...args: unknown[]) => mockUpdate(...args),
       deleteAgentEventSubscription: (...args: unknown[]) => mockDelete(...args),
@@ -159,5 +167,44 @@ describe('useEventSubscriptionMutations', () => {
     expect(
       queryClient.getQueryState([QueryKeys.agentEventSubscriptions, 'agent-2'])?.isInvalidated,
     ).toBe(true);
+  });
+
+  it('refetches an active useAllEventSubscriptions observer even after a disabled useEventSubscriptions(undefined) mounted first', async () => {
+    mockGetSubscriptions.mockReset().mockResolvedValue({ subscriptions: [] });
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+    );
+    // Simulate opening Agent Builder on an unsaved agent before opening Automations.
+    const { unmount } = renderHook(() => useEventSubscriptions(undefined), { wrapper });
+    unmount();
+
+    const { result } = renderHook(
+      () => ({
+        all: useAllEventSubscriptions(true),
+        mut: useEventSubscriptionMutations('agent-1'),
+      }),
+      { wrapper },
+    );
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    expect(mockGetSubscriptions).toHaveBeenCalledTimes(1);
+    mockGetSubscriptions.mockResolvedValue({
+      subscriptions: [{ id: 'sub_new', agentId: 'agent-1' }],
+    });
+    await act(async () => {
+      result.current.mut.create.mutate(
+        {
+          connection: 'conn-1',
+          agentId: 'agent-1',
+          events: ['github.issues.opened'],
+          prompt: 'Triage.',
+        },
+        { onSuccess: () => undefined },
+      );
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    expect(mockGetSubscriptions).toHaveBeenCalledTimes(2);
   });
 });
