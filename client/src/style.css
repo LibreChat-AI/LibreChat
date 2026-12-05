@@ -300,22 +300,6 @@ html.high-contrast.dark .btn-neutral:hover {
   }
 }
 
-p > small {
-  opacity: 0;
-  animation: fadein 3s forwards;
-}
-
-@keyframes fadein {
-  from {
-    opacity: 0;
-    transform: translateY(-20px);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0);
-  }
-}
-
 @layer base {
   blockquote,
   dd,
@@ -642,51 +626,6 @@ html {
   --tw-shadow-colored: inset 0 0 0 0 1px var(--tw-shadow-color);
 }
 
-/* Keyframes */
-
-@keyframes rotateAdjustAndBack {
-  0% {
-    transform: rotate(-33deg) scale(1);
-  }
-  5% {
-    transform: rotate(67deg) scale(1);
-  }
-  6%,
-  20% {
-    transform: rotate(57deg) scale(1);
-  }
-  22% {
-    transform: rotate(65deg) scale(1);
-  }
-  26%,
-  40% {
-    transform: rotate(-33deg) scale(1);
-  }
-  42% {
-    transform: rotate(-40deg) scale(1);
-  }
-  45%,
-  75% {
-    transform: rotate(30deg) scale(0.7);
-  }
-  77%,
-  85% {
-    transform: rotate(57deg) scale(1);
-  }
-  87% {
-    transform: rotate(65deg) scale(1);
-  }
-  90%,
-  100% {
-    transform: rotate(-33deg) scale(1);
-  }
-}
-
-.rotate-adjust-and-back {
-  animation: rotateAdjustAndBack 10s ease-in-out infinite;
-  transform-origin: 50% 50%;
-}
-
 /* The message editor reads as the message it edits does. `.message-content` carries the same three
  * declarations in @librechat/client (theme/prose.css), after the `.prose` and `.markdown` rules
  * it has to follow. Its code block sizes ship with `@librechat/chat/style.css`. */
@@ -997,35 +936,14 @@ html[data-input-modality='keyboard'] .animate-popover-top-left {
 }
 
 .animate-fadeIn {
-  animation: fadeIn 0.5s ease-out forwards;
+  animation: fadeIn 200ms cubic-bezier(0.23, 1, 0.32, 1) forwards;
 }
 
-/* Chat Badges Animation */
-
-@keyframes ios-wiggle {
-  0% {
-    transform: rotate(-1deg);
+@media (prefers-reduced-motion: reduce) {
+  .animate-gradient-x,
+  .animate-fadeIn {
+    animation: none;
   }
-  50% {
-    transform: rotate(1deg);
-  }
-  100% {
-    transform: rotate(-1deg);
-  }
-}
-
-.ios-wiggle {
-  animation: ios-wiggle 0.2s ease-in-out infinite;
-}
-
-.ghost-badge {
-  transition:
-    left 0.3s cubic-bezier(0.25, 0.46, 0.45, 0.94),
-    top 0.3s cubic-bezier(0.25, 0.46, 0.45, 0.94);
-}
-
-.badge-icon {
-  transition: transform 0.3s cubic-bezier(0.25, 0.46, 0.45, 0.94);
 }
 
 .sharepoint-picker-bg {

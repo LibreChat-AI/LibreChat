@@ -55,7 +55,7 @@
 }
 
 .fade-in {
-  animation: fadeInWithOutTranslate 0.3s ease-in-out;
+  animation: fadeInWithOutTranslate 200ms cubic-bezier(0.23, 1, 0.32, 1);
 }
 
 @keyframes fadeInWithOutTranslate {
@@ -64,6 +64,12 @@
   }
   to {
     opacity: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .fade-in {
+    animation-name: none;
   }
 }
 

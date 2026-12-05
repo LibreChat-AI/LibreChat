@@ -317,6 +317,30 @@ describe('TooltipAnchor', () => {
       expect(coldTip).not.toHaveAttribute('data-instant');
     });
 
+    test('unmounts a keyboard-focused tooltip immediately on blur without overlapping the next focused tooltip', async () => {
+      render(
+        <>
+          <TooltipAnchor description="First" aria-label="First" render={<button />} />
+          <TooltipAnchor description="Second" aria-label="Second" render={<button />} />
+        </>,
+      );
+      const first = screen.getByLabelText('First');
+      const second = screen.getByLabelText('Second');
+
+      fireEvent.keyDown(document.body, { key: 'Tab' });
+      act(() => first.focus());
+      await settle(16);
+      expect(screen.getByRole('tooltip')).toHaveTextContent('First');
+
+      act(() => second.focus());
+      await settle(16);
+      const tips = screen.getAllByRole('tooltip');
+      expect(tips).toHaveLength(1);
+      expect(tips[0]).toHaveTextContent('Second');
+      expect(tips[0]).not.toHaveAttribute('inert');
+      await settle(50);
+    });
+
     test('sets data-side from actual placement including clipped-edge flips', async () => {
       const clientWidth = jest
         .spyOn(document.documentElement, 'clientWidth', 'get')
