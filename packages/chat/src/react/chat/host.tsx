@@ -103,6 +103,8 @@ export type TurnServices = {
   releaseFiles: (fileIds: (string | undefined)[]) => void;
   /** Cancels uploads whose exact local paste was accepted inline, without marking them submitted. */
   cancelUploads?: (fileIds: string[]) => void;
+  /** Explains why the draft was kept and how to retry after upload. */
+  notifyPasteTooLarge?: () => void;
   /** Discards uploaded sources superseded by an accepted inline replacement. */
   discardFiles?: (fileIds: string[]) => void;
   /** Forgets the files queued for deletion once the composer is cleared. */
