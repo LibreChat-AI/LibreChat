@@ -151,12 +151,12 @@ const ImagePreview = ({
       <Dialog open={isModalOpen} onOpenChange={handleOpenChange}>
         <DialogPrimitive.Portal container={portals}>
           <DialogPrimitive.Overlay
-            className="bg-surface-media-overlay/90 fixed inset-0 z-[250]"
+            className="bg-surface-media-overlay/90 data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0 motion-safe:data-[state=open]:animate-in motion-safe:data-[state=closed]:animate-out fixed inset-0 z-[250] data-[state=closed]:pointer-events-none! motion-safe:ease-(--resize-ease) motion-safe:data-[state=closed]:duration-150 motion-safe:data-[state=open]:duration-200 motion-reduce:animate-none"
             onClick={handleBackgroundClick}
           />
           <DialogPrimitive.Content
             aria-describedby={undefined}
-            className="fixed inset-0 z-[250] flex items-center justify-center outline-hidden"
+            className="data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0 motion-safe:data-[state=open]:animate-in motion-safe:data-[state=closed]:animate-out fixed inset-0 z-[250] flex items-center justify-center outline-hidden data-[state=closed]:pointer-events-none! motion-safe:ease-(--resize-ease) motion-safe:data-[state=closed]:duration-150 motion-safe:data-[state=open]:duration-200 motion-reduce:animate-none"
             onOpenAutoFocus={(e) => {
               e.preventDefault();
               closeButtonRef.current?.focus();

@@ -495,7 +495,7 @@ const FacetSearch = ({
       <label className="sr-only" htmlFor={inputId}>
         {localize('com_ui_search_filters')}
       </label>
-      <div className="text-text-secondary focus-within:text-text-primary flex items-center gap-2 rounded-lg px-1">
+      <div className="text-text-secondary focus-within:text-text-primary flex items-center gap-2 rounded-lg px-1 transition-colors motion-reduce:transition-none">
         <Search className="size-4 shrink-0" aria-hidden="true" />
         <input
           id={inputId}

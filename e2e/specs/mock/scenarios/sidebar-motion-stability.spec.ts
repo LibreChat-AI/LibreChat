@@ -49,7 +49,7 @@ test.describe('desktop sidebar and conversation row motion stability', () => {
     serviceWorkers: 'block',
   });
 
-  test('desktop sidebar toggle snaps shell width without width transitions and imperative drag persists width @scenario:desktop-sidebar-toggle-drag-stability', async ({
+  test('desktop sidebar toggle tweens shell width, keyboard toggle stays instant, and imperative drag persists width @scenario:desktop-sidebar-toggle-drag-stability', async ({
     page,
   }) => {
     const convoId = randomUUID();
@@ -68,7 +68,7 @@ test.describe('desktop sidebar and conversation row motion stability', () => {
       await expect(page.locator('.message-render').first()).toBeVisible({ timeout: 30_000 });
       await openSidebar(page);
 
-      // Click toggle must never run CSS width/min-width/max-width transitions on <aside>
+      // A click toggle tweens the <aside> width on the drawer's timing
       await page.locator('aside [data-testid="close-sidebar-button"]').click();
       await page.waitForTimeout(30);
       const clickCloseWidthAnims = await page.evaluate(() =>
@@ -80,7 +80,7 @@ test.describe('desktop sidebar and conversation row motion stability', () => {
           })
           .map((a) => (a as CSSTransition).transitionProperty),
       );
-      expect(clickCloseWidthAnims).toEqual([]);
+      expect(clickCloseWidthAnims).toContain('width');
 
       await page.locator('aside [data-testid="open-sidebar-button"]').click();
       await expect(page.locator('aside [data-testid="close-sidebar-button"]')).toBeVisible();
@@ -122,6 +122,11 @@ test.describe('desktop sidebar and conversation row motion stability', () => {
       for (let step = 1; step <= 10; step++) {
         await page.mouse.move(startX + step * 10, y);
       }
+      // A drag follows the pointer, so the width tween is off while it runs
+      await expect(page.locator('aside[data-sidebar-shell]')).toHaveCSS(
+        'transition-duration',
+        '0s',
+      );
       await page.mouse.up();
       await expect
         .poll(async () => Number(await page.evaluate(() => localStorage.getItem('side:width'))))
