@@ -72,6 +72,10 @@ const convoSchema: Schema<IConversation> = new Schema(
       type: new Schema({ token: String, fingerprint: String }, { _id: false }),
       select: false,
     },
+    codeRunGrant: {
+      type: new Schema({ token: String, fingerprint: String }, { _id: false }),
+      select: false,
+    },
     codeRestoreCommit: { type: String, select: false },
     codeRestoredLane: {
       type: new Schema(

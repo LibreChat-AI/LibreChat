@@ -320,4 +320,8 @@ export type {
   RestoreBindingRequest,
   RestoreBindingScope,
   RestoreBindingStore,
+  RestoreRunAdmission,
+  RestoreRunDrain,
+  RestoreRunGrant,
+  RestoreRunRequest,
 } from './methods/restoreBinding';

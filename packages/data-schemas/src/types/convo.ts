@@ -339,6 +339,7 @@ export interface IConversation extends Document {
   /** Private state used only by the opt-in managed restore binding contract. */
   codeRestoredLane?: ManagedLane & { environmentId: string };
   codeRestoreGrant?: { token: string; fingerprint: string };
+  codeRunGrant?: { token: string; fingerprint: string };
   codeRestoreCommit?: string;
   /** Immutable primary persisted-agent attribution for Insights. */
   initial_agent_id?: string | null;
