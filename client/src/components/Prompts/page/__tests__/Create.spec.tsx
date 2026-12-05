@@ -112,6 +112,18 @@ describe('PromptPage in create mode', () => {
     expect(screen.getByLabelText(/com_ui_name/)).toHaveValue('Standup');
   });
 
+  it('does not reopen the page for a prompt that lands after it was left', async () => {
+    const onOpen = jest.fn();
+    const { unmount } = render(
+      <MemoryRouter>
+        <PromptPage promptId="new" onLeave={jest.fn()} onOpen={onOpen} />
+      </MemoryRouter>,
+    );
+    unmount();
+    mockOnSuccess?.({ prompt: { groupId: 'g9' } });
+    expect(onOpen).not.toHaveBeenCalled();
+  });
+
   it('leaves straight away while nothing has been typed', async () => {
     const { onLeave } = mount();
     await userEvent.click(screen.getByRole('button', { name: 'com_ui_back_to_prompts' }));

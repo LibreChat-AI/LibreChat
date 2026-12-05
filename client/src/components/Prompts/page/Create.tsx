@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
 import { FormProvider } from 'react-hook-form';
 import type { SaveState } from '~/components/Workspace/Page/Status';
 import { WorkspaceActions } from '~/components/Workspace/presentation';
@@ -28,7 +28,22 @@ export default function PromptCreate({
   onOpen: (id: string) => void;
 }) {
   const localize = useLocalize();
-  const f = useCreatePromptForm({ onSuccess: onOpen });
+  /* Back is allowed while the create is in flight; a prompt that lands after the page has been
+     left must not pull the person back to it. */
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+  const f = useCreatePromptForm({
+    onSuccess: (id) => {
+      if (mounted.current) {
+        onOpen(id);
+      }
+    },
+  });
   const { methods, isCreating, failed } = f;
   const heading = localize('com_ui_prompt_new');
   const dirty = methods.formState.isDirty && !isCreating;
