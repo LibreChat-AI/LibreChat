@@ -1,12 +1,19 @@
 import { createElement, useCallback, useContext, useEffect, useRef } from 'react';
 import { atom, useAtomValue, useSetAtom } from 'jotai';
 import { UNSAFE_DataRouterContext, useBlocker } from 'react-router-dom';
+import type { BlockerFunction } from 'react-router-dom';
 import type { RefObject } from 'react';
 
 type LeaveGuard = (go: () => void, onCancel?: () => void) => void;
 
 interface GuardEntry {
   id: symbol;
+  guard: LeaveGuard;
+}
+
+interface RouterBlockerEntry {
+  id: symbol;
+  shouldBlock: BlockerFunction;
   guard: LeaveGuard;
 }
 
@@ -69,15 +76,25 @@ export function useUnloadGuard(active: boolean) {
 }
 
 const leaveGuardStackAtom = atom<GuardEntry[]>([]);
+const routerBlockerStackAtom = atom<RouterBlockerEntry[]>([]);
 const leaveGuardOverrideAtom = atom<{ guard: LeaveGuard } | null>(null);
 const leaveHistoryHostCountAtom = atom(0);
 
-function composeGuards(entries: readonly GuardEntry[]): LeaveGuard | null {
-  if (entries.length === 0) {
+const fallbackBlockerLeaderAtom = atom((get) => {
+  const blockers = get(routerBlockerStackAtom);
+  if (blockers.length > 0) {
+    return blockers[blockers.length - 1].id;
+  }
+  const leaves = get(leaveGuardStackAtom);
+  return leaves.length > 0 ? leaves[leaves.length - 1].id : null;
+});
+
+function composeGuardList(guards: readonly LeaveGuard[]): LeaveGuard | null {
+  if (guards.length === 0) {
     return null;
   }
-  if (entries.length === 1) {
-    return entries[0].guard;
+  if (guards.length === 1) {
+    return guards[0];
   }
   return (go: () => void, onCancel?: () => void) => {
     const run = (index: number) => {
@@ -85,10 +102,14 @@ function composeGuards(entries: readonly GuardEntry[]): LeaveGuard | null {
         go();
         return;
       }
-      entries[index].guard(() => run(index - 1), onCancel);
+      guards[index](() => run(index - 1), onCancel);
     };
-    run(entries.length - 1);
+    run(guards.length - 1);
   };
+}
+
+function composeGuards(entries: readonly GuardEntry[]): LeaveGuard | null {
+  return composeGuardList(entries.map((entry) => entry.guard));
 }
 
 type LeaveGuardUpdate = LeaveGuard | null | ((prev: LeaveGuard | null) => LeaveGuard | null);
@@ -162,33 +183,94 @@ export function useAskOtherLeaveGuards(excludeId: symbol) {
   );
 }
 
-function ActiveHistoryBlocker() {
-  const composed = useAtomValue(leaveGuardAtom);
-  const composedRef = useRef(composed);
-  composedRef.current = composed;
+/**
+ * Registers a custom React Router transition blocker (for example Playground's unsaved-edit
+ * confirmation on any pathname/search change) into the single app-root blocker so it composes
+ * cleanly with `useRegisterLeaveGuard` editors instead of superseding them.
+ */
+export function useRegisterRouterBlocker(
+  active: boolean,
+  shouldBlock: BlockerFunction,
+  guard: LeaveGuard,
+): symbol {
+  const idRef = useRef<symbol>(Symbol('router-blocker'));
+  const setStack = useSetAtom(routerBlockerStackAtom);
+  useEffect(() => {
+    if (!active) {
+      return;
+    }
+    const id = idRef.current;
+    setStack((prev) => [...prev.filter((entry) => entry.id !== id), { id, shouldBlock, guard }]);
+    return () => setStack((prev) => prev.filter((entry) => entry.id !== id));
+  }, [active, shouldBlock, guard, setStack]);
+  return idRef.current;
+}
 
-  const blocker = useBlocker(
-    ({ historyAction }) => composedRef.current != null && historyAction === 'POP',
-  );
+function ActiveHistoryBlocker() {
+  const leaveStack = useAtomValue(leaveGuardStackAtom);
+  const blockerStack = useAtomValue(routerBlockerStackAtom);
+  const override = useAtomValue(leaveGuardOverrideAtom);
+  const leaveStackRef = useRef(leaveStack);
+  leaveStackRef.current = leaveStack;
+  const blockerStackRef = useRef(blockerStack);
+  blockerStackRef.current = blockerStack;
+  const overrideRef = useRef(override);
+  overrideRef.current = override;
+  const blockedGuardRef = useRef<LeaveGuard | null>(null);
+
+  const blocker = useBlocker((args) => {
+    const matching: LeaveGuard[] = [];
+    for (const entry of blockerStackRef.current) {
+      if (entry.shouldBlock(args)) {
+        matching.push(entry.guard);
+      }
+    }
+    if (args.historyAction === 'POP') {
+      const activeOverride = overrideRef.current;
+      if (activeOverride != null) {
+        matching.push(activeOverride.guard);
+      } else {
+        for (const entry of leaveStackRef.current) {
+          matching.push(entry.guard);
+        }
+      }
+    }
+    if (matching.length === 0) {
+      return false;
+    }
+    blockedGuardRef.current = composeGuardList(matching);
+    return true;
+  });
+  const blockerRef = useRef(blocker);
+  blockerRef.current = blocker;
   const triggered = useRef(false);
 
   useEffect(() => {
     if (blocker.state !== 'blocked') {
       triggered.current = false;
+      blockedGuardRef.current = null;
       return;
     }
     if (triggered.current) {
       return;
     }
     triggered.current = true;
-    const guard = composedRef.current;
+    const guard = blockedGuardRef.current;
     if (guard == null) {
       blocker.proceed();
       return;
     }
     guard(
-      () => blocker.proceed(),
-      () => blocker.reset(),
+      () => {
+        if (blockerRef.current.state === 'blocked') {
+          blockerRef.current.proceed();
+        }
+      },
+      () => {
+        if (blockerRef.current.state === 'blocked') {
+          blockerRef.current.reset();
+        }
+      },
     );
   }, [blocker]);
 
@@ -196,8 +278,8 @@ function ActiveHistoryBlocker() {
 }
 
 /**
- * App-root history blocker mounted once in `RootLayout` so browser Back/Forward always stays
- * bound to one stable `useBlocker` instance across stacked panel/page save transitions.
+ * App-root history blocker mounted once in `RootLayout` so browser Back/Forward and custom
+ * router blockers always stay bound to one stable `useBlocker` instance across transitions.
  */
 export function LeaveHistoryHost() {
   const dataRouter = useContext(UNSAFE_DataRouterContext);
@@ -223,9 +305,8 @@ export function LeaveHistoryHost() {
 export function LeaveHistoryGuard({ guardId }: { guardId: symbol }) {
   const dataRouter = useContext(UNSAFE_DataRouterContext);
   const hostCount = useAtomValue(leaveHistoryHostCountAtom);
-  const stack = useAtomValue(leaveGuardStackAtom);
-  const isLeader = stack.length > 0 && stack[stack.length - 1].id === guardId;
-  if (dataRouter == null || hostCount > 0 || !isLeader) {
+  const leaderId = useAtomValue(fallbackBlockerLeaderAtom);
+  if (dataRouter == null || hostCount > 0 || leaderId !== guardId) {
     return null;
   }
   return createElement(ActiveHistoryBlocker);

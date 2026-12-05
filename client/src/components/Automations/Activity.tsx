@@ -235,15 +235,20 @@ export default function Activity() {
 
   const hasFilters = resultFilter !== 'all' || selectedAutomation !== 'all';
 
+  const needsAccessCheck =
+    isAuthenticated && eventsOn && ((!canSchedules && !canEvents) || requestedScope === 'everyone');
   const loading =
+    (needsAccessCheck && access.isLoading) ||
     (includeScheduleRuns && (schedules.isLoading || history.isLoading)) ||
     (includeEventFeed && feed.isLoading);
 
+  const accessFailed = needsAccessCheck && access.isError;
   const scheduleFailed =
     includeScheduleRuns && (schedules.isError || history.isError || nextPageError.history);
   const eventFailed = includeEventFeed && (feed.isError || nextPageError.feed);
-  const failed = scheduleFailed || eventFailed;
+  const failed = accessFailed || scheduleFailed || eventFailed;
   const retrying =
+    (needsAccessCheck && access.isFetching) ||
     schedules.isFetching ||
     history.isFetching ||
     history.isFetchingNextPage ||
@@ -283,6 +288,9 @@ export default function Activity() {
   }, [includeScheduleRuns, includeEventFeed, history, feed]);
 
   const retry = () => {
+    if (accessFailed) {
+      void access.refetch();
+    }
     if (includeScheduleRuns) {
       if (schedules.isError) void schedules.refetch();
       if (nextPageError.history && history.hasNextPage === true) {
