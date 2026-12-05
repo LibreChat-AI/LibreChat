@@ -9,7 +9,6 @@ import type {
   AgentTriggerProducerLeaseStatus,
   AgentTriggerDeliveryMethods,
   ConversationMethods,
-  IMessage,
   MessageMethods,
 } from '@librechat/data-schemas';
 import type {
