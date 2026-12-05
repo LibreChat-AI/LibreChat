@@ -1,58 +1,28 @@
+import { RecoilRoot } from 'recoil';
 import { MemoryRouter } from 'react-router-dom';
 import { createStore, Provider as JotaiProvider } from 'jotai';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { dataService, Permissions, PermissionTypes } from 'librechat-data-provider';
 import type {
   EventActivityPage,
   Subscription,
   TSchedule,
   TScheduleRunHistory,
+  TUser,
 } from 'librechat-data-provider';
 import type { ReactNode } from 'react';
+import { AuthContext } from '~/hooks/AuthContext';
 import Activity from '../Activity';
 
-const mockFetchNextHistory = jest.fn();
-const mockFetchNextFeed = jest.fn();
-const mockRefetchHistory = jest.fn();
-const mockRefetchFeed = jest.fn();
-const mockRefetchSchedules = jest.fn();
+jest.mock('react-i18next', () => ({
+  Trans: ({ children }: { children?: ReactNode }) => children ?? null,
+  useTranslation: () => ({ t: (key: string) => key, i18n: { language: 'en-US' } }),
+}));
 
-let mockManage = true;
-let mockCanSchedules = true;
-let mockCanEvents = true;
-let lastFeedEnabled: boolean | undefined;
-let mockSchedulesState: {
-  data?: { schedules: TSchedule[]; limits: { maxPerUser: number } };
-  isLoading: boolean;
-  isError: boolean;
-  isFetching: boolean;
-  dataUpdatedAt: number;
-  refetch: jest.Mock;
-};
-let mockHistoryState: {
-  data?: { pages: TScheduleRunHistory[] };
-  isLoading: boolean;
-  isError: boolean;
-  isFetching: boolean;
-  hasNextPage: boolean;
-  isFetchingNextPage: boolean;
-  fetchNextPage: jest.Mock;
-  refetch: jest.Mock;
-};
-let mockFeedState: {
-  data?: { pages: EventActivityPage[] };
-  isLoading: boolean;
-  isError: boolean;
-  isFetching: boolean;
-  hasNextPage: boolean;
-  isFetchingNextPage: boolean;
-  fetchNextPage: jest.Mock;
-  refetch: jest.Mock;
-};
-let lastFeedScope: string | undefined;
-
-jest.mock('~/hooks', () => ({
-  useLocalize: () => (key: string, values?: Record<string, string | number>) => {
+jest.mock('~/hooks/useLocalize', () => ({
+  __esModule: true,
+  default: () => (key: string, values?: Record<string, string | number>) => {
     const map: Record<string, string> = {
       com_ui_events_activity: 'Activity',
       com_ui_automations_activity_scope: 'Activity scope',
@@ -88,77 +58,177 @@ jest.mock('~/hooks', () => ({
     };
     return map[key] ?? key;
   },
-  useAuthContext: () => ({ isAuthenticated: true }),
-  useHasAccess: ({ permissionType }: { permissionType: string }) =>
-    permissionType === 'SCHEDULES' ? mockCanSchedules : mockCanEvents,
-  useClockFormat: () => true,
-  useMediaQuery: () => false,
 }));
 
-jest.mock('~/hooks/Nav/useDrawerViewport', () => ({
-  __esModule: true,
-  default: () => false,
-}));
-
-jest.mock('~/hooks/Agents/useAgentsMap', () => ({
-  __esModule: true,
-  default: () => ({
-    'agent-1': { name: 'Daily Digest' },
-    'agent-2': { name: 'PR Reviewer' },
-  }),
-}));
-
-jest.mock('~/components/SidePanel/Schedules/useRunSync', () => ({
-  __esModule: true,
-  default: () => undefined,
-}));
-
-jest.mock('~/data-provider', () => ({
-  useGetStartupConfig: () => ({
-    data: { agentEventsEnabled: true, interface: { schedules: true } },
-  }),
-  useSchedulesQuery: () => mockSchedulesState,
-  useScheduleRunHistory: () => mockHistoryState,
-}));
-
-jest.mock('~/data-provider/Events', () => ({
-  useAllEventSubscriptions: () => ({
-    data: {
-      subscriptions: [
-        {
-          id: 'sub-1',
-          user: 'user-1',
-          connection: 'conn-1',
-          agentId: 'agent-2',
-          events: ['github.issues.opened'],
-          target: 'new',
-          prompt: 'Triage',
-          actors: 'write',
-          bots: false,
-          watch: false,
-          enabled: true,
-          revision: 1,
-        } satisfies Subscription,
-      ],
-    },
-  }),
-  useEventActivityFeed: (scope: string, enabled?: boolean) => {
-    lastFeedScope = scope;
-    lastFeedEnabled = enabled;
-    return mockFeedState;
+jest.mock('librechat-data-provider', () => ({
+  ...jest.requireActual('librechat-data-provider'),
+  dataService: {
+    ...jest.requireActual('librechat-data-provider').dataService,
+    getStartupConfig: jest.fn(),
+    getSchedules: jest.fn(),
+    getScheduleRunHistory: jest.fn(),
+    getAgentEventSubscriptions: jest.fn(),
+    getAgentEventActivity: jest.fn(),
+    getAgentEventSetupActivity: jest.fn(),
+    getAgentEventSetupAccess: jest.fn(),
+    listAgents: jest.fn(),
   },
-  useEventSetupAccess: () => ({ data: { read: true, manage: mockManage } }),
 }));
 
-function renderActivity(initialEntry = '/automations') {
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+const service = jest.mocked(dataService);
+
+const sampleSchedule: TSchedule = {
+  id: 'sched-1',
+  user: 'user-1',
+  name: 'Morning briefing',
+  prompt: 'Summarize',
+  agent_id: 'agent-1',
+  cadence: { frequency: 'daily', hour: 8, minute: 0 },
+  timezone: 'UTC',
+  target: 'new',
+  enabled: true,
+  runCount: 1,
+  failureCount: 0,
+  createdAt: '2026-12-01T00:00:00Z',
+  updatedAt: '2026-12-01T00:00:00Z',
+};
+
+const sampleSubscription: Subscription = {
+  id: 'sub-1',
+  user: 'user-1',
+  connection: 'conn-1',
+  agentId: 'agent-2',
+  events: ['github.issues.opened'],
+  target: 'new',
+  prompt: 'Triage',
+  actors: 'write',
+  bots: false,
+  watch: false,
+  enabled: true,
+  revision: 1,
+};
+
+const firstHistoryPage: TScheduleRunHistory = {
+  runs: [
+    {
+      id: 'run-1',
+      scheduleId: 'sched-1',
+      scheduledFor: '2026-12-05T08:00:00Z',
+      firedAt: '2026-12-05T08:00:01Z',
+      status: 'success',
+      conversationId: 'convo-sched-1',
+    },
+  ],
+  next: 'cursor-1',
+};
+
+const secondHistoryPage: TScheduleRunHistory = {
+  runs: [
+    {
+      id: 'run-2',
+      scheduleId: 'sched-1',
+      scheduledFor: '2026-12-04T08:00:00Z',
+      firedAt: '2026-12-04T08:00:01Z',
+      status: 'success',
+      conversationId: 'convo-sched-2',
+    },
+  ],
+};
+
+const firstEventPage: EventActivityPage = {
+  activity: [
+    {
+      id: 'evt-1',
+      type: 'github.issues.opened',
+      receivedAt: '2026-12-05T09:00:00Z',
+      label: 'acme/app#7',
+      actor: 'bob',
+      outcome: 'queued',
+      subscription: 'sub-1',
+      agentId: 'agent-2',
+      run: { status: 'error' },
+    },
+  ],
+  next: 'evt-cursor-1',
+};
+
+const secondEventPage: EventActivityPage = {
+  activity: [
+    {
+      id: 'evt-2',
+      type: 'github.issues.opened',
+      receivedAt: '2026-12-04T09:00:00Z',
+      label: 'acme/app#6',
+      actor: 'alice',
+      outcome: 'queued',
+      subscription: 'sub-1',
+      agentId: 'agent-2',
+      run: { status: 'success', conversationId: 'convo-evt-2' },
+    },
+  ],
+};
+
+const tenantEventPage: EventActivityPage = {
+  activity: [
+    {
+      id: 'evt-tenant-1',
+      type: 'github.issues.opened',
+      receivedAt: '2026-12-05T10:00:00Z',
+      label: 'acme/app#9',
+      actor: 'carol',
+      outcome: 'queued',
+      subscription: 'sub-other',
+      agentId: 'agent-2',
+      run: { status: 'success', conversationId: 'convo-tenant-1' },
+    },
+  ],
+};
+
+function makeAuth(options?: { canSchedules?: boolean; canEvents?: boolean }) {
+  const canSchedules = options?.canSchedules ?? true;
+  const canEvents = options?.canEvents ?? true;
+  return {
+    isAuthenticated: true,
+    user: { id: 'user-1', role: 'USER' } as TUser,
+    roles: {
+      USER: {
+        name: 'USER',
+        permissions: {
+          [PermissionTypes.SCHEDULES]: {
+            [Permissions.USE]: canSchedules,
+            [Permissions.CREATE]: canSchedules,
+          },
+          [PermissionTypes.AGENT_EVENTS]: {
+            [Permissions.USE]: canEvents,
+          },
+        },
+      },
+    },
+  };
+}
+
+function renderActivity(options?: {
+  initialEntry?: string;
+  canSchedules?: boolean;
+  canEvents?: boolean;
+}) {
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+  });
   const jotaiStore = createStore();
+  const auth = makeAuth(options);
   const Wrapper = ({ children }: { children: ReactNode }) => (
-    <QueryClientProvider client={queryClient}>
-      <JotaiProvider store={jotaiStore}>
-        <MemoryRouter initialEntries={[initialEntry]}>{children}</MemoryRouter>
-      </JotaiProvider>
-    </QueryClientProvider>
+    <RecoilRoot>
+      <QueryClientProvider client={queryClient}>
+        <JotaiProvider store={jotaiStore}>
+          <AuthContext.Provider value={auth as never}>
+            <MemoryRouter initialEntries={[options?.initialEntry ?? '/automations']}>
+              {children}
+            </MemoryRouter>
+          </AuthContext.Provider>
+        </JotaiProvider>
+      </QueryClientProvider>
+    </RecoilRoot>
   );
   return render(<Activity />, { wrapper: Wrapper });
 }
@@ -166,148 +236,117 @@ function renderActivity(initialEntry = '/automations') {
 describe('Automations Activity page', () => {
   beforeEach(() => {
     jest.clearAllMocks();
-    mockManage = true;
-    mockCanSchedules = true;
-    mockCanEvents = true;
-    lastFeedScope = undefined;
-    lastFeedEnabled = undefined;
-    mockSchedulesState = {
-      data: {
-        schedules: [
-          {
-            id: 'sched-1',
-            user: 'user-1',
-            name: 'Morning briefing',
-            prompt: 'Summarize',
-            agent_id: 'agent-1',
-            cadence: { frequency: 'daily', hour: 8, minute: 0 },
-            timezone: 'UTC',
-            target: 'new',
-            enabled: true,
-            runCount: 1,
-            failureCount: 0,
-            createdAt: '2026-12-01T00:00:00Z',
-            updatedAt: '2026-12-01T00:00:00Z',
-          },
-        ],
-        limits: { maxPerUser: 10 },
-      },
-      isLoading: false,
-      isError: false,
-      isFetching: false,
-      dataUpdatedAt: 1,
-      refetch: mockRefetchSchedules,
-    };
-    mockHistoryState = {
-      data: {
-        pages: [
-          {
-            runs: [
-              {
-                id: 'run-1',
-                scheduleId: 'sched-1',
-                scheduledFor: '2026-12-05T08:00:00Z',
-                firedAt: '2026-12-05T08:00:01Z',
-                status: 'success',
-                conversationId: 'convo-sched-1',
-              },
-            ],
-            next: 'cursor-1',
-          },
-        ],
-      },
-      isLoading: false,
-      isError: false,
-      isFetching: false,
-      hasNextPage: true,
-      isFetchingNextPage: false,
-      fetchNextPage: mockFetchNextHistory,
-      refetch: mockRefetchHistory,
-    };
-    mockFeedState = {
-      data: {
-        pages: [
-          {
-            activity: [
-              {
-                id: 'evt-1',
-                type: 'github.issues.opened',
-                receivedAt: '2026-12-05T09:00:00Z',
-                label: 'acme/app#7',
-                actor: 'bob',
-                outcome: 'queued',
-                subscription: 'sub-1',
-                agentId: 'agent-2',
-                run: { status: 'error' },
-              },
-            ],
-            next: 'evt-cursor-1',
-          },
-        ],
-      },
-      isLoading: false,
-      isError: false,
-      isFetching: false,
-      hasNextPage: true,
-      isFetchingNextPage: false,
-      fetchNextPage: mockFetchNextFeed,
-      refetch: mockRefetchFeed,
-    };
+    service.getStartupConfig.mockResolvedValue({
+      agentEventsEnabled: true,
+      interface: { schedules: true },
+    } as never);
+    service.getSchedules.mockResolvedValue({
+      schedules: [sampleSchedule],
+      limits: { maxPerUser: 10 },
+    } as never);
+    service.getScheduleRunHistory.mockImplementation(async (params) =>
+      params?.before === 'cursor-1' ? secondHistoryPage : firstHistoryPage,
+    );
+    service.getAgentEventSubscriptions.mockResolvedValue({
+      subscriptions: [sampleSubscription],
+    } as never);
+    service.getAgentEventActivity.mockImplementation(async (before) =>
+      before === 'evt-cursor-1' ? secondEventPage : firstEventPage,
+    );
+    service.getAgentEventSetupActivity.mockResolvedValue(tenantEventPage);
+    service.getAgentEventSetupAccess.mockResolvedValue({ read: true, manage: true });
+    service.listAgents.mockResolvedValue({
+      data: [
+        { id: 'agent-1', name: 'Daily Digest' },
+        { id: 'agent-2', name: 'PR Reviewer' },
+      ],
+      has_more: false,
+    } as never);
   });
 
-  it('renders schedule and event runs in VirtualizedDataTable with Open chat and dual paging', () => {
+  it('renders schedule and event runs in VirtualizedDataTable with Open chat and dual cursor paging', async () => {
     renderActivity();
 
     expect(screen.getByRole('heading', { level: 1, name: 'Activity' })).toBeInTheDocument();
-    const table = screen.getByRole('table');
-    expect(within(table).getByText('Morning briefing')).toBeInTheDocument();
-    expect(within(table).getByText('An issue is opened on GitHub')).toBeInTheDocument();
+    const table = await screen.findByRole('table');
+    expect(await within(table).findByText('Morning briefing')).toBeInTheDocument();
+    expect(await within(table).findByText('An issue is opened on GitHub')).toBeInTheDocument();
     expect(within(table).getByRole('link', { name: 'Open chat' })).toHaveAttribute(
       'href',
       '/c/convo-sched-1',
     );
+    expect(service.getScheduleRunHistory).toHaveBeenCalledWith({});
+    expect(service.getAgentEventActivity).toHaveBeenCalledWith(undefined);
+    expect(service.getAgentEventSetupActivity).not.toHaveBeenCalled();
 
     fireEvent.click(screen.getByRole('button', { name: 'Show older' }));
-    expect(mockFetchNextHistory).toHaveBeenCalledTimes(1);
-    expect(mockFetchNextFeed).toHaveBeenCalledTimes(1);
+    await waitFor(() => {
+      expect(service.getScheduleRunHistory).toHaveBeenCalledWith({ before: 'cursor-1' });
+      expect(service.getAgentEventActivity).toHaveBeenCalledWith('evt-cursor-1');
+    });
+    expect(await within(table).findByText(/acme\/app#6/)).toBeInTheDocument();
   });
 
-  it('shows Mine/Everyone scope for managers and switches feed to tenant scope', () => {
-    renderActivity('/automations?scope=everyone');
-    expect(screen.getByRole('radio', { name: 'Everyone' })).toBeChecked();
-    expect(lastFeedScope).toBe('tenant');
+  it('shows Mine/Everyone scope for managers, isolates tenant queries, and ignores Everyone for non-managers', async () => {
+    const manager = renderActivity({ initialEntry: '/automations?scope=everyone' });
 
-    mockManage = false;
-    renderActivity('/automations?scope=everyone');
-    expect(lastFeedScope).toBe('mine');
+    const everyoneRadio = await screen.findByRole('radio', { name: 'Everyone' });
+    expect(everyoneRadio).toBeChecked();
+    await waitFor(() => expect(service.getAgentEventSetupActivity).toHaveBeenCalledWith(undefined));
+    expect(service.getSchedules).not.toHaveBeenCalled();
+    expect(service.getScheduleRunHistory).not.toHaveBeenCalled();
+    expect(service.getAgentEventSubscriptions).not.toHaveBeenCalled();
+    expect(service.getAgentEventActivity).not.toHaveBeenCalled();
+    expect(await within(screen.getByRole('table')).findByText(/acme\/app#9/)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('radio', { name: 'Mine' }));
+    expect(
+      await within(screen.getByRole('table')).findByText('Morning briefing'),
+    ).toBeInTheDocument();
+    expect(service.getScheduleRunHistory).toHaveBeenCalledWith({});
+    expect(service.getAgentEventActivity).toHaveBeenCalledWith(undefined);
+    manager.unmount();
+
+    jest.clearAllMocks();
+    service.getAgentEventSetupAccess.mockResolvedValue({ read: true, manage: false });
+    renderActivity({ initialEntry: '/automations?scope=everyone' });
+
+    const table = await screen.findByRole('table');
+    expect(await within(table).findByText('Morning briefing')).toBeInTheDocument();
+    expect(screen.queryByRole('radio', { name: 'Everyone' })).not.toBeInTheDocument();
+    expect(service.getAgentEventActivity).toHaveBeenCalledWith(undefined);
+    expect(service.getAgentEventSetupActivity).not.toHaveBeenCalled();
   });
 
-  it('respects ?automation= filter and shows Empty and Error states', () => {
-    const first = renderActivity('/automations?automation=schedule:sched-1');
-    const table = screen.getByRole('table');
-    expect(within(table).getByText('Morning briefing')).toBeInTheDocument();
+  it('respects ?automation= filter and shows Error state with real Retry refetches', async () => {
+    const first = renderActivity({ initialEntry: '/automations?automation=schedule:sched-1' });
+    const table = await screen.findByRole('table');
+    expect(await within(table).findByText('Morning briefing')).toBeInTheDocument();
     expect(within(table).queryByText('An issue is opened on GitHub')).not.toBeInTheDocument();
     first.unmount();
 
-    mockHistoryState = {
-      ...mockHistoryState,
-      data: undefined,
-      isError: true,
-    };
-    mockFeedState = {
-      ...mockFeedState,
-      data: undefined,
-      isError: true,
-    };
+    jest.clearAllMocks();
+    service.getScheduleRunHistory.mockRejectedValueOnce(new Error('history failed'));
+    service.getAgentEventActivity.mockRejectedValueOnce(new Error('events failed'));
     renderActivity();
-    expect(screen.getByRole('alert')).toHaveTextContent('This could not be loaded.');
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('This could not be loaded.');
+    expect(service.getScheduleRunHistory).toHaveBeenCalledTimes(1);
+    expect(service.getAgentEventActivity).toHaveBeenCalledTimes(1);
+
     fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
-    expect(mockRefetchHistory).toHaveBeenCalled();
-    expect(mockRefetchFeed).toHaveBeenCalled();
+    await waitFor(() => {
+      expect(service.getScheduleRunHistory).toHaveBeenCalledTimes(2);
+      expect(service.getAgentEventActivity).toHaveBeenCalledTimes(2);
+    });
+    expect(
+      await within(screen.getByRole('table')).findByText('Morning briefing'),
+    ).toBeInTheDocument();
   });
 
-  it('disables unsupported column sorting so headers do not advertise broken sort state', () => {
+  it('disables unsupported column sorting so headers do not advertise broken sort state', async () => {
     renderActivity();
+    await within(await screen.findByRole('table')).findByText('Morning briefing');
     const headers = screen.getAllByRole('columnheader');
     expect(headers.length).toBeGreaterThan(0);
     for (const header of headers) {
@@ -315,62 +354,82 @@ describe('Automations Activity page', () => {
     }
   });
 
-  it('allows event-only managers without AGENT_EVENTS.USE to read tenant activity', () => {
-    mockCanSchedules = false;
-    mockCanEvents = false;
-    mockManage = true;
-    renderActivity('/automations?scope=everyone');
+  it('forces Everyone scope for manager-only users even when ?scope=mine is requested', async () => {
+    renderActivity({
+      initialEntry: '/automations?scope=mine',
+      canSchedules: false,
+      canEvents: false,
+    });
 
-    expect(lastFeedScope).toBe('tenant');
-    expect(lastFeedEnabled).toBe(true);
-    const table = screen.getByRole('table');
-    expect(within(table).getByText('An issue is opened on GitHub')).toBeInTheDocument();
+    const table = await screen.findByRole('table');
+    expect(await within(table).findByText(/acme\/app#9/)).toBeInTheDocument();
+    expect(service.getAgentEventSetupActivity).toHaveBeenCalledWith(undefined);
+    expect(service.getSchedules).not.toHaveBeenCalled();
+    expect(service.getScheduleRunHistory).not.toHaveBeenCalled();
+    expect(service.getAgentEventActivity).not.toHaveBeenCalled();
   });
 
-  it('preserves ?automation= filter for deleted automations instead of resetting to all', () => {
-    mockHistoryState = {
-      ...mockHistoryState,
-      data: {
-        pages: [
-          {
-            runs: [
-              {
-                id: 'run-deleted',
-                scheduleId: 'sched-deleted',
-                scheduledFor: '2026-12-05T07:00:00Z',
-                firedAt: '2026-12-05T07:00:01Z',
-                status: 'success',
-              },
-              {
-                id: 'run-1',
-                scheduleId: 'sched-1',
-                scheduledFor: '2026-12-05T08:00:00Z',
-                firedAt: '2026-12-05T08:00:01Z',
-                status: 'success',
-              },
-            ],
-          },
-        ],
-      },
-    };
-    renderActivity('/automations?automation=schedule:sched-deleted');
-
-    const table = screen.getByRole('table');
-    expect(within(table).getByText('Deleted schedule')).toBeInTheDocument();
-    expect(within(table).queryByText('Morning briefing')).not.toBeInTheDocument();
-  });
-
-  it('surfaces inline error and retry when cached activity refetch or pagination fails', async () => {
-    mockFetchNextHistory.mockResolvedValueOnce({ isError: true });
-    mockFetchNextFeed.mockResolvedValueOnce({ isError: false });
+  it('surfaces inline error and refetches subscriptions when subscription lookup fails', async () => {
+    service.getAgentEventSubscriptions
+      .mockRejectedValueOnce(new Error('subscriptions failed'))
+      .mockResolvedValueOnce({ subscriptions: [sampleSubscription] } as never);
     renderActivity();
 
-    fireEvent.click(screen.getByRole('button', { name: 'Show older' }));
     expect(await screen.findByRole('alert')).toHaveTextContent('This could not be loaded.');
     expect(within(screen.getByRole('table')).getByText('Morning briefing')).toBeInTheDocument();
 
-    mockFetchNextHistory.mockResolvedValueOnce({ isError: false });
     fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
-    await waitFor(() => expect(mockFetchNextHistory).toHaveBeenCalledTimes(2));
+    await waitFor(() => {
+      expect(service.getAgentEventSubscriptions).toHaveBeenCalledTimes(2);
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    });
+  });
+
+  it('preserves ?automation= filter for deleted automations instead of resetting to all', async () => {
+    service.getScheduleRunHistory.mockResolvedValue({
+      runs: [
+        {
+          id: 'run-deleted',
+          scheduleId: 'sched-deleted',
+          scheduledFor: '2026-12-05T07:00:00Z',
+          firedAt: '2026-12-05T07:00:01Z',
+          status: 'success',
+        },
+        {
+          id: 'run-1',
+          scheduleId: 'sched-1',
+          scheduledFor: '2026-12-05T08:00:00Z',
+          firedAt: '2026-12-05T08:00:01Z',
+          status: 'success',
+        },
+      ],
+    });
+    renderActivity({ initialEntry: '/automations?automation=schedule:sched-deleted' });
+
+    const table = await screen.findByRole('table');
+    expect(await within(table).findByText('Deleted schedule')).toBeInTheDocument();
+    expect(within(table).queryByText('Morning briefing')).not.toBeInTheDocument();
+  });
+
+  it('surfaces inline error and retries cursor pagination when loading older runs fails', async () => {
+    service.getScheduleRunHistory
+      .mockResolvedValueOnce(firstHistoryPage)
+      .mockRejectedValueOnce(new Error('page 2 failed'))
+      .mockResolvedValueOnce(secondHistoryPage);
+    renderActivity();
+
+    const table = await screen.findByRole('table');
+    expect(await within(table).findByText('Morning briefing')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Show older' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('This could not be loaded.');
+    expect(within(table).getByText('Morning briefing')).toBeInTheDocument();
+    expect(service.getScheduleRunHistory).toHaveBeenCalledWith({ before: 'cursor-1' });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    await waitFor(() => {
+      expect(service.getScheduleRunHistory).toHaveBeenCalledTimes(3);
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    });
   });
 });
