@@ -5016,6 +5016,7 @@
   "com_ui_automations_event_not_found": "Event trigger not found",
   "com_ui_automations_event_not_found_description": "This event trigger may have been deleted.",
   "com_ui_automations_event_leave_desc": "You have unsaved changes to this event trigger.",
+  "com_ui_automations_agent_count_one": "1 automation",
   "com_ui_automations_agent_count_other": "{{count}} automations",
   "com_ui_automations_agent_schedules_one": "1 schedule",
   "com_ui_automations_agent_schedules_other": "{{count}} schedules",
