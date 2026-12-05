@@ -149,8 +149,12 @@ describe('Button', () => {
     expect(floating).toContain('theme-chrome-quiet:hover:active:bg-surface-pressed');
   });
 
-  it('outlines a toggle in the control border', () => {
-    expect(cn(buttonVariants({ variant: 'outline-toggle' }))).toContain('border-border-control');
+  it('outlines a toggle in the control border and dims only its ink when disabled', () => {
+    const classes = cn(buttonVariants({ variant: 'outline-toggle' }));
+    expect(classes).toContain('border-border-control');
+    expect(classes).toContain('disabled:opacity-100');
+    expect(classes).toContain('disabled:text-text-primary/50');
+    expect(classes).not.toContain('disabled:opacity-50');
   });
 
   it('outlines an icon button in the chrome border and a text button in the light one', () => {

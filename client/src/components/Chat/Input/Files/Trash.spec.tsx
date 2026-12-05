@@ -64,8 +64,11 @@ it('restores from Trash without adding the file to the current composer', async 
     expect(store.get(filesFamily(0)).size).toBe(0);
     const trashSection = document.getElementById('my-files-trash-list');
     expect(trashSection).toHaveClass('flex', 'flex-col');
+    expect(trashSection).not.toHaveClass('hover:bg-surface-hover');
     expect(trashSection?.previousElementSibling).toBeNull();
-    expect(trashSection?.querySelector('[data-empty-state]')).toHaveClass('flex-1');
+    const emptyState = trashSection?.querySelector('[data-empty-state]');
+    expect(emptyState).toHaveClass('flex-1');
+    expect(emptyState).not.toHaveClass('hover:bg-surface-hover');
   } finally {
     list.mockRestore();
     restore.mockRestore();

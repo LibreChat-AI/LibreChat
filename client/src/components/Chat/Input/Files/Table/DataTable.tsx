@@ -384,7 +384,7 @@ const FilesGrid = memo(function FilesGrid({
                   )}
                 </>
               ) : (
-                <TableRow>
+                <TableRow interactive={false}>
                   <TableCell
                     colSpan={visibleColumnCount}
                     className="h-full text-center align-middle"

@@ -394,12 +394,58 @@ describe('File library DataTable', () => {
     expect(remove.tagName).toBe('BUTTON');
   });
 
-  it('centers the empty state inside the Files table container', () => {
-    renderTable({ data: [], total: 0, hasNextPage: false });
+  it('centers the empty state inside the Files table container without row hover styling', () => {
+    const { rerenderWith } = renderTable({ data: [], total: 0, hasNextPage: false });
     const list = document.getElementById('my-files-list');
     expect(list).toHaveClass('flex', 'flex-col');
     const table = screen.getByRole('table');
     expect(table).toHaveClass('h-full');
-    expect(table).toContainElement(screen.getByText('com_files_empty_library'));
+    const emptyText = screen.getByText('com_files_empty_library');
+    expect(table).toContainElement(emptyText);
+
+    const emptyRow = emptyText.closest('tr');
+    expect(emptyRow).not.toBeNull();
+    expect(emptyRow).not.toHaveClass('hover:bg-surface-hover');
+    expect(emptyRow?.className ?? '').not.toMatch(/\bhover:/);
+
+    rerenderWith({ data: [], total: 0, hasNextPage: false, search: 'missing' });
+    const filteredEmptyRow = screen.getByText('com_files_no_results').closest('tr');
+    expect(filteredEmptyRow).not.toBeNull();
+    expect(filteredEmptyRow).not.toHaveClass('hover:bg-surface-hover');
+    expect(filteredEmptyRow?.className ?? '').not.toMatch(/\bhover:/);
+  });
+
+  it('aligns toolbar input, Filters, and Sort controls on the same border token, radius, and height', () => {
+    const { rerenderWith } = renderTable({ data: [], total: 0, hasNextPage: false });
+    const filterInput = screen.getByRole('textbox', { name: 'com_files_filter' });
+    const filtersButton = screen.getByRole('button', { name: 'com_files_filters' });
+    const sortButton = screen.getByRole('button', { name: 'com_ui_sort' });
+
+    for (const control of [filterInput, filtersButton, sortButton]) {
+      expect(control).toHaveClass(
+        'border',
+        'border-border-control',
+        'rounded-lg',
+        'h-theme-button-sm',
+      );
+      expect(control).not.toHaveClass('border-border-light');
+    }
+
+    expect(filtersButton).toBeDisabled();
+    expect(filtersButton).toHaveClass('disabled:opacity-100', 'disabled:text-text-primary/50');
+    expect(filtersButton).toHaveAttribute('aria-pressed', 'false');
+    expect(sortButton).not.toHaveAttribute('aria-pressed');
+
+    rerenderWith({ data: makeFiles(2), total: 2, source: FileSources.local });
+    const activeFilters = screen.getByRole('button', {
+      name: 'com_ui_filters_active:{"count":1}',
+    });
+    expect(activeFilters).toHaveAttribute('aria-pressed', 'true');
+    expect(activeFilters).toHaveClass(
+      'border',
+      'border-border-control',
+      'rounded-lg',
+      'h-theme-button-sm',
+    );
   });
 });

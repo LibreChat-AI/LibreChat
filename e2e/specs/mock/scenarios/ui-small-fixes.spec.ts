@@ -195,8 +195,58 @@ test('file library empty Trash and Files states center cleanly with no top space
   expect(filesMetrics!.verticalOffset).toBeLessThanOrEqual(6);
   expect(filesMetrics!.horizontalOffset).toBeLessThanOrEqual(4);
 
+  // Toolbar controls (search input, Filters, Sort) share one border, radius, height, and opacity.
+  const toolbarMetrics = await dialog.evaluate((dlg) => {
+    const input = dlg.querySelector<HTMLElement>('#files-filter');
+    const filters = [...dlg.querySelectorAll<HTMLButtonElement>('button')].find((b) =>
+      b.getAttribute('aria-label')?.includes('Filter'),
+    );
+    const sort = [...dlg.querySelectorAll<HTMLButtonElement>('button')].find(
+      (b) => b.getAttribute('aria-label') === 'Sort',
+    );
+    if (!input || !filters || !sort) return null;
+    const read = (el: HTMLElement) => {
+      const cs = getComputedStyle(el);
+      return {
+        borderColor: cs.borderColor,
+        borderWidth: cs.borderWidth,
+        borderRadius: cs.borderRadius,
+        height: Math.round(el.getBoundingClientRect().height),
+        opacity: cs.opacity,
+      };
+    };
+    return { input: read(input), filters: read(filters), sort: read(sort) };
+  });
+  expect(toolbarMetrics).not.toBeNull();
+  for (const control of [toolbarMetrics!.filters, toolbarMetrics!.sort]) {
+    expect(control.borderColor).toBe(toolbarMetrics!.input.borderColor);
+    expect(control.borderWidth).toBe(toolbarMetrics!.input.borderWidth);
+    expect(control.borderRadius).toBe(toolbarMetrics!.input.borderRadius);
+    expect(control.height).toBe(toolbarMetrics!.input.height);
+    expect(control.opacity).toBe('1');
+  }
+
+  // Hovering the empty Files row must not paint a row hover background.
+  const emptyFilesRow = dialog.locator('#my-files-list tbody tr').first();
+  const emptyBgBefore = await emptyFilesRow.evaluate((el) => getComputedStyle(el).backgroundColor);
+  const emptyBox = await emptyFilesRow.boundingBox();
+  expect(emptyBox).not.toBeNull();
+  await page.mouse.move(emptyBox!.x + emptyBox!.width / 2, emptyBox!.y + emptyBox!.height / 2);
+  await page.waitForTimeout(200);
+  const emptyBgHover = await emptyFilesRow.evaluate((el) => getComputedStyle(el).backgroundColor);
+  expect(emptyBgHover).toBe(emptyBgBefore);
+
   await dialog.getByRole('radio', { name: 'Trash', exact: true }).click();
   await expect(dialog.getByText('Trash is empty.')).toBeVisible({ timeout: 15000 });
+
+  const trashSection = dialog.locator('#my-files-trash-list');
+  const trashBgBefore = await trashSection.evaluate((el) => getComputedStyle(el).backgroundColor);
+  const trashBox = await trashSection.boundingBox();
+  expect(trashBox).not.toBeNull();
+  await page.mouse.move(trashBox!.x + trashBox!.width / 2, trashBox!.y + trashBox!.height / 2);
+  await page.waitForTimeout(200);
+  const trashBgHover = await trashSection.evaluate((el) => getComputedStyle(el).backgroundColor);
+  expect(trashBgHover).toBe(trashBgBefore);
 
   const trashMetrics = await dialog.evaluate(() => {
     const tabs = document.querySelector('[role="radiogroup"]');
