@@ -956,8 +956,8 @@ export function createSubagentCompletionWakeupResolver({
     const planned = claim.message.subagentTask?.resultClaim?.members ?? [];
     const frozen = claim.message.subagentTask?.resultClaim?.batchFrozen === true;
     const release = async (): Promise<void> => {
-      // A definite failure on a retry does not disprove an earlier admission.
-      if (planned.length > 0 && (context.attempt ?? 1) > 1) return;
+      // An existing plan may already have been admitted, even if it had no siblings.
+      if (batch && claim.status === 'acquired' && claim.newBatch !== true) return;
       await Promise.all(
         planned.map(({ taskId, threadId }) =>
           methods.releaseSubagentTaskResultClaim({ ...owner, conversationId: threadId, taskId }),

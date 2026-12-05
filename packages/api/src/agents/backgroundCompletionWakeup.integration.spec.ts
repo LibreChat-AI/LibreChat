@@ -169,7 +169,7 @@ it.each([0, 2])(
   },
 );
 
-it.each(['replay', 'fenced', 'started'] as const)(
+it.each(['replay', 'fenced', 'started', 'refused'] as const)(
   'batches ready subagent siblings and handles %s recovery',
   async (recovery) => {
     const capability = AGENT_TRIGGER_WORKER_CAPABILITY_SUBAGENT_COMPLETION_BATCH_V1;
@@ -242,6 +242,9 @@ it.each(['replay', 'fenced', 'started'] as const)(
       }),
       fetch: async (_url, init) => {
         inputs.push(JSON.parse(String(init?.body)).text);
+        if (recovery === 'refused' || (recovery === 'replay' && inputs.length === 2)) {
+          throw Object.assign(new Error('connection refused'), { code: 'ECONNREFUSED' });
+        }
         if (inputs.length === 1)
           throw Object.assign(new Error('response lost'), { code: 'ECONNRESET' });
         return Response.json({
@@ -263,6 +266,20 @@ it.each(['replay', 'fenced', 'started'] as const)(
     await finish('third', now + 8_000);
     const list = jest.spyOn(methods, 'listSubagentCompletionSiblings');
     time = now + 10_000;
+    if (recovery === 'refused') {
+      for (const attempt of [1, 2, 8]) {
+        await expect(host.dispatch(deliveries[0], { ...options, attempt })).rejects.toMatchObject({
+          certainty: 'definite',
+          code: 'NETWORK_ERROR',
+        });
+        const assigned = await mongoose.models.Message.countDocuments({
+          'subagentTask.resultClaim.claimId': keys[0],
+        });
+        expect(assigned).toBe(0);
+      }
+      expect(inputs).toHaveLength(3);
+      return;
+    }
     await expect(host.dispatch(deliveries[0], options)).rejects.toMatchObject({
       certainty: 'ambiguous',
     });
@@ -288,23 +305,27 @@ it.each(['replay', 'fenced', 'started'] as const)(
     }
     await finish('late', time + 1);
     time += 10_001;
-    await expect(host.dispatch(deliveries[0], { ...options, attempt: 2 })).resolves.toMatchObject({
+    await expect(host.dispatch(deliveries[0], { ...options, attempt: 2 })).rejects.toMatchObject({
+      certainty: 'definite',
+    });
+    await expect(host.dispatch(deliveries[0], { ...options, attempt: 3 })).resolves.toMatchObject({
       status: 'started',
     });
     for (const taskId of ['first', 'second', 'third'])
       expect(inputs[0]).toContain(`output-${taskId}`);
     expect(inputs[1]).not.toContain('output-late');
+    expect(inputs[2]).not.toContain('output-late');
     await expect(host.dispatch(deliveries[1], options)).resolves.toMatchObject({
       status: 'settled',
     });
     await expect(host.dispatch(deliveries[2], options)).resolves.toMatchObject({
       status: 'settled',
     });
-    expect(inputs).toHaveLength(2);
+    expect(inputs).toHaveLength(3);
     await expect(host.dispatch(deliveries[3], options)).resolves.toMatchObject({
       status: 'started',
     });
-    expect(inputs[2]).toContain('output-late');
+    expect(inputs[3]).toContain('output-late');
   },
 );
 
