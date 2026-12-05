@@ -3,6 +3,7 @@ import { useAtomValue } from 'jotai';
 import { useRecoilValue } from 'recoil';
 import { AgentPanelProvider, useAgentPanelContext } from '~/Providers/AgentPanelContext';
 import { Panel, isEphemeralAgent } from '~/common';
+import { PanelTransition } from '~/components/ui';
 import VersionPanel from './Version/VersionPanel';
 import { eventsFocusAtom } from './Events/focus';
 import AgentPanel from './AgentPanel';
@@ -37,8 +38,14 @@ function AgentPanelSwitchWithContext({ agentId }: { agentId?: string | null }) {
     }
   }, [setActivePanel, setCurrentAgentId, focused]);
 
-  if (activePanel === Panel.version) {
-    return <VersionPanel />;
-  }
-  return <AgentPanel />;
+  const version = activePanel === Panel.version;
+  return (
+    <PanelTransition
+      id={version ? Panel.version : 'agent'}
+      skipInitial
+      className="flex min-h-0 flex-1 flex-col"
+    >
+      {version ? <VersionPanel /> : <AgentPanel />}
+    </PanelTransition>
+  );
 }

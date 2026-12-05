@@ -11,6 +11,7 @@ export { default as AutoHeight } from './AutoHeight';
 export { default as PanelFooter } from './PanelFooter';
 export { default as PanelContent } from './PanelContent';
 export { default as PanelHeader } from './PanelHeader';
+export { default as PanelTransition } from './PanelTransition';
 export { default as TermsAndConditionsModal } from './TermsAndConditionsModal';
 export { default as AdminSettingsDialog } from './AdminSettingsDialog';
 export { default as LocalizedDateRangePicker } from './LocalizedDateRangePicker';

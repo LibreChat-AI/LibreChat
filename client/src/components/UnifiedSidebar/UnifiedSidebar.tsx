@@ -219,6 +219,8 @@ function UnifiedSidebar({
       }
 
       document.body.style.userSelect = 'none';
+      /** A drag follows the pointer; the width tween is for toggles and keyboard steps. */
+      aside.style.transition = 'none';
       const initialWidth = sidebarWidth;
       const maxWidth = (window.innerWidth * 0.4) / remScale;
       /** The scaled minimum can exceed the viewport cap, so it yields to the cap. */
@@ -286,6 +288,7 @@ function UnifiedSidebar({
           pendingClientX = null;
         }
         document.body.style.userSelect = '';
+        aside.style.transition = '';
         resizeCleanupRef.current = null;
         if (commit) {
           localStorage.setItem('side:width', String(Math.round(draftWidth)));

@@ -3,6 +3,7 @@ import { JSX } from 'react/jsx-runtime';
 import * as AlertDialogPrimitive from '@radix-ui/react-alert-dialog';
 import { usePortalContainer } from '../Providers/PortalContext';
 import { useDialogDepth } from './OriginalDialog';
+import { useExitOnUnmount } from './exit';
 import { cn, disabledFillClasses } from '~/utils';
 
 const AlertDialog: React.FC<AlertDialogPrimitive.AlertDialogProps> = AlertDialogPrimitive.Root;
@@ -54,12 +55,26 @@ const AlertDialogContent: React.ForwardRefExoticComponent<
 >(({ className = '', style, ...props }, ref) => {
   const dialogDepth = useDialogDepth();
   const zIndex = dialogDepth > 0 ? 200 + (dialogDepth - 1) * 60 : 50;
+  const overlayRef = React.useRef<HTMLDivElement | null>(null);
+  const contentRef = React.useRef<HTMLDivElement | null>(null);
+  useExitOnUnmount(overlayRef, contentRef);
+  const composedRef = React.useCallback(
+    (node: HTMLDivElement | null) => {
+      contentRef.current = node;
+      if (typeof ref === 'function') {
+        ref(node);
+      } else if (ref) {
+        (ref as React.MutableRefObject<HTMLDivElement | null>).current = node;
+      }
+    },
+    [ref],
+  );
 
   return (
     <AlertDialogPortal>
-      <AlertDialogOverlay />
+      <AlertDialogOverlay ref={overlayRef} />
       <AlertDialogPrimitive.Content
-        ref={ref}
+        ref={composedRef}
         className={cn(
           /** The dialog surface is otherwise borderless: in high contrast it sits on
            *  a canvas of its own colour, so it needs a drawn edge. Positioning uses

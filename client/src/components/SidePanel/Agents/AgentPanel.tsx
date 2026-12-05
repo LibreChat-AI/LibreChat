@@ -61,6 +61,7 @@ import { useAgentPanelContext } from '~/Providers/AgentPanelContext';
 import { resolveCapabilityTools } from './Tools/items/capabilities';
 import { useSaveShortcut } from '~/components/Workspace/Page/guard';
 import { useModelCatalog } from '~/data-provider/Endpoints/models';
+import { PanelTransition } from '~/components/ui';
 import ResetApprovals from '~/components/Agents/ResetApprovals';
 import { Section } from '~/components/Workspace/Page/Section';
 import Failed from '~/components/Workspace/Page/Failed';
@@ -1516,30 +1517,32 @@ export default function AgentPanel() {
               </div>
             </div>
           )}
-          {canEditAgent &&
-            selectionReady &&
-            !agentQuery.isInitialLoading &&
-            activePanel === Panel.model &&
-            modelPanel}
-          {canEditAgent &&
-            selectionReady &&
-            !agentQuery.isInitialLoading &&
-            activePanel === Panel.builder && (
-              <AgentConfig
-                instructionsPromptStatus={instructionsPromptStatus}
-                onRetryInstructionsPrompt={retryInstructionsPrompt}
-                channels={channelsSection}
-                events={eventsSection}
-                providers={providers}
-              />
-            )}
-          {/* Without the editor the builder is not drawn, so a sharer still gets the section here. */}
-          {!canEditAgent && channelsSection}
-          {!canEditAgent && eventsSection}
-          {canEditAgent &&
-            selectionReady &&
-            !agentQuery.isInitialLoading &&
-            activePanel === Panel.advanced && <AdvancedPanel />}
+          <PanelTransition id={activePanel ?? Panel.builder} skipInitial>
+            {canEditAgent &&
+              selectionReady &&
+              !agentQuery.isInitialLoading &&
+              activePanel === Panel.model &&
+              modelPanel}
+            {canEditAgent &&
+              selectionReady &&
+              !agentQuery.isInitialLoading &&
+              activePanel === Panel.builder && (
+                <AgentConfig
+                  instructionsPromptStatus={instructionsPromptStatus}
+                  onRetryInstructionsPrompt={retryInstructionsPrompt}
+                  channels={channelsSection}
+                  events={eventsSection}
+                  providers={providers}
+                />
+              )}
+            {/* Without the editor the builder is not drawn, so a sharer still gets the section here. */}
+            {!canEditAgent && channelsSection}
+            {!canEditAgent && eventsSection}
+            {canEditAgent &&
+              selectionReady &&
+              !agentQuery.isInitialLoading &&
+              activePanel === Panel.advanced && <AdvancedPanel />}
+          </PanelTransition>
         </div>
         {footer}
       </form>

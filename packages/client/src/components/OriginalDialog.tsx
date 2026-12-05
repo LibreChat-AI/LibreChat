@@ -6,6 +6,7 @@ import * as DialogPrimitive from '@radix-ui/react-dialog';
 import type { FocusOutline } from './Focus';
 import { usePortalContainer } from '../Providers/PortalContext';
 import { focusOutlineVariants } from './Focus';
+import { useExitOnUnmount } from './exit';
 import { cn } from '~/utils';
 
 const DialogDepthContext = React.createContext(0);
@@ -353,6 +354,8 @@ const DialogContent: React.ForwardRefExoticComponent<
     const depth = React.useContext(DialogDepthContext);
     const contentZIndex = 140 + (depth - 1) * 60;
     const contentRef = React.useRef<HTMLDivElement | null>(null);
+    const overlayRef = React.useRef<HTMLDivElement | null>(null);
+    useExitOnUnmount(overlayRef, contentRef);
     const closeOnEscapeRef = React.useRef<(event: KeyboardEvent) => void>(() => undefined);
     const composedRef = React.useCallback(
       (node: HTMLDivElement | null) => {
@@ -425,7 +428,7 @@ const DialogContent: React.ForwardRefExoticComponent<
 
     return (
       <DialogPortal forceMount={forceMount}>
-        <DialogOverlay className={overlayClassName} />
+        <DialogOverlay ref={overlayRef} className={overlayClassName} />
         <DialogPrimitive.Content
           ref={composedRef}
           style={{ ...style, zIndex: contentZIndex }}

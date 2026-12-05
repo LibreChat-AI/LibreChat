@@ -1,6 +1,7 @@
 import { useEffect, memo } from 'react';
 import { usePanelRef } from 'react-resizable-panels';
 import { ResizableHandleAlt, ResizablePanel } from '@librechat/client';
+import { PanelTransition } from '~/components/ui';
 import useDirection from '~/hooks/Nav/useDirection';
 
 interface ArtifactsPanelProps {
@@ -10,6 +11,8 @@ interface ArtifactsPanelProps {
   onRenderChange: (shouldRender: boolean) => void;
   /** Rendered before the messages panel (RTL), so the handle follows the panel. */
   reversed?: boolean;
+  /** The panel is closing and is held for its exit. */
+  closing?: boolean;
 }
 
 const ArtifactsPanel = memo(function ArtifactsPanel({
@@ -18,6 +21,7 @@ const ArtifactsPanel = memo(function ArtifactsPanel({
   shouldRender,
   onRenderChange,
   reversed = false,
+  closing = false,
 }: ArtifactsPanelProps) {
   const artifactsPanelRef = usePanelRef();
   const direction = useDirection();
@@ -54,7 +58,14 @@ const ArtifactsPanel = memo(function ArtifactsPanel({
         id="artifacts-panel"
         dir={direction}
       >
-        <div className="h-full min-w-[min(25rem,100%)] overflow-hidden">{panel}</div>
+        <PanelTransition
+          id="pane"
+          from="end"
+          exiting={closing}
+          className="h-full min-w-[min(25rem,100%)] overflow-hidden"
+        >
+          {panel}
+        </PanelTransition>
       </ResizablePanel>
       {reversed && handle}
     </>
