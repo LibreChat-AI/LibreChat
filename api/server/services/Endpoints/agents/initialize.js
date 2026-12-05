@@ -13,6 +13,7 @@ const {
   primeInvokedSkillsForProfiles,
   createWorkspaceAttachmentPrimer,
   createGeneratedFileQueue,
+  prepareAdmittedAgent,
   validateAgentModel,
   extractManualSkills,
   GenerationJobManager,
@@ -67,7 +68,6 @@ const {
   createSubagentCodeRouting,
   hasEntityEmbeddings,
   isStableContextEnabled,
-  AgentNotFoundError,
 } = require('@librechat/api');
 const {
   resolveSubagents,
@@ -278,7 +278,7 @@ const initializeClientWithProvider = async ({
   const requestConversationPromise = resolveRunConversation({
     request: req,
     conversationId,
-    loadConversation: (conversationId) => db.getConvo(req.user.id, conversationId),
+    loadConversation: (id) => db.getConvo(req.user.id, id, { runAdmission: true }),
   });
   const startupTelemetry = getAgentStartupTelemetry(req);
 
@@ -383,38 +383,25 @@ const initializeClientWithProvider = async ({
   const primaryAgentPromise = endpointOption.agent;
   /** Each validation, including handoff and subagents, loads only its agent's provider models. */
   const getEndpointModels = (endpoint) => getEndpointModelsConfig(req, endpoint);
-  const decisionPromise = requestConversationPromise.then((conversation) =>
-    resolveAdmittedCodeEnvironmentDecision({
-      appConfig,
-      conversation,
-      conversationId,
-      requestedMode: runtimeRequestBody?.codeEnvironmentMode,
-      requestedSelections: runtimeRequestBody?.codeWorkspaces,
-      defaultSelections: grantExecution(getMCPRequestContext(req, res))?.codeWorkspaces,
-      readDecision: (id, advanceRevision) =>
-        db.readAdmittedConvoCodeEnvironmentDecision(req.user.id, id, advanceRevision),
-    }),
-  );
-  const validatedPrimaryAgentPromise = Promise.all([primaryAgentPromise, decisionPromise]).then(
-    async ([primaryAgent]) => {
-      if (!primaryAgent) {
-        throw new AgentNotFoundError();
-      }
-
-      const validationResult = await validateAgentModel({
-        req,
-        res,
-        getEndpointModels,
-        logViolation,
-        agent: primaryAgent,
-      });
-      if (!validationResult.isValid) {
-        throw new Error(validationResult.error?.message);
-      }
-
-      return primaryAgent;
-    },
-  );
+  const { admission: decisionPromise, agent: validatedPrimaryAgentPromise } = prepareAdmittedAgent({
+    req,
+    res,
+    agent: primaryAgentPromise,
+    conversation: requestConversationPromise,
+    getEndpointModels,
+    logViolation,
+    validate: validateAgentModel,
+    admit: (conversation) =>
+      resolveAdmittedCodeEnvironmentDecision({
+        appConfig,
+        conversation,
+        conversationId,
+        requestedMode: runtimeRequestBody?.codeEnvironmentMode,
+        requestedSelections: runtimeRequestBody?.codeWorkspaces,
+        defaultSelections: grantExecution(getMCPRequestContext(req, res))?.codeWorkspaces,
+        readDecision: (id) => db.readAdmittedConvoCodeEnvironmentDecision(req.user.id, id),
+      }),
+  });
 
   /**
    * Agent context store - populated after initialization, accessed by callback via closure.

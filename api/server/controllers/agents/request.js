@@ -176,13 +176,20 @@ function getInitializationFailure(error) {
   };
 }
 
-function resolveConversationCreatedAt({ userId, conversationId, isNewConvo, conversation }) {
+function resolveConversationCreatedAt({
+  userId,
+  conversationId,
+  isNewConvo,
+  verifyNewId,
+  conversation,
+}) {
   return resolveConversationAnchor({
     isNewConversation: isNewConvo,
+    verifyNewId,
     loadConversation: () =>
-      conversation !== undefined
+      !isNewConvo && conversation !== undefined
         ? Promise.resolve(conversation)
-        : getConvo(userId, conversationId, { omitMessages: true }),
+        : getConvo(userId, conversationId, { omitMessages: true, runAdmission: true }),
     onLoadError: (error) => {
       logger.warn('[AgentController] Failed to resolve conversation timestamp anchor', {
         conversationId,
@@ -978,6 +985,7 @@ const ResumableAgentController = async (req, res, next, initializeClient, genera
     userId,
     conversationId,
     isNewConvo,
+    verifyNewId: scheduledNewConversationId != null || Boolean(clientRequestId),
     conversation: Object.prototype.hasOwnProperty.call(req, 'resolvedConversation')
       ? req.resolvedConversation
       : undefined,
@@ -991,7 +999,7 @@ const ResumableAgentController = async (req, res, next, initializeClient, genera
     conversationId,
     isNewConvo,
     conversationAnchorPromise,
-    getConvo: (user, id) => getConvo(user, id, { omitMessages: true }),
+    getConvo: (user, id) => getConvo(user, id, { omitMessages: true, runAdmission: true }),
     getChatProject,
     getProjectFiles,
     canUseProjects: projectsAccessFor(req.user, { getRoleByName }),

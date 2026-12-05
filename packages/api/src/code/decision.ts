@@ -1,3 +1,4 @@
+import { MANAGED_LANE } from '@librechat/data-schemas';
 import {
   isCodeEnvironmentMode,
   isCodeWorkspaceSelections,
@@ -21,6 +22,7 @@ export type StoredConversationDecision = Pick<
   TConversation,
   'conversationId' | 'codeEnvironmentMode' | 'codeWorkspaces'
 > & {
+  [MANAGED_LANE]?: boolean;
   codeEnvironmentRevision?: number;
   /** Read in the same snapshot as the workspaces, so a lane report can be fenced by exactly the
    *  attachment the run was admitted on. Absent when the read did not carry it. */
@@ -228,8 +230,7 @@ export function resolvePersistableCodeEnvironmentDecision({
 }
 
 /** When moves are enabled, every ingress must publish its active job before calling this and
- * keep it active through the fenced read. Without moves, only probe for managed state and reuse
- * the owner-scoped conversation the ingress already loaded. */
+ * keep it active through the fenced read. Without moves, reuse only the trusted startup snapshot. */
 export async function resolveAdmittedCodeEnvironmentDecision({
   appConfig,
   readDecision,
@@ -238,7 +239,6 @@ export async function resolveAdmittedCodeEnvironmentDecision({
   appConfig: Pick<AppConfig, 'endpoints'> | undefined;
   readDecision: (
     conversationId: string,
-    advanceRevision?: boolean,
   ) => Promise<(StoredConversationDecision & { legacyAdmissionBlocked?: true }) | null | undefined>;
 }): Promise<{
   decision: ConversationCodeEnvironmentDecision;
@@ -246,9 +246,16 @@ export async function resolveAdmittedCodeEnvironmentDecision({
 }> {
   const moves = resolveCodeEnvironmentMoveVersion(appConfig) != null;
   const { conversationId } = request;
-  const read = conversationId
-    ? await (moves ? readDecision(conversationId) : readDecision(conversationId, false))
-    : null;
+  if (
+    !moves &&
+    conversationId &&
+    request.conversation !== null &&
+    (request.conversation?.conversationId !== conversationId ||
+      request.conversation[MANAGED_LANE] !== false)
+  ) {
+    throw new CodeWorkspaceSelectionError('worker_unavailable');
+  }
+  const read = moves && conversationId ? await readDecision(conversationId) : null;
   if (read?.legacyAdmissionBlocked === true) {
     throw new CodeWorkspaceSelectionError('worker_unavailable');
   }
@@ -258,7 +265,7 @@ export async function resolveAdmittedCodeEnvironmentDecision({
     // Keep owner-loaded metadata, but never the pre-admission environment fields. An absent
     // stored decision must remain absent; the submitted first choice is not persisted yet.
     conversation:
-      conversation == null
+      !moves || conversation == null
         ? conversation
         : {
             ...request.conversation,

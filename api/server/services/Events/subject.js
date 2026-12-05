@@ -36,7 +36,7 @@ module.exports = createSubscriptionHost({
   getRoleByName: methods.getRoleByName,
   access: resolveAgentFireAccess,
   projects: {
-    getConvo: methods.getConvo,
+    getConvo: (user, id) => methods.getConvo(user, id, { runAdmission: true }),
     getChatProject: methods.getChatProject,
     getProjectFiles: methods.getProjectFiles,
   },

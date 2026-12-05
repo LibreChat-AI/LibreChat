@@ -1,3 +1,4 @@
+const { MANAGED_LANE } = jest.requireActual('@librechat/data-schemas');
 /**
  * Unit tests for Open Responses API controller
  * Tests that recordCollectedUsage is called correctly for token spending
@@ -906,6 +907,7 @@ describe('createResponse controller', () => {
       api.validateResponseRequest.mockReturnValueOnce({ request });
       if (continuation)
         require('~/models').getConvo.mockResolvedValueOnce({
+          [MANAGED_LANE]: false,
           conversationId: 'previous',
           codeWorkspaces: selections,
         });
@@ -917,8 +919,8 @@ describe('createResponse controller', () => {
       await createResponse(req, res);
       expect(api.sendResponsesErrorResponse.mock.calls).toEqual([]);
       const fencedRead = require('~/models').readAdmittedConvoCodeEnvironmentDecision;
-      expect(fencedRead).toHaveBeenCalledTimes(1);
-      expect(fencedRead.mock.calls[0][2]).toBe(movesEnabled ? undefined : false);
+      expect(fencedRead).toHaveBeenCalledTimes(movesEnabled ? 1 : 0);
+      expect(require('~/models').getConvo).toHaveBeenCalledTimes(continuation ? 1 : 0);
       expect(api.initializeAgent).toHaveBeenCalledWith(
         expect.objectContaining({
           requestBody: expect.objectContaining({ codeWorkspaces: selections }),
@@ -926,9 +928,31 @@ describe('createResponse controller', () => {
         expect.anything(),
       );
       if (continuation)
-        expect(require('~/models').getConvo).toHaveBeenCalledWith('user-123', 'previous');
+        expect(require('~/models').getConvo).toHaveBeenCalledWith('user-123', 'previous', {
+          runAdmission: true,
+        });
     },
   );
+
+  it('denies a managed continuation from the owner snapshot before model or tool I/O', async () => {
+    const api = require('@librechat/api');
+    const db = require('~/models');
+    api.validateResponseRequest.mockReturnValueOnce({
+      request: {
+        model: 'agent-123',
+        input: 'Hello',
+        stream: false,
+        previous_response_id: 'previous',
+      },
+    });
+    db.getConvo.mockResolvedValueOnce({ conversationId: 'previous', [MANAGED_LANE]: true });
+    await createResponse(req, res);
+    expect(db.getConvo).toHaveBeenCalledTimes(1);
+    expect(db.readAdmittedConvoCodeEnvironmentDecision).not.toHaveBeenCalled();
+    expect(api.initializeAgent).not.toHaveBeenCalled();
+    expect(api.assertAgentModelAllowed).not.toHaveBeenCalled();
+    expect(api.createRun).not.toHaveBeenCalled();
+  });
 
   /** The SDK formatter takes the last summary part carrying text as the history
    *  boundary, so a stored summary whose round failed would replace the turns it
@@ -950,7 +974,11 @@ describe('createResponse controller', () => {
         previous_response_id: 'previous',
       },
     });
-    db.getConvo.mockResolvedValueOnce({ conversationId: 'previous', user: 'user-123' });
+    db.getConvo.mockResolvedValueOnce({
+      [MANAGED_LANE]: false,
+      conversationId: 'previous',
+      user: 'user-123',
+    });
     db.getMessages.mockResolvedValueOnce([
       { messageId: 'stored-assistant', isCreatedByUser: false, content: storedContent },
     ]);
@@ -1007,6 +1035,7 @@ describe('createResponse controller', () => {
       },
     });
     db.getConvo.mockResolvedValueOnce({
+      [MANAGED_LANE]: false,
       conversationId: 'previous',
       codeEnvironmentMode: 'attached',
       codeWorkspaces: [{ environmentId: 'vm', workspaceId: 'projects' }],
@@ -1370,7 +1399,10 @@ describe('createResponse controller', () => {
       conversationId: 'thread-conversation',
       isCreatedByUser: false,
     });
-    db.getConvo.mockResolvedValueOnce({ conversationId: 'thread-conversation' });
+    db.getConvo.mockResolvedValueOnce({
+      [MANAGED_LANE]: false,
+      conversationId: 'thread-conversation',
+    });
     db.getMessages.mockResolvedValueOnce([
       {
         messageId: 'first-input',
@@ -1391,7 +1423,9 @@ describe('createResponse controller', () => {
     await createResponse(req, res);
 
     expect(db.getMessage).toHaveBeenCalledWith({ user: 'user-123', messageId: 'resp_first' });
-    expect(db.getConvo).toHaveBeenCalledWith('user-123', 'thread-conversation');
+    expect(db.getConvo).toHaveBeenCalledWith('user-123', 'thread-conversation', {
+      runAdmission: true,
+    });
     const [history] = require('@librechat/agents').formatAgentMessages.mock.calls[0];
     expect(history.slice(0, 2).map((message) => message.messageId)).toEqual([
       'first-input',
@@ -1423,6 +1457,7 @@ describe('createResponse controller', () => {
       text: 'first answer',
     });
     db.getConvo.mockResolvedValueOnce({
+      [MANAGED_LANE]: false,
       conversationId: 'thread-conversation',
       agent_id: 'agent-123',
     });
@@ -2076,7 +2111,11 @@ describe('createResponse controller', () => {
           previous_response_id: 'resp_imported',
         },
       });
-      db.getConvo.mockResolvedValueOnce({ conversationId: 'resp_imported', user: 'user-123' });
+      db.getConvo.mockResolvedValueOnce({
+        [MANAGED_LANE]: false,
+        conversationId: 'resp_imported',
+        user: 'user-123',
+      });
       db.getMessages.mockResolvedValueOnce([storedMessage]);
       api.assertModelBoundContent.mockImplementationOnce(({ storedMessages }) => {
         expect(storedMessages).toEqual([
@@ -2134,6 +2173,7 @@ describe('createResponse controller', () => {
         },
       });
       db.getConvo.mockResolvedValueOnce({
+        [MANAGED_LANE]: false,
         conversationId: 'resp_path_marked',
         user: 'user-123',
       });
@@ -2190,6 +2230,7 @@ describe('createResponse controller', () => {
         },
       });
       db.getConvo.mockResolvedValueOnce({
+        [MANAGED_LANE]: false,
         conversationId: 'resp_neighboring_model_output',
         user: 'user-123',
       });
@@ -2686,7 +2727,7 @@ describe('createResponse controller', () => {
       getAgent.mockRejectedValueOnce(new Error('speculative agent lookup failed'));
 
       await createResponse(req, res);
-      expect(getConvo).toHaveBeenCalledWith('user-123', 'resp_abc');
+      expect(getConvo).toHaveBeenCalledWith('user-123', 'resp_abc', { runAdmission: true });
       expect(sendResponsesErrorResponse).toHaveBeenCalledWith(
         res,
         404,
@@ -2697,7 +2738,11 @@ describe('createResponse controller', () => {
     it('starts the agent read while owner-scoped conversation validation is in flight', async () => {
       const api = require('@librechat/api');
       const models = require('~/models');
-      models.getConvo.mockResolvedValueOnce({ conversationId: 'resp_abc', user: 'user-123' });
+      models.getConvo.mockResolvedValueOnce({
+        [MANAGED_LANE]: false,
+        conversationId: 'resp_abc',
+        user: 'user-123',
+      });
       let resolveAgent;
       models.getAgent.mockImplementationOnce(
         () =>
@@ -2808,10 +2853,14 @@ describe('createResponse controller', () => {
           previous_response_id: 'resp_abc',
         },
       });
-      getConvo.mockResolvedValueOnce({ conversationId: 'resp_abc', user: 'user-123' });
+      getConvo.mockResolvedValueOnce({
+        [MANAGED_LANE]: false,
+        conversationId: 'resp_abc',
+        user: 'user-123',
+      });
 
       await createResponse(req, res);
-      expect(getConvo).toHaveBeenCalledWith('user-123', 'resp_abc');
+      expect(getConvo).toHaveBeenCalledWith('user-123', 'resp_abc', { runAdmission: true });
       expect(sendResponsesErrorResponse).not.toHaveBeenCalledWith(
         res,
         404,
@@ -2837,6 +2886,7 @@ describe('createResponse controller', () => {
         },
       });
       getConvo.mockResolvedValueOnce({
+        [MANAGED_LANE]: false,
         conversationId: 'child-thread',
         user: 'user-123',
         subagentThread: { parentConversationId: 'parent-thread' },
@@ -3529,7 +3579,7 @@ describe('createResponse controller', () => {
           },
         });
         if (continuation) {
-          db.getConvo.mockResolvedValueOnce({ conversationId: 'previous' });
+          db.getConvo.mockResolvedValueOnce({ [MANAGED_LANE]: false, conversationId: 'previous' });
           db.getMessages.mockResolvedValueOnce([
             {
               messageId: 'prior-input',
@@ -3822,7 +3872,11 @@ describe('createResponse controller', () => {
         conversationId: priorConversation,
         isCreatedByUser: false,
       });
-      db.getConvo.mockResolvedValueOnce({ conversationId: priorConversation, user: req.user.id });
+      db.getConvo.mockResolvedValueOnce({
+        [MANAGED_LANE]: false,
+        conversationId: priorConversation,
+        user: req.user.id,
+      });
       db.getMessages.mockResolvedValueOnce([
         {
           messageId: 'resp_prior',
@@ -3834,7 +3888,9 @@ describe('createResponse controller', () => {
       ]);
       await createResponse(req, res);
       expect(api.sendResponsesErrorResponse.mock.calls).toEqual([]);
-      expect(db.getConvo).toHaveBeenCalledWith(req.user.id, priorConversation);
+      expect(db.getConvo).toHaveBeenCalledWith(req.user.id, priorConversation, {
+        runAdmission: true,
+      });
       expect(
         db.saveMessage.mock.calls.find(([, message]) => message.isCreatedByUser)?.[1],
       ).toMatchObject({ conversationId: priorConversation, parentMessageId: 'resp_prior' });

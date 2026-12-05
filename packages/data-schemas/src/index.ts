@@ -329,3 +329,5 @@ export type {
   RestoreRunGrant,
   RestoreRunRequest,
 } from './methods/restoreBinding';
+
+export { MANAGED_LANE } from './methods/conversation';

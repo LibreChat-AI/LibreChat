@@ -1,3 +1,4 @@
+const { MANAGED_LANE } = jest.requireActual('@librechat/data-schemas');
 /**
  * Unit tests for OpenAI-compatible API controller
  * Tests that recordCollectedUsage is called correctly for token spending
@@ -156,6 +157,7 @@ jest.mock('nanoid', () => ({
 }));
 
 jest.mock('@librechat/data-schemas', () => ({
+  MANAGED_LANE: jest.requireActual('@librechat/data-schemas').MANAGED_LANE,
   logger: {
     debug: jest.fn(),
     info: jest.fn(),
@@ -1188,7 +1190,14 @@ describe('OpenAIChatCompletionController', () => {
 
   it('runs a temporary conversation as temporary for Langfuse', async () => {
     const { createRun } = require('@librechat/api');
-    req.resolvedConversation = { isTemporary: true };
+    require('@librechat/api').validateRequest.mockReturnValueOnce({
+      request: { model: 'agent-123', messages: [], conversation_id: 'temporary' },
+    });
+    require('~/models').getConvo.mockResolvedValueOnce({
+      conversationId: 'temporary',
+      [MANAGED_LANE]: false,
+      isTemporary: true,
+    });
 
     await OpenAIChatCompletionController(req, res);
 
@@ -1828,6 +1837,7 @@ describe('OpenAIChatCompletionController', () => {
         });
         if (continuation)
           require('~/models').getConvo.mockResolvedValueOnce({
+            [MANAGED_LANE]: false,
             conversationId: 'convo-abc',
             codeWorkspaces: selections,
           });
@@ -1838,8 +1848,8 @@ describe('OpenAIChatCompletionController', () => {
           });
         await OpenAIChatCompletionController(req, res);
         const fencedRead = require('~/models').readAdmittedConvoCodeEnvironmentDecision;
-        expect(fencedRead).toHaveBeenCalledTimes(1);
-        expect(fencedRead.mock.calls[0][2]).toBe(movesEnabled ? undefined : false);
+        expect(fencedRead).toHaveBeenCalledTimes(movesEnabled ? 1 : 0);
+        expect(require('~/models').getConvo).toHaveBeenCalledTimes(continuation ? 1 : 0);
         expect(api.initializeAgent).toHaveBeenCalledWith(
           expect.objectContaining({
             requestBody: expect.objectContaining({ codeWorkspaces: selections }),
@@ -1847,9 +1857,26 @@ describe('OpenAIChatCompletionController', () => {
           expect.anything(),
         );
         if (continuation)
-          expect(require('~/models').getConvo).toHaveBeenCalledWith('user-123', 'convo-abc');
+          expect(require('~/models').getConvo).toHaveBeenCalledWith('user-123', 'convo-abc', {
+            runAdmission: true,
+          });
       },
     );
+    it('denies a managed continuation from the owner snapshot before model or tool I/O', async () => {
+      const api = require('@librechat/api');
+      const db = require('~/models');
+      api.validateRequest.mockReturnValueOnce({
+        request: { model: 'agent-123', messages: [], stream: false, conversation_id: 'convo-abc' },
+      });
+      db.getConvo.mockResolvedValueOnce({ conversationId: 'convo-abc', [MANAGED_LANE]: true });
+      await OpenAIChatCompletionController(req, res);
+      expect(db.getConvo).toHaveBeenCalledTimes(1);
+      expect(db.readAdmittedConvoCodeEnvironmentDecision).not.toHaveBeenCalled();
+      expect(api.initializeAgent).not.toHaveBeenCalled();
+      expect(api.assertAgentModelAllowed).not.toHaveBeenCalled();
+      expect(api.createRun).not.toHaveBeenCalled();
+    });
+
     it('should skip ownership check when conversation_id is not provided', async () => {
       const { getConvo } = require('~/models');
       await OpenAIChatCompletionController(req, res);
@@ -1880,13 +1907,17 @@ describe('OpenAIChatCompletionController', () => {
       getConvo.mockResolvedValueOnce(null);
       getAgent.mockRejectedValueOnce(new Error('speculative agent lookup failed'));
       await OpenAIChatCompletionController(req, res);
-      expect(getConvo).toHaveBeenCalledWith('user-123', 'convo-abc');
+      expect(getConvo).toHaveBeenCalledWith('user-123', 'convo-abc', { runAdmission: true });
       expect(res.status).toHaveBeenCalledWith(404);
     });
     it('starts the agent read while owner-scoped conversation validation is in flight', async () => {
       const api = require('@librechat/api');
       const models = require('~/models');
-      models.getConvo.mockResolvedValueOnce({ conversationId: 'convo-abc', user: 'user-123' });
+      models.getConvo.mockResolvedValueOnce({
+        [MANAGED_LANE]: false,
+        conversationId: 'convo-abc',
+        user: 'user-123',
+      });
       let resolveAgent;
       models.getAgent.mockImplementationOnce(
         () =>
@@ -1984,10 +2015,14 @@ describe('OpenAIChatCompletionController', () => {
           conversation_id: 'convo-abc',
         },
       });
-      getConvo.mockResolvedValueOnce({ conversationId: 'convo-abc', user: 'user-123' });
+      getConvo.mockResolvedValueOnce({
+        [MANAGED_LANE]: false,
+        conversationId: 'convo-abc',
+        user: 'user-123',
+      });
 
       await OpenAIChatCompletionController(req, res);
-      expect(getConvo).toHaveBeenCalledWith('user-123', 'convo-abc');
+      expect(getConvo).toHaveBeenCalledWith('user-123', 'convo-abc', { runAdmission: true });
       expect(res.status).not.toHaveBeenCalledWith(404);
     });
 
@@ -2511,7 +2546,11 @@ describe('OpenAIChatCompletionController', () => {
           parent_message_id: 'parent-123',
         },
       });
-      getConvo.mockResolvedValueOnce({ conversationId: 'conversation-123', user: 'user-123' });
+      getConvo.mockResolvedValueOnce({
+        [MANAGED_LANE]: false,
+        conversationId: 'conversation-123',
+        user: 'user-123',
+      });
 
       await OpenAIChatCompletionController(req, res);
 
@@ -2563,7 +2602,11 @@ describe('OpenAIChatCompletionController', () => {
           conversation_id: 'conversation-123',
         },
       });
-      getConvo.mockResolvedValueOnce({ conversationId: 'conversation-123', user: 'user-123' });
+      getConvo.mockResolvedValueOnce({
+        [MANAGED_LANE]: false,
+        conversationId: 'conversation-123',
+        user: 'user-123',
+      });
 
       await OpenAIChatCompletionController(req, res);
 

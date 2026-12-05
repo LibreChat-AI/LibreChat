@@ -107,6 +107,23 @@ const MANAGED_LANE_FIELDS = [
   'codeRestoredLane',
 ] as const;
 
+/** Private startup metadata. Symbols survive server-side snapshot copies but never JSON. */
+export const MANAGED_LANE: unique symbol = Symbol('managed conversation lane');
+
+type ConversationRead = IConversation & { [MANAGED_LANE]?: boolean };
+
+const MANAGED_LANE_PROJECTION = MANAGED_LANE_FIELDS.map((field) => `+${field}`).join(' ');
+
+function stripManagedLane(stored: IConversation): boolean {
+  let managed = false;
+  for (const field of MANAGED_LANE_FIELDS) {
+    if (!Object.prototype.hasOwnProperty.call(stored, field)) continue;
+    managed = true;
+    delete stored[field];
+  }
+  return managed;
+}
+
 /** Written only by the lane methods, so no save, unset or import may reach them. */
 const LANE_PRIVATE_FIELDS = [
   'laneGit',
@@ -408,6 +425,7 @@ type SaveConversationContext = {
 type ConversationProjection = {
   /** Omit message references from the MongoDB result, not from the stored conversation. */
   omitMessages?: boolean;
+  runAdmission?: boolean;
 };
 
 export interface ConversationMethods {
@@ -415,7 +433,8 @@ export interface ConversationMethods {
   searchConversation(
     conversationId: string,
     fieldsToSelect?: string | null,
-  ): Promise<IConversation | null>;
+    admissionOwner?: string,
+  ): Promise<ConversationRead | null>;
   saveConvo(
     ctx: SaveConversationContext,
     data: { conversationId: string; newConversationId?: string; [key: string]: unknown },
@@ -510,7 +529,6 @@ export interface ConversationMethods {
   readAdmittedConvoCodeEnvironmentDecision(
     user: string,
     conversationId: string,
-    advanceRevision?: boolean,
   ): Promise<LegacyCodeEnvironmentRead | null>;
   replaceConvoCodeEnvironmentDecision(
     params: {
@@ -562,7 +580,7 @@ export interface ConversationMethods {
     user: string,
     conversationId: string,
     options?: ConversationProjection,
-  ): Promise<IConversation | null>;
+  ): Promise<ConversationRead | null>;
   getConvoForDisplay(
     user: string,
     conversationId: string,
@@ -585,7 +603,7 @@ export interface ConversationMethods {
     bindingId: string;
     sourceKeyId: string;
     tenantId?: string;
-  }): Promise<IAgentEventBindingRecord | null>;
+  }): Promise<(IAgentEventBindingRecord & { [MANAGED_LANE]?: boolean }) | null>;
   getAgentEventActorSnapshot(input: {
     user: string;
     conversationId: string;
@@ -905,10 +923,23 @@ export function createConversationMethods(
   async function searchConversation(
     conversationId: string,
     fieldsToSelect: string | null = 'conversationId user',
+    admissionOwner?: string,
   ) {
     try {
       const Conversation = mongoose.models.Conversation as Model<IConversation>;
-      return await Conversation.findOne({ conversationId }, fieldsToSelect).lean<IConversation>();
+      const query = Conversation.findOne(
+        { conversationId },
+        admissionOwner === undefined
+          ? fieldsToSelect
+          : `${fieldsToSelect ?? ''} ${MANAGED_LANE_PROJECTION}`,
+      );
+      const stored = await query.lean<IConversation>();
+      if (stored == null || admissionOwner === undefined) return stored;
+      const managed = stripManagedLane(stored);
+      // The access guard must still distinguish a missing row from a foreign row.
+      return stored.user === admissionOwner
+        ? Object.assign(stored, { [MANAGED_LANE]: managed })
+        : stored;
     } catch (error) {
       logger.error('[searchConversation] Error searching conversation', error);
       throw new Error('Error searching conversation');
@@ -921,10 +952,15 @@ export function createConversationMethods(
   async function getConvo(user: string, conversationId: string, options?: ConversationProjection) {
     try {
       const Conversation = mongoose.models.Conversation as Model<IConversation>;
-      return await Conversation.findOne(
-        { user, conversationId },
-        options?.omitMessages ? { messages: 0 } : undefined,
-      ).lean<IConversation>();
+      const messages = options?.omitMessages ? '-messages' : undefined;
+      const projection = options?.runAdmission
+        ? [messages, MANAGED_LANE_PROJECTION].filter(Boolean).join(' ')
+        : messages;
+      const query = Conversation.findOne({ user, conversationId }, projection);
+      const stored = await query.lean<IConversation>();
+      return stored != null && options?.runAdmission
+        ? Object.assign(stored, { [MANAGED_LANE]: stripManagedLane(stored) })
+        : stored;
     } catch (error) {
       logger.error('[getConvo] Error getting single conversation', error);
       throw new Error('Error getting single conversation');
@@ -1023,7 +1059,7 @@ export function createConversationMethods(
     bindingId: string;
     sourceKeyId: string;
     tenantId?: string;
-  }): Promise<IAgentEventBindingRecord | null> {
+  }): Promise<(IAgentEventBindingRecord & { [MANAGED_LANE]?: boolean }) | null> {
     const Conversation = mongoose.models.Conversation as Model<IConversation>;
     const conversation = await Conversation.findOne({
       user: input.user,
@@ -1035,6 +1071,7 @@ export function createConversationMethods(
       .select(
         'conversationId agent_id tenantId isTemporary expiredAt subagentThread +agentEventBinding',
       )
+      .select(MANAGED_LANE_PROJECTION)
       .lean<IConversation>();
     if (
       conversation?.agentEventBinding == null ||
@@ -1044,6 +1081,7 @@ export function createConversationMethods(
       return null;
     }
     return {
+      [MANAGED_LANE]: stripManagedLane(conversation),
       conversationId: conversation.conversationId,
       agentId: conversation.agent_id,
       ...(conversation.tenantId == null ? {} : { tenantId: conversation.tenantId }),
@@ -3595,20 +3633,15 @@ export function createConversationMethods(
     });
   }
 
-  /** Legacy admission cannot run a managed lane. With moves disabled this is a read-only
-   * probe; otherwise the exclusion and revision bump must happen in the same operation. */
+  /** When moves are enabled, exclude managed lanes and bump the revision atomically. */
   async function readAdmittedConvoCodeEnvironmentDecision(
     user: string,
     conversationId: string,
-    advanceRevision = true,
   ): Promise<LegacyCodeEnvironmentRead | null> {
     const Conversation = mongoose.models.Conversation as Model<IConversation>;
     const owner = { user, conversationId };
     const managed = MANAGED_LANE_FIELDS.map((field) => ({ [field]: { $exists: true } }));
     const blocked = { conversationId, legacyAdmissionBlocked: true } as const;
-    if (!advanceRevision) {
-      return (await Conversation.exists({ ...owner, $or: managed })) ? blocked : null;
-    }
     const admitted = await withoutMeiliIndexing(
       Conversation.findOneAndUpdate(
         { ...owner, $nor: managed },

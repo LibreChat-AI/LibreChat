@@ -17,7 +17,7 @@ import type {
   IMessage,
   AppConfig,
 } from '../types';
-import { ConversationMethods, createConversationMethods } from './conversation';
+import { MANAGED_LANE, ConversationMethods, createConversationMethods } from './conversation';
 import { tenantStorage, runAsSystem } from '~/config/tenantContext';
 import { createChatProjectMethods } from './chatProject';
 import { MAX_EXCLUDED_FILES } from '~/types/convo';
@@ -1998,6 +1998,46 @@ describe('Conversation Operations', () => {
       const result = await moveFromStored(conversationId, [vm]);
 
       expect(result?.codeWorkspaces).toEqual([vm]);
+    });
+
+    it.each([
+      'codeRestoreGrant',
+      'codeRunGrant',
+      'codeRestoreCommit',
+      'codeRestoreEvidencePin',
+      'codeRestoredLane',
+    ])('reads presence of %s in the startup query without exposing its value', async (field) => {
+      const conversationId = await seedDecision({
+        codeEnvironmentMode: 'attached',
+        codeWorkspaces: [mac],
+      });
+      const owner = 'user123';
+      const read = jest.spyOn(Conversation.collection, 'findOne');
+      try {
+        const pristine = await methods.getConvo(owner, conversationId, { runAdmission: true });
+        expect(pristine?.[MANAGED_LANE]).toBe(false);
+        await Conversation.collection.updateOne({ conversationId }, { $set: { [field]: null } });
+        read.mockClear();
+        const snapshot = await methods.getConvo(owner, conversationId, {
+          omitMessages: true,
+          runAdmission: true,
+        });
+        expect(read).toHaveBeenCalledTimes(1);
+        expect(snapshot?.[MANAGED_LANE]).toBe(true);
+        expect(snapshot).not.toHaveProperty(field);
+        expect(snapshot).not.toHaveProperty('messages');
+        expect(JSON.parse(JSON.stringify(snapshot))[field]).toBeUndefined();
+        const access = await methods.searchConversation(conversationId, '-messages', owner);
+        expect(access?.[MANAGED_LANE]).toBe(true);
+        expect(access).not.toHaveProperty(field);
+        expect(
+          (await methods.searchConversation(conversationId, '-messages', 'other'))?.[MANAGED_LANE],
+        ).toBeUndefined();
+        expect(await methods.getConvo('other', conversationId, { runAdmission: true })).toBeNull();
+        expect((await methods.getConvo(owner, conversationId))?.[MANAGED_LANE]).toBeUndefined();
+      } finally {
+        read.mockRestore();
+      }
     });
 
     it('advances the revision and returns the snapshot in one database round trip', async () => {

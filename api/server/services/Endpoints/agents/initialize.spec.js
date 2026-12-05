@@ -1,3 +1,4 @@
+const { MANAGED_LANE } = require('@librechat/data-schemas');
 const mongoose = require('mongoose');
 const {
   ResourceType,
@@ -228,7 +229,11 @@ describe('initializeClient — processAgent ACL gate', () => {
         codeEnvironmentRevision: 7,
         [field]: {},
       });
-      req.resolvedConversation = await db.getConvo(req.user.id, requestBody.conversationId);
+      req.resolvedConversation = await db.getConvo(req.user.id, requestBody.conversationId, {
+        runAdmission: true,
+      });
+      const read = jest.spyOn(db, 'getConvo');
+      const fenced = jest.spyOn(db, 'readAdmittedConvoCodeEnvironmentDecision');
       expect(req.resolvedConversation).not.toHaveProperty(field);
       const fetch = jest.spyOn(globalThis, 'fetch');
       try {
@@ -248,6 +253,8 @@ describe('initializeClient — processAgent ACL gate', () => {
           codeEnvironmentRevision: 7,
           [field]: {},
         });
+        expect(read).not.toHaveBeenCalled();
+        expect(fenced).toHaveBeenCalledTimes(moves ? 1 : 0);
         expect(mockValidateAgentModel).not.toHaveBeenCalled();
         expect(getEndpointModelsConfig).not.toHaveBeenCalled();
         expect(mockInitializeAgent).not.toHaveBeenCalled();
@@ -256,6 +263,8 @@ describe('initializeClient — processAgent ACL gate', () => {
         expect(agentClientArgs).toBeUndefined();
         expect(fetch).not.toHaveBeenCalled();
       } finally {
+        read.mockRestore();
+        fenced.mockRestore();
         fetch.mockRestore();
       }
     },
@@ -1294,11 +1303,11 @@ describe('initializeClient — processAgent ACL gate', () => {
     const admission = deferred();
     const validating = deferred();
     const models = deferred();
-    const read = jest
-      .spyOn(db, 'readAdmittedConvoCodeEnvironmentDecision')
-      .mockReturnValue(admission.promise);
+    const read = jest.spyOn(db, 'getConvo').mockReturnValue(admission.promise);
+    const fenced = jest.spyOn(db, 'readAdmittedConvoCodeEnvironmentDecision');
     const createPermission = deferred();
     const req = makeReq();
+    delete req.resolvedConversation;
     req.config.endpoints.agents = { capabilities: ['skills'] };
     mockInitializeAgent.mockResolvedValue(makePrimaryConfig([]));
     getEndpointModelsConfig.mockReturnValueOnce(models.promise);
@@ -1321,7 +1330,11 @@ describe('initializeClient — processAgent ACL gate', () => {
 
       expect(canCreateSkillSpy).toHaveBeenCalledWith({ req });
       await new Promise((resolve) => setImmediate(resolve));
-      expect(read).toHaveBeenCalledWith(req.user.id, req.body.conversationId, false);
+      expect(read).toHaveBeenCalledWith(req.user.id, req.body.conversationId, {
+        runAdmission: true,
+      });
+      expect(read).toHaveBeenCalledTimes(1);
+      expect(fenced).not.toHaveBeenCalled();
       expect(mockValidateAgentModel).not.toHaveBeenCalled();
       admission.resolve(null);
       await validating.promise;
@@ -1339,6 +1352,7 @@ describe('initializeClient — processAgent ACL gate', () => {
       expect(mockInitializeAgent).toHaveBeenCalledTimes(1);
     } finally {
       read.mockRestore();
+      fenced.mockRestore();
       canCreateSkillSpy.mockRestore();
     }
   });
@@ -1367,6 +1381,7 @@ describe('initializeClient — processAgent ACL gate', () => {
 
       conversation.resolve({
         conversationId: 'conv_1',
+        [MANAGED_LANE]: false,
         chatProjectId: 'project-1',
         user: req.user.id,
         tenantId: null,
@@ -1833,6 +1848,7 @@ describe('initializeClient — subagent loading', () => {
     req.config.endpoints.agents.capabilities.push('run_in_background');
     req.resolvedConversation = {
       conversationId: 'conv_sub',
+      [MANAGED_LANE]: false,
       subagentThread: { depth: 1 },
     };
 
@@ -3080,7 +3096,10 @@ describe('initializeClient — subagent loading', () => {
             ...conversation.toObject(),
             codeWorkspaces: [{ environmentId: 'old-machine', workspaceId: 'old-project' }],
           };
-        } else if (source === 'resolved') req.resolvedConversation = conversation.toObject();
+        } else if (source === 'resolved')
+          req.resolvedConversation = await db.getConvo(req.user.id, req.body.conversationId, {
+            runAdmission: true,
+          });
         else if (source !== 'resolved-null') delete req.resolvedConversation;
         if (source.startsWith('override')) {
           conversation.codeWorkspaces = [
@@ -3151,11 +3170,14 @@ describe('initializeClient — subagent loading', () => {
           return;
         }
         await initialization;
-        expect(readSpy).toHaveBeenCalledWith(
-          req.user.id,
-          requestBody?.conversationId ?? req.body.conversationId,
-          movesEnabled ? undefined : false,
-        );
+        if (movesEnabled) {
+          expect(readSpy).toHaveBeenCalledWith(
+            req.user.id,
+            requestBody?.conversationId ?? req.body.conversationId,
+          );
+        } else {
+          expect(readSpy).not.toHaveBeenCalled();
+        }
         if (defaultsWithoutAttached) {
           expect(fetchSpy).not.toHaveBeenCalled();
           expect(agentClientArgs.mcpRequestBody).toEqual(

@@ -513,7 +513,7 @@ const executeResponse = async (envelope, { req, res }) => {
             rejectSubagentThread: true,
           },
           {
-            getConvo: db.getConvo,
+            getConvo: (user, id) => db.getConvo(user, id, { runAdmission: true }),
             getChatProject: db.getChatProject,
             getProjectFiles: db.getProjectFiles,
             canUseProjects: projectsAccessFor(principal, db),
@@ -559,12 +559,11 @@ const executeResponse = async (envelope, { req, res }) => {
       const { decision: codeEnvironmentDecision, conversation: admittedConversation } =
         await resolveAdmittedCodeEnvironmentDecision({
           appConfig,
-          conversation: req.resolvedConversation,
+          conversation: request.previous_response_id == null ? null : req.resolvedConversation,
           conversationId,
           requestedMode: request.code_environment_mode,
           requestedSelections: request.code_workspaces,
-          readDecision: (id, advanceRevision) =>
-            db.readAdmittedConvoCodeEnvironmentDecision(principal.userId, id, advanceRevision),
+          readDecision: (id) => db.readAdmittedConvoCodeEnvironmentDecision(principal.userId, id),
         });
       await assertAgentModelAllowed({ agent, getEndpointModels });
       req.resolvedConversation = admittedConversation;

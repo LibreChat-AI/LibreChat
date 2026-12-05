@@ -1845,7 +1845,7 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle)
       const claimedProjectContextConflict = await rejectChangedResumeProjectContext(
         { req, conversationId, expectedKey: pendingAction?.projectContextKey, job: job.metadata },
         {
-          getConvo,
+          getConvo: (user, id) => getConvo(user, id, { runAdmission: true }),
           getChatProject,
           getProjectFiles,
           canUseProjects: projectsAccessFor(req.user, { getRoleByName }),

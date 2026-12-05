@@ -89,6 +89,29 @@ describe('resolveConversationAnchor', () => {
     expect(loadConversation).not.toHaveBeenCalled();
   });
 
+  it('loads a reusable new-chat ID instead of assuming the conversation is absent', async () => {
+    const conversation = { createdAt: fallback };
+    const loadConversation = jest.fn().mockResolvedValue(conversation);
+    const result = await resolveConversationAnchor({
+      isNewConversation: true,
+      verifyNewId: true,
+      loadConversation,
+    });
+    expect(result.conversation).toBe(conversation);
+    expect(loadConversation).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not treat a failed reusable-ID lookup as absence', async () => {
+    const error = new Error('conversation store unavailable');
+    await expect(
+      resolveConversationAnchor({
+        isNewConversation: true,
+        verifyNewId: true,
+        loadConversation: jest.fn().mockRejectedValue(error),
+      }),
+    ).rejects.toBe(error);
+  });
+
   it('returns an existing conversation with a normalized creation time', async () => {
     const conversation = {
       conversationId: 'conversation-1',

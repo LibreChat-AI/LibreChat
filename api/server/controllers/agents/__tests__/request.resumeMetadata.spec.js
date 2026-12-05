@@ -1183,6 +1183,7 @@ describe('ResumableAgentController resume metadata', () => {
       if (source === 'database') {
         expect(mockGetConvo).toHaveBeenCalledWith('user-123', conversationId, {
           omitMessages: true,
+          runAdmission: true,
         });
       } else {
         expect(mockGetConvo).not.toHaveBeenCalled();
@@ -1353,6 +1354,7 @@ describe('ResumableAgentController resume metadata', () => {
       config: {},
     };
     const initializeClient = jest.fn().mockRejectedValue(new Error('stop before provider'));
+    mockGetConvo.mockResolvedValueOnce(null);
 
     await AgentController(req, createResumableResponse(), jest.fn(), initializeClient, null);
 
@@ -1407,6 +1409,7 @@ describe('ResumableAgentController resume metadata', () => {
       config: {},
     };
     const initializeClient = jest.fn().mockRejectedValue(new Error('stop before provider'));
+    mockGetConvo.mockResolvedValueOnce(null);
 
     await AgentController(req, createResumableResponse(), jest.fn(), initializeClient, null);
 

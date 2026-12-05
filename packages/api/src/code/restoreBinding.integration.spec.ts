@@ -3,6 +3,7 @@ import { FileSources } from 'librechat-data-provider';
 import { MongoMemoryReplSet } from 'mongodb-memory-server';
 import { createHash, generateKeyPairSync, randomBytes, randomUUID, sign } from 'node:crypto';
 import {
+  MANAGED_LANE,
   createModels,
   createMethods,
   physicalLane,
@@ -1178,18 +1179,12 @@ describe('opt-in managed restore binding', () => {
       const { scope, reserve, replace, seal, verifier } = await seed();
       const grant = await reserve();
       verifier.envelope = seal(grant);
-      for (const advanceRevision of [false, true]) {
-        await expect(
-          methods.readAdmittedConvoCodeEnvironmentDecision(
-            user,
-            scope.conversationId,
-            advanceRevision,
-          ),
-        ).resolves.toEqual({
-          conversationId: scope.conversationId,
-          legacyAdmissionBlocked: true,
-        });
-      }
+      await expect(
+        methods.getConvo(user, scope.conversationId, { runAdmission: true }),
+      ).resolves.toMatchObject({ [MANAGED_LANE]: true });
+      await expect(
+        methods.readAdmittedConvoCodeEnvironmentDecision(user, scope.conversationId),
+      ).resolves.toEqual({ conversationId: scope.conversationId, legacyAdmissionBlocked: true });
       await expect(run(scope)).resolves.toBeNull();
       await expect(replace(grant)).resolves.toEqual({ ok: true });
     }));
