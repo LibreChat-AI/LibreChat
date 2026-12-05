@@ -7,10 +7,10 @@ import {
   useGetEndpointsQuery,
   useGetAssistantDocsQuery,
 } from '~/data-provider';
+import { PanelTransition } from '~/components/ui';
 import AssistantPanel from './AssistantPanel';
 import { useChatContext } from '~/Providers';
 import ActionsPanel from './ActionsPanel';
-import { PanelTransition } from '~/components/ui';
 import { Panel } from '~/common';
 
 export default function PanelSwitch() {

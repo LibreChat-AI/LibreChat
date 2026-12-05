@@ -3,8 +3,8 @@ import { JSX } from 'react/jsx-runtime';
 import * as AlertDialogPrimitive from '@radix-ui/react-alert-dialog';
 import { usePortalContainer } from '../Providers/PortalContext';
 import { useDialogDepth } from './OriginalDialog';
-import { useExitOnUnmount } from './exit';
 import { cn, disabledFillClasses } from '~/utils';
+import { useExitOnUnmount } from './exit';
 
 const AlertDialog: React.FC<AlertDialogPrimitive.AlertDialogProps> = AlertDialogPrimitive.Root;
 

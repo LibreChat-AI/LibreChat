@@ -1,8 +1,8 @@
 import { useEffect, memo } from 'react';
 import { usePanelRef } from 'react-resizable-panels';
 import { ResizableHandleAlt, ResizablePanel } from '@librechat/client';
-import { PanelTransition } from '~/components/ui';
 import useDirection from '~/hooks/Nav/useDirection';
+import { PanelTransition } from '~/components/ui';
 
 interface ArtifactsPanelProps {
   panel: React.ReactNode | null;
