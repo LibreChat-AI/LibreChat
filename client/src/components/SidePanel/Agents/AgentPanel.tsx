@@ -72,6 +72,7 @@ import VersionPanel from './Version/VersionPanel';
 import { hasUnsavedEdits } from './Page/unsaved';
 import useQueuedSave from './Page/queue';
 import PageLoading from './Page/Loading';
+import Leaving from './Page/Leaving';
 import Back from './Page/Back';
 import '~/components/Workspace/Page/page.css';
 import './Page/page.css';
@@ -1449,6 +1450,7 @@ export default function AgentPanel() {
 
   return (
     <FormProvider {...methods}>
+      <Leaving onSaveAndLeave={saveThen} />
       <form
         id={formId}
         onSubmit={handleSubmit(onSubmit)}
