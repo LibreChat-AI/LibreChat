@@ -52,12 +52,12 @@ export default function PanelTransition({
       inert={exiting ? '' : undefined}
       className={cn(
         exiting && [
-          'animate-out fade-out-0 pointer-events-none ease-(--resize-ease) motion-safe:duration-150 motion-reduce:animate-none',
+          'motion-safe:animate-out fade-out-0 pointer-events-none ease-(--resize-ease) motion-safe:duration-150 motion-reduce:animate-none',
           EXIT[from],
         ],
         !exiting &&
           animate && [
-            'animate-in fade-in-0 ease-(--resize-ease) motion-safe:duration-200 motion-reduce:animate-none',
+            'motion-safe:animate-in fade-in-0 ease-(--resize-ease) motion-safe:duration-200 motion-reduce:animate-none',
             ENTER[from],
           ],
         className,
