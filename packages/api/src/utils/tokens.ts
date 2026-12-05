@@ -823,3 +823,79 @@ export function processModelData(input: z.infer<typeof inputSchema>): EndpointTo
 
   return tokenConfig;
 }
+
+/** One `/models` entry, read leniently: every field is provider-specific. */
+interface ReportedModel {
+  id?: unknown;
+  context_length?: unknown;
+  max_model_len?: unknown;
+  meta?: { n_ctx?: unknown } | null;
+  status?: { args?: unknown } | null;
+}
+
+function toPositiveInteger(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isInteger(value) && value > 0 ? value : undefined;
+}
+
+/** The `--ctx-size` (`-c`) a llama.cpp router starts a model with; `0` means the model's own window. */
+function readContextArgument(args: unknown): number | undefined {
+  if (!Array.isArray(args)) {
+    return undefined;
+  }
+  let value: unknown;
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    if (arg === '--ctx-size' || arg === '-c') {
+      value = args[i + 1];
+    } else if (typeof arg === 'string' && arg.startsWith('--ctx-size=')) {
+      value = arg.slice('--ctx-size='.length);
+    }
+  }
+  const size = typeof value === 'string' && /^\d+$/.test(value) ? Number(value) : undefined;
+  return size != null && Number.isSafeInteger(size) ? size : undefined;
+}
+
+/**
+ * The context window a provider reports for one `/models` entry, preferring the
+ * window the server runs over the model's trained maximum:
+ * 1. the loaded model's context: llama.cpp `meta.n_ctx`, vLLM `max_model_len`;
+ * 2. a model a llama.cpp router has not loaded yet: its `--ctx-size` launch
+ *    argument, capped at `context_length` (the router reports the trained window there);
+ * 3. `context_length` (OpenRouter and gateways that mirror its shape).
+ */
+export function getReportedContext(model: ReportedModel): number | undefined {
+  const served = toPositiveInteger(model.meta?.n_ctx) ?? toPositiveInteger(model.max_model_len);
+  if (served != null) {
+    return served;
+  }
+  const trained = toPositiveInteger(model.context_length);
+  const configured = readContextArgument(model.status?.args);
+  if (configured != null && configured > 0) {
+    return trained == null ? configured : Math.min(configured, trained);
+  }
+  return trained;
+}
+
+/**
+ * Reads the context windows a provider's `/models` list reports, for lists
+ * {@link processModelData} does not accept (llama.cpp, vLLM, gateways without
+ * pricing). Entries carry `context` only, so billing keeps its usual rates.
+ */
+export function processReportedContexts(input: unknown): Record<string, { context: number }> {
+  const data = (input as { data?: unknown } | null)?.data;
+  if (!Array.isArray(data)) {
+    return {};
+  }
+  const contexts: Array<[string, { context: number }]> = [];
+  for (const entry of data as Array<ReportedModel | null>) {
+    if (entry == null || typeof entry.id !== 'string' || entry.id === '') {
+      continue;
+    }
+    const context = getReportedContext(entry);
+    if (context != null) {
+      contexts.push([entry.id, { context }]);
+    }
+  }
+  /** `fromEntries` defines own properties, so an id such as `__proto__` stays a plain key */
+  return Object.fromEntries(contexts);
+}
