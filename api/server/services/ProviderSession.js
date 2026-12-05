@@ -15,6 +15,7 @@ const {
   getProviderSessionClient,
   isOpenIdConfigured,
   revokeProviderSession: revokeProviderSessionService,
+  providerSessionAuthorizer,
 } = createProviderSessionService({
   methods: {
     establish: establishProviderSession,
@@ -35,4 +36,5 @@ module.exports = {
   getProviderSessionClient,
   isOpenIdConfigured,
   revokeProviderSession: revokeProviderSessionService,
+  providerSessionAuthorizer,
 };

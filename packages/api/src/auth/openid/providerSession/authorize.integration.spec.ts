@@ -79,7 +79,7 @@ describe('provider-session authorization ordering (real database)', () => {
     ).resolves.toEqual({ ok: true });
 
     await expect(
-      authorizer.authorize({ ref, subject: 'user-1', expiresAt: expiresAt() }),
+      authorizer.authorize({ ref, subject: 'user-1', expiresAt: expiresAt(), legacy: false }),
     ).resolves.toEqual({ ok: false, code: OPENID_SESSION_ENDED });
   });
 
@@ -100,7 +100,7 @@ describe('provider-session authorization ordering (real database)', () => {
     ).resolves.toEqual({ ok: true });
 
     await expect(
-      authorizer.authorize({ ref, subject: 'user-1', expiresAt: expiresAt() }),
+      authorizer.authorize({ ref, subject: 'user-1', expiresAt: expiresAt(), legacy: false }),
     ).resolves.toEqual({ ok: true });
 
     await expect(
@@ -108,7 +108,7 @@ describe('provider-session authorization ordering (real database)', () => {
     ).resolves.toEqual({ ok: true });
 
     await expect(
-      authorizer.authorize({ ref, subject: 'user-1', expiresAt: expiresAt() }),
+      authorizer.authorize({ ref, subject: 'user-1', expiresAt: expiresAt(), legacy: false }),
     ).resolves.toEqual({ ok: false, code: OPENID_SESSION_ENDED });
   });
 
@@ -138,7 +138,7 @@ describe('provider-session authorization ordering (real database)', () => {
     expect(stored?.expiresAt.getTime()).toBe(firstExpiry.getTime());
 
     await expect(
-      authorizer.authorize({ ref, subject: 'user-1', expiresAt: expiresAt() }),
+      authorizer.authorize({ ref, subject: 'user-1', expiresAt: expiresAt(), legacy: false }),
     ).resolves.toEqual({ ok: false, code: OPENID_SESSION_ENDED });
   });
 
@@ -158,7 +158,7 @@ describe('provider-session authorization ordering (real database)', () => {
     await dataSchemasMethods.revokeProviderSession({ ...ref, expiresAt: expiresAt() });
 
     await expect(
-      authorizer.authorize({ ref, subject: 'user-1', expiresAt: expiresAt() }),
+      authorizer.authorize({ ref, subject: 'user-1', expiresAt: expiresAt(), legacy: false }),
     ).resolves.toEqual({ ok: false, code: OPENID_SESSION_ENDED });
   });
 
@@ -171,7 +171,7 @@ describe('provider-session authorization ordering (real database)', () => {
     });
 
     await expect(
-      authorizer.authorize({ ref, subject: 'user-1', expiresAt: expiresAt() }),
+      authorizer.authorize({ ref, subject: 'user-1', expiresAt: expiresAt(), legacy: true }),
     ).resolves.toEqual({ ok: true });
     expect(logger.warn).toHaveBeenCalled();
   });
