@@ -81,6 +81,7 @@ test.describe('schedule editor (panel and full page)', () => {
         new RegExp(`/automations\\?schedule=${fixture.schedule.id}(&|$)`),
       );
       await expect(panelEditor).toBeHidden();
+      await expect(page.getByTestId('app-pane')).not.toHaveAttribute('inert');
       await expect(page.getByRole('form', { name: 'Edit schedule' })).toBeVisible();
 
       const pageScan = await new AxeBuilder({ page }).include('[data-page-form]').analyze();
@@ -121,6 +122,7 @@ test.describe('schedule editor (panel and full page)', () => {
       await expect(page).toHaveURL(
         new RegExp(`/automations\\?schedule=${fixture.schedule.id}(&|$)`),
       );
+      await expect(page.getByTestId('app-pane')).not.toHaveAttribute('inert');
       const form = page.getByRole('form', { name: 'Edit schedule' });
       await expect(form).toBeVisible({ timeout: 15_000 });
       const renamed = `${fixture.schedule.name} kept`;

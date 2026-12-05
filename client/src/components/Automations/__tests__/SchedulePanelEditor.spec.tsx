@@ -487,7 +487,20 @@ describe('SchedulePanelEditor', () => {
       name: 'Release digest',
       prompt: 'Summarize release changes',
     };
-    service.createSchedule.mockResolvedValueOnce(createdSchedule);
+    const scheduleLimits = {
+      maxPerUser: 10,
+      minIntervalMinutes: 15,
+      requireProject: false,
+      mcpConsent: false,
+      placeholders: false,
+    };
+    service.createSchedule.mockImplementationOnce(async () => {
+      service.getSchedules.mockResolvedValue({
+        schedules: [createdSchedule],
+        limits: scheduleLimits,
+      });
+      return createdSchedule;
+    });
 
     const { jotaiStore } = renderEditor({ schedule: undefined, agentId: 'agent-1' });
     fireEvent.change(screen.getByLabelText(/^Name/), { target: { value: 'Release digest' } });
@@ -512,5 +525,34 @@ describe('SchedulePanelEditor', () => {
     expect(screen.queryByRole('button', { name: 'Create' })).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
     expect(jotaiStore.get(leaveGuardAtom)).toBeNull();
+
+    const pausedSchedule: TSchedule = { ...createdSchedule, enabled: false };
+    service.updateSchedule.mockResolvedValueOnce(pausedSchedule);
+    service.getSchedules.mockResolvedValue({
+      schedules: [pausedSchedule],
+      limits: scheduleLimits,
+    });
+
+    const activeSwitch = screen.getByRole('switch', { name: 'Active' });
+    expect(activeSwitch).toBeChecked();
+    fireEvent.click(activeSwitch);
+
+    await waitFor(() => {
+      expect(service.updateSchedule).toHaveBeenCalledWith('sched-created', { enabled: false });
+      expect(activeSwitch).not.toBeChecked();
+    });
+
+    service.updateSchedule.mockResolvedValueOnce(createdSchedule);
+    service.getSchedules.mockResolvedValue({
+      schedules: [createdSchedule],
+      limits: scheduleLimits,
+    });
+
+    fireEvent.click(activeSwitch);
+
+    await waitFor(() => {
+      expect(service.updateSchedule).toHaveBeenCalledWith('sched-created', { enabled: true });
+      expect(activeSwitch).toBeChecked();
+    });
   });
 });
