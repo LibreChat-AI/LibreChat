@@ -30,7 +30,7 @@ import { createDiscordProviderClient } from './client';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { getOAuthCallbackUrl } from '~/oauth/url';
 
-export type DiscordHttpConfig = Omit<DiscordChannelConfig, 'gateway' | 'nativeReviews'>;
+export type DiscordHttpConfig = Omit<DiscordChannelConfig, 'gateway' | 'nativeReviews' | 'inbox'>;
 
 export function createDiscordManagementSettingsReader(deps: {
   readAppConfig: (options?: GetAppConfigOptions) => Promise<Pick<AppConfig, 'endpoints'>>;
