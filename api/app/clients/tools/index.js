@@ -2,6 +2,7 @@ const manifest = require('./manifest');
 
 // Structured Tools
 const FluxAPI = require('./structured/FluxAPI');
+const WaveSpeedAPI = require('./structured/WaveSpeedAPI');
 const OpenWeather = require('./structured/OpenWeather');
 const StructuredWolfram = require('./structured/Wolfram');
 const StructuredACS = require('./structured/AzureAISearch');
@@ -16,6 +17,7 @@ module.exports = {
   ...manifest,
   // Structured Tools
   FluxAPI,
+  WaveSpeedAPI,
   OpenWeather,
   StructuredSD,
   StructuredACS,
