@@ -69,4 +69,24 @@ describe('Automations route and redirects', () => {
     expect(screen.getByTestId('location')).toHaveTextContent('/automations?tab=connections');
     expect(screen.getByTestId('legacy-page')).toBeInTheDocument();
   });
+
+  it('preserves subscription activity filter on legacy ?tab=activity&subscription= links', () => {
+    const first = renderRoute('/automations?tab=activity&subscription=sub-9');
+    expect(screen.getByTestId('location')).toHaveTextContent(
+      '/automations?automation=event%3Asub-9',
+    );
+    expect(screen.getByTestId('activity-view')).toBeInTheDocument();
+    first.unmount();
+
+    const second = renderRoute('/events?tab=activity&subscription=sub-9');
+    expect(screen.getByTestId('location')).toHaveTextContent(
+      '/automations?automation=event%3Asub-9',
+    );
+    expect(screen.getByTestId('activity-view')).toBeInTheDocument();
+    second.unmount();
+
+    renderRoute('/automations?tab=all&subscription=sub-9');
+    expect(screen.getByTestId('location')).toHaveTextContent('/automations?scope=everyone');
+    expect(screen.getByTestId('activity-view')).toBeInTheDocument();
+  });
 });

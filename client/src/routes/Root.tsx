@@ -54,6 +54,7 @@ import KeyboardDeleteDialog from '~/components/Nav/KeyboardDeleteDialog';
 import { useUserTermsQuery, useGetStartupConfig } from '~/data-provider';
 import { MobileDrawerScrim } from '~/components/UnifiedSidebar/mobile';
 import { isWorkspaceRoute } from '~/components/Workspace/presentation';
+import { LeaveHistoryHost } from '~/components/Workspace/Page/guard';
 import AnalyticsConsent from '~/components/System/AnalyticsConsent';
 import useKeyboardShortcuts from '~/hooks/useKeyboardShortcuts';
 import useDrawerDismiss from '~/hooks/Nav/useDrawerDismiss';
@@ -297,6 +298,7 @@ function RootLayout() {
               <Settings />
               {effectivePresentation !== 'workspace' && <EditorHost />}
               <KeyboardShortcutsProvider />
+              <LeaveHistoryHost />
               <ReplyNotifications />
               <MessagesRetention />
               <AnalyticsConsent

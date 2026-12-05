@@ -75,6 +75,7 @@ function ScheduleEditor({
   const guard = useAtomValue(leaveGuardAtom);
   const formRef = useRef<HTMLFormElement>(null);
   const afterSave = useRef<(() => void) | null>(null);
+  const cancelLeave = useRef<(() => void) | null>(null);
   const canWrite = useHasAccess({
     permissionType: PermissionTypes.SCHEDULES,
     permission: Permissions.CREATE,
@@ -85,6 +86,7 @@ function ScheduleEditor({
   const f = useScheduleForm({
     schedule: base,
     onDone: (done) => {
+      cancelLeave.current = null;
       if (isNew) {
         /* A save asked for by a move away goes there; a plain Create returns to the list.
            The fields were locked while it was created, so nothing typed since is lost. */
@@ -105,6 +107,8 @@ function ScheduleEditor({
        failed, a later ordinary save must not leave the page. */
     onFailed: () => {
       afterSave.current = null;
+      cancelLeave.current?.();
+      cancelLeave.current = null;
     },
   });
   const {
@@ -161,8 +165,9 @@ function ScheduleEditor({
         unsaved={pending && !readOnly}
         description={localize('com_ui_schedule_leave_desc')}
         onLeave={onLeave}
-        onSaveAndLeave={(leave) => {
+        onSaveAndLeave={(leave, cancel) => {
           afterSave.current = leave;
+          cancelLeave.current = cancel ?? null;
           formRef.current?.requestSubmit();
         }}
       />
