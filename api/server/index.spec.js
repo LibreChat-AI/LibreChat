@@ -7,7 +7,7 @@ const { MongoMemoryServer } = require('mongodb-memory-server');
 const mongoose = require('mongoose');
 const { runGracefulShutdown } = require('@librechat/api');
 
-const mockTestRoot = path.join(os.tmpdir(), `librechat-index-test-${process.pid}`);
+const mockTestRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'librechat-index-test-'));
 const mockDistDir = path.join(mockTestRoot, 'dist');
 const mockFontsDir = path.join(mockTestRoot, 'fonts');
 const mockAssetsDir = path.join(mockTestRoot, 'assets');
