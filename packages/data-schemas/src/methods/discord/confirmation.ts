@@ -26,8 +26,9 @@ export async function finishDiscordConfirmation(
       : { confirmationEpoch: epoch }),
   };
   const now = await readServerTime(db);
+  let activated = false;
   if (leaseUntil > now && expiresAt > now) {
-    await createConsentModel(db).updateOne(
+    const result = await createConsentModel(db).updateOne(
       { ...key, expiresAt: { $gt: now } },
       {
         $set: { state: 'active', confirmedBy: eventId, revision: token, expiresAt },
@@ -35,9 +36,12 @@ export async function finishDiscordConfirmation(
       },
       { writeConcern },
     );
-  } else {
-    // Advance the consent epoch before releasing an expired receipt so a paused helper
-    // that read an earlier clock cannot later activate this revision with stale authority.
+    activated = result.matchedCount === 1;
+  }
+  if (!activated) {
+    // Advance the consent epoch before releasing an unactivated receipt (expired lease,
+    // expired active-consent horizon, or expired ticket) so a paused helper that read
+    // an earlier clock cannot later activate this revision with stale authority.
     await createConsentModel(db).updateOne(
       key,
       { $inc: { confirmationEpoch: 1 } },
