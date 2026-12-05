@@ -1,10 +1,10 @@
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import * as Ariakit from '@ariakit/react';
 import { Clock, Plus } from 'lucide-react';
 import { Button, DropdownPopup, TooltipAnchor } from '@librechat/client';
 import type { ConnectionChoice, ConnectionProvider } from 'librechat-data-provider';
+import type { ButtonHTMLAttributes, RefObject } from 'react';
 import type { MenuItemProps } from '@librechat/client';
-import type { RefObject } from 'react';
 import { ProviderIcon, sourceLabels } from '~/components/Events/Provider';
 import { useLocalize } from '~/hooks';
 
@@ -20,13 +20,14 @@ interface CreateMenuProps {
   connections: readonly ConnectionChoice[];
   labeled?: boolean;
   triggerRef?: RefObject<HTMLButtonElement>;
-  onPick: (trigger: CreateTrigger) => void;
+  onPick: (trigger: CreateTrigger, itemEl: HTMLButtonElement | null) => void;
   onConnect: (provider: ConnectionProvider) => void;
 }
 
 /**
  * Create menu for Automations: offers Schedule and each event provider.
  * Unconnected providers stay visible with a Connect action when the viewer can reach Connections.
+ * Connected event providers preserve the Share/Export dialog-item contract because they open a dialog.
  */
 export default function CreateMenu({
   canSchedule,
@@ -41,6 +42,9 @@ export default function CreateMenu({
 }: CreateMenuProps) {
   const localize = useLocalize();
   const [open, setOpen] = useState(false);
+  const githubRef = useRef<HTMLButtonElement | null>(null);
+  const linearRef = useRef<HTMLButtonElement | null>(null);
+  const webhookRef = useRef<HTMLButtonElement | null>(null);
 
   const connectedProviders = useMemo(
     () => new Set(connections.map((choice) => choice.provider)),
@@ -48,6 +52,11 @@ export default function CreateMenu({
   );
 
   const items = useMemo<MenuItemProps[]>(() => {
+    const providerRefs: Record<ConnectionProvider, RefObject<HTMLButtonElement | null>> = {
+      github: githubRef,
+      linear: linearRef,
+      webhook: webhookRef,
+    };
     const entries: MenuItemProps[] = [];
     if (canSchedule) {
       entries.push({
@@ -59,7 +68,7 @@ export default function CreateMenu({
         ),
         icon: <Clock aria-hidden="true" />,
         disabled: atScheduleLimit,
-        onClick: () => onPick('schedule'),
+        onClick: () => onPick('schedule', null),
       });
     }
     if (canEvents) {
@@ -69,15 +78,24 @@ export default function CreateMenu({
           continue;
         }
         const providerName = localize(sourceLabels[provider]);
+        const itemRef = providerRefs[provider];
         entries.push({
           id: `automation-create-${provider}`,
           label: connected
             ? providerName
             : localize('com_ui_automations_connect_provider', { 0: providerName }),
           icon: <ProviderIcon provider={provider} />,
+          ...(connected
+            ? {
+                ariaHasPopup: 'dialog' as const,
+                hideOnClick: false,
+                ref: itemRef,
+                render: (props: ButtonHTMLAttributes<HTMLButtonElement>) => <button {...props} />,
+              }
+            : {}),
           onClick: () => {
             if (connected) {
-              onPick(provider);
+              onPick(provider, itemRef.current);
             } else {
               onConnect(provider);
             }

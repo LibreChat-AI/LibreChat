@@ -1,9 +1,19 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useAtom } from 'jotai';
 import { useTranslation } from 'react-i18next';
-import { Link, useNavigate, useSearchParams } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { PermissionTypes, Permissions } from 'librechat-data-provider';
-import { Clock, History, Plug, Plus, Webhook, Workflow, X } from 'lucide-react';
+import {
+  Clock,
+  History,
+  Pencil,
+  Plug,
+  Plus,
+  ShieldCheck,
+  Webhook,
+  Workflow,
+  X,
+} from 'lucide-react';
 import {
   Alert,
   Button,
@@ -11,6 +21,7 @@ import {
   Skeleton,
   EmptyState,
   FilterInput,
+  TooltipAnchor,
   ControlCombobox,
   OGDialogTemplate,
 } from '@librechat/client';
@@ -20,6 +31,7 @@ import type { CreateTrigger } from './CreateMenu';
 import type { LocalizeFunction } from '~/common';
 import type { AutomationItem } from './items';
 import {
+  useEventGrants,
   useEventConnections,
   useEventSetupAccess,
   useAllEventSubscriptions,
@@ -29,9 +41,12 @@ import { PanelHeader, PanelContent, PanelFooter, NoMatches } from '~/components/
 import { schedulesEnabled } from '~/components/SidePanel/Schedules/enabled';
 import EventDialog from '~/components/SidePanel/Agents/Events/EventDialog';
 import { eventItem, filterItems, groupItems, scheduleItem } from './items';
+import EventGrant from '~/components/SidePanel/Agents/Events/EventGrant';
 import { useGetStartupConfig, useSchedulesQuery } from '~/data-provider';
+import { useAskBeforeLeaving } from '~/components/Workspace/Page/guard';
 import useRunSync from '~/components/SidePanel/Schedules/useRunSync';
 import { useWorkspace } from '~/components/Workspace/presentation';
+import GuardedLink from '~/components/Workspace/Page/GuardedLink';
 import { useConnectionText } from '~/components/Events/Provider';
 import { Tile, TileGrid } from '~/components/Workspace/Tile';
 import useAgentsMap from '~/hooks/Agents/useAgentsMap';
@@ -105,6 +120,7 @@ export default function AutomationsPanel() {
   const localize = useLocalize();
   const titleId = useId();
   const navigate = useNavigate();
+  const askBeforeLeaving = useAskBeforeLeaving();
   const [params, setParams] = useSearchParams();
   const workspace = useWorkspace();
   const { i18n } = useTranslation();
@@ -143,6 +159,11 @@ export default function AutomationsPanel() {
   const connections = useEventConnections(canEvents);
   const access = useEventSetupAccess(isAuthenticated && eventsOn);
   const agents = useAgentsMap({ isAuthenticated, enabled: isAuthenticated });
+  const subscriptionIds = useMemo(
+    () => (subscriptions.data?.subscriptions ?? []).map((sub) => sub.id),
+    [subscriptions.data?.subscriptions],
+  );
+  const grantStates = useEventGrants(subscriptionIds, canEvents);
 
   useRunSync(canSchedules ? schedules.data?.schedules : undefined, schedules.dataUpdatedAt);
 
@@ -163,14 +184,17 @@ export default function AutomationsPanel() {
   const [search, setSearch] = useState('');
   const [rowError, setRowError] = useState<string | null>(null);
 
-  // Temporary PR 1 bridges into today's event dialog until PR 3 moves event editing into the panel.
+  // Temporary PR 1 bridges into today's event dialogs until PR 3 moves event editing into the panel.
   const [editingSubscription, setEditingSubscription] = useState<Subscription | null>(null);
+  const [grantItem, setGrantItem] = useState<AutomationItem | null>(null);
   const [creatingProvider, setCreatingProvider] = useState<ConnectionProvider | null>(null);
   const [pickedAgent, setPickedAgent] = useState('');
   const [agentChosen, setAgentChosen] = useState(false);
   const panelRef = useRef<HTMLElement | null>(null);
   const dialogTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const grantTriggerRef = useRef<HTMLButtonElement | null>(null);
   const createTriggerRef = useRef<HTMLButtonElement>(null);
+  const createItemTriggerRef = useRef<HTMLButtonElement | null>(null);
   const lastAnnouncedQueryRef = useRef('');
 
   const nameOf = useCallback((agentId: string) => agents?.[agentId]?.name || agentId, [agents]);
@@ -190,7 +214,16 @@ export default function AutomationsPanel() {
     if (canEvents) {
       const decided = subscriptions.data?.actors;
       for (const sub of subscriptions.data?.subscriptions ?? []) {
-        next.push(eventItem(sub, connectionChoices, decided, connectionText, localize));
+        next.push(
+          eventItem(
+            sub,
+            connectionChoices,
+            decided,
+            connectionText,
+            localize,
+            grantStates.get(sub.id),
+          ),
+        );
       }
     }
     return next;
@@ -202,6 +235,7 @@ export default function AutomationsPanel() {
     subscriptions.data?.actors,
     connectionChoices,
     connectionText,
+    grantStates,
     localize,
     i18n.language,
     hour12,
@@ -290,41 +324,44 @@ export default function AutomationsPanel() {
     (canEvents || access.isError || access.data?.read === true || access.data?.manage === true);
 
   const handleOpenItem = useCallback(
-    (item: AutomationItem, opener: HTMLElement | null) => {
+    (item: AutomationItem, opener: HTMLButtonElement | null) => {
       setRowError(null);
       if (item.kind === 'schedule') {
-        navigate(`/automations?schedule=${encodeURIComponent(item.id)}`);
+        askBeforeLeaving(() => navigate(`/automations?schedule=${encodeURIComponent(item.id)}`));
         return;
       }
       if (item.subscription != null) {
         if (!canCreateEvents) {
-          navigate(`/automations?subscription=${encodeURIComponent(item.id)}`);
+          askBeforeLeaving(() =>
+            navigate(`/automations?subscription=${encodeURIComponent(item.id)}`),
+          );
           return;
         }
-        dialogTriggerRef.current = opener as HTMLButtonElement | null;
+        dialogTriggerRef.current = opener;
         setEditingSubscription(item.subscription);
       }
     },
-    [navigate, canCreateEvents],
+    [askBeforeLeaving, navigate, canCreateEvents],
   );
 
   const handlePickCreate = useCallback(
-    (trigger: CreateTrigger) => {
+    (trigger: CreateTrigger, itemEl: HTMLButtonElement | null = null) => {
       setRowError(null);
       if (trigger === 'schedule') {
-        navigate('/automations?schedule=new');
+        askBeforeLeaving(() => navigate('/automations?schedule=new'));
         return;
       }
+      createItemTriggerRef.current = itemEl ?? createTriggerRef.current;
       setPickedAgent(agentFilter ?? '');
       setAgentChosen(agentFilter != null && agentFilter !== '');
       setCreatingProvider(trigger);
     },
-    [navigate, agentFilter],
+    [askBeforeLeaving, navigate, agentFilter],
   );
 
   const handleConnect = useCallback(() => {
-    navigate('/automations?tab=connections');
-  }, [navigate]);
+    askBeforeLeaving(() => navigate('/automations?tab=connections'));
+  }, [askBeforeLeaving, navigate]);
 
   const closeCreateDialog = () => {
     setCreatingProvider(null);
@@ -369,17 +406,17 @@ export default function AutomationsPanel() {
       {workspace && (
         <>
           <Button asChild variant="ghost" size="sm">
-            <Link to="/automations?tab=activity">
+            <GuardedLink to="/automations?tab=activity">
               <History className="size-4" aria-hidden="true" />
               {localize('com_ui_events_activity')}
-            </Link>
+            </GuardedLink>
           </Button>
           {canSetup && (
             <Button asChild variant="ghost" size="sm">
-              <Link to="/automations?tab=connections">
+              <GuardedLink to="/automations?tab=connections">
                 <Plug className="size-4" aria-hidden="true" />
                 {localize('com_ui_events_connections')}
-              </Link>
+              </GuardedLink>
             </Button>
           )}
         </>
@@ -424,17 +461,69 @@ export default function AutomationsPanel() {
     if (workspace) {
       return (
         <TileGrid label={localize('com_ui_automations')}>
-          {shown.map((item) => (
-            <Tile
-              key={`${item.kind}:${item.id}`}
-              icon={tileIcon(item)}
-              title={item.name}
-              description={`${item.when} · ${nameOf(item.agentId)}`}
-              singleLine={true}
-              badge={renderTileBadge(item, localize)}
-              onClick={() => handleOpenItem(item, null)}
-            />
-          ))}
+          {shown.map((item) => {
+            if (item.kind === 'event' && item.subscription != null) {
+              return (
+                <Tile
+                  key={`${item.kind}:${item.id}`}
+                  icon={tileIcon(item)}
+                  title={item.name}
+                  description={`${item.when} · ${nameOf(item.agentId)}`}
+                  singleLine={true}
+                  badge={renderTileBadge(item, localize)}
+                  actionsGutter="pe-20"
+                  actions={
+                    <div className="flex items-center gap-1">
+                      <TooltipAnchor
+                        description={localize('com_ui_events_grant_title')}
+                        render={
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="icon-button-sm"
+                            aria-label={`${localize('com_ui_events_grant_title')}: ${item.name}`}
+                            onClick={(event) => {
+                              grantTriggerRef.current = event.currentTarget;
+                              setGrantItem(item);
+                            }}
+                          >
+                            <ShieldCheck className="size-4" aria-hidden="true" />
+                          </Button>
+                        }
+                      />
+                      {canCreateEvents && (
+                        <TooltipAnchor
+                          description={localize('com_ui_edit')}
+                          render={
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="icon-button-sm"
+                              aria-label={`${localize('com_ui_edit')}: ${item.name}`}
+                              onClick={(event) => handleOpenItem(item, event.currentTarget)}
+                            >
+                              <Pencil className="size-4" aria-hidden="true" />
+                            </Button>
+                          }
+                        />
+                      )}
+                    </div>
+                  }
+                />
+              );
+            }
+            return (
+              <Tile
+                key={`${item.kind}:${item.id}`}
+                icon={tileIcon(item)}
+                title={item.name}
+                description={`${item.when} · ${nameOf(item.agentId)}`}
+                singleLine={true}
+                badge={renderTileBadge(item, localize)}
+                onClick={() => handleOpenItem(item, null)}
+              />
+            );
+          })}
         </TileGrid>
       );
     }
@@ -581,16 +670,16 @@ export default function AutomationsPanel() {
         <PanelFooter>
           <div className="flex w-full items-center justify-between gap-2">
             <Button asChild variant="ghost" size="sm">
-              <Link to="/automations?tab=activity">
+              <GuardedLink to="/automations?tab=activity">
                 <History className="size-4" aria-hidden="true" />
                 {localize('com_ui_events_activity')}
-              </Link>
+              </GuardedLink>
             </Button>
             {canSetup && (
               <Button asChild variant="ghost" size="sm">
-                <Link to="/automations?tab=connections">
+                <GuardedLink to="/automations?tab=connections">
                   {localize('com_ui_events_connections')}
-                </Link>
+                </GuardedLink>
               </Button>
             )}
           </div>
@@ -611,11 +700,21 @@ export default function AutomationsPanel() {
           triggerRef={dialogTriggerRef}
         />
       )}
+      {grantItem?.subscription != null && (
+        <EventGrant
+          canConfirm={canCreateEvents}
+          subscription={grantItem.subscription}
+          workspaces={grantItem.codeWorkspaces === true}
+          name={grantItem.name}
+          onOpenChange={(open) => !open && setGrantItem(null)}
+          triggerRef={grantTriggerRef}
+        />
+      )}
       {creatingProvider != null && !agentChosen && (
         <OGDialog
           open
           onOpenChange={(open) => !open && closeCreateDialog()}
-          triggerRef={createTriggerRef}
+          triggerRef={createItemTriggerRef}
         >
           <OGDialogTemplate
             title={localize('com_ui_automations_pick_agent')}
@@ -660,7 +759,7 @@ export default function AutomationsPanel() {
               closeCreateDialog();
             }
           }}
-          triggerRef={createTriggerRef}
+          triggerRef={createItemTriggerRef}
         />
       )}
     </section>

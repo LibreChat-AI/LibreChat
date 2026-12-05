@@ -1,5 +1,6 @@
 import type {
   TSchedule,
+  RunGrantView,
   Subscription,
   ConnectionChoice,
   ConnectionProvider,
@@ -7,8 +8,8 @@ import type {
 } from 'librechat-data-provider';
 import type { WeekStartDay } from '~/utils/clock';
 import type { LocalizeFunction } from '~/common';
+import { eventLabels, grantLabels } from '~/components/SidePanel/Agents/Events/labels';
 import { describeCadence } from '~/components/SidePanel/Schedules/cadence';
-import { eventLabels } from '~/components/SidePanel/Agents/Events/labels';
 import { scheduleRowState } from '~/components/SidePanel/Schedules/state';
 import { getMessageTimestamp } from '~/utils';
 
@@ -30,6 +31,7 @@ export interface AutomationItem {
   enabled: boolean;
   attention?: AttentionState;
   next?: string;
+  codeWorkspaces?: boolean;
   schedule?: TSchedule;
   subscription?: Subscription;
 }
@@ -99,9 +101,14 @@ export function eventItem(
   decided: readonly SubscriptionActors[] | undefined,
   connectionText: (connection: ConnectionChoice) => string,
   localize: LocalizeFunction,
+  grantState?: RunGrantView['state'],
 ): AutomationItem {
   const connection = connections.find((choice) => choice.id === subscription.connection);
   const undecided = decided != null && !decided.includes(subscription.actors);
+  const grantWarningKey =
+    grantState != null && grantState in grantLabels
+      ? grantLabels[grantState as keyof typeof grantLabels]
+      : undefined;
   let attention: AttentionState | undefined;
   if (subscription.suspended != null) {
     const count = subscription.suspended.failures;
@@ -121,6 +128,12 @@ export function eventItem(
       label: localize('com_ui_automations_state_attention'),
       detail: localize('com_ui_automations_state_attention'),
     };
+  } else if (grantWarningKey != null) {
+    attention = {
+      tone: 'warning',
+      label: localize('com_ui_automations_state_attention'),
+      detail: localize(grantWarningKey),
+    };
   }
 
   return {
@@ -133,6 +146,7 @@ export function eventItem(
       connection != null ? connectionText(connection) : localize('com_ui_events_connection_gone'),
     enabled: subscription.enabled && subscription.suspended == null,
     attention,
+    codeWorkspaces: connection?.shape?.codeWorkspaces === true,
     subscription,
   };
 }

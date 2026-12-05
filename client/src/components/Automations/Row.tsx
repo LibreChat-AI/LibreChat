@@ -1,12 +1,14 @@
 import { useCallback, useId, useMemo, useRef, useState } from 'react';
 import * as Ariakit from '@ariakit/react';
-import { Clock, Ellipsis, Pause, Pencil, Play, Trash2 } from 'lucide-react';
+import { Clock, Ellipsis, Pause, Pencil, Play, ShieldCheck, Trash2 } from 'lucide-react';
 import { Button, DropdownPopup, TooltipAnchor, useToastContext } from '@librechat/client';
 import type { MenuItemProps } from '@librechat/client';
+import type { ButtonHTMLAttributes } from 'react';
 import type { AutomationItem } from './items';
 import { useRunScheduleNowMutation, useUpdateScheduleMutation } from '~/data-provider';
 import { scheduleMCPErrorMessage } from '~/components/SidePanel/Schedules/errors';
 import { eventErrorMessage } from '~/components/SidePanel/Agents/Events/labels';
+import EventGrant from '~/components/SidePanel/Agents/Events/EventGrant';
 import { useEventSubscriptionMutations } from '~/data-provider/Events';
 import { ProviderIcon } from '~/components/Events/Provider';
 import { useLiveAnnouncer } from '~/Providers';
@@ -19,7 +21,7 @@ interface RowProps {
   agentName: string;
   canWrite: boolean;
   canDelete: boolean;
-  onOpen: (opener: HTMLElement | null) => void;
+  onOpen: (opener: HTMLButtonElement | null) => void;
   onDeleted: () => void;
   onError: (message: string | null) => void;
 }
@@ -44,8 +46,11 @@ export default function Row({
   const { announcePolite, announceAssertive } = useLiveAnnouncer();
   const [menuOpen, setMenuOpen] = useState(false);
   const [deleting, setDeleting] = useState(false);
+  const [grantOpen, setGrantOpen] = useState(false);
   const rowButtonRef = useRef<HTMLButtonElement | null>(null);
-  const menuButtonRef = useRef<HTMLButtonElement | null>(null);
+  const editItemRef = useRef<HTMLButtonElement | null>(null);
+  const grantItemRef = useRef<HTMLButtonElement | null>(null);
+  const deleteItemRef = useRef<HTMLButtonElement | null>(null);
 
   const updateSchedule = useUpdateScheduleMutation();
   const runSchedule = useRunScheduleNowMutation();
@@ -152,11 +157,20 @@ export default function Row({
   const menuItems = useMemo<MenuItemProps[]>(() => {
     const entries: MenuItemProps[] = [];
     if (canWrite) {
+      const opensEventDialog = item.kind === 'event';
       entries.push({
         id: `automation-edit-${item.id}`,
         label: localize('com_ui_edit'),
         icon: <Pencil aria-hidden="true" />,
-        onClick: () => onOpen(rowButtonRef.current),
+        ...(opensEventDialog
+          ? {
+              ariaHasPopup: 'dialog' as const,
+              hideOnClick: false,
+              ref: editItemRef,
+              render: (props: ButtonHTMLAttributes<HTMLButtonElement>) => <button {...props} />,
+            }
+          : {}),
+        onClick: () => onOpen(opensEventDialog ? editItemRef.current : rowButtonRef.current),
       });
       entries.push({
         id: `automation-toggle-${item.id}`,
@@ -166,6 +180,18 @@ export default function Row({
         icon: item.enabled ? <Pause aria-hidden="true" /> : <Play aria-hidden="true" />,
         disabled: toggling,
         onClick: toggle,
+      });
+    }
+    if (item.kind === 'event' && item.subscription != null) {
+      entries.push({
+        id: `automation-grant-${item.id}`,
+        label: localize('com_ui_events_grant_title'),
+        icon: <ShieldCheck aria-hidden="true" />,
+        ariaHasPopup: 'dialog',
+        hideOnClick: false,
+        ref: grantItemRef,
+        render: (props: ButtonHTMLAttributes<HTMLButtonElement>) => <button {...props} />,
+        onClick: () => setGrantOpen(true),
       });
     }
     if (canWrite && item.kind === 'schedule') {
@@ -183,6 +209,9 @@ export default function Row({
         label: localize('com_ui_delete'),
         icon: <Trash2 className="text-text-destructive" aria-hidden="true" />,
         ariaHasPopup: 'dialog',
+        hideOnClick: false,
+        ref: deleteItemRef,
+        render: (props: ButtonHTMLAttributes<HTMLButtonElement>) => <button {...props} />,
         onClick: () => setDeleting(true),
       });
     }
@@ -191,6 +220,7 @@ export default function Row({
     item.id,
     item.enabled,
     item.kind,
+    item.subscription,
     canWrite,
     canDelete,
     toggling,
@@ -298,7 +328,6 @@ export default function Row({
                   description={localize('com_ui_more_options')}
                   render={
                     <Ariakit.MenuButton
-                      ref={menuButtonRef}
                       aria-label={`${localize('com_ui_more_options')}: ${item.name}`}
                       aria-busy={toggling || running}
                       data-open={menuOpen ? '' : undefined}
@@ -321,10 +350,23 @@ export default function Row({
         id={item.id}
         name={item.name}
         agentId={item.agentId}
-        triggerRef={menuButtonRef}
+        triggerRef={deleteItemRef}
         onOpenChange={setDeleting}
-        onDeleted={onDeleted}
+        onDeleted={() => {
+          setMenuOpen(false);
+          onDeleted();
+        }}
       />
+      {grantOpen && item.subscription != null && (
+        <EventGrant
+          canConfirm={canWrite}
+          subscription={item.subscription}
+          workspaces={item.codeWorkspaces === true}
+          name={item.name}
+          onOpenChange={(open) => !open && setGrantOpen(false)}
+          triggerRef={grantItemRef}
+        />
+      )}
     </li>
   );
 }

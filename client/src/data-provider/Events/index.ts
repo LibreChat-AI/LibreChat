@@ -1,5 +1,11 @@
 import { QueryKeys, MutationKeys, dataService } from 'librechat-data-provider';
-import { useQuery, useMutation, useQueryClient, useInfiniteQuery } from '@tanstack/react-query';
+import {
+  useQuery,
+  useQueries,
+  useMutation,
+  useQueryClient,
+  useInfiniteQuery,
+} from '@tanstack/react-query';
 import type {
   SubscriptionTestResult,
   EventActivityPage,
@@ -248,12 +254,40 @@ export function useEventSubscriptionMutations(agentId?: string) {
 }
 
 /** The grant one subscription holds: what its runs may use. */
-export function useEventGrant(id: string) {
+export function useEventGrant(id: string, enabled = true) {
   return useQuery<RunGrantView>(
     [QueryKeys.agentEventSubscriptionGrant, id],
     () => dataService.getAgentEventSubscriptionGrant(id),
-    { retry: false, refetchOnWindowFocus: true },
+    { enabled: enabled && Boolean(id), retry: false, refetchOnWindowFocus: true },
   );
+}
+
+/** Reads every listed subscription's grant state in parallel so lists can group attention items before rendering. */
+export function useEventGrants(
+  ids: readonly string[],
+  enabled = true,
+): Map<string, RunGrantView['state']> {
+  const results = useQueries({
+    queries: enabled
+      ? ids.map((id) => ({
+          queryKey: [QueryKeys.agentEventSubscriptionGrant, id],
+          queryFn: () => dataService.getAgentEventSubscriptionGrant(id),
+          retry: false,
+          refetchOnWindowFocus: true,
+        }))
+      : [],
+  });
+  const states = new Map<string, RunGrantView['state']>();
+  if (!enabled) {
+    return states;
+  }
+  ids.forEach((id, index) => {
+    const state = results[index]?.data?.state;
+    if (state != null) {
+      states.set(id, state);
+    }
+  });
+  return states;
 }
 
 export function useEventGrantMutations(id: string) {

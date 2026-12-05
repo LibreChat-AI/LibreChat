@@ -142,19 +142,19 @@ test.describe('automations side panel and workspace list', () => {
     await expect(page.getByRole('menuitem', { name: 'GitHub' })).toBeVisible();
     await page.keyboard.press('Escape');
 
-    // Delete via AlertDialog: Cancel closes safely, Delete removes the row.
+    // Delete via AlertDialog: Cancel keeps the menu open and returns focus to Delete; confirming removes the row.
     await scheduleRow.hover();
     await moreBtn.click();
-    await page.getByRole('menuitem', { name: 'Delete' }).click();
+    const deleteMenuItem = page.getByRole('menuitem', { name: 'Delete' });
+    await deleteMenuItem.click();
     const alertDialog = page.getByRole('alertdialog');
     await expect(alertDialog).toBeVisible();
     await alertDialog.getByRole('button', { name: 'Cancel' }).click();
     await expect(alertDialog).toBeHidden();
+    await expect(deleteMenuItem).toBeFocused();
     await expect(scheduleRow).toBeVisible();
 
-    await scheduleRow.hover();
-    await moreBtn.click();
-    await page.getByRole('menuitem', { name: 'Delete' }).click();
+    await deleteMenuItem.click();
     await expect(alertDialog).toBeVisible();
     await alertDialog.getByRole('button', { name: 'Delete' }).click();
     await expect(alertDialog).toBeHidden();

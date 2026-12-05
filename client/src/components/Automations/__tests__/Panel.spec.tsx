@@ -5,6 +5,7 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import type { ConnectionChoice, Subscription, TSchedule } from 'librechat-data-provider';
 import type { ReactNode } from 'react';
 import { WorkspaceContext } from '~/components/Workspace/presentation';
+import { leaveGuardAtom } from '~/components/Workspace/Page/guard';
 import { automationsAgentFilterAtom } from '../state';
 import AutomationsPanel from '../Panel';
 
@@ -43,6 +44,7 @@ let mockConnectionsState: {
   isFetching: boolean;
   refetch: jest.Mock;
 };
+let mockGrantStates = new Map<string, string>();
 
 jest.mock('react-router-dom', () => ({
   ...jest.requireActual('react-router-dom'),
@@ -79,6 +81,7 @@ jest.mock('~/hooks', () => ({
       com_ui_automations_error: 'This could not be loaded.',
       com_ui_automations_none_match: 'No automation matches these filters.',
       com_ui_automations_state_failed: 'Failed',
+      com_ui_automations_state_attention: 'Attention',
       com_ui_automations_state_on: 'On',
       com_ui_automations_state_off: 'Off',
       com_ui_automations_turn_on: 'Turn on',
@@ -111,6 +114,8 @@ jest.mock('~/hooks', () => ({
       com_ui_schedule_delete: 'Delete schedule',
       com_ui_events_delete: 'Delete event subscription',
       com_ui_events_delete_confirm: `Delete ${values?.[0] ?? ''}?`,
+      com_ui_events_grant_title: 'Tool access',
+      com_ui_events_grant_changed: 'Grant needs renewal',
       com_ui_search_result_count: `${values?.count ?? 0} result`,
       com_ui_search_results_count: `${values?.count ?? 0} results`,
       com_ui_schedule_daily: 'Runs daily',
@@ -154,11 +159,20 @@ jest.mock('~/data-provider/Events', () => ({
   useAllEventSubscriptions: () => mockSubsState,
   useEventConnections: () => mockConnectionsState,
   useEventSetupAccess: () => ({ data: { read: true, manage: true }, isError: false }),
+  useEventGrant: () => ({ data: undefined }),
+  useEventGrants: () => mockGrantStates,
   useEventSubscriptionMutations: () => ({
     create: { mutate: jest.fn(), isLoading: false },
     update: { mutate: mockUpdateSubMutate, isLoading: false },
     remove: { mutate: mockDeleteSubMutate, isLoading: false },
   }),
+}));
+
+jest.mock('~/components/SidePanel/Agents/Events/EventGrant', () => ({
+  __esModule: true,
+  default: ({ name }: { name: string }) => (
+    <div role="dialog" aria-label={`Tool access: ${name}`} />
+  ),
 }));
 
 jest.mock('~/components/SidePanel/Schedules/useRunSync', () => ({
@@ -236,13 +250,16 @@ const sampleConnections: ConnectionChoice[] = [
 function renderPanel({
   workspace = false,
   agentFilter = null,
+  leaveGuard = null,
 }: {
   workspace?: boolean;
   agentFilter?: string | null;
+  leaveGuard?: ((go: () => void) => void) | null;
 } = {}) {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const jotaiStore = createStore();
   jotaiStore.set(automationsAgentFilterAtom, agentFilter);
+  jotaiStore.set(leaveGuardAtom, () => leaveGuard);
   const Wrapper = ({ children }: { children: ReactNode }) => (
     <QueryClientProvider client={queryClient}>
       <JotaiProvider store={jotaiStore}>
@@ -280,6 +297,7 @@ describe('AutomationsPanel', () => {
       isFetching: false,
       refetch: mockRefetchConnections,
     };
+    mockGrantStates = new Map();
   });
 
   it('renders grouped Needs attention, Schedules, and Event triggers sections with no inline switches', () => {
@@ -440,5 +458,44 @@ describe('AutomationsPanel', () => {
       },
       expect.any(Object),
     );
+  });
+
+  it('groups changed event grants into Needs attention and exposes Tool access in panel and workspace', async () => {
+    mockGrantStates = new Map([['sub-gh', 'changed']]);
+    const panel = renderPanel();
+
+    const attention = screen.getByRole('region', { name: 'Needs attention' });
+    expect(within(attention).getByText('An issue is opened on GitHub')).toBeInTheDocument();
+    expect(within(attention).getByText('Attention')).toBeInTheDocument();
+
+    fireEvent.click(
+      screen.getByRole('button', { name: 'More options: An issue is opened on GitHub' }),
+    );
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Tool access' }));
+    expect(
+      await screen.findByRole('dialog', { name: 'Tool access: An issue is opened on GitHub' }),
+    ).toBeInTheDocument();
+    panel.unmount();
+
+    renderPanel({ workspace: true });
+    expect(screen.getByText('Attention')).toBeInTheDocument();
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Tool access: An issue is opened on GitHub' }),
+    );
+    expect(
+      await screen.findByRole('dialog', { name: 'Tool access: An issue is opened on GitHub' }),
+    ).toBeInTheDocument();
+  });
+
+  it('routes schedule and footer navigation through leaveGuardAtom when an editor is dirty', () => {
+    const guard = jest.fn();
+    renderPanel({ leaveGuard: guard });
+
+    fireEvent.click(screen.getByRole('button', { name: /^Morning briefing/i }));
+    expect(guard).toHaveBeenCalledTimes(1);
+    expect(mockNavigate).not.toHaveBeenCalled();
+
+    guard.mock.calls[0][0]();
+    expect(mockNavigate).toHaveBeenCalledWith('/automations?schedule=sched-ok');
   });
 });
