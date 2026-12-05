@@ -81,6 +81,17 @@ export function createDiscordBindingStorage(db: typeof import('mongoose')) {
       const row = await bindings.findOne(key(input)).select('revision').read('primary').lean();
       return row?.revision ?? null;
     },
+    /** Management reads the stored grant at an expected revision so cleanup works after disconnect. */
+    async recorded(input: Destination, expectedRevision: string): Promise<Grant | null> {
+      const partition = key(input);
+      const rev = z.uuid().parse(expectedRevision);
+      const record = await bindings
+        .findOne({ ...partition, revision: rev, 'current.token': rev })
+        .select('current')
+        .read('primary')
+        .lean();
+      return record?.current ?? null;
+    },
     async read(input: Destination, expectedRevision?: string): Promise<Grant | null> {
       const partition = key(input);
       if (expectedRevision != null) z.uuid().parse(expectedRevision);
@@ -161,16 +172,16 @@ export function createDiscordBindingStorage(db: typeof import('mongoose')) {
           'pending.agentId': input.agentId,
           'pending.installationRevision': input.installationRevision,
         };
-        const [live, owner, publishNow] = await Promise.all([
+        const [live, owner] = await Promise.all([
           installation(input, input.installationRevision, input.applicationRevision),
           active(db, input.actorId, tenant()),
-          readServerTime(db),
         ]);
         if (!live || !owner) {
           if (expected === undefined) await bindings.deleteOne(candidate);
           else await bindings.updateOne(candidate, { $unset: { pending: '' } });
           return { ok: false, code: owner ? 'installation_changed' : 'owner_unavailable' };
         }
+        const publishNow = await readServerTime(db);
         const published = await bindings.updateOne(
           { ...candidate, 'pending.expiresAt': { $gt: publishNow } },
           { $set: { current: next, revision: token }, $unset: { pending: '' } },

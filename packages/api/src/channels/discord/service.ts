@@ -179,9 +179,10 @@ export function createDiscordManagementService(deps: {
         if (!app || app.revision !== input.applicationRevision)
           return failure('application_changed');
         if (remove) {
-          const grant = await deps.bindings.read(destination, input.expectedRevision);
-          if (!input.expectedRevision || grant?.agentId !== agentId)
+          if (!input.expectedRevision || !installationId.safeParse(input.expectedRevision).success)
             return failure('binding_changed');
+          const grant = await deps.bindings.recorded(destination, input.expectedRevision);
+          if (grant?.agentId !== agentId) return failure('binding_changed');
           if (!(await allowed(principal, agentId))) return failure('forbidden');
           const result = await deps.bindings.remove({
             ...destination,
