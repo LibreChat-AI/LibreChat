@@ -6,7 +6,9 @@ import { AUTH_SESSION_CHECK_UNAVAILABLE } from 'librechat-data-provider';
 import type { Request, Response } from 'express';
 import type { ResolvedBackchannelLogoutConfig } from '../providerSession/config';
 import type { CreateBackchannelLogoutHandlersOptions } from './handlers';
+import { createBackchannelLogoutLimiter } from '~/middleware/backchannelLogoutLimiter';
 import { createBackchannelLogoutHandlers } from './handlers';
+import { LogoutKeyDeferredError } from './token';
 
 const ISSUER = 'https://idp.example.com';
 const CLIENT_ID = 'librechat';
@@ -190,6 +192,45 @@ describe('createBackchannelLogoutHandlers', () => {
       .send({});
 
     expect(response.headers['cache-control']).toBe('no-store');
+  });
+
+  it('counts a 503 for a signing key not checked yet against the rate limit', async () => {
+    const options: CreateBackchannelLogoutHandlersOptions = {
+      getConfig: jest.fn().mockResolvedValue(makeConfig()),
+      getClient: jest.fn().mockReturnValue(CLIENT),
+      resolveKey: jest.fn().mockRejectedValue(new LogoutKeyDeferredError('test-key-2')),
+      revokeProviderSession: jest.fn(),
+      isOpenIdConfigured: () => true,
+      getRefreshTokenExpiryMs: () => 604_800_000,
+      logger: makeLogger(),
+    };
+    const { requireBackchannelLogoutEnabled, parseBackchannelLogoutBody, handleBackchannelLogout } =
+      createBackchannelLogoutHandlers(options);
+    const app = express();
+    app.post(
+      '/oauth/openid/backchannel-logout',
+      createBackchannelLogoutLimiter({
+        getConfig: async () => ({ rateLimit: { windowMs: 60_000, max: 1 } }),
+        removePorts: (req) => req.ip,
+        limiterCache: () => undefined,
+      }),
+      requireBackchannelLogoutEnabled,
+      parseBackchannelLogoutBody,
+      handleBackchannelLogout,
+    );
+
+    const send = () =>
+      request(app)
+        .post('/oauth/openid/backchannel-logout')
+        .type('form')
+        .send({ logout_token: signValidToken() });
+    const first = await send();
+    const second = await send();
+
+    expect(first.status).toBe(503);
+    expect(first.body).toEqual({ code: AUTH_SESSION_CHECK_UNAVAILABLE });
+    expect(second.status).toBe(429);
+    expect(options.revokeProviderSession).not.toHaveBeenCalled();
   });
 
   it('answers an empty 200 for a valid, successfully revoked token', async () => {

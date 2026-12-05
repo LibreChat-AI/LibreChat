@@ -8,8 +8,19 @@ import { isOpenIdIssuerMatch, resolveProviderSessionIssuer } from '~/auth/openid
 const BACKCHANNEL_LOGOUT_EVENT = 'http://schemas.openid.net/event/backchannel-logout';
 
 /** Resolves the verification key for a logout token's `kid`. A `SigningKeyNotFoundError` means
- *  the IdP's key set has no key for that `kid`; any other rejection is a temporary failure. */
+ *  a key set fetched for this lookup has no key for that `kid`. A `LogoutKeyDeferredError` means
+ *  the `kid` is not in the cached set and no new fetch is allowed yet. Any other rejection is a
+ *  temporary failure. */
 export type LogoutTokenKeyResolver = (kid: string | undefined) => Promise<string | Buffer>;
+
+/** The `kid` is not in the cached key set, and the refetch interval does not allow a new fetch
+ *  yet. The key can be a rotated key that the provider published after the last fetch. */
+export class LogoutKeyDeferredError extends Error {
+  constructor(kid: string | undefined) {
+    super(`No cached signing key matches '${kid}', and the key set cannot be fetched again yet`);
+    this.name = 'LogoutKeyDeferredError';
+  }
+}
 
 export interface ValidateLogoutTokenOptions {
   /** Normalized expected issuer; compared against the token's own normalized `iss`. */
@@ -25,7 +36,9 @@ export interface ValidateLogoutTokenOptions {
 export type LogoutTokenValidationResult =
   | { ok: true; ref: ProviderSessionRef; subject?: string }
   | { ok: false; code: 'INVALID'; reason: string }
-  | { ok: false; code: 'TEMPORARY'; reason: string };
+  | { ok: false; code: 'TEMPORARY'; reason: string }
+  /** Not checked against a current key set; temporary, but caused by the request. */
+  | { ok: false; code: 'DEFERRED'; reason: string };
 
 function invalid(reason: string): LogoutTokenValidationResult {
   return { ok: false, code: 'INVALID', reason };
@@ -92,9 +105,12 @@ export async function validateLogoutToken(
   try {
     key = await options.resolveKey(kid);
   } catch (error) {
-    /** The IdP's key set, fetched at most one cache period ago, has no key for this `kid`. */
+    /** A key set fetched for this lookup has no key for this `kid`. */
     if (error instanceof jwksRsa.SigningKeyNotFoundError) {
       return invalid('key_not_found');
+    }
+    if (error instanceof LogoutKeyDeferredError) {
+      return { ok: false, code: 'DEFERRED', reason: 'key_refetch_deferred' };
     }
     return temporary('key_unavailable');
   }

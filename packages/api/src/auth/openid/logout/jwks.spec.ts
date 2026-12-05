@@ -2,6 +2,7 @@ import jwksRsa from 'jwks-rsa';
 import type { Agent } from 'http';
 import type { LogoutJwksClientDeps } from './jwks';
 import { createLogoutJwksKeyResolver } from './jwks';
+import { LogoutKeyDeferredError } from './token';
 
 const mockGetSigningKeys = jest.fn();
 
@@ -87,15 +88,41 @@ it('fetches again for an unknown kid once the refetch interval has passed, findi
   expect(mockGetSigningKeys).toHaveBeenCalledTimes(2);
 });
 
-it('rejects an unknown kid within the refetch interval without fetching', async () => {
+it('defers an unknown kid within the refetch interval without fetching', async () => {
   let current = 1_000_000;
   mockGetSigningKeys.mockResolvedValue([signingKey('kid-1')]);
   const resolveKey = makeResolver({ now: () => current });
 
   await resolveKey('kid-1');
   current += 9_999;
-  await expect(resolveKey('kid-2')).rejects.toBeInstanceOf(jwksRsa.SigningKeyNotFoundError);
+  await expect(resolveKey('kid-2')).rejects.toBeInstanceOf(LogoutKeyDeferredError);
   expect(mockGetSigningKeys).toHaveBeenCalledTimes(1);
+});
+
+it('defers a key rotated within the refetch interval, then finds it once the interval passes', async () => {
+  let current = 1_000_000;
+  mockGetSigningKeys
+    .mockResolvedValueOnce([signingKey('kid-1')])
+    .mockResolvedValueOnce([signingKey('kid-1'), signingKey('kid-2')]);
+  const resolveKey = makeResolver({ now: () => current });
+
+  await resolveKey('kid-1');
+  current += 3_000;
+  await expect(resolveKey('kid-2')).rejects.toBeInstanceOf(LogoutKeyDeferredError);
+  current += 7_000;
+  await expect(resolveKey('kid-2')).resolves.toBe('public-key-kid-2');
+  expect(mockGetSigningKeys).toHaveBeenCalledTimes(2);
+});
+
+it('rejects as not found an unknown kid that a fetch for this lookup does not have', async () => {
+  let current = 1_000_000;
+  mockGetSigningKeys.mockResolvedValue([signingKey('kid-1')]);
+  const resolveKey = makeResolver({ now: () => current });
+
+  await resolveKey('kid-1');
+  current += 10_000;
+  await expect(resolveKey('kid-2')).rejects.toBeInstanceOf(jwksRsa.SigningKeyNotFoundError);
+  expect(mockGetSigningKeys).toHaveBeenCalledTimes(2);
 });
 
 it('shares one refetch among many unknown kids after the interval, then stops fetching', async () => {
@@ -107,7 +134,7 @@ it('shares one refetch among many unknown kids after the interval, then stops fe
   current += 10_000;
   const unknown = Array.from({ length: 50 }, (_, i) => resolveKey(`junk-${i}`));
   await Promise.allSettled(unknown);
-  await expect(resolveKey('junk-again')).rejects.toBeInstanceOf(jwksRsa.SigningKeyNotFoundError);
+  await expect(resolveKey('junk-again')).rejects.toBeInstanceOf(LogoutKeyDeferredError);
 
   expect(mockGetSigningKeys).toHaveBeenCalledTimes(2);
 });
@@ -133,7 +160,7 @@ it('never uses a cache age shorter than the refetch interval, even when it is se
   await resolveKey('kid-1');
   current += 9_999;
   await resolveKey('kid-1');
-  await expect(resolveKey('kid-2')).rejects.toBeInstanceOf(jwksRsa.SigningKeyNotFoundError);
+  await expect(resolveKey('kid-2')).rejects.toBeInstanceOf(LogoutKeyDeferredError);
   expect(mockGetSigningKeys).toHaveBeenCalledTimes(1);
 });
 

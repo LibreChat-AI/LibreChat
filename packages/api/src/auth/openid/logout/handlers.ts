@@ -10,6 +10,7 @@ import type { BackchannelLogoutClient } from './receiver';
 import type { LogoutTokenKeyResolver } from './token';
 import type { OpenIDLogger } from '../types';
 import { isBackchannelLogoutEnabled, receiveBackchannelLogout } from './receiver';
+import { markRejection } from '~/middleware/backchannelLogoutLimiter';
 import { createLogoutBodyParser } from './bodyParser';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { createLogoutJwksKeyResolver } from './jwks';
@@ -133,6 +134,9 @@ export function createBackchannelLogoutHandlers(
     if (response.status === 200) {
       res.status(200).end();
       return;
+    }
+    if (response.status === 503 && response.rejected) {
+      markRejection(res);
     }
     res.status(response.status).json(response.body);
   }

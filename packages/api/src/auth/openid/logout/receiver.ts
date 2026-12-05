@@ -30,7 +30,13 @@ export interface ReceiveBackchannelLogoutDeps {
 export type BackchannelLogoutResponse =
   | { status: 200 }
   | { status: 400; body: { error: 'invalid_request' } }
-  | { status: 503; body: { code: typeof AUTH_SESSION_CHECK_UNAVAILABLE } };
+  | {
+      status: 503;
+      body: { code: typeof AUTH_SESSION_CHECK_UNAVAILABLE };
+      /** The request caused the failure (a `kid` that could not be checked yet), so the rate
+       *  limit counts it as a rejection, unlike an outage. */
+      rejected?: true;
+    };
 
 /** Whether the route should run at all; `off` and an unconfigured provider both keep the
  *  route's pre-existing 404. */
@@ -48,6 +54,11 @@ const invalidRequest: BackchannelLogoutResponse = {
 const unavailable: BackchannelLogoutResponse = {
   status: 503,
   body: { code: AUTH_SESSION_CHECK_UNAVAILABLE },
+};
+const deferred: BackchannelLogoutResponse = {
+  status: 503,
+  body: { code: AUTH_SESSION_CHECK_UNAVAILABLE },
+  rejected: true,
 };
 
 async function processBackchannelLogout(
@@ -70,6 +81,14 @@ async function processBackchannelLogout(
   });
 
   if (!validation.ok) {
+    if (validation.code === 'DEFERRED') {
+      /** Possibly a key rotated after the last fetch: `503` lets a provider that retries deliver
+       *  again once the key set can be fetched. */
+      deps.logger.warn('[backchannelLogout] signing key not checked yet', {
+        reason: validation.reason,
+      });
+      return deferred;
+    }
     if (validation.code === 'TEMPORARY') {
       deps.logger.warn('[backchannelLogout] temporarily unable to validate', {
         reason: validation.reason,
