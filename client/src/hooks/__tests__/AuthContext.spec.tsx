@@ -4,15 +4,17 @@
 import React from 'react';
 import { RecoilRoot } from 'recoil';
 import { getDefaultStore } from 'jotai';
-import { MemoryRouter } from 'react-router-dom';
-import { render, act, waitFor } from '@testing-library/react';
+import { Route, Routes, Navigate, MemoryRouter } from 'react-router-dom';
+import { render, act, screen, fireEvent, waitFor } from '@testing-library/react';
 import { useQuery, QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import {
+  request,
   FileSources,
   roleDefaults,
   SystemRoles,
   QueryKeys,
   dataService,
+  DEFAULT_CLIENT_LIMITS,
   readTwoFactorSetupToken,
   clearTwoFactorSetupToken,
   persistTwoFactorSetupToken,
@@ -21,7 +23,10 @@ import type { TRole, TUser } from 'librechat-data-provider';
 import type { TAuthConfig } from '~/common';
 import {
   SESSION_KEY,
+  isLogoutPending,
   getCachedTTSAudio,
+  markLogoutPending,
+  clearLogoutPending,
   setCachedTTSAudio,
   retainFileDeletion,
   getTTSCacheGeneration,
@@ -107,6 +112,9 @@ jest.mock('~/data-provider', () => ({
 }));
 
 const authConfig: TAuthConfig = { loginRedirect: '/login', test: true };
+
+/** A failed logout persists a mark that would keep every later provider signed out. */
+afterEach(clearLogoutPending);
 
 function TestConsumer() {
   const ctx = useAuthContext();
@@ -1269,10 +1277,30 @@ describe('AuthContextProvider: read-aloud cache at every session end', () => {
     expect(getCachedTTSAudio('departing')).toBeUndefined();
   });
 
-  it('empties when the refresh token is rejected', () => {
+  it('empties when the refresh token is denied', () => {
     renderProviderLive();
-    act(() => refreshOptions().onError(new Error('401')));
+    act(() =>
+      refreshOptions().onError({
+        response: { status: 401, data: { code: 'OPENID_SESSION_ENDED' } },
+      }),
+    );
     expect(getCachedTTSAudio('departing')).toBeUndefined();
+  });
+
+  it('keeps the cache when the refresh check is temporarily unavailable', () => {
+    renderProviderLive();
+    act(() =>
+      refreshOptions().onError({
+        response: { status: 503, data: { code: 'AUTH_SESSION_CHECK_UNAVAILABLE' } },
+      }),
+    );
+    expect(getCachedTTSAudio('departing')).not.toBeUndefined();
+  });
+
+  it('keeps the cache when the refresh check fails with a network error', () => {
+    renderProviderLive();
+    act(() => refreshOptions().onError(new Error('network error')));
+    expect(getCachedTTSAudio('departing')).not.toBeUndefined();
   });
 
   it('empties when a refresh returns no session', () => {
@@ -1577,5 +1605,1041 @@ describe('AuthContextProvider: role request priority', () => {
     });
     expect(dataService.getRole).toHaveBeenCalledTimes(3);
     expect(queryClient.getQueryData([QueryKeys.roles, 'USER'])).toEqual(roleData('USER'));
+  });
+});
+
+/** Makes every `localStorage` access throw, as a browser that blocks site data does. */
+const blockStorage = (): (() => void) => {
+  const descriptor = Object.getOwnPropertyDescriptor(window, 'localStorage');
+  Object.defineProperty(window, 'localStorage', {
+    configurable: true,
+    get: () => {
+      throw new Error('SecurityError');
+    },
+  });
+  return () => {
+    if (descriptor) {
+      Object.defineProperty(window, 'localStorage', descriptor);
+    }
+  };
+};
+
+/** Makes every `localStorage` write throw while reads still work, as Safari's private mode and a
+ * full quota do. */
+const refuseStorageWrites = (): (() => void) => {
+  const descriptor = Object.getOwnPropertyDescriptor(window, 'localStorage');
+  const storage = window.localStorage;
+  const readOnly: Storage = {
+    get length() {
+      return storage.length;
+    },
+    key: (index) => storage.key(index),
+    getItem: (key) => storage.getItem(key),
+    removeItem: (key) => storage.removeItem(key),
+    clear: () => storage.clear(),
+    setItem: () => {
+      throw new Error('QuotaExceededError');
+    },
+  };
+  Object.defineProperty(window, 'localStorage', { configurable: true, get: () => readOnly });
+  return () => {
+    if (descriptor) {
+      Object.defineProperty(window, 'localStorage', descriptor);
+    }
+  };
+};
+
+/** Sets the readable session hint cookie the server writes beside the session cookies. */
+const setSessionHint = (hint: string | undefined) => {
+  document.cookie =
+    hint === undefined
+      ? 'session_hint=; path=/; expires=Thu, 01 Jan 1970 00:00:00 GMT'
+      : `session_hint=${encodeURIComponent(hint)}; path=/`;
+};
+
+describe('AuthContextProvider: logout that did not reach the server', () => {
+  let logoutRequest: jest.SpyInstance;
+  /** Answers the logout request in flight, so no retry outlives its test. */
+  let answerLogout: () => void;
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    localStorage.clear();
+    capturedAuthContext = undefined;
+    window.history.replaceState({}, '', '/c/some-chat');
+    answerLogout = () => undefined;
+    logoutRequest = jest.spyOn(dataService, 'logout').mockImplementation(
+      () =>
+        new Promise((_resolve, reject) => {
+          answerLogout = () => reject(new Error('Network Error'));
+        }),
+    );
+  });
+
+  afterEach(async () => {
+    await act(async () => {
+      answerLogout();
+    });
+    setSessionHint(undefined);
+    logoutRequest.mockRestore();
+    localStorage.clear();
+    window.history.replaceState({}, '', '/');
+  });
+
+  it('lets the share page interceptor see a pending logout', () => {
+    const state = (
+      window as Window & { __librechatAuthRecovery?: { logoutPending?: () => boolean } }
+    ).__librechatAuthRecovery;
+
+    expect(state?.logoutPending?.()).toBe(false);
+    markLogoutPending();
+    expect(state?.logoutPending?.()).toBe(true);
+  });
+
+  it('marks the logout pending when the logout request fails', () => {
+    renderProvider();
+
+    act(() => mockCapturedLogoutOptions.onError(new Error('network')));
+
+    expect(isLogoutPending()).toBe(true);
+  });
+
+  it('stays signed out without a silent refresh and retries the logout once', () => {
+    markLogoutPending();
+    const { getByTestId } = renderProviderLive();
+
+    expect(mockRefreshMutate).not.toHaveBeenCalled();
+    expect(logoutRequest).toHaveBeenCalledTimes(1);
+    expect(getByTestId('consumer')).toHaveAttribute('data-auth-ready', 'true');
+    expect(getByTestId('consumer')).toHaveAttribute('data-authenticated', 'false');
+    expect(mockNavigate).toHaveBeenCalledWith(expect.stringMatching(/^\/login/));
+
+    /** A change to the provider's state runs the session check again; the retry does not. */
+    act(() => capturedAuthContext?.setError('com_auth_error_login'));
+
+    expect(mockRefreshMutate).not.toHaveBeenCalled();
+    expect(logoutRequest).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the redirect_to of a login page it is already on', () => {
+    window.history.replaceState({}, '', '/login?redirect_to=%2Fc%2Fabc123');
+    markLogoutPending();
+
+    const { getByTestId } = renderProviderLive();
+
+    expect(mockRefreshMutate).not.toHaveBeenCalled();
+    expect(getByTestId('consumer')).toHaveAttribute('data-auth-ready', 'true');
+    expect(mockNavigate).not.toHaveBeenCalled();
+    expect(window.location.search).toBe('?redirect_to=%2Fc%2Fabc123');
+  });
+
+  it.each([
+    ['succeeds', () => Promise.resolve({ message: 'Logout successful' })],
+    [
+      'is answered 401 after the cookies are cleared',
+      () => Promise.reject({ response: { status: 401 } }),
+    ],
+  ])('clears the mark when the retried logout %s', async (_label, answer) => {
+    logoutRequest.mockImplementation(answer);
+    markLogoutPending();
+
+    renderProviderLive();
+
+    await waitFor(() => expect(isLogoutPending()).toBe(false));
+  });
+
+  it('drops the mark and refreshes without a retry when a later sign-in set a new hint', () => {
+    setSessionHint('1900000000000~:user-1');
+    markLogoutPending();
+    setSessionHint('1900000000001~:user-2');
+
+    renderProviderLive();
+
+    expect(logoutRequest).not.toHaveBeenCalled();
+    expect(mockRefreshMutate).toHaveBeenCalledTimes(1);
+    expect(isLogoutPending()).toBe(false);
+  });
+
+  it('retries the logout while the browser holds the same hint', () => {
+    setSessionHint('1900000000000~:user-1');
+    markLogoutPending();
+
+    renderProviderLive();
+
+    expect(mockRefreshMutate).not.toHaveBeenCalled();
+    expect(logoutRequest).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the mark when a 401 leaves the hint in place, as a server without the clear does', async () => {
+    setSessionHint('1900000000000~:user-1');
+    logoutRequest.mockRejectedValue({ response: { status: 401 } });
+    markLogoutPending();
+
+    renderProviderLive();
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(logoutRequest).toHaveBeenCalledTimes(1);
+    expect(isLogoutPending()).toBe(true);
+  });
+
+  it('clears the mark when the 401 response cleared the hint', async () => {
+    setSessionHint('1900000000000~:user-1');
+    logoutRequest.mockImplementation(() => {
+      setSessionHint(undefined);
+      return Promise.reject({ response: { status: 401 } });
+    });
+    markLogoutPending();
+
+    renderProviderLive();
+
+    await waitFor(() => expect(isLogoutPending()).toBe(false));
+  });
+
+  it('refreshes as before when storage is blocked', () => {
+    markLogoutPending();
+    const restore = blockStorage();
+    try {
+      renderProviderLive();
+
+      expect(logoutRequest).not.toHaveBeenCalled();
+      expect(mockRefreshMutate).toHaveBeenCalledTimes(1);
+    } finally {
+      restore();
+    }
+  });
+
+  it('keeps the mark when the retried logout cannot reach the server', async () => {
+    logoutRequest.mockRejectedValue(new Error('Network Error'));
+    markLogoutPending();
+
+    renderProviderLive();
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(logoutRequest).toHaveBeenCalledTimes(1);
+    expect(isLogoutPending()).toBe(true);
+  });
+
+  it('keeps the mark when a password login is only submitted', () => {
+    renderProvider();
+    markLogoutPending();
+
+    act(() => {
+      void capturedAuthContext?.login({ email: 'user@example.com', password: 'secret' });
+    });
+
+    expect(mockLoginMutate).toHaveBeenCalledTimes(1);
+    expect(isLogoutPending()).toBe(true);
+  });
+
+  it('keeps the mark when a login fails', () => {
+    renderProvider();
+    markLogoutPending();
+
+    act(() => {
+      mockCapturedLoginOptions.onError({ response: { status: 401 } });
+    });
+
+    expect(isLogoutPending()).toBe(true);
+  });
+
+  it.each([
+    ['a two-factor code', { twoFAPending: true, tempToken: 'challenge' }],
+    ['two-factor enrollment', { twoFASetupRequired: true, tempToken: 'setup' }],
+  ])('keeps the mark when a login still needs %s', (_label, response) => {
+    renderProvider();
+    markLogoutPending();
+
+    act(() => {
+      mockCapturedLoginOptions.onSuccess(response);
+    });
+
+    expect(isLogoutPending()).toBe(true);
+  });
+
+  it('sends a login only after the logout retry in flight has answered', async () => {
+    markLogoutPending();
+    renderProviderLive();
+    expect(logoutRequest).toHaveBeenCalledTimes(1);
+
+    act(() => {
+      void capturedAuthContext?.login({ email: 'user@example.com', password: 'secret' });
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(mockLoginMutate).not.toHaveBeenCalled();
+
+    await act(async () => {
+      answerLogout();
+    });
+    expect(mockLoginMutate).toHaveBeenCalledTimes(1);
+  });
+
+  it('sends a login when the logout retry has not answered in time', async () => {
+    markLogoutPending();
+    renderProviderLive();
+    jest.useFakeTimers();
+    try {
+      act(() => {
+        void capturedAuthContext?.login({ email: 'user@example.com', password: 'secret' });
+      });
+      await act(async () => {
+        jest.advanceTimersByTime(DEFAULT_CLIENT_LIMITS.logoutRetryMs - 1);
+      });
+      expect(mockLoginMutate).not.toHaveBeenCalled();
+
+      await act(async () => {
+        jest.advanceTimersByTime(1);
+      });
+      expect(mockLoginMutate).toHaveBeenCalledTimes(1);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('aborts the logout retry when the login stops waiting, so a late answer changes nothing', async () => {
+    let signal: AbortSignal | undefined;
+    let answer: () => void = () => undefined;
+    logoutRequest.mockImplementation(
+      (options?: { signal?: AbortSignal }) =>
+        new Promise((resolve) => {
+          signal = options?.signal;
+          answer = () => resolve({ message: 'Logout successful' });
+        }),
+    );
+    markLogoutPending();
+    renderProviderLive();
+    jest.useFakeTimers();
+    try {
+      act(() => {
+        void capturedAuthContext?.login({ email: 'user@example.com', password: 'secret' });
+      });
+      await act(async () => {
+        jest.advanceTimersByTime(DEFAULT_CLIENT_LIMITS.logoutRetryMs);
+      });
+    } finally {
+      jest.useRealTimers();
+    }
+    expect(signal?.aborted).toBe(true);
+    expect(mockLoginMutate).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      answer();
+    });
+    expect(isLogoutPending()).toBe(true);
+  });
+
+  it('clears the mark when a login succeeds', () => {
+    renderProvider();
+    markLogoutPending();
+
+    act(() => {
+      mockCapturedLoginOptions.onSuccess({ token: 'token', user: { id: 'user-1' } });
+    });
+
+    expect(isLogoutPending()).toBe(false);
+  });
+
+  it('clears the mark when a two-factor sign-in completes', () => {
+    renderProvider();
+    markLogoutPending();
+
+    act(() => {
+      capturedAuthContext?.completeAuthentication('token', { id: 'user-1' } as TUser);
+    });
+
+    expect(isLogoutPending()).toBe(false);
+  });
+});
+
+describe('AuthContextProvider — session check unavailable', () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+    mockApiBaseUrl.mockReturnValue('');
+  });
+
+  afterEach(() => {
+    window.history.replaceState({}, '', '/');
+  });
+
+  it('shows Retry and does not redirect when the refresh check returns 503', () => {
+    renderProviderLive();
+    const [, refreshOptions] = mockRefreshMutate.mock.calls[0] as [
+      unknown,
+      { onError: (error: unknown) => void },
+    ];
+
+    act(() =>
+      refreshOptions.onError({
+        response: { status: 503, data: { code: 'AUTH_SESSION_CHECK_UNAVAILABLE' } },
+      }),
+    );
+
+    expect(mockNavigate).not.toHaveBeenCalled();
+    expect(screen.queryByTestId('consumer')).not.toBeInTheDocument();
+    expect(
+      screen.getByRole('heading', { name: "We couldn't verify your session" }),
+    ).toBeInTheDocument();
+  });
+
+  it.each([
+    ['a network error', new Error('network error')],
+    ['a 500', { response: { status: 500, data: {} } }],
+    ['a 502', { response: { status: 502, data: {} } }],
+    ['a 503 without the unavailable code', { response: { status: 503, data: {} } }],
+    ['a 429', { response: { status: 429, data: {} } }],
+  ])('shows Retry and does not redirect when the refresh check fails with %s', (_label, error) => {
+    renderProviderLive();
+    const [, refreshOptions] = mockRefreshMutate.mock.calls[0] as [
+      unknown,
+      { onError: (error: unknown) => void },
+    ];
+
+    act(() => refreshOptions.onError(error));
+
+    expect(mockNavigate).not.toHaveBeenCalled();
+    expect(
+      screen.getByRole('heading', { name: "We couldn't verify your session" }),
+    ).toBeInTheDocument();
+  });
+
+  it('shows Retry and keeps session state when the interceptor marks a refresh 401 unavailable', () => {
+    const generation = request.getAuthGeneration();
+    renderProviderLive();
+    const [, refreshOptions] = mockRefreshMutate.mock.calls[0] as [
+      unknown,
+      { onError: (error: unknown) => void },
+    ];
+
+    act(() =>
+      refreshOptions.onError({
+        response: { status: 401, data: {} },
+        __authSessionUnavailable: true,
+      }),
+    );
+
+    expect(mockNavigate).not.toHaveBeenCalled();
+    expect(request.getAuthGeneration()).toBe(generation);
+    expect(
+      screen.getByRole('heading', { name: "We couldn't verify your session" }),
+    ).toBeInTheDocument();
+  });
+
+  it('marks auth ready on a public route when the session check is unavailable', () => {
+    window.history.replaceState({}, '', '/login');
+    renderProviderLive();
+
+    act(() => {
+      (mockRefreshMutate.mock.calls[0][1] as { onError: (error: unknown) => void }).onError({
+        response: { status: 503, data: { code: 'AUTH_SESSION_CHECK_UNAVAILABLE' } },
+      });
+    });
+
+    expect(screen.getByTestId('consumer')).toHaveAttribute('data-auth-ready', 'true');
+    expect(mockNavigate).not.toHaveBeenCalled();
+  });
+
+  it('still redirects to login for a confirmed denial', () => {
+    renderProviderLive();
+    const [, refreshOptions] = mockRefreshMutate.mock.calls[0] as [
+      unknown,
+      { onError: (error: unknown) => void },
+    ];
+
+    act(() =>
+      refreshOptions.onError({ response: { status: 401, data: { code: 'OPENID_SESSION_ENDED' } } }),
+    );
+
+    expect(mockNavigate).toHaveBeenCalledWith('/login');
+    expect(
+      screen.queryByRole('heading', { name: "We couldn't verify your session" }),
+    ).not.toBeInTheDocument();
+  });
+
+  it('restores authenticated content after a successful retry', () => {
+    jest.useFakeTimers();
+    renderProviderLive();
+
+    act(() => {
+      (mockRefreshMutate.mock.calls[0][1] as { onError: (error: unknown) => void }).onError({
+        response: { status: 503, data: { code: 'AUTH_SESSION_CHECK_UNAVAILABLE' } },
+      });
+    });
+    expect(
+      screen.getByRole('heading', { name: "We couldn't verify your session" }),
+    ).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    expect(mockRefreshMutate).toHaveBeenCalledTimes(2);
+
+    act(() => {
+      (mockRefreshMutate.mock.calls[1][1] as { onSuccess: (data: unknown) => void }).onSuccess({
+        user: { id: 'user-1', role: 'USER' },
+        token: 'new-token',
+      });
+    });
+    act(() => {
+      jest.advanceTimersByTime(100);
+    });
+
+    expect(
+      screen.queryByRole('heading', { name: "We couldn't verify your session" }),
+    ).not.toBeInTheDocument();
+    expect(screen.getByTestId('consumer')).toHaveAttribute('data-authenticated', 'true');
+    jest.useRealTimers();
+  });
+
+  it('does not let an auth guard redirect to login while a successful retry signs in', () => {
+    jest.useFakeTimers();
+    window.history.replaceState({}, '', '/c/convo-1');
+    /** Redirects as soon as auth is ready and signed out, as ResponseReviewRoute does. */
+    function Guard() {
+      const { isAuthReady, isAuthenticated } = useAuthContext();
+      if (!isAuthReady) {
+        return null;
+      }
+      if (!isAuthenticated) {
+        return <Navigate to="/login" replace />;
+      }
+      return <div data-testid="protected" />;
+    }
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+    });
+    render(
+      <QueryClientProvider client={queryClient}>
+        <RecoilRoot>
+          <MemoryRouter initialEntries={['/c/convo-1']}>
+            <Routes>
+              <Route path="/login" element={<div data-testid="login-page" />} />
+              <Route
+                path="*"
+                element={
+                  <AuthContextProvider authConfig={{ loginRedirect: '/login' }}>
+                    <Guard />
+                  </AuthContextProvider>
+                }
+              />
+            </Routes>
+          </MemoryRouter>
+        </RecoilRoot>
+      </QueryClientProvider>,
+    );
+
+    act(() => {
+      (mockRefreshMutate.mock.calls[0][1] as { onError: (error: unknown) => void }).onError({
+        response: { status: 503, data: { code: 'AUTH_SESSION_CHECK_UNAVAILABLE' } },
+      });
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    act(() => {
+      (mockRefreshMutate.mock.calls[1][1] as { onSuccess: (data: unknown) => void }).onSuccess({
+        user: { id: 'user-1', role: 'USER' },
+        token: 'new-token',
+      });
+    });
+
+    expect(screen.queryByTestId('login-page')).not.toBeInTheDocument();
+    expect(
+      screen.getByRole('heading', { name: "We couldn't verify your session" }),
+    ).toBeInTheDocument();
+
+    act(() => {
+      jest.advanceTimersByTime(100);
+    });
+
+    expect(screen.queryByTestId('login-page')).not.toBeInTheDocument();
+    expect(screen.getByTestId('protected')).toBeInTheDocument();
+    jest.useRealTimers();
+  });
+});
+
+describe('AuthContextProvider — sign in again from Retry', () => {
+  let logoutRequest: jest.SpyInstance;
+  /** Answers the logout request in flight, so no request outlives its test. */
+  let answerLogout: () => void;
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    localStorage.clear();
+    mockApiBaseUrl.mockReturnValue('');
+    answerLogout = () => undefined;
+    logoutRequest = jest.spyOn(dataService, 'logout').mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          answerLogout = () => resolve({ message: 'Logout successful' });
+        }),
+    );
+  });
+
+  afterEach(async () => {
+    await act(async () => {
+      answerLogout();
+    });
+    setSessionHint(undefined);
+    logoutRequest.mockRestore();
+    localStorage.clear();
+    window.history.replaceState({}, '', '/');
+  });
+
+  const showRetry = () => {
+    const rendered = renderProviderLive();
+    act(() => {
+      (mockRefreshMutate.mock.calls[0][1] as { onError: (error: unknown) => void }).onError({
+        response: { status: 503, data: { code: 'AUTH_SESSION_CHECK_UNAVAILABLE' } },
+      });
+    });
+    mockNavigate.mockClear();
+    return rendered;
+  };
+
+  /** Unmounts the provider and mounts a new one, as a reload of the page does. */
+  const reload = (rendered: ReturnType<typeof renderProviderLive>) => {
+    rendered.unmount();
+    mockRefreshMutate.mockClear();
+    logoutRequest.mockClear();
+    return renderProviderLive();
+  };
+
+  const settle = () =>
+    act(async () => {
+      await Promise.resolve();
+    });
+
+  it('sends a logout, opens the login page and leaves Retry', () => {
+    window.history.replaceState({}, '', '/c/convo-1');
+    showRetry();
+    const generationBefore = request.getAuthGeneration();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in again' }));
+
+    expect(logoutRequest).toHaveBeenCalledTimes(1);
+    expect(logoutRequest).toHaveBeenCalledWith({ signal: expect.any(AbortSignal) });
+    expect(mockLogoutMutate).not.toHaveBeenCalled();
+    expect(mockRefreshMutate).toHaveBeenCalledTimes(1);
+    expect(mockNavigate).toHaveBeenCalledWith('/login?redirect_to=%2Fc%2Fconvo-1');
+    expect(request.getAuthGeneration()).toBe(generationBefore + 1);
+    expect(
+      screen.queryByRole('heading', { name: "We couldn't verify your session" }),
+    ).not.toBeInTheDocument();
+    expect(screen.getByTestId('consumer')).toHaveAttribute('data-authenticated', 'false');
+  });
+
+  it('does not sign in when Sign in again follows a successful Retry before the sign-in runs', () => {
+    jest.useFakeTimers();
+    const mockSetTokenHeader = jest.requireMock('librechat-data-provider').setTokenHeader;
+    window.history.replaceState({}, '', '/c/convo-1');
+    showRetry();
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    act(() => {
+      (mockRefreshMutate.mock.calls[1][1] as { onSuccess: (data: unknown) => void }).onSuccess({
+        user: { id: 'user-1', role: 'USER' },
+        token: 'new-token',
+      });
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in again' }));
+    act(() => {
+      jest.advanceTimersByTime(100);
+    });
+
+    expect(screen.getByTestId('consumer')).toHaveAttribute('data-authenticated', 'false');
+    expect(mockSetTokenHeader).not.toHaveBeenCalledWith('new-token');
+    expect(mockNavigate).toHaveBeenLastCalledWith('/login?redirect_to=%2Fc%2Fconvo-1');
+    jest.useRealTimers();
+  });
+
+  it('clears the axios bearer that another provider left on the shared defaults', () => {
+    const mockSetTokenHeader = jest.requireMock('librechat-data-provider').setTokenHeader;
+    showRetry();
+    mockSetTokenHeader.mockClear();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in again' }));
+
+    expect(mockSetTokenHeader).toHaveBeenCalledWith(undefined);
+  });
+
+  it('does not refresh the previous session again after Sign in again', () => {
+    showRetry();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in again' }));
+    // Any change that re-runs the auth effect without a token would start a silent refresh.
+    act(() => capturedAuthContext?.setError('rerun'));
+
+    expect(mockRefreshMutate).toHaveBeenCalledTimes(1);
+    expect(logoutRequest).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the browser signed out after a reload when the logout gets no response', async () => {
+    logoutRequest.mockRejectedValue(new Error('Network Error'));
+    const rendered = showRetry();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in again' }));
+    await settle();
+
+    expect(isLogoutPending()).toBe(true);
+
+    reload(rendered);
+
+    expect(mockRefreshMutate).not.toHaveBeenCalled();
+    expect(logoutRequest).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId('consumer')).toHaveAttribute('data-authenticated', 'false');
+  });
+
+  it.each([
+    ['succeeds', () => Promise.resolve({ message: 'Logout successful' })],
+    [
+      'is answered 401 after the cookies are cleared',
+      () => {
+        setSessionHint(undefined);
+        return Promise.reject({ response: { status: 401 } });
+      },
+    ],
+  ])('refreshes after a reload when the logout %s', async (_label, answer) => {
+    setSessionHint('1900000000000~:user-1');
+    logoutRequest.mockImplementation(answer);
+    const rendered = showRetry();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in again' }));
+    await waitFor(() => expect(isLogoutPending()).toBe(false));
+
+    reload(rendered);
+
+    expect(logoutRequest).not.toHaveBeenCalled();
+    expect(mockRefreshMutate).toHaveBeenCalledTimes(1);
+  });
+
+  it('refreshes normally once a later sign-in set a new session hint', async () => {
+    setSessionHint('1900000000000~:user-1');
+    logoutRequest.mockRejectedValue(new Error('Network Error'));
+    const rendered = showRetry();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in again' }));
+    await settle();
+    expect(isLogoutPending()).toBe(true);
+
+    setSessionHint('1900000000001~:user-2');
+    reload(rendered);
+
+    expect(logoutRequest).not.toHaveBeenCalled();
+    expect(mockRefreshMutate).toHaveBeenCalledTimes(1);
+    expect(isLogoutPending()).toBe(false);
+  });
+
+  it('keeps silent refresh stopped while the new login waits for its second factor', () => {
+    showRetry();
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in again' }));
+
+    act(() => {
+      mockCapturedLoginOptions.onSuccess({ twoFAPending: true, tempToken: 'temp-token' });
+    });
+    act(() => capturedAuthContext?.setError('rerun'));
+
+    expect(mockRefreshMutate).toHaveBeenCalledTimes(1);
+    expect(isLogoutPending()).toBe(true);
+  });
+
+  it('keeps silent refresh stopped where storage refuses writes, until a login completes', () => {
+    jest.useFakeTimers();
+    const restore = refuseStorageWrites();
+    try {
+      showRetry();
+      fireEvent.click(screen.getByRole('button', { name: 'Sign in again' }));
+      act(() => capturedAuthContext?.setError('rerun'));
+      act(() => {
+        jest.advanceTimersByTime(100);
+      });
+
+      expect(isLogoutPending()).toBe(false);
+      expect(mockRefreshMutate).toHaveBeenCalledTimes(1);
+
+      act(() => {
+        mockCapturedLoginOptions.onSuccess({ token: 'new-token', user: { id: 'user-2' } });
+      });
+      act(() => capturedAuthContext?.setError('rerun after login'));
+      act(() => {
+        jest.advanceTimersByTime(100);
+      });
+
+      expect(mockRefreshMutate.mock.calls.length).toBeGreaterThan(1);
+    } finally {
+      restore();
+      jest.useRealTimers();
+    }
+  });
+
+  it('sends a login only after the logout has answered', async () => {
+    showRetry();
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in again' }));
+
+    act(() => {
+      void capturedAuthContext?.login({ email: 'user@example.com', password: 'secret' });
+    });
+    await settle();
+    expect(mockLoginMutate).not.toHaveBeenCalled();
+
+    await act(async () => {
+      answerLogout();
+    });
+    expect(mockLoginMutate).toHaveBeenCalledTimes(1);
+  });
+
+  it('refreshes silently again once a login completes after Sign in again', () => {
+    jest.useFakeTimers();
+    showRetry();
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in again' }));
+
+    act(() => {
+      mockCapturedLoginOptions.onSuccess({ token: 'new-token', user: { id: 'user-2' } });
+    });
+    act(() => {
+      jest.advanceTimersByTime(100);
+    });
+    act(() => {
+      mockCapturedLogoutOptions.onSuccess({ message: 'Logout successful' });
+    });
+    act(() => {
+      jest.advanceTimersByTime(100);
+    });
+
+    expect(mockRefreshMutate).toHaveBeenCalledTimes(2);
+    jest.useRealTimers();
+  });
+
+  it('ignores a retry that settles after the user chose to sign in again', () => {
+    jest.useFakeTimers();
+    showRetry();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in again' }));
+
+    act(() => {
+      (mockRefreshMutate.mock.calls[1][1] as { onSuccess: (data: unknown) => void }).onSuccess({
+        user: { id: 'user-1', role: 'USER' },
+        token: 'late-token',
+      });
+    });
+    act(() => {
+      jest.advanceTimersByTime(100);
+    });
+
+    expect(screen.getByTestId('consumer')).toHaveAttribute('data-authenticated', 'false');
+    jest.useRealTimers();
+  });
+});
+
+describe('AuthContextProvider — userQuery session check unavailable', () => {
+  const mockUseGetUserQuery = jest.requireMock('~/data-provider').useGetUserQuery;
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    mockApiBaseUrl.mockReturnValue('');
+  });
+
+  afterEach(() => {
+    mockUseGetUserQuery.mockReset();
+    mockUseGetUserQuery.mockReturnValue({ data: undefined, isError: false, error: null });
+    window.history.replaceState({}, '', '/');
+  });
+
+  const failUserQueryWhenEnabled = (error: unknown) =>
+    mockUseGetUserQuery.mockImplementation((options?: { enabled?: boolean }) =>
+      options?.enabled === true
+        ? { data: undefined, isError: true, error }
+        : { data: undefined, isError: false, error: null },
+    );
+
+  const signIn = () => {
+    act(() => {
+      (mockRefreshMutate.mock.calls[0][1] as { onSuccess: (data: unknown) => void }).onSuccess({
+        user: { id: 'user-1', role: 'USER' },
+        token: 'session-token',
+      });
+    });
+    act(() => {
+      jest.advanceTimersByTime(100);
+    });
+  };
+
+  const loginNavigations = () =>
+    mockNavigate.mock.calls.filter(([to]) => typeof to === 'string' && to.startsWith('/login'));
+
+  it('keeps the signed-in session when the user query fails because the session check is unavailable', () => {
+    jest.useFakeTimers();
+    failUserQueryWhenEnabled({ response: { status: 401 }, __authSessionUnavailable: true });
+
+    renderProviderLive();
+    signIn();
+
+    expect(loginNavigations()).toHaveLength(0);
+    expect(screen.getByTestId('consumer')).toHaveAttribute('data-authenticated', 'true');
+    expect(
+      screen.queryByRole('heading', { name: "We couldn't verify your session" }),
+    ).not.toBeInTheDocument();
+    jest.useRealTimers();
+  });
+
+  it('ends the session and redirects when the user query fails with a plain error, same as today', () => {
+    jest.useFakeTimers();
+    failUserQueryWhenEnabled(new Error('401'));
+
+    renderProviderLive();
+    signIn();
+
+    expect(mockNavigate).toHaveBeenCalledWith('/login', { replace: true });
+    expect(
+      screen.queryByRole('heading', { name: "We couldn't verify your session" }),
+    ).not.toBeInTheDocument();
+    jest.useRealTimers();
+  });
+});
+
+describe('AuthContextProvider — session-unavailable reset', () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+    mockApiBaseUrl.mockReturnValue('');
+  });
+
+  afterEach(() => {
+    jest.useRealTimers();
+    window.history.replaceState({}, '', '/');
+  });
+
+  const retryHeading = () =>
+    screen.queryByRole('heading', { name: "We couldn't verify your session" });
+
+  const showRetry = () => {
+    renderProviderLive();
+    act(() => {
+      (mockRefreshMutate.mock.calls[0][1] as { onError: (error: unknown) => void }).onError({
+        response: { status: 503, data: { code: 'AUTH_SESSION_CHECK_UNAVAILABLE' } },
+      });
+    });
+    expect(retryHeading()).toBeInTheDocument();
+  };
+
+  it('leaves Retry on login success', () => {
+    jest.useFakeTimers();
+    showRetry();
+
+    act(() => {
+      mockCapturedLoginOptions.onSuccess({ token: 'new-token', user: { id: 'user-1' } });
+    });
+    act(() => {
+      jest.advanceTimersByTime(100);
+    });
+
+    expect(retryHeading()).not.toBeInTheDocument();
+    expect(screen.getByTestId('consumer')).toHaveAttribute('data-authenticated', 'true');
+  });
+
+  it('leaves Retry on completeAuthentication', () => {
+    showRetry();
+
+    act(() => {
+      capturedAuthContext?.completeAuthentication('auth-token', { id: 'user-1' } as never);
+    });
+
+    expect(retryHeading()).not.toBeInTheDocument();
+    expect(screen.getByTestId('consumer')).toHaveAttribute('data-authenticated', 'true');
+  });
+
+  it('leaves Retry at the logout session boundary', () => {
+    showRetry();
+
+    act(() => {
+      mockCapturedLogoutOptions.onSuccess({ message: 'Logout successful' });
+    });
+
+    expect(retryHeading()).not.toBeInTheDocument();
+    expect(screen.getByTestId('consumer')).toHaveAttribute('data-authenticated', 'false');
+  });
+
+  it('keeps Retry in one provider from showing in another', () => {
+    showRetry();
+
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+    });
+    render(
+      <QueryClientProvider client={queryClient}>
+        <RecoilRoot>
+          <MemoryRouter>
+            <AuthContextProvider authConfig={{ loginRedirect: '/login' }}>
+              <div data-testid="second-provider" />
+            </AuthContextProvider>
+          </MemoryRouter>
+        </RecoilRoot>
+      </QueryClientProvider>,
+    );
+
+    expect(
+      screen.getAllByRole('heading', { name: "We couldn't verify your session" }),
+    ).toHaveLength(1);
+    expect(screen.getByTestId('second-provider')).toBeInTheDocument();
+  });
+});
+
+describe('AuthContextProvider — stale auth generation', () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+    mockApiBaseUrl.mockReturnValue('');
+    capturedAuthContext = undefined;
+  });
+
+  afterEach(() => {
+    window.history.replaceState({}, '', '/');
+  });
+
+  it('ignores a refresh success from before a sign-in that has since completed', () => {
+    jest.useFakeTimers();
+    renderProviderLive();
+    const [, refreshOptions] = mockRefreshMutate.mock.calls[0] as [
+      unknown,
+      { onSuccess: (data: unknown) => void },
+    ];
+
+    act(() => {
+      capturedAuthContext?.completeAuthentication('new-token', {
+        id: 'new-user',
+        role: 'USER',
+      } as never);
+    });
+
+    act(() => {
+      refreshOptions.onSuccess({ user: { id: 'stale-user', role: 'USER' }, token: 'stale-token' });
+    });
+    act(() => {
+      jest.advanceTimersByTime(100);
+    });
+
+    expect(capturedAuthContext?.token).toBe('new-token');
+    expect(capturedAuthContext?.user?.id).toBe('new-user');
+    jest.useRealTimers();
+  });
+
+  it('ignores a refresh failure from before a logout that has since completed', () => {
+    renderProviderLive();
+    const [, refreshOptions] = mockRefreshMutate.mock.calls[0] as [
+      unknown,
+      { onError: (error: unknown) => void },
+    ];
+
+    act(() => {
+      mockCapturedLogoutOptions.onSuccess({ message: 'Logout successful' });
+    });
+
+    act(() => {
+      refreshOptions.onError({ response: { status: 503 } });
+    });
+
+    expect(
+      screen.queryByRole('heading', { name: "We couldn't verify your session" }),
+    ).not.toBeInTheDocument();
+    expect(screen.getByTestId('consumer')).toBeInTheDocument();
   });
 });

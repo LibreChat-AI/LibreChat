@@ -12,6 +12,7 @@ export * from './compaction';
 export * from './stop';
 export * from './queuedCompaction';
 export * from './contact';
+export * from './content';
 export * from './context';
 export * from './contextUpdates';
 export * from './historyPrompt';
@@ -26,6 +27,12 @@ export * from './eventRetention';
 export * from './envelope';
 export * from './authority';
 export * from './events/subject';
+export {
+  canPersistEventFireError,
+  getInitializedAgentJobMetadata,
+  persistEventTurnSnapshot,
+  shouldPersistEventInitializationError,
+} from './events/project';
 export * from './events/reconcile';
 export { createRedeliverer } from './events/redeliver';
 export type { Redeliverer, RedeliverDeps } from './events/redeliver';
@@ -118,6 +125,7 @@ export * from './summary';
 export * from './validation';
 export * from './added';
 export * from './load';
+export { createPrimaryAgentAccess } from './authorized';
 export * from './sender';
 export * from './hitl';
 export * from './hooks';

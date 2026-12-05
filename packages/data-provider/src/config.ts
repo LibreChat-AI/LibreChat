@@ -68,6 +68,8 @@ import {
   CODE_WORKSPACE_RECOVERY_VERSION,
   CODE_WORKSPACE_INHERITANCE_VERSION,
   MAX_AGENT_CODE_ENVIRONMENT_CHOICES,
+  REPOSITORY_INSTRUCTION_FILES,
+  REPOSITORY_INSTRUCTION_MAX_BYTES,
 } from './code/workspace';
 import { ComponentTypes, SettingTypes, OptionTypes } from './generate';
 import { STATEFUL_CODE_ENVIRONMENTS } from './stateful-code';
@@ -117,6 +119,8 @@ export const TERMS_NOT_ACCEPTED_CODE = 'terms_not_accepted' as const;
 /** A federated record was refused a password login, so the only way in is its identity provider. */
 export const TWO_FACTOR_FEDERATED_LOGIN_BLOCKED_CODE =
   'TWO_FACTOR_FEDERATED_LOGIN_BLOCKED' as const;
+
+export const AUTH_SESSION_CHECK_UNAVAILABLE = 'AUTH_SESSION_CHECK_UNAVAILABLE' as const;
 
 const TWO_FACTOR_POLICY_PROVIDERS = new Set(['local', 'ldap']);
 
@@ -207,7 +211,9 @@ export const DEPLOYMENT_ONLY_CONFIG_PATHS: Readonly<Record<string, DeploymentOnl
   filteredTools: 'operator',
   'interface.colorModeFromUrl': 'startup',
   'fileConfig.skills.deletionCleanupConcurrency': 'operator',
+  'fileConfig.pptxMetafile': 'operator',
   'registration.openidDiscovery': 'startup',
+  'registration.bootstrap': 'operator',
   'registration.oauthStateTtlMs': 'startup',
   'registration.samlPendingRequests': 'startup',
   'endpoints.agents.subagentActivity': 'startup',
@@ -1960,6 +1966,13 @@ export const DEFAULT_REDIS_FINALIZATION_RECOVERY_TIMEOUT_MS: number = 30_000;
 export const DEFAULT_CACHE_CLEAR_TIMEOUT_MS = 1000;
 
 /** Deployment tuning cannot remove the parser's deadline or process admission ceiling. */
+export const registrationBootstrapSchema = z.object({
+  waitMs: z.number().int().min(1_000).max(60_000).default(12_000),
+  indexBuildWaitMs: z.number().int().min(1_000).max(30_000).default(8_000),
+});
+
+export type RegistrationBootstrap = z.input<typeof registrationBootstrapSchema>;
+
 export const spreadsheetParsingSchema = z
   .object({
     timeoutMs: z.number().int().min(100).max(60_000).default(5000),
@@ -2023,6 +2036,8 @@ export type TSubagentActivityConfig = z.infer<typeof subagentActivityConfigSchem
 
 /** The longest `endpoints.agents.eventDriven.idlePolling.maxIntervalMs` may ask a loop to wait: one hour. */
 export const MAX_IDLE_POLLING_INTERVAL_MS = 60 * 60_000;
+
+export const DEFAULT_WORKSPACE_RESTORE_RECEIPT_CAPACITY = 32;
 
 export const agentsEndpointSchema = baseEndpointSchema
   .omit({ baseURL: true })
@@ -2167,10 +2182,29 @@ export const agentsEndpointSchema = baseEndpointSchema
       promptCache: z.object({ stableContext: z.boolean().optional().default(false) }).optional(),
       /** Prefixes every user message in the prompt with the time it was sent, to the second. */
       promptMessageTimestamps: z.boolean().optional().default(false),
-      /** Optional workspace guidance acquisition budget, separate from command execution. */
+      /** The instructions file (`AGENTS.md`, else `CLAUDE.md`) at each attached workspace root,
+       * loaded into the agent's context. Agents without an attached workspace are unaffected. */
       repositoryInstructions: z
         .object({
+          /** `false` stops loading for every agent; an agent may also opt out on its own. */
+          enabled: z.boolean().optional().default(true),
+          /** Read budget, counted from workspace resolution and separate from command execution. */
           timeoutMs: z.number().int().min(100).max(30_000).optional().default(2000),
+          /** Bytes of one workspace's file put in context, cut with a notice past it; additional
+           * workspaces share one more budget of this size. */
+          maxBytes: z
+            .number()
+            .int()
+            .min(1024)
+            .max(REPOSITORY_INSTRUCTION_MAX_BYTES)
+            .optional()
+            .default(REPOSITORY_INSTRUCTION_MAX_BYTES),
+          /** Files that may load. A worker offers one per root, `AGENTS.md` before `CLAUDE.md`. */
+          files: z
+            .array(z.enum(REPOSITORY_INSTRUCTION_FILES))
+            .min(1)
+            .optional()
+            .default([...REPOSITORY_INSTRUCTION_FILES]),
         })
         .optional(),
       /** How long a turn on an attached workspace may spend copying chat attachments into it
@@ -2238,6 +2272,18 @@ export const agentsEndpointSchema = baseEndpointSchema
         .min(0)
         .optional()
         .default(DEFAULT_MAX_RETAINED_TOOL_COUNT_CHARS),
+      /** Run-local reuse of token counts for unchanged projected text. Zero disables the cache. */
+      tokenCountCache: z
+        .object({
+          maxEntries: z.number().int().min(0).max(4096).optional(),
+          maxCodeUnits: z
+            .number()
+            .int()
+            .min(0)
+            .max(32 * 1024 * 1024)
+            .optional(),
+        })
+        .optional(),
       maxCitations: z.number().min(1).max(50).optional().default(30),
       maxCitationsPerFile: z.number().min(1).max(10).optional().default(7),
       minRelevanceScore: z.number().min(0.0).max(1.0).optional().default(0.45),
@@ -2334,6 +2380,8 @@ export const agentsEndpointSchema = baseEndpointSchema
       statefulCodeSessions: z
         .object({
           allowedEnvironments: z.array(z.enum(STATEFUL_CODE_ENVIRONMENTS)).min(1),
+          /** Maximum retained restore receipts per binding; full bindings refuse new restores. */
+          restoreReceiptCapacity: z.number().int().min(1).max(256).optional(),
           /** Let new chats pick a machine from their agent's saved allowlist instead of its default.
            * Omission allows it; `false` keeps every agent on its fixed machine. */
           allowEnvironmentSelection: z.boolean().optional(),
@@ -2597,6 +2645,7 @@ export const agentsEndpointSchema = baseEndpointSchema
           /** Turn on only once every replica runs a version that knows event subscriptions: an
            *  older replica would run a subscription's delivery without its grant. */
           enabled: z.boolean().optional().default(false),
+          maxPerUser: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER).optional(),
           /** Largest webhook body accepted at `POST /api/agents/events/in/:provider`, in bytes;
            *  a longer one is refused with 413 before it is read further or parsed. Default
            *  1048576 (1 MiB), about four times the largest catalog delivery. GitHub sends
@@ -2792,6 +2841,9 @@ export const agentsEndpointSchema = baseEndpointSchema
            *  check is never reused, and a call that finds the owner's sign-in rejected drops it.
            *  Default 300. */
           readyTtlSeconds: z.number().int().min(0).max(3600).optional(),
+          /** Allow selecting projects for new event chats. Enable only once every chat
+           * consumer supports event projects. Disabling does not clear saved choices. */
+          projectSelection: z.boolean().optional(),
           /** Connections as shared credentials. `accessTtlSeconds` is how long an answer that a
            *  subscription's owner may use its connection is reused when an event arrives; 0
            *  checks every time. Only a yes is reused, and a failed check never is, so a
@@ -4778,7 +4830,6 @@ export type TStartupConfig = {
   ragEnabled?: boolean;
   sharePointFilePickerEnabled?: boolean;
   sharePointBaseUrl?: string;
-  sharePointPickerGraphScope?: string;
   sharePointPickerSharePointScope?: string;
   openidReuseTokens?: boolean;
   allowAccountDeletion: boolean;
@@ -5864,6 +5915,7 @@ export const configSchema = z.object({
   registration: z
     .object({
       socialLogins: z.array(z.string()).optional(),
+      bootstrap: registrationBootstrapSchema.optional(),
       allowedDomains: z.array(z.string()).optional(),
       /** Milliseconds a started social login may take to reach its callback; defaults to `DEFAULT_OAUTH_STATE_TTL_MS`. */
       oauthStateTtlMs: z.number().int().min(60_000).max(3_600_000).optional(),
@@ -6954,9 +7006,17 @@ export function normalizeServerName(serverName: string): string {
     return serverName;
   }
 
-  const normalized = serverName.replace(/[^a-zA-Z0-9_.-]/g, '_').replace(/^_+|_+$/g, '');
-  if (normalized) {
-    return normalized;
+  const normalized = serverName.replace(/[^a-zA-Z0-9_.-]/g, '_');
+  let start = 0;
+  let end = normalized.length;
+  while (start < end && normalized[start] === '_') {
+    start++;
+  }
+  while (end > start && normalized[end - 1] === '_') {
+    end--;
+  }
+  if (start < end) {
+    return normalized.slice(start, end);
   }
 
   /** All characters were stripped; hash the original so the name stays unique. */

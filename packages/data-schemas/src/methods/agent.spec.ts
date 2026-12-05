@@ -1107,7 +1107,7 @@ describe('Agent Methods', () => {
               { tools: [...tools, 'lookup_action_api---example---com'] },
               { preserveMCPAccess: true },
             ),
-          ).rejects.toThrow('Agent changed during Action update');
+          ).rejects.toThrow('Agent changed during update; reload and try again');
         } finally {
           read.mockRestore();
         }
@@ -2901,6 +2901,27 @@ describe('Agent Methods', () => {
       expect(agent!.name).toBe('Third Name');
       expect(agent!.version).toBe(3);
       expect(agent!.versions).toBeUndefined();
+    });
+
+    test('getAgentWithVersionCount omits the favorite counters', async () => {
+      const agentId = `agent_${uuidv4()}`;
+      await createAgent({
+        id: agentId,
+        name: 'Favorite',
+        provider: 'test',
+        model: 'test-model',
+        author: new mongoose.Types.ObjectId(),
+      });
+      await mongoose.models.Agent.updateOne(
+        { id: agentId },
+        { $set: { favoriteCount: 3, favoriteRaisedAt: new Date() } },
+      );
+
+      const agent = await getAgentWithVersionCount({ id: agentId });
+
+      expect(agent).not.toBeNull();
+      expect(agent).not.toHaveProperty('favoriteCount');
+      expect(agent).not.toHaveProperty('favoriteRaisedAt');
     });
 
     test('getAgentWithVersionCount returns null for a non-existent agent', async () => {

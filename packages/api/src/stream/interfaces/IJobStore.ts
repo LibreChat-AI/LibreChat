@@ -25,6 +25,7 @@ import type { RedisFinalizationRecovery } from '../redisOutage';
 import type { RecoveredSteerPayload } from '../SteerRecovery';
 import type { AuthoredSkillBinding } from '~/agents/authored';
 import type { RunTrigger } from '~/agents/authority/trigger';
+import type { EventProjectBinding } from '~/types/stream';
 import type { MCPRuntimeRequestBody } from '~/mcp/types';
 
 /**
@@ -202,6 +203,7 @@ export interface SerializableJobData {
   compact?: boolean;
   /** Exact normalized MCP placeholder identity for this turn. */
   mcpRequestBody?: MCPRuntimeRequestBody;
+  eventProject?: EventProjectBinding;
   /** Exact assistant-message fields authored by the user during this running job. */
   userSubmittedPaths?: string[];
   /** Exact request-only message fields embedded at caller-authored paths. */
@@ -541,6 +543,7 @@ export type JobMetadataPatch = Partial<
     | 'isRegenerate'
     | 'compact'
     | 'mcpRequestBody'
+    | 'eventProject'
     | 'userSubmittedPaths'
     | 'userSubmittedMessageFieldPaths'
     | 'sender'

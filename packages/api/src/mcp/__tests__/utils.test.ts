@@ -1700,6 +1700,16 @@ describe('isToolAllowed', () => {
     expect(isToolAllowed('deleteConfluencePage', filter)).toBe(false);
   });
 
+  it('matches regexes anywhere in the server tool name', () => {
+    expect(isToolAllowed('searchJiraIssues', { include: [{ regex: 'Jira' }] })).toBe(true);
+  });
+
+  it('fails closed for regex features unsupported by the linear-time engine', () => {
+    const pattern = { regex: 'search(?=Jira)' };
+    expect(isToolAllowed('searchJira', { include: [pattern] })).toBe(false);
+    expect(isToolAllowed('searchConfluence', { exclude: [pattern] })).toBe(false);
+  });
+
   it('removes tools matching an exclude entry', () => {
     const filter = { exclude: ['lookupJiraAccountId'] };
     expect(isToolAllowed('lookupJiraAccountId', filter)).toBe(false);

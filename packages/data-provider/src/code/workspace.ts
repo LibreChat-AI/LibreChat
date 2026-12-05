@@ -54,6 +54,8 @@ export const CODE_WORKSPACE_OPERATIONS = [
   'execute_command',
   /** Copies a Code API stored object into the workspace; sent only when advertised. */
   'import_file',
+  'create_worktree',
+  'remove_worktree',
 ] as const;
 export const CODE_WORKSPACE_INSTANCE_TYPES = ['git_worktree'] as const;
 export const CODE_WORKSPACE_CHECKOUT_MODES = ['source', 'isolated'] as const;
@@ -96,8 +98,13 @@ export interface CodeWorkspaceDescriptor {
 }
 
 export type RepositoryInstructionMode = 'prefer' | 'defer' | 'off';
+/** Root files a worker may advertise, in its precedence order: it offers one per root. */
+export const REPOSITORY_INSTRUCTION_FILES = ['AGENTS.md', 'CLAUDE.md'] as const;
+export type RepositoryInstructionFile = (typeof REPOSITORY_INSTRUCTION_FILES)[number];
+/** The worker's snapshot cap; content beyond it arrives marked `truncated`. */
+export const REPOSITORY_INSTRUCTION_MAX_BYTES = 32768;
 export interface RepositoryInstructionDescriptor {
-  path: 'AGENTS.md' | 'CLAUDE.md';
+  path: RepositoryInstructionFile;
   bytes: number;
   sha256: string;
   truncated: boolean;
@@ -114,7 +121,7 @@ export function isRepositoryInstructionDescriptor(
     (descriptor.path === 'AGENTS.md' || descriptor.path === 'CLAUDE.md') &&
     Number.isSafeInteger(descriptor.bytes) &&
     Number(descriptor.bytes) >= 0 &&
-    Number(descriptor.bytes) <= 32768 &&
+    Number(descriptor.bytes) <= REPOSITORY_INSTRUCTION_MAX_BYTES &&
     typeof descriptor.sha256 === 'string' &&
     /^[a-f0-9]{64}$/.test(descriptor.sha256) &&
     typeof descriptor.truncated === 'boolean'

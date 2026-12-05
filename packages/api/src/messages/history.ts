@@ -26,27 +26,36 @@ export interface BranchLinkRow {
   reasoningOverride?: unknown;
 }
 
-/**
- * The link rows a request read for `user` and `conversationId`, with the head of the branch the
- * turn extends. They ride on the request so the same turn's history read can fetch that branch
- * alone instead of reading the conversation a second time in full.
- */
-export interface BranchLinks {
+/** A one-shot hint from reasoning inheritance, never a source of message content. */
+export interface HistoryBranch {
   user: string;
   conversationId: string;
   parentMessageId: string;
-  rows: readonly BranchLinkRow[];
+  revision?: string;
+  parents: ReadonlyMap<string, string>;
 }
 
-/** The part of a request the history read consumes. */
-export interface BranchLinksCarrier {
+/** The server-owned part of a request the history read consumes. */
+export interface HistoryRequest {
   config?: { interfaceConfig?: { playground?: boolean } };
   user?: { id?: string };
-  branchLinks?: BranchLinks;
+  resolvedConversation?: { conversationId?: string; messageHistoryRevision?: string } | null;
+  observedHistory?: { revision?: string };
+  historyBranch?: HistoryBranch;
+}
+
+export function historyRevision(
+  request: HistoryRequest,
+  conversationId: string,
+): string | undefined {
+  const conversation = request.resolvedConversation;
+  return conversation?.conversationId === conversationId
+    ? conversation.messageHistoryRevision
+    : undefined;
 }
 
 export function requestHistoryOptions(
-  request?: Pick<BranchLinksCarrier, 'config'> | null,
+  request?: Pick<HistoryRequest, 'config'> | null,
 ): { enabled: boolean } | undefined {
   const enabled = request?.config?.interfaceConfig?.playground;
   return enabled == null ? undefined : { enabled };
@@ -66,6 +75,7 @@ export interface HistoryFilter {
 }
 
 type StoredRow = {
+  parentMessageId?: string | null;
   messageId?: string;
   id?: string;
   isCreatedByUser?: boolean;
@@ -133,43 +143,51 @@ export function walkBranch(rows: readonly BranchLinkRow[], head: string): Branch
   return branch;
 }
 
-/**
- * The ids to fetch when the links describe this read and enough of the conversation is on other
- * branches. `undefined` means read the conversation in full: the links are for another read, the
- * head is not among them (it was saved after they were read), or the branch is all or nearly all
- * of the rows, so narrowing gains nothing.
- */
-function selectBranchIds(
-  links: BranchLinks | undefined,
-  user: string | null | undefined,
-  conversationId: string,
-  parentMessageId: string | null | undefined,
-): string[] | undefined {
+/** Save only complete branches worth narrowing. A missing ancestor can appear after admission. */
+export function prepareHistoryBranch(
+  scope: Omit<HistoryBranch, 'parents'>,
+  branch: readonly BranchLinkRow[],
+  total: number,
+): HistoryBranch | undefined {
+  const root = branch[branch.length - 1];
   if (
-    links == null ||
-    parentMessageId == null ||
-    links.user !== user ||
-    links.conversationId !== conversationId ||
-    links.parentMessageId !== parentMessageId
+    root == null ||
+    (root.parentMessageId != null && root.parentMessageId !== Constants.NO_PARENT) ||
+    total - branch.length < total * MIN_SKIPPED_SHARE
   ) {
     return undefined;
   }
-  const branch = walkBranch(links.rows, parentMessageId);
-  const skipped = links.rows.length - branch.length;
-  if (branch.length === 0 || skipped < links.rows.length * MIN_SKIPPED_SHARE) {
-    return undefined;
+  const parents = new Map<string, string>();
+  for (const row of branch) {
+    parents.set(row.messageId, row.parentMessageId ?? Constants.NO_PARENT);
   }
-  return branch.map((row) => row.messageId);
+  return { ...scope, parents };
+}
+
+/** A row read may race admission or a history rewrite; validate without another parent walk. */
+function matchesBranch<T extends StoredRow>(
+  rows: readonly T[],
+  parents: ReadonlyMap<string, string>,
+  reused?: ReusedUserMessage,
+): boolean {
+  let matched = 0;
+  for (const row of rows) {
+    const id = row.messageId ?? row.id;
+    const parent = id == null ? undefined : parents.get(id);
+    if (parent == null) {
+      if (id != null && id === reused?.id) continue;
+      return false;
+    }
+    if (parent !== (row.parentMessageId ?? Constants.NO_PARENT)) return false;
+    matched++;
+  }
+  return matched === parents.size;
 }
 
 /**
- * Reads the rows a turn's history walk starts from. When the request middleware already read this
- * conversation's link rows for the same head, a conversation with enough rows on other branches
- * fetches only the active branch; every other case is the whole-conversation read it always was. The fetch runs to
- * the branch root so the retained-answer scan, which reads past a checkpoint summary, still finds
- * every row it walks.
- *
- * The stash is consumed here, matched or not, so a long-lived streaming request does not keep it.
+ * Load current rows, including ancestors of a checkpoint for the retained-answer scan. The hint
+ * only narrows the query; checkpoint selection and message ordering still use the fresh rows.
+ * Consume it even when it cannot be used, so streaming requests do not retain the branch.
  */
 export async function loadHistoryRows<T extends StoredRow>({
   getMessages,
@@ -187,13 +205,13 @@ export async function loadHistoryRows<T extends StoredRow>({
   user?: string | null;
   conversationId: string;
   parentMessageId?: string | null;
-  request?: BranchLinksCarrier | null;
+  request?: HistoryRequest | null;
   reusedUserMessage?: ReusedUserMessage;
 }): Promise<T[]> {
   const user = fallback ?? request?.user?.id;
-  const links = request?.branchLinks;
+  const branch = request?.historyBranch;
   if (request != null) {
-    delete request.branchLinks;
+    delete request.historyBranch;
   }
   if (parentMessageId === Constants.NO_PARENT) {
     if (reusedUserMessage != null && user) {
@@ -205,17 +223,30 @@ export async function loadHistoryRows<T extends StoredRow>({
     }
     return [];
   }
-  const ids = selectBranchIds(links, user, conversationId, parentMessageId);
-  if (ids != null && reusedUserMessage != null) {
-    ids.push(reusedUserMessage.id);
-  }
-  const filter: HistoryFilter =
-    ids == null ? { conversationId, user } : { conversationId, user, messageId: { $in: ids } };
   const options = requestHistoryOptions(request);
-  const rows = options
-    ? await getMessages(filter, HISTORY_SELECT, options)
-    : await getMessages(filter, HISTORY_SELECT);
-  return rows ?? [];
+  const filter = { conversationId, user };
+  const read = async (query: HistoryFilter): Promise<T[]> =>
+    (await (options
+      ? getMessages(query, HISTORY_SELECT, options)
+      : getMessages(query, HISTORY_SELECT))) ?? [];
+  if (
+    branch != null &&
+    request != null &&
+    user === branch.user &&
+    (request.user?.id == null || request.user.id === user) &&
+    conversationId === branch.conversationId &&
+    parentMessageId === branch.parentMessageId &&
+    historyRevision(request, conversationId) === branch.revision &&
+    (request.observedHistory == null || request.observedHistory.revision === branch.revision)
+  ) {
+    const ids = [...branch.parents.keys()];
+    if (reusedUserMessage != null && !branch.parents.has(reusedUserMessage.id)) {
+      ids.push(reusedUserMessage.id);
+    }
+    const rows = await read({ ...filter, messageId: { $in: ids } });
+    if (matchesBranch(rows, branch.parents, reusedUserMessage)) return rows;
+  }
+  return read(filter);
 }
 
 export function sendHistoryReadError(

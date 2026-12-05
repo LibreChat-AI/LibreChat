@@ -63,6 +63,8 @@ export const fullMimeTypesList = [
   'image/png',
   'image/heic',
   'image/heif',
+  'image/svg',
+  'image/svg+xml',
   'application/x-tar',
   'application/x-sh',
   'application/typescript',
@@ -130,6 +132,8 @@ export const codeInterpreterMimeTypesList = [
   'image/png',
   'image/heic',
   'image/heif',
+  'image/svg',
+  'image/svg+xml',
   'application/x-tar',
   'application/typescript',
   'application/xml',
@@ -331,6 +335,12 @@ export const applicationMimeTypes =
 
 export const imageMimeTypes = /^image\/(jpeg|gif|png|webp|heic|heif)$/;
 
+export const svgMimeTypes = /^image\/(svg|svg\+xml)$/;
+
+/** Whether a MIME type names an SVG image, ignoring parameters and casing. */
+export const isSvgMimeType = (mimeType?: string | null): boolean =>
+  mimeType != null && svgMimeTypes.test(mimeType.split(';', 1)[0].trim().toLowerCase());
+
 export const audioMimeTypes =
   /^audio\/(mp3|mpeg|mpeg3|wav|wave|x-wav|ogg|vorbis|mp4|m4a|x-m4a|flac|x-flac|webm|aac|wma|opus)$/;
 
@@ -368,9 +378,11 @@ export const supportedMimeTypes = [
   videoMimeTypes,
   audioMimeTypes,
   /** Supported by LC Code Interpreter API */
-  /^image\/(svg|svg\+xml)$/,
+  svgMimeTypes,
   /** .eml email files */
   /^message\/rfc822$/,
+  /* .msg (application/vnd.ms-outlook) is deliberately absent: it is an OLE2 binary with no
+   * built-in extractor, so it is inferable but only accepted where an operator opts in. */
 ];
 
 export const codeInterpreterMimeTypes = [
@@ -378,6 +390,7 @@ export const codeInterpreterMimeTypes = [
   excelMimeTypes,
   applicationMimeTypes,
   imageMimeTypes,
+  svgMimeTypes,
 ];
 
 export const codeTypeMapping: { [key: string]: string } = {
@@ -431,6 +444,7 @@ export const codeTypeMapping: { [key: string]: string } = {
   cljc: 'text/plain', // .cljc - Clojure common source
   elm: 'text/plain', // .elm - Elm source
   eml: 'message/rfc822', // .eml - Email message (RFC 822)
+  msg: 'application/vnd.ms-outlook', // .msg - Outlook email message
   erl: 'text/plain', // .erl - Erlang source
   hrl: 'text/plain', // .hrl - Erlang header
   ex: 'text/plain', // .ex - Elixir source
@@ -529,6 +543,7 @@ export const codeTypeMapping: { [key: string]: string } = {
 export const imageTypeMapping: { [key: string]: string } = {
   heic: 'image/heic',
   heif: 'image/heif',
+  svg: 'image/svg+xml',
 };
 
 /** Normalizes non-standard MIME types that browsers may report to their canonical forms */
@@ -564,6 +579,8 @@ export const mimeTypeAliases: Readonly<Record<string, string>> = {
   /** IANA and Windows Excel casing variant for .xlsb (looked up by lowercased base type) */
   'application/vnd.ms-excel.sheet.binary.macroenabled.12':
     'application/vnd.ms-excel.sheet.binary.macroenabled.12',
+  /** Some Windows clients with Outlook installed report .msg as x-msg */
+  'application/x-msg': 'application/vnd.ms-outlook',
 };
 
 const extensionlessCodeNames = new Set(['dockerfile', 'makefile']);
@@ -638,6 +655,9 @@ export const DEFAULT_PPTX_METAFILE_LIMITS = {
   maxSvgBytes: 256 * 1024,
   maxTotalSvgBytes: 384 * 1024,
   maxConvertMs: 1000,
+  maxStartupMs: 10_000,
+  maxIdleWorkers: 1,
+  idleWorkerMs: 30_000,
 } as const;
 
 export const fileConfig = {
@@ -748,6 +768,9 @@ export const pptxMetafileConfigSchema = z.object({
   maxSvgBytes: z.number().int().positive().optional(),
   maxTotalSvgBytes: z.number().int().positive().optional(),
   maxConvertMs: z.number().int().positive().optional(),
+  maxStartupMs: z.number().int().positive().optional(),
+  maxIdleWorkers: z.number().int().min(0).optional(),
+  idleWorkerMs: z.number().int().min(0).optional(),
 });
 
 export type TPptxMetafileConfig = z.infer<typeof pptxMetafileConfigSchema>;
@@ -989,6 +1012,7 @@ const documentMimeExtensions: ReadonlyArray<readonly [string, readonly string[]]
   ['text/html', ['.html', '.htm']],
   ['text/calendar', ['.ics']],
   ['message/rfc822', ['.eml']],
+  ['application/vnd.ms-outlook', ['.msg']],
 ];
 
 /** Preferred extension for a known document MIME type, including its leading dot. */

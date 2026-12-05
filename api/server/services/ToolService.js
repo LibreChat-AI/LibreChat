@@ -57,6 +57,8 @@ const {
   createLaneGitRecorder,
   resolvePullRequestRecording,
   createAttachedWorkspaceBashTool,
+  loadWorkspaceLifecycleTools,
+  WORKTREE_LIFECYCLE_TOOLS,
   resolveBashWorkspaceCapabilities,
   createRepositoryInstructionSource,
   createRepositoryInstructionLoader,
@@ -69,12 +71,11 @@ const {
   resolveAgentCodeExecution,
   resolveCodeExecutionWorkspaceContext,
   requiresCodeWorkspaceCapabilities,
+  requiresCodeExecutionCapabilities,
   resolveRunFileCodeExecutionContext,
   resolveCallerCapabilityProjectionSnapshot,
   CREATE_FILE_TOOL_NAME,
   EDIT_FILE_TOOL_NAME,
-  LIST_WORKSPACE_FILES_TOOL_NAME,
-  SEARCH_WORKSPACE_TOOL_NAME,
   getTransactionsConfig,
   checkToolRolePermission,
   resolveToolRolePermissions,
@@ -859,6 +860,7 @@ async function loadToolDefinitionsWrapper({
   attachedEnvironmentOptOut,
   accessibleMcpServerNames,
   signal,
+  prefetchRepositoryInstructions = createRepositoryInstructionSource,
   upstreamTokenProvider: suppliedUpstreamTokenProvider,
   upstreamTokenProviderResolver,
 }) {
@@ -920,6 +922,17 @@ async function loadToolDefinitionsWrapper({
     persistedSelections: req.resolvedConversation?.codeWorkspaces,
     environments: req.config?.endpoints?.agents?.statefulCodeSessions?.environments,
     getAppConfig,
+  });
+  const repositoryInstructionSource = prefetchRepositoryInstructions({
+    loader: repositoryInstructionLoader,
+    enabled: codeExecutionEnabled,
+    context: resolvedCodeExecutionContext,
+    mode: agent.repositoryInstructions,
+    config: req.config?.endpoints?.agents?.repositoryInstructions,
+    signal,
+    principalId: JSON.stringify([getTenantId(), req.user.id]),
+    codeApiMaxRetryWaitMs: req.config?.endpoints?.agents?.codeApiMaxRetryWaitMs,
+    getAuthHeaders: (workerId) => getCodeApiAuthHeaders(req, workerId),
   });
   const hasMCPTools = agent.tools?.some((tool) => tool?.includes(Constants.mcp_delimiter));
   const mcpPermissionContext = createMCPPermissionContext(req);
@@ -1613,14 +1626,7 @@ async function loadToolDefinitionsWrapper({
     codeContextEntries,
     oauthActionToolNames,
     codeExecutionContext: resolvedCodeExecutionContext,
-    repositoryInstructionSource: createRepositoryInstructionSource({
-      load: repositoryInstructionLoader,
-      enabled: codeExecutionEnabled,
-      context: resolvedCodeExecutionContext,
-      principalId: JSON.stringify([getTenantId(), req.user.id]),
-      codeApiMaxRetryWaitMs: req.config?.endpoints?.agents?.codeApiMaxRetryWaitMs,
-      getAuthHeaders: (workerId) => getCodeApiAuthHeaders(req, workerId),
-    }),
+    repositoryInstructionSource,
   };
 }
 
@@ -1659,6 +1665,7 @@ async function loadAgentTools({
   codeExecutionContext: providedCodeExecutionContext,
   attachedEnvironmentOptOut,
   accessibleMcpServerNames,
+  prefetchRepositoryInstructions = createRepositoryInstructionSource,
   upstreamTokenProvider,
   upstreamTokenProviderResolver,
 }) {
@@ -1678,6 +1685,7 @@ async function loadAgentTools({
         attachedEnvironmentOptOut,
         accessibleMcpServerNames,
         signal,
+        prefetchRepositoryInstructions,
         upstreamTokenProvider,
         upstreamTokenProviderResolver,
       });
@@ -1818,10 +1826,13 @@ async function loadAgentTools({
     getAppConfig,
   });
 
-  const repositoryInstructionSource = createRepositoryInstructionSource({
-    load: repositoryInstructionLoader,
+  const repositoryInstructionSource = prefetchRepositoryInstructions({
+    loader: repositoryInstructionLoader,
     enabled: codeExecutionEnabled,
     context: codeExecutionContext,
+    mode: agent.repositoryInstructions,
+    config: req.config?.endpoints?.agents?.repositoryInstructions,
+    signal,
     principalId: JSON.stringify([getTenantId(), req.user.id]),
     codeApiMaxRetryWaitMs: req.config?.endpoints?.agents?.codeApiMaxRetryWaitMs,
     getAuthHeaders: (workerId) => getCodeApiAuthHeaders(req, workerId),
@@ -2192,14 +2203,7 @@ async function loadToolsForExecution({
   ].filter((name) => toolNames.includes(name));
   const isPTCRequested = ptcToolNames.length > 0;
   const isBashToolRequested = toolNames.includes(AgentConstants.BASH_TOOL);
-  const isLegacyExecuteCodeRequested = toolNames.includes(Tools.execute_code);
-  const isWorkspaceSearchRequested = toolNames.includes(SEARCH_WORKSPACE_TOOL_NAME);
-  const isWorkspaceListRequested = toolNames.includes(LIST_WORKSPACE_FILES_TOOL_NAME);
-  const isCodeExecutionToolRequested =
-    isBashToolRequested ||
-    isLegacyExecuteCodeRequested ||
-    isWorkspaceSearchRequested ||
-    isWorkspaceListRequested;
+  const isCodeExecutionToolRequested = requiresCodeExecutionCapabilities(toolNames);
   const isSkillToolRequested = toolNames.includes(AgentConstants.SKILL_TOOL);
   const isSandboxFileToolRequested = toolNames.some((name) =>
     [AgentConstants.READ_FILE, CREATE_FILE_TOOL_NAME, EDIT_FILE_TOOL_NAME].includes(name),
@@ -2411,6 +2415,20 @@ async function loadToolsForExecution({
     }
   }
 
+  allLoadedTools.push(
+    ...loadWorkspaceLifecycleTools({
+      enabled: codeExecutionEnabled,
+      names: toolNames,
+      registry: toolRegistry,
+      context: codeExecutionContext,
+      authHeaders: () =>
+        codeExecutionAuthHeaders(
+          (bridgeWorkerId) => getCodeApiAuthHeaders(req, bridgeWorkerId),
+          codeExecutionContext,
+        ),
+    }),
+  );
+
   const fileAuthoringToolNames = new Set(
     toolRegistry
       ? Array.from(toolRegistry.values())
@@ -2426,6 +2444,7 @@ async function loadToolsForExecution({
     AgentConstants.SKILL_TOOL,
     AgentConstants.READ_FILE,
     ...fileAuthoringToolNames,
+    ...WORKTREE_LIFECYCLE_TOOLS,
   ]);
 
   let ptcOrchestratedToolNames = [];

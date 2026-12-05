@@ -91,6 +91,11 @@ export function isRequiredTwoFactorSetupRoute(): boolean {
   return pathname.endsWith(SETUP_PATH_SUFFIX) && !!readTwoFactorSetupToken();
 }
 
+/** Whether the current page is a login route, so its `redirect_to` param is already in place. */
+export function isLoginRoute(): boolean {
+  return LOGIN_PATH_RE.test(window.location.pathname);
+}
+
 /** Validates that a redirect target is a safe relative path (not an absolute or protocol-relative URL) */
 export function isSafeRedirect(url: string): boolean {
   if (hasControlChar(url)) {

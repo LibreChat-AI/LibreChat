@@ -293,3 +293,19 @@ export type {
   ConversationMetadataMethods,
   ConversationMetadataScope,
 } from './methods/conversationMetadata';
+
+export {
+  createRestoreAdmissionStore,
+  isRestoreTarget,
+  physicalLane,
+} from './methods/restoreAdmission';
+export type {
+  AdmissionGrant,
+  AdmissionScope,
+  AdmissionSnapshot,
+  ManagedLane,
+  RestoreAdmissionStore,
+  RestoreIntent,
+  RestoreOutcome,
+  RestoreReceipt,
+} from './methods/restoreAdmission';

@@ -6,6 +6,8 @@ import {
   TooltipAnchor,
   disabledFillClasses,
   usePopoverZIndex,
+  useDialogDepth,
+  useHeldEscape,
 } from '@librechat/client';
 import {
   MAX_ADDITIONAL_CODE_WORKSPACES,
@@ -406,6 +408,8 @@ function GitContext({
   } = composerChipClasses();
   const zIndex = usePopoverZIndex();
   const checkoutStore = Ariakit.useMenuStore({ focusLoop: true, placement: 'top-start' });
+  const portal = useDialogDepth() === 0;
+  useHeldEscape(checkoutStore);
   const checkoutOpen = checkoutStore.useState('open');
   const descriptor = target.workspaces.find(({ id }) => id === target.selected?.workspaceId);
   if (descriptor == null) return null;
@@ -479,7 +483,13 @@ function GitContext({
               />
             )}
           </TooltipAnchor>
-          <Ariakit.Menu portal gutter={8} unmountOnHide className={menuClasses} style={{ zIndex }}>
+          <Ariakit.Menu
+            portal={portal}
+            gutter={8}
+            unmountOnHide
+            className={menuClasses}
+            style={{ zIndex }}
+          >
             <Ariakit.MenuHeading render={<div />} className={headingClasses}>
               {localize('com_ui_code_checkout_mode')}
             </Ariakit.MenuHeading>
@@ -595,8 +605,11 @@ export default function CodeWorkspaceMenu({
     chipMenuItemClasses: menuItemClasses,
   } = composerChipClasses();
   const menuStore = Ariakit.useMenuStore({ focusLoop: true, placement: 'top-start' });
+  const portal = useDialogDepth() === 0;
+  useHeldEscape(menuStore);
   const isOpen = menuStore.useState('open');
   const machineMenuStore = Ariakit.useMenuStore({ focusLoop: true, placement: 'top-start' });
+  useHeldEscape(machineMenuStore);
   const machineMenuOpen = machineMenuStore.useState('open');
   const [machineId, setMachineId] = useState<string | null>(null);
   const [attachmentMenu, setAttachmentMenu] = useState<string | null>(null);
@@ -919,7 +932,7 @@ export default function CodeWorkspaceMenu({
             <DropdownPopup
               key={environment.id}
               menuId={`${requirementsId}-attachments-${environment.id}`}
-              portal
+              portal={portal}
               focusLoop
               unmountOnHide
               isOpen={attachmentMenu === environment.id}
@@ -1154,7 +1167,7 @@ export default function CodeWorkspaceMenu({
             <ChevronDown className="text-text-secondary size-3 shrink-0" aria-hidden="true" />
           </TooltipAnchor>
           <Ariakit.Menu
-            portal
+            portal={portal}
             gutter={8}
             unmountOnHide
             autoFocusOnHide={() => !menuStore.getState().open}
@@ -1237,7 +1250,7 @@ export default function CodeWorkspaceMenu({
           <WorkspaceRequirements id={requirementsId} requirements={requirements} />
         </div>
         <Ariakit.Menu
-          portal={true}
+          portal={portal}
           gutter={8}
           unmountOnHide={true}
           aria-label={localize('com_ui_code_workspace')}

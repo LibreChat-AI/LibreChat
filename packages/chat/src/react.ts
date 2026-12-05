@@ -63,6 +63,7 @@ export {
   activeGenerationProtocolVersionByConvoId,
 } from './react/steer/atoms';
 export type { RevealedQueuedTurn } from './react/steer/atoms';
+export { useCompactionPhase, recordCompactionAtom } from './react/stream/compaction';
 export {
   runEndByIndex,
   resetQueueFamilies,

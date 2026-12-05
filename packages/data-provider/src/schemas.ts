@@ -981,12 +981,7 @@ const triggerDetailFields = {
   labels: z.array(z.string()).optional(),
 };
 
-/** Another event about the same pull request that the same turn answers. */
-export const tTriggerDetailEventSchema = tTriggerEventSchema.extend(triggerDetailFields);
-
-export type TTriggerDetailEvent = z.infer<typeof tTriggerDetailEventSchema>;
-
-export const tTriggerDetailSchema = z.object({
+const triggerItemFields = {
   /**
    * `owner/name` of the repository, as it read when the event was sent. With `number`, on an
    * event about a pull request or a GitHub issue; absent on one about another kind of item,
@@ -1005,9 +1000,21 @@ export const tTriggerDetailSchema = z.object({
    * is not about a pull request. Display text; never an identity.
    */
   item: z.string().optional(),
+};
+
+/** Another event answered by this turn; absent item fields inherit the root's item. */
+export const tTriggerDetailEventSchema = tTriggerEventSchema.extend({
+  ...triggerItemFields,
+  ...triggerDetailFields,
+});
+
+export type TTriggerDetailEvent = z.infer<typeof tTriggerDetailEventSchema>;
+
+export const tTriggerDetailSchema = z.object({
+  ...triggerItemFields,
   ...triggerDetailFields,
   /**
-   * On a turn that answers several events about the pull request at once: the others, oldest
+   * On a turn that answers several events at once: the others, oldest
    * first. The fields beside this one describe the event the turn's delivery carried. A client
    * that does not know the field shows that one event alone.
    */

@@ -19,6 +19,7 @@ import type { Agent, TMessage } from 'librechat-data-provider';
 import type { ServerRequest } from '~/types';
 import { getSafeErrorMetadata, mergeQuotedText, formatQuotesAsMarkdown } from '~/utils';
 import Tokenizer, { getExactCountWork } from '~/utils/tokenizer';
+import { cacheTokenCounts } from '~/utils/tokenCountCache';
 import { ATTACHMENT_ONLY_TEXT } from '~/files/context';
 import { describeEvent } from './events/turn';
 
@@ -655,8 +656,11 @@ function createMessageTokenCounter(
 
 export async function createCachedTokenCounter(
   encoding: Parameters<typeof Tokenizer.getTokenCount>[1],
+  cache?: Parameters<typeof cacheTokenCounts>[1],
 ): Promise<TokenCounter> {
-  const countTokens = await Tokenizer.createExactTokenCounter(encoding ?? 'o200k_base');
+  const countTokens = await Tokenizer.createBudgetTokenCounter(encoding ?? 'o200k_base', (count) =>
+    cacheTokenCounts(count, cache),
+  );
   return markTokenCounterCacheCompatible(createMessageTokenCounter(encoding, countTokens));
 }
 

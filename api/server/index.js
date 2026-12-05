@@ -49,6 +49,7 @@ const {
   loadToolApprovalHooks,
   maybeInjectQueryDevtoolsBootstrap,
   injectConfiguredFooterBootstrap,
+  injectSidebarBootstrap,
   injectColorModeHandoff,
   readBundledThemeBoot,
   createDeploymentThemeShell,
@@ -62,6 +63,8 @@ const {
   registerBackgroundTaskShutdown,
   configureServerTimeouts,
   createReadinessHandler,
+  createChatReadinessGate,
+  isShutdownInProgress,
   keyvRedisClient,
   ioredisClient,
   cacheConfig,
@@ -81,6 +84,7 @@ const {
   createRequestSanitizer,
   reportEndpointOverrides,
   getAgentCheckpointer,
+  parseTrustedProxyHops,
 } = require('@librechat/api');
 const { connectDb, indexSync } = require('~/db');
 const {
@@ -152,7 +156,7 @@ const { PORT, HOST, ALLOW_SOCIAL_LOGIN, DISABLE_COMPRESSION, TRUST_PROXY } = pro
 // Allow PORT=0 to be used for automatic free port assignment
 const port = isNaN(Number(PORT)) ? 3080 : Number(PORT);
 const host = HOST || 'localhost';
-const trusted_proxy = Number(TRUST_PROXY) || 1; /* trust first proxy by default */
+const trustedProxy = parseTrustedProxyHops(TRUST_PROXY);
 
 const app = express();
 app.locals.codeApiUploadRegistry = createCodeApiUploadRegistry();
@@ -160,20 +164,8 @@ let serverReady = false;
 /** @type {import('@librechat/api').ScheduleEngineState} */
 let scheduleEngineState = 'starting';
 
-const SERVER_NOT_READY_CODE = 'SERVER_NOT_READY';
 const CHAT_START_RETRY_AFTER_SECONDS = '1';
-
-const rejectChatStartsUntilReady = (req, res, next) => {
-  if (serverReady || req.method !== 'POST' || req.path === '/abort') {
-    return next();
-  }
-
-  res.set('Retry-After', CHAT_START_RETRY_AFTER_SECONDS);
-  return res.status(503).json({
-    code: SERVER_NOT_READY_CODE,
-    error: 'Server is still starting. Please retry shortly.',
-  });
-};
+const rejectChatStartsUntilReady = createChatReadinessGate(() => serverReady, isShutdownInProgress);
 
 const rejectScheduleWritesUntilReady = createScheduleWriteGate({
   getState: () => scheduleEngineState,
@@ -254,7 +246,7 @@ const startServer = async () => {
   });
 
   app.disable('x-powered-by');
-  app.set('trust proxy', trusted_proxy);
+  app.set('trust proxy', trustedProxy);
 
   /* Registered ahead of every route so health checks carry the headers too. */
   const securityHeaders = createSecurityHeaders();
@@ -394,6 +386,8 @@ const startServer = async () => {
     landingFooter: appConfig?.interfaceConfig?.landingFooter,
   });
 
+  indexHTML = injectSidebarBootstrap(indexHTML, appConfig?.interfaceConfig);
+
   indexHTML = injectColorModeHandoff(indexHTML, appConfig.interfaceConfig?.colorModeFromUrl);
   const indexShell = createDeploymentThemeShell(
     indexHTML,
@@ -431,11 +425,15 @@ const startServer = async () => {
   app.get('/livez', (_req, res) => res.status(200).send('OK'));
   app.get(
     '/readyz',
-    createReadinessHandler(() => serverReady, {
-      useRedis: cacheConfig.USE_REDIS,
-      ioredis: ioredisClient,
-      keyv: keyvRedisClient,
-    }),
+    createReadinessHandler(
+      () => serverReady,
+      {
+        useRedis: cacheConfig.USE_REDIS,
+        ioredis: ioredisClient,
+        keyv: keyvRedisClient,
+      },
+      isShutdownInProgress,
+    ),
   );
 
   /* Middleware */

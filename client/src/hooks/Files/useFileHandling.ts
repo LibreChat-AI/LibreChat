@@ -10,6 +10,7 @@ import {
   Constants,
   FileSources,
   inferMimeType,
+  isSvgMimeType,
   EToolResources,
   mergeFileConfig,
   isEphemeralAgentId,
@@ -1122,7 +1123,15 @@ const useFileHandlingCore = (params: UseFileHandling | undefined, fileState: Fil
         });
       }
 
-      if (extendedFile.file?.type.startsWith('image/') === true) {
+      const targetToolResource =
+        extendedFile.tool_resource ?? params?.additionalMetadata?.tool_resource;
+      if (
+        extendedFile.file?.type.startsWith('image/') === true &&
+        !(
+          targetToolResource === EToolResources.execute_code &&
+          isSvgMimeType(extendedFile.file.type)
+        )
+      ) {
         loadImage(extendedFile, preview, recovery);
         continue;
       }

@@ -76,7 +76,7 @@ const jwtLogin = () =>
             isTokenRetired,
           );
         } else {
-          logger.warn('[jwtLogin] JwtStrategy => no user found: ' + payload?.id);
+          logger.warn('[jwtLogin] JwtStrategy => no user found');
           done(null, false);
         }
       } catch (err) {

@@ -503,6 +503,35 @@ describe('initializeClient — processAgent ACL gate', () => {
     expect(resolveUpstreamTokenProvider).not.toHaveBeenCalled();
   });
 
+  it('forwards the saved repository instruction mode to the tool loader', async () => {
+    const prefetchRepositoryInstructions = jest.fn();
+    mockInitializeAgent.mockImplementationOnce(async ({ loadTools, agent }) => {
+      await loadTools({
+        tools: ['execute_code'],
+        model: agent.model,
+        agentId: agent.id,
+        provider: agent.provider,
+        prefetchRepositoryInstructions,
+        repositoryInstructions: 'defer',
+      });
+      return makePrimaryConfig([]);
+    });
+
+    await initializeClient({
+      req: makeReq(),
+      res: {},
+      signal: new AbortController().signal,
+      endpointOption: makeEndpointOption(),
+    });
+
+    expect(loadAgentTools).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        prefetchRepositoryInstructions,
+        agent: expect.objectContaining({ id: PRIMARY_ID, repositoryInstructions: 'defer' }),
+      }),
+    );
+  });
+
   it('forwards the linked-instructions resolver and records usage by default', async () => {
     mockInitializeAgent.mockResolvedValue(makePrimaryConfig([]));
 
@@ -667,6 +696,39 @@ describe('initializeClient — processAgent ACL gate', () => {
       label: 'Drafting response',
     });
   });
+
+  it.each([false, true])(
+    'keeps primed screenshots available to tools (resume=%s)',
+    async (isResume) => {
+      const previous = { file_id: 'previous', type: 'image/png' };
+      const fresh = { file_id: 'fresh', type: 'image/png' };
+      const document = { file_id: 'document', type: 'application/pdf' };
+      const mixed = [fresh, previous, document];
+      const config = {
+        ...makePrimaryConfig([]),
+        attachments: mixed,
+        requestAttachments: mixed,
+        currentRequestAttachments: [fresh],
+        tool_resources: { execute_code: { file_ids: [previous.file_id] } },
+      };
+      mockInitializeAgent.mockResolvedValue(config);
+
+      await initializeClient({
+        req: makeReq(),
+        res: {},
+        signal: new AbortController().signal,
+        endpointOption: makeEndpointOption(),
+        isResume,
+      });
+
+      expect(agentClientArgs.attachments).toEqual(isResume ? mixed : [fresh, document]);
+      expect(agentClientArgs.primedImageIds).toEqual(isResume ? undefined : [previous.file_id]);
+      expect(agentClientArgs.agent.attachments).toBe(mixed);
+      expect(agentClientArgs.agent.tool_resources.execute_code.file_ids).toEqual([
+        previous.file_id,
+      ]);
+    },
+  );
 
   it('rewrites the attached-workspace file note before the agent runs', async () => {
     const config = makePrimaryConfig([]);

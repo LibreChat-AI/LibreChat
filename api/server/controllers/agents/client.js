@@ -25,6 +25,8 @@ const {
   formatMemoryContext,
   createCachedTokenCounter,
   applyContextToAgent,
+  prefetchMCPConfig,
+  createMCPConfigResolver,
   isMemoryAgentEnabled,
   recordCollectedUsage,
   resolveRunUsageContext,
@@ -163,6 +165,7 @@ const {
   createAgentMemoryCallback,
   assertAgentAttachmentLimits,
   collectTurnHistoricalIds,
+  includePrimedChatImageIds,
   assertAgentAttachmentTopology,
   collectHistoricalAttachmentIds,
   admitSteerAttachmentHistory,
@@ -194,7 +197,7 @@ const {
   createPrivateTextInitialAdmissionCallback,
   withPrivateTextAdmissionConfig,
   requirePrivateTextAdmission,
-  rejectPrivateTextAdmission,
+  settlePrivateTextCompletion,
   createInitialModelBoundAdmissionCallback,
   hasModelBoundContentProtection,
   allowsAssistantSideEffects,
@@ -1993,7 +1996,12 @@ class AgentClient extends BaseClient {
   getTurnConversationFields(options, conversationId, endpointOptions, context) {
     const topLevelAgents = [options.agent, ...(this.agentConfigs?.values() ?? [])];
     return {
-      ...super.getTurnConversationFields(options, conversationId, endpointOptions, context),
+      ...super.getTurnConversationFields(
+        options,
+        conversationId,
+        includePrimedChatImageIds(endpointOptions, options.primedImageIds),
+        context,
+      ),
       preservedFields: getCodeApprovalPreservedFields(
         collectAttachedCodeApprovalPolicies(topLevelAgents),
         options.req?.config?.endpoints?.[EModelEndpoint.agents]?.toolApproval?.enabled !== false,
@@ -2194,7 +2202,7 @@ class AgentClient extends BaseClient {
       ...context,
       checkpointMessageOverlay: {
         source: 'skill',
-        messages: buildAgentEventActorSkillMessages(skillBodies),
+        messages: buildAgentEventActorSkillMessages(skillBodies, this.getEventActorAgents()),
       },
     };
   }
@@ -2422,8 +2430,10 @@ class AgentClient extends BaseClient {
         }
       }
     }
+    const req = this.options.req;
+    const resolveMCPConfig = createMCPConfigResolver(() => resolveConfigServers(req));
     /**
-     * Memory authorization/loading and MCP config resolution do not depend on
+     * Memory authorization/loading and any needed MCP config do not depend on
      * attachment hydration or prompt formatting. Start them before that work,
      * but keep the existing context-application barrier below.
      *
@@ -2433,7 +2443,7 @@ class AgentClient extends BaseClient {
      */
     const earlySharedContextPromise = Promise.all([
       this.getSharedMemoryContext(),
-      resolveConfigServers(this.options.req),
+      prefetchMCPConfig(agentsById.values(), resolveMCPConfig),
     ]);
     void earlySharedContextPromise.catch(() => {});
     assertModelBoundContent({
@@ -2799,7 +2809,7 @@ class AgentClient extends BaseClient {
      * Memory context is handled separately and applied per-agent based on config.
      */
     const sharedRunContextParts = [];
-    const [augmentedPrompt, [memories, configServers], agentScopedContext] = await Promise.all([
+    const [augmentedPrompt, [memories], agentScopedContext] = await Promise.all([
       this.contextHandlers?.createContext(),
       earlySharedContextPromise,
       agentScopedContextPromise,
@@ -2981,7 +2991,7 @@ class AgentClient extends BaseClient {
         agentId,
         logger,
         mcpManager,
-        configServers,
+        resolveMCPConfig,
         user: this.options.req.user,
         sharedRunContext: agentRunContextParts.filter(Boolean).join('\n\n'),
         ephemeralAgent: agentId === this.options.agent.id ? ephemeralAgent : undefined,
@@ -3293,7 +3303,7 @@ class AgentClient extends BaseClient {
         getConvoFiles: db.getConvoFiles,
         getConvoExcludedFiles: db.getConvoExcludedFiles,
         getAccessibleMcpServerNames,
-        updateFilesUsage: db.updateFilesUsage,
+        recordFilesUsage: db.recordFilesUsage,
         getUserKeyValues: db.getUserKeyValues,
         getToolFilesByIds: db.getToolFilesByIds,
         getCodeGeneratedFiles: db.getCodeGeneratedFiles,
@@ -4422,6 +4432,7 @@ class AgentClient extends BaseClient {
     });
     const balanceConfig = getBalanceConfig(appConfig);
     const transactionsConfig = getTransactionsConfig(appConfig);
+    let completionContent;
     try {
       if (!abortController) {
         abortController = new AbortController();
@@ -4572,7 +4583,7 @@ class AgentClient extends BaseClient {
         payload,
       );
       const tokenCounter = withRetainedAnswerTokenCounter(
-        await createCachedTokenCounter(this.getEncoding()),
+        await createCachedTokenCounter(this.getEncoding(), agentsEConfig?.tokenCountCache),
         this.getEncoding(),
       );
 
@@ -4729,6 +4740,7 @@ class AgentClient extends BaseClient {
           indexTokenCountMap,
           manualSkillPrimes,
           alwaysApplySkillPrimes,
+          agents: reachableAgents,
         });
         indexTokenCountMap = primeResult.indexTokenCountMap;
         if (primeResult.inserted > 0) {
@@ -5123,6 +5135,7 @@ class AgentClient extends BaseClient {
       this.metadata = settleOutputTruncation(this.truncationSink, this.contentParts, {
         continued: this.options.req?.body?.isContinued === true,
       });
+      completionContent = contentBeforeReshape;
     } catch (err) {
       if (
         err?.code === 'SCHEDULED_HITL_REQUIRES_SHARED_STORE' ||
@@ -5203,7 +5216,13 @@ class AgentClient extends BaseClient {
         });
       }
     } finally {
-      rejectPrivateTextAdmission(this.options.req);
+      settlePrivateTextCompletion(
+        this.options.req,
+        completionContent,
+        abortController?.signal,
+        run,
+        BaseClient.prototype.getModelBoundUserMessagePersistence.call(this)?.cancel,
+      );
       /** An aborted/erroring run can still have completed compaction before
        * the failure; retain that model-visible state for actor reconciliation. */
       await Promise.all([this.options.runFiles?.close(), this.options.sdkFiles?.close()]);
@@ -5402,15 +5421,13 @@ class AgentClient extends BaseClient {
       }
 
       const tokenCounter = withRetainedAnswerTokenCounter(
-        await createCachedTokenCounter(this.getEncoding()),
+        await createCachedTokenCounter(this.getEncoding(), agentsEConfig?.tokenCountCache),
         this.getEncoding(),
       );
       this.compactionSemanticIndexSnapshot =
         restoreCompactionSemanticIndexSnapshot(compactionSemanticIndex);
-      const agents = collectReachableAgents([
-        this.options.agent,
-        ...(this.agentConfigs?.size > 0 ? this.agentConfigs.values() : []),
-      ]);
+      const graphAgents = [this.options.agent, ...(this.agentConfigs?.values() ?? [])];
+      const agents = collectReachableAgents(graphAgents);
       const dynamicToolContexts = getDynamicToolContexts(agents);
       const liveFiles = Array.isArray(this.options.attachments)
         ? [...this.options.attachments]
@@ -5493,7 +5510,9 @@ class AgentClient extends BaseClient {
           ]),
       );
       const resumeMcpManager = getMCPManager();
-      const [resumeScopedContext, resumeConfigServers] = await Promise.all([
+      const req = this.options.req;
+      const resolveMCPConfig = createMCPConfigResolver(() => resolveConfigServers(req));
+      const [resumeScopedContext] = await Promise.all([
         buildAgentScopedContext({
           agentIds: agents.map((agent) => agent?.id).filter(Boolean),
           attachmentsByAgentId: this.options.agentContextAttachmentsByAgentId,
@@ -5506,7 +5525,7 @@ class AgentClient extends BaseClient {
           endpointsByAgentId: resumeEndpointsByAgentId,
           tokenCountFn: (text) => countTokens(text),
         }),
-        resolveConfigServers(this.options.req),
+        prefetchMCPConfig(agents, resolveMCPConfig),
       ]);
       const resumeScopedAttachmentMap = buildAgentScopedAttachmentMap({
         agentIds: agents.map((agent) => agent?.id).filter(Boolean),
@@ -5547,7 +5566,7 @@ class AgentClient extends BaseClient {
               agentId: agent.id,
               logger,
               mcpManager: resumeMcpManager,
-              configServers: resumeConfigServers,
+              resolveMCPConfig,
               user: this.options.req.user,
               sharedRunContext: scopedContext ?? '',
               ephemeralAgent:
@@ -5650,7 +5669,7 @@ class AgentClient extends BaseClient {
                   agentId: agent.id,
                   logger,
                   mcpManager: resumeMcpManager,
-                  configServers: resumeConfigServers,
+                  resolveMCPConfig,
                   user: this.options.req.user,
                   sharedRunContext: scopedContext ?? '',
                 });
@@ -5731,7 +5750,7 @@ class AgentClient extends BaseClient {
           },
           require('~/server/services/Schedules').recordMCPToolAuthFailure,
         ),
-        agents,
+        agents: graphAgents,
         conversationId: this.conversationId,
         isTemporary: isTemporaryTurn(this.options.req),
         modelCallbacks: [

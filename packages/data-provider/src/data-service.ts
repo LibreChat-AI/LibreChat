@@ -83,6 +83,7 @@ import { codeSetupAttemptSchema, codeSetupApprovalRequestSchema } from './codeSe
 import { TOOL_CALL_PREVIEWS_PARAM, TOOL_CALL_PREVIEWS_VERSION } from './previews';
 import * as permissions from './accessPermissions';
 import { setClientLimits } from './clientLimits';
+import { legacyFileListPage } from './file-list';
 import * as endpoints from './api-endpoints';
 import { uploadEventStream } from './upload';
 import * as mcp from './types/mcpServers';
@@ -650,8 +651,8 @@ export const login = (payload: t.TLoginUser): Promise<t.TLoginResponse> => {
   return request.post(endpoints.login(), payload);
 };
 
-export const logout = (): Promise<m.TLogoutResponse> => {
-  return request.post(endpoints.logout());
+export const logout = (options?: { signal?: AbortSignal }): Promise<m.TLogoutResponse> => {
+  return request.post(endpoints.logout(), undefined, options);
 };
 
 export const register = (payload: t.TRegisterUser) => {
@@ -1016,7 +1017,7 @@ export const getFiles = (params?: { limit?: number }): Promise<f.TFile[]> => {
   );
 };
 
-export const getFilesPage = (
+export const getFilesPage = async (
   params: f.FileListQueryParams = {},
   signal?: AbortSignal,
 ): Promise<f.FileListPage> => {
@@ -1026,7 +1027,18 @@ export const getFilesPage = (
       query[key] = value;
     }
   }
-  return request.get(endpoints.files(), { params: query, signal });
+  const url = endpoints.files();
+  const page = await request.get<f.FileListPage | f.TFile[]>(url, { params: query, signal });
+  if (!Array.isArray(page)) {
+    return page;
+  }
+  if (params.cursor) {
+    throw new Error('The file server did not honor the paging cursor');
+  }
+  // Old replicas honor limit but ignore the paging and filter parameters.
+  const files =
+    page.length > 0 && params.limit != null ? await request.get<f.TFile[]>(url, { signal }) : page;
+  return legacyFileListPage(files, params);
 };
 
 /**
@@ -2495,6 +2507,10 @@ export function getAllEffectivePermissions(
 }
 
 // SharePoint Graph API Token
+export function downloadSharePointFile(driveId: string, itemId: string, signal: AbortSignal) {
+  return request.authenticatedFetch(endpoints.sharePointDownload(driveId, itemId), { signal });
+}
+
 export function getGraphApiToken(params: q.GraphTokenParams): Promise<q.GraphTokenResponse> {
   return request.get(endpoints.graphToken(params.scopes));
 }

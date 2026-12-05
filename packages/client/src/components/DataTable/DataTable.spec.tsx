@@ -1286,5 +1286,19 @@ describe('DataTable', () => {
       expect(sortableHeader).not.toHaveAttribute('role', 'button');
       expect(screen.getByRole('button', { name: 'Name' })).toBeInTheDocument();
     });
+
+    it('should not set permanent will-change-scroll on the table scroll container', () => {
+      const columns = createTestColumns();
+      const data = createTestData(5);
+
+      render(
+        <TestWrapper>
+          <DataTable columns={columns} data={data} />
+        </TestWrapper>,
+      );
+
+      const scrollArea = screen.getByRole('region', { name: 'com_ui_data_table_scroll_area' });
+      expect(scrollArea).not.toHaveClass('will-change-scroll');
+    });
   });
 });

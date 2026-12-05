@@ -15,6 +15,7 @@ import {
 import { useVerifyTwoFactorTempMutation } from '~/data-provider';
 import { useAuthContext } from '~/hooks/AuthContext';
 import BackupCodeInput from './BackupCodeInput';
+import { waitForLogoutRetry } from '~/utils';
 import { useLocalize } from '~/hooks';
 
 interface VerifyPayload {
@@ -66,12 +67,18 @@ const TwoFactorScreen: React.FC = React.memo(() => {
   });
 
   const onSubmit = useCallback(
-    (data: TwoFactorFormInputs) => {
+    async (data: TwoFactorFormInputs) => {
       const payload: VerifyPayload = { tempToken };
       if (useBackup && data.backupCode != null && data.backupCode !== '') {
         payload.backupCode = data.backupCode;
       } else if (data.token != null && data.token !== '') {
         payload.token = data.token;
+      }
+      /** A late logout retry response would clear the session cookies this sign-in sets. */
+      const wait = waitForLogoutRetry();
+      if (wait) {
+        setIsLoading(true);
+        await wait;
       }
       verifyTempMutate(payload);
     },

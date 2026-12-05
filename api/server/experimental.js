@@ -40,6 +40,7 @@ const {
   loadToolApprovalHooks,
   maybeInjectQueryDevtoolsBootstrap,
   injectConfiguredFooterBootstrap,
+  injectSidebarBootstrap,
   injectColorModeHandoff,
   readBundledThemeBoot,
   createDeploymentThemeShell,
@@ -72,6 +73,7 @@ const {
   ioredisClient,
   createProductTrackingMiddleware,
   getAgentCheckpointer,
+  parseTrustedProxyHops,
 } = require('@librechat/api');
 const { connectDb, indexSync } = require('~/db');
 const initializeOAuthReconnectManager = require('./services/initializeOAuthReconnectManager');
@@ -137,7 +139,7 @@ const { PORT, HOST, ALLOW_SOCIAL_LOGIN, DISABLE_COMPRESSION, TRUST_PROXY } = pro
 /** Allow PORT=0 to be used for automatic free port assignment */
 const port = isNaN(Number(PORT)) ? 3080 : Number(PORT);
 const host = HOST || 'localhost';
-const trusted_proxy = Number(TRUST_PROXY) || 1;
+const trustedProxy = parseTrustedProxyHops(TRUST_PROXY);
 
 /** Number of worker processes to spawn (simulating multiple pods) */
 const workers = Number(process.env.CLUSTER_WORKERS) || 4;
@@ -500,7 +502,7 @@ if (cluster.isMaster) {
     });
 
     app.disable('x-powered-by');
-    app.set('trust proxy', trusted_proxy);
+    app.set('trust proxy', trustedProxy);
 
     /* Registered ahead of every route so health checks carry the headers too. */
     const securityHeaders = createSecurityHeaders();
@@ -622,6 +624,8 @@ if (cluster.isMaster) {
       customFooter: process.env.CUSTOM_FOOTER,
       landingFooter: appConfig?.interfaceConfig?.landingFooter,
     });
+
+    indexHTML = injectSidebarBootstrap(indexHTML, appConfig?.interfaceConfig);
 
     indexHTML = injectColorModeHandoff(indexHTML, appConfig?.interfaceConfig?.colorModeFromUrl);
     const indexShell = createDeploymentThemeShell(

@@ -333,6 +333,14 @@ const BaseOptionsSchema = z.object({
    */
   toolFilter: ToolFilterSchema.optional(),
   /**
+   * When `true`, omits top-level `""` (empty-string) tool arguments whose keys
+   * are provably optional in the tool's input schema before invoking the server.
+   * Helps with models that pad unused optional fields with `""` when the server
+   * rejects empty values. Defaults to `false` (pass-through) to preserve servers
+   * where `""` is a meaningful optional value.
+   */
+  omitEmptyOptionalArgs: z.boolean().optional(),
+  /**
    * Controls server instruction behavior:
    * - undefined/not set: No instructions included (default)
    * - true: Use server-provided instructions
@@ -640,6 +648,7 @@ const omitServerManagedFields = <T extends z.ZodObject<z.ZodRawShape>>(schema: T
     customUserVars: true,
     oauth_headers: true,
     toolFilter: true,
+    omitEmptyOptionalArgs: true,
   });
 
 const userManagedServerFields = <T extends z.ZodObject<z.ZodRawShape>>(schema: T) =>

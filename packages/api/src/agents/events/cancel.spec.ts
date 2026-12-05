@@ -41,7 +41,15 @@ function setup(
 ) {
   const post = jest.fn(async () => ({ ok: true as const }));
   const source = { admit: () => null, reply: { post } } as unknown as Source;
-  const job = { createdAt: 1_000, metadata: { userId: 'user_1', tenantId: 'tenant_a' } };
+  const { subject, delivery } = run().ref;
+  const job = {
+    createdAt: 1_000,
+    metadata: {
+      userId: 'user_1',
+      tenantId: 'tenant_a',
+      trigger: { subject, delivery: { ...delivery } },
+    },
+  };
   const stopGeneration = jest.fn(async () => result);
   const deps: CancelDeps = {
     runs: {
@@ -81,6 +89,23 @@ describe('stopping an item a person asked to stop', () => {
     );
     // The run's own end says it stopped, once; nothing is posted here.
     expect(post).not.toHaveBeenCalled();
+  });
+
+  it('does not stop a newer delivery for the same conversation when the run has no epoch', async () => {
+    const previous = run({ jobCreatedAt: undefined });
+    const { cancel, job, source, stopGeneration } = setup([previous], OK);
+    job.metadata.trigger.delivery.key = 'd2';
+    await expect(cancel(connection, stop, source)).resolves.toMatchObject({ over: 1, stopped: 0 });
+    expect(stopGeneration).not.toHaveBeenCalled();
+  });
+
+  it('stops an unstamped run only when its stored subscription delivery matches', async () => {
+    const { cancel, job, source, stopGeneration } = setup([run({ jobCreatedAt: undefined })], OK);
+    await expect(cancel(connection, stop, source)).resolves.toMatchObject({ stopped: 1 });
+    expect(stopGeneration).toHaveBeenCalledWith(
+      expect.objectContaining({ generationCreatedAt: job.createdAt }),
+      expect.anything(),
+    );
   });
 
   it('tells an item with nothing running that it stopped, named by the stop', async () => {

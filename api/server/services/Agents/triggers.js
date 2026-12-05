@@ -82,6 +82,7 @@ const queuedTurnLifecycle = createAgentQueuedTurnLifecycle({
 service = createAgentTriggerService({
   sourceDispatchers: require('../Responses').backgroundResponseSourceDispatchers,
   methods,
+  skipForBalance: (...args) => require('../Events/subject').skipForBalance(...args),
   reclaimCheckpointDeletions: createCheckpointDeletionReclaimer((userId, tenantId) =>
     GenerationJobManager.getAccountCleanupJobIdsForUser(userId, tenantId),
   ),

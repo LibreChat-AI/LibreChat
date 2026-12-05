@@ -54,7 +54,7 @@ const {
   MCPAuthenticationRefreshError,
   MCPAuthenticationRejectedError,
   ScheduledMCPBearerError,
-  prepareMCPAuthorizationMutation,
+  createMCPOAuthCredentialsChanging,
   resolveMCPClientCapabilityProfile,
   getMCPConnectionPoolKey,
   getMCPUserConnectionPoolKey,
@@ -1405,16 +1405,13 @@ function createToolInstance({
             updateToken,
             deleteTokens,
           },
-          onOAuthCredentialsChanging: (scope) =>
-            prepareMCPAuthorizationMutation(scope, {
-              invalidateRecoveryGeneration: invalidateCachedTools,
-              persistPublicationRetry: persistMCPAuthorizationFenceRetry,
-              clearPublicationRetry: clearMCPAuthorizationFenceRetry,
-              clearLocalRecovery: (userId, changedServerName) =>
-                mcpManager.clearCatalogRecoveryState?.(userId, changedServerName),
-              retryDelaysMs: recoveryPolicy?.authorizationFenceRetryMs,
-              attemptTimeoutMs: recoveryPolicy?.authorizationFenceTimeoutMs,
-            }),
+          onOAuthCredentialsChanging: createMCPOAuthCredentialsChanging(mcpManager, {
+            invalidateRecoveryGeneration: invalidateCachedTools,
+            persistPublicationRetry: persistMCPAuthorizationFenceRetry,
+            clearPublicationRetry: clearMCPAuthorizationFenceRetry,
+            retryDelaysMs: recoveryPolicy?.authorizationFenceRetryMs,
+            attemptTimeoutMs: recoveryPolicy?.authorizationFenceTimeoutMs,
+          }),
           oauthStart,
           oauthEnd: oauthPrompt.end,
           unattended,

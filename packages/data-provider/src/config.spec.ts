@@ -359,19 +359,42 @@ describe('agent model response timeouts', () => {
 });
 
 describe('repository instruction configuration', () => {
-  it('defaults optional reads to two seconds and bounds operator overrides', () => {
+  const defaults = {
+    enabled: true,
+    timeoutMs: 2000,
+    maxBytes: 32768,
+    files: ['AGENTS.md', 'CLAUDE.md'],
+  };
+
+  it('defaults to loading either file within the worker cap, and bounds operator overrides', () => {
     expect(agentsEndpointSchema.parse({}).repositoryInstructions).toBeUndefined();
     expect(
       agentsEndpointSchema.parse({ repositoryInstructions: {} }).repositoryInstructions,
-    ).toEqual({ timeoutMs: 2000 });
+    ).toEqual(defaults);
     expect(
-      agentsEndpointSchema.parse({ repositoryInstructions: { timeoutMs: 5000 } })
-        .repositoryInstructions,
-    ).toEqual({ timeoutMs: 5000 });
+      agentsEndpointSchema.parse({
+        repositoryInstructions: {
+          enabled: false,
+          timeoutMs: 5000,
+          maxBytes: 8192,
+          files: ['AGENTS.md'],
+        },
+      }).repositoryInstructions,
+    ).toEqual({ enabled: false, timeoutMs: 5000, maxBytes: 8192, files: ['AGENTS.md'] });
     for (const timeoutMs of [0, 99, 30_001, 1.5]) {
       expect(
         agentsEndpointSchema.safeParse({ repositoryInstructions: { timeoutMs } }).success,
       ).toBe(false);
+    }
+    for (const maxBytes of [1023, 32769, 2048.5]) {
+      expect(agentsEndpointSchema.safeParse({ repositoryInstructions: { maxBytes } }).success).toBe(
+        false,
+      );
+    }
+    for (const files of [[], ['README.md'], 'AGENTS.md']) {
+      expect(agentsEndpointSchema.safeParse({ repositoryInstructions: { files } }).success).toBe(
+        false,
+      );
     }
   });
 });
@@ -3865,6 +3888,21 @@ describe('DEPLOYMENT_ONLY_CONFIG_PATHS', () => {
       'fileConfig.skills.deletionCleanupConcurrency': 'operator',
       'endpoints.agents.managementApi': 'operator',
     });
+  });
+
+  it('keeps the initial administrator lease settings deployment-only and bounded', () => {
+    expect(DEPLOYMENT_ONLY_CONFIG_PATHS['registration.bootstrap']).toBe('operator');
+    expect(
+      configSchema.parse({ version: '1.3.18', registration: { bootstrap: {} } }).registration
+        .bootstrap,
+    ).toEqual({
+      waitMs: 12_000,
+      indexBuildWaitMs: 8_000,
+    });
+    expect(
+      configSchema.safeParse({ version: '1.3.18', registration: { bootstrap: { waitMs: 60_001 } } })
+        .success,
+    ).toBe(false);
   });
 
   it('overlaps neither the base-only sections nor the base-only paths', () => {

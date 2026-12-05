@@ -380,8 +380,47 @@ describe('createCachedTokenCounter', () => {
     ).rejects.toThrow('empty_messages');
   });
 
+  it('reuses text when a provider projection rebuilds structured messages', async () => {
+    const tokenCounter = await createCachedTokenCounter('o200k_base');
+    const count = jest.spyOn(AiTokenizer.prototype, 'encode');
+    const text = 'structured context '.repeat(1024);
+    try {
+      const expected = tokenCounter(new HumanMessage([{ type: 'text', text }]));
+      expect(count.mock.calls.length).toBeGreaterThan(0);
+      count.mockClear();
+      expect(tokenCounter(new HumanMessage([{ type: 'text', text }]))).toBe(expected);
+      expect(count).not.toHaveBeenCalled();
+      expect(
+        tokenCounter(new HumanMessage([{ type: 'text', text: `${text} changed` }])),
+      ).toBeGreaterThan(expected);
+      expect(count.mock.calls.length).toBeGreaterThan(0);
+    } finally {
+      count.mockRestore();
+    }
+  });
+
+  it('retries tokenization after estimating a failed count', async () => {
+    const tokenCounter = await createCachedTokenCounter('o200k_base');
+    const encode = jest.spyOn(AiTokenizer.prototype, 'encode').mockImplementationOnce(() => {
+      throw new Error('encoder failed');
+    });
+    const text = 'structured context '.repeat(1024);
+    const message = () => new HumanMessage([{ type: 'text', text }]);
+    try {
+      const estimated = tokenCounter(message());
+      await Tokenizer.initEncoding('o200k_base');
+      const measured = tokenCounter(message());
+      expect(measured).toBeLessThan(estimated);
+      encode.mockClear();
+      expect(tokenCounter(message())).toBe(measured);
+      expect(encode).not.toHaveBeenCalled();
+    } finally {
+      encode.mockRestore();
+    }
+  });
+
   it('enables stable-message reuse in the agents runtime', async () => {
-    const getTokenCount = jest.spyOn(AiTokenizer.prototype, 'count');
+    const getTokenCount = jest.spyOn(AiTokenizer.prototype, 'encode');
     try {
       const tokenCounter = await createCachedTokenCounter('o200k_base');
       const graph = new StandardGraph({

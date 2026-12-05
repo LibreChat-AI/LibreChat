@@ -8,6 +8,7 @@ import {
   createMethods,
   createWatches,
   createTriggerRuns,
+  createEventLogs,
   createConnections,
   createSubscriptions,
   createSubscriptionGrantStorage,
@@ -28,6 +29,7 @@ import type {
 } from '~/agents/triggers/service';
 import type { AgentTriggerEnvelope } from '~/agents/triggers/envelope';
 import type { AgentTriggerFetch } from '~/agents/triggers/host';
+import type { EventProjectRequest } from './project';
 import type { Delivery, RouteDeps } from './route';
 import type { SubscriptionHost } from './subject';
 import type { WindowSettings } from './settings';
@@ -38,9 +40,11 @@ import {
   REPOSITORY_ID,
   INSTALLATION_ID,
   reviewSubmitted,
+  pullRequestClosed,
   issueCommentCreated,
   reviewCommentCreated,
 } from './fixtures.helper';
+import { getConversationWriteContext, saveTurnConversation } from '~/conversations/save';
 import { createSubscriptionHost, subscriptionSubject, RunRefusal } from './subject';
 import { createAgentContinuationResolver } from '~/agents/triggers/continuation';
 import { createTriggerExecutionContext } from '~/agents/authority/context';
@@ -51,6 +55,7 @@ import { createDeadLetters } from '~/agents/triggers/dead';
 import { createWatchContinueResolver } from './watch';
 import { getMCPRequestContext } from '~/mcp/request';
 import { placeRun } from '~/agents/authority/host';
+import { describeEvent, toDetail } from './turn';
 import { createRoute } from './route';
 import { normalize } from './catalog';
 import { itemKey } from './item';
@@ -125,6 +130,7 @@ let sent: Sent[];
 let answer: (request: Sent) => Response | undefined;
 /** What became of each run the chat route tried to put under its subscription. */
 let placed: Array<Promise<string>>;
+let writeConversation: boolean;
 let digests = 0;
 
 const json = (status: number, body: unknown) =>
@@ -134,14 +140,30 @@ const json = (status: number, body: unknown) =>
   });
 
 /** Puts a request's run under its subscription, as the chat route does once it has answered. */
-async function place(request: Sent): Promise<string> {
-  const req = { user: request.user, _isAgentTrigger: true as const, body: request.body };
+async function place(request: Sent, conversationId: string): Promise<string> {
+  const req: EventProjectRequest & {
+    user: Sent['user'];
+    body: Sent['body'] & { conversationId: string };
+  } = {
+    user: request.user,
+    _isAgentTrigger: true,
+    body: { ...request.body, conversationId },
+  };
   try {
     await placeRun([subscriptionSubject(() => host)], {
       req,
       context: getMCPRequestContext(req),
       executionContext: createTriggerExecutionContext(req),
     });
+    if (writeConversation) {
+      await saveTurnConversation(methods, {
+        req,
+        ctx: getConversationWriteContext(req),
+        conversationId,
+        endpoint: 'agents',
+        context: 'gathered event project regression',
+      });
+    }
     return 'placed';
   } catch (error) {
     if (error instanceof RunRefusal) return error.refusal;
@@ -159,11 +181,13 @@ const chat: AgentTriggerFetch = async (url, init) => {
   sent.push(request);
   const refused = answer(request);
   if (refused) return refused;
-  placed.push(place(request));
+  const conversationId =
+    request.body.conversationId ?? request.body.newConversationId ?? randomUUID();
+  placed.push(place(request, conversationId));
   return json(200, {
     status: 'started',
     streamId: randomUUID(),
-    conversationId: request.body.conversationId ?? randomUUID(),
+    conversationId,
     generationCreatedAt: Date.now(),
   });
 };
@@ -202,11 +226,12 @@ const route = (running: AgentTriggerService) =>
   } satisfies RouteDeps);
 
 /** The router as ingress wires it for a subscription that groups: claims and the join-only enqueue. */
-const grouping = (running: AgentTriggerService, join = true) =>
+const grouping = (running: AgentTriggerService, join = true, log?: RouteDeps['log']) =>
   createRoute({
     match: subscriptions.match,
     enqueue: (envelope, options) => running.enqueue(envelope, options),
     ...(join && { join: (envelope, options) => running.join(envelope, options) }),
+    ...(log && { log }),
     access: async () => 'write',
     watches: {
       following: watches.following,
@@ -389,14 +414,18 @@ beforeEach(async () => {
       'AgentEventWatch',
       'AgentEventSubscription',
       'AgentEventConnection',
+      'AgentEventLog',
       'AgentTriggerDelivery',
       'AgentTriggerLaneSequence',
       'ScheduleRun',
       'Message',
+      'Conversation',
+      'ChatProject',
     ].map((name) => mongoose.models[name]?.deleteMany({})),
   );
   sent = [];
   placed = [];
+  writeConversation = false;
   answer = () => undefined;
   const unused = async (): Promise<never> => {
     throw new Error('not read by a run that calls no tool');
@@ -408,9 +437,13 @@ beforeEach(async () => {
     findUser: async (id) => ({ id, role: 'USER' }) as IUser,
     getRoleByName: async () =>
       ({
-        permissions: { [PermissionTypes.AGENT_EVENTS]: { [Permissions.USE]: true } },
+        permissions: {
+          [PermissionTypes.AGENT_EVENTS]: { [Permissions.USE]: true },
+          [PermissionTypes.PROJECTS]: { [Permissions.USE]: true },
+        },
       }) as IRole,
     access: async () => 'ok',
+    projects: methods,
     runs: createTriggerRuns(mongoose),
     usage: subscriptions,
     jobs: { getJobStore: () => ({ getJob: async () => null }) },
@@ -530,6 +563,78 @@ describe('the first burst of a grouped conversation', () => {
     await idle();
     expect(sent).toHaveLength(1);
   });
+
+  it.each(['single', 'repository'] as const)(
+    'runs three dev merges once when gathering by %s',
+    async (by) => {
+      const running = await run();
+      const connection = await bind();
+      const project = await mongoose.models.ChatProject.create({ user: OWNER, name: 'Dev syncs' });
+      const chatProjectId = project._id.toString();
+      writeConversation = true;
+      const subscription = await subscribe(connection, {
+        chatProjectId,
+        events: ['github.pull_request.closed'],
+        group: { by },
+        window: { ms: WINDOW.defaultMs, scope: 'group' },
+        prompt: 'Sync after PRs {{number}}.',
+        when: {
+          match: 'all',
+          rules: [
+            { field: 'base', op: 'is', value: 'dev' },
+            { field: 'outcome', op: 'is', value: 'merged' },
+          ],
+        },
+      });
+      const send = grouping(running, true, createEventLogs(mongoose));
+      const merge = (number: number) => {
+        const body = set(pullRequestClosed(), 'pull_request.number', number);
+        set(body, 'pull_request.base.ref', 'dev');
+        set(body, 'pull_request.closed_at', at(number - 40));
+        return send({
+          verified: { digest: number.toString(16).padStart(64, '0') },
+          occurrences: read('pull_request', body),
+          connection,
+          window: WINDOW,
+          watch: { ttlMs: MINUTE * 60 },
+        });
+      };
+      for (const number of [41, 42, 43]) {
+        expect((await merge(number)).enqueued).toBe(1);
+      }
+      close();
+      const all = await ended();
+      expect(await merge(42)).toMatchObject({ enqueued: 0, duplicates: 1 });
+      expect(all).toHaveLength(3);
+      expect(all.filter((row) => row.batchRootId == null)).toHaveLength(1);
+      expect(sent).toHaveLength(1);
+      expect(await recorded()).toHaveLength(1);
+      expect(await hourly(subscription.id)).toBe(1);
+      expect(await Promise.all(placed)).toEqual(['placed']);
+      expect(await methods.getConvo(OWNER, sent[0].body.newConversationId!)).toMatchObject({
+        chatProjectId,
+      });
+      expect(sent[0].body.text).toBe('Sync after PRs 41, 42, 43.');
+      const detail = toDetail(sent[0].body.agentTrigger?.detail);
+      const block = describeEvent({
+        event: { type: 'github.pull_request.closed', occurredAt: at(0) },
+        detail,
+      });
+      expect(block).toContain('sent about several items');
+      const data = JSON.parse(block!.split('Event data (JSON):\n')[1]);
+      expect(
+        data.events.map((event: { pull_request: number }) => event.pull_request).sort(),
+      ).toEqual([41, 42, 43]);
+      expect(data.events).toEqual(
+        Array(3).fill(
+          expect.objectContaining({
+            repository: 'example-org/widgets',
+            state: 'merged',
+          }),
+        ),
+      );
+    },
+  );
 
   it('continues the conversation in a turn of its own where the join-only enqueue is absent', async () => {
     const running = await run();

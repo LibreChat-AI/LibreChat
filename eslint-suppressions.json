@@ -1,15 +1,7 @@
 {
-  "client/src/components/Agents/AgentCard.tsx": {
-    "shadcn/no-inline-styles": {
-      "count": 1
-    }
-  },
   "client/src/components/Agents/AgentDetailContent.tsx": {
-    "shadcn/no-inline-styles": {
-      "count": 1
-    },
     "shadcn/no-restyle": {
-      "count": 10
+      "count": 4
     }
   },
   "client/src/components/Agents/Marketplace.tsx": {
@@ -135,14 +127,6 @@
       "count": 5
     }
   },
-  "client/src/components/Chat/Messages/Content/UIResourceCarousel.tsx": {
-    "shadcn/no-inline-styles": {
-      "count": 1
-    },
-    "shadcn/no-restyle": {
-      "count": 8
-    }
-  },
   "client/src/components/Chat/ProjectLandingChip.tsx": {
     "shadcn/no-restyle": {
       "count": 14
@@ -180,11 +164,6 @@
   },
   "client/src/components/Conversations/Convo.tsx": {
     "shadcn/no-inline-styles": {
-      "count": 1
-    }
-  },
-  "client/src/components/Conversations/ConvoLink.tsx": {
-    "shadcn/no-arbitrary-values": {
       "count": 1
     }
   },
@@ -258,12 +237,12 @@
   },
   "client/src/components/Input/SetKeyDialog/SetKeyDialog.tsx": {
     "shadcn/no-restyle": {
-      "count": 3
+      "count": 1
     }
   },
   "client/src/components/Insights/InsightsView.tsx": {
     "shadcn/no-restyle": {
-      "count": 25
+      "count": 24
     }
   },
   "client/src/components/MCP/CustomUserVarsSection.tsx": {
@@ -300,17 +279,11 @@
     }
   },
   "client/src/components/Messages/Content/Mermaid/Mermaid.tsx": {
-    "shadcn/no-inline-styles": {
-      "count": 2
-    },
     "shadcn/no-restyle": {
       "count": 5
     }
   },
   "client/src/components/Messages/Content/Mermaid/MermaidDialog.tsx": {
-    "shadcn/no-inline-styles": {
-      "count": 1
-    },
     "shadcn/no-restyle": {
       "count": 24
     }
@@ -328,9 +301,6 @@
   "client/src/components/Messages/Content/RunCode.tsx": {
     "design/disabled-recipe": {
       "count": 1
-    },
-    "shadcn/no-restyle": {
-      "count": 4
     }
   },
   "client/src/components/Nav/AccountSettings.tsx": {
@@ -366,7 +336,7 @@
   },
   "client/src/components/Nav/SettingsTabs/Account/DeleteAccount.tsx": {
     "shadcn/no-restyle": {
-      "count": 13
+      "count": 11
     }
   },
   "client/src/components/Nav/SettingsTabs/Account/TwoFactorAuthentication.tsx": {
@@ -376,27 +346,12 @@
   },
   "client/src/components/Nav/SettingsTabs/Account/TwoFactorPhases/DisablePhase.tsx": {
     "shadcn/no-restyle": {
-      "count": 4
+      "count": 3
     }
   },
   "client/src/components/Nav/SettingsTabs/Account/TwoFactorPhases/QRPhase.tsx": {
     "shadcn/no-restyle": {
       "count": 3
-    }
-  },
-  "client/src/components/Nav/SettingsTabs/ApiKeys/Admin.tsx": {
-    "shadcn/no-restyle": {
-      "count": 2
-    }
-  },
-  "client/src/components/Nav/SettingsTabs/ApiKeys/ApiKeys.tsx": {
-    "shadcn/no-restyle": {
-      "count": 3
-    }
-  },
-  "client/src/components/Nav/SettingsTabs/ApiKeys/List.tsx": {
-    "shadcn/no-restyle": {
-      "count": 1
     }
   },
   "client/src/components/Nav/SettingsTabs/ApiKeys/Reveal.tsx": {
@@ -490,20 +445,12 @@
       "count": 1
     }
   },
-  "client/src/components/Share/ShareView.tsx": {
-    "shadcn/no-restyle": {
-      "count": 9
-    }
-  },
   "client/src/components/SharePoint/SharePointPickerDialog.tsx": {
     "shadcn/no-restyle": {
       "count": 4
     }
   },
   "client/src/components/Sharing/GenericGrantAccessDialog.tsx": {
-    "shadcn/no-restyle": {
-      "count": 1
-    },
     "shadcn/require-static-classes": {
       "count": 2
     }
@@ -511,11 +458,6 @@
   "client/src/components/Sharing/PeoplePicker/SearchPicker.tsx": {
     "shadcn/no-inline-styles": {
       "count": 1
-    }
-  },
-  "client/src/components/Sharing/PeoplePicker/SelectedPrincipalsList.tsx": {
-    "shadcn/no-restyle": {
-      "count": 4
     }
   },
   "client/src/components/Sharing/PeoplePickerAdminSettings.tsx": {
@@ -652,11 +594,6 @@
       "count": 1
     }
   },
-  "client/src/components/SidePanel/Agents/Version/VersionItem.tsx": {
-    "shadcn/no-restyle": {
-      "count": 7
-    }
-  },
   "client/src/components/SidePanel/ArtifactsPanel.tsx": {
     "shadcn/no-restyle": {
       "count": 1
@@ -786,14 +723,9 @@
       "count": 3
     }
   },
-  "client/src/components/UnifiedSidebar/Sidebar.tsx": {
-    "shadcn/no-inline-styles": {
-      "count": 2
-    }
-  },
   "client/src/components/UnifiedSidebar/UnifiedSidebar.tsx": {
     "shadcn/no-inline-styles": {
-      "count": 3
+      "count": 2
     }
   },
   "client/src/components/UnifiedSidebar/mobile/BottomBar.tsx": {
@@ -833,7 +765,7 @@
       "count": 1
     },
     "shadcn/no-restyle": {
-      "count": 44
+      "count": 28
     }
   },
   "client/src/components/ui/AdminSettingsDialog.tsx": {
@@ -902,11 +834,6 @@
   "packages/client/src/components/OGDialogTemplate.tsx": {
     "design/disabled-recipe": {
       "count": 2
-    }
-  },
-  "packages/client/src/components/Radio.tsx": {
-    "shadcn/no-inline-styles": {
-      "count": 1
     }
   },
   "packages/client/src/components/SegmentedMeter.tsx": {

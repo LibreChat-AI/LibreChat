@@ -5,7 +5,11 @@ import React from 'react';
 import { FormProvider, useForm } from 'react-hook-form';
 import { act, fireEvent, render, waitFor } from '@testing-library/react';
 import { EModelEndpoint, agentParamSettings } from 'librechat-data-provider';
-import type { TStartupConfig } from 'librechat-data-provider';
+import type {
+  DynamicSettingProps,
+  TEndpointsConfig,
+  TStartupConfig,
+} from 'librechat-data-provider';
 import type { UseFormReturn } from 'react-hook-form';
 import type { AgentForm } from '~/common';
 import { WorkspaceContext } from '~/components/Workspace/presentation';
@@ -13,20 +17,25 @@ import ModelPanel from './ModelPanel';
 
 const mockWebSearchAllowed = jest.fn(() => true);
 
+const mockEndpoints = jest.fn<TEndpointsConfig, []>(() => ({}));
 const mockStartupConfig = jest.fn<Partial<TStartupConfig>, []>(() => ({}));
 
 jest.mock('@librechat/client', () => ({
+  Label: ({ children }: React.PropsWithChildren) => <span>{children}</span>,
+  InfoHoverCard: () => null,
   Alert: ({ children, role = 'alert' }: React.HTMLAttributes<HTMLDivElement>) => (
     <div role={role}>{children}</div>
   ),
   Switch: ({
     id,
     checked,
+    disabled,
     onCheckedChange,
     'aria-label': ariaLabel,
   }: {
     id?: string;
     checked: boolean;
+    disabled?: boolean;
     onCheckedChange: (value: boolean) => void;
     'aria-label'?: string;
   }) => (
@@ -35,6 +44,7 @@ jest.mock('@librechat/client', () => ({
       type="button"
       role="switch"
       aria-checked={checked}
+      disabled={disabled}
       aria-label={ariaLabel}
       onClick={() => onCheckedChange(!checked)}
     />
@@ -79,10 +89,16 @@ jest.mock('~/components/SidePanel/Parameters/components', () => {
   const Stub = ({ settingKey }: { settingKey: string }) => (
     <div data-testid={`param-${settingKey}`} />
   );
+  const Switch = jest.requireActual('~/components/SidePanel/Parameters/DynamicSwitch').default;
   return {
     componentMapping: {
       slider: Stub,
-      switch: Stub,
+      switch: (props: DynamicSettingProps) =>
+        props.settingKey === 'web_search' || props.settingKey === 'useResponsesApi' ? (
+          <Switch {...props} />
+        ) : (
+          <Stub settingKey={props.settingKey} />
+        ),
       input: Stub,
       tags: Stub,
       textarea: Stub,
@@ -94,18 +110,20 @@ jest.mock('~/components/SidePanel/Parameters/components', () => {
 });
 
 jest.mock('~/data-provider', () => ({
-  useGetEndpointsQuery: () => ({ data: {} }),
+  useGetEndpointsQuery: () => ({ data: mockEndpoints() }),
   useGetStartupConfig: () => ({ data: mockStartupConfig() }),
   useReasoningCapabilitiesQuery: () => ({ data: undefined }),
 }));
 
 jest.mock('~/Providers', () => ({
+  useChatContext: () => ({ preset: null }),
   useLiveAnnouncer: () => ({ announcePolite: jest.fn() }),
 }));
 
 jest.mock('~/hooks', () => ({
   useLocalize: () => (key: string) => key,
   useHasAccess: () => mockWebSearchAllowed(),
+  useParameterEffects: jest.requireActual('~/hooks/Conversations/useParameterEffects').default,
 }));
 
 jest.mock('~/utils', () => ({
@@ -161,8 +179,52 @@ function TestForm({
 describe('ModelPanel', () => {
   beforeEach(() => {
     localStorage.clear();
+    mockEndpoints.mockReturnValue({});
     mockStartupConfig.mockReturnValue({});
     mockWebSearchAllowed.mockReturnValue(true);
+  });
+
+  it('updates Responses routing from the native web-search form field without rewriting it', () => {
+    const endpoint = EModelEndpoint.openAI;
+    const model = 'gpt-6-cyber';
+    mockEndpoints.mockReturnValue({
+      [endpoint]: {
+        order: 0,
+        responsesApiRouting: {
+          [model]: {
+            default: false,
+            on: true,
+            off: false,
+            withWebSearch: { default: true, on: true, off: true },
+          },
+        },
+      },
+    });
+    const formRef: React.MutableRefObject<UseFormReturn<AgentForm> | null> = { current: null };
+    const { getByRole } = render(
+      <TestForm
+        defaultProvider={endpoint}
+        defaultModel={model}
+        defaultModelParameters={{ useResponsesApi: false }}
+        formRef={formRef}
+        models={{ [endpoint]: [model] }}
+        modelsReady={true}
+      />,
+    );
+    const responses = getByRole('switch', { name: 'com_endpoint_use_responses_api' });
+    const search = getByRole('switch', { name: 'com_ui_web_search' });
+    expect(responses).not.toBeChecked();
+    expect(responses).toBeEnabled();
+    fireEvent.click(search);
+    expect(responses).toBeChecked();
+    expect(responses).toBeDisabled();
+    expect(formRef.current?.getValues('model_parameters')).toEqual({
+      web_search: true,
+      useResponsesApi: false,
+    });
+    fireEvent.click(search);
+    expect(responses).not.toBeChecked();
+    expect(responses).toBeEnabled();
   });
 
   it('explains a denied native search control without changing saved model parameters', () => {

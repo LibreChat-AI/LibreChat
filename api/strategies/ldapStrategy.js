@@ -14,7 +14,8 @@ const {
 const {
   findUser,
   updateProviderUser: updateUser,
-  countUsers,
+  countUsersForBootstrap,
+  withUserBootstrapLock,
   findBalanceByUser,
   createUserIfAbsent,
 } = require('~/models');
@@ -159,7 +160,8 @@ const ldapLogin = new LdapStrategy(ldapOptions, async (userinfo, done) => {
       getBalanceConfig,
       getAppConfig,
       findUser,
-      countUsers,
+      countUsersForBootstrap,
+      withUserBootstrapLock,
       createUserIfAbsent,
       findBalanceByUser,
     });

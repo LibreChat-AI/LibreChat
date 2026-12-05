@@ -51,6 +51,7 @@ cache: true
 #   ttsMs: 60000         # time for the text-to-speech endpoint to start responding
 #   sharepointMs: 300000 # download of one SharePoint file
 #   cloudfrontMs: 15000  # CloudFront signed-cookie refresh
+#   logoutRetryMs: 3000  # time a sign-in waits for a retried logout to answer
 #   uploadConcurrency: 3 # project files uploaded at once (1 to 10)
 
 # Chat Projects: the ceilings a single project may reach. Every field is optional and
@@ -593,6 +594,10 @@ interface:
 #   perUserMax: 20
 
 registration:
+  # Operator-only wait limits for initial administrator provisioning.
+  # bootstrap:
+  #   waitMs: 12000
+  #   indexBuildWaitMs: 8000
   socialLogins: ['github', 'google', 'discord', 'openid', 'facebook', 'apple', 'saml']
   # allowedDomains:
   # - "gmail.com"
@@ -875,12 +880,17 @@ actions:
 #     # (optional) Limit which tools this server exposes to the model to save context tokens or security.
 #     # `include` (allowlist) is applied first, then `exclude` removes matches from the result.
 #     # Each entry is an exact tool name or a regex pattern `{ regex: "..." }`. Omit to expose all.
+#     # Regexes use RE2 syntax. Unsupported constructs such as lookaround or backreferences fail closed.
 #     # toolFilter:
 #     #   include:
 #     #     - "search"
 #     #     - { regex: ".*Jira.*" }
 #     #   exclude:
 #     #     - "lookupJiraAccountId"
+#     # (optional) Omit top-level empty-string ("") arguments for optional tool parameters before
+#     # calling the server. Helps when models pad unused optional fields with "" and the server
+#     # rejects empty values. Defaults to false (pass-through).
+#     # omitEmptyOptionalArgs: false
 #   coordinated-oauth:
 #     type: streamable-http
 #     url: https://mcp.example.com/mcp
@@ -948,6 +958,11 @@ actions:
 
 # Definition of custom endpoints
 endpoints:
+  # agents:
+    # Per-run token count reuse. Set either limit to 0 to disable it.
+    # tokenCountCache:
+    #   maxEntries: 512
+    #   maxCodeUnits: 4194304
   # (optional) How long the admin config catalog reuses a scope's model lists while its endpoint
   # config is unchanged, in milliseconds. Defaults to 120000 (two minutes), at most 3600000 (one
   # hour); 0 resolves them on every read (a fetched list may still come from the two-minute
@@ -1857,7 +1872,7 @@ endpoints:
 #     # Bound parallel storage deletes after a failed archive import (default: 8).
 #     # Set to 1 for serial cleanup on storage backends that require it.
 #     importCleanupConcurrency: 8
-#   # Bounds for server-side EMF/WMF-to-SVG conversion in PowerPoint previews.
+#   # Operator-only bounds for server-side EMF/WMF-to-SVG conversion in PowerPoint previews.
 #   # Set maxEntries: 0 to disable metafile conversion.
 #   pptxMetafile:
 #     maxEntries: 64
@@ -1868,6 +1883,9 @@ endpoints:
 #     maxSvgBytes: 262144
 #     maxTotalSvgBytes: 393216
 #     maxConvertMs: 1000
+#     maxStartupMs: 10000
+#     maxIdleWorkers: 1
+#     idleWorkerMs: 30000
 #   # Store best-effort text for inferred tool-routed message attachments. On each turn,
 #   # deliver it only if no available tool can read the type. Off by default; also configurable
 #   # under endpoints.default or a provider/custom endpoint name. Explicit destinations stand.

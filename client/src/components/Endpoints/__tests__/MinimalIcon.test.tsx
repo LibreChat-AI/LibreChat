@@ -1,6 +1,6 @@
 import React from 'react';
 import '@testing-library/jest-dom';
-import { render, screen } from '@testing-library/react';
+import { render, screen, fireEvent } from '@testing-library/react';
 import { EModelEndpoint, ProviderId } from 'librechat-data-provider';
 import type { TEndpointsConfig } from 'librechat-data-provider';
 import MinimalIcon from '../MinimalIcon';
@@ -73,5 +73,30 @@ describe('MinimalIcon', () => {
     const wrapper = screen.getByTestId('convo-icon');
     expect(wrapper).toHaveAttribute('aria-hidden', 'true');
     expect(wrapper).toHaveTextContent('!');
+  });
+
+  it('applies object-contain to imageURL and falls back to the provider mark on load failure', () => {
+    const endpointsConfig = {
+      'My OpenRouter': {
+        type: EModelEndpoint.custom,
+        providerId: ProviderId.openrouter,
+        iconURL: 'https://cdn.example.com/broken.png',
+        order: 0,
+      },
+    } as TEndpointsConfig;
+
+    render(
+      <MinimalIcon
+        endpoint="My OpenRouter"
+        endpointsConfig={endpointsConfig}
+        isCreatedByUser={false}
+      />,
+    );
+
+    const img = screen.getByRole('img', { hidden: true });
+    expect(img).toHaveClass('object-contain', 'shrink-0');
+
+    fireEvent.error(img);
+    expect(screen.getByRole('img', { name: 'OpenRouter', hidden: true })).toBeInTheDocument();
   });
 });

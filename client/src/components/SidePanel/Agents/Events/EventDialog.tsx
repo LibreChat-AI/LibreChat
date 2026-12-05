@@ -15,6 +15,7 @@ import {
 import {
   SUBSCRIPTION_WINDOW_MAX_MS,
   subscriptionFilterKeys,
+  supportsGroupWindow,
   refusedPlaceholders,
   subscriptionActors,
   AGENT_EVENT_TYPES,
@@ -48,10 +49,12 @@ import {
 import { ConnectionLabel, ProviderIcon, useConnectionText } from '~/components/Events/Provider';
 import { useEventSubscriptionMutations, useEventRuleLimit } from '~/data-provider/Events';
 import Conditions, { draftFrom, whenFrom } from './Conditions';
+import { useProjectsAccess } from '~/hooks/Roles';
+import { WorkspaceFields } from './Workspaces';
 import { STEPS, stepTitles } from './steps';
 import Placeholders from './Placeholders';
-import Workspaces from './Workspaces';
 import { useLocalize } from '~/hooks';
+import Project from './Project';
 
 /**
  * What the dialog offers where the server does not say what a connection's subscriptions may
@@ -167,6 +170,7 @@ type Fields = Pick<Subscription, 'events' | 'prompt' | 'actors' | 'bots' | 'watc
   filters: SubscriptionFilters | null;
   window: SubscriptionWindow | null;
   codeWorkspaces?: CodeWorkspaceSelection[] | null;
+  chatProjectId?: string | null;
   when: SubscriptionWhen | null;
   group?: SubscriptionGroup | null;
   /** Absent where the server offers no reply: then it is neither shown nor sent. */
@@ -262,6 +266,9 @@ export function changes(current: Subscription, next: Fields): Partial<Fields> | 
   if (next.codeWorkspaces !== undefined && !same(current.codeWorkspaces, next.codeWorkspaces)) {
     patch.codeWorkspaces = next.codeWorkspaces;
   }
+  if (next.chatProjectId !== undefined && (current.chatProjectId ?? null) !== next.chatProjectId) {
+    patch.chatProjectId = next.chatProjectId;
+  }
   if (!same(canonical(current.when), canonical(next.when))) patch.when = next.when;
   // A stored subscription with no grouping has one conversation per event, and the dialog
   // shows it as such: saving that unchanged writes nothing.
@@ -270,6 +277,11 @@ export function changes(current: Subscription, next: Fields): Partial<Fields> | 
   if (next.after !== undefined && !same(current.after ?? null, next.after))
     patch.after = next.after;
   return Object.keys(patch).length ? patch : null;
+}
+
+function replyNote(offered: boolean, across: boolean): TranslationKeys {
+  if (!offered) return 'com_ui_events_reply_unavailable';
+  return across ? 'com_ui_events_reply_group_window' : 'com_ui_events_reply_note';
 }
 
 /** The steps the dialog edits, in pipeline order; tool access has a dialog of its own. */
@@ -350,8 +362,11 @@ export default function EventDialog({
   const [bots, setBots] = useState(subscription?.bots ?? false);
   const [watch, setWatch] = useState(subscription?.watch ?? false);
   const [wait, setWait] = useState(() => seconds(subscription?.window));
+  const [across, setAcross] = useState(subscription?.window?.scope === 'group');
   const [workspaces, setWorkspaces] = useState(subscription?.codeWorkspaces ?? null);
   const [choosing, setChoosing] = useState(false);
+  const [project, setProject] = useState(subscription?.chatProjectId ?? null);
+  const { canUse: canUseProjects } = useProjectsAccess();
   const [conditions, setConditions] = useState(() => draftFrom(subscription?.when));
   const limit = useEventRuleLimit(agentId);
   const [by, setBy] = useState<SubscriptionGroupBy | undefined>();
@@ -369,6 +384,8 @@ export default function EventDialog({
   // What a subscription on the chosen connection may set, as the server says. Nothing else is
   // offered, so a save is never one the server refuses for its provider.
   const shape = choice?.shape ?? ASSUMED;
+  const canSelectProject = shape.projectSelection === true && canUseProjects;
+  const offersProject = canSelectProject || subscription?.chatProjectId != null;
   const offered = useMemo(
     () => AGENT_EVENT_TYPES.filter((type) => type.startsWith(`${provider}.`)),
     [provider],
@@ -396,7 +413,7 @@ export default function EventDialog({
   const undecided = decided != null && !decided.includes(actors);
   // A setting the provider refuses is neither shown nor sent: a new subscription leaves it
   // off, and an edit leaves what is stored.
-  const span = shape.window
+  const interval = shape.window
     ? windowFrom(wait, subscription?.window)
     : (subscription?.window ?? null);
   // Instructions that place a text field are refused by a server that fills fields in.
@@ -408,8 +425,14 @@ export default function EventDialog({
   // A server that offers no grouping predates it: nothing about it is shown or sent.
   const groups = shape.groups;
   const group = groupFrom(groups, by, only, subscription);
+  const canGather = shape.groupWindow === true && supportsGroupWindow(group?.by);
+  const groupWindow = canGather && across && interval != null && interval.ms > 0;
+  const span: SubscriptionWindow | null | undefined =
+    interval != null && shape.groupWindow === true
+      ? { ms: interval.ms, ...(groupWindow && { scope: 'group' }) }
+      : interval;
   // A server that posts no replies says nothing of them: nothing is shown or sent.
-  const after = afterFrom(shape.reply, reply, subscription);
+  const after = afterFrom(shape.reply, !groupWindow && reply, subscription);
   const ready =
     connection !== '' &&
     events.length > 0 &&
@@ -448,6 +471,7 @@ export default function EventDialog({
         filters: filtersFrom(filters, shape.filters, subscription.filters),
         window: span,
         ...(shape.codeWorkspaces === true && { codeWorkspaces: workspaces }),
+        ...(offersProject && { chatProjectId: project }),
         when,
         group,
         after,
@@ -471,6 +495,7 @@ export default function EventDialog({
         ...(chosen && { filters: chosen }),
         ...(span && { window: span }),
         ...(shape.codeWorkspaces === true && workspaces != null && { codeWorkspaces: workspaces }),
+        ...(offersProject && project != null && { chatProjectId: project }),
         ...(when && { when }),
         ...(group != null && { group }),
         ...(after != null && { after }),
@@ -667,54 +692,26 @@ export default function EventDialog({
               </div>
             </Section>
             <Section id={id} step="conversation">
+              {offersProject && (
+                <Project
+                  id={`${id}-project`}
+                  value={project}
+                  canUse={canUseProjects}
+                  canSelect={canSelectProject}
+                  onChange={setProject}
+                />
+              )}
               {shape.codeWorkspaces === true && (
-                <div className="space-y-2">
-                  <h4 className="text-sm font-medium">{localize('com_ui_events_workspaces')}</h4>
-                  <p className="text-text-secondary text-xs">
-                    {localize('com_ui_events_workspaces_note')}
-                  </p>
-                  {workspaces != null && (
-                    <p className="text-text-secondary text-xs break-words">
-                      {workspaces
-                        .map(({ workspaceId, additionalWorkspaceIds }) =>
-                          [workspaceId, ...(additionalWorkspaceIds ?? [])].join(', '),
-                        )
-                        .join('; ')}
-                    </p>
-                  )}
-                  {choosing ? (
-                    <Workspaces
-                      agentId={agentId}
-                      selections={workspaces}
-                      onApply={(next) => {
-                        setWorkspaces(next);
-                        setChoosing(false);
-                      }}
-                      onCancel={() => setChoosing(false)}
-                    />
-                  ) : (
-                    <div className="flex flex-wrap gap-2">
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="sm"
-                        onClick={() => setChoosing(true)}
-                      >
-                        {localize('com_ui_code_workspace_choose')}
-                      </Button>
-                      {workspaces != null && (
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="sm"
-                          onClick={() => setWorkspaces(null)}
-                        >
-                          {localize('com_ui_clear')}
-                        </Button>
-                      )}
-                    </div>
-                  )}
-                </div>
+                <WorkspaceFields
+                  agentId={agentId}
+                  selections={workspaces}
+                  editing={choosing}
+                  onEdit={setChoosing}
+                  onChange={(next) => {
+                    setWorkspaces(next);
+                    setChoosing(false);
+                  }}
+                />
               )}
               {shape.watch && (
                 <div className="flex items-center gap-2">
@@ -781,7 +778,7 @@ export default function EventDialog({
                       value={wait}
                       className="w-28"
                       onChange={(event) => setWait(event.target.value)}
-                      aria-invalid={span === undefined}
+                      aria-invalid={interval === undefined}
                       aria-describedby={`${id}-window-unit ${id}-window-note`}
                     />
                     <span id={`${id}-window-unit`} className="text-text-secondary text-sm">
@@ -789,8 +786,31 @@ export default function EventDialog({
                     </span>
                   </div>
                   <p id={`${id}-window-note`} className="text-text-secondary text-xs">
-                    {localize('com_ui_events_window_note')}
+                    {localize(
+                      groupWindow ? 'com_ui_events_window_group_note' : 'com_ui_events_window_note',
+                    )}
                   </p>
+                  {canGather && (
+                    <div className="flex items-center gap-2">
+                      <Checkbox
+                        id={`${id}-group-window`}
+                        aria-labelledby={`${id}-group-window-label`}
+                        checked={groupWindow}
+                        disabled={interval == null || interval.ms === 0}
+                        onCheckedChange={(checked) => {
+                          setAcross(checked === true);
+                          if (checked === true) setReply(false);
+                        }}
+                      />
+                      <Label
+                        id={`${id}-group-window-label`}
+                        htmlFor={`${id}-group-window`}
+                        className="text-sm"
+                      >
+                        {localize('com_ui_events_window_group')}
+                      </Label>
+                    </div>
+                  )}
                 </div>
               )}
             </Section>
@@ -804,8 +824,8 @@ export default function EventDialog({
                   <div className="flex items-center gap-2">
                     <Checkbox
                       id={`${id}-reply`}
-                      checked={shape.reply && reply}
-                      disabled={!shape.reply}
+                      checked={shape.reply && !groupWindow && reply}
+                      disabled={!shape.reply || groupWindow}
                       aria-labelledby={`${id}-reply-label`}
                       onCheckedChange={(checked) => setReply(checked === true)}
                     />
@@ -814,9 +834,7 @@ export default function EventDialog({
                     </Label>
                   </div>
                   <p id={`${id}-reply-note`} className="text-text-secondary text-xs">
-                    {localize(
-                      shape.reply ? 'com_ui_events_reply_note' : 'com_ui_events_reply_unavailable',
-                    )}
+                    {localize(replyNote(shape.reply, groupWindow))}
                   </p>
                   {shape.reply && provider === 'linear' && (
                     <p className="text-text-secondary text-xs">

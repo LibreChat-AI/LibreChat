@@ -1,5 +1,4 @@
 import React, { useState } from 'react';
-import { motion } from 'framer-motion';
 import { REGEXP_ONLY_DIGITS } from 'input-otp';
 import {
   Button,
@@ -11,13 +10,6 @@ import {
 } from '@librechat/client';
 import BackupCodeInput, { isBackupCode } from '~/components/Auth/BackupCodeInput';
 import { useLocalize } from '~/hooks';
-
-const fadeAnimation = {
-  initial: { opacity: 0, y: 20 },
-  animate: { opacity: 1, y: 0 },
-  exit: { opacity: 0, y: -20 },
-  transition: { duration: 0.2 },
-};
 
 interface DisablePhaseProps {
   onSuccess?: () => void;
@@ -32,7 +24,7 @@ export const DisablePhase: React.FC<DisablePhaseProps> = ({ onDisable, isDisabli
   const [useBackup, setUseBackup] = useState(false);
 
   return (
-    <motion.div {...fadeAnimation} className="text-text-primary space-y-8">
+    <div className="text-text-primary space-y-8">
       <div className="flex justify-center">
         {useBackup ? (
           <BackupCodeInput value={token} onChange={setToken} />
@@ -64,7 +56,7 @@ export const DisablePhase: React.FC<DisablePhaseProps> = ({ onDisable, isDisabli
         variant="destructive"
         onClick={() => onDisable(token, useBackup)}
         disabled={isDisabling || !(useBackup ? isBackupCode(token) : token.length === 6)}
-        className="w-full rounded-xl px-6 py-3 transition-all"
+        className="w-full rounded-xl px-6 py-3"
       >
         {isDisabling && <Spinner className="me-2" />}
         {isDisabling ? localize('com_ui_disabling') : localize('com_ui_2fa_disable')}
@@ -72,6 +64,6 @@ export const DisablePhase: React.FC<DisablePhaseProps> = ({ onDisable, isDisabli
       <Button type="button" variant="link" onClick={() => setUseBackup(!useBackup)} size="bare">
         {useBackup ? localize('com_ui_use_2fa_code') : localize('com_ui_use_backup_code')}
       </Button>
-    </motion.div>
+    </div>
   );
 };

@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useId, useLayoutEffect, useRef, useState } from 'react';
 import { Button, Checkbox } from '@librechat/client';
 import {
   EModelEndpoint,
@@ -15,11 +15,15 @@ export default function Workspaces({
   selections,
   onApply,
   onCancel,
+  saving = false,
+  persists = false,
 }: {
   agentId: string;
   selections: CodeWorkspaceSelection[] | null;
   onApply: (selections: CodeWorkspaceSelection[]) => void;
   onCancel: () => void;
+  saving?: boolean;
+  persists?: boolean;
 }) {
   const localize = useLocalize();
   const [draft, setDraft] = useState<TConversation | null>(() => ({
@@ -58,7 +62,7 @@ export default function Workspaces({
   return (
     <div className="space-y-2">
       {workspace.visible ? (
-        <CodeWorkspaceMenu setConversation={setDraft} workspace={workspace} disabled={false} />
+        <CodeWorkspaceMenu setConversation={setDraft} workspace={workspace} disabled={saving} />
       ) : (
         <p role="status" className="text-text-secondary text-xs">
           {localize('com_ui_events_workspaces_unavailable')}
@@ -93,13 +97,15 @@ export default function Workspaces({
                         aria-label={name ?? id}
                         checked={checked}
                         disabled={
-                          !checked &&
-                          (attached.length >= MAX_ADDITIONAL_CODE_WORKSPACES ||
-                            !isCodeWorkspaceCheckoutAvailable(
-                              selection,
-                              descriptor,
-                              environment.configSchema?.workspaces?.allowCheckoutSelection === true,
-                            ))
+                          saving ||
+                          (!checked &&
+                            (attached.length >= MAX_ADDITIONAL_CODE_WORKSPACES ||
+                              !isCodeWorkspaceCheckoutAvailable(
+                                selection,
+                                descriptor,
+                                environment.configSchema?.workspaces?.allowCheckoutSelection ===
+                                  true,
+                              )))
                         }
                         onCheckedChange={(value) => toggle(selection, id, value === true)}
                       />
@@ -114,15 +120,108 @@ export default function Workspaces({
         <Button
           type="button"
           size="sm"
-          disabled={!ready}
+          disabled={!ready || saving}
           onClick={() => ready && onApply(selected)}
         >
-          {localize('com_ui_events_workspaces_apply')}
+          {localize(persists ? 'com_ui_events_workspaces_save' : 'com_ui_events_workspaces_apply')}
         </Button>
-        <Button type="button" variant="ghost" size="sm" onClick={onCancel}>
-          {localize('com_ui_cancel')}
+        <Button type="button" variant="ghost" size="sm" disabled={saving} onClick={onCancel}>
+          {localize(persists ? 'com_ui_events_workspaces_cancel' : 'com_ui_cancel')}
         </Button>
       </div>
     </div>
+  );
+}
+
+/** The same subscription workspace settings in the automation editor and Tool access. */
+export function WorkspaceFields({
+  agentId,
+  selections,
+  editing,
+  onEdit,
+  onChange,
+  readOnly = false,
+  disabled = false,
+  saving = false,
+  persists = false,
+}: {
+  agentId: string;
+  selections: CodeWorkspaceSelection[] | null;
+  editing: boolean;
+  onEdit: (editing: boolean) => void;
+  onChange: (selections: CodeWorkspaceSelection[] | null) => void;
+  readOnly?: boolean;
+  disabled?: boolean;
+  saving?: boolean;
+  persists?: boolean;
+}) {
+  const localize = useLocalize();
+  const title = useId();
+  const section = useRef<HTMLElement>(null);
+  const choose = useRef<HTMLButtonElement>(null);
+  const switched = useRef(false);
+  useLayoutEffect(() => {
+    if (switched.current === editing) return;
+    switched.current = editing;
+    if (editing) section.current?.focus();
+    else choose.current?.focus();
+  }, [editing]);
+  return (
+    <section ref={section} tabIndex={-1} aria-labelledby={title} className="space-y-2">
+      <h3 id={title} className="text-sm font-medium">
+        {localize('com_ui_events_workspaces')}
+      </h3>
+      <p className="text-text-secondary text-xs">
+        {localize(
+          persists ? 'com_ui_events_workspaces_grant_note' : 'com_ui_events_workspaces_note',
+        )}
+      </p>
+      {(selections != null || persists) && (
+        <p className="text-text-secondary text-xs break-words">
+          {selections?.length
+            ? selections
+                .map(({ workspaceId, additionalWorkspaceIds }) =>
+                  [workspaceId, ...(additionalWorkspaceIds ?? [])].join(', '),
+                )
+                .join('; ')
+            : localize('com_ui_events_workspaces_none')}
+        </p>
+      )}
+      {!readOnly &&
+        (editing ? (
+          <Workspaces
+            agentId={agentId}
+            selections={selections}
+            onApply={onChange}
+            onCancel={() => onEdit(false)}
+            saving={saving}
+            persists={persists}
+          />
+        ) : (
+          <div className="flex flex-wrap gap-2">
+            <Button
+              ref={choose}
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={disabled || saving}
+              onClick={() => onEdit(true)}
+            >
+              {localize('com_ui_code_workspace_choose')}
+            </Button>
+            {selections != null && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                disabled={disabled || saving}
+                onClick={() => onChange(null)}
+              >
+                {localize(persists ? 'com_ui_events_workspaces_remove' : 'com_ui_clear')}
+              </Button>
+            )}
+          </div>
+        ))}
+    </section>
   );
 }

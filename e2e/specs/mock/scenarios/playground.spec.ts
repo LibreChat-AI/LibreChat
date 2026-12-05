@@ -202,6 +202,49 @@ for (const [action, endpoint] of [
   });
 }
 
+for (const width of [1280, 390]) {
+  test(`late playground eligibility does not move conversation actions at ${width}px`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width, height: 900 });
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await open(page);
+
+    const { promise, resolve } = Promise.withResolvers<void>();
+    await page.route('**/api/messages/playground/*', async (route) => {
+      await promise;
+      await route.fulfill({ json: { revision: null, covered: [], manual: [], shared: [] } });
+    });
+    try {
+      await page.locator('#export-menu-button:visible, #header-menu-button:visible').click();
+      const exportItem = page.getByRole('menuitem', { name: 'Export', exact: true });
+      const menu = page.getByRole('menu').filter({ has: exportItem });
+      const playground = menu.getByRole('menuitemcheckbox', { name: 'Playground mode' });
+      const actions = menu.locator('[role^="menuitem"]:not(#conversation-playground):visible');
+      const positions = () =>
+        actions.evaluateAll((items) =>
+          items.map((item) => {
+            const { x, y, width, height } = item.getBoundingClientRect();
+            return { x, y, width, height };
+          }),
+        );
+      await expect(menu).toHaveCSS('opacity', '1');
+      await expect(exportItem).toBeVisible();
+      await expect(playground).toHaveCount(0);
+      const before = await positions();
+      const target = (await exportItem.boundingBox())!;
+
+      resolve();
+      await expect(playground).toBeEnabled();
+      expect(await positions()).toEqual(before);
+      await page.mouse.click(target.x + target.width / 2, target.y + target.height / 2);
+      await expect(page.getByRole('dialog', { name: 'Export conversation' })).toBeVisible();
+    } finally {
+      resolve();
+    }
+  });
+}
+
 test('protected history offers no playground toggle', async ({ page }) => {
   await open(page);
   await page.route('**/api/messages/playground/*', (route) =>

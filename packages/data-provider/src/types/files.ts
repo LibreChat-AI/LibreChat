@@ -68,6 +68,9 @@ export type PptxMetafileConfig = {
   maxSvgBytes?: number;
   maxTotalSvgBytes?: number;
   maxConvertMs?: number;
+  maxStartupMs?: number;
+  maxIdleWorkers?: number;
+  idleWorkerMs?: number;
 };
 
 export type FileConfig = {

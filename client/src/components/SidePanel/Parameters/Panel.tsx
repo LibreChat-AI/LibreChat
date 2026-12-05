@@ -39,6 +39,7 @@ export default function Parameters() {
   const { data: endpointsConfig = {} } = useGetEndpointsQuery();
   const provider = conversation?.endpoint ?? '';
   const model = conversation?.model ?? '';
+  const webSearch = conversation?.web_search;
   const { modelReasoning } = useModelReasoning(endpointsConfig, provider, model);
 
   const bedrockRegions = useMemo(() => {
@@ -50,7 +51,7 @@ export default function Parameters() {
     [conversation?.endpoint, endpointsConfig],
   );
 
-  const { parameters, visibleParameters } = useMemo(() => {
+  const { parameters, overriddenEndpointKey, overriddenParamsMap } = useMemo(() => {
     const customParams = endpointsConfig[provider]?.customParams ?? {};
     const [combinedKey, endpointKey] = getSettingsKeys(endpointType ?? provider, model);
     const overriddenEndpointKey = customParams.defaultParamsEndpoint ?? endpointKey;
@@ -72,15 +73,30 @@ export default function Parameters() {
     const parameters = defaultParams.filter(
       (param) => param != null && !dropParamsSet.has(param.key),
     );
-    const visibleParameters = applyModelAwareDefaults(
+    return { parameters, overriddenEndpointKey, overriddenParamsMap };
+  }, [endpointType, endpointsConfig, model, provider, startupConfig]);
+
+  const routing = endpointsConfig[provider]?.responsesApiRouting;
+  const visibleParameters = useMemo(
+    () =>
+      applyModelAwareDefaults(
+        parameters,
+        overriddenEndpointKey,
+        model,
+        routing,
+        modelReasoning,
+        webSearch,
+      ).map((param) => (overriddenParamsMap[param.key] as SettingDefinition) ?? param),
+    [
       parameters,
       overriddenEndpointKey,
       model,
-      endpointsConfig?.[provider ?? '']?.responsesApiRouting,
+      routing,
       modelReasoning,
-    ).map((param) => (overriddenParamsMap[param.key] as SettingDefinition) ?? param);
-    return { parameters, visibleParameters };
-  }, [endpointType, endpointsConfig, model, modelReasoning, provider, startupConfig]);
+      webSearch,
+      overriddenParamsMap,
+    ],
+  );
 
   useEffect(() => {
     if (!parameters) {

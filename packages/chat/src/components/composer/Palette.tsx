@@ -9,6 +9,7 @@ import React, {
 } from 'react';
 import { useSetAtom } from 'jotai';
 import * as Ariakit from '@ariakit/react';
+import { isSvgMimeType } from 'librechat-data-provider';
 import { X, Pin, Star, Plus, Search, ChevronDown } from 'lucide-react';
 import {
   Button,
@@ -409,9 +410,17 @@ function Palette({
      nothing tells the popup its anchor has shifted. Repositioning it for the
      length of the lift keeps the two glued together for the whole ride. */
   const followRef = useRef<number | null>(null);
-  const follow = useCallback(() => {
+  const cancelFollow = useCallback(() => {
     if (followRef.current != null) {
       cancelAnimationFrame(followRef.current);
+      followRef.current = null;
+    }
+  }, []);
+  const follow = useCallback(() => {
+    cancelFollow();
+    if (reducedMotion) {
+      popover.render();
+      return;
     }
     const start = performance.now();
     const step = () => {
@@ -419,33 +428,36 @@ function Palette({
       followRef.current = performance.now() - start < LIFT_MS ? requestAnimationFrame(step) : null;
     };
     followRef.current = requestAnimationFrame(step);
-  }, [popover]);
+  }, [cancelFollow, popover, reducedMotion]);
 
-  useEffect(
-    () => () => {
-      if (followRef.current != null) {
-        cancelAnimationFrame(followRef.current);
-      }
-    },
-    [],
-  );
+  useEffect(() => cancelFollow, [cancelFollow]);
 
   /* The popup stays "mounted" through its leave transition, so a composer
      unmounted inside that window never reaches the reset below and leaves the
      landing screen holding a lift with no popup under it. */
   const appliedLiftRef = useRef(0);
   const applyLift = useCallback(
-    (nextLift: number) => {
+    (nextLift: number): boolean => {
+      if (appliedLiftRef.current === nextLift) {
+        return false;
+      }
       appliedLiftRef.current = nextLift;
       setLift(nextLift);
+      return true;
     },
     [setLift],
   );
-  useEffect(() => () => applyLift(0), [applyLift]);
+  useEffect(
+    () => () => {
+      applyLift(0);
+    },
+    [applyLift],
+  );
   const baselineRef = useRef<number | null>(null);
   const updateLift = useCallback(() => {
     if (!mounted || mobile) {
       baselineRef.current = null;
+      cancelFollow();
       applyLift(0);
       return;
     }
@@ -463,9 +475,11 @@ function Palette({
     const viewport = window.visualViewport;
     const viewportBottom =
       viewport != null ? viewport.offsetTop + viewport.height : window.innerHeight;
-    applyLift(Math.max(0, Math.ceil(needed - (viewportBottom - baselineRef.current))));
-    follow();
-  }, [mounted, mobile, popupHeight, applyLift, anchorRef, follow]);
+    const nextLift = Math.max(0, Math.ceil(needed - (viewportBottom - baselineRef.current)));
+    if (applyLift(nextLift)) {
+      follow();
+    }
+  }, [mounted, mobile, popupHeight, cancelFollow, applyLift, anchorRef, follow]);
 
   useLayoutEffect(updateLift, [updateLift]);
 
@@ -758,12 +772,17 @@ function Palette({
     if (!collapsing) {
       return;
     }
+    if (reducedMotion) {
+      setCollapsing(false);
+      setShowAllAttach(false);
+      return;
+    }
     const timer = window.setTimeout(() => {
       setCollapsing(false);
       setShowAllAttach(false);
     }, ROW_FADE_MS);
     return () => window.clearTimeout(timer);
-  }, [collapsing]);
+  }, [collapsing, reducedMotion]);
 
   /* A section's "Show all" is reachable by the arrows, but never the resting
      highlight: Enter straight after opening should pick a row, not a dialog. */
@@ -804,6 +823,10 @@ function Palette({
       setSearch('');
       setActiveKey('');
       setScrollToActive(false);
+      if (collapsing) {
+        setCollapsing(false);
+        setShowAllAttach(false);
+      }
     }
   }
 
@@ -855,10 +878,15 @@ function Palette({
          The disclosure slides down past the rows it just revealed, so the
          highlight is asked to follow it rather than snap back to the top. */
       if (row.type === 'more') {
-        if (showAllAttach) {
-          setCollapsing(true);
+        if (expanded) {
+          if (reducedMotion) {
+            setShowAllAttach(false);
+          } else {
+            setCollapsing(true);
+          }
           return;
         }
+        setCollapsing(false);
         setShowAllAttach(true);
         return;
       }
@@ -874,7 +902,7 @@ function Palette({
          a file picker, dismisses it. */
       row.entry.onSelect();
     },
-    [rows, popover, attachFile, showAllAttach, anchorRef],
+    [rows, popover, attachFile, expanded, reducedMotion, anchorRef],
   );
 
   /**
@@ -1110,7 +1138,7 @@ function Palette({
                     hides on error so an unreachable thumbnail (remote storage,
                     expired links) degrades to an empty tile instead of a broken
                     glyph. */}
-                {file.type?.startsWith('image') === true ? (
+                {file.type?.startsWith('image') === true && !isSvgMimeType(file.type) ? (
                   <span
                     aria-hidden="true"
                     className="bg-surface-tertiary size-7 shrink-0 overflow-hidden rounded-md"
@@ -1573,12 +1601,7 @@ function Palette({
             )}
             <div
               ref={listBodyRef}
-              className={cn(
-                'composer-palette-rows',
-                rows.length > 0 && 'p-1.5',
-                (instant || mobile) && 'composer-palette-instant',
-                mobile && 'flex min-h-0 flex-col',
-              )}
+              className={cn(rows.length > 0 && 'p-1.5', mobile && 'flex min-h-0 flex-col')}
             >
               {/* Size the virtualizer from the space left after the search bar, not from the
                   unclipped list. Otherwise the last rows can be unreachable when scrolling. */}

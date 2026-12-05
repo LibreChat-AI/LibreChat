@@ -38,6 +38,7 @@ export default function OpenAISettings({
         conversation?.model ?? undefined,
         endpointsConfig?.[conversation?.endpoint ?? '']?.responsesApiRouting,
         modelReasoning,
+        conversation?.web_search,
       ),
       col2: applyModelAwareDefaults(
         settings.col2,
@@ -45,6 +46,7 @@ export default function OpenAISettings({
         conversation?.model ?? undefined,
         endpointsConfig?.[conversation?.endpoint ?? '']?.responsesApiRouting,
         modelReasoning,
+        conversation?.web_search,
       ),
     };
   }, [conversation, endpointsConfig, modelReasoning]);

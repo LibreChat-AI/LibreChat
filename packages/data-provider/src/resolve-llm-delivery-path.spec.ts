@@ -720,9 +720,16 @@ describe('isNativelyReadableText', () => {
   });
 
   it('rejects types whose bytes are not text', () => {
-    for (const mimeType of ['application/zip', 'application/pdf', 'image/png']) {
+    for (const mimeType of [
+      'application/zip',
+      'application/pdf',
+      'image/png',
+      'application/vnd.ms-outlook',
+    ]) {
       expect(isNativelyReadableText(mimeType)).toBe(false);
     }
+    expect(hasTextExtractionPath('application/vnd.ms-outlook')).toBe(false);
+    expect(resolveDefaultLLMDeliveryPath('application/vnd.ms-outlook')).toBe('none');
   });
 
   it('ignores parameters and case, as browsers send both', () => {
@@ -732,6 +739,11 @@ describe('isNativelyReadableText', () => {
 });
 
 describe('canToolResourceConsume', () => {
+  it('accepts an SVG for the code interpreter, which lists it as supported', () => {
+    expect(canToolResourceConsume('execute_code', 'image/svg+xml')).toBe(true);
+    expect(canToolResourceConsume('execute_code', 'image/svg')).toBe(true);
+  });
+
   it('accepts a presentation for file search, which RAG handles', () => {
     /* The chooser offers file search for pptx from the retrieval set, so refusing it
      * here rejects the destination the user was just given. The extraction set omits

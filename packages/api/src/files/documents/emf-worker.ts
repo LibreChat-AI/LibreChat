@@ -10,6 +10,8 @@ export interface EmfWorkerJob {
 
 export type EmfWorkerReply = { ok: true; svg: string | null } | { ok: false };
 
+export type EmfWorkerMessage = { ready: true } | EmfWorkerReply;
+
 parentPort?.on('message', async (job: EmfWorkerJob) => {
   let reply: EmfWorkerReply;
   try {
@@ -24,3 +26,11 @@ parentPort?.on('message', async (job: EmfWorkerJob) => {
   }
   parentPort?.postMessage(reply);
 });
+
+/* Warm emf-converter's optional canvas probe once at boot so startup does not
+ * burn the per-file conversion time budget. */
+void convertMetafileToSvg(new ArrayBuffer(0))
+  .catch(() => null)
+  .finally(() => {
+    parentPort?.postMessage({ ready: true } satisfies EmfWorkerMessage);
+  });

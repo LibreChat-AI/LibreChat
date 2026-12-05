@@ -1,5 +1,5 @@
 import { ProviderId } from 'librechat-data-provider';
-import { render, screen } from '@testing-library/react';
+import { render, screen, fireEvent } from '@testing-library/react';
 import type { TEndpointsConfig } from 'librechat-data-provider';
 import type { Endpoint, SelectedValues } from '~/common';
 import { EndpointModelItem } from '../EndpointModelItem';
@@ -140,6 +140,32 @@ describe('EndpointModelItem', () => {
         '/avatars/gpt.png',
       );
       expect(screen.queryByRole('img', { name: 'OpenAI', hidden: true })).not.toBeInTheDocument();
+    });
+
+    it('falls back to the maker mark on avatar load failure and recovers when avatar URL changes', () => {
+      const { rerender } = renderItem({
+        endpoint: { ...openRouter, modelIcons: { 'openai/gpt-5': '/avatars/broken.png' } },
+        modelId: 'openai/gpt-5',
+      });
+
+      const img = screen.getByRole('img', { name: 'openai/gpt-5' });
+      fireEvent.error(img);
+
+      expect(screen.queryByRole('img', { name: 'openai/gpt-5' })).not.toBeInTheDocument();
+      expect(screen.getByRole('img', { name: 'OpenAI', hidden: true })).toBeInTheDocument();
+
+      rerender(
+        <EndpointModelItem
+          modelId="openai/gpt-5"
+          endpoint={{ ...openRouter, modelIcons: { 'openai/gpt-5': '/avatars/recovered.png' } }}
+          isFavorite={false}
+          onToggleFavorite={jest.fn()}
+        />,
+      );
+      expect(screen.getByRole('img', { name: 'openai/gpt-5' })).toHaveAttribute(
+        'src',
+        '/avatars/recovered.png',
+      );
     });
   });
 });

@@ -274,7 +274,7 @@ export function resolveAttachedWorkspaceRequestTimeoutMs(
  */
 const linkedWorktreeWorkingDirectorySchema: BoundedWorkingDirectorySchema = {
   ...attachedWorkingDirectorySchema,
-  description: `${attachedWorkingDirectorySchema.description} Pass a linked worktree directory here (e.g. ".worktrees/fix-auth") rather than cd into it: different worktrees run in parallel. Any other call, with or without cwd, is checkout-wide: it waits for all running worktree calls and blocks new ones until it finishes, as do file tools on paths outside .worktrees/<name>. Reserve checkout-wide calls for creating, pruning or removing worktrees, batching any git fetch they need into the same call.`,
+  description: `${attachedWorkingDirectorySchema.description} Pass a linked worktree directory here (e.g. ".worktrees/fix-auth") rather than cd into it: different worktrees run in parallel. Any other call, with or without cwd, is checkout-wide: it waits for all running worktree calls and blocks new ones until it finishes, as do file tools on paths outside .worktrees/<name>. Use create_worktree and remove_worktree when available so siblings can keep running. Git maintenance and shell-based worktree lifecycle calls still require checkout-wide admission.`,
 };
 
 export function buildAttachedWorkspaceBashSchema(

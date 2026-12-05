@@ -1,4 +1,5 @@
 import { Keyv } from 'keyv';
+import { RE2JS } from 're2js';
 import { EventEmitter } from 'events';
 import { logger } from '@librechat/data-schemas';
 import {
@@ -5879,7 +5880,7 @@ describe('MCPManager', () => {
         toolFilter: { include: ['allowed_app_tool'] },
       };
       const appConnection = {
-        ...connection(request),
+        ...connection(request, [{ name: 'blocked_app_tool', _meta: {} }]),
         toolFilter: filteredConfig.toolFilter,
       } as unknown as MCPConnection;
       const manager = await createAppManager(newMCPServersConfig());
@@ -5894,6 +5895,33 @@ describe('MCPManager', () => {
       ).rejects.toThrow(/Tool "blocked_app_tool" is not available on server "srv"/);
 
       expect(request).not.toHaveBeenCalled();
+    });
+
+    it('rejects an unknown app tool before applying regex filters', async () => {
+      const request = jest.fn();
+      const filteredConfig: t.ParsedServerConfig = {
+        source: 'yaml',
+        type: 'sse',
+        url: 'https://example.com/mcp',
+        toolFilter: { include: [{ regex: '.*Jira.*' }] },
+      };
+      const manager = await createAppManager(newMCPServersConfig());
+      jest.spyOn(manager, 'getConnection').mockResolvedValue(connection(request));
+      const match = jest.spyOn(RE2JS.prototype, 'test');
+      try {
+        await expect(
+          manager.appToolCall({
+            ...context('srv', filteredConfig),
+            toolName: 'unknown_tool',
+            toolArguments: {},
+          }),
+        ).rejects.toMatchObject({ code: ErrorCode.InvalidRequest });
+
+        expect(match).not.toHaveBeenCalled();
+        expect(request).not.toHaveBeenCalled();
+      } finally {
+        match.mockRestore();
+      }
     });
 
     it('uses the shared OAuth recovery owner and retries an App operation once', async () => {

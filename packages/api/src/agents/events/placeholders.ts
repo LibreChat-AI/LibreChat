@@ -49,9 +49,14 @@ function events(type: string, occurredAt: number, payload: unknown): Told[] {
   }
   const { more, ...own } = detail;
   const told: Told[] = [{ type, at: occurredAt, detail: own }];
+  const mixed = more?.some((event) => event.number != null || event.item != null) === true;
   for (const event of more ?? []) {
     const at = new Date(event.occurredAt).getTime();
-    told.push({ type: event.type, at: Number.isNaN(at) ? 0 : at, detail: event });
+    const detail =
+      mixed && event.number == null && event.item == null
+        ? { repo: own.repo, number: own.number, item: own.item, ...event }
+        : event;
+    told.push({ type: event.type, at: Number.isNaN(at) ? 0 : at, detail });
   }
   return told.sort((left, right) => left.at - right.at);
 }

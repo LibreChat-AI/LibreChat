@@ -3265,6 +3265,44 @@ describe('GenerationJobManager startup telemetry', () => {
     await manager.destroy();
   });
 
+  it('passes event placement committed after the initial abort read to the persistence barrier', async () => {
+    const jobStore = new InMemoryJobStore({ ttlAfterComplete: 60_000 });
+    const manager = new GenerationJobManagerClass();
+    manager.configure({ jobStore, eventTransport: new InMemoryEventTransport(), isRedis: false });
+    manager.initialize();
+    const id = 'event-stop-placement';
+    const job = await manager.createJob(id, 'user-1', id, {
+      initialMetadata: { trigger: { subject: { kind: 'subscription', id: 'sub' } } },
+    });
+    const eventProject = { id: null, conversationId: id, revision: 4 };
+    const mcpRequestBody = {
+      conversationId: id,
+      messageId: 'reply',
+      codeEnvironmentMode: 'without_attached',
+    } as const;
+    const read = jobStore.getJob.bind(jobStore);
+    jest.spyOn(jobStore, 'getJob').mockImplementationOnce(async (streamId) => {
+      const original = await read(streamId);
+      await manager.updateMetadata(id, { eventProject, mcpRequestBody }, job.createdAt);
+      return original;
+    });
+    const beforePublish = jest.fn();
+    try {
+      const result = await manager.abortJob(id, {
+        expectedCreatedAt: job.createdAt,
+        beforePublish,
+      });
+      expect(result.success).toBe(true);
+      expect(beforePublish).toHaveBeenCalledWith(
+        expect.objectContaining({
+          jobData: expect.objectContaining({ eventProject, mcpRequestBody }),
+        }),
+      );
+    } finally {
+      await manager.destroy();
+    }
+  });
+
   it('holds a late subscriber until abort persistence finishes', async () => {
     const jobStore = new InMemoryJobStore({ ttlAfterComplete: 60_000 });
     const eventTransport = new InMemoryEventTransport();

@@ -26,6 +26,9 @@ export interface TurnConversationRequest {
   /** `null` once looked up and absent; unset until something has read it. */
   resolvedConversation?: Partial<IConversation> | null;
   _agentEventBindingRetention?: { isTemporary?: boolean; expiredAt?: Date };
+  _eventChatProject?: NonNullable<ConversationWriteContext['initialProject']> & {
+    revision: number;
+  };
   /** Set for subagent threads, whose rows only their parent run may create. */
   _agentEventBindingParentConversationId?: string;
 }
@@ -97,7 +100,18 @@ export function getConversationWriteContext(
       req?.body?.isTemporary,
     expiredAt: req?._agentEventBindingRetention?.expiredAt ?? resolved?.expiredAt ?? undefined,
     interfaceConfig: req?.config?.interfaceConfig,
+    ...(req?._eventChatProject != null && { initialProject: req._eventChatProject }),
   };
+}
+
+/** A scoped event can seed its target once, not recreate it after it has existed. */
+export function isExistingEventProjectTurn(
+  req: TurnConversationRequest | undefined,
+  conversationId: string,
+): boolean {
+  return (
+    req?._eventChatProject?.conversationId === conversationId && req.resolvedConversation != null
+  );
 }
 
 function isAgentOwned(write: TurnConversationFields): boolean {
@@ -198,7 +212,10 @@ async function writeConversation(
         existing != null
           ? getUnsetFields(existing, endpointOptions, agentOwned, write.preservedFields)
           : {},
-      noUpsert: req?._agentEventBindingParentConversationId != null,
+      noUpsert:
+        req?._agentEventBindingParentConversationId != null ||
+        isExistingEventProjectTurn(req, conversationId) ||
+        (!inserting && ctx.initialProject?.conversationId === conversationId),
       initialAgentId: agentOwned ? (write.agentId ?? null) : null,
       createdAtOnInsert: inserting ? getCreatedAtOnInsert(req) : undefined,
       ...(appendMessageIds != null ? { appendMessageIds } : {}),
@@ -209,6 +226,58 @@ async function writeConversation(
     req.resolvedConversation = conversation;
   }
   return { conversation, initialized: existing != null };
+}
+
+/** Gate the first event message on the same insert fence used by Stop. */
+export function ensureEventTurnConversation(
+  deps: ConversationStore,
+  fields: TurnConversationFields,
+): Promise<void> | undefined {
+  const { req, conversationId } = fields;
+  if (
+    req?._eventChatProject?.conversationId !== conversationId ||
+    req.resolvedConversation != null
+  ) {
+    return;
+  }
+  return seedEventTurnConversation(deps, fields, req);
+}
+
+async function seedEventTurnConversation(
+  deps: ConversationStore,
+  fields: TurnConversationFields,
+  req: TurnConversationRequest,
+): Promise<void> {
+  const { conversationId } = fields;
+  // Stop on another replica may have completed the first write while this request was in flight.
+  const existing = await deps.getConvo(getConversationWriteContext(req).userId, conversationId);
+  if (existing != null) {
+    req.resolvedConversation = existing;
+    return;
+  }
+  const { conversation } = await writeConversation(
+    deps,
+    { ...fields, ctx: getConversationWriteContext(req) },
+    null,
+    [],
+  );
+  if (conversation == null || !('conversationId' in conversation)) {
+    throw new Error('Event automation conversation could not be persisted');
+  }
+}
+
+/** Starts ordinary writes in the caller's stack; Stop relies on that synchronous start. */
+export function saveTurnMessageAfterConversation<T>(
+  deps: ConversationStore,
+  fields: TurnConversationFields,
+  save: (ctx: ConversationWriteContext) => Promise<T>,
+): Promise<{ ctx: ConversationWriteContext; message: T }> {
+  const persist = async () => {
+    const ctx = getConversationWriteContext(fields.req);
+    return { ctx, message: await save(ctx) };
+  };
+  const prerequisite = ensureEventTurnConversation(deps, fields);
+  return prerequisite == null ? persist() : prerequisite.then(persist);
 }
 
 /** Writes the conversation row for a turn's message save. */
