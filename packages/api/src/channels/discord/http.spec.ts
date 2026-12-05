@@ -654,6 +654,24 @@ describe.each(['standalone', 'replica set'])('Discord install HTTP on %s', (topo
     await remove(replaced.body.revision).expect(409);
     await remove(recovered.body.revision).expect(200);
     expect((await get(path).query(target).expect(200)).body.occupied).toBe(false);
+    // Managers can still remove an existing binding after its guild installation is disconnected.
+    const beforeDisconnect = await change(input).expect(200);
+    const disconnected = await request(app)
+      .delete(`${base}/guilds/${guild.installationId}`)
+      .set('Authorization', 'Bearer admin')
+      .set('Origin', clientBaseUrl)
+      .send({ revision: guild.revision })
+      .expect(200);
+    await request(app)
+      .delete(base + path)
+      .set('Authorization', 'Bearer admin')
+      .set('Origin', clientBaseUrl)
+      .send({
+        ...input,
+        installationRevision: disconnected.body.revision,
+        expectedRevision: beforeDisconnect.body.revision,
+      })
+      .expect(200);
     await scoped(() => models.User.updateOne({ _id: userId }, { $set: { role: 'USER' } }));
     await change({ ...input, expectedRevision: bound.body.revision }).expect(403);
   });

@@ -378,4 +378,48 @@ describe.each(['standalone', 'replica set'])('Discord destination bindings on %s
       ).resolves.toBeNull();
     }),
   );
+
+  it('rejects publication when admission checks stall past the lease lifetime', () =>
+    tenant(async () => {
+      const input = { ...assignment(), claimTtlMs: 1000 };
+      const guildRows = createGuildModel(db);
+      const originalFindOne = guildRows.findOne.bind(guildRows);
+      let checks = 0;
+      const slow = jest.spyOn(guildRows, 'findOne').mockImplementation((...args) => {
+        checks++;
+        const query = originalFindOne(...(args as Parameters<typeof guildRows.findOne>));
+        if (checks === 2) {
+          return query.post(async () => {
+            await new Promise((resolve) => setTimeout(resolve, 1150));
+          });
+        }
+        return query;
+      });
+      try {
+        await expect(storage.assign(input)).resolves.toEqual({
+          ok: false,
+          code: 'binding_changed',
+        });
+      } finally {
+        slow.mockRestore();
+      }
+      expect(await storage.read(input)).toBeNull();
+    }));
+
+  it('reads recorded grants after guild disconnect so managers can remove them', () =>
+    tenant(async () => {
+      const input = assignment();
+      const bound = await storage.assign(input);
+      if (!bound.ok) throw Error(bound.code);
+      await guilds.disconnect(applicationId, '44', installationRevision, randomUUID());
+      expect(await storage.read(input, bound.revision)).toBeNull();
+      expect(await storage.recorded(input, bound.revision)).toMatchObject({
+        agentId: input.agentId,
+        token: bound.revision,
+      });
+      await expect(
+        storage.remove({ ...input, expectedRevision: bound.revision, operationId: randomUUID() }),
+      ).resolves.toMatchObject({ ok: true });
+      expect(await storage.recorded(input, bound.revision)).toBeNull();
+    }));
 });
