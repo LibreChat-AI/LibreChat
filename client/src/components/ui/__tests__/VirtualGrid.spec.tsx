@@ -1,5 +1,5 @@
 import { Component, Profiler } from 'react';
-import { act, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import VirtualGrid, { GridHeading } from '../VirtualGrid';
 
@@ -7,6 +7,9 @@ jest.mock('~/hooks', () => ({ useLocalize: () => (key: string) => key }));
 
 const items = (count: number) =>
   Array.from({ length: count }, (_, index) => <p key={index}>{`item ${index}`}</p>);
+
+const focusable = (count: number) =>
+  Array.from({ length: count }, (_, index) => <p key={index} tabIndex={0}>{`item ${index}`}</p>);
 
 type Watcher = { callback: ResizeObserverCallback; targets: Set<Element> };
 
@@ -236,6 +239,90 @@ describe('VirtualGrid', () => {
         await new Promise((resolve) => setTimeout(resolve, 0));
       });
       expect(screen.getAllByRole('listitem').length).toBeGreaterThan(0);
+    });
+
+    /** Mounts `ui` in a scroller the test moves, and renders the window each offset puts on
+     *  screen, as the browser's scroll event would. The list sits at the top of the scrolled
+     *  content, so its rect moves up as the scroller moves down, which is what keeps the grid's
+     *  measured scroll margin at 0. */
+    function scrollable(ui: ReactNode) {
+      let top = 0;
+      jest
+        .spyOn(HTMLElement.prototype, 'getBoundingClientRect')
+        .mockImplementation(function mockRect(this: HTMLElement) {
+          const y = this.getAttribute('role') === 'list' ? -top : 0;
+          return { top: y, bottom: y, left: 0, right: 0, width: 0, height: 0 } as DOMRect;
+        });
+      const view = render(
+        <div data-scroller="" style={{ overflowY: 'auto' }}>
+          {ui}
+        </div>,
+      );
+      const scroller = view.container.querySelector<HTMLElement>('[data-scroller]') as HTMLElement;
+      Object.defineProperty(scroller, 'scrollTop', {
+        configurable: true,
+        get: () => top,
+        set: (value: number) => {
+          top = value;
+        },
+      });
+      return {
+        scrollTo: (value: number) =>
+          act(() => {
+            top = value;
+            scroller.dispatchEvent(new Event('scroll'));
+          }),
+        mounted: () =>
+          Array.from(view.container.querySelectorAll<HTMLElement>('[data-row]'), (row) =>
+            Number(row.dataset.row),
+          ),
+      };
+    }
+
+    it('mounts no row from the top of a long list while nothing has focus or is dragged', () => {
+      const { scrollTo, mounted } = scrollable(
+        <VirtualGrid label="things" estimateSize={80}>
+          {items(400)}
+        </VirtualGrid>,
+      );
+      expect(mounted()).toContain(0);
+
+      scrollTo(6000);
+      expect(mounted()).toContain(75);
+      expect(mounted()).not.toContain(0);
+    });
+
+    it('keeps the focused row and its neighbours through a scroll and lets them go on blur', () => {
+      const { scrollTo, mounted } = scrollable(
+        <VirtualGrid label="things" estimateSize={80}>
+          {focusable(400)}
+        </VirtualGrid>,
+      );
+      scrollTo(6000);
+      act(() => screen.getByText('item 75').focus());
+      scrollTo(20000);
+      expect(mounted()).toEqual(expect.arrayContaining([74, 75, 76]));
+      expect(mounted()).not.toContain(0);
+
+      act(() => screen.getByText('item 75').blur());
+      expect(mounted()).not.toContain(75);
+      expect(mounted()).not.toContain(0);
+    });
+
+    it('keeps the row an item is dragged from while the list scrolls under the pointer', () => {
+      const { scrollTo, mounted } = scrollable(
+        <VirtualGrid label="things" estimateSize={80}>
+          {items(400)}
+        </VirtualGrid>,
+      );
+      scrollTo(6000);
+      fireEvent.dragStart(screen.getByText('item 75'));
+      scrollTo(20000);
+      expect(mounted()).toContain(75);
+      expect(mounted()).not.toContain(0);
+
+      fireEvent.dragEnd(screen.getByText('item 75'));
+      expect(mounted()).not.toContain(75);
     });
 
     it('keeps measuring how far the list sits below the top of its scroller', () => {

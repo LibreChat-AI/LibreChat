@@ -224,7 +224,9 @@ export default function VirtualGrid({
   const rangeExtractor = useCallback(
     (range: Range) => {
       const indexes = defaultRangeExtractor(range);
-      const keep = [focusedRow - 1, focusedRow, focusedRow + 1, draggedRow].filter(
+      /* -1 means no row has focus; its "next row" is row 0, which would stay mounted. */
+      const near = focusedRow < 0 ? [] : [focusedRow - 1, focusedRow, focusedRow + 1];
+      const keep = [...near, draggedRow].filter(
         (row) => row >= 0 && row < range.count && !indexes.includes(row),
       );
       return keep.length === 0 ? indexes : [...indexes, ...keep].sort((a, b) => a - b);
