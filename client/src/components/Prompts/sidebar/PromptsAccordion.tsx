@@ -2,13 +2,13 @@ import { useSearchParams } from 'react-router-dom';
 import { SystemRoles, PermissionTypes, Permissions } from 'librechat-data-provider';
 import type { AutoSend } from '../buttons/AutoSendPrompt';
 import { useWorkspace } from '~/components/Workspace/presentation';
+import { NEW_PROMPT } from '~/components/Prompts/utils/links';
 import PromptPage from '~/components/Prompts/page/Page';
+import { useAuthContext, useHasAccess } from '~/hooks';
 import { AdminSettings } from '~/components/Prompts';
 import PromptSidePanel from './GroupSidePanel';
 import { PanelFooter } from '~/components/ui';
 import FilterPrompts from './FilterPrompts';
-import { NEW_PROMPT } from '~/components/Prompts/utils/links';
-import { useAuthContext, useHasAccess } from '~/hooks';
 
 /** The prompts panel. The auto-send preference is app-wide, so the host passes it in. */
 export default function PromptsAccordion({ autoSend }: { autoSend?: AutoSend }) {

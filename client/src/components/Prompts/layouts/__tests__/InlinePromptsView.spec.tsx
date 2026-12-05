@@ -1,7 +1,7 @@
 import React from 'react';
+import { Permissions } from 'librechat-data-provider';
 import { render, screen, fireEvent } from '@testing-library/react';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
-import { Permissions } from 'librechat-data-provider';
 import InlinePromptsView from '../InlinePromptsView';
 
 const mockUseHasAccess = jest.fn();
