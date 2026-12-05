@@ -48,7 +48,6 @@ export default function Row({
   const [deleting, setDeleting] = useState(false);
   const [grantOpen, setGrantOpen] = useState(false);
   const rowButtonRef = useRef<HTMLButtonElement | null>(null);
-  const editItemRef = useRef<HTMLButtonElement | null>(null);
   const grantItemRef = useRef<HTMLButtonElement | null>(null);
   const deleteItemRef = useRef<HTMLButtonElement | null>(null);
 
@@ -157,20 +156,11 @@ export default function Row({
   const menuItems = useMemo<MenuItemProps[]>(() => {
     const entries: MenuItemProps[] = [];
     if (canWrite) {
-      const opensEventDialog = item.kind === 'event';
       entries.push({
         id: `automation-edit-${item.id}`,
         label: localize('com_ui_edit'),
         icon: <Pencil aria-hidden="true" />,
-        ...(opensEventDialog
-          ? {
-              ariaHasPopup: 'dialog' as const,
-              hideOnClick: false,
-              ref: editItemRef,
-              render: (props: ButtonHTMLAttributes<HTMLButtonElement>) => <button {...props} />,
-            }
-          : {}),
-        onClick: () => onOpen(opensEventDialog ? editItemRef.current : rowButtonRef.current),
+        onClick: () => onOpen(rowButtonRef.current),
       });
       entries.push({
         id: `automation-toggle-${item.id}`,
