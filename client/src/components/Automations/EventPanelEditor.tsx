@@ -46,6 +46,8 @@ import EventGrant from '~/components/SidePanel/Agents/Events/EventGrant';
 import { useAuthContext, useHasAccess, useLocalize } from '~/hooks';
 import Project from '~/components/SidePanel/Agents/Events/Project';
 import TestDialog from '~/components/SidePanel/Agents/Events/Test';
+import useDrawerViewport from '~/hooks/Nav/useDrawerViewport';
+import useSidebarToggle from '~/hooks/Nav/useSidebarToggle';
 import BackButton from '~/components/SidePanel/BackButton';
 import Status from '~/components/Workspace/Page/Status';
 import { useEventGrant } from '~/data-provider/Events';
@@ -98,9 +100,14 @@ export default function EventPanelEditor({
   onBack,
   onDeleted,
 }: EventPanelEditorProps) {
-  const [saved, setSaved] = useState<{ subscription?: Subscription; round: number }>({
+  const [saved, setSaved] = useState<{
+    subscription?: Subscription;
+    round: number;
+    focus: boolean;
+  }>({
     subscription,
     round: 0,
+    focus: true,
   });
 
   return (
@@ -115,16 +122,19 @@ export default function EventPanelEditor({
       placeholders={placeholders}
       ruleLimit={ruleLimit}
       removed={removed}
-      shouldAutoFocus={saved.round === 0}
+      shouldAutoFocus={saved.focus}
       onBack={onBack}
       onDeleted={onDeleted}
       onDiscarded={() =>
         setSaved((prev) => ({
           subscription: subscription ?? prev.subscription,
           round: prev.round + 1,
+          focus: false,
         }))
       }
-      onSaved={(next) => setSaved((prev) => ({ subscription: next, round: prev.round + 1 }))}
+      onSaved={(next, focus) =>
+        setSaved((prev) => ({ subscription: next, round: prev.round + 1, focus }))
+      }
     />
   );
 }
@@ -158,10 +168,12 @@ function EventPanelBody({
   onBack: () => void;
   onDeleted: (id: string) => void;
   onDiscarded: () => void;
-  onSaved: (subscription: Subscription) => void;
+  onSaved: (subscription: Subscription, focus: boolean) => void;
 }) {
   const localize = useLocalize();
   const navigate = useNavigate();
+  const isSmallScreen = useDrawerViewport();
+  const { setSidebarOpen } = useSidebarToggle();
   const { isAuthenticated } = useAuthContext();
   const id = useId();
   const titleId = `${id}-title`;
@@ -218,15 +230,14 @@ function EventPanelBody({
     ruleLimit,
     onDone: (done) => {
       cancelPendingLeave.current = null;
-      onSaved(done);
+      const next = afterSave.current;
+      afterSave.current = null;
+      onSaved(done, next == null && !isNew);
       if (isNew) {
-        const next = afterSave.current ?? onBack;
-        afterSave.current = null;
-        next(done);
+        (next ?? onBack)(done);
         return;
       }
-      afterSave.current?.(done);
-      afterSave.current = null;
+      next?.(done);
     },
     onFailed: () => {
       afterSave.current = null;
@@ -324,7 +335,12 @@ function EventPanelBody({
     }
     askOtherLeaveGuards(() => {
       onBack();
-      navigate(`/automations?${search.toString()}`);
+      const destination = `/automations?${search.toString()}`;
+      if (isSmallScreen) {
+        setSidebarOpen(false, () => navigate(destination));
+        return;
+      }
+      navigate(destination);
     });
   };
 

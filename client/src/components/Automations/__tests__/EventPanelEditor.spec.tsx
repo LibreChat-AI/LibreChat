@@ -1,3 +1,4 @@
+import { RecoilRoot } from 'recoil';
 import { MemoryRouter } from 'react-router-dom';
 import userEvent from '@testing-library/user-event';
 import { createStore, Provider as JotaiProvider } from 'jotai';
@@ -237,11 +238,13 @@ function renderEditor(props: Partial<Parameters<typeof EventPanelEditor>[0]> = {
   const onBack = jest.fn();
   const onDeleted = jest.fn();
   const Wrapper = ({ children }: { children: ReactNode }) => (
-    <QueryClientProvider client={queryClient}>
-      <JotaiProvider store={jotaiStore}>
-        <MemoryRouter>{children}</MemoryRouter>
-      </JotaiProvider>
-    </QueryClientProvider>
+    <RecoilRoot>
+      <QueryClientProvider client={queryClient}>
+        <JotaiProvider store={jotaiStore}>
+          <MemoryRouter>{children}</MemoryRouter>
+        </JotaiProvider>
+      </QueryClientProvider>
+    </RecoilRoot>
   );
   const result = render(
     <EventPanelEditor
@@ -453,13 +456,15 @@ describe('EventPanelEditor', () => {
     }
 
     render(
-      <QueryClientProvider client={queryClient}>
-        <JotaiProvider store={jotaiStore}>
-          <MemoryRouter>
-            <LiveHost />
-          </MemoryRouter>
-        </JotaiProvider>
-      </QueryClientProvider>,
+      <RecoilRoot>
+        <QueryClientProvider client={queryClient}>
+          <JotaiProvider store={jotaiStore}>
+            <MemoryRouter>
+              <LiveHost />
+            </MemoryRouter>
+          </JotaiProvider>
+        </QueryClientProvider>
+      </RecoilRoot>,
     );
 
     const activeSwitch = await screen.findByRole('switch', { name: 'Active' });
@@ -650,20 +655,22 @@ describe('EventPanelEditor', () => {
     document.body.appendChild(drawer);
     try {
       render(
-        <QueryClientProvider client={queryClient}>
-          <JotaiProvider store={jotaiStore}>
-            <MemoryRouter>
-              <EventPanelEditor
-                subscription={existingSub}
-                connections={[githubConnection]}
-                placeholders={true}
-                ruleLimit={10}
-                onBack={jest.fn()}
-                onDeleted={jest.fn()}
-              />
-            </MemoryRouter>
-          </JotaiProvider>
-        </QueryClientProvider>,
+        <RecoilRoot>
+          <QueryClientProvider client={queryClient}>
+            <JotaiProvider store={jotaiStore}>
+              <MemoryRouter>
+                <EventPanelEditor
+                  subscription={existingSub}
+                  connections={[githubConnection]}
+                  placeholders={true}
+                  ruleLimit={10}
+                  onBack={jest.fn()}
+                  onDeleted={jest.fn()}
+                />
+              </MemoryRouter>
+            </JotaiProvider>
+          </QueryClientProvider>
+        </RecoilRoot>,
         { container: drawer },
       );
 
