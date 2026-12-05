@@ -64,6 +64,12 @@ export type MessageTrigger = {
 };
 
 /** Server-private durable receipt for one parent-to-child control invocation. */
+export interface SubagentCompletionMember {
+  taskId: string;
+  threadId: string;
+  subagentType: string;
+}
+
 export interface ISubagentTaskControlReceipt {
   invocationId: string;
   fingerprint: string;
@@ -167,6 +173,8 @@ export interface IMessage extends Document {
       kind: 'manual' | 'wakeup';
       claimId: string;
       claimedAt: Date;
+      members?: SubagentCompletionMember[];
+      batchFrozen?: true;
       /** Response generation that owns a manual delivery claim. */
       generationId?: string;
     };

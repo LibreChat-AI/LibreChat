@@ -30,9 +30,11 @@ const getGenerationAdmissionEvidence = (userId, clientRequestId, streamId, conve
 
 const subagentCompletionAdapter = createSubagentCompletionWakeupResolver({
   methods,
+  getResultBatchSize: () => service.getBackgroundCompletionResultBatchSize(),
   getGenerationJob: (conversationId) => GenerationJobManager.getJob(conversationId),
   getScheduleMCPCompletionState: methods.getScheduleMCPCompletionState,
   getWaitMaxIntervalMs: () => service.getCompletionWaitMaxIntervalMs(),
+  getSettleMs: () => service.getCompletionSettleMs(),
 });
 const backgroundToolCompletionAdapter = createBackgroundToolCompletionWakeupResolver({
   methods,
@@ -56,6 +58,7 @@ const backgroundToolCompletionAdapter = createBackgroundToolCompletionWakeupReso
     getGenerationAdmissionEvidence,
   ),
   getWaitMaxIntervalMs: () => service.getCompletionWaitMaxIntervalMs(),
+  getSettleMs: () => service.getCompletionSettleMs(),
 });
 const watchContinueAdapter = createWatchContinueResolver({
   watches: createWatches(mongoose),
@@ -135,6 +138,7 @@ module.exports = {
   renewAgentTriggerProducerLease: service.renewProducerLease,
   persistAgentBackgroundToolResult: service.persistBackgroundToolResult,
   expediteCompletionWakeups: service.expediteCompletionWakeups,
+  getCompletionSettleMs: service.getCompletionSettleMs,
   getAgentBackgroundToolResultClaim: service.getBackgroundToolResultClaim,
   getBackgroundCompletionReceiptBatching: service.getBackgroundCompletionReceiptBatching,
   releaseAgentBackgroundToolResultClaims: service.releaseBackgroundToolResultClaims,

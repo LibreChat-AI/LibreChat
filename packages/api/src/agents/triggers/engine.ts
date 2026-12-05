@@ -530,7 +530,9 @@ export function createAgentTriggerDeliveryEngine(
           } else if (runtimeNotReady) {
             delayMs = readinessDeferMs(error, attemptedAt);
           }
-          const availableAt = new Date(attemptedAt.getTime() + delayMs);
+          const availableAt =
+            (error instanceof AgentTriggerExecutionError && error.deferUntil) ||
+            new Date(attemptedAt.getTime() + delayMs);
           noteEligibleAt(availableAt);
           const deferred = await deps.store.defer({
             id: delivery.id,

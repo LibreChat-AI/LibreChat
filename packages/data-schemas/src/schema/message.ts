@@ -310,6 +310,11 @@ const messageSchema: Schema<IMessage> = new Schema(
             kind: { type: String, enum: ['manual', 'wakeup'], required: true },
             claimId: { type: String, required: true },
             claimedAt: { type: Date, required: true },
+            batchFrozen: { type: Boolean },
+            members: {
+              type: [{ _id: false, taskId: String, threadId: String, subagentType: String }],
+              default: undefined,
+            },
           },
           _id: false,
           default: undefined,

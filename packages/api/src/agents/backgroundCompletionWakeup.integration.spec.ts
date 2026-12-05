@@ -3,6 +3,7 @@ import { MongoMemoryServer } from 'mongodb-memory-server';
 import {
   createMethods,
   createModels,
+  AGENT_TRIGGER_WORKER_CAPABILITY_SUBAGENT_COMPLETION_BATCH_V1,
   AGENT_TRIGGER_WORKER_CAPABILITY_BACKGROUND_COMPLETION_BATCH_V3,
 } from '@librechat/data-schemas';
 import type { IMessage } from '@librechat/data-schemas';
@@ -12,6 +13,10 @@ import {
   createBackgroundToolDeadClaimRecovery,
   BACKGROUND_TOOL_COMPLETION_SOURCE,
 } from './backgroundCompletionWakeup';
+import {
+  createSubagentCompletionWakeupHandler,
+  createSubagentCompletionWakeupResolver,
+} from './subagentCompletionWakeup';
 import {
   backgroundTaskRegistry,
   runCheckBackgroundTask,
@@ -72,7 +77,7 @@ beforeEach(async () => {
   });
 });
 
-async function ready(taskId: string, persistReceipt = true) {
+async function ready(taskId: string, persistReceipt = true, settledAt = new Date()) {
   const envelope = createAgentTriggerEnvelope({
     mode: 'continue',
     requestId: taskId,
@@ -98,7 +103,7 @@ async function ready(taskId: string, persistReceipt = true) {
     await methods.persistAgentBackgroundToolResult({
       deliveryKey: row.deliveryKey,
       sourceId: BACKGROUND_TOOL_COMPLETION_SOURCE,
-      result: { status: 'completed', output: taskId, settledAt: new Date() },
+      result: { status: 'completed', output: taskId, settledAt },
     });
   return envelope;
 }
@@ -114,6 +119,152 @@ function owner(deliveryKey: string) {
     agentId,
   };
 }
+
+it.each([0, 2])(
+  'dispatches once at the first settle deadline with %i later results',
+  async (count) => {
+    const now = Date.now();
+    const clock = jest.spyOn(Date, 'now').mockReturnValue(now);
+    const root = await ready('first', true, new Date(now));
+    const fetch = jest.fn(async (_url: string | URL, init?: RequestInit) => {
+      const input = JSON.parse(String(init?.body)).text;
+      for (let i = 0; i < count; i++) expect(input).toContain(`result-${i}`);
+      return Response.json({
+        status: 'started',
+        streamId: conversationId,
+        conversationId,
+        generationCreatedAt: now,
+      });
+    });
+    const host = createAgentTriggerExecutionHost({
+      prepareContinue: createBackgroundToolCompletionWakeupResolver({
+        methods,
+        getGenerationJob: async () => null,
+        getSettleMs: () => 10_000,
+      }),
+      fetch,
+      mintToken: () => 'test',
+      getBaseUrl: () => 'http://localhost',
+    });
+    const options = { requiredWorkerCapability: capability };
+    const deadline = new Date(now + 10_000);
+    await expect(host.dispatch(root, options)).rejects.toMatchObject({
+      code: 'COMPLETION_SETTLING',
+      deferUntil: deadline,
+    });
+    const siblings = [];
+    for (let i = 0; i < count; i++) {
+      clock.mockReturnValue(now + (i + 1) * 3_000);
+      siblings.push(await ready(`result-${i}`, true, new Date(Date.now())));
+    }
+    clock.mockReturnValue(deadline.getTime() - 1);
+    await expect(host.dispatch(root, options)).rejects.toMatchObject({ deferUntil: deadline });
+    expect(fetch).not.toHaveBeenCalled();
+    clock.mockReturnValue(deadline.getTime());
+    await expect(host.dispatch(root, options)).resolves.toMatchObject({ status: 'started' });
+    for (const sibling of siblings) {
+      await expect(host.dispatch(sibling, options)).resolves.toMatchObject({ status: 'settled' });
+    }
+    expect(fetch).toHaveBeenCalledTimes(1);
+  },
+);
+
+it('claims ready subagent siblings in one turn and does not absorb a late result on replay', async () => {
+  const capability = AGENT_TRIGGER_WORKER_CAPABILITY_SUBAGENT_COMPLETION_BATCH_V1;
+  const now = Date.now();
+  let time = now;
+  const inputs: string[] = [];
+  const deliveries: unknown[] = [];
+  const notify = createSubagentCompletionWakeupHandler(
+    async (envelope, options) => {
+      await methods.enqueueAgentTriggerDelivery(prepareAgentTriggerDelivery(envelope, options));
+      deliveries.push(envelope);
+    },
+    () => 10_000,
+  );
+  const finish = async (taskId: string, createdAt: number) => {
+    const threadId = `thread-${taskId}`;
+    await mongoose.models.Conversation.create({
+      conversationId: threadId,
+      user: userId,
+      tenantId: 'tenant-1',
+      endpoint: 'agents',
+      subagentThread: {
+        parentConversationId: conversationId,
+        parentAgentId: agentId,
+        subagentType: 'researcher',
+      },
+    });
+    await notify({
+      userId,
+      tenantId: 'tenant-1',
+      parentAgentId: agentId,
+      parentConversationId: conversationId,
+      parentMessageId,
+      taskId,
+      threadId,
+      subagentType: 'researcher',
+      createdAt: now,
+    });
+    await mongoose.models.Message.create({
+      messageId: `${taskId}:assistant`,
+      conversationId: threadId,
+      user: userId,
+      tenantId: 'tenant-1',
+      parentMessageId: `${taskId}:user`,
+      sender: 'researcher',
+      text: `output-${taskId}`,
+      endpoint: 'agents',
+      createdAt: new Date(createdAt),
+      subagentTask: { attemptKey: taskId, parentRunId: parentMessageId, status: 'completed' },
+    });
+  };
+  const host = createAgentTriggerExecutionHost({
+    prepareContinue: createSubagentCompletionWakeupResolver({
+      methods,
+      getGenerationJob: async () => null,
+      getSettleMs: () => 10_000,
+      now: () => time,
+    }),
+    fetch: async (_url, init) => {
+      inputs.push(JSON.parse(String(init?.body)).text);
+      if (inputs.length === 1)
+        throw Object.assign(new Error('response lost'), { code: 'ECONNRESET' });
+      return Response.json({
+        status: 'started',
+        streamId: conversationId,
+        conversationId,
+        generationCreatedAt: now,
+      });
+    },
+    mintToken: () => 'test',
+    getBaseUrl: () => 'http://localhost',
+  });
+  const options = { requiredWorkerCapability: capability };
+  await finish('first', now);
+  await expect(host.dispatch(deliveries[0], options)).rejects.toMatchObject({
+    code: 'COMPLETION_SETTLING',
+  });
+  await finish('second', now + 4_000);
+  await finish('third', now + 8_000);
+  time = now + 10_000;
+  await expect(host.dispatch(deliveries[0], options)).rejects.toMatchObject({
+    certainty: 'ambiguous',
+  });
+  await finish('late', time + 1);
+  time += 10_001;
+  await expect(host.dispatch(deliveries[0], { ...options, attempt: 2 })).resolves.toMatchObject({
+    status: 'started',
+  });
+  for (const taskId of ['first', 'second', 'third'])
+    expect(inputs[0]).toContain(`output-${taskId}`);
+  expect(inputs[1]).not.toContain('output-late');
+  await expect(host.dispatch(deliveries[1], options)).resolves.toMatchObject({ status: 'settled' });
+  await expect(host.dispatch(deliveries[2], options)).resolves.toMatchObject({ status: 'settled' });
+  expect(inputs).toHaveLength(2);
+  await expect(host.dispatch(deliveries[3], options)).resolves.toMatchObject({ status: 'started' });
+  expect(inputs[2]).toContain('output-late');
+});
 
 it('replays exactly the admitted input after a lost response and a definitely rejected retry', async () => {
   const root = await ready('one');

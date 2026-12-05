@@ -1802,6 +1802,21 @@ describe('agent events config', () => {
 });
 
 describe('agent background completion batch config', () => {
+  it.each([
+    [0, true],
+    [30_000, true],
+    [-1, false],
+    [30_001, false],
+    [1.5, false],
+  ])('validates a completion settle window of %i ms', (completionSettleMs, valid) => {
+    expect(
+      configSchema.safeParse({
+        version: '1.0',
+        endpoints: { agents: { backgroundTasks: { completionSettleMs } } },
+      }).success,
+    ).toBe(valid);
+  });
+
   it('defaults and bounds automatic completion coalescing', () => {
     const defaults = configSchema.parse({
       version: '1.0',
@@ -1946,6 +1961,7 @@ describe('agent background task config', () => {
       return;
     }
     expect(result.data.endpoints?.agents?.backgroundTasks).toEqual({
+      completionSettleMs: 10_000,
       completionResultBatchSize: 8,
       completionReceiptBatching: true,
       completionWakeups: true,
@@ -1966,6 +1982,7 @@ describe('agent background task config', () => {
       return;
     }
     expect(result.data.endpoints?.agents?.backgroundTasks).toEqual({
+      completionSettleMs: 10_000,
       completionResultBatchSize: 8,
       completionReceiptBatching: true,
       completionWakeups: false,
@@ -1986,6 +2003,7 @@ describe('agent background task config', () => {
       return;
     }
     expect(result.data.endpoints?.agents?.backgroundTasks).toEqual({
+      completionSettleMs: 10_000,
       completionResultBatchSize: 8,
       completionReceiptBatching: true,
       completionWakeups: true,
