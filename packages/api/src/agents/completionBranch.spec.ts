@@ -1,6 +1,11 @@
 import { Constants } from 'librechat-data-provider';
 import type { MessageMethods } from '@librechat/data-schemas';
-import { completionParent, isForegroundAppend, resolveForegroundAppend } from './completionBranch';
+import {
+  completionParent,
+  isForegroundAppend,
+  prepareForegroundAppend,
+  resolveForegroundAppend,
+} from './completionBranch';
 
 const answer = (messageId: string, parentMessageId: string) => ({
   messageId,
@@ -107,4 +112,32 @@ it('recognizes normal browser submissions but not intentional edits or explicit 
   expect(isForegroundAppend({ body })).toBe(true);
   expect(isForegroundAppend({ body: { ...body, isEdited: true } })).toBe(false);
   expect(isForegroundAppend({ body: { ...body, expectedPredecessorCreatedAt: 123 } })).toBe(false);
+});
+
+it('honors a live completion barrier and uses the recovered job state on retry', async () => {
+  const req = { body: { parentMessageId: 'anchor' } };
+  const job = {
+    status: 'complete' as const,
+    metadata: { userMessage: automatic, terminalPersistencePending: true },
+  };
+  const getJob = jest
+    .fn()
+    .mockResolvedValueOnce(job)
+    .mockResolvedValueOnce({
+      ...job,
+      metadata: { ...job.metadata, terminalPersistencePending: false },
+    });
+  const input = {
+    req,
+    userId: 'owner',
+    conversationId: 'chat',
+    parent: 'anchor',
+    isNewConvo: false,
+    isRecoveredSteerRequest: false,
+    getEpoch: async () => 123,
+    getMessages: async () => [],
+    getJob,
+  };
+  await expect(prepareForegroundAppend(input)).rejects.toMatchObject({ code: 'SERVER_NOT_READY' });
+  await expect(prepareForegroundAppend(input)).resolves.toEqual({ parent: 'anchor', epoch: 123 });
 });

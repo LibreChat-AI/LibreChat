@@ -31,9 +31,8 @@ const {
   createTriggerExecutionContext,
   toMessageTrigger,
   isCompletionTurn,
-  isForegroundAppend,
-  resolveForegroundAppend,
-  assertForegroundAppendReady,
+  prepareForegroundAppend,
+  foregroundAppendRetry,
   stampMessageTrigger,
   isUnpersistedPreliminaryParent,
   startAgentProjectContextResolution,
@@ -1698,19 +1697,17 @@ const ResumableAgentController = async (req, res, next, initializeClient, genera
       conversationAnchorPromise,
     ]);
     assertChatProjectInstructions({ context, filters: req.config?.filters });
-    if (!isNewConvo && !isRecoveredSteerRequest && isForegroundAppend(req)) {
-      const append = await resolveForegroundAppend({
-        userId,
-        conversationId,
-        parent: parentMessageId,
-        getMessages,
-        getEpoch: () => GenerationJobManager.getGenerationEpoch(streamId),
-        getJob: () => GenerationJobManager.getJobStore().getJob(streamId),
-      });
-      assertForegroundAppendReady(append);
-      appendEpoch = append.epoch;
-      parentMessageId = req.body.parentMessageId = append.parent;
-    }
+    ({ parent: parentMessageId, epoch: appendEpoch } = await prepareForegroundAppend({
+      req,
+      userId,
+      conversationId,
+      parent: parentMessageId,
+      isNewConvo,
+      isRecoveredSteerRequest,
+      getMessages,
+      getEpoch: () => GenerationJobManager.getGenerationEpoch(streamId),
+      getJob: () => GenerationJobManager.getJob(streamId),
+    }));
     const mcpRequestBody = createMCPRuntimeRequestBody({
       messageId: preallocatedResponseMessageId,
       conversationId: effectiveConversationId,
@@ -3546,21 +3543,10 @@ const ResumableAgentController = async (req, res, next, initializeClient, genera
     const streamStarted = res.headersSent;
     try {
       if (!res.headersSent) {
-        if (
-          error?.code === 'SERVER_NOT_READY' ||
-          (appendEpoch != null && error?.code === 'GENERATION_PREDECESSOR_MISMATCH')
-        ) {
-          res.set('Retry-After', '1');
-          sendGenerationJson(
-            res,
-            503,
-            {
-              code: 'SERVER_NOT_READY',
-              error:
-                'The conversation changed before your message could be sent. Please retry shortly.',
-            },
-            generationProtocolVersion,
-          );
+        const retry = foregroundAppendRetry(error, appendEpoch);
+        if (retry != null) {
+          res.set('Retry-After', retry.retryAfter);
+          sendGenerationJson(res, retry.status, retry.body, generationProtocolVersion);
         } else if (error?.code === 'GENERATION_PREDECESSOR_MISMATCH') {
           const currentJob = error.currentJob;
           const currentStatus = currentJob?.status;

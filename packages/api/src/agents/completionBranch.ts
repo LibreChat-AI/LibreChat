@@ -1,6 +1,7 @@
 import { Constants } from 'librechat-data-provider';
 import type { MessageMethods, IMessage } from '@librechat/data-schemas';
 import type { SerializableJobData } from '~/stream/interfaces/IJobStore';
+import type { GenerationJob } from '~/types/stream';
 
 export const COMPLETION_MESSAGE_SELECT = '-_id messageId parentMessageId isCreatedByUser';
 
@@ -132,4 +133,52 @@ export function assertForegroundAppendReady(
     status: 409,
     code: 'COMPLETION_BRANCH_CHANGED',
   });
+}
+
+export async function prepareForegroundAppend(input: {
+  req: Parameters<typeof isForegroundAppend>[0];
+  userId: string;
+  conversationId: string;
+  parent: string;
+  isNewConvo: boolean;
+  isRecoveredSteerRequest: boolean;
+  getMessages: MessageMethods['getMessages'];
+  getEpoch: () => Promise<number>;
+  getJob: () => Promise<Pick<GenerationJob, 'status' | 'metadata'> | undefined>;
+}): Promise<{ parent: string; epoch?: number }> {
+  if (input.isNewConvo || input.isRecoveredSteerRequest || !isForegroundAppend(input.req)) {
+    return { parent: input.parent };
+  }
+  const result = await resolveForegroundAppend({
+    ...input,
+    getJob: async () => {
+      const job = await input.getJob();
+      return job == null
+        ? null
+        : {
+            status: job.status,
+            userMessage: job.metadata?.userMessage,
+            terminalPersistencePending: job.metadata?.terminalPersistencePending,
+          };
+    },
+  });
+  assertForegroundAppendReady(result);
+  input.req.body.parentMessageId = result.parent;
+  return result;
+}
+
+export function foregroundAppendRetry(error: { code?: string } | null, epoch?: number) {
+  if (
+    error?.code !== 'SERVER_NOT_READY' &&
+    (epoch == null || error?.code !== 'GENERATION_PREDECESSOR_MISMATCH')
+  )
+    return;
+  return {
+    retryAfter: '1',
+    status: 503,
+    body: {
+      code: 'SERVER_NOT_READY',
+      error: 'The conversation changed before your message could be sent. Please retry shortly.',
+    },
+  };
 }
