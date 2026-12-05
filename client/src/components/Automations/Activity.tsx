@@ -81,9 +81,7 @@ export default function Activity() {
   const onlyEveryone = canEveryone && !canSchedules && !canEvents;
   const requestedScope = params.get('scope');
   const scope: ActivityScope =
-    canEveryone && (requestedScope === 'everyone' || (onlyEveryone && requestedScope !== 'mine'))
-      ? 'everyone'
-      : 'mine';
+    canEveryone && (onlyEveryone || requestedScope === 'everyone') ? 'everyone' : 'mine';
   const automationParam = params.get('automation') ?? 'all';
   const [resultFilter, setResultFilter] = useState<ActivityResultFilter>('all');
   const [nextPageError, setNextPageError] = useState<{ history: boolean; feed: boolean }>({
@@ -91,15 +89,22 @@ export default function Activity() {
     feed: false,
   });
 
-  const schedules = useSchedulesQuery({ enabled: canSchedules });
-  const includeScheduleRuns = canSchedules && scope === 'mine';
-  const includeEventFeed = scope === 'everyone' ? canEveryone : canEvents;
+  const awaitingEveryoneAccess =
+    isAuthenticated &&
+    eventsOn &&
+    requestedScope === 'everyone' &&
+    (access.isLoading || access.isError);
+  const includeScheduleRuns = !awaitingEveryoneAccess && canSchedules && scope === 'mine';
+  const includeEventFeed =
+    !awaitingEveryoneAccess && (scope === 'everyone' ? canEveryone : canEvents);
+  const includeSubscriptions = !awaitingEveryoneAccess && canEvents && scope === 'mine';
+  const schedules = useSchedulesQuery({ enabled: includeScheduleRuns });
   const history = useScheduleRunHistory(includeScheduleRuns);
-  const subscriptions = useAllEventSubscriptions(canEvents);
+  const subscriptions = useAllEventSubscriptions(includeSubscriptions);
   const feed = useEventActivityFeed(scope === 'everyone' ? 'tenant' : 'mine', includeEventFeed);
   const agents = useAgentsMap({ isAuthenticated, enabled: isAuthenticated });
 
-  useRunSync(canSchedules ? schedules.data?.schedules : undefined, schedules.dataUpdatedAt);
+  useRunSync(includeScheduleRuns ? schedules.data?.schedules : undefined, schedules.dataUpdatedAt);
 
   const nameOf = useCallback((agentId: string) => agents?.[agentId]?.name ?? undefined, [agents]);
 
@@ -245,13 +250,16 @@ export default function Activity() {
   const accessFailed = needsAccessCheck && access.isError;
   const scheduleFailed =
     includeScheduleRuns && (schedules.isError || history.isError || nextPageError.history);
-  const eventFailed = includeEventFeed && (feed.isError || nextPageError.feed);
+  const eventFailed =
+    (includeEventFeed && (feed.isError || nextPageError.feed)) ||
+    (includeSubscriptions && subscriptions.isError);
   const failed = accessFailed || scheduleFailed || eventFailed;
   const retrying =
     (needsAccessCheck && access.isFetching) ||
     schedules.isFetching ||
     history.isFetching ||
     history.isFetchingNextPage ||
+    (includeSubscriptions && subscriptions.isFetching) ||
     feed.isFetching ||
     feed.isFetchingNextPage;
 
@@ -303,6 +311,9 @@ export default function Activity() {
       } else if (history.isError) {
         void history.refetch();
       }
+    }
+    if (includeSubscriptions && subscriptions.isError) {
+      void subscriptions.refetch();
     }
     if (includeEventFeed) {
       if (nextPageError.feed && feed.hasNextPage === true) {
