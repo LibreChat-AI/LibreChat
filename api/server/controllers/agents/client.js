@@ -150,6 +150,8 @@ const {
   agentHasInlineMemoryTools,
   loadAgent: loadAgentFn,
   createMultiAgentMapper,
+  createHistoryRowMapping,
+  getReasoningReplayFormatOptions,
   filterMalformedContentParts,
   countFormattedMessageTokens,
   createHistoryPrompt,
@@ -2347,13 +2349,11 @@ class AgentClient extends BaseClient {
       this.contextMeta = undefined;
       this.compactionSemanticIndexSnapshot = undefined;
     }
-    /** Always pass mapMethod; getMessagesForConversation applies it only to messages with addedConvo flag */
     const orderedMessages = this.constructor.getMessagesForConversation({
       messages,
       parentMessageId,
       summary: this.shouldSummarize,
-      mapMethod: createMultiAgentMapper(this.options.agent, this.agentConfigs),
-      mapCondition: (message) => message.addedConvo === true,
+      ...createHistoryRowMapping(createMultiAgentMapper(this.options.agent, this.agentConfigs)),
     });
     /**
      * Answers the user gave to earlier `ask_user_question` calls. Read from the
@@ -4670,6 +4670,7 @@ class AgentClient extends BaseClient {
         needsReasoningContentFormat || freshSkillPrimeNames.size > 0 || useLegacyContent;
       const formatOptions = {
         ...messageFormatOptions,
+        ...getReasoningReplayFormatOptions(this.options.req?.config, this.options.agent),
         compactionSemanticIndex: {
           ...(this.eventActorContinuation === 'warm' && this.compactionSemanticIndexSnapshot != null
             ? { baseSnapshot: this.compactionSemanticIndexSnapshot }

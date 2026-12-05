@@ -5225,6 +5225,51 @@ async function callAndCaptureRunConfig({
   return createMock.mock.calls[0][0] as Record<string, unknown>;
 }
 
+describe('signed reasoning capture', () => {
+  const stable = {
+    endpoints: { agents: { promptCache: { stableContext: true } } },
+  } as unknown as AppConfig;
+  const primaryInput = (runConfig: Record<string, unknown>): Record<string, unknown> =>
+    (runConfig.graphConfig as { agents: Array<Record<string, unknown>> }).agents[0];
+
+  it.each([
+    ['the Anthropic API', 'anthropic', {}],
+    [
+      'a proxy of the Anthropic API',
+      'anthropic',
+      { clientOptions: { baseURL: 'https://proxy.test' } },
+    ],
+    ['Claude on Bedrock', 'bedrock', { model: 'us.anthropic.claude-test-v1:0' }],
+  ])('asks the SDK to capture it for %s with stableContext', async (_name, provider, client) => {
+    const runConfig = await callAndCaptureRunConfig({
+      overrides: {
+        provider,
+        endpoint: provider,
+        model_parameters: { model: 'model-1', ...client },
+      },
+      appConfig: stable,
+    });
+    expect(primaryInput(runConfig).providerReasoningReplay).toBe(true);
+  });
+
+  it.each([
+    ['the lever is off', 'anthropic', undefined, {}],
+    ['the provider does not sign reasoning', 'openAI', stable, {}],
+    ['the Bedrock model does not sign reasoning', 'bedrock', stable, {}],
+    ['Anthropic runs on Vertex AI', 'anthropic', stable, { createClient: () => ({}) }],
+  ])('does not when %s', async (_name, provider, appConfig, client) => {
+    const runConfig = await callAndCaptureRunConfig({
+      overrides: {
+        provider,
+        endpoint: provider,
+        model_parameters: { model: 'model-1', ...client },
+      },
+      appConfig,
+    });
+    expect(primaryInput(runConfig)).not.toHaveProperty('providerReasoningReplay');
+  });
+});
+
 // ---------------------------------------------------------------------------
 // Suite: Langfuse run config
 // ---------------------------------------------------------------------------

@@ -6,9 +6,10 @@ import { getSafeErrorMetadata } from '../utils/errors';
 /**
  * Fields the history read selects beyond the default projection. `trigger` is read so a model
  * is given, on every turn, what the event that started a subscription's turn was about
- * (`appendEvent`); nothing else of it reaches a model.
+ * (`appendEvent`); nothing else of it reaches a model. `providerItems` are the provider output
+ * items of the stored tool rounds, replayed to the model as it sent them.
  */
-const HISTORY_SELECT = '+privateTextTokens +trigger';
+const HISTORY_SELECT = '+privateTextTokens +trigger +providerItems';
 
 /**
  * Share of a conversation's rows a branch-only read must skip to be worth issuing. The narrowed
