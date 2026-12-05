@@ -1,9 +1,10 @@
-import { useId } from 'react';
+import { useId, useRef } from 'react';
 import { useSetAtom } from 'jotai';
-import { Info } from 'lucide-react';
+import { Info, Plug } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
-import { Alert, Button, InfoHoverCard } from '@librechat/client';
 import { PermissionTypes, Permissions } from 'librechat-data-provider';
+import { Alert, Button, InfoHoverCard, TooltipAnchor } from '@librechat/client';
+import type { ConnectionProvider } from 'librechat-data-provider';
 import type { CreateTrigger } from '~/components/Automations/CreateMenu';
 import {
   useEventConnections,
@@ -15,11 +16,72 @@ import { automationsAgentFilterAtom, automationsTargetAtom } from '~/components/
 import useWorkspacePresentation from '~/hooks/Nav/useWorkspacePresentation';
 import { useAskBeforeLeaving } from '~/components/Workspace/Page/guard';
 import useRunSync from '~/components/SidePanel/Schedules/useRunSync';
-import { ConnectionSettings, EventNotices } from './Events/Events';
+import { useOpenEventConnections } from '~/components/Events/state';
 import { activePanelAtom } from '~/Providers/ActivePanelContext';
 import CreateMenu from '~/components/Automations/CreateMenu';
 import { useHasAccess, useLocalize } from '~/hooks';
 import { useSchedulesQuery } from '~/data-provider';
+
+function EventNotices({
+  subscriptions,
+  connections,
+  disconnected,
+  recorded,
+  canCreate,
+  canManage,
+}: {
+  subscriptions: ReturnType<typeof useEventSubscriptions>;
+  connections: ReturnType<typeof useEventConnections>;
+  disconnected: boolean;
+  recorded: boolean;
+  canCreate: boolean;
+  canManage: boolean;
+}) {
+  const localize = useLocalize();
+  let notice;
+  if (subscriptions.isError || connections.isError) {
+    notice = (
+      <div className="flex flex-col items-start gap-2">
+        <Alert variant="error">{localize('com_ui_events_list_error')}</Alert>
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          onClick={() => {
+            void subscriptions.refetch();
+            void connections.refetch();
+          }}
+        >
+          {localize('com_ui_retry')}
+        </Button>
+      </div>
+    );
+  } else if (subscriptions.isLoading || connections.isLoading) {
+    notice = (
+      <p role="status" className="text-text-secondary text-xs">
+        {localize('com_ui_events_loading')}
+      </p>
+    );
+  } else if (disconnected) {
+    notice = (
+      <p className="text-text-secondary text-xs">
+        {localize(canManage ? 'com_ui_events_no_connection_manage' : 'com_ui_events_no_connection')}
+      </p>
+    );
+  } else if (subscriptions.data?.length === 0) {
+    notice = (
+      <p className="text-text-secondary text-xs">
+        {localize(canCreate ? 'com_ui_events_empty' : 'com_ui_events_empty_read_only')}
+      </p>
+    );
+  }
+  return (
+    <>
+      {notice}
+      {!recorded && <Alert variant="warning">{localize('com_ui_events_not_recorded')}</Alert>}
+    </>
+  );
+}
 
 /**
  * The viewer's automations summary for this agent inside Agent Builder:
@@ -43,9 +105,11 @@ export default function Automations({
 }) {
   const localize = useLocalize();
   const id = useId();
+  const connectionsRef = useRef<HTMLButtonElement | null>(null);
   const navigate = useNavigate();
   const workspace = useWorkspacePresentation();
   const askBeforeLeaving = useAskBeforeLeaving();
+  const openEventConnections = useOpenEventConnections();
   const setAgentFilter = useSetAtom(automationsAgentFilterAtom);
   const setTarget = useSetAtom(automationsTargetAtom);
   const setActivePanel = useSetAtom(activePanelAtom);
@@ -122,8 +186,12 @@ export default function Automations({
     });
   };
 
-  const handleConnect = () => {
-    askBeforeLeaving(() => navigate('/automations?tab=connections'));
+  const handleConnect = (provider: ConnectionProvider) => {
+    openEventConnections({
+      provider,
+      trigger: connectionsRef.current,
+      openDialog: true,
+    });
   };
 
   let scheduleNotice;
@@ -186,6 +254,27 @@ export default function Automations({
   );
   const summaryText = parts.length > 1 ? `${countLabel} (${parts.join(', ')})` : parts[0];
 
+  const connectionsLabel = localize('com_ui_events_connections_manage');
+  const connectionsButton = showSettings ? (
+    <Button
+      ref={connectionsRef}
+      type="button"
+      variant="section-add"
+      size={disconnected ? 'xs' : 'icon-xs'}
+      aria-haspopup="dialog"
+      aria-label={connectionsLabel}
+      onClick={() =>
+        openEventConnections({
+          trigger: connectionsRef.current,
+          openDialog: true,
+        })
+      }
+    >
+      <Plug className="size-3.5" strokeWidth={1.75} aria-hidden="true" />
+      {disconnected && connectionsLabel}
+    </Button>
+  ) : null;
+
   return (
     <section
       aria-labelledby={`${id}-heading`}
@@ -205,13 +294,12 @@ export default function Automations({
           </InfoHoverCard>
         </div>
         <div className="ms-auto flex items-center gap-1">
-          {showSettings && (
-            <ConnectionSettings
-              key={`connections:${agentId ?? ''}`}
-              access={access}
-              labelled={disconnected}
-            />
-          )}
+          {connectionsButton != null &&
+            (disconnected ? (
+              connectionsButton
+            ) : (
+              <TooltipAnchor description={connectionsLabel} render={connectionsButton} />
+            ))}
           {agentId != null && (
             <>
               <Button

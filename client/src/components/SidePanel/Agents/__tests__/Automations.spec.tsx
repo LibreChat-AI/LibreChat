@@ -5,8 +5,10 @@ import { render, screen } from '@testing-library/react';
 import { createStore, Provider as JotaiProvider } from 'jotai';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { automationsAgentFilterAtom, automationsTargetAtom } from '~/components/Automations/state';
+import { eventConnectionsDialogAtom } from '~/components/Events/state';
 import { sidebarPresentationAtom } from '~/store/sidebarPresentation';
 import { activePanelAtom } from '~/Providers/ActivePanelContext';
+import { settingsOpenAtom } from '~/components/Nav/Settings';
 import Automations from '../Automations';
 
 let mockSchedulesFail = false;
@@ -192,12 +194,19 @@ describe('the agent builder Automations section', () => {
     expect(screen.queryByTestId('automations-new')).not.toBeInTheDocument();
   });
 
-  it('keeps one connection settings control when switching from a saved agent to a new agent', () => {
+  it('keeps one connection settings control when switching from a saved agent to a new agent and opens Settings', async () => {
     mockCanReadConnections = true;
-    const { rerenderWith } = renderSection();
+    const { rerenderWith, store } = renderSection();
     const controls = () =>
       screen.getAllByRole('button', { name: 'com_ui_events_connections_manage' });
     expect(controls()).toHaveLength(1);
+
+    await userEvent.click(controls()[0]);
+    expect(store.get(settingsOpenAtom)).toBe(true);
+    expect(store.get(eventConnectionsDialogAtom)).toMatchObject({
+      nonce: expect.any(Number),
+      provider: undefined,
+    });
 
     rerenderWith({ agentId: undefined });
     expect(controls()).toHaveLength(1);
