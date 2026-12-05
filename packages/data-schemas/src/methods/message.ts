@@ -1008,7 +1008,18 @@ export interface MessageMethods {
     members?: NonNullable<NonNullable<IMessage['subagentTask']>['resultClaim']>['members'];
     replayOnly?: true;
     batchId?: string;
+    batchRoot?: { taskId: string; threadId: string };
   }): Promise<SubagentTaskResultClaim>;
+  releaseOrphanedSubagentResult(input: {
+    userId: string;
+    tenantId?: string;
+    parentRunId: string;
+    conversationId: string;
+    taskId: string;
+    claimId: string;
+    batchId: string;
+    batchRoot: { taskId: string; threadId: string };
+  }): Promise<boolean>;
   freezeSubagentCompletion(input: {
     userId: string;
     conversationId: string;
@@ -3248,6 +3259,7 @@ export function createMessageMethods(
     members,
     replayOnly,
     batchId,
+    batchRoot,
   }: Parameters<MessageMethods['claimSubagentTaskResult']>[0]): Promise<SubagentTaskResultClaim> {
     if (
       taskId.length === 0 ||
@@ -3295,7 +3307,14 @@ export function createMessageMethods(
         { ...scope, ...claimable },
         {
           $set: {
-            'subagentTask.resultClaim': { kind, claimId, claimedAt: new Date(), members, batchId },
+            'subagentTask.resultClaim': {
+              kind,
+              claimId,
+              claimedAt: new Date(),
+              members,
+              batchId,
+              batchRoot,
+            },
           },
         },
         { new: true, projection },
@@ -3310,6 +3329,55 @@ export function createMessageMethods(
     }
     return { status: 'claimed', message: existing };
   }
+
+  const releaseOrphanedSubagentResult: MessageMethods['releaseOrphanedSubagentResult'] = async ({
+    userId,
+    tenantId,
+    parentRunId,
+    conversationId,
+    taskId,
+    claimId,
+    batchId,
+    batchRoot,
+  }) => {
+    const Message = mongoose.models.Message as Model<IMessage>;
+    const scope = {
+      user: userId,
+      tenantId: tenantId ?? null,
+      'subagentTask.parentRunId': parentRunId,
+      'subagentTask.resultClaim.kind': 'wakeup',
+      'subagentTask.resultClaim.claimId': claimId,
+      'subagentTask.resultClaim.batchId': batchId,
+    };
+    const root = await Message.findOne({
+      user: userId,
+      tenantId: tenantId ?? null,
+      'subagentTask.parentRunId': parentRunId,
+      conversationId: batchRoot.threadId,
+      messageId: `${batchRoot.taskId}:assistant`,
+    })
+      .select({ 'subagentTask.resultClaim': 1 })
+      .lean<Pick<IMessage, 'subagentTask'>>();
+    // A deleted root cannot tell us whether the batch was admitted.
+    if (root == null) return false;
+    const owner = root.subagentTask?.resultClaim;
+    if (
+      owner?.claimId === claimId &&
+      owner.batchId === batchId &&
+      owner.members?.some(
+        (member) => member.taskId === taskId && member.threadId === conversationId,
+      )
+    ) {
+      return false;
+    }
+    // A removed epoch cannot return, and a sealed plan cannot add members.
+    await Message.updateOne(
+      { ...scope, conversationId, messageId: `${taskId}:assistant` },
+      { $unset: { 'subagentTask.resultClaim': 1 } },
+      { timestamps: false },
+    );
+    return true;
+  };
 
   const freezeSubagentCompletion: MessageMethods['freezeSubagentCompletion'] = async ({
     userId,
@@ -5338,6 +5406,7 @@ export function createMessageMethods(
     getSubagentTaskControlReplay,
     claimSubagentTaskResult,
     freezeSubagentCompletion,
+    releaseOrphanedSubagentResult,
     compensateSubagentCompletion,
     releaseSubagentCompletionBatch,
     releaseSubagentTaskResultClaim,

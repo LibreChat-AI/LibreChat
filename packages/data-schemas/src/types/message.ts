@@ -176,6 +176,7 @@ export interface IMessage extends Document {
       members?: SubagentCompletionMember[];
       batchFrozen?: true;
       batchId?: string;
+      batchRoot?: Pick<SubagentCompletionMember, 'taskId' | 'threadId'>;
       dispatchId?: string;
       releasing?: true;
       /** Response generation that owns a manual delivery claim. */

@@ -173,7 +173,7 @@ it.each([0, 2])(
   },
 );
 
-it.each(['replay', 'fenced', 'started', 'refused', 'undispatched', 'stale'] as const)(
+it.each(['replay', 'fenced', 'started', 'refused', 'undispatched', 'stale', 'orphan'] as const)(
   'batches ready subagent siblings and handles %s recovery',
   async (recovery) => {
     const capability = AGENT_TRIGGER_WORKER_CAPABILITY_SUBAGENT_COMPLETION_BATCH_V1;
@@ -263,7 +263,7 @@ it.each(['replay', 'fenced', 'started', 'refused', 'undispatched', 'stale'] as c
         ) {
           throw Object.assign(new Error('connection refused'), { code: 'ECONNREFUSED' });
         }
-        if (inputs.length === 1)
+        if (inputs.length === 1 && recovery !== 'orphan')
           throw Object.assign(new Error('response lost'), { code: 'ECONNRESET' });
         return Response.json({
           status: 'started',
@@ -284,6 +284,42 @@ it.each(['replay', 'fenced', 'started', 'refused', 'undispatched', 'stale'] as c
     await finish('third', now + 8_000);
     const list = jest.spyOn(methods, 'listSubagentCompletionSiblings');
     time = now + 10_000;
+    if (recovery === 'orphan') {
+      const envelope = parseAgentTriggerEnvelope(deliveries[0]);
+      if (envelope.mode !== 'continue') throw new Error('Expected a continuation');
+      const owner = { userId, kind: 'wakeup' as const, claimId: keys[0] };
+      const predecessor = await resolve(envelope, { ...options, idempotencyKey: owner.claimId });
+      if (predecessor?.status !== 'ready') throw new Error('Expected a prepared batch');
+      const assigned = await methods.claimSubagentTaskResult({
+        ...owner,
+        conversationId: 'thread-first',
+        taskId: 'first',
+        replayOnly: true,
+      });
+      const batchId =
+        assigned.status === 'acquired'
+          ? assigned.message.subagentTask?.resultClaim?.batchId
+          : undefined;
+      if (batchId == null) throw new Error('Expected a durable batch epoch');
+      await predecessor.releaseOnDefiniteFailure?.();
+      await methods.claimSubagentTaskResult({
+        ...owner,
+        conversationId: 'thread-second',
+        taskId: 'second',
+        members: [],
+        batchId,
+        batchRoot: { taskId: 'first', threadId: 'thread-first' },
+      });
+      await expect(host.dispatch(deliveries[0], options)).resolves.toMatchObject({
+        status: 'started',
+      });
+      expect(inputs[0]).not.toContain('output-second');
+      await expect(host.dispatch(deliveries[1], options)).resolves.toMatchObject({
+        status: 'started',
+      });
+      expect(inputs[1]).toContain('output-second');
+      return;
+    }
     if (recovery === 'stale') {
       const envelope = parseAgentTriggerEnvelope(deliveries[0]);
       if (envelope.mode !== 'continue') throw new Error('Expected a continuation');

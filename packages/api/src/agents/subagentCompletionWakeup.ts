@@ -59,7 +59,10 @@ type WakeupMethods = Pick<ConversationMethods, 'getConvo'> &
   Partial<
     Pick<
       MessageMethods,
-      'freezeSubagentCompletion' | 'releaseSubagentCompletionBatch' | 'compensateSubagentCompletion'
+      | 'freezeSubagentCompletion'
+      | 'releaseSubagentCompletionBatch'
+      | 'compensateSubagentCompletion'
+      | 'releaseOrphanedSubagentResult'
     >
   > &
   Pick<
@@ -930,6 +933,26 @@ export function createSubagentCompletionWakeupResolver({
       ...root,
       ...(batch && { members: members ?? [], batchId: randomUUID() }),
     });
+    if (batch && claim.status === 'claimed' && methods.releaseOrphanedSubagentResult != null) {
+      const previous = claim.message.subagentTask?.resultClaim;
+      if (previous?.kind === 'wakeup' && previous.batchId != null && previous.batchRoot != null) {
+        const orphaned = await methods.releaseOrphanedSubagentResult({
+          ...root,
+          tenantId,
+          parentRunId: envelope.target.parentMessageId,
+          claimId: previous.claimId,
+          batchId: previous.batchId,
+          batchRoot: previous.batchRoot,
+        });
+        if (orphaned) {
+          claim = await methods.claimSubagentTaskResult({
+            ...root,
+            members: [],
+            batchId: randomUUID(),
+          });
+        }
+      }
+    }
     if (
       batch &&
       claim.status === 'claimed' &&
@@ -1028,7 +1051,13 @@ export function createSubagentCompletionWakeupResolver({
           ...owner,
           conversationId: member.threadId,
           taskId: member.taskId,
-          ...(frozen ? { replayOnly: true } : { members: [], batchId }),
+          ...(frozen
+            ? { replayOnly: true }
+            : {
+                members: [],
+                batchId,
+                batchRoot: { taskId: root.taskId, threadId: root.conversationId },
+              }),
         });
         return sibling.status === 'acquired' &&
           sibling.message.subagentTask?.resultClaim?.batchId === batchId

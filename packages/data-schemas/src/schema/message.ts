@@ -312,6 +312,10 @@ const messageSchema: Schema<IMessage> = new Schema(
             claimedAt: { type: Date, required: true },
             batchFrozen: { type: Boolean },
             batchId: String,
+            batchRoot: {
+              type: { _id: false, taskId: String, threadId: String },
+              default: undefined,
+            },
             dispatchId: String,
             releasing: Boolean,
             members: {
