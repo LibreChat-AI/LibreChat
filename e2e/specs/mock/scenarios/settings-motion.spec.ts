@@ -97,26 +97,42 @@ test.describe('Settings, Account security, and ShortcutRecorder motion', () => {
     );
 
     await page.goto('/c/new');
+    // Headless UI drops each child's enter classes independently when its animation ends.
+    // Sample in the browser before the click so Playwright's visibility checks can't miss them.
+    const enter = await page.evaluateHandle(() => {
+      const styles = { scrimTP: null as string | null, wrapperTP: null as string | null };
+      const observer = new MutationObserver(() => {
+        const panel = document.querySelector('[id^="headlessui-dialog-panel-"]');
+        const wrapper = panel?.parentElement;
+        const scrim = wrapper?.parentElement?.querySelector(':scope > [aria-hidden="true"]');
+        if (styles.scrimTP === null && scrim?.hasAttribute('data-enter')) {
+          styles.scrimTP = getComputedStyle(scrim).transitionProperty;
+        }
+        if (styles.wrapperTP === null && wrapper?.hasAttribute('data-enter')) {
+          styles.wrapperTP = getComputedStyle(wrapper).transitionProperty;
+        }
+        if (styles.scrimTP !== null && styles.wrapperTP !== null) {
+          observer.disconnect();
+        }
+      });
+      observer.observe(document.body, {
+        subtree: true,
+        childList: true,
+        attributeFilter: ['data-enter'],
+      });
+      return styles;
+    });
     await openSettings(page);
 
     const panel = settingsPanel(page);
     await expect(panel).toBeVisible();
-
-    const enterStyles = await panel.evaluate((el) => {
-      const wrapper = el.parentElement;
-      const dialogRoot = wrapper?.parentElement;
-      const scrim = dialogRoot
-        ? Array.from(dialogRoot.children).find(
-            (child) => child.getAttribute('aria-hidden') === 'true',
-          )
-        : null;
-      return {
-        scrimTP: scrim ? getComputedStyle(scrim).transitionProperty : null,
-        wrapperTP: wrapper ? getComputedStyle(wrapper).transitionProperty : null,
-      };
-    });
-    expect(enterStyles.scrimTP).toBe('opacity');
-    expect(enterStyles.wrapperTP).toBe('opacity, scale');
+    await expect
+      .poll(() => enter.evaluate((styles) => styles))
+      .toEqual({
+        scrimTP: 'opacity',
+        wrapperTP: 'opacity, scale',
+      });
+    await enter.dispose();
 
     // Close Settings and confirm matched 150ms ease-out scrim/panel leave before unmount.
     await page.waitForTimeout(240);
