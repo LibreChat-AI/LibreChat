@@ -470,6 +470,16 @@ it('lets a run use the other tools its owner allowed, and code tools only with c
   expect(await decide(remembers.execution, 'delete_memory')).toEqual({});
   expect(await decide(f.execution, 'set_memory')).toEqual(refused);
 
+  // The Agent Builder marker allows its read tools, and no other name.
+  const builds = await executionFixture('invoke', readTool, undefined, {
+    tools: ['agent_builder', 'web_search'],
+    allowTools: ['agent_builder'],
+  });
+  expect(await decide(builds.execution, 'list_agents')).toEqual({});
+  expect(await decide(builds.execution, 'get_agent')).toEqual({});
+  expect(await decide(builds.execution, 'update_agent')).toEqual(refused);
+  expect(await decide(f.execution, 'get_agent')).toEqual(refused);
+
   const without = await executionFixture('invoke', readTool, undefined, {
     tools: ['execute_code', 'web_search'],
     allowTools: ['web_search'],
