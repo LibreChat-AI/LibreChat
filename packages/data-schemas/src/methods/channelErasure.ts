@@ -4,6 +4,7 @@ import type { ResponseOwner } from '~/models/response';
 import { createChannelRunModel, createChannelLaneModel } from '~/models/channelRun';
 import { eraseChannelFeedbackForChannel } from './channelFeedbackErasure';
 import { createChannelIdentityModel } from '~/models/channelIdentity';
+import { createApplicationModel } from '~/models/discord/application';
 import { createSlackInstallModel } from '~/models/slackWorkspace';
 import { createSlackThreadRouteModel } from '~/models/slackRoute';
 import { createAgentApiKeyModel } from '~/models/agentApiKey';
@@ -25,6 +26,10 @@ export async function eraseChannelPersistenceForUser(
   options: Pick<Partial<ChannelStorageConfig>, 'erasureBatchSize'> = {},
 ): Promise<void> {
   resolveChannelErasureConfig(options);
+  await createApplicationModel(mongoose).deleteMany({
+    createdBy: owner.userId,
+    tenantId: owner.tenantId || { $in: [null, ''] },
+  });
   const tenantId = owner.tenantId || '_';
   await createAgentApiKeyModel(mongoose).deleteMany({
     userId: owner.userId,
