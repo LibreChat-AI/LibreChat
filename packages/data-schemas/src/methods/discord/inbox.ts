@@ -159,8 +159,16 @@ export function createDiscordInboxStorage(
         const applicationSlot = free(applications, limits.maxPendingPerApplication);
         const actorSlot = free(actors, limits.maxPendingPerActor);
         const channelSlot = free(channels, limits.maxPendingPerChannel);
-        if (applicationSlot == null || actorSlot == null || channelSlot == null)
-          return (await previous()) ?? { ok: false, code: 'capacity' };
+        if (applicationSlot == null || actorSlot == null || channelSlot == null) {
+          const winner = await previous();
+          if (winner) return winner;
+          const pending = await tenantStorage.run({ tenantId: SYSTEM_TENANT_ID }, () =>
+            model
+              .exists({ applicationId: parsed.applicationId, eventId: parsed.eventId })
+              .read('primary'),
+          );
+          return pending ? resolveEventCollision() : { ok: false, code: 'capacity' };
+        }
         try {
           await model.create({
             tenantId: partition,

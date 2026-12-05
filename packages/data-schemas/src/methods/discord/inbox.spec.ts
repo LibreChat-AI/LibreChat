@@ -199,4 +199,56 @@ describe.each(['standalone', 'replica set'])('Discord durable inbox on %s', (top
       spy.mockRestore();
     }
   });
+
+  it('resolves a lagging primary-visible duplicate instead of returning capacity when quota is 1', async () => {
+    const now = new Date();
+    const item = make(now);
+    const store = createDiscordInboxStorage(db, routingKey, async () => ({
+      maxPendingPerActor: 1,
+    }));
+    await expect(scope(() => store.submit(item, now))).resolves.toEqual({
+      ok: true,
+      duplicate: false,
+    });
+
+    const model = createDiscordInboxModel(db);
+    const originalFindOne = model.findOne.bind(model);
+    let remainingHidden = 3;
+    const spy = jest.spyOn(model, 'findOne').mockImplementation((...args) => {
+      const query = originalFindOne(...(args as Parameters<typeof model.findOne>));
+      const originalReadConcern = query.readConcern.bind(query);
+      query.readConcern = ((level: string) => {
+        if (level === 'majority' && remainingHidden > 0) {
+          remainingHidden--;
+          const hidden = {
+            select: () => hidden,
+            readConcern: () => hidden,
+            read: () => hidden,
+            lean: () => Object.assign(Promise.resolve(null), { exec: async () => null }),
+          };
+          return hidden as unknown as typeof query;
+        }
+        return originalReadConcern(level);
+      }) as typeof query.readConcern;
+      return query;
+    });
+    try {
+      await expect(scope(() => store.submit(item, now))).resolves.toEqual({
+        ok: true,
+        duplicate: true,
+      });
+      expect(remainingHidden).toBe(0);
+
+      remainingHidden = Number.POSITIVE_INFINITY;
+      await expect(scope(() => store.submit(item, now))).resolves.toEqual({
+        ok: false,
+        code: 'busy',
+      });
+      await expect(
+        scope(() => store.submit({ ...item, eventId: '123456789012345699' }, now)),
+      ).resolves.toEqual({ ok: false, code: 'capacity' });
+    } finally {
+      spy.mockRestore();
+    }
+  });
 });
