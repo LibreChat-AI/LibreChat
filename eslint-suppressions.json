@@ -77,10 +77,10 @@
   },
   "client/src/components/Chat/Landing.tsx": {
     "shadcn/no-restyle": {
-      "count": 14
+      "count": 10
     },
     "shadcn/require-static-classes": {
-      "count": 2
+      "count": 1
     }
   },
   "client/src/components/Chat/Menus/Endpoints/CustomMenu.tsx": {
@@ -839,11 +839,6 @@
   "packages/client/src/components/SegmentedMeter.tsx": {
     "shadcn/no-inline-styles": {
       "count": 2
-    }
-  },
-  "packages/client/src/components/SplitText.tsx": {
-    "shadcn/no-inline-styles": {
-      "count": 1
     }
   },
   "packages/client/src/icons/provider/Avatar.tsx": {
