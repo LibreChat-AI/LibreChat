@@ -16,6 +16,7 @@ import { useLocalize } from '~/hooks';
 export default function Overview({
   schedule,
   canWrite,
+  saving = false,
   nextRun,
   rowState,
   agentNames,
@@ -23,6 +24,7 @@ export default function Overview({
 }: {
   schedule: TSchedule;
   canWrite: boolean;
+  saving?: boolean;
   nextRun: { relative: string } | null;
   rowState: ScheduleRowState;
   agentNames: Record<string, string>;
@@ -50,8 +52,13 @@ export default function Overview({
         <RowHead id="schedule-enabled-label" label={localize('com_ui_schedule_enabled')}>
           <Switch
             checked={schedule.enabled}
-            onCheckedChange={toggle}
-            disabled={!canWrite || toggling}
+            onCheckedChange={(checked) => {
+              if (toggling || saving) {
+                return;
+              }
+              toggle(checked);
+            }}
+            disabled={!canWrite || toggling || saving}
             aria-busy={toggling}
             aria-labelledby="schedule-enabled-label"
           />

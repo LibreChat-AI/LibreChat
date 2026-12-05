@@ -59,6 +59,7 @@ jest.mock('~/hooks/useLocalize', () => ({
       com_ui_schedule_run_now_started: 'Run started.',
       com_ui_schedule_enable_blocked: 'Schedule could not be turned on.',
       com_ui_schedule_delete: 'Delete schedule',
+      com_ui_schedule_consent_title: 'Tool access',
       com_ui_schedule_mcp_strict: 'Require ready MCP servers',
       com_ui_schedule_mcp_strict_note: 'Skip run if an MCP server is unavailable.',
       com_ui_schedule_time: 'Time',
@@ -554,5 +555,106 @@ describe('SchedulePanelEditor', () => {
       expect(service.updateSchedule).toHaveBeenCalledWith('sched-created', { enabled: true });
       expect(activeSwitch).toBeChecked();
     });
+  });
+
+  it('disables concurrent revision-mutating controls while a save or toggle is in flight', async () => {
+    let resolveSave!: (value: TSchedule) => void;
+    let resolveToggle!: (value: TSchedule) => void;
+    service.updateSchedule
+      .mockImplementationOnce(
+        () =>
+          new Promise<TSchedule>((resolve) => {
+            resolveSave = resolve;
+          }),
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise<TSchedule>((resolve) => {
+            resolveToggle = resolve;
+          }),
+      )
+      .mockResolvedValueOnce({
+        ...sampleSchedule,
+        name: 'Third briefing',
+        enabled: false,
+        configRevision: 5,
+      });
+
+    renderEditor({ schedule: sampleSchedule, consentEnabled: true });
+
+    const nameInput = screen.getByLabelText(/^Name/);
+    fireEvent.change(nameInput, { target: { value: 'Second briefing' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+
+    await waitFor(() => expect(service.updateSchedule).toHaveBeenCalledTimes(1));
+
+    const activeSwitch = screen.getByRole('switch', { name: 'Active' });
+    const deleteButton = screen.getByRole('button', { name: 'Delete' });
+    const runNowButton = screen.getByRole('button', { name: 'Run now' });
+    const consentButton = screen.getByRole('button', { name: 'Tool access' });
+
+    expect(activeSwitch).toBeDisabled();
+    expect(deleteButton).toBeDisabled();
+    expect(runNowButton).toBeDisabled();
+    expect(consentButton).toBeDisabled();
+
+    fireEvent.click(activeSwitch);
+    expect(service.updateSchedule).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      resolveSave({
+        ...sampleSchedule,
+        name: 'Second briefing',
+        configRevision: 3,
+      });
+    });
+
+    await waitFor(() => {
+      expect(screen.getByRole('switch', { name: 'Active' })).not.toBeDisabled();
+    });
+    expect(screen.getByRole('button', { name: 'Delete' })).not.toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Run now' })).not.toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Tool access' })).not.toBeDisabled();
+
+    // Symmetric race: toggling Active while editing must block Save until the toggle's revision lands
+    const remountedName = screen.getByLabelText(/^Name/);
+    fireEvent.change(remountedName, { target: { value: 'Third briefing' } });
+    fireEvent.click(screen.getByRole('switch', { name: 'Active' }));
+
+    await waitFor(() => expect(service.updateSchedule).toHaveBeenCalledTimes(2));
+
+    expect(screen.getByRole('switch', { name: 'Active' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Delete' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Run now' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Tool access' })).toBeDisabled();
+
+    remountedName.focus();
+    fireEvent.keyDown(window, { key: 's', ctrlKey: true });
+    expect(service.updateSchedule).toHaveBeenCalledTimes(2);
+
+    await act(async () => {
+      resolveToggle({
+        ...sampleSchedule,
+        name: 'Second briefing',
+        enabled: false,
+        configRevision: 4,
+      });
+    });
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Save' })).not.toBeDisabled();
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() =>
+      expect(service.updateSchedule).toHaveBeenLastCalledWith(
+        'sched-1',
+        expect.objectContaining({
+          name: 'Third briefing',
+          expectedConfigRevision: 4,
+        }),
+      ),
+    );
   });
 });

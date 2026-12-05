@@ -307,16 +307,17 @@ function SchedulePanelBody({
     }
   }, [shouldAutoFocus, readOnly]);
 
+  const busy = f.isLoading || actions.toggling;
   const watchedName = watch('name');
   const invalid = isSubmitted && Object.keys(errors).length > 0;
   const pending = isDirty || (authorization.enabled && authorization.unsaved);
-  const saveDisabled = !f.canSubmit || (!isNew && !pending);
+  const saveDisabled = !f.canSubmit || actions.toggling || (!isNew && !pending);
   const heading = localize(isNew ? 'com_ui_schedule_new' : 'com_ui_schedule_edit');
   const headerTitle = base?.name || watchedName || localize('com_ui_schedule_new');
   const canInspectConsent = !isNew && (consentEnabled || base?.hasMCPConsent === true);
 
   const unsaved = pending && !readOnly;
-  useSaveShortcut(formRef, !readOnly, f.isLoading);
+  useSaveShortcut(formRef, !readOnly, busy);
   useUnloadGuard(unsaved);
 
   const registerGuard = useCallback((go: () => void, onCancel?: () => void) => {
@@ -417,6 +418,17 @@ function SchedulePanelBody({
         noValidate={true}
         aria-label={heading}
         onSubmit={(event) => {
+          if (f.isLoading) {
+            event.preventDefault();
+            return;
+          }
+          if (actions.toggling) {
+            event.preventDefault();
+            afterSave.current = null;
+            cancelPendingLeave.current?.();
+            cancelPendingLeave.current = null;
+            return;
+          }
           void f.submit(event);
         }}
         className="flex min-h-0 flex-1 flex-col overflow-hidden"
@@ -890,9 +902,14 @@ function SchedulePanelBody({
                   id="schedule-panel-enabled"
                   aria-labelledby="schedule-panel-enabled-label"
                   checked={current.enabled}
-                  disabled={!canWrite || actions.toggling}
+                  disabled={!canWrite || busy}
                   aria-busy={actions.toggling}
-                  onCheckedChange={actions.toggle}
+                  onCheckedChange={(checked) => {
+                    if (busy) {
+                      return;
+                    }
+                    actions.toggle(checked);
+                  }}
                 />
               </div>
 
@@ -903,6 +920,7 @@ function SchedulePanelBody({
                     type="button"
                     variant="outline"
                     size="sm"
+                    disabled={busy}
                     onClick={() => setConsenting(true)}
                   >
                     <ShieldCheck className="size-4" aria-hidden="true" />
@@ -1035,6 +1053,7 @@ function SchedulePanelBody({
                         type="button"
                         variant="ghost"
                         size="icon-button-sm"
+                        disabled={busy}
                         aria-label={localize('com_ui_delete')}
                         onClick={() => setDeleting(true)}
                       >
@@ -1046,7 +1065,7 @@ function SchedulePanelBody({
                     type="button"
                     variant="outline"
                     size="sm"
-                    disabled={actions.running}
+                    disabled={actions.running || busy}
                     onClick={() => actions.runNow()}
                   >
                     {actions.running ? (

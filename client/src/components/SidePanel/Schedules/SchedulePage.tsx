@@ -133,7 +133,9 @@ function ScheduleEditor({
     [view.agentsMap],
   );
 
-  useSaveShortcut(formRef, !readOnly, f.isLoading);
+  const busy = f.isLoading || actions.toggling;
+
+  useSaveShortcut(formRef, !readOnly, busy);
 
   let state: SaveState = 'saved';
   if (readOnly) {
@@ -152,7 +154,7 @@ function ScheduleEditor({
   const saveLabel = localize(isNew ? 'com_ui_create' : 'com_ui_save');
   /** An authorization chosen alone is something to save, though no field of the form moved. */
   const pending = isDirty || (f.authorization.enabled && f.authorization.unsaved);
-  const saveDisabled = !f.canSubmit || (!isNew && !pending);
+  const saveDisabled = !f.canSubmit || actions.toggling || (!isNew && !pending);
   const heading = localize(isNew ? 'com_ui_schedule_new' : 'com_ui_schedule_edit');
   const canInspectConsent = !isNew && (consentEnabled || base?.hasMCPConsent === true);
 
@@ -181,6 +183,7 @@ function ScheduleEditor({
             canWrite={canWrite}
             canInspectConsent={canInspectConsent}
             dirty={isDirty && !readOnly}
+            busy={busy}
             actions={actions}
             onDiscard={() => reset()}
             onDeleted={onLeave}
@@ -229,6 +232,17 @@ function ScheduleEditor({
              own bubble would cover that message. */
           noValidate={true}
           onSubmit={(event) => {
+            if (f.isLoading) {
+              event.preventDefault();
+              return;
+            }
+            if (actions.toggling) {
+              event.preventDefault();
+              afterSave.current = null;
+              cancelLeave.current?.();
+              cancelLeave.current = null;
+              return;
+            }
             void f.submit(event);
           }}
           aria-label={heading}
@@ -249,6 +263,7 @@ function ScheduleEditor({
                   <Overview
                     schedule={current}
                     canWrite={canWrite}
+                    saving={f.isLoading}
                     nextRun={view.nextRun}
                     rowState={view.rowState}
                     agentNames={agentNames}
