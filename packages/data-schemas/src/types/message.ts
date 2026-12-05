@@ -175,6 +175,9 @@ export interface IMessage extends Document {
       claimedAt: Date;
       members?: SubagentCompletionMember[];
       batchFrozen?: true;
+      batchId?: string;
+      dispatchId?: string;
+      releasing?: true;
       /** Response generation that owns a manual delivery claim. */
       generationId?: string;
     };

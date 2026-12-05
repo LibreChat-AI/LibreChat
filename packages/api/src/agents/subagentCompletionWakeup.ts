@@ -55,7 +55,12 @@ type WakeupMethods = Pick<ConversationMethods, 'getConvo'> &
   Partial<
     Pick<AgentTriggerDeliveryMethods, 'listSubagentCompletionSiblings' | 'getAgentTriggerDelivery'>
   > &
-  Partial<Pick<MessageMethods, 'freezeSubagentCompletion' | 'releaseSubagentCompletionBatch'>> &
+  Partial<
+    Pick<
+      MessageMethods,
+      'freezeSubagentCompletion' | 'releaseSubagentCompletionBatch' | 'compensateSubagentCompletion'
+    >
+  > &
   Pick<
     MessageMethods,
     'claimSubagentTaskResult' | 'getMessages' | 'releaseSubagentTaskResultClaim'
@@ -900,7 +905,8 @@ export function createSubagentCompletionWakeupResolver({
     const batch =
       context.requiredWorkerCapability ===
         AGENT_TRIGGER_WORKER_CAPABILITY_SUBAGENT_COMPLETION_BATCH_V1 &&
-      methods.freezeSubagentCompletion != null;
+      methods.freezeSubagentCompletion != null &&
+      methods.compensateSubagentCompletion != null;
     const members =
       batch &&
       terminal.subagentTask?.status !== 'cancelled' &&
@@ -919,7 +925,7 @@ export function createSubagentCompletionWakeupResolver({
     const root = { ...owner, conversationId: registration.threadId, taskId: resultTaskId };
     let claim = await methods.claimSubagentTaskResult({
       ...root,
-      ...(batch && { members: members ?? [] }),
+      ...(batch && { members: members ?? [], batchId: randomUUID() }),
     });
     if (
       batch &&
@@ -957,22 +963,35 @@ export function createSubagentCompletionWakeupResolver({
               parentRunId: envelope.target.parentMessageId,
               claimId: previous.claimId,
             });
-            claim = await methods.claimSubagentTaskResult({ ...root, members: [] });
+            claim = await methods.claimSubagentTaskResult({
+              ...root,
+              members: [],
+              batchId: randomUUID(),
+            });
           }
         }
       }
     }
     if (claim.status !== 'acquired') return { status: 'settled' };
-    const planned = claim.message.subagentTask?.resultClaim?.members ?? [];
-    const frozen = claim.message.subagentTask?.resultClaim?.batchFrozen === true;
+    const assignment = claim.message.subagentTask?.resultClaim;
+    const planned = assignment?.members ?? [];
+    const frozen = assignment?.batchFrozen === true;
+    const batchId = assignment?.batchId;
+    const dispatchId = randomUUID();
+    let sealed = false;
     const release = async (): Promise<void> => {
-      // A plan sealed by an earlier dispatch may already have been admitted.
+      if (batch && batchId != null) {
+        if (frozen && !assignment?.releasing) return;
+        await methods.compensateSubagentCompletion?.({
+          ...root,
+          tenantId,
+          parentRunId: envelope.target.parentMessageId,
+          batchId,
+          dispatchId: sealed ? dispatchId : assignment?.dispatchId,
+        });
+        return;
+      }
       if (batch && frozen) return;
-      await Promise.all(
-        planned.map(({ taskId, threadId }) =>
-          methods.releaseSubagentTaskResultClaim({ ...owner, conversationId: threadId, taskId }),
-        ),
-      );
       if (!(await methods.releaseSubagentTaskResultClaim(root))) {
         throw executionError('The child result claim could not be released.', {
           code: 'RESULT_CLAIM_RELEASE_FAILED',
@@ -980,6 +999,14 @@ export function createSubagentCompletionWakeupResolver({
         });
       }
     };
+    if (assignment?.releasing) {
+      await release();
+      throw executionError('The child result batch is being released.', {
+        code: 'SUBAGENT_BATCH_RELEASING',
+        retryable: true,
+        deferWithoutAttempt: true,
+      });
+    }
     if (claim.message.subagentTask?.status === 'cancelled') {
       await release();
       return { status: 'settled' };
@@ -990,9 +1017,12 @@ export function createSubagentCompletionWakeupResolver({
           ...owner,
           conversationId: member.threadId,
           taskId: member.taskId,
-          ...(frozen ? { replayOnly: true } : { members: [] }),
+          ...(frozen ? { replayOnly: true } : { members: [], batchId }),
         });
-        return sibling.status === 'acquired' ? { member, message: sibling.message } : null;
+        return sibling.status === 'acquired' &&
+          sibling.message.subagentTask?.resultClaim?.batchId === batchId
+          ? { member, message: sibling.message }
+          : null;
       }),
     );
     const siblings: { member: SubagentCompletionMember; message: IMessage }[] = [];
@@ -1029,7 +1059,8 @@ export function createSubagentCompletionWakeupResolver({
         siblings,
       ),
       ...(batch &&
-        !frozen && {
+        !frozen &&
+        batchId != null && {
           beginDispatch: async () => {
             if (
               !(await methods.freezeSubagentCompletion?.({
@@ -1037,6 +1068,8 @@ export function createSubagentCompletionWakeupResolver({
                 conversationId: root.conversationId,
                 taskId: root.taskId,
                 claimId: root.claimId,
+                batchId,
+                dispatchId,
                 members: siblings.map(({ member }) => member),
               }))
             ) {
@@ -1047,6 +1080,7 @@ export function createSubagentCompletionWakeupResolver({
                 status: 409,
               });
             }
+            sealed = true;
           },
         }),
       releaseOnDefiniteFailure: release,

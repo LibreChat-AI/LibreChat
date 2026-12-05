@@ -18,11 +18,15 @@ import {
   createSubagentCompletionWakeupResolver,
 } from './subagentCompletionWakeup';
 import {
+  createAgentTriggerEnvelope,
+  getAgentTriggerIdempotencyKey,
+  parseAgentTriggerEnvelope,
+} from './triggers/envelope';
+import {
   backgroundTaskRegistry,
   runCheckBackgroundTask,
   getBackgroundCodeDelivery,
 } from './background';
-import { createAgentTriggerEnvelope, getAgentTriggerIdempotencyKey } from './triggers/envelope';
 import { InMemoryEventTransport } from '~/stream/implementations/InMemoryEventTransport';
 import { InMemoryJobStore } from '~/stream/implementations/InMemoryJobStore';
 import { GenerationJobManagerClass } from '~/stream/GenerationJobManager';
@@ -169,7 +173,7 @@ it.each([0, 2])(
   },
 );
 
-it.each(['replay', 'fenced', 'started', 'refused', 'undispatched'] as const)(
+it.each(['replay', 'fenced', 'started', 'refused', 'undispatched', 'stale'] as const)(
   'batches ready subagent siblings and handles %s recovery',
   async (recovery) => {
     const capability = AGENT_TRIGGER_WORKER_CAPABILITY_SUBAGENT_COMPLETION_BATCH_V1;
@@ -232,14 +236,15 @@ it.each(['replay', 'fenced', 'started', 'refused', 'undispatched'] as const)(
         subagentTask: { attemptKey: taskId, parentRunId: parentMessageId, status: 'completed' },
       });
     };
+    const resolve = createSubagentCompletionWakeupResolver({
+      methods,
+      getGenerationJob: async () => null,
+      getSettleMs: () => 10_000,
+      now: () => time,
+      fenceGeneration: fence,
+    });
     const host = createAgentTriggerExecutionHost({
-      prepareContinue: createSubagentCompletionWakeupResolver({
-        methods,
-        getGenerationJob: async () => null,
-        getSettleMs: () => 10_000,
-        now: () => time,
-        fenceGeneration: fence,
-      }),
+      prepareContinue: resolve,
       fetch: async (_url, init) => {
         inputs.push(JSON.parse(String(init?.body)).text);
         if (
@@ -270,6 +275,28 @@ it.each(['replay', 'fenced', 'started', 'refused', 'undispatched'] as const)(
     await finish('third', now + 8_000);
     const list = jest.spyOn(methods, 'listSubagentCompletionSiblings');
     time = now + 10_000;
+    if (recovery === 'stale') {
+      const envelope = parseAgentTriggerEnvelope(deliveries[0]);
+      if (envelope.mode !== 'continue') throw new Error('Expected a continuation');
+      const context = { ...options, idempotencyKey: keys[0] };
+      const predecessor = await resolve(envelope, context);
+      const successor = await resolve(envelope, context);
+      if (predecessor?.status !== 'ready' || successor?.status !== 'ready') {
+        throw new Error('Expected both preparations to reuse the claim');
+      }
+      await successor.beginDispatch?.();
+      await predecessor.releaseOnDefiniteFailure?.();
+      expect(
+        await mongoose.models.Message.countDocuments({
+          'subagentTask.resultClaim.claimId': keys[0],
+        }),
+      ).toBe(3);
+      await expect(host.dispatch(deliveries[1], options)).resolves.toMatchObject({
+        status: 'settled',
+      });
+      expect(inputs).toHaveLength(0);
+      return;
+    }
     if (recovery === 'undispatched') {
       jest
         .spyOn(methods, 'freezeSubagentCompletion')

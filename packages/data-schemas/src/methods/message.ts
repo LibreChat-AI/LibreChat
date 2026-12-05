@@ -1007,12 +1007,15 @@ export interface MessageMethods {
     claimId: string;
     members?: NonNullable<NonNullable<IMessage['subagentTask']>['resultClaim']>['members'];
     replayOnly?: true;
+    batchId?: string;
   }): Promise<SubagentTaskResultClaim>;
   freezeSubagentCompletion(input: {
     userId: string;
     conversationId: string;
     taskId: string;
     claimId: string;
+    batchId: string;
+    dispatchId: string;
     members: NonNullable<NonNullable<IMessage['subagentTask']>['resultClaim']>['members'];
   }): Promise<boolean>;
   releaseSubagentCompletionBatch(input: {
@@ -1028,6 +1031,16 @@ export interface MessageMethods {
     kind: 'manual' | 'wakeup';
     claimId: string;
   }): Promise<boolean>;
+  compensateSubagentCompletion(input: {
+    userId: string;
+    tenantId?: string;
+    parentRunId: string;
+    conversationId: string;
+    taskId: string;
+    claimId: string;
+    batchId: string;
+    dispatchId?: string;
+  }): Promise<void>;
   getMessages(
     filter: FilterQuery<IMessage>,
     select?: string,
@@ -3234,6 +3247,7 @@ export function createMessageMethods(
     claimId,
     members,
     replayOnly,
+    batchId,
   }: Parameters<MessageMethods['claimSubagentTaskResult']>[0]): Promise<SubagentTaskResultClaim> {
     if (
       taskId.length === 0 ||
@@ -3279,7 +3293,11 @@ export function createMessageMethods(
             };
       const acquired = await Message.findOneAndUpdate(
         { ...scope, ...claimable },
-        { $set: { 'subagentTask.resultClaim': { kind, claimId, claimedAt: new Date(), members } } },
+        {
+          $set: {
+            'subagentTask.resultClaim': { kind, claimId, claimedAt: new Date(), members, batchId },
+          },
+        },
         { new: true, projection },
       ).lean<IMessage | null>();
       if (acquired != null) return { status: 'acquired', message: acquired };
@@ -3298,6 +3316,8 @@ export function createMessageMethods(
     conversationId,
     taskId,
     claimId,
+    batchId,
+    dispatchId,
     members,
   }) => {
     const Message = mongoose.models.Message as Model<IMessage>;
@@ -3308,17 +3328,60 @@ export function createMessageMethods(
         messageId: `${taskId}:assistant`,
         'subagentTask.resultClaim.kind': 'wakeup',
         'subagentTask.resultClaim.claimId': claimId,
+        'subagentTask.resultClaim.batchId': batchId,
         'subagentTask.resultClaim.batchFrozen': { $ne: true },
+        'subagentTask.resultClaim.releasing': { $ne: true },
       },
       {
         $set: {
           'subagentTask.resultClaim.batchFrozen': true,
+          'subagentTask.resultClaim.dispatchId': dispatchId,
           'subagentTask.resultClaim.members': members,
         },
       },
       { timestamps: false },
     );
     return result.modifiedCount === 1;
+  };
+
+  const compensateSubagentCompletion: MessageMethods['compensateSubagentCompletion'] = async ({
+    userId,
+    tenantId,
+    parentRunId,
+    conversationId,
+    taskId,
+    claimId,
+    batchId,
+    dispatchId,
+  }) => {
+    const Message = mongoose.models.Message as Model<IMessage>;
+    const scope = {
+      user: userId,
+      tenantId: tenantId ?? null,
+      'subagentTask.parentRunId': parentRunId,
+      'subagentTask.resultClaim.kind': 'wakeup',
+      'subagentTask.resultClaim.claimId': claimId,
+      'subagentTask.resultClaim.batchId': batchId,
+    };
+    const root = { ...scope, conversationId, messageId: `${taskId}:assistant` };
+    const unset = { $unset: { 'subagentTask.resultClaim': 1 } };
+    const marked = await Message.updateOne(
+      {
+        ...root,
+        ...(dispatchId == null
+          ? { 'subagentTask.resultClaim.batchFrozen': { $ne: true } }
+          : { 'subagentTask.resultClaim.dispatchId': dispatchId }),
+      },
+      { $set: { 'subagentTask.resultClaim.releasing': true } },
+      { timestamps: false },
+    );
+    if (marked.matchedCount === 0) return;
+    await Message.updateMany({ ...scope, messageId: { $ne: root.messageId } }, unset, {
+      timestamps: false,
+    });
+    await Message.updateOne({ ...root, 'subagentTask.resultClaim.releasing': true }, unset, {
+      timestamps: false,
+    });
   };
 
   const releaseSubagentCompletionBatch: MessageMethods['releaseSubagentCompletionBatch'] = async ({
@@ -5275,6 +5338,7 @@ export function createMessageMethods(
     getSubagentTaskControlReplay,
     claimSubagentTaskResult,
     freezeSubagentCompletion,
+    compensateSubagentCompletion,
     releaseSubagentCompletionBatch,
     releaseSubagentTaskResultClaim,
     getMessages: (filter, select, options) =>
