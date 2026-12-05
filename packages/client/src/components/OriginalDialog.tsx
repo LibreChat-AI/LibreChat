@@ -195,6 +195,104 @@ const listen = (): (() => void) => {
   };
 };
 
+/**
+ * Registers a Radix dialog or alertdialog content element with the page-level
+ * Escape coordinator (`dialogEscapeHandlers`, `frontmostDialog`, and the shared
+ * toast fallback listener). Synchronous ref registration ensures Escape already
+ * routes to a newly-mounted nested dialog before Radix `DismissableLayer`'s
+ * `useEffect` transfers `isHighestLayer` away from the dialog underneath it.
+ */
+export function useDialogEscape<T extends HTMLElement = HTMLDivElement>({
+  ref,
+  onEscapeKeyDown,
+  onClose,
+}: {
+  ref?: React.ForwardedRef<T>;
+  onEscapeKeyDown?: (event: KeyboardEvent) => void;
+  onClose: () => void;
+}): {
+  contentRef: React.MutableRefObject<T | null>;
+  composedRef: (node: T | null) => (() => void) | undefined;
+  handleEscapeKeyDown: (event: KeyboardEvent) => void;
+} {
+  const contentRef = React.useRef<T | null>(null);
+  const closeOnEscapeRef = React.useRef<(event: KeyboardEvent) => void>(() => undefined);
+  closeOnEscapeRef.current = (event) => {
+    onEscapeKeyDown?.(event);
+    if (event.defaultPrevented) {
+      return;
+    }
+    event.preventDefault();
+    onClose();
+  };
+
+  const composedRef = React.useCallback(
+    (node: T | null) => {
+      if (contentRef.current != null) {
+        dialogEscapeHandlers.delete(contentRef.current);
+      }
+      contentRef.current = node;
+      if (node != null) {
+        dialogEscapeHandlers.set(node, (event) => closeOnEscapeRef.current(event));
+      }
+      if (typeof ref !== 'function') {
+        if (ref) {
+          (ref as React.MutableRefObject<T | null>).current = node;
+        }
+        return undefined;
+      }
+      /** React 19 lets a callback ref return a teardown, and swallowing it
+       *  here would strand a consumer's observers and listeners on a replaced
+       *  node. Only a real function is passed on: React 18 warns about any
+       *  other return value. */
+      const cleanup: unknown = ref(node);
+      if (typeof cleanup !== 'function') {
+        return undefined;
+      }
+      return () => {
+        if (node != null) {
+          dialogEscapeHandlers.delete(node);
+        }
+        contentRef.current = null;
+        (cleanup as () => void)();
+      };
+    },
+    [ref],
+  );
+
+  React.useEffect(listen, []);
+
+  /* Handle Escape key to prevent closing dialog if a tooltip or dropdown has focus
+  (this is a workaround in order to achieve WCAG compliance which requires
+  that our tooltips be dismissable with Escape key) */
+  const handleEscapeKeyDown = React.useCallback(
+    (event: KeyboardEvent) => {
+      if (event.defaultPrevented) {
+        return;
+      }
+      const content = contentRef.current;
+      const ownerDocument = content?.ownerDocument ?? document;
+      if (escapeBelongsToPopup(ownerDocument)) {
+        event.preventDefault();
+        heldEscapes.add(event);
+        return;
+      }
+
+      const frontmost = frontmostDialog(ownerDocument);
+      const closeFrontmost = frontmost && dialogEscapeHandlers.get(frontmost);
+      if (frontmost != null && frontmost !== content) {
+        closeFrontmost?.(event);
+        event.preventDefault();
+        return;
+      }
+      onEscapeKeyDown?.(event);
+    },
+    [onEscapeKeyDown],
+  );
+
+  return { contentRef, composedRef, handleEscapeKeyDown };
+}
+
 interface OGDialogProps extends DialogPrimitive.DialogProps {
   triggerRef?: React.RefObject<HTMLElement | null>;
   triggerRefs?: React.RefObject<HTMLElement | null>[];
@@ -353,78 +451,19 @@ const DialogContent: React.ForwardRefExoticComponent<
   ) => {
     const depth = React.useContext(DialogDepthContext);
     const contentZIndex = 140 + (depth - 1) * 60;
-    const contentRef = React.useRef<HTMLDivElement | null>(null);
     const overlayRef = React.useRef<HTMLDivElement | null>(null);
-    useExitOnUnmount(overlayRef, contentRef);
-    const closeOnEscapeRef = React.useRef<(event: KeyboardEvent) => void>(() => undefined);
-    const composedRef = React.useCallback(
-      (node: HTMLDivElement | null) => {
-        if (contentRef.current != null) dialogEscapeHandlers.delete(contentRef.current);
-        contentRef.current = node;
-        if (node != null)
-          dialogEscapeHandlers.set(node, (event) => closeOnEscapeRef.current(event));
-        if (typeof ref !== 'function') {
-          if (ref) {
-            (ref as React.MutableRefObject<HTMLDivElement | null>).current = node;
-          }
-          return undefined;
-        }
-        /** React 19 lets a callback ref return a teardown, and swallowing it
-         *  here would strand a consumer's observers and listeners on a replaced
-         *  node. Only a real function is passed on: React 18 warns about any
-         *  other return value. */
-        const cleanup: unknown = ref(node);
-        if (typeof cleanup !== 'function') {
-          return undefined;
-        }
-        return () => {
-          if (node != null) dialogEscapeHandlers.delete(node);
-          contentRef.current = null;
-          (cleanup as () => void)();
-        };
-      },
-      [ref],
-    );
-
     /**
      * What `takeEscape` runs for this dialog when it is the one in front. Closing
      * goes through a hidden `Dialog.Close`, which drives Radix's own close path
      * and therefore works for controlled and uncontrolled dialogs alike.
      */
     const escapeFallbackRef = React.useRef<HTMLButtonElement>(null);
-    closeOnEscapeRef.current = (event) => {
-      propsOnEscapeKeyDown?.(event);
-      if (event.defaultPrevented) return;
-      event.preventDefault();
-      escapeFallbackRef.current?.click();
-    };
-    React.useEffect(listen, []);
-
-    /* Handle Escape key to prevent closing dialog if a tooltip or dropdown has focus
-    (this is a workaround in order to achieve WCAG compliance which requires
-    that our tooltips be dismissable with Escape key) */
-    const handleEscapeKeyDown = React.useCallback(
-      (event: KeyboardEvent) => {
-        if (event.defaultPrevented) return;
-        const content = contentRef.current;
-        const ownerDocument = content?.ownerDocument ?? document;
-        if (escapeBelongsToPopup(ownerDocument)) {
-          event.preventDefault();
-          heldEscapes.add(event);
-          return;
-        }
-
-        const frontmost = frontmostDialog(ownerDocument);
-        const closeFrontmost = frontmost && dialogEscapeHandlers.get(frontmost);
-        if (frontmost != null && frontmost !== content) {
-          closeFrontmost?.(event);
-          event.preventDefault();
-          return;
-        }
-        propsOnEscapeKeyDown?.(event);
-      },
-      [propsOnEscapeKeyDown],
-    );
+    const { contentRef, composedRef, handleEscapeKeyDown } = useDialogEscape({
+      ref,
+      onEscapeKeyDown: propsOnEscapeKeyDown,
+      onClose: () => escapeFallbackRef.current?.click(),
+    });
+    useExitOnUnmount(overlayRef, contentRef);
 
     return (
       <DialogPortal forceMount={forceMount}>

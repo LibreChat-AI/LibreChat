@@ -2,7 +2,14 @@ import { useState, useCallback, useRef } from 'react';
 import { ImageOff, Maximize2, X } from 'lucide-react';
 import { FileSources } from 'librechat-data-provider';
 import * as DialogPrimitive from '@radix-ui/react-dialog';
-import { cn, Button, Dialog, useLocalize, usePortalContainer } from '@librechat/client';
+import {
+  cn,
+  Button,
+  Dialog,
+  useLocalize,
+  useDialogEscape,
+  usePortalContainer,
+} from '@librechat/client';
 import ProgressCircle from './ProgressCircle';
 import SourceIcon from './SourceIcon';
 
@@ -45,6 +52,14 @@ const ImagePreview = ({
       });
     }
   }, []);
+
+  const closeModal = useCallback(() => {
+    handleOpenChange(false);
+  }, [handleOpenChange]);
+
+  const { composedRef: dialogContentRef, handleEscapeKeyDown } = useDialogEscape({
+    onClose: closeModal,
+  });
 
   // Handle click on background areas to close (only if clicking the overlay/content directly)
   const handleBackgroundClick = useCallback(
@@ -155,6 +170,8 @@ const ImagePreview = ({
             onClick={handleBackgroundClick}
           />
           <DialogPrimitive.Content
+            ref={dialogContentRef}
+            onEscapeKeyDown={handleEscapeKeyDown}
             aria-describedby={undefined}
             className="data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0 motion-safe:data-[state=open]:animate-in motion-safe:data-[state=closed]:animate-out fixed inset-0 z-[250] flex items-center justify-center outline-hidden data-[state=closed]:pointer-events-none! motion-safe:ease-(--resize-ease) motion-safe:data-[state=closed]:duration-150 motion-safe:data-[state=open]:duration-200 motion-reduce:animate-none"
             onOpenAutoFocus={(e) => {
