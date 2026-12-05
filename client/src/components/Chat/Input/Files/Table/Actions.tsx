@@ -120,7 +120,6 @@ const Actions = memo(function Actions({
           label: localize('com_ui_details'),
           hideOnClick: false,
           ref: details,
-          render: <Button variant="ghost" />,
           onClick: () => setDialog('details'),
         },
         {
@@ -129,7 +128,6 @@ const Actions = memo(function Actions({
           show: canPreview,
           hideOnClick: false,
           ref: preview,
-          render: <Button variant="ghost" />,
           onClick: () => setDialog('preview'),
         },
         {
@@ -159,7 +157,6 @@ const Actions = memo(function Actions({
           label: localize('com_ui_delete'),
           hideOnClick: false,
           ref: remove,
-          render: <Button variant="ghost" />,
           disabled: deleting,
           onClick: () => setSnapshot(file),
         },

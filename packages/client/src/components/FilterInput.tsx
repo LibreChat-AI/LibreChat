@@ -107,7 +107,7 @@ const FilterInput: React.ForwardRefExoticComponent<
           autoComplete="off"
           spellCheck={false}
           className={cn(
-            'border-border-control text-text-primary ring-offset-surface-primary placeholder:text-text-secondary flex h-9 w-full rounded-lg border bg-transparent py-2 ps-9 pe-9 text-sm focus-visible:outline-hidden disabled:cursor-not-allowed disabled:opacity-50',
+            'border-border-control text-text-primary ring-offset-surface-primary placeholder:text-text-secondary h-theme-button-sm flex w-full rounded-lg border bg-transparent py-2 ps-9 pe-9 text-sm focus-visible:outline-hidden disabled:cursor-not-allowed disabled:opacity-50',
             disabledFillClasses,
             className,
           )}

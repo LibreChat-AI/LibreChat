@@ -50,4 +50,50 @@ describe('ExpandingToggle', () => {
     );
     expect(labelText).not.toHaveClass('group-hover:opacity-100');
   });
+
+  it('keeps pointer hover and keyboard focus intact while disabled during an in-flight toggle', () => {
+    const onPressedChange = jest.fn();
+    const { rerender } = render(
+      <ExpandingToggle label="Use memory" pressed={false} onPressedChange={onPressedChange} />,
+    );
+    const button = screen.getByRole('button', { name: 'Use memory' });
+    button.focus();
+    expect(button).toHaveFocus();
+
+    fireEvent.click(button);
+    expect(onPressedChange).toHaveBeenCalledTimes(1);
+    expect(onPressedChange).toHaveBeenCalledWith(true);
+
+    // Simulate mutation entering pending state (disabled=true)
+    rerender(
+      <ExpandingToggle
+        label="Use memory"
+        pressed={true}
+        disabled={true}
+        onPressedChange={onPressedChange}
+      />,
+    );
+    // Must not use native HTML disabled (which drops :hover and blurs focus in browsers)
+    expect(button).not.toHaveAttribute('disabled');
+    expect(button).toHaveAttribute('aria-disabled', 'true');
+    expect(button).toHaveFocus();
+
+    fireEvent.click(button);
+    expect(onPressedChange).toHaveBeenCalledTimes(1);
+
+    // Simulate mutation settling (disabled=false)
+    rerender(
+      <ExpandingToggle
+        label="Use memory"
+        pressed={true}
+        disabled={false}
+        onPressedChange={onPressedChange}
+      />,
+    );
+    expect(button).not.toHaveAttribute('aria-disabled');
+    expect(button).toHaveFocus();
+    fireEvent.click(button);
+    expect(onPressedChange).toHaveBeenCalledTimes(2);
+    expect(onPressedChange).toHaveBeenLastCalledWith(false);
+  });
 });

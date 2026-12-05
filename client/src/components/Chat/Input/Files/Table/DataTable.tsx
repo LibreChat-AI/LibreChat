@@ -292,7 +292,7 @@ const FilesGrid = memo(function FilesGrid({
       tabIndex={-1}
       role="region"
       aria-label={localize('com_nav_my_files')}
-      className="border-border-light relative min-h-0 flex-1 overflow-x-hidden overflow-y-auto rounded-md border"
+      className="border-border-light relative flex min-h-0 flex-1 flex-col overflow-x-hidden overflow-y-auto rounded-md border"
     >
       {isLoading && rows.length === 0 ? (
         <Loading />
@@ -300,7 +300,11 @@ const FilesGrid = memo(function FilesGrid({
         <>
           {/* Unwrapped: this div is the scroller the virtualizer observes, so the table
               must not add its own scrolling wrapper inside it. */}
-          <Table unwrapped aria-rowcount={ariaRowCount} className="w-full table-fixed">
+          <Table
+            unwrapped
+            aria-rowcount={ariaRowCount}
+            className={cn('w-full table-fixed', rows.length === 0 && 'h-full')}
+          >
             <TableHeader sticky>
               {table.getHeaderGroups().map((headerGroup) => (
                 <TableRow key={headerGroup.id} aria-rowindex={1}>
@@ -329,7 +333,7 @@ const FilesGrid = memo(function FilesGrid({
                 pendingFocusRef.current = null;
               }}
             >
-              {rows.length ? (
+              {rows.length > 0 ? (
                 <>
                   {paddingTop > 0 && (
                     <tr aria-hidden="true">
@@ -380,8 +384,11 @@ const FilesGrid = memo(function FilesGrid({
                   )}
                 </>
               ) : (
-                <TableRow>
-                  <TableCell colSpan={visibleColumnCount} className="h-24 text-center">
+                <TableRow interactive={false}>
+                  <TableCell
+                    colSpan={visibleColumnCount}
+                    className="h-full text-center align-middle"
+                  >
                     <EmptyState
                       icon={Folder}
                       title={
@@ -389,12 +396,14 @@ const FilesGrid = memo(function FilesGrid({
                           ? localize('com_files_no_results')
                           : localize('com_files_empty_library')
                       }
+                      action={
+                        hasActiveFilters ? (
+                          <Button variant="link" onClick={onClearAllFilters}>
+                            {localize('com_ui_clear_filters')}
+                          </Button>
+                        ) : undefined
+                      }
                     />
-                    {hasActiveFilters && (
-                      <Button variant="link" onClick={onClearAllFilters}>
-                        {localize('com_ui_clear_filters')}
-                      </Button>
-                    )}
                   </TableCell>
                 </TableRow>
               )}
