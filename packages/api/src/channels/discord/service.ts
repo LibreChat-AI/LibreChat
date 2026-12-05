@@ -275,6 +275,7 @@ export function createDiscordManagementService(deps: {
           actorId: principal.id,
           applicationRevision: app.revision,
           installationRevision: guild.revision,
+          ...(checked.value.name ? { channelName: checked.value.name } : {}),
           operationId: randomUUID(),
         };
         const result = await deps.bindings.assign({

@@ -402,7 +402,12 @@ export function createDiscordProviderClient(deps: {
                 id: channelSnowflakeSchema,
                 guild_id: channelSnowflakeSchema,
                 type: z.number().int(),
-                name: z.string().min(1).max(100).optional(),
+                name: z
+                  .string()
+                  .trim()
+                  .max(100)
+                  .nullish()
+                  .transform((value) => (value && value.length > 0 ? value : undefined)),
                 permission_overwrites: z
                   .array(overwriteSchema)
                   .nullish()
@@ -438,7 +443,7 @@ export function createDiscordProviderClient(deps: {
           ok: true,
           value: {
             channelId,
-            ...(memberId && channel.name ? { name: channel.name } : {}),
+            ...(channel.name ? { name: channel.name } : {}),
             missingNativePermissions,
           },
         };
