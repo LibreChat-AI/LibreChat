@@ -19,9 +19,9 @@ import type {
 } from 'librechat-data-provider';
 import type { StreamContext } from './terminal';
 import type { StepEvent } from '../reducer';
+import { hasConcreteConversationId, isInitialNewConversation } from './messages';
 import { recordCompaction, recordCompactionStep } from './compaction';
 import { getStepEventId, isOAuthStepEvent } from './events';
-import { hasConcreteConversationId, isInitialNewConversation } from './messages';
 import { buildResumeEventSubmission } from './resume';
 import { placeResumedResponse } from './placement';
 
