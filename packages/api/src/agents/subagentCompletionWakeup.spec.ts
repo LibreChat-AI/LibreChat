@@ -277,8 +277,13 @@ describe('createSubagentCompletionWakeupResolver', () => {
     methods.getMessages.mockImplementation(async (filter) =>
       filter.conversationId === 'conversation-1'
         ? [
-            ...(await read(filter)),
-            { messageId: 'user-only', parentMessageId: 'wakeup-response', isCreatedByUser: true },
+            ...(await read(filter)).filter((row) => 'createdAt' in row && 'parentMessageId' in row),
+            {
+              messageId: 'user-only',
+              parentMessageId: 'wakeup-response',
+              isCreatedByUser: true,
+              createdAt: new Date(NOW),
+            },
           ]
         : read(filter),
     );

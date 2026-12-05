@@ -43,7 +43,7 @@ describe('completionParent', () => {
   });
 });
 
-const marker = { event: { type: 'subagent.completion', occurredAt: new Date(0) } };
+const marker = { event: { type: 'subagent.completion', occurredAt: new Date(0).toISOString() } };
 const automatic = { ...wakeup, trigger: marker };
 
 function foreground(

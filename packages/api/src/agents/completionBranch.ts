@@ -25,7 +25,7 @@ export function completionParent(messages: Edge[], anchor: string): Target {
     const child = children.get(tip.messageId);
     if (child === null) return { status: 'unsafe' };
     if (child === undefined) {
-      return tip.isCreatedByUser === false && tip === messages.at(-1)
+      return tip.isCreatedByUser === false && tip === messages[messages.length - 1]
         ? { status: 'ready', id: tip.messageId }
         : { status: 'unsafe' };
     }
