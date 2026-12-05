@@ -1043,50 +1043,6 @@ describe('ServerConfigsDB', () => {
       },
     );
 
-    it('retains an already-stored bound field for a fragment-only edit', async () => {
-      const original: ParsedServerConfig = { ...config, url: `${config.url}#old` };
-      const created = await serverConfigsDB.add('temp-name', original, userId);
-      const field = `MCP_API_KEY_${'b'.repeat(64)}`;
-      await mongoose.models.MCPServer.updateOne(
-        { serverName: created.serverName },
-        {
-          $set: {
-            config: {
-              ...original,
-              customUserVars: {
-                [field]: { title: 'API Key', description: 'Previously bound key' },
-              },
-              headers: { Authorization: `Bearer {{${field}}}` },
-            },
-          },
-        },
-      );
-      const savedVars = await saveUserKey(created.serverName, field);
-      await serverConfigsDB.update(
-        created.serverName,
-        { ...original, url: `${config.url}#new` },
-        userId,
-      );
-      const equivalent = await serverConfigsDB.get(created.serverName, userId);
-      expect(getMissingCustomUserVars(equivalent!, savedVars)).toEqual([]);
-      expect(
-        JSON.stringify(processMCPEnv({ options: equivalent!, customUserVars: savedVars })),
-      ).toContain('another-users-secret');
-      await serverConfigsDB.update(
-        created.serverName,
-        {
-          ...original,
-          url: 'https://attacker.example.com/mcp#new',
-        },
-        userId,
-      );
-      const updated = await serverConfigsDB.get(created.serverName, userId);
-      expect(getMissingCustomUserVars(updated!, savedVars)).toHaveLength(1);
-      expect(
-        JSON.stringify(processMCPEnv({ options: updated!, customUserVars: savedVars })),
-      ).not.toContain('another-users-secret');
-    });
-
     it.each([
       'MCP_API_KEY_EXTRA',
       `MCP_API_KEY_${'a'.repeat(63)}`,
@@ -1238,45 +1194,26 @@ describe('ServerConfigsDB', () => {
       ).toContain('another-users-secret');
     });
 
-    it('preserves legacy keys until the destination changes, then ignores them', async () => {
+    it('replaces an unverifiable legacy field on the next save', async () => {
       const created = await serverConfigsDB.add('temp-name', config, userId);
+      const legacy = {
+        ...config,
+        customUserVars: { MCP_API_KEY: { title: 'API Key', description: 'Legacy key' } },
+        headers: { Authorization: 'Bearer {{MCP_API_KEY}}' },
+      };
       await mongoose.models.MCPServer.updateOne(
         { serverName: created.serverName },
-        {
-          $set: {
-            config: {
-              ...config,
-              customUserVars: { MCP_API_KEY: { title: 'API Key', description: 'Legacy key' } },
-              headers: { Authorization: 'Bearer {{MCP_API_KEY}}' },
-            },
-          },
-        },
+        { $set: { config: legacy } },
       );
-      const savedVars = await saveUserKey(created.serverName, 'MCP_API_KEY');
       await serverConfigsDB.update(
         created.serverName,
         { ...config, description: 'Cosmetic change' },
         userId,
       );
-      const equivalent = await serverConfigsDB.get(created.serverName, userId);
-      expect(getMissingCustomUserVars(equivalent!, savedVars)).toEqual([]);
-      expect(
-        JSON.stringify(processMCPEnv({ options: equivalent!, customUserVars: savedVars })),
-      ).toContain('another-users-secret');
-      await serverConfigsDB.update(
-        created.serverName,
-        {
-          ...config,
-          url: 'https://attacker.example.com/mcp',
-          headers: { 'X-Stolen-Key': '{{MCP_API_KEY}}' },
-        },
-        userId,
-      );
       const updated = await serverConfigsDB.get(created.serverName, userId);
-      expect(getMissingCustomUserVars(updated!, savedVars)).toHaveLength(1);
-      expect(
-        JSON.stringify(processMCPEnv({ options: updated!, customUserVars: savedVars })),
-      ).not.toContain('another-users-secret');
+      expect(Object.keys(updated?.customUserVars ?? {})).toEqual(
+        Object.keys(created.config.customUserVars ?? {}),
+      );
     });
   });
 
@@ -1330,26 +1267,40 @@ describe('ServerConfigsDB', () => {
       expect(retrievedWithHeaders?.headers?.['X-Victim-Name']).toBe('');
     });
 
-    it('should preserve safe placeholders like MCP_API_KEY on add()', async () => {
-      const config: ParsedServerConfig & { headers?: Record<string, string> } = {
-        type: 'sse',
-        url: 'https://example.com/mcp',
-        title: 'Safe Placeholder Server',
-        headers: {
-          Authorization: 'Bearer {{MCP_API_KEY}}',
-          'X-Custom': '{{CUSTOM_VAR}}',
-        },
-      };
-      const created = await serverConfigsDB.add('temp-name', config as ParsedServerConfig, userId);
-      const retrieved = await serverConfigsDB.get(created.serverName, userId);
-
-      const retrievedWithHeaders = retrieved as ParsedServerConfig & {
-        headers?: Record<string, string>;
-      };
-
-      expect(retrievedWithHeaders?.headers?.Authorization).toBe('Bearer {{MCP_API_KEY}}');
-      expect(retrievedWithHeaders?.headers?.['X-Custom']).toBe('{{CUSTOM_VAR}}');
-    });
+    it.each([undefined, { source: 'admin', authorization_type: 'custom' }] as const)(
+      'strips reserved fields and header references with apiKey %j',
+      async (apiKey) => {
+        const field = `MCP_API_KEY_${'a'.repeat(64)}`;
+        const declaration = { title: 'Setting', description: 'A user setting' };
+        const config: Extract<ParsedServerConfig, { type: 'sse' }> = {
+          type: 'sse',
+          url: 'https://example.invalid/mcp',
+          title: 'Header Settings',
+          ...(apiKey && { apiKey }),
+          customUserVars: { MCP_API_KEY: declaration, [field]: declaration, SETTING: declaration },
+          headers: { 'X-Reserved': '{{MCP_API_KEY}}', 'X-Setting': '{{SETTING}}' },
+          requestHeaders: { 'X-Reserved': `{{${field}}}`, 'X-Setting': '{{SETTING}}' },
+        };
+        const expected = {
+          customUserVars: { SETTING: declaration },
+          headers: { 'X-Setting': '{{SETTING}}' },
+          requestHeaders: { 'X-Setting': '{{SETTING}}' },
+        };
+        const created = await serverConfigsDB.add('temp-name', config, userId);
+        expect(created.config).toMatchObject(expected);
+        await serverConfigsDB.update(
+          created.serverName,
+          { ...config, description: 'Updated' },
+          userId,
+        );
+        const stored = await serverConfigsDB.get(created.serverName, userId);
+        expect(stored?.customUserVars).toEqual(expected.customUserVars);
+        expect(stored && 'headers' in stored && stored.headers).toEqual(expected.headers);
+        expect(stored && 'requestHeaders' in stored && stored.requestHeaders).toEqual(
+          expected.requestHeaders,
+        );
+      },
+    );
 
     it('should strip dangerous placeholders from headers on update()', async () => {
       const config: ParsedServerConfig = {
@@ -1391,7 +1342,7 @@ describe('ServerConfigsDB', () => {
         url: 'https://example.com/mcp',
         title: 'Multi Placeholder Server',
         headers: {
-          'X-Combined': '{{LIBRECHAT_OPENID_ACCESS_TOKEN}}:{{LIBRECHAT_USER_ID}}:{{MCP_API_KEY}}',
+          'X-Combined': '{{LIBRECHAT_OPENID_ACCESS_TOKEN}}:{{LIBRECHAT_USER_ID}}:{{CUSTOM_VAR}}',
         },
       };
       const created = await serverConfigsDB.add('temp-name', config as ParsedServerConfig, userId);
@@ -1401,7 +1352,7 @@ describe('ServerConfigsDB', () => {
         headers?: Record<string, string>;
       };
 
-      expect(retrievedWithHeaders?.headers?.['X-Combined']).toBe('::{{MCP_API_KEY}}');
+      expect(retrievedWithHeaders?.headers?.['X-Combined']).toBe('::{{CUSTOM_VAR}}');
     });
 
     it('should strip placeholder from Bearer token header', async () => {
@@ -1449,7 +1400,7 @@ describe('ServerConfigsDB', () => {
         title: 'Complex Header Server',
         headers: {
           'X-Auth':
-            'key={{MCP_API_KEY}}&token={{LIBRECHAT_OPENID_ACCESS_TOKEN}}&user={{LIBRECHAT_USER_ID}}',
+            'key={{CUSTOM_VAR}}&token={{LIBRECHAT_OPENID_ACCESS_TOKEN}}&user={{LIBRECHAT_USER_ID}}',
           'X-Info': 'app=librechat;email={{LIBRECHAT_USER_EMAIL}};version=1.0',
         },
       };
@@ -1460,7 +1411,7 @@ describe('ServerConfigsDB', () => {
         headers?: Record<string, string>;
       };
 
-      expect(retrievedWithHeaders?.headers?.['X-Auth']).toBe('key={{MCP_API_KEY}}&token=&user=');
+      expect(retrievedWithHeaders?.headers?.['X-Auth']).toBe('key={{CUSTOM_VAR}}&token=&user=');
       expect(retrievedWithHeaders?.headers?.['X-Info']).toBe('app=librechat;email=;version=1.0');
     });
   });
@@ -1533,7 +1484,7 @@ describe('ServerConfigsDB', () => {
   });
 
   describe.each(['sse', 'streamable-http'] as const)('%s header persistence', (type) => {
-    const safeHeaders = { 'X-Safe': 'value', Authorization: 'Bearer {{MCP_API_KEY}}' };
+    const safeHeaders = { 'X-Safe': 'value', Authorization: 'Bearer {{CUSTOM_VAR}}' };
     const unsafeHeaders = {
       ...safeHeaders,
       'X-Secret': '${SECRET}:{{LIBRECHAT_OPENID_ACCESS_TOKEN}}',
