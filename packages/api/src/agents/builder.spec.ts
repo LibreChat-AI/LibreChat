@@ -13,7 +13,7 @@ import type { AllMethods, IAgent, IUser } from '@librechat/data-schemas';
 import type { LCTool, LCToolRegistry } from '@librechat/agents';
 import type { FiltersConfig } from 'librechat-data-provider';
 import type { Types } from 'mongoose';
-import type { AgentList, AgentBuilderAgent, AgentBuilderDeps, AgentBuilderUser } from './builder';
+import type { AgentBuilderAgent, AgentBuilderDeps, AgentBuilderUser } from './builder';
 import type { ServerRequest } from '~/types';
 import {
   getBuilderAgent,
@@ -61,7 +61,7 @@ beforeAll(async () => {
     checkPermission: (params) =>
       acl.checkPermission({ ...params, resourceId: params.resourceId as Types.ObjectId }),
     findAccessibleResources: (params) => acl.findAccessibleResources(params),
-    listAcceptedAgents: (params) => methods.listAcceptedAgents(params),
+    getListAgentsByAccess: (params) => methods.getListAgentsByAccess(params),
   };
 });
 
@@ -169,72 +169,108 @@ describe('listBuilderAgents', () => {
 
   it('gives the same search result whether or not the blocked text matches', async () => {
     const user = await createUser();
-    const visible = await createAgentFor(user, { name: 'Shared', description: '5827 and 5837' });
     const blocked = await createAgentFor(user, { description: 'Uses sk-private-token-5827' });
+    await grant(user, blocked, PermissionBits.VIEW);
+    const filters = {
+      agentInstructions: { pii: { starterPatterns: ['sk_prefix'] } },
+    } as FiltersConfig;
+
+    const hit = await listBuilderAgents(user, { search: '5827' }, deps, undefined, filters);
+    const miss = await listBuilderAgents(user, { search: '5837' }, deps, undefined, filters);
+    const unfiltered = await listBuilderAgents(user, {}, deps, undefined, filters);
+
+    expect(hit).toEqual({ ok: true, value: { agents: [] } });
+    expect(hit).toEqual(miss);
+    expect(unfiltered.ok && unfiltered.value.agents).toEqual([
+      { id: blocked.id, name: '', description: '', blocked_content: true },
+    ]);
+  });
+
+  it('advances the cursor past blocked rows a search leaves out', async () => {
+    const user = await createUser();
+    const visible = await createAgentFor(user, { name: 'Match clean' });
+    const blocked = await createAgentFor(user, { name: 'Match sk-private-token' });
     await grant(user, visible, PermissionBits.VIEW);
     await grant(user, blocked, PermissionBits.VIEW);
     const filters = {
       agentInstructions: { pii: { starterPatterns: ['sk_prefix'] } },
     } as FiltersConfig;
-    const search = (text: string, limit?: number) =>
-      listBuilderAgents(user, { search: text, limit }, deps, undefined, filters);
 
-    for (const limit of [undefined, 1]) {
-      const hit = await search('5827', limit);
-      const miss = await search('5837', limit);
+    const first = await listBuilderAgents(
+      user,
+      { search: 'Match', limit: 1 },
+      deps,
+      undefined,
+      filters,
+    );
+    const cursor = first.ok ? first.value.next_cursor : undefined;
+    const second = await listBuilderAgents(
+      user,
+      { search: 'Match', limit: 1, cursor },
+      deps,
+      undefined,
+      filters,
+    );
 
-      expect(hit).toEqual({
-        ok: true,
-        value: { agents: [{ id: visible.id, name: 'Shared', description: '5827 and 5837' }] },
-      });
-      expect(hit).toEqual(miss);
-    }
-    const unfiltered = await listBuilderAgents(user, {}, deps, undefined, filters);
-    expect(unfiltered.ok && unfiltered.value.agents).toContainEqual({
-      id: blocked.id,
-      name: '',
-      description: '',
-      blocked_content: true,
-    });
+    expect(first).toEqual({ ok: true, value: { agents: [], next_cursor: expect.any(String) } });
+    expect(second.ok && second.value.agents.map((agent) => agent.id)).toEqual([visible.id]);
   });
 
-  it('pages a search by the rows it accepts, past any blocked rows', async () => {
+  it('runs one listing query per search page, however many blocked rows match', async () => {
     const user = await createUser();
-    const agents = [
-      await createAgentFor(user, { name: 'Match one' }),
-      await createAgentFor(user, { name: 'Match sk-private-token' }),
-      await createAgentFor(user, { name: 'Match two' }),
-      await createAgentFor(user, { name: 'Match sk-private-token again' }),
-    ];
-    for (const agent of agents) {
-      await grant(user, agent, PermissionBits.VIEW);
-    }
+    const author = new mongoose.Types.ObjectId(user.id);
+    const visible = await createAgentFor(user, { name: 'Shared', description: '5827 and 5837' });
+    await grant(user, visible, PermissionBits.VIEW);
+    const blocked = await mongoose.models.Agent.insertMany(
+      Array.from({ length: 128 }, (_, index) => ({
+        id: `agent_${new mongoose.Types.ObjectId().toString()}`,
+        name: `Blocked ${index}`,
+        description: 'Uses sk-private-token-5827',
+        provider: 'openai',
+        model: 'gpt-4o',
+        author,
+      })),
+    );
+    await mongoose.models.AclEntry.insertMany(
+      blocked.map((agent) => ({
+        principalType: PrincipalType.USER,
+        principalId: author,
+        principalModel: PrincipalModel.USER,
+        resourceType: ResourceType.AGENT,
+        resourceId: agent._id,
+        permBits: PermissionBits.VIEW,
+        grantedBy: author,
+      })),
+    );
     const filters = {
       agentInstructions: { pii: { starterPatterns: ['sk_prefix'] } },
     } as FiltersConfig;
-
-    const pages: AgentList[] = [];
-    let cursor: string | undefined;
-    do {
-      const result = await listBuilderAgents(
-        user,
-        { search: 'Match', limit: 1, cursor },
-        deps,
-        undefined,
-        filters,
-      );
-      if (!result.ok) {
-        throw new Error(result.error.code);
+    const listing = jest.spyOn(deps, 'getListAgentsByAccess');
+    const queries: string[] = [];
+    mongoose.set('debug', (collection: string, method: string) => {
+      if (collection === 'agents') {
+        queries.push(method);
       }
-      pages.push(result.value);
-      cursor = result.value.next_cursor;
-    } while (cursor && pages.length < 10);
+    });
+    const count = async (search: string) => {
+      queries.length = 0;
+      listing.mockClear();
+      const result = await listBuilderAgents(user, { search, limit: 1 }, deps, undefined, filters);
+      expect(JSON.stringify(result)).not.toContain('sk-private-token');
+      return { calls: listing.mock.calls.length, queries: [...queries] };
+    };
 
-    expect(pages).toHaveLength(2);
-    expect(pages.every((page) => page.agents.length === 1)).toBe(true);
-    expect(pages.flatMap((page) => page.agents.map((agent) => agent.id)).sort()).toEqual(
-      [agents[0].id, agents[2].id].sort(),
-    );
+    try {
+      const hit = await count('5827');
+      const miss = await count('5837');
+
+      expect(hit.calls).toBe(1);
+      expect(hit.queries).toEqual(['find']);
+      expect(hit).toEqual(miss);
+    } finally {
+      mongoose.set('debug', false);
+      listing.mockRestore();
+    }
   });
 
   it('matches search against name and description', async () => {
@@ -751,7 +787,7 @@ describe('agent builder runtime tools', () => {
         hasCapability: deps.hasCapability,
         checkPermission: deps.checkPermission,
         findAccessibleResources: deps.findAccessibleResources,
-        listAcceptedAgents: deps.listAcceptedAgents,
+        getListAgentsByAccess: deps.getListAgentsByAccess,
         getRoleByName: async () => ({ permissions: { AGENTS: { USE: true } } }) as never,
         checkCapability,
       });
