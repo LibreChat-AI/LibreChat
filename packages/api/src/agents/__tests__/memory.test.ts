@@ -177,6 +177,24 @@ describe('createMemoryTool', () => {
       expect(mockSetMemory).not.toHaveBeenCalled();
     });
 
+    it('preserves explicitly configured legacy keys in validKeys', async () => {
+      const tool = createMemoryTool({
+        userId: 'test-user',
+        setMemory: mockSetMemory,
+        validKeys: ['work-info', 'preferences'],
+      });
+
+      const result = await tool.func({ key: 'work-info', value: 'Works on backend' });
+
+      expect(result[0]).toBe('Memory set for key "work-info" (16 tokens)');
+      expect(mockSetMemory).toHaveBeenCalledWith({
+        userId: 'test-user',
+        key: 'work-info',
+        value: 'Works on backend',
+        tokenCount: 16,
+      });
+    });
+
     it('accepts keys with digits and trims surrounding whitespace', async () => {
       const tool = createMemoryTool({
         userId: 'test-user',

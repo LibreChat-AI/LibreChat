@@ -302,18 +302,18 @@ export const createMemoryTool = ({
           }
 
           const trimmedKey = key.trim();
-          if (validKeys && validKeys.length > 0 && !validKeys.includes(trimmedKey)) {
-            logger.warn('Memory Agent rejected an invalid memory key', {
-              keyLength: trimmedKey.length,
-              allowedKeyCount: validKeys.length,
-            });
-            return [
-              `Invalid key "${trimmedKey}". Must be one of: ${validKeys.join(', ')}`,
-              undefined,
-            ];
-          }
-
-          if (!isValidMemoryKey(trimmedKey)) {
+          if (validKeys && validKeys.length > 0) {
+            if (!validKeys.includes(trimmedKey)) {
+              logger.warn('Memory Agent rejected an invalid memory key', {
+                keyLength: trimmedKey.length,
+                allowedKeyCount: validKeys.length,
+              });
+              return [
+                `Invalid key "${trimmedKey}". Must be one of: ${validKeys.join(', ')}`,
+                undefined,
+              ];
+            }
+          } else if (!isValidMemoryKey(trimmedKey)) {
             logger.warn('Memory Agent rejected an invalid memory key format', {
               keyLength: trimmedKey.length,
             });
