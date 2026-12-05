@@ -11,7 +11,10 @@ jest.mock('~/hooks', () => ({
   useClockFormat: () => true,
   useWeekStart: () => 0,
 }));
-jest.mock('~/Providers', () => ({ useAgentsMapContext: () => ({ root: { name: 'Root' } }) }));
+jest.mock('~/Providers', () => ({
+  useAgentsMapContext: () => ({ root: { name: 'Root' } }),
+  useLiveAnnouncer: () => ({ announcePolite: jest.fn(), announceAssertive: jest.fn() }),
+}));
 jest.mock('react-i18next', () => ({
   useTranslation: () => ({ t: (key: string) => key, i18n: { language: 'en-US' } }),
   Trans: () => null,

@@ -1,19 +1,84 @@
-import { Navigate, useLocation } from 'react-router-dom';
+import { Navigate, useLocation, useSearchParams } from 'react-router-dom';
 import AutomationsBody from '~/components/Automations/Page';
+import Schedule from '~/components/Automations/Schedule';
+import Activity from '~/components/Automations/Activity';
 
-/** Automations: everything that runs an agent with nobody at the keyboard, in one place. */
-export default function Automations() {
-  return <AutomationsBody />;
+function rewriteLegacyActivityParams(params: URLSearchParams, scopeEveryone: boolean) {
+  const next = new URLSearchParams(params);
+  next.delete('tab');
+  const subscription = next.get('subscription');
+  if (subscription != null && subscription !== '') {
+    next.delete('subscription');
+    if (!scopeEveryone && !next.has('automation')) {
+      next.set('automation', `event:${subscription}`);
+    }
+  }
+  if (scopeEveryone) {
+    next.set('scope', 'everyone');
+  }
+  return next;
 }
 
 /**
- * The address the Events page had: kept, so a link to it (and its tab and subscription) still
- * lands in Automations.
+ * Automations page: `/automations` is Activity, `?schedule=` opens the full-page schedule editor,
+ * and legacy tab URLs redirect cleanly. `?tab=connections` and `?subscription=` stay wired to the
+ * legacy page until PRs 3 and 4 move event editing into the panel and Connections into Settings.
+ */
+export default function Automations() {
+  const [params, setParams] = useSearchParams();
+  const schedule = params.get('schedule');
+  const tab = params.get('tab');
+  const subscription = params.get('subscription');
+
+  if (tab === 'activity') {
+    const next = rewriteLegacyActivityParams(params, false);
+    const query = next.toString();
+    return <Navigate to={`/automations${query ? `?${query}` : ''}`} replace />;
+  }
+
+  if (tab === 'all') {
+    const next = rewriteLegacyActivityParams(params, true);
+    return <Navigate to={`/automations?${next.toString()}`} replace />;
+  }
+
+  if (schedule != null && schedule !== '') {
+    return (
+      <Schedule
+        id={schedule}
+        onLeave={() =>
+          setParams((prev) => {
+            const next = new URLSearchParams(prev);
+            next.delete('schedule');
+            return next;
+          })
+        }
+      />
+    );
+  }
+
+  if (tab === 'connections' || (subscription != null && subscription !== '')) {
+    return <AutomationsBody />;
+  }
+
+  return <Activity />;
+}
+
+/**
+ * The address the Events page had: kept so links to it and its tabs land on the matching
+ * Automations route.
  */
 export function EventsRedirect() {
   const { search } = useLocation();
   const params = new URLSearchParams(search);
-  if (params.get('tab') === 'subscriptions') params.delete('tab');
-  const query = params.toString();
+  const tab = params.get('tab');
+  let target = params;
+  if (tab === 'activity') {
+    target = rewriteLegacyActivityParams(params, false);
+  } else if (tab === 'all') {
+    target = rewriteLegacyActivityParams(params, true);
+  } else if (tab === 'subscriptions') {
+    params.delete('tab');
+  }
+  const query = target.toString();
   return <Navigate to={`/automations${query ? `?${query}` : ''}`} replace />;
 }
