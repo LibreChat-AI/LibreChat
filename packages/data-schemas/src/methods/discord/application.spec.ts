@@ -250,5 +250,79 @@ describe.each(['standalone', 'replica set'])(
           scopeFind.mockRestore();
         }
       }));
+
+    it('enforces recreation intent expiry against database server time', () =>
+      tenant(async () => {
+        const input = request();
+        await expect(storage.configure(input)).resolves.toMatchObject({ ok: true });
+        const expiredToken = randomUUID();
+        await expect(
+          storage.saveRegistration({
+            applicationId: input.applicationId,
+            value: {
+              token: expiredToken,
+              revision: input.operationId,
+              version: 1,
+              status: { state: 'pending' },
+              owned: { link: { id: '1', definition: 'old' } },
+              intents: {
+                link: { oldId: '1', revision: input.operationId, version: 1, expiresAt: 0 },
+              },
+            },
+          }),
+        ).resolves.toBe(true);
+        await expect(
+          storage.saveRegistration({
+            applicationId: input.applicationId,
+            expectedToken: expiredToken,
+            intent: { name: 'link', oldId: '1' },
+            value: {
+              token: randomUUID(),
+              revision: input.operationId,
+              version: 1,
+              status: { state: 'pending' },
+              owned: { link: { id: '2', definition: 'new' } },
+              intents: {},
+            },
+          }),
+        ).resolves.toBe(false);
+        const liveToken = randomUUID();
+        await expect(
+          storage.saveRegistration({
+            applicationId: input.applicationId,
+            expectedToken: expiredToken,
+            value: {
+              token: liveToken,
+              revision: input.operationId,
+              version: 1,
+              status: { state: 'pending' },
+              owned: { link: { id: '1', definition: 'old' } },
+              intents: {
+                link: {
+                  oldId: '1',
+                  revision: input.operationId,
+                  version: 1,
+                  expiresAt: Date.now() + 60_000,
+                },
+              },
+            },
+          }),
+        ).resolves.toBe(true);
+        await expect(
+          storage.saveRegistration({
+            applicationId: input.applicationId,
+            expectedToken: liveToken,
+            intent: { name: 'link', oldId: '1' },
+            value: {
+              token: randomUUID(),
+              revision: input.operationId,
+              version: 1,
+              status: { state: 'pending' },
+              owned: { link: { id: '2', definition: 'new' } },
+              intents: {},
+            },
+          }),
+        ).resolves.toBe(true);
+      }));
   },
 );

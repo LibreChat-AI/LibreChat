@@ -3,14 +3,7 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { getTenantId, SYSTEM_TENANT_ID } from '@librechat/data-schemas';
 import { channelSnowflakeSchema, configureDiscordApplicationSchema } from 'librechat-data-provider';
 import type {
-  createDiscordDirectoryStorage,
-  createDiscordBindingStorage,
-  createDiscordApplicationStorage,
-  createDiscordGuildStorage,
-  DiscordInstallStorage,
-  DiscordInstallError,
-} from '@librechat/data-schemas';
-import type {
+  DiscordRegistrationStatus,
   DiscordApplicationsPage,
   DiscordGuildsPage,
   DiscordBindingChange,
@@ -18,9 +11,18 @@ import type {
   DiscordBindingStatus,
   ConfigureDiscordApplication,
 } from 'librechat-data-provider';
+import type {
+  createDiscordDirectoryStorage,
+  createDiscordBindingStorage,
+  createDiscordApplicationStorage,
+  createDiscordGuildStorage,
+  DiscordInstallStorage,
+  DiscordInstallError,
+} from '@librechat/data-schemas';
 import type { DiscordProviderClient, DiscordProviderError } from './client';
 import type { SafeErrorMetadata } from '~/utils/errors';
 import { getSafeErrorMetadata } from '~/utils/errors';
+import { reconcileCommands } from './registration';
 
 type Applications = ReturnType<typeof createDiscordApplicationStorage>;
 type Guilds = ReturnType<typeof createDiscordGuildStorage>;
@@ -34,6 +36,7 @@ export interface DiscordManagementSettings {
   enabled: boolean;
   flowLifetimeMs: number;
   applicationClaimTtlMs: number;
+  commandRecreationTtlMs: number;
 }
 export type DiscordManagementError =
   | DiscordProviderError
@@ -138,6 +141,37 @@ export function createDiscordManagementService(deps: {
     };
   }
   return {
+    commands(
+      principal: DiscordManagementPrincipal,
+      applicationId: string,
+      revision: string,
+      write: boolean,
+    ): Promise<DiscordManagementResult<DiscordRegistrationStatus>> {
+      return protect(async () => {
+        if (!(await authorized(principal))) return failure('forbidden');
+        const config = await settings();
+        if (!config.enabled) return failure('not_configured');
+        const application = await deps.applications.credentials(applicationId);
+        if (!application || application.revision !== revision) return failure('changed');
+        return reconcileCommands({
+          storage: deps.applications,
+          provider: deps.provider,
+          applicationId,
+          revision,
+          write,
+          botToken: await deps.decrypt(application.encryptedBotToken),
+          ttl: config.commandRecreationTtlMs,
+          allowed: async () => {
+            const [actor, policy, current] = await Promise.all([
+              authorized(principal),
+              settings(),
+              deps.applications.read(applicationId),
+            ]);
+            return actor && policy.enabled && current?.revision === revision;
+          },
+        });
+      });
+    },
     binding(
       principal: DiscordManagementPrincipal,
       agentId: string,

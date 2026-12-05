@@ -97,6 +97,7 @@ export interface DiscordManagementHandlers {
   unbind: RequestHandler;
   disconnect: RequestHandler;
   configure: RequestHandler;
+  commands: RequestHandler;
   connect: RequestHandler;
   cancel: RequestHandler;
   callback: RequestHandler;
@@ -259,6 +260,13 @@ export function createDiscordManagementHandlers(deps: {
         return;
       }
       send(res, await deps.service.disconnect(principal, id.data, body.data.revision));
+    }),
+    commands: browser(async (req, res, principal) => {
+      const app = channelSnowflakeSchema.safeParse(req.params.applicationId);
+      const write = req.method === 'POST';
+      const input = z.strictObject({ revision: z.uuid() }).safeParse(write ? req.body : req.query);
+      if (!input.success || !app.success) return void res.sendStatus(400);
+      send(res, await deps.service.commands(principal, app.data, input.data.revision, write));
     }),
     configure: browser(async (req, res, principal) => {
       const input = configureDiscordApplicationSchema.safeParse(req.body);
