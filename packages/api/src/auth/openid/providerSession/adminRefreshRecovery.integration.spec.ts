@@ -83,6 +83,8 @@ function makeConfig(
     mode,
     algorithms: ['RS256'],
     clockToleranceSec: 60,
+    jwksRefetchIntervalMs: 1000,
+    discoveryRetryIntervalMs: 1000,
     maxTokenAgeSec: 120,
     maxBodyBytes: 16384,
     rateLimit: { windowMs: 60_000, max: 60 },
