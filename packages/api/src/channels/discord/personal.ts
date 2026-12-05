@@ -12,7 +12,6 @@ import type {
 } from 'librechat-data-provider';
 import type { DiscordHttpConfig, createDiscordManagementSettingsReader } from './runtime';
 import type { DiscordProviderClient } from './client';
-import { decryptCredential } from '~/crypto/credentials';
 import { mapWithConcurrency } from '~/utils/promise';
 
 type Consent = ReturnType<typeof createDiscordConsentStorage>;
@@ -25,6 +24,7 @@ export function createDiscordPersonalLinks(deps: {
   applications: Pick<ReturnType<typeof createDiscordApplicationStorage>, 'credentials' | 'read'>;
   readSettings: ReturnType<typeof createDiscordManagementSettingsReader>;
   canUse: (userId: string, agentId: string) => Promise<boolean>;
+  decrypt: (value: string) => Promise<string>;
   provider: (config: DiscordHttpConfig) => Pick<DiscordProviderClient, 'inspectChannel'>;
 }) {
   async function grant(userId: string, row: Row) {
@@ -50,7 +50,7 @@ export function createDiscordPersonalLinks(deps: {
     if (!app) return null;
     let botToken: string;
     try {
-      botToken = await decryptCredential(app.encryptedBotToken);
+      botToken = await deps.decrypt(app.encryptedBotToken);
     } catch {
       // Unreadable stored credentials prevent name lookup; the user can still revoke this row.
       return null;

@@ -1,5 +1,6 @@
 const mongoose = require('mongoose');
 const {
+  decryptCredential,
   createDiscordIngressRuntime,
   createDiscordBrowserConsent,
   createDiscordPersonalLinks,
@@ -44,6 +45,7 @@ module.exports = {
     consent,
     readSettings,
     canUse: access,
+    decrypt: decryptCredential,
     provider: createDiscordProviderFactory({
       publicBaseUrl: process.env.DOMAIN_SERVER,
       fetch: createProxyAwareFetch(),
