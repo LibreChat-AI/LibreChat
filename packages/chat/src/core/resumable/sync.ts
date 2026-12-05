@@ -19,6 +19,7 @@ import type {
 } from 'librechat-data-provider';
 import type { StreamContext } from './terminal';
 import type { StepEvent } from '../reducer';
+import { hasConcreteConversationId, isInitialNewConversation } from './messages';
 import { recordCompaction, recordCompactionStep } from './compaction';
 import { getStepEventId, isOAuthStepEvent } from './events';
 import { buildResumeEventSubmission } from './resume';
@@ -42,15 +43,29 @@ export function handleSync(ctx: StreamContext, data: ChatSyncFrame): void {
   /** Kept so the snapshot can replace this run's optimistic rows in place if it assigns the
    *  turn its durable ids. */
   const previous = sub.submission;
-  const resumeSubmission = buildResumeEventSubmission(
-    sub.submission,
-    sub.userMessage,
-    data.resumeState,
-  );
+  const { resumeState } = data;
+  const resumeSubmission = buildResumeEventSubmission(sub.submission, sub.userMessage, resumeState);
   sub.replaceSubmission(resumeSubmission);
   sub.userMessage = resumeSubmission.userMessage;
-  if (data.resumeState?.userMessage != null) {
+  if (resumeState?.userMessage != null) {
     run.identityConfirmed = true;
+    const snapshotId = resumeState.conversationId ?? resumeState.userMessage.conversationId;
+    const mounted = run.mountedSubmission;
+    if (
+      sub.startedAsNewConversation &&
+      !run.createdStreamIds.has(currentStreamId) &&
+      snapshotId === currentStreamId &&
+      mounted != null &&
+      isInitialNewConversation(mounted) &&
+      host.pane.ownsSubmission?.(mounted) !== false
+    ) {
+      // The start already moved the URL and cache. If CREATED was lost, the pane
+      // still reads the draft key until it adopts the server's conversation id.
+      host.pane.updateConversation?.((current) => {
+        if (current == null || hasConcreteConversationId(current.conversationId)) return current;
+        return { ...current, conversationId: currentStreamId };
+      });
+    }
   }
   /**
    * Totals rebuild from the persisted backfill at sync. Replayed or
