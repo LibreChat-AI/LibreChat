@@ -1,8 +1,7 @@
-import { useCallback, useContext, useEffect, useId, useMemo, useRef, useState } from 'react';
-import { useSetAtom } from 'jotai';
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { Controller } from 'react-hook-form';
 import { useTranslation } from 'react-i18next';
-import { UNSAFE_DataRouterContext, useBlocker, useNavigate } from 'react-router-dom';
+import { useNavigate } from 'react-router-dom';
 import { Folder, LockKeyhole, Maximize2, Play, ShieldCheck, Trash2 } from 'lucide-react';
 import { PermissionTypes, Permissions, SCHEDULE_CRON_MAX_LENGTH } from 'librechat-data-provider';
 import {
@@ -24,11 +23,18 @@ import {
 import type { ScheduleFrequency, TSchedule } from 'librechat-data-provider';
 import type { SaveState } from '~/components/Workspace/Page/Status';
 import {
+  LeaveHistoryGuard,
+  useAskBeforeLeaving,
+  useAskOtherLeaveGuards,
+  useRegisterLeaveGuard,
+  useSaveShortcut,
+  useUnloadGuard,
+} from '~/components/Workspace/Page/guard';
+import {
   formatRunInstant,
   formatScheduleDay,
   formatScheduleDayNarrow,
 } from '~/components/SidePanel/Schedules/cadence';
-import { leaveGuardAtom, useSaveShortcut, useUnloadGuard } from '~/components/Workspace/Page/guard';
 import { CHAT_RUNS, activityRunLabels } from '~/components/SidePanel/Agents/Events/labels';
 import ScheduleMCPRecovery from '~/components/SidePanel/Schedules/ScheduleMCPRecovery';
 import DeleteSchedule from '~/components/SidePanel/Schedules/DeleteSchedule';
@@ -49,25 +55,6 @@ import { cn, getMessageTimestamp } from '~/utils';
 import { PanelFooter } from '~/components/ui';
 
 const PANEL_FORM_ID = 'automations-schedule-panel-form';
-
-function HistoryGuard({
-  active,
-  onBlocked,
-}: {
-  active: boolean;
-  onBlocked: (proceed: () => void, reset: () => void) => void;
-}) {
-  const blocker = useBlocker(({ historyAction }) => active && historyAction === 'POP');
-  useEffect(() => {
-    if (blocker.state === 'blocked') {
-      onBlocked(
-        () => blocker.proceed(),
-        () => blocker.reset(),
-      );
-    }
-  }, [blocker, onBlocked]);
-  return null;
-}
 
 const PLACEHOLDER: TSchedule = {
   id: '',
@@ -163,10 +150,11 @@ function SchedulePanelBody({
   const consentButtonRef = useRef<HTMLButtonElement>(null);
   const projectRequiredRef = useRef(false);
   const afterSave = useRef<((saved?: TSchedule) => void) | null>(null);
-  const heldHistory = useRef<(() => void) | null>(null);
-  const setLeaveGuard = useSetAtom(leaveGuardAtom);
-  const dataRouter = useContext(UNSAFE_DataRouterContext);
-  const [pendingLeave, setPendingLeave] = useState<((saved?: TSchedule) => void) | null>(null);
+  const cancelPendingLeave = useRef<(() => void) | null>(null);
+  const [pendingLeave, setPendingLeave] = useState<{
+    go: (saved?: TSchedule) => void;
+    cancel?: () => void;
+  } | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [consenting, setConsenting] = useState(false);
 
@@ -181,6 +169,7 @@ function SchedulePanelBody({
     schedule: base,
     agentId,
     onDone: (done) => {
+      cancelPendingLeave.current = null;
       if (isNew) {
         const next = afterSave.current ?? onBack;
         afterSave.current = null;
@@ -195,10 +184,8 @@ function SchedulePanelBody({
     },
     onFailed: () => {
       afterSave.current = null;
-      if (heldHistory.current != null) {
-        heldHistory.current();
-        heldHistory.current = null;
-      }
+      cancelPendingLeave.current?.();
+      cancelPendingLeave.current = null;
     },
   });
 
@@ -299,24 +286,12 @@ function SchedulePanelBody({
   useSaveShortcut(formRef, !readOnly, f.isLoading);
   useUnloadGuard(unsaved);
 
-  useEffect(() => {
-    if (!unsaved) {
-      return;
-    }
-    const guard = (go: () => void) => {
-      setPendingLeave(() => () => go());
-    };
-    setLeaveGuard(() => guard);
-    return () => setLeaveGuard((current) => (current === guard ? null : current));
-  }, [setLeaveGuard, unsaved]);
-
-  const onHistoryBlocked = useCallback((proceed: () => void, reset: () => void) => {
-    heldHistory.current = reset;
-    setPendingLeave(() => () => {
-      heldHistory.current = null;
-      proceed();
-    });
+  const registerGuard = useCallback((go: () => void, onCancel?: () => void) => {
+    setPendingLeave({ go: () => go(), cancel: onCancel });
   }, []);
+  const guardId = useRegisterLeaveGuard(unsaved, registerGuard);
+  const askBeforeLeaving = useAskBeforeLeaving();
+  const askOtherLeaveGuards = useAskOtherLeaveGuards(guardId);
 
   let saveState: SaveState = 'saved';
   if (readOnly) {
@@ -335,7 +310,7 @@ function SchedulePanelBody({
 
   const guardMove = (go: (savedSchedule?: TSchedule) => void) => {
     if (pending && !readOnly) {
-      setPendingLeave(() => go);
+      setPendingLeave({ go });
       return;
     }
     go();
@@ -343,8 +318,10 @@ function SchedulePanelBody({
 
   const expandToFullPage = (savedSchedule?: TSchedule) => {
     const targetId = savedSchedule?.id ?? (current != null && !isNew ? current.id : 'new');
-    onBack();
-    navigate(`/automations?schedule=${encodeURIComponent(targetId)}`);
+    askOtherLeaveGuards(() => {
+      onBack();
+      navigate(`/automations?schedule=${encodeURIComponent(targetId)}`);
+    });
   };
   const cronProblem = cadence.cronIsValid ? null : localize('com_ui_schedule_cron_invalid');
   const problem = cronProblem ?? cadence.error;
@@ -441,7 +418,7 @@ function SchedulePanelBody({
                 fallbackAgentId={base?.agent_id ?? selectedAgentId}
                 agentNames={f.mcpRecoveryOutcomes.length > 0 ? agents.names : agentNames}
                 onOpenAgent={(ownerId) =>
-                  guardMove(() => navigate(`/c/new?agent_id=${encodeURIComponent(ownerId)}`))
+                  askBeforeLeaving(() => navigate(`/c/new?agent_id=${encodeURIComponent(ownerId)}`))
                 }
               />
             </Alert>
@@ -909,7 +886,7 @@ function SchedulePanelBody({
                     variant="section-add"
                     size="xs"
                     onClick={() =>
-                      guardMove(() =>
+                      askBeforeLeaving(() =>
                         navigate(
                           `/automations?automation=schedule:${encodeURIComponent(current.id)}`,
                         ),
@@ -919,11 +896,29 @@ function SchedulePanelBody({
                     {localize('com_ui_automations_view_all')}
                   </Button>
                 </div>
-                {recentRuns.length === 0 ? (
+                {history.isError && (
+                  <Alert variant="error">
+                    <div className="flex items-center justify-between gap-2">
+                      <span>{localize('com_ui_error')}</span>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="xs"
+                        onClick={() => {
+                          void history.refetch();
+                        }}
+                      >
+                        {localize('com_ui_retry')}
+                      </Button>
+                    </div>
+                  </Alert>
+                )}
+                {!history.isError && !history.isLoading && recentRuns.length === 0 && (
                   <p className="text-text-secondary text-xs">
                     {localize('com_ui_automations_no_runs_yet')}
                   </p>
-                ) : (
+                )}
+                {recentRuns.length > 0 && (
                   <ul className="flex flex-col gap-1">
                     {recentRuns.map((run) => {
                       const ts = getMessageTimestamp(
@@ -956,7 +951,7 @@ function SchedulePanelBody({
                               variant="link"
                               size="xs"
                               onClick={() =>
-                                guardMove(() =>
+                                askBeforeLeaving(() =>
                                   navigate(`/c/${encodeURIComponent(run.conversationId!)}`),
                                 )
                               }
@@ -1067,30 +1062,28 @@ function SchedulePanelBody({
         </>
       )}
 
-      {dataRouter != null && <HistoryGuard active={unsaved} onBlocked={onHistoryBlocked} />}
+      <LeaveHistoryGuard guardId={guardId} />
 
       <Leave
         open={pendingLeave != null}
         onOpenChange={(open) => {
           if (!open) {
+            pendingLeave?.cancel?.();
             setPendingLeave(null);
-            if (heldHistory.current != null) {
-              heldHistory.current();
-              heldHistory.current = null;
-            }
           }
         }}
         triggerRef={backButtonRef}
         description={localize('com_ui_schedule_leave_desc')}
         onDiscard={() => {
-          const go = pendingLeave;
+          const next = pendingLeave;
           setPendingLeave(null);
-          go?.();
+          next?.go();
         }}
         onSave={() => {
-          const go = pendingLeave;
+          const next = pendingLeave;
           setPendingLeave(null);
-          afterSave.current = go;
+          afterSave.current = next?.go ?? null;
+          cancelPendingLeave.current = next?.cancel ?? null;
           formRef.current?.requestSubmit();
         }}
       />

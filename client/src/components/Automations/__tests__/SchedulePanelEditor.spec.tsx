@@ -1,10 +1,15 @@
+import { useRef } from 'react';
 import { MemoryRouter } from 'react-router-dom';
 import { createStore, Provider as JotaiProvider } from 'jotai';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import type { TSchedule } from 'librechat-data-provider';
 import type { ReactNode } from 'react';
-import { leaveGuardAtom } from '~/components/Workspace/Page/guard';
+import {
+  leaveGuardAtom,
+  useRegisterLeaveGuard,
+  useSaveShortcut,
+} from '~/components/Workspace/Page/guard';
 import SchedulePanelEditor from '../SchedulePanelEditor';
 
 const mockNavigate = jest.fn();
@@ -286,5 +291,127 @@ describe('SchedulePanelEditor', () => {
 
     unmount();
     expect(jotaiStore.get(leaveGuardAtom)).toBeNull();
+  });
+
+  it('scopes Ctrl/Cmd+S to the focused editor and composes stacked leave guards without clobbering', () => {
+    const pageSubmit = jest.fn((event: React.FormEvent) => event.preventDefault());
+    const panelSubmit = jest.fn((event: React.FormEvent) => event.preventDefault());
+    const pageAsked = jest.fn((go: () => void) => go());
+    const panelAsked = jest.fn((go: () => void) => go());
+
+    function DualEditors({ showPanel }: { showPanel: boolean }) {
+      const pageFormRef = useRef<HTMLFormElement>(null);
+      const panelFormRef = useRef<HTMLFormElement>(null);
+      useSaveShortcut(pageFormRef, true, false);
+      useSaveShortcut(panelFormRef, showPanel, false);
+      useRegisterLeaveGuard(true, pageAsked);
+      useRegisterLeaveGuard(showPanel, panelAsked);
+      return (
+        <>
+          <form ref={pageFormRef} onSubmit={pageSubmit}>
+            <input aria-label="Page field" />
+          </form>
+          {showPanel && (
+            <form ref={panelFormRef} onSubmit={panelSubmit}>
+              <input aria-label="Panel field" />
+            </form>
+          )}
+        </>
+      );
+    }
+
+    const jotaiStore = createStore();
+    const { rerender } = render(
+      <JotaiProvider store={jotaiStore}>
+        <DualEditors showPanel={true} />
+      </JotaiProvider>,
+    );
+
+    screen.getByLabelText('Panel field').focus();
+    fireEvent.keyDown(window, { key: 's', ctrlKey: true });
+    expect(panelSubmit).toHaveBeenCalledTimes(1);
+    expect(pageSubmit).not.toHaveBeenCalled();
+
+    screen.getByLabelText('Page field').focus();
+    fireEvent.keyDown(window, { key: 's', ctrlKey: true });
+    expect(pageSubmit).toHaveBeenCalledTimes(1);
+    expect(panelSubmit).toHaveBeenCalledTimes(1);
+
+    const finalMove = jest.fn();
+    jotaiStore.get(leaveGuardAtom)?.(finalMove);
+    expect(panelAsked).toHaveBeenCalledTimes(1);
+    expect(pageAsked).toHaveBeenCalledTimes(1);
+    expect(finalMove).toHaveBeenCalledTimes(1);
+
+    rerender(
+      <JotaiProvider store={jotaiStore}>
+        <DualEditors showPanel={false} />
+      </JotaiProvider>,
+    );
+    expect(jotaiStore.get(leaveGuardAtom)).toBe(pageAsked);
+  });
+
+  it('asks a dirty sibling editor before navigating via Expand, View all, or recent run links', () => {
+    const siblingGuard = jest.fn((go: () => void) => {
+      pendingGo = go;
+    });
+    let pendingGo: (() => void) | null = null;
+
+    function SiblingDirtyEditor() {
+      useRegisterLeaveGuard(true, siblingGuard);
+      return null;
+    }
+
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const jotaiStore = createStore();
+    const onBack = jest.fn();
+    render(
+      <QueryClientProvider client={queryClient}>
+        <JotaiProvider store={jotaiStore}>
+          <MemoryRouter>
+            <SiblingDirtyEditor />
+            <SchedulePanelEditor
+              schedule={sampleSchedule}
+              consentEnabled={false}
+              onBack={onBack}
+              onDeleted={jest.fn()}
+            />
+          </MemoryRouter>
+        </JotaiProvider>
+      </QueryClientProvider>,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Open in full page' }));
+    expect(siblingGuard).toHaveBeenCalledTimes(1);
+    expect(onBack).not.toHaveBeenCalled();
+    expect(mockNavigate).not.toHaveBeenCalled();
+
+    act(() => {
+      pendingGo?.();
+    });
+    expect(onBack).toHaveBeenCalledTimes(1);
+    expect(mockNavigate).toHaveBeenCalledWith('/automations?schedule=sched-1');
+
+    mockNavigate.mockClear();
+    pendingGo = null;
+    fireEvent.click(screen.getByRole('button', { name: 'View all' }));
+    expect(siblingGuard).toHaveBeenCalledTimes(2);
+    expect(mockNavigate).not.toHaveBeenCalled();
+
+    act(() => {
+      pendingGo?.();
+    });
+    expect(mockNavigate).toHaveBeenCalledWith('/automations?automation=schedule:sched-1');
+
+    mockNavigate.mockClear();
+    pendingGo = null;
+    fireEvent.click(screen.getByRole('button', { name: 'Open' }));
+    expect(siblingGuard).toHaveBeenCalledTimes(3);
+    expect(mockNavigate).not.toHaveBeenCalled();
+
+    act(() => {
+      pendingGo?.();
+    });
+    expect(mockNavigate).toHaveBeenCalledWith('/c/convo-1');
   });
 });

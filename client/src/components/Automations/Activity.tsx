@@ -155,11 +155,19 @@ export default function Activity() {
       !options.some((opt) => opt.value === automationParam)
     ) {
       const bareSchedule = schedulesById.get(automationParam);
+      const bareSubscription = canEvents
+        ? subscriptions.data?.subscriptions?.find((sub) => sub.id === automationParam)
+        : undefined;
       if (bareSchedule != null) {
         options.push({ value: automationParam, label: bareSchedule.name });
+      } else if (bareSubscription != null) {
+        options.push({
+          value: automationParam,
+          label: subscriptionTitle(bareSubscription, localize),
+        });
       } else {
         const retained = allRows.find(
-          (row) => row.automationKey === automationParam || row.automationId === automationParam,
+          (row) => row.automationKey === automationParam || row.rawId === automationParam,
         );
         const fallbackLabel =
           retained?.name ??

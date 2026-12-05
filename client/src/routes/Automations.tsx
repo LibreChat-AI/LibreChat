@@ -3,6 +3,22 @@ import AutomationsBody from '~/components/Automations/Page';
 import Schedule from '~/components/Automations/Schedule';
 import Activity from '~/components/Automations/Activity';
 
+function rewriteLegacyActivityParams(params: URLSearchParams, scopeEveryone: boolean) {
+  const next = new URLSearchParams(params);
+  next.delete('tab');
+  const subscription = next.get('subscription');
+  if (subscription != null && subscription !== '') {
+    next.delete('subscription');
+    if (!scopeEveryone && !next.has('automation')) {
+      next.set('automation', `event:${subscription}`);
+    }
+  }
+  if (scopeEveryone) {
+    next.set('scope', 'everyone');
+  }
+  return next;
+}
+
 /**
  * Automations page: `/automations` is Activity, `?schedule=` opens the full-page schedule editor,
  * and legacy tab URLs redirect cleanly. `?tab=connections` and `?subscription=` stay wired to the
@@ -15,16 +31,13 @@ export default function Automations() {
   const subscription = params.get('subscription');
 
   if (tab === 'activity') {
-    const next = new URLSearchParams(params);
-    next.delete('tab');
+    const next = rewriteLegacyActivityParams(params, false);
     const query = next.toString();
     return <Navigate to={`/automations${query ? `?${query}` : ''}`} replace />;
   }
 
   if (tab === 'all') {
-    const next = new URLSearchParams(params);
-    next.delete('tab');
-    next.set('scope', 'everyone');
+    const next = rewriteLegacyActivityParams(params, true);
     return <Navigate to={`/automations?${next.toString()}`} replace />;
   }
 
@@ -58,12 +71,14 @@ export function EventsRedirect() {
   const { search } = useLocation();
   const params = new URLSearchParams(search);
   const tab = params.get('tab');
-  if (tab === 'subscriptions' || tab === 'activity') {
-    params.delete('tab');
+  let target = params;
+  if (tab === 'activity') {
+    target = rewriteLegacyActivityParams(params, false);
   } else if (tab === 'all') {
+    target = rewriteLegacyActivityParams(params, true);
+  } else if (tab === 'subscriptions') {
     params.delete('tab');
-    params.set('scope', 'everyone');
   }
-  const query = params.toString();
+  const query = target.toString();
   return <Navigate to={`/automations${query ? `?${query}` : ''}`} replace />;
 }
