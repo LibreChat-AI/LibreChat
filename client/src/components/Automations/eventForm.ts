@@ -333,7 +333,8 @@ export function useEventForm({
   const { canUse: canUseProjects } = useProjectsAccess();
 
   const [toggled, setToggled] = useState<Subscription | undefined>();
-  const current = [subscription, live, toggled]
+  /** Put `live` last so a refreshed query wins equal-revision ties (e.g. auto-suspension without a revision bump). */
+  const current = [subscription, toggled, live]
     .filter((entry): entry is Subscription => entry != null)
     .reduce<
       Subscription | undefined

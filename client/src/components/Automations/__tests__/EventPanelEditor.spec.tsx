@@ -510,6 +510,20 @@ describe('EventPanelEditor', () => {
     );
     expect(stored.prompt).toBe('Updated after tool access');
     expect(stored.revision).toBe(7);
+
+    // Toggle Active back on (rev 7 -> 8), then simulate server auto-suspension at the same revision.
+    await user.click(screen.getByRole('switch', { name: 'Active' }));
+    await waitFor(() => expect(stored.revision).toBe(8));
+    expect(screen.getByRole('switch', { name: 'Active' })).toBeChecked();
+
+    stored = {
+      ...stored,
+      enabled: false,
+      suspended: { reason: 'failures', failures: 3, at: '2026-12-05T12:00:00Z' },
+    };
+    await queryClient.invalidateQueries();
+    await waitFor(() => expect(screen.getByRole('switch', { name: 'Active' })).not.toBeChecked());
+    expect(screen.getByText('com_ui_events_suspended_failures')).toBeInTheDocument();
   });
 
   it('creates a new subscription with preset provider and agent, including delivery options', async () => {
