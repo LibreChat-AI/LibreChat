@@ -681,4 +681,58 @@ describe('EventPanelEditor', () => {
       drawer.remove();
     }
   });
+
+  it('resets the draft on Discard and adopts a newly created trigger on Save and leave', async () => {
+    const first = renderEditor({ subscription: existingSub });
+    fireEvent.change(screen.getByLabelText('Instructions'), {
+      target: { value: 'Discarded event draft' },
+    });
+    expect(screen.getByRole('button', { name: 'Save' })).not.toBeDisabled();
+    const firstNavigate = jest.fn();
+    act(() => {
+      first.jotaiStore.get(leaveGuardAtom)?.(firstNavigate);
+    });
+    const discardDialog = await screen.findByRole('dialog');
+    fireEvent.click(within(discardDialog).getByRole('button', { name: 'Discard' }));
+    await waitFor(() => expect(firstNavigate).toHaveBeenCalledTimes(1));
+    expect(screen.getByLabelText('Instructions')).toHaveValue('Review this pull request.');
+    expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
+    expect(first.jotaiStore.get(leaveGuardAtom)).toBeNull();
+    first.unmount();
+
+    const created: Subscription = {
+      ...existingSub,
+      id: 'sub-created',
+      events: ['github.pull_request_review.submitted'],
+      prompt: 'Check every pull request',
+      revision: 1,
+    };
+    service.createAgentEventSubscription.mockResolvedValueOnce(created);
+
+    const second = renderEditor({
+      subscription: undefined,
+      initialProvider: 'github',
+      agentId: 'agent-1',
+    });
+    fireEvent.click(screen.getByRole('combobox', { name: 'Start a run when' }));
+    fireEvent.click(screen.getByRole('option', { name: 'A pull request review is submitted' }));
+    fireEvent.change(screen.getByLabelText('Instructions'), {
+      target: { value: 'Check every pull request' },
+    });
+
+    const secondNavigate = jest.fn();
+    act(() => {
+      second.jotaiStore.get(leaveGuardAtom)?.(secondNavigate);
+    });
+    const saveDialog = await screen.findByRole('dialog');
+    fireEvent.click(within(saveDialog).getByRole('button', { name: 'Save and leave' }));
+
+    await waitFor(() => {
+      expect(service.createAgentEventSubscription).toHaveBeenCalledTimes(1);
+      expect(secondNavigate).toHaveBeenCalledTimes(1);
+    });
+    expect(screen.queryByRole('button', { name: 'Create' })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
+    expect(second.jotaiStore.get(leaveGuardAtom)).toBeNull();
+  });
 });
