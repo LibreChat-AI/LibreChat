@@ -113,4 +113,61 @@ describe('useAskBeforeLeaving', () => {
     });
     await waitFor(() => expect(router.state.location.pathname).toBe('/start'));
   });
+
+  it('re-prompts on subsequent POP transitions when a guard drops a failed save without calling cancel', async () => {
+    const invocations: Array<{ go: () => void; cancel?: () => void }> = [];
+
+    function LegacyEditor() {
+      useRegisterLeaveGuard(true, (go, cancel) => {
+        invocations.push({ go, cancel });
+      });
+      return (
+        <>
+          <LeaveHistoryHost />
+          <div data-testid="editor" />
+        </>
+      );
+    }
+
+    const store = createStore();
+    const router = createMemoryRouter(
+      [
+        { path: '/list', element: <div data-testid="list" /> },
+        { path: '/editor', element: <LegacyEditor /> },
+      ],
+      { initialEntries: ['/list', '/editor'], initialIndex: 1 },
+    );
+
+    render(
+      <Provider store={store}>
+        <RouterProvider router={router} />
+      </Provider>,
+    );
+
+    // First browser Back: consumer drops the save without invoking cancel
+    act(() => {
+      void router.navigate(-1);
+    });
+    await waitFor(() => expect(invocations).toHaveLength(1));
+    expect(router.state.location.pathname).toBe('/editor');
+
+    // Second browser Back must re-prompt instead of remaining wedged in blocked state
+    act(() => {
+      void router.navigate(-1);
+    });
+    await waitFor(() => expect(invocations).toHaveLength(2));
+    expect(router.state.location.pathname).toBe('/editor');
+
+    // Stale continuation from the first blocked transition must not bypass the second prompt
+    act(() => {
+      invocations[0].go();
+    });
+    expect(router.state.location.pathname).toBe('/editor');
+
+    // Proceeding the current blocked transition completes navigation
+    act(() => {
+      invocations[1].go();
+    });
+    await waitFor(() => expect(router.state.location.pathname).toBe('/list'));
+  });
 });

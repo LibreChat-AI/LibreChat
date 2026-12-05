@@ -243,32 +243,33 @@ function ActiveHistoryBlocker() {
   });
   const blockerRef = useRef(blocker);
   blockerRef.current = blocker;
-  const triggered = useRef(false);
+  const handledRef = useRef<typeof blocker | null>(null);
 
   useEffect(() => {
     if (blocker.state !== 'blocked') {
-      triggered.current = false;
+      handledRef.current = null;
       blockedGuardRef.current = null;
       return;
     }
-    if (triggered.current) {
+    if (handledRef.current === blocker) {
       return;
     }
-    triggered.current = true;
+    handledRef.current = blocker;
     const guard = blockedGuardRef.current;
     if (guard == null) {
       blocker.proceed();
       return;
     }
+    const active = blocker;
     guard(
       () => {
-        if (blockerRef.current.state === 'blocked') {
-          blockerRef.current.proceed();
+        if (blockerRef.current === active && active.state === 'blocked') {
+          active.proceed();
         }
       },
       () => {
-        if (blockerRef.current.state === 'blocked') {
-          blockerRef.current.reset();
+        if (blockerRef.current === active && active.state === 'blocked') {
+          active.reset();
         }
       },
     );
