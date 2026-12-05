@@ -1,10 +1,11 @@
 import { useEffect, useId, useRef, useState } from 'react';
-import { useAtom } from 'jotai';
 import { Plug } from 'lucide-react';
+import { useAtom, useAtomValue, useSetAtom } from 'jotai';
 import { Alert, Button, OGDialog, OGDialogTemplate } from '@librechat/client';
 import type { ConnectionProvider } from 'librechat-data-provider';
 import { useEventSetupAccess, useEventSetupConnections } from '~/data-provider/Events';
-import { useAskBeforeLeaving } from '~/components/Workspace/Page/guard';
+import { leaveGuardAtom } from '~/components/Workspace/Page/guard';
+import { settingsOpenAtom } from '~/components/Nav/Settings';
 import { useClockFormat, useLocalize } from '~/hooks';
 import { useGetStartupConfig } from '~/data-provider';
 import { eventConnectionsDialogAtom } from './state';
@@ -20,7 +21,8 @@ export default function SettingsConnections() {
   const localize = useLocalize();
   const id = useId();
   const hour12 = useClockFormat();
-  const askBeforeLeaving = useAskBeforeLeaving();
+  const leaveGuard = useAtomValue(leaveGuardAtom);
+  const setSettingsOpen = useSetAtom(settingsOpenAtom);
   const { data: startupConfig } = useGetStartupConfig();
   const eventsOn = startupConfig?.agentEventsEnabled === true;
   const access = useEventSetupAccess(eventsOn);
@@ -164,7 +166,15 @@ export default function SettingsConnections() {
                   access={access.data}
                   initialProvider={initialProvider}
                   webhooks={<Sources access={access.data} />}
-                  go={(url) => askBeforeLeaving(() => window.location.assign(url))}
+                  go={(url) => {
+                    if (leaveGuard != null) {
+                      setOpen(false);
+                      setSettingsOpen(false);
+                      leaveGuard(() => window.location.assign(url));
+                      return;
+                    }
+                    window.location.assign(url);
+                  }}
                 />
                 <Letters access={access.data} hour12={hour12} />
               </div>
