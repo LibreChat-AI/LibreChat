@@ -28,7 +28,7 @@ import {
   RotateCcw,
   SlidersHorizontal,
 } from 'lucide-react';
-import type { ReactNode, RefObject } from 'react';
+import type { FocusEvent, ReactNode, RefObject } from 'react';
 import type { ChatFilterStatus, ChatSortDirection, ChatSortField } from './chatFilters';
 import type { TranslationKeys } from '~/hooks';
 import type { DateRange } from './facets';
@@ -143,6 +143,23 @@ type PropertyRowProps = {
 };
 
 /**
+ * Ariakit's non-modal `useMenu` leaves `autoFocusOnShow` enabled while a keyboard-opened
+ * menu stays open and recomputes `initialFocusRef` whenever `renderedItems` changes (such
+ * as `Reset` enabling after choosing a filter in a submenu, or an endpoint re-enabling
+ * below the filter limit). That re-runs `useDialog`'s auto-focus effect and steals focus
+ * back from the active item or open submenu. Clear `autoFocusOnShow` once initial focus
+ * lands on a descendant inside the menu.
+ */
+function clearAutoFocusOnDescendantFocus(
+  store: Ariakit.MenuStore,
+  event: FocusEvent<HTMLDivElement>,
+) {
+  if (event.target !== event.currentTarget && store.getState().autoFocusOnShow) {
+    store.setAutoFocusOnShow(false);
+  }
+}
+
+/**
  * One facet of the list, collapsed to a single row that reads as a sentence:
  * "Sort: Updated". The choices live in the submenu, so the menu opens showing
  * what the list is doing rather than every option it could take.
@@ -158,9 +175,14 @@ const PropertyRow = ({
 }: PropertyRowProps) => {
   const zIndex = usePopoverZIndex();
   const submenuSide = inlineSide(useDirection(), 'end');
+  const submenu = Ariakit.useMenuStore({ placement: `${submenuSide}-start`, focusLoop: true });
+  const handleFocus = useCallback(
+    (event: FocusEvent<HTMLDivElement>) => clearAutoFocusOnDescendantFocus(submenu, event),
+    [submenu],
+  );
 
   return (
-    <Ariakit.MenuProvider placement={`${submenuSide}-start`} focusLoop={true}>
+    <Ariakit.MenuProvider store={submenu}>
       <Ariakit.MenuButton
         render={<Ariakit.MenuItem />}
         data-testid={testId}
@@ -185,6 +207,7 @@ const PropertyRow = ({
         shift={-8}
         unmountOnHide={true}
         initialFocus={initialFocus}
+        onFocus={handleFocus}
         /** Portaled beside modal dialog layers, which disable pointer events on body. */
         className="popover-ui pointer-events-auto max-w-72 min-w-48"
         style={{ zIndex }}
@@ -852,6 +875,16 @@ const ChatFilterMenu = () => {
   const zIndex = usePopoverZIndex();
   const facetSearchRef = useRef<HTMLInputElement>(null);
   const [isOpen, setIsOpen] = useState(false);
+  const menuStore = Ariakit.useMenuStore({
+    open: isOpen,
+    setOpen: setIsOpen,
+    placement: 'bottom-end',
+    focusLoop: true,
+  });
+  const handleMenuFocus = useCallback(
+    (event: FocusEvent<HTMLDivElement>) => clearAutoFocusOnDescendantFocus(menuStore, event),
+    [menuStore],
+  );
 
   const status = useAtomValue(chatFilterStatusAtom);
   const sort = useAtomValue(chatSortAtom);
@@ -925,7 +958,7 @@ const ChatFilterMenu = () => {
       : localize('com_ui_filter_and_sort_chats');
 
   return (
-    <Ariakit.MenuProvider open={isOpen} setOpen={setIsOpen} placement="bottom-end" focusLoop={true}>
+    <Ariakit.MenuProvider store={menuStore}>
       <TooltipAnchor
         description={localize('com_ui_filter_and_sort_chats')}
         render={
@@ -956,6 +989,7 @@ const ChatFilterMenu = () => {
         portal={true}
         gutter={8}
         unmountOnHide={true}
+        onFocus={handleMenuFocus}
         aria-label={localize('com_ui_filter_and_sort_chats')}
         className="popover-ui pointer-events-auto max-w-80 min-w-60"
         /** Portaled beside modal dialog layers, which disable pointer events on body. */
