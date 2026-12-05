@@ -3,18 +3,15 @@ import { RecoilRoot } from 'recoil';
 import { render, screen } from '@testing-library/react';
 import '@testing-library/jest-dom';
 import { ChatSettingsContext, defaultChatSettings } from '~/Providers/ChatSettingsContext';
-import Landing from '../Landing';
+import Landing, { resolveCustomWelcome } from '../Landing';
+import { onGreetingSettled } from '../welcome';
 
 let mockConversation: Record<string, unknown> | null = null;
 let mockAgentsMap: Record<string, any> | undefined;
 let mockAssistantMap: Record<string, any> | undefined;
 let mockInterfaceConfig: Record<string, unknown> = {};
-
-jest.mock('@react-spring/web', () => ({
-  easings: {
-    easeOutCubic: jest.fn(),
-  },
-}));
+let mockUser: { name?: string; username?: string } | undefined;
+let mockGreeting = 'Welcome';
 
 jest.mock('librechat-data-provider', () => ({
   EModelEndpoint: {
@@ -26,8 +23,19 @@ jest.mock('librechat-data-provider', () => ({
 jest.mock('@librechat/client', () => ({
   BirthdayIcon: () => <span data-testid="birthday-icon" />,
   TooltipAnchor: ({ children }: { children: React.ReactNode }) => <span>{children}</span>,
-  SplitText: ({ text }: { text: string }) => <span>{text}</span>,
-  useRemScale: () => 1,
+  SplitText: ({
+    text,
+    onLetterAnimationComplete,
+  }: {
+    text: string;
+    onLetterAnimationComplete?: () => void;
+  }) => (
+    <p className="split-parent">
+      <span data-split-segment="animated" onClick={onLetterAnimationComplete}>
+        {text}
+      </span>
+    </p>
+  ),
 }));
 
 jest.mock('~/Providers', () => ({
@@ -42,8 +50,8 @@ jest.mock('~/data-provider', () => ({
 }));
 
 jest.mock('~/hooks', () => ({
-  useAuthContext: () => ({ user: undefined }),
-  useGreeting: () => 'Welcome',
+  useAuthContext: () => ({ user: mockUser }),
+  useGreeting: (name?: string) => (name ? `${mockGreeting}, ${name}` : mockGreeting),
   useLocalize: () => (key: string) => {
     const translations: Record<string, string> = {
       com_agents_contact: 'Contact',
@@ -88,11 +96,14 @@ jest.mock('~/utils', () => ({
 
 jest.mock('~/components/Endpoints/ConvoIcon', () => () => <span data-testid="convo-icon" />);
 
-function renderLanding({ isTemporary = false }: { isTemporary?: boolean } = {}) {
+function renderLanding({
+  isTemporary = false,
+  centerFormOnLanding = false,
+}: { isTemporary?: boolean; centerFormOnLanding?: boolean } = {}) {
   return render(
     <RecoilRoot>
       <ChatSettingsContext.Provider value={{ ...defaultChatSettings, isTemporary }}>
-        <Landing centerFormOnLanding={false} />
+        <Landing centerFormOnLanding={centerFormOnLanding} />
       </ChatSettingsContext.Provider>
     </RecoilRoot>,
   );
@@ -308,5 +319,110 @@ describe('Landing heading', () => {
 
     expect(screen.getByText('Hello there')).toBeInTheDocument();
     expect(screen.queryByText('Data Analyst')).not.toBeInTheDocument();
+  });
+});
+
+describe('Landing customWelcome fallback, overflow and settled cue', () => {
+  beforeEach(() => {
+    mockConversation = null;
+    mockAgentsMap = undefined;
+    mockAssistantMap = undefined;
+    mockInterfaceConfig = {};
+    mockUser = undefined;
+    mockGreeting = 'Welcome';
+  });
+
+  it.each([
+    ['Welcome back, {{user.name}}!', 'Ada', 'Welcome', 'Welcome back, Ada!'],
+    ['Welcome back, {{user.name}}!', '  Ada  ', 'Welcome', 'Welcome back, Ada!'],
+    ['Welcome back, {{user.name}}!', '$&', 'Welcome', 'Welcome back, $&!'],
+    ['Welcome back, {{user.name}}!', "$' $$", 'Welcome', "Welcome back, $' $$!"],
+    ['Welcome back, {{user.name}}!', '', 'Welcome', 'Welcome back!'],
+    ['Welcome back, {{user.name}}!', '   ', 'Welcome', 'Welcome back!'],
+    ['Hello {{user.name}}', undefined, 'Welcome', 'Hello'],
+    ['Welcome, {{user.name}}, to LibreChat!', '', 'Welcome', 'Welcome to LibreChat!'],
+    ['مرحباً، {{user.name}}؟', '', 'Welcome', 'مرحباً؟'],
+    ['{{user.name}}', '', 'Good morning', 'Good morning'],
+    ['{{user.name}}!', '', 'Good morning', 'Good morning'],
+    ['   ', 'Ada', 'Good morning', undefined],
+  ])('resolves customWelcome %j with name %j -> %j', (template, name, fallback, expected) => {
+    expect(resolveCustomWelcome(template, name, fallback)).toBe(expected);
+  });
+
+  it('falls back to username when user.name is empty in customWelcome', () => {
+    mockUser = { name: '', username: 'ada_dev' };
+    mockInterfaceConfig = { customWelcome: 'Welcome back, {{user.name}}!' };
+
+    renderLanding();
+
+    expect(screen.getByText('Welcome back, ada_dev!')).toBeInTheDocument();
+    expect(screen.queryByText(/\{\{user\.name\}\}/)).not.toBeInTheDocument();
+  });
+
+  it('strips raw {{user.name}} placeholder when both name and username are empty', () => {
+    mockUser = { name: '   ', username: '' };
+    mockInterfaceConfig = { customWelcome: 'Welcome back, {{user.name}}!' };
+
+    renderLanding();
+
+    expect(screen.getByText('Welcome back!')).toBeInTheDocument();
+    expect(screen.queryByText(/\{\{user\.name\}\}/)).not.toBeInTheDocument();
+  });
+
+  it('trims whitespace-only user.name before passing it to useGreeting', () => {
+    mockUser = { name: '   ' };
+
+    renderLanding();
+
+    expect(screen.getByText('Welcome')).toBeInTheDocument();
+  });
+
+  it('reserves full container width without transition-all or sm:max-h-0 and wraps long descriptions', () => {
+    mockConversation = { endpoint: 'agents', agent_id: 'agent-1' };
+    mockAgentsMap = {
+      'agent-1': {
+        id: 'agent-1',
+        name: 'Benachrichtigungseinstellungen',
+        description:
+          'https://extremely-long-unbreakable-enterprise-subdomain.example.com/v1/landing/test',
+      },
+    };
+
+    const { container } = renderLanding({ centerFormOnLanding: true });
+    const outer = container.firstElementChild as HTMLElement;
+    const content = outer.firstElementChild as HTMLElement;
+    const desc = screen.getByText(/extremely-long-unbreakable/);
+
+    expect(outer).toHaveClass('w-full', 'pt-14', 'sm:h-auto');
+    expect(outer.className).not.toContain('transition-all');
+    expect(outer.className).not.toContain('sm:max-h-0');
+    expect(content).toHaveClass('max-w-full', 'min-w-0');
+    expect(content).not.toHaveClass('w-full');
+    expect(desc).toHaveClass('max-w-full', 'min-w-0', 'wrap-anywhere');
+    expect(desc.parentElement).toHaveClass(
+      'max-w-full',
+      'sm:max-w-md',
+      'min-w-0',
+      'motion-reduce:animate-none',
+    );
+  });
+
+  it('announces greeting settled once using [data-split-segment] coordinates', () => {
+    const events: Array<{ clientX: number; clientY: number }> = [];
+    const stop = onGreetingSettled((detail) => events.push(detail));
+
+    try {
+      const { container } = renderLanding();
+      const segment = container.querySelector<HTMLElement>('[data-split-segment]')!;
+      segment.getBoundingClientRect = () =>
+        ({ left: 100, top: 200, width: 80, height: 40 }) as DOMRect;
+
+      segment.click();
+      segment.click();
+
+      expect(events).toEqual([{ clientX: 140, clientY: 220 }]);
+    } finally {
+      stop();
+    }
   });
 });

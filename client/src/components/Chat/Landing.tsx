@@ -1,8 +1,7 @@
-import { useMemo, useCallback, useState, useEffect, useRef } from 'react';
+import { useMemo, useCallback, useRef } from 'react';
 import { HatGlasses } from 'lucide-react';
-import { easings } from '@react-spring/web';
 import { EModelEndpoint } from 'librechat-data-provider';
-import { BirthdayIcon, TooltipAnchor, SplitText, useRemScale } from '@librechat/client';
+import { BirthdayIcon, TooltipAnchor, SplitText } from '@librechat/client';
 import { useChatContext, useAgentsMapContext, useAssistantsMapContext } from '~/Providers';
 import AgentContact, { resolveAgentContact } from '~/components/Agents/AgentContact';
 import Description, { isHtmlDescription } from '~/components/ui/Description';
@@ -16,10 +15,58 @@ import { announceGreetingSettled } from './welcome';
 const containerClassName =
   'relative flex h-full items-center justify-center rounded-full bg-presentation text-text-primary';
 
-/** Stable references: fresh literals re-initialized SplitText's springs and
- * re-rendered every grapheme span on each Landing render. */
-const greetingAnimationFrom = { opacity: 0, transform: 'translate3d(0,50px,0)' };
-const greetingAnimationTo = { opacity: 1, transform: 'translate3d(0,0,0)' };
+const USER_NAME_TOKEN = /\{\{user\.name\}\}/g;
+
+/** Stable references so SplitText does not restart its entrance across re-renders. */
+const greetingAnimationFrom = { opacity: 0, transform: 'translate3d(0, 10px, 0)' };
+const greetingAnimationTo = { opacity: 1, transform: 'translate3d(0, 0, 0)' };
+
+/**
+ * Resolves `interface.customWelcome`, replacing `{{user.name}}` with the
+ * provided name. When no name is available, strips the placeholder and any
+ * orphaned separator punctuation so raw template syntax never renders, falling
+ * back to `fallback` if no readable text remains.
+ */
+export function resolveCustomWelcome(
+  customWelcome: string | undefined,
+  name?: string,
+  fallback?: string,
+): string | undefined {
+  if (customWelcome == null) {
+    return undefined;
+  }
+
+  const trimmedWelcome = customWelcome.trim();
+  if (!trimmedWelcome) {
+    return undefined;
+  }
+
+  USER_NAME_TOKEN.lastIndex = 0;
+  if (!USER_NAME_TOKEN.test(trimmedWelcome)) {
+    return trimmedWelcome;
+  }
+
+  const trimmedName = name?.trim();
+  if (trimmedName) {
+    USER_NAME_TOKEN.lastIndex = 0;
+    return trimmedWelcome.replace(USER_NAME_TOKEN, () => trimmedName);
+  }
+
+  const stripped = trimmedWelcome
+    .replace(/[,،、]\s*\{\{user\.name\}\}\s*[,،、]/gu, ' ')
+    .replace(/[,،、;:]?\s*\{\{user\.name\}\}\s*(?=[!?.؟。]|$)/gu, '')
+    .replace(/^\s*\{\{user\.name\}\}\s*[,،、;:\-–—]?\s*/gu, '')
+    .replace(/[,،、]?\s*\{\{user\.name\}\}\s*/gu, ' ')
+    .replace(/\s+([!?.؟。,،、;:])/gu, '$1')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+
+  if (/[\p{L}\p{N}]/u.test(stripped)) {
+    return stripped;
+  }
+
+  return fallback?.trim() || undefined;
+}
 
 function getTextSizeClass(text: string | undefined | null) {
   if (!text) {
@@ -45,12 +92,8 @@ export default function Landing({ centerFormOnLanding }: { centerFormOnLanding: 
   const { data: endpointsConfig } = useGetEndpointsQuery();
   const { user } = useAuthContext();
   const localize = useLocalize();
-  const remScale = useRemScale();
   const { isTemporary } = useChatSettings();
 
-  const [textHasMultipleLines, setTextHasMultipleLines] = useState(false);
-  const [lineCount, setLineCount] = useState(1);
-  const [contentHeight, setContentHeight] = useState(0);
   const contentRef = useRef<HTMLDivElement>(null);
 
   const endpointType = useMemo(() => {
@@ -96,12 +139,13 @@ export default function Landing({ centerFormOnLanding }: { centerFormOnLanding: 
       ? startupConfig.interface.customWelcome
       : undefined;
 
-  const scheduledGreeting = useGreeting(user?.name);
+  const trimmedName = user?.name?.trim() || undefined;
+  const welcomeName = trimmedName ?? (user?.username?.trim() || undefined);
+  const scheduledGreeting = useGreeting(trimmedName);
 
-  /** The greeting animates a grapheme at a time; when the last one settles the
-   * screen comes alive from that character (the composer takes focus, and a
-   * welcome backdrop can answer) instead of the title simply stopping. Once per
-   * visit: the title remounts when its text changes, such as an agent's name
+  /** When the greeting finishes settling, the screen comes alive from its final
+   * segment (the composer takes focus, and a welcome backdrop can answer). Once
+   * per visit: the title remounts when its text changes, such as an agent's name
    * arriving after the time-based greeting has settled, and the screen has
    * already come alive by then. */
   const settledAnnounced = useRef(false);
@@ -109,70 +153,43 @@ export default function Landing({ centerFormOnLanding }: { centerFormOnLanding: 
     if (settledAnnounced.current) {
       return;
     }
-    const graphemes = contentRef.current?.querySelectorAll<HTMLElement>(
-      '.split-parent .will-change-transform',
+    const segments = contentRef.current?.querySelectorAll<HTMLElement>(
+      '.split-parent [data-split-segment]',
     );
-    const lastGrapheme = graphemes?.[graphemes.length - 1];
-    if (!lastGrapheme) {
+    const lastSegment = segments?.[segments.length - 1];
+    if (!lastSegment) {
       return;
     }
     settledAnnounced.current = true;
-    const { left, top, width, height } = lastGrapheme.getBoundingClientRect();
+    const { left, top, width, height } = lastSegment.getBoundingClientRect();
     announceGreetingSettled(left + width / 2, top + height / 2);
   }, []);
 
-  const handleLineCountChange = useCallback((count: number) => {
-    setTextHasMultipleLines(count > 1);
-    setLineCount(count);
-  }, []);
-
-  useEffect(() => {
-    if (contentRef.current) {
-      setContentHeight(contentRef.current.offsetHeight);
-    }
-  }, [lineCount, description, selectedAgent, remScale]);
-
-  const getDynamicMargin = useMemo(() => {
-    let margin = 'mb-0';
-
-    if (lineCount > 2 || (description && description.length > 100)) {
-      margin = 'mb-10';
-    } else if (lineCount > 1 || (description && description.length > 0)) {
-      margin = 'mb-6';
-    } else if (textHasMultipleLines) {
-      margin = 'mb-4';
-    }
-
-    if (contentHeight > 200) {
-      margin = 'mb-16';
-    } else if (contentHeight > 150) {
-      margin = 'mb-12';
-    }
-
-    return margin;
-  }, [lineCount, description, textHasMultipleLines, contentHeight]);
-
-  const resolvedWelcome =
-    customWelcome != null && user?.name
-      ? customWelcome.replace(/{{user.name}}/g, user.name)
-      : customWelcome;
+  const resolvedWelcome = resolveCustomWelcome(customWelcome, welcomeName, scheduledGreeting);
 
   const greetingText = isTemporary
     ? localize('com_ui_temporary')
     : (resolvedWelcome ?? scheduledGreeting);
+  const headingText = name || greetingText;
+  const hasHeading = headingText.length > 0;
 
   return (
     <div
-      className={`flex h-full transform-gpu flex-col items-center justify-center pb-16 transition-all duration-200 ${centerFormOnLanding ? 'max-h-full sm:max-h-0' : 'max-h-full'} ${getDynamicMargin}`}
+      className={`flex w-full min-w-0 flex-col items-center justify-center pt-14 ${
+        centerFormOnLanding ? 'h-full pb-16 sm:h-auto sm:pb-7' : 'h-full pb-16'
+      }`}
     >
-      <div ref={contentRef} className="flex flex-col items-center gap-0 p-2">
+      <div
+        ref={contentRef}
+        className="flex max-w-full min-w-0 flex-col items-center gap-0 px-4 py-2 md:max-w-3xl xl:max-w-4xl"
+      >
         <div
-          className={`flex ${textHasMultipleLines ? 'flex-col' : 'flex-col md:flex-row'} items-center justify-center gap-2`}
+          className={`flex max-w-full min-w-0 flex-col items-center justify-center gap-2 md:flex-row ${
+            showIcon ? 'min-h-20 md:min-h-11' : 'min-h-9 sm:min-h-11'
+          }`}
         >
-          {showIcon && (
-            <div
-              className={`relative size-10 justify-center ${textHasMultipleLines ? 'mb-2' : ''}`}
-            >
+          {showIcon && hasHeading && (
+            <div className="relative size-10 shrink-0 justify-center">
               <div className="avatar-stroke size-full rounded-full dark:after:shadow-none">
                 {isTemporary ? (
                   <div className={containerClassName}>
@@ -202,53 +219,42 @@ export default function Landing({ centerFormOnLanding }: { centerFormOnLanding: 
               )}
             </div>
           )}
-          {name ? (
-            <div className="flex flex-col items-center gap-0 p-2">
-              <SplitText
-                key={`split-text-${name}`}
-                text={name}
-                className={`${getTextSizeClass(name)} text-text-primary font-medium`}
-                delay={50}
-                textAlign="center"
-                animationFrom={greetingAnimationFrom}
-                animationTo={greetingAnimationTo}
-                easing={easings.easeOutCubic}
-                threshold={0}
-                rootMargin="0px"
-                onLineCountChange={handleLineCountChange}
-                onLetterAnimationComplete={handleTitleSettled}
-              />
-            </div>
-          ) : (
+          {hasHeading && (
             <SplitText
-              key={`split-text-${greetingText}${user?.name ? '-user' : ''}`}
-              text={greetingText}
-              className={`${getTextSizeClass(greetingText)} text-text-primary font-medium`}
-              delay={50}
+              key={
+                name
+                  ? `split-text-${name}`
+                  : `split-text-${greetingText}${welcomeName ? '-user' : ''}`
+              }
+              text={headingText}
+              className={`${getTextSizeClass(headingText)} text-text-primary font-medium`}
+              delay={25}
               textAlign="center"
               animationFrom={greetingAnimationFrom}
               animationTo={greetingAnimationTo}
-              easing={easings.easeOutCubic}
               threshold={0}
               rootMargin="0px"
-              onLineCountChange={handleLineCountChange}
               onLetterAnimationComplete={handleTitleSettled}
             />
           )}
         </div>
-        <Description
-          allowMedia
-          description={description}
-          className={
-            descriptionIsHTML
-              ? 'animate-fadeIn text-text-primary mt-4 flex max-w-md items-center justify-center gap-2 text-center text-sm font-normal [&_img]:inline-block [&_img]:h-4 [&_img]:w-4'
-              : `animate-fadeIn mt-4 max-w-md text-center text-sm font-normal ${isTemporary ? 'text-text-secondary' : 'text-text-primary'}`
-          }
-        />
+        {description && (
+          <div className="animate-in fade-in-0 mt-4 max-w-full min-w-0 duration-200 motion-reduce:animate-none sm:max-w-md">
+            <Description
+              allowMedia
+              description={description}
+              className={
+                descriptionIsHTML
+                  ? 'text-text-primary flex max-w-full min-w-0 flex-wrap items-center justify-center gap-2 text-center text-sm font-normal wrap-anywhere [&_img]:inline-block [&_img]:h-4 [&_img]:w-4'
+                  : `max-w-full min-w-0 text-center text-sm font-normal wrap-anywhere ${isTemporary ? 'text-text-secondary' : 'text-text-primary'}`
+              }
+            />
+          </div>
+        )}
         {!isTemporary && resolveAgentContact(selectedAgent) != null && (
           <AgentContact
             agent={selectedAgent}
-            className="animate-fadeIn mt-2 max-w-md justify-center text-center text-sm"
+            className="animate-in fade-in-0 mt-2 max-w-full min-w-0 justify-center text-center text-sm duration-200 motion-reduce:animate-none sm:max-w-md"
           />
         )}
       </div>
