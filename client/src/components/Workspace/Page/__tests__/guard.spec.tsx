@@ -58,7 +58,7 @@ describe('useAskBeforeLeaving', () => {
       return (
         <>
           <LeaveHistoryHost />
-          <div>current</div>
+          <div data-testid="current" />
         </>
       );
     }
@@ -66,9 +66,9 @@ describe('useAskBeforeLeaving', () => {
     const store = createStore();
     const router = createMemoryRouter(
       [
-        { path: '/start', element: <div>start</div> },
+        { path: '/start', element: <div data-testid="start" /> },
         { path: '/chat', element: <Page /> },
-        { path: '/other', element: <div>other</div> },
+        { path: '/other', element: <div data-testid="other" /> },
       ],
       { initialEntries: ['/start', '/chat'], initialIndex: 1 },
     );
