@@ -15,7 +15,7 @@ import {
   Workflow,
   X,
 } from 'lucide-react';
-import type { Subscription } from 'librechat-data-provider';
+import type { ConnectionProvider, Subscription } from 'librechat-data-provider';
 import type { LucideIcon } from 'lucide-react';
 import type { AutomationsPanelTarget } from './state';
 import type { CreateTrigger } from './CreateMenu';
@@ -36,6 +36,7 @@ import EventGrant from '~/components/SidePanel/Agents/Events/EventGrant';
 import { useGetStartupConfig, useSchedulesQuery } from '~/data-provider';
 import { useAskBeforeLeaving } from '~/components/Workspace/Page/guard';
 import useRunSync from '~/components/SidePanel/Schedules/useRunSync';
+import { useOpenEventConnections } from '~/components/Events/state';
 import { useWorkspace } from '~/components/Workspace/presentation';
 import GuardedLink from '~/components/Workspace/Page/GuardedLink';
 import { useConnectionText } from '~/components/Events/Provider';
@@ -113,6 +114,7 @@ export default function AutomationsPanel() {
   const titleId = useId();
   const navigate = useNavigate();
   const askBeforeLeaving = useAskBeforeLeaving();
+  const openEventConnections = useOpenEventConnections();
   const [params, setParams] = useSearchParams();
   const workspace = useWorkspace();
   const { i18n } = useTranslation();
@@ -184,6 +186,7 @@ export default function AutomationsPanel() {
   const lastSubscriptionRef = useRef<Subscription | undefined>(undefined);
   const grantTriggerRef = useRef<HTMLButtonElement | null>(null);
   const createTriggerRef = useRef<HTMLButtonElement>(null);
+  const connectionsTriggerRef = useRef<HTMLButtonElement>(null);
   const lastAnnouncedQueryRef = useRef('');
 
   useEffect(() => {
@@ -376,9 +379,16 @@ export default function AutomationsPanel() {
     [workspace, askBeforeLeaving, navigate, agentFilter],
   );
 
-  const handleConnect = useCallback(() => {
-    askBeforeLeaving(() => navigate('/automations?tab=connections'));
-  }, [askBeforeLeaving, navigate]);
+  const handleConnect = useCallback(
+    (provider: ConnectionProvider) => {
+      openEventConnections({
+        provider,
+        trigger: createTriggerRef.current,
+        openDialog: true,
+      });
+    },
+    [openEventConnections],
+  );
 
   const sections = [
     {
@@ -415,11 +425,20 @@ export default function AutomationsPanel() {
             </GuardedLink>
           </Button>
           {canSetup && (
-            <Button asChild variant="ghost" size="sm">
-              <GuardedLink to="/automations?tab=connections">
-                <Plug className="size-4" aria-hidden="true" />
-                {localize('com_ui_events_connections')}
-              </GuardedLink>
+            <Button
+              ref={connectionsTriggerRef}
+              type="button"
+              variant="ghost"
+              size="sm"
+              onClick={() =>
+                openEventConnections({
+                  trigger: connectionsTriggerRef.current,
+                  openDialog: false,
+                })
+              }
+            >
+              <Plug className="size-4" aria-hidden="true" />
+              {localize('com_ui_events_connections')}
             </Button>
           )}
         </>
@@ -868,10 +887,19 @@ export default function AutomationsPanel() {
               </GuardedLink>
             </Button>
             {canSetup && (
-              <Button asChild variant="ghost" size="sm">
-                <GuardedLink to="/automations?tab=connections">
-                  {localize('com_ui_events_connections')}
-                </GuardedLink>
+              <Button
+                ref={connectionsTriggerRef}
+                type="button"
+                variant="ghost"
+                size="sm"
+                onClick={() =>
+                  openEventConnections({
+                    trigger: connectionsTriggerRef.current,
+                    openDialog: false,
+                  })
+                }
+              >
+                {localize('com_ui_events_connections')}
               </Button>
             )}
           </div>

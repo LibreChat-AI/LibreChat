@@ -345,7 +345,13 @@ export function useEventSetupAccess(enabled = true) {
   return useQuery<EventSetupAccess>(
     [QueryKeys.agentEventSetupAccess],
     () => dataService.getAgentEventSetupAccess(),
-    { enabled, retry: false, refetchOnWindowFocus: false, staleTime: 5 * 60 * 1000 },
+    {
+      enabled,
+      retry: false,
+      retryOnMount: false,
+      refetchOnWindowFocus: false,
+      staleTime: 5 * 60 * 1000,
+    },
   );
 }
 

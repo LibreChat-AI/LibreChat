@@ -1,5 +1,8 @@
-import { render, screen } from '@testing-library/react';
+import { createStore, Provider as JotaiProvider } from 'jotai';
+import { render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
+import { eventConnectionsDialogAtom } from '~/components/Events/state';
+import { settingsOpenAtom } from '~/components/Nav/Settings';
 import Automations, { EventsRedirect } from '../Automations';
 
 jest.mock('~/components/Automations/Activity', () => ({
@@ -19,26 +22,25 @@ jest.mock('~/components/Automations/Event', () => ({
   ),
 }));
 
-jest.mock('~/components/Automations/Page', () => ({
-  __esModule: true,
-  default: () => <div data-testid="legacy-page" />,
-}));
-
 function LocationEcho() {
   const location = useLocation();
   return <div data-testid="location">{`${location.pathname}${location.search}`}</div>;
 }
 
 function renderRoute(initial: string) {
-  return render(
-    <MemoryRouter initialEntries={[initial]}>
-      <LocationEcho />
-      <Routes>
-        <Route path="/automations" element={<Automations />} />
-        <Route path="/events" element={<EventsRedirect />} />
-      </Routes>
-    </MemoryRouter>,
+  const store = createStore();
+  const result = render(
+    <JotaiProvider store={store}>
+      <MemoryRouter initialEntries={[initial]}>
+        <LocationEcho />
+        <Routes>
+          <Route path="/automations" element={<Automations />} />
+          <Route path="/events" element={<EventsRedirect />} />
+        </Routes>
+      </MemoryRouter>
+    </JotaiProvider>,
   );
+  return { ...result, store };
 }
 
 describe('Automations route and redirects', () => {
@@ -72,18 +74,34 @@ describe('Automations route and redirects', () => {
     expect(screen.getByTestId('activity-view')).toBeInTheDocument();
   });
 
+  it('opens Settings event connections and strips ?tab=connections for legacy links', async () => {
+    const first = renderRoute('/automations?tab=connections');
+    await waitFor(() => expect(first.store.get(settingsOpenAtom)).toBe(true));
+    expect(first.store.get(eventConnectionsDialogAtom)).toMatchObject({
+      nonce: expect.any(Number),
+      provider: undefined,
+    });
+    expect(screen.getByTestId('location')).toHaveTextContent('/automations');
+    expect(screen.getByTestId('activity-view')).toBeInTheDocument();
+    first.unmount();
+
+    const second = renderRoute('/events?tab=connections');
+    await waitFor(() => expect(second.store.get(settingsOpenAtom)).toBe(true));
+    expect(second.store.get(eventConnectionsDialogAtom)).toMatchObject({
+      nonce: expect.any(Number),
+      provider: undefined,
+    });
+    expect(screen.getByTestId('location')).toHaveTextContent('/automations');
+    expect(screen.getByTestId('activity-view')).toBeInTheDocument();
+  });
+
   it('redirects legacy /events URLs to their matching /automations equivalents', () => {
     const a = renderRoute('/events?tab=activity');
     expect(screen.getByTestId('location')).toHaveTextContent('/automations');
     a.unmount();
 
-    const b = renderRoute('/events?tab=all');
+    renderRoute('/events?tab=all');
     expect(screen.getByTestId('location')).toHaveTextContent('/automations?scope=everyone');
-    b.unmount();
-
-    renderRoute('/events?tab=connections');
-    expect(screen.getByTestId('location')).toHaveTextContent('/automations?tab=connections');
-    expect(screen.getByTestId('legacy-page')).toBeInTheDocument();
   });
 
   it('preserves subscription activity filter on legacy ?tab=activity&subscription= links', () => {
