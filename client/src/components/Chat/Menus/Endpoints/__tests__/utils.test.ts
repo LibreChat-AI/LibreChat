@@ -77,4 +77,21 @@ describe('filterSelectorAgents', () => {
     });
     expect(result).toBeUndefined();
   });
+
+  it('ignores pinned ids absent from the viewable list (deleted or no longer shared)', () => {
+    const result = filterSelectorAgents(list, {
+      editableOnly: true,
+      pinnedAgentIds: new Set(['agent_deleted', 'agent_unshared']),
+    });
+    expect(result).toEqual([own]);
+  });
+
+  it('keeps agents whose isEditable flag is undefined when only editable agents are listed', () => {
+    const legacy = { id: 'agent_legacy', name: 'Legacy' } as Agent;
+    const result = filterSelectorAgents([legacy, otherShared], {
+      editableOnly: true,
+      pinnedAgentIds: new Set(),
+    });
+    expect(result).toEqual([legacy]);
+  });
 });

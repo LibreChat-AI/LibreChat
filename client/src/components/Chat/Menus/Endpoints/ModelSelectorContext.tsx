@@ -1,6 +1,11 @@
 import React, { createContext, useContext, useState, useMemo, useCallback } from 'react';
 import debounce from 'lodash/debounce';
-import { PermissionBits, isAgentsEndpoint, isAssistantsEndpoint } from 'librechat-data-provider';
+import {
+  EModelEndpoint,
+  PermissionBits,
+  isAgentsEndpoint,
+  isAssistantsEndpoint,
+} from 'librechat-data-provider';
 import type * as t from 'librechat-data-provider';
 import type { Endpoint, SelectedValues } from '~/common';
 import {
@@ -8,11 +13,10 @@ import {
   useSelectorEffects,
   useKeyDialog,
   useEndpoints,
-  useFavorites,
   useLocalize,
 } from '~/hooks';
+import { useGetEndpointsQuery, useGetFavoritesQuery, useListAgentsQuery } from '~/data-provider';
 import { useAgentsMapContext, useAssistantsMapContext, useLiveAnnouncer } from '~/Providers';
-import { useGetEndpointsQuery, useListAgentsQuery } from '~/data-provider';
 import { useModelSelectorChatContext } from './ModelSelectorChatContext';
 import useSelectMention from '~/hooks/Input/useSelectMention';
 import { filterItems, filterSelectorAgents } from './utils';
@@ -90,16 +94,28 @@ export function ModelSelectorProvider({ children, startupConfig }: ModelSelector
    * the list endpoint resolves from the same ACL read it already performs. Agents the
    * user pinned stay in the list too, so a pinned shared agent can be picked here.
    */
+  const agentsAllowed =
+    !!endpointsConfig?.[EModelEndpoint.agents] && (!only || only.includes(EModelEndpoint.agents));
   const wantsEditableOnly = permissionLevel === PermissionBits.EDIT;
-  const { favorites } = useFavorites();
-  const pinnedAgentIds = useMemo(
-    () =>
+  const needsPinnedAgents = wantsEditableOnly && agentsReady && agentsAllowed;
+  const { data: favoritesQueryData } = useGetFavoritesQuery({ enabled: needsPinnedAgents });
+  const favorites = needsPinnedAgents ? favoritesQueryData : undefined;
+  const pinnedAgentIdsKey = useMemo(() => {
+    if (!Array.isArray(favorites)) {
+      return '';
+    }
+    const ids = Array.from(
       new Set(
-        (Array.isArray(favorites) ? favorites : [])
-          .map((favorite) => favorite.agentId)
+        favorites
+          .map((favorite) => favorite?.agentId)
           .filter((agentId): agentId is string => !!agentId),
       ),
-    [favorites],
+    ).sort();
+    return JSON.stringify(ids);
+  }, [favorites]);
+  const pinnedAgentIds = useMemo(
+    () => new Set<string>(pinnedAgentIdsKey ? (JSON.parse(pinnedAgentIdsKey) as string[]) : []),
+    [pinnedAgentIdsKey],
   );
   const selectAgents = useCallback(
     (data: t.AgentListResponse) =>
