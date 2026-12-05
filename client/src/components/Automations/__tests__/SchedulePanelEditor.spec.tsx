@@ -1,9 +1,10 @@
 import { MemoryRouter } from 'react-router-dom';
 import { createStore, Provider as JotaiProvider } from 'jotai';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { fireEvent, render, screen, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import type { TSchedule } from 'librechat-data-provider';
 import type { ReactNode } from 'react';
+import { leaveGuardAtom } from '~/components/Workspace/Page/guard';
 import SchedulePanelEditor from '../SchedulePanelEditor';
 
 const mockNavigate = jest.fn();
@@ -218,7 +219,7 @@ function renderEditor(props: Partial<Parameters<typeof SchedulePanelEditor>[0]> 
     />,
     { wrapper: Wrapper },
   );
-  return { ...result, onBack, onDeleted };
+  return { ...result, onBack, onDeleted, jotaiStore };
 }
 
 describe('SchedulePanelEditor', () => {
@@ -263,5 +264,27 @@ describe('SchedulePanelEditor', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Discard' }));
     expect(onBack).toHaveBeenCalledTimes(1);
+  });
+
+  it('registers with leaveGuardAtom when dirty so external panel switches ask before discarding', () => {
+    const { jotaiStore, unmount } = renderEditor();
+    expect(jotaiStore.get(leaveGuardAtom)).toBeNull();
+
+    fireEvent.change(screen.getByLabelText(/Name/i), { target: { value: 'Dirty briefing' } });
+    const guard = jotaiStore.get(leaveGuardAtom);
+    expect(guard).not.toBeNull();
+
+    const switchPanel = jest.fn();
+    act(() => {
+      guard?.(switchPanel);
+    });
+    expect(screen.getByRole('dialog', { name: 'Leave without saving?' })).toBeInTheDocument();
+    expect(switchPanel).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Discard' }));
+    expect(switchPanel).toHaveBeenCalledTimes(1);
+
+    unmount();
+    expect(jotaiStore.get(leaveGuardAtom)).toBeNull();
   });
 });

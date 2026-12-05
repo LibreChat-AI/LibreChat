@@ -1,7 +1,7 @@
 import { MemoryRouter } from 'react-router-dom';
 import { createStore, Provider as JotaiProvider } from 'jotai';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { fireEvent, render, screen, within } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type {
   EventActivityPage,
   Subscription,
@@ -18,6 +18,9 @@ const mockRefetchFeed = jest.fn();
 const mockRefetchSchedules = jest.fn();
 
 let mockManage = true;
+let mockCanSchedules = true;
+let mockCanEvents = true;
+let lastFeedEnabled: boolean | undefined;
 let mockSchedulesState: {
   data?: { schedules: TSchedule[]; limits: { maxPerUser: number } };
   isLoading: boolean;
@@ -86,7 +89,8 @@ jest.mock('~/hooks', () => ({
     return map[key] ?? key;
   },
   useAuthContext: () => ({ isAuthenticated: true }),
-  useHasAccess: () => true,
+  useHasAccess: ({ permissionType }: { permissionType: string }) =>
+    permissionType === 'SCHEDULES' ? mockCanSchedules : mockCanEvents,
   useClockFormat: () => true,
   useMediaQuery: () => false,
 }));
@@ -138,8 +142,9 @@ jest.mock('~/data-provider/Events', () => ({
       ],
     },
   }),
-  useEventActivityFeed: (scope: string) => {
+  useEventActivityFeed: (scope: string, enabled?: boolean) => {
     lastFeedScope = scope;
+    lastFeedEnabled = enabled;
     return mockFeedState;
   },
   useEventSetupAccess: () => ({ data: { read: true, manage: mockManage } }),
@@ -162,7 +167,10 @@ describe('Automations Activity page', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     mockManage = true;
+    mockCanSchedules = true;
+    mockCanEvents = true;
     lastFeedScope = undefined;
+    lastFeedEnabled = undefined;
     mockSchedulesState = {
       data: {
         schedules: [
@@ -296,5 +304,73 @@ describe('Automations Activity page', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
     expect(mockRefetchHistory).toHaveBeenCalled();
     expect(mockRefetchFeed).toHaveBeenCalled();
+  });
+
+  it('disables unsupported column sorting so headers do not advertise broken sort state', () => {
+    renderActivity();
+    const headers = screen.getAllByRole('columnheader');
+    expect(headers.length).toBeGreaterThan(0);
+    for (const header of headers) {
+      expect(header).not.toHaveAttribute('aria-sort');
+    }
+  });
+
+  it('allows event-only managers without AGENT_EVENTS.USE to read tenant activity', () => {
+    mockCanSchedules = false;
+    mockCanEvents = false;
+    mockManage = true;
+    renderActivity('/automations?scope=everyone');
+
+    expect(lastFeedScope).toBe('tenant');
+    expect(lastFeedEnabled).toBe(true);
+    const table = screen.getByRole('table');
+    expect(within(table).getByText('An issue is opened on GitHub')).toBeInTheDocument();
+  });
+
+  it('preserves ?automation= filter for deleted automations instead of resetting to all', () => {
+    mockHistoryState = {
+      ...mockHistoryState,
+      data: {
+        pages: [
+          {
+            runs: [
+              {
+                id: 'run-deleted',
+                scheduleId: 'sched-deleted',
+                scheduledFor: '2026-12-05T07:00:00Z',
+                firedAt: '2026-12-05T07:00:01Z',
+                status: 'success',
+              },
+              {
+                id: 'run-1',
+                scheduleId: 'sched-1',
+                scheduledFor: '2026-12-05T08:00:00Z',
+                firedAt: '2026-12-05T08:00:01Z',
+                status: 'success',
+              },
+            ],
+          },
+        ],
+      },
+    };
+    renderActivity('/automations?automation=schedule:sched-deleted');
+
+    const table = screen.getByRole('table');
+    expect(within(table).getByText('Deleted schedule')).toBeInTheDocument();
+    expect(within(table).queryByText('Morning briefing')).not.toBeInTheDocument();
+  });
+
+  it('surfaces inline error and retry when cached activity refetch or pagination fails', async () => {
+    mockFetchNextHistory.mockResolvedValueOnce({ isError: true });
+    mockFetchNextFeed.mockResolvedValueOnce({ isError: false });
+    renderActivity();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Show older' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('This could not be loaded.');
+    expect(within(screen.getByRole('table')).getByText('Morning briefing')).toBeInTheDocument();
+
+    mockFetchNextHistory.mockResolvedValueOnce({ isError: false });
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    await waitFor(() => expect(mockFetchNextHistory).toHaveBeenCalledTimes(2));
   });
 });

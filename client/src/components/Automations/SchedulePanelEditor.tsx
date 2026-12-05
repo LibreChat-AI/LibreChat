@@ -1,7 +1,8 @@
-import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { useCallback, useContext, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { useSetAtom } from 'jotai';
 import { Controller } from 'react-hook-form';
-import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
+import { UNSAFE_DataRouterContext, useBlocker, useNavigate } from 'react-router-dom';
 import { Folder, LockKeyhole, Maximize2, Play, ShieldCheck, Trash2 } from 'lucide-react';
 import { PermissionTypes, Permissions, SCHEDULE_CRON_MAX_LENGTH } from 'librechat-data-provider';
 import {
@@ -27,9 +28,9 @@ import {
   formatScheduleDay,
   formatScheduleDayNarrow,
 } from '~/components/SidePanel/Schedules/cadence';
+import { leaveGuardAtom, useSaveShortcut, useUnloadGuard } from '~/components/Workspace/Page/guard';
 import { CHAT_RUNS, activityRunLabels } from '~/components/SidePanel/Agents/Events/labels';
 import ScheduleMCPRecovery from '~/components/SidePanel/Schedules/ScheduleMCPRecovery';
-import { useSaveShortcut, useUnloadGuard } from '~/components/Workspace/Page/guard';
 import DeleteSchedule from '~/components/SidePanel/Schedules/DeleteSchedule';
 import useScheduleActions from '~/components/SidePanel/Schedules/actions';
 import Placeholders from '~/components/SidePanel/Schedules/Placeholders';
@@ -48,6 +49,25 @@ import { cn, getMessageTimestamp } from '~/utils';
 import { PanelFooter } from '~/components/ui';
 
 const PANEL_FORM_ID = 'automations-schedule-panel-form';
+
+function HistoryGuard({
+  active,
+  onBlocked,
+}: {
+  active: boolean;
+  onBlocked: (proceed: () => void, reset: () => void) => void;
+}) {
+  const blocker = useBlocker(({ historyAction }) => active && historyAction === 'POP');
+  useEffect(() => {
+    if (blocker.state === 'blocked') {
+      onBlocked(
+        () => blocker.proceed(),
+        () => blocker.reset(),
+      );
+    }
+  }, [blocker, onBlocked]);
+  return null;
+}
 
 const PLACEHOLDER: TSchedule = {
   id: '',
@@ -143,6 +163,9 @@ function SchedulePanelBody({
   const consentButtonRef = useRef<HTMLButtonElement>(null);
   const projectRequiredRef = useRef(false);
   const afterSave = useRef<((saved?: TSchedule) => void) | null>(null);
+  const heldHistory = useRef<(() => void) | null>(null);
+  const setLeaveGuard = useSetAtom(leaveGuardAtom);
+  const dataRouter = useContext(UNSAFE_DataRouterContext);
   const [pendingLeave, setPendingLeave] = useState<((saved?: TSchedule) => void) | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [consenting, setConsenting] = useState(false);
@@ -172,6 +195,10 @@ function SchedulePanelBody({
     },
     onFailed: () => {
       afterSave.current = null;
+      if (heldHistory.current != null) {
+        heldHistory.current();
+        heldHistory.current = null;
+      }
     },
   });
 
@@ -268,8 +295,28 @@ function SchedulePanelBody({
   const headerTitle = base?.name || watchedName || localize('com_ui_schedule_new');
   const canInspectConsent = !isNew && (consentEnabled || base?.hasMCPConsent === true);
 
+  const unsaved = pending && !readOnly;
   useSaveShortcut(formRef, !readOnly, f.isLoading);
-  useUnloadGuard(pending && !readOnly);
+  useUnloadGuard(unsaved);
+
+  useEffect(() => {
+    if (!unsaved) {
+      return;
+    }
+    const guard = (go: () => void) => {
+      setPendingLeave(() => () => go());
+    };
+    setLeaveGuard(() => guard);
+    return () => setLeaveGuard((current) => (current === guard ? null : current));
+  }, [setLeaveGuard, unsaved]);
+
+  const onHistoryBlocked = useCallback((proceed: () => void, reset: () => void) => {
+    heldHistory.current = reset;
+    setPendingLeave(() => () => {
+      heldHistory.current = null;
+      proceed();
+    });
+  }, []);
 
   let saveState: SaveState = 'saved';
   if (readOnly) {
@@ -1020,9 +1067,19 @@ function SchedulePanelBody({
         </>
       )}
 
+      {dataRouter != null && <HistoryGuard active={unsaved} onBlocked={onHistoryBlocked} />}
+
       <Leave
         open={pendingLeave != null}
-        onOpenChange={(open) => !open && setPendingLeave(null)}
+        onOpenChange={(open) => {
+          if (!open) {
+            setPendingLeave(null);
+            if (heldHistory.current != null) {
+              heldHistory.current();
+              heldHistory.current = null;
+            }
+          }
+        }}
         triggerRef={backButtonRef}
         description={localize('com_ui_schedule_leave_desc')}
         onDiscard={() => {

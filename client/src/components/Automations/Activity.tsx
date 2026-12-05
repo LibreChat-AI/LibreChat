@@ -77,17 +77,26 @@ export default function Activity() {
   const canEvents = mayUseEvents && eventsOn;
 
   const access = useEventSetupAccess(isAuthenticated && eventsOn);
-  const canEveryone = canEvents && access.data?.manage === true;
+  const canEveryone = eventsOn && access.data?.manage === true;
+  const onlyEveryone = canEveryone && !canSchedules && !canEvents;
+  const requestedScope = params.get('scope');
   const scope: ActivityScope =
-    canEveryone && params.get('scope') === 'everyone' ? 'everyone' : 'mine';
+    canEveryone && (requestedScope === 'everyone' || (onlyEveryone && requestedScope !== 'mine'))
+      ? 'everyone'
+      : 'mine';
   const automationParam = params.get('automation') ?? 'all';
   const [resultFilter, setResultFilter] = useState<ActivityResultFilter>('all');
+  const [nextPageError, setNextPageError] = useState<{ history: boolean; feed: boolean }>({
+    history: false,
+    feed: false,
+  });
 
   const schedules = useSchedulesQuery({ enabled: canSchedules });
   const includeScheduleRuns = canSchedules && scope === 'mine';
+  const includeEventFeed = scope === 'everyone' ? canEveryone : canEvents;
   const history = useScheduleRunHistory(includeScheduleRuns);
   const subscriptions = useAllEventSubscriptions(canEvents);
-  const feed = useEventActivityFeed(scope === 'everyone' ? 'tenant' : 'mine', canEvents);
+  const feed = useEventActivityFeed(scope === 'everyone' ? 'tenant' : 'mine', includeEventFeed);
   const agents = useAgentsMap({ isAuthenticated, enabled: isAuthenticated });
 
   useRunSync(canSchedules ? schedules.data?.schedules : undefined, schedules.dataUpdatedAt);
@@ -98,6 +107,30 @@ export default function Activity() {
     () => new Map((schedules.data?.schedules ?? []).map((schedule) => [schedule.id, schedule])),
     [schedules.data?.schedules],
   );
+
+  const allRows = useMemo(() => {
+    const scheduleRuns = includeScheduleRuns
+      ? (history.data?.pages ?? []).flatMap((page) => page.runs)
+      : [];
+    const eventEntries = includeEventFeed
+      ? (feed.data?.pages ?? []).flatMap((page) => page.activity)
+      : [];
+    return buildActivityRows({
+      scheduleRuns,
+      schedulesById,
+      eventEntries,
+      nameOf,
+      localize,
+    });
+  }, [
+    includeScheduleRuns,
+    includeEventFeed,
+    history.data?.pages,
+    feed.data?.pages,
+    schedulesById,
+    nameOf,
+    localize,
+  ]);
 
   const automationOptions = useMemo(() => {
     const options: Array<{ value: string; label: string }> = [
@@ -124,6 +157,18 @@ export default function Activity() {
       const bareSchedule = schedulesById.get(automationParam);
       if (bareSchedule != null) {
         options.push({ value: automationParam, label: bareSchedule.name });
+      } else {
+        const retained = allRows.find(
+          (row) => row.automationKey === automationParam || row.automationId === automationParam,
+        );
+        const fallbackLabel =
+          retained?.name ??
+          localize(
+            automationParam.startsWith('event:')
+              ? 'com_ui_events_subscription_deleted'
+              : 'com_ui_automations_schedule_deleted',
+          );
+        options.push({ value: automationParam, label: fallbackLabel });
       }
     }
     return options;
@@ -134,40 +179,12 @@ export default function Activity() {
     subscriptions.data?.subscriptions,
     automationParam,
     schedulesById,
+    allRows,
     localize,
   ]);
 
-  const optionsLoading =
-    (includeScheduleRuns && schedules.isLoading) || (canEvents && subscriptions.isLoading);
-  let selectedAutomation = 'all';
-  if (
-    scope !== 'everyone' &&
-    (optionsLoading || automationOptions.some((opt) => opt.value === automationParam))
-  ) {
-    selectedAutomation = automationParam;
-  }
-
-  const allRows = useMemo(() => {
-    const scheduleRuns = includeScheduleRuns
-      ? (history.data?.pages ?? []).flatMap((page) => page.runs)
-      : [];
-    const eventEntries = canEvents ? (feed.data?.pages ?? []).flatMap((page) => page.activity) : [];
-    return buildActivityRows({
-      scheduleRuns,
-      schedulesById,
-      eventEntries,
-      nameOf,
-      localize,
-    });
-  }, [
-    includeScheduleRuns,
-    canEvents,
-    history.data?.pages,
-    feed.data?.pages,
-    schedulesById,
-    nameOf,
-    localize,
-  ]);
+  const selectedAutomation =
+    scope === 'everyone' || automationParam === '' ? 'all' : automationParam;
 
   const rows = useMemo(
     () => filterActivityRows(allRows, resultFilter, selectedAutomation),
@@ -175,6 +192,7 @@ export default function Activity() {
   );
 
   const setScope = (next: string) => {
+    setNextPageError({ history: false, feed: false });
     setParams((prev) => {
       const copy = new URLSearchParams(prev);
       if (next === 'everyone') {
@@ -211,47 +229,85 @@ export default function Activity() {
 
   const loading =
     (includeScheduleRuns && (schedules.isLoading || history.isLoading)) ||
-    (canEvents && feed.isLoading);
+    (includeEventFeed && feed.isLoading);
 
   const scheduleFailed =
-    includeScheduleRuns &&
-    ((schedules.isError && schedules.data == null) || (history.isError && history.data == null));
-  const eventFailed = canEvents && feed.isError && feed.data == null;
+    includeScheduleRuns && (schedules.isError || history.isError || nextPageError.history);
+  const eventFailed = includeEventFeed && (feed.isError || nextPageError.feed);
   const failed = scheduleFailed || eventFailed;
-  const retrying = schedules.isFetching || history.isFetching || feed.isFetching;
-
-  const retry = () => {
-    if (includeScheduleRuns) {
-      if (schedules.isError) void schedules.refetch();
-      if (history.isError) void history.refetch();
-    }
-    if (canEvents && feed.isError) {
-      void feed.refetch();
-    }
-  };
+  const retrying =
+    schedules.isFetching ||
+    history.isFetching ||
+    history.isFetchingNextPage ||
+    feed.isFetching ||
+    feed.isFetchingNextPage;
 
   const hasNextPage =
     (includeScheduleRuns && history.hasNextPage === true) ||
-    (canEvents && feed.hasNextPage === true);
+    (includeEventFeed && feed.hasNextPage === true);
   const isFetchingNextPage =
-    (includeScheduleRuns && history.isFetchingNextPage) || (canEvents && feed.isFetchingNextPage);
+    (includeScheduleRuns && history.isFetchingNextPage) ||
+    (includeEventFeed && feed.isFetchingNextPage);
 
   const fetchNextPage = useCallback(async () => {
     const tasks: Array<Promise<unknown>> = [];
     if (includeScheduleRuns && history.hasNextPage === true) {
-      tasks.push(history.fetchNextPage());
+      setNextPageError((prev) => (prev.history ? { ...prev, history: false } : prev));
+      tasks.push(
+        Promise.resolve(history.fetchNextPage()).then((res) => {
+          if (res?.isError) {
+            setNextPageError((prev) => ({ ...prev, history: true }));
+          }
+        }),
+      );
     }
-    if (canEvents && feed.hasNextPage === true) {
-      tasks.push(feed.fetchNextPage());
+    if (includeEventFeed && feed.hasNextPage === true) {
+      setNextPageError((prev) => (prev.feed ? { ...prev, feed: false } : prev));
+      tasks.push(
+        Promise.resolve(feed.fetchNextPage()).then((res) => {
+          if (res?.isError) {
+            setNextPageError((prev) => ({ ...prev, feed: true }));
+          }
+        }),
+      );
     }
     await Promise.all(tasks);
-  }, [includeScheduleRuns, canEvents, history, feed]);
+  }, [includeScheduleRuns, includeEventFeed, history, feed]);
+
+  const retry = () => {
+    if (includeScheduleRuns) {
+      if (schedules.isError) void schedules.refetch();
+      if (nextPageError.history && history.hasNextPage === true) {
+        setNextPageError((prev) => ({ ...prev, history: false }));
+        void Promise.resolve(history.fetchNextPage()).then((res) => {
+          if (res?.isError) {
+            setNextPageError((prev) => ({ ...prev, history: true }));
+          }
+        });
+      } else if (history.isError) {
+        void history.refetch();
+      }
+    }
+    if (includeEventFeed) {
+      if (nextPageError.feed && feed.hasNextPage === true) {
+        setNextPageError((prev) => ({ ...prev, feed: false }));
+        void Promise.resolve(feed.fetchNextPage()).then((res) => {
+          if (res?.isError) {
+            setNextPageError((prev) => ({ ...prev, feed: true }));
+          }
+        });
+      } else if (feed.isError) {
+        void feed.refetch();
+      }
+    }
+  };
 
   const columns = useMemo<TableColumn<ActivityRow, unknown>[]>(
     () => [
       {
         accessorKey: 'name',
         header: localize('com_ui_automations_col_automation'),
+        enableSorting: false,
         meta: { isRowHeader: true, width: 42 },
         cell: ({ row }) => {
           const item = row.original;
@@ -304,6 +360,7 @@ export default function Activity() {
       {
         accessorKey: 'statusLabel',
         header: localize('com_ui_automations_col_result'),
+        enableSorting: false,
         meta: { width: 20 },
         cell: ({ row }) => {
           const { tone, statusLabel } = row.original;
@@ -326,6 +383,7 @@ export default function Activity() {
       {
         accessorKey: 'at',
         header: localize('com_ui_automations_col_started'),
+        enableSorting: false,
         meta: { width: 18, desktopOnly: true },
         cell: ({ row }) => {
           const ts = getMessageTimestamp(row.original.at, i18n.language, hour12);
@@ -347,6 +405,7 @@ export default function Activity() {
       {
         accessorKey: 'conversationId',
         header: () => <span className="sr-only">{localize('com_ui_automations_col_chat')}</span>,
+        enableSorting: false,
         meta: { width: 20, className: 'text-end' },
         cell: ({ row }) => {
           const cid = row.original.conversationId;
@@ -386,38 +445,43 @@ export default function Activity() {
         />
       );
     }
+    const errorBanner = failed ? (
+      <div className="mb-3 flex flex-col items-start gap-2">
+        <Alert variant="error">{localize('com_ui_automations_error')}</Alert>
+        <Button type="button" variant="outline" size="sm" disabled={retrying} onClick={retry}>
+          {localize('com_ui_retry')}
+        </Button>
+      </div>
+    ) : null;
+
     if (!loading && rows.length === 0 && hasFilters) {
       return (
-        <div className="flex flex-col items-center gap-3">
-          <NoMatches
-            icon={History}
-            message={localize('com_ui_automations_activity_none_match')}
-            onClear={clearFilters}
-          />
-          {hasNextPage && (
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              disabled={isFetchingNextPage}
-              onClick={() => void fetchNextPage()}
-            >
-              {localize('com_ui_events_activity_more')}
-            </Button>
-          )}
-        </div>
+        <>
+          {errorBanner}
+          <div className="flex flex-col items-center gap-3">
+            <NoMatches
+              icon={History}
+              message={localize('com_ui_automations_activity_none_match')}
+              onClear={clearFilters}
+            />
+            {hasNextPage && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={isFetchingNextPage}
+                onClick={() => void fetchNextPage()}
+              >
+                {localize('com_ui_events_activity_more')}
+              </Button>
+            )}
+          </div>
+        </>
       );
     }
     return (
       <>
-        {failed && (
-          <div className="mb-3 flex flex-col items-start gap-2">
-            <Alert variant="error">{localize('com_ui_automations_error')}</Alert>
-            <Button type="button" variant="outline" size="sm" disabled={retrying} onClick={retry}>
-              {localize('com_ui_retry')}
-            </Button>
-          </div>
-        )}
+        {errorBanner}
         <div className="flex min-h-0 flex-1 flex-col">
           <VirtualizedDataTable
             columns={columns}
@@ -463,7 +527,7 @@ export default function Activity() {
             {localize('com_ui_events_activity')}
           </h1>
           <div className="ms-auto flex flex-wrap items-center gap-2">
-            {canEveryone && (
+            {canEveryone && !onlyEveryone && (
               <Radio
                 value={scope}
                 onChange={setScope}
