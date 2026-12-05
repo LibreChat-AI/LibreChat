@@ -274,7 +274,9 @@ describe('provider Stop persistence', () => {
   beforeAll(async () => {
     mongo = await MongoMemoryServer.create({ instance: { args: ['--nounixsocket'] } });
     await mongoose.connect(mongo.getUri());
-    createModels(mongoose);
+    const { ScheduleRun } = createModels(mongoose);
+    // Subscription reservations refuse writes until the schedule-only indexes exist.
+    await ScheduleRun.init();
     GenerationJobManager.configure({
       jobStore: new InMemoryJobStore({ ttlAfterComplete: 60_000 }),
       eventTransport: new InMemoryEventTransport(),
