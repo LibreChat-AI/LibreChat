@@ -1,5 +1,10 @@
-import { Constants } from 'librechat-data-provider';
-import type { TMessage, TSubmission, TConversation } from 'librechat-data-provider';
+import { Constants, EModelEndpoint } from 'librechat-data-provider';
+import type {
+  TMessage,
+  TSubmission,
+  TConversation,
+  ChatTransportOptions,
+} from 'librechat-data-provider';
 import type { ResumableHost, StreamStatusResponse } from '../resumable';
 import {
   ResumableRun,
@@ -102,6 +107,71 @@ describe('mountSubmission', () => {
     expect(run.optimisticStreamIds.has('c-9')).toBe(true);
     expect(host.stream.reconnectToStream).toHaveBeenCalledTimes(1);
   });
+
+  it.each([
+    { owns: true, snapshotId: 'c-9', paneId: String(Constants.NEW_CONVO), expected: 'c-9' },
+    {
+      owns: false,
+      snapshotId: 'c-9',
+      paneId: String(Constants.NEW_CONVO),
+      expected: Constants.NEW_CONVO,
+    },
+    {
+      owns: true,
+      snapshotId: 'c-8',
+      paneId: String(Constants.NEW_CONVO),
+      expected: Constants.NEW_CONVO,
+    },
+    { owns: true, snapshotId: 'c-9', paneId: 'c-8', expected: 'c-8' },
+  ])(
+    'adopts a first-turn SYNC only for the owning draft pane (%j)',
+    async ({ owns, snapshotId, paneId, expected }) => {
+      const { host, run } = setup();
+      let pane: TConversation = {
+        conversationId: paneId,
+        title: 'Local title',
+        endpoint: EModelEndpoint.agents,
+        createdAt: '2026-01-01T00:00:00.000Z',
+        updatedAt: '2026-01-01T00:00:00.000Z',
+      };
+      host.pane.ownsSubmission = jest.fn((original) => owns && original === newChat);
+      host.pane.updateConversation = jest.fn((update) => {
+        pane = update(pane) ?? pane;
+      });
+      (host.start as jest.Mock).mockResolvedValue({
+        streamId: 'c-9',
+        generationCreatedAt: 5,
+        resumed: true,
+      });
+      (host.cache.addOptimisticConversation as jest.Mock).mockImplementation((id, submission) =>
+        hydrateSubmissionMessages(submission, id),
+      );
+      mountSubmission(run, host, newChat);
+      await flush();
+      const [, callbacks] = (host.stream.reconnectToStream as jest.Mock).mock.calls[0] as [
+        object,
+        ChatTransportOptions,
+      ];
+      callbacks.onEvent({
+        type: 'sync',
+        data: {
+          sync: true,
+          resumeState: {
+            runSteps: [],
+            conversationId: snapshotId,
+            userMessage: { messageId: 'u-1', conversationId: snapshotId, text: 'Hi' },
+          },
+        },
+      });
+
+      expect(pane).toMatchObject({
+        conversationId: expected,
+        title: 'Local title',
+        endpoint: 'agents',
+      });
+      expect(host.events.createdHandler).not.toHaveBeenCalled();
+    },
+  );
 
   it('ends a settled start from the persisted conversation without attaching', async () => {
     const { host, run } = setup();

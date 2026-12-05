@@ -26,6 +26,7 @@ export function releaseSubmission(run: ResumableRun, host: ResumableHost): void 
   host.pane.setStreamId(null);
   run.reconnectAttempt = 0;
   run.submission = null;
+  run.mountedSubmission = null;
 }
 
 /** Attaches the stream a start named, creating the new chat's optimistic records first. */
@@ -249,6 +250,7 @@ export function mountSubmission(
   });
 
   run.submission = submission;
+  run.mountedSubmission = submission;
   run.runEndPublished = false;
   run.identityConfirmed = false;
   run.subscribedEpoch = null;
