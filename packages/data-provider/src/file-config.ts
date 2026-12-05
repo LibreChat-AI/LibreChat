@@ -403,6 +403,7 @@ export const codeTypeMapping: { [key: string]: string } = {
   py: 'text/x-python', // .py - Python source
   rb: 'text/x-ruby', // .rb - Ruby source
   tex: 'text/x-tex', // .tex - LaTeX source
+  typ: 'text/plain', // .typ - Typst source
   java: 'text/x-java', // .java - Java source
   js: 'text/javascript', // .js - JavaScript source
   sh: 'application/x-sh', // .sh - Shell script
@@ -565,6 +566,9 @@ export const mimeTypeAliases: Readonly<Record<string, string>> = {
   /** freedesktop shared-mime-info and IANA MIME types for .rst */
   'text/x-rst': 'text/plain',
   'text/prs.fallenstein.rst': 'text/plain',
+  /** IANA and freedesktop shared-mime-info MIME type for .typ, and its deprecated alias */
+  'text/vnd.typst': 'text/plain',
+  'text/x-typst': 'text/plain',
   /** freedesktop shared-mime-info MIME type for .reg */
   'text/x-ms-regedit': 'text/plain',
   /** JSON Lines / NDJSON types reported by some OS registries and HTTP clients */
