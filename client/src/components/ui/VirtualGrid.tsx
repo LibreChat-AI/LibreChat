@@ -164,19 +164,35 @@ export default function VirtualGrid({
   const [focusedRow, setFocusedRow] = useState(-1);
   const [draggedRow, setDraggedRow] = useState(-1);
 
+  /** What `scroller` and `scrollMargin` were last set to. `measure` runs after every commit,
+   *  and a state write that changes nothing is not free: while an older update is still
+   *  pending, React cannot bail out of it early and queues another render, whose commit runs
+   *  `measure` again, so a burst of fast scrolling could keep the list committing until React
+   *  gave up with "Maximum update depth exceeded". Writing only a changed value ends that. */
+  const measured = useRef<{ scroller: HTMLElement | null; margin: number }>({
+    scroller: null,
+    margin: 0,
+  });
+
   /** The list's distance from the top of the scrolled content, which headers or filters
    *  above it change. Measured after every render and whenever the container resizes. */
   const measure = useCallback(() => {
     const list = listRef.current;
     const parent = scrollParent(list);
-    setScroller((prev) => (prev === parent ? prev : parent));
+    if (measured.current.scroller !== parent) {
+      measured.current.scroller = parent;
+      setScroller(parent);
+    }
     if (list == null || parent == null) {
       return;
     }
     const margin = Math.round(
       list.getBoundingClientRect().top - parent.getBoundingClientRect().top + parent.scrollTop,
     );
-    setScrollMargin((prev) => (prev === margin ? prev : margin));
+    if (measured.current.margin !== margin) {
+      measured.current.margin = margin;
+      setScrollMargin(margin);
+    }
   }, []);
 
   useLayoutEffect(() => {
