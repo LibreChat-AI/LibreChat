@@ -144,7 +144,6 @@ describe('createOAuthHandler', () => {
     await handler(req, res, jest.fn());
 
     expect(mockEstablishOAuthProviderSession).toHaveBeenCalledWith(
-      expect.any(Object),
       expect.objectContaining({
         adminCallbackUrl: 'http://admin.example.com/auth/openid/callback',
       }),
@@ -158,7 +157,6 @@ describe('createOAuthHandler', () => {
     await handler(buildReq(), buildRes(), jest.fn());
 
     expect(mockEstablishOAuthProviderSession).toHaveBeenCalledWith(
-      expect.any(Object),
       expect.objectContaining({ adminCallbackUrl: undefined }),
     );
   });
