@@ -113,6 +113,7 @@ function buildLocalHandler(
     ref: ProviderSessionRef | null;
     subject?: string;
     expiresAt: Date;
+    legacy: boolean;
   }) => Promise<{ ok: boolean; code?: string }>,
   overrides: Partial<Record<string, unknown>> = {},
 ) {
@@ -378,10 +379,10 @@ describe('back-channel logout: real receiver + real database + real authorizer',
     expect(revoked.status).toBe(200);
 
     await expect(
-      authorizer.authorize({ ref: refA, subject: 'sub-4', expiresAt: future() }),
+      authorizer.authorize({ ref: refA, subject: 'sub-4', expiresAt: future(), legacy: false }),
     ).resolves.toEqual({ ok: false, code: OPENID_SESSION_ENDED });
     await expect(
-      authorizer.authorize({ ref: refB, subject: 'sub-4', expiresAt: future() }),
+      authorizer.authorize({ ref: refB, subject: 'sub-4', expiresAt: future(), legacy: false }),
     ).resolves.toEqual({ ok: true });
   });
 
@@ -457,7 +458,7 @@ describe('back-channel logout: real receiver + real database + real authorizer',
     expect(stored2?.revokedAt?.getTime()).toBe(stored1?.revokedAt?.getTime());
     expect(stored2?.expiresAt.getTime()).toBeGreaterThanOrEqual(stored1!.expiresAt.getTime());
     await expect(
-      authorizer.authorize({ ref, subject: 'sub-6', expiresAt: future() }),
+      authorizer.authorize({ ref, subject: 'sub-6', expiresAt: future(), legacy: false }),
     ).resolves.toEqual({ ok: false, code: OPENID_SESSION_ENDED });
   });
 
@@ -488,7 +489,9 @@ describe('back-channel logout: real receiver + real database + real authorizer',
     await expect(
       authorizer.establish({ ref, expiresAt: future(), callbackIssuedAt: new Date() }),
     ).resolves.toEqual({ ok: true });
-    await expect(authorizer.authorize({ ref, expiresAt: future() })).resolves.toEqual({ ok: true });
+    await expect(
+      authorizer.authorize({ ref, expiresAt: future(), legacy: false }),
+    ).resolves.toEqual({ ok: true });
 
     expect(establishSpy).not.toHaveBeenCalled();
     expect(authorizeSpy).not.toHaveBeenCalled();
@@ -547,10 +550,10 @@ describe('back-channel logout: real receiver + real database + real authorizer',
     expect(revoked.status).toBe(200);
 
     await expect(
-      authorizer.authorize({ ref: refA, subject: 'sub-10', expiresAt: future() }),
+      authorizer.authorize({ ref: refA, subject: 'sub-10', expiresAt: future(), legacy: false }),
     ).resolves.toEqual({ ok: false, code: OPENID_SESSION_ENDED });
     await expect(
-      authorizer.authorize({ ref: refB, subject: 'sub-10', expiresAt: future() }),
+      authorizer.authorize({ ref: refB, subject: 'sub-10', expiresAt: future(), legacy: false }),
     ).resolves.toEqual({ ok: true });
   });
 
