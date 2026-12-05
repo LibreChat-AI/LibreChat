@@ -1,0 +1,501 @@
+import { MemoryRouter } from 'react-router-dom';
+import { createStore, Provider as JotaiProvider } from 'jotai';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import type { ConnectionChoice, Subscription, TSchedule } from 'librechat-data-provider';
+import type { ReactNode } from 'react';
+import { WorkspaceContext } from '~/components/Workspace/presentation';
+import { leaveGuardAtom } from '~/components/Workspace/Page/guard';
+import { automationsAgentFilterAtom } from '../state';
+import AutomationsPanel from '../Panel';
+
+const mockNavigate = jest.fn();
+const mockShowToast = jest.fn();
+const mockAnnouncePolite = jest.fn();
+const mockAnnounceAssertive = jest.fn();
+const mockUpdateScheduleMutate = jest.fn();
+const mockRunScheduleMutate = jest.fn();
+const mockDeleteScheduleMutate = jest.fn();
+const mockUpdateSubMutate = jest.fn();
+const mockDeleteSubMutate = jest.fn();
+const mockRefetchSchedules = jest.fn();
+const mockRefetchSubs = jest.fn();
+const mockRefetchConnections = jest.fn();
+
+let mockSchedulesState: {
+  data?: { schedules: TSchedule[]; limits: { maxPerUser?: number } };
+  isLoading: boolean;
+  isError: boolean;
+  isFetching: boolean;
+  dataUpdatedAt: number;
+  refetch: jest.Mock;
+};
+let mockSubsState: {
+  data?: { subscriptions: Subscription[]; recorded?: boolean };
+  isLoading: boolean;
+  isError: boolean;
+  isFetching: boolean;
+  refetch: jest.Mock;
+};
+let mockConnectionsState: {
+  data?: ConnectionChoice[];
+  isLoading: boolean;
+  isError: boolean;
+  isFetching: boolean;
+  refetch: jest.Mock;
+};
+let mockGrantStates = new Map<string, string>();
+
+jest.mock('react-router-dom', () => ({
+  ...jest.requireActual('react-router-dom'),
+  useNavigate: () => mockNavigate,
+}));
+
+jest.mock('@librechat/client', () => {
+  const actual = jest.requireActual('@librechat/client');
+  return {
+    ...actual,
+    useToastContext: () => ({ showToast: mockShowToast }),
+  };
+});
+
+jest.mock('~/Providers', () => ({
+  useLiveAnnouncer: () => ({
+    announcePolite: mockAnnouncePolite,
+    announceAssertive: mockAnnounceAssertive,
+  }),
+}));
+
+jest.mock('~/hooks', () => ({
+  useLocalize: () => (key: string, values?: Record<string, string | number>) => {
+    const map: Record<string, string> = {
+      com_ui_automations: 'Automations',
+      com_ui_automations_new: 'New automation',
+      com_ui_automations_search: 'Search automations',
+      com_ui_automations_group_attention: 'Needs attention',
+      com_ui_automations_group_schedules: 'Schedules',
+      com_ui_automations_group_events: 'Event triggers',
+      com_ui_automations_empty_title: 'No automations yet',
+      com_ui_automations_empty_description:
+        'Run an agent on a schedule, or when something happens in GitHub or Linear.',
+      com_ui_automations_error: 'This could not be loaded.',
+      com_ui_automations_none_match: 'No automation matches these filters.',
+      com_ui_automations_state_failed: 'Failed',
+      com_ui_automations_state_attention: 'Attention',
+      com_ui_automations_state_on: 'On',
+      com_ui_automations_state_off: 'Off',
+      com_ui_automations_turn_on: 'Turn on',
+      com_ui_automations_turn_off: 'Turn off',
+      com_ui_automations_turned_on: `${values?.[0] ?? ''} turned on.`,
+      com_ui_automations_turned_off: `${values?.[0] ?? ''} turned off.`,
+      com_ui_automations_trigger_schedule: 'Schedule',
+      com_ui_automations_connect_provider: `${values?.[0] ?? ''} · Connect`,
+      com_ui_automations_filtered_agent: `Showing automations for ${values?.[0] ?? ''}`,
+      com_ui_automations_clear_agent_filter: 'Show all automations',
+      com_ui_events_activity: 'Activity',
+      com_ui_events_connections: 'Connections',
+      com_ui_events_provider_github: 'GitHub',
+      com_ui_events_provider_linear: 'Linear',
+      com_ui_events_provider_webhook: 'Webhook',
+      com_ui_events_connection_label: `${values?.[0] ?? ''} · ${values?.[1] ?? ''}`,
+      com_ui_events_type_github_issue_opened: 'An issue is opened on GitHub',
+      com_ui_events_type_issue_created: 'An issue is created',
+      com_ui_more_options: 'More options',
+      com_ui_edit: 'Edit',
+      com_ui_delete: 'Delete',
+      com_ui_cancel: 'Cancel',
+      com_ui_close: 'Close',
+      com_ui_clear: 'Clear',
+      com_ui_clear_search: 'Clear search',
+      com_ui_no_results_found: 'No results found',
+      com_ui_retry: 'Retry',
+      com_ui_loading: 'Loading...',
+      com_ui_schedule_run_now: 'Run now',
+      com_ui_schedule_delete: 'Delete schedule',
+      com_ui_events_delete: 'Delete event subscription',
+      com_ui_events_delete_confirm: `Delete ${values?.[0] ?? ''}?`,
+      com_ui_events_grant_title: 'Tool access',
+      com_ui_events_grant_changed: 'Grant needs renewal',
+      com_ui_search_result_count: `${values?.count ?? 0} result`,
+      com_ui_search_results_count: `${values?.count ?? 0} results`,
+      com_ui_schedule_daily: 'Runs daily',
+      com_ui_schedule_weekdays: 'Runs weekdays',
+      com_ui_schedule_every_day_at: `Runs daily at ${values?.time ?? ''}`,
+      com_ui_schedule_weekdays_at: `Runs weekdays at ${values?.time ?? ''}`,
+      com_ui_schedule_enable_blocked: 'Schedule could not be turned on.',
+      com_ui_error: 'Something went wrong.',
+    };
+    return map[key] ?? key;
+  },
+  useAuthContext: () => ({ isAuthenticated: true }),
+  useHasAccess: () => true,
+  useClockFormat: () => true,
+  useWeekStart: () => 0,
+  useScrollFade: () => ({ attach: () => undefined, hasMore: false }),
+}));
+
+jest.mock('~/hooks/Agents/useAgentsMap', () => ({
+  __esModule: true,
+  default: () => ({
+    'agent-1': { name: 'Daily Digest' },
+    'agent-2': { name: 'PR Reviewer' },
+  }),
+}));
+
+jest.mock('~/data-provider', () => ({
+  useGetStartupConfig: () => ({
+    data: {
+      agentEventsEnabled: true,
+      interface: { schedules: true },
+    },
+  }),
+  useSchedulesQuery: () => mockSchedulesState,
+  useUpdateScheduleMutation: () => ({ mutate: mockUpdateScheduleMutate, isLoading: false }),
+  useRunScheduleNowMutation: () => ({ mutate: mockRunScheduleMutate, isLoading: false }),
+  useDeleteScheduleMutation: () => ({ mutate: mockDeleteScheduleMutate, isLoading: false }),
+}));
+
+jest.mock('~/data-provider/Events', () => ({
+  useAllEventSubscriptions: () => mockSubsState,
+  useEventConnections: () => mockConnectionsState,
+  useEventSetupAccess: () => ({ data: { read: true, manage: true }, isError: false }),
+  useEventGrant: () => ({ data: undefined }),
+  useEventGrants: () => mockGrantStates,
+  useEventSubscriptionMutations: () => ({
+    create: { mutate: jest.fn(), isLoading: false },
+    update: { mutate: mockUpdateSubMutate, isLoading: false },
+    remove: { mutate: mockDeleteSubMutate, isLoading: false },
+  }),
+}));
+
+jest.mock('~/components/SidePanel/Agents/Events/EventGrant', () => ({
+  __esModule: true,
+  default: ({ name }: { name: string }) => (
+    <div role="dialog" aria-label={`Tool access: ${name}`} />
+  ),
+}));
+
+jest.mock('~/components/SidePanel/Schedules/useRunSync', () => ({
+  __esModule: true,
+  default: () => undefined,
+}));
+
+jest.mock('~/components/SidePanel/Agents/Events/EventDialog', () => ({
+  __esModule: true,
+  default: ({ subscription }: { subscription?: Subscription }) => (
+    <div
+      role="dialog"
+      aria-label={subscription ? 'Edit event subscription' : 'Add event subscription'}
+    />
+  ),
+}));
+
+const sampleSchedules: TSchedule[] = [
+  {
+    id: 'sched-ok',
+    user: 'user-1',
+    name: 'Morning briefing',
+    prompt: 'Summarize news',
+    agent_id: 'agent-1',
+    cadence: { frequency: 'weekdays', hour: 8, minute: 0 },
+    timezone: 'UTC',
+    target: 'new',
+    enabled: true,
+    configRevision: 1,
+    runCount: 3,
+    failureCount: 0,
+    createdAt: '2026-12-01T00:00:00Z',
+    updatedAt: '2026-12-01T00:00:00Z',
+  },
+  {
+    id: 'sched-failed',
+    user: 'user-1',
+    name: 'Weekly release notes',
+    prompt: 'Write notes',
+    agent_id: 'agent-1',
+    cadence: { frequency: 'daily', hour: 9, minute: 0 },
+    timezone: 'UTC',
+    target: 'new',
+    enabled: true,
+    configRevision: 1,
+    runCount: 2,
+    failureCount: 1,
+    lastRun: { status: 'error', firedAt: '2026-12-01T09:00:00Z' },
+    createdAt: '2026-12-01T00:00:00Z',
+    updatedAt: '2026-12-01T00:00:00Z',
+  },
+];
+
+const sampleSubs: Subscription[] = [
+  {
+    id: 'sub-gh',
+    user: 'user-1',
+    connection: 'conn-gh',
+    agentId: 'agent-2',
+    events: ['github.issues.opened'],
+    target: 'new',
+    prompt: 'Triage issue',
+    actors: 'write',
+    bots: false,
+    watch: false,
+    enabled: true,
+    revision: 2,
+  },
+];
+
+const sampleConnections: ConnectionChoice[] = [
+  { id: 'conn-gh', provider: 'github', account: 'acme-org', status: 'active' },
+];
+
+function renderPanel({
+  workspace = false,
+  agentFilter = null,
+  leaveGuard = null,
+}: {
+  workspace?: boolean;
+  agentFilter?: string | null;
+  leaveGuard?: ((go: () => void) => void) | null;
+} = {}) {
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const jotaiStore = createStore();
+  jotaiStore.set(automationsAgentFilterAtom, agentFilter);
+  jotaiStore.set(leaveGuardAtom, () => leaveGuard);
+  const Wrapper = ({ children }: { children: ReactNode }) => (
+    <QueryClientProvider client={queryClient}>
+      <JotaiProvider store={jotaiStore}>
+        <MemoryRouter>
+          <WorkspaceContext.Provider value={workspace}>{children}</WorkspaceContext.Provider>
+        </MemoryRouter>
+      </JotaiProvider>
+    </QueryClientProvider>
+  );
+  return render(<AutomationsPanel />, { wrapper: Wrapper });
+}
+
+describe('AutomationsPanel', () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+    mockSchedulesState = {
+      data: { schedules: sampleSchedules, limits: { maxPerUser: 10 } },
+      isLoading: false,
+      isError: false,
+      isFetching: false,
+      dataUpdatedAt: 1,
+      refetch: mockRefetchSchedules,
+    };
+    mockSubsState = {
+      data: { subscriptions: sampleSubs, recorded: true },
+      isLoading: false,
+      isError: false,
+      isFetching: false,
+      refetch: mockRefetchSubs,
+    };
+    mockConnectionsState = {
+      data: sampleConnections,
+      isLoading: false,
+      isError: false,
+      isFetching: false,
+      refetch: mockRefetchConnections,
+    };
+    mockGrantStates = new Map();
+  });
+
+  it('renders grouped Needs attention, Schedules, and Event triggers sections with no inline switches', () => {
+    renderPanel();
+
+    const attention = screen.getByRole('region', { name: 'Needs attention' });
+    const schedules = screen.getByRole('region', { name: 'Schedules' });
+    const events = screen.getByRole('region', { name: 'Event triggers' });
+
+    expect(within(attention).getByText('Weekly release notes')).toBeInTheDocument();
+    expect(within(attention).getByText('Failed')).toBeInTheDocument();
+    expect(within(schedules).getByText('Morning briefing')).toBeInTheDocument();
+    expect(within(events).getByText('An issue is opened on GitHub')).toBeInTheDocument();
+    // Owner answer #4: no inline switch per row.
+    expect(screen.queryByRole('switch')).not.toBeInTheDocument();
+  });
+
+  it('filters rows with search, announces result count, and shows NoMatches with Clear', () => {
+    renderPanel();
+
+    const filter = screen.getByRole('textbox', { name: 'Search automations' });
+    fireEvent.change(filter, { target: { value: 'Morning' } });
+    expect(screen.getByText('Morning briefing')).toBeInTheDocument();
+    expect(screen.queryByText('Weekly release notes')).not.toBeInTheDocument();
+    expect(mockAnnouncePolite).toHaveBeenCalledWith({ message: '1 result' });
+
+    fireEvent.change(filter, { target: { value: 'does-not-exist' } });
+    expect(screen.getByText('No automation matches these filters.')).toBeInTheDocument();
+    fireEvent.click(screen.getByText('Clear search'));
+    expect(screen.getByText('Morning briefing')).toBeInTheDocument();
+  });
+
+  it('shows Create menu with connected providers and Connect for unconnected providers', () => {
+    renderPanel();
+
+    fireEvent.click(screen.getByTestId('automations-create-menu'));
+    expect(screen.getByRole('menuitem', { name: 'Schedule' })).toBeInTheDocument();
+    expect(screen.getByRole('menuitem', { name: 'GitHub' })).toBeInTheDocument();
+    expect(screen.getByRole('menuitem', { name: 'Linear · Connect' })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Linear · Connect' }));
+    expect(mockNavigate).toHaveBeenCalledWith('/automations?tab=connections');
+  });
+
+  it('opens AlertDialog when deleting from row More menu and executes non-optimistic toggle', async () => {
+    mockUpdateScheduleMutate.mockImplementation((_args, opts) => {
+      opts?.onError?.({ response: { status: 400 } });
+    });
+
+    renderPanel();
+
+    const more = screen.getByRole('button', { name: 'More options: Morning briefing' });
+    fireEvent.click(more);
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Turn off' }));
+    expect(mockUpdateScheduleMutate).toHaveBeenCalledWith(
+      { id: 'sched-ok', payload: { enabled: false } },
+      expect.any(Object),
+    );
+    expect(await screen.findByRole('alert')).toHaveTextContent('Something went wrong.');
+
+    fireEvent.click(more);
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Delete' }));
+    const dialog = await screen.findByRole('alertdialog');
+    expect(within(dialog).getByText('Delete schedule')).toBeInTheDocument();
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Delete' }));
+    expect(mockDeleteScheduleMutate).toHaveBeenCalledWith('sched-ok', expect.any(Object));
+  });
+
+  it('renders loading, error with retry, and empty states cleanly', () => {
+    mockSchedulesState.isLoading = true;
+    const { rerender } = renderPanel();
+    expect(screen.getByText('Loading...')).toBeInTheDocument();
+
+    mockSchedulesState = {
+      data: undefined,
+      isLoading: false,
+      isError: true,
+      isFetching: false,
+      dataUpdatedAt: 1,
+      refetch: mockRefetchSchedules,
+    };
+    mockSubsState = {
+      data: undefined,
+      isLoading: false,
+      isError: true,
+      isFetching: false,
+      refetch: mockRefetchSubs,
+    };
+    rerender(<AutomationsPanel />);
+    expect(screen.getByRole('alert')).toHaveTextContent('This could not be loaded.');
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    expect(mockRefetchSchedules).toHaveBeenCalled();
+    expect(mockRefetchSubs).toHaveBeenCalled();
+
+    mockSchedulesState = {
+      data: { schedules: [], limits: { maxPerUser: 10 } },
+      isLoading: false,
+      isError: false,
+      isFetching: false,
+      dataUpdatedAt: 1,
+      refetch: mockRefetchSchedules,
+    };
+    mockSubsState = {
+      data: { subscriptions: [], recorded: true },
+      isLoading: false,
+      isError: false,
+      isFetching: false,
+      refetch: mockRefetchSubs,
+    };
+    rerender(<AutomationsPanel />);
+    expect(screen.getByText('No automations yet')).toBeInTheDocument();
+  });
+
+  it('renders TileGrid in workspace mode and supports agent filter chip', async () => {
+    renderPanel({ workspace: true, agentFilter: 'agent-2' });
+
+    expect(screen.getByText('Showing automations for PR Reviewer')).toBeInTheDocument();
+    expect(screen.getByText('An issue is opened on GitHub')).toBeInTheDocument();
+    expect(screen.queryByText('Morning briefing')).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Show all automations' }));
+    await waitFor(() => {
+      expect(screen.getByText('Morning briefing')).toBeInTheDocument();
+    });
+  });
+
+  it('offers Turn on for a suspended subscription and sends enabled: true with expectedRevision', () => {
+    mockSubsState = {
+      data: {
+        subscriptions: [
+          {
+            ...sampleSubs[0],
+            enabled: false,
+            suspended: { reason: 'failures', at: '2026-12-01T10:00:00Z', failures: 3 },
+          },
+        ],
+        recorded: true,
+      },
+      isLoading: false,
+      isError: false,
+      isFetching: false,
+      refetch: mockRefetchSubs,
+    };
+
+    renderPanel();
+    const attention = screen.getByRole('region', { name: 'Needs attention' });
+    expect(within(attention).getByText('An issue is opened on GitHub')).toBeInTheDocument();
+
+    fireEvent.click(
+      screen.getByRole('button', { name: 'More options: An issue is opened on GitHub' }),
+    );
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Turn on' }));
+    expect(mockUpdateSubMutate).toHaveBeenCalledWith(
+      {
+        id: 'sub-gh',
+        agentId: 'agent-2',
+        payload: { enabled: true, expectedRevision: 2 },
+      },
+      expect.any(Object),
+    );
+  });
+
+  it('groups changed event grants into Needs attention and exposes Tool access in panel and workspace', async () => {
+    mockGrantStates = new Map([['sub-gh', 'changed']]);
+    const panel = renderPanel();
+
+    const attention = screen.getByRole('region', { name: 'Needs attention' });
+    expect(within(attention).getByText('An issue is opened on GitHub')).toBeInTheDocument();
+    expect(within(attention).getByText('Attention')).toBeInTheDocument();
+
+    fireEvent.click(
+      screen.getByRole('button', { name: 'More options: An issue is opened on GitHub' }),
+    );
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Tool access' }));
+    expect(
+      await screen.findByRole('dialog', { name: 'Tool access: An issue is opened on GitHub' }),
+    ).toBeInTheDocument();
+    panel.unmount();
+
+    renderPanel({ workspace: true });
+    expect(screen.getByText('Attention')).toBeInTheDocument();
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Tool access: An issue is opened on GitHub' }),
+    );
+    expect(
+      await screen.findByRole('dialog', { name: 'Tool access: An issue is opened on GitHub' }),
+    ).toBeInTheDocument();
+  });
+
+  it('routes schedule and footer navigation through leaveGuardAtom when an editor is dirty', () => {
+    const guard = jest.fn();
+    renderPanel({ leaveGuard: guard });
+
+    fireEvent.click(screen.getByRole('button', { name: /^Morning briefing/i }));
+    expect(guard).toHaveBeenCalledTimes(1);
+    expect(mockNavigate).not.toHaveBeenCalled();
+
+    guard.mock.calls[0][0]();
+    expect(mockNavigate).toHaveBeenCalledWith('/automations?schedule=sched-ok');
+  });
+});
