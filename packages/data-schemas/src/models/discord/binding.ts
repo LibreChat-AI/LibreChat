@@ -21,6 +21,7 @@ export function createBindingModel(db: typeof import('mongoose')): Model<Binding
       createdBy: { type: String, required: true },
       installationRevision: { type: String, required: true },
       token: { type: String, required: true },
+      channelName: String,
     },
     { _id: false },
   );

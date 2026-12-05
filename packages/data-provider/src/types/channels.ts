@@ -222,6 +222,7 @@ export interface DiscordBindingGrant {
   createdBy: string;
   installationRevision: string;
   token: string;
+  channelName?: string;
 }
 
 /** Guild-installed Discord contract; not yet accepted by channel creation or storage. */

@@ -94,21 +94,38 @@ describe.each(['standalone', 'replica set'])('Discord destination bindings on %s
   it('pages only live grants for this agent and tenant using the agent index', () =>
     tenant(async () => {
       const agentId = 'agent-' + randomUUID();
-      for (const channel of ['57', '58', '59']) {
-        const input = { ...assignment(), agentId, externalChannelId: channel };
+      const channels = [
+        { externalChannelId: '57', channelName: 'librechat' },
+        { externalChannelId: '58' },
+        { externalChannelId: '59', channelName: 'ops' },
+      ];
+      for (const channel of channels) {
+        const input = { ...assignment(), agentId, ...channel };
         expect((await storage.assign(input)).ok).toBe(true);
       }
       const first = await storage.list(agentId, 2);
       expect(first.bindings.map((row) => row.externalChannelId)).toEqual(['57', '58']);
       expect(first.bindings[0]).toMatchObject({
         serverName: 'Guild',
+        channelName: 'librechat',
         guildId: '44',
         installationId,
       });
+      expect(first.bindings[1].channelName).toBeUndefined();
       expect(first.next).toBeDefined();
       const last = await storage.list(agentId, 2, first.next);
       expect(last.bindings.map((row) => row.externalChannelId)).toEqual(['59']);
+      expect(last.bindings[0].channelName).toBe('ops');
       expect(last.next).toBeUndefined();
+      const renamed = await storage.assign({
+        ...assignment(),
+        agentId,
+        externalChannelId: '57',
+        expectedRevision: first.bindings[0].revision,
+        channelName: 'support',
+      });
+      expect(renamed.ok).toBe(true);
+      expect((await storage.list(agentId, 2)).bindings[0].channelName).toBe('support');
       await expect(
         tenantStorage.run({ tenantId: 'elsewhere' }, () => storage.list(agentId, 2)),
       ).resolves.toEqual({ bindings: [] });

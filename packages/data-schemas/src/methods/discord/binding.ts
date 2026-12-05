@@ -26,6 +26,7 @@ interface Assignment extends Destination {
   applicationRevision: string;
   installationRevision: string;
   expectedRevision?: string;
+  channelName?: string;
   claimTtlMs?: number;
   operationId: string;
 }
@@ -145,6 +146,7 @@ export function createDiscordBindingStorage(db: typeof import('mongoose')) {
             installationId: row.installationId,
             externalChannelId: row.externalChannelId,
             serverName: guild.name || row.guildId,
+            ...(grant.channelName ? { channelName: grant.channelName } : {}),
             revision: grant.token,
           };
         }),
@@ -181,6 +183,7 @@ export function createDiscordBindingStorage(db: typeof import('mongoose')) {
       z.uuid().parse(input.installationRevision);
       z.string().min(1).max(256).parse(input.agentId);
       z.string().min(1).parse(input.actorId);
+      const channelName = z.string().trim().min(1).max(100).optional().parse(input.channelName);
       const lease = z
         .number()
         .int()
@@ -200,6 +203,7 @@ export function createDiscordBindingStorage(db: typeof import('mongoose')) {
         createdBy: input.actorId,
         agentId: input.agentId,
         installationRevision: input.installationRevision,
+        ...(channelName ? { channelName } : {}),
       };
       const previous = { ...partition, revision: expected ?? { $exists: false } };
       const leaseId = randomUUID();
