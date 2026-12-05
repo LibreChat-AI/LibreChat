@@ -25,6 +25,17 @@ export type OpenIdClientAuthResult<TAuth> =
   | { ok: true; value: OpenIdClientAuth<TAuth> }
   | { ok: false; error: { code: OpenIdClientAuthErrorCode; message: string } };
 
+/**
+ * Turns a failed `resolveOpenIdClientAuth` result into an `Error` that keeps its stable `code`, so a
+ * caller that throws it can still tell the failures apart, as the other OpenID errors do.
+ */
+export function createOpenIdClientAuthError(error: {
+  code: OpenIdClientAuthErrorCode;
+  message: string;
+}): Error & { code: OpenIdClientAuthErrorCode } {
+  return Object.assign(new Error(error.message), { code: error.code });
+}
+
 const TOKEN_ENDPOINT_AUTH_METHODS: readonly OpenIdTokenEndpointAuthMethod[] = [
   'client_secret_basic',
   'client_secret_post',

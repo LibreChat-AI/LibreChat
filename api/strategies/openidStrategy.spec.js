@@ -341,11 +341,16 @@ describe('setupOpenId', () => {
     });
 
     it('does not set up OpenID when a secret-based method has no client secret', async () => {
+      const { logger } = require('@librechat/data-schemas');
       delete process.env.OPENID_CLIENT_SECRET;
       process.env.OPENID_TOKEN_ENDPOINT_AUTH_METHOD = 'client_secret_basic';
 
       await expect(setupOpenId()).resolves.toBeNull();
       expect(openidClient.discovery).not.toHaveBeenCalled();
+      expect(logger.error).toHaveBeenCalledWith(
+        '[openidStrategy]',
+        expect.objectContaining({ code: 'OPENID_CLIENT_SECRET_REQUIRED' }),
+      );
     });
 
     it('sets client_secret and client_secret_post when nonce generation is enabled', async () => {

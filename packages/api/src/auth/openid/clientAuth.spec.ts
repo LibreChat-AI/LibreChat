@@ -1,5 +1,5 @@
 import type { OpenIdClientAuthFactories } from './clientAuth';
-import { resolveOpenIdClientAuth } from './clientAuth';
+import { createOpenIdClientAuthError, resolveOpenIdClientAuth } from './clientAuth';
 
 type FakeAuth = { kind: string; secret?: string };
 
@@ -164,5 +164,25 @@ describe('resolveOpenIdClientAuth', () => {
       });
       expect(!result.ok && result.error.message).not.toContain('private_key_jwt');
     });
+  });
+});
+
+describe('createOpenIdClientAuthError', () => {
+  it('keeps the stable code and message of a failed result', () => {
+    const result = resolveOpenIdClientAuth({
+      method: 'client_secret_basic',
+      usePKCE: false,
+      generateNonce: false,
+      factories: createFactories(),
+    });
+    if (result.ok) {
+      throw new Error('expected a failed result');
+    }
+
+    const error = createOpenIdClientAuthError(result.error);
+
+    expect(error).toBeInstanceOf(Error);
+    expect(error.code).toBe('OPENID_CLIENT_SECRET_REQUIRED');
+    expect(error.message).toBe(result.error.message);
   });
 });

@@ -28,6 +28,7 @@ const {
   getOpenIdRoleSyncOptions,
   preserveAdminOAuthState,
   resolveOpenIdClientAuth,
+  createOpenIdClientAuthError,
   getOpenIdRolesForOpenIdSync,
   getLibreChatRolesForOpenIdSync,
   DEFAULT_OAUTH_TOKEN_TTL_SECONDS,
@@ -977,7 +978,7 @@ async function setupOpenId() {
       factories: client,
     });
     if (!clientAuth.ok) {
-      throw new Error(clientAuth.error.message);
+      throw createOpenIdClientAuthError(clientAuth.error);
     }
 
     const { tokenEndpointAuthMethod, clientAuthentication } = clientAuth.value;
