@@ -3,14 +3,12 @@ import { useInfiniteQuery } from '@tanstack/react-query';
 import { dataService, QueryKeys } from 'librechat-data-provider';
 import { useAuthContext } from '~/hooks/AuthContext';
 
-export function useDiscordApplications(enabled = true) {
-  const { user } = useAuthContext();
-  const principal = JSON.stringify([user?.tenantId ?? null, user?.id]);
+export function useDiscordApplicationsQuery(principal: string, enabled = true) {
   const query = useInfiniteQuery(
     [QueryKeys.discordApplications, principal],
     ({ pageParam }) => dataService.getDiscordApplications(pageParam),
     {
-      enabled: enabled && !!user,
+      enabled,
       retry: false,
       cacheTime: 0,
       getNextPageParam: (page) => page.next,
@@ -19,5 +17,15 @@ export function useDiscordApplications(enabled = true) {
   const denied =
     axios.isAxiosError(query.error) && [403, 404].includes(query.error.response?.status ?? 0);
   const hasApplications = query.data?.pages.some((page) => page.applications.length > 0) ?? false;
-  return { query, principal, available: enabled && !!user && !denied, hasApplications };
+  return { query, available: enabled && !denied, hasApplications };
+}
+
+export function useDiscordApplications(enabled = true) {
+  const { user } = useAuthContext();
+  const principal = JSON.stringify([user?.tenantId ?? null, user?.id]);
+  const { query, available, hasApplications } = useDiscordApplicationsQuery(
+    principal,
+    enabled && !!user,
+  );
+  return { query, principal, available, hasApplications };
 }

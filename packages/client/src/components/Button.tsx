@@ -10,6 +10,7 @@ type ButtonVariantOptions =
       variant?:
         | 'default'
         | 'link'
+        | 'alert-action'
         | 'link-accent'
         | 'hyperlink'
         | 'submit'
@@ -207,6 +208,9 @@ const buttonVariantRecipe = cva(
         'row-action-reveal':
           'shrink-0 rounded-md text-text-secondary transition-opacity hover:bg-surface-hover-alt hover:text-text-primary data-[open]:bg-surface-active data-[open]:text-text-primary data-[open]:opacity-100 no-touch:opacity-0 no-touch:focus-visible:opacity-100 no-touch:group-focus-within:opacity-100 no-touch:group-hover:opacity-100',
         link: 'text-text-primary underline-offset-4 hover:underline',
+        /** Underlined recovery action inside an alert, using its current text color. */
+        'alert-action':
+          'rounded-sm align-baseline font-medium text-current underline underline-offset-2 hover:bg-transparent hover:opacity-80 focus-visible:ring-offset-0',
         /** A link-weight action in the accent color, such as the alternate way to confirm a sign-in. */
         'link-accent':
           'text-accent-primary underline-offset-4 hover:text-accent-primary-hover hover:underline',
@@ -483,6 +487,7 @@ const buttonVariantRecipe = cva(
         class: 'rounded-theme-control',
       },
       /* These carry their own box, which the default size's height and padding would otherwise win. */
+      { variant: 'alert-action', size: 'default', class: 'h-auto p-0' },
       { variant: 'text-action', size: 'default', class: 'h-auto p-0' },
       { variant: 'hint', size: 'default', class: 'h-auto p-0' },
       { variant: 'row-content', size: 'default', class: 'h-auto px-2 py-0' },
