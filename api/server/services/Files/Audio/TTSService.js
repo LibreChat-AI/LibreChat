@@ -11,6 +11,7 @@ const {
   streamSpeechChunks,
   capSpeechInput,
   createSpeechBudget,
+  getSpeechChunkChars,
 } = require('@librechat/api');
 const {
   TTSProviders,
@@ -323,11 +324,12 @@ class TTSService {
       const provider = this.getProvider(appConfig);
       const ttsSchema = appConfig?.speech?.tts?.[provider];
       const allowedAddresses = appConfig?.speech?.tts?.allowedAddresses;
+      const chunkChars = getSpeechChunkChars(appConfig?.speech?.tts);
       const voice = await this.getVoice(ttsSchema, requestVoice);
       const signal = abortOnClose(res);
       const nextBudget = createSpeechBudget(appConfig, signal);
 
-      if (text.length < 4096) {
+      if (text.length < chunkChars) {
         const response = await this.ttsRequest(
           provider,
           ttsSchema,
@@ -341,7 +343,7 @@ class TTSService {
         return;
       }
 
-      const textChunks = splitTextIntoChunks(text, 1000);
+      const textChunks = splitTextIntoChunks(text, chunkChars);
 
       await streamSpeechChunks({
         res,

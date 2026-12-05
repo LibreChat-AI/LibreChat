@@ -651,6 +651,7 @@ registration:
 # speech:
 #   tts:
 #     cacheMaxEntries: 50 # recordings retained per browser tab; 0 disables retention (32 MiB ceiling)
+#     chunkChars: 300 # characters per read-aloud provider call, split at sentence ends (first audio after about one sentence)
 #     maxInputChars: 20000 # longest text one request may synthesize (each 1,000 chars is a provider call)
 #     prefetchChunks: 1 # chunk requests kept in flight during chunked read aloud (1 to 32; 1 keeps synthesis serial, raise e.g. to 4 to prefetch ahead)
 #     openai:
