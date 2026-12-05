@@ -47,7 +47,7 @@ interface PromptPageProps {
   onLeave: () => void;
   /** Called with the id of a prompt that has just been created, to show it in place of the
    *  empty page. */
-  onOpen?: (id: string) => void;
+  onOpen: (id: string) => void;
 }
 
 /** One page for a prompt: to create it, and to edit it. It is a form for whoever may edit and
@@ -93,7 +93,7 @@ export default function PromptPage({ promptId, onLeave, onOpen }: PromptPageProp
     />
   );
   if (isNew) {
-    content = <Create key={NEW_PROMPT} onLeave={onLeave} onOpen={(id) => onOpen?.(id)} />;
+    content = <Create key={NEW_PROMPT} onLeave={onLeave} onOpen={onOpen} />;
   } else if (query.isLoading || permissions.isLoading) {
     content = (
       <div data-page-panes="">
