@@ -5,7 +5,6 @@ import { useToastContext } from '@librechat/client';
 import { LocalStorageKeys, PermissionTypes, Permissions } from 'librechat-data-provider';
 import type { PromptValues } from '../page/values';
 import { useSaveShortcut } from '~/components/Workspace/Page/guard';
-import { usePromptGroupsContext } from '~/Providers';
 import { useLocalize, useHasAccess } from '~/hooks';
 import { getPromptMutationErrorKey } from '~/utils';
 import { useCreatePrompt } from '~/data-provider';
@@ -31,7 +30,12 @@ export default function useCreatePromptForm({
   const { showToast } = useToastContext();
   const [failed, setFailed] = useState(false);
   const navigate = useNavigate();
-  const { hasAccess: hasUseAccess } = usePromptGroupsContext() ?? {};
+  /* Read from the role, not from the prompt groups provider: the editor host that opens this
+     form beside the sidebar is mounted outside that provider. */
+  const hasUseAccess = useHasAccess({
+    permissionType: PermissionTypes.PROMPTS,
+    permission: Permissions.USE,
+  });
   const hasCreateAccess = useHasAccess({
     permissionType: PermissionTypes.PROMPTS,
     permission: Permissions.CREATE,

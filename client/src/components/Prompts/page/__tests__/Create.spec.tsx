@@ -20,9 +20,7 @@ jest.mock('~/hooks', () => ({
   useCategories: () => ({ categories: [] }),
   usePromptContent: () => ({ text: '', isLoading: false, error: undefined, refetch: jest.fn() }),
 }));
-jest.mock('~/Providers', () => ({
-  usePromptGroupsContext: () => ({ hasAccess: true }),
-}));
+jest.mock('~/Providers', () => ({ usePromptGroupsContext: () => null }));
 jest.mock('~/hooks/Prompts/usePromptGroupPermissions', () => ({
   __esModule: true,
   default: () => ({ isLoading: false, isExternal: false, canView: false, canEdit: false }),
