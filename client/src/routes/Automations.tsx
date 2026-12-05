@@ -2,6 +2,7 @@ import { Navigate, useLocation, useSearchParams } from 'react-router-dom';
 import AutomationsBody from '~/components/Automations/Page';
 import Schedule from '~/components/Automations/Schedule';
 import Activity from '~/components/Automations/Activity';
+import Event from '~/components/Automations/Event';
 
 function rewriteLegacyActivityParams(params: URLSearchParams, scopeEveryone: boolean) {
   const next = new URLSearchParams(params);
@@ -21,14 +22,14 @@ function rewriteLegacyActivityParams(params: URLSearchParams, scopeEveryone: boo
 
 /**
  * Automations page: `/automations` is Activity, `?schedule=` opens the full-page schedule editor,
- * and legacy tab URLs redirect cleanly. `?tab=connections` and `?subscription=` stay wired to the
- * legacy page until PRs 3 and 4 move event editing into the panel and Connections into Settings.
+ * `?subscription=` opens the full-page event trigger editor, and legacy tab URLs redirect cleanly.
+ * `?tab=connections` stays wired to the legacy page until PR 4 moves Connections into Settings.
  */
 export default function Automations() {
   const [params, setParams] = useSearchParams();
   const schedule = params.get('schedule');
-  const tab = params.get('tab');
   const subscription = params.get('subscription');
+  const tab = params.get('tab');
 
   if (tab === 'activity') {
     const next = rewriteLegacyActivityParams(params, false);
@@ -45,10 +46,12 @@ export default function Automations() {
     return (
       <Schedule
         id={schedule}
+        agentId={params.get('agent') || undefined}
         onLeave={() =>
           setParams((prev) => {
             const next = new URLSearchParams(prev);
             next.delete('schedule');
+            next.delete('agent');
             return next;
           })
         }
@@ -56,7 +59,26 @@ export default function Automations() {
     );
   }
 
-  if (tab === 'connections' || (subscription != null && subscription !== '')) {
+  if (subscription != null && subscription !== '') {
+    return (
+      <Event
+        id={subscription}
+        provider={params.get('provider')}
+        agentId={params.get('agent')}
+        onLeave={() =>
+          setParams((prev) => {
+            const next = new URLSearchParams(prev);
+            next.delete('subscription');
+            next.delete('provider');
+            next.delete('agent');
+            return next;
+          })
+        }
+      />
+    );
+  }
+
+  if (tab === 'connections') {
     return <AutomationsBody />;
   }
 

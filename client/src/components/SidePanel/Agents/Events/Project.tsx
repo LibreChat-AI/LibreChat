@@ -12,12 +12,14 @@ export default function Project({
   canUse,
   canSelect,
   onChange,
+  portal = false,
 }: {
   id: string;
   value: string | null;
   canUse: boolean;
   canSelect: boolean;
   onChange: (value: string | null) => void;
+  portal?: boolean;
 }) {
   const localize = useLocalize();
   const [open, setOpen] = useState(false);
@@ -52,7 +54,7 @@ export default function Project({
         isCollapsed={false}
         showCarat={true}
         placement="bottom-start"
-        portal={false}
+        portal={portal}
         variant="field"
         matchTriggerWidth={true}
         onOpenChange={setOpen}
