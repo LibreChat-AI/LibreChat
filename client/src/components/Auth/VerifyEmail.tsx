@@ -129,7 +129,7 @@ function RequestPasswordReset() {
   }
 
   return (
-    <div className="bg-surface-primary relative flex min-h-screen flex-col items-center justify-center px-4 pt-6 pb-16 sm:pt-0">
+    <div className="bg-surface-primary relative flex min-h-screen flex-col items-center justify-center px-4 py-16">
       <div className="absolute inset-s-0 bottom-0 m-4">
         <ThemeSelector />
       </div>

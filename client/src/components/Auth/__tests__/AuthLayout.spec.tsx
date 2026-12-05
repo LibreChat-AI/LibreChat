@@ -250,6 +250,31 @@ describe('AuthLayout stability', () => {
     expect(card).toHaveClass('w-authPageWidth', 'max-w-full');
   });
 
+  /** The card is centered for its screen's settled height and never moves afterwards, so a
+   *  short screen sits lower than a tall one. */
+  test('places each screen from its own settled height', () => {
+    const settled = (pathname: string) => {
+      const { container, unmount } = setup({ pathname });
+      const top = container.querySelector('main')?.style.getPropertyValue('--auth-top') ?? '';
+      unmount();
+      return Number(/- ([\d.]+)rem/.exec(top)?.[1]);
+    };
+
+    const screens = [
+      '/forgot-password',
+      '/login/2fa',
+      '/reset-password',
+      '/login',
+      '/login/2fa/setup',
+      '/register',
+    ];
+    const heights = screens.map(settled);
+
+    expect(heights.every(Number.isFinite)).toBe(true);
+    expect(heights).toEqual([...heights].sort((a, b) => a - b));
+    expect(new Set(heights).size).toBe(screens.length);
+  });
+
   test('falls back to a branded accessible wordmark on logo error while keeping h-10 geometry and recovers on source change', () => {
     const { container, rerender, startupConfig } = setup({
       pathname: '/login',
