@@ -1,4 +1,5 @@
 import { Constants } from 'librechat-data-provider';
+import { MANAGED_LANE } from '@librechat/data-schemas';
 import type { ConversationMethods, IConversation } from '@librechat/data-schemas';
 import type { NextFunction, Request, RequestHandler, Response } from 'express';
 import type { SubagentThreadTaskStore } from './subagentThreads';
@@ -195,6 +196,7 @@ async function isBoundEventContinuation(
   }
   return {
     [PARTIAL_RESOLVED_CONVERSATION]: true,
+    [MANAGED_LANE]: binding[MANAGED_LANE],
     user: target.userId,
     conversationId: binding.conversationId,
     agent_id: binding.agentId,

@@ -308,6 +308,10 @@ describe('agent code route invariant', () => {
     ]);
   });
 
+  it('keeps the managed run claim contract off live ingress', () => {
+    expect(callers('admitRestoreBindingRun')).toEqual(['packages/api/src/code/runAdmission.ts']);
+  });
+
   it('resolves base code routes only through the shared rule', () => {
     expect(callers('resolveCodeExecutionContext').sort()).toEqual([
       /** Fallbacks over flags `initializeAgent` already resolved; they never pass a machine. */

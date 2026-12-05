@@ -1,6 +1,7 @@
-import { restoreBindingFingerprint } from '@librechat/data-schemas';
+import { isRestoreEvidencePin, matchesRestoreBindingEvidence } from '@librechat/data-schemas';
 import type {
   RestoreBindingGrant,
+  RestoreBindingEvidence,
   RestoreBindingRequest,
   RestoreBindingScope,
   RestoreBindingStore,
@@ -16,7 +17,7 @@ interface Ports<Context> {
   authorize(context: Context, request: RestoreBindingRequest): Promise<boolean>;
   /** Independent verification of the worker's terminal evidence, after reserve and before replace.
    * A dark admission outcome or an acknowledgement of target creation is not evidence. */
-  verify(context: Context, grant: RestoreBindingGrant): Promise<RestoreBindingGrant | null>;
+  verify(context: Context, grant: RestoreBindingGrant): Promise<RestoreBindingEvidence | null>;
 }
 
 /** Opt-in service only. No live ingress calls either this contract or its route resolver. */
@@ -26,26 +27,27 @@ export function createRestoreBinding<Context>({ store, authorize, verify }: Port
       const request = structuredClone(input);
       return (await authorize(context, structuredClone(request))) ? store.reserve(request) : null;
     },
-    /** False is not proof that the write failed or that worker cleanup is safe. */
+    /** Exact read-only reconciliation. Neither result grants execution or releases a fence. */
     async isCommitted(context: Context, input: RestoreBindingGrant): Promise<boolean> {
       const grant = structuredClone(input);
-      return (
-        (await authorize(context, structuredClone(grant.request))) &&
-        (await store.isCommitted(grant))
-      );
+      if (!(await authorize(context, structuredClone(grant.request)))) return false;
+      const evidence = await verify(context, structuredClone(grant));
+      return matchesRestoreBindingEvidence(grant, evidence) && store.isCommitted(grant, evidence);
     },
     async replace(context: Context, input: RestoreBindingGrant) {
       const grant = structuredClone(input);
-      const receipt = await verify(context, structuredClone(grant));
-      if (
-        receipt == null ||
-        receipt.token !== grant.token ||
-        restoreBindingFingerprint(receipt.request) !== restoreBindingFingerprint(grant.request) ||
-        !(await authorize(context, structuredClone(grant.request)))
-      ) {
+      if (!(await authorize(context, structuredClone(grant.request)))) {
         return { ok: false, error: { code: 'unverified' } } as const;
       }
-      return (await store.replace(grant))
+      const evidence = await verify(context, structuredClone(grant));
+      if (!matchesRestoreBindingEvidence(grant, evidence)) {
+        return { ok: false, error: { code: 'unverified' } } as const;
+      }
+      const verified = { ...evidence };
+      if (!(await authorize(context, structuredClone(grant.request)))) {
+        return { ok: false, error: { code: 'unverified' } } as const;
+      }
+      return (await store.replace(grant, verified))
         ? ({ ok: true } as const)
         : ({ ok: false, error: { code: 'conflict' } } as const);
     },
@@ -73,6 +75,15 @@ export async function resolveRestoreBindingRun({
   const { grant, binding } = structuredClone(admission);
   const { scope, expected } = grant.request;
   const selection = binding.codeWorkspaces?.[0];
+  const restored = binding.codeRestoredLane;
+  if (
+    restored == null
+      ? expected.evidencePin !== undefined || binding.codeRestoreEvidencePin !== undefined
+      : !isRestoreEvidencePin(expected.evidencePin) ||
+        binding.codeRestoreEvidencePin !== expected.evidencePin
+  ) {
+    throw new CodeWorkspaceSelectionError('invalid');
+  }
   if (
     binding.codeEnvironmentMode !== 'attached' ||
     !selection ||

@@ -99,16 +99,43 @@ function stripActorCheckpointFields(record: Record<string, unknown>): void {
   stripFields(record, ACTOR_CHECKPOINT_FIELDS);
 }
 
+const MANAGED_LANE_FIELDS = [
+  'codeRestoreGrant',
+  'codeRunGrant',
+  'codeRestoreCommit',
+  'codeRestoreEvidencePin',
+  'codeRestoredLane',
+] as const;
+
+/** Private startup metadata. Symbols survive server-side snapshot copies but never JSON. */
+export const MANAGED_LANE: unique symbol = Symbol('managed conversation lane');
+
+type ConversationRead = IConversation & { [MANAGED_LANE]?: boolean };
+
+const MANAGED_LANE_PROJECTION = MANAGED_LANE_FIELDS.map((field) => `+${field}`).join(' ');
+
+function stripManagedLane(stored: IConversation): boolean {
+  let managed = false;
+  for (const field of MANAGED_LANE_FIELDS) {
+    if (!Object.prototype.hasOwnProperty.call(stored, field)) continue;
+    managed = true;
+    delete stored[field];
+  }
+  return managed;
+}
+
 /** Written only by the lane methods, so no save, unset or import may reach them. */
 const LANE_PRIVATE_FIELDS = [
   'laneGit',
   'laneGitSeq',
   'codeAttachmentEpoch',
-  'codeRestoreGrant',
-  'codeRunGrant',
-  'codeRestoreCommit',
-  'codeRestoredLane',
+  ...MANAGED_LANE_FIELDS,
 ] as const;
+
+type LegacyCodeEnvironmentRead = Pick<
+  IConversation,
+  'conversationId' | 'codeEnvironmentMode' | 'codeWorkspaces' | 'codeAttachmentEpoch'
+> & { legacyAdmissionBlocked?: true };
 
 /** The lane state a reader may see; the sequence number that fences writes stays private. */
 export type ConvoLaneGitView = Omit<NonNullable<IConversation['laneGit']>, 'seq'>;
@@ -398,6 +425,7 @@ type SaveConversationContext = {
 type ConversationProjection = {
   /** Omit message references from the MongoDB result, not from the stored conversation. */
   omitMessages?: boolean;
+  runAdmission?: boolean;
 };
 
 export interface ConversationMethods {
@@ -405,7 +433,8 @@ export interface ConversationMethods {
   searchConversation(
     conversationId: string,
     fieldsToSelect?: string | null,
-  ): Promise<IConversation | null>;
+    admissionOwner?: string,
+  ): Promise<ConversationRead | null>;
   saveConvo(
     ctx: SaveConversationContext,
     data: { conversationId: string; newConversationId?: string; [key: string]: unknown },
@@ -500,10 +529,7 @@ export interface ConversationMethods {
   readAdmittedConvoCodeEnvironmentDecision(
     user: string,
     conversationId: string,
-  ): Promise<Pick<
-    IConversation,
-    'conversationId' | 'codeEnvironmentMode' | 'codeWorkspaces' | 'codeAttachmentEpoch'
-  > | null>;
+  ): Promise<LegacyCodeEnvironmentRead | null>;
   replaceConvoCodeEnvironmentDecision(
     params: {
       user: string;
@@ -554,7 +580,7 @@ export interface ConversationMethods {
     user: string,
     conversationId: string,
     options?: ConversationProjection,
-  ): Promise<IConversation | null>;
+  ): Promise<ConversationRead | null>;
   getConvoForDisplay(
     user: string,
     conversationId: string,
@@ -577,7 +603,7 @@ export interface ConversationMethods {
     bindingId: string;
     sourceKeyId: string;
     tenantId?: string;
-  }): Promise<IAgentEventBindingRecord | null>;
+  }): Promise<(IAgentEventBindingRecord & { [MANAGED_LANE]?: boolean }) | null>;
   getAgentEventActorSnapshot(input: {
     user: string;
     conversationId: string;
@@ -897,10 +923,23 @@ export function createConversationMethods(
   async function searchConversation(
     conversationId: string,
     fieldsToSelect: string | null = 'conversationId user',
+    admissionOwner?: string,
   ) {
     try {
       const Conversation = mongoose.models.Conversation as Model<IConversation>;
-      return await Conversation.findOne({ conversationId }, fieldsToSelect).lean<IConversation>();
+      const query = Conversation.findOne(
+        { conversationId },
+        admissionOwner === undefined
+          ? fieldsToSelect
+          : `${fieldsToSelect ?? ''} ${MANAGED_LANE_PROJECTION}`,
+      );
+      const stored = await query.lean<IConversation>();
+      if (stored == null || admissionOwner === undefined) return stored;
+      const managed = stripManagedLane(stored);
+      // The access guard must still distinguish a missing row from a foreign row.
+      return stored.user === admissionOwner
+        ? Object.assign(stored, { [MANAGED_LANE]: managed })
+        : stored;
     } catch (error) {
       logger.error('[searchConversation] Error searching conversation', error);
       throw new Error('Error searching conversation');
@@ -913,10 +952,15 @@ export function createConversationMethods(
   async function getConvo(user: string, conversationId: string, options?: ConversationProjection) {
     try {
       const Conversation = mongoose.models.Conversation as Model<IConversation>;
-      return await Conversation.findOne(
-        { user, conversationId },
-        options?.omitMessages ? { messages: 0 } : undefined,
-      ).lean<IConversation>();
+      const messages = options?.omitMessages ? '-messages' : undefined;
+      const projection = options?.runAdmission
+        ? [messages, MANAGED_LANE_PROJECTION].filter(Boolean).join(' ')
+        : messages;
+      const query = Conversation.findOne({ user, conversationId }, projection);
+      const stored = await query.lean<IConversation>();
+      return stored != null && options?.runAdmission
+        ? Object.assign(stored, { [MANAGED_LANE]: stripManagedLane(stored) })
+        : stored;
     } catch (error) {
       logger.error('[getConvo] Error getting single conversation', error);
       throw new Error('Error getting single conversation');
@@ -1015,7 +1059,7 @@ export function createConversationMethods(
     bindingId: string;
     sourceKeyId: string;
     tenantId?: string;
-  }): Promise<IAgentEventBindingRecord | null> {
+  }): Promise<(IAgentEventBindingRecord & { [MANAGED_LANE]?: boolean }) | null> {
     const Conversation = mongoose.models.Conversation as Model<IConversation>;
     const conversation = await Conversation.findOne({
       user: input.user,
@@ -1027,6 +1071,7 @@ export function createConversationMethods(
       .select(
         'conversationId agent_id tenantId isTemporary expiredAt subagentThread +agentEventBinding',
       )
+      .select(MANAGED_LANE_PROJECTION)
       .lean<IConversation>();
     if (
       conversation?.agentEventBinding == null ||
@@ -1036,6 +1081,7 @@ export function createConversationMethods(
       return null;
     }
     return {
+      [MANAGED_LANE]: stripManagedLane(conversation),
       conversationId: conversation.conversationId,
       agentId: conversation.agent_id,
       ...(conversation.tenantId == null ? {} : { tenantId: conversation.tenantId }),
@@ -3587,25 +3633,30 @@ export function createConversationMethods(
     });
   }
 
-  /**
-   * The decision a run is admitted on, with the attachment epoch of that same document. The epoch
-   * is `0` for a conversation never moved, so a lane report can be fenced by exactly the snapshot
-   * the workspace came from instead of a second read that a move could slip between.
-   */
-  async function readAdmittedConvoCodeEnvironmentDecision(user: string, conversationId: string) {
+  /** When moves are enabled, exclude managed lanes and bump the revision atomically. */
+  async function readAdmittedConvoCodeEnvironmentDecision(
+    user: string,
+    conversationId: string,
+  ): Promise<LegacyCodeEnvironmentRead | null> {
     const Conversation = mongoose.models.Conversation as Model<IConversation>;
+    const owner = { user, conversationId };
+    const managed = MANAGED_LANE_FIELDS.map((field) => ({ [field]: { $exists: true } }));
+    const blocked = { conversationId, legacyAdmissionBlocked: true } as const;
     const admitted = await withoutMeiliIndexing(
       Conversation.findOneAndUpdate(
-        { user, conversationId },
+        { ...owner, $nor: managed },
         { $inc: { codeEnvironmentRevision: 1 } },
         { new: true, timestamps: false },
       ),
     )
       .select('conversationId codeEnvironmentMode codeWorkspaces +codeAttachmentEpoch')
-      .lean<IConversation>();
-    return admitted == null
-      ? admitted
-      : { ...admitted, codeAttachmentEpoch: admitted.codeAttachmentEpoch ?? 0 };
+      .lean<LegacyCodeEnvironmentRead>();
+    if (admitted != null) {
+      return { ...admitted, codeAttachmentEpoch: admitted.codeAttachmentEpoch ?? 0 };
+    }
+    // A row that exists but was not fenced must never be treated as a new conversation,
+    // even if its managed state changed between the attempted write and this read.
+    return (await Conversation.exists(owner)) ? blocked : null;
   }
 
   /**
@@ -3657,6 +3708,9 @@ export function createConversationMethods(
           codeEnvironmentRevision: expected.codeEnvironmentRevision ?? { $in: [null] },
           codeRestoreGrant: { $exists: false },
           codeRunGrant: { $exists: false },
+          // Even a same-primary replacement advances the epoch signed by the restore evidence.
+          // Don't carry the old pin forward or strand a restored lane without it.
+          ...(preserveLane ? { codeRestoredLane: { $exists: false } } : {}),
         },
         /** The reported lane belongs to the workspace being replaced, so it goes with it. */
         codeEnvironmentMode === 'attached'
@@ -3664,6 +3718,7 @@ export function createConversationMethods(
               $set: { codeEnvironmentMode, codeWorkspaces },
               $unset: {
                 codeRestoreCommit: 1,
+                codeRestoreEvidencePin: 1,
                 ...(preserveLane ? {} : { laneGit: 1, codeRestoredLane: 1 }),
               },
               $inc: { codeEnvironmentRevision: 1, codeAttachmentEpoch: 1 },
@@ -3674,6 +3729,7 @@ export function createConversationMethods(
                 codeWorkspaces: 1,
                 laneGit: 1,
                 codeRestoreCommit: 1,
+                codeRestoreEvidencePin: 1,
                 codeRestoredLane: 1,
               },
               $inc: { codeEnvironmentRevision: 1, codeAttachmentEpoch: 1 },

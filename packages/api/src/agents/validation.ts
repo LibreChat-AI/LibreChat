@@ -24,8 +24,8 @@ import type {
   AgentInstructionsPrompt,
 } from 'librechat-data-provider';
 import type { Request, Response } from 'express';
+import { AgentNotFoundError, AgentModelPolicyError } from './errors';
 import { getToolOptionsLimitError } from './options';
-import { AgentModelPolicyError } from './errors';
 
 /**
  * Permissive Request alias used by {@link validateAgentModel}. Accepts either
@@ -415,6 +415,29 @@ interface ValidateAgentModelResult {
   error?: {
     message: string;
   };
+}
+
+/** Start model validation only after the workspace admission has succeeded. */
+export function prepareAdmittedAgent<T, A>({
+  agent: candidate,
+  conversation,
+  admit,
+  validate,
+  ...deps
+}: Omit<ValidateAgentModelParams, 'agent'> & {
+  agent: Agent | Promise<Agent | null | undefined> | null | undefined;
+  conversation: Promise<T>;
+  admit: (conversation: T) => Promise<A>;
+  validate: typeof validateAgentModel;
+}): { admission: Promise<A>; agent: Promise<Agent> } {
+  const admission = conversation.then(admit);
+  const agent = Promise.all([candidate, admission]).then(async ([agent]) => {
+    if (!agent) throw new AgentNotFoundError();
+    const result = await validate({ ...deps, agent });
+    if (!result.isValid) throw new Error(result.error?.message);
+    return agent;
+  });
+  return { admission, agent };
 }
 
 /**

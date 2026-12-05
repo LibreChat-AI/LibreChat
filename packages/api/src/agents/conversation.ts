@@ -76,6 +76,8 @@ export async function attachConversationCreatedAt<
 
 interface ResolveConversationAnchorOptions<TConversation extends ConversationAnchorSource> {
   isNewConversation: boolean;
+  /** A deterministic or scheduled ID can already name a stored conversation. */
+  verifyNewId?: boolean;
   loadConversation: () => Promise<TConversation | null | undefined>;
   now?: () => Date;
   onLoadError?: (error: Error) => void;
@@ -94,11 +96,12 @@ export function toValidISOString(
 
 export async function resolveConversationAnchor<TConversation extends ConversationAnchorSource>({
   isNewConversation,
+  verifyNewId,
   loadConversation,
   now = () => new Date(),
   onLoadError,
 }: ResolveConversationAnchorOptions<TConversation>): Promise<ConversationAnchor<TConversation>> {
-  if (isNewConversation) {
+  if (isNewConversation && !verifyNewId) {
     return {
       createdAt: now().toISOString(),
       conversation: undefined,
@@ -114,6 +117,7 @@ export async function resolveConversationAnchor<TConversation extends Conversati
   } catch (error) {
     const normalizedError = error instanceof Error ? error : new Error(String(error));
     onLoadError?.(normalizedError);
+    if (isNewConversation && verifyNewId) throw normalizedError;
     return {
       createdAt: now().toISOString(),
       conversation: undefined,

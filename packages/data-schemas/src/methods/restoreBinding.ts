@@ -39,7 +39,18 @@ export interface RestoreBindingGrant {
   request: RestoreBindingRequest;
 }
 
+/** Authenticated verifier result, not the grant-only commit digest or a caller-provided pin. */
+export interface RestoreBindingEvidence {
+  operation: string;
+  fingerprint: string;
+  holder: string;
+  epoch: number;
+  pin: string;
+}
+
 export interface RestoreRunRequest extends BindingRequest {
+  /** Required for restored lanes, from the private owner-scoped binding projection. */
+  expected: BindingRequest['expected'] & { evidencePin?: string };
   /** A nonreused execution attempt ID. Retries must keep the same binding observation. */
   executionId: string;
 }
@@ -97,16 +108,23 @@ function owns(scope: RestoreBindingScope): boolean {
   );
 }
 
-function visible(scope: RestoreBindingScope): FilterQuery<IConversation> {
+function scoped(scope: RestoreBindingScope): FilterQuery<IConversation> {
   return {
-    ...buildRetentionVisibilityFilter<IConversation>(),
     _id: scope.row,
     user: scope.user,
     tenantId: scope.tenantId,
     conversationId: scope.conversationId,
-    subagentThread: { $exists: false },
   };
 }
+
+// Admission only: these predicates cannot prevent legacy writers from stamping TTL later.
+const eligible: FilterQuery<IConversation> = {
+  expiredAt: null,
+  retentionDeadline: null,
+  isTemporary: { $in: [false, null] },
+  isArchived: { $in: [false, null] },
+  subagentThread: { $exists: false },
+};
 
 function binding(request: BindingRequest): FilterQuery<IConversation> | null {
   const { scope, selection, expected } = request;
@@ -141,7 +159,7 @@ function binding(request: BindingRequest): FilterQuery<IConversation> | null {
     'codeRestoredLane.incarnation': lane.incarnation,
   };
   return {
-    ...visible(scope),
+    ...scoped(scope),
     codeEnvironmentMode: 'attached',
     codeWorkspaces: [selection],
     codeAttachmentEpoch: epoch ?? { $exists: false },
@@ -184,9 +202,34 @@ function identity({ scope, selection, expected }: BindingRequest) {
 }
 
 function runFingerprint(request: RestoreRunRequest): string {
+  const { evidencePin } = request.expected;
   return createHash('sha256')
-    .update(JSON.stringify([identity(request), request.executionId]))
+    .update(
+      JSON.stringify([
+        identity(request),
+        request.executionId,
+        ...(evidencePin === undefined ? [] : [evidencePin]),
+      ]),
+    )
     .digest('hex');
+}
+
+function runFilter(request: RestoreRunRequest): FilterQuery<IConversation> | null {
+  const filter = binding(request);
+  if (filter == null || !opaque(request.executionId)) return null;
+  const { evidencePin, revision, epoch } = request.expected;
+  const restored = 'codeRestoredLane.incarnation' in filter;
+  if (!restored) return evidencePin === undefined ? filter : null;
+  if (
+    !isRestoreEvidencePin(evidencePin) ||
+    revision == null ||
+    epoch == null ||
+    epoch < 1 ||
+    revision <= epoch
+  ) {
+    return null;
+  }
+  return { ...filter, codeRestoreEvidencePin: evidencePin };
 }
 
 export function restoreBindingFingerprint(request: RestoreBindingRequest): string {
@@ -204,10 +247,41 @@ export function restoreBindingFingerprint(request: RestoreBindingRequest): strin
     .digest('hex');
 }
 
+/** Grant-only commit digest; never sufficient without the independently verified pin. */
 function commitDigest(token: string, request: RestoreBindingRequest): string {
   return createHash('sha256')
     .update(JSON.stringify([token, restoreBindingFingerprint(request)]))
     .digest('hex');
+}
+
+export function isRestoreEvidencePin(value: unknown): value is string {
+  return typeof value === 'string' && value.length === 64 && /^[a-f0-9]+$/.test(value);
+}
+
+export function restoreBindingEvidenceIdentity({
+  token,
+  request,
+}: RestoreBindingGrant): Omit<RestoreBindingEvidence, 'pin'> {
+  return {
+    operation: request.intent.key,
+    fingerprint: restoreBindingFingerprint(request),
+    holder: createHash('sha256').update(token).digest('hex'),
+    epoch: (request.expected.epoch ?? 0) + 1,
+  };
+}
+
+export function matchesRestoreBindingEvidence(
+  grant: RestoreBindingGrant,
+  evidence: RestoreBindingEvidence | null,
+): evidence is RestoreBindingEvidence {
+  if (!isRestoreEvidencePin(evidence?.pin)) return false;
+  const identity = restoreBindingEvidenceIdentity(grant);
+  return (
+    evidence.operation === identity.operation &&
+    evidence.fingerprint === identity.fingerprint &&
+    evidence.holder === identity.holder &&
+    evidence.epoch === identity.epoch
+  );
 }
 
 interface Ports {
@@ -237,6 +311,7 @@ export function createRestoreBindingStore(
       const granted = await write(
         {
           ...filter,
+          ...eligible,
           codeEnvironmentRevision: request.expected.revision ?? { $exists: false },
           codeRestoreGrant: { $exists: false },
           codeRunGrant: { $exists: false },
@@ -249,13 +324,16 @@ export function createRestoreBindingStore(
       return granted ? { token, request } : null;
     },
     /** Call only after verifying the exact terminal result for this grant. */
-    async replace(input: RestoreBindingGrant): Promise<boolean> {
-      const { token, request } = structuredClone(input);
+    async replace(input: RestoreBindingGrant, evidence: RestoreBindingEvidence): Promise<boolean> {
+      const grant = structuredClone(input);
+      const { token, request } = grant;
       const filter = restoreFilter(request);
-      if (filter == null || !opaque(token)) return false;
+      if (filter == null || !opaque(token) || !matchesRestoreBindingEvidence(grant, evidence))
+        return false;
       return write(
         {
           ...filter,
+          ...eligible,
           codeEnvironmentRevision: (request.expected.revision ?? 0) + 1,
           codeRunGrant: { $exists: false },
           'codeRestoreGrant.token': token,
@@ -265,22 +343,36 @@ export function createRestoreBindingStore(
           $set: {
             codeRestoredLane: { ...request.target, environmentId: request.selection.environmentId },
             codeRestoreCommit: commitDigest(token, request),
+            codeRestoreEvidencePin: evidence.pin,
           },
           $unset: { codeRestoreGrant: 1, laneGit: 1 },
           $inc: { codeEnvironmentRevision: 1, codeAttachmentEpoch: 1 },
         },
       );
     },
-    async isCommitted(input: RestoreBindingGrant): Promise<boolean> {
-      const { token, request } = structuredClone(input);
-      if (!opaque(token) || restoreFilter(request) == null) return false;
+    async isCommitted(
+      input: RestoreBindingGrant,
+      evidence: RestoreBindingEvidence,
+    ): Promise<boolean> {
+      const grant = structuredClone(input);
+      const { token, request } = grant;
+      if (
+        !opaque(token) ||
+        restoreFilter(request) == null ||
+        !matchesRestoreBindingEvidence(grant, evidence)
+      )
+        return false;
       const { scope, selection, target, expected } = request;
+      // Reconcile the exact write under the existing read visibility, not new admission.
       const found = await Conversation.exists({
-        ...visible(scope),
+        ...scoped(scope),
+        ...buildRetentionVisibilityFilter<IConversation>(),
+        subagentThread: { $exists: false },
         codeEnvironmentMode: 'attached',
         codeWorkspaces: [selection],
         codeAttachmentEpoch: (expected.epoch ?? 0) + 1,
         codeRestoreCommit: commitDigest(token, request),
+        codeRestoreEvidencePin: evidence.pin,
         'codeRestoredLane.environmentId': selection.environmentId,
         'codeRestoredLane.controlPlane': target.controlPlane,
         'codeRestoredLane.worker': target.worker,
@@ -294,36 +386,49 @@ export function createRestoreBindingStore(
     },
     async claimRun(input) {
       const request = structuredClone(input);
-      const filter = binding(request);
-      if (filter == null || !opaque(request.executionId)) return null;
+      const filter = runFilter(request);
+      if (filter == null) return null;
+      const { evidencePin, revision } = request.expected;
+      if (evidencePin !== undefined && verifyRunDrain == null) return null;
       const token = randomUUID();
+      const fingerprint = runFingerprint(request);
       const snapshot = await withoutMeiliIndexing(
         Conversation.findOneAndUpdate(
           {
             ...filter,
+            ...eligible,
             codeEnvironmentRevision: request.expected.revision ?? { $exists: false },
             codeRestoreGrant: { $exists: false },
             codeRunGrant: { $exists: false },
           },
           {
-            $set: { codeRunGrant: { token, fingerprint: runFingerprint(request) } },
+            $set: { codeRunGrant: { token, fingerprint } },
             $inc: { codeEnvironmentRevision: 1 },
           },
           { ...options, new: true },
         ),
       )
         .select(
-          '-_id conversationId codeEnvironmentMode codeWorkspaces +codeAttachmentEpoch +codeRestoredLane +codeEnvironmentRevision',
+          '-_id conversationId codeEnvironmentMode codeWorkspaces +codeAttachmentEpoch +codeRestoredLane +codeEnvironmentRevision' +
+            (evidencePin === undefined ? '' : ' +codeRestoreEvidencePin'),
         )
         .lean<RestoreBindingRun>();
-      return snapshot == null ? null : { grant: { token, request }, binding: snapshot };
+      if (snapshot == null) return null;
+      if (
+        evidencePin !== undefined &&
+        (snapshot.codeRestoreEvidencePin !== evidencePin ||
+          snapshot.codeEnvironmentRevision !== (revision ?? 0) + 1)
+      ) {
+        throw new Error('Restored run claim returned an inconsistent post-image');
+      }
+      return { grant: { token, request }, binding: snapshot };
     },
     async releaseRun(input) {
       if (verifyRunDrain == null) return false;
       const grant = structuredClone(input);
       const { token, request } = grant;
-      const filter = binding(request);
-      if (filter == null || !opaque(token) || !opaque(request.executionId)) return false;
+      const filter = runFilter(request);
+      if (filter == null || !opaque(token)) return false;
       const fingerprint = runFingerprint(request);
       const evidence = await verifyRunDrain(structuredClone(grant));
       if (
@@ -333,7 +438,8 @@ export function createRestoreBindingStore(
       )
         return false;
       // The fingerprint includes the acquisition revision; legacy run reads can bump the
-      // row revision but cannot replace this holder. Neither elapsed time nor a miss releases it.
+      // row revision but cannot replace this holder. Eligibility is not required for cleanup.
+      // Neither elapsed time nor a miss releases it.
       return write(
         { ...filter, 'codeRunGrant.token': token, 'codeRunGrant.fingerprint': fingerprint },
         { $unset: { codeRunGrant: 1 } },
@@ -344,10 +450,11 @@ export function createRestoreBindingStore(
 
 export interface RestoreBindingStore {
   reserve(input: RestoreBindingRequest): Promise<RestoreBindingGrant | null>;
-  replace(input: RestoreBindingGrant): Promise<boolean>;
+  replace(input: RestoreBindingGrant, evidence: RestoreBindingEvidence): Promise<boolean>;
   /** Evidence of a canonical binding write, never authority to release a worker fence. */
-  isCommitted(input: RestoreBindingGrant): Promise<boolean>;
-  /** A miss or lost write reply never authorizes execution. Only the original winner gets a grant. */
+  isCommitted(input: RestoreBindingGrant, evidence: RestoreBindingEvidence): Promise<boolean>;
+  /** Restored lanes require a drain verifier. Only the original CAS winner gets a grant;
+   * a miss or lost write reply never authorizes execution. */
   claimRun(input: RestoreRunRequest): Promise<RestoreRunAdmission | null>;
   /** Without a positive result from the injected verifier, the holder stays in place. */
   releaseRun(input: RestoreRunGrant): Promise<boolean>;
@@ -361,4 +468,5 @@ type RestoreBindingRun = Pick<
   | 'codeAttachmentEpoch'
   | 'codeEnvironmentRevision'
   | 'codeRestoredLane'
+  | 'codeRestoreEvidencePin'
 >;

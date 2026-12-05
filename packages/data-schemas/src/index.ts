@@ -313,10 +313,14 @@ export type {
 export {
   createRestoreBindingStore,
   restoreBindingFingerprint,
+  restoreBindingEvidenceIdentity,
+  isRestoreEvidencePin,
+  matchesRestoreBindingEvidence,
   conversationWorkspaceInstanceId,
 } from './methods/restoreBinding';
 export type {
   RestoreBindingGrant,
+  RestoreBindingEvidence,
   RestoreBindingRequest,
   RestoreBindingScope,
   RestoreBindingStore,
@@ -325,3 +329,5 @@ export type {
   RestoreRunGrant,
   RestoreRunRequest,
 } from './methods/restoreBinding';
+
+export { MANAGED_LANE } from './methods/conversation';

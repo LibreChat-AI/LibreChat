@@ -3,7 +3,7 @@ const subagentThreadTaskStore = require('~/server/services/Endpoints/agents/suba
 const db = require('~/models');
 
 module.exports = createSubagentThreadTurnGuard({
-  getConvo: db.getConvo,
+  getConvo: (user, id, options) => db.getConvo(user, id, { ...options, runAdmission: true }),
   getEventBinding: db.getAgentEventBinding,
   isHumanResumeAllowed: async ({ userId, tenantId, conversationId }) => {
     const job = await GenerationJobManager.getJob(conversationId);

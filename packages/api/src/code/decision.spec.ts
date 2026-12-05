@@ -1,3 +1,4 @@
+import { MANAGED_LANE } from '@librechat/data-schemas';
 import type { AppConfig } from '@librechat/data-schemas';
 import {
   resolveConversationCodeEnvironmentDecision,
@@ -458,11 +459,12 @@ describe('resolveAdmittedCodeEnvironmentDecision', () => {
     }) as AppConfig;
 
   it.each([undefined, {}, { enabled: false }, { enabled: false, allowAttachDetach: true }])(
-    'reuses the loaded decision without a database fence when moves are disabled: %j',
+    'reuses the loaded decision without a secondary read when moves are disabled: %j',
     async (conversationMoves) => {
       const readDecision = jest.fn();
       const conversation = {
         conversationId: 'saved',
+        [MANAGED_LANE]: false,
         codeEnvironmentMode: 'attached' as const,
         codeWorkspaces: [selection],
       };
@@ -478,7 +480,7 @@ describe('resolveAdmittedCodeEnvironmentDecision', () => {
     },
   );
 
-  it('does not read or write again without configuration or a persisted conversation', async () => {
+  it('does not probe confirmed absence even without configuration', async () => {
     const readDecision = jest.fn();
     expect(
       await resolveAdmittedCodeEnvironmentDecision({
@@ -491,6 +493,27 @@ describe('resolveAdmittedCodeEnvironmentDecision', () => {
     ).toEqual({ decision: { mode: 'without_attached' }, conversation: null });
     expect(readDecision).not.toHaveBeenCalled();
   });
+
+  it.each([
+    undefined,
+    { conversationId: 'saved' },
+    { conversationId: 'saved', [MANAGED_LANE]: true },
+    { conversationId: 'other', [MANAGED_LANE]: false },
+  ])(
+    'rejects managed or unproven startup state without a secondary read: %j',
+    async (conversation) => {
+      const readDecision = jest.fn();
+      await expect(
+        resolveAdmittedCodeEnvironmentDecision({
+          appConfig: undefined,
+          conversationId: 'saved',
+          conversation,
+          readDecision,
+        }),
+      ).rejects.toMatchObject({ reason: 'worker_unavailable' });
+      expect(readDecision).not.toHaveBeenCalled();
+    },
+  );
 
   it('uses the authoritative admitted read', async () => {
     const readDecision = jest.fn().mockResolvedValue({
