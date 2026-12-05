@@ -38,6 +38,7 @@ export function createGuildModel(db: typeof import('mongoose')): Model<GuildReco
   schema.index({ pendingUntil: 1 }, { expireAfterSeconds: 0 });
   schema.index({ tenantId: 1, createdBy: 1 });
   schema.index({ tenantId: 1, applicationOwner: 1 });
+  schema.index({ tenantId: 1, _id: 1 });
   applyTenantIsolation(schema);
   return db.model<GuildRecord>('DiscordGuild', schema);
 }

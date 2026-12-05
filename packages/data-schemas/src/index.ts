@@ -18,6 +18,7 @@ export type { PlaygroundHistory } from './methods/playgroundHistory';
 export * from './methods/discord/flow';
 export * from './methods/discord/session';
 export type { DiscordInstallView } from './models/discord/flow';
+export { createDiscordDirectoryStorage } from './methods/discord/directory';
 export { createDiscordBindingStorage } from './methods/discord/binding';
 export { createDiscordGuildStorage } from './methods/discord/guild';
 export { createDiscordApplicationStorage } from './methods/discord/application';

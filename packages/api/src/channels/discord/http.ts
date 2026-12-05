@@ -90,6 +90,9 @@ function clearDiscordOAuthCookies(res: Response, publicBaseUrl: string, id: stri
 }
 
 export interface DiscordManagementHandlers {
+  applications: RequestHandler;
+  guilds: RequestHandler;
+  disconnect: RequestHandler;
   configure: RequestHandler;
   connect: RequestHandler;
   cancel: RequestHandler;
@@ -177,6 +180,42 @@ export function createDiscordManagementHandlers(deps: {
       }
     };
   return {
+    applications: browser(async (req, res, principal) => {
+      const query = z
+        .object({ cursor: channelSnowflakeSchema.optional() })
+        .strict()
+        .safeParse(req.query);
+      if (!query.success) {
+        res.sendStatus(400);
+        return;
+      }
+      const result = await deps.service.applications(principal, query.data.cursor);
+      if (!result.ok) {
+        send(res, result);
+        return;
+      }
+      res.json({
+        ...result.value,
+        setup: { oauthCallbackUrl: getOAuthCallbackUrl(deps.publicBaseUrl, DISCORD_CALLBACK_PATH) },
+      });
+    }),
+    guilds: browser(async (req, res, principal) => {
+      const query = z.object({ cursor: z.uuid().optional() }).strict().safeParse(req.query);
+      if (!query.success) {
+        res.sendStatus(400);
+        return;
+      }
+      send(res, await deps.service.guilds(principal, query.data.cursor));
+    }),
+    disconnect: browser(async (req, res, principal) => {
+      const id = z.uuid().safeParse(req.params.installationId);
+      const body = z.object({ revision: z.uuid() }).strict().safeParse(req.body);
+      if (!id.success || !body.success) {
+        res.sendStatus(400);
+        return;
+      }
+      send(res, await deps.service.disconnect(principal, id.data, body.data.revision));
+    }),
     configure: browser(async (req, res, principal) => {
       const input = configureDiscordApplicationSchema.safeParse(req.body);
       if (!input.success) {

@@ -13,6 +13,9 @@ router.get(
   loginLimiter,
   handlers.callback,
 );
+router.get('/apps', requireJwtAuth, handlers.applications);
+router.get('/guilds', requireJwtAuth, handlers.guilds);
+router.delete('/guilds/:installationId', requireJwtAuth, requireSameOrigin, handlers.disconnect);
 router.put('/apps', requireJwtAuth, requireSameOrigin, handlers.configure);
 router.post('/connect', requireJwtAuth, requireSameOrigin, setOAuthSession, handlers.connect);
 router.delete('/attempts/:flowId', requireJwtAuth, requireSameOrigin, handlers.cancel);

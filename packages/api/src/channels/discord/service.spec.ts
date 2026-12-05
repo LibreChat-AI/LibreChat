@@ -2,6 +2,7 @@ import mongoose from 'mongoose';
 import { MongoMemoryReplSet, MongoMemoryServer } from 'mongodb-memory-server';
 import {
   createDiscordApplicationStorage,
+  createDiscordDirectoryStorage,
   createDiscordGuildStorage,
   createDiscordInstallStorage,
   createModels,
@@ -74,6 +75,8 @@ describe.each(['standalone', 'replica set'])('Discord management service on %s',
     });
     const service = createDiscordManagementService({
       applications,
+      directory: createDiscordDirectoryStorage(db),
+      pageSize: 50,
       states,
       guilds: createDiscordGuildStorage(db),
       provider,
