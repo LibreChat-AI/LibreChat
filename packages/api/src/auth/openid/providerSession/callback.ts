@@ -13,6 +13,7 @@ import { extractProviderSessionRef, providerSessionCredentialExpiry } from './re
 import { isProviderSessionUnavailableError } from './errors';
 import { redirectToAuthFailure } from '~/oauth/callback';
 import { getSafeErrorMetadata } from '~/utils/errors';
+import { toOpenIDLogArgument } from '../errors';
 import { CALLBACK_EXPIRED } from './authorize';
 
 export interface OpenIDCallbackProviderSessionDeps {
@@ -173,25 +174,51 @@ export interface EstablishOAuthProviderSessionInput {
   adminCallbackUrl?: string;
 }
 
-/** Rechecks the provider-session record before any callback cookie setter runs; `null` for a
- *  non-OpenID login, `undefined` once `res` has redirected on denial, so the caller must stop. */
-export async function establishOAuthProviderSession(
-  deps: OpenIDCallbackProviderSessionDeps,
-  input: EstablishOAuthProviderSessionInput,
-): Promise<ProviderSessionRef | null | undefined> {
-  const { user, session } = input.req;
-  if (!user || user.provider !== 'openid') {
-    return null;
-  }
+export interface PersistOpenIDAdminProviderSessionBindingDeps {
+  authorizer: ProviderSessionAuthorizer;
+  /** Persists the admin-exchange credential's provider-session binding for a later admin refresh. */
+  storeOpenIDSession: (
+    userId: unknown,
+    refreshToken: string,
+    tenantId: unknown,
+    previousRefreshToken: undefined,
+    options: { providerSession: ProviderSessionRef | null },
+  ) => Promise<unknown>;
+  logger: OpenIDLogger;
+}
 
-  const result = await establishOpenIDCallbackProviderSession(deps, {
-    getClaims: () => user.tokenset!.claims(),
-    callbackIssuedAt: session?.openidLoginIssuedAt
-      ? new Date(session.openidLoginIssuedAt)
-      : undefined,
-    res: input.res,
-    clientDomain: input.clientDomain,
-    adminCallbackUrl: input.adminCallbackUrl,
-  });
-  return result.ok ? result.ref : undefined;
+export interface PersistOpenIDAdminProviderSessionBindingInput {
+  provider?: string;
+  refreshToken?: string;
+  userId: unknown;
+  tenantId: unknown;
+  providerSession: ProviderSessionRef | null;
+}
+
+/** Skipped for a non-OpenID login, a login with no stored refresh token, or mode `'off'`. */
+export async function persistOpenIDAdminProviderSessionBinding(
+  deps: PersistOpenIDAdminProviderSessionBindingDeps,
+  input: PersistOpenIDAdminProviderSessionBindingInput,
+): Promise<void> {
+  if (!input.refreshToken || input.provider !== 'openid') {
+    return;
+  }
+  const mode = await deps.authorizer.getMode();
+  if (mode === 'off') {
+    return;
+  }
+  try {
+    await deps.storeOpenIDSession(input.userId, input.refreshToken, input.tenantId, undefined, {
+      providerSession: input.providerSession,
+    });
+  } catch (error) {
+    if (mode === 'enforce') {
+      throw error;
+    }
+    /** Mode `record` is best-effort: a store failure must not abort the admin OAuth login. */
+    deps.logger.warn(
+      '[OAuth] Failed to persist admin provider-session binding',
+      toOpenIDLogArgument(error),
+    );
+  }
 }

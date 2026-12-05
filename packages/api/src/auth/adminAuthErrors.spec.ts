@@ -1,14 +1,37 @@
 import { logger } from '@librechat/data-schemas';
+import { ProviderSessionUnavailableError } from '~/auth/openid/providerSession/errors';
 import { mapAdminAuthError, mapAdminRefreshError } from './adminAuthErrors';
+import { AdminExchangeError } from '~/auth/exchange';
 import { AdminRefreshError } from '~/auth/refresh';
 
 describe('mapAdminAuthError', () => {
+  it('maps a ProviderSessionUnavailableError to a generic message, never the underlying cause', () => {
+    const error = new ProviderSessionUnavailableError('db down');
+
+    expect(mapAdminAuthError(error)).toEqual({
+      status: 503,
+      body: {
+        error: 'Provider session check unavailable',
+        error_code: 'AUTH_SESSION_CHECK_UNAVAILABLE',
+      },
+    });
+  });
+
   it('maps an AdminRefreshError to its status and code', () => {
-    const error = new AdminRefreshError('USER_NOT_FOUND', 401, 'User not found');
+    const error = new AdminRefreshError('OPENID_SESSION_ENDED', 401, 'Provider session has ended');
 
     expect(mapAdminAuthError(error)).toEqual({
       status: 401,
-      body: { error: 'User not found', error_code: 'USER_NOT_FOUND' },
+      body: { error: 'Provider session has ended', error_code: 'OPENID_SESSION_ENDED' },
+    });
+  });
+
+  it('maps an AdminExchangeError to its status and code', () => {
+    const error = new AdminExchangeError('OPENID_SESSION_ENDED', 401, 'Provider session has ended');
+
+    expect(mapAdminAuthError(error)).toEqual({
+      status: 401,
+      body: { error: 'Provider session has ended', error_code: 'OPENID_SESSION_ENDED' },
     });
   });
 
@@ -115,9 +138,12 @@ describe('mapAdminRefreshError', () => {
     expect(logger.error).not.toHaveBeenCalled();
   });
 
-  it('preserves a coded refresh denial', () => {
-    const error = new AdminRefreshError('USER_NOT_FOUND', 401, 'User not found');
-
-    expect(mapAdminRefreshError(error)).toEqual(mapAdminAuthError(error));
+  it('preserves existing session denials and unavailable checks', () => {
+    for (const error of [
+      new AdminRefreshError('OPENID_SESSION_ENDED', 401, 'Provider session has ended'),
+      new ProviderSessionUnavailableError('private cause'),
+    ]) {
+      expect(mapAdminRefreshError(error)).toEqual(mapAdminAuthError(error));
+    }
   });
 });

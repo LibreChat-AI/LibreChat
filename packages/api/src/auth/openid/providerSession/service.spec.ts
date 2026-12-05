@@ -20,6 +20,7 @@ describe('createProviderSessionService', () => {
       getOpenIdClient: jest.fn(),
       getClientId: jest.fn(),
       getLoginSessionMaxAgeMs: () => 0,
+      storeOpenIDSession: jest.fn(),
       logger: makeLogger(),
     });
 
@@ -39,6 +40,7 @@ describe('createProviderSessionService', () => {
       getOpenIdClient: jest.fn(),
       getClientId: jest.fn(),
       getLoginSessionMaxAgeMs: () => 3_600_000,
+      storeOpenIDSession: jest.fn(),
       logger: makeLogger(),
     });
 
@@ -61,6 +63,7 @@ describe('createProviderSessionService', () => {
       getOpenIdClient: jest.fn(),
       getClientId: jest.fn(),
       getLoginSessionMaxAgeMs: () => 0,
+      storeOpenIDSession: jest.fn(),
       logger: makeLogger(),
     });
 
@@ -79,6 +82,7 @@ describe('createProviderSessionService', () => {
       getOpenIdClient: jest.fn(),
       getClientId: jest.fn(),
       getLoginSessionMaxAgeMs: () => 0,
+      storeOpenIDSession: jest.fn(),
       logger,
     });
 
@@ -101,6 +105,7 @@ describe('createProviderSessionService', () => {
       getOpenIdClient: jest.fn(),
       getClientId: jest.fn(),
       getLoginSessionMaxAgeMs: () => 0,
+      storeOpenIDSession: jest.fn(),
       logger: makeLogger(),
     });
 
@@ -126,6 +131,7 @@ describe('createProviderSessionService', () => {
         getOpenIdClient: jest.fn(),
         getClientId: () => undefined,
         getLoginSessionMaxAgeMs: () => 0,
+        storeOpenIDSession: jest.fn(),
         logger: makeLogger(),
       });
 
@@ -142,6 +148,7 @@ describe('createProviderSessionService', () => {
         getOpenIdClient,
         getClientId: () => 'librechat',
         getLoginSessionMaxAgeMs: () => 0,
+        storeOpenIDSession: jest.fn(),
         logger: makeLogger(),
       });
 
@@ -156,6 +163,7 @@ describe('createProviderSessionService', () => {
         getOpenIdClient: () => openidClient,
         getClientId: () => 'librechat',
         getLoginSessionMaxAgeMs: () => 0,
+        storeOpenIDSession: jest.fn(),
         logger: makeLogger(),
       });
 
@@ -171,6 +179,7 @@ describe('createProviderSessionService', () => {
         getOpenIdClient: () => openidClient,
         getClientId,
         getLoginSessionMaxAgeMs: () => 0,
+        storeOpenIDSession: jest.fn(),
         logger: makeLogger(),
       });
 
@@ -191,6 +200,7 @@ describe('createProviderSessionService', () => {
       getOpenIdClient: jest.fn(),
       getClientId: jest.fn(),
       getLoginSessionMaxAgeMs: () => 0,
+      storeOpenIDSession: jest.fn(),
       logger: makeLogger(),
     });
 
@@ -202,5 +212,124 @@ describe('createProviderSessionService', () => {
     };
     await expect(service.revokeProviderSession(data)).resolves.toEqual({ ok: true });
     expect(methods.revoke).toHaveBeenCalledWith(data);
+  });
+
+  describe('bound OAuth callback steps', () => {
+    const ORIGINAL_EXPIRY = process.env.REFRESH_TOKEN_EXPIRY;
+
+    afterEach(() => {
+      if (ORIGINAL_EXPIRY === undefined) {
+        delete process.env.REFRESH_TOKEN_EXPIRY;
+      } else {
+        process.env.REFRESH_TOKEN_EXPIRY = ORIGINAL_EXPIRY;
+      }
+    });
+
+    function makeRecordService(storeOpenIDSession = jest.fn()) {
+      const methods = makeMethods();
+      methods.establish.mockResolvedValue({ ok: true });
+      const service = createProviderSessionService({
+        methods,
+        getAppConfig: jest
+          .fn()
+          .mockResolvedValue({ registration: { openidBackchannelLogout: { mode: 'record' } } }),
+        getOpenIdClient: () => ({ issuer: 'https://idp.example.com/' }),
+        getClientId: () => 'librechat',
+        getLoginSessionMaxAgeMs: () => 0,
+        storeOpenIDSession,
+        logger: makeLogger(),
+      });
+      return { service, methods, storeOpenIDSession };
+    }
+
+    it('establishOAuthProviderSession returns null for a non-OpenID login without a check', async () => {
+      const { service, methods } = makeRecordService();
+      const res = { redirect: jest.fn() };
+
+      const ref = await service.establishOAuthProviderSession({
+        req: { user: { provider: 'google' } },
+        res: res as never,
+      });
+
+      expect(ref).toBeNull();
+      expect(methods.establish).not.toHaveBeenCalled();
+      expect(res.redirect).not.toHaveBeenCalled();
+    });
+
+    it('establishOAuthProviderSession returns undefined once a denial has redirected', async () => {
+      const { service, methods } = makeRecordService();
+      methods.establish.mockResolvedValue({ ok: false, code: 'ENDED' });
+      const res = { redirect: jest.fn() };
+
+      const ref = await service.establishOAuthProviderSession({
+        req: {
+          user: {
+            provider: 'openid',
+            tokenset: { claims: () => ({ sub: 'sub-1', sid: 'sid-1' }) },
+          },
+          session: { openidLoginIssuedAt: Date.now() },
+        },
+        res: res as never,
+        clientDomain: 'http://client.test',
+      });
+
+      expect(ref).toBeUndefined();
+      expect(res.redirect).toHaveBeenCalledTimes(1);
+    });
+
+    it('establishOAuthProviderSession binds the client and the REFRESH_TOKEN_EXPIRY lifetime', async () => {
+      process.env.REFRESH_TOKEN_EXPIRY = '60000';
+      const { service, methods } = makeRecordService();
+      const before = Date.now();
+
+      const ref = await service.establishOAuthProviderSession({
+        req: {
+          user: {
+            provider: 'openid',
+            tokenset: { claims: () => ({ sub: 'sub-1', sid: 'sid-1' }) },
+          },
+          session: { openidLoginIssuedAt: Date.now() },
+        },
+        res: {} as never,
+        clientDomain: 'http://client.test',
+      });
+
+      expect(ref).toEqual({
+        issuer: 'https://idp.example.com',
+        clientId: 'librechat',
+        sid: 'sid-1',
+      });
+      const [data] = methods.establish.mock.calls[0];
+      expect(data).toMatchObject({ sid: 'sid-1', subject: 'sub-1' });
+      expect(data.expiresAt.getTime()).toBeGreaterThanOrEqual(before + 60000);
+      expect(data.expiresAt.getTime()).toBeLessThanOrEqual(Date.now() + 60000);
+    });
+
+    it('persistOAuthAdminBinding stores through the injected storeOpenIDSession', async () => {
+      const { service, storeOpenIDSession } = makeRecordService();
+      const providerSession = {
+        issuer: 'https://idp.example.com',
+        clientId: 'librechat',
+        sid: 'sid-1',
+      };
+
+      await service.persistOAuthAdminBinding({
+        provider: 'openid',
+        refreshToken: 'refresh-1',
+        userId: 'user-1',
+        tenantId: 'tenant-1',
+        providerSession,
+      });
+
+      expect(storeOpenIDSession).toHaveBeenCalledWith(
+        'user-1',
+        'refresh-1',
+        'tenant-1',
+        undefined,
+        {
+          providerSession,
+        },
+      );
+    });
   });
 });
