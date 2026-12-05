@@ -320,7 +320,7 @@ export default function AskUserQuestions({
                       >
                         <span
                           className={cn(
-                            'h-2 rounded-full transition-all duration-300 ease-out motion-reduce:transition-none',
+                            'duration-theme-normal transition-width h-2 rounded-full ease-out motion-reduce:transition-none',
                             isActive ? 'w-4' : 'w-2',
                             isAnswered ? 'bg-surface-submit' : 'bg-border-heavy',
                           )}

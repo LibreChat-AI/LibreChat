@@ -359,7 +359,12 @@ p > small {
   line-height: 1.25rem;
   padding: 0.5rem 0.75rem;
   pointer-events: auto;
-  transition: all 0.1s ease-in-out;
+  transition:
+    background-color 0.1s ease-in-out,
+    border-color 0.1s ease-in-out,
+    color 0.1s ease-in-out,
+    box-shadow 0.1s ease-in-out,
+    opacity 0.1s ease-in-out;
 }
 .custom-btn {
   align-items: center;
@@ -370,7 +375,12 @@ p > small {
   font-size: 0.875rem;
   line-height: 1.25rem;
   padding: 0.5rem 0.75rem;
-  transition: all 0.1s ease-in-out;
+  transition:
+    background-color 0.1s ease-in-out,
+    border-color 0.1s ease-in-out,
+    color 0.1s ease-in-out,
+    box-shadow 0.1s ease-in-out,
+    opacity 0.1s ease-in-out;
 }
 .btn:focus {
   outline: 2px solid transparent;
@@ -389,7 +399,12 @@ p > small {
   color: rgb(var(--button-neutral-text) / var(--tw-text-opacity));
   font-size: 0.875rem;
   line-height: 1.25rem;
-  transition: all 0.1s ease-in-out;
+  transition:
+    background-color 0.1s ease-in-out,
+    border-color 0.1s ease-in-out,
+    color 0.1s ease-in-out,
+    box-shadow 0.1s ease-in-out,
+    opacity 0.1s ease-in-out;
 }
 
 .btn-neutral:hover {
@@ -420,6 +435,14 @@ p > small {
 }
 .btn-small {
   padding: 0.25rem 0.5rem;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .btn,
+  .custom-btn,
+  .btn-neutral {
+    transition: none;
+  }
 }
 
 /* Webkit scrollbar */

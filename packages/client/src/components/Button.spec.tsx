@@ -427,6 +427,8 @@ describe('Button', () => {
     expect(row).toContain('transition-opacity');
     expect(row).toContain('enabled:duration-500');
     expect(row).toContain('disabled:duration-500');
+    expect(row).toContain('disabled:transition-[opacity,color,background-color,border-color]');
+    expect(row).not.toContain('disabled:transition-all');
     /** Reduced motion drops both fades, the disabled one included. */
     expect(row).toContain('motion-reduce:transition-none');
     expect(row).toContain('motion-reduce:disabled:transition-none');

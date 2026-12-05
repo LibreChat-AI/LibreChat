@@ -392,13 +392,16 @@ function Bar({
         aria-hidden={above.length === 0 || dictating}
         {...(above.length === 0 || dictating ? { inert: '' } : {})}
         className={cn(
-          'grid transition-all duration-200 ease-out motion-reduce:transition-none',
-          above.length > 0 && !dictating
-            ? 'grid-rows-[1fr] opacity-100'
-            : 'grid-rows-[0fr] opacity-0',
+          'duration-theme-normal transition-grid-rows grid ease-out motion-reduce:transition-none',
+          above.length > 0 && !dictating ? 'grid-rows-[1fr]' : 'grid-rows-[0fr]',
         )}
       >
-        <div className="overflow-hidden">
+        <div
+          className={cn(
+            'duration-theme-normal overflow-hidden transition-opacity ease-out motion-reduce:transition-none',
+            above.length > 0 && !dictating ? 'opacity-100' : 'opacity-0',
+          )}
+        >
           {/* Travels down as the row above closes over it, so the chips read as
               moving out of the way rather than being wiped from the bottom up. */}
           <div
@@ -406,7 +409,7 @@ function Bar({
             aria-label={localize('com_ui_composer_tools')}
             className={cn(
               rowClass,
-              'pb-1.5 transition-transform duration-200 ease-out',
+              'duration-theme-normal pb-1.5 transition-transform ease-out motion-reduce:transition-none',
               dictating ? 'translate-y-3' : 'translate-y-0',
             )}
           >
