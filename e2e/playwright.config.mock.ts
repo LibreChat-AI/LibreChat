@@ -138,6 +138,7 @@ const fluxServerPath = path.resolve(rootPath, 'e2e/setup/fake-flux-server.js');
 const FLUX_PORT = process.env.E2E_FLUX_PORT || '8794';
 const configTemplatePath = path.resolve(rootPath, 'e2e/config/librechat.e2e.yaml');
 const configPath = path.resolve(rootPath, 'e2e/.generated/librechat.e2e.yaml');
+const extractionTokenPath = path.resolve(rootPath, 'e2e/.generated/extraction-token');
 const reportPath = path.resolve(rootPath, 'e2e/playwright-report');
 const deploymentSkillsPath = path.resolve(rootPath, 'e2e/fixtures/deployment-skills');
 const enableDynamicMcp = process.env.E2E_MCP_LIST_CHANGED === 'true';
@@ -483,7 +484,23 @@ function writeRuntimeMockConfig() {
     config = config.split('127.0.0.1:8767').join(`127.0.0.1:${MCP_OAUTH_PORT}`);
   }
   config = config.replace(httpMcpPlaceholder, `http://127.0.0.1:${MCP_HTTP_PORT}/mcp`);
+  config = config.replace(
+    '# __E2E_EXTRACTION_CONFIG__',
+    [
+      'extractionService:',
+      `    url: http://127.0.0.1:${RAG_API_PORT}`,
+      `    tokenFile: ${JSON.stringify(extractionTokenPath)}`,
+    ].join('\n'),
+  );
   fs.mkdirSync(path.dirname(configPath), { recursive: true });
+  try {
+    fs.writeFileSync(extractionTokenPath, crypto.randomBytes(32).toString('hex'), {
+      flag: 'wx',
+      mode: 0o600,
+    });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+  }
   fs.writeFileSync(configPath, config);
   if (enableDynamicMcp) {
     fs.mkdirSync(path.dirname(MCP_STATE_PATH), { recursive: true });
@@ -764,7 +781,11 @@ export default defineConfig({
       // Fake RAG (vector DB) API for file-provisioning specs (RAG_API_URL).
       command: `node ${ragServerPath}`,
       cwd: rootPath,
-      env: { ...process.env, E2E_RAG_API_PORT: RAG_API_PORT },
+      env: {
+        ...process.env,
+        E2E_RAG_API_PORT: RAG_API_PORT,
+        E2E_EXTRACTION_TOKEN_FILE: extractionTokenPath,
+      },
       url: `http://127.0.0.1:${RAG_API_PORT}/health`,
       stdout: 'pipe',
       timeout: 60_000,

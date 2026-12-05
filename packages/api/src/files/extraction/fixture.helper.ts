@@ -81,3 +81,24 @@ export async function fixture(
     },
   };
 }
+
+/** Answers the count-only protocol for the exact PDF a test supplied. */
+export function pageCountFixture(input: Buffer, pages: number): ReturnType<typeof fixture> {
+  const expected = createHash('sha256').update(input).digest('hex');
+  const operation = 'document.pdf-page-count';
+  return fixture((req, res) => {
+    if (req.url === '/v1/pdf-page-count/capabilities') {
+      req.resume();
+      return reply(res, { version: 1, operation, inputBytes: 32 * 1024 * 1024, resultBytes: 256 });
+    }
+    const hash = createHash('sha256');
+    req.on('data', (chunk) => hash.update(chunk));
+    req.on('end', () => {
+      const inputSha256 = hash.digest('hex');
+      if (req.url !== '/v1/pdf-page-count' || inputSha256 !== expected) {
+        return reply(res, { error: { code: 'INVALID_DOCUMENT' } }, 422);
+      }
+      reply(res, { version: 1, operation, inputSha256, pages });
+    });
+  });
+}
