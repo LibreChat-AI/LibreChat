@@ -11,8 +11,8 @@
  */
 
 import { z } from 'zod';
+import { logger } from '@librechat/data-schemas';
 import { tool } from '@librechat/agents/langchain/tools';
-import { logger, escapeRegExp } from '@librechat/data-schemas';
 import {
   Permissions,
   PermissionBits,
@@ -172,7 +172,9 @@ function createListAgentsSchema(limits: AgentBuilderListLimits): z.ZodType<ListA
       .string()
       .max(MAX_SEARCH_LENGTH)
       .optional()
-      .describe('Text to match in agent names and descriptions. Omit to list all agents.'),
+      .describe(
+        'Text to match, case-insensitively, in agent names and descriptions. Omit to list all agents.',
+      ),
     limit: z
       .number()
       .int()
@@ -207,11 +209,10 @@ function toSummary(agent: { id?: unknown; name?: unknown; description?: unknown 
  * side panel. An unreadable cursor is `invalid_cursor`, never a restart from page one.
  * A row whose name or description the current agent-instructions policy blocks keeps its
  * id and is marked `blocked_content`, so one stored agent does not fail the whole page.
- * A search runs on the stored text, so a search leaves blocked rows out: a returned row
- * would confirm that the blocked text contains the search. Each call is one listing query;
- * the cursor still advances past blocked rows, so a search page can hold fewer rows than
- * `limit`, or none. A short page that still has a cursor shows that a blocked row matched,
- * but only when a visible row also matches the same search, and never shows the text.
+ * A search reads the same page as the plain listing and matches only the text the policy
+ * lets the model see, so the rows and the cursor never depend on blocked text: a database
+ * search would let a short page with a cursor confirm a match in a blocked row. A search
+ * page can hold fewer rows than `limit`, or none, and each call is one listing query.
  */
 export async function listBuilderAgents<U extends AgentBuilderUser>(
   user: U,
@@ -223,14 +224,12 @@ export async function listBuilderAgents<U extends AgentBuilderUser>(
   const { accessibleIds } = await getAgentListAccess(user, PermissionBits.VIEW, deps, {
     includeEditable: false,
   });
-  const search = input.search?.trim().slice(0, MAX_SEARCH_LENGTH);
-  const pattern = search ? new RegExp(escapeRegExp(search), 'i') : undefined;
+  const search = input.search?.trim().slice(0, MAX_SEARCH_LENGTH).toLowerCase();
   let page: AgentListPage;
   try {
     page = await deps.getListAgentsByAccess({
       accessibleIds,
       tenantId: user.tenantId ?? null,
-      otherParams: pattern ? { $or: [{ name: pattern }, { description: pattern }] } : undefined,
       limit: Math.min(input.limit ?? limits.defaultLimit, limits.maxLimit),
       after: input.cursor ?? null,
     });
@@ -243,10 +242,16 @@ export async function listBuilderAgents<U extends AgentBuilderUser>(
   const value: AgentList = {
     agents: page.data.flatMap((agent): AgentList['agents'] => {
       const summary = toSummary(agent);
-      if (!isBlockedAgentContent(summary, filters)) {
-        return [summary];
+      const blocked = isBlockedAgentContent(summary, filters);
+      if (!search) {
+        return [
+          blocked ? { id: summary.id, name: '', description: '', blocked_content: true } : summary,
+        ];
       }
-      return search ? [] : [{ id: summary.id, name: '', description: '', blocked_content: true }];
+      const match =
+        summary.name.toLowerCase().includes(search) ||
+        summary.description.toLowerCase().includes(search);
+      return !blocked && match ? [summary] : [];
     }),
   };
   if (page.has_more && page.after) {
@@ -391,10 +396,11 @@ const AGENT_BUILDER_TOOLS: readonly AgentBuilderToolSpec<z.ZodTypeAny>[] = [
     description:
       'List the agents the user can view, most recently updated first, as ' +
       '`{ id, name, description }`. Use `search` only when the user names or describes an agent. ' +
-      'Pass `next_cursor` back as `cursor`, with the same `search`, for more. A page can ' +
-      'hold fewer rows than `limit`, or none; keep paging while `next_cursor` is present. ' +
-      'Rows with `blocked_content: true` are withheld by ' +
-      'content policy and appear only without `search`.',
+      'With `search`, each call checks the next `limit` agents in that order and returns ' +
+      'those whose name or description contains the text, so a page can hold fewer rows ' +
+      'than `limit`, or none. Pass `next_cursor` back as `cursor`, with the same `search`, ' +
+      'and keep paging while it is present. Rows with `blocked_content: true` are withheld ' +
+      'by content policy and appear only without `search`.',
     schema: createListAgentsSchema,
     rolePermissions: READ_ROLE_PERMISSIONS,
     access: 'read',
