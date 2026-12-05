@@ -95,6 +95,7 @@ const namespaces = {
     Time.FIVE_MINUTES,
   ),
   [CacheKeys.AGENT_AUTHOR_ORDER]: standardCache(CacheKeys.AGENT_AUTHOR_ORDER, Time.TEN_MINUTES),
+  [CacheKeys.GROUP_SYNC]: standardCache(CacheKeys.GROUP_SYNC),
 };
 
 /**
