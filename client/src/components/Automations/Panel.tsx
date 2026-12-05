@@ -3,6 +3,7 @@ import { useAtom } from 'jotai';
 import { useTranslation } from 'react-i18next';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { PermissionTypes, Permissions } from 'librechat-data-provider';
+import { Alert, Button, EmptyState, FilterInput, Skeleton, TooltipAnchor } from '@librechat/client';
 import {
   Clock,
   History,
@@ -14,32 +15,22 @@ import {
   Workflow,
   X,
 } from 'lucide-react';
-import {
-  Alert,
-  Button,
-  OGDialog,
-  Skeleton,
-  EmptyState,
-  FilterInput,
-  TooltipAnchor,
-  ControlCombobox,
-  OGDialogTemplate,
-} from '@librechat/client';
-import type { ConnectionProvider, Subscription } from 'librechat-data-provider';
+import type { Subscription } from 'librechat-data-provider';
 import type { LucideIcon } from 'lucide-react';
+import type { AutomationsPanelTarget } from './state';
 import type { CreateTrigger } from './CreateMenu';
 import type { LocalizeFunction } from '~/common';
 import type { AutomationItem } from './items';
 import {
-  useEventGrants,
-  useEventConnections,
-  useEventSetupAccess,
   useAllEventSubscriptions,
+  useEventConnections,
+  useEventGrants,
+  useEventSetupAccess,
 } from '~/data-provider/Events';
-import { useLocalize, useAuthContext, useHasAccess, useClockFormat, useWeekStart } from '~/hooks';
-import { PanelHeader, PanelContent, PanelFooter, NoMatches } from '~/components/ui';
+import { useAuthContext, useClockFormat, useHasAccess, useLocalize, useWeekStart } from '~/hooks';
+import { NoMatches, PanelContent, PanelFooter, PanelHeader } from '~/components/ui';
+import { automationsAgentFilterAtom, automationsTargetAtom } from './state';
 import { schedulesEnabled } from '~/components/SidePanel/Schedules/enabled';
-import EventDialog from '~/components/SidePanel/Agents/Events/EventDialog';
 import { eventItem, filterItems, groupItems, scheduleItem } from './items';
 import EventGrant from '~/components/SidePanel/Agents/Events/EventGrant';
 import { useGetStartupConfig, useSchedulesQuery } from '~/data-provider';
@@ -51,7 +42,7 @@ import { useConnectionText } from '~/components/Events/Provider';
 import { Tile, TileGrid } from '~/components/Workspace/Tile';
 import SchedulePanelEditor from './SchedulePanelEditor';
 import useAgentsMap from '~/hooks/Agents/useAgentsMap';
-import { automationsAgentFilterAtom } from './state';
+import EventPanelEditor from './EventPanelEditor';
 import { useLiveAnnouncer } from '~/Providers';
 import CreateMenu from './CreateMenu';
 import { cn } from '~/utils';
@@ -115,7 +106,7 @@ function ListSkeleton() {
 /**
  * Automations side panel and workspace section.
  * Lists the viewer's schedules and event triggers in Needs attention, Schedules, and Event triggers
- * groups; opens existing editors until the in-panel editors land in the next stack links.
+ * groups, and opens schedules and event subscriptions directly in-panel (or full page in workspace mode).
  */
 export default function AutomationsPanel() {
   const localize = useLocalize();
@@ -169,6 +160,7 @@ export default function AutomationsPanel() {
   useRunSync(canSchedules ? schedules.data?.schedules : undefined, schedules.dataUpdatedAt);
 
   const [atomAgentFilter, setAtomAgentFilter] = useAtom(automationsAgentFilterAtom);
+  const [pendingTarget, setPendingTarget] = useAtom(automationsTargetAtom);
   const urlAgentFilter = workspace ? params.get('agent') : null;
   const agentFilter = urlAgentFilter ?? atomAgentFilter;
   const clearAgentFilter = useCallback(() => {
@@ -184,27 +176,26 @@ export default function AutomationsPanel() {
 
   const [search, setSearch] = useState('');
   const [rowError, setRowError] = useState<string | null>(null);
-  const [editingScheduleId, setEditingScheduleId] = useState<string | null>(null);
-
-  // Temporary bridges into today's event dialogs until PR 3 moves event editing into the panel.
-  const [editingSubscription, setEditingSubscription] = useState<Subscription | null>(null);
+  const [editor, setEditor] = useState<AutomationsPanelTarget | null>(null);
   const [grantItem, setGrantItem] = useState<AutomationItem | null>(null);
-  const [creatingProvider, setCreatingProvider] = useState<ConnectionProvider | null>(null);
-  const [pickedAgent, setPickedAgent] = useState('');
-  const [agentChosen, setAgentChosen] = useState(false);
+
   const panelRef = useRef<HTMLElement | null>(null);
-  const pendingFocusScheduleIdRef = useRef<string | null>(null);
-  const dialogTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const pendingFocusRef = useRef<{ kind: AutomationItem['kind']; id: string } | null>(null);
+  const lastSubscriptionRef = useRef<Subscription | undefined>(undefined);
   const grantTriggerRef = useRef<HTMLButtonElement | null>(null);
   const createTriggerRef = useRef<HTMLButtonElement>(null);
-  const createItemTriggerRef = useRef<HTMLButtonElement | null>(null);
   const lastAnnouncedQueryRef = useRef('');
 
+  useEffect(() => {
+    if (workspace || pendingTarget == null) {
+      return;
+    }
+    pendingFocusRef.current = { kind: pendingTarget.kind, id: pendingTarget.id };
+    setEditor(pendingTarget);
+    setPendingTarget(null);
+  }, [workspace, pendingTarget, setPendingTarget]);
+
   const nameOf = useCallback((agentId: string) => agents?.[agentId]?.name || agentId, [agents]);
-  const pickableAgents = useMemo(
-    () => Object.entries(agents ?? {}).map(([id, agent]) => ({ id, name: agent?.name || id })),
-    [agents],
-  );
 
   const connectionChoices = useMemo(() => connections.data ?? [], [connections.data]);
   const items = useMemo<AutomationItem[]>(() => {
@@ -327,47 +318,60 @@ export default function AutomationsPanel() {
     (canEvents || access.isError || access.data?.read === true || access.data?.manage === true);
 
   const handleOpenItem = useCallback(
-    (item: AutomationItem, opener: HTMLButtonElement | null) => {
+    (item: AutomationItem) => {
       setRowError(null);
       if (item.kind === 'schedule') {
         if (workspace) {
           askBeforeLeaving(() => navigate(`/automations?schedule=${encodeURIComponent(item.id)}`));
           return;
         }
-        pendingFocusScheduleIdRef.current = item.id;
-        setEditingScheduleId(item.id);
+        pendingFocusRef.current = { kind: 'schedule', id: item.id };
+        setEditor({ kind: 'schedule', id: item.id });
         return;
       }
-      if (item.subscription != null) {
-        if (!canCreateEvents) {
-          askBeforeLeaving(() =>
-            navigate(`/automations?subscription=${encodeURIComponent(item.id)}`),
-          );
-          return;
-        }
-        dialogTriggerRef.current = opener;
-        setEditingSubscription(item.subscription);
+      if (workspace) {
+        askBeforeLeaving(() =>
+          navigate(`/automations?subscription=${encodeURIComponent(item.id)}`),
+        );
+        return;
       }
+      pendingFocusRef.current = { kind: 'event', id: item.id };
+      setEditor({ kind: 'event', id: item.id });
     },
-    [workspace, askBeforeLeaving, navigate, canCreateEvents],
+    [workspace, askBeforeLeaving, navigate],
   );
 
   const handlePickCreate = useCallback(
-    (trigger: CreateTrigger, itemEl: HTMLButtonElement | null = null) => {
+    (trigger: CreateTrigger) => {
       setRowError(null);
       if (trigger === 'schedule') {
         if (workspace) {
-          askBeforeLeaving(() => navigate('/automations?schedule=new'));
+          const query = new URLSearchParams({ schedule: 'new' });
+          if (agentFilter) {
+            query.set('agent', agentFilter);
+          }
+          askBeforeLeaving(() => navigate(`/automations?${query.toString()}`));
           return;
         }
-        pendingFocusScheduleIdRef.current = 'new';
-        setEditingScheduleId('new');
+        pendingFocusRef.current = { kind: 'schedule', id: 'new' };
+        setEditor({ kind: 'schedule', id: 'new', agentId: agentFilter ?? undefined });
         return;
       }
-      createItemTriggerRef.current = itemEl ?? createTriggerRef.current;
-      setPickedAgent(agentFilter ?? '');
-      setAgentChosen(agentFilter != null && agentFilter !== '');
-      setCreatingProvider(trigger);
+      if (workspace) {
+        const query = new URLSearchParams({ subscription: 'new', provider: trigger });
+        if (agentFilter) {
+          query.set('agent', agentFilter);
+        }
+        askBeforeLeaving(() => navigate(`/automations?${query.toString()}`));
+        return;
+      }
+      pendingFocusRef.current = { kind: 'event', id: 'new' };
+      setEditor({
+        kind: 'event',
+        id: 'new',
+        provider: trigger,
+        agentId: agentFilter ?? undefined,
+      });
     },
     [workspace, askBeforeLeaving, navigate, agentFilter],
   );
@@ -375,12 +379,6 @@ export default function AutomationsPanel() {
   const handleConnect = useCallback(() => {
     askBeforeLeaving(() => navigate('/automations?tab=connections'));
   }, [askBeforeLeaving, navigate]);
-
-  const closeCreateDialog = () => {
-    setCreatingProvider(null);
-    setPickedAgent('');
-    setAgentChosen(false);
-  };
 
   const sections = [
     {
@@ -405,14 +403,6 @@ export default function AutomationsPanel() {
     setSearch('');
     clearAgentFilter();
   };
-
-  const providerConnections = useMemo(
-    () =>
-      creatingProvider == null
-        ? []
-        : connectionChoices.filter((choice) => choice.provider === creatingProvider),
-    [connectionChoices, creatingProvider],
-  );
 
   const headerAction = (
     <div className="flex items-center gap-2">
@@ -504,22 +494,20 @@ export default function AutomationsPanel() {
                           </Button>
                         }
                       />
-                      {canCreateEvents && (
-                        <TooltipAnchor
-                          description={localize('com_ui_edit')}
-                          render={
-                            <Button
-                              type="button"
-                              variant="ghost"
-                              size="icon-button-sm"
-                              aria-label={`${localize('com_ui_edit')}: ${item.name}`}
-                              onClick={(event) => handleOpenItem(item, event.currentTarget)}
-                            >
-                              <Pencil className="size-4" aria-hidden="true" />
-                            </Button>
-                          }
-                        />
-                      )}
+                      <TooltipAnchor
+                        description={localize(canCreateEvents ? 'com_ui_edit' : 'com_ui_open')}
+                        render={
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="icon-button-sm"
+                            aria-label={`${localize(canCreateEvents ? 'com_ui_edit' : 'com_ui_open')}: ${item.name}`}
+                            onClick={() => handleOpenItem(item)}
+                          >
+                            <Pencil className="size-4" aria-hidden="true" />
+                          </Button>
+                        }
+                      />
                     </div>
                   }
                 />
@@ -533,7 +521,7 @@ export default function AutomationsPanel() {
                 description={`${item.when} · ${nameOf(item.agentId)}`}
                 singleLine={true}
                 badge={renderTileBadge(item, localize)}
-                onClick={() => handleOpenItem(item, null)}
+                onClick={() => handleOpenItem(item)}
               />
             );
           })}
@@ -560,7 +548,7 @@ export default function AutomationsPanel() {
               agentName={nameOf(item.agentId)}
               canWrite={item.kind === 'schedule' ? canCreateSchedules : canCreateEvents}
               canDelete={item.kind === 'schedule' ? canCreateSchedules : canEvents}
-              onOpen={(opener) => handleOpenItem(item, opener)}
+              onOpen={() => handleOpenItem(item)}
               onDeleted={() => focusAfterDelete(item.id, item.kind)}
               onError={setRowError}
             />
@@ -606,46 +594,143 @@ export default function AutomationsPanel() {
     );
   };
 
-  const restoreFocusAfterEditor = useCallback((targetId: string | null) => {
-    requestAnimationFrame(() => {
-      const container = panelRef.current;
-      if (targetId != null && targetId !== 'new' && container != null) {
-        const match = container.querySelector<HTMLButtonElement>(
-          `[data-automation-id="${CSS.escape(targetId)}"][data-automation-kind="schedule"] button`,
-        );
-        if (match != null) {
-          match.focus();
+  const restoreFocusAfterEditor = useCallback(
+    (target: { kind: AutomationItem['kind']; id: string } | null) => {
+      requestAnimationFrame(() => {
+        const container = panelRef.current;
+        if (target != null && target.id !== 'new' && container != null) {
+          const match = container.querySelector<HTMLButtonElement>(
+            `[data-automation-id="${CSS.escape(target.id)}"][data-automation-kind="${target.kind}"] button`,
+          );
+          if (match != null) {
+            match.focus();
+            return;
+          }
+        }
+        if (createTriggerRef.current?.isConnected) {
+          createTriggerRef.current.focus();
           return;
         }
-      }
-      if (createTriggerRef.current?.isConnected) {
-        createTriggerRef.current.focus();
-        return;
-      }
-      container?.focus();
-    });
-  }, []);
+        container?.focus();
+      });
+    },
+    [],
+  );
 
-  if (!workspace && editingScheduleId != null) {
-    const editingSchedule =
-      editingScheduleId === 'new'
+  if (!workspace && editor != null) {
+    if (editor.kind === 'schedule') {
+      const editingSchedule =
+        editor.id === 'new'
+          ? undefined
+          : schedules.data?.schedules.find((schedule) => schedule.id === editor.id);
+      return (
+        <SchedulePanelEditor
+          key={`schedule:${editor.id}`}
+          schedule={editingSchedule}
+          agentId={editor.agentId ?? agentFilter ?? undefined}
+          consentEnabled={schedules.data?.limits.mcpConsent === true}
+          onBack={() => {
+            const target = pendingFocusRef.current;
+            pendingFocusRef.current = null;
+            setEditor(null);
+            restoreFocusAfterEditor(target);
+          }}
+          onDeleted={() => {
+            pendingFocusRef.current = null;
+            setEditor(null);
+            restoreFocusAfterEditor(null);
+          }}
+        />
+      );
+    }
+
+    const liveSubscription =
+      editor.id === 'new'
         ? undefined
-        : schedules.data?.schedules.find((schedule) => schedule.id === editingScheduleId);
+        : subscriptions.data?.subscriptions.find((sub) => sub.id === editor.id);
+    if (liveSubscription != null) {
+      lastSubscriptionRef.current = liveSubscription;
+    } else if (editor.id === 'new' || lastSubscriptionRef.current?.id !== editor.id) {
+      lastSubscriptionRef.current = undefined;
+    }
+    const editingSubscription = liveSubscription ?? lastSubscriptionRef.current;
+    const subscriptionRemoved =
+      editor.id !== 'new' && liveSubscription == null && lastSubscriptionRef.current != null;
+    if (
+      editor.id !== 'new' &&
+      editingSubscription == null &&
+      (subscriptions.isLoading || connections.isLoading)
+    ) {
+      return (
+        <section
+          aria-labelledby={titleId}
+          data-testid="automations-panel"
+          className="flex h-full w-full flex-col overflow-hidden pt-2"
+        >
+          <PanelHeader title={localize('com_ui_automations')} titleId={titleId} />
+          <PanelContent isLoading={true} skeleton={<ListSkeleton />} className="px-3 pb-3">
+            {null}
+          </PanelContent>
+        </section>
+      );
+    }
+    if (editor.id !== 'new' && editingSubscription == null) {
+      return (
+        <section
+          aria-labelledby={titleId}
+          data-testid="automations-panel"
+          className="flex h-full w-full flex-col overflow-hidden pt-2"
+        >
+          <PanelHeader
+            title={localize('com_ui_automations')}
+            titleId={titleId}
+            action={
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                onClick={() => {
+                  pendingFocusRef.current = null;
+                  setEditor(null);
+                  restoreFocusAfterEditor(null);
+                }}
+              >
+                {localize('com_ui_back')}
+              </Button>
+            }
+          />
+          <PanelContent isLoading={false} skeleton={null} className="px-3 pb-3">
+            <EmptyState
+              icon={Workflow}
+              title={localize('com_ui_automations_event_not_found')}
+              description={localize('com_ui_automations_event_not_found_description')}
+            />
+          </PanelContent>
+        </section>
+      );
+    }
     return (
-      <SchedulePanelEditor
-        key={editingScheduleId}
-        schedule={editingSchedule}
-        agentId={agentFilter ?? undefined}
-        consentEnabled={schedules.data?.limits.mcpConsent === true}
+      <EventPanelEditor
+        key={`event:${editor.id}:${editor.provider ?? ''}`}
+        subscription={editingSubscription}
+        initialProvider={editor.provider}
+        agentId={editor.agentId ?? agentFilter ?? undefined}
+        connections={connectionChoices}
+        decided={subscriptions.data?.actors}
+        placeholders={subscriptions.data?.placeholders === true}
+        ruleLimit={subscriptions.data?.rules}
+        removed={subscriptionRemoved}
         onBack={() => {
-          const targetId = pendingFocusScheduleIdRef.current;
-          pendingFocusScheduleIdRef.current = null;
-          setEditingScheduleId(null);
-          restoreFocusAfterEditor(targetId);
+          const target = pendingFocusRef.current;
+          pendingFocusRef.current = null;
+          lastSubscriptionRef.current = undefined;
+          setEditor(null);
+          restoreFocusAfterEditor(target);
         }}
         onDeleted={() => {
-          pendingFocusScheduleIdRef.current = null;
-          setEditingScheduleId(null);
+          pendingFocusRef.current = null;
+          lastSubscriptionRef.current = undefined;
+          setEditor(null);
           restoreFocusAfterEditor(null);
         }}
       />
@@ -744,21 +829,6 @@ export default function AutomationsPanel() {
           </div>
         </PanelFooter>
       )}
-      {editingSubscription != null && (
-        <EventDialog
-          agentId={editingSubscription.agentId}
-          subscription={editingSubscription}
-          connections={connectionChoices}
-          decided={subscriptions.data?.actors}
-          placeholders={subscriptions.data?.placeholders === true}
-          onOpenChange={(open) => {
-            if (!open) {
-              setEditingSubscription(null);
-            }
-          }}
-          triggerRef={dialogTriggerRef}
-        />
-      )}
       {grantItem?.subscription != null && (
         <EventGrant
           canConfirm={canCreateEvents}
@@ -767,58 +837,6 @@ export default function AutomationsPanel() {
           name={grantItem.name}
           onOpenChange={(open) => !open && setGrantItem(null)}
           triggerRef={grantTriggerRef}
-        />
-      )}
-      {creatingProvider != null && !agentChosen && (
-        <OGDialog
-          open
-          onOpenChange={(open) => !open && closeCreateDialog()}
-          triggerRef={createItemTriggerRef}
-        >
-          <OGDialogTemplate
-            title={localize('com_ui_automations_pick_agent')}
-            description={localize('com_ui_automations_pick_agent_note')}
-            className="w-11/12 max-w-md"
-            main={
-              <ControlCombobox
-                selectedValue={pickedAgent}
-                displayValue={pickableAgents.find((agent) => agent.id === pickedAgent)?.name ?? ''}
-                selectPlaceholder={localize('com_ui_automations_pick_agent')}
-                searchPlaceholder={localize('com_ui_automations_pick_agent')}
-                setValue={setPickedAgent}
-                items={pickableAgents.map((agent) => ({ label: agent.name, value: agent.id }))}
-                ariaLabel={localize('com_ui_automations_pick_agent')}
-                isCollapsed={false}
-                showCarat={true}
-                portal={false}
-                matchTriggerWidth={true}
-                variant="field"
-              />
-            }
-            buttons={
-              <Button
-                type="button"
-                disabled={pickedAgent === ''}
-                onClick={() => setAgentChosen(true)}
-              >
-                {localize('com_ui_continue')}
-              </Button>
-            }
-          />
-        </OGDialog>
-      )}
-      {creatingProvider != null && agentChosen && pickedAgent !== '' && (
-        <EventDialog
-          agentId={pickedAgent}
-          connections={providerConnections}
-          decided={subscriptions.data?.actors}
-          placeholders={subscriptions.data?.placeholders === true}
-          onOpenChange={(open) => {
-            if (!open) {
-              closeCreateDialog();
-            }
-          }}
-          triggerRef={createItemTriggerRef}
         />
       )}
     </section>

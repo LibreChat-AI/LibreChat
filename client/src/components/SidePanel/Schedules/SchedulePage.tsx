@@ -28,6 +28,8 @@ import '~/components/Workspace/Page/page.css';
 interface SchedulePageProps {
   /** The stored schedule, or `undefined` for one that is not stored yet. */
   schedule?: TSchedule;
+  /** Optional preset agent id when creating from an agent context. */
+  agentId?: string;
   /** Whether the sidebar's consent surface is on for this deployment. */
   consentEnabled: boolean;
   /** Returns to the list. */
@@ -38,7 +40,12 @@ interface SchedulePageProps {
  *  the same page without Save. The form follows the schedule it was opened with, so a poll
  *  refreshing the list never rewrites what is being typed; a save starts it afresh from
  *  what the server stored. */
-export default function SchedulePage({ schedule, consentEnabled, onLeave }: SchedulePageProps) {
+export default function SchedulePage({
+  schedule,
+  agentId,
+  consentEnabled,
+  onLeave,
+}: SchedulePageProps) {
   const [saved, setSaved] = useState<{ schedule?: TSchedule; round: number }>({
     schedule,
     round: 0,
@@ -49,6 +56,7 @@ export default function SchedulePage({ schedule, consentEnabled, onLeave }: Sche
         key={saved.round}
         base={saved.schedule}
         live={schedule}
+        agentId={agentId}
         consentEnabled={consentEnabled}
         onLeave={onLeave}
         onSaved={(next) => setSaved((prev) => ({ schedule: next, round: prev.round + 1 }))}
@@ -60,12 +68,14 @@ export default function SchedulePage({ schedule, consentEnabled, onLeave }: Sche
 function ScheduleEditor({
   base,
   live,
+  agentId,
   consentEnabled,
   onLeave,
   onSaved,
 }: {
   base?: TSchedule;
   live?: TSchedule;
+  agentId?: string;
   consentEnabled: boolean;
   onLeave: () => void;
   onSaved: (schedule: TSchedule) => void;
@@ -85,6 +95,7 @@ function ScheduleEditor({
 
   const f = useScheduleForm({
     schedule: base,
+    agentId,
     onDone: (done) => {
       cancelLeave.current = null;
       if (isNew) {

@@ -35,8 +35,8 @@ export async function startSchedule(page: Page): Promise<Locator> {
 }
 
 /**
- * Opens a new schedule's dialog from an agent's builder (retained until PR 3 moves Agent Builder
- * automations to the side panel). Resolves to the dialog.
+ * Opens a new schedule in the Automations side panel from an agent's builder.
+ * Resolves to the `New schedule` form.
  */
 export async function startAgentSchedule(page: Page, agentName: string): Promise<Locator> {
   const builder = await openAgentBuilder(page);
@@ -45,7 +45,33 @@ export async function startAgentSchedule(page: Page, agentName: string): Promise
   await expect(builder.getByLabel('Agent name')).toHaveValue(agentName);
   await page.getByTestId('agent-automations').getByTestId('automations-new').click();
   await page.getByRole('menuitem', { name: 'Schedule', exact: true }).click();
-  const dialog = page.getByRole('dialog', { name: 'New schedule' });
-  await expect(dialog).toBeVisible();
-  return dialog;
+  const form = page.getByRole('form', { name: 'New schedule' });
+  await expect(form).toBeVisible();
+  return form;
+}
+
+/**
+ * Opens an existing event subscription in the Automations side panel editor by navigating from
+ * the agent's builder (`Manage`) and opening the matching row.
+ */
+export async function openAgentEventEditor(
+  page: Page,
+  agentName: string,
+  rowText: string | RegExp = /pull request review/i,
+): Promise<Locator> {
+  const builder = await openAgentBuilder(page);
+  await builder.getByRole('combobox', { name: 'Agent', exact: true }).click();
+  await page.getByRole('option', { name: agentName }).click();
+  await expect(builder.getByLabel('Agent name')).toHaveValue(agentName);
+  const section = page.getByTestId('agent-automations');
+  await section.scrollIntoViewIfNeeded();
+  await section.getByTestId('agent-automations-manage').click();
+  const panel = page.getByTestId('automations-panel');
+  await expect(panel).toBeVisible({ timeout: 15_000 });
+  const row = panel.locator('[data-automation-id]', { hasText: rowText }).first();
+  await expect(row).toBeVisible({ timeout: 15_000 });
+  await row.getByRole('button', { name: rowText }).first().click();
+  const editor = page.getByTestId('automations-event-panel-editor');
+  await expect(editor).toBeVisible({ timeout: 15_000 });
+  return editor;
 }

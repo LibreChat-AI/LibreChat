@@ -78,11 +78,9 @@ test.describe('schedule time pickers', () => {
     await expectBesideField(field, popoverOf(page, 'Minute'));
   });
 
-  test('a dialog scrolled by its own overflow keeps the time popover against its field @scenario:schedule-time-popover-scrolled-dialog', async ({
+  test('a panel editor scrolled by its own overflow keeps the time popover against its field @scenario:schedule-time-popover-scrolled-dialog', async ({
     page,
   }) => {
-    /** A viewport shorter than the form, so the field sits below the fold of the dialog. */
-    await page.setViewportSize({ width: page.viewportSize()?.width ?? 1280, height: 480 });
     await page.goto('/c/new');
     const token = await getAccessToken(page);
     const agent = await requestJson<AgentSummary>(page, {
@@ -96,11 +94,14 @@ test.describe('schedule time pickers', () => {
       },
     });
     try {
-      const dialog = await startAgentSchedule(page, agent.name ?? '');
-      await dialog.getByRole('radio', { name: 'Weekly', exact: true }).click();
-      const field = dialog.getByRole('button', { name: /^Time\b/ });
+      const form = await startAgentSchedule(page, agent.name ?? '');
+      /** A viewport shorter than the form, so the field sits below the fold of the panel editor. */
+      await page.setViewportSize({ width: page.viewportSize()?.width ?? 1280, height: 320 });
+      const scroller = form.locator('.overflow-y-auto').first();
+      await form.getByRole('radio', { name: 'Weekly', exact: true }).click();
+      const field = form.getByRole('button', { name: /^Time\b/ });
       await field.scrollIntoViewIfNeeded();
-      await expect.poll(() => dialog.evaluate((element) => element.scrollTop)).toBeGreaterThan(0);
+      await expect.poll(() => scroller.evaluate((element) => element.scrollTop)).toBeGreaterThan(0);
       await field.click();
       await expectBesideField(field, popoverOf(page, 'Hour'));
     } finally {

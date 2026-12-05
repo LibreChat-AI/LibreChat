@@ -4,9 +4,9 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { ConnectionChoice, Subscription, TSchedule } from 'librechat-data-provider';
 import type { ReactNode } from 'react';
+import { automationsAgentFilterAtom, automationsTargetAtom } from '../state';
 import { WorkspaceContext } from '~/components/Workspace/presentation';
 import { leaveGuardAtom } from '~/components/Workspace/Page/guard';
-import { automationsAgentFilterAtom } from '../state';
 import AutomationsPanel from '../Panel';
 
 const mockNavigate = jest.fn();
@@ -180,13 +180,18 @@ jest.mock('~/components/SidePanel/Schedules/useRunSync', () => ({
   default: () => undefined,
 }));
 
-jest.mock('~/components/SidePanel/Agents/Events/EventDialog', () => ({
+jest.mock('../EventPanelEditor', () => ({
   __esModule: true,
-  default: ({ subscription }: { subscription?: Subscription }) => (
-    <div
-      role="dialog"
-      aria-label={subscription ? 'Edit event subscription' : 'Add event subscription'}
-    />
+  default: ({
+    subscription,
+    initialProvider,
+  }: {
+    subscription?: Subscription;
+    initialProvider?: string;
+  }) => (
+    <div data-testid="event-panel-editor-stub">
+      {subscription ? subscription.id : `new:${initialProvider ?? ''}`}
+    </div>
   ),
 }));
 
@@ -258,14 +263,17 @@ function renderPanel({
   workspace = false,
   agentFilter = null,
   leaveGuard = null,
+  target = null,
 }: {
   workspace?: boolean;
   agentFilter?: string | null;
   leaveGuard?: ((go: () => void) => void) | null;
+  target?: { kind: 'event' | 'schedule'; id: string; provider?: 'github' } | null;
 } = {}) {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const jotaiStore = createStore();
   jotaiStore.set(automationsAgentFilterAtom, agentFilter);
+  jotaiStore.set(automationsTargetAtom, target);
   jotaiStore.set(leaveGuardAtom, () => leaveGuard);
   const Wrapper = ({ children }: { children: ReactNode }) => (
     <QueryClientProvider client={queryClient}>
@@ -509,5 +517,21 @@ describe('AutomationsPanel', () => {
 
     guard.mock.calls[0][0]();
     expect(mockNavigate).toHaveBeenCalledWith('/automations?schedule=sched-ok');
+  });
+
+  it('opens event subscriptions and provider creation inside the side panel without modal dialogs', () => {
+    const first = renderPanel();
+    fireEvent.click(screen.getByRole('button', { name: /^An issue is opened on GitHub/i }));
+    expect(screen.getByTestId('event-panel-editor-stub')).toHaveTextContent('sub-gh');
+    first.unmount();
+
+    const second = renderPanel();
+    fireEvent.click(screen.getByTestId('automations-create-menu'));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'GitHub' }));
+    expect(screen.getByTestId('event-panel-editor-stub')).toHaveTextContent('new:github');
+    second.unmount();
+
+    renderPanel({ target: { kind: 'event', id: 'sub-gh' } });
+    expect(screen.getByTestId('event-panel-editor-stub')).toHaveTextContent('sub-gh');
   });
 });

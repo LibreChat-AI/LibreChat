@@ -1,11 +1,11 @@
 import React from 'react';
 import { createStore, Provider } from 'jotai';
 import userEvent from '@testing-library/user-event';
-import { dataService, EModelEndpoint } from 'librechat-data-provider';
+import { dataService } from 'librechat-data-provider';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { render, renderHook, screen, waitFor } from '@testing-library/react';
 import type { Subscription } from 'librechat-data-provider';
-import { eventsFocusAtom } from '~/components/SidePanel/Agents/Events/focus';
+import { automationsTargetAtom } from '~/components/Automations/state';
 import { playgroundSession } from '~/components/Chat/Playground/state';
 import { sidebarPresentationAtom } from '~/store/sidebarPresentation';
 import { appMessagesHost } from '~/Providers/MessagesHostContext';
@@ -13,7 +13,7 @@ import { activePanelAtom } from '~/Providers/ActivePanelContext';
 
 const mockFork = jest.fn();
 let mockAccess = true;
-let mockEndpoints: Record<string, unknown> | undefined = { [EModelEndpoint.agents]: {} };
+let mockEventsEnabled = true;
 const mockSetSidebarOpen = jest.fn();
 
 jest.mock('~/hooks', () => ({
@@ -23,8 +23,10 @@ jest.mock('~/hooks', () => ({
 }));
 jest.mock('~/data-provider', () => ({
   useForkConvoMutation: () => ({ mutate: mockFork }),
-  useGetEndpointsQuery: () => ({ data: mockEndpoints }),
-  useGetStartupConfig: () => ({ data: undefined }),
+  useGetEndpointsQuery: () => ({ data: {} }),
+  useGetStartupConfig: () => ({
+    data: { agentEventsEnabled: mockEventsEnabled },
+  }),
 }));
 const mockNavigate = jest.fn();
 jest.mock('react-router-dom', () => ({
@@ -70,7 +72,7 @@ function renderLink(agentId: string | null = 'agent_1', workspace = false) {
 
 beforeEach(() => {
   mockAccess = true;
-  mockEndpoints = { [EModelEndpoint.agents]: {} };
+  mockEventsEnabled = true;
   mockSetSidebarOpen.mockReset();
   mockNavigate.mockReset();
   service.getAgentEventSubscriptions.mockReset();
@@ -78,13 +80,14 @@ beforeEach(() => {
 });
 
 describe('EventSubscription', () => {
-  it("opens the agent builder on the conversation's agent with the subscription in view", async () => {
+  it('opens the Automations side panel directly to the subscription', async () => {
     const store = renderLink();
     const button = await screen.findByRole('button', {
       name: 'com_ui_events_open_subscription_label',
     });
     expect(button).toHaveTextContent('com_ui_events_open_subscription');
     expect(service.getAgentEventSubscriptions).toHaveBeenCalledWith('agent_1');
+
     const fork = renderHook(appMessagesHost.useForkConversation, {
       wrapper: ({ children }) => <Provider store={store}>{children}</Provider>,
     });
@@ -96,19 +99,23 @@ describe('EventSubscription', () => {
     store.set(playgroundSession, null);
     fork.result.current?.(request, callbacks);
     expect(mockFork).toHaveBeenCalledWith(request);
+
     await userEvent.click(button);
-    expect(store.get(eventsFocusAtom)).toEqual({ agentId: 'agent_1', subscription: 'sub_1' });
-    expect(store.get(activePanelAtom)).toBe(EModelEndpoint.agents);
+    expect(store.get(automationsTargetAtom)).toEqual({
+      kind: 'event',
+      id: 'sub_1',
+      agentId: 'agent_1',
+    });
+    expect(store.get(activePanelAtom)).toBe('automations');
     expect(mockSetSidebarOpen).toHaveBeenCalledWith(true);
   });
 
-  it('opens the agent page with the subscription in view in the workspace', async () => {
-    const store = renderLink('agent_1', true);
+  it('opens the full-page event editor in workspace mode', async () => {
+    renderLink('agent_1', true);
     await userEvent.click(
       await screen.findByRole('button', { name: 'com_ui_events_open_subscription_label' }),
     );
-    expect(store.get(eventsFocusAtom)).toEqual({ agentId: 'agent_1', subscription: 'sub_1' });
-    expect(mockNavigate).toHaveBeenCalledWith('/workspace/agents?agent=agent_1');
+    expect(mockNavigate).toHaveBeenCalledWith('/automations?subscription=sub_1');
     expect(mockSetSidebarOpen).not.toHaveBeenCalled();
   });
 
@@ -135,8 +142,7 @@ describe('EventSubscription', () => {
 
   it.each([
     ['the reader lacks access', () => (mockAccess = false)],
-    ['the builder is turned off', () => (mockEndpoints = { agents: { disableBuilder: true } })],
-    ['the agents endpoint is not offered', () => (mockEndpoints = {})],
+    ['agent events are turned off', () => (mockEventsEnabled = false)],
   ])('offers nothing and reads nothing when %s', async (_, arrange) => {
     arrange();
     renderLink();
