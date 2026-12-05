@@ -24,7 +24,10 @@ export type { DiscordInstallView } from './models/discord/flow';
 export { createDiscordDirectoryStorage } from './methods/discord/directory';
 export { createDiscordBindingStorage } from './methods/discord/binding';
 export { createDiscordGuildStorage } from './methods/discord/guild';
-export { createDiscordApplicationStorage } from './methods/discord/application';
+export {
+  createDiscordApplicationStorage,
+  createDiscordApplicationLookup,
+} from './methods/discord/application';
 export { createSlackWorkspaceStorage } from './methods/slackWorkspace';
 export { createSlackRouteStorage } from './methods/slackRoute';
 export { createSlackDispatchStorage } from './methods/slackDispatch';
@@ -335,3 +338,6 @@ export type {
   RestoreRunGrant,
   RestoreRunRequest,
 } from './methods/restoreBinding';
+
+export { createDiscordAdmissionLookup } from './methods/discord/admission';
+export type { DiscordApplicationAuthority } from './methods/discord/admission';
