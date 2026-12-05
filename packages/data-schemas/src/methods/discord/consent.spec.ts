@@ -4,6 +4,7 @@ import { MongoMemoryReplSet, MongoMemoryServer } from 'mongodb-memory-server';
 import { createApplicationModel } from '~/models/discord/application';
 import { eraseChannelPersistenceForUser } from '../channelErasure';
 import { createConsentModel } from '~/models/discord/consent';
+import { finishDiscordConfirmation } from './confirmation';
 import { createGuildModel } from '~/models/discord/guild';
 import { createDiscordConsentStorage } from './consent';
 import { tenantStorage } from '~/config/tenantContext';
@@ -390,6 +391,96 @@ describe.each(['standalone', 'replica set'])('Discord destination consent on %s'
       } finally {
         releaseFirst();
         secondSpy.mockRestore();
+      }
+    }));
+
+  it('fences a paused helper when the consent ticket expires before the receipt lease', () =>
+    scoped(async () => {
+      const scope = { ...destination(), applicationId: '12', channelId: '32', actorId: '42' };
+      const revision = randomUUID();
+      const applications = createApplicationModel(db);
+      await applications.create({
+        _id: scope.applicationId,
+        tenantId,
+        revision,
+        createdBy: userId,
+        generation: revision,
+        credentialEpoch: 1,
+        registration: {
+          revision,
+          token: randomUUID(),
+          generation: scope.registrationGeneration,
+          version: 1,
+          status: { state: 'registered' },
+          intents: {},
+          owned: {},
+        },
+      });
+      const input = ticket();
+      const pending = await storage.issue(scope, worker('94'), input);
+      if (!pending) throw new Error('expected pending ticket');
+      const confirmationHash = hash(randomUUID());
+      const accepted = await storage.accept(
+        { ...input, revision: pending.revision, userId, label: 'Name', confirmationHash },
+        async () => true,
+      );
+      if (!accepted) throw new Error('expected accepted ticket');
+      const confirmInput = {
+        referenceHash: confirmationHash,
+        revision: accepted.revision,
+        expiresAt: new Date(Date.now() + 60000),
+      };
+      const consents = createConsentModel(db);
+      let releaseFirst!: () => void;
+      let firstPaused!: () => void;
+      const paused = new Promise<void>((resolve) => {
+        firstPaused = resolve;
+      });
+      const resumeFirst = new Promise<void>((resolve) => {
+        releaseFirst = resolve;
+      });
+      // Pause worker A right after it reads a server clock predating ticket expiry.
+      const spy = jest.spyOn(consents, 'updateOne').mockImplementationOnce((...args) => {
+        spy.mockRestore();
+        return consents.updateOne(...args).pre(async () => {
+          firstPaused();
+          await resumeFirst;
+        });
+      });
+      const firstAttempt = storage.confirm(scope, worker('95'), confirmInput);
+      await paused;
+      // Expire only the consent ticket while worker A's receipt lease and active expiry remain valid.
+      await consents.updateOne(
+        { tenantId, applicationId: scope.applicationId, linkId: accepted.linkId },
+        { $set: { expiresAt: new Date(0) } },
+      );
+      try {
+        // Recovery finishes worker A's receipt, observes zero activation match, bumps confirmationEpoch, and clears the receipt.
+        const app = await applications
+          .findOne({ _id: scope.applicationId, tenantId })
+          .select('+confirmation')
+          .lean();
+        expect(app?.confirmation).toBeDefined();
+        await finishDiscordConfirmation(
+          db,
+          { _id: scope.applicationId, tenantId },
+          app!.confirmation!,
+        );
+        const afterRecovery = await consents.findOne({ linkId: accepted.linkId }).lean();
+        expect(afterRecovery?.state).toBe('accepted');
+        expect(afterRecovery?.confirmationEpoch).toBe(1);
+        const cleared = await applications
+          .findOne({ _id: scope.applicationId, tenantId })
+          .select('+confirmation')
+          .lean();
+        expect(cleared?.confirmation).toBeUndefined();
+        releaseFirst();
+        expect(await firstAttempt).toBeNull();
+        const finalRow = await consents.findOne({ linkId: accepted.linkId }).lean();
+        expect(finalRow?.state).toBe('accepted');
+      } finally {
+        releaseFirst();
+        await firstAttempt.catch(() => {});
       }
     }));
 });
