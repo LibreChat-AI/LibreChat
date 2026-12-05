@@ -1,0 +1,558 @@
+import { useRef } from 'react';
+import { RecoilRoot } from 'recoil';
+import { MemoryRouter } from 'react-router-dom';
+import { ToastProvider } from '@librechat/client';
+import { createStore, Provider as JotaiProvider } from 'jotai';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { dataService, Permissions, PermissionTypes } from 'librechat-data-provider';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import type { TSchedule, TUser } from 'librechat-data-provider';
+import type { ReactNode } from 'react';
+import {
+  leaveGuardAtom,
+  useRegisterLeaveGuard,
+  useSaveShortcut,
+} from '~/components/Workspace/Page/guard';
+import SchedulePanelEditor from '../SchedulePanelEditor';
+import { AuthContext } from '~/hooks/AuthContext';
+
+const mockNavigate = jest.fn();
+
+jest.mock('react-router-dom', () => ({
+  ...jest.requireActual('react-router-dom'),
+  useNavigate: () => mockNavigate,
+}));
+
+jest.mock('react-i18next', () => ({
+  Trans: ({ children }: { children?: ReactNode }) => children ?? null,
+  useTranslation: () => ({ t: (key: string) => key, i18n: { language: 'en-US' } }),
+}));
+
+jest.mock('~/Providers', () => ({
+  useAgentsMapContext: () => ({ 'agent-1': { name: 'Daily Digest' } }),
+  useLiveAnnouncer: () => ({
+    announcePolite: jest.fn(),
+    announceAssertive: jest.fn(),
+  }),
+}));
+
+jest.mock('~/hooks/useLocalize', () => ({
+  __esModule: true,
+  default: () => (key: string, values?: Record<string, string | number>) => {
+    const map: Record<string, string> = {
+      com_ui_schedule_new: 'New schedule',
+      com_ui_schedule_edit: 'Edit schedule',
+      com_ui_schedule_back: 'Back to automations',
+      com_ui_automations_open_full_page: 'Open in full page',
+      com_ui_name: 'Name',
+      com_ui_automations_trigger: 'Trigger',
+      com_ui_agent: 'Agent',
+      com_ui_prompt: 'Prompt',
+      com_ui_automations_delivery: 'Results go to',
+      com_ui_automations_active: 'Active',
+      com_ui_automations_recent_runs: 'Recent runs',
+      com_ui_automations_view_all: 'View all',
+      com_ui_automations_no_runs_yet: 'No runs yet',
+      com_ui_automations_next_run_in: `Next run ${values?.[0] ?? ''}`,
+      com_ui_schedule_paused: 'Paused',
+      com_ui_schedule_run_now: 'Run now',
+      com_ui_schedule_run_now_started: 'Run started.',
+      com_ui_schedule_enable_blocked: 'Schedule could not be turned on.',
+      com_ui_schedule_delete: 'Delete schedule',
+      com_ui_schedule_mcp_strict: 'Require ready MCP servers',
+      com_ui_schedule_mcp_strict_note: 'Skip run if an MCP server is unavailable.',
+      com_ui_schedule_time: 'Time',
+      com_ui_schedule_timezone: 'Timezone',
+      com_ui_schedule_daily: 'Daily',
+      com_ui_schedule_weekdays: 'Weekdays',
+      com_ui_schedule_hourly: 'Hourly',
+      com_ui_schedule_weekly: 'Weekly',
+      com_ui_schedule_custom: 'Custom',
+      com_ui_save: 'Save',
+      com_ui_create: 'Create',
+      com_ui_delete: 'Delete',
+      com_ui_cancel: 'Cancel',
+      com_ui_close: 'Close',
+      com_ui_open: 'Open',
+      com_ui_error: 'Something went wrong.',
+      com_ui_events_activity_run_success: 'Ran',
+      com_agents_editor_leave_title: 'Leave without saving?',
+      com_agents_editor_leave_discard: 'Discard',
+      com_agents_editor_leave_keep: 'Keep editing',
+      com_agents_editor_leave_save: 'Save and leave',
+      com_agents_editor_view_only: 'View only',
+      com_ui_field_required: 'Required',
+    };
+    return map[key] ?? key;
+  },
+}));
+
+jest.mock('librechat-data-provider', () => ({
+  ...jest.requireActual('librechat-data-provider'),
+  dataService: {
+    ...jest.requireActual('librechat-data-provider').dataService,
+    getSchedules: jest.fn(),
+    getScheduleRunHistory: jest.fn(),
+    createSchedule: jest.fn(),
+    updateSchedule: jest.fn(),
+    deleteSchedule: jest.fn(),
+    runScheduleNow: jest.fn(),
+    listAgents: jest.fn(),
+    getAgentById: jest.fn(),
+    listProjects: jest.fn(),
+    getStartupConfig: jest.fn(),
+  },
+}));
+
+const service = jest.mocked(dataService);
+
+const sampleSchedule: TSchedule = {
+  id: 'sched-1',
+  user: 'user-1',
+  name: 'Morning briefing',
+  prompt: 'Summarize overnight updates',
+  agent_id: 'agent-1',
+  cadence: { frequency: 'daily', hour: 8, minute: 0 },
+  timezone: 'UTC',
+  target: 'new',
+  enabled: true,
+  configRevision: 2,
+  runCount: 5,
+  failureCount: 0,
+  createdAt: '2026-12-01T00:00:00Z',
+  updatedAt: '2026-12-01T00:00:00Z',
+};
+
+function makeAuth(canWrite: boolean) {
+  return {
+    isAuthenticated: true,
+    user: { id: 'user-1', role: 'USER' } as TUser,
+    roles: {
+      USER: {
+        name: 'USER',
+        permissions: {
+          [PermissionTypes.SCHEDULES]: {
+            [Permissions.USE]: true,
+            [Permissions.CREATE]: canWrite,
+          },
+        },
+      },
+    },
+  };
+}
+
+function createQueryClient() {
+  return new QueryClient({
+    defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+    logger: { log: () => {}, warn: () => {}, error: () => {} },
+  });
+}
+
+function renderEditor(
+  props: Partial<Parameters<typeof SchedulePanelEditor>[0]> = {},
+  { canWrite = true }: { canWrite?: boolean } = {},
+) {
+  const queryClient = createQueryClient();
+  const jotaiStore = createStore();
+  const onBack = jest.fn();
+  const onDeleted = jest.fn();
+  const Wrapper = ({ children }: { children: ReactNode }) => (
+    <RecoilRoot>
+      <AuthContext.Provider value={makeAuth(canWrite) as never}>
+        <QueryClientProvider client={queryClient}>
+          <JotaiProvider store={jotaiStore}>
+            <ToastProvider>
+              <MemoryRouter>{children}</MemoryRouter>
+            </ToastProvider>
+          </JotaiProvider>
+        </QueryClientProvider>
+      </AuthContext.Provider>
+    </RecoilRoot>
+  );
+  const result = render(
+    <SchedulePanelEditor
+      schedule={sampleSchedule}
+      consentEnabled={false}
+      onBack={onBack}
+      onDeleted={onDeleted}
+      {...props}
+    />,
+    { wrapper: Wrapper },
+  );
+  return { ...result, onBack, onDeleted, jotaiStore, queryClient };
+}
+
+describe('SchedulePanelEditor', () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+    service.listAgents.mockResolvedValue({
+      data: [{ id: 'agent-1', name: 'Daily Digest' }],
+    } as never);
+    service.listProjects.mockResolvedValue({ projects: [] } as never);
+    service.getStartupConfig.mockResolvedValue({} as never);
+    service.getSchedules.mockResolvedValue({
+      schedules: [sampleSchedule],
+      limits: { maxPerUser: 10, minIntervalMinutes: 5, requireProject: false, placeholders: false },
+    } as never);
+    service.getScheduleRunHistory.mockResolvedValue({
+      runs: [
+        {
+          id: 'run-1',
+          scheduleId: 'sched-1',
+          scheduledFor: '2026-12-05T08:00:00Z',
+          firedAt: '2026-12-05T08:00:02Z',
+          status: 'success',
+          conversationId: 'convo-1',
+        },
+      ],
+    } as never);
+    service.updateSchedule.mockImplementation(async (_id, payload) => ({
+      ...sampleSchedule,
+      ...(payload.name !== undefined && { name: payload.name }),
+      ...(payload.enabled !== undefined && { enabled: payload.enabled }),
+      configRevision: (sampleSchedule.configRevision ?? 0) + 1,
+    }));
+    service.runScheduleNow.mockResolvedValue({ started: true } as never);
+    service.deleteSchedule.mockResolvedValue(undefined as never);
+  });
+
+  it('auto-focuses name, expands, runs real toggle/runNow/save-revision/delete mutations, and shows Recent runs', async () => {
+    let stored: TSchedule = { ...sampleSchedule, configRevision: 2 };
+    service.getSchedules.mockImplementation(
+      async () =>
+        ({
+          schedules: [stored],
+          limits: {
+            maxPerUser: 10,
+            minIntervalMinutes: 5,
+            requireProject: false,
+            placeholders: false,
+          },
+        }) as never,
+    );
+    service.updateSchedule.mockImplementation(async (_id, payload) => {
+      stored = {
+        ...stored,
+        ...(payload.name !== undefined && { name: payload.name }),
+        ...(payload.enabled !== undefined && { enabled: payload.enabled }),
+        configRevision: (stored.configRevision ?? 0) + 1,
+      };
+      return stored;
+    });
+
+    renderEditor({ schedule: stored });
+
+    const nameInput = screen.getByLabelText(/Name/i);
+    expect(nameInput).toHaveFocus();
+    expect(nameInput).toHaveValue('Morning briefing');
+
+    expect(await screen.findByRole('button', { name: 'Open' })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Open in full page' }));
+    expect(mockNavigate).toHaveBeenCalledWith('/automations?schedule=sched-1');
+
+    fireEvent.click(screen.getByRole('button', { name: 'View all' }));
+    expect(mockNavigate).toHaveBeenCalledWith('/automations?automation=schedule:sched-1');
+
+    // Real Active switch mutation through useScheduleActions -> useUpdateScheduleMutation
+    fireEvent.click(screen.getByRole('switch', { name: 'Active' }));
+    await waitFor(() =>
+      expect(service.updateSchedule).toHaveBeenCalledWith('sched-1', { enabled: false }),
+    );
+
+    // Subsequent edit & Save adopts the revision returned by the Active toggle (revision 3)
+    fireEvent.change(nameInput, { target: { value: 'Evening briefing' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() =>
+      expect(service.updateSchedule).toHaveBeenCalledWith(
+        'sched-1',
+        expect.objectContaining({
+          name: 'Evening briefing',
+          expectedConfigRevision: 3,
+        }),
+      ),
+    );
+
+    // Real Run now mutation through useScheduleActions -> useRunScheduleNowMutation
+    fireEvent.click(screen.getByRole('button', { name: 'Run now' }));
+    await waitFor(() => expect(service.runScheduleNow).toHaveBeenCalledWith('sched-1'));
+
+    // Real Delete mutation via AlertDialog
+    fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
+    const dialog = await screen.findByRole('alertdialog');
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Delete' }));
+    await waitFor(() => expect(service.deleteSchedule).toHaveBeenCalledWith('sched-1'));
+  });
+
+  it('prompts before discarding unsaved edits on Back and displays real inline toggle errors', async () => {
+    service.updateSchedule.mockRejectedValueOnce({ response: { status: 400 } });
+    const { onBack } = renderEditor({ schedule: { ...sampleSchedule, enabled: false } });
+
+    fireEvent.click(screen.getByRole('switch', { name: 'Active' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Schedule could not be turned on.');
+
+    fireEvent.change(screen.getByLabelText(/Name/i), { target: { value: 'Updated briefing' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Back to automations' }));
+    expect(screen.getByRole('dialog', { name: 'Leave without saving?' })).toBeInTheDocument();
+    expect(onBack).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Discard' }));
+    expect(onBack).toHaveBeenCalledTimes(1);
+  });
+
+  it('renders read-only controls via real useHasAccess when CREATE permission is absent', () => {
+    renderEditor({}, { canWrite: false });
+    expect(screen.getAllByText('View only').length).toBeGreaterThan(0);
+    expect(screen.queryByRole('button', { name: 'Save' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Run now' })).not.toBeInTheDocument();
+    expect(screen.getByRole('switch', { name: 'Active' })).toBeDisabled();
+  });
+
+  it('registers with leaveGuardAtom when dirty so external panel switches ask before discarding', () => {
+    const { jotaiStore, unmount } = renderEditor();
+    expect(jotaiStore.get(leaveGuardAtom)).toBeNull();
+
+    fireEvent.change(screen.getByLabelText(/Name/i), { target: { value: 'Dirty briefing' } });
+    const guard = jotaiStore.get(leaveGuardAtom);
+    expect(guard).not.toBeNull();
+
+    const switchPanel = jest.fn();
+    act(() => {
+      guard?.(switchPanel);
+    });
+    expect(screen.getByRole('dialog', { name: 'Leave without saving?' })).toBeInTheDocument();
+    expect(switchPanel).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Discard' }));
+    expect(switchPanel).toHaveBeenCalledTimes(1);
+
+    unmount();
+    expect(jotaiStore.get(leaveGuardAtom)).toBeNull();
+  });
+
+  it('scopes Ctrl/Cmd+S to the focused editor and composes stacked leave guards without clobbering', () => {
+    const pageSubmit = jest.fn((event: React.FormEvent) => event.preventDefault());
+    const panelSubmit = jest.fn((event: React.FormEvent) => event.preventDefault());
+    const pageAsked = jest.fn((go: () => void) => go());
+    const panelAsked = jest.fn((go: () => void) => go());
+
+    function DualEditors({ showPanel }: { showPanel: boolean }) {
+      const pageFormRef = useRef<HTMLFormElement>(null);
+      const panelFormRef = useRef<HTMLFormElement>(null);
+      useSaveShortcut(pageFormRef, true, false);
+      useSaveShortcut(panelFormRef, showPanel, false);
+      useRegisterLeaveGuard(true, pageAsked);
+      useRegisterLeaveGuard(showPanel, panelAsked);
+      return (
+        <>
+          <form ref={pageFormRef} onSubmit={pageSubmit}>
+            <input aria-label="Page field" />
+          </form>
+          {showPanel && (
+            <form ref={panelFormRef} onSubmit={panelSubmit}>
+              <input aria-label="Panel field" />
+            </form>
+          )}
+        </>
+      );
+    }
+
+    const jotaiStore = createStore();
+    const { rerender } = render(
+      <JotaiProvider store={jotaiStore}>
+        <DualEditors showPanel={true} />
+      </JotaiProvider>,
+    );
+
+    screen.getByLabelText('Panel field').focus();
+    fireEvent.keyDown(window, { key: 's', ctrlKey: true });
+    expect(panelSubmit).toHaveBeenCalledTimes(1);
+    expect(pageSubmit).not.toHaveBeenCalled();
+
+    screen.getByLabelText('Page field').focus();
+    fireEvent.keyDown(window, { key: 's', ctrlKey: true });
+    expect(pageSubmit).toHaveBeenCalledTimes(1);
+    expect(panelSubmit).toHaveBeenCalledTimes(1);
+
+    const finalMove = jest.fn();
+    jotaiStore.get(leaveGuardAtom)?.(finalMove);
+    expect(panelAsked).toHaveBeenCalledTimes(1);
+    expect(pageAsked).toHaveBeenCalledTimes(1);
+    expect(finalMove).toHaveBeenCalledTimes(1);
+
+    rerender(
+      <JotaiProvider store={jotaiStore}>
+        <DualEditors showPanel={false} />
+      </JotaiProvider>,
+    );
+    expect(jotaiStore.get(leaveGuardAtom)).toBe(pageAsked);
+  });
+
+  it('asks a dirty sibling editor before navigating via Expand, View all, or recent run links', async () => {
+    const siblingGuard = jest.fn((go: () => void) => {
+      pendingGo = go;
+    });
+    let pendingGo: (() => void) | null = null;
+
+    function SiblingDirtyEditor() {
+      useRegisterLeaveGuard(true, siblingGuard);
+      return null;
+    }
+
+    const queryClient = createQueryClient();
+    const jotaiStore = createStore();
+    const onBack = jest.fn();
+    render(
+      <RecoilRoot>
+        <AuthContext.Provider value={makeAuth(true) as never}>
+          <QueryClientProvider client={queryClient}>
+            <JotaiProvider store={jotaiStore}>
+              <ToastProvider>
+                <MemoryRouter>
+                  <SiblingDirtyEditor />
+                  <SchedulePanelEditor
+                    schedule={sampleSchedule}
+                    consentEnabled={false}
+                    onBack={onBack}
+                    onDeleted={jest.fn()}
+                  />
+                </MemoryRouter>
+              </ToastProvider>
+            </JotaiProvider>
+          </QueryClientProvider>
+        </AuthContext.Provider>
+      </RecoilRoot>,
+    );
+
+    expect(await screen.findByRole('button', { name: 'Open' })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Open in full page' }));
+    expect(siblingGuard).toHaveBeenCalledTimes(1);
+    expect(onBack).not.toHaveBeenCalled();
+    expect(mockNavigate).not.toHaveBeenCalled();
+
+    act(() => {
+      pendingGo?.();
+    });
+    expect(onBack).toHaveBeenCalledTimes(1);
+    expect(mockNavigate).toHaveBeenCalledWith('/automations?schedule=sched-1');
+
+    mockNavigate.mockClear();
+    pendingGo = null;
+    fireEvent.click(screen.getByRole('button', { name: 'View all' }));
+    expect(siblingGuard).toHaveBeenCalledTimes(2);
+    expect(mockNavigate).not.toHaveBeenCalled();
+
+    act(() => {
+      pendingGo?.();
+    });
+    expect(mockNavigate).toHaveBeenCalledWith('/automations?automation=schedule:sched-1');
+
+    mockNavigate.mockClear();
+    pendingGo = null;
+    fireEvent.click(screen.getByRole('button', { name: 'Open' }));
+    expect(siblingGuard).toHaveBeenCalledTimes(3);
+    expect(mockNavigate).not.toHaveBeenCalled();
+
+    act(() => {
+      pendingGo?.();
+    });
+    expect(mockNavigate).toHaveBeenCalledWith('/c/convo-1');
+  });
+
+  it('clears the panel draft and leave guard when Discard confirms route navigation', async () => {
+    const { jotaiStore } = renderEditor({ schedule: sampleSchedule });
+
+    const nameInput = screen.getByLabelText(/^Name/);
+    fireEvent.change(nameInput, { target: { value: 'Discarded draft title' } });
+    expect(screen.getByRole('button', { name: 'Save' })).not.toBeDisabled();
+    expect(jotaiStore.get(leaveGuardAtom)).not.toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: 'View all' }));
+    const leaveDialog = await screen.findByRole('dialog');
+    fireEvent.click(within(leaveDialog).getByRole('button', { name: 'Discard' }));
+
+    await waitFor(() => {
+      expect(mockNavigate).toHaveBeenCalledWith('/automations?automation=schedule:sched-1');
+    });
+    expect(screen.getByLabelText(/^Name/)).toHaveValue('Morning briefing');
+    expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
+    expect(jotaiStore.get(leaveGuardAtom)).toBeNull();
+  });
+
+  it('adopts a newly created schedule before resuming guarded navigation on Save and leave', async () => {
+    const createdSchedule: TSchedule = {
+      ...sampleSchedule,
+      id: 'sched-created',
+      name: 'Release digest',
+      prompt: 'Summarize release changes',
+    };
+    const scheduleLimits = {
+      maxPerUser: 10,
+      minIntervalMinutes: 15,
+      requireProject: false,
+      mcpConsent: false,
+      placeholders: false,
+    };
+    service.createSchedule.mockImplementationOnce(async () => {
+      service.getSchedules.mockResolvedValue({
+        schedules: [createdSchedule],
+        limits: scheduleLimits,
+      });
+      return createdSchedule;
+    });
+
+    const { jotaiStore } = renderEditor({ schedule: undefined, agentId: 'agent-1' });
+    fireEvent.change(screen.getByLabelText(/^Name/), { target: { value: 'Release digest' } });
+    fireEvent.change(screen.getByLabelText(/^Prompt/), {
+      target: { value: 'Summarize release changes' },
+    });
+
+    const navigateAway = jest.fn();
+    const guard = jotaiStore.get(leaveGuardAtom);
+    expect(guard).not.toBeNull();
+    act(() => {
+      guard?.(navigateAway);
+    });
+
+    const leaveDialog = await screen.findByRole('dialog');
+    fireEvent.click(within(leaveDialog).getByRole('button', { name: 'Save and leave' }));
+
+    await waitFor(() => {
+      expect(service.createSchedule).toHaveBeenCalledTimes(1);
+      expect(navigateAway).toHaveBeenCalledTimes(1);
+    });
+    expect(screen.queryByRole('button', { name: 'Create' })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
+    expect(jotaiStore.get(leaveGuardAtom)).toBeNull();
+
+    const pausedSchedule: TSchedule = { ...createdSchedule, enabled: false };
+    service.updateSchedule.mockResolvedValueOnce(pausedSchedule);
+    service.getSchedules.mockResolvedValue({
+      schedules: [pausedSchedule],
+      limits: scheduleLimits,
+    });
+
+    const activeSwitch = screen.getByRole('switch', { name: 'Active' });
+    expect(activeSwitch).toBeChecked();
+    fireEvent.click(activeSwitch);
+
+    await waitFor(() => {
+      expect(service.updateSchedule).toHaveBeenCalledWith('sched-created', { enabled: false });
+      expect(activeSwitch).not.toBeChecked();
+    });
+
+    service.updateSchedule.mockResolvedValueOnce(createdSchedule);
+    service.getSchedules.mockResolvedValue({
+      schedules: [createdSchedule],
+      limits: scheduleLimits,
+    });
+
+    fireEvent.click(activeSwitch);
+
+    await waitFor(() => {
+      expect(service.updateSchedule).toHaveBeenCalledWith('sched-created', { enabled: true });
+      expect(activeSwitch).toBeChecked();
+    });
+  });
+});

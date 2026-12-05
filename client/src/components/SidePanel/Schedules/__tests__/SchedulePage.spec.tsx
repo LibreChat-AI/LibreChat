@@ -43,7 +43,10 @@ jest.mock('react-i18next', () => ({
   useTranslation: () => ({ t: (key: string) => key, i18n: { language: 'en-US' } }),
 }));
 
-jest.mock('~/Providers', () => ({ useAgentsMapContext: () => ({}) }));
+jest.mock('~/Providers', () => ({
+  useAgentsMapContext: () => ({}),
+  useLiveAnnouncer: () => ({ announcePolite: jest.fn(), announceAssertive: jest.fn() }),
+}));
 
 jest.mock('../errors', () => ({
   ...jest.requireActual('../errors'),
