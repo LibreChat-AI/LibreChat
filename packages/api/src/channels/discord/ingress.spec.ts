@@ -1,9 +1,9 @@
 import express from 'express';
 import request from 'supertest';
 import mongoose from 'mongoose';
-import { generateKeyPairSync, randomUUID, sign } from 'node:crypto';
 import { discordChannelConfigSchema } from 'librechat-data-provider';
 import { MongoMemoryReplSet, MongoMemoryServer } from 'mongodb-memory-server';
+import { createHash, generateKeyPairSync, randomUUID, sign } from 'node:crypto';
 import {
   createModels,
   tenantStorage,
@@ -14,8 +14,10 @@ import {
   createDiscordInboxStorage,
   createDiscordAdmissionLookup,
   createDiscordAckMarker,
+  createDiscordConsentStorage,
   createDiscordBindingStorage,
 } from '@librechat/data-schemas';
+import { createDiscordBrowserConsent } from './browser';
 import { createDiscordIngressRuntime } from './ingress';
 import { acceptsChannelServiceToken } from '../service';
 
@@ -143,6 +145,88 @@ describe.each(['standalone', 'replica set'])('signed Discord ingress on %s', (to
     await db.disconnect();
     await mongo?.stop();
   });
+
+  it('projects only a private label and rejects the wrong account, tenant or stale binding', () =>
+    tenantStorage.run({ tenantId }, async () => {
+      const guildId = '456';
+      const channelId = '657';
+      const guild = await createDiscordGuildStorage(db).read(applicationId, guildId);
+      if (!guild) throw new Error('test installation missing');
+      const bindings = createDiscordBindingStorage(db);
+      const consent = createDiscordConsentStorage(db);
+      const key = {
+        applicationId,
+        guildId,
+        installationId: guild.installationId,
+        externalChannelId: channelId,
+      };
+      const userId = String(actor);
+      const assigned = await bindings.assign({
+        ...key,
+        agentId: 'private-agent',
+        actorId: userId,
+        operationId: randomUUID(),
+        installationRevision: guild.revision,
+        applicationRevision: revision,
+      });
+      if (!assigned.ok) throw new Error(assigned.code);
+      const token = 'a'.repeat(43);
+      const ticketHash = createHash('sha256').update(token).digest('hex');
+      const issued = await consent.issue(
+        {
+          applicationId,
+          guildId,
+          channelId,
+          actorId: '765',
+          applicationOwner: userId,
+          installationOwner: userId,
+          installationId: guild.installationId,
+          bindingRevision: assigned.revision,
+          registrationGeneration,
+        },
+        { eventId: '876', leaseUntil: new Date(Date.now() + 60000) },
+        { ticketHash, expiresAt: new Date(Date.now() + 60000), linkId: randomUUID() },
+      );
+      if (!issued) throw new Error('expected pending consent');
+      let view = true;
+      const browser = createDiscordBrowserConsent({
+        security: createDiscordApplicationLookup(db),
+        admission: createDiscordAdmissionLookup(db),
+        bindings,
+        consent,
+        readSettings: async () => discordChannelConfigSchema.parse({ enabled }),
+        canUse: async () => view,
+        credentialKey: () => 'ab'.repeat(32),
+      });
+      const account = { userId, name: 'Owner' };
+      const denied = { ok: false, error: { code: 'invalid_ticket' } };
+      expect(await tenantStorage.run({ tenantId: 'other' }, () => browser(account, token))).toEqual(
+        denied,
+      );
+      view = false;
+      expect(await browser(account, token, issued.revision)).toEqual(denied);
+      view = true;
+      expect(await browser({ userId, name: 'private@example.test' }, token)).toMatchObject({
+        ok: true,
+        value: { accountLabel: 'Verification code ' + ticketHash.slice(0, 8).toUpperCase() },
+      });
+      const accepted = await browser(account, token, issued.revision);
+      expect(accepted).toMatchObject({
+        ok: true,
+        value: { state: 'accepted', accountLabel: 'Owner' },
+      });
+      expect(JSON.stringify(accepted)).not.toContain(userId);
+      expect(JSON.stringify(accepted)).not.toContain('private-agent');
+      expect(await browser({ userId: String(new mongoose.Types.ObjectId()) }, token)).toEqual(
+        denied,
+      );
+      await bindings.remove({
+        ...key,
+        expectedRevision: assigned.revision,
+        operationId: randomUUID(),
+      });
+      expect(await browser(account, token)).toEqual(denied);
+    }));
 
   it('authenticates the dedicated provider before signed ping or command admission', async () => {
     expect(acceptsChannelServiceToken('Bearer ' + discord, slack)).toBe(false);

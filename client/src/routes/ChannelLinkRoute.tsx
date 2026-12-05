@@ -2,13 +2,14 @@ import { useCallback, useEffect, useState } from 'react';
 import { Alert, Button, Spinner } from '@librechat/client';
 import { Navigate, useLocation, useNavigate } from 'react-router-dom';
 import { buildLoginRedirectUrl, channelConfigSchema, dataService } from 'librechat-data-provider';
-import type { ChannelIdentityResult, ChannelLinkView } from 'librechat-data-provider';
+import type { ChannelIdentityResult, ChannelConsentView } from 'librechat-data-provider';
 import { useOwnerActionPolicy, OwnerTermsModal } from '~/hooks/useOwnerActionPolicy';
 import { useGetAgentByIdQuery } from '~/data-provider/Agents';
 import { AuthContextProvider } from '~/hooks/AuthContext';
 import { useAuthContext, useLocalize } from '~/hooks';
 import Link from '~/components/Channels/Link';
 
+const ticketPattern = /^(?:discord\.)?[A-Za-z0-9_-]{43}$/;
 const storageKey = 'channel_link_pending_ticket';
 const maxAgeMs = channelConfigSchema.shape.ticketLifetimeMs.removeDefault().maxValue ?? 0;
 interface PendingTicket {
@@ -18,7 +19,7 @@ interface PendingTicket {
 }
 
 function fromFragment(fragment: string): PendingTicket | undefined {
-  if (!/^[A-Za-z0-9_-]{43}$/.test(fragment)) return undefined;
+  if (!ticketPattern.test(fragment)) return undefined;
   const savedAt = Date.now();
   return { ticket: fragment, savedAt, expiresAtMs: savedAt + maxAgeMs };
 }
@@ -31,7 +32,7 @@ function initialTicket(): PendingTicket | undefined {
     if (
       saved &&
       typeof saved.ticket === 'string' &&
-      /^[A-Za-z0-9_-]{43}$/.test(saved.ticket) &&
+      ticketPattern.test(saved.ticket) &&
       Number.isSafeInteger(saved.savedAt) &&
       saved.savedAt <= Date.now() &&
       Date.now() - saved.savedAt < maxAgeMs
@@ -56,7 +57,7 @@ function AuthenticatedLink({
   onResult,
 }: {
   ticket: string;
-  onResult: (result: ChannelIdentityResult<ChannelLinkView>) => void;
+  onResult: (result: ChannelIdentityResult<ChannelConsentView>) => void;
 }) {
   const { user, isAuthenticated, isAuthReady } = useAuthContext();
   const location = useLocation();
@@ -102,15 +103,17 @@ function OwnedLink({
   principalKey: string;
   accountLabel: string;
   ticket: string;
-  onResult: (result: ChannelIdentityResult<ChannelLinkView>) => void;
+  onResult: (result: ChannelIdentityResult<ChannelConsentView>) => void;
 }) {
   const localize = useLocalize();
   const policy = useOwnerActionPolicy();
   const [agentId, setAgentId] = useState<string>();
   const agent = useGetAgentByIdQuery(agentId, { enabled: Boolean(agentId), retry: false });
   const onTicketResult = useCallback(
-    (result: ChannelIdentityResult<ChannelLinkView>) => {
-      setAgentId(result.ok ? result.value.identity.agentId : undefined);
+    (result: ChannelIdentityResult<ChannelConsentView>) => {
+      setAgentId(
+        result.ok && 'identity' in result.value ? result.value.identity.agentId : undefined,
+      );
       onResult(result);
     },
     [onResult],
@@ -198,7 +201,7 @@ export default function ChannelLinkRoute() {
     return () => window.clearTimeout(timer);
   }, [pending]);
   const onResult = useCallback(
-    (result: ChannelIdentityResult<ChannelLinkView>) => {
+    (result: ChannelIdentityResult<ChannelConsentView>) => {
       if (!pending) return;
       const terminal = result.ok
         ? result.value.state !== 'pending' || result.value.expiresAtMs <= Date.now()
