@@ -49,6 +49,7 @@ let mockAgentConfigStatus: InstructionsPromptStatus | undefined;
 let mockAgentSelectAgentQueryData: Agent | undefined;
 let mockUserRole = 'USER';
 let mockHasPermission = true;
+let mockPermissionsLoading = false;
 let mockPermissionBits: number | undefined;
 let mockRolePermissions: Record<string, boolean> = {};
 let mockChannelsProps: unknown;
@@ -173,7 +174,7 @@ jest.mock('~/hooks/useResourcePermissions', () => ({
     hasPermission: jest.fn((required: number) =>
       mockPermissionBits == null ? mockHasPermission : (mockPermissionBits & required) === required,
     ),
-    isLoading: false,
+    isLoading: mockPermissionsLoading,
   }),
 }));
 
@@ -440,6 +441,7 @@ describe('AgentPanel - Update Agent Toast Messages', () => {
     mockAgentSelectAgentQueryData = undefined;
     mockUserRole = 'USER';
     mockHasPermission = true;
+    mockPermissionsLoading = false;
     mockPermissionBits = undefined;
     mockRolePermissions = {};
     mockChannelsProps = undefined;
@@ -1873,6 +1875,68 @@ describe('AgentPanel - Select Agent', () => {
     start();
     expect(mockSelectAgent).toHaveBeenCalledWith('agent-123');
   });
+
+  it('waits for pending permissions in the sidebar before showing denial or opening the editor', () => {
+    const { mockUseGetAgentByIdQuery } = setupMocks();
+    mockAgentQuery(mockUseGetAgentByIdQuery, { author: 'other-user' });
+    mockPermissionBits = 0;
+    mockPermissionsLoading = true;
+
+    const Wrapper = createWrapper();
+    const { rerender } = render(<AgentPanel />, { wrapper: Wrapper });
+
+    expect(screen.getByText('Loading...')).toBeInTheDocument();
+    expect(screen.queryByText('com_agents_not_available')).not.toBeInTheDocument();
+    expect(screen.queryByText(/Agent Config/)).not.toBeInTheDocument();
+    expect(screen.queryByTestId('save-agent-button')).not.toBeInTheDocument();
+
+    mockPermissionsLoading = false;
+    mockPermissionBits = PermissionBits.EDIT;
+    rerender(<AgentPanel />);
+
+    expect(screen.queryByText('Loading...')).not.toBeInTheDocument();
+    expect(screen.queryByText('com_agents_not_available')).not.toBeInTheDocument();
+    expect(screen.getByText(/Agent Config/)).toBeInTheDocument();
+    expect(screen.getByTestId('save-agent-button')).toBeInTheDocument();
+  });
+
+  it('clears the sidebar skeleton and shows denial when pending permissions resolve to VIEW-only', () => {
+    const { mockUseGetAgentByIdQuery } = setupMocks();
+    mockAgentQuery(mockUseGetAgentByIdQuery, { author: 'other-user' });
+    mockPermissionBits = 0;
+    mockPermissionsLoading = true;
+
+    const Wrapper = createWrapper();
+    const { rerender } = render(<AgentPanel />, { wrapper: Wrapper });
+
+    expect(screen.getByText('Loading...')).toBeInTheDocument();
+    expect(screen.queryByText('com_agents_not_available')).not.toBeInTheDocument();
+
+    mockPermissionsLoading = false;
+    mockPermissionBits = PermissionBits.VIEW;
+    rerender(<AgentPanel />);
+
+    expect(screen.queryByText('Loading...')).not.toBeInTheDocument();
+    expect(screen.getByText('com_agents_not_available')).toBeInTheDocument();
+    expect(screen.queryByText(/Agent Config/)).not.toBeInTheDocument();
+    expect(screen.queryByTestId('save-agent-button')).not.toBeInTheDocument();
+    expect(screen.getByTestId('agent-automations')).toBeInTheDocument();
+  });
+
+  it('preserves the admin editor path in the sidebar while permissions are loading', () => {
+    const { mockUseGetAgentByIdQuery } = setupMocks();
+    mockAgentQuery(mockUseGetAgentByIdQuery, { author: 'other-user' });
+    mockUserRole = 'ADMIN';
+    mockPermissionBits = 0;
+    mockPermissionsLoading = true;
+
+    render(<AgentPanel />, { wrapper: createWrapper() });
+
+    expect(screen.queryByText('Loading...')).not.toBeInTheDocument();
+    expect(screen.queryByText('com_agents_not_available')).not.toBeInTheDocument();
+    expect(screen.getByText(/Agent Config/)).toBeInTheDocument();
+    expect(screen.getByTestId('save-agent-button')).toBeInTheDocument();
+  });
 });
 
 describe('AgentPanel - full page', () => {
@@ -1893,6 +1957,7 @@ describe('AgentPanel - full page', () => {
     mockFooterProps = null;
     mockFormDefaults = {};
     mockHasPermission = true;
+    mockPermissionsLoading = false;
     mockPermissionBits = undefined;
     mockRolePermissions = {};
     mockUserRole = 'USER';
@@ -2075,6 +2140,75 @@ describe('AgentPanel - full page', () => {
     const start = mockRevealChat.mock.calls[0][0] as () => void;
     start();
     expect(mockSelectAgent).toHaveBeenCalledWith('agent-123');
+  });
+
+  it('waits for pending permissions on the full page before opening the editor on EDIT', () => {
+    mockPermissionBits = 0;
+    mockPermissionsLoading = true;
+
+    const { container, rerender } = render(<AgentPanel />, { wrapper: createPageWrapper() });
+
+    expect(container.querySelector('[data-page-columns]')).toBeInTheDocument();
+    expect(screen.queryByText('com_agents_editor_view_only')).not.toBeInTheDocument();
+    expect(screen.queryByText('com_agents_editor_view_only_desc')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'com_agents_start_chat' })).not.toBeInTheDocument();
+    expect(screen.queryByText(/Agent Config/)).not.toBeInTheDocument();
+    expect(screen.queryByTestId('save-agent-button')).not.toBeInTheDocument();
+
+    mockPermissionsLoading = false;
+    mockPermissionBits = PermissionBits.EDIT;
+    rerender(<AgentPanel />);
+
+    expect(container.querySelector('[data-page-columns]')).not.toBeInTheDocument();
+    expect(screen.queryByText('com_agents_editor_view_only')).not.toBeInTheDocument();
+    expect(screen.getByText(/Agent Config/)).toBeInTheDocument();
+    expect(screen.getByTestId('save-agent-button')).toBeInTheDocument();
+  });
+
+  it('clears full-page loading and shows the read-only banner, Start Chat, and permitted sections on VIEW-only', () => {
+    mockPermissionBits = 0;
+    mockPermissionsLoading = true;
+    mockAgentPanelContext = {
+      ...mockAgentPanelContext,
+      agentsConfig: { allowedProviders: [], channels: { enabled: true } },
+    };
+
+    const { container, rerender } = render(<AgentPanel />, { wrapper: createPageWrapper() });
+
+    expect(container.querySelector('[data-page-columns]')).toBeInTheDocument();
+    expect(screen.queryByText('com_agents_editor_view_only')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'com_agents_start_chat' })).not.toBeInTheDocument();
+    expect(screen.queryByTestId('save-agent-button')).not.toBeInTheDocument();
+
+    mockPermissionsLoading = false;
+    mockPermissionBits = PermissionBits.VIEW | PermissionBits.SHARE;
+    rerender(<AgentPanel />);
+
+    expect(container.querySelector('[data-page-columns]')).not.toBeInTheDocument();
+    expect(screen.getAllByText('com_agents_editor_view_only').length).toBeGreaterThan(0);
+    expect(screen.getByText('com_agents_editor_view_only_desc')).toBeInTheDocument();
+    expect(screen.queryByText(/Agent Config/)).not.toBeInTheDocument();
+    expect(screen.queryByTestId('save-agent-button')).not.toBeInTheDocument();
+    expect(screen.getByTestId('channel-controls')).toBeInTheDocument();
+    expect(screen.getByTestId('agent-automations')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'com_agents_start_chat' }));
+    const start = mockRevealChat.mock.calls[0][0] as () => void;
+    start();
+    expect(mockSelectAgent).toHaveBeenCalledWith('agent-123');
+  });
+
+  it('preserves the admin editor path on the full page while permissions are loading', () => {
+    mockUserRole = 'ADMIN';
+    mockPermissionBits = 0;
+    mockPermissionsLoading = true;
+
+    const { container } = render(<AgentPanel />, { wrapper: createPageWrapper() });
+
+    expect(container.querySelector('[data-page-columns]')).not.toBeInTheDocument();
+    expect(screen.queryByText('com_agents_editor_view_only')).not.toBeInTheDocument();
+    expect(screen.getByText(/Agent Config/)).toBeInTheDocument();
+    expect(screen.getByTestId('save-agent-button')).toBeInTheDocument();
   });
 
   it('opens the model step over the form instead of replacing it', () => {
