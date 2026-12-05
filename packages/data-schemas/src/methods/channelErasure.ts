@@ -10,6 +10,7 @@ import { createSlackThreadRouteModel } from '~/models/slackRoute';
 import { createDiscordInstallModel } from '~/models/discord/flow';
 import { createAgentApiKeyModel } from '~/models/agentApiKey';
 import { createBindingModel } from '~/models/discord/binding';
+import { createConsentModel } from '~/models/discord/consent';
 import { createAgentChannelModel } from '~/models/channel';
 import { createGuildModel } from '~/models/discord/guild';
 import { createIndexesWithRetry } from '~/utils/retry';
@@ -33,6 +34,32 @@ export async function eraseChannelPersistenceForUser(
     createdBy: owner.userId,
     tenantId: owner.tenantId || { $in: [null, ''] },
   });
+  const consents = createConsentModel(mongoose);
+  const scope = { tenantId: owner.tenantId || { $in: [null, ''] } };
+  async function purgeConsent(
+    filter:
+      | { userId: string }
+      | { installationId: string }
+      | { installationOwner: string }
+      | { applicationOwner: string },
+  ) {
+    const key = { ...scope, ...filter };
+    for (;;) {
+      const row = await consents
+        .findOne(key)
+        .select('_id revision installationId')
+        .read('primary')
+        .lean();
+      if (!row) return;
+      await consents.deleteOne(
+        { ...key, _id: row._id, revision: row.revision, installationId: row.installationId },
+        { writeConcern: { w: 'majority', j: true } },
+      );
+    }
+  }
+  await purgeConsent({ userId: owner.userId });
+  await purgeConsent({ applicationOwner: owner.userId });
+  await purgeConsent({ installationOwner: owner.userId });
   const guilds = createGuildModel(mongoose);
   const guildOwner = {
     tenantId: owner.tenantId || { $in: [null, ''] },
@@ -45,6 +72,8 @@ export async function eraseChannelPersistenceForUser(
       .read('primary')
       .lean();
     if (!row) break;
+    // Keep the grant as the resume cursor until its dependent consents have been removed.
+    await purgeConsent({ installationId: row._id });
     await guilds.deleteOne({
       ...guildOwner,
       _id: row._id,

@@ -71,6 +71,7 @@ export interface DiscordRegistrationStatus {
   action?: 'delete_replacement_and_register' | 'remove_or_rename_or_use_dedicated_application';
 }
 export interface DiscordRegistration {
+  generation?: string;
   token: string;
   revision: string;
   version: number;
