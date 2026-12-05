@@ -382,11 +382,20 @@ export default function Activity() {
                   ) : (
                     item.detail
                   )}
-                  {ts != null && <span className="md:hidden"> · {ts.relative}</span>}
+                  {item.extraNote != null &&
+                    ((item.url != null && item.linkLabel != null) || item.detail !== ''
+                      ? ` · ${item.extraNote}`
+                      : item.extraNote)}
+                  {ts != null && (
+                    <span className="md:hidden">
+                      {(item.url != null && item.linkLabel != null) ||
+                      item.detail !== '' ||
+                      item.extraNote != null
+                        ? ` · ${ts.relative}`
+                        : ts.relative}
+                    </span>
+                  )}
                 </span>
-                {item.extraNote != null && (
-                  <span className="text-text-secondary truncate text-xs">{item.extraNote}</span>
-                )}
               </div>
             </div>
           );

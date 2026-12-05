@@ -112,6 +112,9 @@ export default function SchedulePanelEditor({
       shouldAutoFocus={saved.round === 0}
       onBack={onBack}
       onDeleted={onDeleted}
+      onDiscarded={() =>
+        setSaved((prev) => ({ schedule: schedule ?? prev.schedule, round: prev.round + 1 }))
+      }
       onSaved={(next) => setSaved((prev) => ({ schedule: next, round: prev.round + 1 }))}
     />
   );
@@ -125,6 +128,7 @@ function SchedulePanelBody({
   shouldAutoFocus,
   onBack,
   onDeleted,
+  onDiscarded,
   onSaved,
 }: {
   base?: TSchedule;
@@ -134,6 +138,7 @@ function SchedulePanelBody({
   shouldAutoFocus: boolean;
   onBack: () => void;
   onDeleted: (id: string) => void;
+  onDiscarded: () => void;
   onSaved: (schedule: TSchedule) => void;
 }) {
   const localize = useLocalize();
@@ -1077,6 +1082,7 @@ function SchedulePanelBody({
         onDiscard={() => {
           const next = pendingLeave;
           setPendingLeave(null);
+          onDiscarded();
           next?.go();
         }}
         onSave={() => {

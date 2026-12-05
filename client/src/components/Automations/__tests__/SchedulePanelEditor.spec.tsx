@@ -459,4 +459,24 @@ describe('SchedulePanelEditor', () => {
     });
     expect(mockNavigate).toHaveBeenCalledWith('/c/convo-1');
   });
+
+  it('clears the panel draft and leave guard when Discard confirms route navigation', async () => {
+    const { jotaiStore } = renderEditor({ schedule: sampleSchedule });
+
+    const nameInput = screen.getByLabelText(/^Name/);
+    fireEvent.change(nameInput, { target: { value: 'Discarded draft title' } });
+    expect(screen.getByRole('button', { name: 'Save' })).not.toBeDisabled();
+    expect(jotaiStore.get(leaveGuardAtom)).not.toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: 'View all' }));
+    const leaveDialog = await screen.findByRole('dialog');
+    fireEvent.click(within(leaveDialog).getByRole('button', { name: 'Discard' }));
+
+    await waitFor(() => {
+      expect(mockNavigate).toHaveBeenCalledWith('/automations?automation=schedule:sched-1');
+    });
+    expect(screen.getByLabelText(/^Name/)).toHaveValue('Morning briefing');
+    expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
+    expect(jotaiStore.get(leaveGuardAtom)).toBeNull();
+  });
 });
