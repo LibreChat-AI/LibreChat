@@ -1,3 +1,4 @@
+import AxeBuilder from '@axe-core/playwright';
 import type { TSchedule } from 'librechat-data-provider';
 import type { Page } from '@playwright/test';
 import type { AgentSummary } from '../agents.helpers';
@@ -41,61 +42,87 @@ async function seed(page: Page) {
   return { token, agent, schedule, cleanup };
 }
 
-async function openEditor(page: Page, name: string) {
-  await openAutomations(page);
-  const card = page.getByTestId('schedule-card').filter({ hasText: name });
-  await expect(card).toBeVisible({ timeout: 15_000 });
-  await card.getByRole('button', { name: 'Schedule options' }).click();
-  await page.getByRole('menuitem', { name: 'Edit', exact: true }).click();
-  const form = page.getByRole('form', { name: 'Edit schedule' });
-  await expect(form).toBeVisible();
-  return form;
-}
-
-test.describe('schedule editor page', () => {
-  test('a schedule opens from Automations as a page, saves, and a new one starts there too @scenario:schedule-editor-opens-from-automations-and-saves', async ({
+test.describe('schedule editor (panel and full page)', () => {
+  test('opens a schedule in the side panel, saves, expands to full page, starts a new schedule, and passes axe @scenario:schedule-editor-opens-from-automations-and-saves', async ({
     page,
   }) => {
     test.setTimeout(120_000);
     await page.goto('/c/new');
     const fixture = await seed(page);
     try {
-      const form = await openEditor(page, fixture.schedule.name);
-      await expect(page).toHaveURL(new RegExp(`[?&]schedule=${fixture.schedule.id}(&|$)`));
+      const panel = await openAutomations(page);
+      const row = panel.locator(`[data-automation-id="${fixture.schedule.id}"]`);
+      await expect(row).toBeVisible({ timeout: 15_000 });
+
+      // Clicking the row opens the unified schedule editor inside the side panel.
+      await row.getByRole('button', { name: new RegExp(`^${fixture.schedule.name}`) }).click();
+      const panelEditor = page.getByTestId('automations-schedule-panel-editor');
+      const form = panelEditor.getByRole('form', { name: 'Edit schedule' });
+      await expect(form).toBeVisible();
+      await expect(form.locator('#schedule-panel-name')).toBeFocused();
+
+      const panelScan = await new AxeBuilder({ page })
+        .include('[data-testid="automations-schedule-panel-editor"]')
+        .analyze();
+      expect(panelScan.violations).toEqual([]);
+
       const renamed = `${fixture.schedule.name} renamed`;
-      await form.locator('#schedule-name').fill(renamed);
+      await form.locator('#schedule-panel-name').fill(renamed);
       const saved = page.waitForResponse(
         (response) =>
           response.request().method() === 'PATCH' && response.url().includes('/api/schedules/'),
       );
-      await page.getByRole('button', { name: 'Save', exact: true }).first().click();
+      await panelEditor.getByRole('button', { name: 'Save', exact: true }).click();
       expect((await saved).ok()).toBeTruthy();
+
+      // Expand hands the schedule off to the full-page editor and closes the panel editor.
+      await panelEditor.getByRole('button', { name: 'Open in full page' }).click();
+      await expect(page).toHaveURL(
+        new RegExp(`/automations\\?schedule=${fixture.schedule.id}(&|$)`),
+      );
+      await expect(panelEditor).toBeHidden();
+      await expect(page.getByRole('form', { name: 'Edit schedule' })).toBeVisible();
+
+      const pageScan = await new AxeBuilder({ page }).include('[data-page-form]').analyze();
+      expect(pageScan.violations).toEqual([]);
 
       await page.getByRole('button', { name: 'Back to automations' }).click();
       await expect(page).not.toHaveURL(/[?&]schedule=/);
-      await expect(page.getByTestId('schedule-card').filter({ hasText: renamed })).toBeVisible({
-        timeout: 15_000,
-      });
+
+      // Reopen the panel and confirm the renamed schedule and create flow.
+      const listAgain = await openAutomations(page);
+      await expect(
+        listAgain.locator(`[data-automation-id="${fixture.schedule.id}"]`),
+      ).toContainText(renamed, { timeout: 15_000 });
 
       await newAutomation(page).click();
       await page.getByRole('menuitem', { name: 'Schedule', exact: true }).click();
       await expect(page.getByRole('form', { name: 'New schedule' })).toBeVisible();
-      await expect(page).toHaveURL(/[?&]schedule=new(&|$)/);
-      await page.goBack();
+      await page.getByRole('button', { name: 'Back to automations' }).click();
       await expect(page.getByRole('form', { name: 'New schedule' })).toBeHidden();
     } finally {
       await fixture.cleanup();
     }
   });
 
-  test('unsaved edits ask before leaving, and Save and leave stores them first @scenario:schedule-editor-asks-before-leaving-unsaved-edits', async ({
+  test('unsaved edits ask before leaving on the full-page editor, and Save and leave stores them first @scenario:schedule-editor-asks-before-leaving-unsaved-edits', async ({
     page,
   }) => {
     test.setTimeout(120_000);
     await page.goto('/c/new');
     const fixture = await seed(page);
     try {
-      const form = await openEditor(page, fixture.schedule.name);
+      const panel = await openAutomations(page);
+      const row = panel.locator(`[data-automation-id="${fixture.schedule.id}"]`);
+      await expect(row).toBeVisible({ timeout: 15_000 });
+      await row.getByRole('button', { name: new RegExp(`^${fixture.schedule.name}`) }).click();
+      const panelEditor = page.getByTestId('automations-schedule-panel-editor');
+      await panelEditor.getByRole('button', { name: 'Open in full page' }).click();
+      await expect(page).toHaveURL(
+        new RegExp(`/automations\\?schedule=${fixture.schedule.id}(&|$)`),
+      );
+      const form = page.getByRole('form', { name: 'Edit schedule' });
+      await expect(form).toBeVisible({ timeout: 15_000 });
       const renamed = `${fixture.schedule.name} kept`;
       await form.locator('#schedule-name').fill(renamed);
 
@@ -120,9 +147,11 @@ test.describe('schedule editor page', () => {
       await leave.getByRole('button', { name: 'Save and leave' }).click();
       expect((await saved).ok()).toBeTruthy();
       await expect(form).toBeHidden();
-      await expect(page.getByTestId('schedule-card').filter({ hasText: renamed })).toBeVisible({
-        timeout: 15_000,
-      });
+
+      const panelAfter = await openAutomations(page);
+      await expect(
+        panelAfter.locator(`[data-automation-id="${fixture.schedule.id}"]`),
+      ).toContainText(renamed, { timeout: 15_000 });
     } finally {
       await fixture.cleanup();
     }

@@ -252,24 +252,21 @@ test.describe('scheduled chat execution', () => {
       scheduleBody(agent.id, { name, cadence: { frequency: 'weekly', hour: 8, minute: 0 } }),
     );
 
-    await openAutomations(page);
-    const persisted = page.getByTestId('schedule-card').filter({ hasText: name });
+    const panel = await openAutomations(page);
+    const persisted = panel.getByTestId('automation-row').filter({ hasText: name });
     await expect(persisted).toContainText(/Runs weekly/i, { timeout: 15000 });
 
-    // EDIT through the page: rename and move the cadence to Custom. The page
-    // pre-populates the agent from the schedule, so no picker interaction is needed.
-    await persisted.getByRole('button', { name: 'Schedule options' }).click();
-    await page.getByRole('menuitem', { name: 'Edit' }).click();
-    const editDialog = page.getByRole('form', { name: 'Edit schedule' });
+    // EDIT in the Automations side panel: rename and move the cadence to Custom.
+    await persisted.getByRole('button', { name: new RegExp(`^${name}`) }).click();
+    const editForm = page.getByRole('form', { name: 'Edit schedule' });
+    await expect(editForm).toBeVisible();
     const renamed = `${name} edited`;
-    await editDialog.locator('#schedule-name').fill(renamed);
-    await editDialog.getByRole('radio', { name: 'Custom' }).click();
-    await editDialog.getByTestId('schedule-cron-input').fill('0 9 * * *');
+    await editForm.locator('#schedule-panel-name').fill(renamed);
+    await editForm.getByRole('radio', { name: 'Custom' }).click();
+    await editForm.getByTestId('schedule-cron-input').fill('0 9 * * *');
 
-    // Custom adds a hint and validation message. On a 720px viewport, the page
-    // scrolls so Save remains reachable.
+    // Sticky footer keeps Save reachable even on a 720px viewport.
     const save = page.getByRole('button', { name: 'Save', exact: true }).first();
-    await save.scrollIntoViewIfNeeded();
     await expect(save).toBeInViewport();
     /** The reload discards a request still in flight, so the save has to land before it. */
     const saved = page.waitForResponse(
@@ -280,8 +277,8 @@ test.describe('scheduled chat execution', () => {
     expect((await saved).ok()).toBeTruthy();
 
     await page.reload();
-    await openAutomations(page);
-    const edited = page.getByTestId('schedule-card').filter({ hasText: renamed });
+    const reloadedPanel = await openAutomations(page);
+    const edited = reloadedPanel.getByTestId('automation-row').filter({ hasText: renamed });
     await expect(edited).toBeVisible({ timeout: 15000 });
     await expect(edited).toContainText(/Runs on cron 0 9 \* \* \*/i);
   });

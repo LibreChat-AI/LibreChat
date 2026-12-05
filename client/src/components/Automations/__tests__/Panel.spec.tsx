@@ -190,6 +190,13 @@ jest.mock('~/components/SidePanel/Agents/Events/EventDialog', () => ({
   ),
 }));
 
+jest.mock('../SchedulePanelEditor', () => ({
+  __esModule: true,
+  default: ({ schedule }: { schedule?: TSchedule }) => (
+    <div data-testid="schedule-panel-editor-stub">{schedule ? schedule.name : 'new'}</div>
+  ),
+}));
+
 const sampleSchedules: TSchedule[] = [
   {
     id: 'sched-ok',
@@ -487,10 +494,15 @@ describe('AutomationsPanel', () => {
     ).toBeInTheDocument();
   });
 
-  it('routes schedule and footer navigation through leaveGuardAtom when an editor is dirty', () => {
-    const guard = jest.fn();
-    renderPanel({ leaveGuard: guard });
+  it('opens schedules inside the side panel and routes workspace schedule navigation through leaveGuardAtom', () => {
+    const first = renderPanel();
+    fireEvent.click(screen.getByRole('button', { name: /^Morning briefing/i }));
+    expect(screen.getByTestId('schedule-panel-editor-stub')).toHaveTextContent('Morning briefing');
+    expect(mockNavigate).not.toHaveBeenCalled();
+    first.unmount();
 
+    const guard = jest.fn();
+    renderPanel({ workspace: true, leaveGuard: guard });
     fireEvent.click(screen.getByRole('button', { name: /^Morning briefing/i }));
     expect(guard).toHaveBeenCalledTimes(1);
     expect(mockNavigate).not.toHaveBeenCalled();
