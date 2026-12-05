@@ -18,6 +18,16 @@ const running = (page: Page, selector: string) =>
     selector,
   );
 
+/** Records every CSS animation that starts from now on, so a short exit is not missed between polls. */
+const recordStarts = (page: Page) =>
+  page.evaluate(() => {
+    const names: string[] = [];
+    (window as unknown as { __starts: string[] }).__starts = names;
+    document.addEventListener('animationstart', (event) => names.push(event.animationName), true);
+  });
+const started = (page: Page) =>
+  page.evaluate(() => (window as unknown as { __starts?: string[] }).__starts ?? []);
+
 async function openFileLibrary(page: Page) {
   await openSidebar(page);
   await page.getByTestId('nav-user').filter({ visible: true }).first().click();
@@ -44,10 +54,9 @@ test.describe('panel and dialog motion', () => {
   }) => {
     await page.goto(NEW_CHAT_PATH, { timeout: 15000 });
     await openFileLibrary(page);
+    await recordStarts(page);
     await page.keyboard.press('Escape');
-    await expect
-      .poll(() => running(page, '[role="dialog"], [data-state="closed"]'))
-      .toContain('exit');
+    await expect.poll(() => started(page)).toContain('exit');
     await expect(page.getByRole('dialog')).toBeHidden();
   });
 
