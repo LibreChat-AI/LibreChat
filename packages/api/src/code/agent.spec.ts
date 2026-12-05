@@ -298,6 +298,16 @@ describe('agent code route invariant', () => {
     expect(sources.some(({ file }) => file === 'packages/api/src/code/agent.ts')).toBe(true);
   });
 
+  it('keeps the experimental restore resolver off live ingress', () => {
+    const definition = sources.find(
+      ({ file }) => file === 'packages/api/src/code/restoreBinding.ts',
+    );
+    expect(definition?.text).toContain('export async function resolveRestoreBindingRun(');
+    expect(callers('resolveRestoreBindingRun')).toEqual([
+      'packages/api/src/code/restoreBinding.ts',
+    ]);
+  });
+
   it('resolves base code routes only through the shared rule', () => {
     expect(callers('resolveCodeExecutionContext').sort()).toEqual([
       /** Fallbacks over flags `initializeAgent` already resolved; they never pass a machine. */
@@ -305,6 +315,8 @@ describe('agent code route invariant', () => {
       'packages/api/src/agents/execution.ts',
       'packages/api/src/agents/prewarm.ts',
       'packages/api/src/code/agent.ts',
+      /** Unwired resolver consuming the canonical, owner-scoped attached decision. */
+      'packages/api/src/code/restoreBinding.ts',
       /** Per-call subagent targets: gated on the rule's flags and the conversation's mode. */
       'packages/api/src/code/targets.ts',
     ]);
@@ -314,6 +326,7 @@ describe('agent code route invariant', () => {
   it('binds workspaces only to routes the shared rule resolved', () => {
     const routePrimitives = [
       'packages/api/src/code/capabilities.ts',
+      'packages/api/src/code/restoreBinding.ts',
       'packages/api/src/code/targets.ts',
     ];
     const outsideRule = sources.filter(

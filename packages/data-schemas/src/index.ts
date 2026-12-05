@@ -309,3 +309,15 @@ export type {
   RestoreOutcome,
   RestoreReceipt,
 } from './methods/restoreAdmission';
+
+export {
+  createRestoreBindingStore,
+  restoreBindingFingerprint,
+  conversationWorkspaceInstanceId,
+} from './methods/restoreBinding';
+export type {
+  RestoreBindingGrant,
+  RestoreBindingRequest,
+  RestoreBindingScope,
+  RestoreBindingStore,
+} from './methods/restoreBinding';

@@ -68,6 +68,25 @@ const convoSchema: Schema<IConversation> = new Schema(
     },
     ...conversationPreset,
     codeEnvironmentRevision: { type: Number, select: false },
+    codeRestoreGrant: {
+      type: new Schema({ token: String, fingerprint: String }, { _id: false }),
+      select: false,
+    },
+    codeRestoreCommit: { type: String, select: false },
+    codeRestoredLane: {
+      type: new Schema(
+        {
+          environmentId: String,
+          controlPlane: String,
+          worker: String,
+          pairing: String,
+          checkout: String,
+          incarnation: String,
+        },
+        { _id: false },
+      ),
+      select: false,
+    },
     /** Exact tool names the owner chose to auto-approve for this conversation.
      *  Server-written only, through `addConvoToolApprovalAllows`. */
     toolApprovalAllows: { type: [String], default: undefined },
