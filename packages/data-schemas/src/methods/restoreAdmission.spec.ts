@@ -120,3 +120,16 @@ it('refuses new approvals at capacity rather than dropping a receipt', async () 
   await expect(store.receipt(source, '0')).resolves.toMatchObject({ outcome: 'rejected' });
   await expect(store.claimRun({ ...source, fence: 32 })).resolves.toMatchObject({ kind: 'run' });
 });
+
+it('applies the injected capacity without evicting existing receipts', async () => {
+  const limited = await createRestoreAdmissionStore(client.db(), { capacity: 1 });
+  const grant = (await limited.claimRestore(source, intent))!;
+  await expect(limited.settle(grant, 'rejected')).resolves.toBe(true);
+  await expect(
+    limited.claimRestore({ ...source, fence: 1 }, { ...intent, key: 'next' }),
+  ).resolves.toBeNull();
+  await expect(limited.receipt(source, intent.key)).resolves.toMatchObject({ outcome: 'rejected' });
+  await expect(
+    store.claimRestore({ ...source, fence: 1 }, { ...intent, key: 'next' }),
+  ).resolves.not.toBeNull();
+});

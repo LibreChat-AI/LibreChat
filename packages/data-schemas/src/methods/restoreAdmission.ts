@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { DEFAULT_WORKSPACE_RESTORE_RECEIPT_CAPACITY } from 'librechat-data-provider';
 import type { Db, Filter, UpdateFilter } from 'mongodb';
 
 export interface AdmissionScope {
@@ -65,7 +66,6 @@ export interface RestoreAdmissionStore {
 }
 
 const writes = { writeConcern: { w: 'majority' as const } };
-const capacity = 32;
 
 export function physicalLane(tenant: string, lane: ManagedLane): string {
   return JSON.stringify([
@@ -121,7 +121,13 @@ function held(grant: AdmissionGrant): Filter<Row> {
 }
 
 /** Dark, isolated binding rows only. Do not seed these from chats or use them as production authority. */
-export async function createRestoreAdmissionStore(db: Db): Promise<RestoreAdmissionStore> {
+export async function createRestoreAdmissionStore(
+  db: Db,
+  { capacity = DEFAULT_WORKSPACE_RESTORE_RECEIPT_CAPACITY }: { capacity?: number } = {},
+): Promise<RestoreAdmissionStore> {
+  if (!Number.isInteger(capacity) || capacity < 1 || capacity > 256) {
+    throw new RangeError('Restore receipt capacity must be an integer from 1 through 256');
+  }
   const rows = db.collection<Row>('workspace_restore_admission');
   await rows.createIndexes([
     { key: { physical: 1 }, unique: true },
