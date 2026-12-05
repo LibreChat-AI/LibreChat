@@ -10,7 +10,10 @@ import { boundedBody } from '../transport';
 const route = /^\/discord\/([1-9]\d{0,19})\/interactions$/;
 const ack = z.union([
   z.strictObject({ type: z.literal(1) }),
-  z.strictObject({ type: z.literal(5), data: z.strictObject({ flags: z.literal(64) }) }),
+  z.strictObject({
+    type: z.literal(5),
+    data: z.strictObject({ flags: z.union([z.literal(64), z.literal(0)]) }),
+  }),
 ]);
 export class DiscordGatewayApp {
   ready = false;

@@ -62,6 +62,7 @@ const {
   asksEveryUse,
   recoverTurnMessageReference,
   applyForcedRetention,
+  applyDiscordAskMemoryPolicy,
   applyForcedTemporaryRequest,
   applyResumeRetention,
   announceReply,
@@ -1104,6 +1105,7 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle)
   // is not authoritative: tools inspect this field during client initialization.
   req.observedHistory = { revision: job.metadata.messageHistoryRevision };
   req.body.isTemporary = job.metadata.isTemporary === true;
+  applyDiscordAskMemoryPolicy(req, job.metadata.trigger);
   applyForcedTemporaryRequest(req, job.metadata);
   const metaFiles = job.metadata.userMessage?.files;
   if (Array.isArray(metaFiles) && metaFiles.length > 0) {

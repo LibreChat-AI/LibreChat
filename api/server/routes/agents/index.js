@@ -20,6 +20,7 @@ const {
   isPreDenialTextSubmission,
   isAgentTriggerRequest,
   exemptAgentTriggerFromIpLimiter,
+  applyDiscordAskMemoryPolicy,
   captureScheduleFireContext,
   exemptTriggerFromUserLimiter,
   detectGenerationRetry,
@@ -139,6 +140,7 @@ router.use(requireJwtAuth);
 // middleware reads this stable decision instead of re-verifying an expired token.
 router.use((req, _res, next) => {
   req._isAgentTrigger = isAgentTriggerRequest(req);
+  applyDiscordAskMemoryPolicy(req);
   captureScheduleFireContext(req);
   next();
 });

@@ -1,5 +1,5 @@
 import { channelSnowflakeSchema } from 'librechat-data-provider';
-import type { DiscordRegistration } from 'librechat-data-provider';
+import type { DiscordRegistration, DiscordCommandName } from 'librechat-data-provider';
 import type { ApplicationRecord } from '~/models/discord/application';
 import type { DiscordApplicationAuthority } from './admission';
 import { createApplicationModel } from '~/models/discord/application';
@@ -160,7 +160,7 @@ export function createDiscordApplicationStorage(db: typeof import('mongoose')) {
       applicationId: string;
       expectedToken?: string;
       value: DiscordRegistration;
-      intent?: { name: 'link' | 'status'; oldId: string };
+      intent?: { name: DiscordCommandName; oldId: string };
     }): Promise<boolean> {
       const { applicationId, expectedToken, value, intent } = input;
       const partition = {
@@ -382,18 +382,20 @@ export function createDiscordApplicationStorage(db: typeof import('mongoose')) {
 /** Resolve a globally unique Discord app without accepting a tenant from the webhook. */
 export function createDiscordApplicationLookup(db: typeof import('mongoose')) {
   const model = createApplicationModel(db);
-  const apps = createDiscordApplicationStorage(db);
   return async (id: string): Promise<DiscordApplicationAuthority | null> => {
     const row = await runAsSystem(() =>
       model
         .findOne({ _id: channelSnowflakeSchema.parse(id), pendingUntil: { $exists: false } })
-        .select('tenantId')
+        .select('tenantId publicKey revision generation createdBy botUserId')
         .read('primary')
         .lean()
         .exec(),
     );
     if (!row) return null;
-    const app = await tenantStorage.run({ tenantId: row.tenantId }, () => apps.read(id));
+    const owner = await tenantStorage.run({ tenantId: row.tenantId }, () =>
+      active(db, row.createdBy, row.tenantId),
+    );
+    const app = owner ? metadata(row) : null;
     return app
       ? {
           tenantId: row.tenantId,

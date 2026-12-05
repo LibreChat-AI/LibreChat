@@ -221,6 +221,7 @@ export function createDiscordEffectStorage(
       fence: DiscordEffectLease,
       availableAt: Date,
       consumedAckRetry = false,
+      countFailure = true,
     ): Promise<boolean> {
       const nextAvailableAt = z.date().parse(availableAt);
       const now = await readServerTime(db);
@@ -228,7 +229,7 @@ export function createDiscordEffectStorage(
         { ...owned(fence, now), state: { $in: ['processing', 'reply'] } },
         {
           $set: { availableAt: nextAvailableAt },
-          $inc: { attempts: 1 },
+          ...(countFailure && { $inc: { attempts: 1 } }),
           $unset: { leaseId: '', leaseUntil: '', ...(consumedAckRetry ? { ackDeadline: '' } : {}) },
         },
       );

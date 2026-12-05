@@ -103,6 +103,13 @@ it('relays exact bytes with Discord-only service authentication and filters upst
     expect(await deferred.json()).toEqual({ type: 5, data: { flags: 64 } });
     expect(deferred.headers.has('x-discord-admission')).toBe(false);
     expect(await received).toMatch(/\/control\/123\/ack\/987$/);
+    transport.mockResolvedValueOnce(response({ type: 5, data: { flags: 0 } }));
+    const visible = await fetch(base + '/discord/123/interactions', {
+      method: 'POST',
+      headers,
+      body: raw,
+    });
+    expect(await visible.json()).toEqual({ type: 5, data: { flags: 0 } });
     expect(JSON.stringify([...log.warn.mock.calls, ...log.error.mock.calls])).not.toContain(secret);
   } finally {
     server.closeAllConnections();
