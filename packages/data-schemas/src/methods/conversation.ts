@@ -100,7 +100,14 @@ function stripActorCheckpointFields(record: Record<string, unknown>): void {
 }
 
 /** Written only by the lane methods, so no save, unset or import may reach them. */
-const LANE_PRIVATE_FIELDS = ['laneGit', 'laneGitSeq', 'codeAttachmentEpoch'] as const;
+const LANE_PRIVATE_FIELDS = [
+  'laneGit',
+  'laneGitSeq',
+  'codeAttachmentEpoch',
+  'codeRestoreGrant',
+  'codeRestoreCommit',
+  'codeRestoredLane',
+] as const;
 
 /** The lane state a reader may see; the sequence number that fences writes stays private. */
 export type ConvoLaneGitView = Omit<NonNullable<IConversation['laneGit']>, 'seq'>;
@@ -3652,12 +3659,22 @@ export function createConversationMethods(
         codeEnvironmentMode === 'attached'
           ? {
               $set: { codeEnvironmentMode, codeWorkspaces },
-              ...(preserveLane ? {} : { $unset: { laneGit: 1 } }),
+              $unset: {
+                codeRestoreGrant: 1,
+                codeRestoreCommit: 1,
+                ...(preserveLane ? {} : { laneGit: 1, codeRestoredLane: 1 }),
+              },
               $inc: { codeEnvironmentRevision: 1, codeAttachmentEpoch: 1 },
             }
           : {
               $set: { codeEnvironmentMode },
-              $unset: { codeWorkspaces: 1, laneGit: 1 },
+              $unset: {
+                codeWorkspaces: 1,
+                laneGit: 1,
+                codeRestoreGrant: 1,
+                codeRestoreCommit: 1,
+                codeRestoredLane: 1,
+              },
               $inc: { codeEnvironmentRevision: 1, codeAttachmentEpoch: 1 },
             },
         { new: true, timestamps: false },
