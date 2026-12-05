@@ -344,12 +344,14 @@ describe.each(['standalone', 'replica set'])('signed Discord ingress on %s', (to
         ['/guilds/' + guildId + '/members/' + actorId]: { roles: [] },
       };
       const applications = createDiscordApplicationStorage(db);
+      const decrypt = jest.fn(async (value: string) => decryptV3(value));
       const personal = createDiscordPersonalLinks({
         bindings,
         consent,
         guilds,
         applications,
         canUse: async () => true,
+        decrypt,
         readSettings: async () => discordChannelConfigSchema.parse({ enabled: true }),
         provider: createDiscordProviderFactory({
           fetch: async (url) =>
@@ -359,6 +361,7 @@ describe.each(['standalone', 'replica set'])('signed Discord ingress on %s', (to
       const visible = (await personal.list(userId)).find(
         (x) => x.linkId === 'discord.' + issued.linkId,
       );
+      expect(decrypt).toHaveBeenCalledTimes(1);
       expect(visible).toMatchObject({
         state: 'active',
         destination: { guild: 'Guild', channel: 'support' },
