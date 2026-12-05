@@ -956,8 +956,8 @@ export function createSubagentCompletionWakeupResolver({
     const planned = claim.message.subagentTask?.resultClaim?.members ?? [];
     const frozen = claim.message.subagentTask?.resultClaim?.batchFrozen === true;
     const release = async (): Promise<void> => {
-      // An existing plan may already have been admitted, even if it had no siblings.
-      if (batch && claim.status === 'acquired' && claim.newBatch !== true) return;
+      // A plan sealed by an earlier dispatch may already have been admitted.
+      if (batch && frozen) return;
       await Promise.all(
         planned.map(({ taskId, threadId }) =>
           methods.releaseSubagentTaskResultClaim({ ...owner, conversationId: threadId, taskId }),
@@ -974,35 +974,24 @@ export function createSubagentCompletionWakeupResolver({
       await release();
       return { status: 'settled' };
     }
-    const siblings = (
-      await Promise.all(
-        planned.map(async (member) => {
-          const sibling = await methods.claimSubagentTaskResult({
-            ...owner,
-            conversationId: member.threadId,
-            taskId: member.taskId,
-            ...(frozen ? { replayOnly: true } : { members: [] }),
-          });
-          return sibling.status === 'acquired' ? { member, message: sibling.message } : null;
-        }),
-      )
-    ).filter((sibling) => sibling != null);
-    if (
-      planned.length > 0 &&
-      !frozen &&
-      !(await methods.freezeSubagentCompletion?.({
-        userId,
-        conversationId: root.conversationId,
-        taskId: root.taskId,
-        claimId: root.claimId,
-        members: siblings.map(({ member }) => member),
-      }))
-    ) {
-      throw executionError('The child result batch is being finalized.', {
-        code: 'SUBAGENT_BATCH_FINALIZING',
-        retryable: true,
-        deferWithoutAttempt: true,
-      });
+    const collected = await Promise.allSettled(
+      planned.map(async (member) => {
+        const sibling = await methods.claimSubagentTaskResult({
+          ...owner,
+          conversationId: member.threadId,
+          taskId: member.taskId,
+          ...(frozen ? { replayOnly: true } : { members: [] }),
+        });
+        return sibling.status === 'acquired' ? { member, message: sibling.message } : null;
+      }),
+    );
+    const siblings = [];
+    for (const result of collected) {
+      if (result.status === 'rejected') {
+        await release();
+        throw result.reason;
+      }
+      if (result.value != null) siblings.push(result.value);
     }
     const orchestrationSnapshot = renderOrchestrationSnapshot(
       envelope.target.parentMessageId,
@@ -1029,6 +1018,27 @@ export function createSubagentCompletionWakeupResolver({
         orchestrationSnapshot,
         siblings,
       ),
+      ...(batch &&
+        !frozen && {
+          beginDispatch: async () => {
+            if (
+              !(await methods.freezeSubagentCompletion?.({
+                userId,
+                conversationId: root.conversationId,
+                taskId: root.taskId,
+                claimId: root.claimId,
+                members: siblings.map(({ member }) => member),
+              }))
+            ) {
+              throw executionError('The child result batch is being finalized.', {
+                code: 'SUBAGENT_BATCH_FINALIZING',
+                retryable: true,
+                deferWithoutAttempt: true,
+                status: 409,
+              });
+            }
+          },
+        }),
       releaseOnDefiniteFailure: release,
     };
   };

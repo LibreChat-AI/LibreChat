@@ -614,7 +614,7 @@ interface MessageQueryOptions extends PublicationRead {
 export type SubagentTaskResultClaim =
   | { status: 'not_found' }
   | { status: 'claimed'; message: IMessage }
-  | { status: 'acquired'; message: IMessage; newBatch?: true };
+  | { status: 'acquired'; message: IMessage };
 
 export interface BackgroundToolResultRecord {
   taskId: string;
@@ -3276,13 +3276,7 @@ export function createMessageMethods(
         { $set: { 'subagentTask.resultClaim': { kind, claimId, claimedAt: new Date(), members } } },
         { new: true, projection },
       ).lean<IMessage | null>();
-      if (acquired != null) {
-        return {
-          status: 'acquired',
-          message: acquired,
-          ...(members != null && { newBatch: true }),
-        };
-      }
+      if (acquired != null) return { status: 'acquired', message: acquired };
     }
     const existing = await Message.findOne(scope).select(projection).lean<IMessage | null>();
     if (existing == null) return { status: 'not_found' };

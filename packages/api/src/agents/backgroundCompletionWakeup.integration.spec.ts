@@ -169,7 +169,7 @@ it.each([0, 2])(
   },
 );
 
-it.each(['replay', 'fenced', 'started', 'refused'] as const)(
+it.each(['replay', 'fenced', 'started', 'refused', 'undispatched'] as const)(
   'batches ready subagent siblings and handles %s recovery',
   async (recovery) => {
     const capability = AGENT_TRIGGER_WORKER_CAPABILITY_SUBAGENT_COMPLETION_BATCH_V1;
@@ -242,7 +242,11 @@ it.each(['replay', 'fenced', 'started', 'refused'] as const)(
       }),
       fetch: async (_url, init) => {
         inputs.push(JSON.parse(String(init?.body)).text);
-        if (recovery === 'refused' || (recovery === 'replay' && inputs.length === 2)) {
+        if (
+          recovery === 'refused' ||
+          recovery === 'undispatched' ||
+          (recovery === 'replay' && inputs.length === 2)
+        ) {
           throw Object.assign(new Error('connection refused'), { code: 'ECONNREFUSED' });
         }
         if (inputs.length === 1)
@@ -266,6 +270,28 @@ it.each(['replay', 'fenced', 'started', 'refused'] as const)(
     await finish('third', now + 8_000);
     const list = jest.spyOn(methods, 'listSubagentCompletionSiblings');
     time = now + 10_000;
+    if (recovery === 'undispatched') {
+      jest
+        .spyOn(methods, 'freezeSubagentCompletion')
+        .mockRejectedValueOnce(new Error('write failed'));
+      await expect(host.dispatch(deliveries[0], { ...options, attempt: 1 })).rejects.toThrow(
+        'write failed',
+      );
+      expect(inputs).toHaveLength(0);
+      await expect(host.dispatch(deliveries[0], { ...options, attempt: 2 })).rejects.toMatchObject({
+        certainty: 'definite',
+        code: 'NETWORK_ERROR',
+      });
+      const manual = await methods.claimSubagentTaskResult({
+        userId,
+        conversationId: 'thread-first',
+        taskId: 'first',
+        kind: 'manual',
+        claimId: 'manual',
+      });
+      expect(manual).toMatchObject({ status: 'acquired', message: { text: 'output-first' } });
+      return;
+    }
     if (recovery === 'refused') {
       for (const attempt of [1, 2, 8]) {
         await expect(host.dispatch(deliveries[0], { ...options, attempt })).rejects.toMatchObject({
