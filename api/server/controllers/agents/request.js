@@ -1704,6 +1704,7 @@ const ResumableAgentController = async (req, res, next, initializeClient, genera
       parent: parentMessageId,
       isNewConvo,
       isRecoveredSteerRequest,
+      maxTurns: req.config?.endpoints?.agents?.backgroundTasks?.completionAppendMaxTurns,
       getMessages,
       getEpoch: () => GenerationJobManager.getGenerationEpoch(streamId),
       getJob: () => GenerationJobManager.getJob(streamId),

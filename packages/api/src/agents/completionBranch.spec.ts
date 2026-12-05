@@ -54,6 +54,7 @@ const automatic = { ...wakeup, trigger: marker };
 function foreground(
   rows: (typeof wakeup | typeof automatic)[],
   getJob: Parameters<typeof resolveForegroundAppend>[0]['getJob'] = async () => null,
+  maxTurns?: number,
 ) {
   const getMessages = jest.fn(async (filter: { parentMessageId: string }) =>
     rows.filter((row) => row.parentMessageId === filter.parentMessageId).slice(0, 2),
@@ -66,6 +67,7 @@ function foreground(
     getMessages: getMessages as unknown as MessageMethods['getMessages'],
     getJob,
     getEpoch,
+    maxTurns,
   });
   return { result, getEpoch, getMessages };
 }
@@ -140,4 +142,18 @@ it('honors a live completion barrier and uses the recovered job state on retry',
   };
   await expect(prepareForegroundAppend(input)).rejects.toMatchObject({ code: 'SERVER_NOT_READY' });
   await expect(prepareForegroundAppend(input)).resolves.toEqual({ parent: 'anchor', epoch: 123 });
+});
+
+it('bounds stale append traversal using the configured limit', async () => {
+  const rows = [
+    automatic,
+    reply,
+    { ...automatic, messageId: 'second', parentMessageId: 'reply' },
+    answer('tip', 'second'),
+  ];
+  await expect(foreground(rows, undefined, 1).result).resolves.toEqual({ status: 'ambiguous' });
+  await expect(foreground(rows, undefined, 2).result).resolves.toEqual({
+    parent: 'tip',
+    epoch: 123,
+  });
 });

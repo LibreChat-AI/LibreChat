@@ -35,7 +35,7 @@ export function completionParent(messages: Edge[], anchor: string): Target {
   return { status: 'unsafe' };
 }
 
-const MAX_COMPLETIONS = 16;
+const DEFAULT_APPEND_MAX_TURNS = 16;
 
 export function isAutomaticCompletion(type?: string): boolean {
   return type === 'subagent.completion' || type === 'background-tool.completion';
@@ -74,6 +74,7 @@ export async function resolveForegroundAppend(input: {
   parent: string;
   getMessages: MessageMethods['getMessages'];
   getEpoch: () => Promise<number>;
+  maxTurns?: number;
   getJob: () => Promise<Pick<
     SerializableJobData,
     'status' | 'userMessage' | 'terminalPersistencePending'
@@ -96,7 +97,8 @@ export async function resolveForegroundAppend(input: {
   const turn = job?.userMessage;
   const wakeupParent =
     active && isAutomaticCompletion(turn?.trigger?.event?.type) ? turn?.parentMessageId : undefined;
-  for (let i = 0; i <= MAX_COMPLETIONS; i++) {
+  const max = input.maxTurns ?? DEFAULT_APPEND_MAX_TURNS;
+  for (let i = 0; i <= max; i++) {
     if (parent === wakeupParent) return { status: 'pending' };
     if (rows.length > 1 && rows.some((row) => isAutomaticCompletion(row.trigger?.event?.type))) {
       return { status: 'ambiguous' };
@@ -109,7 +111,7 @@ export async function resolveForegroundAppend(input: {
     ) {
       return { parent, epoch };
     }
-    if (i === MAX_COMPLETIONS) return { status: 'ambiguous' };
+    if (i === max) return { status: 'ambiguous' };
     const responses = await children(row.messageId);
     if (responses.length !== 1 || responses[0].isCreatedByUser !== false) {
       return { status: 'ambiguous' };
@@ -144,6 +146,7 @@ export async function prepareForegroundAppend(input: {
   isRecoveredSteerRequest: boolean;
   getMessages: MessageMethods['getMessages'];
   getEpoch: () => Promise<number>;
+  maxTurns?: number;
   getJob: () => Promise<Pick<GenerationJob, 'status' | 'metadata'> | undefined>;
 }): Promise<{ parent: string; epoch?: number }> {
   if (input.isNewConvo || input.isRecoveredSteerRequest || !isForegroundAppend(input.req)) {
