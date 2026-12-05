@@ -38,6 +38,7 @@ import {
 import { CHAT_RUNS, activityRunLabels } from '~/components/SidePanel/Agents/Events/labels';
 import ScheduleMCPRecovery from '~/components/SidePanel/Schedules/ScheduleMCPRecovery';
 import DeleteSchedule from '~/components/SidePanel/Schedules/DeleteSchedule';
+import { useScheduleRunHistory, useSchedulesQuery } from '~/data-provider';
 import useScheduleActions from '~/components/SidePanel/Schedules/actions';
 import Placeholders from '~/components/SidePanel/Schedules/Placeholders';
 import { DEFAULT_CRON } from '~/components/SidePanel/Schedules/values';
@@ -50,7 +51,6 @@ import useDrawerViewport from '~/hooks/Nav/useDrawerViewport';
 import useSidebarToggle from '~/hooks/Nav/useSidebarToggle';
 import BackButton from '~/components/SidePanel/BackButton';
 import Status from '~/components/Workspace/Page/Status';
-import { useScheduleRunHistory } from '~/data-provider';
 import Leave from '~/components/Workspace/Page/Leave';
 import { useHasAccess, useLocalize } from '~/hooks';
 import { cn, getMessageTimestamp } from '~/utils';
@@ -103,19 +103,28 @@ export default function SchedulePanelEditor({
     schedule,
     round: 0,
   });
+  const adoptedQuery = useSchedulesQuery({
+    enabled: schedule == null && saved.schedule != null,
+  });
+  const live =
+    schedule ??
+    (saved.schedule != null
+      ? adoptedQuery.data?.schedules.find((item) => item.id === saved.schedule?.id)
+      : undefined);
 
   return (
     <SchedulePanelBody
       key={saved.round}
       base={saved.schedule}
-      live={schedule}
+      live={live}
       agentId={agentId}
       consentEnabled={consentEnabled}
       shouldAutoFocus={saved.round === 0}
       onBack={onBack}
       onDeleted={onDeleted}
+      onAdopted={(next) => setSaved((prev) => ({ ...prev, schedule: next }))}
       onDiscarded={() =>
-        setSaved((prev) => ({ schedule: schedule ?? prev.schedule, round: prev.round + 1 }))
+        setSaved((prev) => ({ schedule: live ?? prev.schedule, round: prev.round + 1 }))
       }
       onSaved={(next) => setSaved((prev) => ({ schedule: next, round: prev.round + 1 }))}
     />
@@ -130,6 +139,7 @@ function SchedulePanelBody({
   shouldAutoFocus,
   onBack,
   onDeleted,
+  onAdopted,
   onDiscarded,
   onSaved,
 }: {
@@ -140,6 +150,7 @@ function SchedulePanelBody({
   shouldAutoFocus: boolean;
   onBack: () => void;
   onDeleted: (id: string) => void;
+  onAdopted: (schedule: TSchedule) => void;
   onDiscarded: () => void;
   onSaved: (schedule: TSchedule) => void;
 }) {
@@ -232,7 +243,10 @@ function SchedulePanelBody({
 
   const current = live ?? base;
   const view = useScheduleView(current ?? PLACEHOLDER);
-  const actions = useScheduleActions(current ?? PLACEHOLDER, (updated) => f.adopt(updated));
+  const actions = useScheduleActions(current ?? PLACEHOLDER, (updated) => {
+    f.adopt(updated);
+    onAdopted(updated);
+  });
   const history = useScheduleRunHistory(!isNew && current != null);
 
   const recentRuns = useMemo(() => {
