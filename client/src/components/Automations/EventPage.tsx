@@ -60,6 +60,8 @@ interface EventPageProps {
   placeholders: boolean;
   /** Server-reported maximum conditions per subscription. */
   ruleLimit?: number;
+  /** True when the subscription disappeared from the list while open (e.g., deleted in another tab). */
+  removed?: boolean;
   /** Returns to Activity / list. */
   onLeave: () => void;
 }
@@ -77,6 +79,7 @@ export default function EventPage({
   decided,
   placeholders,
   ruleLimit,
+  removed = false,
   onLeave,
 }: EventPageProps) {
   const [saved, setSaved] = useState<{ subscription?: Subscription; round: number }>({
@@ -97,6 +100,7 @@ export default function EventPage({
         decided={decided}
         placeholders={placeholders}
         ruleLimit={ruleLimit}
+        removed={removed}
         onLeave={onLeave}
         onSaved={(next) => setSaved((prev) => ({ subscription: next, round: prev.round + 1 }))}
       />
@@ -114,6 +118,7 @@ function EventPageBody({
   decided,
   placeholders,
   ruleLimit,
+  removed,
   onLeave,
   onSaved,
 }: {
@@ -126,6 +131,7 @@ function EventPageBody({
   decided?: readonly SubscriptionActors[];
   placeholders: boolean;
   ruleLimit?: number;
+  removed: boolean;
   onLeave: () => void;
   onSaved: (subscription: Subscription) => void;
 }) {
@@ -283,6 +289,7 @@ function EventPageBody({
                 type="button"
                 variant="outline"
                 size="icon-button-sm"
+                disabled={removed}
                 aria-label={localize('com_ui_delete')}
                 onClick={() => setDeleting(true)}
               >
@@ -301,7 +308,7 @@ function EventPageBody({
             label={saveLabel}
             formId={PAGE_FORM_ID}
             saving={f.isSaving}
-            disabled={!f.canSubmit}
+            disabled={!f.canSubmit || removed}
           />
         )}
       </WorkspaceActions>
@@ -327,6 +334,13 @@ function EventPageBody({
                 {localize('com_ui_close')}
               </Button>
             </div>
+          </Alert>
+        </div>
+      )}
+      {removed && (
+        <div data-page-banner="">
+          <Alert variant="warning">
+            {localize('com_ui_automations_event_not_found_description')}
           </Alert>
         </div>
       )}
@@ -477,7 +491,7 @@ function EventPageBody({
                       <Switch
                         id={`${id}-active`}
                         checked={current.enabled}
-                        disabled={readOnly || f.toggling || f.isSaving}
+                        disabled={readOnly || removed || f.toggling || f.isSaving}
                         aria-busy={f.toggling}
                         aria-labelledby={`${id}-active-label`}
                         onCheckedChange={f.toggleEnabled}
@@ -490,6 +504,7 @@ function EventPageBody({
                         type="button"
                         variant="outline"
                         size="sm"
+                        disabled={removed}
                         onClick={() => setGrantOpen(true)}
                       >
                         <ShieldCheck className="size-4" aria-hidden="true" />
@@ -500,6 +515,7 @@ function EventPageBody({
                         type="button"
                         variant="outline"
                         size="sm"
+                        disabled={removed}
                         onClick={() => setTestOpen(true)}
                       >
                         <FlaskConical className="size-4" aria-hidden="true" />
@@ -528,7 +544,7 @@ function EventPageBody({
             label={saveLabel}
             formId={PAGE_FORM_ID}
             saving={f.isSaving}
-            disabled={!f.canSubmit}
+            disabled={!f.canSubmit || removed}
             thumb={true}
           />
         </SaveBar>
@@ -553,6 +569,7 @@ function EventPageBody({
               workspaces={f.shape.codeWorkspaces === true}
               name={title}
               onOpenChange={setGrantOpen}
+              onUpdated={(updated, previousRevision) => f.syncWorkspaces(updated, previousRevision)}
               triggerRef={grantButtonRef}
             />
           )}

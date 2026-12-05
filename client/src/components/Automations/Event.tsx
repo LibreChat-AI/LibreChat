@@ -78,8 +78,13 @@ function EventEditorRoute({
     lastStoredRef.current = undefined;
   }
   const resolved = stored ?? lastStoredRef.current;
+  const removed = !isNew && stored == null && lastStoredRef.current != null;
 
-  if (canUse && resolved == null && (subscriptions.isLoading || connections.isLoading)) {
+  if (
+    canUse &&
+    ((resolved == null && subscriptions.isLoading) ||
+      (connections.data == null && connections.isLoading))
+  ) {
     return (
       <div role="status" className="flex justify-center py-10">
         <Spinner />
@@ -90,8 +95,7 @@ function EventEditorRoute({
 
   const loadFailed =
     canUse &&
-    resolved == null &&
-    ((subscriptions.isError && subscriptions.data == null) ||
+    ((resolved == null && subscriptions.isError && subscriptions.data == null) ||
       (connections.isError && connections.data == null));
   const missing = canUse && !isNew && resolved == null;
   const denied = !canUse || (isNew && !canCreate);
@@ -150,6 +154,7 @@ function EventEditorRoute({
       decided={subscriptions.data?.actors}
       placeholders={subscriptions.data?.placeholders === true}
       ruleLimit={subscriptions.data?.rules}
+      removed={removed}
       onLeave={onLeave}
     />
   );

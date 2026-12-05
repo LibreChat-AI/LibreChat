@@ -3,11 +3,12 @@ import { createStore, Provider } from 'jotai';
 import userEvent from '@testing-library/user-event';
 import { dataService } from 'librechat-data-provider';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { render, renderHook, screen, waitFor } from '@testing-library/react';
+import { act, render, renderHook, screen, waitFor } from '@testing-library/react';
 import type { Subscription } from 'librechat-data-provider';
 import { automationsTargetAtom } from '~/components/Automations/state';
 import { playgroundSession } from '~/components/Chat/Playground/state';
 import { sidebarPresentationAtom } from '~/store/sidebarPresentation';
+import { leaveGuardAtom } from '~/components/Workspace/Page/guard';
 import { appMessagesHost } from '~/Providers/MessagesHostContext';
 import { activePanelAtom } from '~/Providers/ActivePanelContext';
 
@@ -51,9 +52,7 @@ const subscription = { id: 'sub_1', agentId: 'agent_1' } as Subscription;
 
 function renderLink(agentId: string | null = 'agent_1', workspace = false) {
   const store = createStore();
-  if (workspace) {
-    store.set(sidebarPresentationAtom, 'workspace');
-  }
+  store.set(sidebarPresentationAtom, workspace ? 'workspace' : 'panel');
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false } },
     logger: { log: () => {}, warn: () => {}, error: () => {} },
@@ -71,6 +70,7 @@ function renderLink(agentId: string | null = 'agent_1', workspace = false) {
 }
 
 beforeEach(() => {
+  localStorage.clear();
   mockAccess = true;
   mockEventsEnabled = true;
   mockSetSidebarOpen.mockReset();
@@ -154,5 +154,36 @@ describe('EventSubscription', () => {
     renderLink(null);
     expect(screen.getByTestId('line')).toBeEmptyDOMElement();
     expect(service.getAgentEventSubscriptions).not.toHaveBeenCalled();
+  });
+
+  it('asks an active leave guard before replacing a dirty Automations editor', async () => {
+    const store = renderLink();
+    const asked: Array<() => void> = [];
+    const guard = jest.fn((proceed: () => void) => {
+      asked.push(proceed);
+    });
+    act(() => {
+      store.set(leaveGuardAtom, () => guard);
+    });
+
+    await userEvent.click(
+      await screen.findByRole('button', { name: 'com_ui_events_open_subscription_label' }),
+    );
+    expect(guard).toHaveBeenCalledTimes(1);
+    expect(asked).toHaveLength(1);
+    expect(store.get(automationsTargetAtom)).toBeNull();
+    expect(store.get(activePanelAtom)).not.toBe('automations');
+    expect(mockSetSidebarOpen).not.toHaveBeenCalled();
+
+    act(() => {
+      asked[0]();
+    });
+    expect(store.get(automationsTargetAtom)).toEqual({
+      kind: 'event',
+      id: 'sub_1',
+      agentId: 'agent_1',
+    });
+    expect(store.get(activePanelAtom)).toBe('automations');
+    expect(mockSetSidebarOpen).toHaveBeenCalledWith(true);
   });
 });

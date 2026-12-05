@@ -236,9 +236,28 @@ function EventPanelBody({
       : undefined;
 
   useEffect(() => {
-    if (shouldAutoFocus) {
-      headingRef.current?.focus();
+    const heading = headingRef.current;
+    if (!shouldAutoFocus || heading == null) {
+      return;
     }
+    const blocker = heading.closest<HTMLElement>('[inert]');
+    if (blocker == null) {
+      heading.focus();
+      return;
+    }
+    let frame = 0;
+    const observer = new MutationObserver(() => {
+      if (blocker.hasAttribute('inert')) {
+        return;
+      }
+      observer.disconnect();
+      frame = requestAnimationFrame(() => headingRef.current?.focus());
+    });
+    observer.observe(blocker, { attributes: true, attributeFilter: ['inert'] });
+    return () => {
+      observer.disconnect();
+      cancelAnimationFrame(frame);
+    };
   }, [shouldAutoFocus]);
 
   useEffect(() => {
@@ -437,42 +456,46 @@ function EventPanelBody({
             </Alert>
           )}
 
-          <fieldset disabled={readOnly || f.isSaving} className="contents">
-            <section aria-labelledby={triggerHeadingId} className="flex flex-col gap-2.5">
-              <Label id={triggerHeadingId} variant="section">
-                {localize('com_ui_automations_trigger')}
-              </Label>
+          <section aria-labelledby={triggerHeadingId} className="flex flex-col gap-2.5">
+            <Label id={triggerHeadingId} variant="section">
+              {localize('com_ui_automations_trigger')}
+            </Label>
+            <fieldset disabled={readOnly || f.isSaving} className="contents">
               <EventConnectionField id={id} f={f} portal={true} />
               <EventTypeField f={f} disabled={readOnly || f.isSaving} />
-              <div className="flex flex-col gap-2">
-                <Button
-                  type="button"
-                  variant="disclosure-line"
-                  aria-expanded={conditionsOpen}
-                  aria-controls={conditionsPanelId}
-                  onClick={() => setConditionsOpen((open) => !open)}
-                  className="w-full justify-between"
-                >
-                  <span className="shrink-0">{localize('com_ui_events_conditions')}</span>
-                  <span className="text-text-secondary ms-2 flex min-w-0 items-center gap-1 text-xs font-normal">
-                    <span className="truncate">{f.conditionsSummaryText}</span>
-                    <ChevronDown
-                      className={cn(
-                        'size-3.5 shrink-0 transition-transform motion-reduce:transition-none',
-                        conditionsOpen && 'rotate-180',
-                      )}
-                      aria-hidden="true"
-                    />
-                  </span>
-                </Button>
-                {conditionsOpen && (
-                  <div id={conditionsPanelId} className="border-border-light rounded-lg border p-3">
+            </fieldset>
+            <div className="flex flex-col gap-2">
+              <Button
+                type="button"
+                variant="disclosure-line"
+                aria-expanded={conditionsOpen}
+                aria-controls={conditionsPanelId}
+                onClick={() => setConditionsOpen((open) => !open)}
+                className="w-full justify-between"
+              >
+                <span className="shrink-0">{localize('com_ui_events_conditions')}</span>
+                <span className="text-text-secondary ms-2 flex min-w-0 items-center gap-1 text-xs font-normal">
+                  <span className="truncate">{f.conditionsSummaryText}</span>
+                  <ChevronDown
+                    className={cn(
+                      'size-3.5 shrink-0 transition-transform motion-reduce:transition-none',
+                      conditionsOpen && 'rotate-180',
+                    )}
+                    aria-hidden="true"
+                  />
+                </span>
+              </Button>
+              {conditionsOpen && (
+                <div id={conditionsPanelId} className="border-border-light rounded-lg border p-3">
+                  <fieldset disabled={readOnly || f.isSaving} className="contents">
                     <EventConditionsFields id={id} f={f} portal={true} />
-                  </div>
-                )}
-              </div>
-            </section>
+                  </fieldset>
+                </div>
+              )}
+            </div>
+          </section>
 
+          <fieldset disabled={readOnly || f.isSaving} className="contents">
             <div className="flex min-w-0 flex-col gap-1.5">
               {isNew ? (
                 <>
@@ -539,11 +562,13 @@ function EventPanelBody({
                 />
               )}
             </div>
+          </fieldset>
 
-            {(f.offersProject || f.hasDeliveryExtras) && (
-              <div className="flex min-w-0 flex-col gap-2.5">
-                <Label variant="section">{localize('com_ui_automations_delivery')}</Label>
-                {f.offersProject && (
+          {(f.offersProject || f.hasDeliveryExtras) && (
+            <div className="flex min-w-0 flex-col gap-2.5">
+              <Label variant="section">{localize('com_ui_automations_delivery')}</Label>
+              {f.offersProject && (
+                <fieldset disabled={readOnly || f.isSaving} className="contents">
                   <Project
                     id={`${id}-project`}
                     value={f.project}
@@ -552,46 +577,45 @@ function EventPanelBody({
                     onChange={f.setProject}
                     portal={true}
                   />
-                )}
-                {f.hasDeliveryExtras && (
-                  <div className="flex flex-col gap-2">
-                    <Button
-                      type="button"
-                      variant="disclosure-line"
-                      aria-expanded={deliveryOpen}
-                      aria-controls={deliveryPanelId}
-                      onClick={() => setDeliveryOpen((open) => !open)}
-                      className="w-full justify-between"
-                    >
-                      <span className="shrink-0">
-                        {localize('com_ui_automations_delivery_options')}
-                      </span>
-                      <span className="text-text-secondary ms-2 flex min-w-0 items-center gap-1 text-xs font-normal">
-                        {f.deliverySummaryText !== '' && (
-                          <span className="truncate">{f.deliverySummaryText}</span>
+                </fieldset>
+              )}
+              {f.hasDeliveryExtras && (
+                <div className="flex flex-col gap-2">
+                  <Button
+                    type="button"
+                    variant="disclosure-line"
+                    aria-expanded={deliveryOpen}
+                    aria-controls={deliveryPanelId}
+                    onClick={() => setDeliveryOpen((open) => !open)}
+                    className="w-full justify-between"
+                  >
+                    <span className="shrink-0">
+                      {localize('com_ui_automations_delivery_options')}
+                    </span>
+                    <span className="text-text-secondary ms-2 flex min-w-0 items-center gap-1 text-xs font-normal">
+                      {f.deliverySummaryText !== '' && (
+                        <span className="truncate">{f.deliverySummaryText}</span>
+                      )}
+                      <ChevronDown
+                        className={cn(
+                          'size-3.5 shrink-0 transition-transform motion-reduce:transition-none',
+                          deliveryOpen && 'rotate-180',
                         )}
-                        <ChevronDown
-                          className={cn(
-                            'size-3.5 shrink-0 transition-transform motion-reduce:transition-none',
-                            deliveryOpen && 'rotate-180',
-                          )}
-                          aria-hidden="true"
-                        />
-                      </span>
-                    </Button>
-                    {deliveryOpen && (
-                      <div
-                        id={deliveryPanelId}
-                        className="border-border-light rounded-lg border p-3"
-                      >
+                        aria-hidden="true"
+                      />
+                    </span>
+                  </Button>
+                  {deliveryOpen && (
+                    <div id={deliveryPanelId} className="border-border-light rounded-lg border p-3">
+                      <fieldset disabled={readOnly || f.isSaving} className="contents">
                         <EventDeliveryFields id={id} f={f} readOnly={readOnly || f.isSaving} />
-                      </div>
-                    )}
-                  </div>
-                )}
-              </div>
-            )}
-          </fieldset>
+                      </fieldset>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
 
           {!isNew && current != null && (
             <>
@@ -605,7 +629,7 @@ function EventPanelBody({
                 <Switch
                   id={`${id}-active`}
                   checked={current.enabled}
-                  disabled={readOnly || f.toggling || f.isSaving}
+                  disabled={readOnly || removed || f.toggling || f.isSaving}
                   aria-busy={f.toggling}
                   aria-labelledby={`${id}-active-label`}
                   onCheckedChange={f.toggleEnabled}
@@ -618,6 +642,7 @@ function EventPanelBody({
                   type="button"
                   variant="outline"
                   size="sm"
+                  disabled={removed}
                   onClick={() => setGrantOpen(true)}
                 >
                   <ShieldCheck className="size-4" aria-hidden="true" />
@@ -628,6 +653,7 @@ function EventPanelBody({
                   type="button"
                   variant="outline"
                   size="sm"
+                  disabled={removed}
                   onClick={() => setTestOpen(true)}
                 >
                   <FlaskConical className="size-4" aria-hidden="true" />
@@ -656,6 +682,7 @@ function EventPanelBody({
                       type="button"
                       variant="ghost"
                       size="icon-button-sm"
+                      disabled={removed}
                       aria-label={localize('com_ui_delete')}
                       onClick={() => setDeleting(true)}
                     >
@@ -680,6 +707,7 @@ function EventPanelBody({
                       type="button"
                       variant="ghost"
                       size="icon-button-sm"
+                      disabled={removed}
                       aria-label={localize('com_ui_delete')}
                       onClick={() => setDeleting(true)}
                     >
@@ -694,7 +722,7 @@ function EventPanelBody({
                 variant="submit"
                 size="sm"
                 className="ms-auto"
-                disabled={!f.canSubmit}
+                disabled={!f.canSubmit || removed}
                 aria-busy={f.isSaving}
               >
                 {f.isSaving && <Spinner className="size-4" aria-hidden="true" />}
@@ -724,6 +752,7 @@ function EventPanelBody({
               workspaces={f.shape.codeWorkspaces === true}
               name={headerTitle}
               onOpenChange={setGrantOpen}
+              onUpdated={(updated, previousRevision) => f.syncWorkspaces(updated, previousRevision)}
               triggerRef={grantButtonRef}
             />
           )}

@@ -1,4 +1,5 @@
 import { useCallback, useMemo, useRef, useState } from 'react';
+import isEqual from 'lodash/isEqual';
 import {
   AGENT_EVENT_TYPES,
   SUBSCRIPTION_WINDOW_MAX_MS,
@@ -331,7 +332,12 @@ export function useEventForm({
   const connectionText = useConnectionText();
   const { canUse: canUseProjects } = useProjectsAccess();
 
-  const current = live ?? subscription;
+  const [toggled, setToggled] = useState<Subscription | undefined>();
+  const current = [subscription, live, toggled]
+    .filter((entry): entry is Subscription => entry != null)
+    .reduce<
+      Subscription | undefined
+    >((best, entry) => (best == null || entry.revision >= best.revision ? entry : best), undefined);
   const isNew = subscription == null;
 
   const availableConnections = useMemo(() => {
@@ -360,6 +366,9 @@ export function useEventForm({
   const [wait, setWait] = useState(() => seconds(subscription?.window));
   const [across, setAcross] = useState(subscription?.window?.scope === 'group');
   const [workspaces, setWorkspaces] = useState<CodeWorkspaceSelection[] | null>(
+    subscription?.codeWorkspaces ?? null,
+  );
+  const [syncedWorkspaces, setSyncedWorkspaces] = useState<CodeWorkspaceSelection[] | null>(
     subscription?.codeWorkspaces ?? null,
   );
   const [choosing, setChoosing] = useState(false);
@@ -488,9 +497,17 @@ export function useEventForm({
     subscription,
   ]);
 
+  const baseline = useMemo(
+    () =>
+      subscription == null
+        ? undefined
+        : { ...subscription, codeWorkspaces: syncedWorkspaces ?? undefined },
+    [subscription, syncedWorkspaces],
+  );
+
   const patch = useMemo(
-    () => (subscription != null && nextFields != null ? changes(subscription, nextFields) : null),
-    [subscription, nextFields],
+    () => (baseline != null && nextFields != null ? changes(baseline, nextFields) : null),
+    [baseline, nextFields],
   );
 
   const hasFilterInput = useMemo(
@@ -687,15 +704,19 @@ export function useEventForm({
       }
       setToggleError(null);
       const label = current.events.map((type) => eventLabelOf(type, localize)).join(', ');
+      const expectedRevision = current.revision ?? latestRevisionRef.current;
       toggleUpdate.mutate(
         {
           id: current.id,
           agentId: current.agentId,
-          payload: { enabled: nextEnabled, expectedRevision: latestRevisionRef.current },
+          payload: { enabled: nextEnabled, expectedRevision },
         },
         {
           onSuccess: (saved) => {
-            latestRevisionRef.current = saved.revision;
+            setToggled(saved);
+            if (latestRevisionRef.current === expectedRevision) {
+              latestRevisionRef.current = saved.revision;
+            }
             announcePolite({
               message: localize(
                 nextEnabled ? 'com_ui_automations_turned_on' : 'com_ui_automations_turned_off',
@@ -730,6 +751,20 @@ export function useEventForm({
   const clearToggleError = useCallback(() => {
     setToggleError(null);
   }, []);
+
+  /** Reconciles workspaces and revision after this editor's Tool access dialog persists changes. */
+  const syncWorkspaces = useCallback(
+    (updated: Subscription, previousRevision: number) => {
+      const nextWorkspaces = updated.codeWorkspaces ?? null;
+      setToggled(updated);
+      setSyncedWorkspaces(nextWorkspaces);
+      setWorkspaces((prev) => (isEqual(prev, syncedWorkspaces) ? nextWorkspaces : prev));
+      if (latestRevisionRef.current === previousRevision) {
+        latestRevisionRef.current = updated.revision;
+      }
+    },
+    [syncedWorkspaces],
+  );
 
   return {
     isNew,
@@ -794,6 +829,7 @@ export function useEventForm({
     toggling,
     toggleError,
     clearToggleError,
+    syncWorkspaces,
     toggleEnabled,
     submit,
     conditionsSummaryText,

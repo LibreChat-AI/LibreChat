@@ -4,6 +4,7 @@ import { useNavigate } from 'react-router-dom';
 import { Permissions, PermissionTypes } from 'librechat-data-provider';
 import type { EventSubscriptionSlotProps } from '@librechat/chat/react';
 import useWorkspacePresentation from '~/hooks/Nav/useWorkspacePresentation';
+import { useAskBeforeLeaving } from '~/components/Workspace/Page/guard';
 import { automationsTargetAtom } from '~/components/Automations/state';
 import { activePanelAtom } from '~/Providers/ActivePanelContext';
 import { useEventSubscriptions } from '~/data-provider/Events';
@@ -30,6 +31,7 @@ export default function EventSubscription({ subscription, agentId }: EventSubscr
   const { setSidebarOpen } = useSidebarToggle();
   const navigate = useNavigate();
   const workspace = useWorkspacePresentation();
+  const askBeforeLeaving = useAskBeforeLeaving();
 
   if (!offered || agentId == null || agentId === '' || !list.isSuccess) {
     return null;
@@ -43,15 +45,17 @@ export default function EventSubscription({ subscription, agentId }: EventSubscr
       variant="text-action"
       size="bare-xs"
       aria-label={localize('com_ui_events_open_subscription_label')}
-      onClick={() => {
-        if (workspace) {
-          navigate(`/automations?subscription=${encodeURIComponent(subscription)}`);
-          return;
-        }
-        setTarget({ kind: 'event', id: subscription, agentId });
-        setPanel('automations');
-        setSidebarOpen(true);
-      }}
+      onClick={() =>
+        askBeforeLeaving(() => {
+          if (workspace) {
+            navigate(`/automations?subscription=${encodeURIComponent(subscription)}`);
+            return;
+          }
+          setTarget({ kind: 'event', id: subscription, agentId });
+          setPanel('automations');
+          setSidebarOpen(true);
+        })
+      }
     >
       {localize('com_ui_events_open_subscription')}
     </Button>
