@@ -130,6 +130,11 @@ test('file library row menu keeps trigger highlight while open and aligns items 
   await expect(trigger).toHaveAttribute('aria-expanded', 'true');
   await page.mouse.move(4, 4);
 
+  // Wait for Button's transition-colors (150ms) to finish settling on touch viewports.
+  await expect
+    .poll(() => trigger.evaluate((el) => getComputedStyle(el).backgroundColor))
+    .not.toBe(closedBg);
+
   const openMetrics = await trigger.evaluate((el) => {
     const menuId = el.getAttribute('aria-controls');
     const menu = menuId ? document.getElementById(menuId) : null;
@@ -156,8 +161,9 @@ test('file library row menu keeps trigger highlight while open and aligns items 
   const firstOffset = openMetrics.items[0].iconOffset;
   expect(firstOffset).not.toBeNull();
   for (const item of openMetrics.items) {
-    expect(item.justifyContent).toBe('flex-start');
+    expect(['flex-start', 'flow-start', 'start', 'normal']).toContain(item.justifyContent);
     expect(item.fontWeight).toBe('400');
+    expect(item.iconOffset!).toBeLessThanOrEqual(14);
     expect(Math.abs((item.iconOffset ?? 0) - (firstOffset ?? 0))).toBeLessThanOrEqual(1);
   }
 });

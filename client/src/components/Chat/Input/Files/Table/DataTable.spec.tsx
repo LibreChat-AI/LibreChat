@@ -398,7 +398,8 @@ describe('File library DataTable', () => {
     renderTable({ data: [], total: 0, hasNextPage: false });
     const list = document.getElementById('my-files-list');
     expect(list).toHaveClass('flex', 'flex-col');
-    expect(list?.querySelector('[data-empty-state]')).toHaveClass('flex-1');
-    expect(screen.getByText('com_files_empty_library')).toBeInTheDocument();
+    const table = screen.getByRole('table');
+    expect(table).toHaveClass('h-full');
+    expect(table).toContainElement(screen.getByText('com_files_empty_library'));
   });
 });
