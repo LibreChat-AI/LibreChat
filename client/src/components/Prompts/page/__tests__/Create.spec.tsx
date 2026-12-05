@@ -43,7 +43,7 @@ function mount() {
       </RecoilRoot>
     </QueryClientProvider>,
   );
-  return { onOpen, onLeave, unmount };
+  return { onOpen, onLeave, unmount, client };
 }
 
 const create = () => screen.getAllByRole('button', { name: 'Create' })[0];
@@ -116,7 +116,7 @@ describe('PromptPage in create mode', () => {
   it('does not reopen the page for a prompt that lands after it was left', async () => {
     let finish: (value: unknown) => void = () => undefined;
     mockCreate.mockReturnValue(new Promise((resolve) => (finish = resolve)));
-    const { onOpen, onLeave, unmount } = mount();
+    const { onOpen, onLeave, unmount, client } = mount();
     /* The section drops the page when it is left. */
     onLeave.mockImplementation(unmount);
     await userEvent.type(nameField(), 'Standup');
@@ -125,7 +125,15 @@ describe('PromptPage in create mode', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Back to Prompts' }));
     expect(onLeave).toHaveBeenCalledTimes(1);
     finish({ prompt: { groupId: 'g9' }, group: { _id: 'g9' } });
-    await waitFor(() => expect(mockCreate).toHaveBeenCalled());
+    /* The mutation outlives the page, so its success handling runs after the leave. */
+    await waitFor(() =>
+      expect(
+        client
+          .getMutationCache()
+          .getAll()
+          .map((mutation) => mutation.state.status),
+      ).toEqual(['success']),
+    );
     expect(onOpen).not.toHaveBeenCalled();
   });
 
