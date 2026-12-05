@@ -319,6 +319,14 @@ it.each(['replay', 'fenced', 'started', 'refused', 'undispatched'] as const)(
         [1, 'second'],
         [2, 'third'],
       ] as const) {
+        if (recovery === 'fenced' && index === 2) {
+          const deadline = now + 18_000;
+          await expect(host.dispatch(deliveries[index], options)).rejects.toMatchObject({
+            code: 'COMPLETION_SETTLING',
+            deferUntil: new Date(deadline),
+          });
+          time = deadline;
+        }
         const expected = recovery === 'fenced' ? 'started' : 'settled';
         await expect(host.dispatch(deliveries[index], options)).resolves.toMatchObject({
           status: expected,
