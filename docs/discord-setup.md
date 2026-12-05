@@ -1,0 +1,14 @@
+# Connect a Discord server
+
+Use a Discord application dedicated to LibreChat. During command registration, LibreChat must be the only writer to the application's commands. Discord can replace a same-name command between the final check and creation.
+
+Discord channels are off by default. Enabling them makes `/link`, `/status` and `/ask` available together after command registration. An agent answers only in a channel bound to it and only for a user who has linked their account there and still has access to that agent.
+
+1. Enable the agents channel integration and its Discord provider in `librechat.yaml`. Leave `discord.gateway.enabled` and `discord.nativeReviews` off for signed interactions. Configure the same dedicated `DISCORD_SERVICE_TOKEN` of at least 32 characters on LibreChat and its Discord interaction service.
+2. Open **Settings > Account > Discord applications** as a LibreChat installation manager. In the Discord Developer Portal, create an application and add the OAuth redirect URL shown in Settings to its redirect list.
+3. Choose **Add Discord application**. Enter the application ID, bot token and client secret from the portal. Save, then open the application's **Slash commands** and select **Register commands**. If Settings names a conflict, follow its Developer Portal instructions and choose Register again.
+4. In the portal, set the Interactions Endpoint URL to the public HTTPS address of the signed interaction service followed by `/discord/<application-id>/interactions`. The service must be reachable for Discord's signature verification challenge.
+5. Choose **Install Discord**, continue to Discord, select the server and authorize the installation. If you cancel, use **Retry** to start a fresh authorization. On return, LibreChat verifies the connected server against your current access. Reloading the result page checks the installation again.
+6. In Settings, verify the server appears under connected Discord servers. Before binding a text channel, give the bot permission to view that channel, including its channel-specific overrides. Binding also requires permission to manage this installation and share the selected LibreChat agent.
+
+A linked user can ask the bound agent a question with `/ask`. The answer is private by default. A user who selects the public option publishes the settled answer to that channel. Tool approvals and requests for additional input open in the user's LibreChat conversation.

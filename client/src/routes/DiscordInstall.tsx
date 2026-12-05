@@ -107,6 +107,7 @@ export default function DiscordInstall() {
   return (
     <main className="mx-auto flex max-w-xl flex-col items-start gap-4 p-6">
       <h1 className="text-xl font-semibold">{localize('com_ui_discord_install')}</h1>
+      <p>{localize('com_ui_discord_dedicated')}</p>
       <AuthContextProvider>
         <Install />
       </AuthContextProvider>
