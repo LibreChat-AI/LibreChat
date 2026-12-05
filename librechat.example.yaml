@@ -938,10 +938,10 @@ actions:
 # Definition of custom endpoints
 endpoints:
   # agents:
-    # Per-run token count reuse. Set either limit to 0 to disable it.
-    # tokenCountCache:
-    #   maxEntries: 512
-    #   maxCodeUnits: 4194304
+  # Per-run token count reuse. Set either limit to 0 to disable it.
+  # tokenCountCache:
+  #   maxEntries: 512
+  #   maxCodeUnits: 4194304
   # (optional) How long the admin config catalog reuses a scope's model lists while its endpoint
   # config is unchanged, in milliseconds. Defaults to 120000 (two minutes), at most 3600000 (one
   # hour); 0 resolves them on every read (a fetched list may still come from the two-minute
@@ -1865,6 +1865,13 @@ endpoints:
 #     maxStartupMs: 10000
 #     maxIdleWorkers: 1
 #     idleWorkerMs: 30000
+#   # Operator-only companion for PDF/DOCX text extraction and PDF page validation.
+#   # Standard Compose provisions the service and token. External deployments install
+#   # the processor separately with a read-only token mount and a verified HTTPS origin.
+#   extractionService:
+#     url: http://extraction:8000
+#     tokenFile: /run/extraction/token
+#     deadlineMs: 12000
 #   # Store best-effort text for inferred tool-routed message attachments. On each turn,
 #   # deliver it only if no available tool can read the type. Off by default; also configurable
 #   # under endpoints.default or a provider/custom endpoint name. Explicit destinations stand.

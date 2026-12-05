@@ -2,11 +2,12 @@ import os from 'os';
 import path from 'path';
 import * as fs from 'fs';
 import JSZip from 'jszip';
+import { ExtractionServiceError } from '../extraction/client';
 import { docx, grid, paragraph } from './docx.helper';
 import * as opendocument from './odt.helper';
 import { parseDocument } from './crud';
+import { docxToText } from './docx';
 
-const DOCX = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
 const ODT = 'application/vnd.oasis.opendocument.text';
 
 /** Writes `buffer` out as an upload named `name`, parses it and removes it again. */
@@ -23,8 +24,7 @@ async function parseUpload(name: string, mimetype: string, buffer: Buffer): Prom
 }
 
 /** Writes `body` out as a .docx, parses it as an upload and removes it again. */
-const parseBody = async (body: string): Promise<string> =>
-  parseUpload('upload.docx', DOCX, await docx(body));
+const parseBody = async (body: string): Promise<string> => docxToText(await docx(body));
 
 /** Writes `body` out as an .odt, parses it as an upload and removes it again. */
 const parseOdt = async (body: string): Promise<string> =>
@@ -38,7 +38,17 @@ describe('Document Parser', () => {
       mimetype: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
     } as Express.Multer.File;
 
-    const document = await parseDocument({ file });
+    const text = 'This is a sample DOCX file.\n\n';
+    const extract = jest.fn(async () => ({
+      version: 1 as const,
+      operation: 'document.extract-text' as const,
+      format: 'docx' as const,
+      inputSha256: '',
+      textBytes: Buffer.byteLength(text),
+      segments: [{ kind: 'document' as const, index: 1, text }],
+    }));
+    const document = await parseDocument({ file, extractor: { maxInputBytes: 10485760, extract } });
+    expect(extract).toHaveBeenCalledWith(expect.any(Buffer), 'docx', expect.any(AbortSignal));
 
     expect(document).toEqual({
       bytes: 29,
@@ -49,7 +59,7 @@ describe('Document Parser', () => {
     });
   });
 
-  test('parseDocument() keeps each docx table row together as CSV', async () => {
+  test('the DOCX helper keeps each table row together as CSV', async () => {
     const text = await parseBody(
       paragraph('Intro paragraph.') +
         grid(['Region', 'Product', 'Units'], ['EU', 'Cable', '12'], ['US', 'Hub', '7']) +
@@ -61,8 +71,8 @@ describe('Document Parser', () => {
     );
   });
 
-  test('parseDocument() throws for a docx whose only content is an empty table', async () => {
-    await expect(parseBody(grid(['', ''], [' ', '']))).rejects.toThrow('No text found in document');
+  test('the DOCX helper returns empty text for an empty table', async () => {
+    expect((await parseBody(grid(['', ''], [' ', '']))).trim()).toBe('');
   });
 
   test('parseDocument() parses text from xlsx', async () => {
@@ -296,14 +306,17 @@ describe('Document Parser', () => {
       mimetype: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
     } as Express.Multer.File;
 
-    await expect(parseDocument({ file })).rejects.toThrow('No text found in document');
+    const extract = jest.fn().mockRejectedValue(new ExtractionServiceError('EMPTY_OUTPUT'));
+    await expect(
+      parseDocument({ file, extractor: { maxInputBytes: 10485760, extract } }),
+    ).rejects.toMatchObject({ code: 'EMPTY_OUTPUT' });
   });
 
   test('parseDocument() rejects files exceeding the pre-parse size limit', async () => {
     const file = {
-      originalname: 'oversized.docx',
-      path: path.join(__dirname, 'sample.docx'),
-      mimetype: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+      originalname: 'oversized.xlsx',
+      path: path.join(__dirname, 'sample.xlsx'),
+      mimetype: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
       size: 16 * 1024 * 1024,
     } as Express.Multer.File;
 
@@ -314,9 +327,9 @@ describe('Document Parser', () => {
 
   test('parseDocument() allows files exactly at the size limit boundary', async () => {
     const file = {
-      originalname: 'sample.docx',
-      path: path.join(__dirname, 'sample.docx'),
-      mimetype: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+      originalname: 'sample.xlsx',
+      path: path.join(__dirname, 'sample.xlsx'),
+      mimetype: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
       size: 15 * 1024 * 1024,
     } as Express.Multer.File;
 

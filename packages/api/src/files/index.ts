@@ -45,3 +45,8 @@ export { SpreadsheetBusyError } from './upload/errors';
 export { SpreadsheetLimitError } from './documents/workbook';
 export * from './trash';
 export * from './trashAccess';
+export * from './extraction/client';
+export * from './extraction/upload';
+export * from './extraction/lifetime';
+export * from './extraction/commit';
+export * from './code/direct';

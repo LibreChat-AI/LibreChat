@@ -38,6 +38,9 @@ type ProvisionRun<T> = {
   /** Every upload lands in a new remote location (a Code API upload opens its own session), so
    *  one whose outcome is unknown can neither overwrite nor be overwritten by a later upload. */
   uniqueRemote?: boolean;
+  signal?: AbortSignal;
+  /** Runs after the byte write settles, while its unused provisioning claim still exists. */
+  onCancelled?: (claim: FileStorageClaim) => Promise<void>;
   upload: (
     claim: FileStorageClaim,
     onUploadStart: FileStorageUploadObserver,
@@ -158,6 +161,7 @@ type ProvisionEntry = {
   commit?: FileProvisionCommit;
   attempt?: Promise<unknown>;
   recovering?: boolean;
+  cancelledCleanup?: (claim: FileStorageClaim) => Promise<void>;
 };
 
 function scopeKey(scope: FileStorageScope): string {
@@ -214,6 +218,10 @@ export function createFileProvisionRecovery(): FileProvisionRecovery {
         }
       }
     }
+    if (entry.cancelledCleanup) {
+      await entry.cancelledCleanup(entry.claim);
+      entry.cancelledCleanup = undefined;
+    }
     await release(entry, storage);
     remove(key, destination, entry);
     return entry.value;
@@ -237,7 +245,9 @@ export function createFileProvisionRecovery(): FileProvisionRecovery {
   }
 
   async function run<T>(options: ProvisionRun<T>): Promise<T> {
-    const { file, userId, storage, destination, upload, uniqueRemote } = options;
+    const { file, userId, storage, destination, upload, uniqueRemote, signal, onCancelled } =
+      options;
+    signal?.throwIfAborted();
     const scope = fileScope(file, userId);
     const key = scopeKey(scope);
     if (deletions.has(key)) throw new Error('File provisioning conflicts with deletion');
@@ -282,6 +292,7 @@ export function createFileProvisionRecovery(): FileProvisionRecovery {
       let result: FileProvisionResult<T>;
       let uploadStarted = false;
       try {
+        signal?.throwIfAborted();
         result = await upload(entry.claim, (outcome) => {
           uploadStarted = outcome !== 'rejected';
         });
@@ -298,6 +309,13 @@ export function createFileProvisionRecovery(): FileProvisionRecovery {
           // Preserve the upload error while retaining release-only recovery.
         }
         throw error;
+      }
+      if (signal?.aborted) {
+        // No metadata dispatch occurred. Never replay this cancelled payload.
+        entry.phase = 'release';
+        entry.cancelledCleanup = onCancelled;
+        await settle(key, destination, entry, storage);
+        signal.throwIfAborted();
       }
       entry.value = result.value;
       entry.hasResult = true;

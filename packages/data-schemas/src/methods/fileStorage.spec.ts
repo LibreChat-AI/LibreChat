@@ -172,6 +172,36 @@ describe('file storage fence', () => {
       expect(legacy.expiresAt).toBeUndefined();
     });
 
+    it('fences discarded snapshots while the exclusive provisioning claim is still held', async () => {
+      await reserve();
+      const other = { ...claim, token: 'other-writer' };
+      const cleanup = { ...claim, uncommittedProvision: true as const };
+      expect(await methods.acquireFileProvision(claim)).toBe(true);
+      expect(await peer.acquireFileProvision(other)).toBe(true);
+      expect(await methods.acquireFileDeletion(cleanup)).toBeNull();
+      expect(await peer.releaseFileProvision(other)).toBe(true);
+      expect(await peer.acquireFileDeletion({ ...cleanup, token: other.token })).toBeNull();
+      expect(await methods.acquireFileDeletion(cleanup)).toEqual({ resumed: false });
+      expect(await peer.acquireFileProvision(other)).toBe(false);
+      expect(await methods.releaseFileDeletion({ ...claim, retainDeletion: false })).toBe(true);
+      expect(await methods.releaseFileProvision(claim)).toBe(true);
+      expect(await read()).toBeNull();
+    });
+
+    it('refuses snapshot cleanup once the record owns committed bytes', async () => {
+      await reserve();
+      expect(await methods.acquireFileProvision(claim)).toBe(true);
+      await File.collection.updateOne(
+        { file_id: claim.file_id },
+        { $set: { filepath: '/uploads/committed', bytes: 100 } },
+      );
+      expect(
+        await methods.acquireFileDeletion({ ...claim, uncommittedProvision: true }),
+      ).toBeNull();
+      expect(await methods.releaseFileProvision(claim)).toBe(true);
+      expect((await read())?.filepath).toBe('/uploads/committed');
+    });
+
     it('deletes only the unfinished claim and accepts repeated releases', async () => {
       await reserve();
       expect((await read())?.object).toBe('file');

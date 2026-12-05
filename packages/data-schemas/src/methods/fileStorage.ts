@@ -29,6 +29,13 @@ function claimFilter(data: FileStorageClaim): FilterQuery<IMongoFile> {
   };
 }
 
+const uncommittedSnapshot: FilterQuery<IMongoFile> = {
+  context: FileContext.execute_code_snapshot,
+  filepath: { $exists: false },
+  bytes: { $exists: false },
+  storageKey: { $exists: false },
+};
+
 /** Claims never expire: elapsed time cannot fence an external storage operation. */
 export function createFileStorageMethods(mongoose: typeof import('mongoose')): {
   acquireFileProvision: (data: FileStorageClaim) => Promise<boolean>;
@@ -56,10 +63,7 @@ export function createFileStorageMethods(mongoose: typeof import('mongoose')): {
     const File = mongoose.models.File as Model<IMongoFile>;
     const scope = claimFilter(data);
     const disposable: FilterQuery<IMongoFile> = {
-      context: FileContext.execute_code_snapshot,
-      filepath: { $exists: false },
-      bytes: { $exists: false },
-      storageKey: { $exists: false },
+      ...uncommittedSnapshot,
       'storageOperations.provisioning': [data.token],
       'storageOperations.deletionPending': { $ne: true },
       'storageOperations.deleting': { $exists: false },
@@ -156,7 +160,9 @@ export function createFileStorageMethods(mongoose: typeof import('mongoose')): {
           ? { expiredAt: new Date(data.expiredAt), retentionHold: null }
           : {}),
         'storageOperations.deleting': { $exists: false },
-        'storageOperations.provisioning.0': { $exists: false },
+        ...(data.uncommittedProvision
+          ? { ...uncommittedSnapshot, 'storageOperations.provisioning': [data.token] }
+          : { 'storageOperations.provisioning.0': { $exists: false } }),
       },
       {
         $set: {

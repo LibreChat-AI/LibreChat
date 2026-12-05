@@ -1,13 +1,19 @@
 import * as fs from 'fs';
 import yauzl from 'yauzl';
 import { megabyte, excelMimeTypes, FileSources } from 'librechat-data-provider';
-import type { SpreadsheetParsing } from 'librechat-data-provider';
-import type { TextItem } from 'pdfjs-dist/types/src/display/api';
+import type { ExtractionServiceConfig, SpreadsheetParsing } from 'librechat-data-provider';
+import type { ExtractionLifetime } from '~/files/extraction/lifetime';
 import type { MistralOCRUploadResult, ServerRequest } from '~/types';
+import type { DocumentExtractor } from '~/files/extraction/client';
+import {
+  createDocumentExtractor,
+  extractionText,
+  getExtractionFormat,
+  readExtractionInput,
+} from '~/files/extraction/client';
+import { withExtractionLifetime } from '~/files/extraction/lifetime';
 import { spreadsheetToText } from './spreadsheet';
-import { assertSafeZipSize } from './zipSafety';
 import { contentToText } from './odt';
-import { docxToText } from './docx';
 
 type FileParseFn = (file: Express.Multer.File) => Promise<string>;
 
@@ -23,10 +29,42 @@ const ODT_MAX_DECOMPRESSED_SIZE = 50 * megabyte;
 export async function parseDocument({
   file,
   req,
+  res,
+  extractor,
+  signal,
 }: {
   file: Express.Multer.File;
-  req?: Pick<ServerRequest, 'config'>;
+  req?: ExtractionLifetime['request'] & {
+    config?: Pick<NonNullable<ServerRequest['config']>, 'spreadsheetParsing'> & {
+      fileConfig?: { extractionService?: ExtractionServiceConfig };
+    };
+  };
+  res?: ExtractionLifetime['response'];
+  extractor?: DocumentExtractor;
+  signal?: AbortSignal;
 }): Promise<MistralOCRUploadResult> {
+  const format = getExtractionFormat(file.originalname, file.mimetype);
+  if (format) {
+    const client = extractor ?? createDocumentExtractor(req?.config?.fileConfig?.extractionService);
+    return withExtractionLifetime(
+      { request: req, response: res, signal, deadlineMs: client.deadlineMs },
+      async (signal) => {
+        const result = await client.extract(
+          await readExtractionInput(file, client, signal),
+          format,
+          signal,
+        );
+        const text = extractionText(result);
+        return {
+          filename: file.originalname,
+          bytes: Buffer.byteLength(text, 'utf8'),
+          filepath: FileSources.document_parser,
+          text,
+          images: [],
+        };
+      },
+    );
+  }
   const parseFn = getParserForMimeType(file.mimetype, req?.config?.spreadsheetParsing);
   if (!parseFn) {
     throw new Error(`Unsupported file type in document parser: ${file.mimetype}`);
@@ -61,12 +99,6 @@ function getParserForMimeType(
   mimetype: string,
   configured?: Partial<SpreadsheetParsing>,
 ): FileParseFn | undefined {
-  if (mimetype === 'application/pdf') {
-    return pdfToText;
-  }
-  if (mimetype === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document') {
-    return wordDocToText;
-  }
   if (
     excelMimeTypes.test(mimetype) ||
     mimetype === 'application/vnd.oasis.opendocument.spreadsheet'
@@ -77,39 +109,6 @@ function getParserForMimeType(
     return odtToText;
   }
   return undefined;
-}
-
-/** Parses PDF, returns text inside. */
-async function pdfToText(file: Express.Multer.File): Promise<string> {
-  // Imported inline so that Jest can test other routes without failing due to loading ESM
-  const { getDocument } = await import('pdfjs-dist/legacy/build/pdf.mjs');
-
-  const data = new Uint8Array(await fs.promises.readFile(file.path));
-  const pdf = await getDocument({ data }).promise;
-
-  let fullText = '';
-  for (let i = 1; i <= pdf.numPages; i++) {
-    const page = await pdf.getPage(i);
-    const textContent = await page.getTextContent();
-    const pageText = textContent.items
-      .filter((item): item is TextItem => !('type' in item))
-      .map((item) => item.str)
-      .join(' ');
-    fullText += pageText + '\n';
-  }
-
-  return fullText;
-}
-
-/** Parses Word document, returns text inside, with each table as CSV rows. */
-async function wordDocToText(file: Express.Multer.File): Promise<string> {
-  const buffer = await fs.promises.readFile(file.path);
-  /* Reject zip-bomb DOCX before mammoth's internal extractor runs.
-   * mammoth has no decompressed-size cap of its own; without this, a
-   * sub-1MB compressed bomb (~200x ratio) would block the event loop
-   * and spike RSS to ~1GB. See SEC review on PR #12934. */
-  await assertSafeZipSize(buffer, { name: file.originalname ?? 'docx' });
-  return docxToText(buffer);
 }
 
 /** Parses OpenDocument Text (.odt), returns text inside, with each table as CSV rows. */

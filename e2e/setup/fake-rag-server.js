@@ -34,6 +34,7 @@
 
 const http = require('http');
 const busboy = require('busboy');
+const { serveExtractionFixture } = require('./fake-extraction');
 const { keepIdleConnections } = require('./keepalive');
 
 const PORT = parseInt(process.env.E2E_RAG_API_PORT || '8791', 10);
@@ -214,6 +215,12 @@ const server = http.createServer((req, res) => {
     if ((pathname === '/health' || pathname === '/') && req.method === 'GET') {
       res.writeHead(200, { 'Content-Type': 'text/plain' });
       res.end('ok');
+      return;
+    }
+
+    // Share the local network fixture port with the isolated extraction test double.
+    if (pathname === '/v1/capabilities' || pathname === '/v1/extract-text') {
+      await serveExtractionFixture(req, res, pathname, process.env.E2E_EXTRACTION_TOKEN_FILE);
       return;
     }
 
