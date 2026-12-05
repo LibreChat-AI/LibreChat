@@ -1027,7 +1027,8 @@ export interface MessageMethods {
     claimId: string;
     batchId: string;
     dispatchId: string;
-    members: NonNullable<NonNullable<IMessage['subagentTask']>['resultClaim']>['members'];
+    previousDispatchId?: string;
+    members?: NonNullable<NonNullable<IMessage['subagentTask']>['resultClaim']>['members'];
   }): Promise<boolean>;
   releaseSubagentCompletionBatch(input: {
     userId: string;
@@ -3386,6 +3387,7 @@ export function createMessageMethods(
     claimId,
     batchId,
     dispatchId,
+    previousDispatchId,
     members,
   }) => {
     const Message = mongoose.models.Message as Model<IMessage>;
@@ -3397,14 +3399,16 @@ export function createMessageMethods(
         'subagentTask.resultClaim.kind': 'wakeup',
         'subagentTask.resultClaim.claimId': claimId,
         'subagentTask.resultClaim.batchId': batchId,
-        'subagentTask.resultClaim.batchFrozen': { $ne: true },
+        ...(previousDispatchId == null
+          ? { 'subagentTask.resultClaim.batchFrozen': { $ne: true } }
+          : { 'subagentTask.resultClaim.dispatchId': previousDispatchId }),
         'subagentTask.resultClaim.releasing': { $ne: true },
       },
       {
         $set: {
           'subagentTask.resultClaim.batchFrozen': true,
           'subagentTask.resultClaim.dispatchId': dispatchId,
-          'subagentTask.resultClaim.members': members,
+          ...(members != null && { 'subagentTask.resultClaim.members': members }),
         },
       },
       { timestamps: false },

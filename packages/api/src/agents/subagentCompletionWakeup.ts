@@ -1099,7 +1099,6 @@ export function createSubagentCompletionWakeupResolver({
         siblings,
       ),
       ...(batch &&
-        !frozen &&
         batchId != null && {
           beginDispatch: async () => {
             if (
@@ -1110,7 +1109,9 @@ export function createSubagentCompletionWakeupResolver({
                 claimId: root.claimId,
                 batchId,
                 dispatchId,
-                members: siblings.map(({ member }) => member),
+                ...(frozen
+                  ? { previousDispatchId: assignment?.dispatchId }
+                  : { members: siblings.map(({ member }) => member) }),
               }))
             ) {
               throw executionError('The child result batch is being finalized.', {
