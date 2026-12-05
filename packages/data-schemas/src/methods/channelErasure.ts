@@ -8,6 +8,7 @@ import { createApplicationModel } from '~/models/discord/application';
 import { createSlackInstallModel } from '~/models/slackWorkspace';
 import { createSlackThreadRouteModel } from '~/models/slackRoute';
 import { createAgentApiKeyModel } from '~/models/agentApiKey';
+import { createBindingModel } from '~/models/discord/binding';
 import { createAgentChannelModel } from '~/models/channel';
 import { createGuildModel } from '~/models/discord/guild';
 import { createIndexesWithRetry } from '~/utils/retry';
@@ -35,6 +36,22 @@ export async function eraseChannelPersistenceForUser(
     tenantId: owner.tenantId || { $in: [null, ''] },
     $or: [{ createdBy: owner.userId }, { applicationOwner: owner.userId }],
   });
+  const bindings = createBindingModel(mongoose);
+  const partition = owner.tenantId || { $in: [null, ''] };
+  await bindings.deleteMany({
+    tenantId: partition,
+    $or: [{ installationOwner: owner.userId }, { applicationOwner: owner.userId }],
+  });
+  // Cancel staged writes first: a publication that already won is then cleared by the
+  // current-owner sweep. Keep its revision so an old first assignment cannot restore it.
+  await bindings.updateMany(
+    { tenantId: partition, 'pending.createdBy': owner.userId },
+    { $unset: { pending: '' } },
+  );
+  await bindings.updateMany(
+    { tenantId: partition, 'current.createdBy': owner.userId },
+    { $unset: { current: '', pending: '' } },
+  );
   const tenantId = owner.tenantId || '_';
   await createAgentApiKeyModel(mongoose).deleteMany({
     userId: owner.userId,
@@ -56,7 +73,6 @@ export async function eraseChannelPersistenceForUser(
   });
   const channels = createAgentChannelModel(mongoose);
   await createIndexesWithRetry(channels);
-  const partition = owner.tenantId || { $in: [null, ''] };
   const connections = channels
     .find({ createdBy: owner.userId, tenantId: partition })
     .select('channelId tenantId')
