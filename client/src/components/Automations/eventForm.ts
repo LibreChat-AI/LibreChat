@@ -349,8 +349,8 @@ export function useEventForm({
     return matching.length > 0 ? matching : connections;
   }, [isNew, initialProvider, connections]);
 
-  const [agentId, setAgentId] = useState(subscription?.agentId ?? initialAgentId ?? '');
-  const [connection, setConnectionState] = useState(() => {
+  const [initialAgent] = useState(() => subscription?.agentId ?? initialAgentId ?? '');
+  const [initialConnection] = useState(() => {
     if (subscription?.connection != null) {
       return subscription.connection;
     }
@@ -359,6 +359,8 @@ export function useEventForm({
     }
     return '';
   });
+  const [agentId, setAgentId] = useState(initialAgent);
+  const [connection, setConnectionState] = useState(initialConnection);
   const [events, setEvents] = useState<string[]>(subscription?.events ?? []);
   const [prompt, setPrompt] = useState(subscription?.prompt ?? '');
   const [picked, setPicked] = useState<SubscriptionActors | undefined>(subscription?.actors);
@@ -525,6 +527,8 @@ export function useEventForm({
       return patch != null;
     }
     return (
+      agentId !== initialAgent ||
+      connection !== initialConnection ||
       events.length > 0 ||
       prompt.trim() !== '' ||
       hasFilterInput ||
@@ -543,6 +547,10 @@ export function useEventForm({
     subscription,
     nextFields,
     patch,
+    agentId,
+    initialAgent,
+    connection,
+    initialConnection,
     events.length,
     prompt,
     hasFilterInput,

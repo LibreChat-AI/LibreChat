@@ -180,6 +180,7 @@ test.describe('agent events', () => {
     /** Expand to full-page editor and verify accessibility there too. */
     await editor.getByRole('button', { name: 'Open in full page' }).click();
     await expect(page).toHaveURL(/\/automations\?subscription=/);
+    await expect(page.getByTestId('app-pane')).not.toHaveAttribute('inert');
     await expect(page.getByRole('form', { name: 'Edit event subscription' })).toBeVisible();
     const pageScan = await new AxeBuilder({ page }).include('[data-page]').analyze();
     expect(pageScan.violations).toEqual([]);
