@@ -15,6 +15,8 @@ import {
   createOpenIDUser,
   isOpenIdIssuerMatch,
   normalizeOpenIdIssuer,
+  getOpenIdSessionExpiry,
+  resolveProviderSessionIssuer,
 } from './openid';
 import { recordOpenIDUserLookup } from '~/app/metrics';
 
@@ -35,6 +37,42 @@ jest.mock('~/app/metrics', () => ({
   isMetricsConfigured: jest.fn(() => true),
   recordOpenIDUserLookup: jest.fn(),
 }));
+
+describe('getOpenIdSessionExpiry', () => {
+  it('uses SESSION_EXPIRY when OpenID token reuse is disabled', () => {
+    expect(
+      getOpenIdSessionExpiry({
+        SESSION_EXPIRY: '1000 * 60 * 15',
+        OPENID_REUSE_MAX_SESSION_AGE_MS: '1000 * 60 * 60',
+      }),
+    ).toBe(900_000);
+  });
+
+  it('extends to the reuse window when token reuse is enabled', () => {
+    expect(
+      getOpenIdSessionExpiry({
+        SESSION_EXPIRY: '1000 * 60 * 15',
+        OPENID_REUSE_TOKENS: 'true',
+        OPENID_REUSE_MAX_SESSION_AGE_MS: '1000 * 60 * 60',
+      }),
+    ).toBe(3_600_000);
+  });
+
+  it('keeps a longer SESSION_EXPIRY when the reuse window is shorter', () => {
+    expect(
+      getOpenIdSessionExpiry({
+        SESSION_EXPIRY: '1000 * 60 * 60 * 2',
+        OPENID_REUSE_TOKENS: 'true',
+        OPENID_REUSE_MAX_SESSION_AGE_MS: '1000 * 60 * 60',
+      }),
+    ).toBe(7_200_000);
+  });
+
+  it('falls back to the defaults when nothing is set', () => {
+    expect(getOpenIdSessionExpiry({})).toBe(900_000);
+    expect(getOpenIdSessionExpiry({ OPENID_REUSE_TOKENS: 'true' })).toBe(900_000);
+  });
+});
 
 describe('normalizeOpenIdIssuer', () => {
   it('normalizes blank, trailing-slash, and discovery-document issuers', () => {
@@ -93,6 +131,40 @@ describe('isOpenIdIssuerMatch', () => {
   it('rejects when either issuer is missing', () => {
     expect(isOpenIdIssuerMatch(undefined, 'https://issuer.example.com')).toBe(false);
     expect(isOpenIdIssuerMatch('https://issuer.example.com', undefined)).toBe(false);
+  });
+});
+
+describe('resolveProviderSessionIssuer', () => {
+  it('resolves a {tenantid} template to the concrete tenant issuer a token carries', () => {
+    expect(
+      resolveProviderSessionIssuer(
+        'https://login.microsoftonline.com/{tenantid}/v2.0',
+        'https://login.microsoftonline.com/11111111-2222-3333-4444-555555555555/v2.0',
+      ),
+    ).toBe('https://login.microsoftonline.com/11111111-2222-3333-4444-555555555555/v2.0');
+  });
+
+  it('returns the configured issuer unchanged for a non-template deployment', () => {
+    expect(
+      resolveProviderSessionIssuer('https://issuer.example.com', 'https://issuer.example.com/'),
+    ).toBe('https://issuer.example.com');
+  });
+
+  it('returns the configured template when the token issuer does not match it', () => {
+    const templateIssuer = 'https://login.microsoftonline.com/{tenantid}/v2.0';
+    expect(resolveProviderSessionIssuer(templateIssuer, 'https://attacker.example.com')).toBe(
+      templateIssuer,
+    );
+  });
+
+  it('returns the configured issuer unchanged when no token issuer is given', () => {
+    expect(resolveProviderSessionIssuer('https://issuer.example.com', undefined)).toBe(
+      'https://issuer.example.com',
+    );
+  });
+
+  it('returns undefined when the configured issuer cannot be normalized', () => {
+    expect(resolveProviderSessionIssuer(undefined, 'https://issuer.example.com')).toBeUndefined();
   });
 });
 

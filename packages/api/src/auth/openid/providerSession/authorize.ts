@@ -1,0 +1,199 @@
+import { OPENID_SESSION_ENDED } from 'librechat-data-provider';
+import type {
+  ProviderSessionOperationData,
+  ProviderSessionEstablishResult,
+  ProviderSessionAuthorizeResult,
+} from '@librechat/data-schemas';
+import type { ProviderSessionRef } from 'librechat-data-provider';
+import type { ResolvedBackchannelLogoutConfig } from './config';
+import type { OpenIDLogger } from '../types';
+import { ProviderSessionUnavailableError } from './errors';
+import { getSafeErrorMetadata } from '~/utils/errors';
+import { hashProviderSessionId } from './ref';
+
+/** A login callback recheck found it older than `callbackGraceMs` allows before establishing. */
+export const CALLBACK_EXPIRED = 'CALLBACK_EXPIRED' as const;
+
+export interface ProviderSessionMethodsDeps {
+  establish: (data: ProviderSessionOperationData) => Promise<ProviderSessionEstablishResult>;
+  authorize: (data: ProviderSessionOperationData) => Promise<ProviderSessionAuthorizeResult>;
+}
+
+export interface CreateProviderSessionAuthorizerOptions {
+  methods: ProviderSessionMethodsDeps;
+  /** Resolves `registration.openidBackchannelLogout`. A rejection must not be treated as mode
+   *  `'off'`; callers below surface it as `ProviderSessionUnavailableError`. */
+  getConfig: () => Promise<ResolvedBackchannelLogoutConfig>;
+  logger: OpenIDLogger;
+  now?: () => Date;
+}
+
+export interface ProviderSessionEstablishInput {
+  ref: ProviderSessionRef | null;
+  subject?: string;
+  expiresAt: Date;
+  /** When the login callback started; checked against `callbackGraceMs`. */
+  callbackIssuedAt: Date;
+}
+
+export type ProviderSessionEstablishOutcome =
+  | { ok: true }
+  | {
+      ok: false;
+      code: typeof OPENID_SESSION_ENDED | typeof CALLBACK_EXPIRED;
+    };
+
+export interface ProviderSessionAuthorizeInput {
+  ref: ProviderSessionRef | null;
+  subject?: string;
+  expiresAt: Date;
+}
+
+export type ProviderSessionAuthorizeOutcome =
+  | { ok: true }
+  | { ok: false; code: typeof OPENID_SESSION_ENDED };
+
+export interface ProviderSessionAuthorizer {
+  establish: (input: ProviderSessionEstablishInput) => Promise<ProviderSessionEstablishOutcome>;
+  /** Final authorization step before publication: Set-Cookie or an equivalent response write. */
+  authorize: (input: ProviderSessionAuthorizeInput) => Promise<ProviderSessionAuthorizeOutcome>;
+  /** The resolved mode, for callers that must skip provider-session work entirely under `'off'`.
+   *  Rejects the same way `authorize`/`establish` do when the config cannot be loaded. */
+  getMode: () => Promise<ResolvedBackchannelLogoutConfig['mode']>;
+}
+
+function refLogMeta(ref: ProviderSessionRef): {
+  issuer: string;
+  clientId: string;
+  sidHash: string;
+} {
+  return { issuer: ref.issuer, clientId: ref.clientId, sidHash: hashProviderSessionId(ref.sid) };
+}
+
+export function createProviderSessionAuthorizer({
+  methods,
+  getConfig,
+  logger,
+  now = () => new Date(),
+}: CreateProviderSessionAuthorizerOptions): ProviderSessionAuthorizer {
+  /** Loads the config, surfacing a failed load as `ProviderSessionUnavailableError` rather than
+   *  any fallback (a stale value, or mode `'off'`). */
+  async function loadConfig(): Promise<ResolvedBackchannelLogoutConfig> {
+    try {
+      return await getConfig();
+    } catch (error) {
+      logger.error(
+        '[providerSession] backchannel-logout config unavailable',
+        getSafeErrorMetadata(error),
+      );
+      throw new ProviderSessionUnavailableError('Provider session check unavailable', {
+        cause: error,
+      });
+    }
+  }
+
+  async function establish(
+    input: ProviderSessionEstablishInput,
+  ): Promise<ProviderSessionEstablishOutcome> {
+    const config = await loadConfig();
+    if (config.mode === 'off') {
+      return { ok: true };
+    }
+
+    if (input.ref == null) {
+      /** Logged at login only, not on each refresh: the operator must know the provider sends
+       *  no `sid` before a back-channel logout can end this session. */
+      logger.warn(
+        '[providerSession] login has no provider session (sid) to record; a back-channel logout cannot end it',
+        { mode: config.mode },
+      );
+      return { ok: true };
+    }
+
+    /** Only a login with a provider session can be ended by a logout during the callback, so a
+     *  login without one is not refused for its age. */
+    const current = now();
+    if (current.getTime() - input.callbackIssuedAt.getTime() > config.callbackGraceMs) {
+      return { ok: false, code: CALLBACK_EXPIRED };
+    }
+
+    try {
+      const result = await methods.establish({
+        issuer: input.ref.issuer,
+        clientId: input.ref.clientId,
+        sid: input.ref.sid,
+        subject: input.subject,
+        expiresAt: input.expiresAt,
+        now: current,
+      });
+      if (result.ok) {
+        return { ok: true };
+      }
+      logger.warn('[providerSession] establish denied', {
+        ...refLogMeta(input.ref),
+        resultCode: result.code,
+      });
+      return { ok: false, code: OPENID_SESSION_ENDED };
+    } catch (error) {
+      logger.warn('[providerSession] establish check unavailable; continuing in record mode', {
+        ...refLogMeta(input.ref),
+        error: getSafeErrorMetadata(error),
+      });
+      return { ok: true };
+    }
+  }
+
+  async function authorize(
+    input: ProviderSessionAuthorizeInput,
+  ): Promise<ProviderSessionAuthorizeOutcome> {
+    const config = await loadConfig();
+    if (config.mode === 'off') {
+      return { ok: true };
+    }
+
+    if (input.ref == null) {
+      return { ok: true };
+    }
+
+    try {
+      const result = await methods.authorize({
+        issuer: input.ref.issuer,
+        clientId: input.ref.clientId,
+        sid: input.ref.sid,
+        subject: input.subject,
+        expiresAt: input.expiresAt,
+        now: now(),
+      });
+      if (result.ok) {
+        return { ok: true };
+      }
+      if (result.code === 'ENDED' || result.code === 'CONFLICT') {
+        return { ok: false, code: OPENID_SESSION_ENDED };
+      }
+
+      // MISSING: an unassociated or legacy credential. record fails open while the rollout
+      // observes legacy sessions.
+      logger.warn(
+        '[providerSession] provider session missing or unassociated; allowed in record mode',
+        {
+          ...refLogMeta(input.ref),
+          resultCode: result.code,
+        },
+      );
+      return { ok: true };
+    } catch (error) {
+      logger.warn('[providerSession] authorize check unavailable; continuing in record mode', {
+        ...refLogMeta(input.ref),
+        error: getSafeErrorMetadata(error),
+      });
+      return { ok: true };
+    }
+  }
+
+  async function getMode(): Promise<ResolvedBackchannelLogoutConfig['mode']> {
+    const config = await loadConfig();
+    return config.mode;
+  }
+
+  return { establish, authorize, getMode };
+}

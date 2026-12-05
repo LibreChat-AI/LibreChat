@@ -1,0 +1,78 @@
+# OpenID back-channel logout
+
+`registration.openidBackchannelLogout` (see `librechat.example.yaml`) lets the configured OpenID
+provider tell LibreChat that a user signed out. The receiver is `POST /oauth/openid/backchannel-logout`.
+It identifies a provider session by `(issuer, clientId, sid)` and marks every LibreChat credential
+bound to that `sid` as revoked, across tenants, without a tenant-scoped or user-wide cutoff.
+
+LibreChat enforces the logout at the session's next renewal, not on every request.
+An access token already issued stays valid until it expires (`SESSION_EXPIRY`, default 15 minutes).
+When the browser client's renewal request is denied, it signs the user out.
+
+The check covers sessions that renew through LibreChat's own refresh token. With
+`OPENID_REUSE_TOKENS` enabled, an OpenID login renews through the provider's refresh token
+instead; LibreChat does not bind or check those sessions. Admin-panel sessions are not covered
+either: an admin-panel OpenID login gets no LibreChat refresh token, and it renews, if at all,
+through the provider's refresh token.
+
+A login whose provider session has a `sid` is refused when its callback arrives more than
+`callbackGraceMs` after the login started. `callbackGraceMs` is never shorter than the OAuth state
+lifetime (`oauthStateTtlMs`) or the OpenID login session lifetime (`SESSION_EXPIRY`, or the
+`OPENID_REUSE_MAX_SESSION_AGE_MS` window when it is longer and `OPENID_REUSE_TOKENS` is on). The
+login page then asks the user to sign in again.
+
+The receiver verifies logout tokens against the provider's key set and caches that set for
+`OPENID_JWKS_URL_CACHE_TIME`. A token signed with a key that the cached set does not have makes
+the receiver fetch the set again, at most once per `jwksRefetchIntervalMs` (default 10 seconds).
+So tokens with random key IDs cannot make the receiver fetch more often than that. A token is
+refused with `400` for an unknown key only after the receiver fetched the set for that token.
+Within the interval after a fetch, the receiver answers `503` instead, because the key can be a
+rotated key that the provider published after that fetch. That `503` counts against the rate
+limit. A provider that does not retry a failed delivery can lose a logout signed with a new key
+within that interval; a lower `jwksRefetchIntervalMs` makes the interval shorter.
+
+The receiver's rate limit (`rateLimit`) counts only requests it rejects: `4xx` answers, and the
+`503` for a key it could not check yet. Valid deliveries, deliveries still in progress, and other
+`5xx` answers do not count, so a mass sign-out or a database outage does not use up the limit.
+
+## Provider setup
+
+**Auth0**: enable back-channel logout on the application and set the back-channel logout URL to
+`https://<domain>/oauth/openid/backchannel-logout`. Auth0 includes `sid` in logout tokens only
+when the application's sessions are session-ID-aware; confirm the initiator you use (global
+logout, another connected application in the same browser) actually sends a `sid`-bearing token
+before relying on it.
+
+**Keycloak**: set the client's back-channel logout URL to the same endpoint and enable "Backchannel
+logout session required" so Keycloak includes `sid`. In testing, Keycloak did not retry a failed
+delivery, so do not rely on a `503` answer being delivered again.
+
+## Rollout
+
+1. Deploy with `mode: 'record'`. The receiver runs and associates sessions with their provider
+   session, but a missing or unassociated session still authenticates (fail open). Confirm the
+   receiver answers `200` for a real logout and that associations appear as expected before moving
+   on.
+2. To roll back, switch to `off`. This turns off all checks and database operations. A session
+   recorded as revoked is not denied while the mode stays `off`.
+   No mode change clears a record's `revokedAt` field. Switching back to `record`
+   enforces the same revocations again. Rollback does not delete authentication data.
+   A session's existing association survives `off` too: a refresh taken while the mode is `off`
+   carries it forward unchanged instead of clearing it.
+   This carry-forward has a limit: a ProviderSession record expires by a TTL (`expiresAt`).
+   Only the `authorize`, `establish`, and `revoke` operations extend that TTL, and none of them
+   run while the mode is `off`. So an association or a revocation survives `off` only until its
+   record expires, which is about the refresh-token lifetime (`REFRESH_TOKEN_EXPIRY`). If `off`
+   stays active longer than that, the record is gone: `record` can no longer deny that session.
+3. A logout notification the provider never delivers (network failure, provider outage, a logout
+   path that does not call the configured URL) cannot be enforced; this design does not poll the
+   provider to compensate, so coverage is limited to notifications that are actually delivered.
+
+## Verifying before production
+
+Test the deployment's actual logout action, including signing out of another application that
+shares the same browser session, and confirm: the `sid` LibreChat records at login matches the one
+the provider sends at logout; a second browser/session for the same user is unaffected; a refresh
+after logout is denied; and signing in again after a denial establishes a new, working session.
+Also test a duplicate delivery (must be harmless) and a temporary database outage during logout
+(must answer a server error, not a false success).

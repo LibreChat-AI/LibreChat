@@ -1,15 +1,25 @@
 const { CacheKeys } = require('librechat-data-provider');
-const { logger, DEFAULT_SESSION_EXPIRY } = require('@librechat/data-schemas');
 const {
+  logger,
+  DEFAULT_SESSION_EXPIRY,
+  DEFAULT_REFRESH_TOKEN_EXPIRY,
+} = require('@librechat/data-schemas');
+const {
+  math,
   isEnabled,
   getAdminPanelUrl,
   isAdminPanelRedirect,
   generateAdminExchangeCode,
+  establishOAuthProviderSession,
   resolveAuthMethod,
 } = require('@librechat/api');
 const { syncUserEntraGroupMemberships } = require('~/server/services/PermissionService');
 const { setAuthTokens } = require('~/server/services/AuthService');
 const { sendOpenIDAuthResponse } = require('~/server/services/OpenIDRefreshRecovery');
+const {
+  getProviderSessionAuthorizer,
+  getProviderSessionClient,
+} = require('~/server/services/ProviderSession');
 const getLogStores = require('~/cache/getLogStores');
 const { checkBan } = require('~/server/middleware');
 const { generateToken } = require('~/models');
@@ -38,8 +48,37 @@ function createOAuthHandler(redirectUri = domains.client) {
         return;
       }
 
+      const isAdminPanelLogin = isAdminPanelRedirect(
+        redirectUri,
+        getAdminPanelUrl(),
+        domains.client,
+      );
+
+      /** Verified before any cookie setter or exchange-code issuance; a denial or unavailable
+       *  check redirects and returns `undefined` here, so the handler must stop. */
+      const providerSessionRef = await establishOAuthProviderSession(
+        {
+          authorizer: getProviderSessionAuthorizer(),
+          getProviderSessionClient,
+          logger,
+          refreshTokenExpiryMs: math(
+            process.env.REFRESH_TOKEN_EXPIRY,
+            DEFAULT_REFRESH_TOKEN_EXPIRY,
+          ),
+        },
+        {
+          req,
+          res,
+          clientDomain: domains.client,
+          adminCallbackUrl: isAdminPanelLogin ? redirectUri : undefined,
+        },
+      );
+      if (providerSessionRef === undefined) {
+        return;
+      }
+
       /** Check if this is an admin panel redirect (cross-origin or same-origin subpath) */
-      if (isAdminPanelRedirect(redirectUri, getAdminPanelUrl(), domains.client)) {
+      if (isAdminPanelLogin) {
         /** For admin panel, generate exchange code instead of setting cookies */
         const cache = getLogStores(CacheKeys.ADMIN_OAUTH_EXCHANGE);
         const sessionExpiry = Number(process.env.SESSION_EXPIRY) || DEFAULT_SESSION_EXPIRY;
@@ -89,6 +128,7 @@ function createOAuthHandler(redirectUri = domains.client) {
         });
       } else {
         await setAuthTokens(req.user._id, res, null, req, {
+          providerSession: providerSessionRef,
           authMethod: resolveAuthMethod(req.user.provider),
         });
         if (

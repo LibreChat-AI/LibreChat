@@ -609,6 +609,13 @@ registration:
   # openidDiscovery:
   #   startupAttempts: 1   # attempts before startup continues; 0 = background retries only
   #   retryDelayMs: 5000   # delay between startup and background attempts
+  # OpenID back-channel logout (default mode 'off' keeps today's behavior; no receiver, no DB ops)
+  # openidBackchannelLogout:
+  #   mode: 'off'   # 'off' | 'record' (associate sessions, deny revoked ones, fail open)
+  #   algorithms: ['RS256']
+  #   clockToleranceSec: 60
+  #   maxTokenAgeSec: 120
+  #   jwksRefetchIntervalMs: 10000  # shortest time between two fetches of the provider's key set
 
 # Example Balance settings
 # balance:
