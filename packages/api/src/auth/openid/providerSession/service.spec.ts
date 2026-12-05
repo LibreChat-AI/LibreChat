@@ -40,6 +40,7 @@ describe('createProviderSessionService', () => {
       getOpenIdClient: jest.fn(),
       getClientId: jest.fn(),
       getLoginSessionMaxAgeMs: () => 3_600_000,
+      storeOpenIDSession: jest.fn(),
       logger: makeLogger(),
     });
 
@@ -234,6 +235,7 @@ describe('createProviderSessionService', () => {
           .mockResolvedValue({ registration: { openidBackchannelLogout: { mode: 'record' } } }),
         getOpenIdClient: () => ({ issuer: 'https://idp.example.com/' }),
         getClientId: () => 'librechat',
+        getLoginSessionMaxAgeMs: () => 0,
         storeOpenIDSession,
         logger: makeLogger(),
       });
