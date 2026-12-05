@@ -1432,6 +1432,12 @@ export const discordChannelConfigSchema = z
     enabled: z.boolean().default(false),
     requestTimeoutMs: z.number().int().min(1000).max(30_000).default(10_000),
     maxResponseBytes: z.number().int().min(1024).max(16_777_216).default(4_194_304),
+    flowLifetimeMs: z.number().int().min(60_000).max(3_600_000).default(600_000),
+    botPermissions: z
+      .string()
+      .regex(/^(0|[1-9]\d{0,19})$/)
+      .refine((value) => value.length < 20 || value <= '18446744073709551615')
+      .default('0'),
     applicationClaimTtlMs: z.number().int().min(1000).max(3_600_000).default(60_000),
     gateway: z
       .object({ enabled: z.boolean().default(false) })
