@@ -1015,6 +1015,12 @@ export interface MessageMethods {
     claimId: string;
     members: NonNullable<NonNullable<IMessage['subagentTask']>['resultClaim']>['members'];
   }): Promise<boolean>;
+  releaseSubagentCompletionBatch(input: {
+    userId: string;
+    tenantId?: string;
+    parentRunId: string;
+    claimId: string;
+  }): Promise<void>;
   releaseSubagentTaskResultClaim(params: {
     userId: string;
     conversationId: string;
@@ -3315,6 +3321,26 @@ export function createMessageMethods(
     return result.modifiedCount === 1;
   };
 
+  const releaseSubagentCompletionBatch: MessageMethods['releaseSubagentCompletionBatch'] = async ({
+    userId,
+    tenantId,
+    parentRunId,
+    claimId,
+  }) => {
+    const Message = mongoose.models.Message as Model<IMessage>;
+    await Message.updateMany(
+      {
+        user: userId,
+        tenantId: tenantId ?? null,
+        'subagentTask.parentRunId': parentRunId,
+        'subagentTask.resultClaim.kind': 'wakeup',
+        'subagentTask.resultClaim.claimId': claimId,
+      },
+      { $unset: { 'subagentTask.resultClaim': 1 } },
+      { timestamps: false },
+    );
+  };
+
   /** Releases only the exact consumer assignment. This is used when a
    * pre-admission automatic continuation is definitively rejected, allowing a
    * later manual poll (or the same delivery retry) to claim the durable result. */
@@ -5249,6 +5275,7 @@ export function createMessageMethods(
     getSubagentTaskControlReplay,
     claimSubagentTaskResult,
     freezeSubagentCompletion,
+    releaseSubagentCompletionBatch,
     releaseSubagentTaskResultClaim,
     getMessages: (filter, select, options) =>
       readHistory(filter, (witness) => getMessages(filter, select, options, witness), options),

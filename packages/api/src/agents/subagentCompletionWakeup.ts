@@ -55,7 +55,7 @@ type WakeupMethods = Pick<ConversationMethods, 'getConvo'> &
   Partial<
     Pick<AgentTriggerDeliveryMethods, 'listSubagentCompletionSiblings' | 'getAgentTriggerDelivery'>
   > &
-  Partial<Pick<MessageMethods, 'freezeSubagentCompletion'>> &
+  Partial<Pick<MessageMethods, 'freezeSubagentCompletion' | 'releaseSubagentCompletionBatch'>> &
   Pick<
     MessageMethods,
     'claimSubagentTaskResult' | 'getMessages' | 'releaseSubagentTaskResultClaim'
@@ -921,7 +921,12 @@ export function createSubagentCompletionWakeupResolver({
       ...root,
       ...(batch && { members: members ?? [] }),
     });
-    if (batch && claim.status === 'claimed' && fenceGeneration != null) {
+    if (
+      batch &&
+      claim.status === 'claimed' &&
+      fenceGeneration != null &&
+      methods.releaseSubagentCompletionBatch != null
+    ) {
       const previous = claim.message.subagentTask?.resultClaim;
       if (previous?.kind === 'wakeup' && previous.claimId !== root.claimId) {
         const delivery = await methods.getAgentTriggerDelivery?.(previous.claimId);
@@ -946,7 +951,12 @@ export function createSubagentCompletionWakeupResolver({
             });
           }
           if (fence === 'fenced') {
-            await methods.releaseSubagentTaskResultClaim({ ...root, claimId: previous.claimId });
+            await methods.releaseSubagentCompletionBatch({
+              userId,
+              tenantId,
+              parentRunId: envelope.target.parentMessageId,
+              claimId: previous.claimId,
+            });
             claim = await methods.claimSubagentTaskResult({ ...root, members: [] });
           }
         }

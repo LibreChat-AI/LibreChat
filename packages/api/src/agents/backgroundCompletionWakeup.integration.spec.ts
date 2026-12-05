@@ -325,7 +325,19 @@ it.each(['replay', 'fenced', 'started', 'refused', 'undispatched'] as const)(
         });
         if (recovery === 'fenced') expect(inputs[index]).toContain(`output-${taskId}`);
       }
-      expect(fence).toHaveBeenCalledTimes(2);
+      const manual = await methods.claimSubagentTaskResult({
+        userId,
+        conversationId: 'thread-first',
+        taskId: 'first',
+        kind: 'manual',
+        claimId: 'manual',
+      });
+      if (recovery === 'fenced') {
+        expect(manual).toMatchObject({ status: 'acquired', message: { text: 'output-first' } });
+      } else {
+        expect(manual).toMatchObject({ status: 'claimed' });
+      }
+      expect(fence).toHaveBeenCalledTimes(recovery === 'fenced' ? 1 : 2);
       expect(inputs).toHaveLength(recovery === 'fenced' ? 3 : 1);
       return;
     }
