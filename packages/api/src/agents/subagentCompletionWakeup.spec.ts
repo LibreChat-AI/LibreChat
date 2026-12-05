@@ -271,6 +271,28 @@ function orchestrationSnapshot(
 }
 
 describe('createSubagentCompletionWakeupResolver', () => {
+  it('leaves the result unclaimed when the target would create a persisted fork', async () => {
+    const { methods } = resolverMethods();
+    const read = methods.getMessages.getMockImplementation()!;
+    methods.getMessages.mockImplementation(async (filter) =>
+      filter.conversationId === 'conversation-1'
+        ? [
+            ...(await read(filter)),
+            { messageId: 'user-only', parentMessageId: 'wakeup-response', isCreatedByUser: true },
+          ]
+        : read(filter),
+    );
+    const resolve = createSubagentCompletionWakeupResolver({
+      methods: methods as never,
+      getGenerationJob: async () => null,
+      getGenerationEpoch: async () => 123,
+    });
+    await expect(resolve(wakeupEnvelope(), { idempotencyKey: 'delivery-1' })).resolves.toEqual({
+      status: 'settled',
+    });
+    expect(methods.claimSubagentTaskResult).not.toHaveBeenCalled();
+  });
+
   it.each([undefined, 'ask', 'acceptEdits', 'fullAccess'] as const)(
     'inherits parent approval mode %s rather than child or event permissions',
     async (mode) => {

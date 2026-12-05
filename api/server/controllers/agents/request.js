@@ -30,6 +30,10 @@ const {
   isScheduleFireRequest,
   createTriggerExecutionContext,
   toMessageTrigger,
+  isCompletionTurn,
+  isForegroundAppend,
+  resolveForegroundAppend,
+  assertForegroundAppendReady,
   stampMessageTrigger,
   isUnpersistedPreliminaryParent,
   startAgentProjectContextResolution,
@@ -809,13 +813,14 @@ const ResumableAgentController = async (req, res, next, initializeClient, genera
     conversationId: reqConversationId,
     isContinued = false,
     editedContent = null,
-    parentMessageId = null,
     overrideParentMessageId = null,
     responseMessageId: editedResponseMessageId = null,
     scheduleId: bodyScheduleId = null,
     scheduledFor: bodyScheduledFor = null,
     scheduleConfigRevision: bodyScheduleConfigRevision = null,
   } = req.body;
+  let { parentMessageId = null } = req.body;
+  const submittedParent = parentMessageId;
 
   const isScheduledFire = isScheduleFireRequest(req);
   const scheduleId = isScheduledFire ? bodyScheduleId : null;
@@ -1507,6 +1512,10 @@ const ResumableAgentController = async (req, res, next, initializeClient, genera
             streamId: existingStreamId,
             conversationId: claim.existing.conversationId,
             generationCreatedAt: liveJob.createdAt,
+            ...(liveJob.metadata?.userMessage?.parentMessageId != null && {
+              parentMessageId: liveJob.metadata.userMessage.parentMessageId,
+              responseMessageId: liveJob.metadata.responseMessageId,
+            }),
             status: 'resumed',
           },
           generationProtocolVersion,
@@ -1624,6 +1633,7 @@ const ResumableAgentController = async (req, res, next, initializeClient, genera
   let client = null;
   let verifiedInitialAgentId = null;
   let jobCreatedAt;
+  let appendEpoch;
   let providerExecutionId;
   let releaseEventChildLease;
   let scheduleTerminalOutcomeRecorded = false;
@@ -1688,6 +1698,19 @@ const ResumableAgentController = async (req, res, next, initializeClient, genera
       conversationAnchorPromise,
     ]);
     assertChatProjectInstructions({ context, filters: req.config?.filters });
+    if (!isNewConvo && !isRecoveredSteerRequest && isForegroundAppend(req)) {
+      const append = await resolveForegroundAppend({
+        userId,
+        conversationId,
+        parent: parentMessageId,
+        getMessages,
+        getEpoch: () => GenerationJobManager.getGenerationEpoch(streamId),
+        getJob: () => GenerationJobManager.getJobStore().getJob(streamId),
+      });
+      assertForegroundAppendReady(append);
+      appendEpoch = append.epoch;
+      parentMessageId = req.body.parentMessageId = append.parent;
+    }
     const mcpRequestBody = createMCPRuntimeRequestBody({
       messageId: preallocatedResponseMessageId,
       conversationId: effectiveConversationId,
@@ -1728,7 +1751,9 @@ const ResumableAgentController = async (req, res, next, initializeClient, genera
       startupTelemetry,
       ...(recoveredSteerId && { recoveredSteerId }),
       ...(recoveredSteerPayload && { recoveredSteerPayload }),
-      ...(expectedPredecessorCreatedAt != null && { expectedPredecessorCreatedAt }),
+      ...((appendEpoch ?? expectedPredecessorCreatedAt) != null && {
+        expectedPredecessorCreatedAt: appendEpoch ?? expectedPredecessorCreatedAt,
+      }),
       ...(isTriggerContinuation && { rejectActivePredecessor: true }),
       ...(ownedIdempotencyClaim?.claimToken && {
         idempotencyClientRequestId: clientRequestId,
@@ -1944,6 +1969,7 @@ const ResumableAgentController = async (req, res, next, initializeClient, genera
           conversationId,
           generationCreatedAt: jobCreatedAt,
           responseMessageId: preallocatedResponseMessageId,
+          ...(parentMessageId !== submittedParent && { parentMessageId }),
         }),
         generationProtocolVersion,
       );
@@ -3520,10 +3546,25 @@ const ResumableAgentController = async (req, res, next, initializeClient, genera
     const streamStarted = res.headersSent;
     try {
       if (!res.headersSent) {
-        if (error?.code === 'GENERATION_PREDECESSOR_MISMATCH') {
+        if (
+          error?.code === 'SERVER_NOT_READY' ||
+          (appendEpoch != null && error?.code === 'GENERATION_PREDECESSOR_MISMATCH')
+        ) {
+          res.set('Retry-After', '1');
+          sendGenerationJson(
+            res,
+            503,
+            {
+              code: 'SERVER_NOT_READY',
+              error:
+                'The conversation changed before your message could be sent. Please retry shortly.',
+            },
+            generationProtocolVersion,
+          );
+        } else if (error?.code === 'GENERATION_PREDECESSOR_MISMATCH') {
           const currentJob = error.currentJob;
           const currentStatus = currentJob?.status;
-          if (isTriggerContinuation && currentJob?.active === true) {
+          if (isTriggerContinuation && (currentJob?.active === true || isCompletionTurn(req))) {
             res.set('Retry-After', '1');
             sendGenerationJson(
               res,

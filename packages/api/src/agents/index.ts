@@ -65,6 +65,7 @@ export * from './harvest';
 export * from './backgroundCompletion';
 export * from './backgroundClaims';
 export * from './backgroundCompletionWakeup';
+export * from './completionBranch';
 export * from './initialize';
 export * from './instructions';
 export * from './legacy';

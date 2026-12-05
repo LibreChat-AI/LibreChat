@@ -1,0 +1,135 @@
+import { Constants } from 'librechat-data-provider';
+import type { MessageMethods, IMessage } from '@librechat/data-schemas';
+import type { SerializableJobData } from '~/stream/interfaces/IJobStore';
+
+export const COMPLETION_MESSAGE_SELECT = '-_id messageId parentMessageId isCreatedByUser';
+
+type Edge = Pick<IMessage, 'messageId' | 'parentMessageId' | 'isCreatedByUser'>;
+type Target = { status: 'missing' | 'unsafe' } | { status: 'ready'; id: string };
+
+/** Only extend an unambiguous lineage that still reaches the conversation's newest row.
+ * A user-only tip is already occupied, even though it has no assistant response yet. */
+export function completionParent(messages: Edge[], anchor: string): Target {
+  let tip: Edge | undefined;
+  const children = new Map<string, Edge | null>();
+  for (const row of messages) {
+    if (row.messageId === anchor) tip = row;
+    if (row.parentMessageId != null) {
+      children.set(row.parentMessageId, children.has(row.parentMessageId) ? null : row);
+    }
+  }
+  if (tip == null) return { status: 'missing' };
+  const visited = new Set<string>();
+  while (!visited.has(tip.messageId)) {
+    visited.add(tip.messageId);
+    const child = children.get(tip.messageId);
+    if (child === null) return { status: 'unsafe' };
+    if (child === undefined) {
+      return tip.isCreatedByUser === false && tip === messages.at(-1)
+        ? { status: 'ready', id: tip.messageId }
+        : { status: 'unsafe' };
+    }
+    tip = child;
+  }
+  return { status: 'unsafe' };
+}
+
+const MAX_COMPLETIONS = 16;
+
+export function isAutomaticCompletion(type?: string): boolean {
+  return type === 'subagent.completion' || type === 'background-tool.completion';
+}
+
+export function isForegroundAppend(req: {
+  _isAgentTrigger?: boolean;
+  body: Record<string, unknown>;
+}): boolean {
+  const body = req.body;
+  return (
+    req._isAgentTrigger !== true &&
+    typeof body.parentMessageId === 'string' &&
+    body.parentMessageId !== Constants.NO_PARENT &&
+    body.parentMessageId.length > 0 &&
+    !body.isEdited &&
+    !body.isRegenerate &&
+    !body.isContinued &&
+    !body.isTemporary &&
+    !body.compact &&
+    body.editedContent == null &&
+    body.responseMessageId == null &&
+    body.overrideParentMessageId == null &&
+    (body.overrideUserMessageId == null ||
+      (typeof body.messageId === 'string' &&
+        body.overrideUserMessageId === `${body.messageId}${Constants.COMMON_DIVIDER}0`)) &&
+    body.overrideConvoId == null &&
+    body.expectedPredecessorCreatedAt == null &&
+    body.recoverySteerId == null
+  );
+}
+
+export async function resolveForegroundAppend(input: {
+  userId: string;
+  conversationId: string;
+  parent: string;
+  getMessages: MessageMethods['getMessages'];
+  getEpoch: () => Promise<number>;
+  getJob: () => Promise<Pick<
+    SerializableJobData,
+    'status' | 'userMessage' | 'terminalPersistencePending'
+  > | null>;
+}): Promise<{ parent: string; epoch: number } | { status: 'pending' | 'ambiguous' }> {
+  const epoch = await input.getEpoch();
+  const children = (parentMessageId: string) =>
+    input.getMessages(
+      { user: input.userId, conversationId: input.conversationId, parentMessageId },
+      '-_id messageId isCreatedByUser trigger.event.type',
+      { sort: false, limit: 2 },
+    );
+  let parent = input.parent;
+  const [job, initial] = await Promise.all([input.getJob(), children(parent)]);
+  let rows = initial;
+  const active =
+    job?.status === 'running' ||
+    job?.status === 'requires_action' ||
+    job?.terminalPersistencePending === true;
+  const turn = job?.userMessage;
+  const wakeupParent =
+    active && isAutomaticCompletion(turn?.trigger?.event?.type) ? turn?.parentMessageId : undefined;
+  for (let i = 0; i <= MAX_COMPLETIONS; i++) {
+    if (parent === wakeupParent) return { status: 'pending' };
+    if (rows.length > 1 && rows.some((row) => isAutomaticCompletion(row.trigger?.event?.type))) {
+      return { status: 'ambiguous' };
+    }
+    const row = rows[0];
+    if (
+      rows.length !== 1 ||
+      row.isCreatedByUser !== true ||
+      !isAutomaticCompletion(row.trigger?.event?.type)
+    ) {
+      return { parent, epoch };
+    }
+    if (i === MAX_COMPLETIONS) return { status: 'ambiguous' };
+    const responses = await children(row.messageId);
+    if (responses.length !== 1 || responses[0].isCreatedByUser !== false) {
+      return { status: 'ambiguous' };
+    }
+    parent = responses[0].messageId;
+    rows = await children(parent);
+  }
+  return { status: 'ambiguous' };
+}
+
+export function assertForegroundAppendReady(
+  result: Awaited<ReturnType<typeof resolveForegroundAppend>>,
+): asserts result is { parent: string; epoch: number } {
+  if (!('status' in result)) return;
+  if (result.status === 'pending') {
+    throw Object.assign(new Error('Waiting for an automatic completion.'), {
+      code: 'SERVER_NOT_READY',
+    });
+  }
+  throw Object.assign(new Error('Refresh the conversation before sending another message.'), {
+    status: 409,
+    code: 'COMPLETION_BRANCH_CHANGED',
+  });
+}
