@@ -895,7 +895,6 @@ export function createSubagentCompletionWakeupResolver({
       methods.freezeSubagentCompletion != null;
     const members =
       batch &&
-      duration > 0 &&
       terminal.subagentTask?.status !== 'cancelled' &&
       terminal.subagentTask?.resultClaim == null
         ? await subagentSiblings(
@@ -903,21 +902,23 @@ export function createSubagentCompletionWakeupResolver({
             envelope,
             context.idempotencyKey,
             resultTaskId,
-            Math.min(16, getResultBatchSize?.() ?? 8) - 1,
+            completionSettleMs(getSettleMs?.()) > 0
+              ? Math.min(16, getResultBatchSize?.() ?? 8) - 1
+              : 0,
           )
         : undefined;
     const owner = { userId, kind: 'wakeup' as const, claimId: context.idempotencyKey };
     const root = { ...owner, conversationId: registration.threadId, taskId: resultTaskId };
     const claim = await methods.claimSubagentTaskResult({
       ...root,
-      ...(members != null && { members }),
+      ...(batch && { members: members ?? [] }),
     });
     if (claim.status !== 'acquired') return { status: 'settled' };
     const planned = claim.message.subagentTask?.resultClaim?.members ?? [];
     const frozen = claim.message.subagentTask?.resultClaim?.batchFrozen === true;
     const release = async (): Promise<void> => {
       // A definite failure on a retry does not disprove an earlier admission.
-      if (planned.length > 0 && (context.attempt ?? 1) > 1) return;
+      if (frozen && planned.length > 0 && (context.attempt ?? 1) > 1) return;
       await Promise.all(
         planned.map(({ taskId, threadId }) =>
           methods.releaseSubagentTaskResultClaim({ ...owner, conversationId: threadId, taskId }),
@@ -941,7 +942,7 @@ export function createSubagentCompletionWakeupResolver({
             ...owner,
             conversationId: member.threadId,
             taskId: member.taskId,
-            ...(frozen && { replayOnly: true }),
+            ...(frozen ? { replayOnly: true } : { members: [] }),
           });
           return sibling.status === 'acquired' ? { member, message: sibling.message } : null;
         }),

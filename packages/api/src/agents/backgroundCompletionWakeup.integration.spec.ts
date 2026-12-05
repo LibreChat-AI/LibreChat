@@ -192,6 +192,11 @@ it('claims ready subagent siblings in one turn and does not absorb a late result
       subagentThread: {
         parentConversationId: conversationId,
         parentAgentId: agentId,
+        parentMessageId,
+        rootConversationId: conversationId,
+        parentToolCallId: `call-${taskId}`,
+        subagentKind: 'agent',
+        depth: 1,
         subagentType: 'researcher',
       },
     });
@@ -247,10 +252,12 @@ it('claims ready subagent siblings in one turn and does not absorb a late result
   });
   await finish('second', now + 4_000);
   await finish('third', now + 8_000);
+  const list = jest.spyOn(methods, 'listSubagentCompletionSiblings');
   time = now + 10_000;
   await expect(host.dispatch(deliveries[0], options)).rejects.toMatchObject({
     certainty: 'ambiguous',
   });
+  expect(await list.mock.results[0]?.value).toHaveLength(2);
   await finish('late', time + 1);
   time += 10_001;
   await expect(host.dispatch(deliveries[0], { ...options, attempt: 2 })).resolves.toMatchObject({

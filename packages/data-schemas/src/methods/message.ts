@@ -2588,12 +2588,7 @@ export function createMessageMethods(
       if (candidateId === taskId) {
         if (claimable && !replaying && settle != null && kind === 'wakeup') {
           const stamp = task?.settledAt;
-          const settledAt =
-            stamp instanceof Date
-              ? stamp.getTime()
-              : typeof stamp === 'string'
-                ? Date.parse(stamp)
-                : 0;
+          const settledAt = stamp instanceof Date ? stamp.getTime() : Date.parse(String(stamp));
           const until = settledAt + settle.duration;
           if (settledAt > (settle.parentCompletedAt ?? 0) && until > settle.now) {
             return { status: 'settling', until: new Date(until) };
@@ -3256,8 +3251,28 @@ export function createMessageMethods(
     const projection =
       'messageId conversationId parentMessageId sender text error createdAt updatedAt +subagentTask';
     if (!replayOnly) {
+      const claimable =
+        members != null
+          ? { 'subagentTask.resultClaim': { $exists: false } }
+          : {
+              $or: [
+                { 'subagentTask.resultClaim': { $exists: false } },
+                {
+                  'subagentTask.resultClaim.kind': kind,
+                  'subagentTask.resultClaim.claimId': claimId,
+                },
+                ...(kind === 'manual'
+                  ? [
+                      {
+                        'subagentTask.resultClaim.kind': { $exists: false },
+                        'subagentTask.resultClaim.claimId': claimId,
+                      },
+                    ]
+                  : []),
+              ],
+            };
       const acquired = await Message.findOneAndUpdate(
-        { ...scope, 'subagentTask.resultClaim': { $exists: false } },
+        { ...scope, ...claimable },
         { $set: { 'subagentTask.resultClaim': { kind, claimId, claimedAt: new Date(), members } } },
         { new: true, projection },
       ).lean<IMessage | null>();
@@ -3266,10 +3281,7 @@ export function createMessageMethods(
     const existing = await Message.findOne(scope).select(projection).lean<IMessage | null>();
     if (existing == null) return { status: 'not_found' };
     const owner = existing.subagentTask?.resultClaim;
-    if (
-      owner?.claimId === claimId &&
-      (owner.kind === kind || (kind === 'manual' && owner.kind == null))
-    ) {
+    if (owner?.claimId === claimId && owner.kind === kind) {
       return { status: 'acquired', message: existing };
     }
     return { status: 'claimed', message: existing };
