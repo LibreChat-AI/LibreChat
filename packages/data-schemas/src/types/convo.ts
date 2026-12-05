@@ -341,6 +341,7 @@ export interface IConversation extends Document {
   codeRestoreGrant?: { token: string; fingerprint: string };
   codeRunGrant?: { token: string; fingerprint: string };
   codeRestoreCommit?: string;
+  codeRestoreEvidencePin?: string;
   /** Immutable primary persisted-agent attribution for Insights. */
   initial_agent_id?: string | null;
   subagentThread?: TSubagentThreadLineage;

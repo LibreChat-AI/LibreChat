@@ -228,23 +228,31 @@ export function resolvePersistableCodeEnvironmentDecision({
 }
 
 /** When moves are enabled, every ingress must publish its active job before calling this and
- * keep it active through the fenced read. Otherwise no transition can race the decision, so reuse
- * the owner-scoped conversation the ingress already loaded instead of writing an unused revision. */
+ * keep it active through the fenced read. Without moves, only probe for managed state and reuse
+ * the owner-scoped conversation the ingress already loaded. */
 export async function resolveAdmittedCodeEnvironmentDecision({
   appConfig,
   readDecision,
   ...request
 }: Parameters<typeof resolveConversationCodeEnvironmentDecision>[0] & {
   appConfig: Pick<AppConfig, 'endpoints'> | undefined;
-  readDecision: (conversationId: string) => Promise<StoredConversationDecision | null | undefined>;
+  readDecision: (
+    conversationId: string,
+    advanceRevision?: boolean,
+  ) => Promise<(StoredConversationDecision & { legacyAdmissionBlocked?: true }) | null | undefined>;
 }): Promise<{
   decision: ConversationCodeEnvironmentDecision;
   conversation: StoredConversationDecision | null | undefined;
 }> {
-  const conversation =
-    resolveCodeEnvironmentMoveVersion(appConfig) != null
-      ? await readDecision(request.conversationId)
-      : request.conversation;
+  const moves = resolveCodeEnvironmentMoveVersion(appConfig) != null;
+  const { conversationId } = request;
+  const read = conversationId
+    ? await (moves ? readDecision(conversationId) : readDecision(conversationId, false))
+    : null;
+  if (read?.legacyAdmissionBlocked === true) {
+    throw new CodeWorkspaceSelectionError('worker_unavailable');
+  }
+  const conversation = moves ? read : request.conversation;
   return {
     decision: resolveConversationCodeEnvironmentDecision({ ...request, conversation }),
     // Keep owner-loaded metadata, but never the pre-admission environment fields. An absent

@@ -313,10 +313,14 @@ export type {
 export {
   createRestoreBindingStore,
   restoreBindingFingerprint,
+  restoreBindingEvidenceIdentity,
+  isRestoreEvidencePin,
+  matchesRestoreBindingEvidence,
   conversationWorkspaceInstanceId,
 } from './methods/restoreBinding';
 export type {
   RestoreBindingGrant,
+  RestoreBindingEvidence,
   RestoreBindingRequest,
   RestoreBindingScope,
   RestoreBindingStore,

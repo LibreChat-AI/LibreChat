@@ -431,7 +431,6 @@ const executeOpenAIChatCompletion = async (envelope, { req, res }) => {
       }
 
       const getEndpointModels = (endpoint) => getEndpointModelsConfig(req, endpoint);
-      await assertAgentModelAllowed({ agent, getEndpointModels });
       req.turnStartedAt = envelope.receivedAt;
       const { decision: codeEnvironmentDecision, conversation: admittedConversation } =
         await resolveAdmittedCodeEnvironmentDecision({
@@ -440,8 +439,10 @@ const executeOpenAIChatCompletion = async (envelope, { req, res }) => {
           conversationId,
           requestedMode: request.code_environment_mode,
           requestedSelections: request.code_workspaces,
-          readDecision: (id) => db.readAdmittedConvoCodeEnvironmentDecision(principal.userId, id),
+          readDecision: (id, advanceRevision) =>
+            db.readAdmittedConvoCodeEnvironmentDecision(principal.userId, id, advanceRevision),
         });
+      await assertAgentModelAllowed({ agent, getEndpointModels });
       req.resolvedConversation = admittedConversation;
       const agentRuntime = createAgentExecutionContext({
         user: req.user,

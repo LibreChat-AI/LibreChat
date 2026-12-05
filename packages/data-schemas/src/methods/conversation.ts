@@ -99,16 +99,26 @@ function stripActorCheckpointFields(record: Record<string, unknown>): void {
   stripFields(record, ACTOR_CHECKPOINT_FIELDS);
 }
 
+const MANAGED_LANE_FIELDS = [
+  'codeRestoreGrant',
+  'codeRunGrant',
+  'codeRestoreCommit',
+  'codeRestoreEvidencePin',
+  'codeRestoredLane',
+] as const;
+
 /** Written only by the lane methods, so no save, unset or import may reach them. */
 const LANE_PRIVATE_FIELDS = [
   'laneGit',
   'laneGitSeq',
   'codeAttachmentEpoch',
-  'codeRestoreGrant',
-  'codeRunGrant',
-  'codeRestoreCommit',
-  'codeRestoredLane',
+  ...MANAGED_LANE_FIELDS,
 ] as const;
+
+type LegacyCodeEnvironmentRead = Pick<
+  IConversation,
+  'conversationId' | 'codeEnvironmentMode' | 'codeWorkspaces' | 'codeAttachmentEpoch'
+> & { legacyAdmissionBlocked?: true };
 
 /** The lane state a reader may see; the sequence number that fences writes stays private. */
 export type ConvoLaneGitView = Omit<NonNullable<IConversation['laneGit']>, 'seq'>;
@@ -500,10 +510,8 @@ export interface ConversationMethods {
   readAdmittedConvoCodeEnvironmentDecision(
     user: string,
     conversationId: string,
-  ): Promise<Pick<
-    IConversation,
-    'conversationId' | 'codeEnvironmentMode' | 'codeWorkspaces' | 'codeAttachmentEpoch'
-  > | null>;
+    advanceRevision?: boolean,
+  ): Promise<LegacyCodeEnvironmentRead | null>;
   replaceConvoCodeEnvironmentDecision(
     params: {
       user: string;
@@ -3587,25 +3595,35 @@ export function createConversationMethods(
     });
   }
 
-  /**
-   * The decision a run is admitted on, with the attachment epoch of that same document. The epoch
-   * is `0` for a conversation never moved, so a lane report can be fenced by exactly the snapshot
-   * the workspace came from instead of a second read that a move could slip between.
-   */
-  async function readAdmittedConvoCodeEnvironmentDecision(user: string, conversationId: string) {
+  /** Legacy admission cannot run a managed lane. With moves disabled this is a read-only
+   * probe; otherwise the exclusion and revision bump must happen in the same operation. */
+  async function readAdmittedConvoCodeEnvironmentDecision(
+    user: string,
+    conversationId: string,
+    advanceRevision = true,
+  ): Promise<LegacyCodeEnvironmentRead | null> {
     const Conversation = mongoose.models.Conversation as Model<IConversation>;
+    const owner = { user, conversationId };
+    const managed = MANAGED_LANE_FIELDS.map((field) => ({ [field]: { $exists: true } }));
+    const blocked = { conversationId, legacyAdmissionBlocked: true } as const;
+    if (!advanceRevision) {
+      return (await Conversation.exists({ ...owner, $or: managed })) ? blocked : null;
+    }
     const admitted = await withoutMeiliIndexing(
       Conversation.findOneAndUpdate(
-        { user, conversationId },
+        { ...owner, $nor: managed },
         { $inc: { codeEnvironmentRevision: 1 } },
         { new: true, timestamps: false },
       ),
     )
       .select('conversationId codeEnvironmentMode codeWorkspaces +codeAttachmentEpoch')
-      .lean<IConversation>();
-    return admitted == null
-      ? admitted
-      : { ...admitted, codeAttachmentEpoch: admitted.codeAttachmentEpoch ?? 0 };
+      .lean<LegacyCodeEnvironmentRead>();
+    if (admitted != null) {
+      return { ...admitted, codeAttachmentEpoch: admitted.codeAttachmentEpoch ?? 0 };
+    }
+    // A row that exists but was not fenced must never be treated as a new conversation,
+    // even if its managed state changed between the attempted write and this read.
+    return (await Conversation.exists(owner)) ? blocked : null;
   }
 
   /**
@@ -3657,6 +3675,9 @@ export function createConversationMethods(
           codeEnvironmentRevision: expected.codeEnvironmentRevision ?? { $in: [null] },
           codeRestoreGrant: { $exists: false },
           codeRunGrant: { $exists: false },
+          // Even a same-primary replacement advances the epoch signed by the restore evidence.
+          // Don't carry the old pin forward or strand a restored lane without it.
+          ...(preserveLane ? { codeRestoredLane: { $exists: false } } : {}),
         },
         /** The reported lane belongs to the workspace being replaced, so it goes with it. */
         codeEnvironmentMode === 'attached'
@@ -3664,6 +3685,7 @@ export function createConversationMethods(
               $set: { codeEnvironmentMode, codeWorkspaces },
               $unset: {
                 codeRestoreCommit: 1,
+                codeRestoreEvidencePin: 1,
                 ...(preserveLane ? {} : { laneGit: 1, codeRestoredLane: 1 }),
               },
               $inc: { codeEnvironmentRevision: 1, codeAttachmentEpoch: 1 },
@@ -3674,6 +3696,7 @@ export function createConversationMethods(
                 codeWorkspaces: 1,
                 laneGit: 1,
                 codeRestoreCommit: 1,
+                codeRestoreEvidencePin: 1,
                 codeRestoredLane: 1,
               },
               $inc: { codeEnvironmentRevision: 1, codeAttachmentEpoch: 1 },

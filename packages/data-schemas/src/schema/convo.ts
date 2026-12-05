@@ -77,6 +77,7 @@ const convoSchema: Schema<IConversation> = new Schema(
       select: false,
     },
     codeRestoreCommit: { type: String, select: false },
+    codeRestoreEvidencePin: { type: String, select: false },
     codeRestoredLane: {
       type: new Schema(
         {

@@ -196,6 +196,71 @@ describe('initializeClient — processAgent ACL gate', () => {
     },
   });
 
+  it.each([
+    ['fresh', false, 'codeRestoreGrant'],
+    ['fresh', true, 'codeRestoredLane'],
+    ['resume', false, 'codeRestoredLane'],
+    ['resume', true, 'codeRestoreGrant'],
+  ])(
+    'denies %s with moves=%s and %s before provider or workspace I/O',
+    async (path, moves, field) => {
+      const req = makeReq();
+      const isResume = path === 'resume';
+      const requestBody = {
+        ...req.body,
+        codeEnvironmentMode: 'attached',
+        codeWorkspaces: [
+          { environmentId: 'machine', workspaceId: 'checkout', checkout: 'isolated' },
+        ],
+      };
+      if (!isResume) req.body = requestBody;
+      req.config.endpoints.agents = {
+        capabilities: ['execute_code', 'stateful_code_sessions'],
+        statefulCodeSessions: { conversationMoves: { enabled: moves } },
+      };
+      const { collection } = mongoose.models.Conversation;
+      const { insertedId } = await collection.insertOne({
+        user: req.user.id,
+        conversationId: requestBody.conversationId,
+        endpoint: 'agents',
+        codeEnvironmentMode: 'attached',
+        codeWorkspaces: requestBody.codeWorkspaces,
+        codeEnvironmentRevision: 7,
+        [field]: {},
+      });
+      req.resolvedConversation = await db.getConvo(req.user.id, requestBody.conversationId);
+      expect(req.resolvedConversation).not.toHaveProperty(field);
+      const fetch = jest.spyOn(globalThis, 'fetch');
+      try {
+        await expect(
+          initializeClient({
+            req,
+            res: {},
+            requestBody: isResume ? requestBody : undefined,
+            isResume,
+            endpointOption: makeEndpointOption(),
+          }),
+        ).rejects.toMatchObject({
+          code: ErrorTypes.CODE_WORKSPACE_UNAVAILABLE,
+          reason: 'worker_unavailable',
+        });
+        expect(await collection.findOne({ _id: insertedId })).toMatchObject({
+          codeEnvironmentRevision: 7,
+          [field]: {},
+        });
+        expect(mockValidateAgentModel).not.toHaveBeenCalled();
+        expect(getEndpointModelsConfig).not.toHaveBeenCalled();
+        expect(mockInitializeAgent).not.toHaveBeenCalled();
+        expect(loadAgentTools).not.toHaveBeenCalled();
+        expect(mockLoadToolsForExecution).not.toHaveBeenCalled();
+        expect(agentClientArgs).toBeUndefined();
+        expect(fetch).not.toHaveBeenCalled();
+      } finally {
+        fetch.mockRestore();
+      }
+    },
+  );
+
   it.each([false, true])('defers host credential resolution with restored=%s', async (restored) => {
     const upstreamTokenProvider = jest.fn();
     const resolveUpstreamTokenProvider = jest.fn().mockResolvedValue(upstreamTokenProvider);
@@ -1225,14 +1290,20 @@ describe('initializeClient — processAgent ACL gate', () => {
     expect(initializeParams.agent.skills_enabled).toBe(expectedEnabled);
   });
 
-  it('loads model validation and skill permissions without serial waits', async () => {
+  it('gates model validation on admission without waiting for skill permissions', async () => {
+    const admission = deferred();
+    const validating = deferred();
     const models = deferred();
+    const read = jest
+      .spyOn(db, 'readAdmittedConvoCodeEnvironmentDecision')
+      .mockReturnValue(admission.promise);
     const createPermission = deferred();
     const req = makeReq();
     req.config.endpoints.agents = { capabilities: ['skills'] };
     mockInitializeAgent.mockResolvedValue(makePrimaryConfig([]));
     getEndpointModelsConfig.mockReturnValueOnce(models.promise);
     mockValidateAgentModel.mockImplementationOnce(async ({ agent, getEndpointModels }) => {
+      validating.resolve();
       await getEndpointModels(agent.provider);
       return { isValid: true };
     });
@@ -1250,6 +1321,10 @@ describe('initializeClient — processAgent ACL gate', () => {
 
       expect(canCreateSkillSpy).toHaveBeenCalledWith({ req });
       await new Promise((resolve) => setImmediate(resolve));
+      expect(read).toHaveBeenCalledWith(req.user.id, req.body.conversationId, false);
+      expect(mockValidateAgentModel).not.toHaveBeenCalled();
+      admission.resolve(null);
+      await validating.promise;
       expect(mockValidateAgentModel).toHaveBeenCalledTimes(1);
       expect(getEndpointModelsConfig).toHaveBeenCalledTimes(1);
       expect(getEndpointModelsConfig).toHaveBeenCalledWith(req, 'openai');
@@ -1263,6 +1338,7 @@ describe('initializeClient — processAgent ACL gate', () => {
       await initialization;
       expect(mockInitializeAgent).toHaveBeenCalledTimes(1);
     } finally {
+      read.mockRestore();
       canCreateSkillSpy.mockRestore();
     }
   });
@@ -3075,12 +3151,11 @@ describe('initializeClient — subagent loading', () => {
           return;
         }
         await initialization;
-        if (movesEnabled)
-          expect(readSpy).toHaveBeenCalledWith(
-            req.user.id,
-            requestBody?.conversationId ?? req.body.conversationId,
-          );
-        else expect(readSpy).not.toHaveBeenCalled();
+        expect(readSpy).toHaveBeenCalledWith(
+          req.user.id,
+          requestBody?.conversationId ?? req.body.conversationId,
+          movesEnabled ? undefined : false,
+        );
         if (defaultsWithoutAttached) {
           expect(fetchSpy).not.toHaveBeenCalled();
           expect(agentClientArgs.mcpRequestBody).toEqual(

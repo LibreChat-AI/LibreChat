@@ -383,8 +383,20 @@ const initializeClientWithProvider = async ({
   const primaryAgentPromise = endpointOption.agent;
   /** Each validation, including handoff and subagents, loads only its agent's provider models. */
   const getEndpointModels = (endpoint) => getEndpointModelsConfig(req, endpoint);
-  const validatedPrimaryAgentPromise = Promise.resolve(primaryAgentPromise).then(
-    async (primaryAgent) => {
+  const decisionPromise = requestConversationPromise.then((conversation) =>
+    resolveAdmittedCodeEnvironmentDecision({
+      appConfig,
+      conversation,
+      conversationId,
+      requestedMode: runtimeRequestBody?.codeEnvironmentMode,
+      requestedSelections: runtimeRequestBody?.codeWorkspaces,
+      defaultSelections: grantExecution(getMCPRequestContext(req, res))?.codeWorkspaces,
+      readDecision: (id, advanceRevision) =>
+        db.readAdmittedConvoCodeEnvironmentDecision(req.user.id, id, advanceRevision),
+    }),
+  );
+  const validatedPrimaryAgentPromise = Promise.all([primaryAgentPromise, decisionPromise]).then(
+    async ([primaryAgent]) => {
       if (!primaryAgent) {
         throw new AgentNotFoundError();
       }
@@ -691,6 +703,7 @@ const initializeClientWithProvider = async ({
     skillCreateAllowed,
     { skillStates, defaultActiveOnShare },
     primaryAgent,
+    { decision: codeEnvironmentDecision, conversation: admittedConversation },
     requestConversation,
     chatProjectContext,
     toolRoleGrants,
@@ -701,25 +714,15 @@ const initializeClientWithProvider = async ({
     skillCreateAllowedPromise,
     skillStatesPromise,
     validatedPrimaryAgentPromise,
+    decisionPromise,
     requestConversationPromise,
     chatProjectContextPromise,
     toolRoleGrantsPromise,
   ]);
-  /** Preserve the owner-scoped fallback for loaders that share this request. */
-  req.resolvedConversation = requestConversation;
+  /** Preserve the owner-scoped snapshot for loaders that share this request. */
+  req.resolvedConversation = admittedConversation;
   req.chatProjectContext = chatProjectContext;
   req.chatProjectContextEnabled = true;
-  const { decision: codeEnvironmentDecision, conversation: admittedConversation } =
-    await resolveAdmittedCodeEnvironmentDecision({
-      appConfig,
-      conversation: requestConversation,
-      conversationId,
-      requestedMode: runtimeRequestBody?.codeEnvironmentMode,
-      requestedSelections: runtimeRequestBody?.codeWorkspaces,
-      defaultSelections: grantExecution(getMCPRequestContext(req, res))?.codeWorkspaces,
-      readDecision: (id) => db.readAdmittedConvoCodeEnvironmentDecision(req.user.id, id),
-    });
-  req.resolvedConversation = admittedConversation;
   /** Trusted, normalized pair used by every persistence path, including init failures. */
   req._codeEnvironmentDecision = codeEnvironmentDecision;
   runtimeRequestBody = {

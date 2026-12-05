@@ -458,7 +458,7 @@ describe('resolveAdmittedCodeEnvironmentDecision', () => {
     }) as AppConfig;
 
   it.each([undefined, {}, { enabled: false }, { enabled: false, allowAttachDetach: true }])(
-    'reuses the loaded decision without a database fence when moves are disabled: %j',
+    'reuses the loaded decision after the read-only probe when moves are disabled: %j',
     async (conversationMoves) => {
       const readDecision = jest.fn();
       const conversation = {
@@ -474,11 +474,11 @@ describe('resolveAdmittedCodeEnvironmentDecision', () => {
           readDecision,
         }),
       ).toEqual({ decision: { mode: 'attached', codeWorkspaces: [selection] }, conversation });
-      expect(readDecision).not.toHaveBeenCalled();
+      expect(readDecision).toHaveBeenCalledWith('saved', false);
     },
   );
 
-  it('does not read or write again without configuration or a persisted conversation', async () => {
+  it('probes even without configuration or a loaded conversation', async () => {
     const readDecision = jest.fn();
     expect(
       await resolveAdmittedCodeEnvironmentDecision({
@@ -489,7 +489,7 @@ describe('resolveAdmittedCodeEnvironmentDecision', () => {
         readDecision,
       }),
     ).toEqual({ decision: { mode: 'without_attached' }, conversation: null });
-    expect(readDecision).not.toHaveBeenCalled();
+    expect(readDecision).toHaveBeenCalledWith('new-id', false);
   });
 
   it('uses the authoritative admitted read', async () => {

@@ -917,8 +917,8 @@ describe('createResponse controller', () => {
       await createResponse(req, res);
       expect(api.sendResponsesErrorResponse.mock.calls).toEqual([]);
       const fencedRead = require('~/models').readAdmittedConvoCodeEnvironmentDecision;
-      if (movesEnabled) expect(fencedRead).toHaveBeenCalledTimes(1);
-      else expect(fencedRead).not.toHaveBeenCalled();
+      expect(fencedRead).toHaveBeenCalledTimes(1);
+      expect(fencedRead.mock.calls[0][2]).toBe(movesEnabled ? undefined : false);
       expect(api.initializeAgent).toHaveBeenCalledWith(
         expect.objectContaining({
           requestBody: expect.objectContaining({ codeWorkspaces: selections }),
