@@ -33,6 +33,7 @@ const WAKEUP_ADMISSION_DELAY_MS = 250;
 const CHILD_READY_WAIT_MS = 35 * 60_000;
 export const SUBAGENT_COMPLETION_SOURCE = 'subagent-completion';
 const EVENT_TYPE = 'subagent.completion';
+const RECOVERY_RETIREMENT = 'subagent completion retired for batch recovery';
 const MESSAGE_SELECT = 'messageId parentMessageId isCreatedByUser createdAt';
 const TASK_SELECT =
   'messageId conversationId parentMessageId sender text error createdAt updatedAt +subagentTask';
@@ -110,6 +111,7 @@ export interface SubagentCompletionWakeupResolverDeps {
   now?: () => number;
   getSettleMs?: () => number | undefined;
   getResultBatchSize?: () => number | undefined;
+  retireDeadOwner?: (deliveryKey: string, reason: string) => Promise<boolean>;
   fenceGeneration?: (
     userId: string,
     claimId: string,
@@ -715,6 +717,7 @@ export function createSubagentCompletionWakeupResolver({
   getSettleMs,
   getResultBatchSize,
   fenceGeneration,
+  retireDeadOwner,
   getScheduleMCPCompletionState,
 }: SubagentCompletionWakeupResolverDeps): NonNullable<
   AgentTriggerExecutionHostDeps['prepareContinue']
@@ -931,24 +934,32 @@ export function createSubagentCompletionWakeupResolver({
       batch &&
       claim.status === 'claimed' &&
       fenceGeneration != null &&
+      retireDeadOwner != null &&
       methods.releaseSubagentCompletionBatch != null
     ) {
       const previous = claim.message.subagentTask?.resultClaim;
       if (previous?.kind === 'wakeup' && previous.claimId !== root.claimId) {
         const delivery = await methods.getAgentTriggerDelivery?.(previous.claimId);
+        const result = delivery?.result;
+        const retired =
+          delivery?.status === 'succeeded' &&
+          result != null &&
+          typeof result === 'object' &&
+          'reason' in result &&
+          result.reason === RECOVERY_RETIREMENT;
+        const dead = delivery?.status === 'dead' || delivery?.status === 'capability_dead';
         if (
           delivery?.user === userId &&
           delivery.tenantId === tenantId &&
           delivery.requiredWorkerCapability ===
             AGENT_TRIGGER_WORKER_CAPABILITY_SUBAGENT_COMPLETION_BATCH_V1 &&
-          (delivery.status === 'dead' || delivery.status === 'capability_dead')
+          (dead || retired)
         ) {
-          // A dead owner may still have a POST in flight. Only reopen after fencing it.
-          const fence = await fenceGeneration(
-            userId,
-            previous.claimId,
-            envelope.target.conversationId,
-          );
+          // Retire before fencing so normal requeue cannot reuse the recovery tombstone.
+          const fence =
+            retired || (await retireDeadOwner(previous.claimId, RECOVERY_RETIREMENT))
+              ? await fenceGeneration(userId, previous.claimId, envelope.target.conversationId)
+              : 'unavailable';
           if (fence === 'unavailable') {
             throw executionError('The previous child result claim is still being reconciled.', {
               code: 'SUBAGENT_CLAIM_RECONCILING',

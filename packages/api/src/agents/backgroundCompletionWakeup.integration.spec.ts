@@ -242,6 +242,15 @@ it.each(['replay', 'fenced', 'started', 'refused', 'undispatched', 'stale'] as c
       getSettleMs: () => 10_000,
       now: () => time,
       fenceGeneration: fence,
+      retireDeadOwner: (deliveryKey, reason) =>
+        methods.retireAgentTriggerDelivery({
+          deliveryKey,
+          reason,
+          sourceId: 'subagent-completion',
+          settledAt: new Date(),
+          onlyIfDead: true,
+          requireTransition: true,
+        }),
     });
     const host = createAgentTriggerExecutionHost({
       prepareContinue: resolve,
@@ -367,6 +376,10 @@ it.each(['replay', 'fenced', 'started', 'refused', 'undispatched', 'stale'] as c
         kind: 'manual',
         claimId: 'manual',
       });
+      const retired = await methods.getAgentTriggerDelivery(keys[0]);
+      expect(retired?.status).toBe('succeeded');
+      if (retired == null) throw new Error('Expected a retired owner');
+      await expect(methods.requeueAgentTriggerDelivery(retired.id, new Date())).resolves.toBeNull();
       if (recovery === 'fenced') {
         expect(manual).toMatchObject({ status: 'acquired', message: { text: 'output-first' } });
       } else {

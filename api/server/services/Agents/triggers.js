@@ -30,6 +30,11 @@ const getGenerationAdmissionEvidence = (userId, clientRequestId, streamId, conve
 
 const subagentCompletionAdapter = createSubagentCompletionWakeupResolver({
   methods,
+  retireDeadOwner: (deliveryKey, reason) =>
+    service.retire(deliveryKey, SUBAGENT_COMPLETION_SOURCE, reason, {
+      onlyIfDead: true,
+      requireTransition: true,
+    }),
   fenceGeneration: (userId, claimId, conversationId) =>
     GenerationJobManager.fenceGenerationClaimForRecovery(
       userId,
