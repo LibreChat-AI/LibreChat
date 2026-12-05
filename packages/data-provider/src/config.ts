@@ -2037,6 +2037,8 @@ export type TSubagentActivityConfig = z.infer<typeof subagentActivityConfigSchem
 /** The longest `endpoints.agents.eventDriven.idlePolling.maxIntervalMs` may ask a loop to wait: one hour. */
 export const MAX_IDLE_POLLING_INTERVAL_MS = 60 * 60_000;
 
+export const DEFAULT_WORKSPACE_RESTORE_RECEIPT_CAPACITY = 32;
+
 export const agentsEndpointSchema = baseEndpointSchema
   .omit({ baseURL: true })
   .merge(
@@ -2378,6 +2380,8 @@ export const agentsEndpointSchema = baseEndpointSchema
       statefulCodeSessions: z
         .object({
           allowedEnvironments: z.array(z.enum(STATEFUL_CODE_ENVIRONMENTS)).min(1),
+          /** Maximum retained restore receipts per binding; full bindings refuse new restores. */
+          restoreReceiptCapacity: z.number().int().min(1).max(256).optional(),
           /** Let new chats pick a machine from their agent's saved allowlist instead of its default.
            * Omission allows it; `false` keeps every agent on its fixed machine. */
           allowEnvironmentSelection: z.boolean().optional(),
