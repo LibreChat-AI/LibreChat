@@ -68,6 +68,12 @@ export type ClearFileEmbeddingsParams = {
   ownershipTrackingStart?: string;
 };
 
+export type FileEmbeddingRecovery = {
+  recordId: string;
+  userId: string;
+  tenantId: string | null;
+};
+
 export const DEFAULT_AVAILABLE_PROJECT_FILES_LIMIT = 20;
 export const MAX_AVAILABLE_PROJECT_FILES_LIMIT = 50;
 
@@ -598,6 +604,7 @@ export function createFileMethods(mongoose: typeof import('mongoose')): ReturnTy
   }) => Promise<IMongoFile | null>;
   clearFileCodeEnvRefs: (data: ClearFileCodeEnvRefsParams) => Promise<boolean>;
   clearFileEmbeddings: (data: ClearFileEmbeddingsParams) => Promise<boolean>;
+  reconcileOfflineFileEmbeddings: (scope: FileEmbeddingRecovery) => Promise<boolean>;
   isFileStorageClean: (data: FileStorageCleanupParams) => Promise<boolean>;
   addFileEmbeddedEntity: (data: {
     file_id: string;
@@ -1925,6 +1932,34 @@ export function createFileMethods(mongoose: typeof import('mongoose')): ReturnTy
     return result.matchedCount === 1;
   }
 
+  /** Offline only: the operator has verified absence across every vector-store namespace. */
+  async function reconcileOfflineFileEmbeddings(scope: FileEmbeddingRecovery): Promise<boolean> {
+    const File = mongoose.models.File as Model<IMongoFile>;
+    const result = await File.updateOne(
+      {
+        _id: scope.recordId,
+        user: scope.userId,
+        $and: [{ tenantId: scope.tenantId }],
+        'storageOperations.deleting': { $exists: false },
+        'storageOperations.provisioning.0': { $exists: false },
+        $or: [
+          { embedded: true },
+          {
+            embedded: false,
+            'metadata.searchDestination': true,
+            'metadata.embeddedEntities': { $exists: false },
+          },
+        ],
+      },
+      {
+        $set: { embedded: false, 'metadata.searchDestination': true },
+        $unset: { 'metadata.embeddedEntities': '' },
+      },
+      { timestamps: false },
+    );
+    return result.matchedCount === 1;
+  }
+
   /** Checks the final content/presence snapshot before removing primary storage. */
   async function isFileStorageClean(data: FileStorageCleanupParams): Promise<boolean> {
     const File = mongoose.models.File as Model<IMongoFile>;
@@ -2497,6 +2532,7 @@ export function createFileMethods(mongoose: typeof import('mongoose')): ReturnTy
     addFileEmbeddedEntity,
     recordFileWorkspaceImport,
     clearFileEmbeddings,
+    reconcileOfflineFileEmbeddings,
     isFileStorageClean,
     adoptLegacySearchEmbeddings,
     updateFileUsage,

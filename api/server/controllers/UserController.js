@@ -22,6 +22,7 @@ const {
   stopUserGenerations,
   deleteAllSharedLinksWithCleanup,
   eraseAccountData,
+  isRagEnabled,
   createUserDeletionAttempt,
   deleteUserMCPServers,
   revokeUserCodeEnvironmentWorkers,
@@ -409,6 +410,8 @@ const deleteUserController = async (req, res) => {
         deletionAttemptId: deletionAttempt.id,
         tenantId,
         checkpointer: appConfig?.endpoints?.agents?.checkpointer,
+        fileConfig: appConfig?.fileConfig,
+        ragEnabled: isRagEnabled(process.env.RAG_API_URL),
       },
       {
         ...db,
@@ -417,7 +420,10 @@ const deleteUserController = async (req, res) => {
         deleteSubscriptions: (id) => createSubscriptions(mongoose).purge(id),
         /** The DELETE carries no body without 2FA, and account erasure targets no assistant. */
         deleteStoredFiles: (files) =>
-          processDeleteRequest({ req: Object.assign(Object.create(req), { body: {} }), files }),
+          processDeleteRequest({
+            req: Object.assign(Object.create(req), { body: {}, config: appConfig }),
+            files,
+          }),
         ...createMCPServerCleanup(user.id),
         onSessionsDeleted: () => clearSessionHintCookie(res),
       },

@@ -24,6 +24,7 @@ export * from './upload/routing';
 export * from './upload/diagnostics';
 export * from './upload/fallback';
 export * from './rag';
+export * from './embeddingRecovery';
 export * from './rag/context';
 export * from './rag/search';
 export * from './rag/errors';
