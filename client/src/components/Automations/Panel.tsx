@@ -656,10 +656,16 @@ export default function AutomationsPanel() {
     const editingSubscription = liveSubscription ?? lastSubscriptionRef.current;
     const subscriptionRemoved =
       editor.id !== 'new' && liveSubscription == null && lastSubscriptionRef.current != null;
-    if (
+    const eventConnectionsLoading = connections.data == null && connections.isLoading;
+    const eventConnectionsFailed = connections.isError && connections.data == null;
+    const eventSubscriptionsFailed =
       editor.id !== 'new' &&
       editingSubscription == null &&
-      (subscriptions.isLoading || connections.isLoading)
+      subscriptions.isError &&
+      subscriptions.data == null;
+    if (
+      (editor.id !== 'new' && editingSubscription == null && subscriptions.isLoading) ||
+      eventConnectionsLoading
     ) {
       return (
         <section
@@ -670,6 +676,43 @@ export default function AutomationsPanel() {
           <PanelHeader title={localize('com_ui_automations')} titleId={titleId} />
           <PanelContent isLoading={true} skeleton={<ListSkeleton />} className="px-3 pb-3">
             {null}
+          </PanelContent>
+        </section>
+      );
+    }
+    if (eventConnectionsFailed || eventSubscriptionsFailed) {
+      return (
+        <section
+          aria-labelledby={titleId}
+          data-testid="automations-panel"
+          className="flex h-full w-full flex-col overflow-hidden pt-2"
+        >
+          <PanelHeader
+            title={localize('com_ui_automations')}
+            titleId={titleId}
+            action={
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                onClick={() => {
+                  pendingFocusRef.current = null;
+                  lastSubscriptionRef.current = undefined;
+                  setEditor(null);
+                  restoreFocusAfterEditor(null);
+                }}
+              >
+                {localize('com_ui_back')}
+              </Button>
+            }
+          />
+          <PanelContent isLoading={false} skeleton={null} className="px-3 pb-3">
+            <div className="flex flex-col items-start gap-2 pt-2">
+              <Alert variant="error">{localize('com_ui_automations_error')}</Alert>
+              <Button type="button" variant="outline" size="sm" disabled={retrying} onClick={retry}>
+                {localize('com_ui_retry')}
+              </Button>
+            </div>
           </PanelContent>
         </section>
       );

@@ -32,6 +32,7 @@ export default function EventGrant({
   workspaces,
   name,
   onOpenChange,
+  onUpdated,
   triggerRef,
 }: {
   /** Without it the grant is shown and can be revoked, but not made or renewed. */
@@ -40,6 +41,8 @@ export default function EventGrant({
   workspaces: boolean;
   name: string;
   onOpenChange: (open: boolean) => void;
+  /** Called after saving workspace selections so a host editor can keep its revision baseline aligned. */
+  onUpdated?: (updated: Subscription, previousRevision: number) => void;
   triggerRef: MutableRefObject<HTMLButtonElement | null>;
 }) {
   const localize = useLocalize();
@@ -69,6 +72,7 @@ export default function EventGrant({
         onSuccess: (updated) => {
           setSaved(updated);
           setDraft(null);
+          onUpdated?.(updated, before.revision);
         },
       },
     );

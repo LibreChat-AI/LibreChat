@@ -1,10 +1,15 @@
 import { MemoryRouter } from 'react-router-dom';
 import userEvent from '@testing-library/user-event';
-import { SUBSCRIPTION_SHAPES } from 'librechat-data-provider';
 import { createStore, Provider as JotaiProvider } from 'jotai';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { act, fireEvent, render, screen, within } from '@testing-library/react';
-import type { ConnectionChoice, Subscription } from 'librechat-data-provider';
+import { dataService, SUBSCRIPTION_SHAPES } from 'librechat-data-provider';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import type {
+  ConnectionChoice,
+  RunGrantView,
+  Subscription,
+  TConversation,
+} from 'librechat-data-provider';
 import type { ReactNode } from 'react';
 import {
   afterFrom,
@@ -17,19 +22,11 @@ import {
   windowFrom,
 } from '../eventForm';
 import { leaveGuardAtom } from '~/components/Workspace/Page/guard';
+import { useAllEventSubscriptions } from '~/data-provider/Events';
 import EventPanelEditor from '../EventPanelEditor';
 
 const mockNavigate = jest.fn();
-const mockCreateMutate = jest.fn();
-const mockUpdateMutate = jest.fn();
-const mockDeleteMutate = jest.fn();
-const mockCreateReset = jest.fn();
-const mockUpdateReset = jest.fn();
-
 let mockCanWrite = true;
-let mockGrantState: string | undefined = 'active';
-let mockRunsData: Array<Record<string, unknown>> = [];
-let mockUpdateError: unknown = null;
 
 jest.mock('react-router-dom', () => ({
   ...jest.requireActual('react-router-dom'),
@@ -87,12 +84,16 @@ jest.mock('~/hooks', () => ({
       com_ui_events_grant_title: 'Tool access',
       com_ui_events_needs_regrant: 'Changed: allow tools again',
       com_ui_events_test: 'Test with a sample event',
+      com_ui_events_test_run: 'Run test',
       com_ui_events_delete: 'Delete event subscription',
       com_ui_events_delete_confirm: `Delete "${values?.[0] ?? ''}"?`,
       com_ui_events_edit_note: 'Saving a change requires renewing tool access.',
       com_ui_events_run_success: 'Last run finished',
       com_ui_events_run_none: 'No event has arrived yet.',
       com_ui_events_reply_sent: 'The answer was posted back.',
+      com_ui_events_workspaces: 'Workspaces',
+      com_ui_events_workspaces_save: 'Save workspaces',
+      com_ui_code_workspace_choose: 'Choose workspaces',
       com_ui_automations_trigger: 'Trigger',
       com_ui_automations_delivery: 'Results go to',
       com_ui_automations_delivery_options: 'Conversation and reply',
@@ -145,44 +146,41 @@ jest.mock('~/hooks/Agents/useAgentsMap', () => ({
   }),
 }));
 
-jest.mock('~/data-provider/Events', () => ({
-  useEventRuleLimit: () => 10,
-  useEventGrant: () => ({ data: mockGrantState ? { state: mockGrantState } : undefined }),
-  useEventRuns: () => ({ data: mockRunsData, isLoading: false, isError: false, isFetching: false }),
-  useEventSubscriptionMutations: () => ({
-    create: {
-      mutate: mockCreateMutate,
-      isLoading: false,
-      isError: false,
-      error: null,
-      reset: mockCreateReset,
+jest.mock('~/components/Chat/Input/CodeWorkspaceMenu', () => () => null);
+jest.mock('~/hooks/Agents/useCodeWorkspace', () => (draft: TConversation | null) => ({
+  required: true,
+  visible: true,
+  mode: 'attached',
+  selections: draft?.codeWorkspaces ?? [{ environmentId: 'byom', workspaceId: 'librechat' }],
+  environments: [
+    {
+      environment: {
+        id: 'byom',
+        configSchema: { workspaces: { allowAdditionalWorkspaces: true } },
+      },
+      state: 'ready',
+      workspaces: [{ id: 'librechat' }, { id: 'agents', name: 'ClickHouse/Agents' }],
     },
-    update: {
-      mutate: mockUpdateMutate,
-      isLoading: false,
-      isError: mockUpdateError != null,
-      error: mockUpdateError,
-      reset: mockUpdateReset,
-    },
-    remove: {
-      mutate: mockDeleteMutate,
-      isLoading: false,
-    },
-  }),
+  ],
 }));
 
-jest.mock('~/components/SidePanel/Agents/Events/EventGrant', () => ({
-  __esModule: true,
-  default: ({ name }: { name: string }) => (
-    <div role="dialog" aria-label={`Tool access: ${name}`} />
-  ),
+jest.mock('librechat-data-provider', () => ({
+  ...jest.requireActual('librechat-data-provider'),
+  dataService: {
+    ...jest.requireActual('librechat-data-provider').dataService,
+    getAgentEventSubscriptions: jest.fn(),
+    createAgentEventSubscription: jest.fn(),
+    updateAgentEventSubscription: jest.fn(),
+    deleteAgentEventSubscription: jest.fn(),
+    getAgentEventSubscriptionGrant: jest.fn(),
+    confirmAgentEventSubscriptionGrant: jest.fn(),
+    revokeAgentEventSubscriptionGrant: jest.fn(),
+    getAgentEventSubscriptionRuns: jest.fn(),
+    testAgentEventSubscription: jest.fn(),
+  },
 }));
 
-jest.mock('~/components/SidePanel/Agents/Events/Test', () => ({
-  __esModule: true,
-  default: ({ open }: { open: boolean }) =>
-    open ? <div role="dialog" aria-label="Test with a sample event" /> : null,
-}));
+const service = jest.mocked(dataService);
 
 const githubConnection: ConnectionChoice = {
   id: 'conn-gh',
@@ -208,8 +206,33 @@ const existingSub: Subscription = {
   revision: 4,
 };
 
+function makeGrant(state: RunGrantView['state']): RunGrantView {
+  return {
+    state,
+    revision: 'grant-4',
+    expiresAtMs: Date.now() + 60_000,
+    targets: [],
+    allowed: {},
+    changed: {},
+    asking: {},
+    tools: { offered: [], allowed: [] },
+    everything: true,
+    approval: false,
+    required: false,
+    requireAfterMs: null,
+    offer: { digest: 'offer-4', maxLifetimeHours: 168, everything: true },
+  };
+}
+
+function createQueryClient() {
+  return new QueryClient({
+    defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+    logger: { log: () => {}, warn: () => {}, error: () => {} },
+  });
+}
+
 function renderEditor(props: Partial<Parameters<typeof EventPanelEditor>[0]> = {}) {
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryClient = createQueryClient();
   const jotaiStore = createStore();
   const onBack = jest.fn();
   const onDeleted = jest.fn();
@@ -225,13 +248,14 @@ function renderEditor(props: Partial<Parameters<typeof EventPanelEditor>[0]> = {
       subscription={existingSub}
       connections={[githubConnection]}
       placeholders={true}
+      ruleLimit={10}
       onBack={onBack}
       onDeleted={onDeleted}
       {...props}
     />,
     { wrapper: Wrapper },
   );
-  return { ...result, onBack, onDeleted, jotaiStore };
+  return { ...result, onBack, onDeleted, jotaiStore, queryClient };
 }
 
 describe('eventForm pure helpers', () => {
@@ -284,21 +308,42 @@ describe('EventPanelEditor', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     mockCanWrite = true;
-    mockGrantState = 'active';
-    mockRunsData = [
-      {
-        key: 'run-1',
-        status: 'success',
-        firedAt: '2026-12-05T10:00:00Z',
-        conversationId: 'convo-evt-1',
-        reply: { status: 'sent' },
-      },
-    ];
-    mockUpdateError = null;
+    service.getAgentEventSubscriptions.mockResolvedValue({
+      subscriptions: [existingSub],
+      rules: 10,
+      placeholders: true,
+    });
+    service.getAgentEventSubscriptionGrant.mockResolvedValue(makeGrant('active'));
+    service.getAgentEventSubscriptionRuns.mockResolvedValue({
+      runs: [
+        {
+          key: 'run-1',
+          status: 'success',
+          firedAt: '2026-12-05T10:00:00Z',
+          conversationId: 'convo-evt-1',
+          reply: { status: 'sent' },
+        },
+      ],
+    });
+    service.createAgentEventSubscription.mockResolvedValue({ ...existingSub, id: 'sub-new' });
+    service.updateAgentEventSubscription.mockImplementation(async (_id, payload) => ({
+      ...existingSub,
+      ...(payload.prompt !== undefined && { prompt: payload.prompt }),
+      ...(payload.enabled !== undefined && { enabled: payload.enabled }),
+      revision: (payload.expectedRevision ?? existingSub.revision) + 1,
+    }));
+    service.deleteAgentEventSubscription.mockResolvedValue(undefined as never);
+    service.testAgentEventSubscription.mockResolvedValue({
+      matched: true,
+      target: 'new',
+      actorChecked: true,
+      input: 'sample',
+      sample: { type: 'github.pull_request_review.submitted', label: 'PR #1' },
+    });
   });
 
-  it('edits multi-event subscription losslessly, toggles Active, opens Tool access/Test, expands, and deletes via AlertDialog', async () => {
-    mockGrantState = 'changed';
+  it('edits multi-event subscription losslessly, toggles Active, opens real Tool access/Test, expands, and deletes via AlertDialog', async () => {
+    service.getAgentEventSubscriptionGrant.mockResolvedValue(makeGrant('changed'));
     const { onBack } = renderEditor();
 
     expect(
@@ -308,35 +353,43 @@ describe('EventPanelEditor', () => {
     ).toBeInTheDocument();
     expect(screen.getByText('2 events selected')).toBeInTheDocument();
     expect(screen.getByText('Connected')).toBeInTheDocument();
-    expect(screen.getByText('Changed: allow tools again')).toBeInTheDocument();
+    expect(await screen.findByText('Changed: allow tools again')).toBeInTheDocument();
 
     // Recent runs + reply status + View all
-    expect(screen.getByTestId('event-last-run')).toHaveTextContent('Last run finished');
+    expect(await screen.findByTestId('event-last-run')).toHaveTextContent('Last run finished');
     expect(screen.getByTestId('event-last-reply')).toHaveTextContent('The answer was posted back.');
     expect(screen.getByRole('link', { name: 'View all' })).toHaveAttribute(
       'href',
       '/automations?automation=event%3Asub-1',
     );
 
-    // Non-optimistic Active switch sends revision-fenced patch
+    // Non-optimistic Active switch sends revision-fenced patch through real mutation hook
     fireEvent.click(screen.getByRole('switch', { name: 'Active' }));
-    expect(mockUpdateMutate).toHaveBeenCalledWith(
-      { id: 'sub-1', agentId: 'agent-1', payload: { enabled: false, expectedRevision: 4 } },
-      expect.any(Object),
+    await waitFor(() =>
+      expect(service.updateAgentEventSubscription).toHaveBeenCalledWith('sub-1', {
+        enabled: false,
+        expectedRevision: 4,
+      }),
     );
 
-    // Tool access & Test dialogs
+    // Real Tool access dialog
     fireEvent.click(screen.getAllByRole('button', { name: 'Tool access' })[0]);
-    expect(
-      await screen.findByRole('dialog', {
-        name: 'Tool access: A pull request review is submitted, An issue is opened on GitHub',
-      }),
-    ).toBeInTheDocument();
+    const grantDialog = await screen.findByRole('dialog');
+    expect(within(grantDialog).getByText('Tool access')).toBeInTheDocument();
+    fireEvent.keyDown(grantDialog, { key: 'Escape' });
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
 
+    // Real Test dialog
     fireEvent.click(screen.getByRole('button', { name: 'Test with a sample event' }));
-    expect(
-      await screen.findByRole('dialog', { name: 'Test with a sample event' }),
-    ).toBeInTheDocument();
+    expect(await screen.findByRole('dialog', { name: 'Test with a sample event' })).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: 'Run test' }));
+    await waitFor(() =>
+      expect(service.testAgentEventSubscription).toHaveBeenCalledWith('sub-1', {
+        type: 'github.pull_request_review.submitted',
+      }),
+    );
+    fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' });
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
 
     // Expand hands off cleanly to full page (closing panel editor)
     fireEvent.click(screen.getByRole('button', { name: 'Open in full page' }));
@@ -347,7 +400,116 @@ describe('EventPanelEditor', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
     const dialog = await screen.findByRole('alertdialog');
     fireEvent.click(within(dialog).getByRole('button', { name: 'Delete' }));
-    expect(mockDeleteMutate).toHaveBeenCalledWith('sub-1', expect.any(Object));
+    await waitFor(() => expect(service.deleteAgentEventSubscription).toHaveBeenCalledWith('sub-1'));
+  });
+
+  it('uses the live revision for the Active switch after Tool access bumps revision', async () => {
+    const user = userEvent.setup();
+    let stored: Subscription = { ...existingSub, revision: 4 };
+    service.getAgentEventSubscriptions.mockImplementation(async () => ({
+      subscriptions: [stored],
+      rules: 10,
+      placeholders: true,
+    }));
+    service.updateAgentEventSubscription.mockImplementation(async (_id, payload) => {
+      if (payload.expectedRevision !== stored.revision) {
+        throw { response: { data: { error: 'subscription_conflict' } } };
+      }
+      stored = {
+        ...stored,
+        ...(payload.codeWorkspaces !== undefined && {
+          codeWorkspaces: payload.codeWorkspaces ?? undefined,
+        }),
+        ...(payload.prompt !== undefined && { prompt: payload.prompt }),
+        ...(payload.enabled !== undefined && { enabled: payload.enabled }),
+        revision: stored.revision + 1,
+      };
+      return stored;
+    });
+
+    const queryClient = createQueryClient();
+    const jotaiStore = createStore();
+    function LiveHost() {
+      const list = useAllEventSubscriptions(true);
+      const live = list.data?.subscriptions.find((item) => item.id === 'sub-1');
+      if (live == null) {
+        return null;
+      }
+      return (
+        <EventPanelEditor
+          subscription={live}
+          connections={[
+            {
+              ...githubConnection,
+              shape: { ...SUBSCRIPTION_SHAPES.github, codeWorkspaces: true },
+            },
+          ]}
+          placeholders={true}
+          ruleLimit={10}
+          onBack={jest.fn()}
+          onDeleted={jest.fn()}
+        />
+      );
+    }
+
+    render(
+      <QueryClientProvider client={queryClient}>
+        <JotaiProvider store={jotaiStore}>
+          <MemoryRouter>
+            <LiveHost />
+          </MemoryRouter>
+        </JotaiProvider>
+      </QueryClientProvider>,
+    );
+
+    const activeSwitch = await screen.findByRole('switch', { name: 'Active' });
+    expect(activeSwitch).toBeChecked();
+
+    // Update codeWorkspaces inside the real Tool access (EventGrant) dialog -> bumps revision 4 -> 5.
+    await user.click(screen.getAllByRole('button', { name: 'Tool access' })[0]);
+    const wsRegion = await screen.findByRole('region', { name: 'Workspaces' });
+    await user.click(within(wsRegion).getByRole('button', { name: 'Choose workspaces' }));
+    await user.click(within(wsRegion).getByRole('checkbox', { name: 'ClickHouse/Agents' }));
+    await user.click(within(wsRegion).getByRole('button', { name: 'Save workspaces' }));
+
+    await waitFor(() =>
+      expect(service.updateAgentEventSubscription).toHaveBeenCalledWith(
+        'sub-1',
+        expect.objectContaining({ expectedRevision: 4 }),
+      ),
+    );
+    await waitFor(() => expect(stored.revision).toBe(5));
+
+    // Close Tool access, then pause via the Active switch -> must submit the live revision 5.
+    fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' });
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+
+    await user.click(screen.getByRole('switch', { name: 'Active' }));
+    await waitFor(() =>
+      expect(service.updateAgentEventSubscription).toHaveBeenCalledWith('sub-1', {
+        enabled: false,
+        expectedRevision: 5,
+      }),
+    );
+    expect(stored.enabled).toBe(false);
+    expect(stored.revision).toBe(6);
+
+    // Editing Instructions and saving right after Tool access + Active toggle must also submit revision 6.
+    fireEvent.change(screen.getByLabelText('Instructions'), {
+      target: { value: 'Updated after tool access' },
+    });
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() =>
+      expect(service.updateAgentEventSubscription).toHaveBeenCalledWith(
+        'sub-1',
+        expect.objectContaining({
+          prompt: 'Updated after tool access',
+          expectedRevision: 6,
+        }),
+      ),
+    );
+    expect(stored.prompt).toBe('Updated after tool access');
+    expect(stored.revision).toBe(7);
   });
 
   it('creates a new subscription with preset provider and agent, including delivery options', async () => {
@@ -378,17 +540,18 @@ describe('EventPanelEditor', () => {
     expect(createBtn).toBeEnabled();
     await user.click(createBtn);
 
-    expect(mockCreateMutate).toHaveBeenCalledWith(
-      expect.objectContaining({
-        connection: 'conn-gh',
-        agentId: 'agent-1',
-        events: ['github.pull_request_review.submitted'],
-        prompt: 'Check every review.',
-        window: { ms: 6000 },
-        group: { by: 'item' },
-        after: [{ kind: 'reply' }],
-      }),
-      expect.any(Object),
+    await waitFor(() =>
+      expect(service.createAgentEventSubscription).toHaveBeenCalledWith(
+        expect.objectContaining({
+          connection: 'conn-gh',
+          agentId: 'agent-1',
+          events: ['github.pull_request_review.submitted'],
+          prompt: 'Check every review.',
+          window: { ms: 6000 },
+          group: { by: 'item' },
+          after: [{ kind: 'reply' }],
+        }),
+      ),
     );
   });
 
@@ -412,15 +575,27 @@ describe('EventPanelEditor', () => {
     expect(onBack).not.toHaveBeenCalled();
   });
 
-  it('renders read-only view when viewer lacks write permission', () => {
+  it('renders read-only view with operable disclosures when viewer lacks write permission', () => {
     mockCanWrite = false;
     renderEditor();
     expect(screen.getAllByText('View only').length).toBeGreaterThan(0);
     expect(screen.queryByRole('button', { name: 'Save' })).not.toBeInTheDocument();
     expect(screen.getByRole('switch', { name: 'Active' })).toBeDisabled();
+
+    const conditionsBtn = screen.getByRole('button', { name: /Conditions/i });
+    expect(conditionsBtn).toBeEnabled();
+    fireEvent.click(conditionsBtn);
+    expect(conditionsBtn).toHaveAttribute('aria-expanded', 'true');
+    expect(screen.getByRole('checkbox', { name: 'Allow bots' })).toBeDisabled();
+
+    const deliveryBtn = screen.getByRole('button', { name: /Conversation and reply/i });
+    expect(deliveryBtn).toBeEnabled();
+    fireEvent.click(deliveryBtn);
+    expect(deliveryBtn).toHaveAttribute('aria-expanded', 'true');
+    expect(screen.getByRole('checkbox', { name: 'Post the answer back' })).toBeDisabled();
   });
 
-  it('fences saves on the revision the editor opened with even when live polling raises revision', () => {
+  it('fences saves on the revision the editor opened with even when live polling raises revision', async () => {
     const { rerender, onBack, onDeleted } = renderEditor({
       subscription: { ...existingSub, revision: 2 },
     });
@@ -431,6 +606,7 @@ describe('EventPanelEditor', () => {
         subscription={{ ...existingSub, revision: 5 }}
         connections={[githubConnection]}
         placeholders={true}
+        ruleLimit={10}
         onBack={onBack}
         onDeleted={onDeleted}
       />,
@@ -441,15 +617,54 @@ describe('EventPanelEditor', () => {
     });
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
 
-    expect(mockUpdateMutate).toHaveBeenCalledWith(
-      expect.objectContaining({
-        id: 'sub-1',
-        payload: expect.objectContaining({
+    await waitFor(() =>
+      expect(service.updateAgentEventSubscription).toHaveBeenCalledWith(
+        'sub-1',
+        expect.objectContaining({
           prompt: 'Concurrent draft',
           expectedRevision: 2,
         }),
-      }),
-      expect.any(Object),
+      ),
     );
+  });
+
+  it('waits until an inert sidebar drawer becomes interactive before focusing the editor heading', async () => {
+    const queryClient = createQueryClient();
+    const jotaiStore = createStore();
+    const drawer = document.createElement('div');
+    drawer.setAttribute('inert', '');
+    document.body.appendChild(drawer);
+    try {
+      render(
+        <QueryClientProvider client={queryClient}>
+          <JotaiProvider store={jotaiStore}>
+            <MemoryRouter>
+              <EventPanelEditor
+                subscription={existingSub}
+                connections={[githubConnection]}
+                placeholders={true}
+                ruleLimit={10}
+                onBack={jest.fn()}
+                onDeleted={jest.fn()}
+              />
+            </MemoryRouter>
+          </JotaiProvider>
+        </QueryClientProvider>,
+        { container: drawer },
+      );
+
+      const heading = screen.getByRole('heading', {
+        name: 'A pull request review is submitted, An issue is opened on GitHub',
+      });
+      expect(heading).not.toHaveFocus();
+
+      act(() => {
+        drawer.removeAttribute('inert');
+      });
+
+      await waitFor(() => expect(heading).toHaveFocus());
+    } finally {
+      drawer.remove();
+    }
   });
 });
