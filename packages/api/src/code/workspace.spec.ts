@@ -1,5 +1,8 @@
 import { logger } from '@librechat/data-schemas';
-import { codeEnvironmentAdmissionSchema } from 'librechat-data-provider';
+import {
+  codeEnvironmentAdmissionSchema,
+  WORKSPACE_QUARANTINED_NOTICE,
+} from 'librechat-data-provider';
 import type { WorkspaceToolRequest } from './workspace';
 import type { CodeBridgeFetch } from './bridge';
 import {
@@ -2337,6 +2340,36 @@ describe('executeWorkspaceTool', () => {
     ).toBeUndefined();
     expect(new WorkspaceToolHttpError('rejected', 409, 'not json').editConflict).toBeUndefined();
     expect(new WorkspaceToolHttpError('rejected', 503, '{}').editConflict).toBeUndefined();
+  });
+
+  test('uses a redacted quarantine notice and never retries the rejected request', async () => {
+    const fetchImpl = jest.fn().mockResolvedValue(
+      new Response(
+        JSON.stringify({ code: 'WORKSPACE_QUARANTINED', error: 'private diagnostics' }),
+        {
+          status: 409,
+        },
+      ),
+    );
+    await expect(
+      executeWorkspaceTool({
+        baseURL: 'https://code.example/v1',
+        authHeaders: {},
+        fetchImpl,
+        request: {
+          protocolVersion: 1,
+          operation: 'read_file',
+          workspaceId: 'primary',
+          path: 'a.txt',
+        },
+      }),
+    ).rejects.toMatchObject({
+      message: WORKSPACE_QUARANTINED_NOTICE,
+      upstreamStatus: 409,
+      upstreamCode: 'WORKSPACE_QUARANTINED',
+      upstreamBody: '{"code":"WORKSPACE_QUARANTINED"}',
+    });
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
   });
 
   test('names the code of a complete JSON rejection body only', () => {

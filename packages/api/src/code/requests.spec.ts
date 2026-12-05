@@ -251,7 +251,9 @@ test.each(['EDIT_CONFLICT', 'FILE_EXISTS', 'WORKSPACE_QUARANTINED'])(
     await expect(executeWorkspaceTool({ ...input, fetchImpl })).rejects.toMatchObject({
       upstreamStatus: 409,
       upstreamCode: code,
+      upstreamBody: JSON.stringify({ code }),
     });
+    expect(fetchImpl.mock.calls.map(([, init]) => init.method)).toEqual(['GET', 'POST']);
   },
 );
 

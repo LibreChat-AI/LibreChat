@@ -2,6 +2,8 @@ import { trace } from '@opentelemetry/api';
 import { logger } from '@librechat/data-schemas';
 import {
   codeEnvironmentAdmissionSchema,
+  WORKSPACE_QUARANTINED,
+  WORKSPACE_QUARANTINED_NOTICE,
   CODE_ENVIRONMENT_ADMISSION_MAX_MS,
   CODE_ENVIRONMENT_COMMAND_TIMEOUT_DEFAULT_MS,
   CODE_ENVIRONMENT_READ_FILE_DEFAULT_LINES,
@@ -412,11 +414,16 @@ export class WorkspaceToolHttpError extends Error {
       message =
         'Workspace execution cannot fit within the remaining HTTP budget. The operation was not started.';
     }
+    const quarantined =
+      reason === 'rejected' && upstreamStatus === 409 && parsed?.code === WORKSPACE_QUARANTINED;
     super(
-      message +
-        (upstreamStatus == null ? '' : ` (upstreamStatus: ${upstreamStatus})`) +
-        (parsed?.code == null ? '' : ` (upstreamCode: ${parsed.code})`),
+      quarantined
+        ? WORKSPACE_QUARANTINED_NOTICE
+        : message +
+            (upstreamStatus == null ? '' : ` (upstreamStatus: ${upstreamStatus})`) +
+            (parsed?.code == null ? '' : ` (upstreamCode: ${parsed.code})`),
     );
+    if (quarantined) this.upstreamBody = JSON.stringify({ code: WORKSPACE_QUARANTINED });
     this.name = 'WorkspaceToolHttpError';
     this.upstreamCode = parsed?.code;
     this.editConflict =

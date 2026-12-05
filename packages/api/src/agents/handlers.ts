@@ -4012,7 +4012,11 @@ async function handleAttachedWorkspaceCreateFileCall({
     });
   } catch (error) {
     if (error instanceof WorkspaceToolHttpError) {
-      if (error.upstreamStatus === 409 && !overwrite) {
+      if (
+        error.upstreamStatus === 409 &&
+        (error.upstreamCode == null || error.upstreamCode === 'FILE_EXISTS') &&
+        !overwrite
+      ) {
         error.message += '. File already exists. Pass overwrite: true to replace.';
       }
       throw explainWorkspacePathRejection(error, 'write', `workspace/${path.filePath}`);
@@ -4057,19 +4061,14 @@ class AttachedEditRejectionError extends WorkspaceToolHttpError {
 }
 
 /**
- * Any other 409, such as a quarantined workspace, is not a text mismatch the model can fix by
- * re-reading. Only its validated code is kept, in host words.
+ * Other conflicts are not text mismatches. Only the validated code is kept, in host words.
  */
 function attachedEditRejection(
   filePath: string,
   error: WorkspaceToolHttpError,
   code: string,
 ): AttachedEditRejectionError {
-  const guidance =
-    code === 'WORKSPACE_QUARANTINED'
-      ? ' The workspace is quarantined after an earlier operation did not finish; it must be reset on its machine before edits can apply, so retrying will not help.'
-      : '';
-  const message = `The edit to "workspace/${filePath}" was rejected by the code environment (${code}), so nothing was written.${guidance}`;
+  const message = `The edit to "workspace/${filePath}" was rejected by the code environment (${code}), so nothing was written.`;
   return new AttachedEditRejectionError(error.reason, message, message, code);
 }
 
@@ -4239,6 +4238,7 @@ async function handleAttachedWorkspaceEditFileCall({
         throw explainWorkspacePathRejection(error, 'edit', `workspace/${path.filePath}`);
       }
       const code = error.upstreamCode;
+      if (code === 'WORKSPACE_QUARANTINED') throw error;
       throw code == null || code === 'EDIT_CONFLICT'
         ? attachedEditConflict(
             tc,

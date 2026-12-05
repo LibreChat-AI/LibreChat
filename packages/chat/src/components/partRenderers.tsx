@@ -1,8 +1,10 @@
+import { useLocalize } from '@librechat/client';
 import {
   Tools,
   Constants,
   ContentTypes,
   ToolCallTypes,
+  WORKSPACE_QUARANTINED_NOTICE,
   imageGenTools,
   isOpaqueReasoning,
   isImageVisionTool,
@@ -28,6 +30,7 @@ import BackgroundTaskCall from './parts/BackgroundTaskCall';
 import FileAuthoringCall from './parts/FileAuthoringCall';
 import { getCachedPreview } from '../core/previewCache';
 import { ToolPreparation } from './parts/preparation';
+import { AttachmentGroup } from './parts/Attachment';
 import AskUserQuestionCall from './parts/ask/Call';
 import { getPartKeyIndex } from '../core/content';
 import { WebSearchCall } from './parts/WebSearch';
@@ -423,12 +426,37 @@ const claim: PartRenderer = ({ part }) => {
   );
 };
 
+function WorkspaceQuarantine() {
+  const localize = useLocalize();
+  return (
+    <p className="text-text-secondary text-sm">{localize('com_ui_code_workspace_quarantined')}</p>
+  );
+}
+
 /**
  * Every agent tool call's card sits in its preparation frame, which shows what the tool is doing
  * before it has anything to report. A call paused for approval also gets the controls, whatever
  * card draws it, while it has nothing to show yet.
  */
-const wrapTool = (card: ReactNode, { toolCall, isSubmitting }: ToolRenderProps): ReactNode => {
+const wrapTool = (
+  card: ReactNode,
+  { toolCall, isSubmitting, attachments, hideAttachments }: ToolRenderProps,
+): ReactNode => {
+  // Match the complete SDK error envelope, not a code mentioned in stdout or model text.
+  if (
+    !toolCall.clientToolCall &&
+    toolCall.runStepStatus !== 'cancelled' &&
+    toolCall.output === `Error: ${WORKSPACE_QUARANTINED_NOTICE}\n Please fix your mistakes.`
+  ) {
+    card = (
+      <>
+        <WorkspaceQuarantine />
+        {!hideAttachments && attachments && attachments.length > 0 && (
+          <AttachmentGroup attachments={attachments} />
+        )}
+      </>
+    );
+  }
   const framed = (
     <ToolPreparation call={toolCall} isSubmitting={isSubmitting}>
       {card}

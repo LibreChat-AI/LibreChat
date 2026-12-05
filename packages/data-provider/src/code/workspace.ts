@@ -1,5 +1,9 @@
 import { stripAgentIdSuffix } from '../agents/identity';
 
+/** Host-authored notice carried in the SDK's existing tool error text. Not restore eligibility. */
+export const WORKSPACE_QUARANTINED = 'WORKSPACE_QUARANTINED';
+export const WORKSPACE_QUARANTINED_NOTICE = `${WORKSPACE_QUARANTINED}: The workspace was locked after a previous operation did not finish safely. Do not retry the operation or reset the original worktree.`;
+
 export const CODE_WORKSPACE_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 /** Protocol-v1 ceiling enforced by the worker and Code API. */
 export const CODE_WORKSPACE_MAX_COUNT = 32;
