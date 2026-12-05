@@ -42,8 +42,9 @@ function renderMenu(
   enabled: boolean | undefined,
   access: EventSetupAccess,
   cached?: EventSetupAccess,
+  unavailable?: TStartupConfig['automationsUnavailable'],
 ) {
-  mockStartup.data = enabled == null ? {} : { agentEventsEnabled: enabled };
+  mockStartup.data = { agentEventsEnabled: enabled, automationsUnavailable: unavailable };
   service.getAgentEventSetupAccess.mockResolvedValue(access);
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false } },
@@ -118,6 +119,15 @@ describe('the event connections entry in the account menu', () => {
     await open();
     await screen.findByRole('menuitem', { name: 'com_nav_settings' });
     expect(screen.queryByRole('menuitem', { name: ENTRY })).toBeNull();
+  });
+
+  it('does not query or advertise Event Connections in clustered mode, even with a cached grant', async () => {
+    const grant = { read: true, manage: true };
+    renderMenu(true, grant, grant, 'clustered');
+    await open();
+    await screen.findByRole('menuitem', { name: 'com_nav_settings' });
+    expect(screen.queryByRole('menuitem', { name: ENTRY })).toBeNull();
+    expect(service.getAgentEventSetupAccess).not.toHaveBeenCalled();
   });
 
   it('uses the grant the Events panel already read, without asking again', async () => {

@@ -1151,6 +1151,7 @@ export default function AgentPanel() {
         canSchedules={canSchedules}
         canEvents={canUseEvents}
         canCreateEvents={canCreateEvents}
+        unavailable={startupConfig?.automationsUnavailable === 'clustered'}
       />
     ) : null;
 

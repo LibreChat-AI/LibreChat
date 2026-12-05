@@ -4811,6 +4811,7 @@
   "com_ui_events_turn": "Event",
   "com_ui_events_activity": "Activity",
   "com_ui_automations": "Automations",
+  "com_ui_automations_unavailable_clustered": "Automations are not available in legacy clustered mode. Use the standard server to configure or run automations.",
   "com_ui_automations_description": "Everything that runs an agent with nobody at the keyboard: schedules and event subscriptions, what they did, and the connections events come through.",
   "com_ui_automations_error": "This could not be loaded.",
   "com_ui_automations_empty": "Nothing runs your agents on its own yet. Start with New automation.",

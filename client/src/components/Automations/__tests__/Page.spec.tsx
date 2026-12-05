@@ -47,6 +47,8 @@ let mockRead = true;
 let mockCanEvents = true;
 let mockCanChange = true;
 let mockSchedulesOn = true;
+let mockUnavailable: 'clustered' | undefined;
+const mockSetupAccess = jest.fn();
 let mockConnectionsFail = false;
 let mockSchedulesFail = false;
 let mockSchedulesLoading = false;
@@ -91,7 +93,9 @@ jest.mock('~/hooks/Agents/useAgentsMap', () => () => ({
   'agent-3': { name: 'New agent' },
 }));
 jest.mock('~/data-provider', () => ({
-  useGetStartupConfig: () => ({ data: { interface: { schedules: mockSchedulesOn } } }),
+  useGetStartupConfig: () => ({
+    data: { interface: { schedules: mockSchedulesOn }, automationsUnavailable: mockUnavailable },
+  }),
   // As the real query: a disabled one reads nothing.
   useSchedulesQuery: ({ enabled }: { enabled?: boolean } = {}) => ({
     data:
@@ -170,13 +174,16 @@ jest.mock('~/data-provider/Events', () => ({
     isError: mockConnectionsFail,
     refetch: jest.fn(),
   }),
-  useEventSetupAccess: () => ({
-    data: mockAccessFail ? undefined : { read: mockRead, manage: mockManage, use: mockCanEvents },
-    isLoading: false,
-    isError: mockAccessFail,
-    isFetching: false,
-    refetch: jest.fn(),
-  }),
+  useEventSetupAccess: () => {
+    mockSetupAccess();
+    return {
+      data: mockAccessFail ? undefined : { read: mockRead, manage: mockManage, use: mockCanEvents },
+      isLoading: false,
+      isError: mockAccessFail,
+      isFetching: false,
+      refetch: jest.fn(),
+    };
+  },
   useEventActivity: () => ({ isLoading: false, isError: false, data: { pages: [] } }),
   useEventActivityFeed: () => ({
     isLoading: false,
@@ -259,6 +266,8 @@ beforeEach(() => {
   mockCanEvents = true;
   mockCanChange = true;
   mockSchedulesOn = true;
+  mockUnavailable = undefined;
+  mockSetupAccess.mockClear();
   mockConnectionsFail = false;
   mockSchedulesFail = false;
   mockSchedulesLoading = false;
@@ -275,6 +284,17 @@ beforeEach(() => {
 });
 
 describe('Automations', () => {
+  it('shows an unavailable notice without mounting editors or querying events in clustered mode', () => {
+    mockUnavailable = 'clustered';
+    renderPage('/automations?tab=connections&schedule=sch_1');
+
+    expect(screen.getByRole('heading', { name: 'com_ui_automations' })).toBeInTheDocument();
+    expect(screen.getByText('com_ui_automations_unavailable_clustered')).toBeInTheDocument();
+    expect(screen.queryByTestId('automations-new')).not.toBeInTheDocument();
+    expect(screen.queryByRole('tablist')).not.toBeInTheDocument();
+    expect(mockSetupAccess).not.toHaveBeenCalled();
+    expect(mockRunSync).not.toHaveBeenCalled();
+  });
   it('lists schedules and event subscriptions together, under their agents, as pipelines', () => {
     renderPage();
     const digest = screen.getByRole('region', { name: 'Digest agent' });

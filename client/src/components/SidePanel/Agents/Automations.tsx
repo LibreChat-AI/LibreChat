@@ -22,9 +22,10 @@ import { useLocalize } from '~/hooks';
 /** The viewer’s schedules and event subscriptions for this agent. */
 export default function Automations({
   agentId,
-  canSchedules,
-  canEvents,
+  canSchedules: showSchedules,
+  canEvents: showEvents,
   canCreateEvents,
+  unavailable = false,
 }: {
   agentId?: string;
   /** Schedules are on for the deployment and the viewer may use them. */
@@ -33,7 +34,10 @@ export default function Automations({
   canEvents: boolean;
   /** `AGENT_EVENTS:CREATE`. */
   canCreateEvents: boolean;
+  unavailable?: boolean;
 }) {
+  const canSchedules = showSchedules && !unavailable;
+  const canEvents = showEvents && !unavailable;
   const localize = useLocalize();
   const id = useId();
   const section = useRef<HTMLElement>(null);
@@ -125,7 +129,7 @@ export default function Automations({
           )}
           <Open />
           {/* Keyed by the agent, so a dialog opened for one agent never stays open on the next. */}
-          {agentId != null && (
+          {!unavailable && agentId != null && (
             <Create
               key={`create:${agentId}`}
               agents={[]}
@@ -149,7 +153,10 @@ export default function Automations({
           )}
         </div>
       </div>
-      {agentId == null && (
+      {unavailable && (
+        <Alert variant="warning">{localize('com_ui_automations_unavailable_clustered')}</Alert>
+      )}
+      {!unavailable && agentId == null && (
         <p className="text-text-secondary text-2xs">{localize('com_ui_automations_save_first')}</p>
       )}
       {eventAgent != null && (

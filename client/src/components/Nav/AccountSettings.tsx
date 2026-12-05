@@ -116,9 +116,12 @@ function AccountSettings({ collapsed = false }: { collapsed?: boolean }) {
   /** Asked once the menu has opened, and only where the deployment has events on. */
   const [opened, setOpened] = useState(false);
   const navigate = useNavigate();
-  const events = useEventSetupAccess(opened && startupConfig?.agentEventsEnabled === true);
-  const setsUpEvents =
+  const eventsEnabled =
     startupConfig?.agentEventsEnabled === true &&
+    startupConfig.automationsUnavailable !== 'clustered';
+  const events = useEventSetupAccess(opened && eventsEnabled);
+  const setsUpEvents =
+    eventsEnabled &&
     (events.data?.read === true || events.data?.manage === true || events.data?.use === true);
   const accountSettingsButtonRef = useRef<HTMLButtonElement>(null);
   /** The collapsed rail opens the menu beside it, toward the content. */

@@ -122,6 +122,17 @@ function renderSection(props: Partial<Parameters<typeof Automations>[0]> = {}) {
   return render(section(props));
 }
 
+it('shows a clustered notice instead of creation and setup controls', () => {
+  renderSection({ unavailable: true });
+
+  expect(screen.getByText('com_ui_automations_unavailable_clustered')).toBeInTheDocument();
+  expect(screen.queryByTestId('automations-create')).not.toBeInTheDocument();
+  expect(screen.queryByTestId('event-row')).not.toBeInTheDocument();
+  expect(mockSchedulesQuery).toHaveBeenCalledWith({ enabled: false });
+  expect(mockEventSubscriptions).toHaveBeenCalledWith(undefined);
+  expect(mockEventSetupAccess).toHaveBeenCalledWith(false);
+});
+
 beforeEach(() => {
   mockSchedulesFail = false;
   mockCanReadConnections = false;
