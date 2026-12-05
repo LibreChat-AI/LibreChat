@@ -7,6 +7,7 @@ import {
   retrievalMimeTypes,
   isExplicitMimeConfig,
   isBedrockDocumentType,
+  documentParserMimeTypes,
   codeInterpreterMimeTypes,
   fileConfig as baseFileConfig,
 } from './file-config';
@@ -441,6 +442,8 @@ export interface TurnDeliveryFile {
         searchDestination?: boolean;
         /** Chosen code destination while its remote copy awaits repair. */
         codeDestination?: boolean;
+        /** Safe notice recorded when fallback text extraction fails or yields no readable text. */
+        textExtractionWarning?: string;
       } & CodeEnvReferenceSet)
     | null;
 }
@@ -492,6 +495,32 @@ export function resolveTurnLLMDeliveryPath(
     return 'text';
   }
   return path;
+}
+
+/**
+ * Whether an inferred attachment would fall back to extracted text on this turn
+ * (`textFallbackWithoutTools: true` and no compatible turn tool), except no readable
+ * text is available on the record.
+ */
+export function hasUnavailableFallbackText(
+  routing: Partial<TurnDeliveryRouting> | undefined,
+  file: TurnDeliveryFile,
+  consumers?: TurnFileConsumers,
+): boolean {
+  if (routing == null || !hasInferredLLMDeliveryPath(file) || consumers == null) {
+    return false;
+  }
+  const { endpointConfig } = routing;
+  if (endpointConfig?.textFallbackWithoutTools !== true) {
+    return false;
+  }
+  const mimeType = file.metadata?.routingMimeType ?? file.type ?? '';
+  const path = resolveUploadLLMDeliveryPath({ mimeType, ...routing });
+  const hasFallbackText = typeof file.text === 'string' && file.text.length > 0;
+  if (path !== 'none' || hasFallbackText || hasTurnFileConsumer(mimeType, consumers, file)) {
+    return false;
+  }
+  return matchesMimeList(mimeType, documentParserMimeTypes) || isNativelyReadableText(mimeType);
 }
 
 /** Why an upload cannot be accepted, when nothing would be able to read it. */

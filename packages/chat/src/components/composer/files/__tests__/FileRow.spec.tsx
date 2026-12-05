@@ -44,6 +44,7 @@ jest.mock('../FileContainer', () => ({
     onDelete,
     ariaLabel,
     textPreview,
+    subtitle,
     subtitleAction,
   }: {
     onDelete?: () => void;
@@ -51,12 +52,14 @@ jest.mock('../FileContainer', () => ({
     onClick?: () => void;
     ariaLabel?: string;
     textPreview?: string | null;
+    subtitle?: React.ReactNode;
     subtitleAction?: { label: string; onClick: () => void };
   }) {
     return (
       <div data-testid="mock-file-container">
         <span data-testid="file-name">{file.filename}</span>
         <span data-testid="text-preview">{textPreview}</span>
+        {subtitle != null && <div data-testid="file-subtitle">{subtitle}</div>}
         <div data-testid="mock-delete" role="presentation" onClick={onDelete} />
         {onClick != null && (
           <button type="button" aria-label={ariaLabel} onClick={onClick}>
@@ -673,5 +676,43 @@ describe('FileRow', () => {
 
     expect(screen.queryByTestId('mock-image')).not.toBeInTheDocument();
     expect(screen.getByTestId('mock-file-container')).toBeInTheDocument();
+  });
+
+  describe('text extraction warnings', () => {
+    it('renders file.warning and metadata.textExtractionWarning in the chip subtitle', () => {
+      const filesMap = new Map<string, ExtendedFile>();
+      filesMap.set('scan-pdf', {
+        file_id: 'scan-pdf',
+        filename: 'scan.pdf',
+        type: 'application/pdf',
+        size: 1024,
+        progress: 1,
+        warning:
+          'No readable text could be extracted from this file. It may be scanned or image-only.',
+      });
+      filesMap.set('meta-pdf', {
+        file_id: 'meta-pdf',
+        filename: 'large.pdf',
+        type: 'application/pdf',
+        size: 1024,
+        progress: 1,
+        metadata: {
+          textExtractionWarning:
+            'File exceeds the 15MB document parser limit; no text could be extracted.',
+        },
+      });
+
+      renderRow(
+        <FileRow files={filesMap} setFiles={mockSetFiles} setFilesLoading={mockSetFilesLoading} />,
+      );
+
+      const subtitles = screen.getAllByTestId('file-subtitle');
+      expect(subtitles[0]).toHaveTextContent(
+        'No readable text could be extracted from this file. It may be scanned or image-only.',
+      );
+      expect(subtitles[1]).toHaveTextContent(
+        'File exceeds the 15MB document parser limit; no text could be extracted.',
+      );
+    });
   });
 });

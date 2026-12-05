@@ -228,6 +228,7 @@ const {
   createTerminalRunErrorObserver,
   isAgentRunCancellation,
   markCompactionOutcome,
+  appendUnavailableFallbackContext,
   createQueuedCompactionControl,
   resolvePersistableCodeEnvironmentDecision,
   getChatProjectContextKey,
@@ -2571,6 +2572,13 @@ class AgentClient extends BaseClient {
         this.addFileContextToMessage(latestMessage, modelBoundRequestAttachments),
         this.processAttachments(latestMessage, attachments),
       ]);
+
+      appendUnavailableFallbackContext({
+        message: latestMessage,
+        attachments,
+        routing: this.options?.agent?.deliveryRouting,
+        consumers: this.options?.agent?.fileConsumers,
+      });
 
       this.options.attachments = files;
     } else {

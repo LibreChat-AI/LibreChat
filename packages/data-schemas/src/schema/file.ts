@@ -227,6 +227,12 @@ const file: Schema<IMongoFile> = new Schema(
         type: Schema.Types.Mixed,
         default: undefined,
       },
+      /** Safe notice recorded when fallback text extraction fails or yields no readable text. */
+      textExtractionWarning: {
+        type: String,
+        maxlength: 300,
+        default: undefined,
+      },
     },
     llmDeliveryPath: {
       /* What upload time inferred about delivery, from the endpoint and MIME type it saw.
