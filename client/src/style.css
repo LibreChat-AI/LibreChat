@@ -54,11 +54,6 @@ html {
   font-size: calc(100% * var(--ui-scale));
 }
 
-/* A panel held for its exit stays faded out until its host drops it, rather than flashing back. */
-[data-panel-transition][inert] {
-  animation-fill-mode: forwards;
-}
-
 /* transitions-dev tokens: semantic names shared by every t-* class below. */
 :root {
   --resize-dur: 300ms;

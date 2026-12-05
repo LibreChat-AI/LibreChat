@@ -1,6 +1,6 @@
-import { useState, useEffect, memo } from 'react';
+import { useState, memo } from 'react';
 import { useDefaultLayout } from 'react-resizable-panels';
-import { ResizablePanel, ResizablePanelGroup, useMediaQuery } from '@librechat/client';
+import { ResizablePanel, ResizablePanelGroup } from '@librechat/client';
 import { ARTIFACTS_SHEET_MAX_WIDTH } from '~/utils/breakpoints';
 import useScaledMaxWidth from '~/hooks/useScaledMaxWidth';
 import useDirection from '~/hooks/Nav/useDirection';
@@ -17,23 +17,7 @@ interface SidePanelProps {
   children: React.ReactNode;
 }
 
-/** How long a closed panel stays on screen for its exit; matches the exit in `PanelTransition`. */
-const EXIT_MS = 150;
-
-const SidePanelGroup = memo(({ panel: requested, children }: SidePanelProps) => {
-  const instant = useMediaQuery('(prefers-reduced-motion: reduce)');
-  const [shown, setShown] = useState(requested);
-  if (requested != null && shown !== requested) {
-    setShown(requested);
-  }
-  const closing = requested == null && shown != null && !instant;
-  useEffect(() => {
-    if (requested == null && shown != null) {
-      const timer = setTimeout(() => setShown(null), closing ? EXIT_MS : 0);
-      return () => clearTimeout(timer);
-    }
-  }, [requested, shown, closing]);
-  const panel = requested ?? (closing ? shown : null);
+const SidePanelGroup = memo(({ panel, children }: SidePanelProps) => {
   const [shouldRenderPanel, setShouldRenderPanel] = useState(panel != null);
   const isSmallScreen = useScaledMaxWidth(ARTIFACTS_SHEET_MAX_WIDTH);
   /**
@@ -74,7 +58,6 @@ const SidePanelGroup = memo(({ panel: requested, children }: SidePanelProps) => 
         shouldRender={shouldRenderPanel}
         onRenderChange={setShouldRenderPanel}
         reversed={reversed}
-        closing={closing}
       />
     ),
   ];
@@ -95,7 +78,7 @@ const SidePanelGroup = memo(({ panel: requested, children }: SidePanelProps) => 
         </ResizablePanelGroup>
       </div>
       {panel != null && isSmallScreen && (
-        <PanelTransition id="sheet" from="end" exiting={closing} className="fixed inset-0 z-[100]">
+        <PanelTransition id="sheet" from="end" className="fixed inset-0 z-[100]">
           {panel}
         </PanelTransition>
       )}

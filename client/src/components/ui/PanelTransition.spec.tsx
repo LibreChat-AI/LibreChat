@@ -28,13 +28,9 @@ describe('PanelTransition', () => {
     expect(wrapper('two').className).toContain('animate-in');
   });
 
-  it('drops the motion for reduced motion and makes an exiting panel inert', () => {
-    const { rerender } = render(view('one'));
+  it('drops the motion for reduced motion and slides in from the chosen edge', () => {
+    render(view('one', { from: 'end' }));
     expect(wrapper('one').className).toContain('motion-reduce:animate-none');
-
-    rerender(view('one', { exiting: true, from: 'end' }));
-    expect(wrapper('one').className).toContain('animate-out');
-    expect(wrapper('one').className).toContain('slide-out-to-right-2');
-    expect(wrapper('one')).toHaveAttribute('inert');
+    expect(wrapper('one').className).toContain('slide-in-from-right-2');
   });
 });

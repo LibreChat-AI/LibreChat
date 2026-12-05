@@ -6,10 +6,6 @@ const ENTER = {
   start: 'slide-in-from-left-2 rtl:slide-in-from-right-2',
   end: 'slide-in-from-right-2 rtl:slide-in-from-left-2',
 };
-const EXIT = {
-  start: 'slide-out-to-left-2 rtl:slide-out-to-right-2',
-  end: 'slide-out-to-right-2 rtl:slide-out-to-left-2',
-};
 
 interface PanelTransitionProps {
   /** Changing it mounts a fresh wrapper, so the enter plays again for the panel that took over. */
@@ -21,8 +17,6 @@ interface PanelTransitionProps {
   skipInitial?: boolean;
   /** The edge it travels from: the rail's panels arrive from the start, a pane beside the chat from the end. */
   from?: 'start' | 'end';
-  /** Plays the exit instead of the enter, for a host that holds the panel a moment after it closes. */
-  exiting?: boolean;
 }
 
 /**
@@ -37,7 +31,6 @@ export default function PanelTransition({
   className,
   skipInitial = false,
   from = 'start',
-  exiting = false,
 }: PanelTransitionProps) {
   const initial = useRef(id);
   const changed = useRef(false);
@@ -49,17 +42,11 @@ export default function PanelTransition({
     <div
       key={id}
       data-panel-transition=""
-      inert={exiting ? '' : undefined}
       className={cn(
-        exiting && [
-          'motion-safe:animate-out fade-out-0 pointer-events-none ease-(--resize-ease) motion-safe:duration-150 motion-reduce:animate-none',
-          EXIT[from],
+        animate && [
+          'motion-safe:animate-in fade-in-0 ease-(--resize-ease) motion-safe:duration-200 motion-reduce:animate-none',
+          ENTER[from],
         ],
-        !exiting &&
-          animate && [
-            'motion-safe:animate-in fade-in-0 ease-(--resize-ease) motion-safe:duration-200 motion-reduce:animate-none',
-            ENTER[from],
-          ],
         className,
       )}
     >
