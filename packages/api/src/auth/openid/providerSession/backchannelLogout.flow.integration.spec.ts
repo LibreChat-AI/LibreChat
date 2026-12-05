@@ -93,6 +93,7 @@ function buildApp(mode: Mode) {
     getAppConfig: async () => ({ registration: { openidBackchannelLogout: { mode } } }),
     getOpenIdClient: () => openIdConfiguration,
     getClientId: () => CLIENT_ID,
+    getLoginSessionMaxAgeMs: () => 0,
     storeOpenIDSession: jest.fn(),
     logger,
   });
@@ -100,6 +101,8 @@ function buildApp(mode: Mode) {
   const logoutHandlers = createBackchannelLogoutHandlers({
     getConfig: service.getBackchannelLogoutConfig,
     getClient: service.getProviderSessionClient,
+    isOpenIdConfigured: service.isOpenIdConfigured,
+    getRefreshTokenExpiryMs: () => REFRESH_TOKEN_EXPIRY_MS,
     getJwksUri: () => openIdConfiguration.serverMetadata().jwks_uri,
     getCacheMaxAgeMs: () => 60000,
     revokeProviderSession: (data) => runAsSystem(() => service.revokeProviderSession(data)),
