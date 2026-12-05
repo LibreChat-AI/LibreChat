@@ -169,109 +169,144 @@ it.each([0, 2])(
   },
 );
 
-it('claims ready subagent siblings in one turn and does not absorb a late result on replay', async () => {
-  const capability = AGENT_TRIGGER_WORKER_CAPABILITY_SUBAGENT_COMPLETION_BATCH_V1;
-  const now = Date.now();
-  let time = now;
-  const inputs: string[] = [];
-  const deliveries: unknown[] = [];
-  const notify = createSubagentCompletionWakeupHandler(
-    async (envelope, options) => {
-      await methods.enqueueAgentTriggerDelivery(prepareAgentTriggerDelivery(envelope, options));
-      deliveries.push(envelope);
-    },
-    () => 10_000,
-  );
-  const finish = async (taskId: string, createdAt: number) => {
-    const threadId = `thread-${taskId}`;
-    await mongoose.models.Conversation.create({
-      conversationId: threadId,
-      user: userId,
-      tenantId: 'tenant-1',
-      endpoint: 'agents',
-      subagentThread: {
-        parentConversationId: conversationId,
-        parentAgentId: agentId,
-        parentMessageId,
-        rootConversationId: conversationId,
-        parentToolCallId: `call-${taskId}`,
-        subagentKind: 'agent',
-        depth: 1,
-        subagentType: 'researcher',
+it.each(['replay', 'fenced', 'started'] as const)(
+  'batches ready subagent siblings and handles %s recovery',
+  async (recovery) => {
+    const capability = AGENT_TRIGGER_WORKER_CAPABILITY_SUBAGENT_COMPLETION_BATCH_V1;
+    const now = Date.now();
+    let time = now;
+    const inputs: string[] = [];
+    const deliveries: unknown[] = [];
+    const keys: string[] = [];
+    const fence = jest.fn(async () =>
+      recovery === 'fenced' ? ('fenced' as const) : ('started' as const),
+    );
+    const notify = createSubagentCompletionWakeupHandler(
+      async (envelope, options) => {
+        const row = prepareAgentTriggerDelivery(envelope, options);
+        await methods.enqueueAgentTriggerDelivery(row);
+        keys.push(row.deliveryKey);
+        deliveries.push(envelope);
       },
-    });
-    await notify({
-      userId,
-      tenantId: 'tenant-1',
-      parentAgentId: agentId,
-      parentConversationId: conversationId,
-      parentMessageId,
-      taskId,
-      threadId,
-      subagentType: 'researcher',
-      createdAt: now,
-    });
-    await mongoose.models.Message.create({
-      messageId: `${taskId}:assistant`,
-      conversationId: threadId,
-      user: userId,
-      tenantId: 'tenant-1',
-      parentMessageId: `${taskId}:user`,
-      sender: 'researcher',
-      text: `output-${taskId}`,
-      endpoint: 'agents',
-      createdAt: new Date(createdAt),
-      subagentTask: { attemptKey: taskId, parentRunId: parentMessageId, status: 'completed' },
-    });
-  };
-  const host = createAgentTriggerExecutionHost({
-    prepareContinue: createSubagentCompletionWakeupResolver({
-      methods,
-      getGenerationJob: async () => null,
-      getSettleMs: () => 10_000,
-      now: () => time,
-    }),
-    fetch: async (_url, init) => {
-      inputs.push(JSON.parse(String(init?.body)).text);
-      if (inputs.length === 1)
-        throw Object.assign(new Error('response lost'), { code: 'ECONNRESET' });
-      return Response.json({
-        status: 'started',
-        streamId: conversationId,
-        conversationId,
-        generationCreatedAt: now,
+      () => 10_000,
+    );
+    const finish = async (taskId: string, createdAt: number) => {
+      const threadId = `thread-${taskId}`;
+      await mongoose.models.Conversation.create({
+        conversationId: threadId,
+        user: userId,
+        tenantId: 'tenant-1',
+        endpoint: 'agents',
+        subagentThread: {
+          parentConversationId: conversationId,
+          parentAgentId: agentId,
+          parentMessageId,
+          rootConversationId: conversationId,
+          parentToolCallId: `call-${taskId}`,
+          subagentKind: 'agent',
+          depth: 1,
+          subagentType: 'researcher',
+        },
       });
-    },
-    mintToken: () => 'test',
-    getBaseUrl: () => 'http://localhost',
-  });
-  const options = { requiredWorkerCapability: capability };
-  await finish('first', now);
-  await expect(host.dispatch(deliveries[0], options)).rejects.toMatchObject({
-    code: 'COMPLETION_SETTLING',
-  });
-  await finish('second', now + 4_000);
-  await finish('third', now + 8_000);
-  const list = jest.spyOn(methods, 'listSubagentCompletionSiblings');
-  time = now + 10_000;
-  await expect(host.dispatch(deliveries[0], options)).rejects.toMatchObject({
-    certainty: 'ambiguous',
-  });
-  expect(await list.mock.results[0]?.value).toHaveLength(2);
-  await finish('late', time + 1);
-  time += 10_001;
-  await expect(host.dispatch(deliveries[0], { ...options, attempt: 2 })).resolves.toMatchObject({
-    status: 'started',
-  });
-  for (const taskId of ['first', 'second', 'third'])
-    expect(inputs[0]).toContain(`output-${taskId}`);
-  expect(inputs[1]).not.toContain('output-late');
-  await expect(host.dispatch(deliveries[1], options)).resolves.toMatchObject({ status: 'settled' });
-  await expect(host.dispatch(deliveries[2], options)).resolves.toMatchObject({ status: 'settled' });
-  expect(inputs).toHaveLength(2);
-  await expect(host.dispatch(deliveries[3], options)).resolves.toMatchObject({ status: 'started' });
-  expect(inputs[2]).toContain('output-late');
-});
+      await notify({
+        userId,
+        tenantId: 'tenant-1',
+        parentAgentId: agentId,
+        parentConversationId: conversationId,
+        parentMessageId,
+        taskId,
+        threadId,
+        subagentType: 'researcher',
+        createdAt: now,
+      });
+      await mongoose.models.Message.create({
+        messageId: `${taskId}:assistant`,
+        conversationId: threadId,
+        user: userId,
+        tenantId: 'tenant-1',
+        parentMessageId: `${taskId}:user`,
+        sender: 'researcher',
+        text: `output-${taskId}`,
+        endpoint: 'agents',
+        createdAt: new Date(createdAt),
+        subagentTask: { attemptKey: taskId, parentRunId: parentMessageId, status: 'completed' },
+      });
+    };
+    const host = createAgentTriggerExecutionHost({
+      prepareContinue: createSubagentCompletionWakeupResolver({
+        methods,
+        getGenerationJob: async () => null,
+        getSettleMs: () => 10_000,
+        now: () => time,
+        fenceGeneration: fence,
+      }),
+      fetch: async (_url, init) => {
+        inputs.push(JSON.parse(String(init?.body)).text);
+        if (inputs.length === 1)
+          throw Object.assign(new Error('response lost'), { code: 'ECONNRESET' });
+        return Response.json({
+          status: 'started',
+          streamId: conversationId,
+          conversationId,
+          generationCreatedAt: now,
+        });
+      },
+      mintToken: () => 'test',
+      getBaseUrl: () => 'http://localhost',
+    });
+    const options = { requiredWorkerCapability: capability };
+    await finish('first', now);
+    await expect(host.dispatch(deliveries[0], options)).rejects.toMatchObject({
+      code: 'COMPLETION_SETTLING',
+    });
+    await finish('second', now + 4_000);
+    await finish('third', now + 8_000);
+    const list = jest.spyOn(methods, 'listSubagentCompletionSiblings');
+    time = now + 10_000;
+    await expect(host.dispatch(deliveries[0], options)).rejects.toMatchObject({
+      certainty: 'ambiguous',
+    });
+    expect(await list.mock.results[0]?.value).toHaveLength(2);
+    if (recovery !== 'replay') {
+      await mongoose.models.AgentTriggerDelivery.updateOne(
+        { deliveryKey: keys[0] },
+        { $set: { capabilityStatus: 'dead' } },
+      );
+      for (const [index, taskId] of [
+        [1, 'second'],
+        [2, 'third'],
+      ] as const) {
+        const expected = recovery === 'fenced' ? 'started' : 'settled';
+        await expect(host.dispatch(deliveries[index], options)).resolves.toMatchObject({
+          status: expected,
+        });
+        if (recovery === 'fenced') expect(inputs[index]).toContain(`output-${taskId}`);
+      }
+      expect(fence).toHaveBeenCalledTimes(2);
+      expect(inputs).toHaveLength(recovery === 'fenced' ? 3 : 1);
+      return;
+    }
+    await finish('late', time + 1);
+    time += 10_001;
+    await expect(host.dispatch(deliveries[0], { ...options, attempt: 2 })).resolves.toMatchObject({
+      status: 'started',
+    });
+    for (const taskId of ['first', 'second', 'third'])
+      expect(inputs[0]).toContain(`output-${taskId}`);
+    expect(inputs[1]).not.toContain('output-late');
+    await expect(host.dispatch(deliveries[1], options)).resolves.toMatchObject({
+      status: 'settled',
+    });
+    await expect(host.dispatch(deliveries[2], options)).resolves.toMatchObject({
+      status: 'settled',
+    });
+    expect(inputs).toHaveLength(2);
+    await expect(host.dispatch(deliveries[3], options)).resolves.toMatchObject({
+      status: 'started',
+    });
+    expect(inputs[2]).toContain('output-late');
+  },
+);
 
 it('replays exactly the admitted input after a lost response and a definitely rejected retry', async () => {
   const root = await ready('one');

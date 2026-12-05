@@ -30,6 +30,13 @@ const getGenerationAdmissionEvidence = (userId, clientRequestId, streamId, conve
 
 const subagentCompletionAdapter = createSubagentCompletionWakeupResolver({
   methods,
+  fenceGeneration: (userId, claimId, conversationId) =>
+    GenerationJobManager.fenceGenerationClaimForRecovery(
+      userId,
+      claimId,
+      conversationId,
+      conversationId,
+    ),
   getResultBatchSize: () => service.getBackgroundCompletionResultBatchSize(),
   getGenerationJob: (conversationId) => GenerationJobManager.getJob(conversationId),
   getScheduleMCPCompletionState: methods.getScheduleMCPCompletionState,

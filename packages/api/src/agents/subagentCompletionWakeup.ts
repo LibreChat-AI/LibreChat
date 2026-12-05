@@ -52,7 +52,9 @@ export type EnqueueAgentTrigger = (
 type WakeupMethods = Pick<ConversationMethods, 'getConvo'> &
   Pick<ConversationMethods, 'listActiveSubagentThreadLeases'> &
   QueuedTurnPrecedenceMethods &
-  Partial<Pick<AgentTriggerDeliveryMethods, 'listSubagentCompletionSiblings'>> &
+  Partial<
+    Pick<AgentTriggerDeliveryMethods, 'listSubagentCompletionSiblings' | 'getAgentTriggerDelivery'>
+  > &
   Partial<Pick<MessageMethods, 'freezeSubagentCompletion'>> &
   Pick<
     MessageMethods,
@@ -103,6 +105,11 @@ export interface SubagentCompletionWakeupResolverDeps {
   now?: () => number;
   getSettleMs?: () => number | undefined;
   getResultBatchSize?: () => number | undefined;
+  fenceGeneration?: (
+    userId: string,
+    claimId: string,
+    conversationId: string,
+  ) => Promise<'fenced' | 'started' | 'unavailable'>;
   /** Longest a waiting delivery re-checks readiness; the backoff default otherwise. */
   getWaitMaxIntervalMs?: () => number | undefined;
 }
@@ -702,6 +709,7 @@ export function createSubagentCompletionWakeupResolver({
   getWaitMaxIntervalMs,
   getSettleMs,
   getResultBatchSize,
+  fenceGeneration,
   getScheduleMCPCompletionState,
 }: SubagentCompletionWakeupResolverDeps): NonNullable<
   AgentTriggerExecutionHostDeps['prepareContinue']
@@ -909,16 +917,47 @@ export function createSubagentCompletionWakeupResolver({
         : undefined;
     const owner = { userId, kind: 'wakeup' as const, claimId: context.idempotencyKey };
     const root = { ...owner, conversationId: registration.threadId, taskId: resultTaskId };
-    const claim = await methods.claimSubagentTaskResult({
+    let claim = await methods.claimSubagentTaskResult({
       ...root,
       ...(batch && { members: members ?? [] }),
     });
+    if (batch && claim.status === 'claimed' && fenceGeneration != null) {
+      const previous = claim.message.subagentTask?.resultClaim;
+      if (previous?.kind === 'wakeup' && previous.claimId !== root.claimId) {
+        const delivery = await methods.getAgentTriggerDelivery?.(previous.claimId);
+        if (
+          delivery?.user === userId &&
+          delivery.tenantId === tenantId &&
+          delivery.requiredWorkerCapability ===
+            AGENT_TRIGGER_WORKER_CAPABILITY_SUBAGENT_COMPLETION_BATCH_V1 &&
+          (delivery.status === 'dead' || delivery.status === 'capability_dead')
+        ) {
+          // A dead owner may still have a POST in flight. Only reopen after fencing it.
+          const fence = await fenceGeneration(
+            userId,
+            previous.claimId,
+            envelope.target.conversationId,
+          );
+          if (fence === 'unavailable') {
+            throw executionError('The previous child result claim is still being reconciled.', {
+              code: 'SUBAGENT_CLAIM_RECONCILING',
+              retryable: true,
+              deferWithoutAttempt: true,
+            });
+          }
+          if (fence === 'fenced') {
+            await methods.releaseSubagentTaskResultClaim({ ...root, claimId: previous.claimId });
+            claim = await methods.claimSubagentTaskResult({ ...root, members: [] });
+          }
+        }
+      }
+    }
     if (claim.status !== 'acquired') return { status: 'settled' };
     const planned = claim.message.subagentTask?.resultClaim?.members ?? [];
     const frozen = claim.message.subagentTask?.resultClaim?.batchFrozen === true;
     const release = async (): Promise<void> => {
       // A definite failure on a retry does not disprove an earlier admission.
-      if (frozen && planned.length > 0 && (context.attempt ?? 1) > 1) return;
+      if (planned.length > 0 && (context.attempt ?? 1) > 1) return;
       await Promise.all(
         planned.map(({ taskId, threadId }) =>
           methods.releaseSubagentTaskResultClaim({ ...owner, conversationId: threadId, taskId }),
