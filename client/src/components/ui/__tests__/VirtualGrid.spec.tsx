@@ -261,5 +261,105 @@ describe('VirtualGrid', () => {
       const lower = render(view());
       expect(lower.container.querySelectorAll('[data-row]').length).toBeLessThan(flushRows);
     });
+
+    /** A browser's `scrollTo` moves the container, and the virtualizer calls it as it attaches,
+     *  with the offset it holds. jsdom has none, so the reset an attach causes cannot be seen
+     *  without this. */
+    function scrollToMovesContainer() {
+      Object.defineProperty(HTMLElement.prototype, 'scrollTo', {
+        configurable: true,
+        writable: true,
+        value(this: HTMLElement, options: ScrollToOptions) {
+          this.scrollTop = options.top ?? 0;
+        },
+      });
+      return () => {
+        delete (HTMLElement.prototype as { scrollTo?: unknown }).scrollTo;
+      };
+    }
+
+    /** A parent that scrolls its container before the grid has attached to it, as `ChatList`
+     *  does to put a reader back where they left. A ref runs in the commit, after the grid's own
+     *  layout effects and before it attaches. */
+    function Restored({
+      top,
+      ...grid
+    }: { top: number } & Partial<Parameters<typeof VirtualGrid>[0]>) {
+      return (
+        <div
+          ref={(node) => {
+            if (node != null) {
+              node.scrollTop = top;
+            }
+          }}
+          data-scroller=""
+          style={{ overflowY: 'auto' }}
+        >
+          <VirtualGrid label="things" estimateSize={80} {...grid}>
+            {items(400)}
+          </VirtualGrid>
+        </div>
+      );
+    }
+
+    /** The list sits at the top of the scrolled content, so its rect moves up as the container
+     *  moves down, which keeps the grid's measured scroll margin at 0. */
+    function listFollowsScroll() {
+      jest
+        .spyOn(HTMLElement.prototype, 'getBoundingClientRect')
+        .mockImplementation(function mockRect(this: HTMLElement) {
+          const y =
+            this.getAttribute('role') === 'list' ? -(this.parentElement?.scrollTop ?? 0) : 0;
+          return { top: y, bottom: y, left: 0, right: 0, width: 0, height: 0 } as DOMRect;
+        });
+    }
+
+    it('keeps a container scrolled before the grid attached where it is, and shows its window', () => {
+      const restore = scrollToMovesContainer();
+      listFollowsScroll();
+      try {
+        const { container } = render(<Restored top={6000} initialOffset={6000} />);
+        const scroller = container.querySelector<HTMLElement>('[data-scroller]') as HTMLElement;
+        expect(scroller.scrollTop).toBe(6000);
+        expect(screen.getByText('item 75')).toBeInTheDocument();
+        expect(screen.queryByText('item 40')).not.toBeInTheDocument();
+      } finally {
+        restore();
+      }
+    });
+
+    /** Rows the reader scrolled past are not measured again. Here every row measures 80 and the
+     *  estimate is 120, so the offset 6000 is row 50 by the estimate and row 75 by the sizes. */
+    it('starts from the row sizes it is given and reports the ones it measures', () => {
+      const restore = scrollToMovesContainer();
+      listFollowsScroll();
+      const sizes = Array.from({ length: 400 }, (_, index) => ({
+        index,
+        start: index * 80,
+        size: 80,
+        end: (index + 1) * 80,
+        key: index,
+        lane: 0,
+      }));
+      const onMeasure = jest.fn();
+      try {
+        render(
+          <Restored
+            top={6000}
+            estimateSize={120}
+            initialOffset={6000}
+            initialMeasurements={sizes}
+            onMeasure={onMeasure}
+          />,
+        );
+        expect(screen.getByText('item 75')).toBeInTheDocument();
+        expect(screen.queryByText('item 50')).not.toBeInTheDocument();
+        expect(onMeasure).toHaveBeenLastCalledWith(
+          expect.arrayContaining([expect.objectContaining({ index: 75, size: 80 })]),
+        );
+      } finally {
+        restore();
+      }
+    });
   });
 });

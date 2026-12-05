@@ -4,6 +4,7 @@ import { EmptyState, Spinner } from '@librechat/client';
 import type { TConversation } from 'librechat-data-provider';
 import type { ReactNode } from 'react';
 import type { ChatSort } from '~/components/Conversations/chatFilters';
+import type { GridMeasurements } from '~/components/ui/VirtualGrid';
 import { isAlphabeticalSort } from '~/components/Conversations/chatFilters';
 import { GridHeading, NoMatches, VirtualGrid } from '~/components/ui';
 import { DateLabel } from '~/components/Conversations/Conversations';
@@ -47,7 +48,17 @@ interface ChatListProps {
 /** The heading pinned chats sit under; also the key DateLabel reads its name from. */
 const PINNED_CHATS_GROUP = 'com_ui_pinned';
 
-const retainedScroll: { key: string; top: number } = { key: '', top: 0 };
+const retainedScroll: { key: string; top: number; rows: GridMeasurements } = {
+  key: '',
+  top: 0,
+  rows: [],
+};
+const FRESH = { top: 0, rows: [] as GridMeasurements };
+
+/** Where the reader left the listing `key` and how tall its rows measured, or a fresh list's top.
+ *  The sizes matter as much as the offset: rows the reader scrolled past are not measured again,
+ *  so an offset alone lands on the rows `TILE_HEIGHT` puts there, not the ones they saw. */
+const savedPlace = (key: string) => (retainedScroll.key === key ? retainedScroll : FRESH);
 
 function ChatList({
   conversations,
@@ -84,11 +95,19 @@ function ChatList({
       return;
     }
     restoredKeyRef.current = scrollKey;
-    const top = retainedScroll.key === scrollKey ? retainedScroll.top : 0;
+    const { top, rows } = savedPlace(scrollKey);
     retainedScroll.key = scrollKey;
     retainedScroll.top = top;
+    retainedScroll.rows = rows;
     node.scrollTop = top;
   }, [hasRows, scrollKey]);
+
+  const retainRows = useCallback((rows: GridMeasurements) => {
+    if (restoredKeyRef.current === scrollKeyRef.current) {
+      retainedScroll.key = scrollKeyRef.current;
+      retainedScroll.rows = rows;
+    }
+  }, []);
 
   const retainView = useCallback(() => {
     const node = scrollerRef.current;
@@ -131,6 +150,7 @@ function ChatList({
   onLoadMoreRef.current = onLoadMore;
   const loadMore = useCallback(() => onLoadMoreRef.current(), []);
 
+  const place = savedPlace(scrollKey);
   const pageable = hasNextPage && !suspended && !isLoading;
   const waitingForRows = !hasRows && (isLoading || suspended || (hasNextPage && !isError));
 
@@ -191,6 +211,9 @@ function ChatList({
           loading={isFetchingNextPage}
           disabled={isError}
           onLoadMore={loadMore}
+          initialOffset={place.top}
+          initialMeasurements={place.rows}
+          onMeasure={retainRows}
         >
           {groups.flatMap(([groupName, convos], groupIndex) => [
             <GridHeading key={`heading-${groupName}`}>
