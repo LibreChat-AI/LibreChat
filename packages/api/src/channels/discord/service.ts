@@ -3,6 +3,7 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { getTenantId, SYSTEM_TENANT_ID } from '@librechat/data-schemas';
 import { channelSnowflakeSchema, configureDiscordApplicationSchema } from 'librechat-data-provider';
 import type {
+  DiscordAgentBindingsPage,
   DiscordRegistrationStatus,
   DiscordApplicationsPage,
   DiscordGuildsPage,
@@ -172,6 +173,18 @@ export function createDiscordManagementService(deps: {
         });
       });
     },
+    agentBindings(
+      principal: DiscordManagementPrincipal,
+      agentId: string,
+      cursor?: string,
+    ): Promise<DiscordManagementResult<DiscordAgentBindingsPage>> {
+      return protect(async () => {
+        if (!(await allowed(principal, agentId))) return failure('forbidden');
+        const page = await deps.bindings.list(agentId, deps.pageSize, cursor);
+        if (!(await allowed(principal, agentId))) return failure('forbidden');
+        return { ok: true, value: page };
+      });
+    },
     binding(
       principal: DiscordManagementPrincipal,
       agentId: string,
@@ -262,6 +275,7 @@ export function createDiscordManagementService(deps: {
           actorId: principal.id,
           applicationRevision: app.revision,
           installationRevision: guild.revision,
+          ...(checked.value.name ? { channelName: checked.value.name } : {}),
           operationId: randomUUID(),
         };
         const result = await deps.bindings.assign({
