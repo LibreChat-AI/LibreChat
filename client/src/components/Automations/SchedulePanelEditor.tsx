@@ -175,14 +175,14 @@ function SchedulePanelBody({
     agentId,
     onDone: (done) => {
       cancelPendingLeave.current = null;
+      if (done != null) {
+        onSaved(done);
+      }
       if (isNew) {
         const next = afterSave.current ?? onBack;
         afterSave.current = null;
         next(done);
         return;
-      }
-      if (done != null) {
-        onSaved(done);
       }
       afterSave.current?.(done);
       afterSave.current = null;

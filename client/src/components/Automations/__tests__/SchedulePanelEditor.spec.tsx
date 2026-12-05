@@ -479,4 +479,38 @@ describe('SchedulePanelEditor', () => {
     expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
     expect(jotaiStore.get(leaveGuardAtom)).toBeNull();
   });
+
+  it('adopts a newly created schedule before resuming guarded navigation on Save and leave', async () => {
+    const createdSchedule: TSchedule = {
+      ...sampleSchedule,
+      id: 'sched-created',
+      name: 'Release digest',
+      prompt: 'Summarize release changes',
+    };
+    service.createSchedule.mockResolvedValueOnce(createdSchedule);
+
+    const { jotaiStore } = renderEditor({ schedule: undefined, agentId: 'agent-1' });
+    fireEvent.change(screen.getByLabelText(/^Name/), { target: { value: 'Release digest' } });
+    fireEvent.change(screen.getByLabelText(/^Prompt/), {
+      target: { value: 'Summarize release changes' },
+    });
+
+    const navigateAway = jest.fn();
+    const guard = jotaiStore.get(leaveGuardAtom);
+    expect(guard).not.toBeNull();
+    act(() => {
+      guard?.(navigateAway);
+    });
+
+    const leaveDialog = await screen.findByRole('dialog');
+    fireEvent.click(within(leaveDialog).getByRole('button', { name: 'Save and leave' }));
+
+    await waitFor(() => {
+      expect(service.createSchedule).toHaveBeenCalledTimes(1);
+      expect(navigateAway).toHaveBeenCalledTimes(1);
+    });
+    expect(screen.queryByRole('button', { name: 'Create' })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
+    expect(jotaiStore.get(leaveGuardAtom)).toBeNull();
+  });
 });
