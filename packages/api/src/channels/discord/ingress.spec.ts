@@ -1,11 +1,18 @@
 import express from 'express';
 import request from 'supertest';
 import mongoose from 'mongoose';
-import { discordChannelConfigSchema } from 'librechat-data-provider';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { MongoMemoryReplSet, MongoMemoryServer } from 'mongodb-memory-server';
 import { createHash, generateKeyPairSync, randomUUID, sign } from 'node:crypto';
 import {
+  discordChannelConfigSchema,
+  PermissionBits,
+  PrincipalType,
+  ResourceType,
+} from 'librechat-data-provider';
+import {
   createModels,
+  createMethods,
   tenantStorage,
   decryptV3,
   createDiscordApplicationLookup,
@@ -17,6 +24,7 @@ import {
   createDiscordConsentStorage,
   createDiscordBindingStorage,
 } from '@librechat/data-schemas';
+import { createDiscordAskOwner } from './commandAuthority';
 import { createDiscordCommandService } from './commands';
 import { encryptCredential } from '~/crypto/credentials';
 import { createDiscordProviderFactory } from './runtime';
@@ -24,6 +32,8 @@ import { createDiscordPersonalLinks } from './personal';
 import { createDiscordBrowserConsent } from './browser';
 import { createDiscordIngressRuntime } from './ingress';
 import { acceptsChannelServiceToken } from '../service';
+import { createDiscordAgentAccess } from './execution';
+import { manifestVersion } from './manifest';
 
 jest.mock('@librechat/data-schemas', () => {
   process.env.CREDS_KEY ??= 'ab'.repeat(32);
@@ -46,6 +56,14 @@ describe.each(['standalone', 'replica set'])('signed Discord ingress on %s', (to
   let mongo: MongoMemoryReplSet | MongoMemoryServer;
   let enabled = true;
   let delayReads = false;
+  let delayMs = 200;
+  const askPhase = new AsyncLocalStorage<'askOwner'>();
+  let simulatedRttMs = 0;
+  let clockBase = 0;
+  let virtualElapsedMs = 0;
+  let waveCount = 0;
+  let openWave: Promise<void> | null = null;
+  const askOwner = jest.fn();
   const revision = randomUUID();
   const registrationGeneration = randomUUID();
   const event = (type: number, eventTime = Date.now()) => ({
@@ -83,7 +101,25 @@ describe.each(['standalone', 'replica set'])('signed Discord ingress on %s', (to
     await db.connect(mongo.getUri(), { autoIndex: false });
     db.plugin((schema) => {
       schema.pre(/^(find|count|distinct|update|save)/, async () => {
-        if (delayReads) await new Promise((resolve) => setTimeout(resolve, 200));
+        if (simulatedRttMs > 0) {
+          if (askPhase.getStore() === 'askOwner') {
+            await new Promise((resolve) => setTimeout(resolve, simulatedRttMs));
+            return;
+          }
+          if (!openWave) {
+            waveCount++;
+            openWave = new Promise<void>((resolve) => {
+              setTimeout(() => {
+                openWave = null;
+                virtualElapsedMs += simulatedRttMs;
+                resolve();
+              }, 15);
+            });
+          }
+          await openWave;
+          return;
+        }
+        if (delayReads) await new Promise((resolve) => setTimeout(resolve, delayMs));
       });
     });
     createModels(db);
@@ -110,12 +146,13 @@ describe.each(['standalone', 'replica set'])('signed Discord ingress on %s', (to
           generation: registrationGeneration,
           token: randomUUID(),
           revision,
-          version: 1,
+          version: manifestVersion,
           status: { state: 'registered' },
           intents: {},
           owned: {
             link: { id: '431', definition: 'test' },
             status: { id: '432', definition: 'test' },
+            ask: { id: '433', definition: 'test' },
           },
         },
       });
@@ -131,6 +168,8 @@ describe.each(['standalone', 'replica set'])('signed Discord ingress on %s', (to
       if (!installed.ok) throw new Error(installed.code);
     });
     const runtime = createDiscordIngressRuntime({
+      askOwner,
+      now: () => (simulatedRttMs > 0 ? clockBase + virtualElapsedMs : Date.now()),
       readSettings: async () => discordChannelConfigSchema.parse({ enabled }),
       serviceToken: () => discord,
       slackToken: () => slack,
@@ -484,6 +523,174 @@ describe.each(['standalone', 'replica set'])('signed Discord ingress on %s', (to
       }
     },
   );
+
+  it('acknowledges a linked public ask within the deadline with 250 ms database reads', async () => {
+    const channelId = '697';
+    const agent = new mongoose.Types.ObjectId();
+    const agentId = 'agent_' + agent;
+    const methods = createMethods(db);
+    const bindings = createDiscordBindingStorage(db);
+    const consent = createDiscordConsentStorage(db);
+    await tenantStorage.run({ tenantId }, async () => {
+      const guild = await createDiscordGuildStorage(db).read(applicationId, '456');
+      if (!guild) throw new Error('Missing fixture installation');
+      const operationId = randomUUID();
+      const grant = await bindings.assign({
+        applicationId,
+        guildId: '456',
+        installationId: guild.installationId,
+        externalChannelId: channelId,
+        agentId,
+        actorId: String(actor),
+        operationId,
+        installationRevision: guild.revision,
+        applicationRevision: revision,
+      });
+      if (!grant.ok) throw new Error(grant.code);
+      await db.models.Agent.collection.insertOne({ _id: agent, id: agentId, tenantId });
+      await db.models.AclEntry.collection.insertOne({
+        tenantId,
+        principalType: PrincipalType.USER,
+        principalId: actor,
+        resourceType: ResourceType.AGENT,
+        resourceId: agent,
+        permBits: PermissionBits.VIEW,
+      });
+      await db.models.DiscordConsent.collection.insertOne({
+        tenantId,
+        applicationId,
+        installationId: guild.installationId,
+        applicationOwner: String(actor),
+        installationOwner: String(actor),
+        guildId: '456',
+        channelId,
+        actorId: '765',
+        bindingRevision: operationId,
+        registrationGeneration,
+        userId: String(actor),
+        revision: randomUUID(),
+        state: 'active',
+        ticketHash: randomUUID(),
+        linkId: randomUUID(),
+        expiresAt: new Date(Date.now() + 60000),
+      });
+    });
+    const resolveAskOwner = createDiscordAskOwner({
+      security: createDiscordApplicationLookup(db),
+      admission: createDiscordAdmissionLookup(db),
+      bindings,
+      consent,
+      canUse: createDiscordAgentAccess({
+        access: methods,
+        findUser: (filter) => createModels(db).User.findOne(filter).lean(),
+      }),
+    });
+    let preAskWaves = 0;
+    let pendingAsk: Promise<unknown> | undefined;
+    askOwner.mockImplementation(
+      (
+        interaction: Parameters<typeof resolveAskOwner>[0],
+        admitted?: Parameters<typeof resolveAskOwner>[1],
+      ) => {
+        if (simulatedRttMs > 0) preAskWaves = waveCount;
+        const run = askPhase.run('askOwner', () => resolveAskOwner(interaction, admitted));
+        pendingAsk = run;
+        return run;
+      },
+    );
+    const send = () =>
+      submit(
+        envelope({
+          ...event(2),
+          channel_id: channelId,
+          data: {
+            name: 'ask',
+            type: 1,
+            id: '433',
+            options: [
+              { type: 3, name: 'prompt', value: 'Example' },
+              { type: 5, name: 'public', value: true },
+            ],
+          },
+        }),
+      );
+    try {
+      await send().expect(200, { type: 5, data: { flags: 0 } });
+      const rttMs = 250;
+      const budgetMs = discordChannelConfigSchema.parse({}).ingress.interactionTimeoutMs;
+      const publicCheckBudgetMs = Math.floor(budgetMs * 0.6);
+      clockBase = Date.now();
+      virtualElapsedMs = 0;
+      waveCount = 0;
+      preAskWaves = 0;
+      openWave = null;
+      simulatedRttMs = rttMs;
+      await send().expect(200, { type: 5, data: { flags: 64 } });
+      const totalWaves = waveCount;
+      const postAskWaves = totalWaves - preAskWaves;
+      const simulatedAckMs =
+        Math.max(preAskWaves * rttMs, publicCheckBudgetMs) + postAskWaves * rttMs;
+      expect(preAskWaves).toBeGreaterThan(0);
+      expect(totalWaves).toBeLessThanOrEqual(8);
+      expect(simulatedAckMs).toBeLessThan(budgetMs);
+    } finally {
+      simulatedRttMs = 0;
+      openWave = null;
+      await pendingAsk?.catch(() => undefined);
+      askOwner.mockReset();
+      delayReads = false;
+      delayMs = 200;
+      await db.models.DiscordInbox.collection.deleteMany({});
+    }
+  });
+
+  it('signs the chosen ask visibility and replays the original ACK after authority changes', async () => {
+    await tenantStorage.run({ tenantId }, async () => {
+      const guild = await createDiscordGuildStorage(db).read(applicationId, '456');
+      if (!guild) throw new Error('Missing fixture installation');
+      const grant = await createDiscordBindingStorage(db).assign({
+        applicationId,
+        guildId: '456',
+        installationId: guild.installationId,
+        externalChannelId: '685',
+        agentId: 'ask-agent',
+        actorId: String(actor),
+        operationId: randomUUID(),
+        installationRevision: guild.revision,
+        applicationRevision: revision,
+      });
+      if (!grant.ok) throw new Error(grant.code);
+    });
+    const start = Date.now() - 4000;
+    const ask = (offset: number, visible: boolean) =>
+      envelope({
+        ...event(2, start + offset),
+        channel_id: '685',
+        data: {
+          name: 'ask',
+          type: 1,
+          id: '433',
+          options: [
+            { type: 3, name: 'prompt', value: 'Example' },
+            { type: 5, name: 'public', value: visible },
+          ],
+        },
+      });
+    const original = ask(0, true);
+    await submit({ ...original, signature: '00'.repeat(64) }).expect(401);
+    askOwner.mockResolvedValue({ userId: String(actor), revision: randomUUID() });
+    await submit(original).expect(200, { type: 5, data: { flags: 0 } });
+    askOwner.mockClear();
+    await submit(ask(1, false)).expect(200, { type: 5, data: { flags: 64 } });
+    expect(askOwner).not.toHaveBeenCalled();
+    askOwner.mockResolvedValue(null);
+    await submit(original).expect(200, { type: 5, data: { flags: 0 } });
+    await submit(ask(2, true)).expect(200, { type: 5, data: { flags: 64 } });
+    askOwner.mockRejectedValueOnce(new Error('eligibility unavailable'));
+    await submit(ask(3, true)).expect(200, { type: 5, data: { flags: 64 } });
+    expect(await db.models.DiscordInbox.collection.countDocuments({})).toBe(4);
+    await db.models.DiscordInbox.collection.deleteMany({});
+  });
 
   it('persists only verified guild interactions before an ephemeral acknowledgement and converges on replay', async () => {
     const command = event(2, Date.now() + 1000);
