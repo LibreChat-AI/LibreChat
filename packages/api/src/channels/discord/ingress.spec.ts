@@ -789,6 +789,22 @@ describe.each(['standalone', 'replica set'])('signed Discord ingress on %s', (to
           expect((await s.run('status')).content).toBe(copy.linked);
         }));
 
+      it('reports the link again when the activating interaction is retried, and only that one', () =>
+        tenantStorage.run({ tenantId }, async () => {
+          const s = await modal();
+          const { pin, reference } = await approve(s);
+          const eventId = '9000000000000000001';
+          expect(await s.run('confirm', { reference, pin, eventId })).toEqual({
+            content: copy.linked,
+          });
+          // The worker lost its reply after activating: the same interaction runs again.
+          expect(await s.run('confirm', { reference, pin, eventId })).toEqual({
+            content: copy.linked,
+          });
+          expect(await s.run('confirm', { reference, pin })).toEqual({ content: copy.expired });
+          expect(await s.row()).toMatchObject({ state: 'active', confirmedBy: eventId });
+        }));
+
       it('red team: the code typed by another member with the victim modal id never links', () =>
         tenantStorage.run({ tenantId }, async () => {
           const s = await modal();
