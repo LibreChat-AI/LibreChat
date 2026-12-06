@@ -24,6 +24,7 @@ describe('Discord deployment policy', () => {
         signatureToleranceSeconds: 300,
         interactionTimeoutMs: 2200,
         ingressConcurrency: 32,
+        workerPollMs: 1000,
       },
       inbox: {
         leaseMs: 30000,
