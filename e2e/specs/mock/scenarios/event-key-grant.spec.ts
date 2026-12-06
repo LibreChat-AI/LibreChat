@@ -211,7 +211,7 @@ async function deliverDetached(
           if (turn.isCreatedByUser !== true) return false;
           const input = JSON.stringify(turn);
           return [1, 2].every((index) =>
-            input.includes(`E2E detached child ${index} complete ${label}`),
+            input.includes(`E2E detached child ${index} complete E2E_ACTIVITY_REPLY:${label}`),
           );
         });
         const replies = turns.filter(
