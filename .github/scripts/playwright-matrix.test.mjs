@@ -124,7 +124,7 @@ function resolve(github, { inputs = {}, select = {} } = {}) {
 const everyLane = { select: true, shards: true, mcp: true, apps: true, gate: true };
 
 /** True when the gate's only step runs, which is the step that fails the required check. */
-function gateFails(results, mcpRun = '') {
+function gateFails(results, mcpRun = '', tooling = '') {
   return condition(workflow.jobs.e2e.steps[0].if, {
     needs: {
       shard_timings: { result: results.timings ?? 'success' },
@@ -132,6 +132,8 @@ function gateFails(results, mcpRun = '') {
       mcp_apps: { result: results.apps ?? 'success' },
       mcp_tool_list_changed: { result: results.mcp ?? 'success' },
       codegraph_select: { outputs: { mcp_run: mcpRun } },
+      tooling_select: { result: results.selection ?? 'success', outputs: { tooling } },
+      e2e_tooling: { result: results.tooling ?? 'success' },
     },
   });
 }
@@ -438,6 +440,8 @@ test('the required gate still waits for all shards and rejects failures without 
     'e2e_shards',
     'mcp_tool_list_changed',
     'mcp_apps',
+    'tooling_select',
+    'e2e_tooling',
   ]);
   assert.equal(shards.strategy['fail-fast'], false);
   assert.match(gate.if, /!cancelled\(\)/);
@@ -464,6 +468,11 @@ test('a push to dev runs every lane on the pull request matrix with nothing narr
   /** No selector ran on a push, so a skipped MCP lane is a fault there, not a decision. */
   assert.equal(gateFails({ mcp: 'skipped' }), true);
   assert.equal(gateFails({ mcp: 'skipped' }, 'false'), false);
+  assert.equal(gateFails({ tooling: 'failure' }), true);
+  assert.equal(gateFails({ selection: 'failure' }), true);
+  /** The tooling specs may skip only on the selection's explicit `false`, which a push never gives. */
+  assert.equal(gateFails({ tooling: 'skipped' }), true);
+  assert.equal(gateFails({ tooling: 'skipped' }, '', 'false'), false);
 });
 
 test('dev pushes never cancel each other and share no group with any other event', () => {
