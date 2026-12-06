@@ -12,7 +12,6 @@ import {
   ArrowUpDown,
   Check,
   Folder,
-  Info,
   MoreHorizontal,
   NotebookPen,
   Pencil,
@@ -23,11 +22,11 @@ import {
   Button,
   DropdownPopup,
   EmptyState,
+  InfoHoverCard,
   ResizableHandleAlt,
   ResizablePanel,
   ResizablePanelGroup,
   Spinner,
-  TooltipAnchor,
 } from '@librechat/client';
 import type { ConversationListResponse } from 'librechat-data-provider';
 import {
@@ -379,19 +378,9 @@ export default function ProjectWorkspace() {
           <h2 id="project-instructions-heading" className="text-text-primary text-sm font-semibold">
             {localize('com_ui_project_instructions')}
           </h2>
-          <TooltipAnchor
-            description={localize('com_ui_project_instructions_future_turns')}
-            render={
-              <Button
-                type="button"
-                variant="section-action"
-                size="icon-xs"
-                className="relative shrink-0 after:absolute after:-inset-1.5"
-                aria-label={localize('com_ui_project_instructions_info')}
-              >
-                <Info className="size-3.5" aria-hidden="true" />
-              </Button>
-            }
+          <InfoHoverCard
+            text={localize('com_ui_project_instructions_future_turns')}
+            label={localize('com_ui_project_instructions_info')}
           />
         </div>
         <Button

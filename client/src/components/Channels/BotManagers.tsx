@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react';
-import { CircleHelpIcon, UsersRound } from 'lucide-react';
+import { UsersRound } from 'lucide-react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { dataService, MutationKeys, PrincipalType, QueryKeys } from 'librechat-data-provider';
 import {
@@ -175,9 +175,7 @@ export default function BotManagers({
           <OGDialogHeader className="text-start break-words">
             <div className="flex items-center gap-1.5">
               <OGDialogTitle>{localize('com_ui_slack_bot_managers')}</OGDialogTitle>
-              <InfoHoverCard text={localize('com_ui_slack_bot_managers_hint')}>
-                <CircleHelpIcon className="text-text-tertiary size-4" aria-hidden="true" />
-              </InfoHoverCard>
+              <InfoHoverCard text={localize('com_ui_slack_bot_managers_hint')} />
             </div>
             <OGDialogDescription>{workspace.teamName}</OGDialogDescription>
           </OGDialogHeader>

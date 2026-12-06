@@ -1,7 +1,7 @@
 import React from 'react';
+import { Users, X, ExternalLink } from 'lucide-react';
 import { ResourceType } from 'librechat-data-provider';
-import { Users, X, ExternalLink, Info } from 'lucide-react';
-import { Button, Checkbox, TooltipAnchor } from '@librechat/client';
+import { Button, Checkbox, InfoHoverCard, TooltipAnchor } from '@librechat/client';
 import type { TPrincipal, AccessRoleIds } from 'librechat-data-provider';
 import AccessRolesPicker from '~/components/Sharing/AccessRolesPicker';
 import PrincipalAvatar from '~/components/Sharing/PrincipalAvatar';
@@ -125,20 +125,7 @@ export default function SelectedPrincipalsList({
                     <span className="text-text-secondary text-sm sm:whitespace-nowrap">
                       {localize('com_ui_view_agent_insights')}
                     </span>
-                    <TooltipAnchor
-                      description={insightsDescription}
-                      render={
-                        <Button
-                          type="button"
-                          variant="quiet"
-                          size="icon-xs"
-                          aria-label={insightsDescription}
-                          className="shrink-0"
-                        >
-                          <Info className="size-4" aria-hidden="true" />
-                        </Button>
-                      }
-                    />
+                    <InfoHoverCard text={insightsDescription} />
                   </div>
                 )}
                 <div className="flex shrink-0 items-center gap-2">

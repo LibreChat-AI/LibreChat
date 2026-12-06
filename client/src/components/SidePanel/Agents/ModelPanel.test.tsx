@@ -22,7 +22,9 @@ const mockStartupConfig = jest.fn<Partial<TStartupConfig>, []>(() => ({}));
 
 jest.mock('@librechat/client', () => ({
   Label: ({ children }: React.PropsWithChildren) => <span>{children}</span>,
-  InfoHoverCard: () => null,
+  InfoHoverCard: ({ text, content }: { text?: string; content?: React.ReactNode }) => (
+    <div>{content ?? text}</div>
+  ),
   Alert: ({ children, role = 'alert' }: React.HTMLAttributes<HTMLDivElement>) => (
     <div role={role}>{children}</div>
   ),

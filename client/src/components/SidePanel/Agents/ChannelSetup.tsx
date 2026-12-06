@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { CopyButton } from '@librechat/chat/components';
-import { Info, ChevronDown, ExternalLink } from 'lucide-react';
+import { ChevronDown, ExternalLink } from 'lucide-react';
 import { Button, Input, Label, Textarea, SecretInput, InfoHoverCard } from '@librechat/client';
 import type { TranslationKeys } from '~/hooks';
 import { AutoHeight, Collapse, ErrorCard } from '~/components/ui';
@@ -217,9 +217,7 @@ export default function ChannelSetup({
                   <h4 className="text-sm font-medium">
                     {localize('com_ui_channels_credentials_step')}
                   </h4>
-                  <InfoHoverCard text={localize('com_ui_channels_credentials_where')}>
-                    <Info className="text-text-tertiary size-3.5" aria-hidden="true" />
-                  </InfoHoverCard>
+                  <InfoHoverCard text={localize('com_ui_channels_credentials_where')} />
                 </div>
                 <Button asChild variant="inline-link">
                   <a href="https://api.slack.com/apps" target="_blank" rel="noopener noreferrer">
@@ -276,9 +274,7 @@ export default function ChannelSetup({
                 <div className="flex items-center gap-1.5">
                   <h4 className="text-sm font-medium">{localize('com_ui_channels_review_step')}</h4>
                   {isAdmin && (
-                    <InfoHoverCard text={localize('com_ui_channels_gateway_admin_note')}>
-                      <Info className="text-text-tertiary size-3.5" aria-hidden="true" />
-                    </InfoHoverCard>
+                    <InfoHoverCard text={localize('com_ui_channels_gateway_admin_note')} />
                   )}
                 </div>
                 <p className="text-text-secondary text-sm">

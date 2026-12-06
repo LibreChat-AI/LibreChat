@@ -1,8 +1,15 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { AlertCircle, Check, Minus } from 'lucide-react';
 import { Navigate, useSearchParams } from 'react-router-dom';
-import { AlertCircle, Check, Info, Minus } from 'lucide-react';
-import { Button, FilterInput, MultiSelect, Spinner, TooltipAnchor } from '@librechat/client';
+import {
+  Button,
+  FilterInput,
+  InfoHoverCard,
+  MultiSelect,
+  Spinner,
+  TooltipAnchor,
+} from '@librechat/client';
 import {
   INSIGHTS_MAX_RANGE_DAYS,
   INSIGHTS_SEARCH_MAX_LENGTH,
@@ -402,20 +409,7 @@ function KpiCard({ card, locale }: { card: KpiCardData; locale: string }) {
     <Panel>
       <h2 className="text-text-muted inline-flex items-center gap-1.5 text-sm font-normal">
         {card.title}
-        {card.description && (
-          <TooltipAnchor
-            description={card.description}
-            render={
-              <button
-                type="button"
-                aria-label={card.description}
-                className="text-text-muted hover:text-text-secondary"
-              >
-                <Info className="size-3.5" aria-hidden="true" />
-              </button>
-            }
-          />
-        )}
+        {card.description && <InfoHoverCard text={card.description} />}
       </h2>
       <div className="text-text-primary mt-3 text-4xl leading-none font-semibold tabular-nums">
         {formatValue(card.value, locale)}
@@ -538,18 +532,7 @@ function ChurnedUsersTable({
       title={
         <span className="inline-flex items-center gap-1.5">
           {localize('com_insights_churned_users')}
-          <TooltipAnchor
-            description={definition}
-            render={
-              <button
-                type="button"
-                aria-label={definition}
-                className="text-text-secondary hover:text-text-primary"
-              >
-                <Info className="size-4" aria-hidden="true" />
-              </button>
-            }
-          />
+          <InfoHoverCard text={definition} />
         </span>
       }
     >

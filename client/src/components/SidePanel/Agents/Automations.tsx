@@ -1,6 +1,6 @@
 import { useId, useRef } from 'react';
 import { useSetAtom } from 'jotai';
-import { Info, Plug } from 'lucide-react';
+import { Plug } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { PermissionTypes, Permissions } from 'librechat-data-provider';
 import { Alert, Button, InfoHoverCard, TooltipAnchor } from '@librechat/client';
@@ -289,9 +289,7 @@ export default function Automations({
           >
             {localize('com_ui_automations')}
           </h3>
-          <InfoHoverCard text={localize('com_ui_automations_agent_description')}>
-            <Info className="text-text-tertiary size-3.5" aria-hidden="true" />
-          </InfoHoverCard>
+          <InfoHoverCard text={localize('com_ui_automations_agent_description')} />
         </div>
         <div className="ms-auto flex items-center gap-1">
           {connectionsButton != null &&
