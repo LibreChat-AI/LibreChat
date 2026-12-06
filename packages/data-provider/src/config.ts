@@ -1462,6 +1462,7 @@ export const discordChannelConfigSchema = z
       .refine((value) => value.length < 20 || value <= '18446744073709551615')
       .default('0'),
     applicationClaimTtlMs: z.number().int().min(1000).max(3_600_000).default(60_000),
+    commandRecreationTtlMs: z.number().int().min(1000).max(300_000).default(60_000),
     gateway: z
       .object({ enabled: z.boolean().default(false) })
       .strict()

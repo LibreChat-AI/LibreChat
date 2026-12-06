@@ -662,3 +662,58 @@ it.each([
     client.inspectChannel({ application: expected, guildId, channelId, botToken }),
   ).resolves.toEqual({ ok: false, error: { code } });
 });
+
+it('parses a real-shaped Discord v10 global command listing containing nullable fields and unrelated commands', async () => {
+  payloads[`/applications/${applicationId}/commands?with_localizations=true`] = [
+    {
+      id: '100',
+      application_id: applicationId,
+      version: '1000000000000000001',
+      default_member_permissions: null,
+      type: 1,
+      name: 'link',
+      name_localizations: null,
+      description: 'Connect your LibreChat account to this channel',
+      description_localizations: null,
+      dm_permission: false,
+      contexts: [0],
+      integration_types: [0],
+      nsfw: false,
+      default_permission: null,
+    },
+    {
+      id: '200',
+      application_id: applicationId,
+      version: '1000000000000000002',
+      default_member_permissions: null,
+      type: 2,
+      name: 'Inspect User',
+      description: '',
+      contexts: null,
+      integration_types: null,
+      nsfw: null,
+      options: null,
+      default_permission: null,
+      handler: 1,
+    },
+  ];
+  const result = await client.commands(applicationId, botToken);
+  expect(result.ok).toBe(true);
+  if (!result.ok) throw new Error('Expected ok');
+  expect(result.value).toHaveLength(2);
+  expect(result.value[0]).toMatchObject({
+    id: '100',
+    name: 'link',
+    default_permission: true,
+    nsfw: false,
+    options: [],
+  });
+  expect(result.value[1]).toMatchObject({
+    id: '200',
+    type: 2,
+    name: 'Inspect User',
+    default_permission: true,
+    nsfw: false,
+    options: [],
+  });
+});

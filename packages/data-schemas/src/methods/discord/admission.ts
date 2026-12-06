@@ -17,6 +17,7 @@ export function createDiscordAdmissionLookup(db: typeof import('mongoose')) {
   return async (
     app: DiscordApplicationAuthority,
     event: { applicationId: string; guildId: string; channelId: string },
+    command?: { name: 'link' | 'status'; id?: string; version: number },
   ): Promise<{
     installationId: string;
     installationRevision: string;
@@ -31,10 +32,20 @@ export function createDiscordAdmissionLookup(db: typeof import('mongoose')) {
       generation:
         app.generation === app.revision ? { $in: [null, app.generation] } : app.generation,
     };
+    if (command && !command.id) return null;
+    const manifest = command
+      ? {
+          'registration.revision': app.revision,
+          'registration.version': command.version,
+          'registration.status.state': 'registered',
+          ['registration.owned.' + command.name + '.id']: command.id,
+        }
+      : {};
     const [current, guild] = await Promise.all([
       applications
         .exists({
           ...appScope,
+          ...manifest,
           _id: event.applicationId,
           revision: app.revision,
           pendingUntil: { $exists: false },
@@ -91,7 +102,7 @@ export function createDiscordAdmissionLookup(db: typeof import('mongoose')) {
         .exists({ ...scope, _id: guild._id, revision: guild.revision, state: 'active' })
         .read('primary'),
       applications
-        .exists({ ...appScope, _id: event.applicationId, revision: app.revision })
+        .exists({ ...appScope, ...manifest, _id: event.applicationId, revision: app.revision })
         .read('primary'),
     ]);
     if (!installation || !application) return null;
