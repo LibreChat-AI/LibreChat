@@ -21,6 +21,8 @@ import type {
   IAgentTriggerUserPurge,
   IAgentTriggerUserPurgeDocument,
 } from '~/types/triggerDelivery';
+import type { IScheduleRun } from '~/types/schedule';
+import type { IConversation } from '~/types/convo';
 import type { EventStopScope } from './triggerRun';
 import type { MessageMethods } from './message';
 import {
@@ -38,6 +40,7 @@ import {
   AGENT_TRIGGER_WORKER_CAPABILITY_SUBSCRIPTION_MANUAL_V2,
 } from '~/types/triggerDelivery';
 import { tenantPartitionFilter } from '~/models/plugins/tenantIsolation';
+import { activeExpirationFilter } from '~/utils/retention';
 import { createIndexesWithRetry } from '~/utils/retry';
 import { runAsSystem } from '~/config/tenantContext';
 import logger from '~/config/winston';
@@ -5145,24 +5148,84 @@ export function createAgentTriggerDeliveryMethods(
         'envelope.event.source.type': 'subscription',
         'envelope.event.type': MANUAL_SUBSCRIPTION_EVENT,
       })
-      .select('-_id deliveryKey status result.mode result.status result.conversationId')
+      .select(
+        '-_id deliveryKey status result.status lastError.certainty user envelope.event.source.id',
+      )
       .lean<
         Array<
-          Pick<IAgentTriggerDelivery, 'deliveryKey' | 'status'> & {
-            result?: { mode?: string; status?: string; conversationId?: string };
+          Pick<IAgentTriggerDelivery, 'deliveryKey' | 'status' | 'user' | 'lastError'> & {
+            envelope: { event: { source: { id: string } } };
+            result?: { status?: string };
           }
         >
       >();
-    return rows.map(({ deliveryKey: key, status, result }) => {
+    if (rows.length === 0) return [];
+
+    // The loopback may acknowledge before initialization. Only the subscription's run
+    // can prove admission or refusal, and only a persisted chat can be opened.
+    const Run = mongoose.models.ScheduleRun as Model<IScheduleRun>;
+    const recorded = await Run.find({
+      kind: 'subscription',
+      tenantId: scope.tenantId,
+      ...(scope.owner != null && { user: scope.owner }),
+      ...(scope.subscription != null && { subject: scope.subscription }),
+      deliveryKey: { $in: rows.map((row) => row.deliveryKey) },
+    })
+      .select('-_id deliveryKey subject user status manualAdmitted conversationId')
+      .lean<
+        Pick<
+          IScheduleRun,
+          'deliveryKey' | 'subject' | 'user' | 'status' | 'manualAdmitted' | 'conversationId'
+        >[]
+      >();
+    const runs = new Map(recorded.map((run) => [run.deliveryKey, run]));
+    const candidates = new Map<string, string>();
+    const receipts = rows.map<{ key: string; receipt: ManualSubscriptionRun }>((row) => {
+      const { deliveryKey: key, status, result, lastError, user, envelope } = row;
+      const found = runs.get(key);
+      const run =
+        found?.subject === envelope.event.source.id && String(found?.user) === String(user)
+          ? found
+          : undefined;
       let receipt: ManualSubscriptionRun = { status: 'pending' };
-      if (status === 'dead' || status === 'capability_dead') receipt = { status: 'unconfirmed' };
-      if (status === 'succeeded') {
-        if (result?.status === 'skipped_balance') receipt = { status: 'skipped_balance' };
-        else if (result?.mode === 'fire' && result.conversationId)
-          receipt = { status: 'admitted', conversationId: result.conversationId };
-        else receipt = { status: 'unconfirmed' };
+      switch (run?.status) {
+        case 'skipped_cap':
+        case 'skipped_balance':
+        case 'skipped_overlap':
+        case 'refused':
+          return { key, receipt: { status: run.status } };
       }
+      if (status === 'succeeded' && result?.status === 'skipped_balance')
+        return { key, receipt: { status: 'skipped_balance' } };
+      if (
+        (run == null &&
+          (status === 'dead' || status === 'capability_dead') &&
+          lastError?.certainty === 'definite') ||
+        (run != null && run.status !== 'started' && run.status !== 'requires_action')
+      )
+        receipt = { status: 'unconfirmed' };
+      if (run?.manualAdmitted === true && run.conversationId)
+        candidates.set(key, run.conversationId);
       return { key, receipt };
+    });
+    if (candidates.size === 0) return receipts;
+
+    const Conversation = mongoose.models.Conversation as Model<IConversation>;
+    const chats = await Conversation.find({
+      conversationId: { $in: [...new Set(candidates.values())] },
+      user: scope.owner ?? { $in: [...new Set(rows.map((row) => String(row.user)))] },
+      tenantId: scope.tenantId,
+      subagentThread: null,
+      ...activeExpirationFilter<IConversation>(),
+    })
+      .select('-_id user conversationId')
+      .lean<Pick<IConversation, 'user' | 'conversationId'>[]>();
+    const visible = new Set(chats.map((chat) => `${chat.user}:${chat.conversationId}`));
+    return receipts.map<{ key: string; receipt: ManualSubscriptionRun }>((row) => {
+      const conversationId = candidates.get(row.key);
+      if (conversationId && visible.has(`${runs.get(row.key)?.user}:${conversationId}`))
+        return { key: row.key, receipt: { status: 'admitted', conversationId } };
+      return row;
     });
   }
 

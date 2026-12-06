@@ -2,6 +2,7 @@ import { Play } from 'lucide-react';
 import { Alert, Button } from '@librechat/client';
 import { canRunSubscriptionManually } from 'librechat-data-provider';
 import type { Subscription } from 'librechat-data-provider';
+import { activityRunLabels } from '~/components/SidePanel/Agents/Events/labels';
 import { useEventReceipt, useEventRun } from '~/data-provider/Events';
 import GuardedLink from '~/components/Workspace/Page/GuardedLink';
 import { useLocalize } from '~/hooks';
@@ -47,8 +48,11 @@ export default function RunNow({
           </GuardedLink>
         </p>
       )}
-      {receipt?.status === 'skipped_balance' && (
-        <p role="status">{localize('com_ui_events_activity_run_skipped_balance')}</p>
+      {(receipt?.status === 'skipped_balance' ||
+        receipt?.status === 'skipped_cap' ||
+        receipt?.status === 'skipped_overlap' ||
+        receipt?.status === 'refused') && (
+        <p role="status">{localize(activityRunLabels[receipt.status])}</p>
       )}
       {run.isSuccess &&
         !checking &&

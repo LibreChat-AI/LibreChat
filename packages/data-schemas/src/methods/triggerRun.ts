@@ -173,6 +173,7 @@ const columns: Record<Field, string> = {
   tenantId: 'tenantId',
   status: 'status',
   conversationId: 'conversationId',
+  manualAdmitted: 'manualAdmitted',
   chatProjectId: 'chatProjectId',
   mcp: 'mcp',
   error: 'error',
@@ -205,6 +206,7 @@ const read: { [K in Field]: (row: Row) => TriggerRun[K] | undefined } = {
   tenantId: (row) => row.tenantId,
   status: (row) => row.status,
   conversationId: (row) => row.conversationId,
+  manualAdmitted: (row) => row.manualAdmitted,
   chatProjectId: (row) => row.chatProjectId,
   mcp: (row) => row.mcp,
   error: (row) => row.error,
@@ -352,6 +354,11 @@ export type TriggerRuns = {
       row: TriggerRunRow,
     ): Promise<TriggerRunReservation | TriggerRunUnrecorded | TriggerRunBlocked>;
   };
+  /** Confirms the exact manual reservation whose hourly debit succeeded. */
+  confirmManualAdmission: (
+    ref: RecordedRunRef,
+    generation: TriggerRunGeneration,
+  ) => Promise<boolean>;
   /** Closes the subscription reservation that did not pass the hourly admission check. */
   declineAdmission: (
     ref: RecordedRunRef,
@@ -509,13 +516,21 @@ export type TriggerRunStopping = {
   jobCreatedAt?: Date;
 };
 
-type RecentField = 'delivery' | 'status' | 'firedAt' | 'error' | 'conversationId' | 'reply';
+type RecentField =
+  | 'delivery'
+  | 'status'
+  | 'firedAt'
+  | 'error'
+  | 'conversationId'
+  | 'reply'
+  | 'manualAdmitted';
 const RECENT: readonly RecentField[] = [
   'delivery',
   'status',
   'firedAt',
   'error',
   'conversationId',
+  'manualAdmitted',
   'reply',
 ];
 
@@ -752,6 +767,19 @@ export function createTriggerRuns(mongoose: typeof import('mongoose')): TriggerR
       }
       throw error;
     }
+  }
+
+  async function confirmManualAdmission(
+    ref: RecordedRunRef,
+    generation: TriggerRunGeneration,
+  ): Promise<boolean> {
+    const at = where(ref);
+    if (at == null || !('kind' in at)) return false;
+    const result = await Run().updateOne(
+      { ...at, status: 'started', manualAdmitted: false, ...generated(generation) },
+      { $set: { manualAdmitted: true } },
+    );
+    return result.modifiedCount === 1;
   }
 
   async function declineAdmission(
@@ -1391,6 +1419,7 @@ export function createTriggerRuns(mongoose: typeof import('mongoose')): TriggerR
     get,
     byConversation,
     reserve,
+    confirmManualAdmission,
     declineAdmission,
     detail,
     abort,

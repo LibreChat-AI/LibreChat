@@ -245,16 +245,24 @@ function count(limit: unknown, most: number): number {
 }
 
 /** One run as its owner is shown it, or nothing for a row that names no delivery or time. */
-function shown(run: Awaited<ReturnType<TriggerRuns['recent']>>[number]): SubscriptionRun[] {
+function shown(
+  run: Awaited<ReturnType<TriggerRuns['recent']>>[number],
+  receipt?: ManualSubscriptionRun,
+): SubscriptionRun[] {
   const key = run.delivery?.key;
   if (!key || run.firedAt == null) return [];
+  const manual = run.manualAdmitted != null;
+  if (run.manualAdmitted === false && run.status === 'started') return [];
+  const conversationId = manual
+    ? receipt?.status === 'admitted' && receipt.conversationId
+    : run.conversationId;
   return [
     {
       key,
       status: run.status,
       firedAt: new Date(run.firedAt).toISOString(),
       ...(run.error != null && CODE.test(run.error) && { reason: run.error }),
-      ...(run.conversationId && { conversationId: run.conversationId }),
+      ...(conversationId && { conversationId }),
       ...(run.reply != null && {
         reply: {
           status: run.reply.state,
@@ -276,12 +284,12 @@ function activityOf(
   run?: DeliveredRun,
   across = false,
   receipt?: ManualSubscriptionRun,
+  ownChat = true,
 ): EventActivity {
   // A reserved row is not evidence of admission. A failed receipt can still have a run
   // that settled after an ambiguous handoff; preserve that outcome but not a provisional link.
   const manual = entry.type === MANUAL_SUBSCRIPTION_EVENT;
-  if (manual && receipt != null && receipt.status !== 'admitted' && run?.status === 'started')
-    run = undefined;
+  if (manual && receipt?.status !== 'admitted' && run?.status === 'started') run = undefined;
   const unconfirmed = manual && receipt?.status === 'unconfirmed' && run == null;
   return {
     ...(across && { subscription: entry.subscription, agentId: entry.agentId }),
@@ -301,7 +309,9 @@ function activityOf(
       run: {
         status: run.status,
         ...(run.error != null && CODE.test(run.error) && { reason: run.error }),
-        ...(run.conversationId && { conversationId: run.conversationId }),
+        ...(manual
+          ? ownChat && receipt?.status === 'admitted' && { conversationId: receipt.conversationId }
+          : run.conversationId && { conversationId: run.conversationId }),
         // How posting its answer back went: the run's after-the-run step, shown with it.
         ...(run.reply != null && {
           reply: {
@@ -621,6 +631,7 @@ export function createSubscriptionHandlers(deps: SubscriptionHandlersDeps): Subs
             : undefined,
           true,
           entry.delivery != null ? receipts.get(entry.delivery) : undefined,
+          entry.user === req.user.id,
         ),
       ),
       ...(next != null && { next: cursorOf(next) }),
@@ -723,7 +734,20 @@ export function createSubscriptionHandlers(deps: SubscriptionHandlersDeps): Subs
         },
         limit,
       );
-      res.json({ runs: (runs ?? []).flatMap(shown) });
+      const keys = runs?.flatMap((run) =>
+        run.manualAdmitted === true && run.delivery.key != null ? [run.delivery.key] : [],
+      );
+      const receipts = keys?.length
+        ? await deps.receipts?.(keys, {
+            tenantId: req.user.tenantId ?? null,
+            owner: req.user.id,
+            subscription: current.id,
+          })
+        : undefined;
+      const byKey = new Map(receipts?.map(({ key, receipt }) => [key, receipt]));
+      res.json({
+        runs: (runs ?? []).flatMap((run) => shown(run, byKey.get(run.delivery.key ?? ''))),
+      });
     }),
 
     create: handler(async (req, res) => {

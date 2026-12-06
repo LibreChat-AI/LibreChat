@@ -64,6 +64,7 @@ function build(
     tenantStorage.run({ tenantId }, next);
   });
   const as = (handler: unknown) => handler as express.RequestHandler;
+  built.get('/subscriptions/:id/runs', as(handlers.runs));
   built.get('/subscriptions/:id/runs/:key', as(handlers.receipt));
   built.get('/subscriptions/:id/activity', as(handlers.activity));
   built.get('/activity', as(handlers.feed));
@@ -112,7 +113,7 @@ const draft = (subscription: Subscription, key: string, at: number) => ({
 });
 
 beforeAll(async () => {
-  server = await MongoMemoryServer.create();
+  server = await MongoMemoryServer.create({ instance: { args: ['--nounixsocket'] } });
   await mongoose.connect(server.getUri());
   createModels(mongoose);
   methods = createMethods(mongoose);
@@ -131,6 +132,7 @@ beforeEach(async () => {
       'AgentEventSubscription',
       'AgentEventConnection',
       'ScheduleRun',
+      'Conversation',
       'AgentTriggerDelivery',
       'AgentTriggerLaneSequence',
       'AgentTriggerOrderingLane',
@@ -467,7 +469,11 @@ describe('manual delivery receipts and activity', () => {
     } finally {
       mongoose.set('debug', false);
     }
-    expect(point).toEqual(['agenteventsubscriptions.findOne', 'agenttriggerdeliveries.find']);
+    expect(point).toEqual([
+      'agenteventsubscriptions.findOne',
+      'agenttriggerdeliveries.find',
+      'scheduleruns.find',
+    ]);
     if (process.env.MEASURE_MANUAL_EVENT === '1')
       process.stdout.write(
         `manual receipt: ${(performance.now() - start).toFixed(1)}ms; ${point.join(', ')}\n`,
@@ -622,12 +628,14 @@ describe('manual delivery receipts and activity', () => {
       delivery: { key: draft.deliveryKey, event: { occurredAt: envelope.event.occurredAt } },
     };
     const runs = createTriggerRuns(mongoose);
+    const generation = { conversationId: 'manual-chat', jobCreatedAt: now };
     expect(
       await scoped(() =>
         runs.reserve(ref, {
           user: new mongoose.Types.ObjectId(OWNER),
           tenantId: tenant,
-          conversationId: 'manual-chat',
+          ...generation,
+          manualAdmitted: false,
           firedAt: now,
         }),
       ),
@@ -648,7 +656,38 @@ describe('manual delivery receipts and activity', () => {
         }),
       ),
     ).toBe(true);
+    const history = `/subscriptions/${sub.id}/runs`;
+    await read(receipt).expect(200, { status: 'pending' });
+    await read(history).expect(200, { runs: [] });
+    expect((await read(paths[0])).body.activity[0]).not.toHaveProperty('run');
+
+    const save = (user: string) =>
+      scoped(() =>
+        mongoose.models.Conversation.create({
+          user,
+          tenantId: tenant,
+          conversationId: 'manual-chat',
+          endpoint: 'agents',
+        }),
+      );
+    const foreign = await save(OTHER);
+    await read(receipt).expect(200, { status: 'pending' });
+    expect(
+      await scoped(() =>
+        runs.confirmManualAdmission(ref, {
+          ...generation,
+          jobCreatedAt: new Date(+now + 1),
+        }),
+      ),
+    ).toBe(false);
+    expect(await scoped(() => runs.confirmManualAdmission(ref, generation))).toBe(true);
+    // The acknowledged, admitted run still cannot expose another owner's chat.
+    await read(receipt).expect(200, { status: 'pending' });
+    expect((await read(history)).body.runs[0]).not.toHaveProperty('conversationId');
+    await scoped(() => foreign.deleteOne());
+    await save(OWNER);
     await read(receipt).expect(200, { status: 'admitted', conversationId: 'manual-chat' });
+    expect((await read(history)).body.runs[0]).toMatchObject({ conversationId: 'manual-chat' });
     for (const response of await all()) {
       expect(response.body.activity).toEqual([
         expect.objectContaining({

@@ -310,6 +310,7 @@ export function createSubscriptionHost(deps: {
     TriggerRuns,
     | 'get'
     | 'reserve'
+    | 'confirmManualAdmission'
     | 'declineAdmission'
     | 'skip'
     | 'pause'
@@ -670,6 +671,7 @@ export function createSubscriptionHost(deps: {
       user: identity.ownerId as never,
       ...(subscription.tenantId != null && { tenantId: subscription.tenantId }),
       ...generation,
+      manualAdmitted: false,
       firedAt: new Date(),
       configRevision: subscription.revision,
     });
@@ -682,7 +684,11 @@ export function createSubscriptionHost(deps: {
       { ...binding, revision: subscription.revision },
       perHour,
     );
-    if (usage === 'taken') return;
+    if (usage === 'taken') {
+      if (!(await deps.runs.confirmManualAdmission(ref, generation)))
+        throw refusal('binding_mismatch', identity);
+      return;
+    }
     const capped = usage === 'capped';
     await deps.runs.declineAdmission(ref, capped ? 'skipped_cap' : 'refused', {
       generation,
@@ -722,9 +728,10 @@ export function createSubscriptionHost(deps: {
     subscription: Subscription,
     reason: RunRefusalCode,
     req: SubscriptionInput['req'],
+    manual = false,
   ): Promise<void> {
     try {
-      const waiting = await awaited(subscription, req);
+      const waiting = manual ? null : await awaited(subscription, req);
       const written = await deps.runs.skip(ref, {
         user: subscription.user as never,
         ...(subscription.tenantId != null && { tenantId: subscription.tenantId }),
@@ -1050,8 +1057,8 @@ export function createSubscriptionHost(deps: {
         reason: RunRefusalCode,
         subscription?: Subscription | null,
       ): Promise<never> => {
-        if (ref && !source.resumed && subscription && !manual)
-          await decline(ref, subscription, reason, req);
+        if (ref && subscription && ((!manual && !source.resumed) || (freshManual && source.manual)))
+          await decline(ref, subscription, reason, req, manual);
         throw refusal(reason, identity, turn);
       };
       /** The subscription and its owner, while the subscription is live; refused otherwise. */

@@ -20,7 +20,6 @@ const {
 const mongoose = require('mongoose');
 const { createWatches, createSubscriptions, createEventLogs } = require('@librechat/data-schemas');
 const methods = require('~/models');
-const { getAppConfig } = require('~/server/services/Config/app');
 const subscriptions = createSubscriptions(mongoose);
 
 const getGenerationAdmissionEvidence = (userId, clientRequestId, streamId, conversationId) =>
@@ -90,7 +89,7 @@ service = createAgentTriggerService({
   methods,
   recordManualActivity: createManualActivity({
     getSubscription: subscriptions.get,
-    getAppConfig,
+    getAppConfig: (...args) => require('~/server/services/Config/app').getAppConfig(...args),
     record: createEventLogs(mongoose).recordManual,
   }),
   skipForBalance: (...args) => require('../Events/subject').skipForBalance(...args),

@@ -531,7 +531,15 @@ export interface SubscriptionRunRequest {
 export const MANUAL_SUBSCRIPTION_EVENT = 'subscription.manual';
 
 export type ManualSubscriptionRun =
-  | { status: 'pending' | 'unconfirmed' | 'skipped_balance' }
+  | {
+      status:
+        | 'pending'
+        | 'unconfirmed'
+        | 'skipped_balance'
+        | 'skipped_cap'
+        | 'skipped_overlap'
+        | 'refused';
+    }
   | { status: 'admitted'; conversationId: string };
 
 export interface SubscriptionRunQueued {

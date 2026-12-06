@@ -209,6 +209,31 @@ describe('Event full-page route', () => {
     }
   });
 
+  it('shows the hourly-cap receipt without a chat link or more polling', async () => {
+    jest.useFakeTimers();
+    try {
+      service.runAgentEventSubscription.mockResolvedValueOnce({ key: 'capped' });
+      service.getAgentEventSubscriptionReceipt
+        .mockResolvedValueOnce({ status: 'pending' })
+        .mockResolvedValueOnce({ status: 'skipped_cap' });
+      renderRunPage(linearSub);
+      const button = await screen.findByRole('button', { name: 'com_ui_schedule_run_now' });
+      fireEvent.click(button);
+      await screen.findByText('com_ui_events_run_queued');
+      await act(async () => jest.advanceTimersByTimeAsync(1500));
+      expect(await screen.findByText('com_ui_events_activity_run_skipped_cap')).toBeInTheDocument();
+      expect(
+        screen.queryByRole('link', { name: /com_ui_events_run_open/ }),
+      ).not.toBeInTheDocument();
+      expect(screen.queryByText('com_ui_events_manual_unconfirmed')).not.toBeInTheDocument();
+      expect(button).not.toBeDisabled();
+      await act(async () => jest.advanceTimersByTimeAsync(30_000));
+      expect(service.getAgentEventSubscriptionReceipt).toHaveBeenCalledTimes(2);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
   it('stops at the bound and keeps an honest pending message', async () => {
     jest.useFakeTimers();
     try {
