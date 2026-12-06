@@ -457,20 +457,20 @@ describe('manual delivery receipts and activity', () => {
     const paths = [`/subscriptions/${sub.id}/activity`, '/activity', '/setup/activity'];
     const read = (path: string) => request(app).get(path).set('x-tenant', tenant);
     const all = () => Promise.all(paths.map((path) => read(path).expect(200)));
-    const point = new Set<string>();
+    const point: string[] = [];
     const start = performance.now();
     mongoose.set('debug', (collection: string, operation: string) =>
-      point.add(`${collection}.${operation}`),
+      point.push(`${collection}.${operation}`),
     );
     try {
       await read(receipt).expect(200, { status: 'pending' });
     } finally {
       mongoose.set('debug', false);
     }
-    expect([...point]).toEqual(['agenteventsubscriptions.findOne', 'agenttriggerdeliveries.find']);
+    expect(point).toEqual(['agenteventsubscriptions.findOne', 'agenttriggerdeliveries.find']);
     if (process.env.MEASURE_MANUAL_EVENT === '1')
       process.stdout.write(
-        `manual receipt: ${(performance.now() - start).toFixed(1)}ms; ${[...point].join(', ')}\n`,
+        `manual receipt: ${(performance.now() - start).toFixed(1)}ms; ${point.join(', ')}\n`,
       );
 
     const first = performance.now();
@@ -577,6 +577,21 @@ describe('manual delivery receipts and activity', () => {
     ).toBe(true);
     await read(receipt).expect(200, { status: 'pending' });
     await runAsSystem(() => writer(envelope));
+    const warm: string[] = [];
+    const warmed = performance.now();
+    mongoose.set('debug', (collection: string, operation: string) =>
+      warm.push(`${collection}.${operation}`),
+    );
+    try {
+      await runAsSystem(() => writer(envelope));
+    } finally {
+      mongoose.set('debug', false);
+    }
+    expect(warm).toEqual(['agenteventsubscriptions.findOne', 'agenteventlogs.updateOne']);
+    if (process.env.MEASURE_MANUAL_EVENT === '1')
+      process.stdout.write(
+        `manual activity retry: ${(performance.now() - warmed).toFixed(1)}ms; ${warm.join(', ')}\n`,
+      );
     const dead = await claim('dead');
     expect(
       await runAsSystem(() =>

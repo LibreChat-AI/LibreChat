@@ -481,6 +481,7 @@ describe('durable agent trigger service', () => {
         }),
       );
       const options = {
+        signal: new AbortController().signal,
         requiredWorkerCapability: AGENT_TRIGGER_WORKER_CAPABILITY_SUBSCRIPTION_MANUAL_V2,
       };
       await expect(service.dispatch(event, options)).rejects.toThrow('write failed');
