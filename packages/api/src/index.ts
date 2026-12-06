@@ -195,6 +195,8 @@ export * from './channels/responses';
 export * from './channels/credentials';
 export * from './channels/identity';
 export * from './channels/identityHttp';
+export * from './channels/links/handlers';
+export * from './channels/links/slack';
 export * from './channels/feedback';
 export * from './channels/feedbackHost';
 export * from './channels/feedbackHttp';
