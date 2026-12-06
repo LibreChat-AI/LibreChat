@@ -4,9 +4,11 @@ import { verify, createHash, createPublicKey } from 'node:crypto';
 import type { DiscordApplicationAuthority } from '@librechat/data-schemas';
 import type { DiscordChannelConfig } from 'librechat-data-provider';
 import type { RequestHandler } from 'express';
+import type { DiscordIngressDecision, DiscordIngressReason } from './telemetry';
 import type { DiscordAskInput } from './ask';
 import { acceptsChannelServiceToken } from '../service';
 import { parseDiscordAskOptions } from './ask';
+import { discordTraceId } from './telemetry';
 
 type DiscordIngressPolicy = DiscordChannelConfig['ingress'];
 export interface DiscordInteraction {
@@ -79,6 +81,7 @@ export function createDiscordControl(deps: {
     security: DiscordApplicationAuthority,
   ) => Promise<void>;
   now?: () => number;
+  observe?: (decision: DiscordIngressDecision) => void;
 }): { bootstrap: RequestHandler; interaction: RequestHandler; flushed: RequestHandler } {
   const authorize: (header: string | undefined) => boolean = (header) => {
     const expected = deps.serviceToken();
@@ -122,18 +125,40 @@ export function createDiscordControl(deps: {
       }
     },
     interaction: async (req, res) => {
+      const started = performance.now();
+      const appId = channelSnowflakeSchema.safeParse(req.params.applicationId);
+      const seen: Pick<DiscordIngressDecision, 'command' | 'correlationId' | 'path'> = {
+        command: 'unknown',
+        path: 'refused',
+      };
+      const report = (
+        httpStatus: number,
+        reason: DiscordIngressReason,
+        outcome: DiscordIngressDecision['outcome'] = 'refused',
+      ) => {
+        try {
+          deps.observe?.({
+            ...seen,
+            applicationId: appId.success ? appId.data : undefined,
+            outcome,
+            reason,
+            httpStatus,
+            latencyMs: performance.now() - started,
+            traceId: discordTraceId(req.get('traceparent')),
+          });
+        } catch {
+          // Observation never alters the response.
+        }
+      };
+      const refuse = (status: number, reason: DiscordIngressReason) => {
+        res.sendStatus(status);
+        report(status, reason);
+      };
       res.set('Cache-Control', 'no-store');
-      if (!authorize(req.get('authorization'))) {
-        res.sendStatus(401);
-        return;
-      }
+      if (!authorize(req.get('authorization'))) return refuse(401, 'unauthorized_gateway');
       try {
         const settings = await deps.policy();
-        if (!settings) {
-          res.sendStatus(404);
-          return;
-        }
-        const appId = channelSnowflakeSchema.safeParse(req.params.applicationId);
+        if (!settings) return refuse(404, 'disabled');
         const body = z
           .strictObject({
             signature: z.string().regex(/^[a-f0-9]{128}$/i),
@@ -145,26 +170,16 @@ export function createDiscordControl(deps: {
               .base64(),
           })
           .safeParse(req.body);
-        if (!appId.success || !body.success) {
-          res.sendStatus(401);
-          return;
-        }
+        if (!appId.success || !body.success) return refuse(401, 'malformed_request');
         const { signature, timestamp } = body.data;
         const now = deps.now?.() ?? Date.now();
         const raw = Buffer.from(body.data.body, 'base64');
-        if (raw.length > settings.maxBodyBytes) {
-          res.sendStatus(413);
-          return;
-        }
-        if (Math.abs(now - Number(timestamp) * 1000) > settings.signatureToleranceSeconds * 1000) {
-          res.sendStatus(401);
-          return;
-        }
+        if (raw.length > settings.maxBodyBytes) return refuse(413, 'body_too_large');
+        if (Math.abs(now - Number(timestamp) * 1000) > settings.signatureToleranceSeconds * 1000)
+          return refuse(401, 'timestamp_skew');
         const security = await deps.security(appId.data);
-        if (!security || !/^[a-f\d]{64}$/i.test(security.publicKey)) {
-          res.sendStatus(401);
-          return;
-        }
+        if (!security || !/^[a-f\d]{64}$/i.test(security.publicKey))
+          return refuse(401, 'unknown_application');
         const key = createPublicKey({
           key: Buffer.concat([publicKeyPrefix, Buffer.from(security.publicKey, 'hex')]),
           format: 'der',
@@ -177,32 +192,27 @@ export function createDiscordControl(deps: {
             key,
             Buffer.from(signature, 'hex'),
           )
-        ) {
-          res.sendStatus(401);
-          return;
-        }
+        )
+          return refuse(401, 'bad_signature');
         let decoded: unknown;
         try {
           decoded = JSON.parse(raw.toString('utf8'));
         } catch {
-          res.sendStatus(400);
-          return;
+          return refuse(400, 'malformed_json');
         }
         const envelope = signed.safeParse(decoded);
-        if (!envelope.success || envelope.data.application_id !== appId.data) {
-          res.sendStatus(400);
-          return;
-        }
+        if (!envelope.success) return refuse(400, 'malformed_request');
+        if (envelope.data.application_id !== appId.data) return refuse(400, 'application_mismatch');
         if (envelope.data.type === 1) {
           res.json({ type: 1 });
-          return;
+          seen.command = 'ping';
+          seen.path = 'ping';
+          return report(200, 'ok', 'accepted');
         }
         const event = interaction.safeParse(decoded);
-        if (!event.success) {
-          res.sendStatus(400);
-          return;
-        }
+        if (!event.success) return refuse(400, 'unsupported_interaction');
         const value = event.data;
+        seen.correlationId = value.id;
         let command: DiscordInteraction['command'] | undefined;
         if (value.type === 2 && value.data.type === 1 && value.data.id) command = value.data.name;
         if (
@@ -211,12 +221,11 @@ export function createDiscordControl(deps: {
           /^[A-Za-z0-9_-]{43}$/.test(value.data.custom_id ?? '')
         )
           command = 'confirm';
-        if (!command) {
-          res.sendStatus(400);
-          return;
-        }
+        if (!command) return refuse(400, 'unsupported_interaction');
+        seen.command = command;
         const ask = command === 'ask' ? parseDiscordAskOptions(value.data.options ?? []) : null;
-        if (command === 'ask' && !ask) return void res.sendStatus(400);
+        if (command === 'ask' && !ask) return refuse(400, 'invalid_options');
+        seen.path = 'durable';
         const result = await deps.submit(
           {
             applicationId: appId.data,
@@ -237,13 +246,13 @@ export function createDiscordControl(deps: {
         const state = typeof result === 'object' ? result.state : result;
         if (state !== 'accepted' && state !== 'duplicate') {
           const statuses = { capacity: 429, conflict: 409, unavailable: 503 } as const;
-          res.sendStatus(statuses[state]);
-          return;
+          return refuse(statuses[state], state);
         }
         if (state === 'accepted') res.set('X-Discord-Admission', value.id);
         res.json({ type: 5, data: { flags: typeof result === 'object' && ask?.public ? 0 : 64 } });
+        report(200, 'ok', state);
       } catch {
-        res.sendStatus(503);
+        refuse(503, 'error');
       }
     },
   };

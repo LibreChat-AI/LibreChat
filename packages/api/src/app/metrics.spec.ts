@@ -12,6 +12,12 @@ import {
   normalizePath,
   recordAgentStartupMilestone,
   recordAgentStartupResult,
+  recordDiscordActiveLeases,
+  recordDiscordDelivery,
+  recordDiscordIngress,
+  recordDiscordInvalidRequest,
+  recordDiscordQueueLag,
+  recordDiscordRateLimitWait,
   recordGenerationJob,
   recordGenerationStreamAttachment,
   recordGenerationStreamEarlyBufferOverflow,
@@ -507,6 +513,56 @@ describe('createMetrics', () => {
     expect(response.text).toMatch(
       /share_link_rejections_total\{operation="update",code="NO_MESSAGES"\} 1/,
     );
+  });
+
+  it('tracks bounded Discord ingress, worker and delivery series', async () => {
+    const app = express();
+    process.env.METRICS_SECRET = 'test-secret';
+    const { metricsRouter } = createMetrics();
+    app.use('/metrics', metricsRouter);
+
+    recordDiscordIngress('durable', 'link', 'accepted', 200, 0.12);
+    recordDiscordIngress('refused', 'unknown', 'refused', 401, 0.004);
+    recordDiscordDelivery('PATCH @original', 'retry', 429);
+    recordDiscordQueueLag(1.2);
+    recordDiscordActiveLeases(1);
+    recordDiscordActiveLeases(1);
+    recordDiscordActiveLeases(-1);
+    recordDiscordRateLimitWait('shared');
+    recordDiscordInvalidRequest('123', 429);
+
+    const { text } = await request(app)
+      .get('/metrics')
+      .set('Authorization', 'Bearer test-secret')
+      .expect(200);
+
+    expect(text).toContain(
+      'discord_ingress_requests_total{path="durable",command="link",outcome="accepted",http_status="200"} 1',
+    );
+    expect(text).toContain(
+      'discord_ingress_requests_total{path="refused",command="unknown",outcome="refused",http_status="401"} 1',
+    );
+    expect(text).toContain('discord_ingress_latency_seconds_bucket{le="0.15",path="durable"} 1');
+    expect(text).toContain('discord_ingress_latency_seconds_bucket{le="0.1",path="durable"} 0');
+    expect(text).toContain(
+      'discord_delivery_outcomes_total{route="PATCH @original",outcome="retry",http_status="429"} 1',
+    );
+    expect(text).toContain('discord_worker_queue_lag_seconds_count 1');
+    expect(text).toContain('discord_worker_active_leases 1');
+    expect(text).toContain('discord_pacer_ratelimit_waits_total{scope="shared"} 1');
+    expect(text).toContain(
+      'discord_pacer_invalid_requests_total{applicationId="123",status="429"} 1',
+    );
+    expect(text).not.toContain('discord_pacer_circuit_open');
+  });
+
+  it('ignores Discord recorders when metrics are disabled', () => {
+    delete process.env.METRICS_SECRET;
+    createMetrics();
+    expect(() => {
+      recordDiscordIngress('ping', 'ping', 'accepted', 200, 0.01);
+      recordDiscordActiveLeases(-1);
+    }).not.toThrow();
   });
 
   it('tracks mongoose query counts and latency by model and operation', async () => {

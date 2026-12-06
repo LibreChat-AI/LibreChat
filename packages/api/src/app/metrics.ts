@@ -6,6 +6,7 @@ import type { Request, Response, NextFunction, RequestHandler } from 'express';
 import type { Mongoose } from 'mongoose';
 import type { AgentStartupMilestone, AgentStartupResult } from '~/agents/phases';
 import type { LocatorTraversalFailure } from '../protection/diagnostics';
+import type { DiscordMetricsSink } from '~/channels/discord/telemetry';
 import { agentStartupMilestones, agentStartupResults } from '~/agents/phases';
 
 const PATH_NORMALIZATIONS: [RegExp, string][] = [
@@ -288,6 +289,15 @@ let redisOperationMetrics: RedisOperationMetrics = {
   recordOperation: () => undefined,
 };
 
+let discordMetrics: DiscordMetricsSink = {
+  ingress: () => undefined,
+  delivery: () => undefined,
+  lag: () => undefined,
+  leases: () => undefined,
+  rateWait: () => undefined,
+  invalid: () => undefined,
+};
+
 let observeLocatorTraversal: (failure: LocatorTraversalFailure) => void = () => undefined;
 
 /** Application sink supplied explicitly to content inspection callers. */
@@ -325,6 +335,14 @@ const resetMetricRecorders = (): void => {
   };
   redisOperationMetrics = {
     recordOperation: () => undefined,
+  };
+  discordMetrics = {
+    ingress: () => undefined,
+    delivery: () => undefined,
+    lag: () => undefined,
+    leases: () => undefined,
+    rateWait: () => undefined,
+    invalid: () => undefined,
   };
   setAgentEventActorReceiptMetricObserver();
 };
@@ -423,6 +441,42 @@ export function recordRedisOperation(
 ): void {
   redisOperationMetrics.recordOperation(client, useCase, operation, status, durationSeconds);
 }
+
+export function recordDiscordIngress(...args: Parameters<DiscordMetricsSink['ingress']>): void {
+  discordMetrics.ingress(...args);
+}
+
+export function recordDiscordDelivery(...args: Parameters<DiscordMetricsSink['delivery']>): void {
+  discordMetrics.delivery(...args);
+}
+
+export function recordDiscordQueueLag(seconds: number): void {
+  discordMetrics.lag(seconds);
+}
+
+export function recordDiscordActiveLeases(delta: 1 | -1): void {
+  discordMetrics.leases(delta);
+}
+
+export function recordDiscordRateLimitWait(
+  ...args: Parameters<DiscordMetricsSink['rateWait']>
+): void {
+  discordMetrics.rateWait(...args);
+}
+
+export function recordDiscordInvalidRequest(applicationId: string, status: number): void {
+  discordMetrics.invalid(applicationId, status);
+}
+
+/** The Discord recorders as one sink, for dependency injection into the Discord runtimes. */
+export const discordMetricsSink: DiscordMetricsSink = {
+  ingress: recordDiscordIngress,
+  delivery: recordDiscordDelivery,
+  lag: recordDiscordQueueLag,
+  leases: recordDiscordActiveLeases,
+  rateWait: recordDiscordRateLimitWait,
+  invalid: recordDiscordInvalidRequest,
+};
 
 const getElapsedSeconds = (startedAt: bigint): number =>
   Number(process.hrtime.bigint() - startedAt) / 1_000_000_000;
@@ -946,6 +1000,62 @@ export function createMetrics(options: MetricsOptions = {}): PrometheusMetrics {
       redisOperations.inc(labels);
       redisOperationDuration.observe(labels, durationSeconds);
     },
+  };
+
+  const discordIngressRequests = new Counter({
+    name: 'discord_ingress_requests_total',
+    help: 'Signed Discord interactions by path, command, outcome and HTTP status',
+    labelNames: ['path', 'command', 'outcome', 'http_status'] as const,
+    registers: [registry],
+  });
+  const discordIngressLatency = new Histogram({
+    name: 'discord_ingress_latency_seconds',
+    help: 'Signed Discord interaction handling latency in seconds by path',
+    labelNames: ['path'] as const,
+    buckets: [0.01, 0.025, 0.05, 0.1, 0.15, 0.25, 0.5, 1, 1.5, 2.5],
+    registers: [registry],
+  });
+  const discordQueueLag = new Histogram({
+    name: 'discord_worker_queue_lag_seconds',
+    help: 'Time from Discord interaction creation to its first worker claim',
+    buckets: [0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60, 300],
+    registers: [registry],
+  });
+  const discordActiveLeases = new Gauge({
+    name: 'discord_worker_active_leases',
+    help: 'Discord worker steps currently holding a claimed lease in this process',
+    registers: [registry],
+  });
+  const discordDeliveries = new Counter({
+    name: 'discord_delivery_outcomes_total',
+    help: 'Discord interaction webhook calls by templated route, outcome and HTTP status',
+    labelNames: ['route', 'outcome', 'http_status'] as const,
+    registers: [registry],
+  });
+  const discordRateWaits = new Counter({
+    name: 'discord_pacer_ratelimit_waits_total',
+    help: 'Discord 429 responses that scheduled a wait, by normalized scope',
+    labelNames: ['scope'] as const,
+    registers: [registry],
+  });
+  const discordInvalidRequests = new Counter({
+    name: 'discord_pacer_invalid_requests_total',
+    help: 'Discord webhook responses counted against the invalid request budget (401, 403, 429)',
+    labelNames: ['applicationId', 'status'] as const,
+    registers: [registry],
+  });
+
+  discordMetrics = {
+    ingress: (path, command, outcome, httpStatus, seconds) => {
+      discordIngressRequests.inc({ path, command, outcome, http_status: httpStatus });
+      discordIngressLatency.observe({ path }, seconds);
+    },
+    delivery: (route, outcome, httpStatus) =>
+      discordDeliveries.inc({ route, outcome, http_status: httpStatus }),
+    lag: (seconds) => discordQueueLag.observe(seconds),
+    leases: (delta) => discordActiveLeases.inc(delta),
+    rateWait: (scope) => discordRateWaits.inc({ scope }),
+    invalid: (applicationId, status) => discordInvalidRequests.inc({ applicationId, status }),
   };
 
   const metricsMiddleware = (req: Request, res: Response, next: NextFunction): void => {
