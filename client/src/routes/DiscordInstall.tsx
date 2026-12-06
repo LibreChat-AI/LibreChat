@@ -9,7 +9,12 @@ import {
   buildLoginRedirectUrl,
   apiBaseUrl,
 } from 'librechat-data-provider';
-import { installDestination, rememberInstall, takeInstall } from '~/utils/redirect';
+import {
+  takeInstall,
+  rememberInstall,
+  installDestination,
+  discordAuthorizeURL,
+} from '~/utils/redirect';
 import { AuthContextProvider } from '~/hooks/AuthContext';
 import { useGetStartupConfig } from '~/data-provider';
 import { useAuthContext, useLocalize } from '~/hooks';
@@ -31,11 +36,9 @@ function Install() {
     mutationKey: [MutationKeys.discordGuildInstall],
     mutationFn: async (input: Parameters<typeof dataService.connectDiscordGuild>[0]) => {
       const { url } = await dataService.connectDiscordGuild(input);
-      const target = new URL(url);
-      if (target.origin !== 'https://discord.com' || target.pathname !== '/oauth2/authorize') {
-        throw new Error('Invalid Discord authorization URL');
-      }
-      return target.href;
+      const target = discordAuthorizeURL(url);
+      if (!target) throw new Error('Invalid Discord authorization URL');
+      return target;
     },
     onSuccess: (target) => window.location.assign(target),
   });

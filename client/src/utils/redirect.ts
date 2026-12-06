@@ -112,6 +112,19 @@ export function isSafeRedirect(url: string): boolean {
   return resolvesToSameOrigin(url);
 }
 
+/** The URL when it is Discord's own OAuth authorize page; any other server-supplied target is refused. */
+export function discordAuthorizeURL(url: unknown): string | null {
+  if (typeof url !== 'string') return null;
+  try {
+    const target = new URL(url);
+    return target.origin === 'https://discord.com' && target.pathname === '/oauth2/authorize'
+      ? target.href
+      : null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Resolves the post-login redirect from URL params and sessionStorage,
  * cleans up both sources, and returns the validated target (or null).

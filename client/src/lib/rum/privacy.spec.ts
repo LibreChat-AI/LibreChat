@@ -367,6 +367,8 @@ it.each([
   '/api/channels/workspaces/oauth/callback',
   '/api/channels/links/preview',
   '/api/channels/links/accept',
+  '/base/api/channels/links/accept/',
+  '/librechat/api/channels/links/preview',
   '/api/agents/agent-123/channels/channel-123',
   '/app/api/auth/refresh',
   '/app/oauth/openid/callback',
@@ -433,6 +435,8 @@ it.each([
   '/api/agents/agent-123/channels/channel-123/workspace-routes',
   '/api/channels/workspaces/workspace-123/managers',
   '/api/channels/links',
+  '/api/channels/links/summary',
+  '/base/api/channels/links/discord',
   '/api/authors',
   '/api/keys-export',
   '/api/user/pluginsettings',
@@ -486,4 +490,19 @@ it('uses relative request URLs and ignores page, referrer, missing and invalid U
     }),
   ).toBe(false);
   expect(isCredentialRequest({})).toBe(false);
+});
+
+it('removes the one-time Discord authorization URL a link acceptance answers with', () => {
+  const redirectUrl = `https://discord.com/oauth2/authorize?state=${secret}&code_challenge=${secret}`;
+  for (const base of ['', '/base']) {
+    const source = {
+      'http.url': `https://librechat.example${base}/api/channels/links/accept`,
+      'http.method': 'POST',
+      'http.request.body': JSON.stringify({ ticket: 'discord.' + secret, revision: 'r' }),
+      'http.response.body': JSON.stringify({ ok: true, value: { redirectUrl } }),
+    };
+    const sanitized = JSON.stringify(sanitizeSpanAttributes(source));
+    expect(sanitized).not.toContain(secret);
+    expect(sanitized).not.toContain('discord.com/oauth2');
+  }
 });
