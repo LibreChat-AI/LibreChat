@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { randomUUID } from 'node:crypto';
 import { channelSnowflakeSchema } from 'librechat-data-provider';
+import type { Types } from 'mongoose';
 import type { ConsentRecord } from '~/models/discord/consent';
 import { createApplicationModel } from '~/models/discord/application';
 import { createConsentModel } from '~/models/discord/consent';
@@ -63,6 +64,8 @@ const fields =
   'linkId revision state expiresAt applicationId guildId installationId channelId actorId bindingRevision';
 const objectId = z.string().regex(/^[a-f0-9]{24}$/);
 const bound = z.number().int().min(1).max(1000);
+/** Most rows one bulk link operation reads or checks; a larger set is refused, never cut short. */
+export const linkSnapshotCap = 10_000;
 
 export function createDiscordConsentStorage(db: typeof import('mongoose')) {
   const model = createConsentModel(db);
@@ -429,70 +432,71 @@ export function createDiscordConsentStorage(db: typeof import('mongoose')) {
       };
     },
     /**
-     * Database-only counts over every row. Only the binding and guild check behind `attention`
-     * reads rows, at most `limit` unexpired active ones, so moved slots past that page are missed.
+     * Database-only counts over every row. `attention` checks every unexpired active row against
+     * its binding slot and guild in keyset batches of `limit`, up to `linkSnapshotCap` rows.
      */
     async tally(
       userId: string,
       limit: number,
     ): Promise<{ total: number; active: number; attention: number }> {
+      const size = bound.parse(limit);
       const now = await readServerTime(db);
       const owner = { ...scope(), userId };
-      const [total, count, waiting, live] = await Promise.all([
+      const live = { ...owner, state: 'active', expiresAt: { $gt: now } };
+      const [total, count, waiting] = await Promise.all([
         model.countDocuments({ ...owner, state: listed }).read('primary'),
-        model
-          .countDocuments({ ...owner, state: 'active', expiresAt: { $gt: now } })
-          .read('primary'),
+        model.countDocuments(live).read('primary'),
         model
           .countDocuments({ ...owner, state: 'accepted', expiresAt: { $gt: now } })
           .read('primary'),
-        model
-          .find({ ...owner, state: 'active', expiresAt: { $gt: now } })
-          .sort({ _id: 1 })
-          .limit(bound.parse(limit))
-          .select('installationId channelId bindingRevision -_id')
-          .read('primary')
-          .lean(),
       ]);
-      if (!live.length) return { total, active: count, attention: waiting };
-      const installations = [...new Set(live.map((row) => row.installationId))];
       const partition = tenant() ?? null;
-      const [slots, guilds] = await Promise.all([
-        createBindingModel(db)
-          .find({
-            tenantId: partition,
-            installationId: { $in: installations },
-            externalChannelId: { $in: [...new Set(live.map((row) => row.channelId))] },
-          })
-          .select('installationId externalChannelId current.token')
+      let moved = 0;
+      let seen = 0;
+      let after: Types.ObjectId | undefined;
+      while (seen < Math.min(count, linkSnapshotCap)) {
+        const rows = await model
+          .find({ ...live, ...(after && { _id: { $gt: after } }) })
+          .sort({ _id: 1 })
+          .limit(Math.min(size, linkSnapshotCap - seen))
+          .select('_id installationId channelId bindingRevision')
           .read('primary')
-          .lean(),
-        createGuildModel(db)
-          .find({ tenantId: partition, _id: { $in: installations }, state: 'active' })
-          .select('_id')
-          .read('primary')
-          .lean(),
-      ]);
-      const tokens = new Map(
-        slots.map((slot) => [
-          slot.installationId + ':' + slot.externalChannelId,
-          slot.current?.token,
-        ]),
-      );
-      const connected = new Set(guilds.map((guild) => String(guild._id)));
-      const moved = live.filter(
-        (row) =>
-          !connected.has(row.installationId) ||
-          tokens.get(row.installationId + ':' + row.channelId) !== row.bindingRevision,
-      ).length;
+          .lean();
+        if (!rows.length) break;
+        seen += rows.length;
+        after = rows[rows.length - 1]._id;
+        const installations = [...new Set(rows.map((row) => row.installationId))];
+        const [slots, guilds] = await Promise.all([
+          createBindingModel(db)
+            .find({
+              tenantId: partition,
+              installationId: { $in: installations },
+              externalChannelId: { $in: [...new Set(rows.map((row) => row.channelId))] },
+            })
+            .select('installationId externalChannelId current.token')
+            .read('primary')
+            .lean(),
+          createGuildModel(db)
+            .find({ tenantId: partition, _id: { $in: installations }, state: 'active' })
+            .select('_id')
+            .read('primary')
+            .lean(),
+        ]);
+        const tokens = new Map(
+          slots.map((slot) => [
+            slot.installationId + ':' + slot.externalChannelId,
+            slot.current?.token,
+          ]),
+        );
+        const connected = new Set(guilds.map((guild) => String(guild._id)));
+        moved += rows.filter(
+          (row) =>
+            !connected.has(row.installationId) ||
+            tokens.get(row.installationId + ':' + row.channelId) !== row.bindingRevision,
+        ).length;
+        if (rows.length < size) break;
+      }
       return { total, active: count, attention: moved + waiting };
-    },
-    /** Number of the user's unexpired active rows, the count a bulk revocation confirms. */
-    async live(userId: string): Promise<number> {
-      const now = await readServerTime(db);
-      return model
-        .countDocuments({ ...scope(), userId, state: 'active', expiresAt: { $gt: now } })
-        .read('primary');
     },
     /** One keyset batch of the user's unexpired active rows, after the `after` id when given. */
     async revocable(

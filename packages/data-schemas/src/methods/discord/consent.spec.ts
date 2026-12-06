@@ -611,8 +611,8 @@ describe.each(['standalone', 'replica set'])('Discord destination consent on %s'
         } finally {
           find.mockRestore();
         }
-        // Counts cover every row; only the moved-slot check is bounded to the first live rows.
-        expect(await storage.tally(userId, 2)).toEqual({ total: 6, active: 3, attention: 2 });
+        // Batches of one still check every live row against its slot and guild.
+        expect(await storage.tally(userId, 1)).toEqual({ total: 6, active: 3, attention: 3 });
         expect(await storage.tally(operator(), 200)).toEqual({ total: 0, active: 0, attention: 0 });
       }));
 
@@ -625,7 +625,6 @@ describe.each(['standalone', 'replica set'])('Discord destination consent on %s'
           { id: expect.stringMatching(/^[a-f0-9]{24}$/), revision: rows[0].revision },
           { id: expect.stringMatching(/^[a-f0-9]{24}$/), revision: rows[1].revision },
         ]);
-        expect(await storage.live(userId)).toBe(2);
         expect(await storage.revocable(userId, 1)).toEqual([snapshot[0]]);
         expect(await storage.revocable(userId, 1, snapshot[0].id)).toEqual([snapshot[1]]);
         await expect(storage.revocable(userId, 1, 'bad')).rejects.toThrow();
@@ -677,7 +676,6 @@ describe.each(['standalone', 'replica set'])('Discord destination consent on %s'
         const live = [row(userId, 'active'), row(userId, 'active')];
         await insert(...history, ...live);
         expect(await storage.tally(userId, 1)).toMatchObject({ total: 5, active: 2 });
-        expect(await storage.live(userId)).toBe(2);
         const first = await storage.revocable(userId, 1);
         expect(first.map((item) => item.revision)).toEqual([live[0].revision]);
         const second = await storage.revocable(userId, 1, first[0].id);
