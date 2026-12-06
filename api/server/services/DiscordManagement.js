@@ -6,6 +6,7 @@ const {
 } = require('@librechat/api');
 const {
   createDiscordDirectoryStorage,
+  createDiscordBindingStorage,
   createDiscordApplicationStorage,
   createDiscordGuildStorage,
   createDiscordInstallStorage,
@@ -18,6 +19,8 @@ const db = require('~/models');
 
 module.exports = createDiscordManagementRuntime({
   directory: createDiscordDirectoryStorage(mongoose),
+  bindings: createDiscordBindingStorage(mongoose),
+  access: db,
   applications: createDiscordApplicationStorage(mongoose),
   guilds: createDiscordGuildStorage(mongoose),
   states: createDiscordInstallStorage(mongoose),

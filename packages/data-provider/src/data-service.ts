@@ -44,6 +44,14 @@ import type {
   Subscription,
 } from './types/subscriptions';
 import type {
+  DiscordApplicationsPage,
+  DiscordGuildsPage,
+  DiscordBindingTarget,
+  DiscordBindingChange,
+  DiscordBindingStatus,
+  DiscordGuildSummary,
+} from './types/discord';
+import type {
   ResponseReviewView,
   ResponseCancelReceipt,
   ResponseReviewDecision,
@@ -67,11 +75,6 @@ import type {
   ChannelIdentityResult,
   ChannelLinkView,
 } from './types/channelIdentity';
-import type {
-  DiscordApplicationsPage,
-  DiscordGuildsPage,
-  DiscordGuildSummary,
-} from './types/discord';
 import type { TInsightsAccessResponse, TInsightsParams, TInsightsResponse } from './types/insights';
 import type { CodeSetupAttempt, CodeSetupApprovalRequest } from './codeSetup';
 import type { PlaygroundChange, PlaygroundState } from './playground';
@@ -291,6 +294,25 @@ export function getDiscordApplications(cursor?: string): Promise<DiscordApplicat
     endpoints.discordApplications() + (cursor ? '?' + new URLSearchParams({ cursor }) : ''),
   );
 }
+export function getDiscordBinding(
+  agentId: string,
+  target: DiscordBindingTarget,
+): Promise<DiscordBindingStatus> {
+  return request.get(endpoints.discordBinding(agentId) + '?' + new URLSearchParams({ ...target }));
+}
+export function assignDiscordBinding(
+  agentId: string,
+  change: DiscordBindingChange,
+): Promise<{ revision: string }> {
+  return request.put(endpoints.discordBinding(agentId), change);
+}
+export function removeDiscordBinding(
+  agentId: string,
+  change: DiscordBindingChange & { expectedRevision: string },
+): Promise<{ revision: string }> {
+  return request.deleteWithOptions(endpoints.discordBinding(agentId), { data: change });
+}
+
 export function getDiscordGuilds(cursor?: string): Promise<DiscordGuildsPage> {
   return request.get(
     endpoints.discordGuilds() + (cursor ? '?' + new URLSearchParams({ cursor }) : ''),
