@@ -67,6 +67,8 @@ export default function Manage({
   const [confirm, setConfirm] = useState<string | null>(null);
   const [bulk, setBulk] = useState(false);
   const [after, setAfter] = useState<string | null>(null);
+  /** The error count left by a failed Load more; a later refresh failure raises the count. */
+  const [nextError, setNextError] = useState<number | null>(null);
   const links = useProviderLinks(principalKey, provider, open);
   const revoke = useRevokeLink(principalKey, provider);
   const revokeAll = useRevokeAll(principalKey, provider);
@@ -74,6 +76,10 @@ export default function Manage({
   const items = useMemo(() => links.data?.pages.flatMap((page) => page.items) ?? [], [links.data]);
   const names = useAgentNames(items, provider);
   const slack = provider === 'slack';
+  const more = () =>
+    void links
+      .fetchNextPage()
+      .then((result) => setNextError(result.isError ? result.errorUpdateCount : null));
   const title = localize(
     slack ? 'com_ui_channel_links_slack_title' : 'com_ui_channel_links_discord_title',
   );
@@ -87,11 +93,12 @@ export default function Manage({
     return link.workspaceName ?? localize('com_ui_channel_links_server_unavailable');
   };
   const scope = (link: ChannelProviderLink) => {
-    if (slack)
-      return (
-        link.workspaceName ??
-        (link.actorHandle && localize('com_ui_channel_links_slack_user', { 0: link.actorHandle }))
-      );
+    if (slack) {
+      const { workspaceName: workspace, actorHandle: actor } = link;
+      if (workspace && actor)
+        return localize('com_ui_channel_links_slack_user_in', { 0: workspace, 1: actor });
+      return workspace ?? (actor && localize('com_ui_channel_links_slack_user', { 0: actor }));
+    }
     if (link.scopeType === 'channel' && link.channelName)
       return localize('com_ui_channel_links_channel_only', { 0: link.channelName });
   };
@@ -183,7 +190,10 @@ export default function Manage({
               message={localize('com_ui_channel_link_error')}
               action={{
                 label: localize('com_ui_retry'),
-                onClick: () => void (links.data ? links.fetchNextPage() : links.refetch()),
+                onClick: () =>
+                  links.data && nextError === links.errorUpdateCount
+                    ? more()
+                    : void links.refetch(),
               }}
             />
           )}
@@ -232,7 +242,7 @@ export default function Manage({
               variant="outline"
               className="self-center"
               disabled={links.isFetchingNextPage}
-              onClick={() => void links.fetchNextPage()}
+              onClick={more}
             >
               {localize('com_ui_load_more')}
             </Button>

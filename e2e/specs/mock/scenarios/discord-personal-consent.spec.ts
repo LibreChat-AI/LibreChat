@@ -80,7 +80,7 @@ test('accepts a Discord ticket and revokes its channel connection from Account s
   await page.getByRole('menuitem', { name: 'Settings' }).click();
   const settings = page.getByRole('dialog', { name: /Settings/ });
   await settings.getByRole('tab', { name: 'Account' }).click();
-  const discord = settings.getByRole('listitem').filter({ hasText: '1 server linked' });
+  const discord = settings.getByRole('listitem').filter({ hasText: '1 connection' });
   await discord.getByRole('button', { name: 'Manage Discord connections' }).click();
   const dialog = page.getByRole('dialog', { name: 'Discord connections' });
   const row = dialog.getByRole('listitem').filter({ hasText: 'Example Guild' });
@@ -92,5 +92,5 @@ test('accepts a Discord ticket and revokes its channel connection from Account s
   await expect(row.getByText('Revoked', { exact: true })).toBeVisible();
   await dialog.getByRole('button', { name: 'Close' }).click();
   await expect(discord).toBeHidden();
-  await expect(settings.getByText('0 servers linked')).toBeVisible();
+  await expect(settings.getByText('0 connections')).toBeVisible();
 });

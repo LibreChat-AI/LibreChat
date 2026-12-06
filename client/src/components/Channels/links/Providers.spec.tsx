@@ -142,11 +142,11 @@ describe('summary', () => {
       'Slack',
       'Discord',
     ]);
-    expect(rows[0]).toHaveTextContent('1 workspace linked');
+    expect(rows[0]).toHaveTextContent('1 connection');
     expect(rows[0]).not.toHaveTextContent('attention');
     expect(within(rows[0]).getByText('Active')).toBeInTheDocument();
-    expect(rows[1]).toHaveTextContent('3 servers linked');
-    expect(rows[1]).toHaveTextContent('1 server needs attention');
+    expect(rows[1]).toHaveTextContent('3 connections');
+    expect(rows[1]).toHaveTextContent('1 connection needs attention');
     expect(within(rows[1]).getByText('Needs attention')).toBeInTheDocument();
     expect(
       within(rows[1]).getByRole('button', { name: 'Manage Discord connections' }),
@@ -191,6 +191,54 @@ describe('manage dialog', () => {
     await user.type(within(dialog).getByPlaceholderText('Filter connections'), 'chan-d4');
     expect(within(dialog).getAllByRole('listitem')).toHaveLength(1);
     expect(within(dialog).getByText('Guild d4')).toBeInTheDocument();
+  });
+
+  test('Retry after a failed Load more loads that page again', async () => {
+    service.getChannelProviderLinks.mockImplementation(async (_provider, cursor) =>
+      cursor ? page([link('d5')]) : page([link('d1')], 'c2'),
+    );
+    service.getChannelProviderLinks.mockImplementationOnce(async () => page([link('d1')], 'c2'));
+    service.getChannelProviderLinks.mockRejectedValueOnce(new Error('offline'));
+    const { user } = setup();
+    const dialog = await openDiscord(user);
+    await user.click(await within(dialog).findByRole('button', { name: 'Load more' }));
+    await user.click(await within(dialog).findByRole('button', { name: 'Retry' }));
+    expect(await within(dialog).findByText('Guild d5')).toBeInTheDocument();
+    expect(service.getChannelProviderLinks.mock.calls).toEqual([
+      ['discord', undefined],
+      ['discord', 'c2'],
+      ['discord', 'c2'],
+    ]);
+  });
+
+  test('Retry after a failed refresh rereads the loaded pages instead of the next one', async () => {
+    service.getChannelProviderLinks.mockImplementation(async (_provider, cursor) =>
+      cursor ? page([link('d5')]) : page([link('d1')], 'c2'),
+    );
+    const { user } = setup();
+    const dialog = await openDiscord(user);
+    await within(dialog).findByText('Guild d1');
+    // A failed Load more, then a successful retry, then a failed reconciliation refresh.
+    service.getChannelProviderLinks.mockRejectedValueOnce(new Error('offline'));
+    await user.click(within(dialog).getByRole('button', { name: 'Load more' }));
+    await user.click(await within(dialog).findByRole('button', { name: 'Retry' }));
+    await within(dialog).findByText('Guild d5');
+    service.revokeChannelProviderLink.mockRejectedValueOnce(failure(409));
+    service.getChannelProviderLinks.mockRejectedValueOnce(new Error('offline'));
+    await user.click(within(dialog).getByRole('button', { name: /^Disconnect Guild d1/ }));
+    await user.click(within(dialog).getByRole('button', { name: /^Confirm disconnecting/ }));
+    const retry = await within(dialog).findByRole('button', { name: 'Retry' });
+    const reads = service.getChannelProviderLinks.mock.calls.length;
+    service.getChannelProviderLinks.mockImplementation(async (_provider, cursor) =>
+      cursor ? page([link('d5', { state: 'revoked' })]) : page([link('d1')], 'c2'),
+    );
+    await user.click(retry);
+    await waitFor(() => expect(within(dialog).queryByRole('button', { name: 'Retry' })).toBeNull());
+    expect(service.getChannelProviderLinks.mock.calls.slice(reads)).toEqual([
+      ['discord', undefined],
+      ['discord', 'c2'],
+    ]);
+    expect(within(dialog).getByText('Revoked')).toBeInTheDocument();
   });
 
   test('explains an unavailable row and offers no Disconnect for a revoked one', async () => {
@@ -288,7 +336,9 @@ describe('manage dialog', () => {
     const dialog = await openDiscord(user);
     const all = await within(dialog).findByRole('button', { name: 'Disconnect all' });
     await user.click(all);
-    const group = within(dialog).getByRole('group', { name: 'Disconnect all 3 Discord servers?' });
+    const group = within(dialog).getByRole('group', {
+      name: 'Disconnect all 3 Discord connections?',
+    });
     expect(within(group).getByRole('button', { name: 'Confirm' })).toHaveFocus();
     await user.click(within(group).getByRole('button', { name: 'Cancel' }));
     await waitFor(() =>
@@ -308,7 +358,7 @@ describe('manage dialog', () => {
     expect(
       within(dialog).queryByRole('button', { name: 'Disconnect all' }),
     ).not.toBeInTheDocument();
-    expect(await screen.findByText('0 servers linked')).toBeInTheDocument();
+    expect(await screen.findByText('0 connections')).toBeInTheDocument();
   });
 
   test('a single active link uses the singular confirmation', async () => {
@@ -319,7 +369,7 @@ describe('manage dialog', () => {
     const dialog = await openDiscord(user);
     await user.click(await within(dialog).findByRole('button', { name: 'Disconnect all' }));
     expect(
-      within(dialog).getByRole('group', { name: 'Disconnect 1 Discord server?' }),
+      within(dialog).getByRole('group', { name: 'Disconnect 1 Discord connection?' }),
     ).toBeInTheDocument();
   });
 
@@ -356,6 +406,20 @@ describe('manage dialog', () => {
           channelName: undefined,
           actorHandle: 'U42',
         }),
+        link('s3', {
+          scopeType: 'agent',
+          agentId: 'agent_a',
+          workspaceName: 'Acme',
+          channelName: undefined,
+          actorHandle: 'U1',
+        }),
+        link('s4', {
+          scopeType: 'agent',
+          agentId: 'agent_a',
+          workspaceName: 'Acme',
+          channelName: undefined,
+          actorHandle: 'U2',
+        }),
       ],
     });
     service.getAgentById.mockImplementation(async ({ agent_id }) => {
@@ -367,9 +431,18 @@ describe('manage dialog', () => {
     const { user } = setup();
     await user.click(await screen.findByRole('button', { name: 'Manage Slack connections' }));
     const dialog = await screen.findByRole('dialog', { name: 'Slack connections' });
-    expect(await within(dialog).findByText('Support agent')).toBeInTheDocument();
+    expect(await within(dialog).findAllByText('Support agent')).toHaveLength(3);
     expect(within(dialog).getByText('Acme')).toBeInTheDocument();
     expect(await within(dialog).findByText('agent_gone')).toBeInTheDocument();
     expect(within(dialog).getByText('Slack user U42')).toBeInTheDocument();
+    expect(within(dialog).getByText('Acme, Slack user U1')).toBeInTheDocument();
+    await user.click(
+      within(dialog).getByRole('button', { name: 'Disconnect Support agent, Acme, Slack user U2' }),
+    );
+    expect(
+      within(dialog).getByRole('button', {
+        name: 'Confirm disconnecting Support agent, Acme, Slack user U2',
+      }),
+    ).toHaveFocus();
   });
 });

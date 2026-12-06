@@ -49,12 +49,12 @@ test('groups Slack and Discord links into one row per provider @scenario:provide
     const rows = section.getByRole('listitem');
     await expect(rows).toHaveCount(2);
     await expect(rows.nth(0).getByRole('heading')).toHaveText('Slack');
-    await expect(rows.nth(0)).toContainText('2 workspaces linked');
+    await expect(rows.nth(0)).toContainText('2 connections');
     await expect(rows.nth(0)).not.toContainText('attention');
     await expect(rows.nth(0).getByText('Active', { exact: true })).toBeVisible();
     await expect(rows.nth(1).getByRole('heading')).toHaveText('Discord');
-    await expect(rows.nth(1)).toContainText('3 servers linked');
-    await expect(rows.nth(1)).toContainText('1 server needs attention');
+    await expect(rows.nth(1)).toContainText('3 connections');
+    await expect(rows.nth(1)).toContainText('1 connection needs attention');
     await expect(rows.nth(1).getByText('Needs attention', { exact: true })).toBeVisible();
     await expect(
       rows.nth(1).getByRole('button', { name: 'Manage Discord connections' }),
@@ -115,7 +115,7 @@ test('manages Discord links: pages, disconnects one inline by keyboard, and the 
     await page.keyboard.press('Escape');
     await expect(dialog).toBeHidden();
     await expect(manage).toBeFocused();
-    await expect(discord).toContainText('2 servers linked');
+    await expect(discord).toContainText('2 connections');
   }
 });
 
@@ -129,7 +129,7 @@ test('disconnects every active Discord link after an explicit confirmation @scen
     await discord.getByRole('button', { name: 'Manage Discord connections' }).click();
     const dialog = page.getByRole('dialog', { name: 'Discord connections' });
     await dialog.getByRole('button', { name: 'Disconnect all' }).click();
-    const group = dialog.getByRole('group', { name: 'Disconnect all 3 Discord servers?' });
+    const group = dialog.getByRole('group', { name: 'Disconnect all 3 Discord connections?' });
     await expect(group).toBeVisible();
     await expect(group.getByRole('button', { name: 'Confirm' })).toBeFocused();
     expect(calls.revokeAll).toEqual([]);
@@ -142,10 +142,10 @@ test('disconnects every active Discord link after an explicit confirmation @scen
     await expect(dialog.getByRole('button', { name: /^Disconnect / })).toHaveCount(1);
     await dialog.getByRole('button', { name: 'Close' }).click();
     await expect(dialog).toBeHidden();
-    await expect(discord).toContainText('0 servers linked');
+    await expect(discord).toContainText('0 connections');
     await expect(discord.getByText('Inactive', { exact: true })).toBeVisible();
     await expect(section.getByRole('listitem').filter({ hasText: 'Slack' })).toContainText(
-      '2 workspaces linked',
+      '2 connections',
     );
     await axe(page, SECTION);
   }
