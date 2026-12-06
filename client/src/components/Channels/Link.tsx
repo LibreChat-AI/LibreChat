@@ -2,7 +2,16 @@ import { useEffect, useId, useState, useRef } from 'react';
 import { MutationKeys, QueryKeys } from 'librechat-data-provider';
 import { Alert, Button, Spinner, ThemeSelector } from '@librechat/client';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Bot, Check, ChevronDown, ExternalLink, ShieldCheck, UserRound } from 'lucide-react';
+import {
+  Bot,
+  Hash,
+  Check,
+  AtSign,
+  UserRound,
+  ShieldCheck,
+  ChevronDown,
+  ExternalLink,
+} from 'lucide-react';
 import type {
   ChannelIdentityClient,
   ChannelIdentityError,
@@ -10,7 +19,7 @@ import type {
   ChannelConsentView,
 } from 'librechat-data-provider';
 import type { TranslationKeys } from '~/hooks';
-import { withBasePath } from '~/utils/redirect';
+import { discordAuthorizeURL, withBasePath } from '~/utils/redirect';
 import { useLocalize } from '~/hooks';
 
 export const linkErrorKeys: Record<ChannelIdentityError, TranslationKeys> = {
@@ -21,6 +30,7 @@ export const linkErrorKeys: Record<ChannelIdentityError, TranslationKeys> = {
   already_linked: 'com_ui_channel_link_exists',
   confirmation_required: 'com_ui_channel_link_confirm_slack',
   revoked: 'com_ui_channel_link_revoked',
+  reauthenticate: 'com_ui_discord_link_reauthenticate',
   unavailable: 'com_ui_channel_link_error',
   reauthenticate: 'com_ui_channel_link_error',
 };
@@ -55,6 +65,8 @@ interface LinkProps {
   ticket?: string;
   enabled?: boolean;
   onTicketResult?: (result: ChannelIdentityResult<ChannelConsentView>) => void;
+  /** Signs the user in again while the host keeps the ticket for the return. */
+  onReauthenticate?: () => void;
 }
 /** The host owns session and policy readiness; tickets never become query-key material. */
 export default function Link(props: LinkProps) {
@@ -68,12 +80,14 @@ function OwnedLink({
   principalKey,
   ticket: suppliedTicket,
   onTicketResult,
+  onReauthenticate,
   enabled = true,
 }: LinkProps) {
   const localize = useLocalize();
   const id = useId();
   const queryClient = useQueryClient();
   const inFlight = useRef(false);
+  const [redirecting, setRedirecting] = useState(false);
   const mounted = useRef(true);
   useEffect(() => {
     mounted.current = true;
@@ -114,13 +128,24 @@ function OwnedLink({
         throw new Error('Channel link preview is unavailable');
       inFlight.current = true;
       try {
-        return await api.accept({ ticket, expectedRevision: preview.data.value.revision });
+        const result = await api.accept({ ticket, expectedRevision: preview.data.value.revision });
+        if (result.ok && 'nextStep' in result.value && result.value.nextStep === 'oauth_redirect') {
+          const target = discordAuthorizeURL(result.value.redirectUrl);
+          if (!target) throw new Error('Invalid Discord authorization URL');
+          return { ...result, target };
+        }
+        return result;
       } finally {
         inFlight.current = false;
       }
     },
     onSuccess: async (result) => {
       if (!mounted.current) return;
+      if ('target' in result) {
+        setRedirecting(true);
+        window.location.assign(result.target);
+        return;
+      }
       await queryClient.cancelQueries(key);
       if (!mounted.current) return;
       const current = queryClient.getQueryData<ChannelIdentityResult<ChannelConsentView>>(key);
@@ -147,6 +172,7 @@ function OwnedLink({
       : undefined;
   const error = result && !result.ok ? result.error.code : mutationError;
   const discord = ticket.startsWith('discord.');
+  const proof = data && 'authMode' in data ? data : undefined;
   const accepted = data?.state === 'accepted';
   const active = data?.state === 'active';
   const nextStep = accepted || active;
@@ -171,11 +197,11 @@ function OwnedLink({
   const display = discord ? discordCopy : copy;
   const slack = data && 'identity' in data ? data.identity : undefined;
   const canReturnToSlack = slack && nextStep && !error && !preview.isError;
+  const acceptFailed = accept.isError && (data?.state === 'pending' || discord);
+  const reauthenticate = mutationError === 'reauthenticate';
   const retryable =
-    preview.isError ||
-    (accept.isError && data?.state === 'pending') ||
-    Boolean(mutationError) ||
-    error === 'changed';
+    !reauthenticate &&
+    (preview.isError || acceptFailed || Boolean(mutationError) || error === 'changed');
 
   if (ticket && Boolean(principalKey) && enabled && preview.isLoading) {
     return (
@@ -257,6 +283,35 @@ function OwnedLink({
                     </p>
                   </div>
                 </div>
+                {proof && (
+                  <div className="flex items-center gap-3 px-4 py-3.5">
+                    <Hash className="text-text-secondary size-4 shrink-0" aria-hidden="true" />
+                    <div className="min-w-0">
+                      <p className="text-text-secondary text-xs">
+                        {localize('com_ui_discord_link_where')}
+                      </p>
+                      <p className="mt-0.5 text-sm font-medium break-words">
+                        {proof.workspaceName && proof.channelName
+                          ? localize('com_ui_discord_link_destination', {
+                              0: proof.workspaceName,
+                              1: proof.channelName,
+                            })
+                          : (proof.workspaceName ?? localize('com_ui_channel_links_server_unavailable'))}
+                      </p>
+                    </div>
+                  </div>
+                )}
+                {proof?.actorHandle && (
+                  <div className="flex items-center gap-3 px-4 py-3.5">
+                    <AtSign className="text-text-secondary size-4 shrink-0" aria-hidden="true" />
+                    <div className="min-w-0">
+                      <p className="text-text-secondary text-xs">
+                        {localize('com_ui_discord_link_handle')}
+                      </p>
+                      <p className="mt-0.5 text-sm font-medium break-words">{proof.actorHandle}</p>
+                    </div>
+                  </div>
+                )}
                 {slack && (
                   <div className="flex items-center gap-3 px-4 py-3.5">
                     <Bot className="text-text-secondary size-4 shrink-0" aria-hidden="true" />
@@ -277,10 +332,10 @@ function OwnedLink({
             {error && !(discord && (error === 'invalid_ticket' || error === 'expired')) && (
               <Alert variant="error">{localize(linkErrorKeys[error])}</Alert>
             )}
-            {(preview.isError || (accept.isError && data?.state === 'pending')) && (
+            {(preview.isError || acceptFailed) && (
               <Alert variant="error">{localize('com_ui_channel_link_error')}</Alert>
             )}
-            {accepted && (
+            {accepted && !acceptFailed && (
               <Alert variant="info" role="status">
                 {localize(
                   discord ? 'com_ui_discord_consent_confirm' : 'com_ui_channel_link_confirm_slack',
@@ -316,14 +371,24 @@ function OwnedLink({
                   preview.isFetching ||
                   preview.isError ||
                   accept.isLoading ||
+                  redirecting ||
                   Boolean(mutationError) ||
                   accept.isError ||
                   data.expiresAtMs <= Date.now()
                 }
                 onClick={() => accept.mutate()}
               >
-                {accept.isLoading && <Spinner className="size-4" />}
-                {localize('com_ui_channel_link_accept')}
+                {(accept.isLoading || redirecting) && <Spinner className="size-4" />}
+                {localize(
+                  proof?.authMode === 'oauth'
+                    ? 'com_ui_discord_link_verify'
+                    : 'com_ui_channel_link_accept',
+                )}
+              </Button>
+            )}
+            {reauthenticate && onReauthenticate && (
+              <Button type="button" size="lg" className="w-full" onClick={onReauthenticate}>
+                {localize('com_auth_session_check_sign_in_again')}
               </Button>
             )}
             {canReturnToSlack && (
