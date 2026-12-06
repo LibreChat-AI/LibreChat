@@ -62,6 +62,8 @@ export default function Manage({
   const bulkRef = useRef<HTMLButtonElement | null>(null);
   const bulkConfirmRef = useRef<HTMLButtonElement | null>(null);
   const bulkAsked = useRef(false);
+  /** Set when Disconnect all succeeded: its button is about to go, whatever this render shows. */
+  const bulkDone = useRef(false);
   const buttons = useRef(new Map<string, HTMLButtonElement>());
   const [filter, setFilter] = useState('');
   const [confirm, setConfirm] = useState<string | null>(null);
@@ -124,11 +126,13 @@ export default function Manage({
   }, [after, visible]);
 
   /** The footer confirmation takes focus, and gives it back to Disconnect all, or to the title
-   *  once nothing is left to disconnect. */
+   *  after a successful Disconnect all, even if the refreshed summary has not rendered yet. */
   useEffect(() => {
     if (bulk) bulkConfirmRef.current?.focus();
-    else if (bulkAsked.current) (bulkRef.current ?? headingRef.current)?.focus();
+    else if (bulkAsked.current)
+      ((bulkDone.current ? null : bulkRef.current) ?? headingRef.current)?.focus();
     bulkAsked.current = bulk;
+    bulkDone.current = false;
   }, [bulk]);
 
   const error = revoke.error ?? revokeAll.error;
@@ -266,6 +270,9 @@ export default function Manage({
                 disabled={busy}
                 onClick={() =>
                   revokeAll.mutate(summary.activeCount, {
+                    onSuccess: () => {
+                      bulkDone.current = true;
+                    },
                     onSettled: () => setBulk(false),
                   })
                 }

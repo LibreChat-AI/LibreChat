@@ -46,7 +46,8 @@ export function failureLabel(error: unknown): TranslationKeys {
 /**
  * Both writes settle by rereading the provider page and the summary, so the server value wins.
  * A rate limit is the one failure that proves nothing changed and would refuse a reread too.
- * Success waits for the reread, so a row is never offered again before its revoked state lands.
+ * Both outcomes wait for the reread, so the mutation stays loading and no row is offered again
+ * with a revision the reread is about to replace.
  */
 function useReconcile(principal: string, provider: ChannelLinkProvider) {
   const queryClient = useQueryClient();
@@ -64,8 +65,8 @@ export function useRevokeLink(principal: string, provider: ChannelLinkProvider) 
     mutationFn: (link: ChannelProviderLink) =>
       dataService.revokeChannelProviderLink(provider, link.linkId, link.revision),
     onSuccess: () => reconcile(),
-    onError: (error) => {
-      if (status(error) !== 429) void reconcile();
+    onError: async (error) => {
+      if (status(error) !== 429) await reconcile();
     },
   });
 }
@@ -76,8 +77,8 @@ export function useRevokeAll(principal: string, provider: ChannelLinkProvider) {
     mutationKey: [MutationKeys.revokeChannelProviderLinks, principal, provider],
     mutationFn: (expected: number) => dataService.revokeChannelProviderLinks(provider, expected),
     onSuccess: () => reconcile(),
-    onError: (error) => {
-      if (status(error) !== 429) void reconcile();
+    onError: async (error) => {
+      if (status(error) !== 429) await reconcile();
     },
   });
 }

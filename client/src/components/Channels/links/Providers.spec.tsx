@@ -331,6 +331,34 @@ describe('manage dialog', () => {
     }
   });
 
+  test('a conflict keeps revocation disabled until the reread settles', async () => {
+    service.revokeChannelProviderLink.mockRejectedValue(failure(409));
+    const { user } = setup();
+    const dialog = await openDiscord(user);
+    await user.click(await within(dialog).findByRole('button', { name: /^Disconnect Guild d1/ }));
+    let release = () => {};
+    service.getChannelProviderLinks.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          release = () => resolve(page([link('d1', { revision: 'd1-r2' }), link('d2')]));
+        }),
+    );
+    await user.click(within(dialog).getByRole('button', { name: /^Confirm disconnecting/ }));
+    await waitFor(() => expect(service.getChannelProviderLinks).toHaveBeenCalledTimes(2));
+    expect(within(dialog).queryByRole('alert')).not.toBeInTheDocument();
+    for (const button of within(dialog).getAllByRole('button', { name: /Guild d/ }))
+      expect(button).toBeDisabled();
+    release();
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent(
+      'The link or channel changed',
+    );
+    const ask = within(dialog).getByRole('button', { name: /^Disconnect Guild d1/ });
+    await waitFor(() => expect(ask).toBeEnabled());
+    await user.click(ask);
+    await user.click(within(dialog).getByRole('button', { name: /^Confirm disconnecting/ }));
+    expect(service.revokeChannelProviderLink).toHaveBeenLastCalledWith('discord', 'd1', 'd1-r2');
+  });
+
   test('Disconnect all names the count, can be cancelled, and sends the summary count', async () => {
     const { user } = setup();
     const dialog = await openDiscord(user);
@@ -359,6 +387,17 @@ describe('manage dialog', () => {
       within(dialog).queryByRole('button', { name: 'Disconnect all' }),
     ).not.toBeInTheDocument();
     expect(await screen.findByText('0 connections')).toBeInTheDocument();
+  });
+
+  test('a successful Disconnect all focuses the title before the summary drops its button', async () => {
+    const { user } = setup();
+    const dialog = await openDiscord(user);
+    await user.click(await within(dialog).findByRole('button', { name: 'Disconnect all' }));
+    await user.click(within(dialog).getByRole('button', { name: 'Confirm' }));
+    await waitFor(() =>
+      expect(within(dialog).getByRole('heading', { name: 'Discord connections' })).toHaveFocus(),
+    );
+    expect(within(dialog).getByRole('button', { name: 'Disconnect all' })).not.toHaveFocus();
   });
 
   test('a single active link uses the singular confirmation', async () => {
