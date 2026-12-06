@@ -4,7 +4,9 @@ import type { ApplicationRecord } from '~/models/discord/application';
 import type { DiscordApplicationAuthority } from './admission';
 import { createApplicationModel } from '~/models/discord/application';
 import { runAsSystem, tenantStorage } from '~/config/tenantContext';
+import { createConsentModel } from '~/models/discord/consent';
 import { createChannelIndexGate } from '../channelIndexes';
+import { finishDiscordConfirmation } from './confirmation';
 import { createGuildModel } from '~/models/discord/guild';
 import { active, tenant } from './authority';
 import { readServerTime } from './clock';
@@ -52,6 +54,28 @@ function metadata(record: ApplicationRecord): Application {
 export function createDiscordApplicationStorage(db: typeof import('mongoose')) {
   const applications = createApplicationModel(db);
   const ready = createChannelIndexGate(() => [applications]);
+  async function finishRegistration(row: ApplicationRecord): Promise<void> {
+    const change = row.registrationChange;
+    if (!change) return;
+    const partition = { _id: row._id, tenantId: row.tenantId ?? null };
+    await createConsentModel(db).updateMany(
+      {
+        tenantId: partition.tenantId,
+        applicationId: row._id,
+        registrationGeneration: change.previous,
+        state: { $in: ['pending', 'staged', 'accepted'] },
+      },
+      { $set: { state: 'revoked' }, $unset: { label: '', confirmationHash: '' } },
+      { writeConcern: { w: 'majority', j: true } },
+    );
+    // The marker closes confirmation before the sweep. Only its writer or a retry
+    // of that same transition can publish the replacement registration.
+    await applications.updateOne(
+      { ...partition, revision: row.revision, 'registrationChange.next.token': change.next.token },
+      { $set: { registration: change.next }, $unset: { registrationChange: '' } },
+      { writeConcern: { w: 'majority', j: true } },
+    );
+  }
   async function finishRotation(record: ApplicationRecord): Promise<Write> {
     // Every reserved or published guild must reject callbacks admitted under older credentials
     // before rotation returns. Replays finish interrupted sweeps, including overlapping rotations.
@@ -104,16 +128,30 @@ export function createDiscordApplicationStorage(db: typeof import('mongoose')) {
       applicationId: string,
       revision: string,
     ): Promise<DiscordRegistration | null> {
-      const row = await applications
-        .findOne({
-          _id: applicationId,
-          tenantId: tenant() ?? null,
-          revision,
-          pendingUntil: { $exists: false },
-        })
-        .select('createdBy tenantId +registration')
-        .read('primary')
-        .lean();
+      const load = () =>
+        applications
+          .findOne({
+            _id: applicationId,
+            tenantId: tenant() ?? null,
+            revision,
+            pendingUntil: { $exists: false },
+          })
+          .select('createdBy tenantId revision +registration +registrationChange +confirmation')
+          .read('primary')
+          .lean();
+      let row = await load();
+      if (row?.confirmation) {
+        await finishDiscordConfirmation(
+          db,
+          { _id: applicationId, tenantId: tenant() ?? null },
+          row.confirmation,
+        );
+        row = await load();
+      }
+      if (row?.registrationChange) {
+        await finishRegistration(row);
+        row = await load();
+      }
       return row && (await active(db, row.createdBy, row.tenantId))
         ? (row.registration ?? null)
         : null;
@@ -131,18 +169,45 @@ export function createDiscordApplicationStorage(db: typeof import('mongoose')) {
         revision: value.revision,
         pendingUntil: { $exists: false },
       };
-      const row = await applications
-        .findOne(partition)
-        .select('createdBy tenantId')
-        .read('primary')
-        .lean();
+      const load = () =>
+        applications
+          .findOne(partition)
+          .select('createdBy tenantId revision +registration +registrationChange +confirmation')
+          .read('primary')
+          .lean();
+      let row = await load();
+      if (row?.confirmation) {
+        await finishDiscordConfirmation(
+          db,
+          { _id: applicationId, tenantId: tenant() ?? null },
+          row.confirmation,
+        );
+        row = await load();
+      }
+      if (row?.registrationChange) {
+        await finishRegistration(row);
+        row = await load();
+        if (
+          row?.registration?.token === value.token &&
+          (await active(db, row.createdBy, row.tenantId))
+        )
+          return true;
+      }
       if (!row || !(await active(db, row.createdBy, row.tenantId))) return false;
+      const previous = row.registration;
+      const change =
+        previous?.status.state === 'registered' &&
+        (previous.generation ?? previous.token) !== value.generation
+          ? { previous: previous.generation ?? previous.token, next: value }
+          : undefined;
       const field = intent && 'registration.intents.' + intent.name;
       const now = field && intent ? await readServerTime(db) : undefined;
       const result = await applications.updateOne(
         {
           ...partition,
           createdBy: row.createdBy,
+          registrationChange: { $exists: false },
+          confirmation: { $exists: false },
           'registration.token': expectedToken ?? { $exists: false },
           ...(field && intent && now
             ? {
@@ -153,10 +218,13 @@ export function createDiscordApplicationStorage(db: typeof import('mongoose')) {
               }
             : {}),
         },
-        { $set: { registration: value } },
+        { $set: change ? { registrationChange: change } : { registration: value } },
         { writeConcern: { w: 'majority', j: true } },
       );
-      return result.modifiedCount === 1;
+      if (!result.modifiedCount) return false;
+      if (change)
+        await finishRegistration({ ...row, revision: value.revision, registrationChange: change });
+      return true;
     },
     async configure(input: {
       applicationId: string;
@@ -198,7 +266,7 @@ export function createDiscordApplicationStorage(db: typeof import('mongoose')) {
       if (expectedRevision !== undefined) {
         const current = await applications
           .findOne({ ...partition, revision: expectedRevision, pendingUntil: { $exists: false } })
-          .select('createdBy generation')
+          .select('createdBy generation +confirmation')
           .read('primary')
           .lean();
         if (!current) {
@@ -212,6 +280,8 @@ export function createDiscordApplicationStorage(db: typeof import('mongoose')) {
         }
         if (current.createdBy !== actorId && !(await active(db, current.createdBy, tenantId)))
           return { ok: false, code: 'owner_unavailable' };
+        if (current.confirmation)
+          await finishDiscordConfirmation(db, partition, current.confirmation);
         const updated = await applications
           .findOneAndUpdate(
             {
@@ -219,11 +289,13 @@ export function createDiscordApplicationStorage(db: typeof import('mongoose')) {
               revision: expectedRevision,
               createdBy: current.createdBy,
               botUserId: credentials.botUserId,
+              confirmation: { $exists: false },
               pendingUntil: { $exists: false },
             },
             {
               $set: { ...fields, revision, generation: current.generation ?? expectedRevision },
               $inc: { credentialEpoch: 1 },
+              $unset: { registrationChange: '' },
             },
             { new: true, overwriteImmutable: true },
           )
