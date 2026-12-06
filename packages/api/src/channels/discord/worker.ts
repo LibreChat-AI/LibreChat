@@ -28,10 +28,8 @@ const captured: z.ZodType<AdmittedInteraction> = z.object({
   attachmentLimit: z.number().int().nonnegative().optional(),
   ask: z.object({ prompt: z.string().min(1).max(6000), public: z.boolean() }).optional(),
   askOwner: ownerSchema.optional(),
-  reference: z
-    .string()
-    .regex(/^[A-Za-z0-9_-]{43}$/)
-    .optional(),
+  reference: z.string().max(100).optional(),
+  pin: z.string().max(64).optional(),
   installationId: z.uuid(),
   installationRevision: z.uuid(),
   applicationRevision: z.uuid(),
@@ -55,7 +53,7 @@ const reply: z.ZodType<DiscordPrivateReply> = z.object({
               custom_id: z.string().max(100).optional(),
             }),
           )
-          .max(1),
+          .max(2),
       }),
     )
     .max(1)

@@ -96,6 +96,7 @@ export function createDiscordBrowserConsent(deps: {
   consent: Pick<Consent, 'ticket' | 'accept'>;
   scope: ReturnType<typeof createDiscordConsentScope>;
   readSettings: ReturnType<typeof createDiscordManagementSettingsReader>;
+  pin: (ticketHash: string, acceptedFrom: string, userId: string) => string;
 }): {
   preview: (actor: Actor, token: string) => Promise<ChannelIdentityResult<DiscordConsentPreview>>;
   accept: (
@@ -137,6 +138,14 @@ export function createDiscordBrowserConsent(deps: {
       ...(names.workspaceName && { workspaceName: names.workspaceName }),
       ...(names.channelName && { channelName: names.channelName }),
       ...(row.actorHandle && { actorHandle: row.actorHandle }),
+      // Only the user who accepted is shown the code that the Discord member must type back.
+      ...(settings.linking.mode === 'modal_pin' &&
+        row.state === 'accepted' &&
+        row.userId === actor.userId &&
+        row.acceptedFrom && {
+          nextStep: 'modal_pin' as const,
+          pin: deps.pin(row.ticketHash, row.acceptedFrom, actor.userId),
+        }),
     };
     return { view, ticketHash: hash, applicationId: row.applicationId };
   }

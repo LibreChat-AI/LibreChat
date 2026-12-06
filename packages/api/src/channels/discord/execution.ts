@@ -24,6 +24,7 @@ import { createDiscordAskGeneration } from './generation';
 import { acceptsChannelServiceToken } from '../service';
 import { createDiscordWebhookClient } from './webhook';
 import { createDiscordCommandWorker } from './worker';
+import { createDiscordComponents } from './component';
 import { createDiscordTelemetry } from './telemetry';
 
 type Management = Parameters<typeof createDiscordManagementRuntime>[0];
@@ -67,7 +68,7 @@ export function createDiscordExecutionRuntime(
       serviceToken: () => string | undefined;
       slackToken: () => string | undefined;
       credentialKey: () => string | undefined;
-      keys: Pick<DiscordKeyring, 'seal' | 'open'>;
+      keys: Pick<DiscordKeyring, 'seal' | 'open' | 'mac' | 'verify'>;
       generation?: Parameters<typeof createDiscordAskGeneration>[0];
       webBase?: string;
       logger: Parameters<typeof createDiscordTelemetry>[0]['logger'] & {
@@ -122,7 +123,17 @@ export function createDiscordExecutionRuntime(
         consent: deps.consent,
         current,
         canUse,
-        settings,
+        settings: async () => {
+          const policy = await settings();
+          const linking = policy.discord?.linking;
+          return {
+            ticketLifetimeMs: policy.ticketLifetimeMs,
+            linkLifetimeMs: policy.linkLifetimeMs,
+            mode: linking?.mode ?? 'oauth',
+            pinAttempts: linking?.pinAttempts ?? 5,
+          };
+        },
+        components: createDiscordComponents(deps.keys),
         webBase: deps.webBase ?? '',
         key: discordConsentKey(key),
       });

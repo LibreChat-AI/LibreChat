@@ -506,3 +506,23 @@ it('removes the one-time Discord authorization URL a link acceptance answers wit
     expect(sanitized).not.toContain('discord.com/oauth2');
   }
 });
+
+it('removes the Discord linking code a preview or acceptance answers with', () => {
+  const pin = 'K7QF2M';
+  for (const base of ['', '/base', '/librechat'])
+    for (const route of ['preview', 'preview/', 'accept']) {
+      const source = {
+        'http.url': `https://librechat.example${base}/api/channels/links/${route}?retry=true`,
+        'http.method': 'POST',
+        'http.request.body': JSON.stringify({ ticket: 'discord.' + secret }),
+        'http.response.body': JSON.stringify({
+          ok: true,
+          value: { state: 'accepted', nextStep: 'modal_pin', pin },
+        }),
+      };
+      expect(isCredentialRequest(source)).toBe(true);
+      const sanitized = JSON.stringify(sanitizeSpanAttributes(source));
+      expect(sanitized).not.toContain(pin);
+      expect(sanitized).not.toContain(secret);
+    }
+});

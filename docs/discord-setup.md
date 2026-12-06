@@ -23,11 +23,34 @@ docker compose -f docker-compose.yml -f docker-compose.discord.yml --profile dis
 
 The gateway listens on loopback port 3082 by default. Change the host port with `DISCORD_GATEWAY_PORT`. Route HTTPS POST requests for `/discord/<application-id>/interactions` to that port, preserving the raw request body and Discord signature headers. Route `/api/channels/discord/oauth/callback` to the ordinary LibreChat API. Keep control routes, health checks and metrics internal. The signed gateway uses HTTP, with native Discord ingestion and private Discord approvals off.
 
+## Account linking modes
+
+`/link` proves that the Discord member who ran it and the LibreChat user who approves in the browser are the same person. Choose the proof with `endpoints.agents.channels.discord.linking.mode`.
+
+**`oauth` (default).** `/link` replies with a private **Link with LibreChat** button. The browser shows the server, channel and Discord handle that asked, and after the user approves it sends them to Discord to confirm which Discord account they are signed in to. The link activates only when that account is the one that ran `/link`; any other account cancels the request. Nothing extra is needed in the Developer Portal: this step uses the same OAuth redirect URL as installation.
+
+**`modal_pin`.** Choose it when members cannot complete Discord OAuth in their browser, for example on shared or locked-down devices. `/link` replies with two private buttons:
+
+1. **1. Open LibreChat** opens the approval page. It names the Discord handle, server and channel that asked and shows a six-character code after the user approves. Only that LibreChat user sees the code.
+2. **2. Enter code** opens a Discord form, available only to the member who ran `/link`. Typing the code there links the account.
+
+`linking.pinAttempts` (default 5, at most 10) limits wrong codes per request; after the limit the request is cancelled and the member runs `/link` again. Running `/link` again after approval shows only **2. Enter code** for the same request.
+
+```yaml
+endpoints:
+  agents:
+    channels:
+      discord:
+        linking:
+          mode: modal_pin
+          pinAttempts: 5
+```
+
 ## Verify the deployment
 
 1. Configure the normal LibreChat `DOMAIN_SERVER`, `DOMAIN_CLIENT`, `JWT_SECRET` and encryption settings (`CREDS_KEY` and `CREDS_IV`). Set the dedicated `DISCORD_SERVICE_TOKEN` (at least 32 characters and distinct from `CHANNEL_SERVICE_TOKEN` if Slack channels are also enabled) on both services. The Compose overlay sets `CHANNEL_PROVIDER=discord` and `LIBRECHAT_INTERNAL_URL` on the gateway.
 2. As the deployment owner, enter the dedicated application's credentials in Settings and configure the OAuth callback and public interaction route in the Developer Portal. Register the commands, install the application into a test server and verify the returned server name after reload.
-3. In the agent builder, bind a text channel that the bot can view. In that channel, run `/link`, accept as the intended LibreChat user in the browser, then press the private **Confirm account** button as the same Discord user.
+3. In the agent builder, bind a text channel that the bot can view. In that channel, run `/link`, approve as the intended LibreChat user in the browser, then finish the Discord check for the configured linking mode as the same Discord user.
 4. Run `/status` and verify the linked state. Ask another channel member to confirm the reply is private. Run `/ask` with a harmless prompt and verify one private answer and one new conversation owned by the linked account. Verify a second user cannot read that conversation. Use an explicit public request separately to verify public delivery.
 
 ## Logs and metrics

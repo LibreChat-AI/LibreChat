@@ -141,3 +141,98 @@ it('relays exact bytes with Discord-only service authentication and filters upst
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
 });
+
+it('passes the private notice and the code modal through unchanged and refuses other shapes', async () => {
+  const config = loadBootstrap(env);
+  if (config.mode !== 'discord') throw new Error('Expected Discord');
+  const transport = jest.fn<ReturnType<typeof fetch>, Parameters<typeof fetch>>();
+  transport.mockResolvedValueOnce(new Response(JSON.stringify(policy)));
+  const app = await DiscordGatewayApp.start(
+    config.config,
+    log,
+    new AbortController().signal,
+    transport,
+  );
+  app.ready = true;
+  const server = createServer((req, res) => void app.http(req, res));
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const base = 'http://127.0.0.1:' + (server.address() as AddressInfo).port;
+  const field = {
+    type: 4,
+    custom_id: 'pin',
+    label: 'Code from LibreChat',
+    style: 1,
+    min_length: 6,
+    max_length: 6,
+    required: true,
+  };
+  const modal = (data: object = {}, input: object = field) => ({
+    type: 9,
+    data: {
+      custom_id: 'lc1:pinm:abc123:' + 'A'.repeat(43),
+      title: 'Enter your LibreChat code',
+      components: [{ type: 1, components: [input] }],
+      ...data,
+    },
+  });
+  const notice = (data: object = {}) => ({
+    type: 4,
+    data: {
+      content: 'This link request has expired.',
+      flags: 64,
+      allowed_mentions: { parse: [] },
+      ...data,
+    },
+  });
+  /** Relays one interaction whose upstream answer also claims an admission. */
+  const relay = async (body: object) => {
+    const before = transport.mock.calls.length;
+    transport.mockResolvedValueOnce(
+      new Response(JSON.stringify(body), { headers: { 'X-Discord-Admission': '987' } }),
+    );
+    const reply = await fetch(base + '/discord/123/interactions', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'x-signature-ed25519': 'ab'.repeat(64),
+        'x-signature-timestamp': '123',
+      },
+      body: '{"application_id":"123","type":3}',
+    });
+    const text = await reply.text();
+    await new Promise((resolve) => setImmediate(resolve));
+    return { status: reply.status, text, calls: transport.mock.calls.slice(before) };
+  };
+  try {
+    for (const body of [notice(), modal()]) {
+      const passed = await relay(body);
+      expect(passed.status).toBe(200);
+      expect(JSON.parse(passed.text)).toEqual(body);
+      expect(passed.calls.map(([url]) => String(url))).toEqual([
+        expect.stringMatching(/\/control\/123\/interaction$/),
+      ]);
+    }
+    for (const body of [
+      modal({}, { ...field, placeholder: 'extra' }),
+      modal({ extra: true }),
+      modal({ custom_id: 'lc1:pin:abc123:' + 'A'.repeat(43) }),
+      modal({ custom_id: 'b'.repeat(43) }),
+      modal({ components: [{ type: 1, components: [field, field] }] }),
+      modal({}, { ...field, custom_id: 'code' }),
+      modal({}, { ...field, max_length: 4000 }),
+      notice({ flags: 0 }),
+      { type: 4, data: { content: 'public', allowed_mentions: { parse: [] } } },
+      notice({ allowed_mentions: { parse: ['everyone'] } }),
+      notice({ components: [] }),
+      { type: 7, data: {} },
+    ]) {
+      const refused = await relay(body);
+      expect(refused.status).toBe(503);
+      expect(refused.text).not.toContain('lc1:');
+      expect(refused.calls).toHaveLength(1);
+    }
+  } finally {
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});

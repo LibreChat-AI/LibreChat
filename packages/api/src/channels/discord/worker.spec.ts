@@ -8,6 +8,7 @@ import {
   createDiscordWebhookPause,
   tenantStorage,
 } from '@librechat/data-schemas';
+import type { DiscordPrivateReply } from './webhook';
 import { createDiscordDeploymentKeys, discordInboxScope } from './keys';
 import { AgentTriggerExecutionError } from '~/agents/triggers/host';
 import { encryptCredential } from '~/crypto/credentials';
@@ -44,7 +45,7 @@ describe.each(['standalone', 'replica set'])(
     const inbox = createDiscordInboxStorage(db, randomBytes(32));
     const mark = createDiscordAckMarker(db);
     let linked = false;
-    const execute = jest.fn(async (value: { command: string }) => {
+    const execute = jest.fn(async (value: { command: string }): Promise<DiscordPrivateReply> => {
       if (value.command === 'confirm') linked = true;
       return { content: linked ? 'Linked' : 'Not linked' };
     });
@@ -99,9 +100,11 @@ describe.each(['standalone', 'replica set'])(
       ttl = 60000,
       visible = true,
       { legacy = false, sealedFor }: { legacy?: boolean; sealedFor?: string } = {},
+      extra: { reference?: string; pin?: string } = {},
     ) => {
       const event = {
         ...shape,
+        ...extra,
         command,
         eventId,
         token: 'private-' + eventId,
@@ -436,6 +439,41 @@ describe.each(['standalone', 'replica set'])(
       await work();
       expect(execute).toHaveBeenCalledTimes(1);
       expect(request).toHaveBeenCalledTimes(3);
+    });
+
+    it('carries the modal reference and typed code to the command and delivers both steps', async () => {
+      const reference = 'lc1:pinm:abc123:' + 'A'.repeat(43);
+      const reply: DiscordPrivateReply = {
+        content: 'Two steps',
+        components: [
+          {
+            type: 1,
+            components: [
+              { type: 2, style: 5, label: '1. Open LibreChat', url: 'https://chat.test/link' },
+              {
+                type: 2,
+                style: 1,
+                label: '2. Enter code',
+                custom_id: 'lc1:pin:abc123:' + 'B'.repeat(43),
+              },
+            ],
+          },
+        ],
+      };
+      execute.mockResolvedValueOnce(reply);
+      await submit('9', 'confirm', new Date(), 60000, true, {}, { reference, pin: 'abc234' });
+      await scoped(() => mark(applicationId, '9'));
+      request.mockResolvedValue(Response.json({ id: '90' }));
+      await work();
+      await work();
+      expect(execute).toHaveBeenCalledTimes(1);
+      expect(execute.mock.calls[0][0]).toMatchObject({
+        command: 'confirm',
+        reference,
+        pin: 'abc234',
+      });
+      const patched = request.mock.calls.find(([, init]) => init?.method === 'PATCH');
+      expect(JSON.parse(String(patched?.[1]?.body))).toMatchObject(reply);
     });
   },
 );

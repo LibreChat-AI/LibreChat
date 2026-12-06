@@ -5,6 +5,7 @@ import type { DiscordApplicationAuthority } from '@librechat/data-schemas';
 import type { DiscordChannelConfig } from 'librechat-data-provider';
 import type { RequestHandler } from 'express';
 import type { DiscordIngressDecision, DiscordIngressReason } from './telemetry';
+import type { DiscordSyncReply } from './component';
 import type { DiscordAskInput } from './ask';
 import { acceptsChannelServiceToken } from '../service';
 import { parseDiscordAskOptions } from './ask';
@@ -22,6 +23,8 @@ export interface DiscordInteraction {
   ask?: DiscordAskInput;
   attachmentLimit?: number;
   reference?: string;
+  /** The code a member typed into the linking modal; compared only by the worker. */
+  pin?: string;
   commandId?: string;
   /** Discord username, kept only when it has the documented handle shape. */
   actorHandle?: string;
@@ -63,6 +66,16 @@ const interaction = signed.extend({
       .optional(),
     component_type: z.number().optional(),
     custom_id: z.string().max(100).optional(),
+    components: z
+      .array(
+        z.object({
+          components: z
+            .array(z.object({ custom_id: z.string().max(100), value: z.string().max(64) }))
+            .max(1),
+        }),
+      )
+      .max(1)
+      .optional(),
   }),
 });
 export const discordHandle: RegExp = /^[a-z0-9_.]{2,32}$/;
@@ -86,6 +99,12 @@ export function createDiscordControl(deps: {
     security: DiscordApplicationAuthority,
   ) => Promise<void>;
   now?: () => number;
+  /** Answers the code button at once with the linking modal, or with a private notice. */
+  component?: (
+    id: string | undefined,
+    scope: { applicationId: string; guildId: string; channelId: string; actorId: string },
+    now: number,
+  ) => Promise<DiscordSyncReply>;
   observe?: (decision: DiscordIngressDecision) => void;
 }): { bootstrap: RequestHandler; interaction: RequestHandler; flushed: RequestHandler } {
   const authorize: (header: string | undefined) => boolean = (header) => {
@@ -220,11 +239,21 @@ export function createDiscordControl(deps: {
         seen.correlationId = value.id;
         let command: DiscordInteraction['command'] | undefined;
         if (value.type === 2 && value.data.type === 1 && value.data.id) command = value.data.name;
-        if (
-          value.type === 3 &&
-          value.data.component_type === 2 &&
-          /^[A-Za-z0-9_-]{43}$/.test(value.data.custom_id ?? '')
-        )
+        const scope = {
+          applicationId: appId.data,
+          guildId: value.guild_id,
+          channelId: value.channel_id,
+          actorId: value.member.user.id,
+        };
+        if (value.type === 3 && value.data.component_type === 2 && deps.component) {
+          // Opening a modal is only possible as the immediate response and changes nothing.
+          seen.command = 'confirm';
+          seen.path = 'fast';
+          res.json(await deps.component(value.data.custom_id, scope, now));
+          return report(200, 'ok', 'accepted');
+        }
+        const field = value.data.components?.[0]?.components[0];
+        if (value.type === 5 && field?.custom_id === 'pin' && value.data.custom_id)
           command = 'confirm';
         if (!command) return refuse(400, 'unsupported_interaction');
         seen.command = command;
@@ -233,16 +262,13 @@ export function createDiscordControl(deps: {
         seen.path = 'durable';
         const result = await deps.submit(
           {
-            applicationId: appId.data,
+            ...scope,
             eventId: value.id,
-            guildId: value.guild_id,
-            channelId: value.channel_id,
-            actorId: value.member.user.id,
             token: value.token,
             command,
             ...(ask ? { ask, attachmentLimit: value.attachment_size_limit } : {}),
             ...(value.type === 2 ? { commandId: value.data.id } : {}),
-            ...(command === 'confirm' ? { reference: value.data.custom_id } : {}),
+            ...(command === 'confirm' && { reference: value.data.custom_id, pin: field?.value }),
             ...(discordHandle.test(value.member.user.username ?? '') && {
               actorHandle: value.member.user.username,
             }),

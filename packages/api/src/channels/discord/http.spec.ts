@@ -162,7 +162,7 @@ describe.each(['standalone', 'replica set'])('Discord install HTTP on %s', (topo
       maxResponseBytes: 8192,
       botPermissions: '274877975552',
       management: { readsPerMinute: 15, writesPerMinute: 30, metadataCacheMs: 0 },
-      linking: { mode: 'oauth', proofLifetimeMs: 300000 },
+      linking: { mode: 'oauth', proofLifetimeMs: 300000, pinAttempts: 5 },
     };
     logError.mockClear();
     authenticate = true;

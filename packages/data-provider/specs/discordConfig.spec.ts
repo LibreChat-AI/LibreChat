@@ -43,7 +43,7 @@ describe('Discord deployment policy', () => {
       applicationClaimTtlMs: 60_000,
       commandRecreationTtlMs: 60_000,
       management: { readsPerMinute: 15, writesPerMinute: 30, metadataCacheMs: 45_000 },
-      linking: { mode: 'oauth', proofLifetimeMs: 300_000 },
+      linking: { mode: 'oauth', proofLifetimeMs: 300_000, pinAttempts: 5 },
       gateway: { enabled: gateway },
       nativeReviews,
     });
@@ -54,8 +54,13 @@ describe('Discord deployment policy', () => {
     expect(parse({ proofLifetimeMs: 120_000 }).data?.discord?.linking).toEqual({
       mode: 'oauth',
       proofLifetimeMs: 120_000,
+      pinAttempts: 5,
     });
-    for (const linking of [{ mode: 'button' }, { proofLifetimeMs: 1000 }, { pinAttempts: 5 }])
+    expect(parse({ mode: 'modal_pin', pinAttempts: 3 }).data?.discord?.linking).toMatchObject({
+      mode: 'modal_pin',
+      pinAttempts: 3,
+    });
+    for (const linking of [{ mode: 'button' }, { proofLifetimeMs: 1000 }, { pinAttempts: 0 }])
       expect(parse(linking).success).toBe(false);
   });
 
