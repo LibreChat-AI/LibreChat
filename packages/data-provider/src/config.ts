@@ -198,6 +198,7 @@ export const DEPLOYMENT_ONLY_CONFIG_PATHS: Readonly<Record<string, DeploymentOnl
   'telemetry.rum': 'operator',
   'telemetry.productTracking': 'operator',
   clientLimits: 'operator',
+  'fileConfig.pdfPageCount': 'operator',
   rateLimits: 'operator',
   twoFactor: 'operator',
   cloudfront: 'operator',

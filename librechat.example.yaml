@@ -1870,6 +1870,11 @@ endpoints:
 #     maxStartupMs: 10000
 #     maxIdleWorkers: 1
 #     idleWorkerMs: 30000
+#   # Operator-only limits for counting PDF pages before forwarding to Anthropic.
+#   # Linux checks child RSS and Node limits its V8 heap to half this memory limit.
+#   pdfPageCount:
+#     timeoutMs: 3000       # 250–10000
+#     maxMemoryMiB: 256     # 128–384
 #   # Store best-effort text for inferred tool-routed message attachments. On each turn,
 #   # deliver it only if no available tool can read the type. Off by default; also configurable
 #   # under endpoints.default or a provider/custom endpoint name. Explicit destinations stand.
