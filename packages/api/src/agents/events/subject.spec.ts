@@ -1803,13 +1803,21 @@ describe("a subscription's runs on record", () => {
     });
 
     describe('a person asking the item to stop', () => {
-      const stopped = () => createTriggerRuns(mongoose).requestStop(TARGET.item);
+      const stopped = (subscription: Subscription) =>
+        createTriggerRuns(mongoose).requestStop({
+          item: TARGET.item,
+          subjects: [subscription.id],
+          tenantId: subscription.tenantId,
+          cutoff: NOW,
+        });
 
       it('tells the item it stopped, once, when the stopped run ends', async () => {
         const { post, sent } = replying(undefined, true);
         const subscription = await made();
         const { input } = await delivered(subscription);
-        await expect(stopped()).resolves.toMatchObject({ running: [expect.anything()] });
+        await expect(stopped(subscription)).resolves.toMatchObject({
+          running: [expect.anything()],
+        });
         // What stopGeneration leaves: the run ends interrupted, with its partial answer saved.
         await settled(input, 'error');
         await sent;
@@ -1823,7 +1831,7 @@ describe("a subscription's runs on record", () => {
         const { post, sent } = replying(undefined, true);
         const subscription = await made();
         const { input } = await delivered(subscription);
-        await stopped();
+        await stopped(subscription);
         await settled(input, 'success');
         await sent;
         expect(post).toHaveBeenCalledWith('4242', TARGET, 'Stopped.', expect.any(String), 'answer');
@@ -1833,7 +1841,7 @@ describe("a subscription's runs on record", () => {
         const { post, sent } = replying(undefined, true);
         const subscription = await made();
         const { req } = await delivered(subscription);
-        await stopped();
+        await stopped(subscription);
         await mongoose.models.ScheduleRun.updateOne(
           {
             kind: 'subscription',

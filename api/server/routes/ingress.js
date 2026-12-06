@@ -3,6 +3,7 @@ const mongoose = require('mongoose');
 const {
   createWatches,
   createEventLogs,
+  createEventStops,
   createConnections,
   createTriggerRuns,
   createSubscriptions,
@@ -52,6 +53,8 @@ const receive = createIngressHandler({
   // A person asking an item to stop ends its running turn, as the owner's Stop in the chat does.
   cancel: createCancel({
     runs: createTriggerRuns(mongoose),
+    receipts: createEventStops(mongoose),
+    subjects: subscriptions.stopSubjects,
     queued: listAgentEventItemDeliveries,
     jobs: GenerationJobManager,
     getAppConfig,

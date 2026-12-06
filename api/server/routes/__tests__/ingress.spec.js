@@ -18,6 +18,7 @@ const {
   createConnections,
   createSubscriptions,
   createTriggerRuns,
+  runAsSystem,
   tenantStorage,
 } = require('@librechat/data-schemas');
 
@@ -121,7 +122,7 @@ const secret = 'linear-ingress-fixture';
 const eventType = 'linear.agent_session.prompted';
 const text = 'Partial answer from the running turn';
 
-function deliverStop(installation, session) {
+function deliverStop(installation, session, activity = randomUUID(), cutoff = Date.now()) {
   const body = JSON.stringify({
     type: 'AgentSessionEvent',
     action: 'prompted',
@@ -130,10 +131,10 @@ function deliverStop(installation, session) {
     appUserId: randomUUID(),
     agentSession: { id: session },
     agentActivity: {
-      id: randomUUID(),
+      id: activity,
       signal: 'stop',
       user: { id: randomUUID() },
-      createdAt: new Date().toISOString(),
+      createdAt: new Date(cutoff).toISOString(),
     },
   });
   return request(app)
@@ -143,14 +144,14 @@ function deliverStop(installation, session) {
     .send(body);
 }
 
-async function seedTurn(tenantId, scenario) {
+async function seedTurn(tenantId, scenario, shared = {}) {
   const user = await mongoose.models.User.create({
     email: `${randomUUID()}@example.com`,
     role: 'USER',
   });
   const userId = String(user._id);
-  const installation = randomUUID();
-  const session = randomUUID();
+  const installation = shared.installation ?? randomUUID();
+  const session = shared.session ?? randomUUID();
   const conversationId = randomUUID();
   const agentId = 'agent-linear-stop';
   const project = await models.createChatProject(userId, { name: 'Subscription project' });
@@ -177,7 +178,7 @@ async function seedTurn(tenantId, scenario) {
   const subject = { kind: 'subscription', id: subscription.id };
   const delivery = {
     key: randomUUID(),
-    event: { id: randomUUID(), type: eventType, occurredAt: Date.now() },
+    event: { id: randomUUID(), type: eventType, occurredAt: shared.occurredAt ?? Date.now() },
   };
   let destination = projectId;
   let previous;
@@ -259,6 +260,7 @@ async function seedTurn(tenantId, scenario) {
   return {
     installation,
     session,
+    deliveryKey: delivery.key,
     userId,
     conversationId,
     destination,
@@ -270,8 +272,10 @@ async function seedTurn(tenantId, scenario) {
 
 describe('provider Stop persistence', () => {
   let mongo;
+  const strict = process.env.TENANT_ISOLATION_STRICT;
 
   beforeAll(async () => {
+    process.env.TENANT_ISOLATION_STRICT = 'true';
     mongo = await MongoMemoryServer.create({ instance: { args: ['--nounixsocket'] } });
     await mongoose.connect(mongo.getUri());
     createModels(mongoose);
@@ -285,10 +289,169 @@ describe('provider Stop persistence', () => {
   }, 60_000);
 
   afterAll(async () => {
+    if (strict === undefined) delete process.env.TENANT_ISOLATION_STRICT;
+    else process.env.TENANT_ISOLATION_STRICT = strict;
     delete process.env.INGRESS_SPEC_LINEAR_SECRET;
     await GenerationJobManager.destroy();
     await mongoose.disconnect();
     await mongo?.stop();
+  });
+
+  it('withdraws only the matching queued delivery on a signed tenantless Stop in strict mode', async () => {
+    const {
+      AgentEventConnection: Connection,
+      AgentEventSubscription: Subscription,
+      AgentTriggerDelivery: Delivery,
+      ScheduleRun,
+    } = mongoose.models;
+    await Promise.all([ScheduleRun.init(), Subscription.init(), Delivery.init()]);
+    await expect(Subscription.distinct('id').exec()).rejects.toThrow('without tenant context');
+    await expect(Delivery.find().exec()).rejects.toThrow('without tenant context');
+
+    const user = new mongoose.Types.ObjectId();
+    const subscriptions = createSubscriptions(mongoose);
+    const bind = () =>
+      runAsSystem(async () => {
+        const installation = randomUUID();
+        return Connection.create({
+          id: `conn_${randomUUID()}`,
+          provider: 'linear',
+          installation,
+          account: { id: installation, name: 'Test workspace' },
+          createdBy: String(user),
+          status: 'active',
+        });
+      });
+    const [connection, otherConnection] = await Promise.all([bind(), bind()]);
+    const subscribe = (connection) =>
+      subscriptions.create(String(user), {
+        connection: connection.id,
+        agentId: 'agent-linear-stop',
+        events: [eventType],
+        target: 'new',
+        prompt: 'Review this issue.',
+        actors: 'any',
+        bots: false,
+        enabled: false,
+      });
+    const [subscription, otherSubscription] = await runAsSystem(async () =>
+      Promise.all([subscribe(connection), subscribe(otherConnection)]),
+    );
+    const tenant = { tenantId: randomUUID() };
+    const foreignSubscription = await tenantStorage.run(tenant, async () => subscribe(connection));
+
+    const session = randomUUID();
+    const cutoff = Date.now();
+    const queue = async (subject) => {
+      const key = randomUUID();
+      await Delivery.create({
+        deliveryKey: key,
+        fingerprint: key,
+        orderingKey: key,
+        laneSequence: 1,
+        envelope: {
+          event: {
+            occurredAt: cutoff,
+            source: { type: 'subscription', id: subject.id },
+            payload: { item: { key: `linear:session:${session}` } },
+          },
+          run: { metadata: { revision: subject.revision } },
+        },
+        user,
+        availableAt: new Date(cutoff),
+        envelopeBytes: 64,
+      });
+      return key;
+    };
+    // Each decoy differs on one fence: connection, subscription tenant, or delivery tenant.
+    const [matching, other, foreignSubject, foreignDelivery] = await Promise.all([
+      runAsSystem(async () => queue(subscription)),
+      runAsSystem(async () => queue(otherSubscription)),
+      runAsSystem(async () => queue(foreignSubscription)),
+      tenantStorage.run(tenant, async () => queue(subscription)),
+    ]);
+    getAppConfig.mockResolvedValue({
+      endpoints: {
+        agents: {
+          events: { enabled: true, linear: { webhookSecret: '${INGRESS_SPEC_LINEAR_SECRET}' } },
+        },
+      },
+    });
+
+    const res = await deliverStop(connection.installation, session, randomUUID(), cutoff);
+    expect({ status: res.status, body: res.body }).toEqual({
+      status: 200,
+      body: { code: 'stopped' },
+    });
+    const rows = await runAsSystem(async () =>
+      ScheduleRun.find({ deliveryKey: { $in: [matching, other, foreignSubject, foreignDelivery] } })
+        .select('subject deliveryKey tenantId status error bookkept -_id')
+        .lean(),
+    );
+    expect(rows).toEqual([
+      {
+        subject: subscription.id,
+        deliveryKey: matching,
+        status: 'refused',
+        error: 'stopped',
+        bookkept: true,
+      },
+    ]);
+  });
+
+  it('holds a signed retry to the first cutoff and leaves other connections and tenants untouched', async () => {
+    const session = randomUUID();
+    const activity = randomUUID();
+    const cutoff = Date.now();
+    const tenant = { tenantId: randomUUID() };
+    const seed = (scope, options) =>
+      tenantStorage.run(scope, () =>
+        seedTurn(scope.tenantId, 'first save', { session, ...options }),
+      );
+    const original = await seed(tenant, { occurredAt: cutoff });
+    const later = await seed(tenant, {
+      installation: original.installation,
+      occurredAt: cutoff + 1,
+    });
+    const otherConnection = await seed(tenant, { occurredAt: cutoff - 1 });
+    const otherTenant = await seed({ tenantId: randomUUID() }, { occurredAt: cutoff - 1 });
+    getAppConfig.mockResolvedValue({
+      endpoints: {
+        agents: {
+          events: { enabled: true, linear: { webhookSecret: '${INGRESS_SPEC_LINEAR_SECRET}' } },
+        },
+      },
+    });
+    // Fail after the receipt is committed. A new signature and a different activity time
+    // must not let the retry expand the original Stop to a later run.
+    const update = jest
+      .spyOn(mongoose.models.ScheduleRun, 'updateMany')
+      .mockImplementationOnce(() => {
+        throw new Error('test write failure');
+      });
+    try {
+      const failed = await deliverStop(original.installation, session, activity, cutoff);
+      expect(failed.status).toBe(503);
+      expect(failed.body).toEqual({ code: 'unavailable' });
+    } finally {
+      update.mockRestore();
+    }
+    const retry = await deliverStop(original.installation, session, activity, cutoff + 100);
+    expect(retry.status).toBe(200);
+    expect(retry.body).toEqual({ code: 'stopped' });
+    const stores = GenerationJobManager.getJobStore();
+    expect((await stores.getJob(original.conversationId)).status).toBe('aborted');
+    for (const { conversationId } of [later, otherConnection, otherTenant]) {
+      expect((await stores.getJob(conversationId)).status).toBe('running');
+    }
+    const find = jest.spyOn(mongoose.models.ScheduleRun, 'updateMany');
+    try {
+      const duplicate = await deliverStop(original.installation, session, activity, cutoff + 200);
+      expect(duplicate.status).toBe(200);
+      expect(find).not.toHaveBeenCalled();
+    } finally {
+      find.mockRestore();
+    }
   });
 
   it.each(['existing', 'first save', 'disabled'])(

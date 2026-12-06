@@ -242,6 +242,7 @@ describe("posting a subscription run's answer back", () => {
 
 describe('a person asking an item to stop', () => {
   const session = { item: 'linear:session:s-1' };
+  const stop = { ...session, subjects: ['sub_a'], cutoff: at.getTime() };
 
   it("flags the item's running turns in one update, and its own end then says it stopped", async () => {
     await runs.reserve(
@@ -249,7 +250,7 @@ describe('a person asking an item to stop', () => {
       fired(1, { conversationId: 'c-1', jobCreatedAt: at, reply: session }),
     );
     await runs.reserve(ref('s2'), fired(2, { reply: { item: 'linear:session:other' } }));
-    const { running, answered } = await runs.requestStop(session.item);
+    const { running, answered } = await runs.requestStop(stop);
     expect(answered).toBe(false);
     expect(running).toEqual([
       {
@@ -272,11 +273,14 @@ describe('a person asking an item to stop', () => {
   });
 
   it('says when nothing is running whether the item was already answered', async () => {
-    expect(await runs.requestStop('linear:session:none')).toEqual({ running: [], answered: false });
+    expect(await runs.requestStop({ ...stop, item: 'linear:session:none' })).toEqual({
+      running: [],
+      answered: false,
+    });
     await runs.reserve(ref('d1'), fired(1, { reply: session }));
     await runs.finish(ref('d1'), { status: 'success' });
     await runs.answering(ref('d1'));
     await runs.answered(ref('d1'), { state: 'sent' });
-    expect(await runs.requestStop(session.item)).toEqual({ running: [], answered: true });
+    expect(await runs.requestStop(stop)).toEqual({ running: [], answered: true });
   });
 });
