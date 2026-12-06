@@ -4,6 +4,8 @@ import type { Tool } from '@modelcontextprotocol/sdk/types.js';
 import type { HookCallback } from '@librechat/agents';
 import type { ExecutionPrincipal } from './principal';
 import {
+  isGranted,
+  grantExecution,
   asksEveryUse,
   createRunGrantExecution,
   narrowGrantedTools,
@@ -1196,6 +1198,25 @@ describe('a tool the owner approves call by call', () => {
     expect(asks(['other_name', 'query_mcp_warehouse'])).toBe(true);
     expect(asks(['export_mcp_warehouse'])).toBe(false);
     expect(asksEveryUse(undefined)(['query_mcp_warehouse'])).toBe(false);
+  });
+
+  it('says a request runs under a grant only once its subject holds a saved one', async () => {
+    const fixture = await executionFixture();
+    const none = {};
+    const { snapshot } = fixture;
+    jest.mocked(fixture.storage.readRunGrant).mockResolvedValueOnce({
+      ...structuredClone(snapshot),
+      enrollment: null,
+    });
+    await fixture.factory.attach(getMCPRequestContext(none)!, fixture.identity, 'invoke');
+    const granted = {};
+    await fixture.factory.attach(getMCPRequestContext(granted)!, fixture.identity, 'invoke');
+
+    expect(grantExecution(getMCPRequestContext(none))?.enrolled).toBe(false);
+    expect(isGranted(none)).toBe(false);
+    expect(isGranted(granted)).toBe(true);
+    expect(isGranted({})).toBe(false);
+    expect(isGranted(undefined)).toBe(false);
   });
 
   it('runs the call the owner approved, and only that call', async () => {

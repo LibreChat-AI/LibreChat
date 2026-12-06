@@ -223,6 +223,14 @@ export function grantExecution(
   return context && executions.get(context);
 }
 
+/**
+ * Whether the request's run is under a grant its owner saved. A subject that has no grant,
+ * such as a schedule its owner never enrolled, is attached all the same: this is false for it.
+ */
+export function isGranted(req: object | undefined): boolean {
+  return grantExecution(findMCPRequestContext(req))?.enrolled === true;
+}
+
 export interface RunGrantExecutionDeps<Identity extends RunGrantIdentity = ScheduledMCPIdentity> {
   storage: RunGrantStorage<Identity>;
   /** Fresh for each call; only this attempt may reuse its principal/configuration. */

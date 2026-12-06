@@ -74,6 +74,7 @@ describe('createRun with Agent Builder write tools', () => {
     agent?: ReturnType<typeof makeAgent>;
     builder?: boolean;
     grantExecution?: Awaited<ReturnType<typeof executionFixture>>['execution'];
+    granted?: boolean;
   }) {
     const { toolApproval, agent = makeAgent(), builder = true, ...rest } = options;
     create.mockClear();
@@ -286,6 +287,30 @@ describe('createRun with Agent Builder write tools', () => {
         expect(await decide(config, CREATE_AGENT_TOOL_NAME, 'root')).not.toBe('ask');
       },
     );
+
+    it('removes an allow-listed create_agent from a run its route says is under a grant', async () => {
+      const { agent, names } = await build({
+        toolApproval: allow,
+        agent: makeAgent({ id: 'root' }),
+        granted: true,
+      });
+
+      expect(names).toEqual(['list_agents', GET_AGENT_TOOL_NAME]);
+      expect(agent.toolRegistry.has(CREATE_AGENT_TOOL_NAME)).toBe(false);
+    });
+
+    it('keeps an allow-listed create_agent for a subject with no saved grant', async () => {
+      const { execution } = await executionFixture('invoke');
+      const { agent, names, config } = await build({
+        toolApproval: allow,
+        agent: makeAgent({ id: 'root' }),
+        grantExecution: { ...execution, enrolled: false },
+      });
+
+      expect(names).toEqual(['list_agents', GET_AGENT_TOOL_NAME, CREATE_AGENT_TOOL_NAME]);
+      expect(agent.toolRegistry.has(CREATE_AGENT_TOOL_NAME)).toBe(true);
+      expect(await decide(config, CREATE_AGENT_TOOL_NAME, 'root')).not.toBe('ask');
+    });
 
     it('removes an allow-listed create_agent that a late subagent brings', async () => {
       const { execution } = await executionFixture('invoke', undefined, undefined, {

@@ -2485,6 +2485,7 @@ export async function createRun({
   toolApprovalStorage,
   reviewedToolApprovals,
   grantExecution,
+  granted = false,
   recordGrantDenial,
   toolApprovalAllows,
   toolInputValidationErrors,
@@ -2665,6 +2666,11 @@ export async function createRun({
   toolApprovalStorage?: ToolApprovalGrantStorage;
   reviewedToolApprovals?: ReviewedToolApprovals;
   grantExecution?: RunGrantExecution<RunGrantIdentity>;
+  /**
+   * Whether the run is under a saved grant that is not passed as `grantExecution`: an API key's
+   * on the Agents API routes. An enrolled `grantExecution` implies it.
+   */
+  granted?: boolean;
   recordGrantDenial?: (error: RunGrantPolicyError) => Promise<boolean>;
   /** Plugin-hook SessionStart lifecycle source: 'startup' (default) or 'resume' on HITL-rebuild paths. */
   sessionStartSource?: string;
@@ -2792,13 +2798,13 @@ export async function createRun({
 
   /**
    * Builder writes ask before each call, only in a run that holds one now and shows cards. A
-   * run under a grant holds none.
+   * run under a saved grant holds none.
    */
   const builderApproval = resolveAgentBuilderRunApproval({
     config: appConfig?.endpoints?.[EModelEndpoint.agents],
     agents: [...codeFileAgents.values()],
     approvalCard: approvalCard && hitlCapable,
-    grant: grantExecution != null,
+    grant: granted || grantExecution?.enrolled === true,
   });
   removeAgentBuilderTools([...codeFileAgents.values()], builderApproval.removed);
 
