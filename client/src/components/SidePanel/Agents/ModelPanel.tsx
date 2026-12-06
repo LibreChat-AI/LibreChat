@@ -48,10 +48,7 @@ export default function ModelPanel({
   /** The rendered set omits role-gated controls; `parameterSettings.parameters`
    *  stays complete so the pruning in `useModelParameters` still recognises them. */
   const { visibleParameters: parameters } = parameterSettings;
-  const webSearchBlocked =
-    !webSearchAllowed &&
-    (modelParameters?.web_search === true ||
-      parameterSettings.parameters.some((parameter) => parameter.key === 'web_search'));
+  const webSearchBlocked = !webSearchAllowed && modelParameters?.web_search === true;
 
   /** Same grouping as the chat panel: region choices are filled in first, and a
    *  control with nothing to render is dropped so no section stands empty. */
