@@ -9,7 +9,9 @@ import type {
   TConversation,
 } from 'librechat-data-provider';
 import type { AppConfig } from '@librechat/data-schemas';
-import { CodeWorkspaceSelectionError } from './capabilities';
+import type { RunGrantExecution } from '~/agents/authority/execution';
+import { CodeWorkspaceSelectionError, validateScheduleWorkspaceSources } from './capabilities';
+import { RunGrantPolicyError } from '~/agents/authority/policy';
 import { resolveCodeEnvironmentMoveVersion } from './config';
 
 export interface ConversationCodeEnvironmentDecision {
@@ -233,9 +235,17 @@ export function resolvePersistableCodeEnvironmentDecision({
 export async function resolveAdmittedCodeEnvironmentDecision({
   appConfig,
   readDecision,
+  schedule,
   ...request
 }: Parameters<typeof resolveConversationCodeEnvironmentDecision>[0] & {
   appConfig: Pick<AppConfig, 'endpoints'> | undefined;
+  schedule?: Omit<
+    Parameters<typeof validateScheduleWorkspaceSources>[0],
+    'selections' | 'appConfig' | 'conversationId'
+  > & {
+    workspace?: RunGrantExecution['scheduleWorkspace'];
+    expectsDefaults?: boolean;
+  };
   readDecision: (conversationId: string) => Promise<StoredConversationDecision | null | undefined>;
 }): Promise<{
   decision: ConversationCodeEnvironmentDecision;
@@ -245,8 +255,33 @@ export async function resolveAdmittedCodeEnvironmentDecision({
     resolveCodeEnvironmentMoveVersion(appConfig) != null
       ? await readDecision(request.conversationId)
       : request.conversation;
+  // A scheduled occurrence takes roots only from its sealed chat or trusted schedule defaults.
+  const defaults = schedule?.workspace?.defaults;
+  const sealed =
+    conversation?.conversationId === request.conversationId && holdsDecision(conversation);
+  if (!sealed && schedule?.expectsDefaults && defaults == null)
+    throw new RunGrantPolicyError('binding_mismatch', '');
+  const decision = resolveConversationCodeEnvironmentDecision({
+    ...request,
+    conversation,
+    ...(schedule && {
+      requestedMode: !sealed && defaults != null ? 'attached' : undefined,
+      requestedSelections: !sealed ? (defaults ?? undefined) : undefined,
+      defaultSelections: undefined,
+    }),
+  });
+  if (schedule && decision.codeWorkspaces?.length) {
+    if (!schedule.workspace) throw new RunGrantPolicyError('binding_mismatch', '');
+    schedule.workspace.check();
+    await validateScheduleWorkspaceSources({
+      ...schedule,
+      appConfig,
+      conversationId: request.conversationId,
+      selections: decision.codeWorkspaces,
+    });
+  }
   return {
-    decision: resolveConversationCodeEnvironmentDecision({ ...request, conversation }),
+    decision,
     // Keep owner-loaded metadata, but never the pre-admission environment fields. An absent
     // stored decision must remain absent; the submitted first choice is not persisted yet.
     conversation:

@@ -1,4 +1,5 @@
 import { useState, useId } from 'react';
+import { Tools } from 'librechat-data-provider';
 import { Button, Input, Label, Spinner, OGDialog, OGDialogTemplate } from '@librechat/client';
 import type { UseMutationResult, UseQueryResult } from '@tanstack/react-query';
 import type { RunGrantView, ConfirmRunGrant } from 'librechat-data-provider';
@@ -126,12 +127,15 @@ function Grant({
   const data: RunGrantView | undefined = query.data;
   const choosing = canConfirm && data?.offer != null;
   const state = useGrantChoice(data);
+  const needsCode =
+    data?.codeWorkspaces != null && !state.everything && !state.other.includes(Tools.execute_code);
   const commit = () => {
-    if (busy || !data?.offer || !state.some) return;
+    if (busy || !data?.offer || !state.some || needsCode) return;
     setMessage(null);
     confirm.mutate(
       {
         offerDigest: data.offer.digest,
+        ...(data.offer.workspaceDigest && { workspaceDigest: data.offer.workspaceDigest }),
         expectedRevision: data.revision,
         lifetimeHours: hours,
         ...state.request,
@@ -186,6 +190,16 @@ function Grant({
               })}
             </p>
           )}
+          {data.codeWorkspaces?.length ? (
+            <p className="text-text-secondary text-sm">
+              {localize('com_ui_events_workspaces')}:{' '}
+              {data.codeWorkspaces
+                .map(({ workspaceId, additionalWorkspaceIds }) =>
+                  [workspaceId, ...(additionalWorkspaceIds ?? [])].join(', '),
+                )
+                .join('; ')}
+            </p>
+          ) : null}
           <GrantTools data={data} choosing={choosing} state={state} busy={busy} />
           {canConfirm && data.offer && (
             <>
@@ -204,6 +218,7 @@ function Grant({
                 disabled={
                   busy ||
                   !state.some ||
+                  needsCode ||
                   !Number.isInteger(hours) ||
                   hours < 1 ||
                   hours > data.offer.maxLifetimeHours
@@ -211,6 +226,11 @@ function Grant({
               >
                 {localize('com_ui_schedule_consent_confirm')}
               </Button>
+              {needsCode && (
+                <p className="text-text-secondary text-xs">
+                  {localize('com_ui_schedule_workspaces_code_required')}
+                </p>
+              )}
               {!state.some && (
                 <p className="text-text-secondary text-xs">
                   {localize('com_ui_schedule_consent_none_selected')}

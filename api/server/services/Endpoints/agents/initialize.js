@@ -59,6 +59,7 @@ const {
   initializeWithAuthority,
   retainScheduleMCPCompletion,
   scheduleExecution,
+  scheduleWorkspaceAdmission,
   grantExecution,
   scheduleSubject,
   subscriptionSubject,
@@ -709,6 +710,13 @@ const initializeClientWithProvider = async ({
   req.resolvedConversation = requestConversation;
   req.chatProjectContext = chatProjectContext;
   req.chatProjectContextEnabled = true;
+  /** The deployment switch AND the role grant. `initializeAgent` rebuilds
+   *  `bash_tool`, `read_file` and the workspace file tools from this flag after
+   *  the tool loader has already dropped `execute_code` for a denied role, and
+   *  forwards the code-environment context to their handlers — so the grant has
+   *  to travel with the flag, not just with the tool list. */
+  const codeEnvAvailable = codeCapabilityEnabled && toolRoleGrants?.runCode === true;
+  const authority = grantExecution(getMCPRequestContext(req, res));
   const { decision: codeEnvironmentDecision, conversation: admittedConversation } =
     await resolveAdmittedCodeEnvironmentDecision({
       appConfig,
@@ -716,7 +724,13 @@ const initializeClientWithProvider = async ({
       conversationId,
       requestedMode: runtimeRequestBody?.codeEnvironmentMode,
       requestedSelections: runtimeRequestBody?.codeWorkspaces,
-      defaultSelections: grantExecution(getMCPRequestContext(req, res))?.codeWorkspaces,
+      defaultSelections: authority?.codeWorkspaces,
+      schedule: scheduleWorkspaceAdmission(req, authority, {
+        userId,
+        getAppConfig,
+        codeExecutionAvailable: codeEnvAvailable,
+        statefulSessionsAvailable,
+      }),
       readDecision: (id) => db.readAdmittedConvoCodeEnvironmentDecision(req.user.id, id),
     });
   req.resolvedConversation = admittedConversation;
@@ -735,12 +749,6 @@ const initializeClientWithProvider = async ({
   }
   delete endpointOption.agent;
 
-  /** The deployment switch AND the role grant. `initializeAgent` rebuilds
-   *  `bash_tool`, `read_file` and the workspace file tools from this flag after
-   *  the tool loader has already dropped `execute_code` for a denied role, and
-   *  forwards the code-environment context to their handlers — so the grant has
-   *  to travel with the flag, not just with the tool list. */
-  const codeEnvAvailable = codeCapabilityEnabled && toolRoleGrants?.runCode === true;
   /** The same pairing for the other gated tool. Read only by the resend-file
    *  priming inside `initializeAgent`: `false` skips re-hydrating prior-turn
    *  `file_search` files, whose usage counters would otherwise be bumped and

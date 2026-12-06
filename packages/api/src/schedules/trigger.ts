@@ -21,6 +21,7 @@ export interface ScheduleFireContext {
   scheduledFor: string;
   manual: boolean;
   configRevision?: number;
+  workspaceDefaults?: true;
   /** MCP servers that were not ready when the occurrence fired: the run loads no tool of theirs. */
   skip?: string[];
   /** Every MCP server the readiness check covered: what a tool key is resolved against. */
@@ -85,6 +86,7 @@ export function readScheduleFireContext(
     scheduleId: source.id,
     scheduledFor: new Date(event.occurredAt).toISOString(),
     manual: metadata?.manual === true,
+    ...(metadata?.workspaceDefaults === true && { workspaceDefaults: true as const }),
     ...(typeof metadata?.configRevision === 'number' && {
       configRevision: metadata.configRevision,
     }),
