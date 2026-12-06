@@ -2000,6 +2000,48 @@ describe('Conversation Operations', () => {
       expect(result?.codeWorkspaces).toEqual([vm]);
     });
 
+    it('reads a scheduled retry decision once without writing or crossing owner or tenant', async () => {
+      const conversationId = uuidv4();
+      const scope = { conversationId, user: 'user123', tenantId: 'tenant-a' };
+      await Conversation.collection.insertMany([
+        {
+          ...scope,
+          codeEnvironmentMode: 'attached',
+          codeWorkspaces: [mac],
+          codeAttachmentEpoch: 3,
+        },
+        { ...scope, tenantId: 'tenant-b', codeEnvironmentMode: 'without_attached' },
+        { ...scope, user: 'other', codeEnvironmentMode: 'without_attached' },
+      ]);
+      const calls: string[] = [];
+      mongoose.set('debug', (collection: string, method: string) => {
+        if (collection === Conversation.collection.name) calls.push(method);
+      });
+      try {
+        const decision = await methods.readScheduleRetryCodeEnvironmentDecision(scope);
+        expect(decision).toMatchObject({
+          conversationId,
+          codeEnvironmentMode: 'attached',
+          codeWorkspaces: [mac],
+          codeAttachmentEpoch: 3,
+        });
+        expect(calls).toEqual(['findOne']);
+        expect(
+          await methods.readScheduleRetryCodeEnvironmentDecision({ ...scope, tenantId: null }),
+        ).toBeNull();
+        expect(
+          await methods.readScheduleRetryCodeEnvironmentDecision({ ...scope, user: 'missing' }),
+        ).toBeNull();
+        expect(
+          await tenantStorage.run({ tenantId: 'tenant-b' }, () =>
+            methods.readScheduleRetryCodeEnvironmentDecision(scope),
+          ),
+        ).toBeNull();
+      } finally {
+        mongoose.set('debug', false);
+      }
+    });
+
     it('advances the revision and returns the snapshot in one database round trip', async () => {
       const conversationId = await seedDecision({
         codeEnvironmentMode: 'attached',

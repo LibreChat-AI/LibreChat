@@ -99,6 +99,7 @@ export interface AgentTriggerDeliveryRecord {
   requiredWorkerCapability?: string;
   status: AgentTriggerDeliveryStatus;
   attempts: number;
+  requeueCount?: number;
   availableAt: Date;
   createdAt: Date;
   envelopeBytes?: number;
@@ -510,6 +511,7 @@ export function createAgentTriggerDeliveryEngine(
         result = await deps.dispatch(dispatchEnvelope, {
           signal: controller.signal,
           attempt,
+          ...((delivery.requeueCount ?? 0) > 0 && { requeued: true }),
           maxAttempts,
           deliveryClaimToken: delivery.claimToken,
           ...(delivery.completionSettleUntil != null && {

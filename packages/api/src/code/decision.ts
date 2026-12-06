@@ -245,16 +245,22 @@ export async function resolveAdmittedCodeEnvironmentDecision({
   > & {
     workspace?: RunGrantExecution['scheduleWorkspace'];
     expectsDefaults?: boolean;
+    retryConversationId?: string;
+    readRetryDecision?: (conversationId: string) => Promise<StoredConversationDecision | null>;
   };
   readDecision: (conversationId: string) => Promise<StoredConversationDecision | null | undefined>;
 }): Promise<{
   decision: ConversationCodeEnvironmentDecision;
   conversation: StoredConversationDecision | null | undefined;
 }> {
-  const conversation =
-    resolveCodeEnvironmentMoveVersion(appConfig) != null
-      ? await readDecision(request.conversationId)
-      : request.conversation;
+  let conversation = request.conversation;
+  if (resolveCodeEnvironmentMoveVersion(appConfig) != null) {
+    conversation = await readDecision(request.conversationId);
+  } else if (conversation == null && schedule?.retryConversationId === request.conversationId) {
+    // A replay arrives in new-chat form, so ingress has no loaded conversation to reuse.
+    if (!schedule.readRetryDecision) throw new RunGrantPolicyError('binding_mismatch', '');
+    conversation = await schedule.readRetryDecision(request.conversationId);
+  }
   // A scheduled occurrence takes roots only from its sealed chat or trusted schedule defaults.
   const defaults = schedule?.workspace?.defaults;
   const sealed =

@@ -730,6 +730,12 @@ const initializeClientWithProvider = async ({
         getAppConfig,
         codeExecutionAvailable: codeEnvAvailable,
         statefulSessionsAvailable,
+        readRetryDecision: (id) =>
+          db.readScheduleRetryCodeEnvironmentDecision({
+            user: req.user.id,
+            tenantId: req.user.tenantId ?? null,
+            conversationId: id,
+          }),
       }),
       readDecision: (id) => db.readAdmittedConvoCodeEnvironmentDecision(req.user.id, id),
     });

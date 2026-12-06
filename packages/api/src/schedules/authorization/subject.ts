@@ -54,7 +54,7 @@ type WorkspaceAdmission = NonNullable<
 export function scheduleWorkspaceAdmission(
   req: Parameters<typeof readScheduleFireContext>[0],
   execution: RunGrantExecution<RunGrantIdentity> | undefined,
-  input: Omit<WorkspaceAdmission, 'workspace' | 'expectsDefaults'>,
+  input: Omit<WorkspaceAdmission, 'workspace' | 'expectsDefaults' | 'retryConversationId'>,
 ): WorkspaceAdmission | undefined {
   const fire = readScheduleFireContext(req);
   const schedule = execution && actsForSchedule(execution) ? execution : undefined;
@@ -63,6 +63,7 @@ export function scheduleWorkspaceAdmission(
     ...input,
     workspace: schedule?.scheduleWorkspace,
     expectsDefaults: fire?.workspaceDefaults,
+    retryConversationId: fire?.retryConversationId,
   };
 }
 
