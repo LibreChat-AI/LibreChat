@@ -20,11 +20,18 @@ async function preferWorkspace(page: Page) {
   });
 }
 
+/** The app applies the query to the new conversation and then drops it from the URL. A click
+ *  before that lands in the middle of the replace and is sent back to the chat, so wait for it. */
+async function openNewChat(page: Page) {
+  await page.goto(NEW_CHAT, { timeout: 15000 });
+  await expect(page).toHaveURL(/\/c\/new$/, { timeout: 30000 });
+}
+
 /** The section's link exists once a chat holds a conversation on a parameter endpoint, so the
  *  page opens from the chat through the rail, the way a person reaches it. */
 async function openParametersPage(page: Page) {
   await preferWorkspace(page);
-  await page.goto(NEW_CHAT, { timeout: 15000 });
+  await openNewChat(page);
   await page.getByRole('button', { name: 'Parameters', exact: true }).click();
   await expect(page.locator('[data-workspace="parameters"]')).toBeVisible({ timeout: 30000 });
   await expect(page.getByRole('region', { name: /^Sampling/ })).toBeVisible({ timeout: 30000 });
@@ -129,7 +136,7 @@ test.describe('parameters page', () => {
     page,
   }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
-    await page.goto(NEW_CHAT, { timeout: 15000 });
+    await openNewChat(page);
     await openPanel(page, 'parameters', 'Parameters');
 
     const identity = page.getByRole('region', { name: /^Identity/ });
