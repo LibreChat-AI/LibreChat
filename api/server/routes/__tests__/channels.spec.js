@@ -62,6 +62,13 @@ jest.mock('~/server/services/Channels', () => {
       ),
     ),
     feedbackHandlers: { reaction: handler('reaction') },
+    linkHandlers: {
+      ...Object.fromEntries(
+        ['summary', 'page', 'revoke', 'revokeAll'].map((name) => [name, handler(`links.${name}`)]),
+      ),
+      known: (req, _res, next) =>
+        ['slack', 'discord'].includes(req.params.provider) ? next() : next('route'),
+    },
   };
 });
 
