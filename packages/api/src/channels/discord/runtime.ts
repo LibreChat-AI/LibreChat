@@ -15,8 +15,8 @@ import type {
   createDiscordGuildStorage,
   DiscordInstallStorage,
 } from '@librechat/data-schemas';
+import type { Request as HttpRequest, Response as HttpResponse, RequestHandler } from 'express';
 import type { DiscordChannelConfig } from 'librechat-data-provider';
-import type { RequestHandler } from 'express';
 import type { DiscordProviderClient, DiscordMetadataCache } from './client';
 import type { SlackWorkspaceAdminDependencies } from '../workspaceRuntime';
 import type { GetAppConfigOptions } from '~/app/service';
@@ -55,6 +55,8 @@ const disabledProvider: DiscordProviderClient = {
   inspectChannel: async () => refused,
   authorizationURL: () => refused,
   exchangeGuild: async () => refused,
+  identityURL: () => refused,
+  exchangeIdentity: async () => refused,
 };
 
 export function createDiscordProviderFactory(deps: {
@@ -88,6 +90,8 @@ export function createDiscordManagementRuntime(
     browserSessions: DiscordBrowserSessionStorage;
     readSettings: () => Promise<DiscordHttpConfig | undefined>;
     sessionSecret: string;
+    /** Finishes account-link proofs that return through the shared OAuth callback. */
+    link?: (req: HttpRequest, res: HttpResponse) => Promise<boolean>;
     publicBaseUrl?: string;
     clientBaseUrl?: string;
     fetch: (url: string, init: RequestInit) => Promise<Response>;
