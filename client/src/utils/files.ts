@@ -1,3 +1,4 @@
+import i18n from 'i18next';
 import { isInlineablePastedText } from '@librechat/chat';
 import {
   Tools,
@@ -39,46 +40,59 @@ export function hasIncompleteFiles(files: Map<string, ExtendedFile>): boolean {
   return false;
 }
 
+const FULL_DATE_OPTIONS: Intl.DateTimeFormatOptions = {
+  day: 'numeric',
+  month: 'short',
+  year: 'numeric',
+};
+
+const COMPACT_DATE_OPTIONS: Intl.DateTimeFormatOptions = {
+  month: 'numeric',
+  day: 'numeric',
+  year: '2-digit',
+};
+
+const dateFormatterCache = new Map<string, Intl.DateTimeFormat>();
+
+function getDateFormatter(locale: string | undefined, isSmallScreen: boolean): Intl.DateTimeFormat {
+  const key = `${locale ?? ''}|${isSmallScreen ? '1' : '0'}`;
+  const cached = dateFormatterCache.get(key);
+  if (cached) {
+    return cached;
+  }
+
+  const options = isSmallScreen ? COMPACT_DATE_OPTIONS : FULL_DATE_OPTIONS;
+  let formatter: Intl.DateTimeFormat;
+  try {
+    formatter = new Intl.DateTimeFormat(locale, options);
+  } catch {
+    formatter = new Intl.DateTimeFormat(undefined, options);
+  }
+
+  if (dateFormatterCache.size >= 32) {
+    dateFormatterCache.clear();
+  }
+  dateFormatterCache.set(key, formatter);
+  return formatter;
+}
+
 /**
- * Format a date string to a human readable format
+ * Format a date string to a localized human-readable format.
  * @example
- * formatDate('2020-01-01T00:00:00.000Z') // '1 Jan 2020'
+ * formatDate('2020-01-01T12:00:00.000Z', false, 'de') // '1. Jan. 2020'
  */
-export function formatDate(dateString: string, isSmallScreen = false) {
+export function formatDate(dateString: string, isSmallScreen = false, locale?: string): string {
   if (!dateString) {
     return '';
   }
 
   const date = new Date(dateString);
-
-  if (isSmallScreen) {
-    return date.toLocaleDateString('en-US', {
-      month: 'numeric',
-      day: 'numeric',
-      year: '2-digit',
-    });
+  if (Number.isNaN(date.getTime())) {
+    return '';
   }
 
-  const months = [
-    'Jan',
-    'Feb',
-    'Mar',
-    'Apr',
-    'May',
-    'Jun',
-    'Jul',
-    'Aug',
-    'Sep',
-    'Oct',
-    'Nov',
-    'Dec',
-  ];
-
-  const day = date.getDate();
-  const month = months[date.getMonth()];
-  const year = date.getFullYear();
-
-  return `${day} ${month} ${year}`;
+  const resolvedLocale = locale || i18n.resolvedLanguage || i18n.language || undefined;
+  return getDateFormatter(resolvedLocale, isSmallScreen).format(date);
 }
 
 /**
