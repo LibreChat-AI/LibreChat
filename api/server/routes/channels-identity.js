@@ -1,7 +1,7 @@
 const express = require('express');
 const { requireJwtAuth, requireSameOrigin } = require('~/server/middleware');
 const { identityHandlers: handlers, linkHandlers: links } = require('~/server/services/Channels');
-const { reads } = require('~/server/services/DiscordLimits');
+const { reads, page } = require('~/server/services/DiscordLimits');
 
 const router = express.Router();
 // Service handlers apply the channel service guard, which establishes the exact tenant/channel.
@@ -13,7 +13,7 @@ router.post('/links/preview', requireJwtAuth, requireSameOrigin, handlers.previe
 router.post('/links/accept', requireJwtAuth, requireSameOrigin, handlers.accept);
 router.get('/links', requireJwtAuth, reads, handlers.list);
 router.get('/links/summary', requireJwtAuth, links.summary);
-router.get('/links/:provider', requireJwtAuth, reads, links.page);
+router.get('/links/:provider', requireJwtAuth, page, links.page);
 router.delete('/links/:provider/:linkId', requireJwtAuth, requireSameOrigin, links.revoke);
 // Provider names fall through to the legacy single-link route for every other segment.
 router.delete('/links/:provider', links.known, requireJwtAuth, requireSameOrigin, links.revokeAll);

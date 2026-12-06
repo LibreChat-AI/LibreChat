@@ -7,7 +7,9 @@ import { createDiscordManagementLimiters } from './limits';
 const settings = (
   readsPerMinute: number,
   writesPerMinute = 30,
+  enabled = true,
 ): DiscordManagementLimitSettings => ({
+  enabled,
   management: { readsPerMinute, writesPerMinute },
 });
 
@@ -107,6 +109,54 @@ describe('createDiscordManagementLimiters', () => {
     expect([(await hit(plain)).status, (await hit(plain)).status]).toEqual([200, 200]);
     expect((await hit(plain, '/route?inspect=true')).status).toBe(200);
     expect((await hit(plain, '/route?inspect=true')).status).toBe(429);
+    expect((await hit(appFor(reads, user))).status).toBe(429);
+  });
+
+  it('never limits while Discord is disabled', async () => {
+    const { reads, writes, inspect, page } = createDiscordManagementLimiters({
+      readSettings: async () => settings(1, 1, false),
+    });
+    const user = { id: 'user-a' };
+    for (const [limiter, path] of [
+      [reads, '/route'],
+      [writes, '/route'],
+      [inspect, '/route?inspect=true'],
+    ] as const) {
+      const app = appFor(limiter, user);
+      expect([(await hit(app, path)).status, (await hit(app, path)).status]).toEqual([200, 200]);
+    }
+    const links = express();
+    links.use((req, _res, next) => {
+      Object.assign(req, { user });
+      next();
+    });
+    links.get('/links/:provider', page, (_req, res) => {
+      res.json({ ok: true });
+    });
+    const statuses = [];
+    for (let i = 0; i < 3; i++) statuses.push((await hit(links, '/links/discord')).status);
+    expect(statuses).toEqual([200, 200, 200]);
+  });
+
+  it('limits provider link pages only for Discord, sharing the read budget', async () => {
+    const { page, reads } = createDiscordManagementLimiters({
+      readSettings: async () => settings(1),
+    });
+    const user = { id: 'user-a' };
+    const links = express();
+    links.use((req, _res, next) => {
+      Object.assign(req, { user });
+      next();
+    });
+    links.get('/links/:provider', page, (_req, res) => {
+      res.json({ ok: true });
+    });
+    expect((await hit(links, '/links/discord')).status).toBe(200);
+    expect((await hit(links, '/links/discord')).status).toBe(429);
+    expect([
+      (await hit(links, '/links/slack')).status,
+      (await hit(links, '/links/slack')).status,
+    ]).toEqual([200, 200]);
     expect((await hit(appFor(reads, user))).status).toBe(429);
   });
 

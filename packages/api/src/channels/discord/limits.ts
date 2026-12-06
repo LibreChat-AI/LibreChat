@@ -7,6 +7,8 @@ const WINDOW_MS = 60 * 1000;
 const TENANTLESS = '~tenantless';
 
 export interface DiscordManagementLimitSettings {
+  /** Effective switch (channels and Discord both enabled); a disabled deployment never limits. */
+  enabled: boolean;
   management: { readsPerMinute: number; writesPerMinute: number };
 }
 
@@ -29,7 +31,12 @@ export function createDiscordManagementLimiters(deps: {
   readSettings: () => Promise<DiscordManagementLimitSettings>;
   /** Shared counter store (e.g. Redis) per limiter; omitted, counts stay in this process. */
   store?: (name: Kind) => Store | undefined;
-}): { reads: RequestHandler; writes: RequestHandler; inspect: RequestHandler } {
+}): {
+  reads: RequestHandler;
+  writes: RequestHandler;
+  inspect: RequestHandler;
+  page: RequestHandler;
+} {
   const create = (kind: Kind): RequestHandler => {
     const ceilings = new WeakMap<Request, number>();
     const field = kind === 'reads' ? 'readsPerMinute' : 'writesPerMinute';
@@ -41,7 +48,9 @@ export function createDiscordManagementLimiters(deps: {
         if (!principal(req)) return true;
         let ceiling: number;
         try {
-          ceiling = (await deps.readSettings()).management[field];
+          const settings = await deps.readSettings();
+          if (!settings.enabled) return true;
+          ceiling = settings.management[field];
         } catch {
           return true;
         }
@@ -64,5 +73,8 @@ export function createDiscordManagementLimiters(deps: {
   /** Binding reads reach Discord only with `inspect=true`; plain reads are database-only. */
   const inspect: RequestHandler = (req, res, next) =>
     req.query.inspect === 'true' ? reads(req, res, next) : next();
-  return { reads, writes, inspect };
+  /** Provider link pages reach Discord only for `:provider` = `discord`. */
+  const page: RequestHandler = (req, res, next) =>
+    req.params.provider === 'discord' ? reads(req, res, next) : next();
+  return { reads, writes, inspect, page };
 }

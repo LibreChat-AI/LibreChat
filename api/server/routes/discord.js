@@ -36,7 +36,7 @@ router.delete(
   limits.writes,
   handlers.unbind,
 );
-router.get('/apps/:applicationId/commands', requireJwtAuth, handlers.commands);
+router.get('/apps/:applicationId/commands', requireJwtAuth, limits.reads, handlers.commands);
 router.post(
   '/apps/:applicationId/commands',
   requireJwtAuth,
