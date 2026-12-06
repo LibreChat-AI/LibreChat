@@ -136,7 +136,7 @@ describe('workspace quarantine', () => {
       [ContentTypes.TOOL_CALL]: { name: 'edit_file', args: '{}', output, ...fields },
     });
 
-  it('explains the quarantine and does not show a restore action without verified eligibility', () => {
+  it('explains the quarantine without an action or the raw code', () => {
     render(
       <Part part={tool({})} isSubmitting={false} showCursor={false} isCreatedByUser={false} />,
     );
@@ -150,11 +150,12 @@ describe('workspace quarantine', () => {
   });
 
   it.each([
-    { output: 'stdout: WORKSPACE_QUARANTINED' },
-    { output: WORKSPACE_QUARANTINED_NOTICE },
-    { runStepStatus: 'cancelled' },
-  ])('keeps the ordinary tool card for %j', (fields) => {
-    expect(drawn(tool(fields))).toBe('file-authoring-call');
+    [{ output: 'stdout: WORKSPACE_QUARANTINED' }, 'file-authoring-call'],
+    [{ output: WORKSPACE_QUARANTINED_NOTICE }, 'file-authoring-call'],
+    [{ runStepStatus: 'cancelled' }, 'file-authoring-call'],
+    [{ clientToolCall: true }, 'tool-call'],
+  ])('keeps the ordinary tool card for %j', (fields, card) => {
+    expect(drawn(tool(fields))).toBe(card);
   });
 });
 

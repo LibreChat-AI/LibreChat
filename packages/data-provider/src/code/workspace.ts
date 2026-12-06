@@ -1,6 +1,6 @@
 import { stripAgentIdSuffix } from '../agents/identity';
 
-/** Host-authored notice carried in the SDK's existing tool error text. Not restore eligibility. */
+/** Host-authored notice carried in the SDK's existing tool error text. */
 export const WORKSPACE_QUARANTINED = 'WORKSPACE_QUARANTINED';
 export const WORKSPACE_QUARANTINED_NOTICE = `${WORKSPACE_QUARANTINED}: The workspace was locked after a previous operation did not finish safely. Do not retry the operation or reset the original worktree.`;
 

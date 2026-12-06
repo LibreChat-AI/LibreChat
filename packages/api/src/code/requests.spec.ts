@@ -1,6 +1,9 @@
 import { trace } from '@opentelemetry/api';
 import { logger } from '@librechat/data-schemas';
-import { codeEnvironmentAdmissionSchema } from 'librechat-data-provider';
+import {
+  codeEnvironmentAdmissionSchema,
+  WORKSPACE_QUARANTINED_NOTICE,
+} from 'librechat-data-provider';
 import { executeWorkspaceTool } from './workspace';
 
 const request = {
@@ -252,6 +255,7 @@ test.each(['EDIT_CONFLICT', 'FILE_EXISTS', 'WORKSPACE_QUARANTINED'])(
       upstreamStatus: 409,
       upstreamCode: code,
       upstreamBody: JSON.stringify({ code }),
+      ...(code === 'WORKSPACE_QUARANTINED' ? { message: WORKSPACE_QUARANTINED_NOTICE } : {}),
     });
     expect(fetchImpl.mock.calls.map(([, init]) => init.method)).toEqual(['GET', 'POST']);
   },
