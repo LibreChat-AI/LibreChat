@@ -211,9 +211,12 @@ export function createDiscordManagementHandlers(deps: {
       const id = agent.safeParse(req.params.agentId);
       if (!id.success) return void res.sendStatus(400);
       if (action === 'binding') {
-        const input = target.safeParse(req.query);
+        const input = target.extend({ inspect: z.literal('true').optional() }).safeParse(req.query);
         if (!input.success) return void res.sendStatus(400);
-        return send(res, await deps.service.binding(principal, id.data, input.data));
+        return send(
+          res,
+          await deps.service.binding(principal, id.data, input.data, input.data.inspect === 'true'),
+        );
       }
       const input = change.safeParse(req.body);
       if (!input.success || (action === 'unbind' && !input.data.expectedRevision))

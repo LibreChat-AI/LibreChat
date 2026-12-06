@@ -790,13 +790,61 @@ describe.each(['standalone', 'replica set'])('Discord install HTTP on %s', (topo
       roles: [{ id: guildId, permissions: '0' }],
     };
     payloads[`/guilds/${guildId}/members/${applicationId}`] = { roles: [] };
+    const inspect = () =>
+      get(path)
+        .query({ ...target, inspect: 'true' })
+        .expect(200);
+    expect((await inspect()).body.inspection).toEqual({
+      applicationRevision: application.revision,
+      installationRevision: guild.revision,
+      canAssign: false,
+    });
     expect((await change(input).expect(409)).body.error.code).toBe('missing_permissions');
+    const defaultFetch = providerFetch.getMockImplementation()!;
+    providerFetch.mockImplementation(async (url, init) =>
+      url.includes(`/channels/${channelId}`)
+        ? new Response('', { status: 429 })
+        : defaultFetch(url, init),
+    );
+    expect(
+      (
+        await get(path)
+          .query({ ...target, inspect: 'true' })
+          .expect(429)
+      ).body.error.code,
+    ).toBe('rate_limited');
+    providerFetch.mockImplementation(async (url, init) =>
+      url.includes(`/channels/${channelId}`)
+        ? new Response('', { status: 503 })
+        : defaultFetch(url, init),
+    );
+    expect(
+      (
+        await get(path)
+          .query({ ...target, inspect: 'true' })
+          .expect(503)
+      ).body.error.code,
+    ).toBe('provider_unavailable');
+    providerFetch.mockImplementation((url, init) =>
+      url.includes(`/channels/${channelId}`)
+        ? new Promise<Response>(() => {})
+        : defaultFetch(url, init),
+    );
+    expect(
+      (
+        await get(path)
+          .query({ ...target, inspect: 'true' })
+          .expect(503)
+      ).body.error.code,
+    ).toBe('timeout');
+    providerFetch.mockImplementation(defaultFetch);
     payloads[`/guilds/${guildId}`] = {
       id: guildId,
       name: 'Verified guild',
       owner_id: '999',
       roles: [{ id: guildId, permissions: '1024' }],
     };
+    expect((await inspect()).body.inspection.canAssign).toBe(true);
     const fallbackReads = jest.spyOn(models.User, 'findById');
     const bound = await change(input).expect(200);
     const fallbackCount = fallbackReads.mock.calls.length;
@@ -815,6 +863,16 @@ describe.each(['standalone', 'replica set'])('Discord install HTTP on %s', (topo
     await get(path + 's')
       .query({ cursor: 'invalid' })
       .expect(400);
+    expect(providerFetch).not.toHaveBeenCalled();
+    expect((await inspect()).body).toMatchObject({
+      assignedToThisAgent: true,
+      revision: bound.body.revision,
+      inspection: {
+        applicationRevision: application.revision,
+        installationRevision: guild.revision,
+        canAssign: false,
+      },
+    });
     expect(providerFetch).not.toHaveBeenCalled();
     expect((await get(path).query(target).expect(200)).body).toMatchObject({
       assignedToThisAgent: true,
