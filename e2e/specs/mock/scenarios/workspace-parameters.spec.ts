@@ -20,20 +20,17 @@ async function preferWorkspace(page: Page) {
   });
 }
 
-/** The app applies the query to the new conversation and then drops it from the URL. A click
- *  before that lands in the middle of the replace and is sent back to the chat, so wait for it. */
-async function openNewChat(page: Page) {
-  await page.goto(NEW_CHAT, { timeout: 15000 });
-  await expect(page).toHaveURL(/\/c\/new$/, { timeout: 30000 });
-}
-
 /** The section's link exists once a chat holds a conversation on a parameter endpoint, so the
- *  page opens from the chat through the rail, the way a person reaches it. */
+ *  page opens from the chat through the rail, the way a person reaches it. The app is still
+ *  applying the query to the new conversation while the rail is on screen, and a click that lands
+ *  in the middle of that is sent back to the chat, so it clicks again until the page is there. */
 async function openParametersPage(page: Page) {
   await preferWorkspace(page);
-  await openNewChat(page);
-  await page.getByRole('button', { name: 'Parameters', exact: true }).click();
-  await expect(page.locator('[data-workspace="parameters"]')).toBeVisible({ timeout: 30000 });
+  await page.goto(NEW_CHAT, { timeout: 15000 });
+  await expect(async () => {
+    await page.getByRole('button', { name: 'Parameters', exact: true }).click({ timeout: 5000 });
+    await expect(page.locator('[data-workspace="parameters"]')).toBeVisible({ timeout: 4000 });
+  }).toPass({ timeout: 20000 });
   await expect(page.getByRole('region', { name: /^Sampling/ })).toBeVisible({ timeout: 30000 });
 }
 
@@ -136,12 +133,14 @@ test.describe('parameters page', () => {
     page,
   }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
-    await openNewChat(page);
-    await openPanel(page, 'parameters', 'Parameters');
+    await page.goto(NEW_CHAT, { timeout: 15000 });
 
     const identity = page.getByRole('region', { name: /^Identity/ });
     const sampling = page.getByRole('region', { name: /^Sampling/ });
-    await expect(sampling).toBeVisible({ timeout: 30000 });
+    await expect(async () => {
+      await openPanel(page, 'parameters', 'Parameters');
+      await expect(sampling).toBeVisible({ timeout: 4000 });
+    }).toPass({ timeout: 20000 });
     await expect(page.locator('[data-workspace-wide]')).toHaveCount(0);
 
     const [above, below] = await Promise.all([box(identity), box(sampling)]);
