@@ -42,6 +42,7 @@ describe('Discord deployment policy', () => {
       botPermissions: '0',
       applicationClaimTtlMs: 60_000,
       commandRecreationTtlMs: 60_000,
+      management: { readsPerMinute: 15, writesPerMinute: 30, metadataCacheMs: 45_000 },
       gateway: { enabled: gateway },
       nativeReviews,
     });
@@ -57,6 +58,25 @@ describe('Discord deployment policy', () => {
     expect(
       channelConfigSchema.parse({ discord: { personalLookupConcurrency: 4 } }).discord,
     ).toHaveProperty('personalLookupConcurrency', 4);
+  });
+
+  it('accepts zero to disable each management guard', () => {
+    const management = { readsPerMinute: 0, writesPerMinute: 0, metadataCacheMs: 0 };
+    expect(channelConfigSchema.parse({ discord: { management } }).discord?.management).toEqual(
+      management,
+    );
+  });
+
+  it.each([
+    { readsPerMinute: -1 },
+    { readsPerMinute: 601 },
+    { writesPerMinute: 1.5 },
+    { writesPerMinute: 601 },
+    { metadataCacheMs: 60_001 },
+    { metadataCacheMs: -1 },
+    { burst: 5 },
+  ])('rejects out-of-range management settings %j', (management) => {
+    expect(channelConfigSchema.safeParse({ discord: { management } }).success).toBe(false);
   });
 
   it.each([null, { enabled: 'true' }, { gateway: { ingest: true } }, { botToken: 'invalid' }])(
