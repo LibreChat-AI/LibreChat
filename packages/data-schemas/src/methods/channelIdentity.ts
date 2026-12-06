@@ -19,13 +19,23 @@ export interface ChannelIdentityStorage {
   readChannelTicket(tenantId: string, ticketHash: string): Promise<ChannelIdentityRecord | null>;
   readChannelLink(tenantId: string, linkId: string): Promise<ChannelIdentityRecord | null>;
   listChannelLinks(tenantId: string, userId: string): Promise<ChannelIdentityRecord[]>;
-  /** Keyset page by `_id`; `next` is the last returned row's id when more rows follow. */
+  /**
+   * Keyset page by `_id`; `next` is the last returned row's id when more rows follow.
+   * With `activeAt`, only rows active and unexpired at that time are paged.
+   */
   pageChannelLinks(
     tenantId: string,
     userId: string,
     after: string | undefined,
     limit: number,
+    activeAt?: number,
   ): Promise<{ records: ChannelIdentityRecord[]; next: string | null }>;
+  /** Counts over every owned row at `now`: all rows, unexpired active and unexpired accepted. */
+  countChannelLinks(
+    tenantId: string,
+    userId: string,
+    now: number,
+  ): Promise<{ total: number; active: number; attention: number }>;
   /** Slack team names for the given team ids, read in one query. */
   readSlackTeamNames(tenantId: string, teamIds: string[]): Promise<Map<string, string>>;
   /** Attach only to the exact live ticket; no upserts or identity-state changes. */
@@ -92,7 +102,7 @@ export function createChannelIdentityStorage(
         .sort({ createdAt: -1 })
         .lean();
     },
-    async pageChannelLinks(tenantId, userId, after, limit) {
+    async pageChannelLinks(tenantId, userId, after, limit, activeAt) {
       assertChannelTenant(tenantId);
       if (!Number.isSafeInteger(limit) || limit < 1 || limit > 1000)
         throw new TypeError('Invalid channel link page size');
@@ -104,6 +114,7 @@ export function createChannelIdentityStorage(
           userId,
           ...slackIdentityFilter,
           ...(after && { _id: { $gt: new mongoose.Types.ObjectId(after) } }),
+          ...(activeAt !== undefined && { state: 'active', expiresAtMs: { $gt: activeAt } }),
         })
         .sort({ _id: 1 })
         .limit(limit + 1)
@@ -113,6 +124,16 @@ export function createChannelIdentityStorage(
         records: page.map(({ _id, ...record }) => record),
         next: found.length > limit ? String(page[page.length - 1]._id) : null,
       };
+    },
+    async countChannelLinks(tenantId, userId, now) {
+      assertChannelTenant(tenantId);
+      const owner = { tenantId, userId, ...slackIdentityFilter };
+      const [total, active, attention] = await Promise.all([
+        model().countDocuments(owner),
+        model().countDocuments({ ...owner, state: 'active', expiresAtMs: { $gt: now } }),
+        model().countDocuments({ ...owner, state: 'accepted', ticketExpiresAtMs: { $gt: now } }),
+      ]);
+      return { total, active, attention };
     },
     async readSlackTeamNames(tenantId, teamIds) {
       assertChannelTenant(tenantId);

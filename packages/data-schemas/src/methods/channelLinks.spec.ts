@@ -74,6 +74,36 @@ describe.each(['standalone', 'replica set'])('Slack link pages on %s', (topology
       );
     }));
 
+  it('counts every owned row and pages only live active rows past a page of history', () =>
+    scoped(async () => {
+      const now = 1500;
+      const history = [
+        { ...record('user-c', 1), state: 'revoked' as const },
+        { ...record('user-c', 2), expiresAtMs: 1000 },
+        { ...record('user-c', 3), state: 'accepted' as const, ticketExpiresAtMs: 1600 },
+        { ...record('user-c', 4), state: 'accepted' as const },
+      ];
+      const live = [record('user-c', 5), record('user-c', 6), record('user-c', 7)];
+      await db.models.ChannelIdentity.collection.insertMany([
+        ...history,
+        ...live,
+        record('user-d', 1),
+      ]);
+      expect(await storage.countChannelLinks(tenantId, 'user-c', now)).toEqual({
+        total: 7,
+        active: 3,
+        attention: 1,
+      });
+      const seen: string[] = [];
+      let after: string | undefined;
+      do {
+        const page = await storage.pageChannelLinks(tenantId, 'user-c', after, 2, now);
+        seen.push(...page.records.map((item) => item.linkId));
+        after = page.next ?? undefined;
+      } while (after);
+      expect(seen).toEqual(live.map((item) => item.linkId));
+    }));
+
   it('reads active Slack team names in the caller tenant', () =>
     scoped(async () => {
       const workspace = (

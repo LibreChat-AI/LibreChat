@@ -611,7 +611,8 @@ describe.each(['standalone', 'replica set'])('Discord destination consent on %s'
         } finally {
           find.mockRestore();
         }
-        expect(await storage.tally(userId, 2)).toEqual({ total: 2, active: 2, attention: 1 });
+        // Counts cover every row; only the moved-slot check is bounded to the first live rows.
+        expect(await storage.tally(userId, 2)).toEqual({ total: 6, active: 3, attention: 2 });
         expect(await storage.tally(operator(), 200)).toEqual({ total: 0, active: 0, attention: 0 });
       }));
 
@@ -619,17 +620,23 @@ describe.each(['standalone', 'replica set'])('Discord destination consent on %s'
       scoped(async () => {
         const rows = [row(userId, 'active'), row(userId, 'active'), row(userId, 'accepted')];
         await insert(...rows, row(userId, 'active', { expiresAt: new Date(Date.now() - 1000) }));
-        const ids = await storage.revocable(userId, 200);
-        expect(ids).toHaveLength(2);
-        expect(await storage.revocable(userId, 1)).toEqual([ids[0]]);
+        const snapshot = await storage.revocable(userId, 200);
+        expect(snapshot).toEqual([
+          { id: expect.stringMatching(/^[a-f0-9]{24}$/), revision: rows[0].revision },
+          { id: expect.stringMatching(/^[a-f0-9]{24}$/), revision: rows[1].revision },
+        ]);
+        expect(await storage.live(userId)).toBe(2);
+        expect(await storage.revocable(userId, 1)).toEqual([snapshot[0]]);
+        expect(await storage.revocable(userId, 1, snapshot[0].id)).toEqual([snapshot[1]]);
+        await expect(storage.revocable(userId, 1, 'bad')).rejects.toThrow();
         const late = row(userId, 'active');
         await insert(late);
         await createConsentModel(db).updateOne(
           { linkId: rows[1].linkId },
           { $set: { state: 'revoked' } },
         );
-        expect(await storage.revokeMany(operator(), ids)).toBe(0);
-        expect(await storage.revokeMany(userId, ids)).toBe(1);
+        expect(await storage.revokeMany(operator(), snapshot)).toBe(0);
+        expect(await storage.revokeMany(userId, snapshot)).toBe(1);
         expect(await storage.revokeMany(userId, [])).toBe(0);
         const states = await createConsentModel(db)
           .find({ userId })
@@ -640,6 +647,42 @@ describe.each(['standalone', 'replica set'])('Discord destination consent on %s'
         expect(byId.get(rows[0].linkId)?.revision).not.toBe(rows[0].revision);
         expect(byId.get(rows[2].linkId)?.state).toBe('accepted');
         expect(byId.get(late.linkId)?.state).toBe('active');
+      }));
+
+    it('keeps a consent renewed in place after the snapshot was read', () =>
+      scoped(async () => {
+        const kept = row(userId, 'active');
+        const other = row(userId, 'active');
+        await insert(kept, other);
+        const snapshot = await storage.revocable(userId, 200);
+        // Revoke and renew the same document: same _id, new revision, active again.
+        await createConsentModel(db).updateOne(
+          { linkId: kept.linkId },
+          { $set: { state: 'active', revision: randomUUID() } },
+        );
+        expect(await storage.revokeMany(userId, snapshot)).toBe(1);
+        const renewed = await createConsentModel(db).findOne({ linkId: kept.linkId }).lean();
+        expect(renewed?.state).toBe('active');
+        const done = await createConsentModel(db).findOne({ linkId: other.linkId }).lean();
+        expect(done?.state).toBe('revoked');
+      }));
+
+    it('counts and selects active rows past a first page of revoked and expired rows', () =>
+      scoped(async () => {
+        const history = [
+          row(userId, 'revoked'),
+          row(userId, 'revoked'),
+          row(userId, 'active', { expiresAt: new Date(Date.now() - 1000) }),
+        ];
+        const live = [row(userId, 'active'), row(userId, 'active')];
+        await insert(...history, ...live);
+        expect(await storage.tally(userId, 1)).toMatchObject({ total: 5, active: 2 });
+        expect(await storage.live(userId)).toBe(2);
+        const first = await storage.revocable(userId, 1);
+        expect(first.map((item) => item.revision)).toEqual([live[0].revision]);
+        const second = await storage.revocable(userId, 1, first[0].id);
+        expect(second.map((item) => item.revision)).toEqual([live[1].revision]);
+        expect(await storage.revocable(userId, 1, second[0].id)).toEqual([]);
       }));
   });
 });
