@@ -1,5 +1,9 @@
 import { logger } from '@librechat/data-schemas';
-import { registerOpenIdWithRetry, resolveOpenIdDiscovery } from './retry';
+import {
+  createOpenIdDiscoveryTrigger,
+  registerOpenIdWithRetry,
+  resolveOpenIdDiscovery,
+} from './retry';
 
 jest.mock('@librechat/data-schemas', () => ({
   logger: { error: jest.fn(), warn: jest.fn(), info: jest.fn() },
@@ -115,5 +119,55 @@ describe('registerOpenIdWithRetry', () => {
 
     await jest.advanceTimersByTimeAsync(1000);
     expect(registerJwtStrategy).toHaveBeenCalledTimes(2);
+  });
+
+  it('lets the trigger register OpenID before the next background retry, which then stops', async () => {
+    const setupOpenId = jest.fn().mockResolvedValueOnce(null).mockResolvedValue(openIdConfig);
+    const trigger = createOpenIdDiscoveryTrigger();
+
+    await registerOpenIdWithRetry({
+      setupOpenId,
+      registerJwtStrategy: jest.fn(),
+      reuseTokens: false,
+      discovery: { startupAttempts: 1, retryDelayMs: 5000 },
+      trigger,
+    });
+    expect(setupOpenId).toHaveBeenCalledTimes(1);
+
+    await expect(trigger.retry()).resolves.toBe(true);
+    expect(setupOpenId).toHaveBeenCalledTimes(2);
+
+    await jest.advanceTimersByTimeAsync(20000);
+    expect(setupOpenId).toHaveBeenCalledTimes(2);
+    await expect(trigger.retry()).resolves.toBe(true);
+    expect(setupOpenId).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('createOpenIdDiscoveryTrigger', () => {
+  it('resolves false before registration sets an attempt', async () => {
+    await expect(createOpenIdDiscoveryTrigger().retry()).resolves.toBe(false);
+  });
+
+  it('shares one attempt among concurrent callers, and runs a new one after a failure', async () => {
+    let finish: (ok: boolean) => void = () => {};
+    const attempt = jest.fn(
+      () =>
+        new Promise<boolean>((resolve) => {
+          finish = resolve;
+        }),
+    );
+    const trigger = createOpenIdDiscoveryTrigger();
+    trigger.setAttempt(attempt);
+
+    const calls = [trigger.retry(), trigger.retry(), trigger.retry()];
+    finish(false);
+    await expect(Promise.all(calls)).resolves.toEqual([false, false, false]);
+    expect(attempt).toHaveBeenCalledTimes(1);
+
+    const next = trigger.retry();
+    finish(true);
+    await expect(next).resolves.toBe(true);
+    expect(attempt).toHaveBeenCalledTimes(2);
   });
 });

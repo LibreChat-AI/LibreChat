@@ -6,9 +6,7 @@ import { AUTH_SESSION_CHECK_UNAVAILABLE } from 'librechat-data-provider';
 import type { Request, Response } from 'express';
 import type { ResolvedBackchannelLogoutConfig } from '../providerSession/config';
 import type { CreateBackchannelLogoutHandlersOptions } from './handlers';
-import { createBackchannelLogoutLimiter } from '~/middleware/backchannelLogoutLimiter';
 import { createBackchannelLogoutHandlers } from './handlers';
-import { LogoutKeyDeferredError } from './token';
 
 const ISSUER = 'https://idp.example.com';
 const CLIENT_ID = 'librechat';
@@ -30,7 +28,7 @@ function makeConfig(
     rateLimit: { windowMs: 60_000, max: 60 },
     processingTimeoutMs: 5000,
     callbackGraceMs: 600_000,
-    jwksRefetchIntervalMs: 10_000,
+    jwksRefetchIntervalMs: 1000,
     ...overrides,
   };
 }
@@ -157,6 +155,57 @@ describe('createBackchannelLogoutHandlers', () => {
     expect(logger.warn).toHaveBeenCalled();
   });
 
+  it('runs a discovery attempt before answering 503, and revokes once it succeeds', async () => {
+    const token = signValidToken({ sub: 'user-1' });
+    const getClient = jest.fn().mockReturnValueOnce(null).mockReturnValue(CLIENT);
+    const retryDiscovery = jest.fn().mockResolvedValue(true);
+    const revokeProviderSession = jest.fn().mockResolvedValue({ ok: true });
+    const app = buildApp({
+      getConfig: jest.fn().mockResolvedValue(makeConfig()),
+      getClient,
+      retryDiscovery,
+      resolveKey: jest.fn().mockResolvedValue(publicKeyPem),
+      revokeProviderSession,
+      isOpenIdConfigured: () => true,
+      getRefreshTokenExpiryMs: () => 604_800_000,
+      logger: makeLogger(),
+    });
+
+    const response = await request(app)
+      .post('/oauth/openid/backchannel-logout')
+      .type('form')
+      .send(`logout_token=${token}`);
+
+    expect(response.status).toBe(200);
+    expect(retryDiscovery).toHaveBeenCalledTimes(1);
+    expect(revokeProviderSession).toHaveBeenCalledTimes(1);
+  });
+
+  it('answers 503 when the discovery attempt fails', async () => {
+    const retryDiscovery = jest.fn().mockResolvedValue(false);
+    const revokeProviderSession = jest.fn();
+    const app = buildApp({
+      getConfig: jest.fn().mockResolvedValue(makeConfig()),
+      getClient: jest.fn().mockReturnValue(null),
+      retryDiscovery,
+      resolveKey: jest.fn(),
+      revokeProviderSession,
+      isOpenIdConfigured: () => true,
+      getRefreshTokenExpiryMs: () => 604_800_000,
+      logger: makeLogger(),
+    });
+
+    const response = await request(app)
+      .post('/oauth/openid/backchannel-logout')
+      .type('form')
+      .send('logout_token=anything');
+
+    expect(response.status).toBe(503);
+    expect(response.body).toEqual({ code: AUTH_SESSION_CHECK_UNAVAILABLE });
+    expect(retryDiscovery).toHaveBeenCalledTimes(1);
+    expect(revokeProviderSession).not.toHaveBeenCalled();
+  });
+
   it('answers 404 in mode off without looking up the client', async () => {
     const getClient = jest.fn().mockReturnValue(null);
     const app = buildApp({
@@ -192,45 +241,6 @@ describe('createBackchannelLogoutHandlers', () => {
       .send({});
 
     expect(response.headers['cache-control']).toBe('no-store');
-  });
-
-  it('counts a 503 for a signing key not checked yet against the rate limit', async () => {
-    const options: CreateBackchannelLogoutHandlersOptions = {
-      getConfig: jest.fn().mockResolvedValue(makeConfig()),
-      getClient: jest.fn().mockReturnValue(CLIENT),
-      resolveKey: jest.fn().mockRejectedValue(new LogoutKeyDeferredError('test-key-2')),
-      revokeProviderSession: jest.fn(),
-      isOpenIdConfigured: () => true,
-      getRefreshTokenExpiryMs: () => 604_800_000,
-      logger: makeLogger(),
-    };
-    const { requireBackchannelLogoutEnabled, parseBackchannelLogoutBody, handleBackchannelLogout } =
-      createBackchannelLogoutHandlers(options);
-    const app = express();
-    app.post(
-      '/oauth/openid/backchannel-logout',
-      createBackchannelLogoutLimiter({
-        getConfig: async () => ({ rateLimit: { windowMs: 60_000, max: 1 } }),
-        removePorts: (req) => req.ip,
-        limiterCache: () => undefined,
-      }),
-      requireBackchannelLogoutEnabled,
-      parseBackchannelLogoutBody,
-      handleBackchannelLogout,
-    );
-
-    const send = () =>
-      request(app)
-        .post('/oauth/openid/backchannel-logout')
-        .type('form')
-        .send({ logout_token: signValidToken() });
-    const first = await send();
-    const second = await send();
-
-    expect(first.status).toBe(503);
-    expect(first.body).toEqual({ code: AUTH_SESSION_CHECK_UNAVAILABLE });
-    expect(second.status).toBe(429);
-    expect(options.revokeProviderSession).not.toHaveBeenCalled();
   });
 
   it('answers an empty 200 for a valid, successfully revoked token', async () => {

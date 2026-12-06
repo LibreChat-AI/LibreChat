@@ -53,6 +53,7 @@ jest.mock('@librechat/api', () => ({
   shouldUseSecureCookie: (...args) => mockShouldUseSecureCookie(...args),
   getOpenIdSessionExpiry: (...args) => mockGetOpenIdSessionExpiry(...args),
   registerOpenIdWithRetry: (...args) => mockRegisterOpenIdWithRetry(...args),
+  createOpenIdDiscoveryTrigger: () => ({ retry: jest.fn(), setAttempt: jest.fn() }),
 }));
 jest.mock('@librechat/data-schemas', () => ({
   DEFAULT_SESSION_EXPIRY: 900000,
@@ -152,6 +153,7 @@ describe('configureSocialLogins OpenID session expiry', () => {
       reuseTokens: false,
       discovery,
       env: { startupAttempts: '2', retryDelayMs: '1000' },
+      trigger: require('~/server/services/OpenIDDiscovery'),
     });
     expect(mockSetupOpenId).toHaveBeenCalledTimes(1);
   });

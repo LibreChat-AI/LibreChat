@@ -3,7 +3,7 @@ import jwksRsa from 'jwks-rsa';
 import { generateKeyPairSync } from 'crypto';
 import type { JwtPayload } from 'jsonwebtoken';
 import type { KeyLike } from 'crypto';
-import { validateLogoutToken, LogoutKeyDeferredError } from './token';
+import { validateLogoutToken } from './token';
 
 const ISSUER = 'https://idp.example.com';
 const CLIENT_ID = 'librechat';
@@ -295,15 +295,6 @@ describe('validateLogoutToken', () => {
     });
     const result = await validateLogoutToken(token, baseOptions({ resolveKey }));
     expect(result).toEqual({ ok: false, code: 'INVALID', reason: 'key_not_found' });
-  });
-
-  it('maps a deferred key lookup to a deferred result, not invalid', async () => {
-    const token = signToken();
-    const resolveKey = jest.fn(async () => {
-      throw new LogoutKeyDeferredError('kid-2');
-    });
-    const result = await validateLogoutToken(token, baseOptions({ resolveKey }));
-    expect(result).toEqual({ ok: false, code: 'DEFERRED', reason: 'key_refetch_deferred' });
   });
 
   it('never calls the key resolver for a permanently rejected algorithm', async () => {

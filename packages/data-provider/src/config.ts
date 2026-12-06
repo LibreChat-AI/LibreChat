@@ -5561,10 +5561,11 @@ export const openidBackchannelLogoutSchema = z.object({
     .default({ windowMs: 60_000, max: 60 }),
   processingTimeoutMs: z.number().int().positive().max(60_000).default(5000),
   /** Shortest time between two fetches of the provider's key set. A logout token signed with a
-   *  key the cached set does not have fetches the set again once this much time has passed since
-   *  the last fetch; before that, the token gets a `503`, because its key can be a rotated key.
-   *  It is also the shortest cache age. */
-  jwksRefetchIntervalMs: z.number().int().min(1000).max(3_600_000).default(10_000),
+   *  key the cached set does not have fetches the set again; within this time of the last fetch,
+   *  the request first waits for the rest of it, because its key can be a rotated key. The
+   *  maximum keeps that wait shorter than Keycloak's default 5-second request timeout. It is
+   *  also the shortest cache age. */
+  jwksRefetchIntervalMs: z.number().int().min(1000).max(3000).default(1000),
   /** Covers a login callback still pending when its logout notification arrives; resolved
    *  alongside `oauthStateTtlMs` by `resolveBackchannelLogoutConfig`, not defaulted here. */
   callbackGraceMs: z.number().int().nonnegative().max(3_600_000).optional(),

@@ -23,17 +23,21 @@ login page then asks the user to sign in again.
 
 The receiver verifies logout tokens against the provider's key set and caches that set for
 `OPENID_JWKS_URL_CACHE_TIME`. A token signed with a key that the cached set does not have makes
-the receiver fetch the set again, at most once per `jwksRefetchIntervalMs` (default 10 seconds).
-So tokens with random key IDs cannot make the receiver fetch more often than that. A token is
-refused with `400` for an unknown key only after the receiver fetched the set for that token.
-Within the interval after a fetch, the receiver answers `503` instead, because the key can be a
-rotated key that the provider published after that fetch. That `503` counts against the rate
-limit. A provider that does not retry a failed delivery can lose a logout signed with a new key
-within that interval; a lower `jwksRefetchIntervalMs` makes the interval shorter.
+the receiver fetch the set again, at most once per `jwksRefetchIntervalMs` (default 1 second,
+maximum 3 seconds). Within that interval after a fetch, the request waits for the rest of the
+interval, and all requests that wait share the next fetch, because the key can be a rotated key
+that the provider published after the last fetch. So tokens with random key IDs cannot make the
+receiver fetch more often than once per interval, and a token is refused with `400` for an
+unknown key only after a fetch made for that token. The maximum keeps the wait shorter than
+Keycloak's default 5-second request timeout.
 
-The receiver's rate limit (`rateLimit`) counts only requests it rejects: `4xx` answers, and the
-`503` for a key it could not check yet. Valid deliveries, deliveries still in progress, and other
-`5xx` answers do not count, so a mass sign-out or a database outage does not use up the limit.
+The receiver's rate limit (`rateLimit`) counts only requests it rejects (`4xx` answers). Valid
+deliveries, deliveries still in progress, and `5xx` answers do not count, so a mass sign-out or a
+database outage does not use up the limit.
+
+If OpenID discovery has not finished when a delivery arrives, for example because the provider
+was unreachable at startup, the receiver starts a discovery attempt at once and waits for it,
+instead of answering `503` until the next scheduled retry. Only one attempt runs at a time.
 
 ## Provider setup
 

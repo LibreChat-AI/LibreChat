@@ -23,21 +23,9 @@ export interface RejectionStore {
   increment(key: string): Promise<unknown>;
 }
 
-const REJECTED = 'backchannelLogoutRejected';
-
-/** Counts a non-`4xx` answer against the limit when the request caused it, such as a `503` for a
- *  signing key that could not be checked yet. */
-export function markRejection(res: Response): void {
-  res.locals[REJECTED] = true;
-}
-
 /** A response that counts against the limit: a rejected request, but not a `429` (already
- *  over the limit) and not a `5xx` (the receiver could not finish, so the provider may retry),
- *  unless `markRejection` marked it. */
+ *  over the limit) and not a `5xx` (the receiver could not finish). */
 function isRejection(res: Response): boolean {
-  if (res.locals[REJECTED] === true) {
-    return true;
-  }
   return res.statusCode >= 400 && res.statusCode < 500 && res.statusCode !== 429;
 }
 
@@ -69,10 +57,12 @@ function buildLimiter(
       return;
     }
 
-    if (current && current.totalHits >= max) {
-      if (current.resetTime) {
-        const seconds = Math.max(Math.ceil((current.resetTime.getTime() - Date.now()) / 1000), 0);
-        res.set('Retry-After', String(seconds));
+    /** `MemoryStore.get` returns an entry whose window has ended until its cleanup timer runs,
+     *  so an expired entry counts as no rejections. */
+    const remainingMs = current?.resetTime ? current.resetTime.getTime() - Date.now() : undefined;
+    if (current && current.totalHits >= max && (remainingMs === undefined || remainingMs > 0)) {
+      if (remainingMs !== undefined) {
+        res.set('Retry-After', String(Math.ceil(remainingMs / 1000)));
       }
       res.status(429).json({ error: 'too_many_requests' });
       return;
