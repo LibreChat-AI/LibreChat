@@ -615,7 +615,7 @@ registration:
   #   algorithms: ['RS256']
   #   clockToleranceSec: 60
   #   maxTokenAgeSec: 120
-  #   jwksRefetchIntervalMs: 10000  # shortest time between two fetches of the provider's key set
+  #   jwksRefetchIntervalMs: 1000  # shortest time between two key-set fetches (1000-3000)
 
 # Example Balance settings
 # balance:

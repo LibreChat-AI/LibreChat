@@ -1,7 +1,7 @@
 import express from 'express';
 import request from 'supertest';
 import type { CreateBackchannelLogoutLimiterDeps } from './backchannelLogoutLimiter';
-import { createBackchannelLogoutLimiter, markRejection } from './backchannelLogoutLimiter';
+import { createBackchannelLogoutLimiter } from './backchannelLogoutLimiter';
 
 function createApp(deps: CreateBackchannelLogoutLimiterDeps) {
   const app = express();
@@ -61,6 +61,42 @@ describe('createBackchannelLogoutLimiter', () => {
     expect(statuses).toEqual([200, 200, 200, 200, 200, 400, 400, 429]);
   });
 
+  it('lets a delivery through once the window has ended, before the memory store cleans up', async () => {
+    jest.useFakeTimers({
+      now: new Date('2026-01-01T00:00:00Z'),
+      doNotFake: [
+        'setTimeout',
+        'clearTimeout',
+        'setInterval',
+        'clearInterval',
+        'setImmediate',
+        'clearImmediate',
+        'nextTick',
+        'queueMicrotask',
+      ],
+    });
+    try {
+      const getConfig = jest.fn().mockResolvedValue({ rateLimit: { windowMs: 60000, max: 1 } });
+      const app = express();
+      app.post(
+        '/',
+        createBackchannelLogoutLimiter({ getConfig, removePorts, limiterCache }),
+        (req, res) => {
+          res.status(req.query.reject === '1' ? 400 : 200).end();
+        },
+      );
+
+      await request(app).post('/?reject=1').expect(400);
+      const limited = await request(app).post('/').expect(429);
+      expect(limited.headers['retry-after']).toBe('60');
+
+      jest.setSystemTime(new Date('2026-01-01T00:01:00.400Z'));
+      await request(app).post('/').expect(200);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
   it('does not count concurrent valid deliveries that are still pending', async () => {
     const getConfig = jest.fn().mockResolvedValue({ rateLimit: { windowMs: 60000, max: 2 } });
     const app = express();
@@ -94,26 +130,6 @@ describe('createBackchannelLogoutLimiter', () => {
     }
 
     expect(statuses).toEqual([503, 503, 503, 200]);
-  });
-
-  it('counts a 5xx answer that markRejection marked', async () => {
-    const getConfig = jest.fn().mockResolvedValue({ rateLimit: { windowMs: 60000, max: 1 } });
-    const app = express();
-    app.post(
-      '/',
-      createBackchannelLogoutLimiter({ getConfig, removePorts, limiterCache }),
-      (_req, res) => {
-        markRejection(res);
-        res.status(503).end();
-      },
-    );
-
-    const statuses: number[] = [];
-    for (let i = 0; i < 2; i++) {
-      statuses.push((await request(app).post('/')).status);
-    }
-
-    expect(statuses).toEqual([503, 429]);
   });
 
   it('does not count its own 429 answers', async () => {

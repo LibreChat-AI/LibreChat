@@ -10,7 +10,6 @@ import type { BackchannelLogoutClient } from './receiver';
 import type { LogoutTokenKeyResolver } from './token';
 import type { OpenIDLogger } from '../types';
 import { isBackchannelLogoutEnabled, receiveBackchannelLogout } from './receiver';
-import { markRejection } from '~/middleware/backchannelLogoutLimiter';
 import { createLogoutBodyParser } from './bodyParser';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { createLogoutJwksKeyResolver } from './jwks';
@@ -34,6 +33,10 @@ export interface CreateBackchannelLogoutHandlersOptions {
   /** Whether an OpenID client is configured (`OPENID_CLIENT_ID`), even when `getClient` cannot
    *  return it yet because provider discovery is still retrying. */
   isOpenIdConfigured: () => boolean;
+  /** Runs a discovery attempt now, or joins the one in progress, and resolves whether OpenID is
+   *  registered. A delivery shows the provider is reachable, so it does not wait for the next
+   *  scheduled retry. */
+  retryDiscovery?: () => Promise<boolean>;
   /** Builds the JWKS-backed resolver once, at factory construction; ignored when `resolveKey` is given. */
   getJwksUri?: () => string;
   /** Cache TTL for the JWKS resolver built from `getJwksUri`; defaults to 60 seconds. Ignored
@@ -95,13 +98,18 @@ export function createBackchannelLogoutHandlers(
       res.status(503).json({ code: AUTH_SESSION_CHECK_UNAVAILABLE });
       return;
     }
-    const client = config.mode === 'off' ? null : deps.getClient();
+    let client = config.mode === 'off' ? null : deps.getClient();
     if (config.mode !== 'off' && !client && deps.isOpenIdConfigured()) {
-      /** Discovery is still retrying: a `404` would tell the provider the endpoint does not
-       *  exist, so answer a temporary failure instead. */
-      deps.logger.warn('[OpenIDBackchannelLogout] OpenID client not ready; answering 503');
-      res.status(503).json({ code: AUTH_SESSION_CHECK_UNAVAILABLE });
-      return;
+      if (await deps.retryDiscovery?.()) {
+        client = deps.getClient();
+      }
+      if (!client) {
+        /** Discovery is still failing: a `404` would tell the provider the endpoint does not
+         *  exist, so answer a temporary failure instead. */
+        deps.logger.warn('[OpenIDBackchannelLogout] OpenID client not ready; answering 503');
+        res.status(503).json({ code: AUTH_SESSION_CHECK_UNAVAILABLE });
+        return;
+      }
     }
     if (!isBackchannelLogoutEnabled(config, client) || !client) {
       /** Mode off, or no OpenID client configured for this provider: the endpoint does not exist. */
@@ -134,9 +142,6 @@ export function createBackchannelLogoutHandlers(
     if (response.status === 200) {
       res.status(200).end();
       return;
-    }
-    if (response.status === 503 && response.rejected) {
-      markRejection(res);
     }
     res.status(response.status).json(response.body);
   }

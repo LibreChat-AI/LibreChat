@@ -3,7 +3,6 @@ import jwksRsa from 'jwks-rsa';
 import { generateKeyPairSync } from 'crypto';
 import type { AddressInfo } from 'net';
 import { createLogoutJwksKeyResolver } from './jwks';
-import { LogoutKeyDeferredError } from './token';
 
 const { publicKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
 const jwk = { ...publicKey.export({ format: 'jwk' }), kid: 'real-kid', use: 'sig', alg: 'RS256' };
@@ -30,16 +29,22 @@ it('serves a real logout key after more junk kids than the old per-minute fetch 
   const resolveKey = createLogoutJwksKeyResolver({
     getJwksUri: () => jwksUri,
     getCacheMaxAgeMs: () => 60000,
-    getRefetchIntervalMs: async () => 10_000,
+    getRefetchIntervalMs: async () => 1000,
   });
 
-  /** The first junk kid fetches the set; the others fall within the refetch interval. */
+  /** The first junk kid fetches the set; the others wait for the end of the refetch interval
+   *  and share one more fetch. */
   await expect(resolveKey('junk-0')).rejects.toBeInstanceOf(jwksRsa.SigningKeyNotFoundError);
-  for (let i = 1; i < 25; i++) {
-    await expect(resolveKey(`junk-${i}`)).rejects.toBeInstanceOf(LogoutKeyDeferredError);
+  const junk = await Promise.allSettled(
+    Array.from({ length: 24 }, (_, i) => resolveKey(`junk-${i + 1}`)),
+  );
+  for (const result of junk) {
+    expect((result as PromiseRejectedResult).reason).toBeInstanceOf(
+      jwksRsa.SigningKeyNotFoundError,
+    );
   }
   const key = await resolveKey('real-kid');
 
   expect(String(key)).toContain('BEGIN PUBLIC KEY');
-  expect(requestCount).toBe(1);
+  expect(requestCount).toBe(2);
 });

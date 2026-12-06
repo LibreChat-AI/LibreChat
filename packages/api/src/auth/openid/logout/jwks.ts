@@ -2,7 +2,6 @@ import jwksRsa from 'jwks-rsa';
 import type { Agent } from 'http';
 import type { LogoutTokenKeyResolver } from './token';
 import { createMemoizedConfigLoader } from '../providerSession/config';
-import { LogoutKeyDeferredError } from './token';
 
 export interface LogoutJwksClientDeps {
   /** The already-discovered `jwks_uri` (from the OpenID client's own metadata); this factory
@@ -12,13 +11,14 @@ export interface LogoutJwksClientDeps {
    *  client-build time; the caller owns `OPENID_JWKS_URL_CACHE_TIME` and its default. */
   getCacheMaxAgeMs: () => number;
   /** Shortest time between two fetches (`jwksRefetchIntervalMs`), evaluated at client-build
-   *  time. An unknown `kid` fetches the set again once this much time has passed since the last
-   *  fetch, and the cache age is never shorter than this. */
+   *  time. An unknown `kid` within this time of the last fetch waits for the rest of it, then
+   *  fetches the set again; the cache age is never shorter than this. */
   getRefetchIntervalMs: () => Promise<number>;
   /** Resolves the proxy agent for the JWKS request, if any; the caller owns the process-wide
    *  proxy configuration this depends on. */
   getRequestAgent?: (uri: string) => Agent | undefined;
   now?: () => number;
+  wait?: (ms: number) => Promise<void>;
 }
 
 interface LogoutJwksClient {
@@ -56,17 +56,20 @@ function findSigningKey(
 
 /** Builds a `LogoutTokenKeyResolver` that caches the whole key set. While the set is newer than
  *  the cache age, it answers every known `kid` with no fetch. An unknown `kid` fetches the set
- *  again only when the last fetch is older than the refetch interval; otherwise it rejects with
- *  `LogoutKeyDeferredError`, because a key rotated after that fetch is not in the set. Only a
- *  `kid` that is missing from a set fetched for this lookup rejects with
- *  `SigningKeyNotFoundError`. So a key rotation is found by the first token signed with the new
- *  key after the interval, and tokens with random `kid` values cause at most one fetch per
- *  refetch interval. A failed fetch or client build is not cached, so the next call retries. */
+ *  again; within the refetch interval of the last fetch, it first waits for the rest of the
+ *  interval, and all lookups that wait share the one fetch that follows. So a key rotated just
+ *  after a fetch is found with a delay shorter than the interval, and tokens with random `kid`
+ *  values cause at most one fetch per interval. Only a `kid` that is missing from a set fetched
+ *  for this lookup rejects with `SigningKeyNotFoundError`. A failed fetch or client build is not
+ *  cached, so the next call retries. */
 export function createLogoutJwksKeyResolver(deps: LogoutJwksClientDeps): LogoutTokenKeyResolver {
   const now = deps.now ?? Date.now;
+  const wait =
+    deps.wait ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
   const getClient = createMemoizedConfigLoader(() => buildLogoutJwksClient(deps));
   let keySet: { keys: jwksRsa.SigningKey[]; fetchedAt: number } | null = null;
   let pendingFetch: Promise<jwksRsa.SigningKey[]> | null = null;
+  let deferredFetch: Promise<jwksRsa.SigningKey[]> | null = null;
 
   /** Joins a fetch already in progress, so concurrent callers share one request. */
   function fetchKeySet(client: jwksRsa.JwksClient): Promise<jwksRsa.SigningKey[]> {
@@ -84,6 +87,22 @@ export function createLogoutJwksKeyResolver(deps: LogoutJwksClientDeps): LogoutT
     return pendingFetch;
   }
 
+  /** Joins the fetch scheduled for the end of the refetch interval, so it starts after every
+   *  lookup that waits for it arrived. */
+  function fetchKeySetAfter(
+    delayMs: number,
+    client: jwksRsa.JwksClient,
+  ): Promise<jwksRsa.SigningKey[]> {
+    if (!deferredFetch) {
+      deferredFetch = wait(delayMs)
+        .then(() => fetchKeySet(client))
+        .finally(() => {
+          deferredFetch = null;
+        });
+    }
+    return deferredFetch;
+  }
+
   return async (kid) => {
     const { client, cacheMaxAgeMs, refetchIntervalMs } = await getClient();
     const cached = keySet && now() - keySet.fetchedAt < cacheMaxAgeMs ? keySet : null;
@@ -91,10 +110,10 @@ export function createLogoutJwksKeyResolver(deps: LogoutJwksClientDeps): LogoutT
     if (known) {
       return known.getPublicKey();
     }
-    if (cached && now() - cached.fetchedAt < refetchIntervalMs) {
-      throw new LogoutKeyDeferredError(kid);
-    }
-    const key = findSigningKey(await fetchKeySet(client), kid);
+    const remainingMs = cached ? cached.fetchedAt + refetchIntervalMs - now() : 0;
+    const keys =
+      remainingMs > 0 ? await fetchKeySetAfter(remainingMs, client) : await fetchKeySet(client);
+    const key = findSigningKey(keys, kid);
     if (!key) {
       throw new jwksRsa.SigningKeyNotFoundError(
         `Unable to find a signing key that matches '${kid}'`,

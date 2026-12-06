@@ -2,7 +2,6 @@ import jwksRsa from 'jwks-rsa';
 import type { Agent } from 'http';
 import type { LogoutJwksClientDeps } from './jwks';
 import { createLogoutJwksKeyResolver } from './jwks';
-import { LogoutKeyDeferredError } from './token';
 
 const mockGetSigningKeys = jest.fn();
 
@@ -88,29 +87,24 @@ it('fetches again for an unknown kid once the refetch interval has passed, findi
   expect(mockGetSigningKeys).toHaveBeenCalledTimes(2);
 });
 
-it('defers an unknown kid within the refetch interval without fetching', async () => {
+it('waits for the rest of the refetch interval, then finds a key rotated after the last fetch', async () => {
   let current = 1_000_000;
-  mockGetSigningKeys.mockResolvedValue([signingKey('kid-1')]);
-  const resolveKey = makeResolver({ now: () => current });
-
-  await resolveKey('kid-1');
-  current += 9_999;
-  await expect(resolveKey('kid-2')).rejects.toBeInstanceOf(LogoutKeyDeferredError);
-  expect(mockGetSigningKeys).toHaveBeenCalledTimes(1);
-});
-
-it('defers a key rotated within the refetch interval, then finds it once the interval passes', async () => {
-  let current = 1_000_000;
+  const waits: number[] = [];
   mockGetSigningKeys
     .mockResolvedValueOnce([signingKey('kid-1')])
     .mockResolvedValueOnce([signingKey('kid-1'), signingKey('kid-2')]);
-  const resolveKey = makeResolver({ now: () => current });
+  const resolveKey = makeResolver({
+    now: () => current,
+    wait: async (ms) => {
+      waits.push(ms);
+      current += ms;
+    },
+  });
 
   await resolveKey('kid-1');
   current += 3_000;
-  await expect(resolveKey('kid-2')).rejects.toBeInstanceOf(LogoutKeyDeferredError);
-  current += 7_000;
   await expect(resolveKey('kid-2')).resolves.toBe('public-key-kid-2');
+  expect(waits).toEqual([7_000]);
   expect(mockGetSigningKeys).toHaveBeenCalledTimes(2);
 });
 
@@ -125,18 +119,56 @@ it('rejects as not found an unknown kid that a fetch for this lookup does not ha
   expect(mockGetSigningKeys).toHaveBeenCalledTimes(2);
 });
 
-it('shares one refetch among many unknown kids after the interval, then stops fetching', async () => {
+it('shares one fetch among many unknown kids that wait within the refetch interval', async () => {
   let current = 1_000_000;
+  let release = () => {};
+  const wait = jest.fn(
+    (ms: number) =>
+      new Promise<void>((resolve) => {
+        release = () => {
+          current += ms;
+          resolve();
+        };
+      }),
+  );
   mockGetSigningKeys.mockResolvedValue([signingKey('kid-1')]);
-  const resolveKey = makeResolver({ now: () => current });
+  const resolveKey = makeResolver({ now: () => current, wait });
 
   await resolveKey('kid-1');
-  current += 10_000;
+  current += 1_000;
   const unknown = Array.from({ length: 50 }, (_, i) => resolveKey(`junk-${i}`));
-  await Promise.allSettled(unknown);
-  await expect(resolveKey('junk-again')).rejects.toBeInstanceOf(LogoutKeyDeferredError);
+  await new Promise((resolve) => setImmediate(resolve));
+  release();
+  const results = await Promise.allSettled(unknown);
 
+  for (const result of results) {
+    expect((result as PromiseRejectedResult).reason).toBeInstanceOf(
+      jwksRsa.SigningKeyNotFoundError,
+    );
+  }
+  expect(wait).toHaveBeenCalledTimes(1);
+  expect(wait).toHaveBeenCalledWith(9_000);
   expect(mockGetSigningKeys).toHaveBeenCalledTimes(2);
+});
+
+it('waits again for a later unknown kid, so random kids cause at most one fetch per interval', async () => {
+  let current = 1_000_000;
+  const waits: number[] = [];
+  mockGetSigningKeys.mockResolvedValue([signingKey('kid-1')]);
+  const resolveKey = makeResolver({
+    now: () => current,
+    wait: async (ms) => {
+      waits.push(ms);
+      current += ms;
+    },
+  });
+
+  await resolveKey('kid-1');
+  await expect(resolveKey('junk-1')).rejects.toBeInstanceOf(jwksRsa.SigningKeyNotFoundError);
+  await expect(resolveKey('junk-2')).rejects.toBeInstanceOf(jwksRsa.SigningKeyNotFoundError);
+
+  expect(waits).toEqual([10_000, 10_000]);
+  expect(mockGetSigningKeys).toHaveBeenCalledTimes(3);
 });
 
 it('refetches the whole set once the cache age expires', async () => {
@@ -160,7 +192,6 @@ it('never uses a cache age shorter than the refetch interval, even when it is se
   await resolveKey('kid-1');
   current += 9_999;
   await resolveKey('kid-1');
-  await expect(resolveKey('kid-2')).rejects.toBeInstanceOf(LogoutKeyDeferredError);
   expect(mockGetSigningKeys).toHaveBeenCalledTimes(1);
 });
 

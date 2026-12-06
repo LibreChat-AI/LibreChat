@@ -24,6 +24,7 @@ const {
   appleAdminLogin,
   setupSaml,
 } = require('~/strategies');
+const openIdDiscovery = require('~/server/services/OpenIDDiscovery');
 const { getLogStores } = require('~/cache');
 
 const getSessionExpiry = () => math(process.env.SESSION_EXPIRY, DEFAULT_SESSION_EXPIRY);
@@ -59,6 +60,7 @@ async function configureOpenId(app, appConfig) {
       startupAttempts: process.env.OPENID_DISCOVERY_RETRY_ATTEMPTS,
       retryDelayMs: process.env.OPENID_DISCOVERY_RETRY_DELAY_MS,
     },
+    trigger: openIdDiscovery,
   });
 }
 

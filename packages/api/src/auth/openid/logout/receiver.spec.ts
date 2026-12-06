@@ -3,7 +3,6 @@ import { generateKeyPairSync } from 'crypto';
 import { AUTH_SESSION_CHECK_UNAVAILABLE } from 'librechat-data-provider';
 import type { ResolvedBackchannelLogoutConfig } from '../providerSession/config';
 import { receiveBackchannelLogout, isBackchannelLogoutEnabled } from './receiver';
-import { LogoutKeyDeferredError } from './token';
 
 const ISSUER = 'https://idp.example.com';
 const CLIENT_ID = 'librechat';
@@ -24,7 +23,7 @@ function makeConfig(
     maxBodyBytes: 16384,
     rateLimit: { windowMs: 60_000, max: 60 },
     processingTimeoutMs: 5000,
-    jwksRefetchIntervalMs: 10_000,
+    jwksRefetchIntervalMs: 1000,
     callbackGraceMs: 600_000,
     ...overrides,
   };
@@ -138,24 +137,6 @@ describe('receiveBackchannelLogout', () => {
     const result = await receiveBackchannelLogout(token, deps);
 
     expect(result).toEqual({ status: 503, body: { code: AUTH_SESSION_CHECK_UNAVAILABLE } });
-    expect(deps.revokeProviderSession).not.toHaveBeenCalled();
-  });
-
-  it('returns 503 marked as a rejection when the signing key cannot be checked yet', async () => {
-    const deps = makeDeps({
-      resolveKey: jest.fn(async () => {
-        throw new LogoutKeyDeferredError('test-key-2');
-      }),
-    });
-    const token = signValidToken();
-
-    const result = await receiveBackchannelLogout(token, deps);
-
-    expect(result).toEqual({
-      status: 503,
-      body: { code: AUTH_SESSION_CHECK_UNAVAILABLE },
-      rejected: true,
-    });
     expect(deps.revokeProviderSession).not.toHaveBeenCalled();
   });
 

@@ -19,7 +19,50 @@ export type OpenIdRegistrationOptions<TConfig> = {
   discovery?: Partial<TOpenIdDiscoveryConfig>;
   /** Raw `OPENID_DISCOVERY_RETRY_*` values, used for fields the YAML leaves unset. */
   env?: OpenIdDiscoveryEnv;
+  /** Shares discovery attempts with callers that cannot wait for the next scheduled retry. */
+  trigger?: OpenIdDiscoveryTrigger;
 };
+
+/** Runs one OpenID discovery attempt at a time for the startup attempts, the background retries,
+ *  and requests that need OpenID before the next scheduled retry. */
+export interface OpenIdDiscoveryTrigger {
+  /** Runs an attempt now, or joins the attempt in progress. Resolves `true` once OpenID is
+   *  registered, and `false` when the attempt fails or registration has not started. */
+  retry: () => Promise<boolean>;
+  /** Sets the attempt that `retry` runs; `registerOpenIdWithRetry` calls it. */
+  setAttempt: (attempt: () => Promise<boolean>) => void;
+}
+
+export function createOpenIdDiscoveryTrigger(): OpenIdDiscoveryTrigger {
+  let attempt: (() => Promise<boolean>) | null = null;
+  let pending: Promise<boolean> | null = null;
+  let registered = false;
+
+  return {
+    retry() {
+      if (registered) {
+        return Promise.resolve(true);
+      }
+      if (!attempt) {
+        return Promise.resolve(false);
+      }
+      if (!pending) {
+        pending = attempt()
+          .then((ok) => {
+            registered = ok;
+            return ok;
+          })
+          .finally(() => {
+            pending = null;
+          });
+      }
+      return pending;
+    },
+    setAttempt(next) {
+      attempt = next;
+    },
+  };
+}
 
 function resolveField(
   field: DiscoveryField,
@@ -69,6 +112,7 @@ export async function registerOpenIdWithRetry<TConfig>({
   reuseTokens,
   discovery,
   env,
+  trigger = createOpenIdDiscoveryTrigger(),
 }: OpenIdRegistrationOptions<TConfig>): Promise<void> {
   const { startupAttempts, retryDelayMs } = resolveOpenIdDiscovery(discovery, env);
 
@@ -89,9 +133,10 @@ export async function registerOpenIdWithRetry<TConfig>({
       return false;
     }
   };
+  trigger.setAttempt(tryRegistration);
 
   for (let attempt = 1; attempt <= startupAttempts; attempt++) {
-    if (await tryRegistration()) {
+    if (await trigger.retry()) {
       return;
     }
     if (attempt < startupAttempts) {
@@ -107,7 +152,7 @@ export async function registerOpenIdWithRetry<TConfig>({
   const scheduleRetry = () => {
     logger.warn(`OpenID Connect configuration is unavailable. Retrying in ${retryDelayMs}ms.`);
     const timer = setTimeout(async () => {
-      if (!(await tryRegistration())) {
+      if (!(await trigger.retry())) {
         scheduleRetry();
       }
     }, retryDelayMs);
