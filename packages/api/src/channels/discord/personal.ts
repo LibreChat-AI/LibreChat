@@ -59,14 +59,17 @@ function item(row: Row, projection: Projection): ChannelProviderLink {
   };
   if (projection.state === 'revoked' || projection.state === 'expired')
     return { ...base, state: projection.state };
-  if (row.state === 'accepted')
+  if (projection.state === 'accepted')
     return { ...base, state: 'pending', reason: 'awaiting_confirmation' };
   if (projection.state === 'active') return { ...base, state: 'active' };
   return { ...base, state: 'unavailable', reason: projection.reason ?? 'unknown' };
 }
 
 export function createDiscordPersonalLinks(deps: {
-  consent: Pick<Consent, 'personal' | 'page' | 'tally' | 'revocable' | 'revoke' | 'revokeMany'>;
+  consent: Pick<
+    Consent,
+    'personal' | 'page' | 'tally' | 'live' | 'revocable' | 'revoke' | 'revokeMany'
+  >;
   bindings: Pick<ReturnType<typeof createDiscordBindingStorage>, 'read'>;
   guilds: Pick<ReturnType<typeof createDiscordGuildStorage>, 'read'>;
   applications: Pick<ReturnType<typeof createDiscordApplicationStorage>, 'credentials' | 'read'>;
@@ -233,11 +236,20 @@ export function createDiscordPersonalLinks(deps: {
       if (!next) return { ok: false, error: { code: 'changed' } };
       return { ok: true, value: { provider: 'discord', linkId, state: 'revoked', revision: next } };
     },
+    /** Confirms the full live count, then revokes it in keyset batches of at most `limit` rows. */
     async revokeAll(principal, expectedActiveCount, limit) {
-      const ids = await deps.consent.revocable(principal.userId, limit);
-      if (ids.length !== expectedActiveCount)
-        return { ok: false, error: { code: 'changed', activeCount: ids.length } };
-      const revokedCount = await deps.consent.revokeMany(principal.userId, ids);
+      const activeCount = await deps.consent.live(principal.userId);
+      if (activeCount !== expectedActiveCount)
+        return { ok: false, error: { code: 'changed', activeCount } };
+      let revokedCount = 0;
+      let after: string | undefined;
+      for (;;) {
+        const rows = await deps.consent.revocable(principal.userId, limit, after);
+        if (!rows.length) break;
+        revokedCount += await deps.consent.revokeMany(principal.userId, rows);
+        if (rows.length < limit) break;
+        after = rows[rows.length - 1].id;
+      }
       return { ok: true, value: { provider: 'discord', revokedCount } };
     },
   };

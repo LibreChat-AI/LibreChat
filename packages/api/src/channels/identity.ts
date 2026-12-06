@@ -391,53 +391,53 @@ export function createChannelIdentityService(deps: ChannelIdentityDependencies) 
         next: page.next,
       };
     },
-    /** Stored states only: no channel or permission reads. */
+    /** Stored states only: count queries over every row, no channel or permission reads. */
     async tally(
       principal: ChannelLinkPrincipal,
-      limit: number,
     ): Promise<{ total: number; active: number; attention: number }> {
-      const { records } = await deps.storage.pageChannelLinks(
-        principal.tenantId,
-        principal.userId,
-        undefined,
-        limit,
-      );
-      const states = records.map((record) => view(record, now()).state);
-      return {
-        total: records.length,
-        active: states.filter((state) => state === 'active').length,
-        attention: states.filter((state) => state === 'accepted').length,
-      };
+      return deps.storage.countChannelLinks(principal.tenantId, principal.userId, now());
     },
-    /** Revokes the unexpired active snapshot only when its size matches the caller's count. */
+    /**
+     * Confirms the full unexpired active count, then revokes those rows in keyset batches of at
+     * most `limit`, each one a revision CAS.
+     */
     async revokeAll(
       principal: ChannelLinkPrincipal,
       expectedActiveCount: number,
       limit: number,
     ): Promise<{ ok: true; revoked: number } | { ok: false; activeCount: number }> {
-      const { records } = await deps.storage.pageChannelLinks(
+      const counts = await deps.storage.countChannelLinks(
         principal.tenantId,
         principal.userId,
-        undefined,
-        limit,
+        now(),
       );
-      const live = records.filter((record) => view(record, now()).state === 'active');
-      if (live.length !== expectedActiveCount) return { ok: false, activeCount: live.length };
+      if (counts.active !== expectedActiveCount) return { ok: false, activeCount: counts.active };
       let revoked = 0;
-      for (const record of live) {
-        if (
-          await deps.storage.revokeChannelIdentity(
-            {
-              tenantId: principal.tenantId,
-              userId: principal.userId,
-              linkId: record.linkId,
-              revision: record.revision,
-            },
-            nonce(),
+      let after: string | undefined;
+      do {
+        const page = await deps.storage.pageChannelLinks(
+          principal.tenantId,
+          principal.userId,
+          after,
+          limit,
+          now(),
+        );
+        for (const record of page.records) {
+          if (
+            await deps.storage.revokeChannelIdentity(
+              {
+                tenantId: principal.tenantId,
+                userId: principal.userId,
+                linkId: record.linkId,
+                revision: record.revision,
+              },
+              nonce(),
+            )
           )
-        )
-          revoked++;
-      }
+            revoked++;
+        }
+        after = page.next ?? undefined;
+      } while (after);
       return { ok: true, revoked };
     },
     async revoke(

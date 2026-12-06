@@ -90,7 +90,7 @@ const slackRows = [
   slackRow(5, 'active'),
 ];
 
-function build(withDiscord = true) {
+function build(withDiscord = true, summaryScanLimit = 200, enabled = true) {
   const identity = createChannelIdentityService({
     storage: createChannelIdentityStorage(mongoose),
     channelIsCurrent: async () => true,
@@ -134,7 +134,7 @@ function build(withDiscord = true) {
         encryptedClientSecret: 'sealed',
       }),
     },
-    readSettings: async () => discordChannelConfigSchema.parse({ enabled: true }),
+    readSettings: async () => discordChannelConfigSchema.parse({ enabled }),
     canUse: async () => true,
     keys: { open: async () => 'bot-token' },
     provider: () => ({ inspectChannel: inspect }),
@@ -146,7 +146,7 @@ function build(withDiscord = true) {
   });
   const links = createChannelLinkHandlers({
     adapters: [createSlackLinkAdapter(identity), withDiscord ? personal.links : undefined],
-    links: async () => ({ pageSize: 20, summaryScanLimit: 200 }),
+    links: async () => ({ pageSize: 20, summaryScanLimit }),
   });
   const server = express();
   server.use(express.json());
@@ -268,6 +268,28 @@ test('Discord pages resolve destination names only for the rows of each page', a
   expect(all[0].linkId).not.toMatch(/^discord\./);
 });
 
+test('Discord accepted rows are pending only when their destination still resolves', async () => {
+  const accepted = discordRows[1];
+  const moved = { ...consentRow('306', 'accepted'), actorId: '41' };
+  await runAsSystem(() => mongoose.models.DiscordConsent.collection.insertOne({ ...moved }));
+  const { all } = await pages('discord');
+  expect(all.find((row) => row.linkId === accepted.linkId)).toMatchObject({
+    state: 'pending',
+    reason: 'awaiting_confirmation',
+  });
+  expect(all.find((row) => row.linkId === moved.linkId)).toMatchObject({
+    state: 'unavailable',
+    reason: 'binding_changed',
+  });
+  app = build(true, 200, false);
+  const disabled = await get('/links/discord?limit=50').expect(200);
+  expect(disabled.body.items[1]).toMatchObject({
+    linkId: accepted.linkId,
+    state: 'unavailable',
+    reason: 'provider_disabled',
+  });
+});
+
 function pick(row: (typeof discordRows)[number]) {
   return {
     linkId: row.linkId,
@@ -377,6 +399,55 @@ test('bulk revoke confirms the active count and leaves rows created after the sn
   });
   const other = await mongoose.models.ChannelIdentity.collection.findOne({ userId: 'user-b' });
   expect(other?.state).toBe('active');
+});
+
+test('summary and bulk revoke cover every active link past a scan page of history', async () => {
+  await runAsSystem(async () => {
+    await mongoose.models.ChannelIdentity.deleteMany({});
+    await mongoose.models.DiscordConsent.deleteMany({});
+    await mongoose.models.DiscordConsent.collection.insertMany([
+      consentRow('401', 'revoked'),
+      consentRow('402', 'revoked'),
+      consentRow('403', 'active', new Date(Date.now() - 1000)),
+      ...['404', '405', '406', '407', '408'].map((channel) => consentRow(channel, 'active')),
+    ]);
+    await mongoose.models.ChannelIdentity.collection.insertMany([
+      slackRow(1, 'revoked'),
+      { ...slackRow(2, 'active'), expiresAtMs: Date.now() - 1000 },
+      slackRow(3, 'revoked'),
+      ...[4, 5, 6, 7, 8].map((n) => slackRow(n, 'active')),
+    ]);
+  });
+  app = build(true, 2);
+  const summary = await get('/links/summary').expect(200);
+  expect(summary.body.providers).toEqual([
+    expect.objectContaining({ provider: 'slack', activeCount: 5, totalCount: 8 }),
+    expect.objectContaining({ provider: 'discord', activeCount: 5, totalCount: 8 }),
+  ]);
+  for (const provider of ['slack', 'discord']) {
+    expect(
+      (
+        await del('/links/' + provider)
+          .send({ expectedActiveCount: 2 })
+          .expect(409)
+      ).body,
+    ).toEqual({ error: { code: 'changed', activeCount: 5 } });
+    expect(
+      (
+        await del('/links/' + provider)
+          .send({ expectedActiveCount: 5 })
+          .expect(200)
+      ).body,
+    ).toEqual({ provider, revokedCount: 5 });
+  }
+  const [discord, slack] = await Promise.all([
+    mongoose.models.DiscordConsent.collection.countDocuments({ state: 'active' }),
+    mongoose.models.ChannelIdentity.collection.countDocuments({
+      state: 'active',
+      expiresAtMs: { $gt: Date.now() },
+    }),
+  ]);
+  expect({ discord, slack }).toEqual({ discord: 1, slack: 0 });
 });
 
 test('legacy list and single revoke keep working beside the provider routes', async () => {
