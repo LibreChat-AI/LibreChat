@@ -29,6 +29,7 @@ const {
   createAskUserQuestionTool,
   ASK_USER_QUESTION_TOOL_NAME,
   resolveWebSearchSSRFAgents,
+  resolveWebSearchHeaders,
   buildWebSearchDynamicContext,
   getPromptTime,
   codeExecutionAuthHeaders,
@@ -457,6 +458,7 @@ const loadTools = async ({
         );
         return createSearchTool({
           ...result.authResult,
+          ...resolveWebSearchHeaders(result.authResult, webSearch, options.req?.user),
           httpAgent,
           httpsAgent,
           onSearchResults,
