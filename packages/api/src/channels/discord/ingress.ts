@@ -5,6 +5,7 @@ import type {
   createDiscordInboxStorage,
 } from '@librechat/data-schemas';
 import type { DiscordChannelConfig } from 'librechat-data-provider';
+import type { AdmittedInteraction, DiscordConsentAuthority } from './commands';
 import { encryptCredential } from '~/crypto/credentials';
 import { createDiscordControl } from './control';
 import { manifestVersion } from './manifest';
@@ -21,9 +22,16 @@ export function createDiscordIngressRuntime(deps: {
   ) => ReturnType<typeof createDiscordInboxStorage>;
   markFlushed: (applicationId: string, eventId: string) => Promise<void>;
   credentialKey: () => string | undefined;
+  askOwner?: (
+    event: AdmittedInteraction,
+    admitted: DiscordConsentAuthority | null,
+  ) => Promise<AdmittedInteraction['askOwner'] | null>;
+  now?: () => number;
 }): ReturnType<typeof createDiscordControl> {
+  const clock = deps.now ?? Date.now;
   let inbox: ReturnType<typeof createDiscordInboxStorage> | undefined;
   return createDiscordControl({
+    now: deps.now,
     serviceToken: deps.serviceToken,
     slackToken: deps.slackToken,
     security: deps.security,
@@ -33,9 +41,9 @@ export function createDiscordIngressRuntime(deps: {
       const config = await deps.readSettings();
       return config.enabled ? config.ingress : null;
     },
-    submit: (event, security, bodyHash) =>
+    submit: (event, security, bodyHash, publicCheckDeadline) =>
       tenantStorage.run({ tenantId: security.tenantId }, async () => {
-        const now = new Date();
+        const now = new Date(clock());
         const expiresAt = new Date(
           Math.min(Number(BigInt(event.eventId) >> BigInt(22)) + 1420070400000, now.getTime()) +
             900000,
@@ -58,6 +66,42 @@ export function createDiscordIngressRuntime(deps: {
             async () => (await deps.readSettings()).inbox,
           );
         }
+        const captured = { ...event, applicationRevision: security.revision, ...admission };
+        let askOwner: AdmittedInteraction['askOwner'] | null;
+        if (
+          event.ask?.public &&
+          clock() < publicCheckDeadline &&
+          admission.askAgentId &&
+          admission.bindingRevision &&
+          admission.registrationGeneration
+        ) {
+          let timer: ReturnType<typeof setTimeout> | undefined;
+          try {
+            askOwner = await Promise.race([
+              deps.askOwner?.(captured, {
+                agentId: admission.askAgentId,
+                destination: {
+                  applicationId: event.applicationId,
+                  guildId: event.guildId,
+                  channelId: event.channelId,
+                  actorId: event.actorId,
+                  installationId: admission.installationId,
+                  applicationOwner: admission.applicationOwner,
+                  installationOwner: admission.installationOwner,
+                  bindingRevision: admission.bindingRevision,
+                  registrationGeneration: admission.registrationGeneration,
+                },
+              }),
+              new Promise<null>((resolve) => {
+                timer = setTimeout(() => resolve(null), Math.max(0, publicCheckDeadline - clock()));
+              }),
+            ]);
+          } catch {
+            askOwner = null;
+          } finally {
+            clearTimeout(timer);
+          }
+        }
         const result = await inbox.submit(
           {
             applicationId: event.applicationId,
@@ -66,20 +110,24 @@ export function createDiscordIngressRuntime(deps: {
             channelId: event.channelId,
             eventId: event.eventId,
             bodyHash,
-            confirmation: event.command === 'confirm',
+            confirmation: event.command === 'confirm' || event.command === 'ask',
             awaitFlush: true,
+            publicReply: Boolean(askOwner && event.ask?.public),
             expiresAt,
             encryptedPayload: await encryptCredential(
               JSON.stringify({
-                ...event,
-                applicationRevision: security.revision,
-                ...admission,
+                ...captured,
+                ...(event.ask && { ask: { ...event.ask, public: Boolean(askOwner) } }),
+                ...(askOwner ? { askOwner } : {}),
               }),
             ),
           },
           now,
         );
-        if (result.ok) return result.duplicate ? 'duplicate' : 'accepted';
+        if (result.ok) {
+          const state = result.duplicate ? 'duplicate' : 'accepted';
+          return result.publicReply ? ({ state, publicReply: true } as const) : state;
+        }
         if (result.code === 'capacity') return 'capacity';
         return result.code === 'busy' ? 'unavailable' : 'conflict';
       }),

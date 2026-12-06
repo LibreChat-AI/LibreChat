@@ -7,6 +7,7 @@ export interface DiscordOccurrence {
   applicationId: string;
   eventId: string;
   fingerprint: string;
+  publicReply?: boolean;
   encryptedPayload?: string;
   actorKey?: string;
   channelKey?: string;
@@ -36,6 +37,7 @@ export function createDiscordInboxModel(db: typeof import('mongoose')): Model<Di
       applicationId: { type: String, required: true, immutable: true },
       eventId: { type: String, required: true, immutable: true },
       fingerprint: { type: String, required: true, immutable: true, select: false },
+      publicReply: { type: Boolean, immutable: true },
       encryptedPayload: { type: String, select: false },
       actorKey: String,
       channelKey: String,
