@@ -23,6 +23,8 @@ export interface DiscordInteraction {
   attachmentLimit?: number;
   reference?: string;
   commandId?: string;
+  /** Discord username, kept only when it has the documented handle shape. */
+  actorHandle?: string;
 }
 export type DiscordAdmission =
   | 'accepted'
@@ -42,7 +44,9 @@ const interaction = signed.extend({
   guild_id: channelSnowflakeSchema,
   channel_id: channelSnowflakeSchema,
   token: z.string().min(1).max(2048),
-  member: z.object({ user: z.object({ id: channelSnowflakeSchema }) }),
+  member: z.object({
+    user: z.object({ id: channelSnowflakeSchema, username: z.string().max(64).optional() }),
+  }),
   data: z.object({
     id: channelSnowflakeSchema.optional(),
     type: z.number().optional(),
@@ -61,6 +65,7 @@ const interaction = signed.extend({
     custom_id: z.string().max(100).optional(),
   }),
 });
+export const discordHandle: RegExp = /^[a-z0-9_.]{2,32}$/;
 const publicKeyPrefix = Buffer.from('302a300506032b6570032100', 'hex');
 
 /** Verify the raw Discord message before parsing or trusting any interaction fields. */
@@ -238,6 +243,9 @@ export function createDiscordControl(deps: {
             ...(ask ? { ask, attachmentLimit: value.attachment_size_limit } : {}),
             ...(value.type === 2 ? { commandId: value.data.id } : {}),
             ...(command === 'confirm' ? { reference: value.data.custom_id } : {}),
+            ...(discordHandle.test(value.member.user.username ?? '') && {
+              actorHandle: value.member.user.username,
+            }),
           },
           security,
           createHash('sha256').update(raw).digest('hex'),

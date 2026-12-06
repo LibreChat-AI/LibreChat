@@ -52,6 +52,7 @@ function item(row: Row, projection: Projection): ChannelProviderLink {
     revision: row.revision,
     scopeType: 'channel' as const,
     expiresAtMs: row.expiresAt.getTime(),
+    ...(row.state !== 'revoked' && row.actorHandle && { actorHandle: row.actorHandle }),
     ...(projection.destination && {
       workspaceName: projection.destination.guild,
       channelName: projection.destination.channel,
