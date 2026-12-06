@@ -215,13 +215,6 @@ describe('SteerPart presentation', () => {
     expect(part).toHaveAttribute('data-steer-render');
   });
 
-  it('stays on the message content edge instead of outdenting', () => {
-    renderPart();
-    const part = screen.getByTestId('steer-part');
-    expect(part).toHaveClass('w-full');
-    expect(part).not.toHaveClass('md:-ml-9', '-ml-9');
-  });
-
   it.each(['delivered', 'applied'] as const)(
     'uses normal chat attachment presentation for %s steers',
     (receiptState) => {

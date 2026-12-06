@@ -13,6 +13,14 @@ describe('composerSurfaceClasses', () => {
 });
 
 describe('composerSubmitClasses', () => {
+  it('owns the send/stop geometry from the shared tokens', () => {
+    const classes = composerSubmitClasses();
+
+    expect(classes).toContain('size-theme-control');
+    expect(classes).toContain('rounded-theme-composer-action');
+    expect(classes).toContain('p-theme-compact');
+  });
+
   it('floors the tap target wherever touch is reachable, and centers the icon', () => {
     const classes = composerSubmitClasses();
 

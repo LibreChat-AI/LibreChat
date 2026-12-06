@@ -142,8 +142,6 @@ describe('SegmentedMeter', () => {
   });
 });
 
-describe('MeterSwatch', () => {});
-
 /** AGENTS.md requires a deliberately different reference theme, to prove the
  *  component follows theme data rather than the bundled LibreChat values. */
 const referenceTheme: ThemeDefinition = {

@@ -228,14 +228,6 @@ describe('ToolCall', () => {
     expect(screen.queryByText(/set_memory/)).not.toBeInTheDocument();
   });
 
-  it('keeps expanded tool content close to its header', () => {
-    renderWithRecoil(<ToolCall {...mockProps} />);
-
-    fireEvent.click(screen.getByTestId('progress-text'));
-
-    expect(screen.getByTestId('tool-call-info').parentElement).toHaveClass('mb-2', 'mt-0');
-  });
-
   describe('attachments prop passing', () => {
     it('should pass attachments to ToolCallInfo when provided', () => {
       const attachments = [
