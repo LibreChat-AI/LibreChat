@@ -120,6 +120,7 @@ export * from './approval';
 export * from './types/channels';
 export * from './types/responseReview';
 export * from './types/channelIdentity';
+export * from './types/providerLinks';
 export * from './channelProvider';
 export * from './channelLink';
 export * from './types/channelFeedback';

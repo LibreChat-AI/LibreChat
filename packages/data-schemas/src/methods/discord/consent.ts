@@ -4,8 +4,10 @@ import { channelSnowflakeSchema } from 'librechat-data-provider';
 import type { ConsentRecord } from '~/models/discord/consent';
 import { createApplicationModel } from '~/models/discord/application';
 import { createConsentModel } from '~/models/discord/consent';
+import { createBindingModel } from '~/models/discord/binding';
 import { createChannelIndexGate } from '../channelIndexes';
 import { finishDiscordConfirmation } from './confirmation';
+import { createGuildModel } from '~/models/discord/guild';
 import { active, tenant } from './authority';
 import { readServerTime } from './clock';
 
@@ -56,6 +58,11 @@ function parseWorker(fence: Worker): { eventId: string; leaseUntil: Date } {
   };
 }
 const majority = { w: 'majority', j: true } as const;
+const listed = { $in: ['accepted', 'active', 'revoked'] };
+const fields =
+  'linkId revision state expiresAt applicationId guildId installationId channelId actorId bindingRevision';
+const objectId = z.string().regex(/^[a-f0-9]{24}$/);
+const bound = z.number().int().min(1).max(1000);
 
 export function createDiscordConsentStorage(db: typeof import('mongoose')) {
   const model = createConsentModel(db);
@@ -391,14 +398,118 @@ export function createDiscordConsentStorage(db: typeof import('mongoose')) {
     },
     async personal(userId: string): Promise<PersonalConsent[]> {
       return model
-        .find({ ...scope(), userId, state: { $in: ['accepted', 'active', 'revoked'] } })
-        .select(
-          'linkId revision state expiresAt applicationId guildId installationId channelId actorId bindingRevision -_id',
-        )
+        .find({ ...scope(), userId, state: listed })
+        .select(fields + ' -_id')
         .read('primary')
         .lean();
     },
-    async revoke(userId: string, linkId: string, revision: string): Promise<boolean> {
+    /** Keyset page by `_id`; `next` is the last returned row's id when more rows follow. */
+    async page(
+      userId: string,
+      input: { after?: string; limit: number },
+    ): Promise<{ rows: PersonalConsent[]; next: string | null }> {
+      const limit = bound.parse(input.limit);
+      const after = input.after === undefined ? undefined : objectId.parse(input.after);
+      const found = await model
+        .find({
+          ...scope(),
+          userId,
+          state: listed,
+          ...(after && { _id: { $gt: new db.Types.ObjectId(after) } }),
+        })
+        .sort({ _id: 1 })
+        .limit(limit + 1)
+        .select(fields)
+        .read('primary')
+        .lean();
+      const page = found.slice(0, limit);
+      return {
+        rows: page.map(({ _id, ...row }) => row),
+        next: found.length > limit ? String(page[page.length - 1]._id) : null,
+      };
+    },
+    /** Database-only counts over at most `limit` rows; attention covers moved or disconnected slots. */
+    async tally(
+      userId: string,
+      limit: number,
+    ): Promise<{ total: number; active: number; attention: number }> {
+      const [rows, now] = await Promise.all([
+        model
+          .find({ ...scope(), userId, state: listed })
+          .sort({ _id: 1 })
+          .limit(bound.parse(limit))
+          .select('state expiresAt installationId channelId bindingRevision -_id')
+          .read('primary')
+          .lean(),
+        readServerTime(db),
+      ]);
+      const live = rows.filter((row) => row.state === 'active' && row.expiresAt > now);
+      const waiting = rows.filter((row) => row.state === 'accepted' && row.expiresAt > now).length;
+      if (!live.length) return { total: rows.length, active: 0, attention: waiting };
+      const installations = [...new Set(live.map((row) => row.installationId))];
+      const partition = tenant() ?? null;
+      const [slots, guilds] = await Promise.all([
+        createBindingModel(db)
+          .find({
+            tenantId: partition,
+            installationId: { $in: installations },
+            externalChannelId: { $in: [...new Set(live.map((row) => row.channelId))] },
+          })
+          .select('installationId externalChannelId current.token')
+          .read('primary')
+          .lean(),
+        createGuildModel(db)
+          .find({ tenantId: partition, _id: { $in: installations }, state: 'active' })
+          .select('_id')
+          .read('primary')
+          .lean(),
+      ]);
+      const tokens = new Map(
+        slots.map((slot) => [
+          slot.installationId + ':' + slot.externalChannelId,
+          slot.current?.token,
+        ]),
+      );
+      const connected = new Set(guilds.map((guild) => String(guild._id)));
+      const moved = live.filter(
+        (row) =>
+          !connected.has(row.installationId) ||
+          tokens.get(row.installationId + ':' + row.channelId) !== row.bindingRevision,
+      ).length;
+      return { total: rows.length, active: live.length, attention: moved + waiting };
+    },
+    /** Ids of the user's unexpired active rows, the set a bulk revocation confirms by count. */
+    async revocable(userId: string, limit: number): Promise<string[]> {
+      const now = await readServerTime(db);
+      const rows = await model
+        .find({ ...scope(), userId, state: 'active', expiresAt: { $gt: now } })
+        .sort({ _id: 1 })
+        .limit(bound.parse(limit))
+        .select('_id')
+        .read('primary')
+        .lean();
+      return rows.map((row) => String(row._id));
+    },
+    /** Revokes only the given snapshot; rows created or changed since are not matched. */
+    async revokeMany(userId: string, ids: string[]): Promise<number> {
+      if (!ids.length) return 0;
+      const result = await model.updateMany(
+        {
+          ...scope(),
+          userId,
+          _id: { $in: ids.map((id) => new db.Types.ObjectId(objectId.parse(id))) },
+          state: { $in: ['accepted', 'active'] },
+        },
+        {
+          $set: { state: 'revoked', revision: randomUUID() },
+          $unset: { confirmationHash: '', confirmedBy: '', acceptedFrom: '', label: '' },
+        },
+        { writeConcern: majority },
+      );
+      return result.modifiedCount;
+    },
+    async revoke(userId: string, linkId: string, revision: string): Promise<string | null> {
+      const next = randomUUID();
       const result = await model.updateOne(
         {
           ...scope(),
@@ -408,12 +519,12 @@ export function createDiscordConsentStorage(db: typeof import('mongoose')) {
           state: { $in: ['accepted', 'active'] },
         },
         {
-          $set: { state: 'revoked', revision: randomUUID() },
+          $set: { state: 'revoked', revision: next },
           $unset: { confirmationHash: '', confirmedBy: '', acceptedFrom: '', label: '' },
         },
         { writeConcern: majority },
       );
-      return result.modifiedCount === 1;
+      return result.modifiedCount === 1 ? next : null;
     },
   };
 }
