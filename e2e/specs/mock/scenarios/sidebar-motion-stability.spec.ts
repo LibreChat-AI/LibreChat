@@ -68,45 +68,90 @@ test.describe('desktop sidebar and conversation row motion stability', () => {
       await expect(page.locator('.message-render').first()).toBeVisible({ timeout: 30_000 });
       await openSidebar(page);
 
-      // A click toggle tweens the <aside> width on the drawer's timing
+      // Wait for startup config hydration to enable desktop shell width transitions
+      const shell = page.locator('aside[data-sidebar-shell]');
+      await expect(shell).not.toHaveAttribute('data-sidebar-transition', 'none');
+
+      const shellSelector =
+        '[data-sidebar-shell], [data-sidebar-panel-fade], [data-sidebar-labels], [data-sidebar-navigation-label]';
+
+      const startTransitionCapture = async (selector: string) => {
+        await page.evaluate((sel) => {
+          const win = window as unknown as {
+            __capturedTransitions?: string[];
+            __capturedTransitionsCleanup?: () => void;
+          };
+          win.__capturedTransitionsCleanup?.();
+          const started: string[] = [];
+          const onRun = (event: TransitionEvent) => {
+            if (event.target instanceof Element && event.target.matches(sel)) {
+              started.push(event.propertyName);
+            }
+          };
+          document.addEventListener('transitionrun', onRun, true);
+          win.__capturedTransitions = started;
+          win.__capturedTransitionsCleanup = () => {
+            document.removeEventListener('transitionrun', onRun, true);
+          };
+        }, selector);
+      };
+
+      const finishTransitionCapture = async (selector: string) =>
+        page.evaluate(async (sel) => {
+          const win = window as unknown as {
+            __capturedTransitions?: string[];
+            __capturedTransitionsCleanup?: () => void;
+          };
+          await new Promise<void>((resolve) =>
+            requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+          );
+          const active = document
+            .getAnimations()
+            .filter((a) => {
+              const target = a.effect && 'target' in a.effect ? a.effect.target : null;
+              return target instanceof Element && target.matches(sel);
+            })
+            .map((a) => (a as CSSTransition).transitionProperty ?? a.constructor.name);
+          const recorded = [...(win.__capturedTransitions ?? []), ...active];
+          win.__capturedTransitionsCleanup?.();
+          delete win.__capturedTransitions;
+          delete win.__capturedTransitionsCleanup;
+          return recorded;
+        }, selector);
+
+      // A click toggle tweens the <aside> width on the drawer's timing. Observe `transitionrun`
+      // inside the page before clicking so driver/trace latency cannot outlive the 300ms tween.
+      await startTransitionCapture('[data-sidebar-shell]');
       await page.locator('aside [data-testid="close-sidebar-button"]').click();
-      await page.waitForTimeout(30);
-      const clickCloseWidthAnims = await page.evaluate(() =>
-        document
-          .getAnimations()
-          .filter((a) => {
-            const prop = (a as CSSTransition).transitionProperty ?? '';
-            return prop === 'width' || prop === 'min-width' || prop === 'max-width';
-          })
-          .map((a) => (a as CSSTransition).transitionProperty),
+      await expect(page.locator('aside [data-testid="open-sidebar-button"]')).toBeVisible();
+      const clickCloseWidthAnims = (await finishTransitionCapture('[data-sidebar-shell]')).filter(
+        (prop) => prop === 'width' || prop === 'min-width' || prop === 'max-width',
       );
       expect(clickCloseWidthAnims).toContain('width');
 
       await page.locator('aside [data-testid="open-sidebar-button"]').click();
       await expect(page.locator('aside [data-testid="close-sidebar-button"]')).toBeVisible();
+      // Let click-open transitions settle so the keyboard-toggle check starts from rest.
+      await page.evaluate(async (sel) => {
+        await new Promise<void>((resolve) =>
+          requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+        );
+        const active = document.getAnimations().filter((a) => {
+          const target = a.effect && 'target' in a.effect ? a.effect.target : null;
+          return target instanceof Element && target.matches(sel);
+        });
+        await Promise.allSettled(active.map((a) => a.finished));
+      }, shellSelector);
 
       // Keyboard toggle (Ctrl+Shift+S) suppresses desktop panel fade and moves focus out of collapsed nav
       const firstRowLink = page.locator('[data-conversation-link]').first();
       await firstRowLink.focus();
       await expect(firstRowLink).toBeFocused();
+      await startTransitionCapture(shellSelector);
       await page.keyboard.press('Control+Shift+S');
-      await page.waitForTimeout(20);
-      const kbdShellAnims = await page.evaluate(() =>
-        document
-          .getAnimations()
-          .filter((a) => {
-            const target = a.effect && 'target' in a.effect ? a.effect.target : null;
-            return (
-              target instanceof Element &&
-              target.matches(
-                '[data-sidebar-shell], [data-sidebar-panel-fade], [data-sidebar-labels], [data-sidebar-navigation-label]',
-              )
-            );
-          })
-          .map((a) => (a as CSSTransition).transitionProperty ?? a.constructor.name),
-      );
-      expect(kbdShellAnims).toEqual([]);
       await expect(page.locator('aside [data-testid="open-sidebar-button"]')).toBeFocused();
+      const kbdShellAnims = await finishTransitionCapture(shellSelector);
+      expect(kbdShellAnims).toEqual([]);
 
       // Reopen via keyboard and verify imperative pointer drag-resize + persistence + keyboard resize
       await page.keyboard.press('Control+Shift+S');
