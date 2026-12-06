@@ -536,3 +536,129 @@ it('cancels responses that arrive after an uncooperative transport times out', a
   await Promise.resolve();
   expect(cancel).toHaveBeenCalled();
 });
+
+it.each([
+  ['1024', ['SEND_MESSAGES', 'READ_MESSAGE_HISTORY']],
+  ['3072', ['READ_MESSAGE_HISTORY']],
+  ['68608', []],
+  ['8', []],
+  ['0', null],
+  ['67584', null],
+])(
+  'computes effective channel permissions %s from guild roles and overwrites',
+  async (mask, missingNativePermissions) => {
+    const channelId = '123456789012345681';
+    const roleId = '123456789012345690';
+    payloads[`/channels/${channelId}`] = {
+      id: channelId,
+      guild_id: guildId,
+      type: 0,
+      permission_overwrites: [],
+    };
+    payloads[`/guilds/${guildId}`] = {
+      id: guildId,
+      name: 'Guild',
+      owner_id: '123456789012345699',
+      roles: [
+        { id: guildId, permissions: '0' },
+        { id: roleId, permissions: mask },
+      ],
+    };
+    payloads[`/guilds/${guildId}/members/${botUserId}`] = { roles: [roleId] };
+    expect(
+      await client.inspectChannel({ application: expected, guildId, channelId, botToken }),
+    ).toEqual(
+      missingNativePermissions
+        ? { ok: true, value: { channelId, missingNativePermissions } }
+        : { ok: false, error: { code: 'missing_permissions' } },
+    );
+  },
+);
+
+it('applies Discord overwrite precedence and administrator or owner bypasses', async () => {
+  const channelId = '123456789012345681';
+  const roleA = '123456789012345691';
+  const roleB = '123456789012345692';
+  payloads[`/guilds/${guildId}`] = {
+    id: guildId,
+    name: 'Guild',
+    owner_id: '123456789012345699',
+    roles: [
+      { id: guildId, permissions: '1024' },
+      { id: roleA, permissions: '0' },
+      { id: roleB, permissions: '0' },
+    ],
+  };
+  payloads[`/guilds/${guildId}/members/${botUserId}`] = { roles: [roleA, roleB] };
+  // @everyone denies VIEW_CHANNEL; roleA denies and roleB allows -> role allow wins; member deny overrides role allow.
+  payloads[`/channels/${channelId}`] = {
+    id: channelId,
+    guild_id: guildId,
+    type: 0,
+    permission_overwrites: [
+      { id: guildId, type: 0, allow: '0', deny: '1024' },
+      { id: roleA, type: 0, allow: '0', deny: '1024' },
+      { id: roleB, type: 0, allow: '1024', deny: '0' },
+      { id: botUserId, type: 1, allow: '0', deny: '1024' },
+    ],
+  };
+  await expect(
+    client.inspectChannel({ application: expected, guildId, channelId, botToken }),
+  ).resolves.toEqual({ ok: false, error: { code: 'missing_permissions' } });
+
+  // Removing member deny lets roleB allow restore VIEW_CHANNEL.
+  payloads[`/channels/${channelId}`] = {
+    id: channelId,
+    guild_id: guildId,
+    type: 0,
+    permission_overwrites: [
+      { id: guildId, type: 0, allow: '0', deny: '1024' },
+      { id: roleA, type: 0, allow: '0', deny: '1024' },
+      { id: roleB, type: 0, allow: '1024', deny: '0' },
+    ],
+  };
+  await expect(
+    client.inspectChannel({ application: expected, guildId, channelId, botToken }),
+  ).resolves.toEqual({
+    ok: true,
+    value: { channelId, missingNativePermissions: ['SEND_MESSAGES', 'READ_MESSAGE_HISTORY'] },
+  });
+
+  // Administrator on a guild role bypasses explicit member deny overwrites.
+  payloads[`/guilds/${guildId}`] = {
+    id: guildId,
+    name: 'Guild',
+    owner_id: '123456789012345699',
+    roles: [
+      { id: guildId, permissions: '0' },
+      { id: roleA, permissions: '8' },
+    ],
+  };
+  payloads[`/channels/${channelId}`] = {
+    id: channelId,
+    guild_id: guildId,
+    type: 0,
+    permission_overwrites: [{ id: botUserId, type: 1, allow: '0', deny: '68608' }],
+  };
+  await expect(
+    client.inspectChannel({ application: expected, guildId, channelId, botToken }),
+  ).resolves.toEqual({ ok: true, value: { channelId, missingNativePermissions: [] } });
+});
+
+it.each([
+  [0, '123456789012345682', 'guild_changed'],
+  [2, guildId, 'unsupported_channel'],
+])('rejects channel type %s in guild %s', async (type, actualGuild, code) => {
+  const channelId = '123456789012345681';
+  payloads[`/channels/${channelId}`] = { id: channelId, guild_id: actualGuild, type };
+  payloads[`/guilds/${guildId}`] = {
+    id: guildId,
+    name: 'Guild',
+    owner_id: '123456789012345699',
+    roles: [{ id: guildId, permissions: '1024' }],
+  };
+  payloads[`/guilds/${guildId}/members/${botUserId}`] = { roles: [] };
+  await expect(
+    client.inspectChannel({ application: expected, guildId, channelId, botToken }),
+  ).resolves.toEqual({ ok: false, error: { code } });
+});

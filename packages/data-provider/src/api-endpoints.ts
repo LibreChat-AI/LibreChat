@@ -31,6 +31,9 @@ export const discordApplications = (): string => `${apiBaseUrl()}/api/channels/d
 export const discordGuilds = (installationId?: string): string =>
   `${apiBaseUrl()}/api/channels/discord/guilds${installationId ? '/' + encodeURIComponent(installationId) : ''}`;
 
+export const discordBinding = (agentId: string): string =>
+  `${apiBaseUrl()}/api/channels/discord/agents/${encodeURIComponent(agentId)}/binding`;
+
 export const discordConnect = (): string => `${apiBaseUrl()}/api/channels/discord/connect`;
 
 export const slackWorkspaces = (workspaceId?: string): string =>

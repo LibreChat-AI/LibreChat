@@ -38,3 +38,18 @@ export interface DiscordGuildsPage {
   guilds: DiscordGuildSummary[];
   next?: string;
 }
+
+export interface DiscordBindingTarget {
+  installationId: string;
+  externalChannelId: string;
+}
+export interface DiscordBindingChange extends DiscordBindingTarget {
+  applicationRevision: string;
+  installationRevision: string;
+  expectedRevision?: string;
+}
+export interface DiscordBindingStatus {
+  revision?: string;
+  occupied: boolean;
+  assignedToThisAgent: boolean;
+}

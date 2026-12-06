@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { randomUUID } from 'node:crypto';
 import { channelSnowflakeSchema } from 'librechat-data-provider';
 import type {
   DiscordDestination as Destination,
@@ -9,6 +10,7 @@ import { createBindingModel } from '~/models/discord/binding';
 import { createChannelIndexGate } from '../channelIndexes';
 import { createGuildModel } from '~/models/discord/guild';
 import { active, tenant } from './authority';
+import { readServerTime } from './clock';
 
 const destination: z.ZodType<Destination> = z.object({
   applicationId: channelSnowflakeSchema,
@@ -23,6 +25,7 @@ interface Assignment extends Destination {
   applicationRevision: string;
   installationRevision: string;
   expectedRevision?: string;
+  claimTtlMs?: number;
   operationId: string;
 }
 
@@ -78,6 +81,17 @@ export function createDiscordBindingStorage(db: typeof import('mongoose')) {
       const row = await bindings.findOne(key(input)).select('revision').read('primary').lean();
       return row?.revision ?? null;
     },
+    /** Management reads the stored grant at an expected revision so cleanup works after disconnect. */
+    async recorded(input: Destination, expectedRevision: string): Promise<Grant | null> {
+      const partition = key(input);
+      const rev = z.uuid().parse(expectedRevision);
+      const record = await bindings
+        .findOne({ ...partition, revision: rev, 'current.token': rev })
+        .select('current')
+        .read('primary')
+        .lean();
+      return record?.current ?? null;
+    },
     async read(input: Destination, expectedRevision?: string): Promise<Grant | null> {
       const partition = key(input);
       if (expectedRevision != null) z.uuid().parse(expectedRevision);
@@ -107,10 +121,17 @@ export function createDiscordBindingStorage(db: typeof import('mongoose')) {
       z.uuid().parse(input.installationRevision);
       z.string().min(1).max(256).parse(input.agentId);
       z.string().min(1).parse(input.actorId);
+      const lease = z
+        .number()
+        .int()
+        .min(1000)
+        .max(3_600_000)
+        .parse(input.claimTtlMs ?? 60_000);
       await ready();
-      const [guild, actor] = await Promise.all([
+      const [guild, actor, stagedNow] = await Promise.all([
         installation(input, input.installationRevision, input.applicationRevision),
         active(db, input.actorId, tenant()),
+        readServerTime(db),
       ]);
       if (!actor) return { ok: false, code: 'owner_unavailable' };
       if (!guild) return { ok: false, code: 'installation_changed' };
@@ -121,6 +142,7 @@ export function createDiscordBindingStorage(db: typeof import('mongoose')) {
         installationRevision: input.installationRevision,
       };
       const previous = { ...partition, revision: expected ?? { $exists: false } };
+      const leaseId = randomUUID();
       let staged = false;
       try {
         const result = await bindings.updateOne(
@@ -131,7 +153,9 @@ export function createDiscordBindingStorage(db: typeof import('mongoose')) {
               applicationOwner: guild.applicationOwner,
               installationOwner: guild.createdBy,
             },
-            $set: { pending: next },
+            $set: {
+              pending: { ...next, leaseId, expiresAt: new Date(stagedNow.getTime() + lease) },
+            },
           },
           { upsert: expected === undefined },
         );
@@ -143,6 +167,7 @@ export function createDiscordBindingStorage(db: typeof import('mongoose')) {
         const candidate = {
           ...previous,
           'pending.token': token,
+          'pending.leaseId': leaseId,
           'pending.createdBy': input.actorId,
           'pending.agentId': input.agentId,
           'pending.installationRevision': input.installationRevision,
@@ -156,10 +181,11 @@ export function createDiscordBindingStorage(db: typeof import('mongoose')) {
           else await bindings.updateOne(candidate, { $unset: { pending: '' } });
           return { ok: false, code: owner ? 'installation_changed' : 'owner_unavailable' };
         }
-        const published = await bindings.updateOne(candidate, {
-          $set: { current: next, revision: token },
-          $unset: { pending: '' },
-        });
+        const publishNow = await readServerTime(db);
+        const published = await bindings.updateOne(
+          { ...candidate, 'pending.expiresAt': { $gt: publishNow } },
+          { $set: { current: next, revision: token }, $unset: { pending: '' } },
+        );
         if (published.matchedCount === 1) return { ok: true, revision: token };
       }
       const replay = await bindings
