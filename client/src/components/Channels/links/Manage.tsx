@@ -247,7 +247,8 @@ export default function Manage({
             <Button
               variant="outline"
               className="self-center"
-              disabled={links.isFetchingNextPage}
+              // A next page fetched during a reread would cancel it and append to stale rows.
+              disabled={links.isFetching || busy}
               onClick={more}
             >
               {localize('com_ui_load_more')}

@@ -380,6 +380,27 @@ describe('manage dialog', () => {
     expect(await within(dialog).findByRole('alert')).toBeInTheDocument();
   });
 
+  test('Load more waits for the reread after a disconnect', async () => {
+    service.getChannelProviderLinks.mockResolvedValue(page([link('d1'), link('d2')], 'c2'));
+    const { user } = setup();
+    const dialog = await openDiscord(user);
+    await user.click(await within(dialog).findByRole('button', { name: /^Disconnect Guild d1/ }));
+    let release = () => {};
+    service.getChannelProviderLinks.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          release = () => resolve(page([link('d1', { state: 'revoked' }), link('d2')], 'c2'));
+        }),
+    );
+    await user.click(within(dialog).getByRole('button', { name: /^Confirm disconnecting/ }));
+    await waitFor(() => expect(service.getChannelProviderLinks).toHaveBeenCalledTimes(2));
+    expect(within(dialog).getByRole('button', { name: 'Load more' })).toBeDisabled();
+    release();
+    await waitFor(() =>
+      expect(within(dialog).getByRole('button', { name: 'Load more' })).toBeEnabled(),
+    );
+  });
+
   test('Disconnect all names the count, can be cancelled, and sends the summary count', async () => {
     const { user } = setup();
     const dialog = await openDiscord(user);
