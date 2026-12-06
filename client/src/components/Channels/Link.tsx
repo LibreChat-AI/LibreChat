@@ -32,7 +32,6 @@ export const linkErrorKeys: Record<ChannelIdentityError, TranslationKeys> = {
   revoked: 'com_ui_channel_link_revoked',
   reauthenticate: 'com_ui_discord_link_reauthenticate',
   unavailable: 'com_ui_channel_link_error',
-  reauthenticate: 'com_ui_channel_link_error',
 };
 
 const pageCopy = {
