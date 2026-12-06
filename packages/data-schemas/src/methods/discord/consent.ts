@@ -47,6 +47,7 @@ type PersonalConsent = Pick<
   | 'channelId'
   | 'actorId'
   | 'bindingRevision'
+  | 'actorHandle'
 >;
 interface Worker {
   eventId: string;
@@ -70,7 +71,7 @@ const cleared = {
 } as const;
 const listed = { $in: ['accepted', 'active', 'revoked'] };
 const fields =
-  'linkId revision state expiresAt applicationId guildId installationId channelId actorId bindingRevision';
+  'linkId revision state expiresAt applicationId guildId installationId channelId actorId bindingRevision actorHandle';
 const objectId = z.string().regex(/^[a-f0-9]{24}$/);
 const bound = z.number().int().min(1).max(1000);
 

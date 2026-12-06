@@ -2,8 +2,8 @@ import express from 'express';
 import request from 'supertest';
 import { generateKeyPairSync, sign } from 'node:crypto';
 import { discordChannelConfigSchema } from 'librechat-data-provider';
+import type { DiscordAdmission, DiscordInteraction } from './control';
 import type { DiscordIngressDecision } from './telemetry';
-import type { DiscordAdmission } from './control';
 import { createDiscordControl } from './control';
 
 const service = 'd'.repeat(40);
@@ -220,5 +220,45 @@ describe('Discord interaction decisions', () => {
       .send(envelope(command(link)))
       .expect(200, { type: 5, data: { flags: 64 } });
     expect(observe.mock.calls[0][0].traceId).toBeUndefined();
+  });
+});
+
+describe('Discord interaction capture', () => {
+  const capture = async (body: object) => {
+    const submit = jest.fn<Promise<DiscordAdmission>, [DiscordInteraction, ...unknown[]]>(
+      async () => 'accepted',
+    );
+    const control = createDiscordControl({
+      serviceToken: () => service,
+      slackToken: () => slack,
+      policy: async () => policy,
+      security: async () => security,
+      submit,
+      flushed: async () => undefined,
+    });
+    const server = express();
+    server.use(express.json());
+    server.post('/control/:applicationId/interaction', control.interaction);
+    await request(server)
+      .post('/control/' + app + '/interaction')
+      .set('Authorization', 'Bearer ' + service)
+      .send(envelope(body))
+      .expect(200, { type: 5, data: { flags: 64 } });
+    return submit.mock.calls[0][0];
+  };
+
+  it('keeps the Discord handle only when it has the documented username shape', async () => {
+    const member = (username?: string) => ({ member: { user: { id: '765', username } } });
+    expect((await capture(command(link, member('sam_01.x')))).actorHandle).toBe('sam_01.x');
+    for (const username of [undefined, 'Sam', 'sam smith', 's'.repeat(33), 'x', '@everyone'])
+      expect(await capture(command(link, member(username)))).not.toHaveProperty('actorHandle');
+  });
+
+  it('still admits the removed confirm button as an inert confirm command', async () => {
+    const event = await capture({
+      ...command({ component_type: 2, custom_id: 'b'.repeat(43) }),
+      type: 3,
+    });
+    expect(event).toMatchObject({ command: 'confirm', reference: 'b'.repeat(43) });
   });
 });
