@@ -52,7 +52,8 @@ describe.each(['standalone', 'replica set'])('Discord management service on %s',
     await mongo?.stop();
   });
 
-  function fixture(revoke = false, keys = current) {
+  type Answer = (url: string, token: string) => Response | undefined;
+  function fixture(revoke = false, keys = current, answer?: Answer) {
     const applications = createDiscordApplicationStorage(db);
     const states = createDiscordInstallStorage(db);
     const logError = jest.fn();
@@ -63,8 +64,11 @@ describe.each(['standalone', 'replica set'])('Discord management service on %s',
         maxResponseBytes: 8192,
         requestTimeoutMs: 1000,
       },
-      fetch: async (url) => {
+      fetch: async (url, init) => {
         if (revoke) await db.models.User.updateOne({ _id: user }, { $set: { role: 'USER' } });
+        const auth = new Headers(init.headers).get('authorization') ?? '';
+        const answered = answer?.(url, auth.replace(/^Bot /, ''));
+        if (answered) return answered;
         const data = url.endsWith('/applications/@me')
           ? {
               id: applicationId,
@@ -86,8 +90,10 @@ describe.each(['standalone', 'replica set'])('Discord management service on %s',
       guilds: createDiscordGuildStorage(db),
       provider,
       logError,
-      canManage: async () =>
-        Boolean(await db.models.User.exists({ _id: user, tenantId, role: 'ADMIN' })),
+      canManage: async (actor) =>
+        Boolean(
+          await db.models.User.exists({ _id: actor.id, tenantId: actor.tenantId, role: 'ADMIN' }),
+        ),
       settings: async () => ({
         enabled: true,
         flowLifetimeMs: 60000,
@@ -248,4 +254,85 @@ describe.each(['standalone', 'replica set'])('Discord management service on %s',
         code: 'unknown_key',
       });
     }));
+
+  describe('application ID squatting', () => {
+    const otherTenant = 'squatter';
+    const otherUser = new mongoose.Types.ObjectId();
+    const other = { id: String(otherUser), tenantId: otherTenant };
+    const input = { applicationId, botToken: 'bad-bot', clientSecret: 'test-secret' };
+    const raw = () =>
+      db.connection.collection<{ _id: string; tenantId?: string }>(
+        db.models.DiscordApplication.collection.collectionName,
+      );
+    const rows = () => raw().countDocuments({ _id: applicationId });
+    const row = () => raw().findOne({ _id: applicationId });
+    const refuse: Answer = (_url, token) =>
+      token === 'bad-bot' ? new Response('{}', { status: 401 }) : undefined;
+    const foreign: Answer = (url, token) =>
+      token === 'bad-bot' && url.endsWith('/applications/@me')
+        ? new Response(
+            JSON.stringify({
+              id: '123456789012345699',
+              name: 'Other',
+              verify_key: 'cd'.repeat(32),
+              bot_require_code_grant: true,
+            }),
+          )
+        : undefined;
+    beforeEach(async () => {
+      await db.models.User.collection.updateOne(
+        { _id: otherUser },
+        { $set: { tenantId: otherTenant, role: 'ADMIN' } },
+        { upsert: true },
+      );
+      await db.models.DiscordApplication.collection.deleteMany({});
+    });
+    afterAll(() => db.models.DiscordApplication.collection.deleteMany({}));
+
+    it.each([
+      ['a token Discord rejects', refuse, 'provider_refused'],
+      ['a token for another application', foreign, 'application_changed'],
+    ] as const)('writes no reservation for %s', (_name, answer, code) =>
+      scope(async () => {
+        const { service, applications } = fixture(false, current, answer);
+        const configure = jest.spyOn(applications, 'configure');
+        await expect(service.configure(principal, input)).resolves.toEqual({
+          ok: false,
+          error: { code },
+        });
+        expect(configure).not.toHaveBeenCalled();
+        expect(await rows()).toBe(0);
+        const claimed = await tenantStorage.run({ tenantId: otherTenant }, () =>
+          fixture(false, current, answer).service.configure(other, {
+            ...input,
+            botToken: 'test-bot',
+          }),
+        );
+        expect(claimed).toMatchObject({ ok: true });
+        expect(await row()).toMatchObject({ tenantId: otherTenant });
+      }),
+    );
+
+    it('keeps a bad-token attempt from reserving an ID in either tenant', async () => {
+      await tenantStorage.run({ tenantId: otherTenant }, async () => {
+        const { service } = fixture(false, current, refuse);
+        expect(await service.configure(other, input)).toMatchObject({ ok: false });
+      });
+      expect(await rows()).toBe(0);
+      const owned = await scope(() =>
+        fixture(false, current, refuse).service.configure(principal, {
+          ...input,
+          botToken: 'test-bot',
+        }),
+      );
+      if (!owned.ok) throw new Error(owned.error.code);
+      const before = await row();
+      await tenantStorage.run({ tenantId: otherTenant }, async () => {
+        const { service } = fixture(false, current, refuse);
+        expect(await service.configure(other, input)).toMatchObject({ ok: false });
+      });
+      expect(await rows()).toBe(1);
+      expect(await row()).toEqual(before);
+    });
+  });
 });
