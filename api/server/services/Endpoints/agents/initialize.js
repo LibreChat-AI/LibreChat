@@ -726,7 +726,7 @@ const initializeClientWithProvider = async ({
       requestedSelections: runtimeRequestBody?.codeWorkspaces,
       defaultSelections: authority?.codeWorkspaces,
       schedule: scheduleWorkspaceAdmission(req, authority, {
-        userId,
+        userId: req.user.id,
         getAppConfig,
         codeExecutionAvailable: codeEnvAvailable,
         statefulSessionsAvailable,
