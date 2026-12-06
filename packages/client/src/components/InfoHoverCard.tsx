@@ -54,6 +54,7 @@ const InfoHoverCard = ({
   const contentId = useId();
   const triggerRef = useRef<HTMLButtonElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
+  const dismissedWhileFocusedRef = useRef(false);
   const pointerDownRef = useRef<{ wasOpen: boolean; pointerType: string } | null>(null);
   const touchTapRef = useRef<{
     pointerId: number;
@@ -86,9 +87,20 @@ const InfoHoverCard = ({
       }
       setOpenState(false);
     };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') {
+        return;
+      }
+      event.preventDefault();
+      event.stopPropagation();
+      dismissedWhileFocusedRef.current = true;
+      setOpenState(false);
+    };
     document.addEventListener('pointerdown', handleOutsidePointerDown, true);
+    document.addEventListener('keydown', handleKeyDown, true);
     return () => {
       document.removeEventListener('pointerdown', handleOutsidePointerDown, true);
+      document.removeEventListener('keydown', handleKeyDown, true);
     };
   }, [open, setOpenState]);
 
@@ -97,9 +109,13 @@ const InfoHoverCard = ({
       openDelay={50}
       open={open}
       onOpenChange={(next) => {
-        if (!disabled) {
-          setOpenState(next);
+        if (disabled) {
+          return;
         }
+        if (next && dismissedWhileFocusedRef.current) {
+          return;
+        }
+        setOpenState(next);
       }}
     >
       <HoverCardTrigger asChild>
@@ -115,12 +131,17 @@ const InfoHoverCard = ({
               : 'inline-flex items-center justify-center rounded-sm',
             className,
           )}
+          onPointerEnter={() => {
+            dismissedWhileFocusedRef.current = false;
+          }}
           onFocus={() => {
+            dismissedWhileFocusedRef.current = false;
             if (!disabled) {
               setOpenState(true);
             }
           }}
           onBlur={(event) => {
+            dismissedWhileFocusedRef.current = false;
             pointerDownRef.current = null;
             touchTapRef.current = null;
             if (!contentRef.current?.contains(event.relatedTarget as Node | null)) {
@@ -128,6 +149,7 @@ const InfoHoverCard = ({
             }
           }}
           onPointerDown={(event) => {
+            dismissedWhileFocusedRef.current = false;
             if (event.pointerType === 'touch' || event.pointerType === 'pen') {
               /* Radix HoverCardTrigger calls preventDefault() on touchstart, which suppresses
                * synthesized click events on real touch browsers; handle taps on pointerup. */
@@ -171,6 +193,7 @@ const InfoHoverCard = ({
             if (disabled) {
               return;
             }
+            dismissedWhileFocusedRef.current = false;
             if (touchTapRef.current?.handled) {
               touchTapRef.current = null;
               return;

@@ -117,24 +117,32 @@ describe('InfoHoverCard', () => {
     expect(screen.getByText('Click hint')).toBeVisible();
   });
 
-  it('dismisses on Escape without closing a parent dialog', () => {
-    const onOpenChange = jest.fn();
-    render(
-      <OGDialog open onOpenChange={onOpenChange}>
-        <OGDialogContent aria-describedby={undefined}>
-          <OGDialogTitle>Settings</OGDialogTitle>
-          <InfoHoverCard text="Dialog hint" />
-        </OGDialogContent>
-      </OGDialog>,
-    );
+  it('dismisses on Escape without closing a parent dialog or reopening from Radix openDelay', () => {
+    jest.useFakeTimers();
+    try {
+      const onOpenChange = jest.fn();
+      render(
+        <OGDialog open onOpenChange={onOpenChange}>
+          <OGDialogContent aria-describedby={undefined}>
+            <OGDialogTitle>Settings</OGDialogTitle>
+            <InfoHoverCard text="Dialog hint" />
+          </OGDialogContent>
+        </OGDialog>,
+      );
 
-    const trigger = screen.getByRole('button', { name: 'Dialog hint' });
-    fireEvent.focus(trigger);
-    expect(screen.getByText('Dialog hint')).toBeVisible();
+      const trigger = screen.getByRole('button', { name: 'Dialog hint' });
+      fireEvent.focus(trigger);
+      expect(screen.getByText('Dialog hint')).toBeVisible();
 
-    fireEvent.keyDown(document, { key: 'Escape' });
-    expect(screen.queryByText('Dialog hint')).not.toBeInTheDocument();
-    expect(onOpenChange).not.toHaveBeenCalled();
+      fireEvent.keyDown(document, { key: 'Escape' });
+      expect(screen.queryByText('Dialog hint')).not.toBeInTheDocument();
+      expect(onOpenChange).not.toHaveBeenCalled();
+
+      jest.advanceTimersByTime(100);
+      expect(screen.queryByText('Dialog hint')).not.toBeInTheDocument();
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   it('renders rich content with an explicit accessible label', () => {
