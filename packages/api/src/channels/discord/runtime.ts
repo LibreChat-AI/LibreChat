@@ -17,11 +17,11 @@ import type {
 } from '@librechat/data-schemas';
 import type { DiscordChannelConfig } from 'librechat-data-provider';
 import type { RequestHandler } from 'express';
+import type { DiscordProviderClient, DiscordMetadataCache } from './client';
 import type { SlackWorkspaceAdminDependencies } from '../workspaceRuntime';
 import type { GetAppConfigOptions } from '~/app/service';
 import type { DiscordManagementHandlers } from './http';
 import type { SafeErrorMetadata } from '~/utils/errors';
-import type { DiscordProviderClient } from './client';
 import type { DiscordKeyring } from './keys';
 import { createDiscordManagementHandlers, DISCORD_CALLBACK_PATH } from './http';
 import { createSlackWorkspaceAdminGuard } from '../workspaceRuntime';
@@ -60,13 +60,19 @@ const disabledProvider: DiscordProviderClient = {
 export function createDiscordProviderFactory(deps: {
   fetch: (url: string, init: RequestInit) => Promise<Response>;
   publicBaseUrl?: string;
+  /** Shared metadata cache for read paths, bounded by `management.metadataCacheMs`. */
+  cache?: DiscordMetadataCache;
 }): (config: DiscordHttpConfig) => DiscordProviderClient {
   const redirectUri = getOAuthCallbackUrl(
     deps.publicBaseUrl || 'http://localhost:3080',
     DISCORD_CALLBACK_PATH,
   );
   return (config) =>
-    createDiscordProviderClient({ fetch: deps.fetch, config: { ...config, redirectUri } });
+    createDiscordProviderClient({
+      fetch: deps.fetch,
+      cache: deps.cache,
+      config: { ...config, redirectUri, metadataCacheMs: config.management.metadataCacheMs },
+    });
 }
 
 export function createDiscordManagementRuntime(
@@ -85,6 +91,7 @@ export function createDiscordManagementRuntime(
     publicBaseUrl?: string;
     clientBaseUrl?: string;
     fetch: (url: string, init: RequestInit) => Promise<Response>;
+    cache?: DiscordMetadataCache;
     logger: { error: (message: string, metadata: SafeErrorMetadata) => void };
   },
 ): DiscordManagementHandlers {

@@ -284,6 +284,7 @@ export function createDiscordManagementService(deps: {
           guildId: guild.guildId,
           channelId: input.externalChannelId,
           botToken: await open(app.encryptedBotToken, app),
+          fresh: true,
         });
         if (!checked.ok) return failure(checked.error.code);
         if (!(await allowed(principal, agentId))) return failure('forbidden');
@@ -387,6 +388,7 @@ export function createDiscordManagementService(deps: {
           applicationId: data.applicationId,
           botToken,
           ...(current ? { expectedBotUserId: current.botUserId } : {}),
+          fresh: true,
         });
         if (!(await authorized(principal))) return failure('forbidden');
         if (!(await settings()).enabled) return failure('not_configured');

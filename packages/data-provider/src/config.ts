@@ -6567,6 +6567,10 @@ export enum CacheKeys {
    * Key for pending WebAuthn (passkey) ceremony challenges (one-time-use, short TTL).
    */
   PASSKEY_CHALLENGE = 'PASSKEY_CHALLENGE',
+  /**
+   * Key for Discord bot-token metadata reads (application, channel, guild, member), short TTL.
+   */
+  DISCORD_METADATA = 'DISCORD_METADATA',
 }
 
 export const AUTH_USER_DOC_BY_ID_PREFIX = 'auth-user-doc-byid';
