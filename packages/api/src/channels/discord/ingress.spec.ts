@@ -14,7 +14,6 @@ import {
   createModels,
   createMethods,
   tenantStorage,
-  decryptV3,
   createDiscordApplicationLookup,
   createDiscordApplicationStorage,
   createDiscordGuildStorage,
@@ -24,6 +23,7 @@ import {
   createDiscordConsentStorage,
   createDiscordBindingStorage,
 } from '@librechat/data-schemas';
+import { createDiscordDeploymentKeys, discordInboxScope } from './keys';
 import { createDiscordAskOwner } from './commandAuthority';
 import { createDiscordCommandService } from './commands';
 import { encryptCredential } from '~/crypto/credentials';
@@ -179,6 +179,7 @@ describe.each(['standalone', 'replica set'])('signed Discord ingress on %s', (to
       admission: createDiscordAdmissionLookup(db),
       markFlushed: createDiscordAckMarker(db),
       credentialKey: () => process.env.CREDS_KEY,
+      keys: createDiscordDeploymentKeys(process.env),
       logger: { info },
     });
     app.use(express.json());
@@ -385,14 +386,15 @@ describe.each(['standalone', 'replica set'])('signed Discord ingress on %s', (to
         ['/guilds/' + guildId + '/members/' + actorId]: { roles: [] },
       };
       const applications = createDiscordApplicationStorage(db);
-      const decrypt = jest.fn(async (value: string) => decryptV3(value));
+      const keys = createDiscordDeploymentKeys(process.env);
+      const open = jest.fn(keys.open);
       const personal = createDiscordPersonalLinks({
         bindings,
         consent,
         guilds,
         applications,
         canUse: async () => true,
-        decrypt,
+        keys: { open },
         readSettings: async () => discordChannelConfigSchema.parse({ enabled: true }),
         provider: createDiscordProviderFactory({
           fetch: async (url) =>
@@ -402,7 +404,7 @@ describe.each(['standalone', 'replica set'])('signed Discord ingress on %s', (to
       const visible = (await personal.list(userId)).find(
         (x) => x.linkId === 'discord.' + issued.linkId,
       );
-      expect(decrypt).toHaveBeenCalledTimes(1);
+      expect(open).toHaveBeenCalledTimes(1);
       expect(visible).toMatchObject({
         state: 'active',
         destination: { guild: 'Guild', channel: 'support' },
@@ -738,7 +740,17 @@ describe.each(['standalone', 'replica set'])('signed Discord ingress on %s', (to
     expect(rows).toHaveLength(1);
     expect(rows[0].tenantId).toBe(tenantId);
     expect(JSON.stringify(rows)).not.toContain(command.token);
-    expect(JSON.parse(decryptV3(rows[0].encryptedPayload))).toMatchObject({
+    const keys = createDiscordDeploymentKeys(process.env);
+    expect(rows[0].encryptedPayload).toMatch(/^v4:/);
+    await expect(
+      keys.open('inbox', rows[0].encryptedPayload, discordInboxScope('123', '1')),
+    ).rejects.toMatchObject({ code: 'tampered' });
+    const opened = await keys.open(
+      'inbox',
+      rows[0].encryptedPayload,
+      discordInboxScope(rows[0].applicationId, rows[0].eventId),
+    );
+    expect(JSON.parse(opened)).toMatchObject({
       command: 'link',
       commandId: '431',
       registrationGeneration,

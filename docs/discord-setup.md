@@ -57,3 +57,20 @@ Suggested alerts:
 
 - Fast path: p95 of `discord_ingress_latency_seconds{path="fast"}` above 500 ms.
 - Durable path ACK: p95 of `discord_ingress_latency_seconds{path="durable"}` above 1,500 ms.
+
+## Rotate the credential key
+
+Discord bot tokens, client secrets and queued interactions are sealed with keys derived from
+`CREDS_KEY`. To rotate it:
+
+1. Set `CREDS_KEY_PREVIOUS` to the current `CREDS_KEY` and set `CREDS_KEY` to the new 64-character
+   hex key, then restart LibreChat.
+2. In Settings, open each Discord application, choose **Update credentials** and save. The
+   credential fields may stay blank. A saved application is sealed with the new key.
+3. After every application was saved and `inbox.retentionMs` (24 hours by default) has passed,
+   remove `CREDS_KEY_PREVIOUS` and restart.
+
+`CREDS_KEY_PREVIOUS` covers Discord data only. Credentials and queued interactions stored before
+this format carry no key id: while `CREDS_KEY_PREVIOUS` is set they are read with it, otherwise
+with `CREDS_KEY`. They are sealed again the next time the application is saved, so finish step 2
+for every application before rotating a second time.

@@ -179,6 +179,7 @@ export { applyDiscordAskMemoryPolicy } from './channels/discord/ask';
 export { createDiscordAskOwner } from './channels/discord/commandAuthority';
 export * from './channels/discord/browser';
 export * from './channels/discord/personal';
+export * from './channels/discord/keys';
 export * from './channels/workspaces';
 export * from './channels/workspaceHttp';
 export * from './channels/workspaceRuntime';

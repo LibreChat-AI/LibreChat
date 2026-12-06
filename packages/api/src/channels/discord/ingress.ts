@@ -7,10 +7,11 @@ import type {
 import type { DiscordChannelConfig } from 'librechat-data-provider';
 import type { AdmittedInteraction, DiscordConsentAuthority } from './commands';
 import type { DiscordMetricsSink } from './telemetry';
-import { encryptCredential } from '~/crypto/credentials';
+import type { DiscordKeyring } from './keys';
 import { createDiscordTelemetry } from './telemetry';
 import { createDiscordControl } from './control';
 import { manifestVersion } from './manifest';
+import { discordInboxScope } from './keys';
 
 export function createDiscordIngressRuntime(deps: {
   readSettings: () => Promise<DiscordChannelConfig>;
@@ -24,6 +25,7 @@ export function createDiscordIngressRuntime(deps: {
   ) => ReturnType<typeof createDiscordInboxStorage>;
   markFlushed: (applicationId: string, eventId: string) => Promise<void>;
   credentialKey: () => string | undefined;
+  keys: Pick<DiscordKeyring, 'seal'>;
   askOwner?: (
     event: AdmittedInteraction,
     admitted: DiscordConsentAuthority | null,
@@ -119,12 +121,14 @@ export function createDiscordIngressRuntime(deps: {
             awaitFlush: true,
             publicReply: Boolean(askOwner && event.ask?.public),
             expiresAt,
-            encryptedPayload: await encryptCredential(
+            encryptedPayload: deps.keys.seal(
+              'inbox',
               JSON.stringify({
                 ...captured,
                 ...(event.ask && { ask: { ...event.ask, public: Boolean(askOwner) } }),
                 ...(askOwner ? { askOwner } : {}),
               }),
+              discordInboxScope(event.applicationId, event.eventId),
             ),
           },
           now,

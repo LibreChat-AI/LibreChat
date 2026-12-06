@@ -23,10 +23,11 @@ export interface DiscordInboxSubmission {
   expiresAt: Date;
 }
 
+/** A sealed `v4:` envelope, or the `v3:` format of occurrences admitted before it. */
 export const discordInboxCiphertext: z.ZodType<string> = z
   .string()
   .max(65536)
-  .regex(/^v3:[a-f0-9]{32}:(?:[a-f0-9]{2})+$/);
+  .regex(/^(?:v3:[a-f0-9]{32}:(?:[a-f0-9]{2})+|v4:[\w-]{11}:[\w-]{16}:[\w-]{22}:[\w-]+)$/);
 const admission: z.ZodType<DiscordInboxSubmission> = z.strictObject({
   applicationId: channelSnowflakeSchema,
   eventId: channelSnowflakeSchema,

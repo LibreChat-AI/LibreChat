@@ -105,9 +105,19 @@ describe.each(['standalone', 'replica set'])('Discord durable inbox on %s', (top
     const now = new Date();
     const item = make(now);
     const store = createDiscordInboxStorage(db, routingKey);
+    const sealed = ['v4', 'k'.repeat(11), 'n'.repeat(16), 't'.repeat(22), 'c2VhbGVk'].join(':');
+    for (const encryptedPayload of [
+      'private-token',
+      'v4:short',
+      sealed.slice(0, -9),
+      'v5:' + sealed,
+    ])
+      await expect(scope(() => store.submit({ ...item, encryptedPayload }, now))).rejects.toThrow();
     await expect(
-      scope(() => store.submit({ ...item, encryptedPayload: 'private-token' }, now)),
-    ).rejects.toThrow();
+      scope(() =>
+        store.submit({ ...item, eventId: '123456789012345999', encryptedPayload: sealed }, now),
+      ),
+    ).resolves.toEqual({ ok: true, duplicate: false });
     const results = await scope(() =>
       Promise.all(
         Array.from({ length: 12 }, (_, i) =>

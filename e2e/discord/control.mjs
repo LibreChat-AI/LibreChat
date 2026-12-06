@@ -8,6 +8,7 @@ const { discordChannelConfigSchema } = require('librechat-data-provider');
 const {
   createDiscordIngressRuntime,
   createDiscordExecutionRuntime,
+  createDiscordDeploymentKeys,
   encryptCredential,
 } = require('@librechat/api');
 const {
@@ -72,6 +73,7 @@ const common = {
   serviceToken: () => process.env.DISCORD_SERVICE_TOKEN,
   slackToken: () => process.env.CHANNEL_SERVICE_TOKEN,
   credentialKey: () => process.env.CREDS_KEY,
+  keys: createDiscordDeploymentKeys(process.env),
 };
 const logger = { info: () => {}, warn: () => {} };
 const ingress = createDiscordIngressRuntime({

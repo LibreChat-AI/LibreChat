@@ -17,8 +17,8 @@ import type {
   createDiscordManagementSettingsReader,
 } from './runtime';
 import type { DiscordMetricsSink } from './telemetry';
+import type { DiscordKeyring } from './keys';
 import { createDiscordAskOwner, createDiscordCommandAuthority } from './commandAuthority';
-import { encryptCredential, decryptCredential } from '~/crypto/credentials';
 import { createDiscordCommandService, discordConsentKey } from './commands';
 import { createDiscordAskGeneration } from './generation';
 import { acceptsChannelServiceToken } from '../service';
@@ -67,6 +67,7 @@ export function createDiscordExecutionRuntime(
       serviceToken: () => string | undefined;
       slackToken: () => string | undefined;
       credentialKey: () => string | undefined;
+      keys: Pick<DiscordKeyring, 'seal' | 'open'>;
       generation?: Parameters<typeof createDiscordAskGeneration>[0];
       webBase?: string;
       logger: Parameters<typeof createDiscordTelemetry>[0]['logger'] & {
@@ -127,8 +128,7 @@ export function createDiscordExecutionRuntime(
       });
       return execute(event, fence);
     },
-    encrypt: encryptCredential,
-    decrypt: decryptCredential,
+    keys: deps.keys,
     scoped: (tenantId, run) => tenantStorage.run({ tenantId }, run),
     timeoutMs: async () => {
       const policy = await settings();
