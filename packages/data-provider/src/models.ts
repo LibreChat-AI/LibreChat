@@ -105,8 +105,8 @@ export type TModelSpec = {
    * is shown for them, only for the outer `run_tools_with_bash` call.
    * `true` selects every tool that allows it, a string array only the named
    * tools, matched against the spec's resolved tool ids or a capability.
-   * MCP tools and the Agent Builder reads (`list_agents`, `get_agent`) allow
-   * it; other host tools and any tool declared direct-only never do. `false`
+   * MCP tools and the Agent Builder reads (`list_agents`, `get_agent`,
+   * `list_models`) allow it; other host tools and any tool declared direct-only never do. `false`
    * is the same as omitting it. Requires the `programmatic_tools` and
    * `execute_code` agent capabilities. Applies only to the spec's ephemeral
    * agent: when the preset selects a saved agent (`agent_id`), that agent

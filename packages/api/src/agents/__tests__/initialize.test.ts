@@ -7835,7 +7835,7 @@ describe('initializeAgent — agent_builder marker', () => {
   it('expands the marker into direct-only read tools that stay bound by default', async () => {
     const tools = byName(await initialize(undefined, true));
 
-    expect([...tools.keys()]).toEqual(['list_agents', 'get_agent']);
+    expect([...tools.keys()]).toEqual(['list_agents', 'get_agent', 'list_models']);
     expect(tools.get('list_agents')?.allowed_callers).toEqual(['direct']);
     expect(tools.get('list_agents')?.defer_loading).toBeUndefined();
   });
@@ -7868,7 +7868,7 @@ describe('initializeAgent — agent_builder marker', () => {
     const builder = { create: { fields: ['name', 'provider', 'model'] } };
     const tools = byName(await initialize(undefined, true, { builder }));
 
-    expect([...tools.keys()]).toEqual(['list_agents', 'get_agent', 'create_agent']);
+    expect([...tools.keys()]).toEqual(['list_agents', 'get_agent', 'list_models', 'create_agent']);
     expect(Object.keys(tools.get('create_agent')?.parameters?.properties ?? {})).toEqual([
       'name',
       'provider',
@@ -7897,7 +7897,7 @@ describe('initializeAgent — agent_builder marker', () => {
     const builder = { update: { fields: ['description', 'tools'] } };
     const tools = byName(await initialize(undefined, true, { builder }));
 
-    expect([...tools.keys()]).toEqual(['list_agents', 'get_agent', 'update_agent']);
+    expect([...tools.keys()]).toEqual(['list_agents', 'get_agent', 'list_models', 'update_agent']);
     expect(tools.get('update_agent')?.allowed_callers).toEqual(['direct']);
     expect(Object.keys(tools.get('update_agent')?.parameters?.properties ?? {})).toEqual([
       'id',
@@ -8036,7 +8036,14 @@ describe('initializeAgent — agent_builder marker', () => {
     const PTC = AgentConstants.BASH_PROGRAMMATIC_TOOL_CALLING;
     const codeCallers = (result: Awaited<ReturnType<typeof initializeAgent>>) => {
       const tools = byName(result);
-      const names = ['list_agents', 'get_agent', 'create_agent', 'update_agent', PTC];
+      const names = [
+        'list_agents',
+        'get_agent',
+        'list_models',
+        'create_agent',
+        'update_agent',
+        PTC,
+      ];
       return Object.fromEntries(
         names.map((name) => [
           name,
@@ -8057,6 +8064,7 @@ describe('initializeAgent — agent_builder marker', () => {
     const readsFromCode = {
       list_agents: fromCode,
       get_agent: fromCode,
+      list_models: fromCode,
       create_agent: direct,
       update_agent: direct,
       [PTC]: direct,

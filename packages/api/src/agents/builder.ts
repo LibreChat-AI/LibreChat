@@ -4,11 +4,12 @@
  * An agent that carries the marker in `tools` gets the builder tools when the deployment
  * lists `agent_builder` in `endpoints.agents.capabilities`. Every call runs as the user who
  * sent the message, with the same checks as the agent side panel: `list_agents` reads through
- * the panel's listing ACL, `get_agent` authorizes through `authorizeAgent`, `create_agent`
- * saves through `createAgent`, the panel's create service, and `update_agent` authorizes for
- * EDIT and saves through `updateAgent`, the panel's update service. Write tools are offered only
- * for the operations `endpoints.agents.builder` lists, with a schema of the listed fields.
- * Results send only fixed fields, stable error codes and safe details to the model.
+ * the panel's listing ACL, `get_agent` authorizes through `authorizeAgent`, `list_models` reads
+ * the providers and models the panel offers, `create_agent` saves through `createAgent`, the
+ * panel's create service, and `update_agent` authorizes for EDIT and saves through
+ * `updateAgent`, the panel's update service. Write tools are offered only for the operations
+ * `endpoints.agents.builder` lists, with a schema of the listed fields. Results send only
+ * fixed fields, stable error codes and safe details to the model.
  *
  * @module packages/api/src/agents/builder
  */
@@ -72,6 +73,7 @@ export const AGENT_BUILDER_MARKER: AgentCapabilities.agent_builder =
   AgentCapabilities.agent_builder;
 export const LIST_AGENTS_TOOL_NAME = 'list_agents';
 export const GET_AGENT_TOOL_NAME = 'get_agent';
+export const LIST_MODELS_TOOL_NAME = 'list_models';
 
 /** Same cap as the side panel's agent search. */
 const MAX_SEARCH_LENGTH = 100;
@@ -171,7 +173,15 @@ export interface AgentListPage {
   after: string | null;
 }
 
-export interface AgentBuilderWriteDeps {
+/** The providers and models the agent panel offers the user. See {@link createAgentModelLookup}. */
+export interface AgentModelCatalog {
+  /** The providers the user may put on an agent. */
+  getAgentProviders: () => Promise<readonly string[]>;
+  /** The models offered on `provider`, or `null` when agents may not use the provider. */
+  getAgentModels: (provider: string) => Promise<readonly string[] | null>;
+}
+
+export interface AgentBuilderWriteDeps extends Pick<AgentModelCatalog, 'getAgentModels'> {
   /** `createAgent` bound to the calling request's user, config and collaborators. */
   createAgent: (input: AgentBuilderWriteInput) => Promise<AgentBuilderSaveResult>;
   /** `updateAgent` bound the same way; it saves the agent that `authorized` loaded. */
@@ -181,11 +191,6 @@ export interface AgentBuilderWriteDeps {
   ) => Promise<AgentBuilderSaveResult>;
   /** Returns the subset of `tools` the user may attach, with the panel's create rules. */
   filterTools: (tools: string[]) => Promise<string[]>;
-  /**
-   * The models the agent panel offers the user on `provider`, or `null` when agents may not
-   * use the provider. See {@link createAgentModelLookup}.
-   */
-  getAgentModels: (provider: string) => Promise<readonly string[] | null>;
 }
 
 /** Write deps that still take the request; {@link buildAgentBuilderTool} binds them to it. */
@@ -205,7 +210,8 @@ export interface AgentBuilderRequestWriteDeps extends AgentModelLookupDeps {
 export interface AgentBuilderDeps<U extends AgentBuilderUser = AgentBuilderUser>
   extends AuthorizeAgentDeps<AgentBuilderAgent, U>,
     AgentListAccessDeps<U>,
-    AgentBuilderWriteDeps {
+    AgentBuilderWriteDeps,
+    AgentModelCatalog {
   /** The side panel's listing query (`getListAgentsByAccess`). */
   getListAgentsByAccess: (params: {
     accessibleIds: string[] | null;
@@ -243,7 +249,7 @@ export interface AgentDetails extends AgentSummary {
   tools?: string[];
 }
 
-/** Page sizes for `list_agents`, from `endpoints.agents.builder.list`. */
+/** Page sizes for `list_agents` and `list_models`, from `endpoints.agents.builder.list`. */
 export interface AgentBuilderListLimits {
   defaultLimit: number;
   maxLimit: number;
@@ -301,6 +307,96 @@ const getAgentSchema: z.ZodType<GetAgentInput> = z.object({
     .optional()
     .describe('Large fields to add. Request only what the task needs.'),
 });
+
+export interface ListModelsInput {
+  provider?: string;
+  search?: string;
+  limit?: number;
+  cursor?: string;
+}
+
+export interface AgentProviderList {
+  providers: string[];
+}
+
+export interface AgentModelList {
+  provider: string;
+  models: string[];
+  /** Pass back as `cursor`, with the same `provider` and `search`; absent on the last page. */
+  next_cursor?: string;
+}
+
+function createListModelsSchema(limits: AgentBuilderListLimits): z.ZodType<ListModelsInput> {
+  return z.object({
+    provider: z
+      .string()
+      .min(1)
+      .optional()
+      .describe('A provider from `providers`. Omit to list the providers.'),
+    search: z
+      .string()
+      .max(MAX_SEARCH_LENGTH)
+      .optional()
+      .describe('Text to match in model names. Used only with `provider`.'),
+    limit: z
+      .number()
+      .int()
+      .min(1)
+      .max(limits.maxLimit)
+      .optional()
+      .describe(`Model page size, default ${limits.defaultLimit}.`),
+    cursor: z.string().optional().describe('`next_cursor` from the previous page.'),
+  });
+}
+
+const MODEL_CURSOR_PATTERN = /^[1-9][0-9]{0,8}$/;
+
+function encodeModelCursor(offset: number): string {
+  return Buffer.from(String(offset)).toString('base64url');
+}
+
+/** The offset a `list_models` cursor holds, or `null` when the cursor is not one it made. */
+function decodeModelCursor(cursor: string): number | null {
+  const text = Buffer.from(cursor, 'base64url').toString();
+  if (!MODEL_CURSOR_PATTERN.test(text) || encodeModelCursor(Number(text)) !== cursor) {
+    return null;
+  }
+  return Number(text);
+}
+
+/**
+ * Lists what `create_agent` accepts, from the same catalog as its save-time check. Without
+ * `provider`, returns the providers and loads no model list. With `provider`, loads only that
+ * endpoint's models and returns one page. A provider the user may not put on an agent is
+ * `model_not_available`, as in `create_agent`; an unreadable cursor is `invalid_cursor`.
+ * A loader failure is thrown, so the tool returns `unavailable`.
+ */
+export async function listBuilderModels(
+  input: ListModelsInput,
+  catalog: AgentModelCatalog,
+  limits: AgentBuilderListLimits = resolveAgentBuilderLimits(),
+): Promise<AgentBuilderResult<AgentProviderList | AgentModelList>> {
+  const { provider } = input;
+  if (provider == null) {
+    return { ok: true, value: { providers: [...(await catalog.getAgentProviders())] } };
+  }
+  const offset = input.cursor == null ? 0 : decodeModelCursor(input.cursor);
+  if (offset == null) {
+    return { ok: false, error: { code: 'invalid_cursor' } };
+  }
+  const models = await catalog.getAgentModels(provider);
+  if (models == null) {
+    return { ok: false, error: { code: 'model_not_available', details: { fields: ['provider'] } } };
+  }
+  const search = input.search?.trim().slice(0, MAX_SEARCH_LENGTH).toLowerCase();
+  const matched = search ? models.filter((model) => model.toLowerCase().includes(search)) : models;
+  const end = offset + Math.min(input.limit ?? limits.defaultLimit, limits.maxLimit);
+  const value: AgentModelList = { provider, models: matched.slice(offset, end) };
+  if (end < matched.length) {
+    value.next_cursor = encodeModelCursor(end);
+  }
+  return { ok: true, value };
+}
 
 function toSummary(agent: { id?: unknown; name?: unknown; description?: unknown }): AgentSummary {
   return {
@@ -506,8 +602,11 @@ const AGENT_BUILDER_FIELD_SCHEMAS: Record<AgentBuilderField, z.ZodTypeAny> = {
   provider: z
     .string()
     .min(1)
-    .describe('Endpoint the agent runs on, in the form `get_agent` returns it.'),
-  model: z.string().min(1).describe('Model name on that endpoint.'),
+    .describe('Endpoint the agent runs on, one of the `providers` from `list_models`.'),
+  model: z
+    .string()
+    .min(1)
+    .describe('Model name on that endpoint, from `list_models` with this `provider`.'),
   tools: z
     .array(z.string().min(1))
     .describe('Tool ids to attach. Ids the user may not use come back as `unavailable_tools`.'),
@@ -725,25 +824,31 @@ export interface AgentModelLookupDeps {
 }
 
 /**
- * Builds `getAgentModels` for one request from the agent panel's rule: the provider must be
- * one of {@link getAgentProviders}, and the model must be in that endpoint's catalog entry,
- * the list the run-time check (`validateAgentModel`) reads. Only the requested endpoint's
- * models are loaded.
+ * Builds the {@link AgentModelCatalog} for one request from the agent panel's rule: the
+ * provider must be one of {@link getAgentProviders}, and the model must be in that endpoint's
+ * catalog entry, the list the run-time check (`validateAgentModel`) reads. The endpoints
+ * config is loaded once; only a requested endpoint's models are loaded.
  */
 export function createAgentModelLookup(
   req: ServerRequest,
   deps: AgentModelLookupDeps,
-): AgentBuilderWriteDeps['getAgentModels'] {
+): AgentModelCatalog {
   let providers: Promise<string[]> | undefined;
-  return async (provider) => {
-    providers ??= deps
+  const loadProviders = (): Promise<string[]> =>
+    (providers ??= deps
       .getEndpointsConfig(req)
-      .then((config) => getAgentProviders(config, req.config?.endpoints?.agents?.allowedProviders));
-    if (!(await providers).includes(provider)) {
-      return null;
-    }
-    const catalog = await deps.getEndpointModels(req, provider);
-    return catalog?.[resolveModelCatalogKey(provider, catalog)] ?? null;
+      .then((config) =>
+        getAgentProviders(config, req.config?.endpoints?.agents?.allowedProviders),
+      ));
+  return {
+    getAgentProviders: loadProviders,
+    getAgentModels: async (provider) => {
+      if (!(await loadProviders()).includes(provider)) {
+        return null;
+      }
+      const catalog = await deps.getEndpointModels(req, provider);
+      return catalog?.[resolveModelCatalogKey(provider, catalog)] ?? null;
+    },
   };
 }
 
@@ -962,12 +1067,27 @@ const AGENT_BUILDER_TOOLS: readonly AgentBuilderToolSpec[] = [
       getBuilderAgent(user, input as GetAgentInput, deps, filters),
   },
   {
+    name: LIST_MODELS_TOOL_NAME,
+    description:
+      'List the providers and models `create_agent` accepts for the user. Without `provider`, ' +
+      'returns `{ providers }`. With `provider`, returns `{ provider, models }`, one page of ' +
+      'its model names; use `search` only to narrow a long list, and pass `next_cursor` back ' +
+      'as `cursor`, with the same `provider` and `search`, for more. A provider not in ' +
+      '`providers` returns `model_not_available`.',
+    schema: ({ limits }) => createListModelsSchema(limits),
+    rolePermissions: READ_ROLE_PERMISSIONS,
+    access: 'read',
+    run: (_user, input, deps, { limits }) =>
+      listBuilderModels(input as ListModelsInput, deps, limits),
+  },
+  {
     name: CREATE_AGENT_TOOL_NAME,
     description:
       'Create a new agent owned by the user, with the same checks as saving it in the agent ' +
       'panel. Only the user can see it until they share it from the panel. Set only the ' +
-      'fields in this schema. Returns `{ id, name }`; `unavailable_tools` lists requested ' +
-      'tools the user may not attach. Never attach `agent_builder`.',
+      'fields in this schema. Take provider and model from `list_models`. Returns ' +
+      '`{ id, name }`; `unavailable_tools` lists requested tools the user may not attach. ' +
+      'Never attach `agent_builder`.',
     access: 'write',
     operation: 'create',
     schema: ({ fields }) =>
@@ -979,8 +1099,9 @@ const AGENT_BUILDER_TOOLS: readonly AgentBuilderToolSpec[] = [
     name: UPDATE_AGENT_TOOL_NAME,
     description:
       'Change an agent the user can edit, with the same checks as saving it in the agent ' +
-      'panel. Set only the fields in this schema; omitted fields keep their values. ' +
-      '`add_tools` and `remove_tools` change the tool list. Returns `{ id, name }`; ' +
+      'panel. Set only the fields in this schema; omitted fields keep their values. Take a ' +
+      'new provider or model from `list_models`. `add_tools` and `remove_tools` change the ' +
+      'tool list. Returns `{ id, name }`; ' +
       '`unavailable_tools` lists added tools the user may not attach, and ' +
       '`blocked_content: true` means the update was saved but the name is withheld by ' +
       'content policy. `agent_changed` means the agent changed since it was read and ' +
@@ -1468,7 +1589,7 @@ export async function buildAgentBuilderTool({
       createAgent: (input) => deps.createAgent(req, input),
       updateAgent: (authorized, input) => deps.updateAgent(req, authorized, input),
       filterTools: (tools) => filterAttachableTools(tools, deps.getToolFilterDeps(req)),
-      getAgentModels: createAgentModelLookup(req, deps),
+      ...createAgentModelLookup(req, deps),
     },
   });
 }
@@ -1476,7 +1597,7 @@ export async function buildAgentBuilderTool({
 /** Builder deps whose write collaborators still take the request; they are bound per request. */
 export type AgentBuilderRequestDeps = Omit<
   AgentBuilderDeps<AgentBuilderUser>,
-  keyof AgentBuilderWriteDeps
+  keyof AgentBuilderWriteDeps | keyof AgentModelCatalog
 > &
   AgentBuilderRequestWriteDeps;
 

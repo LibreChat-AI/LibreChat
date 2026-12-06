@@ -8,7 +8,11 @@ import type {
 } from '@librechat/agents';
 import type { AgentBuilderField, TToolApprovalPolicy } from 'librechat-data-provider';
 import type { AgentBuilderWrites } from '~/agents/builder';
-import { registerAgentBuilderTools, GET_AGENT_TOOL_NAME } from '~/agents/builder';
+import {
+  GET_AGENT_TOOL_NAME,
+  LIST_MODELS_TOOL_NAME,
+  registerAgentBuilderTools,
+} from '~/agents/builder';
 import { executionFixture } from '~/agents/authority/execution.helper';
 import { showsApprovalCard } from '~/agents/authority/pause';
 import { createRun } from '~/agents/run';
@@ -238,6 +242,7 @@ describe.each(WRITE_TOOLS)('createRun with the Agent Builder %s tool', (writeToo
     expect(childInput.toolDefinitions?.map((def) => def.name)).toEqual([
       'list_agents',
       GET_AGENT_TOOL_NAME,
+      LIST_MODELS_TOOL_NAME,
     ]);
     expect(child.toolRegistry.has(writeTool)).toBe(false);
   });
@@ -292,7 +297,7 @@ describe.each(WRITE_TOOLS)('createRun with the Agent Builder %s tool', (writeToo
           grantExecution: execution,
         });
 
-        expect(names).toEqual(['list_agents', GET_AGENT_TOOL_NAME]);
+        expect(names).toEqual(['list_agents', GET_AGENT_TOOL_NAME, LIST_MODELS_TOOL_NAME]);
         expect(agent.toolRegistry.has(writeTool)).toBe(false);
         expect(await decide(config, writeTool, 'root')).not.toBe('ask');
       },
@@ -305,7 +310,7 @@ describe.each(WRITE_TOOLS)('createRun with the Agent Builder %s tool', (writeToo
         granted: true,
       });
 
-      expect(names).toEqual(['list_agents', GET_AGENT_TOOL_NAME]);
+      expect(names).toEqual(['list_agents', GET_AGENT_TOOL_NAME, LIST_MODELS_TOOL_NAME]);
       expect(agent.toolRegistry.has(writeTool)).toBe(false);
     });
 
@@ -317,7 +322,7 @@ describe.each(WRITE_TOOLS)('createRun with the Agent Builder %s tool', (writeToo
         grantExecution: { ...execution, enrolled: false },
       });
 
-      expect(names).toEqual(['list_agents', GET_AGENT_TOOL_NAME, writeTool]);
+      expect(names).toEqual(['list_agents', GET_AGENT_TOOL_NAME, LIST_MODELS_TOOL_NAME, writeTool]);
       expect(agent.toolRegistry.has(writeTool)).toBe(true);
       expect(await decide(config, writeTool, 'root')).not.toBe('ask');
     });
