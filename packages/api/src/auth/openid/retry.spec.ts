@@ -1,5 +1,9 @@
 import { logger } from '@librechat/data-schemas';
-import { registerOpenIdWithRetry, resolveOpenIdDiscovery } from './retry';
+import {
+  createOpenIdDiscoveryTrigger,
+  registerOpenIdWithRetry,
+  resolveOpenIdDiscovery,
+} from './retry';
 
 jest.mock('@librechat/data-schemas', () => ({
   logger: { error: jest.fn(), warn: jest.fn(), info: jest.fn() },
@@ -115,5 +119,105 @@ describe('registerOpenIdWithRetry', () => {
 
     await jest.advanceTimersByTimeAsync(1000);
     expect(registerJwtStrategy).toHaveBeenCalledTimes(2);
+  });
+
+  it('lets the trigger register OpenID before the next background retry, which then stops', async () => {
+    const setupOpenId = jest.fn().mockResolvedValueOnce(null).mockResolvedValue(openIdConfig);
+    const trigger = createOpenIdDiscoveryTrigger();
+
+    await registerOpenIdWithRetry({
+      setupOpenId,
+      registerJwtStrategy: jest.fn(),
+      reuseTokens: false,
+      discovery: { startupAttempts: 1, retryDelayMs: 5000 },
+      trigger,
+    });
+    expect(setupOpenId).toHaveBeenCalledTimes(1);
+
+    await expect(trigger.retry()).resolves.toBe(true);
+    expect(setupOpenId).toHaveBeenCalledTimes(2);
+
+    await jest.advanceTimersByTimeAsync(20000);
+    expect(setupOpenId).toHaveBeenCalledTimes(2);
+    await expect(trigger.retry()).resolves.toBe(true);
+    expect(setupOpenId).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('createOpenIdDiscoveryTrigger', () => {
+  it('resolves false before registration sets an attempt', async () => {
+    await expect(createOpenIdDiscoveryTrigger().retry()).resolves.toBe(false);
+  });
+
+  it('shares one attempt among concurrent callers, and runs a new one after a failure', async () => {
+    let finish: (ok: boolean) => void = () => {};
+    const attempt = jest.fn(
+      () =>
+        new Promise<boolean>((resolve) => {
+          finish = resolve;
+        }),
+    );
+    const trigger = createOpenIdDiscoveryTrigger();
+    trigger.setAttempt(attempt);
+
+    const calls = [trigger.retry(), trigger.retry(), trigger.retry()];
+    finish(false);
+    await expect(Promise.all(calls)).resolves.toEqual([false, false, false]);
+    expect(attempt).toHaveBeenCalledTimes(1);
+
+    const next = trigger.retry();
+    finish(true);
+    await expect(next).resolves.toBe(true);
+    expect(attempt).toHaveBeenCalledTimes(2);
+  });
+
+  it('waits for the interval after a failed attempt and shares one attempt among the waiters', async () => {
+    let clock = 0;
+    let elapse: () => void = () => {};
+    const waits: number[] = [];
+    const wait = jest.fn((ms: number) => {
+      waits.push(ms);
+      return new Promise<void>((resolve) => {
+        elapse = () => {
+          clock += ms;
+          resolve();
+        };
+      });
+    });
+    const attempt = jest.fn().mockResolvedValue(false);
+    const trigger = createOpenIdDiscoveryTrigger({ now: () => clock, wait });
+    trigger.setAttempt(attempt);
+
+    await expect(trigger.retry(1000)).resolves.toBe(false);
+    expect(attempt).toHaveBeenCalledTimes(1);
+
+    clock = 400;
+    const waiting = Array.from({ length: 20 }, () => trigger.retry(1000));
+    expect(attempt).toHaveBeenCalledTimes(1);
+    expect(waits).toEqual([600]);
+    attempt.mockResolvedValueOnce(true);
+    elapse();
+    await expect(Promise.all(waiting)).resolves.toEqual(Array(20).fill(true));
+    expect(attempt).toHaveBeenCalledTimes(2);
+
+    await expect(trigger.retry(1000)).resolves.toBe(true);
+    expect(attempt).toHaveBeenCalledTimes(2);
+  });
+
+  it('runs a new attempt at once after the interval, and at once for callers without one', async () => {
+    let clock = 0;
+    const wait = jest.fn(() => Promise.resolve());
+    const attempt = jest.fn().mockResolvedValue(false);
+    const trigger = createOpenIdDiscoveryTrigger({ now: () => clock, wait });
+    trigger.setAttempt(attempt);
+
+    await trigger.retry(1000);
+    clock = 1000;
+    await trigger.retry(1000);
+    clock = 1001;
+    await trigger.retry();
+
+    expect(attempt).toHaveBeenCalledTimes(3);
+    expect(wait).not.toHaveBeenCalled();
   });
 });

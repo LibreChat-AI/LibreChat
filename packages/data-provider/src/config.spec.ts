@@ -42,6 +42,7 @@ import {
   resolveEndpointType,
   webSearchSchema,
   isSafeLinkUrl,
+  openidBackchannelLogoutSchema,
 } from './config';
 
 describe('local configuration cache limits', () => {
@@ -234,6 +235,61 @@ describe('agent builder config', () => {
       'list',
       'defaultLimit',
     ]);
+  });
+});
+
+describe('openid back-channel logout config', () => {
+  it('defaults to disabled', () => {
+    expect(openidBackchannelLogoutSchema.parse({}).mode).toBe('off');
+  });
+
+  it('defaults algorithms, timing and rate-limit fields', () => {
+    expect(openidBackchannelLogoutSchema.parse({})).toEqual({
+      mode: 'off',
+      algorithms: ['RS256'],
+      clockToleranceSec: 60,
+      maxTokenAgeSec: 120,
+      maxBodyBytes: 16384,
+      rateLimit: { windowMs: 60_000, max: 60 },
+      processingTimeoutMs: 5000,
+      jwksRefetchIntervalMs: 1000,
+      discoveryRetryIntervalMs: 1000,
+    });
+  });
+
+  it.each([999, 3001, 1.5])('rejects jwksRefetchIntervalMs %s', (value) => {
+    expect(openidBackchannelLogoutSchema.safeParse({ jwksRefetchIntervalMs: value }).success).toBe(
+      false,
+    );
+  });
+
+  it.each([99, 3001, 1.5])('rejects discoveryRetryIntervalMs %s', (value) => {
+    expect(
+      openidBackchannelLogoutSchema.safeParse({ discoveryRetryIntervalMs: value }).success,
+    ).toBe(false);
+  });
+
+  it('rejects an unknown mode', () => {
+    expect(openidBackchannelLogoutSchema.safeParse({ mode: 'always' }).success).toBe(false);
+  });
+
+  it.each(['none', 'HS256', 'HS384', 'HS512'])('rejects algorithm %s', (algorithm) => {
+    expect(openidBackchannelLogoutSchema.safeParse({ algorithms: [algorithm] }).success).toBe(
+      false,
+    );
+  });
+
+  it.each(['RS256', 'RS384', 'RS512', 'PS256', 'PS384', 'PS512', 'ES256', 'ES384', 'ES512'])(
+    'accepts algorithm %s',
+    (algorithm) => {
+      expect(openidBackchannelLogoutSchema.safeParse({ algorithms: [algorithm] }).success).toBe(
+        true,
+      );
+    },
+  );
+
+  it('is configured only through librechat.yaml', () => {
+    expect(DEPLOYMENT_ONLY_CONFIG_PATHS['registration.openidBackchannelLogout']).toBe('startup');
   });
 });
 
