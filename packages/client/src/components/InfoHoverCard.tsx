@@ -126,8 +126,10 @@ const InfoHoverCard = ({
           className={cn(
             'ring-offset-surface-primary focus-visible:ring-focus-control cursor-help focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:outline-hidden disabled:pointer-events-none disabled:opacity-50',
             disabledInkClasses,
+            /* The 24px hit area is offset by a negative block margin so the trigger's margin box is
+             * one line tall: a row with a hint measures the same as one without. */
             children == null
-              ? 'text-text-tertiary hover:bg-surface-hover hover:text-text-primary data-[state=open]:bg-surface-hover data-[state=open]:text-text-primary duration-theme-fast relative flex size-6 shrink-0 items-center justify-center rounded-md transition-colors motion-reduce:transition-none any-pointer-coarse:after:absolute any-pointer-coarse:after:-inset-1.5'
+              ? 'text-text-tertiary hover:bg-surface-hover hover:text-text-primary data-[state=open]:bg-surface-hover data-[state=open]:text-text-primary duration-theme-fast relative my-[calc((1lh_-_1.5rem)/2)] flex size-6 shrink-0 items-center justify-center rounded-md transition-colors motion-reduce:transition-none any-pointer-coarse:after:absolute any-pointer-coarse:after:-inset-1.5'
               : 'inline-flex items-center justify-center rounded-sm',
             className,
           )}

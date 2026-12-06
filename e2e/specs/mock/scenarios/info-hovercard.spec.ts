@@ -95,3 +95,46 @@ test('settings hints are cleaned up and InfoHoverCard supports focus, Escape, an
     await expect(presetCard).toBeHidden();
   }
 });
+
+test('switches are evenly spaced with or without a hint @scenario:info-hovercard-row-spacing', async ({
+  page,
+}) => {
+  await page.goto(NEW_CHAT_PATH);
+  await openSidebar(page);
+  await page.getByTestId('nav-user').filter({ visible: true }).first().click();
+  await page.getByRole('menuitem', { name: 'Settings' }).click();
+
+  const dialog = page.getByRole('dialog');
+  await expect(dialog.getByRole('tab', { name: 'Chat', exact: true })).toBeVisible();
+  await selectTab(dialog, 'Chat');
+
+  // Hinted, unhinted, hinted: the Temporary Chat and Fork rows in one section.
+  const ids = ['defaultTemporaryChat', 'rememberDefaultFork', 'splitAtTarget'];
+  await dialog.getByTestId(ids[2]).scrollIntoViewIfNeeded();
+  const rows = [];
+  for (const id of ids) {
+    const row = dialog
+      .getByTestId(id)
+      .locator('xpath=ancestor::div[contains(@class,"justify-between")][1]');
+    const box = await row.boundingBox();
+    expect(box).not.toBeNull();
+    rows.push(box!);
+  }
+
+  const hints = async (id: string) =>
+    dialog
+      .getByTestId(id)
+      .locator('xpath=ancestor::div[contains(@class,"justify-between")][1]')
+      .getByRole('button')
+      .count();
+  expect([await hints(ids[0]), await hints(ids[1]), await hints(ids[2])]).toEqual([1, 0, 1]);
+
+  // Rows with and without a hint trigger are the same height...
+  for (const box of rows) {
+    expect(Math.abs(box.height - rows[1].height)).toBeLessThan(0.5);
+  }
+  // ...and the gap between consecutive switches is the same.
+  const first = rows[1].y - (rows[0].y + rows[0].height);
+  const second = rows[2].y - (rows[1].y + rows[1].height);
+  expect(Math.abs(first - second)).toBeLessThan(0.5);
+});
