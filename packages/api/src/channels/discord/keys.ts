@@ -160,13 +160,32 @@ export function createDiscordKeyring(deps: {
   };
 }
 
-/** The deployment keyring: `CREDS_KEY`, an optional `CREDS_KEY_PREVIOUS` and earlier formats. */
+const earlier = /^v3:([a-f0-9]{32}):((?:[a-f0-9]{2})*)$/;
+
+/**
+ * The deployment keyring: `CREDS_KEY`, an optional `CREDS_KEY_PREVIOUS` and earlier formats.
+ * A `v3:` value carries no key id and no tag, and only releases before `v4:` wrote it, so while
+ * a previous key is configured it is the key that wrote every remaining `v3:` value.
+ */
 export function createDiscordDeploymentKeys(
   env: Record<string, string | undefined>,
 ): DiscordKeyring {
   return createDiscordKeyring({
     current: () => env.CREDS_KEY,
     previous: () => env.CREDS_KEY_PREVIOUS,
-    legacy: decryptCredential,
+    legacy: async (value) => {
+      const previous = env.CREDS_KEY_PREVIOUS;
+      const parts = earlier.exec(value);
+      if (!parts || !previous || !/^[a-f0-9]{64}$/i.test(previous)) return decryptCredential(value);
+      const decipher = createDecipheriv(
+        'aes-256-ctr',
+        Buffer.from(previous, 'hex'),
+        Buffer.from(parts[1], 'hex'),
+      );
+      return Buffer.concat([
+        decipher.update(Buffer.from(parts[2], 'hex')),
+        decipher.final(),
+      ]).toString('utf8');
+    },
   });
 }

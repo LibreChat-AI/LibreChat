@@ -1,9 +1,10 @@
-import { hkdfSync, createDecipheriv } from 'node:crypto';
+import { hkdfSync, createCipheriv, createDecipheriv } from 'node:crypto';
 import {
   DiscordKeyError,
   discordInboxScope,
   createDiscordKeyring,
   discordCredentialScope,
+  createDiscordDeploymentKeys,
 } from './keys';
 
 const first = 'a1'.repeat(32);
@@ -122,6 +123,17 @@ describe('Discord keyring', () => {
     expect(legacy).toHaveBeenCalledWith('v3:abc');
     const strict = createDiscordKeyring({ current: () => first });
     expect(await rejection(strict.open('cred', 'v3:abc', scope))).toBe('malformed');
+  });
+
+  it('reads an earlier-format value with the previous key while one is configured', async () => {
+    const iv = Buffer.alloc(16, 7);
+    const cipher = createCipheriv('aes-256-ctr', Buffer.from(first, 'hex'), iv);
+    const text = Buffer.concat([cipher.update('earlier-token', 'utf8'), cipher.final()]);
+    const stored = 'v3:' + iv.toString('hex') + ':' + text.toString('hex');
+    const rotated = createDiscordDeploymentKeys({ CREDS_KEY: second, CREDS_KEY_PREVIOUS: first });
+    await expect(rotated.open('cred', stored, scope)).resolves.toBe('earlier-token');
+    const wrong = createDiscordDeploymentKeys({ CREDS_KEY: second, CREDS_KEY_PREVIOUS: second });
+    await expect(wrong.open('cred', stored, scope)).resolves.not.toBe('earlier-token');
   });
 
   it('fails closed without a usable key', async () => {
