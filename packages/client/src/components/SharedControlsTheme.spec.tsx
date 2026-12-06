@@ -9,6 +9,7 @@ import type { ThemeDefinition } from 'librechat-data-provider';
 import { applyResolvedTheme, clearAppliedTheme } from '../theme/utils/applyTheme';
 import { ChoiceCards } from './ChoiceCards';
 import { Button } from './Button';
+import Radio from './Radio';
 
 /** Tailwind's compiler clones its theme with `structuredClone`, which jsdom does not provide.
  *  V8 serialization is the same structured-clone algorithm Node's global uses. */
@@ -156,6 +157,11 @@ const options = [
   { value: 'two', label: 'Two', description: 'Second', icon: <svg data-testid="icon-two" /> },
 ];
 
+const scale = [
+  { value: 'day', label: 'Day' },
+  { value: 'week', label: 'Week' },
+];
+
 describe('the new shared controls under a reference theme', () => {
   beforeEach(() => {
     applyResolvedTheme(resolveTheme(referenceTheme, 'light'));
@@ -192,6 +198,16 @@ describe('the new shared controls under a reference theme', () => {
       expect(utilities).toContain(utility);
     }
     await expectReferencePaint(container, 8);
+  });
+
+  it('paints the raised Radio tone with the tertiary track and the alt pill', async () => {
+    const { container } = render(
+      <Radio options={scale} value="week" tone="raised" aria-labelledby="label" />,
+    );
+    const utilities = colorUtilities(container).map(({ utility }) => utility);
+    expect(utilities).toContain('bg-surface-tertiary');
+    expect(utilities).toContain('bg-surface-primary-alt');
+    await expectReferencePaint(container, 2);
   });
 
   it('paints the section-add button, and sizes it from the button role', async () => {
