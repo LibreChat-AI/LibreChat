@@ -173,6 +173,7 @@ export { createChannelStorageConfigReader } from './channels/config';
 export * from './channels/service';
 export * from './channels/discord/client';
 export * from './channels/discord/runtime';
+export * from './channels/discord/limits';
 export * from './channels/discord/ingress';
 export * from './channels/discord/execution';
 export { applyDiscordAskMemoryPolicy } from './channels/discord/ask';

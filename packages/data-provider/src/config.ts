@@ -1463,6 +1463,15 @@ export const discordChannelConfigSchema = z
       .default('0'),
     applicationClaimTtlMs: z.number().int().min(1000).max(3_600_000).default(60_000),
     commandRecreationTtlMs: z.number().int().min(1000).max(300_000).default(60_000),
+    /** Per-user management and link read ceilings and the provider metadata cache; 0 disables each. */
+    management: z
+      .object({
+        readsPerMinute: z.number().int().min(0).max(600).default(15),
+        writesPerMinute: z.number().int().min(0).max(600).default(30),
+        metadataCacheMs: z.number().int().min(0).max(60_000).default(45_000),
+      })
+      .strict()
+      .prefault({}),
     gateway: z
       .object({ enabled: z.boolean().default(false) })
       .strict()

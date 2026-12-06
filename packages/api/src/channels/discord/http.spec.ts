@@ -160,6 +160,7 @@ describe.each(['standalone', 'replica set'])('Discord install HTTP on %s', (topo
       requestTimeoutMs: 1000,
       maxResponseBytes: 8192,
       botPermissions: '274877975552',
+      management: { readsPerMinute: 15, writesPerMinute: 30, metadataCacheMs: 0 },
     };
     logError.mockClear();
     authenticate = true;
