@@ -264,7 +264,8 @@ describe('withRequestCodeInputs', () => {
 /**
  * Every server path that resolves an agent's code route must apply the conversation's
  * "No workspace" decision. The route primitives may only be called from the shared rule
- * and from callers that consume flags the rule already resolved.
+ * and from the scoped callers listed below. Schedule admission probes workspace availability
+ * without choosing an agent route.
  */
 describe('agent code route invariant', () => {
   const repoRoot = path.resolve(__dirname, '../../../..');
@@ -315,6 +316,8 @@ describe('agent code route invariant', () => {
       'packages/api/src/agents/execution.ts',
       'packages/api/src/agents/prewarm.ts',
       'packages/api/src/code/agent.ts',
+      /** Schedule admission checks sealed roots against the live registry and returns no route. */
+      'packages/api/src/code/capabilities.ts',
       /** Unwired resolver consuming the canonical, owner-scoped attached decision. */
       'packages/api/src/code/restoreBinding.ts',
       /** Per-call subagent targets: gated on the rule's flags and the conversation's mode. */
