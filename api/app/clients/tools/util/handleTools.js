@@ -53,6 +53,7 @@ const {
   GoogleSearchAPI,
   // Structured Tools
   FluxAPI,
+  WaveSpeedAPI,
   OpenWeather,
   StructuredSD,
   StructuredACS,
@@ -153,6 +154,7 @@ const loadTools = async ({
 }) => {
   const toolConstructors = {
     flux: FluxAPI,
+    wavespeed: WaveSpeedAPI,
     calculator: Calculator,
     google: GoogleSearchAPI,
     open_weather: OpenWeather,
@@ -246,6 +248,7 @@ const loadTools = async ({
     traversaal_search: timeoutOptions,
     tavily_search_results_json: timeoutOptions,
     flux: imageGenOptions,
+    wavespeed: imageGenOptions,
     'stable-diffusion': imageGenOptions,
     gemini_image_gen: imageGenOptions,
   };
