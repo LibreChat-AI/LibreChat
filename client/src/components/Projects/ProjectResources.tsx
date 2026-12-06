@@ -5,7 +5,6 @@ import {
   ChevronDown,
   FilePlus2,
   Files,
-  Info,
   Link2,
   Loader2,
   Paperclip,
@@ -20,6 +19,7 @@ import {
   DropdownPopup,
   EmptyState,
   FileUpload,
+  InfoHoverCard,
   OGDialog,
   Spinner,
   TooltipAnchor,
@@ -462,19 +462,9 @@ export default function ProjectResources({ project }: ProjectResourcesProps) {
           <h2 id="project-resources-heading" className="text-text-primary text-sm font-semibold">
             {localize('com_ui_project_files')}
           </h2>
-          <TooltipAnchor
-            description={`${localize('com_ui_project_files_help')} ${localize('com_ui_project_files_retrieval_only')}`}
-            render={
-              <Button
-                type="button"
-                variant="section-action"
-                size="icon-xs"
-                className="relative shrink-0 after:absolute after:-inset-1.5"
-                aria-label={localize('com_ui_project_files_info')}
-              >
-                <Info className="size-3.5" aria-hidden="true" />
-              </Button>
-            }
+          <InfoHoverCard
+            text={`${localize('com_ui_project_files_help')} ${localize('com_ui_project_files_retrieval_only')}`}
+            label={localize('com_ui_project_files_info')}
           />
         </div>
         <FileUpload ref={inputRef} handleFileChange={handleUploadChange}>

@@ -250,7 +250,6 @@ export const registry: SettingEntry[] = [
       stateAtom: unseenTabBadgeAtom,
       localizationKey: 'com_nav_unseen_tab_badge',
       switchId: 'unseenTabBadge',
-      hoverCardText: 'com_nav_info_unseen_tab_badge',
     }),
   },
   {
@@ -263,7 +262,6 @@ export const registry: SettingEntry[] = [
       stateAtom: replyNotificationsAtom,
       localizationKey: 'com_nav_reply_notifications',
       switchId: 'replyNotifications',
-      hoverCardText: 'com_nav_info_reply_notifications',
       /* The toggle click is the user gesture browsers require before asking for
          desktop-notification permission. */
       onCheckedChange: (value) => {
@@ -283,7 +281,6 @@ export const registry: SettingEntry[] = [
       stateAtom: replyNotificationSoundAtom,
       localizationKey: 'com_nav_reply_notification_sound',
       switchId: 'replyNotificationSound',
-      hoverCardText: 'com_nav_info_reply_notification_sound',
       /* Browsers only let an audio output open behind a user gesture, and alerts fire while
          the tab is unfocused; this click is the gesture that unlocks it. */
       onCheckedChange: (value) => {
@@ -465,7 +462,6 @@ export const registry: SettingEntry[] = [
       stateAtom: smoothStreamingAtom,
       localizationKey: 'com_nav_smooth_streaming',
       switchId: 'smoothStreaming',
-      hoverCardText: 'com_nav_info_smooth_streaming',
     }),
   },
   {
@@ -569,7 +565,6 @@ export const registry: SettingEntry[] = [
       stateAtom: store.autoSendPrompts,
       localizationKey: 'com_nav_auto_send_prompts',
       switchId: 'autoSendPrompts',
-      hoverCardText: 'com_nav_auto_send_prompts_desc',
     }),
   },
 

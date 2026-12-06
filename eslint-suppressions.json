@@ -493,11 +493,6 @@
       "count": 7
     }
   },
-  "client/src/components/SidePanel/Agents/Advanced/ui.tsx": {
-    "shadcn/no-restyle": {
-      "count": 4
-    }
-  },
   "client/src/components/SidePanel/Agents/AgentConfig.tsx": {
     "shadcn/no-restyle": {
       "count": 6

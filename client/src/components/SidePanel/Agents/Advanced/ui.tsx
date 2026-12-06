@@ -1,12 +1,4 @@
-import {
-  Button,
-  Switch,
-  HoverCard,
-  CircleHelpIcon,
-  HoverCardPortal,
-  HoverCardContent,
-  HoverCardTrigger,
-} from '@librechat/client';
+import { InfoHoverCard, Switch } from '@librechat/client';
 import type { ReactNode } from 'react';
 import { useLocalize } from '~/hooks';
 import { ESide } from '~/common';
@@ -40,26 +32,6 @@ export function BetaPill() {
   );
 }
 
-/**
- * Focusable help trigger for an info HoverCard. Must be rendered inside a
- * `HoverCard` so the popover opens on hover or keyboard focus.
- */
-export function InfoTrigger() {
-  const localize = useLocalize();
-  return (
-    <HoverCardTrigger asChild>
-      <Button
-        variant="ghost"
-        size="bare"
-        aria-label={localize('com_ui_more_info')}
-        className="text-text-tertiary hover:text-text-secondary flex h-4 w-4 shrink-0 rounded hover:bg-transparent"
-      >
-        <CircleHelpIcon className="h-3.5 w-3.5" aria-hidden={true} />
-      </Button>
-    </HoverCardTrigger>
-  );
-}
-
 interface ToggleSettingProps {
   id: string;
   label: string;
@@ -75,30 +47,19 @@ interface ToggleSettingProps {
  * competing with it for visual weight.
  */
 export function ToggleSetting({ id, label, checked, onCheckedChange, info }: ToggleSettingProps) {
-  const row = (
+  const localize = useLocalize();
+
+  return (
     <div className="flex items-center justify-between gap-3">
       <div className="flex min-w-0 items-center gap-1.5">
         <label htmlFor={id} className="text-text-primary text-1xs truncate font-medium">
           {label}
         </label>
-        {info != null && <InfoTrigger />}
+        {info != null && (
+          <InfoHoverCard side={ESide.Top} label={localize('com_ui_more_info')} content={info} />
+        )}
       </div>
       <Switch id={id} checked={checked} onCheckedChange={onCheckedChange} aria-label={label} />
     </div>
-  );
-
-  if (info == null) {
-    return row;
-  }
-
-  return (
-    <HoverCard openDelay={50}>
-      {row}
-      <HoverCardPortal>
-        <HoverCardContent side={ESide.Top} className="w-80">
-          <div className="text-text-secondary space-y-2 text-sm">{info}</div>
-        </HoverCardContent>
-      </HoverCardPortal>
-    </HoverCard>
   );
 }
