@@ -989,7 +989,6 @@ describe('identity proof', () => {
       state: 's'.repeat(43),
       code_challenge: 'c'.repeat(43),
       code_challenge_method: 'S256',
-      prompt: 'none',
     });
     expect(url.searchParams.has('permissions')).toBe(false);
     expect(url.searchParams.has('guild_id')).toBe(false);

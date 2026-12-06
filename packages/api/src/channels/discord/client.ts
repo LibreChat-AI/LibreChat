@@ -548,6 +548,7 @@ export function createDiscordProviderClient(deps: {
       try {
         snowflake(input.applicationId);
         if (!secret.test(input.state) || !secret.test(input.challenge)) failure('invalid_input');
+        // No prompt override: a member who never granted identify must be able to consent.
         const url = new URL('https://discord.com/oauth2/authorize');
         url.search = new URLSearchParams({
           client_id: input.applicationId,
@@ -557,7 +558,6 @@ export function createDiscordProviderClient(deps: {
           state: input.state,
           code_challenge: input.challenge,
           code_challenge_method: 'S256',
-          prompt: 'none',
         }).toString();
         return { ok: true, value: url.toString() };
       } catch (error) {
