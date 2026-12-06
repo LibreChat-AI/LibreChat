@@ -1,7 +1,6 @@
 import { useEffect, useId, useState, useRef } from 'react';
-import clipboard from 'copy-to-clipboard';
-import { CopyButton } from '@librechat/chat/components';
 import { MutationKeys, QueryKeys } from 'librechat-data-provider';
+import { CopyButton, useCopyCode } from '@librechat/chat/components';
 import { Alert, Button, Spinner, ThemeSelector } from '@librechat/client';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
@@ -90,7 +89,8 @@ function OwnedLink({
   const queryClient = useQueryClient();
   const inFlight = useRef(false);
   const [redirecting, setRedirecting] = useState(false);
-  const [copied, setCopied] = useState(false);
+  const codeRef = useRef<HTMLParagraphElement>(null);
+  const pin = useCopyCode(codeRef);
   const mounted = useRef(true);
   useEffect(() => {
     mounted.current = true;
@@ -386,16 +386,20 @@ function OwnedLink({
                 <h2 id={`${id}-code`} className="text-text-secondary text-xs font-medium">
                   {localize('com_ui_discord_pin_code')}
                 </h2>
-                <p className="font-mono text-3xl font-semibold tracking-widest break-all select-all sm:text-4xl">
+                <p
+                  ref={codeRef}
+                  className="font-mono text-3xl font-semibold tracking-widest break-all select-all sm:text-4xl"
+                >
                   {code}
                 </p>
                 <div className="flex justify-center">
                   <CopyButton
-                    isCopied={copied}
+                    ref={pin.buttonRef}
+                    isCopied={pin.isCopied}
                     className="ms-0"
                     label={localize('com_ui_discord_pin_copy')}
                     copiedLabel={localize('com_ui_copied')}
-                    onClick={() => setCopied(clipboard(code, { format: 'text/plain' }))}
+                    onClick={pin.handleCopy}
                   />
                 </div>
                 <p className="text-text-secondary text-sm leading-6">
