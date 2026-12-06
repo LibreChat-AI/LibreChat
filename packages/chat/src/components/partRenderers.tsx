@@ -6,7 +6,10 @@ import {
   ToolCallTypes,
   WORKSPACE_INTERRUPTED_NOTICE,
   WORKSPACE_QUARANTINED_NOTICE,
+  isActionTool,
   imageGenTools,
+  hasToolCallErrorPrefix,
+  stripToolCallErrorPrefix,
   isOpaqueReasoning,
   isImageVisionTool,
   hasToolCallPreview,
@@ -429,17 +432,25 @@ const claim: PartRenderer = ({ part }) => {
 
 type NoticeLabel = 'com_ui_code_workspace_quarantined' | 'com_ui_code_workspace_interrupted';
 
-/** The complete SDK error envelope of each host notice, not a code quoted in stdout or model text. */
 const WORKSPACE_NOTICES: ReadonlyMap<string, NoticeLabel> = new Map([
-  [
-    `Error: ${WORKSPACE_QUARANTINED_NOTICE}\n Please fix your mistakes.`,
-    'com_ui_code_workspace_quarantined',
-  ],
-  [
-    `Error: ${WORKSPACE_INTERRUPTED_NOTICE}\n Please fix your mistakes.`,
-    'com_ui_code_workspace_interrupted',
-  ],
+  [WORKSPACE_QUARANTINED_NOTICE, 'com_ui_code_workspace_quarantined'],
+  [WORKSPACE_INTERRUPTED_NOTICE, 'com_ui_code_workspace_interrupted'],
 ]);
+const FEEDBACK_SUFFIX = '\n Please fix your mistakes.';
+
+/**
+ * A host notice is the whole message of a failed host tool call, in either envelope the call can
+ * persist: the SDK's `Error: …` feedback, or `Error: [tool] tool call failed: …` from a background
+ * run. MCP, action and client tools never carry one, so their output cannot impersonate it.
+ */
+function workspaceNotice({ name, output, clientToolCall }: AgentToolCall): NoticeLabel | undefined {
+  if (clientToolCall || output == null || name == null) return undefined;
+  if (name.includes(Constants.mcp_delimiter) || isActionTool(name)) return undefined;
+  if (hasToolCallErrorPrefix(output))
+    return WORKSPACE_NOTICES.get(stripToolCallErrorPrefix(output));
+  if (!output.startsWith('Error: ') || !output.endsWith(FEEDBACK_SUFFIX)) return undefined;
+  return WORKSPACE_NOTICES.get(output.slice('Error: '.length, -FEEDBACK_SUFFIX.length));
+}
 
 function WorkspaceNotice({ label }: { label: NoticeLabel }) {
   const localize = useLocalize();
@@ -455,10 +466,7 @@ const wrapTool = (
   card: ReactNode,
   { toolCall, isSubmitting, attachments, hideAttachments }: ToolRenderProps,
 ): ReactNode => {
-  const notice =
-    !toolCall.clientToolCall && toolCall.runStepStatus !== 'cancelled' && toolCall.output != null
-      ? WORKSPACE_NOTICES.get(toolCall.output)
-      : undefined;
+  const notice = toolCall.runStepStatus !== 'cancelled' ? workspaceNotice(toolCall) : undefined;
   if (notice != null) {
     card = (
       <>

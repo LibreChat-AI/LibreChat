@@ -8,6 +8,7 @@ import {
   Constants,
   ContentTypes,
   ToolCallTypes,
+  actionDelimiter,
   WORKSPACE_INTERRUPTED_NOTICE,
   WORKSPACE_QUARANTINED_NOTICE,
 } from 'librechat-data-provider';
@@ -164,6 +165,38 @@ describe('workspace quarantine', () => {
 
     expect(screen.getByText(/interrupted when its machine restarted/)).toBeInTheDocument();
     expect(screen.queryByText(/WORKSPACE_INTERRUPTED/)).not.toBeInTheDocument();
+  });
+
+  it('explains a notice a background run persisted in its failure envelope', () => {
+    render(
+      <Part
+        part={tool({
+          name: 'bash_tool',
+          output: `Error: [bash_tool] tool call failed: ${WORKSPACE_INTERRUPTED_NOTICE}`,
+        })}
+        isSubmitting={false}
+        showCursor={false}
+        isCreatedByUser={false}
+      />,
+    );
+
+    expect(screen.getByText(/interrupted when its machine restarted/)).toBeInTheDocument();
+  });
+
+  it.each([
+    ['an MCP tool', `echo${Constants.mcp_delimiter}server`],
+    ['an action', `echo${actionDelimiter}example.com`],
+  ])('ignores the complete envelope from %s', (_case, name) => {
+    render(
+      <Part
+        part={tool({ name })}
+        isSubmitting={false}
+        showCursor={false}
+        isCreatedByUser={false}
+      />,
+    );
+
+    expect(screen.queryByText(/The workspace is locked/)).not.toBeInTheDocument();
   });
 
   it.each([
