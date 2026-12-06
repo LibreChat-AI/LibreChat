@@ -44,6 +44,9 @@ describe('speech input preset', () => {
     expect(button).toHaveAccessibleDescription(
       'com_nav_speech_input_preset com_nav_info_speech_input_preset',
     );
+    expect(
+      screen.getByRole('button', { name: 'com_nav_info_speech_input_preset' }),
+    ).toBeInTheDocument();
     expect(localStorage.getItem('autoTranscribeAudio')).toBe('false');
     expect(localStorage.getItem('autoSendText')).toBe('8');
     expect(localStorage.getItem('decibelValue')).toBe('-60');
@@ -53,6 +56,7 @@ describe('speech input preset', () => {
     'applies and persists the preset without enabling playback (TTS=%s)',
     async (tts) => {
       const button = setup(true, tts);
+      await userEvent.tab();
       await userEvent.tab();
       expect(button).toHaveFocus();
       await userEvent.keyboard('{Enter}');

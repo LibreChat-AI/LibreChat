@@ -1,5 +1,5 @@
 import { useId, useState } from 'react';
-import { ChevronDown, Info, Plus } from 'lucide-react';
+import { ChevronDown, Plus } from 'lucide-react';
 import {
   Button,
   Collapsible,
@@ -38,11 +38,7 @@ export function Section({
         <h2 id={headingId} className={headingClass}>
           {title}
         </h2>
-        {info != null && (
-          <InfoHoverCard text={info}>
-            <Info className="text-text-tertiary size-3.5" aria-hidden="true" />
-          </InfoHoverCard>
-        )}
+        {info != null && <InfoHoverCard text={info} />}
         {action != null && <div className="ms-auto flex shrink-0 items-center gap-2">{action}</div>}
       </div>
       {children}
@@ -121,11 +117,7 @@ export function RowHead({
         <h3 id={id} className="text-text-primary text-sm font-medium">
           {label}
         </h3>
-        {info != null && (
-          <InfoHoverCard text={info}>
-            <Info className="text-text-tertiary size-3.5" aria-hidden="true" />
-          </InfoHoverCard>
-        )}
+        {info != null && <InfoHoverCard text={info} />}
       </div>
       {children}
     </div>
