@@ -867,6 +867,10 @@ jobs:
       github.event.pull_request.head.repo.full_name == github.repository))
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    # paths-filter lists a pull request's files through the REST API, which needs this scope.
+    permissions:
+      contents: read
+      pull-requests: read
     outputs:
       tooling: ${{ steps.paths.outputs.tooling }}
     steps:
@@ -920,10 +924,17 @@ jobs:
               - 'client/tailwind.config.*'
               - 'client/package.json'
               - 'config/jest.workers.cjs'
-              # The YAML theme check the config loader runs.
-              - 'packages/api/src/app/theme.ts'
+              # The YAML config loader and what it imports: the schema it validates with, the
+              # normalization it returns, the theme check and the other load-time checks.
               - 'packages/api/src/app/loader.ts'
+              - 'packages/api/src/app/theme.ts'
+              - 'packages/api/src/app/interface.ts'
+              - 'packages/api/src/app/params.ts'
               - 'packages/api/src/app/__fixtures__/theme/**'
+              - 'packages/api/src/protection/programSize.ts'
+              - 'packages/api/src/utils/timeouts.ts'
+              - 'packages/data-provider/src/config.ts'
+              - 'packages/data-schemas/src/app/resolution.ts'
               - 'api/server/services/Config/**'
               - '!**.md'
 
