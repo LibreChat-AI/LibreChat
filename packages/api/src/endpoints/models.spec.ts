@@ -1909,6 +1909,93 @@ describe('fetchModels caching behavior', () => {
   });
 });
 
+describe('custom endpoint model exclusions', () => {
+  const endpoint = {
+    name: 'Filtered',
+    baseURL: 'https://gateway.example/v1',
+    apiKey: 'test-key',
+    models: {
+      default: ['preview-fallback', { name: 'stable-fallback' }],
+      fetch: true,
+      exclude: ['preview-*', 'vendor/model.v2'],
+    },
+  };
+
+  beforeEach(() => mockedAxios.get.mockReset());
+
+  function load(custom: NonNullable<NonNullable<AppConfig['endpoints']>['custom']>) {
+    const config: AppConfig = {
+      config: {},
+      fileStrategy: FileSources.local,
+      imageOutputType: 'png',
+      endpoints: { custom },
+    };
+    const resolve = createLoadConfigModels({
+      getAppConfig: jest.fn(),
+      getUserKeyValues: jest.fn().mockResolvedValue(null),
+    });
+    return (name?: string) => resolve({ config, user: { id: 'user-1' } } as ServerRequest, name);
+  }
+
+  it('filters a shared catalog per endpoint without changing raw cached IDs or token metadata', async () => {
+    const catalog = ['stable-b', 'preview-v1', 'vendor/model.v2', 'vendor/model.v20', 'stable-a'];
+    mockedAxios.get.mockResolvedValue({
+      data: {
+        data: catalog.map((id) => ({
+          id,
+          pricing: { prompt: '0.002', completion: '0.001' },
+          context_length: 1024,
+        })),
+      },
+    });
+    const resolve = load([
+      endpoint,
+      { ...endpoint, name: 'Other', models: { ...endpoint.models, exclude: ['stable-*'] } },
+      { ...endpoint, name: 'Unfiltered', models: { default: ['model-a'], fetch: true } },
+    ]);
+
+    await expect(resolve()).resolves.toEqual({
+      Filtered: ['stable-b', 'vendor/model.v20', 'stable-a'],
+      Other: ['preview-v1', 'vendor/model.v2', 'vendor/model.v20'],
+      Unfiltered: catalog,
+    });
+    expect(mockCacheSet).toHaveBeenCalledWith(expect.any(String), catalog, Time.TWO_MINUTES);
+    expect(mockTokenConfigSet).toHaveBeenCalledWith(
+      'Filtered',
+      expect.objectContaining({ 'preview-v1': expect.objectContaining({ context: 1024 }) }),
+    );
+
+    mockCacheGet.mockResolvedValue(catalog);
+    await expect(resolve('Other')).resolves.toEqual({
+      Other: ['preview-v1', 'vendor/model.v2', 'vendor/model.v20'],
+    });
+    expect(mockedAxios.get.mock.calls.length).toBe(1);
+  });
+
+  it('applies exclusions to configured fallback after a failed fetch', async () => {
+    mockedAxios.get.mockRejectedValue(new Error('Network error'));
+    await expect(load([endpoint])()).resolves.toEqual({ Filtered: ['stable-fallback'] });
+    expect(mockedAxios.get.mock.calls.length).toBe(1);
+  });
+
+  it('filters fallback without credentials but leaves a fixed list unchanged', async () => {
+    const resolve = load([
+      { ...endpoint, apiKey: AuthType.USER_PROVIDED },
+      { ...endpoint, name: 'Fixed', models: { ...endpoint.models, fetch: false } },
+    ]);
+    await expect(resolve()).resolves.toEqual({
+      Filtered: ['stable-fallback'],
+      Fixed: ['preview-fallback', 'stable-fallback'],
+    });
+    expect(mockedAxios.get.mock.calls.length).toBe(0);
+  });
+
+  it('does not switch to fallback when filtering removes every discovered model', async () => {
+    mockedAxios.get.mockResolvedValue({ data: { data: [{ id: 'preview-v1' }] } });
+    await expect(load([endpoint])()).resolves.toEqual({ Filtered: [] });
+  });
+});
+
 describe('configured model lists skip provider discovery', () => {
   let originalEnv: NodeJS.ProcessEnv;
 

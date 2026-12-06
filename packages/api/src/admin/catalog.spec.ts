@@ -319,6 +319,40 @@ describe('GET /catalog', () => {
     expect(role.body.models?.Extra).toEqual({ served: ['extra-1'], configured: ['extra-1'] });
   });
 
+  it.each([
+    ['all discovered models excluded', ['preview-v1'], []],
+    ['some discovered models excluded', ['preview-v1', 'stable'], ['stable']],
+    ['empty discovery', [], ['stable-fallback']],
+    ['failed discovery', undefined, ['stable-fallback']],
+  ] as const)(
+    'keeps served and inventory models distinct for %s',
+    async (_, discovered, served) => {
+      const configured = ['preview-fallback', 'stable-fallback'];
+      documents[0] = roleDocument(dataSchemas.BASE_CONFIG_PRINCIPAL_ID, {
+        endpoints: {
+          custom: [
+            { name: 'Gateway', models: { default: configured, exclude: ['preview-*'] } },
+            { name: 'BYOK', models: { exclude: ['byok-default'] } },
+          ],
+        },
+      });
+      const { deps, fetchModels, getUserKeyValues } = await createDeps();
+      if (discovered) {
+        fetchModels.mockResolvedValueOnce([...discovered]);
+      } else {
+        fetchModels.mockRejectedValueOnce(new Error('Discovery unavailable'));
+      }
+      const res = mockRes();
+      await createAdminConfigCatalogHandlers(deps).getConfigCatalog(mockReq(), res);
+      const { models } = res.body as AdminConfigCatalogResponse;
+
+      expect(models?.Gateway).toEqual({ served, configured, defaults: discovered ?? [] });
+      expect(models?.BYOK).toEqual({ served: [], configured: ['byok-default'] });
+      expect(fetchModels).toHaveBeenCalledTimes(1);
+      expect(getUserKeyValues).not.toHaveBeenCalled();
+    },
+  );
+
   it('never loads models with a user key or the caller identity', async () => {
     const { body, fetchModels, getUserKeyValues } = await catalog({});
     expect(body.models?.BYOK).toEqual({ served: ['byok-default'], configured: ['byok-default'] });
