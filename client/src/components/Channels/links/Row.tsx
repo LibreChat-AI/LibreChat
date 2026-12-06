@@ -89,11 +89,11 @@ export default function Row({
         {confirming && (
           <div
             role="group"
-            aria-label={localize('com_ui_channel_links_confirm_one')}
+            aria-label={localize('com_ui_channel_links_confirm_ask')}
             className="flex items-center gap-2"
           >
             <span className="text-text-primary text-sm" aria-hidden="true">
-              {localize('com_ui_channel_links_confirm_one')}
+              {localize('com_ui_channel_links_confirm_ask')}
             </span>
             <Button
               ref={confirmRef}

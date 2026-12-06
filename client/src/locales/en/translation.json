@@ -187,7 +187,7 @@
   "com_ui_channel_links_reason_provider_disabled": "This integration is turned off for your organization.",
   "com_ui_channel_links_reason_unknown": "This connection can't be used right now.",
   "com_ui_channel_links_disconnect_named": "Disconnect {{0}}",
-  "com_ui_channel_links_confirm_one": "Disconnect?",
+  "com_ui_channel_links_confirm_ask": "Disconnect?",
   "com_ui_channel_links_confirm_named": "Confirm disconnecting {{0}}",
   "com_ui_channel_links_disconnect_all": "Disconnect all",
   "com_ui_channel_links_slack_revoke_all_one": "Disconnect {{count}} Slack connection?",
