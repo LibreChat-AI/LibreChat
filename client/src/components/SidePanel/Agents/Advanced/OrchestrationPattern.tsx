@@ -1,7 +1,8 @@
-import { HoverCard, HoverCardPortal, HoverCardContent } from '@librechat/client';
+import { InfoHoverCard } from '@librechat/client';
 import type { ReactNode } from 'react';
-import { BetaPill, InfoTrigger } from './ui';
+import { useLocalize } from '~/hooks';
 import { ESide } from '~/common';
+import { BetaPill } from './ui';
 
 interface OrchestrationPatternProps {
   icon: ReactNode;
@@ -30,32 +31,27 @@ export default function OrchestrationPattern({
   trailing,
   children,
 }: OrchestrationPatternProps) {
+  const localize = useLocalize();
+
   return (
-    <HoverCard openDelay={50}>
-      <section aria-label={title} className="flex flex-col gap-3 py-4">
-        <div className="flex items-start justify-between gap-3">
-          <div className="flex min-w-0 items-start gap-2.5">
-            <span className="text-text-secondary mt-0.5 shrink-0" aria-hidden="true">
-              {icon}
-            </span>
-            <div className="flex min-w-0 flex-col gap-0.5">
-              <div className="flex items-center gap-1.5">
-                <span className="text-text-primary text-sm font-medium">{title}</span>
-                {beta && <BetaPill />}
-                <InfoTrigger />
-              </div>
-              <p className="text-text-secondary text-xs">{subtitle}</p>
+    <section aria-label={title} className="flex flex-col gap-3 py-4">
+      <div className="flex items-start justify-between gap-3">
+        <div className="flex min-w-0 items-start gap-2.5">
+          <span className="text-text-secondary mt-0.5 shrink-0" aria-hidden="true">
+            {icon}
+          </span>
+          <div className="flex min-w-0 flex-col gap-0.5">
+            <div className="flex items-center gap-1.5">
+              <span className="text-text-primary text-sm font-medium">{title}</span>
+              {beta && <BetaPill />}
+              <InfoHoverCard side={ESide.Top} label={localize('com_ui_more_info')} content={info} />
             </div>
+            <p className="text-text-secondary text-xs">{subtitle}</p>
           </div>
-          {trailing != null && <div className="flex shrink-0 items-center gap-2">{trailing}</div>}
         </div>
-        {children != null && <div className="flex flex-col gap-3">{children}</div>}
-      </section>
-      <HoverCardPortal>
-        <HoverCardContent side={ESide.Top} className="w-80">
-          <div className="space-y-2">{info}</div>
-        </HoverCardContent>
-      </HoverCardPortal>
-    </HoverCard>
+        {trailing != null && <div className="flex shrink-0 items-center gap-2">{trailing}</div>}
+      </div>
+      {children != null && <div className="flex flex-col gap-3">{children}</div>}
+    </section>
   );
 }
