@@ -2,7 +2,9 @@ import { trace } from '@opentelemetry/api';
 import { logger } from '@librechat/data-schemas';
 import {
   codeEnvironmentAdmissionSchema,
+  WORKSPACE_INTERRUPTED,
   WORKSPACE_QUARANTINED,
+  WORKSPACE_INTERRUPTED_NOTICE,
   WORKSPACE_QUARANTINED_NOTICE,
   CODE_ENVIRONMENT_ADMISSION_MAX_MS,
   CODE_ENVIRONMENT_COMMAND_TIMEOUT_DEFAULT_MS,
@@ -381,6 +383,13 @@ export type WorkspaceToolResult =
   | WorkspaceImportResult
   | WorkspaceLifecycleRequest;
 
+/** Host-authored text for a state the model must not retry through; upstream text is dropped. */
+function workspaceNotice(status?: number, code?: string): string | undefined {
+  if (status === 409 && code === WORKSPACE_QUARANTINED) return WORKSPACE_QUARANTINED_NOTICE;
+  if (status === 422 && code === WORKSPACE_INTERRUPTED) return WORKSPACE_INTERRUPTED_NOTICE;
+  return undefined;
+}
+
 export class WorkspaceToolHttpError extends Error {
   /**
    * The worker's own explanation of a rejected edit (`EDIT_CONFLICT`), which current workers
@@ -414,16 +423,15 @@ export class WorkspaceToolHttpError extends Error {
       message =
         'Workspace execution cannot fit within the remaining HTTP budget. The operation was not started.';
     }
-    const quarantined =
-      reason === 'rejected' && upstreamStatus === 409 && parsed?.code === WORKSPACE_QUARANTINED;
+    const notice =
+      reason === 'rejected' ? workspaceNotice(upstreamStatus, parsed?.code) : undefined;
     super(
-      quarantined
-        ? WORKSPACE_QUARANTINED_NOTICE
-        : message +
-            (upstreamStatus == null ? '' : ` (upstreamStatus: ${upstreamStatus})`) +
-            (parsed?.code == null ? '' : ` (upstreamCode: ${parsed.code})`),
+      notice ??
+        message +
+          (upstreamStatus == null ? '' : ` (upstreamStatus: ${upstreamStatus})`) +
+          (parsed?.code == null ? '' : ` (upstreamCode: ${parsed.code})`),
     );
-    if (quarantined) this.upstreamBody = JSON.stringify({ code: WORKSPACE_QUARANTINED });
+    if (notice != null) this.upstreamBody = JSON.stringify({ code: parsed?.code });
     this.name = 'WorkspaceToolHttpError';
     this.upstreamCode = parsed?.code;
     this.editConflict =
@@ -446,6 +454,7 @@ const DURABLE_ERROR_STATUS: Readonly<Record<string, number>> = {
   WORKER_MISMATCH: 409,
   WORKER_QUARANTINED: 409,
   WORKSPACE_QUARANTINED: 409,
+  WORKSPACE_INTERRUPTED: 422,
   ASSIGNMENT_FENCED: 409,
   ASSIGNMENT_NOT_FOUND: 409,
   REQUEST_CONFLICT: 409,

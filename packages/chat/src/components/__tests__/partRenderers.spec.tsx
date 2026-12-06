@@ -8,6 +8,7 @@ import {
   Constants,
   ContentTypes,
   ToolCallTypes,
+  WORKSPACE_INTERRUPTED_NOTICE,
   WORKSPACE_QUARANTINED_NOTICE,
 } from 'librechat-data-provider';
 import type { TMessageContentParts } from 'librechat-data-provider';
@@ -147,6 +148,22 @@ describe('workspace quarantine', () => {
     expect(screen.getByText(/Leave the original worktree as it is/)).toBeInTheDocument();
     expect(screen.queryByRole('button')).not.toBeInTheDocument();
     expect(screen.queryByText(/WORKSPACE_QUARANTINED/)).not.toBeInTheDocument();
+  });
+
+  it('explains an interrupted change once, in the same place', () => {
+    render(
+      <Part
+        part={tool({
+          output: `Error: ${WORKSPACE_INTERRUPTED_NOTICE}\n Please fix your mistakes.`,
+        })}
+        isSubmitting={false}
+        showCursor={false}
+        isCreatedByUser={false}
+      />,
+    );
+
+    expect(screen.getByText(/interrupted when its machine restarted/)).toBeInTheDocument();
+    expect(screen.queryByText(/WORKSPACE_INTERRUPTED/)).not.toBeInTheDocument();
   });
 
   it.each([

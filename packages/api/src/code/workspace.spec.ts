@@ -1,6 +1,7 @@
 import { logger } from '@librechat/data-schemas';
 import {
   codeEnvironmentAdmissionSchema,
+  WORKSPACE_INTERRUPTED_NOTICE,
   WORKSPACE_QUARANTINED_NOTICE,
 } from 'librechat-data-provider';
 import type { WorkspaceToolRequest } from './workspace';
@@ -2340,6 +2341,20 @@ describe('executeWorkspaceTool', () => {
     ).toBeUndefined();
     expect(new WorkspaceToolHttpError('rejected', 409, 'not json').editConflict).toBeUndefined();
     expect(new WorkspaceToolHttpError('rejected', 503, '{}').editConflict).toBeUndefined();
+  });
+
+  test.each([
+    [422, 'WORKSPACE_INTERRUPTED', WORKSPACE_INTERRUPTED_NOTICE],
+    [409, 'WORKSPACE_INTERRUPTED', 'Workspace tool request rejected (upstreamStatus: 409)'],
+    [422, 'WORKSPACE_QUARANTINED', 'Workspace tool request rejected (upstreamStatus: 422)'],
+  ])('a %i %s body yields only its own host notice', (status, code, message) => {
+    const error = new WorkspaceToolHttpError(
+      'rejected',
+      status,
+      JSON.stringify({ code, error: 'worker text' }),
+    );
+    expect(error.message.startsWith(message)).toBe(true);
+    expect(error.message).not.toContain('worker text');
   });
 
   test('uses a redacted quarantine notice and never retries the rejected request', async () => {

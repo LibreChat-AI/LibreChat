@@ -415,6 +415,7 @@
   "com_ui_code_workspace_reconcile_retry": "Retry workspace check",
   "com_ui_code_workspace_move_error": "Couldn't update this chat's workspace. Try again.",
   "com_ui_code_workspace_quarantined": "The workspace is locked because an earlier operation didn’t finish safely. That operation may have made changes. Leave the original worktree as it is and don’t retry the operation here.",
+  "com_ui_code_workspace_interrupted": "The last change to this workspace was interrupted when its machine restarted, so it may be partly applied. This step didn’t run. Check the files (for a git workspace, git status) before retrying.",
   "com_ui_code_workspaces_selected": "{{0}} code workspaces",
   "com_ui_code_approval_ask": "Ask before changes",
   "com_ui_code_approval_ask_description": "Asks before edits and commands",

@@ -4,6 +4,7 @@ import {
   Constants,
   ContentTypes,
   ToolCallTypes,
+  WORKSPACE_INTERRUPTED_NOTICE,
   WORKSPACE_QUARANTINED_NOTICE,
   imageGenTools,
   isOpaqueReasoning,
@@ -426,11 +427,23 @@ const claim: PartRenderer = ({ part }) => {
   );
 };
 
-function WorkspaceQuarantine() {
+type NoticeLabel = 'com_ui_code_workspace_quarantined' | 'com_ui_code_workspace_interrupted';
+
+/** The complete SDK error envelope of each host notice, not a code quoted in stdout or model text. */
+const WORKSPACE_NOTICES: ReadonlyMap<string, NoticeLabel> = new Map([
+  [
+    `Error: ${WORKSPACE_QUARANTINED_NOTICE}\n Please fix your mistakes.`,
+    'com_ui_code_workspace_quarantined',
+  ],
+  [
+    `Error: ${WORKSPACE_INTERRUPTED_NOTICE}\n Please fix your mistakes.`,
+    'com_ui_code_workspace_interrupted',
+  ],
+]);
+
+function WorkspaceNotice({ label }: { label: NoticeLabel }) {
   const localize = useLocalize();
-  return (
-    <p className="text-text-secondary text-sm">{localize('com_ui_code_workspace_quarantined')}</p>
-  );
+  return <p className="text-text-secondary text-sm">{localize(label)}</p>;
 }
 
 /**
@@ -442,15 +455,14 @@ const wrapTool = (
   card: ReactNode,
   { toolCall, isSubmitting, attachments, hideAttachments }: ToolRenderProps,
 ): ReactNode => {
-  // Match the complete SDK error envelope, not a code mentioned in stdout or model text.
-  if (
-    !toolCall.clientToolCall &&
-    toolCall.runStepStatus !== 'cancelled' &&
-    toolCall.output === `Error: ${WORKSPACE_QUARANTINED_NOTICE}\n Please fix your mistakes.`
-  ) {
+  const notice =
+    !toolCall.clientToolCall && toolCall.runStepStatus !== 'cancelled' && toolCall.output != null
+      ? WORKSPACE_NOTICES.get(toolCall.output)
+      : undefined;
+  if (notice != null) {
     card = (
       <>
-        <WorkspaceQuarantine />
+        <WorkspaceNotice label={notice} />
         {!hideAttachments && attachments && attachments.length > 0 && (
           <AttachmentGroup attachments={attachments} />
         )}

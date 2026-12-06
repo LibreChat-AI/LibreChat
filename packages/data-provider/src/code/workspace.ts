@@ -1,8 +1,11 @@
 import { stripAgentIdSuffix } from '../agents/identity';
 
-/** Host-authored notice carried in the SDK's existing tool error text. */
+/** Host-authored notices carried in the SDK's existing tool error text. */
 export const WORKSPACE_QUARANTINED = 'WORKSPACE_QUARANTINED';
 export const WORKSPACE_QUARANTINED_NOTICE = `${WORKSPACE_QUARANTINED}: The workspace was locked after a previous operation did not finish safely. Do not retry the operation or reset the original worktree.`;
+/** Sent once, instead of running the call, after a worker restart releases an interrupted change. */
+export const WORKSPACE_INTERRUPTED = 'WORKSPACE_INTERRUPTED';
+export const WORKSPACE_INTERRUPTED_NOTICE = `${WORKSPACE_INTERRUPTED}: The last workspace change was interrupted by a worker restart and may be partly applied. This call did not run. Check the files (for a git workspace, run git status) before retrying.`;
 
 export const CODE_WORKSPACE_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 /** Protocol-v1 ceiling enforced by the worker and Code API. */
