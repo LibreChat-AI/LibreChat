@@ -144,7 +144,8 @@ export interface SubscriptionHandlersDeps {
    * Absent, or without `rules`, the defaults every deployment starts with.
    */
   bounds?: () => Promise<
-    Pick<RunSettings, 'listed'> & Partial<Pick<RunSettings, 'rules' | 'activity'>> & { manualRuns?: boolean }
+    Pick<RunSettings, 'listed'> &
+      Partial<Pick<RunSettings, 'rules' | 'activity'>> & { manualRuns?: boolean }
   >;
   /**
    * Whether the user may use a connection: it is shared with them. A connection they may not
