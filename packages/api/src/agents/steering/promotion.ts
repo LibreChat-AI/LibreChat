@@ -19,7 +19,6 @@ import type { InterruptedGeneration } from '~/stream/GenerationJobManager';
 import { createQueuedTurnDeliveryReservation } from '../queuedTurns';
 import { toPendingSteer } from '~/stream/SteeringLifecycle';
 import { toQueuedTurnReceipt } from '../queuedTurnHttp';
-import { isShutdownInProgress } from '~/app/shutdown';
 import { getSafeErrorMetadata } from '~/utils';
 import { toSteerFileRef } from './refs';
 
@@ -27,6 +26,11 @@ interface PromotionConversation {
   agent_id?: string;
   endpoint?: string;
   tenantId?: string;
+}
+
+interface PromotionMessage {
+  unfinished?: boolean;
+  error?: boolean;
 }
 
 export interface SteerPromotionDeps {
@@ -37,11 +41,12 @@ export interface SteerPromotionDeps {
     | 'confirmAgentQueuedTurnSourceHandoff'
   > & {
     getConvo: (userId: string, conversationId: string) => Promise<PromotionConversation | null>;
+    getMessage: (filter: { user: string; messageId: string }) => Promise<PromotionMessage | null>;
   };
   lifecycle: Pick<AgentQueuedTurnLifecycle, 'schedule' | 'cancel'>;
   steering: Pick<SteeringLifecycle, 'promoteLeftover' | 'getReceipt'>;
-  /** Defaults to the process shutdown state. */
-  isShuttingDown?: () => boolean;
+  /** A run that ends while this is true was ended by its server, not its user. */
+  isShuttingDown: () => boolean;
 }
 
 export interface SteerPromotionInput {
@@ -115,6 +120,7 @@ function toFileRefs(files: SteerQueueItem['files']): TAgentQueuedTurnFileRef[] |
 async function resolveTarget(
   input: SteerPromotionInput,
   deps: SteerPromotionDeps,
+  interrupted: boolean,
 ): Promise<PromotionTarget | null> {
   const { user, conversationId } = input;
   if (!Types.ObjectId.isValid(user.id)) {
@@ -151,6 +157,19 @@ async function resolveTarget(
       parentMessageId: input.responseMessageId,
       expectedPredecessorCreatedAt: input.claim.createdAt,
     };
+  }
+  /** Joining a lineage anchors the turn at its root, where admission picks the
+   * newest response. Only this run's own unfinished or failed response makes
+   * admission hold the turn for review; without it the turn would run behind
+   * an earlier response, so its steers stay parked instead. */
+  if (interrupted) {
+    const response = await deps.methods.getMessage({
+      user: user.id,
+      messageId: input.responseMessageId,
+    });
+    if (response?.unfinished !== true && response?.error !== true) {
+      return null;
+    }
   }
   /** The lineage's own pair, exactly: a root lineage has no epoch, and giving
    * the promoted turn one would put it in a lineage of its own again. */
@@ -342,7 +361,7 @@ export async function promoteDrainedSteers(
     promotedSteers: [],
   });
   const ended = input.completed && input.claim.status === 'complete';
-  const interrupted = input.interrupted === true || (deps.isShuttingDown ?? isShutdownInProgress)();
+  const interrupted = input.interrupted === true || deps.isShuttingDown();
   if (!(ended || interrupted) || !drained.some((item) => isPromotable(item, input.user.id))) {
     return legacy();
   }
@@ -364,7 +383,7 @@ export async function promoteDrainedSteers(
         pendingSteers.push(toPendingSteer(item));
         continue;
       }
-      target ??= await resolveTarget(input, deps);
+      target ??= await resolveTarget(input, deps, !ended);
       const attempt: PromotionAttempt =
         target == null ? { kind: 'legacy' } : await promoteOne(candidate, input, target, deps);
       settled.add(item.steerId);

@@ -99,6 +99,7 @@ beforeEach(async () => {
     methods,
     lifecycle,
     steering: GenerationJobManager.steering,
+    isShuttingDown: () => false,
   };
 });
 
@@ -1030,6 +1031,61 @@ describe('promoteInterruptedSteers', () => {
     await expect(promotedRow()).resolves.toBeNull();
     const parked = await GenerationJobManager.steering.readParked(conversationId, { userId });
     expect(parked.map((item) => item.clientSteerId)).toEqual(['client-plain', CLIENT_STEER_ID]);
+  });
+
+  it('joins a lineage only behind the run’s own unfinished response', async () => {
+    const job = await runWithSteers([[CLIENT_STEER_ID, true]]);
+    /** This run was itself admitted from a queued turn whose lineage has an
+     * earlier, successful response at its root. */
+    const ran = await methods.enqueueAgentQueuedTurn({
+      user: user(),
+      conversationId,
+      agentId,
+      parentMessageId: 'user-ended',
+      priority: false,
+      expectedPredecessorCreatedAt: job.createdAt - 60_000,
+      clientRequestId: 'ran-as-this-generation',
+      text: 'first',
+    });
+    await mongoose.models.AgentQueuedTurn.updateOne(
+      { _id: ran.turn.queuedTurnId },
+      {
+        $set: {
+          status: 'admitted',
+          terminalReceipt: {
+            outcome: 'admitted',
+            settledAt: new Date(),
+            generationCreatedAt: job.createdAt,
+          },
+        },
+        $unset: { activeSlot: 1 },
+      },
+    );
+    await GenerationJobManager.claimTerminalJob(conversationId, 'error', 'reaped', job.createdAt);
+    const target = {
+      streamId: conversationId,
+      createdAt: job.createdAt,
+      conversationId,
+      userId,
+      responseMessageId,
+    };
+
+    /** The crash left no response of its own: admission would run the turn
+     * behind the lineage's earlier response, so the steer stays parked. */
+    await promoteInterruptedSteers(target, deps);
+    await expect(promotedRow()).resolves.toBeNull();
+
+    await mongoose.models.Message.create({
+      messageId: responseMessageId,
+      conversationId,
+      user: userId,
+      parentMessageId: 'user-ended',
+      isCreatedByUser: false,
+      unfinished: true,
+      endpoint: 'agents',
+    });
+    await promoteInterruptedSteers(target, deps);
+    await expect(promotedRow()).resolves.toMatchObject({ parentMessageId: 'user-ended' });
   });
 
   it('promotes the opted-in steers of a run that a shutdown aborted, but not of a user Stop', async () => {

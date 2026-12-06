@@ -105,6 +105,7 @@ beforeEach(async () => {
       },
     }),
     steering: GenerationJobManager.steering,
+    isShuttingDown: () => false,
   };
 });
 
