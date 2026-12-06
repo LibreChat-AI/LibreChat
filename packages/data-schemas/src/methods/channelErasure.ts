@@ -33,10 +33,25 @@ export async function eraseChannelPersistenceForUser(
     createdBy: owner.userId,
     tenantId: owner.tenantId || { $in: [null, ''] },
   });
-  await createGuildModel(mongoose).deleteMany({
+  const guilds = createGuildModel(mongoose);
+  const guildOwner = {
     tenantId: owner.tenantId || { $in: [null, ''] },
     $or: [{ createdBy: owner.userId }, { applicationOwner: owner.userId }],
-  });
+  };
+  for (;;) {
+    const row = await guilds
+      .findOne(guildOwner)
+      .select('_id generation revision')
+      .read('primary')
+      .lean();
+    if (!row) break;
+    await guilds.deleteOne({
+      ...guildOwner,
+      _id: row._id,
+      generation: row.generation,
+      revision: row.revision,
+    });
+  }
   await createDiscordInstallModel(mongoose).deleteMany({
     userId: owner.userId,
     tenantId: owner.tenantId || { $in: [null, ''] },

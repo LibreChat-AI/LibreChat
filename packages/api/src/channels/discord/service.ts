@@ -3,12 +3,17 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { getTenantId, SYSTEM_TENANT_ID } from '@librechat/data-schemas';
 import { channelSnowflakeSchema, configureDiscordApplicationSchema } from 'librechat-data-provider';
 import type {
+  createDiscordDirectoryStorage,
   createDiscordApplicationStorage,
   createDiscordGuildStorage,
   DiscordInstallStorage,
   DiscordInstallError,
 } from '@librechat/data-schemas';
-import type { ConfigureDiscordApplication } from 'librechat-data-provider';
+import type {
+  ConfigureDiscordApplication,
+  DiscordApplicationsPage,
+  DiscordGuildsPage,
+} from 'librechat-data-provider';
 import type { DiscordProviderClient, DiscordProviderError } from './client';
 import type { SafeErrorMetadata } from '~/utils/errors';
 import { getSafeErrorMetadata } from '~/utils/errors';
@@ -65,6 +70,8 @@ function validSession(value: string): boolean {
  * The HTTP host supplies JWT, same-origin writes and existing OAuth CSRF/session cookie validation.
  */
 export function createDiscordManagementService(deps: {
+  directory: ReturnType<typeof createDiscordDirectoryStorage>;
+  pageSize: number;
   applications: Applications;
   guilds: Guilds;
   states: DiscordInstallStorage;
@@ -107,6 +114,45 @@ export function createDiscordManagementService(deps: {
     }
   }
   return {
+    applications(
+      principal: DiscordManagementPrincipal,
+      cursor?: string,
+    ): Promise<DiscordManagementResult<Omit<DiscordApplicationsPage, 'setup'>>> {
+      return protect(async () => {
+        if (!(await authorized(principal))) return failure('forbidden');
+        const page = await deps.directory.applications(cursor, deps.pageSize);
+        return { ok: true, value: { applications: page.items, next: page.next } };
+      });
+    },
+    guilds(
+      principal: DiscordManagementPrincipal,
+      cursor?: string,
+    ): Promise<DiscordManagementResult<DiscordGuildsPage>> {
+      return protect(async () => {
+        if (!(await authorized(principal))) return failure('forbidden');
+        const page = await deps.directory.guilds(cursor, deps.pageSize);
+        return { ok: true, value: { guilds: page.items, next: page.next } };
+      });
+    },
+    disconnect(
+      principal: DiscordManagementPrincipal,
+      installationId: string,
+      revision: string,
+    ): Promise<DiscordManagementResult<DiscordGuild>> {
+      return protect(async () => {
+        if (!(await authorized(principal))) return failure('forbidden');
+        const guild = await deps.guilds.identify(installationId);
+        if (!guild) return failure('installation_changed');
+        if (!(await authorized(principal))) return failure('forbidden');
+        const result = await deps.guilds.disconnect(
+          guild.applicationId,
+          guild.guildId,
+          revision,
+          randomUUID(),
+        );
+        return result.ok ? { ok: true, value: result.guild } : failure(result.code);
+      });
+    },
     configure(
       principal: DiscordManagementPrincipal,
       input: ConfigureDiscordApplication,

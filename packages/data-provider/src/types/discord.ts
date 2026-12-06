@@ -13,3 +13,28 @@ export const configureDiscordApplicationSchema = z
   .refine((input) => Boolean(input.expectedRevision || (input.botToken && input.clientSecret)));
 
 export type ConfigureDiscordApplication = z.infer<typeof configureDiscordApplicationSchema>;
+
+export interface DiscordApplicationSummary {
+  applicationId: string;
+  revision: string;
+  botUserId: string;
+  publicKey: string;
+  name?: string;
+}
+export interface DiscordGuildSummary {
+  installationId: string;
+  applicationId: string;
+  guildId: string;
+  revision: string;
+  name: string;
+  state: 'active' | 'disconnected';
+}
+export interface DiscordApplicationsPage {
+  applications: DiscordApplicationSummary[];
+  next?: string;
+  setup: { oauthCallbackUrl: string };
+}
+export interface DiscordGuildsPage {
+  guilds: DiscordGuildSummary[];
+  next?: string;
+}

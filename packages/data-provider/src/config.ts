@@ -1434,6 +1434,7 @@ export const discordChannelConfigSchema = z
     enabled: z.boolean().default(false),
     requestTimeoutMs: z.number().int().min(1000).max(30_000).default(10_000),
     maxResponseBytes: z.number().int().min(1024).max(16_777_216).default(4_194_304),
+    managementPageSize: z.number().int().min(1).max(100).default(50),
     flowLifetimeMs: z.number().int().min(60_000).max(3_600_000).default(600_000),
     botPermissions: z
       .string()
