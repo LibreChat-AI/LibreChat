@@ -1054,6 +1054,9 @@ export interface ScheduleCleanupScope {
 }
 
 export interface IJobStore {
+  /** The latest observed epoch, or zero when no generation evidence exists. */
+  getGenerationEpoch?(streamId: string): Promise<number>;
+
   /** Only an active exact generation can enable, accept, or claim this one-shot request. */
   updateQueuedCompaction?(
     streamId: string,

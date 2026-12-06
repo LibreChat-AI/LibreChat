@@ -1833,6 +1833,23 @@ describe('agent background completion batch config', () => {
   });
 });
 
+it('bounds the configurable background completion append traversal', () => {
+  for (const [completionAppendMaxTurns, success] of [
+    [1, true],
+    [32, true],
+    [0, false],
+    [33, false],
+    [1.5, false],
+  ] as const) {
+    expect(
+      configSchema.safeParse({
+        version: '1.0',
+        endpoints: { agents: { backgroundTasks: { completionAppendMaxTurns } } },
+      }).success,
+    ).toBe(success);
+  }
+});
+
 describe('agent event runtime config', () => {
   it('defaults and bounds durable-worker idle polling intervals', () => {
     const parsed = configSchema.parse({

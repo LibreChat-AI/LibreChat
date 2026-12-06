@@ -9,7 +9,6 @@ import type {
   AgentTriggerProducerLeaseStatus,
   AgentTriggerDeliveryMethods,
   ConversationMethods,
-  IMessage,
   MessageMethods,
 } from '@librechat/data-schemas';
 import type {
@@ -30,6 +29,7 @@ import type { AgentTriggerDispatchContext } from './triggers/dispatch';
 import type { AgentTriggerEnqueueOptions } from './triggers/delivery';
 import type { QueuedTurnPrecedenceMethods } from './precedence';
 import { resolveScheduleMCPCompletion } from '~/schedules/authorization/continuation';
+import { completionParent, COMPLETION_MESSAGE_SELECT } from './completionBranch';
 import { WAITING_RETRY_CAP_MS, waitingRetryAfter } from './triggers/backoff';
 import { BACKGROUND_TOOL_PRODUCER_LEASE_MS } from './backgroundCompletion';
 import { SUBAGENT_COMPLETION_SOURCE } from './subagentCompletionWakeup';
@@ -41,7 +41,6 @@ import { truncateMiddle } from '~/utils';
 const WAKEUP_ADMISSION_DELAY_MS = 250;
 const MAX_WAKEUP_RESULT_CHARS = 24 * 1024;
 export const BACKGROUND_TOOL_WAKEUP_INPUT_MAX_CHARS: number = 16 * 1024;
-const MESSAGE_SELECT = 'messageId parentMessageId isCreatedByUser createdAt';
 export const BACKGROUND_TOOL_COMPLETION_SOURCE = 'background-tool-completion';
 const EVENT_TYPE = 'background-tool.completion';
 
@@ -99,6 +98,7 @@ type WakeupMethods = Pick<ConversationMethods, 'getConvo'> &
   };
 
 interface GenerationState {
+  createdAt?: number;
   status?: unknown;
   metadata?: {
     idempotencyClientRequestId?: unknown;
@@ -111,6 +111,7 @@ export interface BackgroundToolCompletionWakeupResolverDeps {
   getScheduleMCPCompletionState?: ScheduleMCPCompletionLookup;
   methods: WakeupMethods;
   getGenerationJob: (conversationId: string) => Promise<GenerationState | null>;
+  getGenerationEpoch?: (conversationId: string) => Promise<number>;
   getResultBatchSize?: () => number | undefined;
   recoverDeadClaim?: BackgroundToolDeadClaimRecovery;
   getGenerationAdmissionEvidence?: (
@@ -185,47 +186,6 @@ function isParentWorking(job: GenerationState | null): boolean {
   return job?.status === 'running' || job?.status === 'requires_action';
 }
 
-function timestamp(message: Pick<IMessage, 'createdAt'>): number {
-  const value = message.createdAt;
-  if (value instanceof Date) {
-    return value.getTime();
-  }
-  const parsed = value == null ? Number.NaN : new Date(value).getTime();
-  return Number.isFinite(parsed) ? parsed : 0;
-}
-
-function latestAssistantDescendant(messages: IMessage[], anchorId: string): string | undefined {
-  const byId = new Map(messages.map((message) => [message.messageId, message]));
-  if (!byId.has(anchorId)) {
-    return;
-  }
-  const memo = new Map<string, boolean>([[anchorId, true]]);
-  const reachesAnchor = (message: IMessage, visiting = new Set<string>()): boolean => {
-    const known = memo.get(message.messageId);
-    if (known != null) {
-      return known;
-    }
-    if (visiting.has(message.messageId)) {
-      memo.set(message.messageId, false);
-      return false;
-    }
-    visiting.add(message.messageId);
-    const parent =
-      typeof message.parentMessageId === 'string' ? byId.get(message.parentMessageId) : undefined;
-    const reachable = parent != null && reachesAnchor(parent, visiting);
-    visiting.delete(message.messageId);
-    memo.set(message.messageId, reachable);
-    return reachable;
-  };
-  const descendants = messages
-    .filter((message) => message.isCreatedByUser === false && reachesAnchor(message))
-    .sort((left, right) => {
-      const time = timestamp(left) - timestamp(right);
-      return time === 0 ? left.messageId.localeCompare(right.messageId) : time;
-    });
-  return descendants[descendants.length - 1]?.messageId;
-}
-
 function fitWakeupResult(output: string, serializedBudget: number): string {
   if (serializedBudget <= 0 || output.length === 0) {
     return '';
@@ -284,6 +244,7 @@ function buildWakeupInput(
 export function createBackgroundToolCompletionWakeupResolver({
   methods,
   getGenerationJob,
+  getGenerationEpoch,
   getResultBatchSize,
   getWaitMaxIntervalMs,
   getScheduleMCPCompletionState,
@@ -309,7 +270,9 @@ export function createBackgroundToolCompletionWakeupResolver({
       });
     }
     let parentJob: GenerationState | null;
+    let epoch: number | undefined;
     try {
+      epoch = await getGenerationEpoch?.(envelope.target.conversationId);
       parentJob = await getGenerationJob(envelope.target.conversationId);
     } catch (error) {
       throw executionError(
@@ -358,20 +321,25 @@ export function createBackgroundToolCompletionWakeupResolver({
     );
     const parentMessages = await methods.getMessages(
       { user: userId, conversationId: envelope.target.conversationId },
-      MESSAGE_SELECT,
+      COMPLETION_MESSAGE_SELECT,
       { sort: { createdAt: 1, _id: 1 } },
     );
-    const parentMessageId = latestAssistantDescendant(
-      parentMessages,
-      envelope.target.parentMessageId,
-    );
-    if (parentMessageId == null) {
+    const anchor = envelope.target.parentMessageId;
+    const target = completionParent(parentMessages, anchor);
+    if (target.status === 'missing') {
       throw executionError('The parent conversation branch is no longer available.', {
         code: 'PARENT_NOT_FOUND',
         retryable: false,
         status: 404,
       });
     }
+    if (!ownsParent && target.status === 'unsafe') {
+      return { status: 'settled' };
+    }
+    const parentMessageId = target.status === 'ready' ? target.id : anchor;
+    const expected = epoch ?? parentJob?.createdAt;
+    const predecessor =
+      !ownsParent && expected != null ? { expectedPredecessorCreatedAt: expected } : {};
     const batchScope = {
       deliveryKey: context.idempotencyKey,
       sourceId: BACKGROUND_TOOL_COMPLETION_SOURCE,
@@ -643,6 +611,7 @@ export function createBackgroundToolCompletionWakeupResolver({
       return {
         status: 'ready',
         parentMessageId,
+        ...predecessor,
         ...(scheduleMCPIdentity && { scheduleMCPIdentity }),
         ...(parent.codeApprovalMode != null && { codeApprovalMode: parent.codeApprovalMode }),
         input: buildWakeupInput(batch.results),
@@ -749,6 +718,7 @@ export function createBackgroundToolCompletionWakeupResolver({
       return {
         status: 'ready',
         parentMessageId,
+        ...predecessor,
         ...(scheduleMCPIdentity && { scheduleMCPIdentity }),
         ...(parent.codeApprovalMode != null && { codeApprovalMode: parent.codeApprovalMode }),
         input,
@@ -820,6 +790,7 @@ export function createBackgroundToolCompletionWakeupResolver({
       return {
         status: 'ready',
         parentMessageId,
+        ...predecessor,
         ...(scheduleMCPIdentity && { scheduleMCPIdentity }),
         ...(parent.codeApprovalMode != null && { codeApprovalMode: parent.codeApprovalMode }),
         input: buildWakeupInput(receiptClaim.results),
@@ -857,6 +828,7 @@ export function createBackgroundToolCompletionWakeupResolver({
       return {
         status: 'ready',
         parentMessageId,
+        ...predecessor,
         ...(scheduleMCPIdentity && { scheduleMCPIdentity }),
         ...(parent.codeApprovalMode != null && { codeApprovalMode: parent.codeApprovalMode }),
         input: buildWakeupInput([

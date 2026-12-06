@@ -46,6 +46,7 @@ export function buildGenerationStartedResponse(input: {
   conversationId: string;
   generationCreatedAt: number;
   responseMessageId: string;
+  parentMessageId?: string;
 }): typeof input & { status: 'started' } {
   return { ...input, status: 'started' };
 }

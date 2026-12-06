@@ -610,6 +610,7 @@ function canReleasePreparedResult(error: AgentTriggerExecutionError): boolean {
     return true;
   }
   if (
+    (error.code === 'GENERATION_PREDECESSOR_MISMATCH' && error.deferWithoutAttempt === true) ||
     error.code === 'PARENT_NOT_READY' ||
     error.code === 'PARENT_STATE_UNAVAILABLE' ||
     error.code === 'EVENT_ACTOR_NOT_READY'
@@ -918,7 +919,10 @@ async function startRun(
       const deferredContinue =
         mode === 'continue' &&
         response.status === 409 &&
-        ['PARENT_NOT_READY', 'EVENT_ACTOR_NOT_READY'].includes(errorCode(payload) ?? '');
+        (['PARENT_NOT_READY', 'EVENT_ACTOR_NOT_READY'].includes(errorCode(payload) ?? '') ||
+          ((envelope.event.type === 'subagent.completion' ||
+            envelope.event.type === 'background-tool.completion') &&
+            errorCode(payload) === 'GENERATION_PREDECESSOR_MISMATCH'));
       throw executionError(`Agent trigger ${mode} was rejected (${response.status}): ${message}`, {
         mode,
         certainty: 'definite',
