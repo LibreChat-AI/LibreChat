@@ -92,7 +92,7 @@ function Result() {
               </Button>
             </Alert>
           )}
-          {connected && guild && (
+          {connected && guilds.isSuccess && guild && (
             <p role="status">{localize('com_ui_discord_install_verified', { 0: guild.name })}</p>
           )}
           {connected && guilds.isSuccess && !guild && guilds.hasNextPage && (
