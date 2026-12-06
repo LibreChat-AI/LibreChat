@@ -175,6 +175,7 @@ export * from './channels/discord/client';
 export * from './channels/discord/runtime';
 export * from './channels/discord/ingress';
 export * from './channels/discord/execution';
+export * from './channels/discord/browser';
 export * from './channels/workspaces';
 export * from './channels/workspaceHttp';
 export * from './channels/workspaceRuntime';

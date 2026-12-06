@@ -105,6 +105,7 @@ const cleanup = createChannelCleanupRuntime({
 });
 const identityHandlers = createChannelIdentityHandlers({
   identity: authority.identity,
+  discord: require('./DiscordControl').browser,
   guard: handlers.service,
 });
 const feedback = createChannelFeedbackRuntime({

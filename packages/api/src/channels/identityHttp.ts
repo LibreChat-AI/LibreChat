@@ -6,6 +6,7 @@ import type { createChannelIdentityService, ChannelLinkPrincipal } from './ident
 import type { ChannelServiceGuard } from './types';
 
 export interface ChannelIdentityHttpDependencies {
+  discord?: ReturnType<typeof import('./discord/browser').createDiscordBrowserConsent>;
   identity: ReturnType<typeof createChannelIdentityService>;
   guard: ChannelServiceGuard;
 }
@@ -21,14 +22,20 @@ export interface ChannelIdentityHandlers {
   reply: RequestHandler;
 }
 
-const token = z.string().regex(/^[A-Za-z0-9_-]{43}$/);
+const token = z.string().regex(/^(?:discord\.)?[A-Za-z0-9_-]{43}$/);
 const revision = z
   .string()
   .min(1)
   .max(128)
   .regex(/^[\w-]+$/);
 const previewBody = z.object({ ticket: token }).strict();
-const acceptBody = previewBody.extend({ revision }).strict();
+const acceptBody = previewBody
+  .extend({ revision })
+  .strict()
+  .refine(
+    ({ ticket, revision }) =>
+      !ticket.startsWith('discord.') || z.uuid().safeParse(revision).success,
+  );
 const confirmBody = z.object({ linkId: revision, revision }).strict();
 const revisionBody = z.object({ revision }).strict();
 
@@ -38,7 +45,12 @@ export function createChannelIdentityHandlers(
 ): ChannelIdentityHandlers {
   const browser =
     (
-      handler: (req: Request, res: Response, principal: ChannelLinkPrincipal) => Promise<void>,
+      handler: (
+        req: Request,
+        res: Response,
+        principal: ChannelLinkPrincipal,
+        name: string,
+      ) => Promise<void>,
     ): RequestHandler =>
     async (req, res) => {
       res.set('Cache-Control', 'no-store');
@@ -67,7 +79,7 @@ export function createChannelIdentityHandlers(
         [...name].every((char) => char.charCodeAt(0) >= 32 && char.charCodeAt(0) !== 127);
       const accountLabel = safeName ? name.slice(0, 200) : 'Linked account';
       try {
-        await handler(req, res, { userId: user.id, tenantId, accountLabel });
+        await handler(req, res, { userId: user.id, tenantId, accountLabel }, name);
       } catch {
         res.status(503).json({ ok: false, error: { code: 'unavailable' } });
       }
@@ -100,18 +112,35 @@ export function createChannelIdentityHandlers(
       });
     });
   return {
-    preview: browser(async (req, res, principal) => {
+    preview: browser(async (req, res, principal, name) => {
       const parsed = previewBody.safeParse(req.body);
       if (!parsed.success) {
         res.status(400).json({ ok: false, error: { code: 'invalid_ticket' } });
         return;
       }
+      if (parsed.data.ticket.startsWith('discord.')) {
+        const result = await deps.discord?.(
+          { userId: principal.userId, name },
+          parsed.data.ticket.slice(8),
+        );
+        res.json(result ?? { ok: false, error: { code: 'invalid_ticket' } });
+        return;
+      }
       res.json(await deps.identity.preview(principal, parsed.data.ticket));
     }),
-    accept: browser(async (req, res, principal) => {
+    accept: browser(async (req, res, principal, name) => {
       const parsed = acceptBody.safeParse(req.body);
       if (!parsed.success) {
         res.status(400).json({ ok: false, error: { code: 'invalid_ticket' } });
+        return;
+      }
+      if (parsed.data.ticket.startsWith('discord.')) {
+        const result = await deps.discord?.(
+          { userId: principal.userId, name },
+          parsed.data.ticket.slice(8),
+          parsed.data.revision,
+        );
+        res.json(result ?? { ok: false, error: { code: 'invalid_ticket' } });
         return;
       }
       res.json(await deps.identity.accept(principal, parsed.data.ticket, parsed.data.revision));
