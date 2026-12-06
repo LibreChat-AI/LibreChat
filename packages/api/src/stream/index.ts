@@ -6,6 +6,8 @@ export {
   type TerminalJobClaim,
   type GenerationSettledEvent,
   type GenerationSettledListener,
+  type InterruptedGeneration,
+  type InterruptedGenerationHandler,
   GENERATION_RECOVERY_FAILED_ERROR,
   TERMINAL_PUBLICATION_RECONNECT_ERROR,
 } from './GenerationJobManager';
