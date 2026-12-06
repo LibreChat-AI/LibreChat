@@ -295,7 +295,8 @@ function OwnedLink({
                               0: proof.workspaceName,
                               1: proof.channelName,
                             })
-                          : (proof.workspaceName ?? localize('com_ui_channel_links_server_unavailable'))}
+                          : (proof.workspaceName ??
+                            localize('com_ui_channel_links_server_unavailable'))}
                       </p>
                     </div>
                   </div>
