@@ -11,6 +11,7 @@ const {
   GenerationJobManager,
   createProxyAwareFetch,
   createDiscordManagementSettingsReader,
+  discordMetricsSink,
 } = require('@librechat/api');
 const {
   createDiscordApplicationLookup,
@@ -67,6 +68,8 @@ module.exports = {
     readSettings,
     markFlushed: createDiscordAckMarker(mongoose),
     inbox: createDiscordInboxStorage.bind(null, mongoose),
+    logger,
+    metrics: discordMetricsSink,
   }),
   work: createDiscordExecutionRuntime({
     ...common,
@@ -87,5 +90,6 @@ module.exports = {
     fetch: createProxyAwareFetch(),
     webBase: process.env.DOMAIN_CLIENT || process.env.DOMAIN_SERVER,
     logger,
+    metrics: discordMetricsSink,
   }),
 };
