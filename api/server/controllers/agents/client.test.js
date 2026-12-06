@@ -3296,6 +3296,104 @@ describe('AgentClient - startup telemetry', () => {
     expect(processStream).toHaveBeenCalledTimes(1);
   });
 
+  describe('signed reasoning replay option', () => {
+    const formatWith = async ({ stableContext, provider, model_parameters }) => {
+      jest.clearAllMocks();
+      mockIsHITLEnabled.mockReturnValue(false);
+      mockFormatAgentMessages.mockReturnValueOnce({
+        messages: [],
+        indexTokenCountMap: {},
+        summary: undefined,
+        boundaryTokenAdjustment: undefined,
+      });
+      mockCreateRun.mockResolvedValueOnce({
+        Graph: null,
+        processStream: jest.fn().mockResolvedValue(),
+        getCalibrationRatio: jest.fn(() => 0),
+        getInterrupt: jest.fn(() => undefined),
+      });
+      const client = new AgentClient({
+        req: {
+          user: { id: 'user-123' },
+          body: {},
+          config: {
+            endpoints: {
+              [EModelEndpoint.agents]: stableContext
+                ? { promptCache: { stableContext: true } }
+                : {},
+            },
+          },
+          _resumableStreamId: 'reasoning-replay-conversation',
+        },
+        res: {},
+        agent: { id: 'agent-primary', endpoint: provider, provider, model_parameters },
+        agentConfigs: new Map(),
+        endpointTokenConfig: {},
+        eventHandlers: {},
+        contentParts: [],
+        collectedUsage: [],
+        artifactPromises: [],
+      });
+      client.conversationId = 'reasoning-replay-conversation';
+      client.responseMessageId = 'reasoning-replay-response';
+      client.parentMessageId = 'reasoning-replay-parent';
+      client.recordCollectedUsage = jest.fn().mockResolvedValue();
+      await client.chatCompletion({ payload: [] });
+      return mockFormatAgentMessages.mock.calls[0][4];
+    };
+
+    it('names the serving model for Anthropic and Bedrock only with stableContext', async () => {
+      expect(
+        await formatWith({
+          stableContext: true,
+          provider: 'anthropic',
+          model_parameters: { model: 'claude-test' },
+        }),
+      ).toMatchObject({ replayProviderReasoning: { provider: 'anthropic', model: 'claude-test' } });
+      expect(
+        await formatWith({
+          stableContext: true,
+          provider: 'bedrock',
+          model_parameters: { modelName: 'us.anthropic.claude-test-v1:0' },
+        }),
+      ).toMatchObject({
+        replayProviderReasoning: { provider: 'bedrock', model: 'us.anthropic.claude-test-v1:0' },
+      });
+      expect(
+        await formatWith({
+          stableContext: true,
+          provider: 'openAI',
+          model_parameters: { model: 'gpt-test' },
+        }),
+      ).not.toHaveProperty('replayProviderReasoning');
+    });
+
+    it('does not replay for Anthropic on Vertex AI, where the run records nothing', async () => {
+      expect(
+        await formatWith({
+          stableContext: true,
+          provider: 'anthropic',
+          model_parameters: { model: 'claude-test', createClient: () => ({}) },
+        }),
+      ).not.toHaveProperty('replayProviderReasoning');
+    });
+
+    it('formats the history as upstream without stableContext', async () => {
+      const options = await formatWith({
+        stableContext: false,
+        provider: 'anthropic',
+        model_parameters: { model: 'claude-test' },
+      });
+      expect(options).toMatchInlineSnapshot(`
+        {
+          "compactionSemanticIndex": {
+            "intentToolNames": Set {},
+          },
+        }
+      `);
+    });
+  });
+
   it('preserves provider messages while deriving the full semantic index', () => {
     const { formatAgentMessages } = jest.requireActual('@librechat/agents');
     const { stripActivityLabelParts } = jest.requireActual('@librechat/api');
@@ -9298,6 +9396,129 @@ describe('AgentClient - titleConvo', () => {
       ).rejects.toMatchObject({
         code: 'AGENT_ATTACHMENT_LIMIT_EXCEEDED',
         limitType: 'bytes',
+      });
+    });
+
+    describe('provider items', () => {
+      const toolRound = (extras = {}) => [
+        {
+          messageId: 'msg-1',
+          parentMessageId: null,
+          sender: 'User',
+          text: 'Look it up',
+          isCreatedByUser: true,
+        },
+        {
+          messageId: 'msg-2',
+          parentMessageId: 'msg-1',
+          sender: 'Assistant',
+          text: '',
+          isCreatedByUser: false,
+          content: [
+            { type: ContentTypes.TEXT, text: 'Looking it up.' },
+            {
+              type: ContentTypes.TOOL_CALL,
+              tool_call: { id: 'call_1', name: 'lookup', args: '{}', output: 'ok', progress: 1 },
+            },
+          ],
+          ...extras,
+        },
+        {
+          messageId: 'msg-3',
+          parentMessageId: 'msg-2',
+          sender: 'User',
+          text: 'Thanks',
+          isCreatedByUser: true,
+        },
+      ];
+
+      it('builds the prompt of a tool round as upstream when no provider items are stored', async () => {
+        const result = await client.buildMessages(toolRound(), 'msg-3', {});
+
+        expect(result.prompt).toMatchInlineSnapshot(`
+          [
+            {
+              "content": "Look it up",
+              "messageId": "msg-1",
+              "role": "user",
+            },
+            {
+              "content": [
+                {
+                  "text": "Looking it up.",
+                  "type": "text",
+                },
+                {
+                  "tool_call": {
+                    "args": "{}",
+                    "id": "call_1",
+                    "name": "lookup",
+                    "output": "ok",
+                    "progress": 1,
+                  },
+                  "type": "tool_call",
+                },
+              ],
+              "messageId": "msg-2",
+              "role": "assistant",
+            },
+            {
+              "content": "Thanks",
+              "messageId": "msg-3",
+              "role": "user",
+            },
+          ]
+        `);
+      });
+
+      it('puts the stored provider items back on their tool calls', async () => {
+        const providerItems = { origin: 'digest', items: [{ id: 'rs_1', type: 'reasoning' }] };
+        const history = toolRound({ providerItems: { call_1: providerItems } });
+
+        const result = await client.buildMessages(history, 'msg-3', {});
+
+        const toolCall = result.prompt[1].content.find((part) => part.tool_call)?.tool_call;
+        expect(toolCall.providerItems).toEqual(providerItems);
+        expect(history[1].content[1].tool_call).not.toHaveProperty('providerItems');
+      });
+
+      it('puts the provider items back inside the branch walk', async () => {
+        const providerItems = { origin: 'digest', items: [{ id: 'rs_1', type: 'reasoning' }] };
+        const history = toolRound({ providerItems: { call_1: providerItems } });
+        const walk = jest.spyOn(AgentClient, 'getMessagesForConversation');
+
+        await client.buildMessages(history, 'msg-3', {});
+
+        const [{ mapCondition, mapMethod }] = walk.mock.calls[0];
+        walk.mockRestore();
+        expect(mapCondition(history[1])).toBe(true);
+        expect(mapCondition(history[0])).toBe(false);
+        expect(mapMethod(history[1]).content[1].tool_call.providerItems).toEqual(providerItems);
+      });
+
+      it('puts the stored signed reasoning back on a think part that still has its text', async () => {
+        const { thinkReplayHash } = require('@librechat/data-schemas');
+        const replay = {
+          anthropic: { model: 'claude-test', blocks: [{ type: 'thinking', signature: 'SIG_1' }] },
+        };
+        const history = toolRound({
+          content: [
+            { type: ContentTypes.THINK, think: 'plan' },
+            { type: ContentTypes.THINK, think: 'edited since' },
+            { type: ContentTypes.TEXT, text: 'First answer' },
+          ],
+          providerItems: {
+            'think:0': { hash: thinkReplayHash('plan'), replay },
+            'think:1': { hash: thinkReplayHash('as saved'), replay },
+          },
+        });
+
+        const result = await client.buildMessages(history, 'msg-3', {});
+
+        const [first, second] = result.prompt[1].content;
+        expect(first.provider_replay).toEqual(replay);
+        expect(second).not.toHaveProperty('provider_replay');
+        expect(history[1].content[0]).not.toHaveProperty('provider_replay');
       });
     });
   });
