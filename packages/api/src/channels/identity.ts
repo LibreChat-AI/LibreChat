@@ -364,6 +364,82 @@ export function createChannelIdentityService(deps: ChannelIdentityDependencies) 
       const records = await deps.storage.listChannelLinks(principal.tenantId, principal.userId);
       return Promise.all(records.map(currentView));
     },
+    /** Current views for one keyset page, with the Slack team name when its workspace is active. */
+    async page(
+      principal: ChannelLinkPrincipal,
+      after: string | undefined,
+      limit: number,
+    ): Promise<{ views: Array<ChannelLinkView & { teamName?: string }>; next: string | null }> {
+      const page = await deps.storage.pageChannelLinks(
+        principal.tenantId,
+        principal.userId,
+        after,
+        limit,
+      );
+      const [views, names] = await Promise.all([
+        Promise.all(page.records.map(currentView)),
+        deps.storage.readSlackTeamNames(
+          principal.tenantId,
+          page.records.map((record) => record.identity.teamId),
+        ),
+      ]);
+      return {
+        views: views.map((item) => {
+          const teamName = names.get(item.identity.teamId);
+          return teamName ? { ...item, teamName } : item;
+        }),
+        next: page.next,
+      };
+    },
+    /** Stored states only: no channel or permission reads. */
+    async tally(
+      principal: ChannelLinkPrincipal,
+      limit: number,
+    ): Promise<{ total: number; active: number; attention: number }> {
+      const { records } = await deps.storage.pageChannelLinks(
+        principal.tenantId,
+        principal.userId,
+        undefined,
+        limit,
+      );
+      const states = records.map((record) => view(record, now()).state);
+      return {
+        total: records.length,
+        active: states.filter((state) => state === 'active').length,
+        attention: states.filter((state) => state === 'accepted').length,
+      };
+    },
+    /** Revokes the unexpired active snapshot only when its size matches the caller's count. */
+    async revokeAll(
+      principal: ChannelLinkPrincipal,
+      expectedActiveCount: number,
+      limit: number,
+    ): Promise<{ ok: true; revoked: number } | { ok: false; activeCount: number }> {
+      const { records } = await deps.storage.pageChannelLinks(
+        principal.tenantId,
+        principal.userId,
+        undefined,
+        limit,
+      );
+      const live = records.filter((record) => view(record, now()).state === 'active');
+      if (live.length !== expectedActiveCount) return { ok: false, activeCount: live.length };
+      let revoked = 0;
+      for (const record of live) {
+        if (
+          await deps.storage.revokeChannelIdentity(
+            {
+              tenantId: principal.tenantId,
+              userId: principal.userId,
+              linkId: record.linkId,
+              revision: record.revision,
+            },
+            nonce(),
+          )
+        )
+          revoked++;
+      }
+      return { ok: true, revoked };
+    },
     async revoke(
       principal: ChannelLinkPrincipal,
       linkId: string,
