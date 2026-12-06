@@ -48,10 +48,12 @@ import { grantExecution, narrowGrantedTools } from '~/agents/authority/execution
 import { createAgentTriggerIngressHandlers } from '~/agents/triggers/ingress';
 import { resolveConversationCodeEnvironmentDecision } from '~/code/decision';
 import { resolveRunPause, waitsUnattended } from '~/agents/authority/pause';
+import { createAgentTriggerEnvelope } from '~/agents/triggers/envelope';
 import { scheduleSubject } from '~/schedules/authorization/subject';
 import { createResumeSettler } from '~/agents/authority/settle';
 import { RunGrantPolicyError } from '~/agents/authority/policy';
 import { createRunPolicy } from '~/agents/authority/run';
+import { FAILED_REPLY, STOPPED_REPLY } from './reply';
 import { getMCPRequestContext } from '~/mcp/request';
 import { canPersistEventFireError } from './project';
 import { placeRun } from '~/agents/authority/host';
@@ -1478,6 +1480,7 @@ describe("a subscription's runs on record", () => {
       const req = delivery(subscription.id);
       expect(await refusal(inputFor(req))).toBe('blocked');
       expect(await row(subscription, req)).toBeNull();
+      expect(await stored(subscription.id)).not.toHaveProperty('usage');
     } finally {
       await ready(true);
     }
@@ -1511,11 +1514,13 @@ describe("a subscription's runs on record", () => {
         async (): Promise<ReplyResult> => ({ ok: true }),
       ),
       awaits = false,
+      overrides: Partial<HostDeps> = {},
     ) {
       let done!: () => void;
       const sent = new Promise<void>((resolve) => (done = resolve));
       const answer = jest.fn(async () => 'The checks are green.');
       host = build({
+        ...overrides,
         reply: {
           answer,
           source: async () =>
@@ -1802,6 +1807,87 @@ describe("a subscription's runs on record", () => {
       expect((await reply(subscription, other))?.reply).toBeUndefined();
     });
 
+    it.each(['immediate', 'reconciled', 'stopped', 'optional', 'absent'] as const)(
+      'refuses stale admission after reservation (%s)',
+      async (mode) => {
+        const waiting = mode !== 'optional' && mode !== 'absent';
+        const target = waiting
+          ? { item: 'linear:session:00000000-0000-4000-8000-000000000001' }
+          : TARGET;
+        const subscription = await subscriptions.create(OWNER, {
+          ...draft,
+          connection: connectionId,
+          ...(mode === 'optional' && { after: [{ kind: 'reply' }] }),
+        });
+        const req = delivery(subscription.id);
+        if (mode !== 'absent') {
+          Object.assign(req.body?.agentTrigger as object, {
+            detail: { item: { key: target.item } },
+          });
+        }
+        jobStore.set(String(req.body?.conversationId), { status: 'running', createdAt: NOW });
+        const record = runs();
+        const claim = jest.spyOn(record, 'answering');
+        if (mode === 'reconciled') claim.mockRejectedValueOnce(new Error('Lost before claim'));
+        const take = jest.fn<ReturnType<Subscriptions['take']>, Parameters<Subscriptions['take']>>(
+          async (...args) => {
+            if (mode === 'stopped') {
+              await expect(
+                record.requestStop({ item: target.item, subjects: [subscription.id], cutoff: NOW }),
+              ).resolves.toMatchObject({ running: [expect.anything()] });
+            }
+            await subscriptions.update(subscription.id, OWNER, { prompt: 'Changed.' });
+            return subscriptions.take(...args);
+          },
+        );
+        const { post, answer, sent } = replying(undefined, waiting, {
+          runs: record,
+          usage: { ...subscriptions, take },
+        });
+        const input = inputFor(req);
+        expect(await refusal(input)).toBe('binding_mismatch');
+        expect(grantExecution(input.context)).toBeUndefined();
+        expect(await row(subscription, req)).toMatchObject({
+          status: 'refused',
+          error: 'binding_mismatch',
+        });
+        expect(
+          await refusal(
+            inputFor(delivery(subscription.id, { key: String(req.body?.clientRequestId) })),
+          ),
+        ).toBe('duplicate');
+        expect(take).toHaveBeenCalledTimes(1);
+        expect(await stored(subscription.id)).not.toHaveProperty('usage');
+
+        if (mode === 'reconciled') {
+          expect(post).not.toHaveBeenCalled();
+          expect((await reply(subscription, req))?.reply).toEqual(target);
+        }
+        if (waiting && mode !== 'reconciled') await sent;
+        await mongoose.models.ScheduleRun.updateOne(
+          { subject: subscription.id, deliveryKey: req.body?.clientRequestId },
+          { $set: { settledAt: new Date(Date.now() - 3 * 3_600_000) } },
+        );
+        await expect(host.reconcile()).resolves.toBe(1);
+        if (waiting) {
+          await sent;
+          expect(post).toHaveBeenCalledTimes(1);
+          expect(post).toHaveBeenCalledWith(
+            '4242',
+            target,
+            mode === 'stopped' ? STOPPED_REPLY : FAILED_REPLY,
+            req.body?.clientRequestId,
+            mode === 'stopped' ? 'answer' : 'error',
+          );
+        } else {
+          expect(post).not.toHaveBeenCalled();
+          expect((await reply(subscription, req))?.reply).toBeUndefined();
+        }
+        expect(answer).not.toHaveBeenCalled();
+        expect(await stored(subscription.id)).not.toHaveProperty('failures');
+      },
+    );
+
     describe('a person asking the item to stop', () => {
       const stopped = (subscription: Subscription) =>
         createTriggerRuns(mongoose).requestStop({
@@ -2006,6 +2092,153 @@ describe("a subscription's runs on record", () => {
     });
     await started(subscription);
     expect(await refusal(inputFor(delivery(subscription.id)))).toBe('capped');
+  });
+
+  it('debits a delivery once across concurrent admission and replay', async () => {
+    bounds({ perHour: 2 });
+    const subscription = await made();
+    const key = 'trigger_shared';
+    const results = await Promise.all(
+      Array.from({ length: 8 }, () => refusal(inputFor(delivery(subscription.id, { key })))),
+    );
+    expect(results.filter((result) => result === 'placed')).toHaveLength(1);
+    expect(results.filter((result) => result === 'duplicate')).toHaveLength(7);
+    expect(await stored(subscription.id)).toMatchObject({ usage: { runs: 1 } });
+    await started(subscription);
+    expect(await refusal(inputFor(delivery(subscription.id, { key })))).toBe('duplicate');
+  });
+
+  it('does not debit again after the hourly write committed but its response was lost', async () => {
+    const subscription = await made();
+    host = build({
+      usage: {
+        ...subscriptions,
+        take: async (...args) => {
+          await subscriptions.take(...args);
+          throw new Error('lost debit response');
+        },
+      },
+    });
+    const req = delivery(subscription.id);
+    await expect(place(inputFor(req))).rejects.toThrow('lost debit response');
+    host = build();
+    expect(await refusal(inputFor(req))).toBe('duplicate');
+    expect(await stored(subscription.id)).toMatchObject({ usage: { runs: 1 } });
+  });
+
+  it('does not debit when the subscription changes between admission and the debit', async () => {
+    const subscription = await made();
+    host = build({
+      usage: {
+        ...subscriptions,
+        take: async (...args) => {
+          await subscriptions.update(subscription.id, OWNER, { prompt: 'Changed.' });
+          return subscriptions.take(...args);
+        },
+      },
+    });
+    const req = delivery(subscription.id);
+    expect(await refusal(inputFor(req))).toBe('binding_mismatch');
+    expect(await row(subscription, req)).toMatchObject({ status: 'refused' });
+    expect(await stored(subscription.id)).not.toHaveProperty('usage');
+  });
+
+  it('refuses a watched turn whose revision changed before chat admission', async () => {
+    const subscription = await made();
+    const req = delivery(subscription.id);
+    const fire = req.body?.agentTrigger as { event: object };
+    Object.assign(req.body ?? {}, {
+      agentEvent: { ...fire.event, detail: { subscriptionRevision: subscription.revision } },
+      agentTrigger: undefined,
+    });
+    await subscriptions.update(subscription.id, OWNER, { prompt: 'Changed.' });
+    expect(await refusal(inputFor(req))).toBe('binding_mismatch');
+    expect(await row(subscription, req)).toBeNull();
+    expect(await stored(subscription.id)).not.toHaveProperty('usage');
+  });
+
+  it('does not add a subscription read or run write to a funded ordinary webhook balance check', async () => {
+    const subscription = await made();
+    const runs = createTriggerRuns(mongoose);
+    const get = jest.spyOn(runs, 'get');
+    const skip = jest.spyOn(runs, 'skip');
+    const getSubscription = jest.fn(subscriptions.get);
+    const check = jest.fn(async () => false);
+    host = build({ runs, getSubscription, isOutOfBalance: check });
+    const envelope = createAgentTriggerEnvelope({
+      mode: 'fire',
+      requestId: 'request',
+      deliveryId: 'delivery',
+      receivedAt: NOW,
+      principal: { id: OWNER },
+      target: { agentId: AGENT },
+      event: {
+        id: 'event',
+        type: draft.events[0],
+        occurredAt: NOW,
+        source: { type: SUBSCRIPTION_SOURCE, id: subscription.id },
+      },
+      input: subscription.prompt,
+    });
+    if (envelope.mode !== 'fire') throw new Error('expected fire');
+    await expect(host.skipForBalance(envelope, { idempotencyKey: 'trigger_funded' })).resolves.toBe(
+      false,
+    );
+    expect(get).toHaveBeenCalledTimes(1);
+    expect(getSubscription).toHaveBeenCalledTimes(1);
+    expect(check).toHaveBeenCalledTimes(1);
+    expect(skip).not.toHaveBeenCalled();
+  });
+
+  it('refuses a stale watched turn before the balance check or replay bookkeeping', async () => {
+    const subscription = await made();
+    const check = jest.fn(async () => true);
+    host = build({ isOutOfBalance: check });
+    const envelope = createAgentTriggerEnvelope({
+      mode: 'continue',
+      requestId: 'request',
+      deliveryId: 'delivery',
+      receivedAt: NOW,
+      principal: { id: OWNER },
+      target: { agentId: AGENT, conversationId: 'watching', parentMessageId: 'parent' },
+      event: {
+        id: 'event',
+        type: draft.events[0],
+        occurredAt: NOW,
+        source: { type: SUBSCRIPTION_SOURCE, id: subscription.id },
+        payload: { subscriptionRevision: subscription.revision },
+      },
+      input: subscription.prompt,
+    });
+    if (envelope.mode !== 'continue') throw new Error('expected continuation');
+    const context = { idempotencyKey: 'trigger_balance' };
+    await expect(host.skipForBalance(envelope, context)).resolves.toBe(true);
+    expect(check).toHaveBeenCalledTimes(1);
+    await subscriptions.update(subscription.id, OWNER, { enabled: true });
+    for (const key of [context.idempotencyKey, 'trigger_fresh']) {
+      await expect(host.skipForBalance(envelope, { idempotencyKey: key })).rejects.toMatchObject({
+        code: 'WATCH_STALE',
+        retryable: false,
+      });
+    }
+    expect(check).toHaveBeenCalledTimes(1);
+    expect(await mongoose.models.ScheduleRun.countDocuments({})).toBe(1);
+    expect(await stored(subscription.id)).not.toHaveProperty('failures');
+
+    envelope.event.payload = { subscriptionRevision: subscription.revision + 1 };
+    check.mockImplementationOnce(async () => {
+      await subscriptions.update(subscription.id, OWNER, {
+        prompt: 'Changed during balance check.',
+      });
+      return true;
+    });
+    await expect(
+      host.skipForBalance(envelope, { idempotencyKey: 'trigger_race' }),
+    ).rejects.toMatchObject({
+      code: 'WATCH_STALE',
+      retryable: false,
+    });
+    expect(await mongoose.models.ScheduleRun.countDocuments({})).toBe(1);
   });
 
   it('lets no more than the cap through a burst of concurrent deliveries', async () => {
@@ -2443,6 +2676,7 @@ describe("a subscription's runs on record", () => {
         `[events] subscription ${subscription.id}: run refused (duplicate)`,
         'duplicate',
       );
+      await started(subscription);
       warn.mockClear();
       saidOnce(
         await turned(inputFor(delivery(subscription.id))),
