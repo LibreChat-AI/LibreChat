@@ -2,6 +2,7 @@ export enum QueryKeys {
   slackApps = 'slackApps',
   discordApplications = 'discordApplications',
   discordCommands = 'discordCommands',
+  discordAgentBindings = 'discordAgentBindings',
   discordBinding = 'discordBinding',
   discordGuilds = 'discordGuilds',
   slackWorkspaces = 'slackWorkspaces',
