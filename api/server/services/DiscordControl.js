@@ -1,4 +1,5 @@
 const mongoose = require('mongoose');
+const { CacheKeys } = require('librechat-data-provider');
 const {
   createDiscordDeploymentKeys,
   createDiscordIngressRuntime,
@@ -12,6 +13,7 @@ const {
   createProxyAwareFetch,
   createDiscordManagementSettingsReader,
   discordMetricsSink,
+  standardCache,
 } = require('@librechat/api');
 const {
   createDiscordApplicationLookup,
@@ -54,6 +56,7 @@ module.exports = {
     provider: createDiscordProviderFactory({
       publicBaseUrl: process.env.DOMAIN_SERVER,
       fetch: createProxyAwareFetch(),
+      cache: standardCache(CacheKeys.DISCORD_METADATA),
     }),
   }),
   browser: createDiscordBrowserConsent({
