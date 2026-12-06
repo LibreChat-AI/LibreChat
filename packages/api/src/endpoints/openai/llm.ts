@@ -709,7 +709,51 @@ function applyResponsesVerbosity({
   return false;
 }
 
-function applyResponsesTextFormat({
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return value != null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function hasValidTextFormat(value: unknown): boolean {
+  if (!isPlainRecord(value)) {
+    return false;
+  }
+
+  const format = value.format;
+  return isPlainRecord(format) && typeof format.type === 'string' && format.type.trim().length > 0;
+}
+
+/**
+ * Converts a Chat Completions `response_format` into the Responses API `text.format`
+ * shape (mirroring `@langchain/openai`'s `ChatOpenAIResponses.invocationParams`).
+ */
+function toResponsesTextFormat(responseFormat: unknown): Record<string, unknown> | undefined {
+  if (!isPlainRecord(responseFormat)) {
+    return undefined;
+  }
+
+  const { type } = responseFormat;
+  if (typeof type !== 'string' || type.trim().length === 0) {
+    return undefined;
+  }
+
+  if (type === 'json_schema' && isPlainRecord(responseFormat.json_schema)) {
+    const jsonSchema = responseFormat.json_schema;
+    if (jsonSchema.schema == null) {
+      return undefined;
+    }
+    return {
+      type: 'json_schema',
+      schema: jsonSchema.schema,
+      ...(jsonSchema.description !== undefined && { description: jsonSchema.description }),
+      ...(jsonSchema.name !== undefined && { name: jsonSchema.name }),
+      ...(jsonSchema.strict !== undefined && { strict: jsonSchema.strict }),
+    };
+  }
+
+  return { ...responseFormat };
+}
+
+export function applyResponsesTextFormat({
   llmConfig,
   modelKwargs,
   dropParams,
@@ -727,45 +771,72 @@ function applyResponsesTextFormat({
     return false;
   }
 
-  // A structured output format owns the text.format value; never override it.
-  if ((llmConfig as Record<string, unknown>).response_format != null) {
-    return false;
-  }
-
   const configured = (llmConfig as Record<string, unknown>).text;
-  const hasValidFormat = (value: unknown): boolean => {
-    if (value == null || typeof value !== 'object' || Array.isArray(value)) {
+  const existing = getModelKwargsText(modelKwargs);
+  const configuredResponseFormat = (llmConfig as Record<string, unknown>).response_format;
+  const kwargsResponseFormat = modelKwargs.response_format;
+  const hasResponseFormat = configuredResponseFormat != null || kwargsResponseFormat != null;
+
+  if (hasResponseFormat) {
+    if (hasValidTextFormat(existing)) {
       return false;
     }
 
-    const format = (value as Record<string, unknown>).format;
-    return (
-      format != null &&
-      typeof format === 'object' &&
-      !Array.isArray(format) &&
-      typeof (format as Record<string, unknown>).type === 'string'
-    );
-  };
+    if (!('text' in modelKwargs)) {
+      return false;
+    }
 
-  // A configured text value with a valid format owns the payload shape; leave it alone.
-  if (hasValidFormat(configured)) {
+    // `modelKwargs` is spread last by `@langchain/openai`, so a format-less or malformed
+    // `modelKwargs.text` (e.g. `{}` or `{ verbosity }`) would wipe out `response_format`.
+    const { format: _invalidFormat, ...existingRest } = existing;
+    if (hasValidTextFormat(configured)) {
+      modelKwargs.text = {
+        ...(configured as Record<string, unknown>),
+        ...existingRest,
+        format: (configured as Record<string, unknown>).format,
+      };
+      return true;
+    }
+
+    if (Object.keys(existingRest).length > 0) {
+      const derivedFormat = toResponsesTextFormat(kwargsResponseFormat ?? configuredResponseFormat);
+      if (derivedFormat != null) {
+        modelKwargs.text = { ...existingRest, format: derivedFormat };
+        return true;
+      }
+    }
+
+    delete modelKwargs.text;
     return false;
   }
 
-  const text = getModelKwargsText(modelKwargs);
-  if (hasValidFormat(text)) {
+  if (hasValidTextFormat(existing)) {
+    if (isPlainRecord(configured)) {
+      modelKwargs.text = { ...configured, ...existing };
+      return true;
+    }
     return false;
+  }
+
+  // `ChatOpenAIResponses` ignores constructor-level `text` and spreads `modelKwargs` last,
+  // so copy a configured valid `llmConfig.text` into `modelKwargs.text` (preserving any
+  // sibling fields like `verbosity` from `modelKwargs.text` while keeping the valid format).
+  if (hasValidTextFormat(configured)) {
+    const { format: _invalidFormat, ...existingRest } = existing;
+    modelKwargs.text = {
+      ...(configured as Record<string, unknown>),
+      ...existingRest,
+      format: (configured as Record<string, unknown>).format,
+    };
+    return true;
   }
 
   // The SDK emits an empty text object by default, and some OpenAI-compatible servers
   // (e.g. LM Studio) reject a text object without a valid format, so stamp a plain-text one.
   // A configured text value without a valid format is merged so its fields survive on the wire,
   // where modelKwargs outranks the SDK call options. See lmstudio-ai/lmstudio-bug-tracker#1576.
-  const base =
-    configured != null && typeof configured === 'object' && !Array.isArray(configured)
-      ? (configured as Record<string, unknown>)
-      : {};
-  modelKwargs.text = { ...base, ...text, format: { type: 'text' } };
+  const base = isPlainRecord(configured) ? configured : {};
+  modelKwargs.text = { ...base, ...existing, format: { type: 'text' } };
   return true;
 }
 

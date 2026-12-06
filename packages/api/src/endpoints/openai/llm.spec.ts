@@ -2225,7 +2225,7 @@ describe('Responses text format', () => {
     expect(result.llmConfig.modelKwargs?.text).toBeUndefined();
   });
 
-  it('should not stamp a text format when a text value with a valid format is configured on llmConfig', () => {
+  it('should preserve a valid configured text format in modelKwargs for the wire', () => {
     const result = getOpenAILLMConfig({
       apiKey: 'test-api-key',
       streaming: true,
@@ -2239,10 +2239,135 @@ describe('Responses text format', () => {
       },
     });
 
-    expect(result.llmConfig).toMatchObject({
-      text: { format: { type: 'json_schema', name: 'answer', schema: { type: 'object' } } },
+    const expected = {
+      format: { type: 'json_schema', name: 'answer', schema: { type: 'object' } },
+    };
+    expect(result.llmConfig).toMatchObject({ text: expected });
+    expect(result.llmConfig.modelKwargs).toHaveProperty('text', expected);
+  });
+
+  it('should merge a configured valid text format with verbosity instead of letting modelKwargs clobber it', () => {
+    const result = getOpenAILLMConfig({
+      apiKey: 'test-api-key',
+      streaming: true,
+      endpoint: EModelEndpoint.openAI,
+      modelOptions: {
+        model: 'gpt-5.2',
+        verbosity: Verbosity.low,
+        useResponsesApi: true,
+      },
+      addParams: {
+        text: { format: { type: 'json_object' } },
+      },
     });
+
+    expect(result.llmConfig.modelKwargs).toHaveProperty('text', {
+      format: { type: 'json_object' },
+      verbosity: Verbosity.low,
+    });
+  });
+
+  it('should merge a configured valid text format over a malformed modelKwargs.text', () => {
+    const result = getOpenAILLMConfig({
+      apiKey: 'test-api-key',
+      streaming: true,
+      endpoint: EModelEndpoint.openAI,
+      modelOptions: {
+        model: 'gpt-5.2',
+        useResponsesApi: true,
+        text: { format: { type: 'json_object' } },
+      } as Partial<t.OpenAIParameters>,
+      inferenceParameters: { text: { format: {} } },
+    });
+
+    expect(result.llmConfig.modelKwargs).toHaveProperty('text', {
+      format: { type: 'json_object' },
+    });
+  });
+
+  it('should not stamp a text format when response_format is set in modelKwargs', () => {
+    const fromInference = getOpenAILLMConfig({
+      apiKey: 'test-api-key',
+      streaming: true,
+      endpoint: EModelEndpoint.openAI,
+      modelOptions: {
+        model: 'gpt-5.2',
+        useResponsesApi: true,
+      },
+      inferenceParameters: {
+        response_format: { type: 'json_object' },
+      },
+    });
+
+    expect(fromInference.llmConfig.modelKwargs?.text).toBeUndefined();
+
+    const fromAddParams = getOpenAILLMConfig({
+      apiKey: 'test-api-key',
+      streaming: true,
+      endpoint: EModelEndpoint.openAI,
+      modelOptions: {
+        model: 'gpt-5.2',
+        useResponsesApi: true,
+      },
+      addParams: {
+        modelKwargs: { response_format: { type: 'json_object' } },
+      },
+    });
+
+    expect(fromAddParams.llmConfig.modelKwargs?.text).toBeUndefined();
+  });
+
+  it('should remove a malformed modelKwargs.text when response_format is set', () => {
+    const result = getOpenAILLMConfig({
+      apiKey: 'test-api-key',
+      streaming: true,
+      endpoint: EModelEndpoint.openAI,
+      modelOptions: {
+        model: 'gpt-5.2',
+      },
+      inferenceParameters: {
+        text: { format: {} },
+      },
+      addParams: {
+        response_format: { type: 'json_object' },
+        useResponsesApi: true,
+      },
+    });
+
     expect(result.llmConfig.modelKwargs?.text).toBeUndefined();
+  });
+
+  it('should derive text.format from response_format when verbosity creates modelKwargs.text', () => {
+    const result = getOpenAILLMConfig({
+      apiKey: 'test-api-key',
+      streaming: true,
+      endpoint: EModelEndpoint.openAI,
+      modelOptions: {
+        model: 'gpt-5.2',
+        verbosity: Verbosity.low,
+      },
+      addParams: {
+        response_format: {
+          type: 'json_schema',
+          json_schema: {
+            name: 'answer',
+            schema: { type: 'object' },
+            strict: true,
+          },
+        },
+        useResponsesApi: true,
+      },
+    });
+
+    expect(result.llmConfig.modelKwargs).toHaveProperty('text', {
+      verbosity: Verbosity.low,
+      format: {
+        type: 'json_schema',
+        name: 'answer',
+        schema: { type: 'object' },
+        strict: true,
+      },
+    });
   });
 
   it('should stamp a text format over an empty text value configured on llmConfig', () => {
@@ -2299,7 +2424,7 @@ describe('Responses text format', () => {
   });
 
   it('should stamp a text format over a malformed format without a type', () => {
-    const result = getOpenAILLMConfig({
+    const missingType = getOpenAILLMConfig({
       apiKey: 'test-api-key',
       streaming: true,
       endpoint: EModelEndpoint.openAI,
@@ -2310,7 +2435,20 @@ describe('Responses text format', () => {
       inferenceParameters: { text: { format: {} } },
     });
 
-    expect(result.llmConfig.modelKwargs).toHaveProperty('text', { format: { type: 'text' } });
+    expect(missingType.llmConfig.modelKwargs).toHaveProperty('text', { format: { type: 'text' } });
+
+    const blankType = getOpenAILLMConfig({
+      apiKey: 'test-api-key',
+      streaming: true,
+      endpoint: EModelEndpoint.openAI,
+      modelOptions: {
+        model: 'gpt-5.2',
+        useResponsesApi: true,
+      },
+      inferenceParameters: { text: { format: { type: '   ' } } },
+    });
+
+    expect(blankType.llmConfig.modelKwargs).toHaveProperty('text', { format: { type: 'text' } });
   });
 });
 
