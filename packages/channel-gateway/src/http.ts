@@ -12,14 +12,21 @@ export interface WebhookHeaders {
   contentType?: unknown;
 }
 
-/** One bounded reader and acknowledgement deadline for bound and shared Slack ingress. */
-export class SlackHTTPServer {
+/** One bounded reader and acknowledgement deadline for signed channel ingress. */
+export class WebhookHTTPServer {
   private active = 0;
   constructor(
     private readonly options: {
       ready: () => boolean;
       match: (path: string) => boolean | undefined;
       capacity: number;
+      ingress?: {
+        maxBodyBytes: number;
+        deadlineMs: number;
+        signatureHeader: string;
+        timestampHeader: string;
+        failureEvent: string;
+      };
       dispatch: (
         body: Buffer,
         headers: WebhookHeaders,
@@ -63,14 +70,14 @@ export class SlackHTTPServer {
     const aborted = () => controller.abort();
     controller.signal.addEventListener('abort', stopReading, { once: true });
     request.on('aborted', aborted);
-    const timeout = setTimeout(aborted, 2000);
+    const timeout = setTimeout(aborted, this.options.ingress?.deadlineMs ?? 2000);
     try {
       const chunks: Buffer[] = [];
       let size = 0;
       for await (const chunk of request) {
         const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
         size += bytes.length;
-        if (size > SLACK_REQUEST_MAX_BYTES) {
+        if (size > (this.options.ingress?.maxBodyBytes ?? SLACK_REQUEST_MAX_BYTES)) {
           send(413, { error: 'payload_too_large' });
           return;
         }
@@ -80,8 +87,9 @@ export class SlackHTTPServer {
       const reply = await this.options.dispatch(
         Buffer.concat(chunks),
         {
-          signature: request.headers['x-slack-signature'],
-          timestamp: request.headers['x-slack-request-timestamp'],
+          signature: request.headers[this.options.ingress?.signatureHeader ?? 'x-slack-signature'],
+          timestamp:
+            request.headers[this.options.ingress?.timestampHeader ?? 'x-slack-request-timestamp'],
           contentType: request.headers['content-type'],
         },
         interactive,
@@ -91,7 +99,7 @@ export class SlackHTTPServer {
       controller.signal.throwIfAborted();
       send(reply.status, reply.body);
     } catch {
-      this.options.log.warn('slack_delivery_not_accepted');
+      this.options.log.warn(this.options.ingress?.failureEvent ?? 'slack_delivery_not_accepted');
       if (!response.headersSent) send(503, { error: 'delivery_not_accepted' });
     } finally {
       clearTimeout(timeout);
@@ -101,3 +109,5 @@ export class SlackHTTPServer {
     }
   }
 }
+
+export { WebhookHTTPServer as SlackHTTPServer };
