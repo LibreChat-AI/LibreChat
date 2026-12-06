@@ -15,3 +15,8 @@ export function settlingCompletion(until: Date): AgentTriggerExecutionError {
     deferUntil: until,
   });
 }
+
+/** The queue persists the first deadline after ordering and readiness checks. */
+export function completionSettleDeadline(now: number, duration: number, stored?: Date): number {
+  return Math.min(now + duration, stored?.getTime() ?? Infinity);
+}

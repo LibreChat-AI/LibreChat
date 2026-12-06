@@ -133,6 +133,7 @@ export interface IAgentTriggerDelivery {
   capabilityStatus?: 'publishing' | 'pending' | 'leased' | 'dead';
   /** Canonical claim ordering timestamp. Old rows omit it and sort first. */
   claimAvailableAt?: Date;
+  completionSettleUntil?: Date;
   capabilityLeaseBy?: string;
   capabilityLeaseUntil?: Date;
   capabilityClaimToken?: string;

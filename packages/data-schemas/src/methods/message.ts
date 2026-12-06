@@ -971,7 +971,7 @@ export interface MessageMethods {
     limit?: number;
     /** Includes JSON escaping, delimiters, and empty result fields. */
     maxMetadataChars?: number;
-    settle?: { now: number; duration: number; parentCompletedAt?: number };
+    settle?: { now: number; until: number; parentCompletedAt?: number };
   }): Promise<BackgroundToolResultClaim>;
   confirmBackgroundToolResultClaim(params: {
     userId: string;
@@ -2620,7 +2620,7 @@ export function createMessageMethods(
         if (claimable && !replaying && settle != null && kind === 'wakeup') {
           const stamp = task?.settledAt;
           const settledAt = stamp instanceof Date ? stamp.getTime() : Date.parse(String(stamp));
-          const until = settledAt + settle.duration;
+          const until = settle.until;
           if (settledAt > (settle.parentCompletedAt ?? 0) && until > settle.now) {
             return { status: 'settling', until: new Date(until) };
           }

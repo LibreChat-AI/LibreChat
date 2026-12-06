@@ -95,6 +95,7 @@ export interface AgentTriggerDeliveryRecord {
   orderingKey: string;
   laneSequence: number;
   envelope: unknown;
+  completionSettleUntil?: Date;
   requiredWorkerCapability?: string;
   status: AgentTriggerDeliveryStatus;
   attempts: number;
@@ -161,6 +162,7 @@ export interface AgentTriggerDeliveryStore {
     claimToken: string;
     attempt: number;
     availableAt: Date;
+    completionSettleUntil?: Date;
   }) => Promise<boolean | 'expedited'>;
   complete: (input: {
     id: string;
@@ -215,6 +217,7 @@ export interface AgentTriggerDeliveryEngineDeps {
       attempt?: number;
       maxAttempts?: number;
       deliveryClaimToken?: string;
+      completionSettleUntil?: Date;
       requiredWorkerCapability?: string;
     },
   ) => Promise<AgentTriggerExecutionResult>;
@@ -509,6 +512,9 @@ export function createAgentTriggerDeliveryEngine(
           attempt,
           maxAttempts,
           deliveryClaimToken: delivery.claimToken,
+          ...(delivery.completionSettleUntil != null && {
+            completionSettleUntil: delivery.completionSettleUntil,
+          }),
           ...(delivery.requiredWorkerCapability != null && {
             requiredWorkerCapability: delivery.requiredWorkerCapability,
           }),
@@ -540,6 +546,10 @@ export function createAgentTriggerDeliveryEngine(
             claimToken: delivery.claimToken,
             attempt,
             availableAt,
+            ...(error instanceof AgentTriggerExecutionError &&
+              error.deferUntil != null && {
+                completionSettleUntil: error.deferUntil,
+              }),
           });
           if (deferred) {
             let reason = 'pre_dispatch';

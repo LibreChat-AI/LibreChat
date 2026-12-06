@@ -217,6 +217,7 @@ export interface AgentTriggerExecutionHost {
       attempt?: number;
       maxAttempts?: number;
       deliveryClaimToken?: string;
+      completionSettleUntil?: Date;
       requiredWorkerCapability?: string;
     },
   ) => Promise<AgentTriggerExecutionResult>;

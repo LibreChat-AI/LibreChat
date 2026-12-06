@@ -28,11 +28,15 @@ import type { AgentContinueTriggerEnvelope } from './triggers/envelope';
 import type { AgentTriggerDispatchContext } from './triggers/dispatch';
 import type { AgentTriggerEnqueueOptions } from './triggers/delivery';
 import type { QueuedTurnPrecedenceMethods } from './precedence';
+import {
+  completionSettleDeadline,
+  completionSettleMs,
+  settlingCompletion,
+} from './triggers/settle';
 import { resolveScheduleMCPCompletion } from '~/schedules/authorization/continuation';
 import { completionParent, COMPLETION_MESSAGE_SELECT } from './completionBranch';
 import { WAITING_RETRY_CAP_MS, waitingRetryAfter } from './triggers/backoff';
 import { BACKGROUND_TOOL_PRODUCER_LEASE_MS } from './backgroundCompletion';
-import { completionSettleMs, settlingCompletion } from './triggers/settle';
 import { SUBAGENT_COMPLETION_SOURCE } from './subagentCompletionWakeup';
 import { createAgentTriggerEnvelope } from './triggers/envelope';
 import { AgentTriggerExecutionError } from './triggers/host';
@@ -355,9 +359,16 @@ export function createBackgroundToolCompletionWakeupResolver({
       ...(context.deliveryClaimToken != null && { deliveryClaimToken: context.deliveryClaimToken }),
     };
     const duration = ownsParent ? 0 : completionSettleMs(getSettleMs?.());
+    const time = Date.now();
     const settle =
       duration > 0
-        ? { settle: { now: Date.now(), duration, parentCompletedAt: parentJob?.completedAt } }
+        ? {
+            settle: {
+              now: time,
+              until: completionSettleDeadline(time, duration, context.completionSettleUntil),
+              parentCompletedAt: parentJob?.completedAt,
+            },
+          }
         : {};
     const batch =
       context.requiredWorkerCapability != null &&

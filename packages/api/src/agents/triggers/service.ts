@@ -501,6 +501,7 @@ export function createAgentTriggerService(deps: AgentTriggerServiceDeps = {}): A
       attempt?: number;
       maxAttempts?: number;
       deliveryClaimToken?: string;
+      completionSettleUntil?: Date;
       requiredWorkerCapability?: string;
     },
   ): Promise<AgentTriggerExecutionResult> => {

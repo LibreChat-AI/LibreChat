@@ -358,7 +358,9 @@ describe('createSubagentCompletionWakeupResolver', () => {
         expect(methods.claimSubagentTaskResult).not.toHaveBeenCalled();
       }
       time = deadline;
-      await expect(resolve(wakeupEnvelope(), context)).resolves.toMatchObject({ status: 'ready' });
+      await expect(
+        resolve(wakeupEnvelope(), { ...context, completionSettleUntil: new Date(deadline) }),
+      ).resolves.toMatchObject({ status: 'ready' });
     },
   );
 

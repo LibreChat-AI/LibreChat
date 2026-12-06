@@ -143,7 +143,9 @@ describe('createAgentTriggerDeliveryEngine', () => {
       { concurrency: 1 },
     );
     await engine.runTick();
-    expect(store.defer).toHaveBeenCalledWith(expect.objectContaining({ availableAt: deadline }));
+    expect(store.defer).toHaveBeenCalledWith(
+      expect.objectContaining({ availableAt: deadline, completionSettleUntil: deadline }),
+    );
     expect(store.retry).not.toHaveBeenCalled();
   });
 

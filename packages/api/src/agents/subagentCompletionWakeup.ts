@@ -19,11 +19,15 @@ import type { AgentContinueTriggerEnvelope } from './triggers/envelope';
 import type { AgentTriggerDispatchContext } from './triggers/dispatch';
 import type { AgentTriggerEnqueueOptions } from './triggers/delivery';
 import type { QueuedTurnPrecedenceMethods } from './precedence';
+import {
+  completionSettleDeadline,
+  completionSettleMs,
+  settlingCompletion,
+} from './triggers/settle';
 import { createAgentTriggerEnvelope, parseAgentTriggerEnvelope } from './triggers/envelope';
 import { resolveScheduleMCPCompletion } from '~/schedules/authorization/continuation';
 import { completionParent, COMPLETION_MESSAGE_SELECT } from './completionBranch';
 import { WAITING_RETRY_CAP_MS, waitingRetryAfter } from './triggers/backoff';
-import { completionSettleMs, settlingCompletion } from './triggers/settle';
 import { boundedSubagentTaskResult } from './subagentTaskRouting';
 import { AgentTriggerExecutionError } from './triggers/host';
 import { getQueuedTurnDeferral } from './precedence';
@@ -835,19 +839,6 @@ export function createSubagentCompletionWakeupResolver({
       });
     }
 
-    const duration = ownsParent ? 0 : completionSettleMs(getSettleMs?.());
-    const completedAt = timestamp(terminal);
-    const until = completedAt + duration;
-    if (
-      duration > 0 &&
-      terminal.subagentTask?.status !== 'cancelled' &&
-      terminal.subagentTask?.resultClaim == null &&
-      completedAt > (parentJob?.completedAt ?? 0) &&
-      until > now()
-    ) {
-      throw settlingCompletion(new Date(until));
-    }
-
     const parentMessages = await methods.getMessages(
       { user: userId, conversationId: envelope.target.conversationId },
       COMPLETION_MESSAGE_SELECT,
@@ -883,6 +874,20 @@ export function createSubagentCompletionWakeupResolver({
       },
       getScheduleMCPCompletionState,
     );
+    const duration = ownsParent ? 0 : completionSettleMs(getSettleMs?.());
+    const completedAt = timestamp(terminal);
+    const time = now();
+    const until = completionSettleDeadline(time, duration, context.completionSettleUntil);
+    if (
+      duration > 0 &&
+      terminal.subagentTask?.status !== 'cancelled' &&
+      terminal.subagentTask?.resultClaim == null &&
+      completedAt > (parentJob?.completedAt ?? 0) &&
+      until > time
+    ) {
+      throw settlingCompletion(new Date(until));
+    }
+
     const batch =
       context.requiredWorkerCapability ===
         AGENT_TRIGGER_WORKER_CAPABILITY_SUBAGENT_COMPLETION_BATCH_V1 &&
