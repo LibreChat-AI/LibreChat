@@ -1,4 +1,5 @@
 import { createHash, randomBytes } from 'node:crypto';
+import { linkSnapshotCap } from '@librechat/data-schemas';
 import {
   isSlackReplyURL,
   SLACK_REPLY_LIFETIME_MS,
@@ -398,21 +399,18 @@ export function createChannelIdentityService(deps: ChannelIdentityDependencies) 
       return deps.storage.countChannelLinks(principal.tenantId, principal.userId, now());
     },
     /**
-     * Confirms the full unexpired active count, then revokes those rows in keyset batches of at
-     * most `limit`, each one a revision CAS.
+     * Reads the whole unexpired active snapshot first, confirms its size, then revokes exactly
+     * those rows, each a revision CAS. Nothing is read after the first write, so rows created or
+     * renewed meanwhile are never matched.
      */
     async revokeAll(
       principal: ChannelLinkPrincipal,
       expectedActiveCount: number,
       limit: number,
-    ): Promise<{ ok: true; revoked: number } | { ok: false; activeCount: number }> {
-      const counts = await deps.storage.countChannelLinks(
-        principal.tenantId,
-        principal.userId,
-        now(),
-      );
-      if (counts.active !== expectedActiveCount) return { ok: false, activeCount: counts.active };
-      let revoked = 0;
+    ): Promise<
+      { ok: true; revoked: number } | { ok: false; activeCount: number } | { ok: false; cap: true }
+    > {
+      const records: ChannelIdentityRecord[] = [];
       let after: string | undefined;
       do {
         const page = await deps.storage.pageChannelLinks(
@@ -422,22 +420,26 @@ export function createChannelIdentityService(deps: ChannelIdentityDependencies) 
           limit,
           now(),
         );
-        for (const record of page.records) {
-          if (
-            await deps.storage.revokeChannelIdentity(
-              {
-                tenantId: principal.tenantId,
-                userId: principal.userId,
-                linkId: record.linkId,
-                revision: record.revision,
-              },
-              nonce(),
-            )
-          )
-            revoked++;
-        }
+        records.push(...page.records);
+        if (records.length > linkSnapshotCap) return { ok: false, cap: true };
         after = page.next ?? undefined;
       } while (after);
+      if (records.length !== expectedActiveCount) return { ok: false, activeCount: records.length };
+      let revoked = 0;
+      for (const record of records) {
+        if (
+          await deps.storage.revokeChannelIdentity(
+            {
+              tenantId: principal.tenantId,
+              userId: principal.userId,
+              linkId: record.linkId,
+              revision: record.revision,
+            },
+            nonce(),
+          )
+        )
+          revoked++;
+      }
       return { ok: true, revoked };
     },
     async revoke(

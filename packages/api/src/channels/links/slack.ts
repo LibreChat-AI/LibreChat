@@ -53,6 +53,7 @@ export function createSlackLinkAdapter(
     },
     async revokeAll(principal, expectedActiveCount, limit) {
       const result = await identity.revokeAll(principal, expectedActiveCount, limit);
+      if (!result.ok && 'cap' in result) return { ok: false, error: { code: 'unavailable' } };
       if (!result.ok)
         return { ok: false, error: { code: 'changed', activeCount: result.activeCount } };
       return { ok: true, value: { provider: 'slack', revokedCount: result.revoked } };

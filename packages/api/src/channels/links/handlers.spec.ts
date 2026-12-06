@@ -26,6 +26,7 @@ const hour = 3_600_000;
 let mongo: MongoMemoryReplSet;
 let app: express.Express;
 let consent: ReturnType<typeof createDiscordConsentStorage>;
+let slackStorage: ReturnType<typeof createChannelIdentityStorage>;
 let inspect: jest.Mock;
 
 const consentRow = (
@@ -91,8 +92,9 @@ const slackRows = [
 ];
 
 function build(withDiscord = true, summaryScanLimit = 200, enabled = true) {
+  slackStorage = createChannelIdentityStorage(mongoose);
   const identity = createChannelIdentityService({
-    storage: createChannelIdentityStorage(mongoose),
+    storage: slackStorage,
     channelIsCurrent: async () => true,
     canUse: async () => true,
     ticketLifetimeMs: hour,
@@ -448,6 +450,94 @@ test('summary and bulk revoke cover every active link past a scan page of histor
     }),
   ]);
   expect({ discord, slack }).toEqual({ discord: 1, slack: 0 });
+});
+
+test('bulk revoke touches only the confirmed snapshot across full batches', async () => {
+  const discord = ['501', '502', '503', '504'].map((channel) => consentRow(channel, 'active'));
+  const slack = [11, 12, 13, 14].map((n) => slackRow(n, 'active'));
+  await runAsSystem(async () => {
+    await mongoose.models.ChannelIdentity.deleteMany({});
+    await mongoose.models.DiscordConsent.deleteMany({});
+    await mongoose.models.DiscordConsent.collection.insertMany(discord.map((row) => ({ ...row })));
+    await mongoose.models.ChannelIdentity.collection.insertMany(slack.map((row) => ({ ...row })));
+  });
+  app = build(true, 2);
+  const lateDiscord = consentRow('505', 'active');
+  const renewed = randomUUID();
+  const revokeMany = consent.revokeMany.bind(consent);
+  const discordSpy = jest.spyOn(consent, 'revokeMany').mockImplementationOnce(async (...args) => {
+    const count = await revokeMany(...args);
+    // Between two full batches: a new consent and an in-place renewal of a snapshot row.
+    await mongoose.models.DiscordConsent.collection.insertOne({ ...lateDiscord });
+    await mongoose.models.DiscordConsent.collection.updateOne(
+      { linkId: discord[3].linkId },
+      { $set: { revision: renewed } },
+    );
+    return count;
+  });
+  const lateSlack = slackRow(15, 'active');
+  const revokeOne = slackStorage.revokeChannelIdentity.bind(slackStorage);
+  const slackSpy = jest
+    .spyOn(slackStorage, 'revokeChannelIdentity')
+    .mockImplementationOnce(async (...args) => {
+      const done = await revokeOne(...args);
+      await mongoose.models.ChannelIdentity.collection.insertOne({ ...lateSlack });
+      await mongoose.models.ChannelIdentity.collection.updateOne(
+        { linkId: slack[3].linkId },
+        { $set: { revision: 'renewed' } },
+      );
+      return done;
+    });
+  try {
+    expect((await del('/links/discord').send({ expectedActiveCount: 4 }).expect(200)).body).toEqual(
+      { provider: 'discord', revokedCount: 3 },
+    );
+    expect((await del('/links/slack').send({ expectedActiveCount: 4 }).expect(200)).body).toEqual({
+      provider: 'slack',
+      revokedCount: 3,
+    });
+  } finally {
+    discordSpy.mockRestore();
+    slackSpy.mockRestore();
+  }
+  const state = async (model: string, linkId: string) =>
+    (await mongoose.models[model].collection.findOne({ linkId }))?.state;
+  expect(await state('DiscordConsent', lateDiscord.linkId)).toBe('active');
+  expect(await state('DiscordConsent', discord[3].linkId)).toBe('active');
+  expect(await state('DiscordConsent', discord[2].linkId)).toBe('revoked');
+  expect(await state('ChannelIdentity', lateSlack.linkId)).toBe('active');
+  expect(await state('ChannelIdentity', slack[3].linkId)).toBe('active');
+  expect(await state('ChannelIdentity', slack[2].linkId)).toBe('revoked');
+});
+
+test('bulk revoke refuses a snapshot above the cap instead of revoking part of it', async () => {
+  const pageLinks = slackStorage.pageChannelLinks.bind(slackStorage);
+  const big = jest.spyOn(slackStorage, 'pageChannelLinks').mockImplementation(async (...args) => {
+    const page = await pageLinks(...args);
+    return { records: Array(10_001).fill(page.records[0]), next: null };
+  });
+  const many = jest
+    .spyOn(consent, 'revocable')
+    .mockResolvedValue(Array(10_001).fill({ id: 'a'.repeat(24), revision: randomUUID() }));
+  const revoked = jest.spyOn(consent, 'revokeMany');
+  try {
+    for (const provider of ['slack', 'discord'])
+      expect(
+        (
+          await del('/links/' + provider)
+            .send({ expectedActiveCount: 10_001 })
+            .expect(503)
+        ).body,
+      ).toEqual({ error: { code: 'unavailable' } });
+    expect(revoked).not.toHaveBeenCalled();
+  } finally {
+    big.mockRestore();
+    many.mockRestore();
+    revoked.mockRestore();
+  }
+  expect(
+    await mongoose.models.ChannelIdentity.collection.countDocuments({ state: 'revoked' }),
+  ).toBe(1);
 });
 
 test('legacy list and single revoke keep working beside the provider routes', async () => {

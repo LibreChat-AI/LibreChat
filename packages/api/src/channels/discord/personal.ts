@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { getTenantId } from '@librechat/data-schemas';
+import { getTenantId, linkSnapshotCap } from '@librechat/data-schemas';
 import type {
   createDiscordApplicationStorage,
   createDiscordBindingStorage,
@@ -66,10 +66,7 @@ function item(row: Row, projection: Projection): ChannelProviderLink {
 }
 
 export function createDiscordPersonalLinks(deps: {
-  consent: Pick<
-    Consent,
-    'personal' | 'page' | 'tally' | 'live' | 'revocable' | 'revoke' | 'revokeMany'
-  >;
+  consent: Pick<Consent, 'personal' | 'page' | 'tally' | 'revocable' | 'revoke' | 'revokeMany'>;
   bindings: Pick<ReturnType<typeof createDiscordBindingStorage>, 'read'>;
   guilds: Pick<ReturnType<typeof createDiscordGuildStorage>, 'read'>;
   applications: Pick<ReturnType<typeof createDiscordApplicationStorage>, 'credentials' | 'read'>;
@@ -236,20 +233,31 @@ export function createDiscordPersonalLinks(deps: {
       if (!next) return { ok: false, error: { code: 'changed' } };
       return { ok: true, value: { provider: 'discord', linkId, state: 'revoked', revision: next } };
     },
-    /** Confirms the full live count, then revokes it in keyset batches of at most `limit` rows. */
+    /**
+     * Reads the whole revocable snapshot first, confirms its size, then revokes exactly those
+     * (id, revision) pairs in batches of `limit`. Nothing is read after the first write, so rows
+     * created or renewed meanwhile are never matched.
+     */
     async revokeAll(principal, expectedActiveCount, limit) {
-      const activeCount = await deps.consent.live(principal.userId);
-      if (activeCount !== expectedActiveCount)
-        return { ok: false, error: { code: 'changed', activeCount } };
-      let revokedCount = 0;
-      let after: string | undefined;
+      const rows: Array<{ id: string; revision: string }> = [];
       for (;;) {
-        const rows = await deps.consent.revocable(principal.userId, limit, after);
-        if (!rows.length) break;
-        revokedCount += await deps.consent.revokeMany(principal.userId, rows);
-        if (rows.length < limit) break;
-        after = rows[rows.length - 1].id;
+        const batch = await deps.consent.revocable(
+          principal.userId,
+          limit,
+          rows[rows.length - 1]?.id,
+        );
+        rows.push(...batch);
+        if (rows.length > linkSnapshotCap) return { ok: false, error: { code: 'unavailable' } };
+        if (batch.length < limit) break;
       }
+      if (rows.length !== expectedActiveCount)
+        return { ok: false, error: { code: 'changed', activeCount: rows.length } };
+      let revokedCount = 0;
+      for (let start = 0; start < rows.length; start += limit)
+        revokedCount += await deps.consent.revokeMany(
+          principal.userId,
+          rows.slice(start, start + limit),
+        );
       return { ok: true, value: { provider: 'discord', revokedCount } };
     },
   };
