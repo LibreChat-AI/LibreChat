@@ -67,6 +67,11 @@ export type NavLink = {
   onClick?: (e?: React.MouseEvent) => void;
   /** The action leaves the page it is on, so an editor with unsaved edits is asked first. */
   navigates?: boolean;
+  /** Whether the section's workspace page draws the header bar its search and actions sit in.
+   *  A section with neither passes `false`, so the page has no empty strip above it, and
+   *  anything it does put in those slots renders in place. A phone keeps the bar regardless,
+   *  because the sidebar toggle lives there. */
+  bar?: boolean;
   variant?: 'default' | 'ghost';
   disabled?: boolean;
   id: string;

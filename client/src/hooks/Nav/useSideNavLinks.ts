@@ -222,6 +222,7 @@ export default function useSideNavLinks({
         icon: SlidersHorizontal,
         id: 'parameters',
         Component: Parameters,
+        bar: false,
       });
     }
 
