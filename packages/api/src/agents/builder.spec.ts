@@ -1132,23 +1132,16 @@ describe('updateBuilderAgent', () => {
         return save(authorized, input);
       };
       const writeDeps = { ...deps, updateAgent: gated };
-      const results = await Promise.all(
-        inputs.map((input) =>
-          updateBuilderAgent(
-            user,
-            { id: agent.id, ...input },
-            UPDATE_FIELDS,
-            writeDeps,
-            runningAgentId,
-          ),
-        ),
+      /** Only the two saves see the frozen `Date`, set to the stored revision's millisecond, so
+       *  setup and cleanup keep a live clock. */
+      const revision: unknown = (await mongoose.models.Agent.findOne({ id: agent.id }))?.get(
+        'updatedAt',
       );
-      return { results, saved: await read() };
-    }
-
-    beforeEach(() => {
+      if (!(revision instanceof Date)) {
+        throw new Error('Agent fixture has no revision');
+      }
       jest.useFakeTimers({
-        now: new Date('2026-06-01T00:00:00.000Z'),
+        now: revision,
         doNotFake: [
           'hrtime',
           'nextTick',
@@ -1162,8 +1155,19 @@ describe('updateBuilderAgent', () => {
           'clearTimeout',
         ],
       });
-    });
-    afterEach(() => jest.useRealTimers());
+      const results = await Promise.all(
+        inputs.map((input) =>
+          updateBuilderAgent(
+            user,
+            { id: agent.id, ...input },
+            UPDATE_FIELDS,
+            writeDeps,
+            runningAgentId,
+          ),
+        ),
+      ).finally(() => jest.useRealTimers());
+      return { results, saved: await read() };
+    }
 
     it('refuses the second of two disjoint tool edits with agent_changed', async () => {
       const { results, saved } = await race(
@@ -1294,6 +1298,74 @@ describe('updateBuilderAgent', () => {
       provider: 'openAI',
       model: 'gpt-4o',
       description: 'Still editable',
+    });
+  });
+
+  it('names provider when a provider change fails on the stored model', async () => {
+    const { agent, run, stored, updateSpy } = await setup({
+      provider: 'anthropic',
+      model: 'claude-sonnet',
+    });
+
+    await expect(run({ id: agent.id, provider: 'openAI' }, ['provider'])).resolves.toEqual({
+      ok: false,
+      error: { code: 'model_not_available', details: { fields: ['provider'] } },
+    });
+    expect(updateSpy).not.toHaveBeenCalled();
+    expect(await stored()).toMatchObject({ provider: 'anthropic', model: 'claude-sonnet' });
+  });
+
+  describe('when the user may not use MCP servers', () => {
+    const mcpTool = `search${Constants.mcp_delimiter}github`;
+    const noMCP: Partial<UpdateAgentDeps> = { canUseMCPServers: async () => false };
+    const mcpAgent: Partial<IAgent> = {
+      tools: ['web_search', mcpTool],
+      mcpServerNames: ['github'],
+    };
+
+    it('names a requested removal that a shared save keeps', async () => {
+      const { user, agent, stored } = await setup(mcpAgent);
+      const writeDeps = { ...deps, updateAgent: updateAs(user, undefined, noMCP) };
+
+      const result = await updateBuilderAgent(
+        user,
+        { id: agent.id, remove_tools: [mcpTool, 'web_search'] },
+        UPDATE_FIELDS,
+        writeDeps,
+        runningAgentId,
+      );
+
+      expect(result).toEqual({
+        ok: true,
+        value: { id: agent.id, name: 'Agent', retained_tools: [mcpTool] },
+      });
+      expect((await stored())?.tools).toEqual([mcpTool]);
+    });
+
+    it('names stored tools an owner save drops, on a tool edit and a description edit', async () => {
+      const owner = await createUser();
+      const [added, described] = await Promise.all([
+        createAgentFor(owner, mcpAgent),
+        createAgentFor(owner, mcpAgent),
+      ]);
+      await Promise.all([grant(owner, added, EDIT), grant(owner, described, EDIT)]);
+      const writeDeps = { ...deps, updateAgent: updateAs(owner, undefined, noMCP) };
+      const run = (input: object) =>
+        updateBuilderAgent(owner, input, UPDATE_FIELDS, writeDeps, runningAgentId);
+
+      await expect(run({ id: added.id, add_tools: ['calculator'] })).resolves.toEqual({
+        ok: true,
+        value: { id: added.id, name: 'Agent', removed_tools: [mcpTool] },
+      });
+      await expect(run({ id: described.id, description: 'Renamed' })).resolves.toEqual({
+        ok: true,
+        value: { id: described.id, name: 'Agent', removed_tools: [mcpTool] },
+      });
+      expect((await methods.getAgent({ id: added.id }))?.tools).toEqual([
+        'web_search',
+        'calculator',
+      ]);
+      expect((await methods.getAgent({ id: described.id }))?.tools).toEqual(['web_search']);
     });
   });
 
@@ -2241,7 +2313,11 @@ describe('agent builder runtime tools', () => {
       const described = await built?.invoke({ id: other.id, description: 'Renamed' });
 
       expect(JSON.parse(String(removed))).toEqual({ id: agent.id, name: 'Agent' });
-      expect(JSON.parse(String(described))).toEqual({ id: other.id, name: 'Agent' });
+      expect(JSON.parse(String(described))).toEqual({
+        id: other.id,
+        name: 'Agent',
+        removed_tools: [mcpTool],
+      });
       for (const { id } of [agent, other]) {
         expect(await methods.getAgent({ id })).toMatchObject({
           tools: ['web_search'],

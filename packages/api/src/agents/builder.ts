@@ -503,6 +503,10 @@ export interface AgentBuilderUpdateInput extends Omit<AgentBuilderWriteInput, 't
  */
 export interface AgentBuilderUpdatedAgent extends AgentBuilderCreatedAgent {
   blocked_content?: true;
+  /** Requested removals still on the saved agent, which the user's MCP access keeps. */
+  retained_tools?: string[];
+  /** Saved tools the call did not remove that the save dropped, as a panel save does. */
+  removed_tools?: string[];
 }
 
 const AGENT_BUILDER_FIELD_SCHEMAS: Record<AgentBuilderField, z.ZodTypeAny> = {
@@ -796,6 +800,27 @@ export async function createBuilderAgent(
   return { ok: true, value: toSavedAgent(result, checked.value.tools) };
 }
 
+/**
+ * Compares the saved tool list with the one the call meant to save, so the model can tell the
+ * user what the update service's MCP rules changed: requested removals still saved, and stored
+ * tools the call kept that the save dropped. Additions that did not save are reported by
+ * {@link toSavedAgent}.
+ */
+function getToolDifferences(
+  saved: readonly string[],
+  stored: readonly string[],
+  remove: readonly string[],
+): Pick<AgentBuilderUpdatedAgent, 'retained_tools' | 'removed_tools'> {
+  const savedSet = new Set(saved);
+  const removeSet = new Set(remove);
+  const retained = remove.filter((tool) => savedSet.has(tool));
+  const removed = stored.filter((tool) => !removeSet.has(tool) && !savedSet.has(tool));
+  return {
+    ...(retained.length > 0 && { retained_tools: limitNames(retained) }),
+    ...(removed.length > 0 && { removed_tools: limitNames(removed) }),
+  };
+}
+
 /** `(stored ∪ add) − remove`, keeping the stored order and appending new tools. */
 function getNextTools(
   stored: readonly string[],
@@ -811,7 +836,9 @@ function getNextTools(
  * `updateAgent`, the side panel's update service, saves that same record with the panel's
  * validation, content filters, MCP rules and versioning. Next tools are
  * `(stored ∪ add_tools) − remove_tools`; added tools the user may not attach are left off and
- * returned as `unavailable_tools`. The builder may not be detached from the agent that runs it
+ * returned as `unavailable_tools`. The service's MCP rules can keep a requested removal
+ * (`retained_tools`) or drop a stored tool the call kept (`removed_tools`); the reply names
+ * both. The builder may not be detached from the agent that runs it
  * (`agentId`; an unknown one protects every agent), and linked instructions refuse an
  * `instructions` change. A change to `provider` or `model` must leave a pair the agent panel
  * offers, or it is `model_not_available`. A saved name that `filters` blocks is returned empty with
@@ -844,7 +871,10 @@ export async function updateBuilderAgent<U extends AgentBuilderUser>(
     return { ok: false, error: { code: authorized.error.code } };
   }
   const agent = authorized.value.agent;
-  if (values.instructions !== undefined && agent.instructionsPrompt != null) {
+  if (
+    values.instructions !== undefined &&
+    isValidInstructionsPromptLink(agent.instructionsPrompt)
+  ) {
     return {
       ok: false,
       error: { code: 'instructions_linked', details: { fields: ['instructions'] } },
@@ -860,7 +890,12 @@ export async function updateBuilderAgent<U extends AgentBuilderUser>(
       deps.getAgentModels,
     );
     if (unavailableModel) {
-      return { ok: false, error: unavailableModel };
+      /** Without `model`, the stored model failed the new provider; `provider` is the field sent. */
+      const error: AgentBuilderError =
+        values.model === undefined
+          ? { code: 'model_not_available', details: { fields: ['provider'] } }
+          : unavailableModel;
+      return { ok: false, error };
     }
   }
 
@@ -895,7 +930,10 @@ export async function updateBuilderAgent<U extends AgentBuilderUser>(
   }
   const refusedSet = new Set(refused);
   const kept = requested.filter((tool) => !refusedSet.has(tool));
-  const saved: AgentBuilderUpdatedAgent = toSavedAgent(result, kept, refused);
+  const saved: AgentBuilderUpdatedAgent = {
+    ...toSavedAgent(result, kept, refused),
+    ...getToolDifferences(result.value.tools ?? [], agent.tools ?? [], remove_tools ?? []),
+  };
   if (isBlockedAgentContent({ name: saved.name, description: '' }, filters)) {
     return { ok: true, value: { ...saved, name: '', blocked_content: true } };
   }
@@ -987,7 +1025,9 @@ const AGENT_BUILDER_TOOLS: readonly AgentBuilderToolSpec[] = [
       'Change an agent the user can edit, with the same checks as saving it in the agent ' +
       'panel. Set only the fields in this schema; omitted fields keep their values. ' +
       '`add_tools` and `remove_tools` change the tool list. Returns `{ id, name }`; ' +
-      '`unavailable_tools` lists added tools the user may not attach, and ' +
+      '`unavailable_tools` lists added tools the user may not attach, `retained_tools` ' +
+      'lists tools you asked to remove that are still on the agent, `removed_tools` lists ' +
+      'tools you did not ask to remove that the save dropped (tell the user about both), and ' +
       '`blocked_content: true` means the update was saved but the name is withheld by ' +
       'content policy. `agent_changed` means the agent changed since it was read and ' +
       'nothing was saved: call get_agent and retry. Never add ' +
