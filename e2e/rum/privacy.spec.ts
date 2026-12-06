@@ -105,6 +105,13 @@ for (const mode of ['proxy', 'direct'] as const) {
       const { traces } = await fixture(page, secret, base);
       const scenarios = [
         {
+          path: '/api/channels/discord/control/123/interaction',
+          method: 'POST',
+          requestBody: JSON.stringify({ body: secret, signature: secret }),
+          responseBody: JSON.stringify({ value: secret }),
+          credential: true,
+        },
+        {
           path: '/api/channels/discord/apps',
           method: 'PUT',
           requestBody: JSON.stringify({ botToken: secret, clientSecret: secret }),
