@@ -612,6 +612,8 @@ export const agentEventWatches = (conversationId: string) =>
 export const agentEventWatch = (id: string) => `${agentEvents()}/watches/${encodeURIComponent(id)}`;
 export const agentEventSubscriptionRuns = (id: string, limit?: number) =>
   `${agentEventSubscription(id)}/runs${buildQuery({ limit })}`;
+export const agentEventSubscriptionReceipt = (id: string, key: string) =>
+  `${agentEventSubscription(id)}/runs/${encodeURIComponent(key)}`;
 export const agentEventSubscriptionActivity = (id: string, before?: string) =>
   `${agentEventSubscription(id)}/activity${buildQuery({ before })}`;
 export const agentEventSubscriptionRun = (id: string) => `${agentEventSubscription(id)}/run`;

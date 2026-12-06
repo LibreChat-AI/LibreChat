@@ -1,3 +1,4 @@
+import { MANUAL_SUBSCRIPTION_EVENT } from 'librechat-data-provider';
 import type { TMessageTrigger } from 'librechat-data-provider';
 import type { ScheduledTokenContext } from '~/schedules/context';
 import type { Delivery, RunTrigger } from './trigger';
@@ -12,7 +13,7 @@ import { toDetail, toNotice } from '../events/turn';
  * enqueues one: the public event route stamps every delivery it takes with the API key.
  */
 export const SUBSCRIPTION_SOURCE = 'subscription';
-export const MANUAL_SUBSCRIPTION_EVENT = 'subscription.manual';
+export { MANUAL_SUBSCRIPTION_EVENT } from 'librechat-data-provider';
 
 export type { ExecutionPrincipal } from './principal';
 

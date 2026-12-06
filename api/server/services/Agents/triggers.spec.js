@@ -24,6 +24,7 @@ jest.mock('@librechat/api', () => ({
   createCheckpointDeletionReclaimer: jest.fn((getJobs) => () => getJobs('owner', 'tenant')),
   createBackgroundToolDeadClaimRecovery: jest.fn(() => jest.fn()),
   createAgentTriggerService: (...args) => mockCreateAgentTriggerService(...args),
+  createManualActivity: jest.fn(() => jest.fn()),
   createDeadLetters: (...args) => mockCreateDeadLetters(...args),
   createAgentContinuationResolver: jest.fn(() => jest.fn()),
   createAgentEventContinueResolver: jest.fn(() => jest.fn()),
@@ -38,6 +39,8 @@ jest.mock('@librechat/api', () => ({
   AGENT_QUEUED_TURN_SOURCE: 'agent-queued-turn',
   GenerationJobManager: mockGenerationJobManager,
 }));
+
+jest.mock('~/server/services/Config/app', () => ({ getAppConfig: jest.fn() }));
 
 jest.mock('~/models', () => ({
   isAgentTriggerPrincipalActive: jest.fn(),

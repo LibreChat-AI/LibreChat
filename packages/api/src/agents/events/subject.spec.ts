@@ -385,7 +385,7 @@ describe('manual subscription intent', () => {
         `manual ingress: ${(performance.now() - now).toFixed(1)}ms; ${count.join(', ')}\n`,
       );
     const saved = await methods.getAgentTriggerDelivery(accepted.body.key);
-    expect(saved?.requiredWorkerCapability).toBe('subscription_manual_v1');
+    expect(saved?.requiredWorkerCapability).toBe('subscription_manual_v2');
     expect(saved?.envelope).toMatchObject({
       mode: 'fire',
       input: subscription.prompt,
@@ -404,6 +404,12 @@ describe('manual subscription intent', () => {
       await methods.claimNextAgentTriggerDelivery({
         ...claim,
         workerCapabilities: ['subscription_manual_v1'],
+      }),
+    ).toBeNull();
+    expect(
+      await methods.claimNextAgentTriggerDelivery({
+        ...claim,
+        workerCapabilities: ['subscription_manual_v2'],
       }),
     ).toMatchObject({ deliveryKey: accepted.body.key });
     expect(await usage(subscription)).toBeUndefined();

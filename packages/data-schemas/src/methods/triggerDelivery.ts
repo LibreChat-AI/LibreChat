@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { backgroundResultMetadata } from 'librechat-data-provider';
+import { backgroundResultMetadata, MANUAL_SUBSCRIPTION_EVENT } from 'librechat-data-provider';
+import type { ManualSubscriptionRun } from 'librechat-data-provider';
 import type { FilterQuery, Model, Types } from 'mongoose';
 import type {
   AgentBackgroundToolResultReceipt,
@@ -34,6 +35,7 @@ import {
   AGENT_TRIGGER_WORKER_CAPABILITY_RESPONSES_V1,
   AGENT_TRIGGER_WORKER_CAPABILITY_RESPONSES_RESUME_V1,
   AGENT_TRIGGER_WORKER_CAPABILITY_SUBSCRIPTION_MANUAL_V1,
+  AGENT_TRIGGER_WORKER_CAPABILITY_SUBSCRIPTION_MANUAL_V2,
 } from '~/types/triggerDelivery';
 import { tenantPartitionFilter } from '~/models/plugins/tenantIsolation';
 import { createIndexesWithRetry } from '~/utils/retry';
@@ -634,6 +636,10 @@ export interface AgentTriggerDeliveryMethods {
     sourceKeyId: string,
     tenantId?: string,
   ) => Promise<AgentTriggerDeliveryStatusRecord | null>;
+  getManualSubscriptionReceipts: (
+    keys: readonly string[],
+    scope: { tenantId: string | null; owner?: string; subscription?: string },
+  ) => Promise<Array<{ key: string; receipt: ManualSubscriptionRun }>>;
   getAgentTriggerDeadLetters: (limit?: number) => Promise<AgentTriggerDeliveryRecord[]>;
   /** One page of a tenant partition's dead letters, newest first; `undefined` reads the tenantless rows. */
   listAgentTriggerDeadLetterPage: (
@@ -1558,7 +1564,8 @@ export function createAgentTriggerDeliveryMethods(
       input.requiredWorkerCapability !== AGENT_TRIGGER_WORKER_CAPABILITY_QUEUED_TURN_V3 &&
       input.requiredWorkerCapability !== AGENT_TRIGGER_WORKER_CAPABILITY_RESPONSES_V1 &&
       input.requiredWorkerCapability !== AGENT_TRIGGER_WORKER_CAPABILITY_RESPONSES_RESUME_V1 &&
-      input.requiredWorkerCapability !== AGENT_TRIGGER_WORKER_CAPABILITY_SUBSCRIPTION_MANUAL_V1
+      input.requiredWorkerCapability !== AGENT_TRIGGER_WORKER_CAPABILITY_SUBSCRIPTION_MANUAL_V1 &&
+      input.requiredWorkerCapability !== AGENT_TRIGGER_WORKER_CAPABILITY_SUBSCRIPTION_MANUAL_V2
     ) {
       throw new TypeError('Agent trigger delivery requires an unsupported worker capability');
     }
@@ -5123,6 +5130,42 @@ export function createAgentTriggerDeliveryMethods(
     return delivery;
   }
 
+  async function getManualSubscriptionReceipts(
+    keys: readonly string[],
+    scope: { tenantId: string | null; owner?: string; subscription?: string },
+  ): Promise<Array<{ key: string; receipt: ManualSubscriptionRun }>> {
+    if (keys.length === 0) return [];
+    const rows = await Delivery()
+      .find({
+        deliveryKey: keys.length === 1 ? keys[0] : { $in: keys },
+        tenantId: scope.tenantId,
+        ...(scope.owner != null && { user: scope.owner }),
+        ...(scope.subscription != null && { 'envelope.event.source.id': scope.subscription }),
+        'envelope.mode': 'fire',
+        'envelope.event.source.type': 'subscription',
+        'envelope.event.type': MANUAL_SUBSCRIPTION_EVENT,
+      })
+      .select('-_id deliveryKey status result.mode result.status result.conversationId')
+      .lean<
+        Array<
+          Pick<IAgentTriggerDelivery, 'deliveryKey' | 'status'> & {
+            result?: { mode?: string; status?: string; conversationId?: string };
+          }
+        >
+      >();
+    return rows.map(({ deliveryKey: key, status, result }) => {
+      let receipt: ManualSubscriptionRun = { status: 'pending' };
+      if (status === 'dead' || status === 'capability_dead') receipt = { status: 'unconfirmed' };
+      if (status === 'succeeded') {
+        if (result?.status === 'skipped_balance') receipt = { status: 'skipped_balance' };
+        else if (result?.mode === 'fire' && result.conversationId)
+          receipt = { status: 'admitted', conversationId: result.conversationId };
+        else receipt = { status: 'unconfirmed' };
+      }
+      return { key, receipt };
+    });
+  }
+
   async function getAgentTriggerDeadLetters(limit = 50): Promise<AgentTriggerDeliveryRecord[]> {
     if (!Number.isSafeInteger(limit) || limit <= 0) {
       throw new TypeError('Agent trigger dead-letter limit must be a positive integer');
@@ -5677,6 +5720,7 @@ export function createAgentTriggerDeliveryMethods(
     deadLetterAgentTriggerDelivery,
     getAgentTriggerDelivery,
     getAgentTriggerDeliveryStatus,
+    getManualSubscriptionReceipts,
     getAgentTriggerDeadLetters,
     listAgentTriggerDeadLetterPage,
     getAgentTriggerDeadLetter,

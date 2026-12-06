@@ -2,7 +2,8 @@ import { Play } from 'lucide-react';
 import { Alert, Button } from '@librechat/client';
 import { canRunSubscriptionManually } from 'librechat-data-provider';
 import type { Subscription } from 'librechat-data-provider';
-import { useEventRun } from '~/data-provider/Events';
+import { useEventReceipt, useEventRun } from '~/data-provider/Events';
+import GuardedLink from '~/components/Workspace/Page/GuardedLink';
 import { useLocalize } from '~/hooks';
 
 export default function RunNow({
@@ -16,22 +17,45 @@ export default function RunNow({
 }) {
   const localize = useLocalize();
   const run = useEventRun(subscription.id);
-  if (!granted || !canRunSubscriptionManually(subscription)) return null;
+  const { receipt, checking } = useEventReceipt(subscription.id, run.data?.key);
+  const eligible = granted && canRunSubscriptionManually(subscription);
+  const busy = run.isLoading || checking;
+  if (!eligible && run.data == null) return null;
   return (
     <div className="flex flex-col items-start gap-2">
-      <Button
-        type="button"
-        size="sm"
-        variant="outline"
-        disabled={disabled || run.isLoading}
-        aria-busy={run.isLoading}
-        onClick={() => run.mutate(subscription.revision)}
-      >
-        <Play className="size-4" aria-hidden="true" />
-        {localize('com_ui_schedule_run_now')}
-      </Button>
-      {run.isSuccess && <p role="status">{localize('com_ui_events_run_queued')}</p>}
-      {run.isError && <Alert variant="error">{localize('com_ui_events_run_refused')}</Alert>}
+      {eligible && (
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          disabled={disabled || busy}
+          aria-busy={busy}
+          onClick={() => run.mutate(subscription.revision)}
+        >
+          <Play className="size-4" aria-hidden="true" />
+          {localize('com_ui_schedule_run_now')}
+        </Button>
+      )}
+      {checking && <p role="status">{localize('com_ui_events_run_queued')}</p>}
+      {receipt?.status === 'admitted' && (
+        <p role="status">
+          <GuardedLink
+            className="underline underline-offset-2"
+            to={`/c/${encodeURIComponent(receipt.conversationId)}`}
+          >
+            {localize('com_ui_events_run_open')}
+          </GuardedLink>
+        </p>
+      )}
+      {receipt?.status === 'skipped_balance' && (
+        <p role="status">{localize('com_ui_events_activity_run_skipped_balance')}</p>
+      )}
+      {run.isSuccess &&
+        !checking &&
+        (receipt == null || receipt.status === 'pending' || receipt.status === 'unconfirmed') && (
+          <p role="status">{localize('com_ui_events_manual_unconfirmed')}</p>
+        )}
+      {run.isError && <Alert variant="error">{localize('com_ui_events_manual_queue_error')}</Alert>}
     </div>
   );
 }

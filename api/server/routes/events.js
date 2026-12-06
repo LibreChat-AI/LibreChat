@@ -29,7 +29,12 @@ const sources = require('~/server/services/Events/sources');
 const tokens = require('~/server/services/Events/tokens');
 const { requireJwtAuth, messageIpLimiter } = require('~/server/middleware');
 const { getAppConfig } = require('~/server/services/Config/app');
-const { getRoleByName, getChatProject, recordAuditEntry } = require('~/models');
+const {
+  getRoleByName,
+  getChatProject,
+  recordAuditEntry,
+  getManualSubscriptionReceipts,
+} = require('~/models');
 
 const router = express.Router();
 router.use(requireJwtAuth);
@@ -60,6 +65,7 @@ const handlers = createSubscriptionHandlers({
   },
   grants: () => require('~/server/services/Events/subject').service,
   runs: createTriggerRuns(mongoose),
+  receipts: getManualSubscriptionReceipts,
   log: createEventLogs(mongoose),
   bounds: () => require('~/server/services/Events/subject').bounds(),
   usable: (connection, user) =>
@@ -136,6 +142,7 @@ router.post(
   handlers.run,
 );
 router.get('/subscriptions/:id/runs', checkUse, handlers.runs);
+router.get('/subscriptions/:id/runs/:key', checkUse, handlers.receipt);
 router.get('/subscriptions/:id/activity', checkUse, handlers.activity);
 router.post('/subscriptions/:id/test', checkUse, handlers.test);
 router.get('/subscriptions/:id/grant', checkUse, handlers.grant.get);

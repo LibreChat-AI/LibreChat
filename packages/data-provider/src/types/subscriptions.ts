@@ -528,6 +528,12 @@ export interface SubscriptionRunRequest {
   expectedRevision: number;
 }
 
+export const MANUAL_SUBSCRIPTION_EVENT = 'subscription.manual';
+
+export type ManualSubscriptionRun =
+  | { status: 'pending' | 'unconfirmed' | 'skipped_balance' }
+  | { status: 'admitted'; conversationId: string };
+
 export interface SubscriptionRunQueued {
   key: string;
 }

@@ -30,6 +30,7 @@ const reads = [
   ['get', '/subscriptions'],
   ['delete', '/subscriptions/sub_1'],
   ['get', '/subscriptions/sub_1/grant'],
+  ['get', '/subscriptions/sub_1/runs/trigger_1'],
   ['delete', '/subscriptions/sub_1/grant'],
   ['get', '/watches?conversationId=convo_1'],
   ['delete', '/watches/watch_1'],

@@ -4,6 +4,10 @@ import request from 'supertest';
 import { MongoMemoryServer } from 'mongodb-memory-server';
 import {
   createModels,
+  createMethods,
+  runAsSystem,
+  tenantStorage,
+  AGENT_TRIGGER_WORKER_CAPABILITY_SUBSCRIPTION_MANUAL_V2,
   createEventLogs,
   createTriggerRuns,
   createConnections,
@@ -13,6 +17,9 @@ import type { EventLogs, Subscriptions, Connections, IUser } from '@librechat/da
 import type { Subscription, SubscriptionIdentity } from 'librechat-data-provider';
 import type { NextFunction, Request, Response } from 'express';
 import type { RunGrantService } from '~/agents/authority/service';
+import { prepareAgentTriggerDelivery } from '~/agents/triggers/delivery';
+import { createAgentTriggerEnvelope } from '~/agents/triggers/envelope';
+import { createManualActivity, manualEnvelope } from './manual';
 import { createSubscriptionHandlers } from './handlers';
 
 const DB_SETUP_TIMEOUT_MS = 60_000;
@@ -27,6 +34,7 @@ let subscriptions: Subscriptions;
 let connections: Connections;
 let log: EventLogs;
 let app: express.Express;
+let methods: ReturnType<typeof createMethods>;
 
 function build(
   withLog = true,
@@ -39,6 +47,7 @@ function build(
     access: async () => 'ok',
     grants: () => ({}) as unknown as RunGrantService<SubscriptionIdentity>,
     runs: createTriggerRuns(mongoose),
+    receipts: methods.getManualSubscriptionReceipts,
     ...(withLog && { log }),
     visible,
     ...(size != null && { bounds: async () => ({ listed: 20, activity: size }) }),
@@ -46,13 +55,16 @@ function build(
   const built = express();
   built.use(express.json());
   built.use((req: Request, _res: Response, next: NextFunction) => {
+    const tenantId = req.header('x-tenant');
     (req as Request & { user: Partial<IUser> }).user = {
       id: req.header('x-user') ?? OWNER,
       role: 'USER',
+      tenantId,
     };
-    next();
+    tenantStorage.run({ tenantId }, next);
   });
   const as = (handler: unknown) => handler as express.RequestHandler;
+  built.get('/subscriptions/:id/runs/:key', as(handlers.receipt));
   built.get('/subscriptions/:id/activity', as(handlers.activity));
   built.get('/activity', as(handlers.feed));
   built.get('/setup/activity', as(handlers.tenantFeed));
@@ -103,6 +115,8 @@ beforeAll(async () => {
   server = await MongoMemoryServer.create();
   await mongoose.connect(server.getUri());
   createModels(mongoose);
+  methods = createMethods(mongoose);
+  await runAsSystem(() => methods.ensureAgentTriggerDeliveryIndexes());
 }, DB_SETUP_TIMEOUT_MS);
 
 afterAll(async () => {
@@ -118,6 +132,8 @@ beforeEach(async () => {
       'AgentEventConnection',
       'ScheduleRun',
       'AgentTriggerDelivery',
+      'AgentTriggerLaneSequence',
+      'AgentTriggerOrderingLane',
     ].map((name) => mongoose.models[name]?.deleteMany({})),
   );
   subscriptions = createSubscriptions(mongoose);
@@ -417,6 +433,215 @@ describe('POST /subscriptions/:id/test', () => {
         .send({ type });
       expect(response.status).toBe(400);
       expect(response.body).toEqual({ code: 'subscription_invalid' });
+    }
+  });
+});
+
+describe('manual delivery receipts and activity', () => {
+  it('joins the same manual row across retries, observes failure and requeue, and fences unrelated reads', async () => {
+    const tenant = 'events-tenant';
+    const scoped = <T>(work: () => Promise<T>) => tenantStorage.run({ tenantId: tenant }, work);
+    const sub = await scoped(() => subscribe());
+    const unrelated = await scoped(() => subscribe());
+    const envelope = manualEnvelope(sub);
+    const draft = prepareAgentTriggerDelivery(envelope, {
+      requiredWorkerCapability: AGENT_TRIGGER_WORKER_CAPABILITY_SUBSCRIPTION_MANUAL_V2,
+    });
+    const { delivery } = await runAsSystem(() => methods.enqueueAgentTriggerDelivery(draft));
+    const writer = createManualActivity({
+      getSubscription: subscriptions.get,
+      getAppConfig: async () => undefined,
+      record: log.recordManual,
+    });
+    const receipt = `/subscriptions/${sub.id}/runs/${draft.deliveryKey}`;
+    const paths = [`/subscriptions/${sub.id}/activity`, '/activity', '/setup/activity'];
+    const read = (path: string) => request(app).get(path).set('x-tenant', tenant);
+    const all = () => Promise.all(paths.map((path) => read(path).expect(200)));
+    const point = new Set<string>();
+    const start = performance.now();
+    mongoose.set('debug', (collection: string, operation: string) =>
+      point.add(`${collection}.${operation}`),
+    );
+    try {
+      await read(receipt).expect(200, { status: 'pending' });
+    } finally {
+      mongoose.set('debug', false);
+    }
+    expect([...point]).toEqual(['agenteventsubscriptions.findOne', 'agenttriggerdeliveries.find']);
+    if (process.env.MEASURE_MANUAL_EVENT === '1')
+      process.stdout.write(
+        `manual receipt: ${(performance.now() - start).toFixed(1)}ms; ${[...point].join(', ')}\n`,
+      );
+
+    const first = performance.now();
+    const write: string[] = [];
+    mongoose.set('debug', (collection: string, operation: string) =>
+      write.push(`${collection}.${operation}`),
+    );
+    try {
+      await Promise.all([runAsSystem(() => writer(envelope)), runAsSystem(() => writer(envelope))]);
+    } finally {
+      mongoose.set('debug', false);
+    }
+    expect(write.filter((cmd) => cmd === 'agenteventlogs.updateOne')).toHaveLength(2);
+    if (process.env.MEASURE_MANUAL_EVENT === '1')
+      process.stdout.write(
+        `two concurrent manual activity writes: ${(performance.now() - first).toFixed(1)}ms; ${write.join(', ')}\n`,
+      );
+
+    for (const response of await all()) {
+      expect(response.body.activity).toEqual([
+        expect.objectContaining({
+          id: expect.stringMatching(/^evl_/),
+          type: 'subscription.manual',
+          outcome: 'queued',
+          mode: 'start',
+        }),
+      ]);
+      expect(response.body.activity[0]).not.toHaveProperty('actor');
+      expect(response.body.activity[0]).not.toHaveProperty('url');
+      expect(response.body.activity[0]).not.toHaveProperty('label');
+      expect(response.body.activity[0]).not.toHaveProperty('run');
+    }
+    await read(receipt).set('x-user', OTHER).expect(404);
+    await read(receipt).set('x-tenant', 'other-tenant').expect(404);
+    await read(`/subscriptions/${unrelated.id}/runs/${draft.deliveryKey}`).expect(404);
+    await read(`/subscriptions/${unrelated.id}/activity`).expect(200, { activity: [] });
+    await read('/activity').set('x-user', OTHER).expect(200, { activity: [] });
+    await request(app).get('/activity').expect(200, { activity: [] });
+    await read('/setup/activity').set('x-tenant', 'other-tenant').expect(200, { activity: [] });
+    await request(build(true, async () => new Set()))
+      .get('/activity')
+      .set('x-tenant', tenant)
+      .expect(200, { activity: [] });
+    const webhook = createAgentTriggerEnvelope({
+      mode: 'fire',
+      deliveryId: 'automatic',
+      requestId: 'automatic',
+      receivedAt: Date.now(),
+      principal: { id: sub.user, tenantId: tenant },
+      target: { agentId: sub.agentId },
+      input: 'automatic',
+      event: {
+        id: 'automatic',
+        type: REVIEW,
+        occurredAt: Date.now(),
+        source: { type: 'subscription', id: sub.id },
+      },
+    });
+    const auto = await runAsSystem(() =>
+      methods.enqueueAgentTriggerDelivery(
+        prepareAgentTriggerDelivery(webhook, { availableAt: new Date(Date.now() + DAY) }),
+      ),
+    );
+    await read(`/subscriptions/${sub.id}/runs/${auto.delivery.deliveryKey}`).expect(404);
+    await runAsSystem(() => writer(webhook));
+    expect((await read('/activity')).body.activity).toHaveLength(1);
+
+    async function claim(token: string) {
+      return runAsSystem(async () => {
+        const now = new Date();
+        const fence = { workerId: 'manual-worker', claimToken: token };
+        const pick = await methods.claimNextAgentTriggerDelivery({
+          ...fence,
+          now,
+          leaseUntil: new Date(now.getTime() + 60_000),
+          workerCapabilities: [AGENT_TRIGGER_WORKER_CAPABILITY_SUBSCRIPTION_MANUAL_V2],
+        });
+        expect(pick?.deliveryKey).toBe(draft.deliveryKey);
+        const attempt = await methods.beginAgentTriggerDeliveryAttempt({
+          ...fence,
+          id: delivery.id,
+          now,
+        });
+        if (attempt == null) throw new Error('Delivery attempt was not started');
+        return { ...fence, id: delivery.id, attempt };
+      });
+    }
+    const retry = await claim('retry');
+    const error = {
+      code: 'FAILED',
+      message: 'private diagnostic',
+      certainty: 'definite' as const,
+      retryable: true,
+      attemptedAt: new Date(),
+    };
+    expect(
+      await runAsSystem(() =>
+        methods.retryAgentTriggerDelivery({
+          ...retry,
+          error,
+          availableAt: new Date(),
+        }),
+      ),
+    ).toBe(true);
+    await read(receipt).expect(200, { status: 'pending' });
+    await runAsSystem(() => writer(envelope));
+    const dead = await claim('dead');
+    expect(
+      await runAsSystem(() =>
+        methods.deadLetterAgentTriggerDelivery({
+          ...dead,
+          error: { ...error, retryable: false },
+          settledAt: new Date(),
+        }),
+      ),
+    ).toBe(true);
+    await read(receipt).expect(200, { status: 'unconfirmed' });
+    for (const response of await all()) {
+      expect(response.body.activity).toEqual([
+        expect.objectContaining({
+          outcome: 'failed',
+          reason: 'manual_unconfirmed',
+        }),
+      ]);
+      expect(response.text).not.toContain('private diagnostic');
+    }
+    await runAsSystem(() => methods.requeueAgentTriggerDelivery(delivery.id, new Date()));
+    await read(receipt).expect(200, { status: 'pending' });
+    await runAsSystem(() => writer(envelope));
+    const last = await claim('success');
+    const now = new Date();
+    const ref = {
+      subject: { kind: 'subscription' as const, id: sub.id },
+      delivery: { key: draft.deliveryKey, event: { occurredAt: envelope.event.occurredAt } },
+    };
+    const runs = createTriggerRuns(mongoose);
+    expect(
+      await scoped(() =>
+        runs.reserve(ref, {
+          user: new mongoose.Types.ObjectId(OWNER),
+          tenantId: tenant,
+          conversationId: 'manual-chat',
+          firedAt: now,
+        }),
+      ),
+    ).toHaveProperty('run');
+    await read(receipt).expect(200, { status: 'pending' });
+    expect((await read(paths[0])).body.activity[0]).not.toHaveProperty('run');
+    expect(
+      await runAsSystem(() =>
+        methods.completeAgentTriggerDelivery({
+          ...last,
+          result: {
+            mode: 'fire',
+            status: 'started',
+            conversationId: 'manual-chat',
+            streamId: 'private-stream',
+          },
+          settledAt: now,
+        }),
+      ),
+    ).toBe(true);
+    await read(receipt).expect(200, { status: 'admitted', conversationId: 'manual-chat' });
+    for (const response of await all()) {
+      expect(response.body.activity).toEqual([
+        expect.objectContaining({
+          outcome: 'queued',
+          run: { status: 'started', conversationId: 'manual-chat' },
+        }),
+      ]);
+      expect(response.text).not.toContain('private-stream');
     }
   });
 });

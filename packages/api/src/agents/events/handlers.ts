@@ -1,9 +1,10 @@
 import {
-  AGENT_TRIGGER_WORKER_CAPABILITY_SUBSCRIPTION_MANUAL_V1,
+  AGENT_TRIGGER_WORKER_CAPABILITY_SUBSCRIPTION_MANUAL_V2,
   logger,
 } from '@librechat/data-schemas';
 import {
   whenFits,
+  MANUAL_SUBSCRIPTION_EVENT,
   Permissions,
   isAgentEventType,
   refusedPlaceholders,
@@ -29,12 +30,14 @@ import type {
   ConnectionHookRefusal,
   ConnectionChoice,
   SubscriptionRun,
+  ManualSubscriptionRun,
   EventActivity,
   Subscription,
   Connection,
 } from 'librechat-data-provider';
 import type {
   EventLogCursor,
+  AgentTriggerDeliveryMethods,
   EventLogEntry,
   Subscriptions,
   Connections,
@@ -127,6 +130,7 @@ export interface SubscriptionHandlersDeps {
   actors?: (user: IUser) => SubscriptionActors;
   /** The service that holds subscriptions' grants, built on first use. */
   manual?: Pick<AgentTriggerService, 'enqueue'> & Pick<SubscriptionHost, 'checkManualGrant'>;
+  receipts?: AgentTriggerDeliveryMethods['getManualSubscriptionReceipts'];
   grants: () => RunGrantService<SubscriptionIdentity>;
   /**
    * The record of subscriptions' runs: an owner's latest, and whether a run can be put on
@@ -197,6 +201,7 @@ export interface SubscriptionHandlers {
   /** The latest runs of the caller's subscription in the request's path, the latest first. */
   run: (req: ServerRequest, res: Response) => Promise<void>;
   runs: (req: ServerRequest, res: Response) => Promise<void>;
+  receipt: (req: ServerRequest, res: Response) => Promise<void>;
   connections: (req: ServerRequest, res: Response) => Promise<void>;
   /** What the caller's subscription's latest events did, the latest first. */
   activity: (req: ServerRequest, res: Response) => Promise<void>;
@@ -266,7 +271,18 @@ type DeliveredRun = Awaited<ReturnType<TriggerRuns['delivered']>>[number]['run']
  * One log entry as its reader is shown it, with the run it started where one is on record. A
  * list across subscriptions also names the subscription and its agent.
  */
-function activityOf(entry: EventLogEntry, run?: DeliveredRun, across = false): EventActivity {
+function activityOf(
+  entry: EventLogEntry,
+  run?: DeliveredRun,
+  across = false,
+  receipt?: ManualSubscriptionRun,
+): EventActivity {
+  // A reserved row is not evidence of admission. A failed receipt can still have a run
+  // that settled after an ambiguous handoff; preserve that outcome but not a provisional link.
+  const manual = entry.type === MANUAL_SUBSCRIPTION_EVENT;
+  if (manual && receipt != null && receipt.status !== 'admitted' && run?.status === 'started')
+    run = undefined;
+  const unconfirmed = manual && receipt?.status === 'unconfirmed' && run == null;
   return {
     ...(across && { subscription: entry.subscription, agentId: entry.agentId }),
     id: entry.key,
@@ -276,7 +292,8 @@ function activityOf(entry: EventLogEntry, run?: DeliveredRun, across = false): E
     ...(entry.label != null && { label: entry.label }),
     ...(entry.url != null && { url: entry.url }),
     ...(entry.actor != null && { actor: entry.actor }),
-    outcome: entry.outcome,
+    outcome: unconfirmed ? 'failed' : entry.outcome,
+    ...(unconfirmed && { reason: 'manual_unconfirmed' }),
     ...(entry.mode != null && { mode: entry.mode }),
     ...(entry.reason != null && CODE.test(entry.reason) && { reason: entry.reason }),
     ...(entry.rule != null && { rule: entry.rule }),
@@ -531,6 +548,17 @@ export function createSubscriptionHandlers(deps: SubscriptionHandlersDeps): Subs
       .map(({ id }) => id);
   };
 
+  const readReceipts = async (page: EventLogEntry[], user: IUser, owner?: string) => {
+    const keys = page.flatMap(({ type, delivery }) =>
+      type === MANUAL_SUBSCRIPTION_EVENT && delivery != null ? [delivery] : [],
+    );
+    const rows =
+      keys.length > 0
+        ? await deps.receipts?.(keys, { tenantId: user.tenantId ?? null, owner })
+        : [];
+    return new Map(rows?.map(({ key, receipt }) => [key, receipt] as const));
+  };
+
   /**
    * A page of log entries across subscriptions, each with the run it started. A run is kept
    * under its subscription and owner, so runs are read once per pair on the page, in parallel.
@@ -568,7 +596,7 @@ export function createSubscriptionHandlers(deps: SubscriptionHandlersDeps): Subs
       pairs.set(pair, found);
     }
     const tenantId = req.user.tenantId ?? null;
-    const read = await Promise.all(
+    const read = Promise.all(
       [...pairs.entries()].map(async ([pair, { subscription, owner, keys }]) => {
         const runs =
           (await deps.runs?.delivered?.(
@@ -578,7 +606,11 @@ export function createSubscriptionHandlers(deps: SubscriptionHandlersDeps): Subs
         return runs.map(({ key, run }) => [`${pair}\u0000${key}`, run] as const);
       }),
     );
-    const byKey = new Map(read.flat());
+    const [runs, receipts] = await Promise.all([
+      read,
+      readReceipts(page, req.user, 'owner' in scope ? scope.owner : undefined),
+    ]);
+    const byKey = new Map(runs.flat());
     const next = entries.length > size ? page[page.length - 1] : undefined;
     res.json({
       activity: page.map((entry) =>
@@ -588,6 +620,7 @@ export function createSubscriptionHandlers(deps: SubscriptionHandlersDeps): Subs
             ? byKey.get(`${entry.subscription}\u0000${entry.user}\u0000${entry.delivery}`)
             : undefined,
           true,
+          entry.delivery != null ? receipts.get(entry.delivery) : undefined,
         ),
       ),
       ...(next != null && { next: cursorOf(next) }),
@@ -656,9 +689,25 @@ export function createSubscriptionHandlers(deps: SubscriptionHandlersDeps): Subs
       if (access !== 'ok') throw new Refusal('agent_unavailable');
       if (!hasGrant) throw new Refusal('subscription_grant_required');
       const { deliveryKey } = await manual.enqueue(manualEnvelope(current), {
-        requiredWorkerCapability: AGENT_TRIGGER_WORKER_CAPABILITY_SUBSCRIPTION_MANUAL_V1,
+        requiredWorkerCapability: AGENT_TRIGGER_WORKER_CAPABILITY_SUBSCRIPTION_MANUAL_V2,
       });
       res.status(202).json({ key: deliveryKey });
+    }),
+
+    receipt: handler(async (req, res) => {
+      const { key } = req.params as { key?: string };
+      if (key == null || !/^trigger_[a-f0-9]{64}$/.test(key))
+        throw new Refusal('subscription_not_found');
+      const current = await mine(req);
+      if (!current) throw new Refusal('subscription_not_found');
+      const [row] =
+        (await deps.receipts?.([key], {
+          tenantId: req.user.tenantId ?? null,
+          owner: req.user.id,
+          subscription: current.id,
+        })) ?? [];
+      if (!row) throw new Refusal('subscription_not_found');
+      res.set('Cache-Control', 'no-store').json(row.receipt);
     }),
 
     runs: handler(async (req, res) => {
@@ -798,22 +847,28 @@ export function createSubscriptionHandlers(deps: SubscriptionHandlersDeps): Subs
         )) ?? [];
       const page = entries.slice(0, size);
       const keys = page.flatMap((entry) => (entry.delivery != null ? [entry.delivery] : []));
-      const runs =
+      const read =
         keys.length === 0
           ? []
-          : ((await deps.runs?.delivered?.(
+          : deps.runs?.delivered?.(
               {
                 subject: { kind: 'subscription', id: current.id },
                 owner: req.user.id,
                 tenantId: req.user.tenantId ?? null,
               },
               keys,
-            )) ?? []);
-      const byKey = new Map(runs.map(({ key, run }) => [key, run] as const));
+            );
+      const [runs, receipts] = await Promise.all([read, readReceipts(page, req.user, req.user.id)]);
+      const byKey = new Map((runs ?? []).map(({ key, run }) => [key, run] as const));
       const next = entries.length > size ? page[page.length - 1] : undefined;
       res.json({
         activity: page.map((entry) =>
-          activityOf(entry, entry.delivery != null ? byKey.get(entry.delivery) : undefined),
+          activityOf(
+            entry,
+            entry.delivery != null ? byKey.get(entry.delivery) : undefined,
+            false,
+            entry.delivery != null ? receipts.get(entry.delivery) : undefined,
+          ),
         ),
         ...(next != null && { next: cursorOf(next) }),
       });

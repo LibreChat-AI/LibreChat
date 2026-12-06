@@ -709,7 +709,6 @@ function EventPanelBody({
 
               {manualRuns && !readOnly && !removed && (
                 <RunNow
-                  key={current.revision}
                   subscription={current}
                   granted={!grant.isError && grantState === 'active'}
                   disabled={f.isDirty || f.isSaving || f.toggling}

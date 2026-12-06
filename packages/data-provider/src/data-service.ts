@@ -41,6 +41,7 @@ import type {
   SubscriptionTestRequest,
   SubscriptionRunRequest,
   SubscriptionRunQueued,
+  ManualSubscriptionRun,
   SubscriptionTestResult,
   EventActivityPage,
   Subscription,
@@ -2593,6 +2594,13 @@ export function getAgentEventSubscriptionRuns(
   limit?: number,
 ): Promise<SubscriptionRunsResponse> {
   return request.get(endpoints.agentEventSubscriptionRuns(id, limit));
+}
+export function getAgentEventSubscriptionReceipt(
+  id: string,
+  key: string,
+  options: { signal?: AbortSignal; timeout: number },
+): Promise<ManualSubscriptionRun> {
+  return request.get(endpoints.agentEventSubscriptionReceipt(id, key), options);
 }
 /** What the subscription's latest events did, the latest first; `before` pages further back. */
 export function getAgentEventSubscriptionActivity(
