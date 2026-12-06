@@ -43,7 +43,10 @@ jest.mock('react-i18next', () => ({
   useTranslation: () => ({ t: (key: string) => key, i18n: { language: 'en-US' } }),
 }));
 
-jest.mock('~/Providers', () => ({ useAgentsMapContext: () => ({}) }));
+jest.mock('~/Providers', () => ({
+  useAgentsMapContext: () => ({}),
+  useLiveAnnouncer: () => ({ announcePolite: jest.fn(), announceAssertive: jest.fn() }),
+}));
 
 jest.mock('../errors', () => ({
   ...jest.requireActual('../errors'),
@@ -276,10 +279,16 @@ describe('SchedulePage', () => {
     expect(screen.getByPlaceholderText('com_ui_schedule_name_placeholder')).toBeDisabled();
   });
 
-  it('locks the fields while a stored schedule is being saved', () => {
+  it('locks the fields and revision-mutating actions while a stored schedule is being saved', () => {
     mockUpdating = true;
     renderPage(stored);
     expect(screen.getByPlaceholderText('com_ui_schedule_name_placeholder')).toBeDisabled();
+    expect(screen.getByRole('switch', { name: 'com_ui_schedule_enabled' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'com_ui_delete' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'com_ui_schedule_run_now' })).toBeDisabled();
+    for (const button of screen.getAllByRole('button', { name: 'com_ui_save' })) {
+      expect(button).toBeDisabled();
+    }
   });
 
   it('does not leave on a later plain save after a save-and-leave failed', async () => {

@@ -11,9 +11,12 @@ type ShiftRecord = {
 type SwapWindow = Window & {
   __fontSwapPhase?: string;
   __fontSwapShifts?: ShiftRecord[];
+  __greetingSettled?: boolean;
 };
 
 const INTER_FONT_GLOB = '**/assets/fonts/Inter-*.woff2*';
+const GREETING_SETTLED_EVENT = 'librechat:welcome-greeting-settled';
+const DETERMINISTIC_WELCOME = 'What are we tackling, {{user.name}}?';
 
 /**
  * Installs a `PerformanceObserver('layout-shift')` before navigation so shifts occurring
@@ -176,10 +179,19 @@ test.describe('Inter metric-matched fallback layout stability', () => {
 
     // 3. Signed-in /c/new AnalyticsConsent card at uiScale=1.25 (LS-014)
     await unroute(page, INTER_FONT_GLOB);
-    await page.addInitScript(() => {
+    await page.addInitScript((settledEvent: string) => {
       localStorage.setItem('uiScale', '1.25');
       localStorage.removeItem('analyticsConsent');
-    });
+      const win = window as SwapWindow;
+      win.__greetingSettled = false;
+      window.addEventListener(
+        settledEvent,
+        () => {
+          win.__greetingSettled = true;
+        },
+        { once: true },
+      );
+    }, GREETING_SETTLED_EVENT);
     await page.route('**/api/config', async (route) => {
       const response = await route.fetch();
       const payload = (await response.json()) as Record<string, unknown>;
@@ -189,7 +201,11 @@ test.describe('Inter metric-matched fallback layout stability', () => {
         json: {
           ...payload,
           analyticsGtmId: 'GTM-FONTSWAP',
-          interface: { ...iface, analyticsConsent: true },
+          interface: {
+            ...iface,
+            analyticsConsent: true,
+            customWelcome: DETERMINISTIC_WELCOME,
+          },
         },
       });
     });
@@ -198,7 +214,16 @@ test.describe('Inter metric-matched fallback layout stability', () => {
     await page.goto(NEW_CHAT_PATH, { waitUntil: 'domcontentloaded' });
     const consentRegion = page.getByRole('region', { name: 'Analytics consent' });
     await expect(consentRegion).toBeVisible({ timeout: 20_000 });
-    await page.waitForTimeout(500);
+    await expect(page.locator('.split-parent .sr-only')).toContainText('What are we tackling');
+    await page.waitForFunction(() => Boolean((window as SwapWindow).__greetingSettled), undefined, {
+      timeout: 20_000,
+    });
+    await page.evaluate(
+      () =>
+        new Promise<void>((resolve) => {
+          requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+        }),
+    );
 
     const consentBefore = await consentRegion.boundingBox();
     expect(consentBefore).not.toBeNull();

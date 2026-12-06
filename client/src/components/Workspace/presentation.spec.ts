@@ -19,6 +19,7 @@ describe('workspace presentation', () => {
     ['/workspace/agents/', 'agents'],
     ['/skills/abc/edit', 'skills'],
     ['/prompts/abc', 'prompts'],
+    ['/automations', 'automations'],
     ['/c/new', undefined],
     ['/workspace/agents/invalid', undefined],
     ['/skills-other', undefined],

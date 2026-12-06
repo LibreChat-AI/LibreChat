@@ -44,6 +44,7 @@ const subagentCompletionAdapter = createSubagentCompletionWakeupResolver({
     ),
   getResultBatchSize: () => service.getBackgroundCompletionResultBatchSize(),
   getGenerationJob: (conversationId) => GenerationJobManager.getJob(conversationId),
+  getGenerationEpoch: (conversationId) => GenerationJobManager.getGenerationEpoch(conversationId),
   getScheduleMCPCompletionState: methods.getScheduleMCPCompletionState,
   getWaitMaxIntervalMs: () => service.getCompletionWaitMaxIntervalMs(),
   getSettleMs: () => service.getCompletionSettleMs(),
@@ -51,6 +52,7 @@ const subagentCompletionAdapter = createSubagentCompletionWakeupResolver({
 const backgroundToolCompletionAdapter = createBackgroundToolCompletionWakeupResolver({
   methods,
   getGenerationJob: (conversationId) => GenerationJobManager.getJob(conversationId),
+  getGenerationEpoch: (conversationId) => GenerationJobManager.getGenerationEpoch(conversationId),
   getScheduleMCPCompletionState: methods.getScheduleMCPCompletionState,
   getResultBatchSize: () => service.getBackgroundCompletionResultBatchSize(),
   getGenerationAdmissionEvidence,

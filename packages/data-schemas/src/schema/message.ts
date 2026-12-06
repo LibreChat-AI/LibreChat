@@ -476,6 +476,9 @@ messageSchema.index({
  */
 messageSchema.index({ conversationId: 1, user: 1, createdAt: 1, _id: 1 });
 
+/** Bounds direct-child lookups when an interactive send follows an automatic wake-up. */
+messageSchema.index({ conversationId: 1, user: 1, parentMessageId: 1 });
+
 /**
  * Serves the cursor-paginated message read when sorted by `updatedAt`, the
  * default of `GET /api/messages`; the `createdAt` sort uses the index above.

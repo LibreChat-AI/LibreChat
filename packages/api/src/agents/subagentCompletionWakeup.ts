@@ -21,6 +21,7 @@ import type { AgentTriggerEnqueueOptions } from './triggers/delivery';
 import type { QueuedTurnPrecedenceMethods } from './precedence';
 import { createAgentTriggerEnvelope, parseAgentTriggerEnvelope } from './triggers/envelope';
 import { resolveScheduleMCPCompletion } from '~/schedules/authorization/continuation';
+import { completionParent, COMPLETION_MESSAGE_SELECT } from './completionBranch';
 import { WAITING_RETRY_CAP_MS, waitingRetryAfter } from './triggers/backoff';
 import { completionSettleMs, settlingCompletion } from './triggers/settle';
 import { boundedSubagentTaskResult } from './subagentTaskRouting';
@@ -34,7 +35,6 @@ const CHILD_READY_WAIT_MS = 35 * 60_000;
 export const SUBAGENT_COMPLETION_SOURCE = 'subagent-completion';
 const EVENT_TYPE = 'subagent.completion';
 const RECOVERY_RETIREMENT = 'subagent completion retired for batch recovery';
-const MESSAGE_SELECT = 'messageId parentMessageId isCreatedByUser createdAt';
 const TASK_SELECT =
   'messageId conversationId parentMessageId sender text error createdAt updatedAt +subagentTask';
 const ORCHESTRATION_TASK_SELECT =
@@ -71,6 +71,7 @@ type WakeupMethods = Pick<ConversationMethods, 'getConvo'> &
   >;
 
 interface GenerationState {
+  createdAt?: number;
   completedAt?: number;
   status?: unknown;
   metadata?: {
@@ -111,6 +112,7 @@ export interface SubagentCompletionWakeupResolverDeps {
   getScheduleMCPCompletionState?: ScheduleMCPCompletionLookup;
   methods: WakeupMethods;
   getGenerationJob: (conversationId: string) => Promise<GenerationState | null>;
+  getGenerationEpoch?: (conversationId: string) => Promise<number>;
   now?: () => number;
   getSettleMs?: () => number | undefined;
   getResultBatchSize?: () => number | undefined;
@@ -563,41 +565,6 @@ function renderOrchestrationSnapshot(
   return rendered;
 }
 
-/** Selects the newest persisted assistant on the branch below the original
- * parent. Re-resolving for every ordered delivery serializes sibling child
- * completions onto the branch produced by the preceding wakeup. */
-function latestAssistantDescendant(messages: IMessage[], anchorId: string): string | undefined {
-  const byId = new Map(messages.map((message) => [message.messageId, message]));
-  if (!byId.has(anchorId)) {
-    return;
-  }
-  const memo = new Map<string, boolean>([[anchorId, true]]);
-  const reachesAnchor = (message: IMessage, visiting = new Set<string>()): boolean => {
-    const known = memo.get(message.messageId);
-    if (known != null) {
-      return known;
-    }
-    if (visiting.has(message.messageId)) {
-      memo.set(message.messageId, false);
-      return false;
-    }
-    visiting.add(message.messageId);
-    const parent =
-      typeof message.parentMessageId === 'string' ? byId.get(message.parentMessageId) : undefined;
-    const reachable = parent != null && reachesAnchor(parent, visiting);
-    visiting.delete(message.messageId);
-    memo.set(message.messageId, reachable);
-    return reachable;
-  };
-  const descendants = messages
-    .filter((message) => message.isCreatedByUser === false && reachesAnchor(message))
-    .sort((left, right) => {
-      const time = timestamp(left) - timestamp(right);
-      return time === 0 ? left.messageId.localeCompare(right.messageId) : time;
-    });
-  return descendants[descendants.length - 1]?.messageId;
-}
-
 function renderWakeupInput(
   registration: Pick<SubagentTaskWakeupRegistration, 'threadId' | 'subagentType'>,
   resultTaskId: string,
@@ -715,6 +682,7 @@ async function subagentSiblings(
 export function createSubagentCompletionWakeupResolver({
   methods,
   getGenerationJob,
+  getGenerationEpoch,
   now = Date.now,
   getWaitMaxIntervalMs,
   getSettleMs,
@@ -743,7 +711,9 @@ export function createSubagentCompletionWakeupResolver({
     }
 
     let parentJob: GenerationState | null;
+    let epoch: number | undefined;
     try {
+      epoch = await getGenerationEpoch?.(envelope.target.conversationId);
       parentJob = await getGenerationJob(envelope.target.conversationId);
     } catch (error) {
       throw executionError(
@@ -880,21 +850,26 @@ export function createSubagentCompletionWakeupResolver({
 
     const parentMessages = await methods.getMessages(
       { user: userId, conversationId: envelope.target.conversationId },
-      MESSAGE_SELECT,
+      COMPLETION_MESSAGE_SELECT,
       { sort: { createdAt: 1, _id: 1 } },
     );
 
-    const parentMessageId = latestAssistantDescendant(
-      parentMessages,
-      envelope.target.parentMessageId,
-    );
-    if (parentMessageId == null) {
+    const anchor = envelope.target.parentMessageId;
+    const target = completionParent(parentMessages, anchor);
+    if (target.status === 'missing') {
       throw executionError('The parent conversation branch is no longer available.', {
         code: 'PARENT_NOT_FOUND',
         retryable: false,
         status: 404,
       });
     }
+    if (!ownsParent && target.status === 'unsafe') {
+      return { status: 'settled' };
+    }
+    const parentMessageId = target.status === 'ready' ? target.id : anchor;
+    const expected = epoch ?? parentJob?.createdAt;
+    const predecessor =
+      !ownsParent && expected != null ? { expectedPredecessorCreatedAt: expected } : {};
 
     const payload = envelope.event.payload;
     const scheduleMCPIdentity = await resolveScheduleMCPCompletion(
@@ -1089,6 +1064,7 @@ export function createSubagentCompletionWakeupResolver({
     return {
       status: 'ready',
       parentMessageId,
+      ...predecessor,
       ...(scheduleMCPIdentity && { scheduleMCPIdentity }),
       ...(parent.codeApprovalMode != null && { codeApprovalMode: parent.codeApprovalMode }),
       input: renderWakeupInput(
