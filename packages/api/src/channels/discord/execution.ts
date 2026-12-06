@@ -68,7 +68,7 @@ export function createDiscordExecutionRuntime(
       serviceToken: () => string | undefined;
       slackToken: () => string | undefined;
       credentialKey: () => string | undefined;
-      keys: Pick<DiscordKeyring, 'seal' | 'open' | 'mac' | 'verify'>;
+      keys: Pick<DiscordKeyring, 'seal' | 'open' | 'mac' | 'macs' | 'verify'>;
       generation?: Parameters<typeof createDiscordAskGeneration>[0];
       webBase?: string;
       logger: Parameters<typeof createDiscordTelemetry>[0]['logger'] & {

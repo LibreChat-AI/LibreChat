@@ -50,7 +50,9 @@ export interface DiscordComponents {
   ): { kind: DiscordComponentKind; expiresAtMs: number } | null;
   /** The code shown to the browser user who accepted this ticket revision. */
   pin(ticketHash: string, acceptedFrom: string, userId: string): string;
-  matches(expected: string, submitted: string): boolean;
+  /** That code under every live key: one shown before a key rotation is still the issued code. */
+  pins(ticketHash: string, acceptedFrom: string, userId: string): string[];
+  matches(expected: readonly string[], submitted: string): boolean;
   /** Opens the code modal for the member the button was issued to, or says it has expired. */
   open(id: string | undefined, scope: DiscordComponentScope, now: number): DiscordSyncReply;
 }
@@ -62,7 +64,7 @@ export interface DiscordComponents {
  * browser that accepted the ticket is shown it.
  */
 export function createDiscordComponents(
-  keys: Pick<DiscordKeyring, 'mac' | 'verify'>,
+  keys: Pick<DiscordKeyring, 'mac' | 'macs' | 'verify'>,
 ): DiscordComponents {
   const data = (kind: DiscordComponentKind, scope: DiscordComponentScope, expiry: string) =>
     [kind, scope.applicationId, scope.guildId, scope.channelId, scope.actorId, expiry].join('|');
@@ -85,20 +87,30 @@ export function createDiscordComponents(
       ? { kind, expiresAtMs }
       : null;
   }
+  const material = (ticketHash: string, acceptedFrom: string, userId: string) =>
+    ['code', ticketHash, acceptedFrom, userId].join('|');
+  const code = (mac: Buffer) => {
+    let value = '';
+    for (let index = 0; index < 6; index++) value += alphabet[mac[index] & 31];
+    return value;
+  };
   return {
     sign,
     verify,
     pin(ticketHash: string, acceptedFrom: string, userId: string): string {
-      const mac = keys.mac('component', ['code', ticketHash, acceptedFrom, userId].join('|'));
-      let code = '';
-      for (let index = 0; index < 6; index++) code += alphabet[mac[index] & 31];
-      return code;
+      return code(keys.mac('component', material(ticketHash, acceptedFrom, userId)));
     },
-    matches(expected: string, submitted: string): boolean {
+    pins(ticketHash: string, acceptedFrom: string, userId: string): string[] {
+      return keys.macs('component', material(ticketHash, acceptedFrom, userId)).map(code);
+    },
+    matches(expected: readonly string[], submitted: string): boolean {
       const value = submitted.trim().toUpperCase();
-      return (
-        discordPinShape.test(value) && timingSafeEqual(Buffer.from(expected), Buffer.from(value))
-      );
+      if (!discordPinShape.test(value)) return false;
+      // Compare against every candidate so timing does not reveal which key issued the code.
+      let match = false;
+      for (const candidate of expected)
+        if (timingSafeEqual(Buffer.from(candidate), Buffer.from(value))) match = true;
+      return match;
     },
     open(id: string | undefined, scope: DiscordComponentScope, now: number): DiscordSyncReply {
       const button = verify(id, scope, now);

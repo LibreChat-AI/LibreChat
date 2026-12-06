@@ -119,7 +119,7 @@ export function createDiscordCommandService(deps: {
       });
       if (counted === 'exhausted') return { content: copy.pinExhausted };
       if (!counted) return { content: copy.expired };
-      const expected = deps.components.pin(
+      const expected = deps.components.pins(
         current.ticketHash,
         current.acceptedFrom,
         current.userId,

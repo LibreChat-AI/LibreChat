@@ -26,7 +26,7 @@ export function createDiscordIngressRuntime(deps: {
   ) => ReturnType<typeof createDiscordInboxStorage>;
   markFlushed: (applicationId: string, eventId: string) => Promise<void>;
   credentialKey: () => string | undefined;
-  keys: Pick<DiscordKeyring, 'seal' | 'mac' | 'verify'>;
+  keys: Pick<DiscordKeyring, 'seal' | 'mac' | 'macs' | 'verify'>;
   askOwner?: (
     event: AdmittedInteraction,
     admitted: DiscordConsentAuthority | null,

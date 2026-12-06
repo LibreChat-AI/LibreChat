@@ -26,6 +26,8 @@ export interface DiscordKeyring {
   /** Whether a stored value was sealed with the current key, so a save can keep it as is. */
   fresh(value: string): boolean;
   mac(purpose: DiscordMacPurpose, data: string): Buffer;
+  /** The MAC under every live key, current first, for values a user may still hold. */
+  macs(purpose: DiscordMacPurpose, data: string): Buffer[];
   verify(purpose: DiscordMacPurpose, data: string, mac: Buffer): boolean;
 }
 
@@ -148,6 +150,9 @@ export function createDiscordKeyring(deps: {
     },
     mac(purpose, data) {
       return sign(current().subkey(purpose), data);
+    },
+    macs(purpose, data) {
+      return readers().map((key) => sign(key.subkey(purpose), data));
     },
     verify(purpose, data, mac) {
       if (mac.length !== 32) return false;

@@ -108,8 +108,8 @@ describe('Discord linking PIN', () => {
 
   it('accepts lower case and surrounding spaces, and refuses anything else', () => {
     const pin = components.pin(hash, revision, user);
-    expect(components.matches(pin, pin)).toBe(true);
-    expect(components.matches(pin, '  ' + pin.toLowerCase() + '\n')).toBe(true);
+    expect(components.matches([pin], pin)).toBe(true);
+    expect(components.matches([pin], '  ' + pin.toLowerCase() + '\n')).toBe(true);
     const wrong = pin.slice(0, 5) + (pin[5] === 'A' ? 'B' : 'A');
     for (const value of [
       wrong,
@@ -121,7 +121,22 @@ describe('Discord linking PIN', () => {
       '',
       'é'.repeat(6),
     ])
-      expect(components.matches(pin, value)).toBe(false);
+      expect(components.matches([pin], value)).toBe(false);
+    expect(components.matches([], pin)).toBe(false);
+  });
+
+  it('still accepts a code issued before the signing key rotated while that key is retained', () => {
+    const issued = components.pin(hash, revision, user);
+    const rotated = createDiscordComponents(
+      createDiscordKeyring({ current: () => second, previous: () => first }),
+    );
+    expect(rotated.pin(hash, revision, user)).not.toBe(issued);
+    expect(rotated.matches(rotated.pins(hash, revision, user), issued)).toBe(true);
+    expect(
+      rotated.matches(rotated.pins(hash, revision, user), rotated.pin(hash, revision, user)),
+    ).toBe(true);
+    const dropped = createDiscordComponents(createDiscordKeyring({ current: () => second }));
+    expect(dropped.matches(dropped.pins(hash, revision, user), issued)).toBe(false);
   });
 });
 

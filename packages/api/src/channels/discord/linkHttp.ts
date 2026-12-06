@@ -220,7 +220,7 @@ type Proof = Parameters<typeof createDiscordLinkProof>[0];
 export function createDiscordLinkRuntime(
   deps: Scope &
     Pick<Proof, 'proofs' | 'applications' | 'provider'> & {
-      keys: Pick<DiscordKeyring, 'open' | 'mac' | 'verify'>;
+      keys: Pick<DiscordKeyring, 'open' | 'mac' | 'macs' | 'verify'>;
       consent: Parameters<typeof createDiscordBrowserConsent>[0]['consent'] & Proof['consent'];
       readAppConfig: (options?: GetAppConfigOptions) => Promise<Pick<AppConfig, 'endpoints'>>;
       browserSessions: DiscordBrowserSessionStorage;
