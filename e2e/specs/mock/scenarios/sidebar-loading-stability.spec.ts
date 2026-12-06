@@ -163,11 +163,37 @@ function buildSyntheticConvos(count: number) {
   });
 }
 
+async function isolateSharedSidebarState(page: Page) {
+  await page.route('**/api/agents/chat/active', async (route) => {
+    await route.fulfill({ json: { activeJobIds: [] } });
+  });
+  await page.route('**/api/user/settings/pinned-order', async (route) => {
+    await route.fulfill({ json: [] });
+  });
+  await page.route('**/api/banner', async (route) => {
+    await route.fulfill({ status: 200, body: '' });
+  });
+}
+
 test('desktop rail actions and footer stay anchored across staggered capability hydration @scenario:sidebar-rail-loading-stability', async ({
   page,
 }) => {
   test.setTimeout(60_000);
   await installDisplacementObserver(page);
+  await isolateSharedSidebarState(page);
+
+  await page.route('**/api/user/settings/favorites', async (route) => {
+    await route.fulfill({ json: [] });
+  });
+  await page.route('**/api/search/enable', async (route) => {
+    await route.fulfill({ json: true });
+  });
+  await page.route('**/api/projects*', async (route) => {
+    await route.fulfill({ json: { projects: [], nextCursor: null } });
+  });
+  await page.route('**/api/convos*', async (route) => {
+    await route.fulfill({ json: { conversations: [], nextCursor: null } });
+  });
 
   await page.route('**/api/config', async (route) => {
     const response = await route.fetch();
@@ -270,6 +296,7 @@ test('zero-pin accounts, desktop search, and empty/error states settle without d
 }) => {
   test.setTimeout(60_000);
   await installDisplacementObserver(page);
+  await isolateSharedSidebarState(page);
 
   let searchEnabled = true;
   let failConvos = false;
@@ -347,6 +374,7 @@ test('virtualized conversation rows keep accurate heights, focus, and RTL chevro
 }) => {
   test.setTimeout(60_000);
   await installDisplacementObserver(page);
+  await isolateSharedSidebarState(page);
 
   const convos = buildSyntheticConvos(24);
   await page.route('**/api/user/settings/favorites', async (route) => {

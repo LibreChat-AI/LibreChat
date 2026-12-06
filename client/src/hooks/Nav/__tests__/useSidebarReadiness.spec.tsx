@@ -490,6 +490,69 @@ describe('useRailReadiness', () => {
     await refetchPromise;
   });
 
+  it('holds mcpReady until parent links include mcp-builder when discovery returns servers', async () => {
+    const client = createClient();
+    client.setQueryData(startupConfigKey(true), { interface: { parameters: false } });
+    client.setQueryData([QueryKeys.endpoints], {});
+    const mcpDeferred = createDeferred<Record<string, unknown>>();
+
+    const nonCreatorAuth = baseAuth({
+      user: { id: 'u4', role: SystemRoles.USER } as TUser,
+      roles: {
+        [SystemRoles.USER]: {
+          ...roleDefaults[SystemRoles.USER],
+          permissions: {
+            ...roleDefaults[SystemRoles.USER].permissions,
+            [PermissionTypes.MCP_SERVERS]: {
+              ...roleDefaults[SystemRoles.USER].permissions[PermissionTypes.MCP_SERVERS],
+              [Permissions.USE]: true,
+              [Permissions.CREATE]: false,
+            },
+          },
+        },
+      },
+    });
+
+    const Observer = ({ children }: { children: React.ReactNode }) => {
+      useQuery([QueryKeys.mcpServers], () => mcpDeferred.promise, {
+        staleTime: Infinity,
+      });
+      return (
+        <RecoilRoot>
+          <AuthContext.Provider value={nonCreatorAuth}>
+            <MemoryRouter initialEntries={['/c/new']}>{children}</MemoryRouter>
+          </AuthContext.Provider>
+        </RecoilRoot>
+      );
+    };
+
+    const { result, rerender } = renderHook(
+      ({ hasMcpLink }: { hasMcpLink: boolean }) =>
+        useRailReadiness({ workspace: false, isInsightsRoute: false, hasMcpLink }),
+      {
+        initialProps: { hasMcpLink: false },
+        wrapper: ({ children }) => (
+          <QueryClientProvider client={client}>
+            <Observer>{children}</Observer>
+          </QueryClientProvider>
+        ),
+      },
+    );
+
+    expect(result.current.mcpReady).toBe(false);
+
+    await act(async () => {
+      mcpDeferred.resolve({ 'demo-mcp': { type: 'stdio' } });
+      await mcpDeferred.promise;
+    });
+
+    /** Cache settled with servers, but parent links have not yet synced `mcp-builder`. */
+    expect(result.current.mcpReady).toBe(false);
+
+    rerender({ hasMcpLink: true });
+    expect(result.current.mcpReady).toBe(true);
+  });
+
   it('tracks initial role pending state and fails open when the role query errors', async () => {
     const client = createClient();
     const roleDeferred = createDeferred<(typeof roleDefaults)[SystemRoles.ADMIN]>();

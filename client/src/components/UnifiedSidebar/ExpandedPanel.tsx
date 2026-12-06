@@ -186,11 +186,13 @@ function ExpandedPanel({
   const isInsightsRoute = location.pathname.startsWith('/insights');
   const hasAgentsLink = links.some((link) => link.id === EModelEndpoint.agents);
   const hasParametersLink = links.some((link) => link.id === 'parameters');
+  const hasMcpLink = links.some((link) => link.id === 'mcp-builder');
   const { coreReady, parametersReady, mcpReady } = useRailReadiness({
     workspace,
     isInsightsRoute,
     hasAgentsLink,
     hasParametersLink,
+    hasMcpLink,
   });
 
   /** Hold capability-gated sections until their deciding queries settle so established
