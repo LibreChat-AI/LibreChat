@@ -359,6 +359,27 @@ describe('manage dialog', () => {
     expect(service.revokeChannelProviderLink).toHaveBeenLastCalledWith('discord', 'd1', 'd1-r2');
   });
 
+  test('the dialog cannot be closed while a disconnect is in flight', async () => {
+    let finish = () => {};
+    service.revokeChannelProviderLink.mockImplementationOnce(
+      () =>
+        new Promise((_resolve, reject) => {
+          finish = () => reject(failure(409));
+        }),
+    );
+    const { user } = setup();
+    const dialog = await openDiscord(user);
+    await user.click(await within(dialog).findByRole('button', { name: /^Disconnect Guild d1/ }));
+    await user.click(within(dialog).getByRole('button', { name: /^Confirm disconnecting/ }));
+    const close = within(dialog).getByRole('button', { name: 'Close' });
+    await waitFor(() => expect(close).toBeDisabled());
+    await user.keyboard('{Escape}');
+    expect(dialog).toBeInTheDocument();
+    finish();
+    await waitFor(() => expect(close).toBeEnabled());
+    expect(await within(dialog).findByRole('alert')).toBeInTheDocument();
+  });
+
   test('Disconnect all names the count, can be cancelled, and sends the summary count', async () => {
     const { user } = setup();
     const dialog = await openDiscord(user);

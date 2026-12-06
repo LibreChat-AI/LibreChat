@@ -137,6 +137,8 @@ export default function Manage({
 
   const error = revoke.error ?? revokeAll.error;
   const close = (next: boolean) => {
+    // A request in flight keeps the dialog: resetting it here would re-enable stale controls.
+    if (!next && busy) return;
     if (!next) {
       setConfirm(null);
       setBulk(false);
@@ -301,7 +303,7 @@ export default function Manage({
               </Button>
             )
           )}
-          <Button variant="outline" onClick={() => close(false)}>
+          <Button variant="outline" disabled={busy} onClick={() => close(false)}>
             {localize('com_ui_close')}
           </Button>
         </div>
