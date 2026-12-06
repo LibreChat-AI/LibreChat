@@ -127,6 +127,8 @@ export type Subscriptions = {
    * whatever scope the caller is in.
    */
   listening: (connection: Pick<Connection, 'id' | 'tenantId'>) => Promise<Subscription[]>;
+  /** All subscription IDs on the connection, including disabled subscriptions with live runs. */
+  stopSubjects: (connection: Pick<Connection, 'id' | 'tenantId'>) => Promise<string[]>;
 };
 
 function view(row: SubscriptionRecord): Subscription {
@@ -357,6 +359,17 @@ export function createSubscriptions(mongoose: typeof import('mongoose')): Subscr
     });
   }
 
+  async function stopSubjects(connection: Pick<Connection, 'id' | 'tenantId'>): Promise<string[]> {
+    return runAsSystem(async () =>
+      Model.distinct('id', {
+        connection: connection.id,
+        ...(connection.tenantId
+          ? { tenantId: connection.tenantId }
+          : tenantPartitionFilter('Subscription Stop')),
+      }).exec(),
+    );
+  }
+
   async function listening(
     connection: Pick<Connection, 'id' | 'tenantId'>,
   ): Promise<Subscription[]> {
@@ -457,6 +470,7 @@ export function createSubscriptions(mongoose: typeof import('mongoose')): Subscr
     purge,
     match,
     listening,
+    stopSubjects,
     take,
     tally,
     count,
