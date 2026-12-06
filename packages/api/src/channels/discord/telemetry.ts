@@ -71,6 +71,8 @@ export interface DiscordDeliveryCall {
   httpStatus: number;
   outcome: DiscordDeliveryOutcome;
   reason: DiscordDeliveryReason;
+  /** A shared-scope 429, which Discord leaves out of its invalid request limit. */
+  exempt?: boolean;
 }
 export interface DiscordDeliveryDecision extends DiscordDeliveryCall {
   correlationId: string;
@@ -191,8 +193,8 @@ export function createDiscordTelemetry(deps: {
           reason: decision.reason,
         });
         metrics?.delivery(decision.route, decision.outcome, status);
-        if (application && (status === 401 || status === 403 || status === 429))
-          metrics?.invalid(application, status);
+        const counted = status === 401 || status === 403 || (status === 429 && !decision.exempt);
+        if (application && counted) metrics?.invalid(application, status);
       }),
     worker: (decision) =>
       safe(() => {

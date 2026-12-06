@@ -92,8 +92,22 @@ export function createDiscordWebhookClient(deps: {
     let method: 'DELETE' | 'GET' | 'PATCH' = reply ? 'PATCH' : 'GET';
     if (input.revokePublic) method = 'DELETE';
     const route = `${method} @original` as const;
-    const done = (outcome: Outcome, reason: DiscordDeliveryReason, httpStatus = 0): Outcome => {
-      input.report?.({ route, httpStatus, outcome: outcome.state, reason });
+    // Discord does not count a shared-scope 429 toward the invalid request limit.
+    const shared = (response?: Response) =>
+      response?.status === 429 && response.headers.get('x-ratelimit-scope') === 'shared';
+    const done = (
+      outcome: Outcome,
+      reason: DiscordDeliveryReason,
+      httpStatus = 0,
+      exempt = false,
+    ): Outcome => {
+      input.report?.({
+        route,
+        httpStatus,
+        outcome: outcome.state,
+        reason,
+        ...(exempt && { exempt }),
+      });
       return outcome;
     };
     const retry = (at: number): Outcome =>
@@ -150,7 +164,10 @@ export function createDiscordWebhookClient(deps: {
       if (scope === 'global') await deps.pause.extend(new Date(Math.min(at, now() + maxLifetime)));
       return at;
     };
-    if (status === 429) return done(retry(await limited(response, route)), 'rate_limited', status);
+    if (status === 429) {
+      const exempt = shared(response);
+      return done(retry(await limited(response, route)), 'rate_limited', status, exempt);
+    }
     void response.body?.cancel().catch(() => {});
     if (
       status === 404 &&
@@ -197,6 +214,7 @@ export function createDiscordWebhookClient(deps: {
           httpStatus: code,
           outcome: sent ? 'ok' : 'discard',
           reason: sent ? 'delivered' : reason,
+          ...(shared(notice) && { exempt: true }),
         });
         try {
           if (notice?.status === 429) await limited(notice, 'POST followup');

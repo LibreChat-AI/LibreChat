@@ -132,7 +132,7 @@ describe('Discord telemetry', () => {
   });
 
   it('records bounded metrics and counts the Discord invalid request budget', () => {
-    const { metrics, telemetry } = setup();
+    const { info, metrics, telemetry } = setup();
     telemetry.ingress({
       path: 'ping',
       command: 'ping',
@@ -152,7 +152,15 @@ describe('Discord telemetry', () => {
     } as const;
     for (const httpStatus of [200, 401, 403, 404, 429])
       telemetry.delivery({ ...base, httpStatus, outcome: 'discard', reason: 'client_error' });
-    expect(metrics.delivery).toHaveBeenCalledTimes(5);
+    telemetry.delivery({
+      ...base,
+      httpStatus: 429,
+      outcome: 'retry',
+      reason: 'rate_limited',
+      exempt: true,
+    });
+    expect(metrics.delivery).toHaveBeenCalledTimes(6);
+    expect(JSON.stringify(info.mock.calls)).not.toContain('exempt');
     expect(metrics.invalid.mock.calls).toEqual([
       ['123', 401],
       ['123', 403],

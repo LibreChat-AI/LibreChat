@@ -99,7 +99,22 @@ describe.each(['standalone', 'replica set'])('Discord private webhook limits on 
         { status: 429, headers: { 'Retry-After': '1.5', 'X-RateLimit-Scope': 'shared' } },
       ),
     );
-    expect(await run(call('private-one'))).toEqual({ state: 'retry', at: new Date(clock + 2000) });
+    const report = jest.fn();
+    expect(await run({ ...call('private-one'), report })).toEqual({
+      state: 'retry',
+      at: new Date(clock + 2000),
+    });
+    expect(report.mock.calls).toEqual([
+      [
+        {
+          route: 'GET @original',
+          httpStatus: 429,
+          outcome: 'retry',
+          reason: 'rate_limited',
+          exempt: true,
+        },
+      ],
+    ]);
     request.mockResolvedValueOnce(Response.json({ id: '55' }));
     expect(await run({ ...call('private-two'), reply: { content: 'Linked' } })).toEqual({
       state: 'ok',
