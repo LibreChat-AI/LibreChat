@@ -85,6 +85,7 @@ const openAILikeProviders = new Set<string>([
   Providers.MOONSHOT,
   Providers.OPENROUTER,
   Providers.XAI,
+  'minimax',
 ]);
 
 export const isOpenAILikeProvider = (provider?: string | null): boolean => {
