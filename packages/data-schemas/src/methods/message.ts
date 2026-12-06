@@ -630,6 +630,7 @@ export interface BackgroundToolResultRecord {
 
 export type BackgroundToolResultClaim =
   | { status: 'not_found' | 'not_ready' }
+  | { status: 'settling'; until: Date }
   | { status: 'outcome_unknown'; toolName: string }
   | {
       status: 'claimed';
@@ -970,6 +971,7 @@ export interface MessageMethods {
     limit?: number;
     /** Includes JSON escaping, delimiters, and empty result fields. */
     maxMetadataChars?: number;
+    settle?: { now: number; until: number; parentCompletedAt?: number };
   }): Promise<BackgroundToolResultClaim>;
   confirmBackgroundToolResultClaim(params: {
     userId: string;
@@ -1003,7 +1005,37 @@ export interface MessageMethods {
     taskId: string;
     kind: 'manual' | 'wakeup';
     claimId: string;
+    members?: NonNullable<NonNullable<IMessage['subagentTask']>['resultClaim']>['members'];
+    replayOnly?: true;
+    batchId?: string;
+    batchRoot?: { taskId: string; threadId: string };
   }): Promise<SubagentTaskResultClaim>;
+  releaseOrphanedSubagentResult(input: {
+    userId: string;
+    tenantId?: string;
+    parentRunId: string;
+    conversationId: string;
+    taskId: string;
+    claimId: string;
+    batchId: string;
+    batchRoot: { taskId: string; threadId: string };
+  }): Promise<boolean>;
+  freezeSubagentCompletion(input: {
+    userId: string;
+    conversationId: string;
+    taskId: string;
+    claimId: string;
+    batchId: string;
+    dispatchId: string;
+    previousDispatchId?: string;
+    members?: NonNullable<NonNullable<IMessage['subagentTask']>['resultClaim']>['members'];
+  }): Promise<boolean>;
+  releaseSubagentCompletionBatch(input: {
+    userId: string;
+    tenantId?: string;
+    parentRunId: string;
+    claimId: string;
+  }): Promise<void>;
   releaseSubagentTaskResultClaim(params: {
     userId: string;
     conversationId: string;
@@ -1011,6 +1043,16 @@ export interface MessageMethods {
     kind: 'manual' | 'wakeup';
     claimId: string;
   }): Promise<boolean>;
+  compensateSubagentCompletion(input: {
+    userId: string;
+    tenantId?: string;
+    parentRunId: string;
+    conversationId: string;
+    taskId: string;
+    claimId: string;
+    batchId: string;
+    dispatchId?: string;
+  }): Promise<void>;
   getMessages(
     filter: FilterQuery<IMessage>,
     select?: string,
@@ -2456,6 +2498,7 @@ export function createMessageMethods(
     allowUnfinished = false,
     limit = kind === 'wakeup' ? 8 : 1,
     maxMetadataChars,
+    settle,
   }: Parameters<
     MessageMethods['claimBackgroundToolResults']
   >[0]): Promise<BackgroundToolResultClaim> {
@@ -2574,6 +2617,14 @@ export function createMessageMethods(
       const claimable =
         terminal && wakeupEligible && sameAgent && (replaying ? replay : resultClaim == null);
       if (candidateId === taskId) {
+        if (claimable && !replaying && settle != null && kind === 'wakeup') {
+          const stamp = task?.settledAt;
+          const settledAt = stamp instanceof Date ? stamp.getTime() : Date.parse(String(stamp));
+          const until = settle.until;
+          if (settledAt > (settle.parentCompletedAt ?? 0) && until > settle.now) {
+            return { status: 'settling', until: new Date(until) };
+          }
+        }
         receiptBacked = task?.completionReceipt === true;
         if (claimable) {
           requestedState = 'ready';
@@ -3206,13 +3257,11 @@ export function createMessageMethods(
     taskId,
     kind,
     claimId,
-  }: {
-    userId: string;
-    conversationId: string;
-    taskId: string;
-    kind: 'manual' | 'wakeup';
-    claimId: string;
-  }): Promise<SubagentTaskResultClaim> {
+    members,
+    replayOnly,
+    batchId,
+    batchRoot,
+  }: Parameters<MessageMethods['claimSubagentTaskResult']>[0]): Promise<SubagentTaskResultClaim> {
     if (
       taskId.length === 0 ||
       taskId.length > 256 ||
@@ -3220,70 +3269,212 @@ export function createMessageMethods(
       conversationId.length > 256 ||
       (kind !== 'manual' && kind !== 'wakeup') ||
       claimId.length === 0 ||
-      claimId.length > 128
+      claimId.length > 128 ||
+      (members != null && (kind !== 'wakeup' || members.length > 15))
     ) {
       throw new TypeError('Invalid subagent task result claim');
     }
     const Message = mongoose.models.Message as Model<IMessage>;
-    const messageId = `${taskId}:assistant`;
-    const terminal = ['completed', 'error', 'cancelled'];
-    const claim = {
-      kind,
-      claimId,
-      claimedAt: new Date(),
+    const scope = {
+      user: userId,
+      conversationId,
+      messageId: `${taskId}:assistant`,
+      'subagentTask.status': { $in: ['completed', 'error', 'cancelled'] },
     };
-    const claimable = {
-      $or: [
-        { 'subagentTask.resultClaim': { $exists: false } },
+    const projection =
+      'messageId conversationId parentMessageId sender text error createdAt updatedAt +subagentTask';
+    if (!replayOnly) {
+      const claimable =
+        members != null
+          ? { 'subagentTask.resultClaim': { $exists: false } }
+          : {
+              $or: [
+                { 'subagentTask.resultClaim': { $exists: false } },
+                {
+                  'subagentTask.resultClaim.kind': kind,
+                  'subagentTask.resultClaim.claimId': claimId,
+                },
+                ...(kind === 'manual'
+                  ? [
+                      {
+                        'subagentTask.resultClaim.kind': { $exists: false },
+                        'subagentTask.resultClaim.claimId': claimId,
+                      },
+                    ]
+                  : []),
+              ],
+            };
+      const acquired = await Message.findOneAndUpdate(
+        { ...scope, ...claimable },
         {
-          'subagentTask.resultClaim.kind': kind,
-          'subagentTask.resultClaim.claimId': claimId,
+          $set: {
+            'subagentTask.resultClaim': {
+              kind,
+              claimId,
+              claimedAt: new Date(),
+              members,
+              batchId,
+              batchRoot,
+            },
+          },
         },
-        ...(kind === 'manual'
-          ? [
-              {
-                'subagentTask.resultClaim.kind': { $exists: false },
-                'subagentTask.resultClaim.claimId': claimId,
-              },
-            ]
-          : []),
-      ],
+        { new: true, projection },
+      ).lean<IMessage | null>();
+      if (acquired != null) return { status: 'acquired', message: acquired };
+    }
+    const existing = await Message.findOne(scope).select(projection).lean<IMessage | null>();
+    if (existing == null) return { status: 'not_found' };
+    const owner = existing.subagentTask?.resultClaim;
+    if (owner?.claimId === claimId && owner.kind === kind) {
+      return { status: 'acquired', message: existing };
+    }
+    return { status: 'claimed', message: existing };
+  }
+
+  const releaseOrphanedSubagentResult: MessageMethods['releaseOrphanedSubagentResult'] = async ({
+    userId,
+    tenantId,
+    parentRunId,
+    conversationId,
+    taskId,
+    claimId,
+    batchId,
+    batchRoot,
+  }) => {
+    const Message = mongoose.models.Message as Model<IMessage>;
+    const scope = {
+      user: userId,
+      tenantId: tenantId ?? null,
+      'subagentTask.parentRunId': parentRunId,
+      'subagentTask.resultClaim.kind': 'wakeup',
+      'subagentTask.resultClaim.claimId': claimId,
+      'subagentTask.resultClaim.batchId': batchId,
     };
-    const projection = {
-      messageId: 1,
-      conversationId: 1,
-      parentMessageId: 1,
-      sender: 1,
-      text: 1,
-      error: 1,
-      createdAt: 1,
-      updatedAt: 1,
-      subagentTask: 1,
-    };
-    const acquired = await Message.findOneAndUpdate(
+    const root = await Message.findOne({
+      user: userId,
+      tenantId: tenantId ?? null,
+      'subagentTask.parentRunId': parentRunId,
+      conversationId: batchRoot.threadId,
+      messageId: `${batchRoot.taskId}:assistant`,
+    })
+      .select({ 'subagentTask.resultClaim': 1 })
+      .lean<Pick<IMessage, 'subagentTask'>>();
+    // A deleted root cannot tell us whether the batch was admitted.
+    if (root == null) return false;
+    const owner = root.subagentTask?.resultClaim;
+    if (
+      owner?.claimId === claimId &&
+      owner.batchId === batchId &&
+      owner.members?.some(
+        (member) => member.taskId === taskId && member.threadId === conversationId,
+      )
+    ) {
+      return false;
+    }
+    // A removed epoch cannot return, and a sealed plan cannot add members.
+    await Message.updateOne(
+      { ...scope, conversationId, messageId: `${taskId}:assistant` },
+      { $unset: { 'subagentTask.resultClaim': 1 } },
+      { timestamps: false },
+    );
+    return true;
+  };
+
+  const freezeSubagentCompletion: MessageMethods['freezeSubagentCompletion'] = async ({
+    userId,
+    conversationId,
+    taskId,
+    claimId,
+    batchId,
+    dispatchId,
+    previousDispatchId,
+    members,
+  }) => {
+    const Message = mongoose.models.Message as Model<IMessage>;
+    const result = await Message.updateOne(
       {
         user: userId,
         conversationId,
-        messageId,
-        'subagentTask.status': { $in: terminal },
-        ...claimable,
+        messageId: `${taskId}:assistant`,
+        'subagentTask.resultClaim.kind': 'wakeup',
+        'subagentTask.resultClaim.claimId': claimId,
+        'subagentTask.resultClaim.batchId': batchId,
+        ...(previousDispatchId == null
+          ? { 'subagentTask.resultClaim.batchFrozen': { $ne: true } }
+          : { 'subagentTask.resultClaim.dispatchId': previousDispatchId }),
+        'subagentTask.resultClaim.releasing': { $ne: true },
       },
-      { $set: { 'subagentTask.resultClaim': claim } },
-      { new: true, projection },
-    ).lean<IMessage | null>();
-    if (acquired != null) {
-      return { status: 'acquired', message: acquired };
-    }
-    const existing = await Message.findOne({
+      {
+        $set: {
+          'subagentTask.resultClaim.batchFrozen': true,
+          'subagentTask.resultClaim.dispatchId': dispatchId,
+          ...(members != null && { 'subagentTask.resultClaim.members': members }),
+        },
+      },
+      { timestamps: false },
+    );
+    return result.modifiedCount === 1;
+  };
+
+  const compensateSubagentCompletion: MessageMethods['compensateSubagentCompletion'] = async ({
+    userId,
+    tenantId,
+    parentRunId,
+    conversationId,
+    taskId,
+    claimId,
+    batchId,
+    dispatchId,
+  }) => {
+    const Message = mongoose.models.Message as Model<IMessage>;
+    const scope = {
       user: userId,
-      conversationId,
-      messageId,
-      'subagentTask.status': { $in: terminal },
-    })
-      .select(projection)
-      .lean<IMessage | null>();
-    return existing == null ? { status: 'not_found' } : { status: 'claimed', message: existing };
-  }
+      tenantId: tenantId ?? null,
+      'subagentTask.parentRunId': parentRunId,
+      'subagentTask.resultClaim.kind': 'wakeup',
+      'subagentTask.resultClaim.claimId': claimId,
+      'subagentTask.resultClaim.batchId': batchId,
+    };
+    const root = { ...scope, conversationId, messageId: `${taskId}:assistant` };
+    const unset = { $unset: { 'subagentTask.resultClaim': 1 } };
+    const marked = await Message.updateOne(
+      {
+        ...root,
+        ...(dispatchId == null
+          ? { 'subagentTask.resultClaim.batchFrozen': { $ne: true } }
+          : { 'subagentTask.resultClaim.dispatchId': dispatchId }),
+      },
+      { $set: { 'subagentTask.resultClaim.releasing': true } },
+      { timestamps: false },
+    );
+    if (marked.matchedCount === 0) return;
+    await Message.updateMany({ ...scope, messageId: { $ne: root.messageId } }, unset, {
+      timestamps: false,
+    });
+    await Message.updateOne({ ...root, 'subagentTask.resultClaim.releasing': true }, unset, {
+      timestamps: false,
+    });
+  };
+
+  const releaseSubagentCompletionBatch: MessageMethods['releaseSubagentCompletionBatch'] = async ({
+    userId,
+    tenantId,
+    parentRunId,
+    claimId,
+  }) => {
+    const Message = mongoose.models.Message as Model<IMessage>;
+    await Message.updateMany(
+      {
+        user: userId,
+        tenantId: tenantId ?? null,
+        'subagentTask.parentRunId': parentRunId,
+        'subagentTask.resultClaim.kind': 'wakeup',
+        'subagentTask.resultClaim.claimId': claimId,
+      },
+      { $unset: { 'subagentTask.resultClaim': 1 } },
+      { timestamps: false },
+    );
+  };
 
   /** Releases only the exact consumer assignment. This is used when a
    * pre-admission automatic continuation is definitively rejected, allowing a
@@ -5218,6 +5409,10 @@ export function createMessageMethods(
     getSubagentTaskControlReceipt,
     getSubagentTaskControlReplay,
     claimSubagentTaskResult,
+    freezeSubagentCompletion,
+    releaseOrphanedSubagentResult,
+    compensateSubagentCompletion,
+    releaseSubagentCompletionBatch,
     releaseSubagentTaskResultClaim,
     getMessages: (filter, select, options) =>
       readHistory(filter, (witness) => getMessages(filter, select, options, witness), options),

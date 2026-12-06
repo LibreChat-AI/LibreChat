@@ -13,6 +13,7 @@ export interface AgentTriggerDispatchContext {
   maxAttempts?: number;
   /** Exact queue lease that owns this preparation. */
   deliveryClaimToken?: string;
+  completionSettleUntil?: Date;
   requiredWorkerCapability?: string;
   signal?: AbortSignal;
 }
@@ -52,6 +53,7 @@ export function dispatchAgentTrigger<FireResult, ContinueResult, SteerResult>(
     attempt?: number;
     maxAttempts?: number;
     deliveryClaimToken?: string;
+    completionSettleUntil?: Date;
     requiredWorkerCapability?: string;
   },
 ): Promise<ContinueResult | FireResult | SteerResult> {
@@ -68,6 +70,9 @@ export function dispatchAgentTrigger<FireResult, ContinueResult, SteerResult>(
     ...(options?.deliveryClaimToken != null && { deliveryClaimToken: options.deliveryClaimToken }),
     ...(options?.requiredWorkerCapability != null && {
       requiredWorkerCapability: options.requiredWorkerCapability,
+    }),
+    ...(options?.completionSettleUntil != null && {
+      completionSettleUntil: options.completionSettleUntil,
     }),
     ...(options?.signal != null && { signal: options.signal }),
   };

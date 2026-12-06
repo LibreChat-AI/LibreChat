@@ -324,6 +324,7 @@ describe('createSubagentCompletionWakeupResolver', () => {
     const resolve = createSubagentCompletionWakeupResolver({
       methods: methods as never,
       getGenerationJob: async () => ({ status: 'running' }),
+      getSettleMs: () => 10_000,
     });
 
     await expect(
@@ -335,6 +336,33 @@ describe('createSubagentCompletionWakeupResolver', () => {
     });
     expect(methods.claimSubagentTaskResult).not.toHaveBeenCalled();
   });
+
+  it.each([0, 10_000, 50_000])(
+    'bounds the idle delay for a lone result (%i ms configured)',
+    async (duration) => {
+      const { methods } = resolverMethods();
+      let time = NOW;
+      const resolve = createSubagentCompletionWakeupResolver({
+        methods: methods as never,
+        getGenerationJob: async () => null,
+        now: () => time,
+        getSettleMs: () => duration,
+      });
+      const context = { idempotencyKey: 'trigger_claim_1' };
+      const deadline = NOW + Math.min(duration, 30_000);
+      if (duration > 0) {
+        await expect(resolve(wakeupEnvelope(), context)).rejects.toMatchObject({
+          code: 'COMPLETION_SETTLING',
+          deferUntil: new Date(deadline),
+        });
+        expect(methods.claimSubagentTaskResult).not.toHaveBeenCalled();
+      }
+      time = deadline;
+      await expect(
+        resolve(wakeupEnvelope(), { ...context, completionSettleUntil: new Date(deadline) }),
+      ).resolves.toMatchObject({ status: 'ready' });
+    },
+  );
 
   describe('queued user turn precedence', () => {
     const OWNER_ID = '507f1f77bcf86cd799439011';

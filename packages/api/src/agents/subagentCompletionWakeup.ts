@@ -1,6 +1,14 @@
 import { randomUUID } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import { isEphemeralAgentId } from 'librechat-data-provider';
-import type { ConversationMethods, IMessage, MessageMethods } from '@librechat/data-schemas';
+import { AGENT_TRIGGER_WORKER_CAPABILITY_SUBAGENT_COMPLETION_BATCH_V1 } from '@librechat/data-schemas';
+import type {
+  AgentTriggerDeliveryMethods,
+  ConversationMethods,
+  IMessage,
+  MessageMethods,
+  SubagentCompletionMember,
+} from '@librechat/data-schemas';
 import type {
   AgentTriggerContinuePreparation,
   AgentTriggerExecutionHostDeps,
@@ -11,19 +19,26 @@ import type { AgentContinueTriggerEnvelope } from './triggers/envelope';
 import type { AgentTriggerDispatchContext } from './triggers/dispatch';
 import type { AgentTriggerEnqueueOptions } from './triggers/delivery';
 import type { QueuedTurnPrecedenceMethods } from './precedence';
+import {
+  completionSettleDeadline,
+  completionSettleMs,
+  settlingCompletion,
+} from './triggers/settle';
+import { createAgentTriggerEnvelope, parseAgentTriggerEnvelope } from './triggers/envelope';
 import { resolveScheduleMCPCompletion } from '~/schedules/authorization/continuation';
 import { completionParent, COMPLETION_MESSAGE_SELECT } from './completionBranch';
 import { WAITING_RETRY_CAP_MS, waitingRetryAfter } from './triggers/backoff';
 import { boundedSubagentTaskResult } from './subagentTaskRouting';
-import { createAgentTriggerEnvelope } from './triggers/envelope';
 import { AgentTriggerExecutionError } from './triggers/host';
 import { getQueuedTurnDeferral } from './precedence';
+import { truncateMiddle } from '~/utils';
 
 const WAKEUP_ADMISSION_DELAY_MS = 250;
 /** SDK tasks time out after 30 minutes; this grace covers terminal persistence. */
 const CHILD_READY_WAIT_MS = 35 * 60_000;
 export const SUBAGENT_COMPLETION_SOURCE = 'subagent-completion';
 const EVENT_TYPE = 'subagent.completion';
+const RECOVERY_RETIREMENT = 'subagent completion retired for batch recovery';
 const TASK_SELECT =
   'messageId conversationId parentMessageId sender text error createdAt updatedAt +subagentTask';
 const ORCHESTRATION_TASK_SELECT =
@@ -42,6 +57,18 @@ export type EnqueueAgentTrigger = (
 type WakeupMethods = Pick<ConversationMethods, 'getConvo'> &
   Pick<ConversationMethods, 'listActiveSubagentThreadLeases'> &
   QueuedTurnPrecedenceMethods &
+  Partial<
+    Pick<AgentTriggerDeliveryMethods, 'listSubagentCompletionSiblings' | 'getAgentTriggerDelivery'>
+  > &
+  Partial<
+    Pick<
+      MessageMethods,
+      | 'freezeSubagentCompletion'
+      | 'releaseSubagentCompletionBatch'
+      | 'compensateSubagentCompletion'
+      | 'releaseOrphanedSubagentResult'
+    >
+  > &
   Pick<
     MessageMethods,
     'claimSubagentTaskResult' | 'getMessages' | 'releaseSubagentTaskResultClaim'
@@ -49,6 +76,7 @@ type WakeupMethods = Pick<ConversationMethods, 'getConvo'> &
 
 interface GenerationState {
   createdAt?: number;
+  completedAt?: number;
   status?: unknown;
   metadata?: {
     idempotencyClientRequestId?: unknown;
@@ -90,13 +118,21 @@ export interface SubagentCompletionWakeupResolverDeps {
   getGenerationJob: (conversationId: string) => Promise<GenerationState | null>;
   getGenerationEpoch?: (conversationId: string) => Promise<number>;
   now?: () => number;
+  getSettleMs?: () => number | undefined;
+  getResultBatchSize?: () => number | undefined;
+  retireDeadOwner?: (deliveryKey: string, reason: string) => Promise<boolean>;
+  fenceGeneration?: (
+    userId: string,
+    claimId: string,
+    conversationId: string,
+  ) => Promise<'fenced' | 'started' | 'unavailable'>;
   /** Longest a waiting delivery re-checks readiness; the backoff default otherwise. */
   getWaitMaxIntervalMs?: () => number | undefined;
 }
 
 function payloadRegistration(
   envelope: AgentContinueTriggerEnvelope,
-): Pick<SubagentTaskWakeupRegistration, 'taskId' | 'threadId' | 'subagentType'> | null | undefined {
+): SubagentCompletionMember | null | undefined {
   if (
     envelope.event.source.type !== 'internal' ||
     envelope.event.source.id !== SUBAGENT_COMPLETION_SOURCE ||
@@ -538,6 +574,7 @@ function renderWakeupInput(
   resultTaskId: string,
   terminal: IMessage,
   orchestrationSnapshot: string,
+  siblings: { member: SubagentCompletionMember; message: IMessage }[],
 ): string {
   const status = terminal.subagentTask?.status ?? 'error';
   return [
@@ -549,9 +586,98 @@ function renderWakeupInput(
       status,
       result: boundedSubagentTaskResult(terminal.text ?? ''),
     }),
+    ...siblings.map(({ member, message }) =>
+      JSON.stringify({
+        background_task_id: member.taskId,
+        subagent_thread_id: member.threadId,
+        subagent_type: member.subagentType,
+        status: message.subagentTask?.status,
+        result: truncateMiddle(message.text ?? '', Math.floor(16_000 / siblings.length)),
+      }),
+    ),
     'Host-authored bounded orchestration snapshot:',
     orchestrationSnapshot,
   ].join('\n');
+}
+
+async function subagentSiblings(
+  methods: WakeupMethods,
+  envelope: AgentContinueTriggerEnvelope,
+  deliveryKey: string,
+  taskId: string,
+  limit: number,
+): Promise<SubagentCompletionMember[]> {
+  if (limit < 1 || methods.listSubagentCompletionSiblings == null) return [];
+  const { userId, tenantId } = envelope.principal;
+  const { conversationId, parentMessageId, agentId } = envelope.target;
+  const rows = await methods.listSubagentCompletionSiblings({
+    deliveryKey,
+    userId,
+    tenantId,
+    conversationId,
+    parentMessageId,
+    agentId,
+  });
+  const members: SubagentCompletionMember[] = [];
+  const payload = envelope.event.payload;
+  const authority = (value: typeof payload) =>
+    value != null && typeof value === 'object' && !Array.isArray(value)
+      ? [value.scheduleMCPIdentity ?? null, value.trigger ?? null]
+      : [null, null];
+  const expected = authority(payload);
+  const candidates = rows.flatMap(({ envelope: value }) => {
+    try {
+      const other = parseAgentTriggerEnvelope(value);
+      if (other.mode !== 'continue' || !isDeepStrictEqual(expected, authority(other.event.payload)))
+        return [];
+      const sibling = payloadRegistration(other);
+      return sibling == null || sibling.taskId === taskId ? [] : [sibling];
+    } catch {
+      return [];
+    }
+  });
+  if (candidates.length === 0) return members;
+  const terminals = await methods.getMessages(
+    {
+      user: userId,
+      messageId: { $in: candidates.map(({ taskId }) => `${taskId}:assistant`) },
+      'subagentTask.parentRunId': parentMessageId,
+      'subagentTask.status': { $in: ['completed', 'error'] },
+      'subagentTask.resultClaim': { $exists: false },
+    },
+    ORCHESTRATION_TASK_SELECT,
+    { sort: false },
+  );
+  const ready = new Map(terminals.map((terminal) => [terminal.messageId, terminal]));
+  const threads = new Map<string, ReturnType<WakeupMethods['getConvo']>>();
+  const compatible = await Promise.all(
+    candidates.map(async (sibling) => {
+      const terminal = ready.get(`${sibling.taskId}:assistant`);
+      if (terminal?.conversationId !== sibling.threadId || terminal.sender !== sibling.subagentType)
+        return;
+      let read = threads.get(sibling.threadId);
+      if (read == null) {
+        read = methods.getConvo(userId, sibling.threadId);
+        threads.set(sibling.threadId, read);
+      }
+      const thread = await read;
+      const lineage = thread?.subagentThread;
+      if (
+        thread != null &&
+        sameTenant(thread.tenantId, tenantId) &&
+        lineage?.parentConversationId === conversationId &&
+        lineage.parentAgentId === agentId &&
+        lineage.subagentType === sibling.subagentType
+      )
+        return sibling;
+    }),
+  );
+  for (const sibling of compatible) {
+    if (sibling == null) continue;
+    members.push(sibling);
+    if (members.length === limit) break;
+  }
+  return members;
 }
 
 /** Resolves a pre-registered completion delivery immediately before dispatch.
@@ -563,6 +689,10 @@ export function createSubagentCompletionWakeupResolver({
   getGenerationEpoch,
   now = Date.now,
   getWaitMaxIntervalMs,
+  getSettleMs,
+  getResultBatchSize,
+  fenceGeneration,
+  retireDeadOwner,
   getScheduleMCPCompletionState,
 }: SubagentCompletionWakeupResolverDeps): NonNullable<
   AgentTriggerExecutionHostDeps['prepareContinue']
@@ -744,31 +874,184 @@ export function createSubagentCompletionWakeupResolver({
       },
       getScheduleMCPCompletionState,
     );
-    const claim = await methods.claimSubagentTaskResult({
-      userId,
-      conversationId: registration.threadId,
-      taskId: resultTaskId,
-      kind: 'wakeup',
-      claimId: context.idempotencyKey,
-    });
-    if (claim.status !== 'acquired') {
-      return { status: 'settled' };
+    const duration = ownsParent ? 0 : completionSettleMs(getSettleMs?.());
+    const completedAt = timestamp(terminal);
+    const time = now();
+    const until = completionSettleDeadline(time, duration, context.completionSettleUntil);
+    if (
+      duration > 0 &&
+      terminal.subagentTask?.status !== 'cancelled' &&
+      terminal.subagentTask?.resultClaim == null &&
+      completedAt > (parentJob?.completedAt ?? 0) &&
+      until > time
+    ) {
+      throw settlingCompletion(new Date(until));
     }
-    if (claim.message.subagentTask?.status === 'cancelled') {
-      const released = await methods.releaseSubagentTaskResultClaim({
-        userId,
-        conversationId: registration.threadId,
-        taskId: resultTaskId,
-        kind: 'wakeup',
-        claimId: context.idempotencyKey,
-      });
-      if (!released) {
-        throw executionError('The cancelled child result claim could not be released.', {
+
+    const batch =
+      context.requiredWorkerCapability ===
+        AGENT_TRIGGER_WORKER_CAPABILITY_SUBAGENT_COMPLETION_BATCH_V1 &&
+      methods.freezeSubagentCompletion != null &&
+      methods.compensateSubagentCompletion != null;
+    const members =
+      batch &&
+      terminal.subagentTask?.status !== 'cancelled' &&
+      terminal.subagentTask?.resultClaim == null
+        ? await subagentSiblings(
+            methods,
+            envelope,
+            context.idempotencyKey,
+            resultTaskId,
+            completionSettleMs(getSettleMs?.()) > 0
+              ? Math.min(16, getResultBatchSize?.() ?? 8) - 1
+              : 0,
+          )
+        : undefined;
+    const owner = { userId, kind: 'wakeup' as const, claimId: context.idempotencyKey };
+    const root = { ...owner, conversationId: registration.threadId, taskId: resultTaskId };
+    let claim = await methods.claimSubagentTaskResult({
+      ...root,
+      ...(batch && { members: members ?? [], batchId: randomUUID() }),
+    });
+    if (batch && claim.status === 'claimed' && methods.releaseOrphanedSubagentResult != null) {
+      const previous = claim.message.subagentTask?.resultClaim;
+      if (previous?.kind === 'wakeup' && previous.batchId != null && previous.batchRoot != null) {
+        const orphaned = await methods.releaseOrphanedSubagentResult({
+          ...root,
+          tenantId,
+          parentRunId: envelope.target.parentMessageId,
+          claimId: previous.claimId,
+          batchId: previous.batchId,
+          batchRoot: previous.batchRoot,
+        });
+        if (orphaned) {
+          claim = await methods.claimSubagentTaskResult({
+            ...root,
+            members: [],
+            batchId: randomUUID(),
+          });
+        }
+      }
+    }
+    if (
+      batch &&
+      claim.status === 'claimed' &&
+      fenceGeneration != null &&
+      retireDeadOwner != null &&
+      methods.releaseSubagentCompletionBatch != null
+    ) {
+      const previous = claim.message.subagentTask?.resultClaim;
+      if (previous?.kind === 'wakeup' && previous.claimId !== root.claimId) {
+        const delivery = await methods.getAgentTriggerDelivery?.(previous.claimId);
+        const result = delivery?.result;
+        const retired =
+          delivery?.status === 'succeeded' &&
+          result != null &&
+          typeof result === 'object' &&
+          'reason' in result &&
+          result.reason === RECOVERY_RETIREMENT;
+        const dead = delivery?.status === 'dead' || delivery?.status === 'capability_dead';
+        if (
+          delivery?.user === userId &&
+          delivery.tenantId === tenantId &&
+          delivery.requiredWorkerCapability ===
+            AGENT_TRIGGER_WORKER_CAPABILITY_SUBAGENT_COMPLETION_BATCH_V1 &&
+          (dead || retired)
+        ) {
+          // Retire before fencing so normal requeue cannot reuse the recovery tombstone.
+          const fence =
+            retired || (await retireDeadOwner(previous.claimId, RECOVERY_RETIREMENT))
+              ? await fenceGeneration(userId, previous.claimId, envelope.target.conversationId)
+              : 'unavailable';
+          if (fence === 'unavailable') {
+            throw executionError('The previous child result claim is still being reconciled.', {
+              code: 'SUBAGENT_CLAIM_RECONCILING',
+              retryable: true,
+              deferWithoutAttempt: true,
+            });
+          }
+          if (fence === 'fenced') {
+            await methods.releaseSubagentCompletionBatch({
+              userId,
+              tenantId,
+              parentRunId: envelope.target.parentMessageId,
+              claimId: previous.claimId,
+            });
+            claim = await methods.claimSubagentTaskResult({
+              ...root,
+              members: [],
+              batchId: randomUUID(),
+            });
+          }
+        }
+      }
+    }
+    if (claim.status !== 'acquired') return { status: 'settled' };
+    const assignment = claim.message.subagentTask?.resultClaim;
+    const planned = assignment?.members ?? [];
+    const frozen = assignment?.batchFrozen === true;
+    const batchId = assignment?.batchId;
+    const dispatchId = randomUUID();
+    let sealed = false;
+    const release = async (): Promise<void> => {
+      if (batch && batchId != null) {
+        if (frozen && !assignment?.releasing) return;
+        await methods.compensateSubagentCompletion?.({
+          ...root,
+          tenantId,
+          parentRunId: envelope.target.parentMessageId,
+          batchId,
+          dispatchId: sealed ? dispatchId : assignment?.dispatchId,
+        });
+        return;
+      }
+      if (batch && frozen) return;
+      if (!(await methods.releaseSubagentTaskResultClaim(root))) {
+        throw executionError('The child result claim could not be released.', {
           code: 'RESULT_CLAIM_RELEASE_FAILED',
           retryable: true,
         });
       }
+    };
+    if (assignment?.releasing) {
+      await release();
+      throw executionError('The child result batch is being released.', {
+        code: 'SUBAGENT_BATCH_RELEASING',
+        retryable: true,
+        deferWithoutAttempt: true,
+      });
+    }
+    if (claim.message.subagentTask?.status === 'cancelled') {
+      await release();
       return { status: 'settled' };
+    }
+    const collected = await Promise.allSettled(
+      planned.map(async (member) => {
+        const sibling = await methods.claimSubagentTaskResult({
+          ...owner,
+          conversationId: member.threadId,
+          taskId: member.taskId,
+          ...(frozen
+            ? { replayOnly: true }
+            : {
+                members: [],
+                batchId,
+                batchRoot: { taskId: root.taskId, threadId: root.conversationId },
+              }),
+        });
+        return sibling.status === 'acquired' &&
+          sibling.message.subagentTask?.resultClaim?.batchId === batchId
+          ? { member, message: sibling.message }
+          : null;
+      }),
+    );
+    const siblings: { member: SubagentCompletionMember; message: IMessage }[] = [];
+    for (const result of collected) {
+      if (result.status === 'rejected') {
+        await release();
+        throw result.reason;
+      }
+      if (result.value != null) siblings.push(result.value);
     }
     const orchestrationSnapshot = renderOrchestrationSnapshot(
       envelope.target.parentMessageId,
@@ -789,16 +1072,40 @@ export function createSubagentCompletionWakeupResolver({
       ...predecessor,
       ...(scheduleMCPIdentity && { scheduleMCPIdentity }),
       ...(parent.codeApprovalMode != null && { codeApprovalMode: parent.codeApprovalMode }),
-      input: renderWakeupInput(registration, resultTaskId, claim.message, orchestrationSnapshot),
-      releaseOnDefiniteFailure: async () => {
-        await methods.releaseSubagentTaskResultClaim({
-          userId,
-          conversationId: registration.threadId,
-          taskId: resultTaskId,
-          kind: 'wakeup',
-          claimId: context.idempotencyKey,
-        });
-      },
+      input: renderWakeupInput(
+        registration,
+        resultTaskId,
+        claim.message,
+        orchestrationSnapshot,
+        siblings,
+      ),
+      ...(batch &&
+        batchId != null && {
+          beginDispatch: async () => {
+            if (
+              !(await methods.freezeSubagentCompletion?.({
+                userId,
+                conversationId: root.conversationId,
+                taskId: root.taskId,
+                claimId: root.claimId,
+                batchId,
+                dispatchId,
+                ...(frozen
+                  ? { previousDispatchId: assignment?.dispatchId }
+                  : { members: siblings.map(({ member }) => member) }),
+              }))
+            ) {
+              throw executionError('The child result batch is being finalized.', {
+                code: 'SUBAGENT_BATCH_FINALIZING',
+                retryable: true,
+                deferWithoutAttempt: true,
+                status: 409,
+              });
+            }
+            sealed = true;
+          },
+        }),
+      releaseOnDefiniteFailure: release,
     };
   };
 }
@@ -808,6 +1115,7 @@ export function createSubagentCompletionWakeupResolver({
  * simply defers until the terminal child message exists. */
 export function createSubagentCompletionWakeupHandler(
   enqueue: EnqueueAgentTrigger,
+  getSettleMs?: () => number,
 ): (registration: SubagentTaskWakeupRegistration) => Promise<boolean> {
   return async (registration) => {
     const parentAgentId = registration.parentAgentId?.trim();
@@ -846,6 +1154,9 @@ export function createSubagentCompletionWakeupHandler(
     });
     await enqueue(envelope, {
       orderingKey: `subagent-completion:${registration.parentConversationId}`,
+      ...(completionSettleMs(getSettleMs?.()) > 0 && {
+        requiredWorkerCapability: AGENT_TRIGGER_WORKER_CAPABILITY_SUBAGENT_COMPLETION_BATCH_V1,
+      }),
       availableAt: new Date(
         Math.max(Date.now(), registration.createdAt) + WAKEUP_ADMISSION_DELAY_MS,
       ),

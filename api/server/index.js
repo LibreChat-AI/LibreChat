@@ -633,6 +633,7 @@ const startServer = async () => {
       initializeBackgroundResponses(server.address());
       await initializeAgentTriggerService({
         address: server.address(),
+        completionSettleMs: appConfig?.endpoints?.agents?.backgroundTasks?.completionSettleMs,
         completionResultBatchSize:
           appConfig?.endpoints?.agents?.backgroundTasks?.completionResultBatchSize,
         completionReceiptBatching:
