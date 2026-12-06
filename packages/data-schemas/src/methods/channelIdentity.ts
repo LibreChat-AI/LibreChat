@@ -10,6 +10,7 @@ import {
 import { startRequiredTransactionSession } from '~/utils/transactions';
 import { prepareChannelOwnerAdmission } from './channelOwner';
 import { createChannelIndexGate } from './channelIndexes';
+import { slackIdentityFilter } from './channelProvider';
 export type { ChannelIdentityRecord } from '~/models/channelIdentity';
 
 export interface ChannelIdentityStorage {
@@ -51,6 +52,7 @@ export function createChannelIdentityStorage(
       assertChannelTenant(identity.tenantId);
       return model()
         .findOne({
+          ...slackIdentityFilter,
           tenantId: identity.tenantId,
           'identity.channelId': identity.channelId,
           'identity.teamId': identity.teamId,
@@ -61,15 +63,24 @@ export function createChannelIdentityStorage(
     },
     async readChannelTicket(tenantId, ticketHash) {
       assertChannelTenant(tenantId);
-      return model().findOne({ tenantId, ticketHash }).select('+ticketHash +slackReply').lean();
+      return model()
+        .findOne({ tenantId, ticketHash, ...slackIdentityFilter })
+        .select('+ticketHash +slackReply')
+        .lean();
     },
     async readChannelLink(tenantId, linkId) {
       assertChannelTenant(tenantId);
-      return model().findOne({ tenantId, linkId }).select('+ticketHash +slackReply').lean();
+      return model()
+        .findOne({ tenantId, linkId, ...slackIdentityFilter })
+        .select('+ticketHash +slackReply')
+        .lean();
     },
     async listChannelLinks(tenantId, userId) {
       assertChannelTenant(tenantId);
-      return model().find({ tenantId, userId }).sort({ createdAt: -1 }).lean();
+      return model()
+        .find({ tenantId, userId, ...slackIdentityFilter })
+        .sort({ createdAt: -1 })
+        .lean();
     },
     async saveChannelIdentityReply(record, reply) {
       assertChannelTenant(record.tenantId);
@@ -77,6 +88,7 @@ export function createChannelIdentityStorage(
       // Existing-row only: deletion cannot be followed by a callback upsert.
       const result = await model().updateOne(
         {
+          ...slackIdentityFilter,
           tenantId: record.tenantId,
           linkId: record.linkId,
           ticketHash: reply.attempt,
@@ -93,6 +105,7 @@ export function createChannelIdentityStorage(
       assertChannelTenant(record.tenantId);
       const result = await model().updateOne(
         {
+          ...slackIdentityFilter,
           tenantId: record.tenantId,
           linkId: record.linkId,
           revision: record.revision,
@@ -109,12 +122,18 @@ export function createChannelIdentityStorage(
     async clearChannelIdentityReply(tenantId, linkId, attempt) {
       assertChannelTenant(tenantId);
       await model().updateOne(
-        { tenantId, linkId, 'slackReply.attempt': attempt },
+        { tenantId, linkId, ...slackIdentityFilter, 'slackReply.attempt': attempt },
         { $unset: { slackReply: '' } },
       );
     },
     async saveChannelIdentity(record, expectedRevision) {
       assertChannelTenant(record.tenantId);
+      if (
+        record.identity.provider !== undefined ||
+        record.identity.applicationId !== undefined ||
+        record.identity.guildId !== undefined
+      )
+        return false;
       if (record.tenantId !== record.identity.tenantId)
         throw new TypeError('Channel identity tenant mismatch');
       if (typeof record.identity.channelRevision !== 'string' || !record.identity.channelRevision)
@@ -153,6 +172,7 @@ export function createChannelIdentityStorage(
             tenantId: record.tenantId,
             linkId: record.linkId,
             revision: expectedRevision,
+            ...slackIdentityFilter,
             'identity.tenantId': record.identity.tenantId,
             'identity.channelId': record.identity.channelId,
             'identity.teamId': record.identity.teamId,
@@ -218,6 +238,7 @@ export function createChannelIdentityStorage(
       )
         throw new TypeError('Channel identity revocation requires owner and revision');
       const filter = {
+        ...slackIdentityFilter,
         tenantId: owner.tenantId,
         userId: owner.userId,
         linkId: owner.linkId,
