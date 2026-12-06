@@ -11,11 +11,15 @@ import type { AgentTriggerContinuePreparation } from '~/agents/triggers/host';
 import type { AgentQueuedTurnLifecycle } from '~/agents/queuedTurns';
 import type { SteerPromotionDeps } from '../promotion';
 import {
+  promoteDrainedSteers,
+  promoteInterruptedSteers,
+  completePromotedSteerHandoff,
+} from '../promotion';
+import {
   createAgentQueuedTurnLifecycle,
   createQueuedTurnDeliveryReservation,
 } from '~/agents/queuedTurns';
 import { InMemoryEventTransport } from '~/stream/implementations/InMemoryEventTransport';
-import { promoteDrainedSteers, completePromotedSteerHandoff } from '../promotion';
 import { InMemoryJobStore } from '~/stream/implementations/InMemoryJobStore';
 import { getAgentTriggerIdempotencyKey } from '~/agents/triggers/envelope';
 import { GenerationJobManager } from '~/stream/GenerationJobManager';
@@ -41,7 +45,7 @@ let conversationId: string;
 let envelopes: AgentContinueTriggerEnvelope[];
 let requiredCapabilities: (string | undefined)[];
 let lifecycle: AgentQueuedTurnLifecycle;
-let deps: SteerPromotionDeps;
+let deps: SteerPromotionDeps & { steering: typeof GenerationJobManager.steering };
 
 beforeAll(async () => {
   mongo = await MongoMemoryServer.create();
@@ -912,5 +916,150 @@ describe('promoteDrainedSteers', () => {
       });
       expect(cancelled.status).toBe('cancelled');
     });
+  });
+});
+
+describe('promoteInterruptedSteers', () => {
+  const user = () => new mongoose.Types.ObjectId(userId);
+  const promotedRow = (clientSteerId = CLIENT_STEER_ID) =>
+    methods.getAgentQueuedTurnByClientRequestId({
+      user: user(),
+      conversationId,
+      clientRequestId: getPromotedSteerRequestId(clientSteerId),
+    });
+
+  async function steer(createdAt: number, clientSteerId: string, promoteLeftover = true) {
+    const accepted = await handleSteerRequest(
+      { id: userId },
+      {
+        conversationId,
+        generationCreatedAt: createdAt,
+        clientSteerId,
+        text: `steer ${clientSteerId}`,
+        ...(promoteLeftover && { promoteLeftover: true }),
+      },
+      { generationProtocolVersion: 2 },
+    );
+    expect(accepted.status).toBe(202);
+  }
+
+  async function runWithSteers(steers: Array<[string, boolean]>) {
+    const job = await GenerationJobManager.createJob(conversationId, userId, conversationId, {
+      initialMetadata: {
+        generationProtocolVersion: 2,
+        agent_id: agentId,
+        endpoint: 'agents',
+        responseMessageId,
+      },
+    });
+    for (const [clientSteerId, promoteLeftover] of steers) {
+      await steer(job.createdAt, clientSteerId, promoteLeftover);
+    }
+    /** The run's user message is durable; its response never was. */
+    await mongoose.models.Message.create({
+      messageId: 'user-ended',
+      conversationId,
+      user: userId,
+      parentMessageId: '00000000-0000-0000-0000-000000000000',
+      isCreatedByUser: true,
+      endpoint: 'agents',
+    });
+    return job;
+  }
+
+  it('makes a shutdown-claimed steer a durable review row, handed off before the claim finishes', async () => {
+    const job = await runWithSteers([[CLIENT_STEER_ID, true]]);
+    const order: string[] = [];
+    const finish = GenerationJobManager.finishTerminalJob.bind(GenerationJobManager);
+    jest.spyOn(GenerationJobManager, 'finishTerminalJob').mockImplementation((claim) => {
+      order.push('finish');
+      return finish(claim);
+    });
+    GenerationJobManager.setInterruptedGenerationHandler((target) => {
+      order.push('handoff');
+      expect(target).toMatchObject({ createdAt: job.createdAt, responseMessageId });
+      return promoteInterruptedSteers(target, deps);
+    });
+
+    await GenerationJobManager.destroy();
+    GenerationJobManager.setInterruptedGenerationHandler(undefined);
+
+    expect(order).toEqual(['handoff', 'finish']);
+    const row = await promotedRow();
+    expect(row).toMatchObject({ status: 'queued', parentMessageId: responseMessageId });
+    expect(row?.steerSource?.handoffAt).toEqual(expect.any(Date));
+    expect(envelopes).toHaveLength(1);
+
+    /** Admission finds no response from the run that died and holds the turn for
+     * review. The row still owns the steer, so no client copy sends it again. */
+    GenerationJobManager.configure({
+      jobStore: new InMemoryJobStore({ ttlAfterComplete: 60_000 }),
+      eventTransport: new InMemoryEventTransport(),
+      isRedis: false,
+      cleanupOnComplete: false,
+    });
+    await expect(prepare(envelopes[0])).rejects.toMatchObject({ code: 'PARENT_NOT_FOUND' });
+    const dead = await promotedRow();
+    expect(dead?.status).toBe('dead');
+    expect(toQueuedTurnReceipt(dead!).steer?.owned).toBe(true);
+  });
+
+  it('holds every later steer back behind one that did not opt in', async () => {
+    const job = await runWithSteers([
+      ['client-plain', false],
+      [CLIENT_STEER_ID, true],
+    ]);
+    await GenerationJobManager.claimTerminalJob(
+      conversationId,
+      'error',
+      'shut down',
+      job.createdAt,
+    );
+
+    await promoteInterruptedSteers(
+      {
+        streamId: conversationId,
+        createdAt: job.createdAt,
+        conversationId,
+        userId,
+        responseMessageId,
+      },
+      deps,
+    );
+
+    await expect(promotedRow()).resolves.toBeNull();
+    const parked = await GenerationJobManager.steering.readParked(conversationId, { userId });
+    expect(parked.map((item) => item.clientSteerId)).toEqual(['client-plain', CLIENT_STEER_ID]);
+  });
+
+  it('promotes the opted-in steers of a run that a shutdown aborted, but not of a user Stop', async () => {
+    const stopped = await runWithSteers([[CLIENT_STEER_ID, true]]);
+    const claim = await GenerationJobManager.claimTerminalJob(
+      conversationId,
+      'aborted',
+      undefined,
+      stopped.createdAt,
+    );
+    const input = {
+      claim: claim!,
+      conversationId,
+      user: { id: userId },
+      responseMessageId,
+      responseContent: [],
+      completed: false,
+    };
+
+    const byUser = await promoteDrainedSteers(input, { ...deps, isShuttingDown: () => false });
+    expect(byUser.promotedSteers).toEqual([]);
+    expect(byUser.pendingSteers).toEqual([
+      expect.objectContaining({ clientSteerId: CLIENT_STEER_ID }),
+    ]);
+    await expect(promotedRow()).resolves.toBeNull();
+
+    const byShutdown = await promoteDrainedSteers(input, { ...deps, isShuttingDown: () => true });
+    expect(byShutdown.pendingSteers).toEqual([]);
+    expect(byShutdown.promotedSteers).toEqual([
+      expect.objectContaining({ clientSteerId: CLIENT_STEER_ID }),
+    ]);
   });
 });

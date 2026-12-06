@@ -1074,6 +1074,13 @@ export interface IJobStore {
    * Cancellation is not drain acknowledgement; provider owners still record drain. */
   setStaleGenerationHandler?(handler?: (streamId: string, createdAt: number) => void): void;
 
+  /** Notified after this store's stale reap wins, with the job it reaped. The
+   * steers it parked can then be promoted; the reap itself never waits. */
+  setStaleReapHandler?(handler?: (job: SerializableJobData) => void): void;
+
+  /** Plain read of the parked payload, without the claim's owner gate or lease. */
+  readParkedSteers?(streamId: string): Promise<string | undefined>;
+
   initialize(): Promise<void>;
 
   createJob(

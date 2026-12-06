@@ -2587,6 +2587,11 @@ export class InMemoryJobStore implements IJobStoreV2 {
     });
   }
 
+  async readParkedSteers(streamId: string): Promise<string | undefined> {
+    const parked = this.parkedSteers.get(streamId);
+    return parked != null && parked.expiresAt > Date.now() ? parked.payload : undefined;
+  }
+
   async claimParkedSteers(
     streamId: string,
     ownerUserId: string,
