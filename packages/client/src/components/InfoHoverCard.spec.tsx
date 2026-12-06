@@ -3,11 +3,23 @@ import { fireEvent, render, screen } from '@testing-library/react';
 import { OGDialog, OGDialogContent, OGDialogTitle } from './OriginalDialog';
 import InfoHoverCard from './InfoHoverCard';
 
-function touchTap(element: HTMLElement) {
-  const down = new Event('pointerdown', { bubbles: true, cancelable: true });
-  Object.defineProperty(down, 'pointerType', { value: 'touch' });
-  fireEvent(element, down);
-  fireEvent.click(element);
+function touchPointerEvent(
+  type: 'pointerdown' | 'pointerup',
+  { pointerId = 1, clientX = 10, clientY = 10 } = {},
+) {
+  const event = new Event(type, { bubbles: true, cancelable: true });
+  Object.defineProperty(event, 'pointerType', { value: 'touch' });
+  Object.defineProperty(event, 'pointerId', { value: pointerId });
+  Object.defineProperty(event, 'clientX', { value: clientX });
+  Object.defineProperty(event, 'clientY', { value: clientY });
+  return event;
+}
+
+/** Simulates a real touch tap where Radix's touchstart preventDefault() suppresses click. */
+function nativeTouchTap(element: HTMLElement) {
+  fireEvent(element, touchPointerEvent('pointerdown'));
+  fireEvent.touchStart(element);
+  fireEvent(element, touchPointerEvent('pointerup'));
 }
 
 describe('InfoHoverCard', () => {
@@ -58,7 +70,7 @@ describe('InfoHoverCard', () => {
     expect(screen.queryByText('Toggle hint')).not.toBeInTheDocument();
   });
 
-  it('opens on touch tap, toggles closed on a second tap, and closes on outside tap', () => {
+  it('opens on native touch tap without click, toggles closed, and closes on outside tap', () => {
     render(
       <div>
         <InfoHoverCard text="Touch hint" />
@@ -68,17 +80,28 @@ describe('InfoHoverCard', () => {
 
     const trigger = screen.getByRole('button', { name: 'Touch hint' });
 
-    touchTap(trigger);
+    nativeTouchTap(trigger);
     expect(screen.getByText('Touch hint')).toBeVisible();
 
-    touchTap(trigger);
+    nativeTouchTap(trigger);
     expect(screen.queryByText('Touch hint')).not.toBeInTheDocument();
 
-    touchTap(trigger);
+    // Synthesized click after pointerup must not double-toggle the card closed.
+    nativeTouchTap(trigger);
+    fireEvent.click(trigger);
     expect(screen.getByText('Touch hint')).toBeVisible();
 
-    touchTap(screen.getByRole('button', { name: 'Outside' }));
+    nativeTouchTap(screen.getByRole('button', { name: 'Outside' }));
     expect(screen.queryByText('Touch hint')).not.toBeInTheDocument();
+  });
+
+  it('ignores touch drags that move before pointerup', () => {
+    render(<InfoHoverCard text="Drag hint" />);
+
+    const trigger = screen.getByRole('button', { name: 'Drag hint' });
+    fireEvent(trigger, touchPointerEvent('pointerdown', { clientX: 10, clientY: 10 }));
+    fireEvent(trigger, touchPointerEvent('pointerup', { clientX: 10, clientY: 40 }));
+    expect(screen.queryByText('Drag hint')).not.toBeInTheDocument();
   });
 
   it('opens and stays open when clicked with a mouse', () => {

@@ -55,6 +55,13 @@ const InfoHoverCard = ({
   const triggerRef = useRef<HTMLButtonElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
   const pointerDownRef = useRef<{ wasOpen: boolean; pointerType: string } | null>(null);
+  const touchTapRef = useRef<{
+    pointerId: number;
+    startX: number;
+    startY: number;
+    wasOpen: boolean;
+    handled: boolean;
+  } | null>(null);
   const Icon = icon === 'info' ? InfoIcon : CircleHelpIcon;
   const open = !disabled && isOpen;
   const accessibleName = label ?? text;
@@ -115,31 +122,62 @@ const InfoHoverCard = ({
           }}
           onBlur={(event) => {
             pointerDownRef.current = null;
+            touchTapRef.current = null;
             if (!contentRef.current?.contains(event.relatedTarget as Node | null)) {
               setOpenState(false);
             }
           }}
           onPointerDown={(event) => {
+            if (event.pointerType === 'touch' || event.pointerType === 'pen') {
+              /* Radix HoverCardTrigger calls preventDefault() on touchstart, which suppresses
+               * synthesized click events on real touch browsers; handle taps on pointerup. */
+              touchTapRef.current = {
+                pointerId: event.pointerId,
+                startX: event.clientX,
+                startY: event.clientY,
+                wasOpen: open,
+                handled: false,
+              };
+              pointerDownRef.current = null;
+              return;
+            }
+            touchTapRef.current = null;
             pointerDownRef.current = { wasOpen: open, pointerType: event.pointerType };
+          }}
+          onPointerUp={(event) => {
+            const tap = touchTapRef.current;
+            if (disabled || !tap || tap.pointerId !== event.pointerId) {
+              return;
+            }
+            const moved = Math.hypot(event.clientX - tap.startX, event.clientY - tap.startY);
+            if (moved < 10) {
+              tap.handled = true;
+              setOpenState(!tap.wasOpen);
+            } else {
+              touchTapRef.current = null;
+            }
           }}
           onPointerCancel={() => {
             pointerDownRef.current = null;
+            touchTapRef.current = null;
           }}
           onKeyDown={(event) => {
             if (event.key === 'Enter' || event.key === ' ') {
               pointerDownRef.current = null;
+              touchTapRef.current = null;
             }
           }}
           onClick={() => {
             if (disabled) {
               return;
             }
-            const down = pointerDownRef.current;
-            pointerDownRef.current = null;
-            if (down?.pointerType === 'touch' || down?.pointerType === 'pen') {
-              setOpenState(!down.wasOpen);
+            if (touchTapRef.current?.handled) {
+              touchTapRef.current = null;
               return;
             }
+            touchTapRef.current = null;
+            const down = pointerDownRef.current;
+            pointerDownRef.current = null;
             setOpenState(down ? true : !open);
           }}
           aria-label={accessibleName}
