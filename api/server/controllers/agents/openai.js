@@ -14,6 +14,7 @@ const { getLogStores } = require('~/cache');
 const {
   writeSSE,
   createRun,
+  isGranted,
   createRemoteExecutionContext,
   getRemoteRunKeyId,
   createChunk,
@@ -1063,6 +1064,7 @@ const executeOpenAIChatCompletion = async (envelope, { req, res }) => {
         user: { ...createSafeUser(req.user), id: userId },
         traceContext: { endpoint: EModelEndpoint.agents },
         tenantId: principal.tenantId,
+        granted: isGranted(req),
         isTemporary: isTemporaryTurn(req),
         /** Bills subagent child-run model calls (reported outside the
          *  streamEvents loop) into the same collectedUsage array. */
