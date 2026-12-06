@@ -22,8 +22,8 @@ import type { GetAppConfigOptions } from '~/app/service';
 import type { DiscordManagementHandlers } from './http';
 import type { SafeErrorMetadata } from '~/utils/errors';
 import type { DiscordProviderClient } from './client';
+import type { DiscordKeyring } from './keys';
 import { createDiscordManagementHandlers, DISCORD_CALLBACK_PATH } from './http';
-import { encryptCredential, decryptCredential } from '~/crypto/credentials';
 import { createSlackWorkspaceAdminGuard } from '../workspaceRuntime';
 import { createDiscordManagementService } from './service';
 import { createDiscordProviderClient } from './client';
@@ -78,6 +78,7 @@ export function createDiscordManagementRuntime(
     applications: ReturnType<typeof createDiscordApplicationStorage>;
     guilds: ReturnType<typeof createDiscordGuildStorage>;
     states: DiscordInstallStorage;
+    keys: Pick<DiscordKeyring, 'seal' | 'open' | 'fresh'>;
     browserSessions: DiscordBrowserSessionStorage;
     readSettings: () => Promise<DiscordHttpConfig | undefined>;
     sessionSecret: string;
@@ -145,8 +146,6 @@ export function createDiscordManagementRuntime(
           },
           directory: deps.directory,
           pageSize: config.managementPageSize,
-          encrypt: encryptCredential,
-          decrypt: decryptCredential,
           settings: async () => {
             const current = await deps.readSettings();
             return {

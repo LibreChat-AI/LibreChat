@@ -1,6 +1,6 @@
 const mongoose = require('mongoose');
 const {
-  decryptCredential,
+  createDiscordDeploymentKeys,
   createDiscordIngressRuntime,
   createDiscordBrowserConsent,
   createDiscordPersonalLinks,
@@ -41,6 +41,7 @@ const common = {
 const access = createDiscordAgentAccess({ access: db, findUser: db.findUser });
 const bindings = createDiscordBindingStorage(mongoose);
 const consent = createDiscordConsentStorage(mongoose);
+const keys = createDiscordDeploymentKeys(process.env);
 module.exports = {
   personal: createDiscordPersonalLinks({
     applications: createDiscordApplicationStorage(mongoose),
@@ -49,7 +50,7 @@ module.exports = {
     consent,
     readSettings,
     canUse: access,
-    decrypt: decryptCredential,
+    keys,
     provider: createDiscordProviderFactory({
       publicBaseUrl: process.env.DOMAIN_SERVER,
       fetch: createProxyAwareFetch(),

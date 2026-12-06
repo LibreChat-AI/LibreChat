@@ -33,6 +33,7 @@ import { createDiscordBrowserConsent } from './browser';
 import { createDiscordIngressRuntime } from './ingress';
 import { acceptsChannelServiceToken } from '../service';
 import { createDiscordAgentAccess } from './execution';
+import { createDiscordDeploymentKeys } from './keys';
 import { manifestVersion } from './manifest';
 
 jest.mock('@librechat/data-schemas', () => {
@@ -385,14 +386,15 @@ describe.each(['standalone', 'replica set'])('signed Discord ingress on %s', (to
         ['/guilds/' + guildId + '/members/' + actorId]: { roles: [] },
       };
       const applications = createDiscordApplicationStorage(db);
-      const decrypt = jest.fn(async (value: string) => decryptV3(value));
+      const keys = createDiscordDeploymentKeys(process.env);
+      const open = jest.fn(keys.open);
       const personal = createDiscordPersonalLinks({
         bindings,
         consent,
         guilds,
         applications,
         canUse: async () => true,
-        decrypt,
+        keys: { open },
         readSettings: async () => discordChannelConfigSchema.parse({ enabled: true }),
         provider: createDiscordProviderFactory({
           fetch: async (url) =>
@@ -402,7 +404,7 @@ describe.each(['standalone', 'replica set'])('signed Discord ingress on %s', (to
       const visible = (await personal.list(userId)).find(
         (x) => x.linkId === 'discord.' + issued.linkId,
       );
-      expect(decrypt).toHaveBeenCalledTimes(1);
+      expect(open).toHaveBeenCalledTimes(1);
       expect(visible).toMatchObject({
         state: 'active',
         destination: { guild: 'Guild', channel: 'support' },

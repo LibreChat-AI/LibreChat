@@ -9,8 +9,9 @@ import {
   createModels,
   tenantStorage,
 } from '@librechat/data-schemas';
-import { encryptCredential, decryptCredential } from '~/crypto/credentials';
+import { createDiscordDeploymentKeys, discordCredentialScope } from './keys';
 import { createDiscordManagementService } from './service';
+import { encryptCredential } from '~/crypto/credentials';
 import { createDiscordProviderClient } from './client';
 
 // Credential encryption captures the key when data-schemas loads.
@@ -26,6 +27,7 @@ describe.each(['standalone', 'replica set'])('Discord management service on %s',
   const principal = { id: String(user), tenantId };
   const applicationId = '123456789012345678';
   const scope = <T>(work: () => Promise<T>) => tenantStorage.run({ tenantId }, work);
+  const current = createDiscordDeploymentKeys(process.env);
   let mongo: MongoMemoryServer | MongoMemoryReplSet;
   beforeAll(async () => {
     mongo =
@@ -50,7 +52,7 @@ describe.each(['standalone', 'replica set'])('Discord management service on %s',
     await mongo?.stop();
   });
 
-  function fixture(revoke = false) {
+  function fixture(revoke = false, keys = current) {
     const applications = createDiscordApplicationStorage(db);
     const states = createDiscordInstallStorage(db);
     const logError = jest.fn();
@@ -92,8 +94,7 @@ describe.each(['standalone', 'replica set'])('Discord management service on %s',
         applicationClaimTtlMs: 60000,
         commandRecreationTtlMs: 60000,
       }),
-      encrypt: encryptCredential,
-      decrypt: decryptCredential,
+      keys,
     });
     return { service, applications, logError };
   }
@@ -138,5 +139,113 @@ describe.each(['standalone', 'replica set'])('Discord management service on %s',
       ).resolves.toMatchObject({ ok: true });
       const state = await db.models.DiscordInstall.findOne({ userId: principal.id }).lean();
       expect(state).toMatchObject({ tenantId, applicationRevision: result.value.revision });
+    }));
+  it('seals new credentials to the tenant, application and generation', () =>
+    scope(async () => {
+      const keys = current;
+      const { service, applications } = fixture();
+      const result = await service.configure(principal, {
+        applicationId,
+        botToken: 'test-bot',
+        clientSecret: 'test-secret',
+      });
+      if (!result.ok) throw new Error(result.error.code);
+      const stored = await applications.credentials(applicationId);
+      if (!stored) throw new Error('missing application');
+      expect(stored.encryptedBotToken).toMatch(/^v4:/);
+      expect(stored.encryptedClientSecret).toMatch(/^v4:/);
+      const bound = discordCredentialScope(tenantId, applicationId, stored.generation);
+      await expect(keys.open('cred', stored.encryptedBotToken, bound)).resolves.toBe('test-bot');
+      await expect(keys.open('cred', stored.encryptedClientSecret, bound)).resolves.toBe(
+        'test-secret',
+      );
+      for (const moved of [
+        discordCredentialScope('other', applicationId, stored.generation),
+        discordCredentialScope(tenantId, '123456789012345679', stored.generation),
+        discordCredentialScope(tenantId, applicationId, 'another-generation'),
+      ])
+        await expect(keys.open('cred', stored.encryptedBotToken, moved)).rejects.toMatchObject({
+          code: 'tampered',
+        });
+      const rotated = await service.configure(principal, {
+        applicationId,
+        botToken: 'next-bot',
+        expectedRevision: result.value.revision,
+      });
+      if (!rotated.ok) throw new Error(rotated.error.code);
+      const next = await applications.credentials(applicationId);
+      if (!next) throw new Error('missing application');
+      expect(next.generation).toBe(stored.generation);
+      expect(next.encryptedClientSecret).toBe(stored.encryptedClientSecret);
+      await expect(keys.open('cred', next.encryptedBotToken, bound)).resolves.toBe('next-bot');
+    }));
+  it('reads credentials stored in the earlier format and seals them again on rotation', () =>
+    scope(async () => {
+      const keys = current;
+      const { service, applications } = fixture();
+      const operationId = '0d0b1c63-9d0b-4b1e-8a3e-6a4f0c0a9d11';
+      await applications.configure({
+        actorId: principal.id,
+        applicationId,
+        operationId,
+        claimTtlMs: 60000,
+        credentials: {
+          publicKey: 'ab'.repeat(32),
+          botUserId: applicationId,
+          encryptedBotToken: await encryptCredential('earlier-bot'),
+          encryptedClientSecret: await encryptCredential('earlier-secret'),
+        },
+      });
+      await expect(
+        service.start(principal, { applicationId }, 'c'.repeat(43)),
+      ).resolves.toMatchObject({ ok: true });
+      const rotated = await service.configure(principal, {
+        applicationId,
+        clientSecret: 'next-secret',
+        expectedRevision: operationId,
+      });
+      if (!rotated.ok) throw new Error(rotated.error.code);
+      const stored = await applications.credentials(applicationId);
+      if (!stored) throw new Error('missing application');
+      const bound = discordCredentialScope(tenantId, applicationId, stored.generation);
+      await expect(keys.open('cred', stored.encryptedBotToken, bound)).resolves.toBe('earlier-bot');
+      expect(stored.encryptedBotToken).toMatch(/^v4:/);
+      await expect(keys.open('cred', stored.encryptedClientSecret, bound)).resolves.toBe(
+        'next-secret',
+      );
+    }));
+  it('seals kept credentials with the new key when saved during a key rotation', () =>
+    scope(async () => {
+      const first = await fixture().service.configure(principal, {
+        applicationId,
+        botToken: 'test-bot',
+        clientSecret: 'test-secret',
+      });
+      if (!first.ok) throw new Error(first.error.code);
+      const next = 'cd'.repeat(32);
+      const rotated = createDiscordDeploymentKeys({
+        CREDS_KEY: next,
+        CREDS_KEY_PREVIOUS: process.env.CREDS_KEY,
+      });
+      const { service, applications } = fixture(false, rotated);
+      await expect(
+        service.start(principal, { applicationId }, 'd'.repeat(43)),
+      ).resolves.toMatchObject({ ok: true });
+      const saved = await service.configure(principal, {
+        applicationId,
+        expectedRevision: first.value.revision,
+      });
+      if (!saved.ok) throw new Error(saved.error.code);
+      const stored = await applications.credentials(applicationId);
+      if (!stored) throw new Error('missing application');
+      const only = createDiscordDeploymentKeys({ CREDS_KEY: next });
+      const bound = discordCredentialScope(tenantId, applicationId, stored.generation);
+      await expect(only.open('cred', stored.encryptedBotToken, bound)).resolves.toBe('test-bot');
+      await expect(only.open('cred', stored.encryptedClientSecret, bound)).resolves.toBe(
+        'test-secret',
+      );
+      await expect(current.open('cred', stored.encryptedBotToken, bound)).rejects.toMatchObject({
+        code: 'unknown_key',
+      });
     }));
 });

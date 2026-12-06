@@ -343,7 +343,15 @@ export function createDiscordApplicationStorage(db: typeof import('mongoose')) {
               revision: prior.revision,
               pendingUntil: prior.pendingUntil,
             },
-            { $set: { revision, pendingUntil: new Date(Date.now() + claimTtlMs) } },
+            // The taker publishes under its own generation, which its credentials are sealed to.
+            {
+              $set: {
+                revision,
+                generation: revision,
+                pendingUntil: new Date(Date.now() + claimTtlMs),
+              },
+            },
+            { overwriteImmutable: true },
           );
           if (acquired.matchedCount !== 1) return { ok: false, code: 'claim_expired' };
         } else if (prior.revision !== revision) return { ok: false, code: 'claim_pending' };

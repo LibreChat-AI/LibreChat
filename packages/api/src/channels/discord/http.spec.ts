@@ -25,6 +25,7 @@ import { DISCORD_MANAGEMENT_PATH, DISCORD_FLOW_COOKIE } from './http';
 import { preAuthTenantMiddleware } from '~/middleware/preAuthTenant';
 import { createSameOriginGuard } from '~/middleware/origin';
 import { createDiscordManagementRuntime } from './runtime';
+import { createDiscordDeploymentKeys } from './keys';
 import { desired, fingerprint } from './manifest';
 import { setOAuthSession } from '~/oauth/csrf';
 
@@ -200,6 +201,7 @@ describe.each(['standalone', 'replica set'])('Discord install HTTP on %s', (topo
       applications: createDiscordApplicationStorage(db),
       guilds: createDiscordGuildStorage(db),
       states: createDiscordInstallStorage(db),
+      keys: createDiscordDeploymentKeys(process.env),
       browserSessions: createDiscordBrowserSessionStorage(db),
       access: methods,
       readSettings: async () => settings,
