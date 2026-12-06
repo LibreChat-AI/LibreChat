@@ -2728,6 +2728,8 @@ export const agentsEndpointSchema = baseEndpointSchema
           /** Turn on only once every replica runs a version that knows event subscriptions: an
            *  older replica would run a subscription's delivery without its grant. */
           enabled: z.boolean().optional().default(false),
+          /** Allow owner-initiated event runs once every replica supports manual admission. */
+          manualRuns: z.boolean().optional(),
           maxPerUser: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER).optional(),
           /** Largest webhook body accepted at `POST /api/agents/events/in/:provider`, in bytes;
            *  a longer one is refused with 413 before it is read further or parsed. Default

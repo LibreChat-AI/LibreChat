@@ -17,7 +17,7 @@ import {
   EVENT_ACTOR_DETACHED_COMPLETION_TYPE,
   parseAgentEventActorDetachedCompletion,
 } from './detachedAction';
-import { SUBSCRIPTION_SOURCE } from '~/agents/authority/context';
+import { MANUAL_SUBSCRIPTION_EVENT, SUBSCRIPTION_SOURCE } from '~/agents/authority/context';
 import { readRunTrigger } from '~/agents/authority/trigger';
 import { fill } from '~/agents/events/placeholders';
 import { dispatchAgentTrigger } from './dispatch';
@@ -733,9 +733,13 @@ async function startRun(
       setupValue(
         () =>
           deps.getBaseUrl(
-            detachedCompletion == null && readyPreparation?.admissionSource == null
-              ? undefined
-              : { localOnly: true },
+            detachedCompletion != null ||
+              readyPreparation?.admissionSource != null ||
+              (mode === 'fire' &&
+                envelope.event.source.type === SUBSCRIPTION_SOURCE &&
+                envelope.event.type === MANUAL_SUBSCRIPTION_EVENT)
+              ? { localOnly: true }
+              : undefined,
           ),
         mode,
         scope,

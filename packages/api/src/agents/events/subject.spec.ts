@@ -6,11 +6,13 @@ import { MongoMemoryServer } from 'mongodb-memory-server';
 import {
   Permissions,
   PermissionTypes,
+  FileSources,
   AgentCapabilities,
   DEFAULT_RUN_GRANT_LIFETIME_HOURS,
 } from 'librechat-data-provider';
 import {
   logger,
+  runAsSystem,
   createModels,
   createMethods,
   tenantStorage,
@@ -39,6 +41,7 @@ import {
   restoreExecutionContext,
   createTriggerExecutionContext,
   SUBSCRIPTION_SOURCE,
+  MANUAL_SUBSCRIPTION_EVENT,
   getSourceKey,
 } from '~/agents/authority/context';
 import { createSubscriptionHost, subscriptionSubject, RunRefusal, runReason } from './subject';
@@ -48,17 +51,22 @@ import { grantExecution, narrowGrantedTools } from '~/agents/authority/execution
 import { createAgentTriggerIngressHandlers } from '~/agents/triggers/ingress';
 import { resolveConversationCodeEnvironmentDecision } from '~/code/decision';
 import { resolveRunPause, waitsUnattended } from '~/agents/authority/pause';
+import { prepareAgentTriggerDelivery } from '~/agents/triggers/delivery';
+import { exemptTriggerFromUserLimiter } from '~/agents/authority/limits';
 import { createAgentTriggerEnvelope } from '~/agents/triggers/envelope';
+import { parseAgentTriggerEnvelope } from '~/agents/triggers/envelope';
 import { scheduleSubject } from '~/schedules/authorization/subject';
 import { createResumeSettler } from '~/agents/authority/settle';
 import { RunGrantPolicyError } from '~/agents/authority/policy';
 import { createRunPolicy } from '~/agents/authority/run';
+import { createSubscriptionHandlers } from './handlers';
 import { FAILED_REPLY, STOPPED_REPLY } from './reply';
 import { getMCPRequestContext } from '~/mcp/request';
 import { canPersistEventFireError } from './project';
 import { placeRun } from '~/agents/authority/host';
 import { keySubject } from '~/apiKeys/grants';
 import { createSafeUser } from '~/utils/env';
+import { manualEnvelope } from './manual';
 import { createRun } from '~/agents/run';
 
 const DB_SETUP_TIMEOUT_MS = 60_000;
@@ -179,10 +187,7 @@ const draft = {
   enabled: true,
 };
 
-const made = (
-  owner = OWNER,
-  overrides: Partial<typeof draft> & Pick<Subscription, 'chatProjectId'> = {},
-): Promise<Subscription> =>
+const made = (owner = OWNER, overrides: Partial<Subscription> = {}): Promise<Subscription> =>
   subscriptions.create(owner, { ...draft, connection: connectionId, ...overrides });
 
 const identityOf = (subscription: Subscription): SubscriptionIdentity => ({
@@ -215,7 +220,7 @@ async function grant(
 }
 
 beforeAll(async () => {
-  server = await MongoMemoryServer.create();
+  server = await MongoMemoryServer.create({ instance: { args: ['--nounixsocket'] } });
   await mongoose.connect(server.getUri());
   createModels(mongoose);
   // The indexes the schema declares: neither of the two earlier releases held every row by, so
@@ -280,6 +285,231 @@ beforeEach(async () => {
     options?.baseOnly ? ({} as AppConfig) : unused(),
   );
   host = build();
+});
+
+describe('manual subscription intent', () => {
+  const config = (): AppConfig => ({
+    config: {},
+    fileStrategy: FileSources.local,
+    imageOutputType: 'png',
+    endpoints: { agents: { events: { enabled: true, manualRuns: true, maxPerUser: 0 } } },
+  });
+
+  beforeEach(() => {
+    getAppConfig.mockImplementation(async () => config());
+  });
+
+  const fire = (subscription: Subscription, revision = subscription.revision, key?: string) => {
+    const req = delivery(subscription.id, { key });
+    const trigger = req.body?.agentTrigger as { event: { type: string }; metadata?: object };
+    trigger.event.type = MANUAL_SUBSCRIPTION_EVENT;
+    trigger.metadata = { revision };
+    const conversation = String(req.body?.conversationId);
+    jobStore.set(conversation, { status: 'running', createdAt: Date.now() });
+    return req;
+  };
+
+  const usage = async (subscription: Subscription) => {
+    const row = await mongoose.models.AgentEventSubscription.collection.findOne({
+      id: subscription.id,
+    });
+    return row?.usage?.runs;
+  };
+
+  it('accepts only the owner’s live, context-free revision; queues no provider payload despite a zero creation cap', async () => {
+    const subscription = await made();
+    const methods = createMethods(mongoose);
+    await runAsSystem(() => methods.ensureAgentTriggerDeliveryIndexes());
+    const handlers = createSubscriptionHandlers({
+      subscriptions,
+      connections,
+      access,
+      getAppConfig,
+      visible: async () => new Set(),
+      grants: () => host.service,
+      manual: {
+        checkManualGrant: host.checkManualGrant,
+        enqueue: async (envelope, options) => {
+          const draft = prepareAgentTriggerDelivery(envelope, options);
+          const { delivery, replayed } = await runAsSystem(() =>
+            methods.enqueueAgentTriggerDelivery(draft),
+          );
+          return {
+            id: delivery.id,
+            deliveryKey: delivery.deliveryKey,
+            availableAt: delivery.availableAt,
+            replayed,
+            status: 'pending',
+          };
+        },
+      },
+    });
+    const app = express();
+    app.use(express.json());
+    app.use((req, _res, next) => {
+      Object.assign(req, {
+        user: { id: req.get('x-owner') ?? OWNER, tenantId: req.get('x-tenant') },
+      });
+      next();
+    });
+    app.post('/:id/run', handlers.run as express.RequestHandler);
+    const post = (id = subscription.id) => request(app).post(`/${id}/run`);
+    const body = { expectedRevision: subscription.revision };
+    await post().set('x-owner', OTHER).send(body).expect(404);
+    await post().set('x-tenant', 'other-tenant').send(body).expect(404);
+    await post()
+      .send({ ...body, payload: {} })
+      .expect(400);
+    await post()
+      .send({ expectedRevision: subscription.revision + 1 })
+      .expect(409);
+    await post().send(body).expect(403, { code: 'subscription_grant_required' });
+    await grant(subscription, { everything: true });
+    access.mockResolvedValueOnce('forbidden');
+    await post().send(body).expect(403, { code: 'agent_unavailable' });
+    const ineligible = await made(OWNER, { prompt: 'Review {{repo}}' });
+    await post(ineligible.id).send({ expectedRevision: ineligible.revision }).expect(409);
+    const count: string[] = [];
+    const now = performance.now();
+    mongoose.set('debug', (collection: string, operation: string) =>
+      count.push(`${collection}.${operation}`),
+    );
+    let accepted;
+    try {
+      accepted = await post().send(body).expect(202);
+    } finally {
+      mongoose.set('debug', false);
+    }
+    if (process.env.MEASURE_MANUAL_EVENT === '1')
+      process.stdout.write(
+        `manual ingress: ${(performance.now() - now).toFixed(1)}ms; ${count.join(', ')}\n`,
+      );
+    const saved = await methods.getAgentTriggerDelivery(accepted.body.key);
+    expect(saved?.requiredWorkerCapability).toBe('subscription_manual_v1');
+    expect(saved?.envelope).toMatchObject({
+      mode: 'fire',
+      input: subscription.prompt,
+      event: { type: MANUAL_SUBSCRIPTION_EVENT },
+      run: { metadata: { revision: subscription.revision } },
+    });
+    expect(parseAgentTriggerEnvelope(saved?.envelope).event).not.toHaveProperty('payload');
+    const claim = {
+      workerId: 'worker',
+      claimToken: 'claim',
+      now: new Date(),
+      leaseUntil: new Date(Date.now() + 60_000),
+    };
+    expect(await methods.claimNextAgentTriggerDelivery(claim)).toBeNull();
+    expect(
+      await methods.claimNextAgentTriggerDelivery({
+        ...claim,
+        workerCapabilities: ['subscription_manual_v1'],
+      }),
+    ).toMatchObject({ deliveryKey: accepted.body.key });
+    expect(await usage(subscription)).toBeUndefined();
+  });
+
+  it('attaches the current grant before reserving and debits a replay only once; records a capped delivery', async () => {
+    const subscription = await made(OWNER, { cap: { perHour: 1 } });
+    const req = fire(subscription);
+    expect(exemptTriggerFromUserLimiter(req)).toBe(false);
+    expect(createTriggerExecutionContext({ ...req, _isAgentTrigger: false })).toBeUndefined();
+    await expect(place(inputFor(req))).rejects.toMatchObject({ refusal: 'consent_missing' });
+    expect(await usage(subscription)).toBeUndefined();
+    await grant(subscription, { everything: true });
+    const count: string[] = [];
+    const now = performance.now();
+    mongoose.set('debug', (collection: string, operation: string) =>
+      count.push(`${collection}.${operation}`),
+    );
+    try {
+      await place(inputFor(req));
+    } finally {
+      mongoose.set('debug', false);
+    }
+    if (process.env.MEASURE_MANUAL_EVENT === '1')
+      process.stdout.write(
+        `manual admission: ${(performance.now() - now).toFixed(1)}ms; ${count.join(', ')}\n`,
+      );
+    const next = fire(subscription);
+    await expect(place(inputFor(req))).rejects.toMatchObject({ refusal: 'duplicate' });
+    await expect(place(inputFor(next))).rejects.toMatchObject({ refusal: 'capped' });
+    expect(await usage(subscription)).toBe(1);
+    const runs = await createTriggerRuns(mongoose).recent(
+      { subject: { kind: 'subscription', id: subscription.id }, owner: OWNER, tenantId: null },
+      10,
+    );
+    expect(runs.map((row) => row.status).sort()).toEqual(['skipped_cap', 'started']);
+    expect(runs.every((row) => row.reply == null)).toBe(true);
+  });
+
+  it('shares the webhook hourly allowance and does not overspend under concurrent manual admissions', async () => {
+    const subscription = await made(OWNER, { cap: { perHour: 2 } });
+    await grant(subscription, { everything: true });
+    const webhook = delivery(subscription.id);
+    const before = performance.now();
+    await place(inputFor(webhook));
+    const ordinaryMs = performance.now() - before;
+    const start = performance.now();
+    const attempts = await Promise.all([0, 1, 2].map(() => outcome(inputFor(fire(subscription)))));
+    if (process.env.MEASURE_MANUAL_EVENT === '1')
+      process.stdout.write(
+        `webhook admission: ${ordinaryMs.toFixed(1)}ms; three concurrent manual admissions: ${(performance.now() - start).toFixed(1)}ms\n`,
+      );
+    expect(attempts.sort()).toEqual(['binding_mismatch', 'binding_mismatch', 'placed']);
+    expect(await usage(subscription)).toBe(2);
+  });
+
+  it('rejects an expired grant before writing a run', async () => {
+    const subscription = await made();
+    await grant(subscription, { everything: true });
+    await mongoose.models.AgentEventSubscription.collection.updateOne(
+      { id: subscription.id },
+      { $set: { 'grant.absoluteExpiresAtMs': Date.now() - 1 } },
+    );
+    await expect(place(inputFor(fire(subscription)))).rejects.toMatchObject({
+      refusal: 'consent_expired',
+    });
+    expect(await usage(subscription)).toBeUndefined();
+    expect(await mongoose.models.ScheduleRun.countDocuments()).toBe(0);
+  });
+
+  it('does not debit when revoked between the grant read and the quota write', async () => {
+    const subscription = await made();
+    await grant(subscription, { everything: true });
+    const runs = createTriggerRuns(mongoose);
+    const reserve = runs.reserve;
+    jest.spyOn(runs, 'reserve').mockImplementation(async (...args) => {
+      await storage.revokeRunGrant(identityOf(subscription), 'grant-1');
+      return reserve(...args);
+    });
+    host = build({ runs });
+    await expect(place(inputFor(fire(subscription)))).rejects.toMatchObject({
+      refusal: 'binding_mismatch',
+    });
+    expect(await usage(subscription)).toBeUndefined();
+  });
+
+  it('refuses edited and disabled revisions and records an out-of-balance skip without debit', async () => {
+    const subscription = await made();
+    await grant(subscription, { everything: true });
+    host = build({ isOutOfBalance: async () => true });
+    const envelope = manualEnvelope(subscription);
+    if (envelope.mode !== 'fire') throw new Error('Expected manual fire');
+    const skip = { idempotencyKey: 'manual_balance' };
+    expect(await host.skipForBalance(envelope, skip)).toBe(true);
+    expect(await usage(subscription)).toBeUndefined();
+    await subscriptions.update(subscription.id, OWNER, { enabled: false });
+    expect(await host.skipForBalance(envelope, { idempotencyKey: 'manual_disabled' })).toBe(false);
+    await expect(place(inputFor(fire(subscription)))).rejects.toMatchObject({
+      refusal: 'binding_mismatch',
+    });
+    await subscriptions.update(subscription.id, OWNER, { enabled: true });
+    await expect(place(inputFor(fire(subscription)))).rejects.toMatchObject({
+      refusal: 'binding_mismatch',
+    });
+    expect(await usage(subscription)).toBeUndefined();
+  });
 });
 
 describe('project admission for event chats', () => {
@@ -2431,7 +2661,7 @@ describe("a subscription's runs on record", () => {
         { id: connectionId },
         { $set: { status: 'active' } },
       );
-      access.mockResolvedValue('forbidden' as AgentAccess);
+      access.mockResolvedValue('forbidden');
       const second = delivery(subscription.id);
       expect(await refusal(inputFor(second))).toBe('rbac_denied');
       expect(await refused(subscription, second)).toMatchObject({
@@ -2623,7 +2853,7 @@ describe("a subscription's runs on record", () => {
             { id: connectionId },
             { $set: { status: 'suspended' } },
           );
-        if (reason === 'rbac_denied') access.mockResolvedValue('forbidden' as AgentAccess);
+        if (reason === 'rbac_denied') access.mockResolvedValue('forbidden');
         const req = delivery(subscription.id);
         const thrown = await turned(inputFor(req));
         saidOnce(

@@ -38,6 +38,7 @@ const writes = [
   ['post', '/subscriptions'],
   ['patch', '/subscriptions/sub_1'],
   ['post', '/subscriptions/sub_1/grant'],
+  ['post', '/subscriptions/sub_1/run'],
 ];
 const role = (permissions) => getRoleByName.mockResolvedValue({ permissions });
 

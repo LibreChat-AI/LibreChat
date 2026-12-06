@@ -1,5 +1,10 @@
 import { randomUUID } from 'node:crypto';
-import type { Connection, Subscription, SubscriptionUpdate } from 'librechat-data-provider';
+import type {
+  Connection,
+  Subscription,
+  SubscriptionUpdate,
+  SubscriptionIdentity,
+} from 'librechat-data-provider';
 import type { SubscriptionRecord } from '~/models/subscription';
 import type { DuplicateKeyError } from './triggerRun';
 import { SUBSCRIPTION_SLOT_INDEX, createAgentEventSubscriptionModel } from '~/models/subscription';
@@ -103,6 +108,12 @@ export type Subscriptions = {
     perHour: number,
     revision: number,
     at?: Date,
+  ) => Promise<'taken' | 'capped' | 'stale'>;
+  /** Takes a manual run only while the exact grant and configuration are still live. */
+  takeManual: (
+    identity: SubscriptionIdentity,
+    binding: { revision: number; grant: string; expiresAtMs: number },
+    perHour: number,
   ) => Promise<'taken' | 'capped' | 'stale'>;
   /**
    * Counts a finished run into the subscription's failure streak: a success ends the streak,
@@ -423,6 +434,41 @@ export function createSubscriptions(mongoose: typeof import('mongoose')): Subscr
     return 'capped';
   }
 
+  const takeManual: Subscriptions['takeManual'] = async (identity, binding, perHour) => {
+    if (perHour < 1) return 'capped';
+    const hour = hourOf(new Date());
+    const live = {
+      id: identity.subscriptionId,
+      user: identity.ownerId,
+      tenantId: identity.tenantId,
+      agentId: identity.agentId,
+      enabled: true,
+      revision: binding.revision,
+      'grant.revision': binding.grant,
+      'grant.revokedAtMs': null,
+      $expr: { $lt: ['$$NOW', new Date(binding.expiresAtMs)] },
+    };
+    const fresh = { $lt: [{ $ifNull: ['$usage.hour', new Date(0)] }, hour] };
+    const taken = await Model.updateOne(
+      {
+        ...live,
+        $or: [{ usage: null }, { 'usage.hour': { $lt: hour } }, { 'usage.runs': { $lt: perHour } }],
+      },
+      [
+        {
+          $set: {
+            usage: {
+              hour: { $cond: [fresh, hour, '$usage.hour'] },
+              runs: { $cond: [fresh, 1, { $add: ['$usage.runs', 1] }] },
+            },
+          },
+        },
+      ],
+    );
+    if (taken.modifiedCount === 1) return 'taken';
+    return (await Model.exists(live)) ? 'capped' : 'stale';
+  };
+
   async function tally(
     id: string,
     owner: string,
@@ -479,6 +525,7 @@ export function createSubscriptions(mongoose: typeof import('mongoose')): Subscr
     listening,
     stopSubjects,
     take,
+    takeManual,
     tally,
     count,
   };

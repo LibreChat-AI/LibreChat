@@ -12,6 +12,7 @@ import { toDetail, toNotice } from '../events/turn';
  * enqueues one: the public event route stamps every delivery it takes with the API key.
  */
 export const SUBSCRIPTION_SOURCE = 'subscription';
+export const MANUAL_SUBSCRIPTION_EVENT = 'subscription.manual';
 
 export type { ExecutionPrincipal } from './principal';
 
@@ -146,7 +147,13 @@ export function createTriggerExecutionContext(req: TriggerRequest): ExecutionCon
     if (id.length === 0 || !carried)
       throw new Error('Agent trigger names a subscription as its source without identifying it.');
     const who = Object.freeze({ kind: 'subscription', id } as const);
-    return triggered(req, body?.agent_id, { subject: who, delivery: carried }, false, false);
+    return triggered(
+      req,
+      body?.agent_id,
+      { subject: who, delivery: carried },
+      fire != null && carried.event.type === MANUAL_SUBSCRIPTION_EVENT,
+      false,
+    );
   }
   if (source?.type !== 'remote_api_key') {
     // Only a delivery the server made for itself reports work an earlier run began: a task's
@@ -323,7 +330,8 @@ export function restoreExecutionContext(
     // A turn that reports earlier work keeps the root agent of the run that began it.
     complete ? (saved?.origin?.agentId ?? metadata.agent_id) : undefined,
     { subject: who, delivery: saved?.delivery, origin: saved?.origin },
-    metadata.scheduleManual === true,
+    metadata.scheduleManual === true ||
+      (who?.kind === 'subscription' && saved?.delivery?.event.type === MANUAL_SUBSCRIPTION_EVENT),
     true,
   );
 }

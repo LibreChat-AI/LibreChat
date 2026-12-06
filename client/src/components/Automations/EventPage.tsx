@@ -41,6 +41,7 @@ import Back from '~/components/Workspace/Page/Back';
 import { subscriptionTitle } from './items';
 import { useEventForm } from './eventForm';
 import DeleteDialog from './DeleteDialog';
+import RunNow from './RunNow';
 import '~/components/Workspace/Page/page.css';
 
 const PAGE_FORM_ID = 'automations-event-page-form';
@@ -60,6 +61,7 @@ interface EventPageProps {
   placeholders: boolean;
   /** Server-reported maximum conditions per subscription. */
   ruleLimit?: number;
+  manualRuns?: boolean;
   /** True when the subscription disappeared from the list while open (e.g., deleted in another tab). */
   removed?: boolean;
   /** Returns to Activity / list. */
@@ -79,6 +81,7 @@ export default function EventPage({
   decided,
   placeholders,
   ruleLimit,
+  manualRuns,
   removed = false,
   onLeave,
 }: EventPageProps) {
@@ -100,6 +103,7 @@ export default function EventPage({
         decided={decided}
         placeholders={placeholders}
         ruleLimit={ruleLimit}
+        manualRuns={manualRuns}
         removed={removed}
         onLeave={onLeave}
         onSaved={(next) => setSaved((prev) => ({ subscription: next, round: prev.round + 1 }))}
@@ -118,6 +122,7 @@ function EventPageBody({
   decided,
   placeholders,
   ruleLimit,
+  manualRuns,
   removed,
   onLeave,
   onSaved,
@@ -131,6 +136,7 @@ function EventPageBody({
   decided?: readonly SubscriptionActors[];
   placeholders: boolean;
   ruleLimit?: number;
+  manualRuns?: boolean;
   removed: boolean;
   onLeave: () => void;
   onSaved: (subscription: Subscription) => void;
@@ -530,6 +536,15 @@ function EventPageBody({
                         {localize('com_ui_events_test')}
                       </Button>
                     </div>
+
+                    {manualRuns && !readOnly && !removed && (
+                      <RunNow
+                        key={current.revision}
+                        subscription={current}
+                        granted={!grant.isError && grantState === 'active'}
+                        disabled={f.isDirty || f.isSaving || f.toggling}
+                      />
+                    )}
 
                     {!readOnly && (
                       <p className="text-text-secondary text-xs">

@@ -1,4 +1,7 @@
-import { logger } from '@librechat/data-schemas';
+import {
+  AGENT_TRIGGER_WORKER_CAPABILITY_SUBSCRIPTION_MANUAL_V1,
+  logger,
+} from '@librechat/data-schemas';
 import {
   whenFits,
   Permissions,
@@ -8,6 +11,7 @@ import {
   subscriptionShape,
   supportsGroupWindow,
   placeholders,
+  canRunSubscriptionManually,
   subscriptionCreateSchema,
   subscriptionUpdateSchema,
   SUBSCRIPTION_RUNS_DEFAULT,
@@ -41,16 +45,20 @@ import type {
 } from '@librechat/data-schemas';
 import type { Response } from 'express';
 import type { ResolveChatProjectContextDeps } from '~/projects/context';
+import type { AgentTriggerService } from '~/agents/triggers/service';
 import type { RunGrantHandlers } from '~/agents/authority/handlers';
 import type { RunGrantService } from '~/agents/authority/service';
 import type { ProjectsAccessDeps } from '~/projects/access';
 import type { AgentAccess } from '~/schedules/access';
+import type { SubscriptionHost } from './subject';
 import type { RunSettings } from './settings';
 import type { ServerRequest } from '~/types';
 import { createRunGrantHandlers } from '~/agents/authority/handlers';
+import { RunGrantPolicyError } from '~/agents/authority/policy';
 import { isSameChatProjectTenant } from '~/projects/context';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { canUseProjects } from '~/projects/access';
+import { manualEnvelope } from './manual';
 import { RUN_DEFAULTS } from './settings';
 import { ACTOR_RULES } from './controls';
 import { preview } from './preview';
@@ -79,6 +87,9 @@ export type SubscriptionCode =
   | 'subscription_not_found'
   | 'subscription_conflict'
   | 'subscription_limit'
+  | 'subscription_manual_disabled'
+  | 'subscription_manual_ineligible'
+  | 'subscription_grant_required'
   | 'project_unavailable'
   | 'project_selection_unavailable'
   | 'agent_unavailable'
@@ -94,6 +105,9 @@ const statuses: Record<SubscriptionCode, number> = {
   subscription_not_found: 404,
   subscription_conflict: 409,
   subscription_limit: 409,
+  subscription_manual_disabled: 404,
+  subscription_manual_ineligible: 409,
+  subscription_grant_required: 403,
   project_unavailable: 404,
   project_selection_unavailable: 409,
   agent_unavailable: 403,
@@ -112,6 +126,7 @@ export interface SubscriptionHandlersDeps {
   /** Who may start a run, for a subscription created without saying. Absent: `write`. */
   actors?: (user: IUser) => SubscriptionActors;
   /** The service that holds subscriptions' grants, built on first use. */
+  manual?: Pick<AgentTriggerService, 'enqueue'> & Pick<SubscriptionHost, 'checkManualGrant'>;
   grants: () => RunGrantService<SubscriptionIdentity>;
   /**
    * The record of subscriptions' runs: an owner's latest, and whether a run can be put on
@@ -129,7 +144,7 @@ export interface SubscriptionHandlersDeps {
    * Absent, or without `rules`, the defaults every deployment starts with.
    */
   bounds?: () => Promise<
-    Pick<RunSettings, 'listed'> & Partial<Pick<RunSettings, 'rules' | 'activity'>>
+    Pick<RunSettings, 'listed'> & Partial<Pick<RunSettings, 'rules' | 'activity'>> & { manualRuns?: boolean }
   >;
   /**
    * Whether the user may use a connection: it is shared with them. A connection they may not
@@ -179,6 +194,7 @@ export interface SubscriptionHandlers {
   update: (req: ServerRequest, res: Response) => Promise<void>;
   remove: (req: ServerRequest, res: Response) => Promise<void>;
   /** The latest runs of the caller's subscription in the request's path, the latest first. */
+  run: (req: ServerRequest, res: Response) => Promise<void>;
   runs: (req: ServerRequest, res: Response) => Promise<void>;
   connections: (req: ServerRequest, res: Response) => Promise<void>;
   /** What the caller's subscription's latest events did, the latest first. */
@@ -586,10 +602,10 @@ export function createSubscriptionHandlers(deps: SubscriptionHandlersDeps): Subs
       // Whether a run can be put on record is the deployment's, not a subscription's: it is
       // read beside the list, and once it holds it is remembered and costs nothing. So are
       // the actor rules an event can be held to, which the list says for the same reason.
-      const [listed, recorded, limit] = await Promise.all([
+      const [listed, recorded, bounds] = await Promise.all([
         deps.subscriptions.list(req.user.id, agentId),
         deps.runs?.recorded(),
-        rules(),
+        deps.bounds?.(),
       ]);
       const subscriptions = listed.filter(
         (subscription) => (subscription.tenantId ?? null) === tenantId,
@@ -599,9 +615,49 @@ export function createSubscriptionHandlers(deps: SubscriptionHandlersDeps): Subs
         ...(recorded != null && { recorded }),
         actors: [...ACTOR_RULES],
         placeholders: true,
-        rules: limit,
+        rules: bounds?.rules ?? SUBSCRIPTION_RULES_DEFAULT,
         reply: true,
+        ...(deps.manual && bounds?.manualRuns === true && { manualRuns: true }),
       });
+    }),
+
+    run: handler(async (req, res) => {
+      const manual = deps.manual;
+      if (!manual) throw new Refusal('subscription_manual_disabled');
+      const body: unknown = req.body;
+      if (
+        body == null ||
+        typeof body !== 'object' ||
+        Array.isArray(body) ||
+        Object.keys(body).length !== 1 ||
+        !('expectedRevision' in body) ||
+        typeof body.expectedRevision !== 'number' ||
+        !Number.isSafeInteger(body.expectedRevision) ||
+        body.expectedRevision < 0
+      )
+        throw new Refusal('subscription_invalid');
+      const [current, config] = await Promise.all([mine(req), eventConfig()]);
+      if (config?.enabled !== true || config.manualRuns !== true)
+        throw new Refusal('subscription_manual_disabled');
+      if (!current || current.user !== req.user.id) throw new Refusal('subscription_not_found');
+      if (current.revision !== body.expectedRevision) throw new Refusal('subscription_conflict');
+      if (!canRunSubscriptionManually(current)) throw new Refusal('subscription_manual_ineligible');
+      const [access, hasGrant] = await Promise.all([
+        deps.access(current.agentId, req.user),
+        manual.checkManualGrant(current).then(
+          () => true,
+          (error: unknown) => {
+            if (error instanceof RunGrantPolicyError) return false;
+            throw error;
+          },
+        ),
+      ]);
+      if (access !== 'ok') throw new Refusal('agent_unavailable');
+      if (!hasGrant) throw new Refusal('subscription_grant_required');
+      const { deliveryKey } = await manual.enqueue(manualEnvelope(current), {
+        requiredWorkerCapability: AGENT_TRIGGER_WORKER_CAPABILITY_SUBSCRIPTION_MANUAL_V1,
+      });
+      res.status(202).json({ key: deliveryKey });
     }),
 
     runs: handler(async (req, res) => {

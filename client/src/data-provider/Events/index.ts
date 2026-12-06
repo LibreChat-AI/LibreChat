@@ -188,6 +188,18 @@ export function useEventActivity(id: string, enabled = true) {
   );
 }
 
+export function useEventRun(id: string) {
+  const client = useQueryClient();
+  return useMutation(
+    [MutationKeys.runAgentEventSubscription, id],
+    (expectedRevision: number) => dataService.runAgentEventSubscription(id, { expectedRevision }),
+    {
+      retry: false,
+      onSuccess: () => staleEventRuns(client),
+    },
+  );
+}
+
 /** Runs a sample of one event type through a subscription's rules; nothing is started. */
 export function useEventTest(id: string) {
   return useMutation<SubscriptionTestResult, unknown, string>(

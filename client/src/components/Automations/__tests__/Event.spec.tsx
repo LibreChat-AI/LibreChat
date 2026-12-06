@@ -44,6 +44,7 @@ jest.mock('librechat-data-provider', () => ({
     getAgentEventSubscriptionGrant: jest.fn(),
     getAgentEventSubscriptionRuns: jest.fn(),
     updateAgentEventSubscription: jest.fn(),
+    runAgentEventSubscription: jest.fn(),
   },
 }));
 
@@ -96,6 +97,69 @@ describe('Event full-page route', () => {
       offer: { digest: 'offer-1', maxLifetimeHours: 168, everything: true },
     });
     service.getAgentEventSubscriptionRuns.mockResolvedValue({ runs: [] });
+  });
+
+  function renderRunPage(subscription: Subscription, manualRuns = true) {
+    service.getAgentEventSubscriptions.mockResolvedValue({
+      subscriptions: [subscription],
+      manualRuns,
+    });
+    service.getAgentEventConnections.mockResolvedValue({ connections: [linearConnection] });
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+      logger: { log: () => {}, warn: () => {}, error: () => {} },
+    });
+    render(
+      <QueryClientProvider client={client}>
+        <JotaiProvider store={createStore()}>
+          <MemoryRouter>
+            <Event id={subscription.id} onLeave={jest.fn()} />
+          </MemoryRouter>
+        </JotaiProvider>
+      </QueryClientProvider>,
+    );
+  }
+
+  it.each([
+    ['opt-in is off', linearSub, false],
+    ['subscription is paused', { ...linearSub, enabled: false }, true],
+    ['prompt needs a provider event', { ...linearSub, prompt: 'Review {{repo}}' }, true],
+    ['delivery targets an item', { ...linearSub, group: { by: 'item' as const } }, true],
+  ])('hides Run Now when %s', async (_reason, subscription, enabled) => {
+    renderRunPage(subscription, enabled);
+    await screen.findByRole('button', { name: 'com_ui_events_test' });
+    expect(
+      screen.queryByRole('button', { name: 'com_ui_schedule_run_now' }),
+    ).not.toBeInTheDocument();
+  });
+
+  it('sends the saved revision once while pending, then announces queue acceptance', async () => {
+    let complete: (value: { key: string }) => void = () => undefined;
+    service.runAgentEventSubscription.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          complete = resolve;
+        }),
+    );
+    renderRunPage(linearSub);
+    const button = await screen.findByRole('button', { name: 'com_ui_schedule_run_now' });
+    await userEvent.click(button);
+    expect(button).toBeDisabled();
+    expect(service.runAgentEventSubscription).toHaveBeenCalledTimes(1);
+    expect(service.runAgentEventSubscription).toHaveBeenCalledWith(linearSub.id, {
+      expectedRevision: linearSub.revision,
+    });
+    await act(async () => complete({ key: 'queued' }));
+    expect(await screen.findByText('com_ui_events_run_queued')).toBeInTheDocument();
+  });
+
+  it('reports a safe failure without retrying or showing server text', async () => {
+    service.runAgentEventSubscription.mockRejectedValueOnce(new Error('internal diagnostic'));
+    renderRunPage(linearSub);
+    await userEvent.click(await screen.findByRole('button', { name: 'com_ui_schedule_run_now' }));
+    expect(await screen.findByText('com_ui_events_run_refused')).toBeInTheDocument();
+    expect(screen.queryByText('internal diagnostic')).not.toBeInTheDocument();
+    expect(service.runAgentEventSubscription).toHaveBeenCalledTimes(1);
   });
 
   it('surfaces connection-loading errors for an existing subscription and recovers on Retry', async () => {

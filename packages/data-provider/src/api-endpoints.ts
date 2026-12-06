@@ -614,6 +614,7 @@ export const agentEventSubscriptionRuns = (id: string, limit?: number) =>
   `${agentEventSubscription(id)}/runs${buildQuery({ limit })}`;
 export const agentEventSubscriptionActivity = (id: string, before?: string) =>
   `${agentEventSubscription(id)}/activity${buildQuery({ before })}`;
+export const agentEventSubscriptionRun = (id: string) => `${agentEventSubscription(id)}/run`;
 export const agentEventSubscriptionTest = (id: string) => `${agentEventSubscription(id)}/test`;
 export const agentEventActivity = (before?: string) =>
   `${agentEvents()}/activity${buildQuery({ before })}`;

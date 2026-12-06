@@ -413,6 +413,8 @@ export interface Subscription {
 
 export interface SubscriptionsResponse {
   subscriptions: Subscription[];
+  /** Whether manual runs are enabled on this deployment. */
+  manualRuns?: boolean;
   /**
    * Whether this deployment can put a subscription's runs on record. While it cannot, no
    * delivery starts a run and none leaves a trace. Absent from a server that does not say.
@@ -522,6 +524,14 @@ export interface EventActivityPage {
 }
 
 /** A sample of one event type, run through a subscription's rules. */
+export interface SubscriptionRunRequest {
+  expectedRevision: number;
+}
+
+export interface SubscriptionRunQueued {
+  key: string;
+}
+
 export interface SubscriptionTestRequest {
   type: string;
 }

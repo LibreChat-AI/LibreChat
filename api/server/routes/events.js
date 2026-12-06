@@ -10,6 +10,7 @@ const {
   createSubscriptions,
 } = require('@librechat/data-schemas');
 const {
+  isEnabled,
   isAuditFailClosed,
   generateCheckAccess,
   createSetupHandlers,
@@ -19,11 +20,14 @@ const {
 } = require('@librechat/api');
 const { resolveAgentFireAccess } = require('~/server/services/Schedules/access');
 const { requireCapability, hasCapability } = require('~/server/middleware/roles/capabilities');
-const { agentTriggerDeadLetters } = require('~/server/services/Agents/triggers');
+const {
+  agentTriggerDeadLetters,
+  enqueueAgentTrigger,
+} = require('~/server/services/Agents/triggers');
 const connections = require('~/server/services/Events/connections');
 const sources = require('~/server/services/Events/sources');
 const tokens = require('~/server/services/Events/tokens');
-const { requireJwtAuth } = require('~/server/middleware');
+const { requireJwtAuth, messageIpLimiter } = require('~/server/middleware');
 const { getAppConfig } = require('~/server/services/Config/app');
 const { getRoleByName, getChatProject, recordAuditEntry } = require('~/models');
 
@@ -49,6 +53,11 @@ const handlers = createSubscriptionHandlers({
   access: resolveAgentFireAccess,
   projects: { getRoleByName, getChatProject },
   getAppConfig,
+  manual: {
+    enqueue: enqueueAgentTrigger,
+    checkManualGrant: (subscription) =>
+      require('~/server/services/Events/subject').checkManualGrant(subscription),
+  },
   grants: () => require('~/server/services/Events/subject').service,
   runs: createTriggerRuns(mongoose),
   log: createEventLogs(mongoose),
@@ -120,6 +129,12 @@ router.get('/subscriptions', checkUse, handlers.list);
 router.post('/subscriptions', checkCreate, handlers.create);
 router.patch('/subscriptions/:id', checkCreate, handlers.update);
 router.delete('/subscriptions/:id', checkUse, handlers.remove);
+router.post(
+  '/subscriptions/:id/run',
+  ...(isEnabled(process.env.LIMIT_MESSAGE_IP) ? [messageIpLimiter] : []),
+  checkCreate,
+  handlers.run,
+);
 router.get('/subscriptions/:id/runs', checkUse, handlers.runs);
 router.get('/subscriptions/:id/activity', checkUse, handlers.activity);
 router.post('/subscriptions/:id/test', checkUse, handlers.test);

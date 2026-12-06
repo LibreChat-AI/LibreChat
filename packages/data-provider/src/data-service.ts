@@ -39,6 +39,8 @@ import type {
   SubscriptionsResponse,
   SubscriptionRunsResponse,
   SubscriptionTestRequest,
+  SubscriptionRunRequest,
+  SubscriptionRunQueued,
   SubscriptionTestResult,
   EventActivityPage,
   Subscription,
@@ -2608,6 +2610,13 @@ export function getAgentEventSetupActivity(before?: string): Promise<EventActivi
   return request.get(endpoints.agentEventSetupActivity(before));
 }
 /** Runs a sample of one event type through the subscription's rules; nothing is started. */
+export function runAgentEventSubscription(
+  id: string,
+  body: SubscriptionRunRequest,
+): Promise<SubscriptionRunQueued> {
+  return request.post(endpoints.agentEventSubscriptionRun(id), body);
+}
+
 export function testAgentEventSubscription(
   id: string,
   body: SubscriptionTestRequest,

@@ -786,6 +786,9 @@ export default function AutomationsPanel() {
         decided={subscriptions.data?.actors}
         placeholders={subscriptions.data?.placeholders === true}
         ruleLimit={subscriptions.data?.rules}
+        manualRuns={
+          subscriptions.data?.manualRuns === true && subscriptions.data?.recorded !== false
+        }
         removed={subscriptionRemoved}
         onBack={() => {
           const target = pendingFocusRef.current;
