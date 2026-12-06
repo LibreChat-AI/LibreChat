@@ -3,6 +3,16 @@ import type { DiscordRegistration } from 'librechat-data-provider';
 import type { Model } from 'mongoose';
 import { applyTenantIsolation } from '../plugins/tenantIsolation';
 
+export interface ConfirmationReceipt {
+  token: string;
+  linkId: string;
+  revision: string;
+  generation: string;
+  epoch?: number;
+  eventId: string;
+  leaseUntil: Date;
+  expiresAt: Date;
+}
 export interface ApplicationRecord {
   _id: string;
   tenantId?: string;
@@ -15,6 +25,8 @@ export interface ApplicationRecord {
   publicKey?: string;
   name?: string;
   registration?: DiscordRegistration;
+  confirmation?: ConfirmationReceipt;
+  registrationChange?: { previous: string; next: DiscordRegistration };
   encryptedBotToken?: string;
   encryptedClientSecret?: string;
 }
@@ -34,6 +46,8 @@ export function createApplicationModel(db: typeof import('mongoose')): Model<App
     botUserId: String,
     publicKey: String,
     name: String,
+    registrationChange: { type: Schema.Types.Mixed, select: false },
+    confirmation: { type: Schema.Types.Mixed, select: false },
     registration: { type: Schema.Types.Mixed, select: false },
     encryptedBotToken: { type: String, select: false },
     encryptedClientSecret: { type: String, select: false },
