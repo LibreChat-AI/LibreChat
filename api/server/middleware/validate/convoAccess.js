@@ -77,7 +77,7 @@ const validateConvoAccess = async (req, res, next) => {
       if (cache) {
         await logViolation(req, res, type, errorMessage, score);
       }
-      return await denyRequest(req, res, errorMessage);
+      return await denyRequest(req, res, errorMessage, false);
     }
 
     if (cache) {

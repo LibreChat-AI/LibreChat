@@ -22,7 +22,7 @@ import type { Providers, Referred } from './providers';
 import type { WatchSettings } from './settings';
 import type { EventConfig } from './settings';
 import type { ServerRequest } from '~/types';
-import { governs, pauseOf, WATCH_TOOL, UNWATCH_TOOL } from './controls';
+import { governs, pauseOf, matchesWatchRevision, WATCH_TOOL, UNWATCH_TOOL } from './controls';
 import { AgentTriggerExecutionError } from '~/agents/triggers/host';
 import { generationBusy } from '~/agents/triggers/bindingResolver';
 import { SUBSCRIPTION_SOURCE } from '~/agents/authority/context';
@@ -257,6 +257,9 @@ export function createWatchContinueResolver(deps: WatchContinueResolverDeps): Co
     }
     if (!governs(watch, subscription)) {
       throw refused('Watching is no longer allowed here.', false, 'WATCH_NOT_ALLOWED');
+    }
+    if (!matchesWatchRevision(envelope.event.payload, subscription.revision)) {
+      throw refused('The subscription changed since this event was routed.', false, 'WATCH_STALE');
     }
     if (deps.getGenerationJob != null) {
       let active;

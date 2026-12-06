@@ -34,7 +34,7 @@ const {
   seedTurnConversation,
   announceReply,
   needsRetentionConversation,
-  getConversationWriteContext,
+  saveTurnMessageAfterConversation,
   savePrivateTextMessage,
   getTurnSaveMetadata,
   stampPrivateTextMessage,
@@ -1357,23 +1357,33 @@ class BaseClient {
     if (needsRetentionConversation(req)) {
       req.resolvedConversation = await db.getConvo(req.user.id, message.conversationId);
     }
-    const reqCtx = getConversationWriteContext(req);
-    const savedMessage = await savePrivateTextMessage(
-      db.saveMessage,
-      req,
-      reqCtx,
-      {
-        ...message,
-        endpoint: options.endpoint,
-        unfinished: false,
-        user,
-        ...(hasAddedConvo && { addedConvo: true }),
-      },
-      getTurnSaveMetadata(
-        req,
-        'api/app/clients/BaseClient.js - saveMessageToDatabase #saveMessage',
-        message,
-      ),
+    const conversationFields = this.getTurnConversationFields(
+      options,
+      message.conversationId,
+      endpointOptions,
+      'api/app/clients/BaseClient.js - saveMessageToDatabase #saveConvo',
+    );
+    const { ctx: reqCtx, message: savedMessage } = await saveTurnMessageAfterConversation(
+      db,
+      conversationFields,
+      (context) =>
+        savePrivateTextMessage(
+          db.saveMessage,
+          req,
+          context,
+          {
+            ...message,
+            endpoint: options.endpoint,
+            unfinished: false,
+            user,
+            ...(hasAddedConvo && { addedConvo: true }),
+          },
+          getTurnSaveMetadata(
+            req,
+            'api/app/clients/BaseClient.js - saveMessageToDatabase #saveMessage',
+            message,
+          ),
+        ),
     );
 
     /** Only a reply that is actually in the message history may light an indicator: a write
@@ -1406,12 +1416,7 @@ class BaseClient {
     }
 
     const { conversation, initialized } = await saveTurnConversation(db, {
-      ...this.getTurnConversationFields(
-        options,
-        message.conversationId,
-        endpointOptions,
-        'api/app/clients/BaseClient.js - saveMessageToDatabase #saveConvo',
-      ),
+      ...conversationFields,
       ctx: reqCtx,
       initialized: this.fetchedConvo === true,
       savedMessageId: savedMessage?._id,

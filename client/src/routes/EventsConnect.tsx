@@ -118,9 +118,11 @@ export default function EventsConnect() {
 
   return (
     <main className="bg-surface-primary text-text-primary min-h-screen">
-      <div className="mx-auto flex max-w-xl flex-col gap-4 p-6">
-        <h1 className="text-xl font-semibold">{localize('com_ui_events_connect_title')}</h1>
-        <p className="text-text-secondary text-sm">
+      <div className="mx-auto flex w-full max-w-xl flex-col gap-4 p-4 sm:p-6">
+        <h1 className="text-xl font-semibold wrap-anywhere">
+          {localize('com_ui_events_connect_title')}
+        </h1>
+        <p className="text-text-secondary text-sm wrap-anywhere">
           {localize('com_ui_events_connections_description')}
         </p>
         {location.search || location.hash ? (

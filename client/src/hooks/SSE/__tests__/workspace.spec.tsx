@@ -5,6 +5,7 @@ import { RecoilRoot, useSetRecoilState } from 'recoil';
 import { act, renderHook } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { submissionByIndex, useEventHandlers } from '@librechat/chat/react';
+import { hydrateSubmissionMessages, buildResumeEventSubmission } from '@librechat/chat';
 import { Constants, EModelEndpoint, QueryKeys, LocalStorageKeys } from 'librechat-data-provider';
 import type {
   ChatCreatedFrame,
@@ -20,8 +21,8 @@ import {
   getActiveComposerDraftId,
 } from '~/utils/drafts';
 import { setFileSearchChoice, getFileSearchChoice, clearFileSearchChoices } from '~/utils/choices';
+import { adoptDraftApproval, pickDraftApproval, mergeDraftApproval } from '~/utils/draftApproval';
 import { beginFileSearchUpload, completeFileSearchUpload } from '~/hooks/Files/search';
-import { pickDraftApproval, mergeDraftApproval } from '~/utils/draftApproval';
 import useCodeWorkspace from '~/hooks/Agents/useCodeWorkspace';
 import { StreamHostTestProvider } from 'test/streamHost';
 import store from '~/store';
@@ -438,6 +439,69 @@ describe('draft approval recovery', () => {
       codeApprovalMode: 'acceptEdits',
     });
   });
+
+  it.each([
+    ['direct final', 'same reply', 'ask', 'response-1', 'fullAccess'],
+    ['direct final', 'newer mode', 'acceptEdits', 'response-1', 'acceptEdits'],
+    ['direct final', 'newer reply', 'ask', 'response-2', 'ask'],
+    ['reconnect', 'same reply', 'ask', 'response-1', 'fullAccess'],
+    ['reconnect', 'newer mode', 'acceptEdits', 'response-1', 'acceptEdits'],
+    ['reconnect', 'newer reply', 'ask', 'response-2', 'ask'],
+  ] as const)(
+    '%s reconciles %s against the original saved final frame',
+    (source, _, mode, reply, expected) => {
+      const messages: TMessage[] = [];
+      const { result, submission, queryClient } = setup(initialConversation, false, messages);
+      submission.conversation = {
+        ...submission.conversation,
+        conversationId: undefined,
+        codeApprovalMode: 'ask',
+      };
+      const id = 'saved-chat';
+      const saved = {
+        ...initialConversation,
+        conversationId: id,
+        codeApprovalMode: 'ask' as const,
+        lastResponseAt: '2026-11-21T12:01:00Z',
+        lastResponseMessageId: submission.initialResponse.messageId,
+      };
+      pickDraftApproval(queryClient, submission, 'fullAccess');
+      const response = { ...submission.initialResponse, conversationId: id };
+      const hydrated: EventSubmission = {
+        ...hydrateSubmissionMessages(submission, id),
+        initialResponse: response,
+      };
+      adoptDraftApproval(queryClient, submission, id, hydrated);
+      const final =
+        source === 'reconnect'
+          ? buildResumeEventSubmission(hydrated, hydrated.userMessage, {
+              conversationId: id,
+              responseMessageId: response.messageId,
+              runSteps: [],
+            })
+          : hydrated;
+      messages.push(final.userMessage, response);
+      act(() => result.current.setConversation({ ...saved, codeApprovalMode: 'fullAccess' }));
+      act(() =>
+        result.current.finalHandler(
+          {
+            conversation: saved,
+            requestMessage: final.userMessage,
+            responseMessage: { ...response, text: 'Finished reply' },
+          },
+          final,
+        ),
+      );
+      expect(result.current.conversation?.codeApprovalMode).toBe('fullAccess');
+
+      const record = { ...saved, codeApprovalMode: mode, lastResponseMessageId: reply };
+      expect(mergeDraftApproval(queryClient, record)).toEqual({
+        ...record,
+        codeApprovalMode: expected,
+      });
+      queryClient.clear();
+    },
+  );
 
   it('does not recover a departed run into another chat', async () => {
     const { result, submission, queryClient, newConversation } = setup();

@@ -164,14 +164,17 @@ const Menu: React.FC<MenuProps> = ({
         key={itemKey(item, index)}
         id={item.id}
         className={cn(
-          'group text-text-primary hover:bg-surface-hover focus:bg-surface-hover flex w-full cursor-pointer items-center rounded-lg text-sm outline-hidden',
+          'group text-text-primary hover:bg-surface-hover focus:bg-surface-hover flex w-full cursor-pointer items-center justify-start rounded-lg text-start text-sm font-normal outline-hidden',
           dropdownItemSpacing,
           disabledInkClasses,
           itemClassName,
           item.className,
         )}
         disabled={item.disabled}
-        render={item.render}
+        render={
+          item.render ??
+          (item.hideOnClick === false && item.ref != null ? <button type="button" /> : undefined)
+        }
         ref={item.ref}
         hideOnClick={item.hideOnClick}
         aria-haspopup={item.ariaHasPopup}

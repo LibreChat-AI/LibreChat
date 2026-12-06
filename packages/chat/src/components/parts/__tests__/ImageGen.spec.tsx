@@ -55,9 +55,20 @@ jest.mock('../ImageGenText', () => ({
   ),
 }));
 
+const mockImageRender = jest.fn();
+
 jest.mock('../Image', () => ({
   __esModule: true,
-  default: () => <div data-testid="image" />,
+  default: (props: Record<string, unknown>) => {
+    mockImageRender(props);
+    return (
+      <div
+        data-testid="image"
+        data-width={props.width == null ? '' : String(props.width)}
+        data-height={props.height == null ? '' : String(props.height)}
+      />
+    );
+  },
 }));
 
 jest.mock('../ToolIcon', () => ({
@@ -209,5 +220,81 @@ describe('ImageGen - A11Y-04: screen reader status announcements', () => {
     expect(liveRegion).not.toBeNull();
     expect(liveRegion!.className).toContain('sr-only');
     expect(liveRegion).toHaveTextContent('Image created');
+  });
+});
+
+describe('ImageGen - dimension pass-through', () => {
+  beforeEach(() => {
+    mockImageRender.mockClear();
+  });
+
+  it('prefers stored attachment dimensions over requested size', () => {
+    render(
+      <ImageGen
+        initialProgress={1}
+        isSubmitting={false}
+        toolName="image_gen_oai"
+        args='{"size":"1024x1024"}'
+        attachments={[
+          {
+            file_id: 'f1',
+            filename: 'gen.png',
+            filepath: '/images/gen.png',
+            width: 1536,
+            height: 1024,
+          } as unknown as NonNullable<React.ComponentProps<typeof ImageGen>['attachments']>[number],
+        ]}
+      />,
+    );
+
+    expect(mockImageRender).toHaveBeenCalledWith(
+      expect.objectContaining({ width: 1536, height: 1024 }),
+    );
+  });
+
+  it('falls back to valid requested size when attachment dimensions are missing or corrupted', () => {
+    render(
+      <ImageGen
+        initialProgress={1}
+        isSubmitting={false}
+        toolName="image_gen_oai"
+        args='{"size":"1536x1024"}'
+        attachments={[
+          {
+            file_id: 'f2',
+            filename: 'gen.png',
+            filepath: '/images/gen.png',
+            width: -10,
+            height: 0,
+          } as unknown as NonNullable<React.ComponentProps<typeof ImageGen>['attachments']>[number],
+        ]}
+      />,
+    );
+
+    expect(mockImageRender).toHaveBeenCalledWith(
+      expect.objectContaining({ width: 1536, height: 1024 }),
+    );
+  });
+
+  it('leaves dimensions undefined instead of forcing 1:1 when both size and attachment metadata are absent', () => {
+    render(
+      <ImageGen
+        initialProgress={1}
+        isSubmitting={false}
+        toolName="image_gen_oai"
+        args='{"prompt":"landscape panorama"}'
+        attachments={[
+          {
+            file_id: 'f3',
+            filename: 'panorama.png',
+            filepath: '/images/panorama.png',
+          } as unknown as NonNullable<React.ComponentProps<typeof ImageGen>['attachments']>[number],
+        ]}
+      />,
+    );
+
+    expect(mockImageRender).toHaveBeenCalledWith(
+      expect.objectContaining({ width: undefined, height: undefined }),
+    );
   });
 });

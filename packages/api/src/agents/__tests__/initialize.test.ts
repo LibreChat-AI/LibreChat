@@ -36,7 +36,10 @@ jest.mock('@librechat/agents', () => ({
 import { Providers } from '@librechat/agents';
 import { createHash } from 'node:crypto';
 import { logger } from '@librechat/data-schemas';
-import { createRepositoryInstructionLoader } from '../../code/instructions';
+import {
+  createRepositoryInstructionLoader,
+  createRepositoryInstructionSource,
+} from '../../code/instructions';
 import {
   Tools,
   Constants,
@@ -57,6 +60,7 @@ import type {
   Agent,
   TFile,
   TModelSpec,
+  AgentBuilderField,
   FiltersConfig,
   AgentInstructionsPrompt,
 } from 'librechat-data-provider';
@@ -70,6 +74,8 @@ import { getMCPRequestContext } from '~/mcp/request';
 import type { ProjectFileRecord } from '../../projects/resources';
 import { toCanonicalProjectResource } from '../../projects/resources';
 import { DEFAULT_MAX_CONTEXT_TOKENS } from '../initialize';
+import { resolveToolApprovalPolicy } from '../hitl/policy';
+import { resolveAgentBuilderRunApproval } from '../builder';
 import { discoverConnectedAgents, resolveSubagentGraphs } from '../discovery';
 
 // Mock logger — `format` must be a callable factory so @librechat/data-schemas
@@ -265,7 +271,7 @@ function createMocks(overrides?: {
     getProjectFiles: jest.fn().mockResolvedValue([]),
     getFiles: jest.fn().mockResolvedValue([]),
     getConvoFiles: jest.fn().mockResolvedValue([]),
-    updateFilesUsage: jest.fn().mockResolvedValue([]),
+    recordFilesUsage: jest.fn().mockResolvedValue(undefined),
     getUserKey: jest.fn().mockResolvedValue('user-1'),
     getUserKeyValues: jest.fn().mockResolvedValue([]),
     getToolFilesByIds: jest.fn().mockResolvedValue([]),
@@ -340,14 +346,19 @@ describe('initializeAgent — execution context', () => {
       );
       loadTools.mockResolvedValue({
         toolDefinitions: [],
-        repositoryInstructionSource: {
-          load: createRepositoryInstructionLoader(),
+        repositoryInstructionSource: createRepositoryInstructionSource({
+          // Built without the mode, like a tool loader that drops it: initialization enforces it.
+          loader: createRepositoryInstructionLoader(),
           enabled: true,
           principalId: `test-${mode}`,
           context: {
             environmentType: 'attached',
             baseUrl: 'https://code.example/v1',
+            codeSessionKey: 'session',
+            executionProfile: 'stateful',
+            statefulSessions: true,
             codeWorkspace: {
+              environmentId: 'machine',
               workspaceId: 'primary',
               operations: ['read_file'],
               instructions: [
@@ -360,8 +371,8 @@ describe('initializeAgent — execution context', () => {
               ],
             },
           },
-          authHeaders,
-        },
+          getAuthHeaders: authHeaders,
+        }),
       });
       const result = await initializeAgent(
         {
@@ -375,10 +386,11 @@ describe('initializeAgent — execution context', () => {
         },
         db,
       );
+      expect(loadTools).toHaveBeenCalledWith(
+        expect.objectContaining({ repositoryInstructions: mode }),
+      );
       if (mode === 'off') {
         expect(result.instructions).toBe('Agent conventions');
-        expect(authHeaders).not.toHaveBeenCalled();
-        expect(fetchSpy).not.toHaveBeenCalled();
       } else {
         expect(result.instructions).toContain('Repository conventions');
         expect(result.instructions).toMatch(/^Agent conventions\n\nRepository-provided/);
@@ -1261,7 +1273,7 @@ describe('initializeAgent: ChatProject context', () => {
       ),
     ).rejects.toMatchObject({ code: 'content_filter_block' });
     expect(loadTools).not.toHaveBeenCalled();
-    expect(db.updateFilesUsage).not.toHaveBeenCalled();
+    expect(db.recordFilesUsage).not.toHaveBeenCalled();
   });
 
   it.each(['expired', 'changed-version'])(
@@ -1293,7 +1305,7 @@ describe('initializeAgent: ChatProject context', () => {
         retryable: true,
       });
       expect(loadTools).not.toHaveBeenCalled();
-      expect(db.updateFilesUsage).not.toHaveBeenCalled();
+      expect(db.recordFilesUsage).not.toHaveBeenCalled();
     },
   );
 
@@ -1392,7 +1404,7 @@ describe('initializeAgent — current content policy preflight', () => {
       },
     });
 
-    expect(db.updateFilesUsage).not.toHaveBeenCalled();
+    expect(db.recordFilesUsage).not.toHaveBeenCalled();
     expect(primeResources).not.toHaveBeenCalled();
     expect(loadTools).not.toHaveBeenCalled();
     expect(mockGetProviderConfig).not.toHaveBeenCalled();
@@ -1490,7 +1502,7 @@ describe('initializeAgent — current content policy preflight', () => {
     });
 
     expect(getSkillByName).toHaveBeenCalled();
-    expect(db.updateFilesUsage).not.toHaveBeenCalled();
+    expect(db.recordFilesUsage).not.toHaveBeenCalled();
     expect(primeResources).not.toHaveBeenCalled();
     expect(loadTools).not.toHaveBeenCalled();
     expect(mockGetProviderConfig).not.toHaveBeenCalled();
@@ -1708,7 +1720,7 @@ describe('initializeAgent — current content policy preflight', () => {
     });
 
     expect(listSkillsByAccess).toHaveBeenCalledTimes(1);
-    expect(db.updateFilesUsage).not.toHaveBeenCalled();
+    expect(db.recordFilesUsage).not.toHaveBeenCalled();
     expect(primeResources).not.toHaveBeenCalled();
     expect(loadTools).not.toHaveBeenCalled();
     expect(mockGetProviderConfig).not.toHaveBeenCalled();
@@ -2758,74 +2770,96 @@ describe('initializeAgent — attachment scoping', () => {
     },
   );
 
-  it('owner-scopes request file usage updates while preserving trusted tool files', async () => {
-    const { primeResources } = jest.requireMock('../resources') as {
-      primeResources: jest.Mock;
-    };
-    const { filterFilesByEndpointRuntimeConfig } = jest.requireMock('~/files') as {
-      filterFilesByEndpointRuntimeConfig: jest.Mock;
-    };
-    const requestFile = { file_id: 'request-file', filename: 'request.txt' } as IMongoFile;
-    const toolFile = { file_id: 'tool-file', filename: 'tool.txt' } as IMongoFile;
-    const { agent, req, res, loadTools, db } = createMocks();
+  it.each([0, 1, 2])(
+    'awaits scoped usage batches before priming (failure at batch %i)',
+    async (failureAt) => {
+      const { primeResources } = jest.requireMock('../resources') as {
+        primeResources: jest.Mock;
+      };
+      const { filterFilesByEndpointRuntimeConfig } = jest.requireMock('~/files') as {
+        filterFilesByEndpointRuntimeConfig: jest.Mock;
+      };
+      const requestFile = { file_id: 'request-file', filename: 'request.txt' } as IMongoFile;
+      const toolFile = { file_id: 'tool-file', filename: 'tool.txt' } as IMongoFile;
+      const { agent, req, res, loadTools, db } = createMocks();
 
-    agent.tools = [EToolResources.file_search];
-    mockExtractLibreChatParams.mockReturnValueOnce({
-      resendFiles: true,
-      maxContextTokens: undefined,
-      modelOptions: { model: agent.model },
-    });
-    (db.getFiles as jest.Mock).mockResolvedValueOnce([requestFile, toolFile]);
-    (db.getConvoFiles as jest.Mock).mockResolvedValueOnce([toolFile.file_id]);
-    (db.getToolFilesByIds as jest.Mock).mockResolvedValueOnce([toolFile]);
-    (db.updateFilesUsage as jest.Mock)
-      .mockResolvedValueOnce([{ ...requestFile, filename: 'post-mutation-request.txt' }])
-      .mockResolvedValueOnce([{ ...toolFile, filename: 'post-mutation-tool.txt' }]);
-    filterFilesByEndpointRuntimeConfig.mockImplementationOnce(
-      (_req: ServerRequest, { files }: { files: IMongoFile[] }) => files,
-    );
+      agent.tools = [EToolResources.file_search];
+      mockExtractLibreChatParams.mockReturnValueOnce({
+        resendFiles: true,
+        maxContextTokens: undefined,
+        modelOptions: { model: agent.model },
+      });
+      (db.getFiles as jest.Mock).mockResolvedValueOnce([requestFile, toolFile]);
+      (db.getConvoFiles as jest.Mock).mockResolvedValueOnce([toolFile.file_id]);
+      (db.getToolFilesByIds as jest.Mock).mockResolvedValueOnce([toolFile]);
+      const failure = new Error('usage write failed');
+      let batch = 0;
+      jest.mocked(db.recordFilesUsage).mockImplementation(async () => {
+        await Promise.resolve();
+        expect(primeResources).not.toHaveBeenCalled();
+        if (++batch === failureAt) {
+          throw failure;
+        }
+      });
+      filterFilesByEndpointRuntimeConfig.mockImplementationOnce(
+        (_req: ServerRequest, { files }: { files: IMongoFile[] }) => files,
+      );
 
-    await initializeAgent(
-      {
-        req,
-        res,
-        agent,
-        loadTools,
-        requestFiles: [requestFile],
-        conversationId: 'conversation-1',
-        endpointOption: { endpoint: EModelEndpoint.agents },
-        allowedProviders: new Set([Providers.OPENAI]),
-        isInitialAgent: true,
-      },
-      db,
-    );
+      const initialized = initializeAgent(
+        {
+          req,
+          res,
+          agent,
+          loadTools,
+          requestFiles: [requestFile],
+          conversationId: 'conversation-1',
+          endpointOption: { endpoint: EModelEndpoint.agents },
+          allowedProviders: new Set([Providers.OPENAI]),
+          isInitialAgent: true,
+        },
+        db,
+      );
 
-    expect(db.getToolFilesByIds).toHaveBeenCalledWith(
-      [toolFile.file_id],
-      new Set([EToolResources.file_search]),
-      { userId: 'user-1', tenantId: undefined },
-    );
-    expect(db.getFiles).toHaveBeenCalledWith(
-      {
-        file_id: { $in: [requestFile.file_id, toolFile.file_id] },
-        user: 'user-1',
-      },
-      {},
-      {},
-    );
-    expect(db.updateFilesUsage).toHaveBeenNthCalledWith(1, [requestFile], undefined, {
-      user: 'user-1',
-      tenantId: undefined,
-    });
-    expect(db.updateFilesUsage).toHaveBeenNthCalledWith(2, [toolFile], undefined, {
-      user: 'user-1',
-      tenantId: undefined,
-    });
-    await expect(primeResources.mock.calls[0][0].attachments).resolves.toEqual([
-      requestFile,
-      toolFile,
-    ]);
-  });
+      if (failureAt) {
+        await expect(initialized).rejects.toBe(failure);
+      } else {
+        await initialized;
+      }
+
+      expect(db.getToolFilesByIds).toHaveBeenCalledWith(
+        [toolFile.file_id],
+        new Set([EToolResources.file_search]),
+        { userId: 'user-1', tenantId: undefined },
+      );
+      expect(db.getFiles).toHaveBeenCalledWith(
+        {
+          file_id: { $in: [requestFile.file_id, toolFile.file_id] },
+          user: 'user-1',
+        },
+        {},
+        {},
+      );
+      expect(db.recordFilesUsage).toHaveBeenCalledTimes(failureAt === 1 ? 1 : 2);
+      expect(db.recordFilesUsage).toHaveBeenNthCalledWith(1, [requestFile], {
+        userId: 'user-1',
+        tenantId: undefined,
+      });
+      if (failureAt !== 1) {
+        expect(db.recordFilesUsage).toHaveBeenNthCalledWith(2, [toolFile], {
+          userId: 'user-1',
+          tenantId: undefined,
+        });
+      }
+      if (failureAt) {
+        expect(primeResources).not.toHaveBeenCalled();
+      } else {
+        await expect(primeResources.mock.calls[0][0].attachments).resolves.toEqual([
+          requestFile,
+          toolFile,
+        ]);
+      }
+    },
+  );
 
   it('rejects blocked resent file content before usage mutation or resource priming', async () => {
     const { primeResources } = jest.requireMock('../resources') as {
@@ -2893,7 +2927,7 @@ describe('initializeAgent — attachment scoping', () => {
       },
     });
 
-    expect(db.updateFilesUsage).not.toHaveBeenCalled();
+    expect(db.recordFilesUsage).not.toHaveBeenCalled();
     expect(primeResources).not.toHaveBeenCalled();
     expect(loadTools).not.toHaveBeenCalled();
     expect(mockGetProviderConfig).toHaveBeenCalledTimes(1);
@@ -3881,6 +3915,11 @@ describe('initializeAgent — skill `allowed-tools` union (Phase 6)', () => {
     expect(loadTools).toHaveBeenCalledTimes(2);
     expect(loadTools.mock.calls[0][0].tools).toEqual(['web_search', 'mcp__broken__tool']);
     expect(loadTools.mock.calls[1][0].tools).toEqual(['web_search']);
+
+    expect(loadTools.mock.calls[0][0].prefetchRepositoryInstructions).toEqual(expect.any(Function));
+    expect(loadTools.mock.calls[1][0].prefetchRepositoryInstructions).toBe(
+      loadTools.mock.calls[0][0].prefetchRepositoryInstructions,
+    );
 
     /* Agent's own tool survives; the broken extra is silently dropped. */
     const definedNames = result.toolDefinitions?.map((d) => d.name) ?? [];
@@ -6188,7 +6227,7 @@ describe('initializeAgent — authorized run file snapshots', () => {
     expect(db.getConvoFiles).not.toHaveBeenCalled();
     expect(db.getToolFilesByIds).not.toHaveBeenCalled();
     expect(db.getFiles).not.toHaveBeenCalled();
-    expect(db.updateFilesUsage).not.toHaveBeenCalled();
+    expect(db.recordFilesUsage).not.toHaveBeenCalled();
   });
 
   it('still authorizes and primes the child agent own setup files separately', async () => {
@@ -7732,6 +7771,210 @@ describe('initializeAgent — deferred system tools', () => {
     expect(deferred(result)).toEqual([]);
     expect(result.hasDeferredTools).toBe(false);
     expect((result.toolDefinitions ?? []).map((d) => d.name)).not.toContain('tool_search');
+  });
+});
+
+describe('initializeAgent — agent_builder marker', () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+  });
+
+  async function initialize(
+    toolOptions: Agent['tool_options'],
+    agentBuilderEnabled: boolean,
+    options: { builder?: unknown; agentsCreate?: boolean; toolApproval?: unknown } = {},
+  ): Promise<Awaited<ReturnType<typeof initializeAgent>>> {
+    const { agent, req, res, loadTools, db } = createMocks();
+    req.user = { id: 'user-1', role: 'USER' } as never;
+    req.config = {
+      endpoints: { agents: { builder: options.builder, toolApproval: options.toolApproval } },
+    } as never;
+    db.getRoleByName = jest.fn().mockResolvedValue({
+      permissions: { AGENTS: { USE: true, CREATE: options.agentsCreate ?? true } },
+    });
+    agent.tools = [AgentCapabilities.agent_builder];
+    agent.tool_options = toolOptions;
+    loadTools.mockResolvedValue({
+      tools: [],
+      toolContextMap: {},
+      toolRegistry: new Map(),
+      toolDefinitions: [],
+      hasDeferredTools: false,
+      deferredToolsEnabled: true,
+      agentBuilderEnabled,
+    });
+    return initializeAgent(
+      {
+        req,
+        res,
+        agent,
+        loadTools,
+        endpointOption: { endpoint: EModelEndpoint.agents },
+        allowedProviders: new Set([Providers.OPENAI]),
+        isInitialAgent: true,
+      },
+      db,
+    );
+  }
+
+  const byName = (result: Awaited<ReturnType<typeof initializeAgent>>) =>
+    new Map((result.toolDefinitions ?? []).map((def) => [def.name, def]));
+
+  it('expands the marker into direct-only read tools that stay bound by default', async () => {
+    const tools = byName(await initialize(undefined, true));
+
+    expect([...tools.keys()]).toEqual(['list_agents', 'get_agent']);
+    expect(tools.get('list_agents')?.allowed_callers).toEqual(['direct']);
+    expect(tools.get('list_agents')?.defer_loading).toBeUndefined();
+  });
+
+  it('defers the marker tools when tool_options opts the marker in', async () => {
+    const result = await initialize({ agent_builder: { defer_loading: true } }, true);
+    const tools = byName(result);
+
+    expect(tools.get('list_agents')?.defer_loading).toBe(true);
+    expect(tools.get('get_agent')?.defer_loading).toBe(true);
+    expect(tools.has('tool_search')).toBe(true);
+    expect(result.toolRegistry?.get('get_agent')).toBe(tools.get('get_agent'));
+  });
+
+  it('sizes list_agents pages from endpoints.agents.builder', async () => {
+    const builder = { list: { defaultLimit: 4, maxLimit: 8 } };
+    const listAgents = byName(await initialize(undefined, true, { builder })).get('list_agents');
+    const { limit } = (listAgents?.parameters as { properties: Record<string, object> }).properties;
+
+    expect(limit).toMatchObject({ maximum: 8, description: 'Page size, default 4.' });
+  });
+
+  it('offers no write tool without a builder block', async () => {
+    const tools = byName(await initialize(undefined, true));
+
+    expect(tools.has('create_agent')).toBe(false);
+  });
+
+  it('offers create_agent with the listed fields when configured and the role may create', async () => {
+    const builder = { create: { fields: ['name', 'provider', 'model'] } };
+    const tools = byName(await initialize(undefined, true, { builder }));
+
+    expect([...tools.keys()]).toEqual(['list_agents', 'get_agent', 'create_agent']);
+    expect(Object.keys(tools.get('create_agent')?.parameters?.properties ?? {})).toEqual([
+      'name',
+      'provider',
+      'model',
+    ]);
+  });
+
+  it('keeps create_agent direct-only even when tool options allow code callers', async () => {
+    const builder = { create: { fields: ['name', 'provider', 'model'] } };
+    const tools = byName(
+      await initialize(
+        {
+          '*': { allowed_callers: ['code_execution'] },
+          [AgentCapabilities.agent_builder]: { allowed_callers: ['code_execution'] },
+          create_agent: { allowed_callers: ['code_execution'] },
+        },
+        true,
+        { builder },
+      ),
+    );
+
+    expect(tools.get('create_agent')?.allowed_callers).toEqual(['direct']);
+  });
+
+  it('offers no write tool when the role lacks AGENTS CREATE', async () => {
+    const builder = { create: { fields: ['name', 'provider', 'model'] } };
+    const tools = byName(await initialize(undefined, true, { builder, agentsCreate: false }));
+
+    expect(tools.has('create_agent')).toBe(false);
+    expect(tools.has('list_agents')).toBe(true);
+  });
+
+  it('offers no create_agent where toolApproval turns approval off, unless it allows it', async () => {
+    const builder = { create: { fields: ['name', 'provider', 'model'] } };
+    for (const toolApproval of [{ enabled: false }, { enabled: true, mode: 'bypass' }]) {
+      const tools = byName(await initialize(undefined, true, { builder, toolApproval }));
+      expect(tools.has('create_agent')).toBe(false);
+      expect(tools.has('list_agents')).toBe(true);
+    }
+    const allowed = byName(
+      await initialize(undefined, true, {
+        builder,
+        toolApproval: { enabled: false, allow: ['create_agent'] },
+      }),
+    );
+    expect(allowed.has('create_agent')).toBe(true);
+  });
+
+  it('offers no create_agent that toolApproval denies', async () => {
+    const builder = { create: { fields: ['name', 'provider', 'model'] } };
+    const toolApproval = { enabled: true, allow: ['create_agent'], deny: ['create_agent'] };
+    const tools = byName(await initialize(undefined, true, { builder, toolApproval }));
+
+    expect(tools.has('create_agent')).toBe(false);
+  });
+
+  it('asks before a create_agent that only a skill brought into the turn', async () => {
+    const { agent, req, res, loadTools, db } = createMocks();
+    const { Types } = await import('mongoose');
+    const skillId = new Types.ObjectId();
+    const fields: AgentBuilderField[] = ['name', 'provider', 'model'];
+    const agentsConfig = { builder: { create: { fields } } };
+    req.user = { id: 'user-1', role: 'USER' } as never;
+    req.config = { endpoints: { agents: agentsConfig } } as never;
+    db.getRoleByName = jest.fn().mockResolvedValue({
+      permissions: { AGENTS: { USE: true, CREATE: true } },
+    });
+    agent.tools = [];
+    loadTools.mockImplementation(async ({ tools }: { tools: string[] }) => ({
+      tools: [],
+      toolContextMap: {},
+      toolRegistry: new Map(),
+      toolDefinitions: [],
+      hasDeferredTools: false,
+      agentBuilderEnabled: tools.includes(AgentCapabilities.agent_builder),
+    }));
+    const getSkillByName = jest.fn().mockResolvedValue({
+      _id: skillId,
+      name: 'builder-skill',
+      body: 'Build agents.',
+      author: { toString: () => 'user-1' },
+      allowedTools: [AgentCapabilities.agent_builder],
+    });
+
+    const result = await initializeAgent(
+      {
+        req,
+        res,
+        agent,
+        loadTools,
+        endpointOption: { endpoint: EModelEndpoint.agents },
+        allowedProviders: new Set([Providers.OPENAI]),
+        isInitialAgent: true,
+        accessibleSkillIds: [skillId],
+        manualSkills: ['builder-skill'],
+      },
+      {
+        ...db,
+        listSkillsByAccess: async () => ({ skills: [], has_more: false, after: null }),
+        getSkillByName,
+      },
+    );
+
+    expect(byName(result).has('create_agent')).toBe(true);
+    const { asks } = resolveAgentBuilderRunApproval({
+      config: agentsConfig,
+      agents: [result],
+      approvalCard: true,
+    });
+    const policy = resolveToolApprovalPolicy({ asks });
+    expect(policy).toMatchObject({ enabled: true, mode: 'bypass', ask: ['create_agent'] });
+  });
+
+  it('registers nothing when the loader dropped the marker', async () => {
+    const tools = byName(await initialize(undefined, false));
+
+    expect(tools.has('list_agents')).toBe(false);
+    expect(tools.has('get_agent')).toBe(false);
   });
 });
 

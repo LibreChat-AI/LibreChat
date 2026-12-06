@@ -14,6 +14,7 @@ const { getLogStores } = require('~/cache');
 const {
   writeSSE,
   createRun,
+  isGranted,
   createRemoteExecutionContext,
   getRemoteRunKeyId,
   createChunk,
@@ -146,17 +147,20 @@ function createToolLoader({ req, res, signal, unattended, definitionsOnly = true
     provider,
     tool_options,
     tool_resources,
+    repositoryInstructions,
+    prefetchRepositoryInstructions,
     requestBody,
     codeExecutionContext,
     attachedEnvironmentOptOut,
     accessibleMcpServerNames,
   }) {
-    const agent = { id: agentId, tools, provider, model, tool_options };
+    const agent = { id: agentId, tools, provider, model, tool_options, repositoryInstructions };
     try {
       return await loadAgentTools({
         req,
         res,
         agent,
+        prefetchRepositoryInstructions,
         signal,
         requestBody,
         tool_resources,
@@ -509,7 +513,7 @@ const executeOpenAIChatCompletion = async (envelope, { req, res }) => {
         getUserKey: db.getUserKey,
         getMessages: db.getMessages,
         getAccessibleMcpServerNames,
-        updateFilesUsage: db.updateFilesUsage,
+        recordFilesUsage: db.recordFilesUsage,
         getUserKeyValues: db.getUserKeyValues,
         getUserCodeFiles: db.getUserCodeFiles,
         getDeferredProvisionFiles: db.getDeferredProvisionFiles,
@@ -1060,6 +1064,7 @@ const executeOpenAIChatCompletion = async (envelope, { req, res }) => {
         user: { ...createSafeUser(req.user), id: userId },
         traceContext: { endpoint: EModelEndpoint.agents },
         tenantId: principal.tenantId,
+        granted: isGranted(req),
         isTemporary: isTemporaryTurn(req),
         /** Bills subagent child-run model calls (reported outside the
          *  streamEvents loop) into the same collectedUsage array. */

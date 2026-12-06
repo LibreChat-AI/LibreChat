@@ -3,6 +3,8 @@ import type { TEndpointsConfig } from './types';
 import {
   allowedAddressesSchema,
   agentsEndpointSchema,
+  agentBuilderConfigSchema,
+  AGENT_BUILDER_FIELDS,
   BASE_ONLY_CONFIG_PATHS,
   BASE_ONLY_CONFIG_SECTIONS,
   DEPLOYMENT_ONLY_CONFIG_PATHS,
@@ -192,6 +194,49 @@ describe('skill deletion worker config', () => {
   });
 });
 
+describe('agent builder config', () => {
+  it('is absent by default and fills the list defaults when the block is present', () => {
+    expect(agentsEndpointSchema.parse({}).builder).toBeUndefined();
+    expect(agentsEndpointSchema.parse({ builder: { list: {} } }).builder).toEqual({
+      list: { defaultLimit: 20, maxLimit: 50 },
+    });
+    expect(agentBuilderConfigSchema.parse({ list: { maxLimit: 80 } })).toEqual({
+      list: { defaultLimit: 20, maxLimit: 80 },
+    });
+  });
+
+  it('caps an omitted defaultLimit at a smaller maxLimit', () => {
+    expect(agentBuilderConfigSchema.parse({ list: { maxLimit: 10 } })).toEqual({
+      list: { defaultLimit: 10, maxLimit: 10 },
+    });
+  });
+
+  it('accepts a default equal to the maximum', () => {
+    expect(
+      agentBuilderConfigSchema.safeParse({ list: { defaultLimit: 5, maxLimit: 5 } }).success,
+    ).toBe(true);
+  });
+
+  it.each([
+    { defaultLimit: 30, maxLimit: 10 },
+    { defaultLimit: 60 },
+    { defaultLimit: 0 },
+    { maxLimit: 101 },
+    { defaultLimit: 2.5 },
+    { pageSize: 10 },
+  ])('rejects list %p', (list) => {
+    expect(agentBuilderConfigSchema.safeParse({ list }).success).toBe(false);
+  });
+
+  it('reports a default above the maximum on defaultLimit', () => {
+    const result = agentBuilderConfigSchema.safeParse({ list: { defaultLimit: 30, maxLimit: 10 } });
+    expect(result.success === false && result.error.issues[0]?.path).toEqual([
+      'list',
+      'defaultLimit',
+    ]);
+  });
+});
+
 describe('stream keepalive interval', () => {
   it('defaults to 25 seconds and accepts 0 to disable', () => {
     expect(agentsEndpointSchema.parse({}).streamKeepaliveIntervalMs).toBe(25_000);
@@ -359,19 +404,42 @@ describe('agent model response timeouts', () => {
 });
 
 describe('repository instruction configuration', () => {
-  it('defaults optional reads to two seconds and bounds operator overrides', () => {
+  const defaults = {
+    enabled: true,
+    timeoutMs: 2000,
+    maxBytes: 32768,
+    files: ['AGENTS.md', 'CLAUDE.md'],
+  };
+
+  it('defaults to loading either file within the worker cap, and bounds operator overrides', () => {
     expect(agentsEndpointSchema.parse({}).repositoryInstructions).toBeUndefined();
     expect(
       agentsEndpointSchema.parse({ repositoryInstructions: {} }).repositoryInstructions,
-    ).toEqual({ timeoutMs: 2000 });
+    ).toEqual(defaults);
     expect(
-      agentsEndpointSchema.parse({ repositoryInstructions: { timeoutMs: 5000 } })
-        .repositoryInstructions,
-    ).toEqual({ timeoutMs: 5000 });
+      agentsEndpointSchema.parse({
+        repositoryInstructions: {
+          enabled: false,
+          timeoutMs: 5000,
+          maxBytes: 8192,
+          files: ['AGENTS.md'],
+        },
+      }).repositoryInstructions,
+    ).toEqual({ enabled: false, timeoutMs: 5000, maxBytes: 8192, files: ['AGENTS.md'] });
     for (const timeoutMs of [0, 99, 30_001, 1.5]) {
       expect(
         agentsEndpointSchema.safeParse({ repositoryInstructions: { timeoutMs } }).success,
       ).toBe(false);
+    }
+    for (const maxBytes of [1023, 32769, 2048.5]) {
+      expect(agentsEndpointSchema.safeParse({ repositoryInstructions: { maxBytes } }).success).toBe(
+        false,
+      );
+    }
+    for (const files of [[], ['README.md'], 'AGENTS.md']) {
+      expect(agentsEndpointSchema.safeParse({ repositoryInstructions: { files } }).success).toBe(
+        false,
+      );
     }
   });
 });
@@ -459,6 +527,74 @@ describe('steer escalation confirmation timeout', () => {
         interface: { steerArmConfirmationTimeoutMs: value },
       }).success,
     ).toBe(false);
+  });
+});
+
+describe('agent builder configuration', () => {
+  const parse = (builder: unknown) =>
+    configSchema.safeParse({ version: '1.0.0', endpoints: { agents: { builder } } });
+  const issuePaths = (builder: unknown) => {
+    const result = parse(builder);
+    return result.success ? [] : [...new Set(result.error.issues.map((i) => i.path.join('.')))];
+  };
+
+  it('has no block by default, which offers no write operation', () => {
+    expect(agentsEndpointSchema.parse({}).builder).toBeUndefined();
+    expect(agentsEndpointSchema.parse({ builder: {} }).builder).toEqual({});
+  });
+
+  it('accepts a create operation that lists provider and model', () => {
+    const result = parse({ create: { fields: ['name', 'provider', 'model', 'tools'] } });
+    expect(result.success).toBe(true);
+    expect(result.data?.endpoints?.agents?.builder).toEqual({
+      create: { fields: ['name', 'provider', 'model', 'tools'] },
+    });
+  });
+
+  it('accepts create next to list in the same block', () => {
+    const result = parse({ list: { maxLimit: 10 }, create: { fields: ['provider', 'model'] } });
+    expect(result.data?.endpoints?.agents?.builder).toEqual({
+      list: { defaultLimit: 10, maxLimit: 10 },
+      create: { fields: ['provider', 'model'] },
+    });
+  });
+
+  it('rejects a field name the code does not know', () => {
+    expect(issuePaths({ create: { fields: ['provider', 'model', 'avatar'] } })).toEqual([
+      'endpoints.agents.builder.create.fields.2',
+    ]);
+  });
+
+  it('rejects create.fields without provider and model', () => {
+    expect(issuePaths({ create: { fields: ['name', 'model'] } })).toEqual([
+      'endpoints.agents.builder.create.fields',
+    ]);
+    expect(issuePaths({ create: { fields: ['name', 'provider'] } })).toEqual([
+      'endpoints.agents.builder.create.fields',
+    ]);
+  });
+
+  it('requires fields for a listed operation', () => {
+    expect(issuePaths({ create: {} })).toEqual(['endpoints.agents.builder.create.fields']);
+    expect(issuePaths({ create: { fields: [] } })).toEqual([
+      'endpoints.agents.builder.create.fields',
+    ]);
+  });
+
+  it('rejects an operation or option it does not know', () => {
+    expect(parse({ delete: { fields: ['name'] } }).success).toBe(false);
+    expect(parse({ create: { fields: ['provider', 'model'], all: true } }).success).toBe(false);
+  });
+
+  it('knows exactly the documented fields', () => {
+    expect(AGENT_BUILDER_FIELDS).toEqual([
+      'name',
+      'description',
+      'instructions',
+      'provider',
+      'model',
+      'tools',
+    ]);
   });
 });
 
@@ -1779,6 +1915,21 @@ describe('agent events config', () => {
 });
 
 describe('agent background completion batch config', () => {
+  it.each([
+    [0, true],
+    [30_000, true],
+    [-1, false],
+    [30_001, false],
+    [1.5, false],
+  ])('validates a completion settle window of %i ms', (completionSettleMs, valid) => {
+    expect(
+      configSchema.safeParse({
+        version: '1.0',
+        endpoints: { agents: { backgroundTasks: { completionSettleMs } } },
+      }).success,
+    ).toBe(valid);
+  });
+
   it('defaults and bounds automatic completion coalescing', () => {
     const defaults = configSchema.parse({
       version: '1.0',
@@ -1808,6 +1959,23 @@ describe('agent background completion batch config', () => {
       ).toBe(false);
     }
   });
+});
+
+it('bounds the configurable background completion append traversal', () => {
+  for (const [completionAppendMaxTurns, success] of [
+    [1, true],
+    [32, true],
+    [0, false],
+    [33, false],
+    [1.5, false],
+  ] as const) {
+    expect(
+      configSchema.safeParse({
+        version: '1.0',
+        endpoints: { agents: { backgroundTasks: { completionAppendMaxTurns } } },
+      }).success,
+    ).toBe(success);
+  }
 });
 
 describe('agent event runtime config', () => {
@@ -1923,6 +2091,7 @@ describe('agent background task config', () => {
       return;
     }
     expect(result.data.endpoints?.agents?.backgroundTasks).toEqual({
+      completionSettleMs: 10_000,
       completionResultBatchSize: 8,
       completionReceiptBatching: true,
       completionWakeups: true,
@@ -1943,6 +2112,7 @@ describe('agent background task config', () => {
       return;
     }
     expect(result.data.endpoints?.agents?.backgroundTasks).toEqual({
+      completionSettleMs: 10_000,
       completionResultBatchSize: 8,
       completionReceiptBatching: true,
       completionWakeups: false,
@@ -1963,6 +2133,7 @@ describe('agent background task config', () => {
       return;
     }
     expect(result.data.endpoints?.agents?.backgroundTasks).toEqual({
+      completionSettleMs: 10_000,
       completionResultBatchSize: 8,
       completionReceiptBatching: true,
       completionWakeups: true,
@@ -3824,6 +3995,21 @@ describe('DEPLOYMENT_ONLY_CONFIG_PATHS', () => {
       'fileConfig.skills.deletionCleanupConcurrency': 'operator',
       'endpoints.agents.managementApi': 'operator',
     });
+  });
+
+  it('keeps the initial administrator lease settings deployment-only and bounded', () => {
+    expect(DEPLOYMENT_ONLY_CONFIG_PATHS['registration.bootstrap']).toBe('operator');
+    expect(
+      configSchema.parse({ version: '1.3.18', registration: { bootstrap: {} } }).registration
+        .bootstrap,
+    ).toEqual({
+      waitMs: 12_000,
+      indexBuildWaitMs: 8_000,
+    });
+    expect(
+      configSchema.safeParse({ version: '1.3.18', registration: { bootstrap: { waitMs: 60_001 } } })
+        .success,
+    ).toBe(false);
   });
 
   it('overlaps neither the base-only sections nor the base-only paths', () => {

@@ -175,11 +175,13 @@ jest.mock('@librechat/agents', () => ({
 }));
 
 const mockPrepareKeyGrant = jest.fn(async () => undefined);
+const mockIsGranted = jest.fn(() => false);
 jest.mock('~/server/services/ApiKeys/grants', () => ({
   prepare: (...args) => mockPrepareKeyGrant(...args),
 }));
 
 jest.mock('@librechat/api', () => ({
+  isGranted: (...args) => mockIsGranted(...args),
   collectModelBoundAgentFiles: (...args) =>
     jest.requireActual('@librechat/api').collectModelBoundAgentFiles(...args),
   projectsAccessFor: () => async () => true,
@@ -499,7 +501,7 @@ jest.mock('~/models', () => ({
   getProjectFiles: jest.fn(),
   getFiles: jest.fn(),
   getMessages: jest.fn(),
-  updateFilesUsage: jest.fn(),
+  recordFilesUsage: jest.fn(),
   getUserKeyValues: jest.fn(),
   getUserCodeFiles: jest.fn(),
   getToolFilesByIds: jest.fn(),
@@ -2035,6 +2037,30 @@ describe('OpenAIChatCompletionController', () => {
       );
     });
 
+    it('forwards the saved repository instruction mode to the tool loader', async () => {
+      const prefetchRepositoryInstructions = jest.fn();
+      const { initializeAgent } = require('@librechat/api');
+      const { loadAgentTools } = require('~/server/services/ToolService');
+
+      await OpenAIChatCompletionController(req, res);
+
+      const [initializeParams] = initializeAgent.mock.calls.at(-1);
+      await initializeParams.loadTools({
+        agentId: 'agent-123',
+        tools: ['execute_code'],
+        provider: 'openAI',
+        model: 'gpt-4',
+        prefetchRepositoryInstructions,
+        repositoryInstructions: 'off',
+      });
+      expect(loadAgentTools).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          prefetchRepositoryInstructions,
+          agent: expect.objectContaining({ id: 'agent-123', repositoryInstructions: 'off' }),
+        }),
+      );
+    });
+
     it('puts a personal key run under its grant before any tool is loaded', async () => {
       const { initializeAgent } = require('@librechat/api');
       req.apiKeyId = 'key-1';
@@ -2067,6 +2093,20 @@ describe('OpenAIChatCompletionController', () => {
       expect(initialized).toBe(false);
       expect(initializeAgent).toHaveBeenCalled();
     });
+
+    it.each([false, true])(
+      'tells the run whether its key holds a saved grant: %s',
+      async (held) => {
+        const { createRun } = require('@librechat/api');
+        req.apiKeyId = 'key-1';
+        mockIsGranted.mockReturnValueOnce(held);
+
+        await OpenAIChatCompletionController(req, res);
+
+        expect(mockIsGranted).toHaveBeenCalledWith(req);
+        expect(createRun).toHaveBeenCalledWith(expect.objectContaining({ granted: held }));
+      },
+    );
 
     it('names no key for a key issued to an integration, and loads nothing when the grant check fails', async () => {
       const { initializeAgent } = require('@librechat/api');

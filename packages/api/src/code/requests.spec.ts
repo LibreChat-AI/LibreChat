@@ -1,6 +1,10 @@
 import { trace } from '@opentelemetry/api';
 import { logger } from '@librechat/data-schemas';
-import { codeEnvironmentAdmissionSchema } from 'librechat-data-provider';
+import {
+  codeEnvironmentAdmissionSchema,
+  WORKSPACE_INTERRUPTED_NOTICE,
+  WORKSPACE_QUARANTINED_NOTICE,
+} from 'librechat-data-provider';
 import { executeWorkspaceTool } from './workspace';
 
 const request = {
@@ -251,7 +255,10 @@ test.each(['EDIT_CONFLICT', 'FILE_EXISTS', 'WORKSPACE_QUARANTINED'])(
     await expect(executeWorkspaceTool({ ...input, fetchImpl })).rejects.toMatchObject({
       upstreamStatus: 409,
       upstreamCode: code,
+      upstreamBody: JSON.stringify({ code }),
+      ...(code === 'WORKSPACE_QUARANTINED' ? { message: WORKSPACE_QUARANTINED_NOTICE } : {}),
     });
+    expect(fetchImpl.mock.calls.map(([, init]) => init.method)).toEqual(['GET', 'POST']);
   },
 );
 
@@ -1087,4 +1094,27 @@ test('resuming against an unsupported server never falls back despite a failed 4
     executeWorkspaceTool({ ...resumeInput, resumeRequestId: requestId, fetchImpl }),
   ).rejects.toMatchObject({ reason: 'invalid' });
   expect(fetchImpl.mock.calls.map(([, init]) => init.method)).toEqual(['GET', 'DELETE']);
+});
+
+test('a retained interruption keeps its notice and is not retried', async () => {
+  const fetchImpl = jest
+    .fn()
+    .mockResolvedValueOnce(json({ durableWorkspaceRequests: 1 }))
+    .mockResolvedValueOnce(
+      json(
+        {
+          requestId,
+          state: 'failed',
+          error: { code: 'WORKSPACE_INTERRUPTED', message: 'private submitted content' },
+        },
+        202,
+      ),
+    );
+  await expect(executeWorkspaceTool({ ...input, fetchImpl })).rejects.toMatchObject({
+    message: WORKSPACE_INTERRUPTED_NOTICE,
+    upstreamStatus: 422,
+    upstreamCode: 'WORKSPACE_INTERRUPTED',
+    upstreamBody: JSON.stringify({ code: 'WORKSPACE_INTERRUPTED' }),
+  });
+  expect(fetchImpl.mock.calls.map(([, init]) => init.method)).toEqual(['GET', 'POST']);
 });

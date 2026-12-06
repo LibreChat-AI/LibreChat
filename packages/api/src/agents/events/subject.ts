@@ -25,16 +25,22 @@ import type {
 import type { RunGrantExecutionFactory, PolicyWording } from '~/agents/authority/execution';
 import type { SubjectAdapter, SubjectInput, Settle } from '~/agents/authority/subject';
 import type { PreflightDeps, PreflightOptions } from '~/agents/authority/preflight';
+import type { AgentTriggerExecutionHostDeps } from '~/agents/triggers/host';
+import type { EventProjectDeps, EventProjectRequest } from './project';
 import type { ExecutionContext } from '~/agents/authority/context';
 import type { RunGrantService } from '~/agents/authority/service';
 import type { RunGrantOfferDeps } from '~/agents/authority/offer';
 import type { CheckAccessParams } from '~/middleware/access';
 import type { AgentAccess } from '~/schedules/access';
 import type { RunSettings } from './settings';
+import type { ReplyTarget } from './provider';
 import type { ReplyDeps } from './reply';
 import { replyInstructions, deliverReply, replies, replyTarget } from './reply';
 import { createRunGrantExecution } from '~/agents/authority/execution';
+import { AgentTriggerExecutionError } from '~/agents/triggers/host';
 import { createRunGrantService } from '~/agents/authority/service';
+import { admitEventProject, restoreEventProject } from './project';
+import { SUBSCRIPTION_SOURCE } from '~/agents/authority/context';
 import { RunGrantPolicyError } from '~/agents/authority/policy';
 import { createPreflight } from '~/agents/authority/preflight';
 import { createRunGrantOffer } from '~/agents/authority/offer';
@@ -42,6 +48,7 @@ import { createReadyCache } from '~/agents/authority/ready';
 import { getAppConfigOptionsFromUser } from '~/app/service';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { checkAccess } from '~/middleware/access';
+import { matchesWatchRevision } from './controls';
 import { runSettings } from './settings';
 
 /** A subscription's wording. Both strings are read outside this code: by the model and the client. */
@@ -52,7 +59,8 @@ export const SUBSCRIPTION_WORDING: PolicyWording = {
 
 export interface SubscriptionInput extends SubjectInput {
   /** The request the trigger host made for the delivery, as the subscription's owner. */
-  req: SubjectInput['req'] & { user?: { id: string; tenantId?: string; role?: string } };
+  req: SubjectInput['req'] &
+    EventProjectRequest & { user?: { id: string; tenantId?: string; role?: string } };
 }
 
 type Adapter = SubjectAdapter<SubscriptionIdentity, SubscriptionInput>;
@@ -104,6 +112,7 @@ const RECORD = {
   duplicate: 'binding_mismatch',
   capped: 'binding_mismatch',
   ended: 'binding_mismatch',
+  project_unavailable: 'binding_mismatch',
 } as const satisfies Record<string, RunGrantFailureReason>;
 
 /**
@@ -172,12 +181,12 @@ function recordOf(executionContext?: ExecutionContext): RunRef | undefined {
 /** A subscription's run, found by its delivery's key. */
 type RunRef = RecordedRunRef & { readonly delivery: { readonly key: string } };
 
-/** How a run that ended counts into its subscription's failure streak; a skip counts not at all. */
+/** How a run outcome counts into its subscription's failure streak. */
 function counted(status: string): { failed: boolean } | undefined {
   if (status === 'success') return { failed: false };
   // As for a schedule: an interrupted run, stopped, preempted or cut off by a restart, neither
   // counts as a failure nor ends the streak.
-  if (status === 'error') return { failed: true };
+  if (status === 'error' || status === 'skipped_balance') return { failed: true };
   return undefined;
 }
 
@@ -228,6 +237,11 @@ export interface JobSource {
 }
 
 export interface SubscriptionHost extends Pick<Adapter, 'resolve'> {
+  skipForBalance: NonNullable<AgentTriggerExecutionHostDeps['skipForBalance']>;
+  restoreEventProject: (
+    job: Parameters<typeof restoreEventProject>[0],
+  ) => ReturnType<typeof restoreEventProject>;
+
   /**
    * Records how a turn of a subscription's run ended, on the row of the generation the turn
    * ran in: the request that started the run, or one that resumes it, on any replica.
@@ -272,17 +286,20 @@ export function createSubscriptionHost(deps: {
   getRoleByName: CheckAccessParams['getRoleByName'];
   /** The owner's access to the agent now. Only `ok` lets a run start or a grant be made. */
   access: (agentId: string, user: IUser) => Promise<AgentAccess>;
+  projects?: Omit<EventProjectDeps, 'getRoleByName' | 'getSubscription' | 'loadOwner'>;
   /**
    * Whether the owner may still use the subscription's connection: it is shared with them.
    * Asked for every turn, so a share taken back stops the runs. Absent, every connection of
    * the tenant is usable, as before sharing.
    */
   usable?: (connection: Connection, user: IUser) => Promise<boolean>;
+  isOutOfBalance?: (owner: IUser) => Promise<boolean>;
   /** The record a subscription's runs are kept in. */
   runs: Pick<
     TriggerRuns,
     | 'get'
     | 'reserve'
+    | 'declineAdmission'
     | 'skip'
     | 'pause'
     | 'resume'
@@ -336,6 +353,11 @@ export function createSubscriptionHost(deps: {
     if (!user || (user.tenantId ?? null) !== identity.tenantId) return null;
     user.id = identity.ownerId;
     return user;
+  };
+  const verification = {
+    getSubscription: deps.getSubscription,
+    getRoleByName: deps.getRoleByName,
+    loadOwner,
   };
   /** Whether the owner's role still allows event subscriptions, and they may run the agent. */
   const canUseAgent = async (agentId: string, user: IUser): Promise<boolean> => {
@@ -507,7 +529,7 @@ export function createSubscriptionHost(deps: {
     subscription: Subscription,
     connection: Connection,
     req: SubscriptionInput['req'],
-  ): Promise<{ reply?: { item: string; thread?: string } }> {
+  ): Promise<{ reply?: ReplyTarget; waiting?: boolean }> {
     if (deps.reply == null) return {};
     const body = req.body as {
       agentTrigger?: { detail?: unknown };
@@ -519,9 +541,10 @@ export function createSubscriptionHost(deps: {
       subscription.window?.scope !== 'group' &&
       replies(subscription) &&
       subscriptionShape(connection).reply === true;
-    const awaited =
-      !asked && (await deps.reply.source(connection))?.reply?.awaits?.(target) === true;
-    return asked || awaited ? { reply: target } : {};
+    if (asked) return { reply: target };
+    return (await deps.reply.source(connection))?.reply?.awaits?.(target) === true
+      ? { reply: target, waiting: true }
+      : {};
   }
 
   /**
@@ -564,10 +587,8 @@ export function createSubscriptionHost(deps: {
   }
 
   /**
-   * Puts a delivery's first turn on record, inside its subscription's hourly cap. A delivery
-   * over the cap is recorded as skipped and not run. The hour is counted before the row is
-   * written, so a delivery retried after the count, or delivered twice, counts again: the cap
-   * errs toward fewer runs, never more.
+   * The unique run row claims the delivery before its hourly debit. A lost or failed debit
+   * cannot start an uncounted run: a retry sees the reservation and does not debit or run it.
    */
   async function start(
     ref: RunRef,
@@ -584,7 +605,7 @@ export function createSubscriptionHost(deps: {
     // turn in the same conversation is another generation, created at another time. The row
     // holds it, and it is what a later settle of the run is held to.
     const generation = await generating(req);
-    const { reply } = await answers(subscription, connection, req);
+    const { reply, waiting } = await answers(subscription, connection, req);
     const row = {
       user: owner.id as never,
       ...(owner.tenantId != null && { tenantId: owner.tenantId }),
@@ -596,18 +617,25 @@ export function createSubscriptionHost(deps: {
     };
     const bounds = await settings();
     const perHour = Math.min(subscription.cap?.perHour ?? bounds.perHour, bounds.maxPerHour);
-    if (!(await deps.usage.take(subscription.id, owner.id, perHour))) {
-      const capped = await deps.runs.skip(ref, { ...row, status: 'skipped_cap' });
-      // An item that waits on an answer, such as a Linear session already told an agent is on
-      // it, is told no run will come: only when this skip is what the row now holds, never for
-      // a replay of a run that already ran.
-      if (capped != null && !('conflict' in capped)) answer(ref, owner.id, 'skipped_cap');
-      throw refusal('capped', identityOf(subscription));
-    }
     const reserved = await deps.runs.reserve(ref, row);
     if ('conflict' in reserved) {
       const code = reserved.conflict === 'blocked' ? 'blocked' : 'duplicate';
       throw refusal(code, identityOf(subscription));
+    }
+    const usage = await deps.usage.take(subscription.id, owner.id, perHour, subscription.revision);
+    if (usage !== 'taken') {
+      const capped = usage === 'capped';
+      const status = capped ? 'skipped_cap' : 'refused';
+      // An optional destination stays private on a stale refusal. An acknowledged session
+      // still needs an answer, even though this reservation cannot run.
+      const keepReply =
+        !capped &&
+        reply != null &&
+        (waiting === true ||
+          (await deps.reply?.source(connection))?.reply?.awaits?.(reply) === true);
+      const ended = await deps.runs.declineAdmission(ref, status, { generation, keepReply });
+      if (ended && (capped || keepReply)) answer(ref, owner.id, status);
+      throw refusal(capped ? 'capped' : 'binding_mismatch', identityOf(subscription));
     }
     return reply;
   }
@@ -641,7 +669,7 @@ export function createSubscriptionHost(deps: {
   async function decline(
     ref: RunRef,
     subscription: Subscription,
-    reason: RunGrantFailureReason,
+    reason: RunRefusalCode,
     req: SubscriptionInput['req'],
   ): Promise<void> {
     try {
@@ -813,7 +841,98 @@ export function createSubscriptionHost(deps: {
     return finished;
   }
 
+  const skipForBalance: SubscriptionHost['skipForBalance'] = async (envelope, context) => {
+    const check = deps.isOutOfBalance;
+    const { source, occurredAt, payload } = envelope.event;
+    if (!check || source.type !== SUBSCRIPTION_SOURCE) return false;
+    const ownerId = envelope.principal.userId;
+    const tenantId = envelope.principal.tenantId ?? null;
+    const ref: RunRef = {
+      subject: { kind: 'subscription', id: source.id },
+      delivery: { key: context.idempotencyKey, event: { occurredAt } },
+    };
+    const accountSkip = (revision?: number) =>
+      account(ref, ownerId, 'skipped_balance', revision).catch((error: unknown) => {
+        logger.warn('[events] balance skip bookkeeping deferred', getSafeErrorMetadata(error));
+      });
+    const existing = await deps.runs.get(ref, ['status', 'owner', 'revision']);
+    if (existing != null && (existing.status !== 'skipped_balance' || existing.owner !== ownerId))
+      return false;
+    if (existing != null && envelope.mode !== 'continue') {
+      await accountSkip(existing.revision);
+      return true;
+    }
+    const [subscription, owner] = await Promise.all([
+      deps.getSubscription(source.id, ownerId),
+      loadOwner({ ownerId, tenantId }),
+    ]);
+    const verifyRevision = (current: Subscription | null) => {
+      if (envelope.mode !== 'continue') return;
+      if (current != null && matchesWatchRevision(payload, current.revision)) return;
+      throw new AgentTriggerExecutionError(
+        'The subscription changed since this event was routed.',
+        {
+          mode: 'continue',
+          certainty: 'definite',
+          retryable: false,
+          code: 'WATCH_STALE',
+          status: 404,
+        },
+      );
+    };
+    verifyRevision(subscription);
+    if (
+      !subscription?.enabled ||
+      !owner ||
+      subscription.user !== ownerId ||
+      (subscription.tenantId ?? null) !== tenantId ||
+      subscription.agentId !== envelope.target.agentId
+    )
+      return false;
+    if (existing != null) {
+      if (existing.revision !== subscription.revision) return false;
+      await accountSkip(existing.revision);
+      return true;
+    }
+    if (!(await check(owner))) return false;
+
+    const [connection, allowed] = await Promise.all([
+      deps.getConnection(subscription.connection),
+      canUseAgent(subscription.agentId, owner),
+    ]);
+    if (
+      !allowed ||
+      connection?.status !== 'active' ||
+      (deps.usable && !(await deps.usable(connection, owner)))
+    )
+      return false;
+
+    // Only the out-of-balance write path needs a fresh check after balance and access I/O.
+    if (envelope.mode === 'continue') {
+      const current = await deps.getSubscription(source.id, ownerId);
+      verifyRevision(current);
+      if (!current?.enabled) return false;
+    }
+    context.signal?.throwIfAborted();
+    const reply = deps.reply && replyTarget(payload);
+    const written = await deps.runs.skip(ref, {
+      user: ownerId as never,
+      ...(tenantId != null && { tenantId }),
+      ...(envelope.mode === 'continue' && { conversationId: envelope.target.conversationId }),
+      configRevision: subscription.revision,
+      status: 'skipped_balance',
+      ...(reply && { reply }),
+    });
+    if (written == null) return false; // Another outcome already owns this delivery.
+    if ('conflict' in written) throw new Error('Subscription run store is not ready');
+    if (envelope.mode === 'continue' && written.revision !== subscription.revision) return false;
+    await accountSkip(written.revision);
+    return true;
+  };
+
   return {
+    skipForBalance,
+    restoreEventProject: (job) => restoreEventProject(job, verification),
     service,
     execution,
     ...(preflight && { preflight }),
@@ -848,7 +967,7 @@ export function createSubscriptionHost(deps: {
        * is gone, or whose owner is, has nobody to show it to.
        */
       const refuse = async (
-        reason: RunGrantFailureReason,
+        reason: RunRefusalCode,
         subscription?: Subscription | null,
       ): Promise<never> => {
         if (ref && !source.resumed && subscription) await decline(ref, subscription, reason, req);
@@ -860,10 +979,25 @@ export function createSubscriptionHost(deps: {
           deps.getSubscription(subscriptionId, user.id),
           loadOwner(identity),
         ]);
-        // Gone, for another agent, or turned off. That it is this owner's, in this tenant, is
-        // held by the grant's own read below, which finds nothing for anyone else.
-        if (!subscription || !owner || subscription.agentId !== agentId || !subscription.enabled)
-          return refuse('binding_mismatch', owner && subscription);
+        if (
+          !subscription ||
+          !owner ||
+          subscription.user !== owner.id ||
+          (subscription.tenantId ?? null) !== identity.tenantId
+        )
+          return refuse('binding_mismatch');
+        if (subscription.agentId !== agentId || !subscription.enabled)
+          return refuse('binding_mismatch', subscription);
+        const event = req.body?.agentEvent;
+        if (
+          ref != null &&
+          !source.resumed &&
+          req._isAgentTrigger === true &&
+          event != null &&
+          typeof event === 'object' &&
+          !matchesWatchRevision('detail' in event ? event.detail : undefined, subscription.revision)
+        )
+          return refuse('binding_mismatch');
         // Whether the connection is shared with the owner is asked as soon as it is read,
         // beside whether they may run the agent, so neither waits on the other.
         const [[connection, shared], allowed] = await Promise.all([
@@ -878,6 +1012,19 @@ export function createSubscriptionHost(deps: {
         // The owner may run the agent, but the connection the event came through has to be
         // shared with them too: otherwise its events reach someone it was never shared with.
         if (!shared) return refuse('rbac_denied', subscription);
+        if (ref != null && !source.resumed) {
+          const reason = await admitEventProject(
+            req,
+            owner,
+            subscription,
+            identity,
+            deps.projects && {
+              ...deps.projects,
+              ...verification,
+            },
+          );
+          if (reason != null) return refuse(reason, subscription);
+        }
         return { subscription, owner, connection };
       };
       const { subscription, owner, connection } = await admit().catch(async (error: unknown) => {

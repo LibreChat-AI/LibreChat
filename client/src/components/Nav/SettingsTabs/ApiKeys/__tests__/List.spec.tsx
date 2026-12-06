@@ -32,15 +32,20 @@ describe('List', () => {
     });
   });
 
-  it('shows a loading indicator', () => {
+  it('shows an accessible loading indicator', () => {
     mockQuery.mockReturnValue({
       data: undefined,
       isLoading: true,
       isError: false,
       refetch: jest.fn(),
     });
-    const { getByTestId } = renderList();
-    expect(getByTestId('api-keys-loading')).toBeInTheDocument();
+    const { getByTestId, getByRole } = renderList();
+    const status = getByRole('status');
+    expect(status).toBe(getByTestId('api-keys-loading'));
+    expect(status).toHaveTextContent('Loading...');
+    const spinner = status.querySelector('svg.spinner');
+    expect(spinner).toHaveAttribute('width', '24');
+    expect(spinner).toHaveAttribute('height', '24');
   });
 
   it('shows the error state and retries', () => {
@@ -52,8 +57,8 @@ describe('List', () => {
       isFetching: false,
       refetch,
     });
-    const { getByText, getByRole } = renderList();
-    expect(getByText('Failed to load API keys')).toBeInTheDocument();
+    const { getByRole } = renderList();
+    expect(getByRole('alert')).toHaveTextContent('Failed to load API keys');
     fireEvent.click(getByRole('button', { name: 'Retry' }));
     expect(refetch).toHaveBeenCalled();
   });

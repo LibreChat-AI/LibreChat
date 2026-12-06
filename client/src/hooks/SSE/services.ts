@@ -45,12 +45,12 @@ import {
 } from '~/data-provider';
 import { transferFileSearchPreference, withFileSearchPreference } from '~/hooks/Files/search';
 import useFocusRegeneratedResponse from '~/hooks/Chat/useFocusRegeneratedResponse';
+import { recoverDraftApproval, settleDraftApproval } from '~/utils/draftApproval';
 import { getFailedCodeDecisionRequest } from '~/hooks/Agents/codeDecision';
 import useGetConversation from '~/hooks/Conversations/useGetConversation';
 import { useChatTransport } from '~/Providers/ChatTransportContext';
 import { useChatSettings } from '~/Providers/ChatSettingsContext';
 import { updateAttachmentCaches } from './useAttachmentHandler';
-import { recoverDraftApproval } from '~/utils/draftApproval';
 import { useApplyAgentTemplate } from '~/hooks/Agents';
 import { reopenTermsOnRefusal } from '~/utils/terms';
 import { useReleaseNewConversation } from './cache';
@@ -120,6 +120,7 @@ export default function useEventServices({
       ...appDraftServices,
       recoverApproval: (submission, id) =>
         recoverDraftApproval(queryClient, submission, id, jotai.get(submissionByIndex(runIndex))),
+      settleApproval: (submission, record) => settleDraftApproval(queryClient, submission, record),
     }),
     [queryClient, jotai, runIndex],
   );

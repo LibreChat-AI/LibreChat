@@ -85,7 +85,10 @@ export { default as MentionItem } from './components/composer/MentionItem';
 export { default as MentionPopover } from './components/composer/popover/Mention';
 export { default as PromptsPopover } from './components/composer/popover/Prompts';
 export { default as SkillsPopover } from './components/composer/popover/Skills';
-export { default as ComposerField } from './components/composer/input/Field';
+export {
+  default as ComposerField,
+  ComposerFieldPlaceholder,
+} from './components/composer/input/Field';
 export { default as ComposerActions } from './components/composer/input/Actions';
 export {
   default as ComposerFrame,

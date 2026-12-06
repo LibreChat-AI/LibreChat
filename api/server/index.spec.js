@@ -20,6 +20,10 @@ jest.mock('~/server/services/Config', () => ({
     },
     fileStrategy: 'local',
     imageOutputType: 'PNG',
+    interfaceConfig: {
+      sidebarPresentation: 'workspace',
+      sidebarLabels: true,
+    },
   }),
   setCachedTools: jest.fn(),
 }));
@@ -522,6 +526,20 @@ describe('Server Configuration', () => {
       expect(response.status).toBe(200);
       expect(response.text).toContain('window.__LIBRECHAT_CONFIG__');
       expect(response.text).toContain('"hasConfiguredFooter":true');
+    }
+  });
+
+  it('serves the configured sidebar settings with the shell', async () => {
+    const [fallbackResponse, indexResponse] = await Promise.all([
+      request(app).get('/this/does/not/exist'),
+      request(app).get('/index.html'),
+    ]);
+
+    for (const response of [fallbackResponse, indexResponse]) {
+      expect(response.status).toBe(200);
+      expect(response.text).toContain('data-librechat-sidebar-config="true"');
+      expect(response.text).toContain('"sidebarPresentation":"workspace"');
+      expect(response.text).toContain('"sidebarLabels":true');
     }
   });
 

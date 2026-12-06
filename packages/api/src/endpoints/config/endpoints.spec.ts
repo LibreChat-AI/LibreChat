@@ -61,6 +61,80 @@ function fakeReq(overrides: TestRequestOverrides = {}): ServerRequest {
 }
 
 describe('createEndpointsConfigService', () => {
+  it('keeps scoped results identical to the catalog and reuses request config', async () => {
+    const enabled = process.env.ENDPOINTS;
+    process.env.ENDPOINTS = 'openAI,google,agents,azureOpenAI,custom';
+    try {
+      const defaults = { google: { userProvide: true }, openAI: { userProvide: false } };
+      const deps = createMockDeps({
+        loadCustomEndpointsConfig: undefined,
+        loadDefaultEndpointsConfig: async (_config, selected) =>
+          Object.fromEntries(
+            Object.entries(defaults).filter(([key]) => !selected || key === selected),
+          ),
+      });
+      const req = fakeReq({
+        config: appConfig({
+          endpoints: {
+            azureOpenAI: {
+              groupMap: { first: { models: { sample: { reasoningEfforts: ['low'] } } } },
+            },
+            anthropic: { vertexConfig: { enabled: true } },
+            custom: [
+              {
+                name: 'Ollama',
+                apiKey: 'user_provided',
+                baseURL: 'https://example.test',
+                models: { default: ['sample'] },
+              },
+              {
+                name: 'ollama',
+                apiKey: 'placeholder',
+                baseURL: 'user_provided',
+                models: { default: ['sample'] },
+                customParams: { defaultParamsEndpoint: 'google' },
+              },
+              { name: 'Ollama' },
+              {
+                name: 'vertexai',
+                apiKey: 'user_provided',
+                baseURL: 'https://example.test',
+                models: { fetch: true },
+                customParams: { defaultParamsEndpoint: 'google' },
+              },
+            ],
+          },
+        }),
+      });
+      const { getEndpointsConfig } = createEndpointsConfigService(deps);
+      const catalog = (await getEndpointsConfig(req)) ?? {};
+      for (const key of [
+        'openAI',
+        'google',
+        'vertexai',
+        'ollama',
+        'Ollama',
+        'azureOpenAI',
+        'anthropic',
+        'missing',
+      ]) {
+        expect(await getEndpointsConfig(req, key)).toEqual(
+          catalog[key] ? { [key]: catalog[key] } : {},
+        );
+      }
+      expect(catalog.ollama).toMatchObject({
+        userProvide: true,
+        userProvideURL: true,
+        customParams: { defaultParamsEndpoint: 'google' },
+      });
+      expect(catalog.azureOpenAI?.modelReasoningEfforts).toEqual({ sample: ['low'] });
+      expect(deps.getAppConfig).not.toHaveBeenCalled();
+    } finally {
+      if (enabled == null) delete process.env.ENDPOINTS;
+      else process.env.ENDPOINTS = enabled;
+    }
+  });
+
   describe('getEndpointsConfig', () => {
     it('merges default and custom endpoints', async () => {
       const deps = createMockDeps({

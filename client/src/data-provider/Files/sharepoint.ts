@@ -1,5 +1,5 @@
 import { useMutation } from '@tanstack/react-query';
-import { getClientLimit, inferMimeType } from 'librechat-data-provider';
+import { dataService, getClientLimit, inferMimeType } from 'librechat-data-provider';
 import type { UseMutationResult } from '@tanstack/react-query';
 
 export interface SharePointFile {
@@ -7,10 +7,8 @@ export interface SharePointFile {
   name: string;
   size: number;
   webUrl: string;
-  downloadUrl: string;
   driveId: string;
   itemId: string;
-  sharePointItem: any;
 }
 
 export interface SharePointBatchProgress {
@@ -25,13 +23,12 @@ export const useSharePointBatchDownload = (): UseMutationResult<
   unknown,
   {
     files: SharePointFile[];
-    accessToken: string;
     onProgress?: (progress: SharePointBatchProgress) => void;
   },
   unknown
 > => {
   return useMutation({
-    mutationFn: async ({ files, accessToken, onProgress }) => {
+    mutationFn: async ({ files, onProgress }) => {
       const downloadedFiles: File[] = [];
       const failed: string[] = [];
       let completed = 0;
@@ -45,24 +42,19 @@ export const useSharePointBatchDownload = (): UseMutationResult<
       for (const chunk of chunks) {
         const chunkPromises = chunk.map(async (file) => {
           try {
-            const downloadUrl =
-              file.downloadUrl ||
-              `https://graph.microsoft.com/v1.0/drives/${file.driveId}/items/${file.itemId}/content`;
-
             const controller = new AbortController();
             const abortTimer = setTimeout(() => controller.abort(), getClientLimit('sharepointMs'));
             let response: Response;
             let blob: Blob;
             try {
-              response = await fetch(downloadUrl, {
-                headers: {
-                  Authorization: `Bearer ${accessToken}`,
-                },
-                signal: controller.signal,
-              });
+              response = await dataService.downloadSharePointFile(
+                file.driveId,
+                file.itemId,
+                controller.signal,
+              );
 
-              if (!response.ok) {
-                throw new Error(`${response.status} ${response.statusText}`);
+              if (!response.ok || response.headers.get('content-disposition') !== 'attachment') {
+                throw new Error(`SharePoint download failed (HTTP ${response.status})`);
               }
 
               blob = await response.blob();
@@ -70,7 +62,7 @@ export const useSharePointBatchDownload = (): UseMutationResult<
               clearTimeout(abortTimer);
             }
             const contentType = resolveSharePointContentType(
-              response.headers.get('content-type'),
+              response.headers.get('x-sharepoint-content-type'),
               file.name,
             );
 

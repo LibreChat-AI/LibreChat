@@ -309,4 +309,13 @@ describe('Landing heading', () => {
     expect(screen.getByText('Hello there')).toBeInTheDocument();
     expect(screen.queryByText('Data Analyst')).not.toBeInTheDocument();
   });
+
+  it('reserves full width on the outer landing container while keeping the content box shrink-to-fit', () => {
+    const { container } = renderLanding();
+    const outer = container.firstElementChild as HTMLElement;
+    const content = outer.firstElementChild as HTMLElement;
+
+    expect(outer).toHaveClass('w-full');
+    expect(content).not.toHaveClass('w-full');
+  });
 });

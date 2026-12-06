@@ -1,4 +1,7 @@
-import { AGENT_BACKGROUND_COMPLETION_RECEIPT_BATCHING_DEFAULT } from 'librechat-data-provider';
+import {
+  AGENT_BACKGROUND_COMPLETION_RECEIPT_BATCHING_DEFAULT,
+  AGENT_COMPLETION_SETTLE_MS_DEFAULT,
+} from 'librechat-data-provider';
 import {
   AGENT_TRIGGER_WORKER_CAPABILITY_BACKGROUND_COMPLETION_RECEIPT_V2,
   AGENT_TRIGGER_WORKER_CAPABILITY_BACKGROUND_COMPLETION_BATCH_V3,
@@ -57,6 +60,7 @@ const DEFAULT_PURGE_RECOVERY_LIMIT = 25;
 
 export interface AgentTriggerServiceOptions {
   completionResultBatchSize?: number;
+  completionSettleMs?: number;
   completionReceiptBatching?: boolean;
   address?: BoundAddress | string | null;
   deadLetterRetentionDays?: number;
@@ -92,6 +96,7 @@ export interface AgentTriggerServiceDeps {
   fetch?: AgentTriggerExecutionHostDeps['fetch'];
   getTimezone?: AgentTriggerExecutionHostDeps['getTimezone'];
   prepareContinue?: AgentTriggerExecutionHostDeps['prepareContinue'];
+  skipForBalance?: AgentTriggerExecutionHostDeps['skipForBalance'];
   mintToken?: AgentTriggerExecutionHostDeps['mintToken'];
   timeoutMs?: number;
   methods?: AgentTriggerDeliveryPersistence;
@@ -299,6 +304,7 @@ export interface AgentTriggerService {
   getBackgroundCompletionReceiptBatching: () => boolean;
   /** Longest a waiting completion delivery re-checks readiness. */
   getCompletionWaitMaxIntervalMs: () => number;
+  getCompletionSettleMs: () => number;
   /** Best effort: moves waiting completion deliveries forward after what they wait on changed. */
   expediteCompletionWakeups: (input: AgentTriggerCompletionExpedite) => void;
   releaseBackgroundToolResultClaims: AgentTriggerDeliveryMethods['releaseAgentBackgroundToolResultClaims'];
@@ -424,6 +430,7 @@ export function createAgentTriggerService(deps: AgentTriggerServiceDeps = {}): A
   let boundOrigin: string | undefined;
   let backgroundCompletionResultBatchSize = 8;
   let backgroundCompletionReceiptBatching = AGENT_BACKGROUND_COMPLETION_RECEIPT_BATCHING_DEFAULT;
+  let completionSettleMs = AGENT_COMPLETION_SETTLE_MS_DEFAULT;
   let completionWaitMaxIntervalMs = WAITING_RETRY_CAP_MS;
   let deliveryEngine: AgentTriggerDeliveryEngine | undefined;
   let initializePromise: Promise<void> | undefined;
@@ -446,6 +453,7 @@ export function createAgentTriggerService(deps: AgentTriggerServiceDeps = {}): A
     mintToken:
       deps.mintToken ??
       ((principal) => generateAgentTriggerToken(principal.userId, AGENT_TRIGGER_TOKEN_TTL)),
+    skipForBalance: deps.skipForBalance,
     ...(deps.fetch != null && { fetch: deps.fetch }),
     ...(deps.getTimezone != null && { getTimezone: deps.getTimezone }),
     ...(deps.prepareContinue != null && {
@@ -489,8 +497,10 @@ export function createAgentTriggerService(deps: AgentTriggerServiceDeps = {}): A
     options?: {
       signal?: AbortSignal;
       attempt?: number;
+      requeued?: boolean;
       maxAttempts?: number;
       deliveryClaimToken?: string;
+      completionSettleUntil?: Date;
       requiredWorkerCapability?: string;
     },
   ): Promise<AgentTriggerExecutionResult> => {
@@ -721,6 +731,7 @@ export function createAgentTriggerService(deps: AgentTriggerServiceDeps = {}): A
       backgroundCompletionResultBatchSize = options.completionResultBatchSize ?? 8;
       backgroundCompletionReceiptBatching =
         options.completionReceiptBatching ?? AGENT_BACKGROUND_COMPLETION_RECEIPT_BATCHING_DEFAULT;
+      completionSettleMs = options.completionSettleMs ?? AGENT_COMPLETION_SETTLE_MS_DEFAULT;
       completionWaitMaxIntervalMs =
         options.idlePolling?.completionWaitMaxIntervalMs ?? WAITING_RETRY_CAP_MS;
       boundOrigin = selfOriginFromAddress(options.address) ?? boundOrigin;
@@ -947,6 +958,7 @@ export function createAgentTriggerService(deps: AgentTriggerServiceDeps = {}): A
       }),
     getBackgroundCompletionResultBatchSize: () => backgroundCompletionResultBatchSize,
     getBackgroundCompletionReceiptBatching: () => backgroundCompletionReceiptBatching,
+    getCompletionSettleMs: () => completionSettleMs,
     getCompletionWaitMaxIntervalMs: () => completionWaitMaxIntervalMs,
     expediteCompletionWakeups: (input) => expediteCompletions(input),
     releaseBackgroundToolResultClaims: (input) =>

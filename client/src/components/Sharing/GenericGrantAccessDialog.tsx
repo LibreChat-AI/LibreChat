@@ -357,6 +357,10 @@ export default function GenericGrantAccessDialog({
     TriggerComponent = compactTrigger;
   }
 
+  const shareTitle = localize('com_ui_share_var', {
+    0: config?.getShareMessage(resourceName),
+  });
+
   const dialog = (
     <OGDialog open={isModalOpen} onOpenChange={handleModalOpenChange} triggerRef={triggerRef} modal>
       {!controlled && <OGDialogTrigger asChild>{TriggerComponent}</OGDialogTrigger>}
@@ -364,17 +368,25 @@ export default function GenericGrantAccessDialog({
         ref={setMenuContainer}
         className="flex max-h-[90dvh] w-11/12 max-w-5xl flex-col gap-0 overflow-visible p-0"
       >
-        <OGDialogHeader className="shrink-0 px-5 py-5 pe-14 text-start sm:px-6">
+        <OGDialogHeader className="shrink-0 py-5 ps-5 pe-14 text-start sm:ps-6">
           <div className="flex items-start gap-3">
             <div className="border-border-light bg-surface-secondary text-text-secondary flex size-10 shrink-0 items-center justify-center rounded-xl border">
               <Users className="size-5" aria-hidden="true" />
             </div>
-            <div className="min-w-0 space-y-1">
-              <OGDialogTitle className="truncate text-xl leading-7">
-                {localize('com_ui_share_var', {
-                  0: config?.getShareMessage(resourceName),
-                })}
-              </OGDialogTitle>
+            <div className="min-w-0 flex-1 space-y-1">
+              <TooltipAnchor
+                description={shareTitle}
+                side="bottom"
+                focusable={false}
+                render={
+                  <OGDialogTitle
+                    dir="auto"
+                    className="cursor-default truncate text-xl leading-7 ltr:text-left rtl:text-right"
+                  >
+                    {shareTitle}
+                  </OGDialogTitle>
+                }
+              />
               <OGDialogDescription className="sr-only">
                 {localize('com_ui_share_access_description')}
               </OGDialogDescription>
@@ -478,63 +490,67 @@ export default function GenericGrantAccessDialog({
           )}
         </div>
 
-        <OGDialogFooter className="shrink-0 gap-3 bg-transparent px-4 py-4 sm:flex-row sm:items-center sm:justify-between sm:space-x-0 sm:px-6">
-          <div className="flex flex-col-reverse gap-2 sm:flex-row">
-            <PeoplePickerAdminSettings />
-            {resourceId && resourceUrl && (
-              <TooltipAnchor
-                description={
-                  isCopying ? config?.getCopyUrlMessage() : localize('com_ui_copy_url_to_clipboard')
-                }
-                render={
-                  <Button
-                    variant="outline"
-                    onClick={() => {
-                      if (isCopying) return;
-                      if (!copyResourceUrl(setIsCopying)) return;
-                      showToast({
-                        message: localize('com_ui_agent_url_copied'),
-                        status: 'success',
-                      });
-                    }}
-                    disabled={isCopying}
-                    className={cn('shrink-0', isCopying ? 'cursor-default' : '')}
-                    aria-label={localize('com_ui_copy_url_to_clipboard')}
-                  >
-                    <MorphIcon
-                      icon={isCopying ? CopyCheck : Link}
-                      size="var(--theme-icon-size, 1rem)"
-                    />
-                    {isCopying
+        <div className="border-border-light bg-surface-dialog shrink-0 rounded-b-2xl border-t">
+          <OGDialogFooter className="gap-3 px-4 py-4 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between sm:space-x-0 sm:px-6">
+            <div className="flex flex-col-reverse gap-2 sm:flex-row sm:flex-wrap">
+              <PeoplePickerAdminSettings />
+              {resourceId && resourceUrl && (
+                <TooltipAnchor
+                  description={
+                    isCopying
                       ? config?.getCopyUrlMessage()
-                      : localize('com_ui_copy_url_to_clipboard')}
-                  </Button>
-                }
-              />
-            )}
-          </div>
-          <Button
-            variant="submit"
-            onClick={handleSave}
-            disabled={
-              updatePermissionsMutation.isLoading ||
-              !submitButtonActive ||
-              (hasChanges && !hasAtLeastOneOwner)
-            }
-            className="w-full sm:w-auto"
-            aria-label={localize('com_ui_save')}
-            aria-describedby={hasChanges && !hasAtLeastOneOwner ? ownerErrorId : undefined}
-          >
-            {updatePermissionsMutation.isLoading ? (
-              <div className="flex items-center gap-2">
-                <Spinner className="size-4" />
-                {localize('com_ui_saving')}
-              </div>
-            ) : (
-              localize('com_ui_save')
-            )}
-          </Button>
-        </OGDialogFooter>
+                      : localize('com_ui_copy_url_to_clipboard')
+                  }
+                  render={
+                    <Button
+                      variant="outline"
+                      onClick={() => {
+                        if (isCopying) return;
+                        if (!copyResourceUrl(setIsCopying)) return;
+                        showToast({
+                          message: localize('com_ui_agent_url_copied'),
+                          status: 'success',
+                        });
+                      }}
+                      disabled={isCopying}
+                      className={cn('shrink-0', isCopying ? 'cursor-default' : '')}
+                      aria-label={localize('com_ui_copy_url_to_clipboard')}
+                    >
+                      <MorphIcon
+                        icon={isCopying ? CopyCheck : Link}
+                        size="var(--theme-icon-size, 1rem)"
+                      />
+                      {isCopying
+                        ? config?.getCopyUrlMessage()
+                        : localize('com_ui_copy_url_to_clipboard')}
+                    </Button>
+                  }
+                />
+              )}
+            </div>
+            <Button
+              variant="submit"
+              onClick={handleSave}
+              disabled={
+                updatePermissionsMutation.isLoading ||
+                !submitButtonActive ||
+                (hasChanges && !hasAtLeastOneOwner)
+              }
+              className="w-full sm:w-auto"
+              aria-label={localize('com_ui_save')}
+              aria-describedby={hasChanges && !hasAtLeastOneOwner ? ownerErrorId : undefined}
+            >
+              {updatePermissionsMutation.isLoading ? (
+                <div className="flex items-center gap-2">
+                  <Spinner className="size-4" />
+                  {localize('com_ui_saving')}
+                </div>
+              ) : (
+                localize('com_ui_save')
+              )}
+            </Button>
+          </OGDialogFooter>
+        </div>
       </OGDialogContent>
     </OGDialog>
   );

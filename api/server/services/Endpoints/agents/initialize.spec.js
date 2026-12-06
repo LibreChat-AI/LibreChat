@@ -196,6 +196,30 @@ describe('initializeClient — processAgent ACL gate', () => {
     },
   });
 
+  it.each([
+    ['without_attached', undefined],
+    ['attached', [{ environmentId: 'worker', workspaceId: 'repo' }]],
+  ])('initializes an ordinary chat with workspace mode %s', async (mode, codeWorkspaces) => {
+    const req = makeReq();
+    if (codeWorkspaces) {
+      req.body.codeWorkspaces = codeWorkspaces;
+    }
+    mockInitializeAgent.mockResolvedValue(makePrimaryConfig([]));
+
+    await initializeClient({
+      req,
+      res: {},
+      signal: new AbortController().signal,
+      endpointOption: makeEndpointOption(),
+    });
+
+    expect(req._codeEnvironmentDecision).toStrictEqual({
+      mode,
+      ...(codeWorkspaces && { codeWorkspaces }),
+    });
+    expect(mockInitializeAgent).toHaveBeenCalledTimes(1);
+  });
+
   it.each([false, true])('defers host credential resolution with restored=%s', async (restored) => {
     const upstreamTokenProvider = jest.fn();
     const resolveUpstreamTokenProvider = jest.fn().mockResolvedValue(upstreamTokenProvider);
@@ -501,6 +525,35 @@ describe('initializeClient — processAgent ACL gate', () => {
     });
 
     expect(resolveUpstreamTokenProvider).not.toHaveBeenCalled();
+  });
+
+  it('forwards the saved repository instruction mode to the tool loader', async () => {
+    const prefetchRepositoryInstructions = jest.fn();
+    mockInitializeAgent.mockImplementationOnce(async ({ loadTools, agent }) => {
+      await loadTools({
+        tools: ['execute_code'],
+        model: agent.model,
+        agentId: agent.id,
+        provider: agent.provider,
+        prefetchRepositoryInstructions,
+        repositoryInstructions: 'defer',
+      });
+      return makePrimaryConfig([]);
+    });
+
+    await initializeClient({
+      req: makeReq(),
+      res: {},
+      signal: new AbortController().signal,
+      endpointOption: makeEndpointOption(),
+    });
+
+    expect(loadAgentTools).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        prefetchRepositoryInstructions,
+        agent: expect.objectContaining({ id: PRIMARY_ID, repositoryInstructions: 'defer' }),
+      }),
+    );
   });
 
   it('forwards the linked-instructions resolver and records usage by default', async () => {

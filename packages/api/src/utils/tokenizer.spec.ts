@@ -79,9 +79,9 @@ describe('Tokenizer', () => {
 
     it('uses the established fallback for the whole input after a later chunk fails', async () => {
       const text = 'word '.repeat(4096);
-      const original = AiTokenizer.prototype.count;
+      const original = AiTokenizer.prototype.encode;
       const count = jest
-        .spyOn(AiTokenizer.prototype, 'count')
+        .spyOn(AiTokenizer.prototype, 'encode')
         .mockImplementationOnce(original)
         .mockImplementationOnce(() => {
           throw new Error('second chunk failed');
@@ -97,10 +97,24 @@ describe('Tokenizer', () => {
     });
   });
 
+  it('falls back for the whole input when the request budget counter fails', async () => {
+    const counter = await Tokenizer.createBudgetTokenCounter('o200k_base');
+    const encode = jest.spyOn(AiTokenizer.prototype, 'encode').mockImplementationOnce(() => {
+      throw new Error('encoder failed');
+    });
+    try {
+      const text = 'word '.repeat(4096);
+      expect(counter(text)).toBe(Buffer.byteLength(text, 'utf8'));
+    } finally {
+      encode.mockRestore();
+      await Tokenizer.initEncoding('o200k_base');
+    }
+  });
+
   describe('createExactTokenCounter', () => {
     it('throws instead of returning a fallback estimate after a tokenizer failure', async () => {
       const counter = await Tokenizer.createExactTokenCounter('o200k_base');
-      const count = jest.spyOn(AiTokenizer.prototype, 'count').mockImplementationOnce(() => {
+      const count = jest.spyOn(AiTokenizer.prototype, 'encode').mockImplementationOnce(() => {
         throw new Error('tokenizer failed');
       });
       try {
@@ -114,9 +128,9 @@ describe('Tokenizer', () => {
     it('never caches a partial count after a later chunk fails and recovers on retry', async () => {
       const counter = await Tokenizer.createExactTokenCounter('o200k_base');
       const text = 'word '.repeat(4096);
-      const original = AiTokenizer.prototype.count;
+      const original = AiTokenizer.prototype.encode;
       const count = jest
-        .spyOn(AiTokenizer.prototype, 'count')
+        .spyOn(AiTokenizer.prototype, 'encode')
         .mockImplementationOnce(original)
         .mockImplementationOnce(() => {
           throw new Error('second chunk failed');
@@ -185,7 +199,7 @@ describe('Tokenizer', () => {
       },
       { label: 'surrogate at run boundary', text: 'a'.repeat(255) + '😀' + 'b'.repeat(500) },
     ])('bounds work without dropping or corrupting $label', ({ text }) => {
-      const count = jest.spyOn(AiTokenizer.prototype, 'count');
+      const count = jest.spyOn(AiTokenizer.prototype, 'encode');
       try {
         counter(text);
         const chunks = count.mock.calls.map(([chunk]) => chunk);
@@ -199,6 +213,62 @@ describe('Tokenizer', () => {
             expect(run.length).toBeLessThanOrEqual(256);
           }
         }
+      } finally {
+        count.mockRestore();
+      }
+    });
+
+    it('counts every configured special marker as ordinary text', async () => {
+      const data =
+        encoding === 'claude'
+          ? await import('ai-tokenizer/encoding/claude')
+          : await import('ai-tokenizer/encoding/o200k_base');
+      const tokenizer = new AiTokenizer(data);
+      const markers = Object.keys(data.special_tokens);
+      expect(markers.length).toBeGreaterThan(0);
+      const budget = await Tokenizer.createBudgetTokenCounter(encoding);
+      for (const marker of markers) {
+        const text = `before ${marker} after`;
+        const expected = tokenizer.encode(text, [], []).length;
+        expect(budget(text)).toBe(expected);
+        expect(counter(text)).toBe(expected);
+        expect(Tokenizer.countExactTokens(text, encoding)).toBe(expected);
+        expect(tokenizer.encode(marker, [], []).length).toBeGreaterThan(1);
+      }
+    });
+
+    it('keeps the same chunk seams as the regex scan across whitespace boundaries', () => {
+      const space = /\s/u;
+      const whitespace = Array.from({ length: 65536 }, (_, code) =>
+        String.fromCharCode(code),
+      ).filter((character) => space.test(character));
+      const text = [...whitespace, '\u0085', '\u180e', '\u200b', '😀']
+        .map((character) => `${'a'.repeat(255)}${character.repeat(257)}${'z'.repeat(254)}`)
+        .join(' ');
+      const expected: string[] = [];
+      for (let offset = 0; offset < text.length; ) {
+        let end = Math.min(offset + 4096, text.length);
+        let run = 0;
+        let previous = false;
+        for (let index = offset; index < end; index++) {
+          const current = space.test(text[index]);
+          run = current === previous ? run + 1 : 1;
+          previous = current;
+          if (run === 256) {
+            end = index + 1;
+            break;
+          }
+        }
+        const last = text.charCodeAt(end - 1);
+        const next = text.charCodeAt(end);
+        if (last >= 0xd800 && last <= 0xdbff && next >= 0xdc00 && next <= 0xdfff) end--;
+        expected.push(text.slice(offset, end));
+        offset = end;
+      }
+      const count = jest.spyOn(AiTokenizer.prototype, 'encode');
+      try {
+        counter(text);
+        expect(count.mock.calls.map(([chunk]) => chunk)).toEqual(expected);
       } finally {
         count.mockRestore();
       }

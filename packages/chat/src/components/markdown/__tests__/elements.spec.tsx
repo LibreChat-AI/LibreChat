@@ -21,6 +21,7 @@ import { createMessagePartsHost } from '../../../__fixtures__/partsHost';
 import { markdownElements, markdownPreviewElements } from '../elements';
 import { CodeBlockProvider } from '../../../react/parts/codeIndex';
 import { MessagePartsHostProvider } from '../../../react/host';
+import { resetImageCaches } from '../../../core/dimensions';
 import { triggerDownload } from '../../../core/download';
 import { initEnglish } from '../../../__fixtures__/i18n';
 import MarkdownErrorBoundary from '../Boundary';
@@ -238,12 +239,139 @@ describe('markdown links', () => {
 });
 
 describe('markdown images, blocks and tables', () => {
+  beforeEach(() => {
+    resetImageCaches();
+  });
+
   it('resolves an image a run produced by the name the reply gives it', () => {
     const attachment = { filename: 'chart.png', filepath: '/images/u1/chart.png' } as TAttachment;
     draw('![Chart](chart.png)', {}, markdownElements, [attachment]);
     expect(screen.getByRole('img', { name: 'Chart' })).toHaveAttribute(
       'src',
       '/images/u1/chart.png',
+    );
+  });
+
+  it('forwards valid stored attachment dimensions onto MarkdownImage without stretching unknown external images', () => {
+    const sized = {
+      filename: 'chart.png',
+      filepath: '/images/u1/chart.png',
+      width: 800,
+      height: 450,
+    } as unknown as TAttachment;
+    const { rerender } = draw(
+      '![Chart](chart.png)\n\n![Exact](/images/u1/chart.png)\n\n![Badge](https://example.test/badge.png)',
+      {},
+      markdownElements,
+      [sized],
+    );
+
+    const chartImg = screen.getByRole('img', { name: 'Chart' });
+    expect(chartImg).toHaveAttribute('width', '800');
+    expect(chartImg).toHaveAttribute('height', '450');
+    expect(chartImg).toHaveClass('h-auto', 'max-w-full');
+
+    const exactImg = screen.getByRole('img', { name: 'Exact' });
+    expect(exactImg).toHaveAttribute('width', '800');
+    expect(exactImg).toHaveAttribute('height', '450');
+
+    const badgeImg = screen.getByRole('img', { name: 'Badge' });
+    expect(badgeImg).not.toHaveAttribute('width');
+    expect(badgeImg).not.toHaveAttribute('height');
+
+    // Simulate natural decode of unknown external image and verify cache reuse on remount
+    Object.defineProperty(badgeImg, 'naturalWidth', { value: 160, configurable: true });
+    Object.defineProperty(badgeImg, 'naturalHeight', { value: 48, configurable: true });
+    fireEvent.load(badgeImg);
+
+    rerender(
+      <MessagePartsHostProvider host={createMessagePartsHost()}>
+        <MediaContext.Provider value={{}}>
+          <CodeBlockProvider>
+            <ReactMarkdown remarkPlugins={[remarkGfm]} components={markdownElements}>
+              {'![Badge](https://example.test/badge.png)'}
+            </ReactMarkdown>
+          </CodeBlockProvider>
+        </MediaContext.Provider>
+      </MessagePartsHostProvider>,
+    );
+    const cachedBadge = screen.getByRole('img', { name: 'Badge' });
+    expect(cachedBadge).toHaveAttribute('width', '160');
+    expect(cachedBadge).toHaveAttribute('height', '48');
+  });
+
+  it('rejects corrupted attachment dimensions and preserves explicit props and lazy loading', () => {
+    const MarkdownImg = markdownElements.img;
+    const corrupt = {
+      filename: 'broken-meta.png',
+      filepath: '/images/u1/broken-meta.png',
+      width: -200,
+      height: 0,
+    } as unknown as TAttachment;
+
+    const { rerender } = render(
+      <MessagePartsHostProvider host={createMessagePartsHost()}>
+        <MediaContext.Provider value={{ attachmentsByName: buildAttachmentsByName([corrupt]) }}>
+          <MarkdownImg
+            src="broken-meta.png"
+            alt="Corrupt metadata"
+            loading="lazy"
+            decoding="async"
+          />
+        </MediaContext.Provider>
+      </MessagePartsHostProvider>,
+    );
+
+    const img = screen.getByRole('img', { name: 'Corrupt metadata' });
+    expect(img).not.toHaveAttribute('width');
+    expect(img).not.toHaveAttribute('height');
+    expect(img).toHaveAttribute('loading', 'lazy');
+    expect(img).toHaveAttribute('decoding', 'async');
+
+    rerender(
+      <MessagePartsHostProvider host={createMessagePartsHost()}>
+        <MediaContext.Provider value={{ attachmentsByName: buildAttachmentsByName([corrupt]) }}>
+          <MarkdownImg src="broken-meta.png" alt="Explicit dims" width={640} height={360} />
+        </MediaContext.Provider>
+      </MessagePartsHostProvider>,
+    );
+    const explicitImg = screen.getByRole('img', { name: 'Explicit dims' });
+    expect(explicitImg).toHaveAttribute('width', '640');
+    expect(explicitImg).toHaveAttribute('height', '360');
+  });
+
+  it('renders an inline semantic fallback on load error and recovers when src changes', () => {
+    const MarkdownImg = markdownElements.img;
+    const { rerender } = render(
+      <MessagePartsHostProvider host={createMessagePartsHost()}>
+        <a href="https://example.test/docs">
+          <MarkdownImg src="/images/u1/missing.png" alt="Quarterly revenue chart" />
+        </a>
+      </MessagePartsHostProvider>,
+    );
+
+    const img = screen.getByRole('img', { name: 'Quarterly revenue chart' });
+    fireEvent.error(img);
+
+    const fallback = screen.getByTestId('markdown-image-fallback');
+    expect(fallback.tagName).toBe('SPAN');
+    expect(fallback).toHaveAttribute('role', 'img');
+    expect(fallback).toHaveAttribute('aria-label', 'Quarterly revenue chart — Image unavailable');
+    expect(fallback).toHaveTextContent('Quarterly revenue chart');
+    expect(fallback).toHaveTextContent('Image unavailable');
+    expect(screen.getByRole('link')).toContainElement(fallback);
+
+    rerender(
+      <MessagePartsHostProvider host={createMessagePartsHost()}>
+        <a href="https://example.test/docs">
+          <MarkdownImg src="/images/u1/recovered.png" alt="Quarterly revenue chart" />
+        </a>
+      </MessagePartsHostProvider>,
+    );
+    expect(screen.queryByTestId('markdown-image-fallback')).not.toBeInTheDocument();
+    expect(screen.getByRole('img', { name: 'Quarterly revenue chart' })).toHaveAttribute(
+      'src',
+      '/images/u1/recovered.png',
     );
   });
 

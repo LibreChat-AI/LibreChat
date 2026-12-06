@@ -2000,6 +2000,48 @@ describe('Conversation Operations', () => {
       expect(result?.codeWorkspaces).toEqual([vm]);
     });
 
+    it('reads a scheduled retry decision once without writing or crossing owner or tenant', async () => {
+      const conversationId = uuidv4();
+      const scope = { conversationId, user: 'user123', tenantId: 'tenant-a' };
+      await Conversation.collection.insertMany([
+        {
+          ...scope,
+          codeEnvironmentMode: 'attached',
+          codeWorkspaces: [mac],
+          codeAttachmentEpoch: 3,
+        },
+        { ...scope, tenantId: 'tenant-b', codeEnvironmentMode: 'without_attached' },
+        { ...scope, user: 'other', codeEnvironmentMode: 'without_attached' },
+      ]);
+      const calls: string[] = [];
+      mongoose.set('debug', (collection: string, method: string) => {
+        if (collection === Conversation.collection.name) calls.push(method);
+      });
+      try {
+        const decision = await methods.readScheduleRetryCodeEnvironmentDecision(scope);
+        expect(decision).toMatchObject({
+          conversationId,
+          codeEnvironmentMode: 'attached',
+          codeWorkspaces: [mac],
+          codeAttachmentEpoch: 3,
+        });
+        expect(calls).toEqual(['findOne']);
+        expect(
+          await methods.readScheduleRetryCodeEnvironmentDecision({ ...scope, tenantId: null }),
+        ).toBeNull();
+        expect(
+          await methods.readScheduleRetryCodeEnvironmentDecision({ ...scope, user: 'missing' }),
+        ).toBeNull();
+        expect(
+          await tenantStorage.run({ tenantId: 'tenant-b' }, () =>
+            methods.readScheduleRetryCodeEnvironmentDecision(scope),
+          ),
+        ).toBeNull();
+      } finally {
+        mongoose.set('debug', false);
+      }
+    });
+
     it('advances the revision and returns the snapshot in one database round trip', async () => {
       const conversationId = await seedDecision({
         codeEnvironmentMode: 'attached',
@@ -2211,6 +2253,66 @@ describe('Conversation Operations', () => {
       const stored = await Conversation.findOne({ conversationId }).lean<IConversation>();
       expect(stored?.codeWorkspaces).toEqual([mac]);
     });
+  });
+
+  describe('conversation message-reference projection', () => {
+    it.each([1_000, 10_000])(
+      'omits %i references from internal reads and save results only',
+      async (count) => {
+        const conversationId = uuidv4();
+        const ctx = { userId: 'projection-owner' };
+        const messages = Array.from({ length: count }, () => new mongoose.Types.ObjectId());
+        const filter = { user: ctx.userId, conversationId };
+        await Conversation.create({
+          ...filter,
+          messages,
+          title: 'New Chat',
+          endpoint: EModelEndpoint.agents,
+        });
+
+        const full = await getConvo(ctx.userId, conversationId);
+        const projected = await getConvo(ctx.userId, conversationId, { omitMessages: true });
+        expect(full?.messages).toEqual(messages);
+        expect(projected).not.toHaveProperty('messages');
+        expect({ ...projected, messages }).toEqual(full);
+        expect(await getConvo('another-user', conversationId, { omitMessages: true })).toBeNull();
+        expect((await methods.getConvoForDisplay(ctx.userId, conversationId))?.messages).toEqual(
+          messages,
+        );
+
+        const saved = await saveConvo(
+          ctx,
+          { conversationId, title: 'Generated' },
+          {
+            titleSource: 'generated',
+            appendMessageIds: [],
+            noUpsert: true,
+            preserveUpdatedAt: true,
+            omitMessages: true,
+          },
+        );
+        expect(saved).not.toHaveProperty('messages');
+        expect(saved).toMatchObject({ title: 'Generated', updatedAt: full?.updatedAt });
+        const stored = await getConvo(ctx.userId, conversationId);
+        expect(stored).toMatchObject({ ...saved, messages });
+        expect(
+          await saveConvo(
+            ctx,
+            { conversationId, title: 'Other title' },
+            {
+              titleSource: 'generated',
+              appendMessageIds: [],
+              noUpsert: true,
+              preserveUpdatedAt: true,
+              omitMessages: true,
+            },
+          ),
+        ).toBeNull();
+
+        const unprojected = await saveConvo(ctx, { conversationId }, { appendMessageIds: [] });
+        expect(unprojected?.messages).toEqual(messages);
+      },
+    );
   });
 
   describe('saveConvo appendMessageIds', () => {

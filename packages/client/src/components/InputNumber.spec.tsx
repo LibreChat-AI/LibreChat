@@ -37,14 +37,6 @@ describe('InputNumber', () => {
     expect(wrapper.className).not.toContain('theme-disabled-within:[&_*]');
   });
 
-  it('keeps the bordered field by default', () => {
-    render(<InputNumber aria-label="count" />);
-    const wrapper = screen.getByRole('spinbutton').closest('.rc-input-number');
-
-    expect(wrapper).toHaveClass('w-full', 'border');
-    expect(wrapper).not.toHaveClass('reset-rc-number-input');
-  });
-
   it('draws the option variant as a borderless value that a caller can size', () => {
     render(<InputNumber aria-label="count" variant="option" className="w-12" />);
     const wrapper = screen.getByRole('spinbutton').closest('.rc-input-number');

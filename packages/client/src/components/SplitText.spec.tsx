@@ -125,4 +125,22 @@ describe('SplitText', () => {
       jest.useRealTimers();
     }
   });
+
+  it('separates words with regular font spaces instead of fixed-width spacer spans', () => {
+    const { container } = render(<SplitText text="What are we tackling?" />);
+    const paragraph = container.querySelector('p');
+    const wordBoxes = Array.from(container.querySelectorAll('p > span[dir="auto"]'));
+
+    expect(wordBoxes).toHaveLength(4);
+    expect(container.querySelectorAll('span[style*="0.3em"]')).toHaveLength(0);
+    for (const box of wordBoxes) {
+      expect(box.textContent).not.toContain('\u00a0');
+    }
+
+    const childNodes = Array.from(paragraph?.childNodes ?? []);
+    const separatorNodes = childNodes.filter(
+      (node) => node.nodeType === Node.TEXT_NODE && node.textContent === ' ',
+    );
+    expect(separatorNodes).toHaveLength(wordBoxes.length - 1);
+  });
 });

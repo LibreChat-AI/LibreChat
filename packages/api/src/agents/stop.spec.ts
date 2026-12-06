@@ -155,6 +155,8 @@ function makeDeps(abort?: Partial<AbortResult>): {
       getPersistedPrivateTextId: jest.fn(async () => null),
       getPrivateMessageTexts: jest.fn(async () => []),
     },
+    getConvo: jest.fn(async () => null),
+    restoreEventProject: jest.fn(),
     saveConvo: jest.fn(async (_ctx: unknown, convo: unknown) => {
       calls.convos.push(convo);
       return convo;

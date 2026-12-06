@@ -51,6 +51,7 @@ cache: true
 #   ttsMs: 60000         # time for the text-to-speech endpoint to start responding
 #   sharepointMs: 300000 # download of one SharePoint file
 #   cloudfrontMs: 15000  # CloudFront signed-cookie refresh
+#   logoutRetryMs: 3000  # time a sign-in waits for a retried logout to answer
 #   uploadConcurrency: 3 # project files uploaded at once (1 to 10)
 
 # Chat Projects: the ceilings a single project may reach. Every field is optional and
@@ -593,6 +594,10 @@ interface:
 #   perUserMax: 20
 
 registration:
+  # Operator-only wait limits for initial administrator provisioning.
+  # bootstrap:
+  #   waitMs: 12000
+  #   indexBuildWaitMs: 8000
   socialLogins: ['github', 'google', 'discord', 'openid', 'facebook', 'apple', 'saml']
   # allowedDomains:
   # - "gmail.com"
@@ -854,6 +859,7 @@ actions:
 #     # (optional) Limit which tools this server exposes to the model to save context tokens or security.
 #     # `include` (allowlist) is applied first, then `exclude` removes matches from the result.
 #     # Each entry is an exact tool name or a regex pattern `{ regex: "..." }`. Omit to expose all.
+#     # Regexes use RE2 syntax. Unsupported constructs such as lookaround or backreferences fail closed.
 #     # toolFilter:
 #     #   include:
 #     #     - "search"
@@ -931,6 +937,11 @@ actions:
 
 # Definition of custom endpoints
 endpoints:
+  # agents:
+    # Per-run token count reuse. Set either limit to 0 to disable it.
+    # tokenCountCache:
+    #   maxEntries: 512
+    #   maxCodeUnits: 4194304
   # (optional) How long the admin config catalog reuses a scope's model lists while its endpoint
   # config is unchanged, in milliseconds. Defaults to 120000 (two minutes), at most 3600000 (one
   # hour); 0 resolves them on every read (a fetched list may still come from the two-minute
@@ -1103,8 +1114,27 @@ endpoints:
   #   # Both require WEB_SEARCH.USE, seeded by interface.webSearch. See UPGRADING.md.
   #   capabilities: ["deferred_tools", "execute_code", "file_search", "web_search", "artifacts", "subagents", "actions", "context", "skills", "memory", "ask_user_question", "tools", "ocr"]
   #   # The following capabilities are opt-in and must be added explicitly:
-  #   # "programmatic_tools", "stateful_code_sessions", "run_in_background", "tool_intents", "subagent_graphs"
+  #   # "programmatic_tools", "stateful_code_sessions", "run_in_background", "tool_intents", "subagent_graphs", "agent_builder"
   #   # "stateful_code_sessions" is highly experimental and may change substantially.
+  #   # (optional) Settings for the Agent Builder tools ("agent_builder" capability).
+  #   builder:
+  #     # Page sizes for list_agents. Both accept 1-100; defaultLimit must not be greater than
+  #     # maxLimit. An omitted defaultLimit is 20, or maxLimit when that is smaller.
+  #     list: { defaultLimit: 20, maxLimit: 50 }
+  #     # Write tools. With no write operation listed, the builder is read-only. An operation
+  #     # that is not listed is not offered, and its tool schema holds only the listed fields.
+  #     # "fields" is required and may name only name, description, instructions, provider,
+  #     # model and tools; create needs provider and model. Writes run as the user, with the
+  #     # same checks as a save in the agent panel; created agents are private to the user.
+  #     # create refuses a provider or model that the agent panel does not offer the user.
+  #     # Each write asks the user for approval, whether the tool came from the agent or a
+  #     # skill. Where no approval card can be shown (scheduled runs, the Agents API) or
+  #     # toolApproval turns approval off, write tools are not offered. To skip the question,
+  #     # name the tool in toolApproval.allow, for example allow: ["create_agent"]. allow also
+  #     # offers the tool in scheduled runs, the Agents API and with approval turned off, so
+  #     # those runs can create agents with no person present. Grant runs stay read-only.
+  #     create:
+  #       fields: ["name", "description", "instructions", "provider", "model", "tools"]
   #   # (optional) Limit the workspace scopes users may select. Omit to allow all three.
   #   statefulCodeSessions:
   #     # Let new chats choose an attached machine from their agent's explicit machine allowlist.
@@ -1840,7 +1870,7 @@ endpoints:
 #     # Bound parallel storage deletes after a failed archive import (default: 8).
 #     # Set to 1 for serial cleanup on storage backends that require it.
 #     importCleanupConcurrency: 8
-#   # Bounds for server-side EMF/WMF-to-SVG conversion in PowerPoint previews.
+#   # Operator-only bounds for server-side EMF/WMF-to-SVG conversion in PowerPoint previews.
 #   # Set maxEntries: 0 to disable metafile conversion.
 #   pptxMetafile:
 #     maxEntries: 64

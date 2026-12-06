@@ -46,6 +46,7 @@ export function buildGenerationStartedResponse(input: {
   conversationId: string;
   generationCreatedAt: number;
   responseMessageId: string;
+  parentMessageId?: string;
 }): typeof input & { status: 'started' } {
   return { ...input, status: 'started' };
 }
@@ -70,6 +71,7 @@ export function sanitizeJobMetadata(metadata: Partial<GenerationJobMetadata>): J
   if (metadata.mcpRequestBody) {
     patch.mcpRequestBody = metadata.mcpRequestBody;
   }
+  if (metadata.eventProject) patch.eventProject = metadata.eventProject;
   if (metadata.sender) {
     patch.sender = metadata.sender;
   }

@@ -1,3 +1,4 @@
+import { dataService } from 'librechat-data-provider';
 import { hasConcreteConversationId } from '@librechat/chat';
 import type { TConversation, TSubmission, CodeApprovalMode } from 'librechat-data-provider';
 import type { QueryClient } from '@tanstack/react-query';
@@ -70,6 +71,26 @@ export function recoverDraftApproval(
   return adoptDraftApproval(client, submission, id);
 }
 
+/** A final frame can establish the launch's saved baseline, but cannot replace it. */
+export function settleDraftApproval(
+  client: QueryClient,
+  submission: TSubmission,
+  record: Pick<TConversation, 'conversationId' | 'codeApprovalMode' | 'lastResponseMessageId'>,
+): void {
+  const { conversationId: id, codeApprovalMode: mode, lastResponseMessageId: response } = record;
+  if (id == null || response == null) return;
+  const pick = launches.get(submission.conversation);
+  if (
+    pick?.id !== id ||
+    pick.mode == null ||
+    pick.baseline?.response !== undefined ||
+    assigned.get(client)?.get(id) !== pick
+  ) {
+    return;
+  }
+  pick.baseline = { mode, response };
+}
+
 /** A saved-chat selection supersedes a draft pick without changing normal saved-chat writes. */
 export function updateAssignedApproval(
   client: QueryClient,
@@ -88,7 +109,8 @@ export function refreshDraftApproval(client: QueryClient, id: string): void {
   }
 }
 
-export function applyDraftApproval(client: QueryClient, record: TConversation): TConversation {
+/** Project a pending pick onto a cache or pane record. This is never evidence of persistence. */
+export function applyDraftApproval<T extends TConversation>(client: QueryClient, record: T): T {
   const id = record.conversationId;
   const mode = id == null ? undefined : assigned.get(client)?.get(id)?.mode;
   return mode == null || mode === record.codeApprovalMode
@@ -96,19 +118,23 @@ export function applyDraftApproval(client: QueryClient, record: TConversation): 
     : { ...record, codeApprovalMode: mode };
 }
 
-/** Reconcile against the raw server decision before overlaying the local field. */
-export function mergeDraftApproval(
+/** Only an accepted raw server snapshot can acknowledge or replace a pending pick. */
+export function mergeDraftApproval<T extends TConversation>(
   client: QueryClient,
-  record: TConversation,
+  record: T,
   settled = false,
-): TConversation {
-  const id = record.conversationId;
+): T {
+  const id = record?.conversationId;
   if (id == null) return record;
   const picks = assigned.get(client);
   const pick = picks?.get(id);
   if (pick == null) return record;
-  const baseline = pick.baseline;
   const response = record.lastResponseMessageId;
+  // A first-turn sign-in view has no saved settings or history to reconcile.
+  if (record.codeApprovalMode == null && response == null && record.messages == null) {
+    return applyDraftApproval(client, record);
+  }
+  const baseline = pick.baseline;
   if (
     record.codeApprovalMode === pick.mode ||
     (baseline != null &&
@@ -118,6 +144,10 @@ export function mergeDraftApproval(
     picks?.delete(id);
     // A later callback for this same launch must not re-publish a superseded choice.
     pick.mode = undefined;
+    pick.baseline = {
+      mode: record.codeApprovalMode,
+      response: response ?? (settled ? null : baseline?.response),
+    };
     return record;
   }
   if (baseline?.response === undefined) {
@@ -128,6 +158,19 @@ export function mergeDraftApproval(
     };
   }
   return applyDraftApproval(client, record);
+}
+
+/** The detail query can be shared by observers, navigation, and Open Beside. */
+export async function fetchConversationRecord(
+  client: QueryClient,
+  id: string,
+  request?: { readonly signal?: AbortSignal },
+  settled = false,
+) {
+  const record = await dataService.getConversationById(id);
+  // Let an unobserved read finish warming the cache, but not an explicitly canceled one.
+  request?.signal?.throwIfAborted();
+  return record?.conversationId === id ? mergeDraftApproval(client, record, settled) : record;
 }
 
 export function forgetDraftApproval(

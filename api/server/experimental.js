@@ -40,6 +40,7 @@ const {
   loadToolApprovalHooks,
   maybeInjectQueryDevtoolsBootstrap,
   injectConfiguredFooterBootstrap,
+  injectSidebarBootstrap,
   injectColorModeHandoff,
   readBundledThemeBoot,
   createDeploymentThemeShell,
@@ -98,6 +99,7 @@ const {
   stopChannelCleanup,
 } = require('./services/Channels');
 const { resumeAgentEventDetachedAction } = require('./services/Agents/detachedActionResume');
+const { promoteInterruptedRunSteers } = require('./controllers/agents/promotion');
 const {
   recordExpiredScheduleApproval,
   initializeScheduleErasureSweep,
@@ -419,6 +421,7 @@ if (cluster.isMaster) {
       resumeDetachedAction: resumeAgentEventDetachedAction,
     }),
   );
+  GenerationJobManager.setInterruptedGenerationHandler(promoteInterruptedRunSteers);
   GenerationJobManager.initialize();
   // Stop active generations and close their SSE streams while the HTTP server drains.
   registerShutdownTask(
@@ -616,6 +619,8 @@ if (cluster.isMaster) {
       landingFooter: appConfig?.interfaceConfig?.landingFooter,
     });
 
+    indexHTML = injectSidebarBootstrap(indexHTML, appConfig?.interfaceConfig);
+
     indexHTML = injectColorModeHandoff(indexHTML, appConfig?.interfaceConfig?.colorModeFromUrl);
     const indexShell = createDeploymentThemeShell(
       indexHTML,
@@ -801,6 +806,7 @@ if (cluster.isMaster) {
         initializeBackgroundResponses(server.address());
         await initializeAgentTriggerService({
           address: server.address(),
+          completionSettleMs: appConfig?.endpoints?.agents?.backgroundTasks?.completionSettleMs,
           completionResultBatchSize:
             appConfig?.endpoints?.agents?.backgroundTasks?.completionResultBatchSize,
           completionReceiptBatching:

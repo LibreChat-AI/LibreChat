@@ -38,9 +38,11 @@ function DynamicSwitch({
     preventDelayedUpdate: true,
   });
 
-  const savedValue = conversation?.[settingKey] ?? defaultValue;
-  const effectiveValue = enumMappings?.[String(savedValue)];
-  const selectedValue = typeof effectiveValue === 'boolean' ? effectiveValue : savedValue;
+  // A routing default is already resolved; only map explicit values.
+  const savedValue = conversation?.[settingKey];
+  const effectiveValue = savedValue == null ? undefined : enumMappings?.[String(savedValue)];
+  const selectedValue =
+    typeof effectiveValue === 'boolean' ? effectiveValue : (savedValue ?? defaultValue);
   const routeIsForced =
     typeof enumMappings?.true === 'boolean' && enumMappings.true === enumMappings.false;
 

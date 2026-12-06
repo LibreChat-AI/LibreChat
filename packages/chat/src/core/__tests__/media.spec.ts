@@ -7,6 +7,7 @@ import {
   stripSandboxScheme,
   buildConversationFilesIndex,
   buildConversationFilesByName,
+  findAttachmentByPath,
   resolveInlineMedia,
   toAbsoluteFilePath,
 } from '../media';
@@ -152,6 +153,41 @@ describe('resolveInlineMedia', () => {
 
   it('survives a malformed escape rather than throwing', () => {
     expect(() => resolveInlineMedia('%E0%A4%A.png', byName)).not.toThrow();
+  });
+});
+
+describe('findAttachmentByPath', () => {
+  const file = attachment({
+    filename: 'chart.png',
+    filepath: '/images/u1/chart.png',
+    width: 800,
+    height: 450,
+  } as Partial<TAttachment>);
+  const byName = buildAttachmentsByName([file]);
+
+  it('matches an explicit server path to the exact stored attachment', () => {
+    expect(findAttachmentByPath('/images/u1/chart.png', byName, '')).toBe(file);
+    expect(
+      findAttachmentByPath('/images/u1/chart.png', byName, 'https://chat.example.com/sub'),
+    ).toBe(file);
+    expect(
+      findAttachmentByPath(
+        'https://chat.example.com/sub/images/u1/chart.png',
+        byName,
+        'https://chat.example.com/sub',
+      ),
+    ).toBe(file);
+  });
+
+  it('does not match a different path that merely shares the same basename', () => {
+    expect(findAttachmentByPath('/images/other/chart.png', byName, '')).toBeUndefined();
+    expect(findAttachmentByPath('https://cdn.example.com/chart.png', byName, '')).toBeUndefined();
+  });
+
+  it('returns undefined when source or map is empty', () => {
+    expect(findAttachmentByPath(undefined, byName, '')).toBeUndefined();
+    expect(findAttachmentByPath('/images/u1/chart.png', undefined, '')).toBeUndefined();
+    expect(findAttachmentByPath('/images/u1/chart.png', new Map(), '')).toBeUndefined();
   });
 });
 

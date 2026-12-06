@@ -2,6 +2,10 @@ import { trace } from '@opentelemetry/api';
 import { logger } from '@librechat/data-schemas';
 import {
   codeEnvironmentAdmissionSchema,
+  WORKSPACE_INTERRUPTED,
+  WORKSPACE_QUARANTINED,
+  WORKSPACE_INTERRUPTED_NOTICE,
+  WORKSPACE_QUARANTINED_NOTICE,
   CODE_ENVIRONMENT_ADMISSION_MAX_MS,
   CODE_ENVIRONMENT_COMMAND_TIMEOUT_DEFAULT_MS,
   CODE_ENVIRONMENT_READ_FILE_DEFAULT_LINES,
@@ -256,6 +260,14 @@ export interface WorkspacePreviewEditRequest {
   matching?: WorkspaceEditMatching;
 }
 
+/** Lifecycle requests carry their scheduling target explicitly. */
+export type WorkspaceLifecycleRequest = {
+  protocolVersion: 1;
+  workspaceId: string;
+  workspaceInstanceId?: never;
+  worktree: string;
+} & ({ operation: 'create_worktree'; commit: string } | { operation: 'remove_worktree' });
+
 export type WorkspaceToolRequest =
   | WorkspaceReadRequest
   | WorkspaceSearchRequest
@@ -264,7 +276,8 @@ export type WorkspaceToolRequest =
   | WorkspacePreviewEditRequest
   | WorkspaceEditRequest
   | WorkspaceExecuteCommandRequest
-  | WorkspaceImportRequest;
+  | WorkspaceImportRequest
+  | WorkspaceLifecycleRequest;
 
 export interface WorkspaceReadResult {
   protocolVersion: 1;
@@ -367,7 +380,15 @@ export type WorkspaceToolResult =
   | WorkspacePreviewEditResult
   | WorkspaceEditResult
   | WorkspaceExecuteCommandResult
-  | WorkspaceImportResult;
+  | WorkspaceImportResult
+  | WorkspaceLifecycleRequest;
+
+/** Host-authored text for a state the model must not retry through; upstream text is dropped. */
+function workspaceNotice(status?: number, code?: string): string | undefined {
+  if (status === 409 && code === WORKSPACE_QUARANTINED) return WORKSPACE_QUARANTINED_NOTICE;
+  if (status === 422 && code === WORKSPACE_INTERRUPTED) return WORKSPACE_INTERRUPTED_NOTICE;
+  return undefined;
+}
 
 export class WorkspaceToolHttpError extends Error {
   /**
@@ -402,11 +423,15 @@ export class WorkspaceToolHttpError extends Error {
       message =
         'Workspace execution cannot fit within the remaining HTTP budget. The operation was not started.';
     }
+    const notice =
+      reason === 'rejected' ? workspaceNotice(upstreamStatus, parsed?.code) : undefined;
     super(
-      message +
-        (upstreamStatus == null ? '' : ` (upstreamStatus: ${upstreamStatus})`) +
-        (parsed?.code == null ? '' : ` (upstreamCode: ${parsed.code})`),
+      notice ??
+        message +
+          (upstreamStatus == null ? '' : ` (upstreamStatus: ${upstreamStatus})`) +
+          (parsed?.code == null ? '' : ` (upstreamCode: ${parsed.code})`),
     );
+    if (notice != null) this.upstreamBody = JSON.stringify({ code: parsed?.code });
     this.name = 'WorkspaceToolHttpError';
     this.upstreamCode = parsed?.code;
     this.editConflict =
@@ -429,6 +454,7 @@ const DURABLE_ERROR_STATUS: Readonly<Record<string, number>> = {
   WORKER_MISMATCH: 409,
   WORKER_QUARANTINED: 409,
   WORKSPACE_QUARANTINED: 409,
+  WORKSPACE_INTERRUPTED: 422,
   ASSIGNMENT_FENCED: 409,
   ASSIGNMENT_NOT_FOUND: 409,
   REQUEST_CONFLICT: 409,
@@ -848,6 +874,14 @@ function isValidRequest(request: WorkspaceToolRequest): boolean {
   ) {
     return false;
   }
+  if (request.operation === 'create_worktree' || request.operation === 'remove_worktree') {
+    return (
+      isLinkedWorktreeName(request.worktree) &&
+      request.workspaceInstanceId === undefined &&
+      (request.operation === 'remove_worktree' ||
+        /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(request.commit))
+    );
+  }
   if (request.operation === 'read_file') {
     if (request.instructionSha256 !== undefined) {
       return (
@@ -951,6 +985,15 @@ function isValidResult(
     value.workspaceId !== request.workspaceId
   ) {
     return false;
+  }
+  if (request.operation === 'create_worktree' || request.operation === 'remove_worktree') {
+    const keys = new Set(['protocolVersion', 'workspaceId', 'operation', 'worktree']);
+    if (request.operation === 'create_worktree') keys.add('commit');
+    return (
+      hasOnlyKeys(value, keys) &&
+      value.worktree === request.worktree &&
+      (request.operation === 'remove_worktree' || value.commit === request.commit)
+    );
   }
   if (request.operation === 'read_file') {
     if (request.instructionSha256 !== undefined) {
@@ -1175,6 +1218,14 @@ const LINKED_WORKTREE_DIRECTORY = '.worktrees/';
 /** Mirrors Code API's single-segment worktree name rule. */
 const LINKED_WORKTREE_NAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 
+export function isLinkedWorktreeName(value: unknown): value is string {
+  return (
+    typeof value === 'string' &&
+    LINKED_WORKTREE_NAME_PATTERN.test(value) &&
+    !value.endsWith('.lock')
+  );
+}
+
 export type LinkedWorktreeRequest = WorkspaceToolRequest & { worktree: string };
 
 interface LinkedWorktreePath {
@@ -1188,7 +1239,7 @@ function splitLinkedWorktreePath(path: string | undefined): LinkedWorktreePath |
   const remainder = path.slice(LINKED_WORKTREE_DIRECTORY.length);
   const slash = remainder.indexOf('/');
   const worktree = slash === -1 ? remainder : remainder.slice(0, slash);
-  if (!LINKED_WORKTREE_NAME_PATTERN.test(worktree) || worktree.endsWith('.lock')) {
+  if (!isLinkedWorktreeName(worktree)) {
     return undefined;
   }
   return { worktree, rest: slash === -1 ? '' : remainder.slice(slash + 1) };
@@ -1258,6 +1309,8 @@ export function toLinkedWorktreeRequest(
       };
     }
     case 'import_file':
+    case 'create_worktree':
+    case 'remove_worktree':
       return undefined;
     case 'execute_command': {
       if (request.environmentAction != null) return undefined;
@@ -1305,6 +1358,8 @@ export function fromLinkedWorktreeResult(
           : { nextAfterPath: prefixed(worktree, result.nextAfterPath) }),
       };
     case 'execute_command':
+    case 'create_worktree':
+    case 'remove_worktree':
       return result;
   }
 }
@@ -1363,11 +1418,14 @@ export async function executeWorkspaceTool({
   /** The worker runs each `.worktrees/<name>` in its own lane; route matching requests there. */
   linkedWorktrees?: boolean;
 } & WorkspaceAdmissionOptions): Promise<WorkspaceToolResult> {
+  const lifecycle =
+    request.operation === 'create_worktree' || request.operation === 'remove_worktree';
   const parsedPolicy = codeEnvironmentAdmissionSchema.safeParse(
     admission ?? DEFAULT_ADMISSION_POLICY,
   );
   if (
     !parsedPolicy.success ||
+    (lifecycle && parsedPolicy.data.durableRequests !== true) ||
     (resumeRequestId !== undefined &&
       (requestId !== undefined || parsedPolicy.data.durableRequests !== true)) ||
     !isValidRequest(request) ||
@@ -1528,6 +1586,8 @@ export async function executeWorkspaceTool({
         outcome = 'completed';
         return lane ? fromLinkedWorktreeResult(durable.result, lane.worktree) : durable.result;
       }
+      if (lifecycle) throw new WorkspaceToolHttpError('invalid');
+
       transport = 'synchronous';
       fallback = synchronousCommandFallback;
     }

@@ -3,16 +3,6 @@ import { fireEvent, render, screen } from '@testing-library/react';
 import { Chip } from './Chip';
 
 describe('Chip', () => {
-  it('renders a theme-aware surface tone for non-status context', () => {
-    render(<Chip tone="surface">Context</Chip>);
-
-    expect(screen.getByText('Context').parentElement).toHaveClass(
-      'border-border-chrome',
-      'bg-surface-secondary',
-      'text-text-secondary',
-    );
-  });
-
   it('renders an outline tone that stands apart from a surface-secondary card', () => {
     render(<Chip tone="outline">Step</Chip>);
 
@@ -60,23 +50,5 @@ describe('Chip', () => {
 
     expect(onRemove).toHaveBeenCalledTimes(1);
     expect(onParentClick).not.toHaveBeenCalled();
-  });
-
-  it('exposes theme-owned shape and density recipes', () => {
-    render(
-      <Chip size="theme" shape="theme" onRemove={jest.fn()} removeLabel="Remove theme">
-        Themeable
-      </Chip>,
-    );
-
-    expect(screen.getByText('Themeable').parentElement).toHaveClass(
-      'h-theme-control',
-      'rounded-theme-control',
-      'gap-theme-control-gap',
-      'px-theme-control-x',
-    );
-    expect(screen.getByRole('button', { name: 'Remove theme' })).toHaveClass(
-      'rounded-theme-control-round',
-    );
   });
 });

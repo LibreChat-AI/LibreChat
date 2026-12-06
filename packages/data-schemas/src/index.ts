@@ -293,3 +293,38 @@ export type {
   ConversationMetadataMethods,
   ConversationMetadataScope,
 } from './methods/conversationMetadata';
+
+export {
+  createRestoreAdmissionStore,
+  isRestoreTarget,
+  physicalLane,
+} from './methods/restoreAdmission';
+export type {
+  AdmissionGrant,
+  AdmissionScope,
+  AdmissionSnapshot,
+  ManagedLane,
+  RestoreAdmissionStore,
+  RestoreIntent,
+  RestoreOutcome,
+  RestoreReceipt,
+} from './methods/restoreAdmission';
+
+export {
+  createRestoreBindingStore,
+  restoreBindingFingerprint,
+  conversationWorkspaceInstanceId,
+} from './methods/restoreBinding';
+export type {
+  RestoreBindingGrant,
+  RestoreBindingRequest,
+  RestoreBindingScope,
+  RestoreBindingStore,
+  RestoreRunAdmission,
+  RestoreRunDrain,
+  RestoreRunGrant,
+  RestoreRunRequest,
+} from './methods/restoreBinding';
+
+export { createEventStops } from './methods/eventStop';
+export type { EventStops } from './methods/eventStop';

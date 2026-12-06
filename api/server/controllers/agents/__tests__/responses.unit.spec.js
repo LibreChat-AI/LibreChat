@@ -207,11 +207,13 @@ jest.mock('@librechat/agents', () => ({
 }));
 
 const mockPrepareKeyGrant = jest.fn(async () => undefined);
+const mockIsGranted = jest.fn(() => false);
 jest.mock('~/server/services/ApiKeys/grants', () => ({
   prepare: (...args) => mockPrepareKeyGrant(...args),
 }));
 
 jest.mock('@librechat/api', () => ({
+  isGranted: (...args) => mockIsGranted(...args),
   collectModelBoundAgentFiles: (...args) =>
     jest.requireActual('@librechat/api').collectModelBoundAgentFiles(...args),
   projectsAccessFor: () => async () => true,
@@ -658,7 +660,7 @@ jest.mock('~/models', () => ({
   getMessages: jest.fn().mockResolvedValue([]),
   getMessage: jest.fn().mockResolvedValue(null),
   saveMessage: jest.fn().mockImplementation(async (_context, message) => ({ ...message })),
-  updateFilesUsage: jest.fn(),
+  recordFilesUsage: jest.fn(),
   getUserKeyValues: jest.fn(),
   getUserCodeFiles: jest.fn(),
   getToolFilesByIds: jest.fn(),
@@ -1222,6 +1224,22 @@ describe('createResponse controller', () => {
       await createResponse(req, res);
 
       expect(api.createRun).toHaveBeenCalledWith(expect.objectContaining({ clientToolNames }));
+    },
+  );
+
+  it.each([false, true])(
+    'tells the run that its key holds a saved grant: stream=%s',
+    async (stream) => {
+      const api = require('@librechat/api');
+      api.validateResponseRequest.mockReturnValueOnce({
+        request: { model: 'agent-123', input: 'Hello', stream },
+      });
+      mockIsGranted.mockReturnValueOnce(true);
+
+      await createResponse(req, res);
+
+      expect(mockIsGranted).toHaveBeenCalledWith(req);
+      expect(api.createRun).toHaveBeenCalledWith(expect.objectContaining({ granted: true }));
     },
   );
 
@@ -2097,7 +2115,7 @@ describe('createResponse controller', () => {
       expect(api.discoverConnectedAgents).not.toHaveBeenCalled();
       expect(mockBuildAgentScopedContext).not.toHaveBeenCalled();
       expect(mockApplyContextToAgent).not.toHaveBeenCalled();
-      expect(db.updateFilesUsage).not.toHaveBeenCalled();
+      expect(db.recordFilesUsage).not.toHaveBeenCalled();
       expect(api.createRun).not.toHaveBeenCalled();
       expect(api.sendResponsesErrorResponse).toHaveBeenCalledWith(
         res,
@@ -2977,6 +2995,30 @@ describe('createResponse controller', () => {
       });
       expect(loadAgentTools).toHaveBeenLastCalledWith(
         expect.objectContaining({ unattended: false }),
+      );
+    });
+
+    it('forwards the saved repository instruction mode to the tool loader', async () => {
+      const prefetchRepositoryInstructions = jest.fn();
+      const { initializeAgent } = require('@librechat/api');
+      const { loadAgentTools } = require('~/server/services/ToolService');
+
+      await createResponse(req, res);
+
+      const [initializeParams] = initializeAgent.mock.calls.at(-1);
+      await initializeParams.loadTools({
+        agentId: 'agent-123',
+        tools: ['execute_code'],
+        provider: 'anthropic',
+        model: 'claude-3',
+        prefetchRepositoryInstructions,
+        repositoryInstructions: 'off',
+      });
+      expect(loadAgentTools).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          prefetchRepositoryInstructions,
+          agent: expect.objectContaining({ id: 'agent-123', repositoryInstructions: 'off' }),
+        }),
       );
     });
 
