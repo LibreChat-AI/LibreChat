@@ -150,12 +150,13 @@ it.each([
       code: 'COMPLETION_SETTLING',
       deferUntil: deadline,
     });
+    const leaseTime = new Date(now + 1_000);
     const workerId = 'settle-worker';
     const claimToken = 'settle-lease';
     const lease = await methods.claimNextAgentTriggerDelivery({
       workerId,
       claimToken,
-      now: new Date(now),
+      now: leaseTime,
       leaseUntil: new Date(now + 60_000),
       workerCapabilities: [capability],
     });
@@ -165,7 +166,7 @@ it.each([
     const fence = { id: lease.id, workerId, claimToken };
     const attempt = await methods.beginAgentTriggerDeliveryAttempt({
       ...fence,
-      now: new Date(now),
+      now: leaseTime,
     });
     if (attempt == null) throw new Error('Expected a leased attempt');
     await expect(
