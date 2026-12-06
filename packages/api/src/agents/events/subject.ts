@@ -36,6 +36,7 @@ import type { RunSettings } from './settings';
 import type { ReplyDeps } from './reply';
 import { replyInstructions, deliverReply, replies, replyTarget } from './reply';
 import { createRunGrantExecution } from '~/agents/authority/execution';
+import { AgentTriggerExecutionError } from '~/agents/triggers/host';
 import { createRunGrantService } from '~/agents/authority/service';
 import { admitEventProject, restoreEventProject } from './project';
 import { SUBSCRIPTION_SOURCE } from '~/agents/authority/context';
@@ -46,6 +47,7 @@ import { createReadyCache } from '~/agents/authority/ready';
 import { getAppConfigOptionsFromUser } from '~/app/service';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { checkAccess } from '~/middleware/access';
+import { matchesWatchRevision } from './controls';
 import { runSettings } from './settings';
 
 /** A subscription's wording. Both strings are read outside this code: by the model and the client. */
@@ -296,6 +298,7 @@ export function createSubscriptionHost(deps: {
     TriggerRuns,
     | 'get'
     | 'reserve'
+    | 'declineAdmission'
     | 'skip'
     | 'pause'
     | 'resume'
@@ -582,10 +585,8 @@ export function createSubscriptionHost(deps: {
   }
 
   /**
-   * Puts a delivery's first turn on record, inside its subscription's hourly cap. A delivery
-   * over the cap is recorded as skipped and not run. The hour is counted before the row is
-   * written, so a delivery retried after the count, or delivered twice, counts again: the cap
-   * errs toward fewer runs, never more.
+   * The unique run row claims the delivery before its hourly debit. A lost or failed debit
+   * cannot start an uncounted run: a retry sees the reservation and does not debit or run it.
    */
   async function start(
     ref: RunRef,
@@ -614,18 +615,18 @@ export function createSubscriptionHost(deps: {
     };
     const bounds = await settings();
     const perHour = Math.min(subscription.cap?.perHour ?? bounds.perHour, bounds.maxPerHour);
-    if (!(await deps.usage.take(subscription.id, owner.id, perHour))) {
-      const capped = await deps.runs.skip(ref, { ...row, status: 'skipped_cap' });
-      // An item that waits on an answer, such as a Linear session already told an agent is on
-      // it, is told no run will come: only when this skip is what the row now holds, never for
-      // a replay of a run that already ran.
-      if (capped != null && !('conflict' in capped)) answer(ref, owner.id, 'skipped_cap');
-      throw refusal('capped', identityOf(subscription));
-    }
     const reserved = await deps.runs.reserve(ref, row);
     if ('conflict' in reserved) {
       const code = reserved.conflict === 'blocked' ? 'blocked' : 'duplicate';
       throw refusal(code, identityOf(subscription));
+    }
+    const usage = await deps.usage.take(subscription.id, owner.id, perHour, subscription.revision);
+    if (usage !== 'taken') {
+      const capped = usage === 'capped';
+      const status = capped ? 'skipped_cap' : 'refused';
+      const ended = await deps.runs.declineAdmission(ref, status, generation);
+      if (capped && ended) answer(ref, owner.id, status);
+      throw refusal(capped ? 'capped' : 'binding_mismatch', identityOf(subscription));
     }
     return reply;
   }
@@ -846,8 +847,9 @@ export function createSubscriptionHost(deps: {
         logger.warn('[events] balance skip bookkeeping deferred', getSafeErrorMetadata(error));
       });
     const existing = await deps.runs.get(ref, ['status', 'owner', 'revision']);
-    if (existing != null) {
-      if (existing.status !== 'skipped_balance' || existing.owner !== ownerId) return false;
+    if (existing != null && (existing.status !== 'skipped_balance' || existing.owner !== ownerId))
+      return false;
+    if (existing != null && envelope.mode !== 'continue') {
       await accountSkip(existing.revision);
       return true;
     }
@@ -855,15 +857,35 @@ export function createSubscriptionHost(deps: {
       deps.getSubscription(source.id, ownerId),
       loadOwner({ ownerId, tenantId }),
     ]);
+    const verifyRevision = (current: Subscription | null) => {
+      if (envelope.mode !== 'continue') return;
+      if (current != null && matchesWatchRevision(payload, current.revision)) return;
+      throw new AgentTriggerExecutionError(
+        'The subscription changed since this event was routed.',
+        {
+          mode: 'continue',
+          certainty: 'definite',
+          retryable: false,
+          code: 'WATCH_STALE',
+          status: 404,
+        },
+      );
+    };
+    verifyRevision(subscription);
     if (
       !subscription?.enabled ||
       !owner ||
       subscription.user !== ownerId ||
       (subscription.tenantId ?? null) !== tenantId ||
-      subscription.agentId !== envelope.target.agentId ||
-      !(await check(owner))
+      subscription.agentId !== envelope.target.agentId
     )
       return false;
+    if (existing != null) {
+      if (existing.revision !== subscription.revision) return false;
+      await accountSkip(existing.revision);
+      return true;
+    }
+    if (!(await check(owner))) return false;
 
     const [connection, allowed] = await Promise.all([
       deps.getConnection(subscription.connection),
@@ -876,6 +898,12 @@ export function createSubscriptionHost(deps: {
     )
       return false;
 
+    // Only the out-of-balance write path needs a fresh check after balance and access I/O.
+    if (envelope.mode === 'continue') {
+      const current = await deps.getSubscription(source.id, ownerId);
+      verifyRevision(current);
+      if (!current?.enabled) return false;
+    }
     context.signal?.throwIfAborted();
     const reply = deps.reply && replyTarget(payload);
     const written = await deps.runs.skip(ref, {
@@ -888,6 +916,7 @@ export function createSubscriptionHost(deps: {
     });
     if (written == null) return false; // Another outcome already owns this delivery.
     if ('conflict' in written) throw new Error('Subscription run store is not ready');
+    if (envelope.mode === 'continue' && written.revision !== subscription.revision) return false;
     await accountSkip(written.revision);
     return true;
   };
@@ -950,6 +979,16 @@ export function createSubscriptionHost(deps: {
           return refuse('binding_mismatch');
         if (subscription.agentId !== agentId || !subscription.enabled)
           return refuse('binding_mismatch', subscription);
+        const event = req.body?.agentEvent;
+        if (
+          ref != null &&
+          !source.resumed &&
+          req._isAgentTrigger === true &&
+          event != null &&
+          typeof event === 'object' &&
+          !matchesWatchRevision('detail' in event ? event.detail : undefined, subscription.revision)
+        )
+          return refuse('binding_mismatch');
         // Whether the connection is shared with the owner is asked as soon as it is read,
         // beside whether they may run the agent, so neither waits on the other.
         const [[connection, shared], allowed] = await Promise.all([

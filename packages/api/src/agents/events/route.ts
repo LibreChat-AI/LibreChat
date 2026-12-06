@@ -557,6 +557,7 @@ export function createRoute(deps: RouteDeps): Route {
         payload: {
           ...payload(occurrence, key),
           watch: watch.id,
+          subscriptionRevision: subscription.revision,
           ...(subscription.window?.scope === 'group' && { groupWindow: true }),
         },
       },

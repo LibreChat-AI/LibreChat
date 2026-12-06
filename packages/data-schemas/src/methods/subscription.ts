@@ -93,11 +93,17 @@ export type Subscriptions = {
   ) => Promise<Subscription[]>;
   /**
    * Takes one run of the clock hour `at` falls in, while fewer than `perHour` were taken in it.
-   * `false` when the hour is full or the owner has no such subscription. The count restarts
+   * Only takes a run while the admitted subscription revision is still enabled. The count restarts
    * with each hour, so up to twice `perHour` runs can start within sixty minutes that span
    * the turn of an hour.
    */
-  take: (id: string, owner: string, perHour: number, at?: Date) => Promise<boolean>;
+  take: (
+    id: string,
+    owner: string,
+    perHour: number,
+    revision: number,
+    at?: Date,
+  ) => Promise<'taken' | 'capped' | 'stale'>;
   /**
    * Counts a finished run into the subscription's failure streak: a success ends the streak,
    * a failure lengthens it. Once `threshold` runs in a row have failed, the subscription is
@@ -389,11 +395,12 @@ export function createSubscriptions(mongoose: typeof import('mongoose')): Subscr
     id: string,
     owner: string,
     perHour: number,
+    revision: number,
     at = new Date(),
-  ): Promise<boolean> {
-    if (perHour < 1) return false;
+  ): Promise<'taken' | 'capped' | 'stale'> {
+    if (perHour < 1) return 'capped';
     const hour = hourOf(at);
-    const mine = { id, user: owner };
+    const mine = { id, user: owner, revision, enabled: true };
     // A run that finds the hour turning over while another starts it again asks once more.
     for (let attempt = 0; attempt < 3; attempt++) {
       // This hour's count, or a later hour's: a run admitted just before the hour turned and
@@ -402,18 +409,18 @@ export function createSubscriptions(mongoose: typeof import('mongoose')): Subscr
         { ...mine, 'usage.hour': { $gte: hour }, 'usage.runs': { $lt: perHour } },
         { $inc: { 'usage.runs': 1 } },
       );
-      if (counted.modifiedCount === 1) return true;
+      if (counted.modifiedCount === 1) return 'taken';
       // The hour only moves forward: an earlier hour's count, or none, starts this one.
       const started = await Model.updateOne(
         { ...mine, $or: [{ usage: null }, { 'usage.hour': { $lt: hour } }] },
         { $set: { usage: { hour, runs: 1 } } },
       );
-      if (started.modifiedCount === 1) return true;
+      if (started.modifiedCount === 1) return 'taken';
       const now = await Model.findOne(mine, { usage: 1 }).lean<Pick<SubscriptionRecord, 'usage'>>();
-      if (now == null) return false;
-      if (now.usage != null && now.usage.hour >= hour && now.usage.runs >= perHour) return false;
+      if (now == null) return 'stale';
+      if (now.usage != null && now.usage.hour >= hour && now.usage.runs >= perHour) return 'capped';
     }
-    return false;
+    return 'capped';
   }
 
   async function tally(

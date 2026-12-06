@@ -352,6 +352,12 @@ export type TriggerRuns = {
       row: TriggerRunRow,
     ): Promise<TriggerRunReservation | TriggerRunUnrecorded | TriggerRunBlocked>;
   };
+  /** Closes the subscription reservation that did not pass the hourly admission check. */
+  declineAdmission: (
+    ref: RecordedRunRef,
+    status: 'skipped_cap' | 'refused',
+    generation?: TriggerRunGeneration,
+  ) => Promise<boolean>;
   /** Adds what an accepted fire learned to the row it reserved, matched by its conversation. */
   detail: (ref: TriggerRunRef, details: TriggerRunDetails) => Promise<void>;
   /**
@@ -746,6 +752,28 @@ export function createTriggerRuns(mongoose: typeof import('mongoose')): TriggerR
       }
       throw error;
     }
+  }
+
+  async function declineAdmission(
+    ref: RecordedRunRef,
+    status: 'skipped_cap' | 'refused',
+    generation?: TriggerRunGeneration,
+  ): Promise<boolean> {
+    const at = where(ref);
+    if (at == null || !('kind' in at)) return false;
+    const result = await Run().updateOne(
+      { ...at, status: 'started', ...generated(generation) },
+      {
+        $set: {
+          status,
+          settledAt: new Date(),
+          bookkept: false,
+          ...(status === 'refused' && { error: 'binding_mismatch' }),
+        },
+        ...(status === 'refused' && { $unset: { reply: 1 } }),
+      },
+    );
+    return result.modifiedCount === 1;
   }
 
   async function detail(ref: TriggerRunRef, details: TriggerRunDetails): Promise<void> {
@@ -1363,6 +1391,7 @@ export function createTriggerRuns(mongoose: typeof import('mongoose')): TriggerR
     get,
     byConversation,
     reserve,
+    declineAdmission,
     detail,
     abort,
     abortSaved,
