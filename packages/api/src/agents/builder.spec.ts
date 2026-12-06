@@ -1551,6 +1551,17 @@ describe('agent builder runtime tools', () => {
       expect(resolveTool({ tool: 'web_search', req: await requestFor() })).toBeNull();
     });
 
+    it('returns null for a registered tool that is not a builder tool and has no description', async () => {
+      const { resolveTool } = createResolver();
+      const toolRegistry: LCToolRegistry = new Map([
+        ['github_compare', { name: 'github_compare' }],
+      ]);
+
+      expect(
+        resolveTool({ tool: 'github_compare', req: await requestFor(), toolRegistry }),
+      ).toBeNull();
+    });
+
     it('builds a builder tool that reads through the injected methods', async () => {
       const { resolveTool, checkCapability } = createResolver();
       const req = await requestFor();

@@ -756,7 +756,8 @@ function isBuilderRegistryEntry(name: string, toolRegistry?: LCToolRegistry): bo
 
 /** Whether a tool definition is the builder's own; see {@link isBuilderRegistryEntry}. */
 function isBuilderDefinition(def: Pick<LCTool, 'name' | 'description'> | undefined): boolean {
-  return def != null && toolSpecs.get(def.name)?.description === def.description;
+  const spec = def == null ? undefined : toolSpecs.get(def.name);
+  return spec != null && spec.description === def?.description;
 }
 
 type AgentBuilderWriteSpec = AgentBuilderToolSpec & { operation: AgentBuilderOperation };
