@@ -356,7 +356,7 @@ export type TriggerRuns = {
   declineAdmission: (
     ref: RecordedRunRef,
     status: 'skipped_cap' | 'refused',
-    generation?: TriggerRunGeneration,
+    options: { generation?: TriggerRunGeneration; keepReply: boolean },
   ) => Promise<boolean>;
   /** Adds what an accepted fire learned to the row it reserved, matched by its conversation. */
   detail: (ref: TriggerRunRef, details: TriggerRunDetails) => Promise<void>;
@@ -757,7 +757,7 @@ export function createTriggerRuns(mongoose: typeof import('mongoose')): TriggerR
   async function declineAdmission(
     ref: RecordedRunRef,
     status: 'skipped_cap' | 'refused',
-    generation?: TriggerRunGeneration,
+    { generation, keepReply }: { generation?: TriggerRunGeneration; keepReply: boolean },
   ): Promise<boolean> {
     const at = where(ref);
     if (at == null || !('kind' in at)) return false;
@@ -770,7 +770,7 @@ export function createTriggerRuns(mongoose: typeof import('mongoose')): TriggerR
           bookkept: false,
           ...(status === 'refused' && { error: 'binding_mismatch' }),
         },
-        ...(status === 'refused' && { $unset: { reply: 1 } }),
+        ...(status === 'refused' && !keepReply && { $unset: { reply: 1 } }),
       },
     );
     return result.modifiedCount === 1;

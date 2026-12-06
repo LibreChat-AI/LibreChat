@@ -33,6 +33,7 @@ import type { RunGrantOfferDeps } from '~/agents/authority/offer';
 import type { CheckAccessParams } from '~/middleware/access';
 import type { AgentAccess } from '~/schedules/access';
 import type { RunSettings } from './settings';
+import type { ReplyTarget } from './provider';
 import type { ReplyDeps } from './reply';
 import { replyInstructions, deliverReply, replies, replyTarget } from './reply';
 import { createRunGrantExecution } from '~/agents/authority/execution';
@@ -528,7 +529,7 @@ export function createSubscriptionHost(deps: {
     subscription: Subscription,
     connection: Connection,
     req: SubscriptionInput['req'],
-  ): Promise<{ reply?: { item: string; thread?: string } }> {
+  ): Promise<{ reply?: ReplyTarget; waiting?: boolean }> {
     if (deps.reply == null) return {};
     const body = req.body as {
       agentTrigger?: { detail?: unknown };
@@ -540,9 +541,10 @@ export function createSubscriptionHost(deps: {
       subscription.window?.scope !== 'group' &&
       replies(subscription) &&
       subscriptionShape(connection).reply === true;
-    const awaited =
-      !asked && (await deps.reply.source(connection))?.reply?.awaits?.(target) === true;
-    return asked || awaited ? { reply: target } : {};
+    if (asked) return { reply: target };
+    return (await deps.reply.source(connection))?.reply?.awaits?.(target) === true
+      ? { reply: target, waiting: true }
+      : {};
   }
 
   /**
@@ -603,7 +605,7 @@ export function createSubscriptionHost(deps: {
     // turn in the same conversation is another generation, created at another time. The row
     // holds it, and it is what a later settle of the run is held to.
     const generation = await generating(req);
-    const { reply } = await answers(subscription, connection, req);
+    const { reply, waiting } = await answers(subscription, connection, req);
     const row = {
       user: owner.id as never,
       ...(owner.tenantId != null && { tenantId: owner.tenantId }),
@@ -624,8 +626,15 @@ export function createSubscriptionHost(deps: {
     if (usage !== 'taken') {
       const capped = usage === 'capped';
       const status = capped ? 'skipped_cap' : 'refused';
-      const ended = await deps.runs.declineAdmission(ref, status, generation);
-      if (capped && ended) answer(ref, owner.id, status);
+      // An optional destination stays private on a stale refusal. An acknowledged session
+      // still needs an answer, even though this reservation cannot run.
+      const keepReply =
+        !capped &&
+        reply != null &&
+        (waiting === true ||
+          (await deps.reply?.source(connection))?.reply?.awaits?.(reply) === true);
+      const ended = await deps.runs.declineAdmission(ref, status, { generation, keepReply });
+      if (ended && (capped || keepReply)) answer(ref, owner.id, status);
       throw refusal(capped ? 'capped' : 'binding_mismatch', identityOf(subscription));
     }
     return reply;

@@ -53,6 +53,7 @@ import { scheduleSubject } from '~/schedules/authorization/subject';
 import { createResumeSettler } from '~/agents/authority/settle';
 import { RunGrantPolicyError } from '~/agents/authority/policy';
 import { createRunPolicy } from '~/agents/authority/run';
+import { FAILED_REPLY, STOPPED_REPLY } from './reply';
 import { getMCPRequestContext } from '~/mcp/request';
 import { canPersistEventFireError } from './project';
 import { placeRun } from '~/agents/authority/host';
@@ -1513,11 +1514,13 @@ describe("a subscription's runs on record", () => {
         async (): Promise<ReplyResult> => ({ ok: true }),
       ),
       awaits = false,
+      overrides: Partial<HostDeps> = {},
     ) {
       let done!: () => void;
       const sent = new Promise<void>((resolve) => (done = resolve));
       const answer = jest.fn(async () => 'The checks are green.');
       host = build({
+        ...overrides,
         reply: {
           answer,
           source: async () =>
@@ -1803,6 +1806,87 @@ describe("a subscription's runs on record", () => {
       expect(plain.post).not.toHaveBeenCalled();
       expect((await reply(subscription, other))?.reply).toBeUndefined();
     });
+
+    it.each(['immediate', 'reconciled', 'stopped', 'optional', 'absent'] as const)(
+      'refuses stale admission after reservation (%s)',
+      async (mode) => {
+        const waiting = mode !== 'optional' && mode !== 'absent';
+        const target = waiting
+          ? { item: 'linear:session:00000000-0000-4000-8000-000000000001' }
+          : TARGET;
+        const subscription = await subscriptions.create(OWNER, {
+          ...draft,
+          connection: connectionId,
+          ...(mode === 'optional' && { after: [{ kind: 'reply' }] }),
+        });
+        const req = delivery(subscription.id);
+        if (mode !== 'absent') {
+          Object.assign(req.body?.agentTrigger as object, {
+            detail: { item: { key: target.item } },
+          });
+        }
+        jobStore.set(String(req.body?.conversationId), { status: 'running', createdAt: NOW });
+        const record = runs();
+        const claim = jest.spyOn(record, 'answering');
+        if (mode === 'reconciled') claim.mockRejectedValueOnce(new Error('Lost before claim'));
+        const take = jest.fn<ReturnType<Subscriptions['take']>, Parameters<Subscriptions['take']>>(
+          async (...args) => {
+            if (mode === 'stopped') {
+              await expect(
+                record.requestStop({ item: target.item, subjects: [subscription.id], cutoff: NOW }),
+              ).resolves.toMatchObject({ running: [expect.anything()] });
+            }
+            await subscriptions.update(subscription.id, OWNER, { prompt: 'Changed.' });
+            return subscriptions.take(...args);
+          },
+        );
+        const { post, answer, sent } = replying(undefined, waiting, {
+          runs: record,
+          usage: { ...subscriptions, take },
+        });
+        const input = inputFor(req);
+        expect(await refusal(input)).toBe('binding_mismatch');
+        expect(grantExecution(input.context)).toBeUndefined();
+        expect(await row(subscription, req)).toMatchObject({
+          status: 'refused',
+          error: 'binding_mismatch',
+        });
+        expect(
+          await refusal(
+            inputFor(delivery(subscription.id, { key: String(req.body?.clientRequestId) })),
+          ),
+        ).toBe('duplicate');
+        expect(take).toHaveBeenCalledTimes(1);
+        expect(await stored(subscription.id)).not.toHaveProperty('usage');
+
+        if (mode === 'reconciled') {
+          expect(post).not.toHaveBeenCalled();
+          expect((await reply(subscription, req))?.reply).toEqual(target);
+        }
+        if (waiting && mode !== 'reconciled') await sent;
+        await mongoose.models.ScheduleRun.updateOne(
+          { subject: subscription.id, deliveryKey: req.body?.clientRequestId },
+          { $set: { settledAt: new Date(Date.now() - 3 * 3_600_000) } },
+        );
+        await expect(host.reconcile()).resolves.toBe(1);
+        if (waiting) {
+          await sent;
+          expect(post).toHaveBeenCalledTimes(1);
+          expect(post).toHaveBeenCalledWith(
+            '4242',
+            target,
+            mode === 'stopped' ? STOPPED_REPLY : FAILED_REPLY,
+            req.body?.clientRequestId,
+            mode === 'stopped' ? 'answer' : 'error',
+          );
+        } else {
+          expect(post).not.toHaveBeenCalled();
+          expect((await reply(subscription, req))?.reply).toBeUndefined();
+        }
+        expect(answer).not.toHaveBeenCalled();
+        expect(await stored(subscription.id)).not.toHaveProperty('failures');
+      },
+    );
 
     describe('a person asking the item to stop', () => {
       const stopped = (subscription: Subscription) =>
