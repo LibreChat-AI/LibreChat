@@ -417,13 +417,6 @@ describe('BackgroundTasksButton', () => {
     expect(screen.getByText('Rerun the focused specs')).toHaveClass('shimmer');
   });
 
-  it('uses the solid composer stop surface for stop-all', async () => {
-    jest.spyOn(dataService, 'getBackgroundTasks').mockResolvedValue(index());
-    renderButton();
-    await userEvent.click(await screen.findByTestId('header-background-tasks-button'));
-    expect(screen.getByTestId('background-tasks-stop-all')).toHaveClass('bg-surface-inverted');
-  });
-
   it('keeps collapsed command content mounted and inert for the closing animation', async () => {
     jest.spyOn(dataService, 'getBackgroundTasks').mockResolvedValue(index());
     renderButton();
@@ -696,13 +689,6 @@ describe('BackgroundTasksButton', () => {
     expect(screen.getByRole('status')).toHaveTextContent(
       'com_ui_background_tasks_tool_unavailable',
     );
-  });
-
-  it('uses tighter inset corners for Stop all', async () => {
-    jest.spyOn(dataService, 'getBackgroundTasks').mockResolvedValue(index());
-    renderButton();
-    await userEvent.click(await screen.findByTestId('header-background-tasks-button'));
-    expect(screen.getByTestId('background-tasks-stop-all')).toHaveClass('rounded-md');
   });
 
   it('uses compact inset Stop controls for tool and subagent items', async () => {

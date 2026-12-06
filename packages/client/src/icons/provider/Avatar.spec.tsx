@@ -4,6 +4,25 @@ import { render, screen } from '@testing-library/react';
 import { ProviderAvatar } from './Avatar';
 
 describe('ProviderAvatar', () => {
+  it('paints the brand background and switches art to white on it', () => {
+    const { container } = render(<ProviderAvatar provider={ProviderId.anthropic} />);
+    const tile = container.firstChild as HTMLElement;
+    expect(tile).toHaveStyle({ background: 'var(--provider-anthropic, #d09a74)' });
+    expect(tile).toHaveStyle({ color: 'var(--provider-foreground, #ffffff)' });
+  });
+
+  it('keeps monochrome art white on a branded tile', () => {
+    const { container } = render(<ProviderAvatar provider={ProviderId.anthropic} />);
+    const icon = container.querySelector('[role="img"]');
+    expect(icon).toHaveClass('[color:inherit]');
+    expect(icon).not.toHaveClass('text-text-primary');
+  });
+
+  it('uses a theme token when the provider has no brand background', () => {
+    const { container } = render(<ProviderAvatar provider={ProviderId.google} />);
+    expect(container.firstChild).toHaveClass('text-text-primary');
+  });
+
   it('varies the OpenAI background by model generation', () => {
     const { container: four } = render(
       <ProviderAvatar provider={ProviderId.openai} model="gpt-4o" />,
