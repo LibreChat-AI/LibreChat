@@ -28,6 +28,11 @@ import type { AgentContinueTriggerEnvelope } from './triggers/envelope';
 import type { AgentTriggerDispatchContext } from './triggers/dispatch';
 import type { AgentTriggerEnqueueOptions } from './triggers/delivery';
 import type { QueuedTurnPrecedenceMethods } from './precedence';
+import {
+  completionSettleDeadline,
+  completionSettleMs,
+  settlingCompletion,
+} from './triggers/settle';
 import { resolveScheduleMCPCompletion } from '~/schedules/authorization/continuation';
 import { completionParent, COMPLETION_MESSAGE_SELECT } from './completionBranch';
 import { WAITING_RETRY_CAP_MS, waitingRetryAfter } from './triggers/backoff';
@@ -99,6 +104,7 @@ type WakeupMethods = Pick<ConversationMethods, 'getConvo'> &
 
 interface GenerationState {
   createdAt?: number;
+  completedAt?: number;
   status?: unknown;
   metadata?: {
     idempotencyClientRequestId?: unknown;
@@ -113,6 +119,7 @@ export interface BackgroundToolCompletionWakeupResolverDeps {
   getGenerationJob: (conversationId: string) => Promise<GenerationState | null>;
   getGenerationEpoch?: (conversationId: string) => Promise<number>;
   getResultBatchSize?: () => number | undefined;
+  getSettleMs?: () => number | undefined;
   recoverDeadClaim?: BackgroundToolDeadClaimRecovery;
   getGenerationAdmissionEvidence?: (
     userId: string,
@@ -246,6 +253,7 @@ export function createBackgroundToolCompletionWakeupResolver({
   getGenerationJob,
   getGenerationEpoch,
   getResultBatchSize,
+  getSettleMs,
   getWaitMaxIntervalMs,
   getScheduleMCPCompletionState,
   recoverDeadClaim,
@@ -350,6 +358,18 @@ export function createBackgroundToolCompletionWakeupResolver({
       agentId: envelope.target.agentId,
       ...(context.deliveryClaimToken != null && { deliveryClaimToken: context.deliveryClaimToken }),
     };
+    const duration = ownsParent ? 0 : completionSettleMs(getSettleMs?.());
+    const time = Date.now();
+    const settle =
+      duration > 0
+        ? {
+            settle: {
+              now: time,
+              until: completionSettleDeadline(time, duration, context.completionSettleUntil),
+              parentCompletedAt: parentJob?.completedAt,
+            },
+          }
+        : {};
     const batch =
       context.requiredWorkerCapability != null &&
       context.requiredWorkerCapability !==
@@ -357,9 +377,11 @@ export function createBackgroundToolCompletionWakeupResolver({
         ? undefined
         : await methods.claimAgentBackgroundToolResultBatch?.({
             ...batchScope,
+            ...settle,
             limit: getResultBatchSize?.() ?? 8,
             maxMetadataChars: BACKGROUND_TOOL_WAKEUP_INPUT_MAX_CHARS - 256,
           });
+    if (batch?.status === 'settling') throw settlingCompletion(batch.until);
     if (batch?.status === 'claimed') {
       if (batch.ownerStatus === 'applied') return { status: 'settled' };
       if (batch.ownerStatus === 'recoverable') {
@@ -658,8 +680,10 @@ export function createBackgroundToolCompletionWakeupResolver({
       kind: 'wakeup',
       claimId: context.idempotencyKey,
       limit: getResultBatchSize?.() ?? 8,
+      ...settle,
       maxMetadataChars: BACKGROUND_TOOL_WAKEUP_INPUT_MAX_CHARS - 256,
     });
+    if (claim.status === 'settling') throw settlingCompletion(claim.until);
     if (claim.status === 'claimed') {
       const receiptOwner = await methods.getAgentBackgroundToolResultClaim?.({
         sourceId: BACKGROUND_TOOL_COMPLETION_SOURCE,
@@ -744,6 +768,7 @@ export function createBackgroundToolCompletionWakeupResolver({
       };
     }
     const receiptClaim = await methods.claimAgentBackgroundToolResults?.({
+      ...settle,
       deliveryKey: context.idempotencyKey,
       sourceId: BACKGROUND_TOOL_COMPLETION_SOURCE,
       userId,
@@ -753,6 +778,7 @@ export function createBackgroundToolCompletionWakeupResolver({
       claimId: context.idempotencyKey,
       limit: 1,
     });
+    if (receiptClaim?.status === 'settling') throw settlingCompletion(receiptClaim.until);
     if (receiptClaim?.status === 'claimed') {
       return { status: 'settled' };
     }

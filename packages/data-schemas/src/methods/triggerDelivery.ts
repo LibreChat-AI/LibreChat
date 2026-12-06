@@ -240,6 +240,7 @@ export interface PersistAgentBackgroundToolResultInput {
 
 export type AgentBackgroundToolResultClaim =
   | { status: 'not_ready' }
+  | { status: 'settling'; until: Date }
   | { status: 'claimed'; claimId: string }
   | {
       status: 'acquired';
@@ -262,11 +263,13 @@ export interface AgentBackgroundToolResultBatchInput {
   agentId: string;
   limit: number;
   maxMetadataChars: number;
+  settle?: { now: number; until: number; parentCompletedAt?: number };
   deliveryClaimToken?: string;
 }
 
 export type AgentBackgroundToolResultBatchClaim =
   | { status: 'legacy' }
+  | { status: 'settling'; until: Date }
   | { status: 'not_ready'; waitingForResult?: true }
   | {
       status: 'claimed';
@@ -466,7 +469,11 @@ export interface AgentTriggerDeliveryMethods {
   ) => Promise<number | null>;
   /** `expedited` when readiness changed while the delivery was held: it is due now instead. */
   deferAgentTriggerDeliveryAttempt: (
-    input: AgentTriggerDeliveryFence & { attempt: number; availableAt: Date },
+    input: AgentTriggerDeliveryFence & {
+      attempt: number;
+      availableAt: Date;
+      completionSettleUntil?: Date;
+    },
   ) => Promise<boolean | 'expedited'>;
   completeAgentTriggerDelivery: (
     input: AgentTriggerDeliveryFence & {
@@ -807,6 +814,9 @@ function toRecord(delivery: IAgentTriggerDelivery): AgentTriggerDeliveryRecord {
     user: String(delivery.user),
     status: projectedStatus,
     attempts: delivery.attempts,
+    ...(delivery.completionSettleUntil != null && {
+      completionSettleUntil: delivery.completionSettleUntil,
+    }),
     availableAt: shieldedCapability
       ? (delivery.claimAvailableAt ?? delivery.availableAt)
       : delivery.availableAt,
@@ -2432,7 +2442,11 @@ export function createAgentTriggerDeliveryMethods(
    * only add a marker while this lease is held. After release, expedite's second
    * update sees an unheld row. No pipeline updates or unfenced follow-up needed. */
   async function releaseWaitingDelivery(
-    input: AgentTriggerDeliveryFence & { availableAt: Date; attempt?: number },
+    input: AgentTriggerDeliveryFence & {
+      availableAt: Date;
+      attempt?: number;
+      completionSettleUntil?: Date;
+    },
   ): Promise<boolean | 'expedited'> {
     const attemptFence = input.attempt == null ? {} : { attempts: input.attempt };
     const attemptChange = input.attempt == null ? {} : { $inc: { attempts: -1 } };
@@ -2459,6 +2473,9 @@ export function createAgentTriggerDeliveryMethods(
               availableAt,
               claimAvailableAt: availableAt,
             },
+            ...(input.completionSettleUntil != null && {
+              $min: { completionSettleUntil: input.completionSettleUntil },
+            }),
             $unset: {
               leaseBy: 1,
               leaseUntil: 1,
@@ -2510,7 +2527,11 @@ export function createAgentTriggerDeliveryMethods(
 
   /** Releases a pre-dispatch deferral and restores the attempt consumed by beginAttempt. */
   async function deferAgentTriggerDeliveryAttempt(
-    input: AgentTriggerDeliveryFence & { attempt: number; availableAt: Date },
+    input: AgentTriggerDeliveryFence & {
+      attempt: number;
+      availableAt: Date;
+      completionSettleUntil?: Date;
+    },
   ): Promise<boolean | 'expedited'> {
     if (!Number.isSafeInteger(input.attempt) || input.attempt <= 0) {
       throw new TypeError('attempt must be a positive integer');
@@ -3233,6 +3254,7 @@ export function createAgentTriggerDeliveryMethods(
     agentId?: string;
     claimId: string;
     limit?: number;
+    settle?: AgentBackgroundToolResultBatchInput['settle'];
   }): Promise<AgentBackgroundToolResultClaim> {
     if (
       input.deliveryKey.length === 0 ||
@@ -3263,6 +3285,12 @@ export function createAgentTriggerDeliveryMethods(
       return { status: 'claimed', claimId: existingClaim.claimId };
     }
     if (existingClaim == null) {
+      const settledAt = requested.backgroundToolResult.settledAt.getTime();
+      const settle = input.settle;
+      if (settle != null && settledAt > (settle.parentCompletedAt ?? 0)) {
+        const until = settle.until;
+        if (until > settle.now) return { status: 'settling', until: new Date(until) };
+      }
       const claimed = await Delivery().updateOne(
         {
           ...scope,
@@ -3603,6 +3631,12 @@ export function createAgentTriggerDeliveryMethods(
       };
     }
     if (root.backgroundToolResultBatch == null) {
+      const settledAt = root.backgroundToolResult.settledAt.getTime();
+      const settle = input.settle;
+      if (settle != null && claim == null && settledAt > (settle.parentCompletedAt ?? 0)) {
+        const until = settle.until;
+        if (until > settle.now) return { status: 'settling', until: new Date(until) };
+      }
       const candidates =
         input.limit === 1
           ? []

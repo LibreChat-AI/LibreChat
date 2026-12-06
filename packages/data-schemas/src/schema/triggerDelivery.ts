@@ -202,6 +202,7 @@ const triggerDeliverySchema: Schema<IAgentTriggerDeliveryDocument> = new Schema(
     },
     backgroundToolResultErasedAt: { type: Date, select: false },
     backgroundToolResultDeletionPendingAt: { type: Date, select: false },
+    completionSettleUntil: Date,
     attempts: { type: Number, required: true, default: 0, min: 0 },
     availableAt: { type: Date, required: true },
     envelopeBytes: { type: Number, min: 0 },

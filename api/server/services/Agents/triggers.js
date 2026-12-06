@@ -58,6 +58,7 @@ const backgroundToolCompletionAdapter = createBackgroundToolCompletionWakeupReso
     getGenerationAdmissionEvidence,
   ),
   getWaitMaxIntervalMs: () => service.getCompletionWaitMaxIntervalMs(),
+  getSettleMs: () => service.getCompletionSettleMs(),
 });
 const watchContinueAdapter = createWatchContinueResolver({
   watches: createWatches(mongoose),

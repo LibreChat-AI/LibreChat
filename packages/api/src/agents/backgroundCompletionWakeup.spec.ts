@@ -824,6 +824,7 @@ describe('background tool completion wakeups', () => {
     const resolve = createBackgroundToolCompletionWakeupResolver({
       methods: methods as never,
       getGenerationJob: async () => ({ status: 'running' }),
+      getSettleMs: () => 10_000,
     });
 
     await expect(resolve(await envelope(), { idempotencyKey: 'delivery-1' })).rejects.toMatchObject(

@@ -103,6 +103,8 @@ export interface AgentTriggerExecutionErrorOptions {
   code?: string;
   status?: number;
   retryAfter?: string;
+  /** Exact readiness deadline, not subject to the polling backoff floor. */
+  deferUntil?: Date;
 }
 
 /**
@@ -118,6 +120,7 @@ export class AgentTriggerExecutionError extends Error {
   readonly code?: string;
   readonly status?: number;
   readonly retryAfter?: string;
+  readonly deferUntil?: Date;
 
   constructor(message: string, options: AgentTriggerExecutionErrorOptions) {
     super(message);
@@ -129,6 +132,7 @@ export class AgentTriggerExecutionError extends Error {
     this.code = options.code;
     this.status = options.status;
     this.retryAfter = options.retryAfter;
+    this.deferUntil = options.deferUntil;
   }
 }
 
@@ -213,6 +217,7 @@ export interface AgentTriggerExecutionHost {
       attempt?: number;
       maxAttempts?: number;
       deliveryClaimToken?: string;
+      completionSettleUntil?: Date;
       requiredWorkerCapability?: string;
     },
   ) => Promise<AgentTriggerExecutionResult>;
