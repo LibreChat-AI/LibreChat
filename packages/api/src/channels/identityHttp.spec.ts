@@ -16,10 +16,11 @@ import { createChannelHandlers } from './service';
 
 const serviceToken = 'local-channel-identity-test-token-32-characters';
 const tenantId = 'tenant-a';
-const discord = jest.fn<
-  ReturnType<NonNullable<Parameters<typeof createChannelIdentityHandlers>[0]['discord']>>,
-  Parameters<NonNullable<Parameters<typeof createChannelIdentityHandlers>[0]['discord']>>
->();
+type Discord = NonNullable<Parameters<typeof createChannelIdentityHandlers>[0]['discord']>;
+const discord = {
+  preview: jest.fn<ReturnType<Discord['preview']>, Parameters<Discord['preview']>>(),
+  accept: jest.fn<ReturnType<Discord['accept']>, Parameters<Discord['accept']>>(),
+};
 let mongo: MongoMemoryReplSet;
 let app: express.Express;
 let db: ReturnType<typeof createMethods>;
@@ -91,7 +92,8 @@ beforeEach(async () => {
     ticketLifetimeMs: 60000,
     linkLifetimeMs: 600000,
   });
-  discord.mockReset();
+  discord.preview.mockReset();
+  discord.accept.mockReset();
   const handlers = createChannelIdentityHandlers({
     identity,
     guard: channelHandlers.service,
@@ -337,17 +339,42 @@ test('routes Discord preview and acceptance to the authenticated account and san
     revision,
     expiresAtMs: Date.now() + 60000,
     accountLabel: actor.name,
+    scopeType: 'channel' as const,
+    authMode: 'oauth' as const,
+    workspaceName: 'Guild',
   };
-  discord.mockResolvedValueOnce({ ok: true, value });
+  discord.preview.mockResolvedValueOnce({ ok: true, value });
   await browser('/links/preview').send({ ticket }).expect(200, { ok: true, value });
-  expect(discord).toHaveBeenLastCalledWith(actor, ticket.slice(8));
-  discord.mockResolvedValueOnce({ ok: true, value: { ...value, state: 'accepted' } });
+  expect(discord.preview).toHaveBeenLastCalledWith(actor, ticket.slice(8));
+  expect(discord.accept).not.toHaveBeenCalled();
+  const accepted = {
+    ...value,
+    state: 'accepted' as const,
+    nextStep: 'oauth_redirect' as const,
+    redirectUrl: 'https://discord.com/oauth2/authorize?state=s',
+  };
+  discord.accept.mockImplementationOnce(async (_req, res) => {
+    res.cookie('discord_link', 'signed');
+    return { ok: true, value: accepted };
+  });
+  const response = await browser('/links/accept')
+    .send({ ticket, revision })
+    .expect(200, { ok: true, value: accepted });
+  expect(response.headers['set-cookie']).toEqual([expect.stringMatching(/^discord_link=signed/)]);
+  expect(discord.accept).toHaveBeenLastCalledWith(
+    expect.objectContaining({ body: { ticket, revision } }),
+    expect.anything(),
+    actor,
+    ticket.slice(8),
+    revision,
+  );
+  discord.accept.mockResolvedValueOnce({ ok: false, error: { code: 'reauthenticate' } });
   await browser('/links/accept')
     .send({ ticket, revision })
-    .expect(200, { ok: true, value: { ...value, state: 'accepted' } });
-  expect(discord).toHaveBeenLastCalledWith(actor, ticket.slice(8), revision);
-  discord.mockRejectedValueOnce(new Error('private credential material'));
+    .expect(200, { ok: false, error: { code: 'reauthenticate' } });
+  discord.accept.mockRejectedValueOnce(new Error('private credential material'));
   await browser('/links/accept')
     .send({ ticket, revision })
     .expect(503, { ok: false, error: { code: 'unavailable' } });
+  expect(discord.preview).toHaveBeenCalledTimes(1);
 });

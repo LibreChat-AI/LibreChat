@@ -11,9 +11,7 @@
   "unboundLink": "This channel isn't connected to a LibreChat agent yet. Ask a server admin to connect it in LibreChat Settings.",
   "linked": "Your LibreChat account is linked to this channel.",
   "notLinked": "This channel is connected. Your LibreChat account isn't linked.",
-  "start": "Open LibreChat to choose your account, then run /link here to confirm it.",
-  "open": "Open LibreChat",
-  "confirm": "Confirm account",
-  "confirmPrompt": "Confirm this LibreChat account:",
-  "expired": "This confirmation has expired. Run /link again."
+  "start": "Link your LibreChat account to use the agent in this channel. LibreChat will ask Discord to confirm it is you.",
+  "open": "Link with LibreChat",
+  "expired": "This link request has expired. Run /link again."
 }

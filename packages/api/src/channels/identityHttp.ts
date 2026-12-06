@@ -7,7 +7,10 @@ import type { ChannelServiceGuard } from './types';
 
 export interface ChannelIdentityHttpDependencies {
   personal?: ReturnType<typeof import('./discord/personal').createDiscordPersonalLinks>;
-  discord?: ReturnType<typeof import('./discord/browser').createDiscordBrowserConsent>;
+  discord?: {
+    preview: ReturnType<typeof import('./discord/browser').createDiscordBrowserConsent>['preview'];
+    accept: ReturnType<typeof import('./discord/linkHttp').createDiscordLinkHandlers>['accept'];
+  };
   identity: ReturnType<typeof createChannelIdentityService>;
   guard: ChannelServiceGuard;
 }
@@ -126,7 +129,7 @@ export function createChannelIdentityHandlers(
         return;
       }
       if (parsed.data.ticket.startsWith('discord.')) {
-        const result = await deps.discord?.(
+        const result = await deps.discord?.preview(
           { userId: principal.userId, name },
           parsed.data.ticket.slice(8),
         );
@@ -142,7 +145,9 @@ export function createChannelIdentityHandlers(
         return;
       }
       if (parsed.data.ticket.startsWith('discord.')) {
-        const result = await deps.discord?.(
+        const result = await deps.discord?.accept(
+          req,
+          res,
           { userId: principal.userId, name },
           parsed.data.ticket.slice(8),
           parsed.data.revision,
