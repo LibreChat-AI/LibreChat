@@ -24,6 +24,11 @@ export interface ConsentRecord {
   acceptedFrom?: string;
   confirmedBy?: string;
   confirmationEpoch?: number;
+  /** Discord username of the member who ran `/link`, shown to the browser user before approval. */
+  actorHandle?: string;
+  /** Modal PIN submissions counted for the accepted ticket, and the interaction last counted. */
+  pinAttempts?: number;
+  pinEvent?: string;
   expiresAt: Date;
 }
 
@@ -56,6 +61,9 @@ export function createConsentModel(db: typeof import('mongoose')): Model<Consent
     acceptedFrom: String,
     confirmedBy: String,
     confirmationEpoch: Number,
+    actorHandle: String,
+    pinAttempts: Number,
+    pinEvent: String,
     expiresAt: { type: Date, required: true },
   });
   schema.index({ tenantId: 1, installationId: 1, channelId: 1, actorId: 1 }, { unique: true });

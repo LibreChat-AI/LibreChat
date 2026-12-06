@@ -43,9 +43,20 @@ describe('Discord deployment policy', () => {
       applicationClaimTtlMs: 60_000,
       commandRecreationTtlMs: 60_000,
       management: { readsPerMinute: 15, writesPerMinute: 30, metadataCacheMs: 45_000 },
+      linking: { mode: 'oauth', proofLifetimeMs: 300_000 },
       gateway: { enabled: gateway },
       nativeReviews,
     });
+  });
+
+  it('bounds the identity proof window and rejects unknown linking modes', () => {
+    const parse = (linking: object) => channelConfigSchema.safeParse({ discord: { linking } });
+    expect(parse({ proofLifetimeMs: 120_000 }).data?.discord?.linking).toEqual({
+      mode: 'oauth',
+      proofLifetimeMs: 120_000,
+    });
+    for (const linking of [{ mode: 'button' }, { proofLifetimeMs: 1000 }, { pinAttempts: 5 }])
+      expect(parse(linking).success).toBe(false);
   });
 
   it.each([0, 1.5, 17])('rejects invalid personal lookup concurrency %s', (limit) => {
