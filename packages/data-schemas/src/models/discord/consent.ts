@@ -61,7 +61,7 @@ export function createConsentModel(db: typeof import('mongoose')): Model<Consent
   schema.index({ tenantId: 1, installationId: 1, channelId: 1, actorId: 1 }, { unique: true });
   schema.index({ tenantId: 1, ticketHash: 1 }, { unique: true });
   schema.index({ tenantId: 1, linkId: 1 }, { unique: true });
-  schema.index({ tenantId: 1, userId: 1 });
+  schema.index({ tenantId: 1, userId: 1, _id: 1 });
   schema.index({ tenantId: 1, applicationOwner: 1 });
   schema.index({ tenantId: 1, installationOwner: 1 });
   schema.index({ tenantId: 1, applicationId: 1, registrationGeneration: 1, state: 1 });

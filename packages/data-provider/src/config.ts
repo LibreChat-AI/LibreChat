@@ -1475,6 +1475,14 @@ export type DiscordChannelConfig = z.infer<typeof discordChannelConfigSchema>;
 /** Channel runtime and operator policy; execution remains disabled by default. */
 export const channelConfigSchema = channelStorageConfigSchema.extend({
   discord: discordChannelConfigSchema.optional(),
+  /** Account link listing shared by every provider; scans bound the database-only summary. */
+  links: z
+    .object({
+      pageSize: z.number().int().min(1).max(50).default(20),
+      summaryScanLimit: z.number().int().min(1).max(1000).default(200),
+    })
+    .strict()
+    .prefault({}),
   enabled: z.boolean().default(false),
   /** Assert one non-overlapping API process, including during restarts. Ignored with Redis streams. */
   singleProcess: z.boolean().default(false),

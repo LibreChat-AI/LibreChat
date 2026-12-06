@@ -8,6 +8,7 @@ import {
   lockChannelScope,
 } from './channelScope';
 import { startRequiredTransactionSession } from '~/utils/transactions';
+import { createSlackWorkspaceModel } from '~/models/slackWorkspace';
 import { prepareChannelOwnerAdmission } from './channelOwner';
 import { createChannelIndexGate } from './channelIndexes';
 import { slackIdentityFilter } from './channelProvider';
@@ -18,6 +19,15 @@ export interface ChannelIdentityStorage {
   readChannelTicket(tenantId: string, ticketHash: string): Promise<ChannelIdentityRecord | null>;
   readChannelLink(tenantId: string, linkId: string): Promise<ChannelIdentityRecord | null>;
   listChannelLinks(tenantId: string, userId: string): Promise<ChannelIdentityRecord[]>;
+  /** Keyset page by `_id`; `next` is the last returned row's id when more rows follow. */
+  pageChannelLinks(
+    tenantId: string,
+    userId: string,
+    after: string | undefined,
+    limit: number,
+  ): Promise<{ records: ChannelIdentityRecord[]; next: string | null }>;
+  /** Slack team names for the given team ids, read in one query. */
+  readSlackTeamNames(tenantId: string, teamIds: string[]): Promise<Map<string, string>>;
   /** Attach only to the exact live ticket; no upserts or identity-state changes. */
   saveChannelIdentityReply(
     record: ChannelIdentityRecord,
@@ -81,6 +91,42 @@ export function createChannelIdentityStorage(
         .find({ tenantId, userId, ...slackIdentityFilter })
         .sort({ createdAt: -1 })
         .lean();
+    },
+    async pageChannelLinks(tenantId, userId, after, limit) {
+      assertChannelTenant(tenantId);
+      if (!Number.isSafeInteger(limit) || limit < 1 || limit > 1000)
+        throw new TypeError('Invalid channel link page size');
+      if (after !== undefined && !/^[a-f0-9]{24}$/.test(after))
+        throw new TypeError('Invalid channel link cursor');
+      const found = await model()
+        .find({
+          tenantId,
+          userId,
+          ...slackIdentityFilter,
+          ...(after && { _id: { $gt: new mongoose.Types.ObjectId(after) } }),
+        })
+        .sort({ _id: 1 })
+        .limit(limit + 1)
+        .lean();
+      const page = found.slice(0, limit);
+      return {
+        records: page.map(({ _id, ...record }) => record),
+        next: found.length > limit ? String(page[page.length - 1]._id) : null,
+      };
+    },
+    async readSlackTeamNames(tenantId, teamIds) {
+      assertChannelTenant(tenantId);
+      if (!teamIds.length) return new Map();
+      const rows = await createSlackWorkspaceModel(mongoose)
+        .find({
+          tenantId: tenantId === '_' ? null : tenantId,
+          teamId: { $in: [...new Set(teamIds)] },
+          status: 'active',
+          removedAt: { $exists: false },
+        })
+        .select('teamId teamName')
+        .lean();
+      return new Map(rows.map((row) => [row.teamId, row.teamName]));
     },
     async saveChannelIdentityReply(record, reply) {
       assertChannelTenant(record.tenantId);
