@@ -616,6 +616,7 @@ registration:
   #   clockToleranceSec: 60
   #   maxTokenAgeSec: 120
   #   jwksRefetchIntervalMs: 1000  # shortest time between two key-set fetches (1000-3000)
+  #   discoveryRetryIntervalMs: 1000  # shortest time between two discovery attempts that deliveries start (100-3000)
 
 # Example Balance settings
 # balance:

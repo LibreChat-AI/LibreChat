@@ -38,6 +38,9 @@ database outage does not use up the limit.
 If OpenID discovery has not finished when a delivery arrives, for example because the provider
 was unreachable at startup, the receiver starts a discovery attempt at once and waits for it,
 instead of answering `503` until the next scheduled retry. Only one attempt runs at a time.
+Within `discoveryRetryIntervalMs` (default 1 second, 100 ms to 3 seconds) of a failed attempt, a
+delivery first waits for the rest of that time, and all waiting deliveries share one attempt, so
+requests cannot start more than one attempt per interval while the provider is down.
 
 ## Provider setup
 

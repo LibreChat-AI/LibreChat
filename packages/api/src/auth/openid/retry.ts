@@ -26,37 +26,70 @@ export type OpenIdRegistrationOptions<TConfig> = {
 /** Runs one OpenID discovery attempt at a time for the startup attempts, the background retries,
  *  and requests that need OpenID before the next scheduled retry. */
 export interface OpenIdDiscoveryTrigger {
-  /** Runs an attempt now, or joins the attempt in progress. Resolves `true` once OpenID is
-   *  registered, and `false` when the attempt fails or registration has not started. */
-  retry: () => Promise<boolean>;
+  /** Runs an attempt now, or joins the attempt in progress. With `minIntervalMs`, a call within
+   *  that time of the last failed attempt first waits for the rest of it, and all calls that wait
+   *  share one attempt. Resolves `true` once OpenID is registered, and `false` when the attempt
+   *  fails or registration has not started. */
+  retry: (minIntervalMs?: number) => Promise<boolean>;
   /** Sets the attempt that `retry` runs; `registerOpenIdWithRetry` calls it. */
   setAttempt: (attempt: () => Promise<boolean>) => void;
 }
 
-export function createOpenIdDiscoveryTrigger(): OpenIdDiscoveryTrigger {
+export interface OpenIdDiscoveryTriggerDeps {
+  now?: () => number;
+  wait?: (ms: number) => Promise<void>;
+}
+
+export function createOpenIdDiscoveryTrigger({
+  now = Date.now,
+  wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)),
+}: OpenIdDiscoveryTriggerDeps = {}): OpenIdDiscoveryTrigger {
   let attempt: (() => Promise<boolean>) | null = null;
   let pending: Promise<boolean> | null = null;
+  let deferred: Promise<boolean> | null = null;
+  let failedAt: number | null = null;
   let registered = false;
 
+  function start(): Promise<boolean> {
+    if (registered) {
+      return Promise.resolve(true);
+    }
+    if (!attempt) {
+      return Promise.resolve(false);
+    }
+    if (!pending) {
+      pending = attempt()
+        .then((ok) => {
+          registered = ok;
+          return ok;
+        })
+        .finally(() => {
+          pending = null;
+          if (!registered) {
+            failedAt = now();
+          }
+        });
+    }
+    return pending;
+  }
+
   return {
-    retry() {
-      if (registered) {
-        return Promise.resolve(true);
+    retry(minIntervalMs = 0) {
+      if (registered || !attempt || pending) {
+        return start();
       }
-      if (!attempt) {
-        return Promise.resolve(false);
+      const remainingMs = failedAt == null ? 0 : failedAt + minIntervalMs - now();
+      if (remainingMs <= 0) {
+        return start();
       }
-      if (!pending) {
-        pending = attempt()
-          .then((ok) => {
-            registered = ok;
-            return ok;
-          })
+      if (!deferred) {
+        deferred = wait(remainingMs)
+          .then(start)
           .finally(() => {
-            pending = null;
+            deferred = null;
           });
       }
-      return pending;
+      return deferred;
     },
     setAttempt(next) {
       attempt = next;

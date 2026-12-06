@@ -29,6 +29,7 @@ function makeConfig(
     processingTimeoutMs: 5000,
     callbackGraceMs: 600_000,
     jwksRefetchIntervalMs: 1000,
+    discoveryRetryIntervalMs: 1000,
     ...overrides,
   };
 }
@@ -178,6 +179,7 @@ describe('createBackchannelLogoutHandlers', () => {
 
     expect(response.status).toBe(200);
     expect(retryDiscovery).toHaveBeenCalledTimes(1);
+    expect(retryDiscovery).toHaveBeenCalledWith(1000);
     expect(revokeProviderSession).toHaveBeenCalledTimes(1);
   });
 

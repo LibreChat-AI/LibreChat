@@ -5566,6 +5566,11 @@ export const openidBackchannelLogoutSchema = z.object({
    *  maximum keeps that wait shorter than Keycloak's default 5-second request timeout. It is
    *  also the shortest cache age. */
   jwksRefetchIntervalMs: z.number().int().min(1000).max(3000).default(1000),
+  /** Shortest time between two OpenID discovery attempts that notifications start while discovery
+   *  fails. A notification within this time of the last failed attempt first waits for the rest
+   *  of it; all waiting notifications share one attempt. The maximum keeps that wait shorter than
+   *  Keycloak's default 5-second request timeout. */
+  discoveryRetryIntervalMs: z.number().int().min(100).max(3000).default(1000),
   /** Covers a login callback still pending when its logout notification arrives; resolved
    *  alongside `oauthStateTtlMs` by `resolveBackchannelLogoutConfig`, not defaulted here. */
   callbackGraceMs: z.number().int().nonnegative().max(3_600_000).optional(),

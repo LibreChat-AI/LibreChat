@@ -11,6 +11,7 @@ describe('resolveBackchannelLogoutConfig', () => {
       rateLimit: { windowMs: 60_000, max: 60 },
       processingTimeoutMs: 5000,
       jwksRefetchIntervalMs: 1000,
+      discoveryRetryIntervalMs: 1000,
       callbackGraceMs: 600_000,
     });
   });

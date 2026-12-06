@@ -33,10 +33,11 @@ export interface CreateBackchannelLogoutHandlersOptions {
   /** Whether an OpenID client is configured (`OPENID_CLIENT_ID`), even when `getClient` cannot
    *  return it yet because provider discovery is still retrying. */
   isOpenIdConfigured: () => boolean;
-  /** Runs a discovery attempt now, or joins the one in progress, and resolves whether OpenID is
+  /** Runs a discovery attempt, or joins the one in progress, and resolves whether OpenID is
    *  registered. A delivery shows the provider is reachable, so it does not wait for the next
-   *  scheduled retry. */
-  retryDiscovery?: () => Promise<boolean>;
+   *  scheduled retry; within `minIntervalMs` of a failed attempt it waits for the rest of it, so
+   *  requests cannot start more than one attempt per interval. */
+  retryDiscovery?: (minIntervalMs: number) => Promise<boolean>;
   /** Builds the JWKS-backed resolver once, at factory construction; ignored when `resolveKey` is given. */
   getJwksUri?: () => string;
   /** Cache TTL for the JWKS resolver built from `getJwksUri`; defaults to 60 seconds. Ignored
@@ -100,7 +101,7 @@ export function createBackchannelLogoutHandlers(
     }
     let client = config.mode === 'off' ? null : deps.getClient();
     if (config.mode !== 'off' && !client && deps.isOpenIdConfigured()) {
-      if (await deps.retryDiscovery?.()) {
+      if (await deps.retryDiscovery?.(config.discoveryRetryIntervalMs)) {
         client = deps.getClient();
       }
       if (!client) {

@@ -253,6 +253,7 @@ describe('openid back-channel logout config', () => {
       rateLimit: { windowMs: 60_000, max: 60 },
       processingTimeoutMs: 5000,
       jwksRefetchIntervalMs: 1000,
+      discoveryRetryIntervalMs: 1000,
     });
   });
 
@@ -260,6 +261,12 @@ describe('openid back-channel logout config', () => {
     expect(openidBackchannelLogoutSchema.safeParse({ jwksRefetchIntervalMs: value }).success).toBe(
       false,
     );
+  });
+
+  it.each([99, 3001, 1.5])('rejects discoveryRetryIntervalMs %s', (value) => {
+    expect(
+      openidBackchannelLogoutSchema.safeParse({ discoveryRetryIntervalMs: value }).success,
+    ).toBe(false);
   });
 
   it('rejects an unknown mode', () => {

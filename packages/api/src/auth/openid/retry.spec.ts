@@ -170,4 +170,54 @@ describe('createOpenIdDiscoveryTrigger', () => {
     await expect(next).resolves.toBe(true);
     expect(attempt).toHaveBeenCalledTimes(2);
   });
+
+  it('waits for the interval after a failed attempt and shares one attempt among the waiters', async () => {
+    let clock = 0;
+    let elapse: () => void = () => {};
+    const waits: number[] = [];
+    const wait = jest.fn((ms: number) => {
+      waits.push(ms);
+      return new Promise<void>((resolve) => {
+        elapse = () => {
+          clock += ms;
+          resolve();
+        };
+      });
+    });
+    const attempt = jest.fn().mockResolvedValue(false);
+    const trigger = createOpenIdDiscoveryTrigger({ now: () => clock, wait });
+    trigger.setAttempt(attempt);
+
+    await expect(trigger.retry(1000)).resolves.toBe(false);
+    expect(attempt).toHaveBeenCalledTimes(1);
+
+    clock = 400;
+    const waiting = Array.from({ length: 20 }, () => trigger.retry(1000));
+    expect(attempt).toHaveBeenCalledTimes(1);
+    expect(waits).toEqual([600]);
+    attempt.mockResolvedValueOnce(true);
+    elapse();
+    await expect(Promise.all(waiting)).resolves.toEqual(Array(20).fill(true));
+    expect(attempt).toHaveBeenCalledTimes(2);
+
+    await expect(trigger.retry(1000)).resolves.toBe(true);
+    expect(attempt).toHaveBeenCalledTimes(2);
+  });
+
+  it('runs a new attempt at once after the interval, and at once for callers without one', async () => {
+    let clock = 0;
+    const wait = jest.fn(() => Promise.resolve());
+    const attempt = jest.fn().mockResolvedValue(false);
+    const trigger = createOpenIdDiscoveryTrigger({ now: () => clock, wait });
+    trigger.setAttempt(attempt);
+
+    await trigger.retry(1000);
+    clock = 1000;
+    await trigger.retry(1000);
+    clock = 1001;
+    await trigger.retry();
+
+    expect(attempt).toHaveBeenCalledTimes(3);
+    expect(wait).not.toHaveBeenCalled();
+  });
 });
