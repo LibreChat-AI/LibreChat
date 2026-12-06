@@ -58,6 +58,12 @@ import type {
   ResponseReviewDecisionReceipt,
 } from './types/responseReview';
 import type {
+  ChannelIdentityClient,
+  ChannelIdentityResult,
+  ChannelLinkView,
+  ChannelConsentView,
+} from './types/channelIdentity';
+import type {
   TTracePage,
   TTracePageParams,
   TTraceAvailability,
@@ -70,11 +76,6 @@ import type {
   DeadLetterParams,
   DeadLetterPage,
 } from './types/dead';
-import type {
-  ChannelIdentityClient,
-  ChannelIdentityResult,
-  ChannelLinkView,
-} from './types/channelIdentity';
 import type { TInsightsAccessResponse, TInsightsParams, TInsightsResponse } from './types/insights';
 import type { CodeSetupAttempt, CodeSetupApprovalRequest } from './codeSetup';
 import type { PlaygroundChange, PlaygroundState } from './playground';
@@ -353,9 +354,9 @@ export function cancelSlackWorkspaceInstall(flowId: string): Promise<void> {
 }
 
 export const channelIdentityClient: ChannelIdentityClient = {
-  preview: (ticket): Promise<ChannelIdentityResult<ChannelLinkView>> =>
+  preview: (ticket): Promise<ChannelIdentityResult<ChannelConsentView>> =>
     request.post(`${endpoints.apiBaseUrl()}/api/channels/links/preview`, { ticket }),
-  accept: ({ ticket, expectedRevision }): Promise<ChannelIdentityResult<ChannelLinkView>> =>
+  accept: ({ ticket, expectedRevision }): Promise<ChannelIdentityResult<ChannelConsentView>> =>
     request.post(`${endpoints.apiBaseUrl()}/api/channels/links/accept`, {
       ticket,
       revision: expectedRevision,

@@ -48,6 +48,16 @@ export interface ChannelLinkView {
   accountLabel?: string;
 }
 
+/** Browser-only projection. Discord actor, tenant and agent identifiers stay on the server. */
+export interface DiscordConsentPreview {
+  provider: 'discord';
+  state: 'pending' | 'accepted';
+  revision: string;
+  expiresAtMs: number;
+  accountLabel: string;
+}
+export type ChannelConsentView = ChannelLinkView | DiscordConsentPreview;
+
 export interface ChannelLinkTicket {
   linkId: string;
   /** Digest of the random ticket, used only to bind a signed Slack reply. */
@@ -77,8 +87,8 @@ export interface ChannelLinkAcceptance {
 
 /** Browser adapter supplied by the authenticated route host. */
 export interface ChannelIdentityClient {
-  preview(ticket: string): Promise<ChannelIdentityResult<ChannelLinkView>>;
-  accept(input: ChannelLinkAcceptance): Promise<ChannelIdentityResult<ChannelLinkView>>;
+  preview(ticket: string): Promise<ChannelIdentityResult<ChannelConsentView>>;
+  accept(input: ChannelLinkAcceptance): Promise<ChannelIdentityResult<ChannelConsentView>>;
   list(): Promise<ChannelLinkView[]>;
   revoke(linkId: string, revision: string): Promise<ChannelIdentityResult<ChannelLinkView>>;
 }
