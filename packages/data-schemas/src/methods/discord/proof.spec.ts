@@ -90,6 +90,31 @@ describe.each(['standalone', 'replica set'])('Discord identity proof state on %s
     await expect(createDiscordProofModel(db).collection.countDocuments({})).resolves.toBe(0);
   });
 
+  it('removes a state whose owner stopped being active while it was inserted', async () => {
+    const model = createDiscordProofModel(db);
+    const input = start();
+    const create = jest.spyOn(model, 'create').mockImplementationOnce(async (...args) => {
+      create.mockRestore();
+      const created = await model.create(...(args as Parameters<typeof model.create>));
+      await db.models.User.collection.updateOne(
+        { _id: user },
+        { $set: { agentTriggerDeletionStartedAt: new Date() } },
+      );
+      return created;
+    });
+    try {
+      await expect(scope(() => store.start(input))).resolves.toBe(false);
+      await expect(model.collection.countDocuments({ stateHash: input.stateHash })).resolves.toBe(
+        0,
+      );
+    } finally {
+      await db.models.User.collection.updateOne(
+        { _id: user },
+        { $unset: { agentTriggerDeletionStartedAt: '' } },
+      );
+    }
+  });
+
   it('erases pending states with the account', async () => {
     const mine = start();
     const theirs = { ...start(), userId: String(other) };

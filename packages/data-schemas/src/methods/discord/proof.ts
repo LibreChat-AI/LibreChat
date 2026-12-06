@@ -57,7 +57,10 @@ export function createDiscordProofStorage(db: typeof import('mongoose')): Discor
       ]);
       if (!live || !(record.expiresAt > now)) return false;
       await model.create({ ...record, tenantId: tenant() });
-      return true;
+      // Erasure sweeps this collection once: a state inserted after its sweep must not outlive it.
+      if (await active(db, record.userId, tenant())) return true;
+      await model.deleteOne({ stateHash: record.stateHash, tenantId: tenant() ?? null });
+      return false;
     },
     async consume(input) {
       if (

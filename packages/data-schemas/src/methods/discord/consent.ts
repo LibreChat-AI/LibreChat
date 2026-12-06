@@ -66,8 +66,7 @@ const cleared = {
   acceptedFrom: '',
   label: '',
   actorHandle: '',
-  pinAttempts: '',
-  pinEvent: '',
+  pinEvents: '',
 } as const;
 const listed = { $in: ['accepted', 'active', 'revoked'] };
 const fields =
@@ -311,8 +310,7 @@ export function createDiscordConsentStorage(db: typeof import('mongoose')) {
               confirmationHash: '',
               confirmedBy: '',
               acceptedFrom: '',
-              pinAttempts: '',
-              pinEvent: '',
+              pinEvents: '',
               ...(!actorHandle && { actorHandle: '' }),
             },
           },
@@ -393,7 +391,7 @@ export function createDiscordConsentStorage(db: typeof import('mongoose')) {
                   ...(confirmationHash && { confirmationHash }),
                   acceptedFrom: key.revision,
                   revision: randomUUID(),
-                  pinAttempts: 0,
+                  pinEvents: [],
                 },
               },
               { returnDocument: 'after', writeConcern: majority },
@@ -497,8 +495,9 @@ export function createDiscordConsentStorage(db: typeof import('mongoose')) {
       return activated ? { ok: true, row: activated } : { ok: false, code: 'unavailable' };
     },
     /**
-     * Counts one PIN attempt per Discord interaction before the PIN is compared, so parallel or
-     * replayed submissions cannot exceed the limit. Exhausting it revokes the ticket.
+     * Counts one PIN attempt per Discord interaction before the PIN is compared. The counted
+     * interaction ids are the counter, so a replayed or interleaved retry of any earlier
+     * submission never consumes another attempt. Exhausting the limit revokes the ticket.
      */
     async attempt(
       value: DiscordConsentDestination,
@@ -508,20 +507,17 @@ export function createDiscordConsentStorage(db: typeof import('mongoose')) {
       const eventId = channelSnowflakeSchema.parse(input.eventId);
       const max = z.number().int().min(1).max(10).parse(input.max);
       const counted = await model.updateOne(
-        {
-          ...key,
-          pinEvent: { $ne: eventId },
-          $or: [{ pinAttempts: { $exists: false } }, { pinAttempts: { $lt: max } }],
-        },
-        { $inc: { pinAttempts: 1 }, $set: { pinEvent: eventId } },
+        // The slot at index max - 1 is free only while fewer than max interactions were counted.
+        { ...key, pinEvents: { $ne: eventId }, ['pinEvents.' + (max - 1)]: { $exists: false } },
+        { $push: { pinEvents: eventId } },
         { writeConcern: majority },
       );
       if (counted.modifiedCount === 1) return 'counted';
-      const row = await model.findOne(key).select('pinAttempts pinEvent').read('primary').lean();
+      const row = await model.findOne(key).select('pinEvents').read('primary').lean();
       if (!row) return null;
-      if (row.pinEvent === eventId) return 'repeat';
+      if (row.pinEvents?.includes(eventId)) return 'repeat';
       await model.updateOne(
-        { ...key, pinAttempts: { $gte: max } },
+        { ...key, ['pinEvents.' + (max - 1)]: { $exists: true } },
         { $set: { state: 'revoked', revision: randomUUID() }, $unset: cleared },
         { writeConcern: majority },
       );

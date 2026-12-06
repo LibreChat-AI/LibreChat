@@ -181,7 +181,7 @@ describe.each(['standalone', 'replica set'])('Discord destination consent on %s'
       const scope = destination();
       await registered(scope);
       const { input, row } = await accepted(scope, '71');
-      expect(row).toMatchObject({ actorHandle: 'alex.dev', pinAttempts: 0 });
+      expect(row).toMatchObject({ actorHandle: 'alex.dev', pinEvents: [] });
       expect(row).not.toHaveProperty('confirmationHash');
       const proof = { ...input, revision: row.revision, userId, actorId: scope.actorId };
       const other = String(new mongoose.Types.ObjectId());
@@ -237,7 +237,7 @@ describe.each(['standalone', 'replica set'])('Discord destination consent on %s'
       expect(current).not.toHaveBeenCalled();
       const stored = await createConsentModel(db).findOne({ linkId: input.linkId }).lean();
       expect(stored).toMatchObject({ state: 'revoked' });
-      for (const field of ['userId', 'label', 'actorHandle', 'acceptedFrom', 'pinAttempts'])
+      for (const field of ['userId', 'label', 'actorHandle', 'acceptedFrom', 'pinEvents'])
         expect(stored).not.toHaveProperty(field);
       expect(await storage.personal(userId)).toEqual([]);
       expect(await storage.prove({ ...proof, actorId: scope.actorId }, current)).toEqual({
@@ -254,14 +254,20 @@ describe.each(['standalone', 'replica set'])('Discord destination consent on %s'
       const { input, row } = await accepted(scope, '73');
       const attempt = (eventId: string, max = 2) =>
         storage.attempt(scope, { revision: row.revision, eventId, max });
-      expect(await attempt('81')).toBe('counted');
+      const interleaved = (eventId: string) => attempt(eventId, 3);
+      expect(await interleaved('81')).toBe('counted');
+      expect(await interleaved('82')).toBe('counted');
+      // A retry of an earlier interaction after a newer one was counted costs nothing.
+      expect(await interleaved('81')).toBe('repeat');
+      expect(await interleaved('82')).toBe('repeat');
       expect(await attempt('81')).toBe('repeat');
       expect(
         await storage.attempt({ ...scope, actorId: '41' }, { ...row, eventId: '82', max: 2 }),
       ).toBeNull();
-      expect(await Promise.all([attempt('83'), attempt('84'), attempt('85')])).toEqual(
-        expect.arrayContaining(['counted', 'exhausted', 'exhausted']),
-      );
+      // Two interactions are counted, so the limit of two is reached: nothing new is admitted.
+      const results = await Promise.all([attempt('83'), attempt('84'), attempt('85')]);
+      expect(results).toContain('exhausted');
+      expect(results).not.toContain('counted');
       expect(await createConsentModel(db).findOne({ linkId: input.linkId }).lean()).toMatchObject({
         state: 'revoked',
       });
@@ -298,7 +304,7 @@ describe.each(['standalone', 'replica set'])('Discord destination consent on %s'
       expect(await storage.issue(scope, worker('76'), next)).toBeNull();
       const replaced = await storage.issue(scope, worker('76'), { ...next, replace: true });
       expect(replaced).toMatchObject({ state: 'pending', ticketHash: next.ticketHash });
-      for (const field of ['userId', 'label', 'actorHandle', 'pinAttempts'])
+      for (const field of ['userId', 'label', 'actorHandle', 'pinEvents'])
         expect(replaced).not.toHaveProperty(field);
       expect(
         await storage.prove(
