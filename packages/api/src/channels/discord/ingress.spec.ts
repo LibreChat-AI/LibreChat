@@ -13,6 +13,7 @@ import {
   createDiscordGuildStorage,
   createDiscordInboxStorage,
   createDiscordAdmissionLookup,
+  createDiscordAckMarker,
   createDiscordBindingStorage,
 } from '@librechat/data-schemas';
 import { createDiscordIngressRuntime } from './ingress';
@@ -130,10 +131,12 @@ describe.each(['standalone', 'replica set'])('signed Discord ingress on %s', (to
       security: createDiscordApplicationLookup(db),
       inbox: createDiscordInboxStorage.bind(null, db),
       admission: createDiscordAdmissionLookup(db),
+      markFlushed: createDiscordAckMarker(db),
       credentialKey: () => process.env.CREDS_KEY,
     });
     app.use(express.json());
     app.get('/control/bootstrap', runtime.bootstrap);
+    app.post('/control/:applicationId/ack/:eventId', runtime.flushed);
     app.post('/control/:applicationId/interaction', runtime.interaction);
   }, 60000);
   afterAll(async () => {

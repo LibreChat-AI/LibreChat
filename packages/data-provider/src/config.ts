@@ -1433,6 +1433,7 @@ export const discordChannelConfigSchema = z
   .object({
     ingress: z
       .object({
+        workerPollMs: z.number().int().min(100).max(60_000).default(1000),
         maxBodyBytes: z.number().int().min(1024).max(262144).default(65536),
         signatureToleranceSeconds: z.number().int().min(1).max(300).default(300),
         interactionTimeoutMs: z.number().int().min(100).max(2900).default(2200),
