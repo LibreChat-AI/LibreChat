@@ -18,9 +18,12 @@ import { logger, escapeRegExp } from '@librechat/data-schemas';
 import {
   Permissions,
   PermissionBits,
+  EModelEndpoint,
   PermissionTypes,
   AgentCapabilities,
   AGENT_BUILDER_FIELDS,
+  isAssistantsEndpoint,
+  resolveModelCatalogKey,
   CREATE_AGENT_TOOL_NAME,
   AGENT_BUILDER_LIST_MAX_LIMIT,
   AGENT_BUILDER_LIST_DEFAULT_LIMIT,
@@ -31,7 +34,9 @@ import type {
   TToolApprovalPolicy,
   AgentInstructionsPrompt,
   TAgentBuilderConfig,
+  TEndpointsConfig,
   TAgentsEndpoint,
+  TModelsConfig,
   FiltersConfig,
 } from 'librechat-data-provider';
 import type { DynamicStructuredTool } from '@librechat/agents/langchain/tools';
@@ -92,7 +97,9 @@ export type AgentBuilderErrorCode =
   /** The call sets a field the admin did not list for the operation. */
   | 'field_not_allowed'
   /** A builder tool may not attach the Agent Builder to an agent. */
-  | 'agent_builder_not_allowed';
+  | 'agent_builder_not_allowed'
+  /** The provider, or the model on it, is not one the agent panel offers the user. */
+  | 'model_not_available';
 
 /** Safe details: names the model sent, never stored data or error text. */
 export interface AgentBuilderErrorDetails {
@@ -151,6 +158,11 @@ export interface AgentListPage {
 export interface AgentBuilderWriteDeps {
   /** `createAgent` bound to the calling request's user, config and collaborators. */
   createAgent: (input: AgentBuilderWriteInput) => Promise<AgentBuilderSaveResult>;
+  /**
+   * The models the agent panel offers the user on `provider`, or `null` when agents may not
+   * use the provider. See {@link createAgentModelLookup}.
+   */
+  getAgentModels: (provider: string) => Promise<readonly string[] | null>;
 }
 
 export interface AgentBuilderDeps<U extends AgentBuilderUser = AgentBuilderUser>
@@ -480,8 +492,9 @@ function limitNames(names: Iterable<string>): string[] {
 /**
  * Checks a write call against the fields the admin listed. A key outside `fields` is
  * `field_not_allowed` and nothing is dropped; a wrong type is `invalid_request`; adding the
- * Agent Builder to an agent is `agent_builder_not_allowed`. Details name only the offending
- * keys or tool ids from the call.
+ * Agent Builder to an agent is `agent_builder_not_allowed`. A listed field sent as `null`,
+ * which some providers send for an argument they leave unset, counts as not sent. Details
+ * name only the offending keys or tool ids from the call.
  */
 export function checkAgentBuilderWrite(
   input: unknown,
@@ -499,7 +512,8 @@ export function checkAgentBuilderWrite(
       error: { code: 'field_not_allowed', details: { fields: limitNames(unlisted) } },
     };
   }
-  const parsed = buildAgentBuilderWriteSchema(fields, required).safeParse(input);
+  const sent = Object.fromEntries(Object.entries(input).filter(([, value]) => value !== null));
+  const parsed = buildAgentBuilderWriteSchema(fields, required).safeParse(sent);
   if (!parsed.success) {
     return { ok: false, error: toInvalidRequest(parsed.error.issues) };
   }
@@ -533,6 +547,77 @@ function toBuilderError(error: AgentBuilderSaveRefusal): AgentBuilderError {
 }
 
 /**
+ * Refuses a provider or model the agent panel would not offer, before anything is saved.
+ * Without it, an agent with a guessed model saves, and every run of it then fails the
+ * run-time model check, which records an `illegal_model_request` violation for the user.
+ */
+async function checkAgentBuilderModel(
+  input: AgentBuilderWriteInput,
+  getAgentModels: AgentBuilderWriteDeps['getAgentModels'],
+): Promise<AgentBuilderError | null> {
+  const { provider, model } = input;
+  if (provider == null) {
+    return null;
+  }
+  const models = await getAgentModels(provider);
+  if (models == null) {
+    return { code: 'model_not_available', details: { fields: ['provider'] } };
+  }
+  if (model != null && !models.includes(model)) {
+    return { code: 'model_not_available', details: { fields: ['model'] } };
+  }
+  return null;
+}
+
+/**
+ * The providers an agent may run on: the endpoints the agent panel lists, without the
+ * assistants endpoints and `agents`, limited to `allowedProviders` when it is set.
+ */
+export function getAgentProviders(
+  endpointsConfig: TEndpointsConfig | null | undefined,
+  allowedProviders?: readonly string[],
+): string[] {
+  const allowed = new Set(allowedProviders ?? []);
+  return Object.keys(endpointsConfig ?? {}).filter(
+    (key) =>
+      !isAssistantsEndpoint(key) &&
+      key !== EModelEndpoint.agents &&
+      (allowed.size === 0 || allowed.has(key)),
+  );
+}
+
+/** Loaders for {@link createAgentModelLookup}, each taking the calling request. */
+export interface AgentModelLookupDeps {
+  /** The request's endpoints config, as the agent panel receives it. */
+  getEndpointsConfig: (req: ServerRequest) => Promise<TEndpointsConfig>;
+  /** One endpoint's model catalog entry (`getEndpointModelsConfig`). */
+  getEndpointModels: (req: ServerRequest, endpoint: string) => Promise<TModelsConfig>;
+}
+
+/**
+ * Builds `getAgentModels` for one request from the agent panel's rule: the provider must be
+ * one of {@link getAgentProviders}, and the model must be in that endpoint's catalog entry,
+ * the list the run-time check (`validateAgentModel`) reads. Only the requested endpoint's
+ * models are loaded.
+ */
+export function createAgentModelLookup(
+  req: ServerRequest,
+  deps: AgentModelLookupDeps,
+): AgentBuilderWriteDeps['getAgentModels'] {
+  let providers: Promise<string[]> | undefined;
+  return async (provider) => {
+    providers ??= deps
+      .getEndpointsConfig(req)
+      .then((config) => getAgentProviders(config, req.config?.endpoints?.agents?.allowedProviders));
+    if (!(await providers).includes(provider)) {
+      return null;
+    }
+    const catalog = await deps.getEndpointModels(req, provider);
+    return catalog?.[resolveModelCatalogKey(provider, catalog)] ?? null;
+  };
+}
+
+/**
  * Creates an agent through `createAgent`, the side panel's create service, so the call gets
  * the panel's validation, tool authorization, content filters, workspace rules and owner
  * grants. The agent is private to the user who sent the message.
@@ -545,6 +630,10 @@ export async function createBuilderAgent(
   const checked = checkAgentBuilderWrite(input, fields, AGENT_BUILDER_CREATE_REQUIRED_FIELDS);
   if (!checked.ok) {
     return checked;
+  }
+  const unavailableModel = await checkAgentBuilderModel(checked.value, deps.getAgentModels);
+  if (unavailableModel) {
+    return { ok: false, error: unavailableModel };
   }
   const result = await deps.createAgent(checked.value);
   if (!result.ok) {
@@ -662,8 +751,12 @@ export function isAgentBuilderToolName(name: string): boolean {
  * compares the fixed description instead of object identity.
  */
 function isBuilderRegistryEntry(name: string, toolRegistry?: LCToolRegistry): boolean {
-  const spec = toolSpecs.get(name);
-  return spec != null && toolRegistry?.get(name)?.description === spec.description;
+  return isBuilderDefinition(toolRegistry?.get(name));
+}
+
+/** Whether a tool definition is the builder's own; see {@link isBuilderRegistryEntry}. */
+function isBuilderDefinition(def: Pick<LCTool, 'name' | 'description'> | undefined): boolean {
+  return def != null && toolSpecs.get(def.name)?.description === def.description;
 }
 
 type AgentBuilderWriteSpec = AgentBuilderToolSpec & { operation: AgentBuilderOperation };
@@ -846,15 +939,17 @@ export function resolveAgentBuilderRunApproval({
   const asks = configured.filter((name) =>
     holders.some(
       (agent) =>
-        agent.toolRegistry?.has(name) === true ||
-        agent.toolDefinitions?.some((def) => def.name === name) === true,
+        isBuilderRegistryEntry(name, agent.toolRegistry) ||
+        agent.toolDefinitions?.some((def) => def.name === name && isBuilderDefinition(def)) ===
+          true,
     ),
   );
   return { asks, removed: configured.filter((name) => !asks.includes(name)) };
 }
 
 /**
- * Removes the named tools from every agent reachable from `roots`, in place. The executor
+ * Removes the named builder tools from every agent reachable from `roots`, in place. Only the
+ * builder's own definitions are removed; another tool with the same name stays. The executor
  * loads a tool from the agent's own registry, so a removed tool can neither be shown to the
  * model nor run when the model names it anyway.
  */
@@ -866,10 +961,15 @@ export function removeAgentBuilderTools(
     return;
   }
   const removed = new Set(names);
+  const isRemoved = (def: LCTool) => removed.has(def.name) && isBuilderDefinition(def);
   for (const agent of collectToolHolders(roots)) {
-    names.forEach((name) => agent.toolRegistry?.delete(name));
-    if (agent.toolDefinitions?.some((def) => removed.has(def.name)) === true) {
-      agent.toolDefinitions = agent.toolDefinitions.filter((def) => !removed.has(def.name));
+    for (const name of names) {
+      if (isBuilderRegistryEntry(name, agent.toolRegistry)) {
+        agent.toolRegistry?.delete(name);
+      }
+    }
+    if (agent.toolDefinitions?.some(isRemoved) === true) {
+      agent.toolDefinitions = agent.toolDefinitions.filter((def) => !isRemoved(def));
     }
   }
 }
@@ -1074,17 +1174,25 @@ export async function buildAgentBuilderTool({
     writes,
     limits: resolveAgentBuilderLimits(config),
     filters: req.config?.filters,
-    deps: { ...deps, createAgent: (input) => deps.createAgent(req, input) },
+    deps: {
+      ...deps,
+      createAgent: (input) => deps.createAgent(req, input),
+      getAgentModels: createAgentModelLookup(req, deps),
+    },
   });
 }
 
-/** Builder deps whose `createAgent` still takes the request; it is bound per request. */
-export type AgentBuilderRequestDeps = Omit<AgentBuilderDeps<AgentBuilderUser>, 'createAgent'> & {
-  createAgent: (
-    req: ServerRequest,
-    input: AgentBuilderWriteInput,
-  ) => Promise<AgentBuilderSaveResult>;
-};
+/** Builder deps whose write deps still take the request; they are bound per request. */
+export type AgentBuilderRequestDeps = Omit<
+  AgentBuilderDeps<AgentBuilderUser>,
+  'createAgent' | 'getAgentModels'
+> &
+  AgentModelLookupDeps & {
+    createAgent: (
+      req: ServerRequest,
+      input: AgentBuilderWriteInput,
+    ) => Promise<AgentBuilderSaveResult>;
+  };
 
 /** Methods the tool loader supplies to build builder tools. */
 export interface AgentBuilderLoaderDeps extends Omit<AgentBuilderRequestDeps, 'getAgent'> {

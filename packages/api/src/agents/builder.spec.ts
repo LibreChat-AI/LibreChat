@@ -10,8 +10,8 @@ import {
   AgentCapabilities,
   CREATE_AGENT_TOOL_NAME,
 } from 'librechat-data-provider';
+import type { AgentBuilderField, TEndpointsConfig, TModelsConfig } from 'librechat-data-provider';
 import type { AllMethods, AppConfig, IAgent, IUser } from '@librechat/data-schemas';
-import type { AgentBuilderField } from 'librechat-data-provider';
 import type { LCTool, LCToolRegistry } from '@librechat/agents';
 import type { FiltersConfig } from 'librechat-data-provider';
 import type { Types } from 'mongoose';
@@ -26,8 +26,10 @@ import type { ServerRequest } from '~/types';
 import {
   getBuilderAgent,
   listBuilderAgents,
+  getAgentProviders,
   createBuilderAgent,
   GET_AGENT_TOOL_NAME,
+  createAgentModelLookup,
   LIST_AGENTS_TOOL_NAME,
   buildAgentBuilderTool,
   createAgentBuilderTool,
@@ -51,6 +53,7 @@ import { generateCapabilityCheck } from '~/middleware/capabilities';
 import { AccessControlService } from '~/acl/accessControlService';
 import { createAgent, toCreatedAgent } from './creates';
 import { applyDeferredToolLoading } from './deferral';
+import { validateAgentModel } from './validation';
 
 jest.mock('@librechat/data-schemas', () => ({
   ...jest.requireActual('@librechat/data-schemas'),
@@ -58,6 +61,17 @@ jest.mock('@librechat/data-schemas', () => ({
 }));
 
 type AgentRecord = IAgent & { _id: Types.ObjectId };
+
+/** What the agent panel offers in these tests: `gpt-4o` on `openAI`. */
+const offeredModels = async (provider: string) => (provider === 'openAI' ? ['gpt-4o'] : null);
+/** The loaders `createAgentModelLookup` reads, offering the same set as `offeredModels`. */
+const modelLookupDeps = {
+  getEndpointsConfig: async (): Promise<TEndpointsConfig> => ({
+    openAI: { order: 0 },
+    agents: { order: 1 },
+  }),
+  getEndpointModels: async () => ({ openAI: ['gpt-4o'] }) as TModelsConfig,
+};
 
 let mongoServer: MongoMemoryServer;
 let methods: AllMethods;
@@ -84,6 +98,7 @@ beforeAll(async () => {
     findAccessibleResources: (params) => acl.findAccessibleResources(params),
     getListAgentsByAccess: (params) => methods.getListAgentsByAccess(params),
     createAgent: () => Promise.reject(new Error('createAgent is bound per user')),
+    getAgentModels: offeredModels,
   };
 });
 
@@ -645,6 +660,7 @@ describe('createBuilderAgent', () => {
     const other = await createUser();
 
     const result = await createBuilderAgent(input, CREATE_FIELDS, {
+      getAgentModels: offeredModels,
       createAgent: createAs(user),
     });
 
@@ -677,11 +693,48 @@ describe('createBuilderAgent', () => {
     });
   });
 
+  it('treats a listed field sent as null as not sent', async () => {
+    await methods.seedDefaultRoles();
+    const user = await createUser();
+
+    const result = await createBuilderAgent(
+      { ...input, description: null, tools: null },
+      CREATE_FIELDS,
+      {
+        getAgentModels: offeredModels,
+        createAgent: createAs(user),
+      },
+    );
+
+    expect(result.ok).toBe(true);
+    const saved = await methods.getAgent({ id: result.ok ? result.value.id : '' });
+    expect(saved?.tools ?? []).toEqual([]);
+  });
+
+  it('refuses null for a required field and for a field the admin did not list', async () => {
+    const deps = { getAgentModels: offeredModels, createAgent: jest.fn() };
+
+    await expect(
+      createBuilderAgent({ ...input, model: null }, CREATE_FIELDS, deps),
+    ).resolves.toEqual({
+      ok: false,
+      error: { code: 'invalid_request', details: { fields: ['model'] } },
+    });
+    await expect(
+      createBuilderAgent({ ...input, avatar: null }, CREATE_FIELDS, deps),
+    ).resolves.toEqual({
+      ok: false,
+      error: { code: 'field_not_allowed', details: { fields: ['avatar'] } },
+    });
+    expect(deps.createAgent).not.toHaveBeenCalled();
+  });
+
   it('refuses a field the admin did not list, naming it, and saves nothing', async () => {
     const user = await createUser();
     const fields: AgentBuilderField[] = ['name', 'provider', 'model'];
 
     const result = await createBuilderAgent({ ...input, instructions: 'Be brief.' }, fields, {
+      getAgentModels: offeredModels,
       createAgent: createAs(user),
     });
 
@@ -700,6 +753,7 @@ describe('createBuilderAgent', () => {
     const withInstructions = { ...input, instructions: 'Be brief.' };
 
     const result = await createBuilderAgent(withInstructions, ALL_FIELDS, {
+      getAgentModels: offeredModels,
       createAgent: createAs(user),
     });
 
@@ -711,6 +765,7 @@ describe('createBuilderAgent', () => {
     const user = await createUser();
 
     const result = await createBuilderAgent({ ...input, avatar: { filepath: 'x' } }, ALL_FIELDS, {
+      getAgentModels: offeredModels,
       createAgent: createAs(user),
     });
 
@@ -729,7 +784,7 @@ describe('createBuilderAgent', () => {
     const result = await createBuilderAgent(
       { ...input, tools: ['web_search', tool] },
       CREATE_FIELDS,
-      { createAgent: createAs(user) },
+      { getAgentModels: offeredModels, createAgent: createAs(user) },
     );
 
     expect(result).toEqual({
@@ -743,6 +798,7 @@ describe('createBuilderAgent', () => {
     const user = await createUser();
 
     const result = await createBuilderAgent({ ...input, name: 42 }, CREATE_FIELDS, {
+      getAgentModels: offeredModels,
       createAgent: createAs(user),
     });
 
@@ -756,6 +812,7 @@ describe('createBuilderAgent', () => {
     const user = await createUser();
 
     const result = await createBuilderAgent({ name: 'No model' }, CREATE_FIELDS, {
+      getAgentModels: offeredModels,
       createAgent: createAs(user),
     });
 
@@ -771,7 +828,7 @@ describe('createBuilderAgent', () => {
     const result = await createBuilderAgent(
       { ...input, tools: ['web_search', 'unknown_tool'] },
       CREATE_FIELDS,
-      { createAgent: createAs(user) },
+      { getAgentModels: offeredModels, createAgent: createAs(user) },
     );
 
     expect(result).toMatchObject({ ok: true, value: { unavailable_tools: ['unknown_tool'] } });
@@ -788,7 +845,7 @@ describe('createBuilderAgent', () => {
     const result = await createBuilderAgent(
       { ...input, instructions: 'Use sk-private-token for requests' },
       ALL_FIELDS,
-      { createAgent: createAs(user, config) },
+      { getAgentModels: offeredModels, createAgent: createAs(user, config) },
     );
 
     expect(result).toEqual({ ok: false, error: { code: 'content_filter_block' } });
@@ -800,6 +857,7 @@ describe('createBuilderAgent', () => {
 
   it('sends createAgent validation refusals as field names only', async () => {
     const result = await createBuilderAgent(input, CREATE_FIELDS, {
+      getAgentModels: offeredModels,
       createAgent: async () => ({
         ok: false,
         error: {
@@ -813,6 +871,135 @@ describe('createBuilderAgent', () => {
     expect(JSON.parse(output)).toEqual({
       error: { code: 'invalid_request', details: { fields: ['model'] } },
     });
+  });
+});
+
+describe('create_agent model check', () => {
+  const input = { name: 'Helper', provider: 'openAI', model: 'gpt-4o' };
+
+  async function agentCount(user: AgentBuilderUser): Promise<number> {
+    return mongoose.models.Agent.countDocuments({ author: user.id });
+  }
+
+  it('refuses a model the panel does not offer on the provider and saves nothing', async () => {
+    await methods.seedDefaultRoles();
+    const user = await createUser();
+
+    const result = await createBuilderAgent({ ...input, model: 'gpt-5-turbo' }, CREATE_FIELDS, {
+      getAgentModels: offeredModels,
+      createAgent: createAs(user),
+    });
+
+    expect(result).toEqual({
+      ok: false,
+      error: { code: 'model_not_available', details: { fields: ['model'] } },
+    });
+    expect(await agentCount(user)).toBe(0);
+  });
+
+  it('refuses a provider agents may not use and saves nothing', async () => {
+    await methods.seedDefaultRoles();
+    const user = await createUser();
+
+    const result = await createBuilderAgent(
+      { ...input, provider: 'notAnEndpoint' },
+      CREATE_FIELDS,
+      { getAgentModels: offeredModels, createAgent: createAs(user) },
+    );
+
+    expect(result).toEqual({
+      ok: false,
+      error: { code: 'model_not_available', details: { fields: ['provider'] } },
+    });
+    expect(await agentCount(user)).toBe(0);
+  });
+
+  it('saves only agents that then pass the run-time model check', async () => {
+    await methods.seedDefaultRoles();
+    const user = await createUser();
+    const getAgentModels = createAgentModelLookup({ config: {} } as ServerRequest, modelLookupDeps);
+    const create = (model: string) =>
+      createBuilderAgent({ ...input, model }, CREATE_FIELDS, {
+        getAgentModels,
+        createAgent: createAs(user),
+      });
+
+    const guessed = await create('gpt-5-turbo');
+    const offered = await create('gpt-4o');
+
+    expect(guessed.ok).toBe(false);
+    expect(offered.ok).toBe(true);
+    const saved = await methods.getAgent({ id: offered.ok ? offered.value.id : '' });
+    const logViolation = jest.fn();
+    const validation = await validateAgentModel({
+      req: {} as never,
+      res: {} as never,
+      agent: saved as never,
+      getEndpointModels: () => modelLookupDeps.getEndpointModels(),
+      logViolation,
+    });
+    expect(validation).toEqual({ isValid: true });
+    expect(logViolation).not.toHaveBeenCalled();
+  });
+});
+
+describe('getAgentProviders', () => {
+  const endpoints = {
+    openAI: { order: 0 },
+    google: { order: 1 },
+    assistants: { order: 2 },
+    azureAssistants: { order: 3 },
+    agents: { order: 4 },
+    Ollama: { order: 5 },
+  } as TEndpointsConfig;
+
+  it('lists the panel endpoints without assistants and agents', () => {
+    expect(getAgentProviders(endpoints)).toEqual(['openAI', 'google', 'Ollama']);
+  });
+
+  it('keeps only allowedProviders when it is set', () => {
+    expect(getAgentProviders(endpoints, ['Ollama', 'assistants'])).toEqual(['Ollama']);
+  });
+
+  it('lists nothing without an endpoints config', () => {
+    expect(getAgentProviders(null)).toEqual([]);
+  });
+});
+
+describe('createAgentModelLookup', () => {
+  function lookup(config?: Partial<AppConfig>) {
+    const getEndpointsConfig = jest.fn(
+      async (): Promise<TEndpointsConfig> => ({ openAI: { order: 0 }, Ollama: { order: 1 } }),
+    );
+    const getEndpointModels = jest.fn(
+      async (_req: ServerRequest, endpoint: string): Promise<TModelsConfig> =>
+        endpoint === 'openAI' ? { openAI: ['gpt-4o'] } : { ollama: ['llama3'] },
+    );
+    const getAgentModels = createAgentModelLookup({ config } as ServerRequest, {
+      getEndpointsConfig,
+      getEndpointModels,
+    });
+    return { getAgentModels, getEndpointsConfig, getEndpointModels };
+  }
+
+  it('loads only the requested endpoint and reads its catalog entry', async () => {
+    const { getAgentModels, getEndpointsConfig, getEndpointModels } = lookup();
+
+    await expect(getAgentModels('openAI')).resolves.toEqual(['gpt-4o']);
+    await expect(getAgentModels('Ollama')).resolves.toEqual(['llama3']);
+    expect(getEndpointModels.mock.calls.map(([, endpoint]) => endpoint)).toEqual([
+      'openAI',
+      'Ollama',
+    ]);
+    expect(getEndpointsConfig).toHaveBeenCalledTimes(1);
+  });
+
+  it('returns null for a provider outside allowedProviders without loading its models', async () => {
+    const config = { endpoints: { agents: { allowedProviders: ['Ollama'] } } } as never;
+    const { getAgentModels, getEndpointModels } = lookup(config);
+
+    await expect(getAgentModels('openAI')).resolves.toBeNull();
+    expect(getEndpointModels).not.toHaveBeenCalled();
   });
 });
 
@@ -1062,6 +1249,21 @@ describe('builder write approval', () => {
       ]);
     }
   });
+
+  it('leaves another tool named create_agent alone', () => {
+    const other = { name: CREATE_AGENT_TOOL_NAME, description: 'Creates a ticket agent.' };
+    const agent = {
+      toolDefinitions: [other],
+      toolRegistry: new Map([[CREATE_AGENT_TOOL_NAME, other]]) as LCToolRegistry,
+    };
+
+    expect(
+      resolveAgentBuilderRunApproval({ config: { builder }, agents: [agent], approvalCard: true }),
+    ).toEqual({ asks: [], removed: [CREATE_AGENT_TOOL_NAME] });
+    removeAgentBuilderTools([agent], [CREATE_AGENT_TOOL_NAME]);
+    expect(agent.toolRegistry.get(CREATE_AGENT_TOOL_NAME)).toBe(other);
+    expect(agent.toolDefinitions).toEqual([other]);
+  });
 });
 
 describe('registerAgentBuilderTools', () => {
@@ -1283,7 +1485,11 @@ describe('agent builder runtime tools', () => {
         toolRegistry: 'toolRegistry' in overrides ? overrides.toolRegistry : registry(),
         capabilityEnabled: async () => overrides.capability ?? true,
         getRoleByName: roleWith(overrides.agentsUse ?? true),
-        deps: { ...deps, createAgent: () => Promise.reject(new Error('not a write tool')) },
+        deps: {
+          ...deps,
+          ...modelLookupDeps,
+          createAgent: () => Promise.reject(new Error('not a write tool')),
+        },
       });
     }
 
@@ -1322,6 +1528,7 @@ describe('agent builder runtime tools', () => {
         getListAgentsByAccess: deps.getListAgentsByAccess,
         getRoleByName: async () => ({ permissions: { AGENTS: { USE: true } } }) as never,
         checkCapability,
+        ...modelLookupDeps,
         createAgent: jest.fn(),
       });
       return { resolveTool, checkCapability };
@@ -1473,7 +1680,7 @@ describe('create_agent runtime tool', () => {
       toolRegistry: registry(),
       capabilityEnabled: async () => true,
       getRoleByName: roleWith(overrides.create ?? true),
-      deps: { ...deps, createAgent: createForRequest },
+      deps: { ...deps, ...modelLookupDeps, createAgent: createForRequest },
     });
     return { built, user, req, createForRequest };
   }
@@ -1526,6 +1733,38 @@ describe('create_agent runtime tool', () => {
 
   it('is not built when the role lacks AGENTS CREATE', async () => {
     await expect(build({ create: false }).then(({ built }) => built)).resolves.toBeNull();
+  });
+
+  it('refuses a guessed model through the request-bound lookup without saving', async () => {
+    const { built, createForRequest } = await build();
+
+    const output = await built?.invoke({ name: 'Helper', provider: 'openAI', model: 'x' });
+
+    expect(JSON.parse(String(output))).toEqual({
+      error: { code: 'model_not_available', details: { fields: ['model'] } },
+    });
+    expect(createForRequest).not.toHaveBeenCalled();
+  });
+
+  it('maps a failed model lookup to unavailable without the error text', async () => {
+    const user = await createUser();
+    const tool = createAgentBuilderTool({
+      toolName: CREATE_AGENT_TOOL_NAME,
+      user,
+      writes: { create: CREATE_FIELDS },
+      deps: {
+        ...deps,
+        getAgentModels: () => Promise.reject(new Error('models down at 10.0.0.3')),
+        createAgent: jest.fn(),
+      },
+    });
+
+    const output = String(
+      await tool?.invoke({ name: 'Helper', provider: 'openAI', model: 'gpt-4o' }),
+    );
+
+    expect(JSON.parse(output)).toEqual({ error: { code: 'unavailable' } });
+    expect(output).not.toContain('10.0.0.3');
   });
 
   it('maps a thrown save to unavailable without the error text', async () => {

@@ -2080,9 +2080,8 @@ export const agentBuilderOperationSchema = z
 /**
  * `endpoints.agents.builder`: settings for the tools behind the `agent_builder`
  * capability. With no write operation listed, the builder is read-only; an operation that is
- * not listed is not offered, and its tool schema holds only the listed fields. Approval
- * comes from `toolApproval`; recommended:
- * `toolApproval: { enabled: true, ask: [create_agent, update_agent] }`.
+ * not listed is not offered, and its tool schema holds only the listed fields. Each write
+ * asks for approval unless `toolApproval.allow` names the tool.
  */
 export const agentBuilderConfigSchema = z
   .object({

@@ -1178,11 +1178,6 @@ describe('mergeConfigOverrides', () => {
   });
 });
 
-/**
- * Record-key tombstones are how a profile removes one inherited key from an MCP server's record
- * maps without replacing the whole map: deep merge cannot drop a lower layer's key, and atomic
- * record merging would change what every stored partial map means.
- */
 describe('agent builder overrides', () => {
   const override = (builder: unknown) => ({ endpoints: { agents: { builder } } });
   const paths = (issues: Array<{ path: string }>) => issues.map((issue) => issue.path);
@@ -1239,6 +1234,11 @@ describe('agent builder overrides', () => {
   });
 });
 
+/**
+ * Record-key tombstones are how a profile removes one inherited key from an MCP server's record
+ * maps without replacing the whole map: deep merge cannot drop a lower layer's key, and atomic
+ * record merging would change what every stored partial map means.
+ */
 describe('mergeConfigOverrides: removing inherited MCP record keys', () => {
   const github = {
     type: 'streamable-http',

@@ -75,7 +75,11 @@ const { createOpenIDSessionTokenProvider } = require('~/server/services/OpenIDSe
 const { createFileSearchTool, primeFiles: primeSearchFiles } = require('./fileSearch');
 const { primeFiles: primeCodeFiles } = require('~/server/services/Files/Code/process');
 const { loadAuthValues } = require('~/server/services/Tools/credentials');
-const { getMCPServerTools, checkCapability } = require('~/server/services/Config');
+const {
+  checkCapability,
+  getMCPServerTools,
+  getEndpointsConfig,
+} = require('~/server/services/Config');
 const { getMCPServersRegistry } = require('~/config');
 const {
   getAgent,
@@ -87,6 +91,7 @@ const {
 } = require('~/models');
 const { checkPermission, findAccessibleResources } = require('~/server/services/PermissionService');
 const { hasCapability } = require('~/server/middleware/roles/capabilities');
+const { getEndpointModelsConfig } = require('~/server/controllers/ModelController');
 const agentsController = require('~/server/controllers/agents/v1');
 
 const resolveAgentBuilderTool = createAgentBuilderToolResolver({
@@ -97,6 +102,8 @@ const resolveAgentBuilderTool = createAgentBuilderToolResolver({
   getListAgentsByAccess,
   getRoleByName,
   checkCapability,
+  getEndpointsConfig,
+  getEndpointModels: (req, endpoint) => getEndpointModelsConfig(req, endpoint),
   createAgent: (req, input) => agentsController.createAgentForRequest(req, input),
 });
 
