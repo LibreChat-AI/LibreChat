@@ -8,7 +8,7 @@ import { openPanel } from './panels';
  * Beside the chat the same section keeps the panel's stacked layout.
  */
 
-test.use({ hasTouch: false, isMobile: false });
+test.use({ viewport: { width: 1280, height: 800 }, hasTouch: false, isMobile: false });
 
 const ENDPOINT = 'Mock Provider C';
 const NEW_CHAT = `/c/new?endpoint=${encodeURIComponent(ENDPOINT)}`;
