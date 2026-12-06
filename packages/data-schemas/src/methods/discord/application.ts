@@ -1,10 +1,9 @@
 import { channelSnowflakeSchema } from 'librechat-data-provider';
 import type { ApplicationRecord } from '~/models/discord/application';
-import { getTenantId, SYSTEM_TENANT_ID } from '~/config/tenantContext';
 import { createApplicationModel } from '~/models/discord/application';
 import { createChannelIndexGate } from '../channelIndexes';
-import { isResponseScopeClosed } from '../responseScope';
-import { createUserModel } from '~/models/user';
+import { createGuildModel } from '~/models/discord/guild';
+import { active, tenant } from './authority';
 
 interface Credentials {
   botUserId: string;
@@ -16,6 +15,8 @@ interface Credentials {
 
 interface Application {
   applicationId: string;
+  generation: string;
+  credentialEpoch: number;
   createdBy: string;
   revision: string;
   botUserId: string;
@@ -33,6 +34,8 @@ function metadata(record: ApplicationRecord): Application {
   }
   return {
     applicationId: record._id,
+    generation: record.generation ?? record.revision,
+    credentialEpoch: record.credentialEpoch ?? 0,
     createdBy: record.createdBy,
     revision: record.revision,
     botUserId: record.botUserId,
@@ -45,24 +48,19 @@ function metadata(record: ApplicationRecord): Application {
 export function createDiscordApplicationStorage(db: typeof import('mongoose')) {
   const applications = createApplicationModel(db);
   const ready = createChannelIndexGate(() => [applications]);
-  function tenant() {
-    const id = getTenantId();
-    if (id === SYSTEM_TENANT_ID) throw new TypeError('Discord application requires tenant scope');
-    return id || undefined;
-  }
-  async function active(userId: string, tenantId?: string) {
-    if (!db.isValidObjectId(userId)) return false;
-    const [user, closed] = await Promise.all([
-      createUserModel(db)
-        .exists({
-          _id: userId,
-          tenantId: tenantId ?? { $in: [null, ''] },
-          agentTriggerDeletionStartedAt: { $exists: false },
-        })
-        .read('primary'),
-      isResponseScopeClosed(db, { userId, tenantId }, ''),
-    ]);
-    return user != null && !closed;
+  async function finishRotation(record: ApplicationRecord): Promise<Write> {
+    // Every reserved or published guild must reject callbacks admitted under older credentials
+    // before rotation returns. Replays finish interrupted sweeps, including overlapping rotations.
+    const guilds = createGuildModel(db);
+    const stale = {
+      tenantId: record.tenantId ?? null,
+      applicationId: record._id,
+      generation: record.generation ?? record.revision,
+      credentialEpoch: { $lt: record.credentialEpoch },
+    };
+    await guilds.deleteMany({ ...stale, state: 'pending' });
+    await guilds.updateMany(stale, { $max: { credentialEpoch: record.credentialEpoch } });
+    return { ok: true, application: metadata(record) };
   }
   return {
     async read(applicationId: string): Promise<Application | null> {
@@ -75,7 +73,7 @@ export function createDiscordApplicationStorage(db: typeof import('mongoose')) {
         })
         .read('primary')
         .lean();
-      return row && (await active(row.createdBy, row.tenantId)) ? metadata(row) : null;
+      return row && (await active(db, row.createdBy, row.tenantId)) ? metadata(row) : null;
     },
     async configure(input: {
       applicationId: string;
@@ -113,11 +111,11 @@ export function createDiscordApplicationStorage(db: typeof import('mongoose')) {
         ...(credentials.name == null ? {} : { name: credentials.name }),
       };
       await ready();
-      if (!(await active(actorId, tenantId))) return { ok: false, code: 'owner_unavailable' };
+      if (!(await active(db, actorId, tenantId))) return { ok: false, code: 'owner_unavailable' };
       if (expectedRevision !== undefined) {
         const current = await applications
           .findOne({ ...partition, revision: expectedRevision, pendingUntil: { $exists: false } })
-          .select('createdBy')
+          .select('createdBy generation')
           .read('primary')
           .lean();
         if (!current) {
@@ -125,11 +123,11 @@ export function createDiscordApplicationStorage(db: typeof import('mongoose')) {
             .findOne({ ...partition, revision, pendingUntil: { $exists: false } })
             .read('primary')
             .lean();
-          return prior && (await active(prior.createdBy, tenantId))
-            ? { ok: true, application: metadata(prior) }
+          return prior && (await active(db, prior.createdBy, tenantId))
+            ? finishRotation(prior)
             : { ok: false, code: 'changed' };
         }
-        if (current.createdBy !== actorId && !(await active(current.createdBy, tenantId)))
+        if (current.createdBy !== actorId && !(await active(db, current.createdBy, tenantId)))
           return { ok: false, code: 'owner_unavailable' };
         const updated = await applications
           .findOneAndUpdate(
@@ -140,8 +138,11 @@ export function createDiscordApplicationStorage(db: typeof import('mongoose')) {
               botUserId: credentials.botUserId,
               pendingUntil: { $exists: false },
             },
-            { $set: { ...fields, revision } },
-            { new: true },
+            {
+              $set: { ...fields, revision, generation: current.generation ?? expectedRevision },
+              $inc: { credentialEpoch: 1 },
+            },
+            { new: true, overwriteImmutable: true },
           )
           .lean();
         const accepted =
@@ -155,9 +156,7 @@ export function createDiscordApplicationStorage(db: typeof import('mongoose')) {
             })
             .read('primary')
             .lean());
-        return accepted
-          ? { ok: true, application: metadata(accepted) }
-          : { ok: false, code: 'changed' };
+        return accepted ? finishRotation(accepted) : { ok: false, code: 'changed' };
       }
       // Reserve without credentials before rechecking owner admission. Erasure deletes this
       // same record, so a delayed publisher can never recreate a removed owner's secrets.
@@ -166,6 +165,7 @@ export function createDiscordApplicationStorage(db: typeof import('mongoose')) {
           _id: applicationId,
           tenantId,
           createdBy: actorId,
+          generation: revision,
           revision,
           pendingUntil: new Date(Date.now() + claimTtlMs),
         });
@@ -193,7 +193,7 @@ export function createDiscordApplicationStorage(db: typeof import('mongoose')) {
           if (acquired.matchedCount !== 1) return { ok: false, code: 'claim_expired' };
         } else if (prior.revision !== revision) return { ok: false, code: 'claim_pending' };
       }
-      if (!(await active(actorId, tenantId))) {
+      if (!(await active(db, actorId, tenantId))) {
         await applications.deleteOne({
           ...partition,
           createdBy: actorId,
@@ -218,7 +218,7 @@ export function createDiscordApplicationStorage(db: typeof import('mongoose')) {
       if (current) return { ok: true, application: metadata(current) };
       return {
         ok: false,
-        code: (await active(actorId, tenantId)) ? 'claim_expired' : 'owner_unavailable',
+        code: (await active(db, actorId, tenantId)) ? 'claim_expired' : 'owner_unavailable',
       };
     },
   };
