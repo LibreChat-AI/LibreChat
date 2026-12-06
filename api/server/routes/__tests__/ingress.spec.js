@@ -18,6 +18,7 @@ const {
   createConnections,
   createSubscriptions,
   createTriggerRuns,
+  runAsSystem,
   tenantStorage,
 } = require('@librechat/data-schemas');
 
@@ -271,8 +272,10 @@ async function seedTurn(tenantId, scenario, shared = {}) {
 
 describe('provider Stop persistence', () => {
   let mongo;
+  const strict = process.env.TENANT_ISOLATION_STRICT;
 
   beforeAll(async () => {
+    process.env.TENANT_ISOLATION_STRICT = 'true';
     mongo = await MongoMemoryServer.create({ instance: { args: ['--nounixsocket'] } });
     await mongoose.connect(mongo.getUri());
     createModels(mongoose);
@@ -286,10 +289,114 @@ describe('provider Stop persistence', () => {
   }, 60_000);
 
   afterAll(async () => {
+    if (strict === undefined) delete process.env.TENANT_ISOLATION_STRICT;
+    else process.env.TENANT_ISOLATION_STRICT = strict;
     delete process.env.INGRESS_SPEC_LINEAR_SECRET;
     await GenerationJobManager.destroy();
     await mongoose.disconnect();
     await mongo?.stop();
+  });
+
+  it('withdraws only the matching queued delivery on a signed tenantless Stop in strict mode', async () => {
+    const {
+      AgentEventConnection: Connection,
+      AgentEventSubscription: Subscription,
+      AgentTriggerDelivery: Delivery,
+      ScheduleRun,
+    } = mongoose.models;
+    await Promise.all([ScheduleRun.init(), Subscription.init(), Delivery.init()]);
+    await expect(Subscription.distinct('id').exec()).rejects.toThrow('without tenant context');
+    await expect(Delivery.find().exec()).rejects.toThrow('without tenant context');
+
+    const user = new mongoose.Types.ObjectId();
+    const subscriptions = createSubscriptions(mongoose);
+    const bind = () =>
+      runAsSystem(async () => {
+        const installation = randomUUID();
+        return Connection.create({
+          id: `conn_${randomUUID()}`,
+          provider: 'linear',
+          installation,
+          account: { id: installation, name: 'Test workspace' },
+          createdBy: String(user),
+          status: 'active',
+        });
+      });
+    const [connection, otherConnection] = await Promise.all([bind(), bind()]);
+    const subscribe = (connection) =>
+      subscriptions.create(String(user), {
+        connection: connection.id,
+        agentId: 'agent-linear-stop',
+        events: [eventType],
+        target: 'new',
+        prompt: 'Review this issue.',
+        actors: 'any',
+        bots: false,
+        enabled: false,
+      });
+    const [subscription, otherSubscription] = await runAsSystem(async () =>
+      Promise.all([subscribe(connection), subscribe(otherConnection)]),
+    );
+    const tenant = { tenantId: randomUUID() };
+    const foreignSubscription = await tenantStorage.run(tenant, async () => subscribe(connection));
+
+    const session = randomUUID();
+    const cutoff = Date.now();
+    const queue = async (subject) => {
+      const key = randomUUID();
+      await Delivery.create({
+        deliveryKey: key,
+        fingerprint: key,
+        orderingKey: key,
+        laneSequence: 1,
+        envelope: {
+          event: {
+            occurredAt: cutoff,
+            source: { type: 'subscription', id: subject.id },
+            payload: { item: { key: `linear:session:${session}` } },
+          },
+          run: { metadata: { revision: subject.revision } },
+        },
+        user,
+        availableAt: new Date(cutoff),
+        envelopeBytes: 64,
+      });
+      return key;
+    };
+    // Each decoy differs on one fence: connection, subscription tenant, or delivery tenant.
+    const [matching, other, foreignSubject, foreignDelivery] = await Promise.all([
+      runAsSystem(async () => queue(subscription)),
+      runAsSystem(async () => queue(otherSubscription)),
+      runAsSystem(async () => queue(foreignSubscription)),
+      tenantStorage.run(tenant, async () => queue(subscription)),
+    ]);
+    getAppConfig.mockResolvedValue({
+      endpoints: {
+        agents: {
+          events: { enabled: true, linear: { webhookSecret: '${INGRESS_SPEC_LINEAR_SECRET}' } },
+        },
+      },
+    });
+
+    const res = await deliverStop(connection.installation, session, randomUUID(), cutoff);
+    expect({ status: res.status, body: res.body }).toEqual({
+      status: 200,
+      body: { code: 'stopped' },
+    });
+    const rows = await runAsSystem(async () =>
+      ScheduleRun.find({ deliveryKey: { $in: [matching, other, foreignSubject, foreignDelivery] } })
+        .select('subject deliveryKey tenantId status error bookkept -_id')
+        .lean(),
+    );
+    expect(rows).toEqual([
+      {
+        subject: subscription.id,
+        deliveryKey: matching,
+        status: 'refused',
+        error: 'stopped',
+        bookkept: true,
+      },
+    ]);
   });
 
   it('holds a signed retry to the first cutoff and leaves other connections and tenants untouched', async () => {

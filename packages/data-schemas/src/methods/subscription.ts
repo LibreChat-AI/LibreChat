@@ -360,13 +360,13 @@ export function createSubscriptions(mongoose: typeof import('mongoose')): Subscr
   }
 
   async function stopSubjects(connection: Pick<Connection, 'id' | 'tenantId'>): Promise<string[]> {
-    return runAsSystem(() =>
+    return runAsSystem(async () =>
       Model.distinct('id', {
         connection: connection.id,
         ...(connection.tenantId
           ? { tenantId: connection.tenantId }
           : tenantPartitionFilter('Subscription Stop')),
-      }),
+      }).exec(),
     );
   }
 

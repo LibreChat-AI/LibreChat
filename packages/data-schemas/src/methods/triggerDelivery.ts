@@ -5314,7 +5314,7 @@ export function createAgentTriggerDeliveryMethods(
     scope: EventStopScope,
   ): Promise<AgentEventItemDelivery[]> {
     if (scope.subjects.length === 0) return [];
-    const rows = await runAsSystem(() =>
+    const rows = await runAsSystem(async () =>
       Delivery()
         .find(
           {
@@ -5346,7 +5346,8 @@ export function createAgentTriggerDeliveryMethods(
               };
             }
           >
-        >(),
+        >()
+        .exec(),
     );
     return rows.flatMap((row): AgentEventItemDelivery[] => {
       const subscription = row.envelope?.event?.source?.id;
