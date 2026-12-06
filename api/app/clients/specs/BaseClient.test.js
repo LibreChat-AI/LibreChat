@@ -4843,6 +4843,60 @@ describe('BaseClient', () => {
       expect(TestClient.getTextContextAttachments([file])).toEqual([]);
     });
 
+    test('injects a turn note when fallback text is unavailable and no turn tool can read the file', async () => {
+      routeCsvToTools({ textFallbackWithoutTools: true });
+      TestClient.options.agent = {
+        provider: EModelEndpoint.openAI,
+        fileConsumers: { executeCode: false, fileSearch: false },
+      };
+      TestClient.options.agent.deliveryRouting = resolveTurnDeliveryRouting({
+        agent: TestClient.options.agent,
+        config: TestClient.options.req?.config,
+      });
+      const message = {};
+      const file = {
+        file_id: 'empty-csv',
+        filename: 'empty.csv',
+        type: 'text/csv',
+        llmDeliveryPath: 'none',
+        metadata: {
+          destinationChosen: false,
+          textExtractionWarning:
+            'No readable text could be extracted from this file. It may be scanned or image-only.',
+        },
+      };
+
+      await TestClient.addFileContextToMessage(message, [file]);
+
+      expect(message.fileContext).toContain(
+        '[Attachment note: "empty.csv" is attached, but no readable text could be extracted from it',
+      );
+    });
+
+    test('omits the unavailable-fallback note when a turn tool can read the attachment', async () => {
+      routeCsvToTools({ textFallbackWithoutTools: true });
+      TestClient.options.agent = {
+        provider: EModelEndpoint.openAI,
+        fileConsumers: { executeCode: true, fileSearch: false },
+      };
+      TestClient.options.agent.deliveryRouting = resolveTurnDeliveryRouting({
+        agent: TestClient.options.agent,
+        config: TestClient.options.req?.config,
+      });
+      const message = {};
+      const file = {
+        file_id: 'empty-csv',
+        filename: 'empty.csv',
+        type: 'text/csv',
+        llmDeliveryPath: 'none',
+        metadata: { destinationChosen: false },
+      };
+
+      await TestClient.addFileContextToMessage(message, [file]);
+
+      expect(message.fileContext).toBeUndefined();
+    });
+
     test('re-resolves a path stored under a different provider', async () => {
       /* Audio uploaded under Google stores `provider`, and the OpenAI encoder emits no
        * audio payload for it, so the inference is not this endpoint's to honor.

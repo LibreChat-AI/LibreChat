@@ -3981,6 +3981,34 @@ describe('fallback text for uploads left to tools', () => {
       true,
     );
   });
+
+  test('persists textExtractionWarning and returns warning in the upload response when fallback extraction emits a warning', async () => {
+    const { createFile } = require('~/models');
+    const { resolveUploadFallbackText } = require('@librechat/api');
+    setupStoredFileUpload();
+    const warningMessage =
+      'No readable text could be extracted from this file. It may be scanned or image-only.';
+    resolveUploadFallbackText.mockImplementationOnce(async ({ onWarning }) => {
+      onWarning?.(warningMessage);
+      return undefined;
+    });
+
+    const { upload } = uploadCsv();
+    await upload;
+
+    expect(createFile).toHaveBeenCalledWith(
+      expect.objectContaining({
+        llmDeliveryPath: 'none',
+        metadata: expect.objectContaining({ textExtractionWarning: warningMessage }),
+      }),
+      true,
+    );
+    expect(mockRes.json).toHaveBeenCalledWith(
+      expect.objectContaining({
+        warning: warningMessage,
+      }),
+    );
+  });
 });
 
 describe('stored upload cleanup across storage-before-record paths', () => {

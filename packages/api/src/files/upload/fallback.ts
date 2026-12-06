@@ -80,6 +80,38 @@ export function getUploadFallbackTextPlan(
   return isNativelyReadableText(route.mimeType) ? UPLOAD_FALLBACK_TEXT_PLANS.nativeText : null;
 }
 
+const BUILTIN_EXTRACTOR_WARNING_MESSAGES = {
+  empty: 'No readable text could be extracted from this file. It may be scanned or image-only.',
+  parserLimit: 'File exceeds the 15MB document parser limit; no text could be extracted.',
+  storageLimit: 'Extracted text exceeds the storage limit; no fallback text could be stored.',
+  contentPolicy:
+    'No fallback text could be stored for this file because it could not pass content policy checks.',
+  failed: 'Text extraction failed for this file; no fallback text is available.',
+} as const;
+
+function formatFallbackWarning(reason: string, error?: unknown): string {
+  if (reason === 'empty') {
+    return BUILTIN_EXTRACTOR_WARNING_MESSAGES.empty;
+  }
+  if (reason === 'extracted text exceeds the storage limit') {
+    return BUILTIN_EXTRACTOR_WARNING_MESSAGES.storageLimit;
+  }
+  if (
+    reason === 'extracted text matched a content policy' ||
+    (error instanceof Error && error.name === 'UninspectableFileError')
+  ) {
+    return BUILTIN_EXTRACTOR_WARNING_MESSAGES.contentPolicy;
+  }
+  const message = error instanceof Error ? error.message : '';
+  if (message.includes('No text found in document')) {
+    return BUILTIN_EXTRACTOR_WARNING_MESSAGES.empty;
+  }
+  if (message.includes('document parser limit')) {
+    return BUILTIN_EXTRACTOR_WARNING_MESSAGES.parserLimit;
+  }
+  return BUILTIN_EXTRACTOR_WARNING_MESSAGES.failed;
+}
+
 /**
  * Text a turn without a reading tool can fall back to for this upload, when one applies.
  *
@@ -95,6 +127,7 @@ export async function resolveUploadFallbackText({
   req,
   filters,
   extractors = builtInExtractors,
+  onWarning,
   ...route
 }: Omit<UploadFallbackTextRoute, 'mimeType'> & {
   file: Express.Multer.File;
@@ -102,6 +135,7 @@ export async function resolveUploadFallbackText({
   req?: Pick<ServerRequest, 'config'>;
   filters?: FiltersConfig;
   extractors?: UploadFallbackTextExtractors;
+  onWarning?: (warning: string) => void;
 }): Promise<string | undefined> {
   const plan = getUploadFallbackTextPlan({ ...route, mimeType: file.mimetype });
   if (plan == null) {
@@ -118,6 +152,7 @@ export async function resolveUploadFallbackText({
       `[resolveUploadFallbackText] No fallback text for ${fileLabel}: ${reason}`,
       errorMetadata,
     );
+    onWarning?.(formatFallbackWarning(reason, error));
     return undefined;
   };
   try {
@@ -130,7 +165,7 @@ export async function resolveUploadFallbackText({
     });
     const text = result?.text;
     if (typeof text !== 'string' || text.trim().length === 0) {
-      return undefined;
+      return skip('empty');
     }
     if (Buffer.byteLength(text, 'utf8') > MAX_STORED_EXTRACTED_TEXT_BYTES) {
       return skip('extracted text exceeds the storage limit');
