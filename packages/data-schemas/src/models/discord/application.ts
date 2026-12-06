@@ -1,4 +1,5 @@
 import { Schema } from 'mongoose';
+import type { DiscordRegistration } from 'librechat-data-provider';
 import type { Model } from 'mongoose';
 import { applyTenantIsolation } from '../plugins/tenantIsolation';
 
@@ -13,6 +14,7 @@ export interface ApplicationRecord {
   botUserId?: string;
   publicKey?: string;
   name?: string;
+  registration?: DiscordRegistration;
   encryptedBotToken?: string;
   encryptedClientSecret?: string;
 }
@@ -32,6 +34,7 @@ export function createApplicationModel(db: typeof import('mongoose')): Model<App
     botUserId: String,
     publicKey: String,
     name: String,
+    registration: { type: Schema.Types.Mixed, select: false },
     encryptedBotToken: { type: String, select: false },
     encryptedClientSecret: { type: String, select: false },
   });
