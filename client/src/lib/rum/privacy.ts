@@ -49,6 +49,7 @@ const CREDENTIAL_ROUTES = [
   /\/api\/pull-requests\/oauth(?:\/|$)/i,
   /\/api\/code-environments\/pairings\/?$/i,
   /\/api\/code-environments\/setup\/(?:start|poll|cancel|complete)\/?$/i,
+  /\/api\/channels\/discord\/(?:apps|connect|oauth\/callback)\/?$/i,
   /\/api\/channels\/workspaces\/(?:apps|oauth)(?:\/|$)/i,
   /\/api\/channels\/workspaces\/connect\/?$/i,
   /\/api\/channels\/links\/(?:preview|accept)\/?$/i,
