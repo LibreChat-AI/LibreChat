@@ -1,11 +1,17 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Alert, Button, Spinner } from '@librechat/client';
 import { Navigate, useLocation, useNavigate } from 'react-router-dom';
-import { buildLoginRedirectUrl, channelConfigSchema, dataService } from 'librechat-data-provider';
+import {
+  apiBaseUrl,
+  dataService,
+  channelConfigSchema,
+  buildLoginRedirectUrl,
+} from 'librechat-data-provider';
 import type { ChannelIdentityResult, ChannelConsentView } from 'librechat-data-provider';
 import { useOwnerActionPolicy, OwnerTermsModal } from '~/hooks/useOwnerActionPolicy';
 import { useGetAgentByIdQuery } from '~/data-provider/Agents';
 import { AuthContextProvider } from '~/hooks/AuthContext';
+import { rememberLink, takeLink } from '~/utils/redirect';
 import { useAuthContext, useLocalize } from '~/hooks';
 import Link from '~/components/Channels/Link';
 
@@ -54,13 +60,30 @@ function initialTicket(): PendingTicket | undefined {
 
 function AuthenticatedLink({
   ticket,
+  expiresAtMs,
   onResult,
+  onForeign,
 }: {
   ticket: string;
+  expiresAtMs: number;
   onResult: (result: ChannelIdentityResult<ChannelConsentView>) => void;
+  /** A different account came back from a sign-in this page started; its ticket is dropped. */
+  onForeign: () => void;
 }) {
   const { user, isAuthenticated, isAuthReady } = useAuthContext();
   const location = useLocation();
+  const navigate = useNavigate();
+  const [checked, setChecked] = useState<string>();
+  const owner = user?.id ? JSON.stringify([user.tenantId ?? '_', user.id]) : undefined;
+  useEffect(() => {
+    if (!isAuthenticated || !user?.id || !owner) return;
+    if (takeLink(user) === 'other') {
+      onForeign();
+      navigate('/c/new', { replace: true });
+      return;
+    }
+    setChecked(owner);
+  }, [isAuthenticated, user, owner, onForeign, navigate]);
   if (!isAuthReady) return <Loading />;
   if (!isAuthenticated)
     return (
@@ -69,14 +92,14 @@ function AuthenticatedLink({
         replace
       />
     );
-  if (!user?.id) return <Loading />;
-  const principalKey = JSON.stringify([user.tenantId ?? '_', user.id]);
+  if (!user?.id || !owner || checked !== owner) return <Loading />;
   return (
     <OwnedLink
-      key={JSON.stringify([principalKey, ticket])}
-      principalKey={principalKey}
+      key={JSON.stringify([owner, ticket])}
+      principalKey={owner}
       accountLabel={user.email || user.name || user.id}
       ticket={ticket}
+      expiresAtMs={expiresAtMs}
       onResult={onResult}
     />
   );
@@ -98,15 +121,17 @@ function OwnedLink({
   principalKey,
   accountLabel,
   ticket,
+  expiresAtMs,
   onResult,
 }: {
   principalKey: string;
   accountLabel: string;
   ticket: string;
+  expiresAtMs: number;
   onResult: (result: ChannelIdentityResult<ChannelConsentView>) => void;
 }) {
   const localize = useLocalize();
-  const { logout } = useAuthContext();
+  const { logout, user } = useAuthContext();
   const policy = useOwnerActionPolicy();
   const [agentId, setAgentId] = useState<string>();
   const agent = useGetAgentByIdQuery(agentId, { enabled: Boolean(agentId), retry: false });
@@ -155,7 +180,15 @@ function OwnedLink({
         principalKey={principalKey}
         ticket={ticket}
         onTicketResult={onTicketResult}
-        onReauthenticate={() => logout(buildLoginRedirectUrl('/channels/link', '', ''))}
+        onReauthenticate={() => {
+          // An OpenID logout can leave for the IdP and lose the return path, so OpenID signs in
+          // again without a logout and resumes here only for this same account.
+          if (user?.provider === 'openid' && rememberLink(user, expiresAtMs)) {
+            window.location.assign((config.data?.serverDomain ?? apiBaseUrl()) + '/oauth/openid');
+            return;
+          }
+          logout(buildLoginRedirectUrl('/channels/link', '', ''));
+        }}
         enabled={termsReady && !policyError}
       />
     );
@@ -202,6 +235,14 @@ export default function ChannelLinkRoute() {
     );
     return () => window.clearTimeout(timer);
   }, [pending]);
+  const onForeign = useCallback(() => {
+    setPending(undefined);
+    try {
+      window.sessionStorage.removeItem(storageKey);
+    } catch {
+      /* Tab storage may be unavailable. */
+    }
+  }, []);
   const onResult = useCallback(
     (result: ChannelIdentityResult<ChannelConsentView>) => {
       if (!pending) return;
@@ -233,7 +274,9 @@ export default function ChannelLinkRoute() {
       <AuthenticatedLink
         key={pending?.savedAt ?? 'absent'}
         ticket={pending?.ticket ?? ''}
+        expiresAtMs={pending?.expiresAtMs ?? 0}
         onResult={onResult}
+        onForeign={onForeign}
       />
     </AuthContextProvider>
   );

@@ -218,16 +218,20 @@ export function rememberInstall(path: string, user: Identity, expiresAt: number)
   }
 }
 
-function readPendingInstall(): z.infer<typeof pending> | undefined {
+function readPending(key: string): z.infer<typeof pending> | undefined {
   try {
-    const saved = sessionStorage.getItem(storageKey);
+    const saved = sessionStorage.getItem(key);
     if (!saved) return;
     const record = pending.safeParse(JSON.parse(saved));
     if (record.success && Date.now() < record.data[3]) return record.data;
-    sessionStorage.removeItem(storageKey);
+    sessionStorage.removeItem(key);
   } catch {
-    // Unavailable storage cannot resume an installation.
+    // Unavailable storage cannot resume an installation or a link.
   }
+}
+
+function readPendingInstall() {
+  return readPending(storageKey);
 }
 
 export function takeInstall(path: string, user: Identity): number | undefined {
@@ -240,4 +244,38 @@ export function takeInstall(path: string, user: Identity): number | undefined {
   } catch {
     return undefined;
   }
+}
+
+const linkPath = '/channels/link';
+const linkKey = 'channel-link-return';
+
+/** Sends the next sign-in back to the link page, for this account only, until `expiresAt`. */
+export function rememberLink(user: Identity, expiresAt: number): boolean {
+  try {
+    if (!Number.isSafeInteger(expiresAt) || expiresAt <= Date.now()) return false;
+    sessionStorage.setItem(
+      linkKey,
+      JSON.stringify([linkPath, user.id, user.tenantId ?? null, expiresAt]),
+    );
+    sessionStorage.setItem(SESSION_KEY, linkPath);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Consumes a pending link sign-in: `other` when a different account or tenant came back,
+ * `none` when no link sign-in was pending (or it lapsed), `same` otherwise.
+ */
+export function takeLink(user: Identity): 'none' | 'same' | 'other' {
+  const record = readPending(linkKey);
+  try {
+    sessionStorage.removeItem(linkKey);
+  } catch {
+    // Unavailable storage never held a record.
+  }
+  if (!record) return 'none';
+  const [, id, tenant] = record;
+  return id === user.id && tenant === (user.tenantId ?? null) ? 'same' : 'other';
 }
