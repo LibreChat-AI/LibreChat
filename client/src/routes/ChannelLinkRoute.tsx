@@ -106,6 +106,7 @@ function OwnedLink({
   onResult: (result: ChannelIdentityResult<ChannelConsentView>) => void;
 }) {
   const localize = useLocalize();
+  const { logout } = useAuthContext();
   const policy = useOwnerActionPolicy();
   const [agentId, setAgentId] = useState<string>();
   const agent = useGetAgentByIdQuery(agentId, { enabled: Boolean(agentId), retry: false });
@@ -154,6 +155,7 @@ function OwnedLink({
         principalKey={principalKey}
         ticket={ticket}
         onTicketResult={onTicketResult}
+        onReauthenticate={() => logout(buildLoginRedirectUrl('/channels/link', '', ''))}
         enabled={termsReady && !policyError}
       />
     );

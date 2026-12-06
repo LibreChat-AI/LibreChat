@@ -8,12 +8,14 @@ test('accepts a Discord ticket and revokes its channel connection from Account s
 }) => {
   const id = 'discord.46d5ca6d-e52c-462f-8daf-8285180c3ce1';
   const revision = '84bd02d1-1b28-41a3-8ef8-a714e33caba1';
+  const authorize = 'https://discord.com/oauth2/authorize?client_id=1&state=' + 's'.repeat(43);
   let state: 'pending' | 'accepted' | 'active' | 'revoked' = 'pending';
   await page.route('**/api/channels/links**', async (route) => {
     const req = route.request(),
       path = new URL(req.url()).pathname;
     if (path.endsWith('/preview') || path.endsWith('/accept')) {
-      if (path.endsWith('/accept')) {
+      const accept = path.endsWith('/accept');
+      if (accept) {
         expect(req.postDataJSON().revision).toBe(revision);
         state = 'accepted';
       }
@@ -26,6 +28,9 @@ test('accepts a Discord ticket and revokes its channel connection from Account s
             revision,
             accountLabel: 'Account',
             expiresAtMs: Date.now() + 60000,
+            scopeType: 'channel',
+            authMode: 'oauth',
+            ...(accept && { nextStep: 'oauth_redirect', redirectUrl: authorize }),
           },
         },
       });
@@ -70,10 +75,13 @@ test('accepts a Discord ticket and revokes its channel connection from Account s
       },
     });
   });
+  await page.route('https://discord.com/**', (route) =>
+    route.fulfill({ contentType: 'text/html', body: '<title>Discord</title>' }),
+  );
   await page.goto('/channels/link#discord.' + 'k'.repeat(43));
-  await page.getByRole('button', { name: 'Link account', exact: true }).click();
-  await expect(page.getByRole('status')).toContainText('select Confirm account');
-  // The signed actor confirms in Discord. The command service is exercised against both database topologies.
+  await page.getByRole('button', { name: 'Verify and link', exact: true }).click();
+  await page.waitForURL(authorize);
+  // Discord's callback proves the account; the proof runs against both database topologies.
   state = 'active';
   await page.goto('/c/new');
   await (await accountButton(page)).click();
