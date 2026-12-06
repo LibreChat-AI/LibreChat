@@ -7,10 +7,12 @@ import type { EventsConfigSource, EventSettings } from './settings';
 import type { Route, RouteDeps, Routed } from './route';
 import type { Described, Providers } from './providers';
 import type { Occurrence } from './occurrence';
+import type { createCancel } from './cancel';
 import type { EventLog } from './log';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { eventSettings } from './settings';
 import { createRoute } from './route';
+import { retentionMs } from './log';
 import { itemKey } from './item';
 
 /**
@@ -73,7 +75,7 @@ export interface ReceiveDeps {
    * Ends the running turns of an item a person asked to stop (`createCancel`). Absent, such an
    * event is acknowledged and starts nothing.
    */
-  cancel?: (connection: Connection, occurrence: Occurrence, source: Source) => Promise<unknown>;
+  cancel?: ReturnType<typeof createCancel>;
   /** The enabled subscriptions on a connection that listen for an event type. */
   match: RouteDeps['match'];
   /** The trigger service's in-process enqueue. */
@@ -298,14 +300,16 @@ export function createReceive(deps: ReceiveDeps) {
         logger.info(`[events] ${label} dropped: ${connection.id} is suspended`);
         return reply(accepted, { code: 'suspended' });
       }
-      // A person asking an item to stop starts no run: its running turn is ended, without
-      // holding up the answer to the sender.
-      const stops = outcome.value.filter((occurrence) => occurrence.stop === true);
+      // Only Stop waits for its receipt and cancellation writes before acknowledgment.
       const cancel = deps.cancel;
-      for (const occurrence of cancel != null ? stops : []) {
-        void cancel?.(connection, occurrence, source).catch((error: unknown) =>
-          logger.warn(`[events] ${label} stop could not be done`, getSafeErrorMetadata(error)),
-        );
+      if (cancel != null) {
+        for (const occurrence of outcome.value) {
+          if (occurrence.stop !== true) continue;
+          await cancel(connection, occurrence, source, {
+            identity: delivery.key ?? delivery.digest,
+            expiresAt: new Date(now() + (settings.keepMs ?? retentionMs(undefined))),
+          });
+        }
       }
       const occurrences = outcome.value.filter((occurrence) => occurrence.stop !== true);
       if (occurrences.length === 0) {

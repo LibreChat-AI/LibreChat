@@ -20,6 +20,7 @@ import type {
   IAgentTriggerUserPurge,
   IAgentTriggerUserPurgeDocument,
 } from '~/types/triggerDelivery';
+import type { EventStopScope } from './triggerRun';
 import type { MessageMethods } from './message';
 import {
   AGENT_TRIGGER_WORKER_CAPABILITY_BACKGROUND_COMPLETION_RECEIPT_V2,
@@ -33,7 +34,9 @@ import {
   AGENT_TRIGGER_WORKER_CAPABILITY_RESPONSES_V1,
   AGENT_TRIGGER_WORKER_CAPABILITY_RESPONSES_RESUME_V1,
 } from '~/types/triggerDelivery';
+import { tenantPartitionFilter } from '~/models/plugins/tenantIsolation';
 import { createIndexesWithRetry } from '~/utils/retry';
+import { runAsSystem } from '~/config/tenantContext';
 import logger from '~/config/winston';
 
 const DUPLICATE_KEY = 11000;
@@ -658,7 +661,7 @@ export interface AgentTriggerDeliveryMethods {
    * put the run on record. A delivery gathered into another's turn is not one: it rides in
    * that turn. The earliest first. Reads every tenant's rows the caller's scope lets it.
    */
-  listAgentEventItemDeliveries: (item: string, until: number) => Promise<AgentEventItemDelivery[]>;
+  listAgentEventItemDeliveries: (scope: EventStopScope) => Promise<AgentEventItemDelivery[]>;
   recoverAgentTriggerLanePublications: (
     limit?: number,
     activity?: { found: boolean },
@@ -5308,37 +5311,43 @@ export function createAgentTriggerDeliveryMethods(
   }
 
   async function listAgentEventItemDeliveries(
-    item: string,
-    until: number,
+    scope: EventStopScope,
   ): Promise<AgentEventItemDelivery[]> {
-    const rows = await Delivery()
-      .find(
-        {
-          status: { $in: [...UNBEGUN_STATUSES] },
-          'envelope.event.source.type': 'subscription',
-          'envelope.event.payload.item.key': item,
-          'envelope.event.occurredAt': { $lte: until },
-        },
-        {
-          deliveryKey: 1,
-          user: 1,
-          tenantId: 1,
-          'envelope.event.source.id': 1,
-          'envelope.event.occurredAt': 1,
-          'envelope.run.metadata.revision': 1,
-        },
-      )
-      .sort({ 'envelope.event.occurredAt': 1 })
-      .lean<
-        Array<
-          Pick<IAgentTriggerDelivery, 'deliveryKey' | 'user' | 'tenantId'> & {
-            envelope?: {
-              event?: { source?: { id?: unknown }; occurredAt?: unknown };
-              run?: { metadata?: { revision?: unknown } };
-            };
-          }
-        >
-      >();
+    if (scope.subjects.length === 0) return [];
+    const rows = await runAsSystem(() =>
+      Delivery()
+        .find(
+          {
+            status: { $in: [...UNBEGUN_STATUSES] },
+            'envelope.event.source.type': 'subscription',
+            'envelope.event.source.id': { $in: scope.subjects },
+            'envelope.event.payload.item.key': scope.item,
+            'envelope.event.occurredAt': { $lte: scope.cutoff },
+            ...(scope.tenantId
+              ? { tenantId: scope.tenantId }
+              : tenantPartitionFilter('Delivery Stop')),
+          },
+          {
+            deliveryKey: 1,
+            user: 1,
+            tenantId: 1,
+            'envelope.event.source.id': 1,
+            'envelope.event.occurredAt': 1,
+            'envelope.run.metadata.revision': 1,
+          },
+        )
+        .sort({ 'envelope.event.occurredAt': 1 })
+        .lean<
+          Array<
+            Pick<IAgentTriggerDelivery, 'deliveryKey' | 'user' | 'tenantId'> & {
+              envelope?: {
+                event?: { source?: { id?: unknown }; occurredAt?: unknown };
+                run?: { metadata?: { revision?: unknown } };
+              };
+            }
+          >
+        >(),
+    );
     return rows.flatMap((row): AgentEventItemDelivery[] => {
       const subscription = row.envelope?.event?.source?.id;
       const occurredAt = row.envelope?.event?.occurredAt;

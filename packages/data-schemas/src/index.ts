@@ -325,3 +325,6 @@ export type {
   RestoreRunGrant,
   RestoreRunRequest,
 } from './methods/restoreBinding';
+
+export { createEventStops } from './methods/eventStop';
+export type { EventStops } from './methods/eventStop';
