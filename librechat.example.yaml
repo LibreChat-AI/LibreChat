@@ -2208,6 +2208,7 @@ endpoints:
 #   leasePollMs: 50 # Delay between attempts to acquire a contended lease (1-60000 ms).
 #   leaseIndexBuildWaitMs: 2000 # Lock index readiness deadline (1-60000 ms), bounded by the remaining acquisition time.
 #   leaseWaitMs: 3000 # Integer 0-60000. How long an update waits for a contended lease before answering 409.
+#   groupSyncIntervalMinutes: 60 # Integer 5-1440. Re-sync a signed-in user's Entra ID group memberships this often while their OpenID session refreshes. Omit to sync at sign-in only.
 
 # Provider presets can be offered as handoff targets in the agent builder:
 # modelSpecs:

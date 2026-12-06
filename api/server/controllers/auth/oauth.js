@@ -8,6 +8,7 @@ const {
   resolveAuthMethod,
 } = require('@librechat/api');
 const { syncUserEntraGroupMemberships } = require('~/server/services/PermissionService');
+const { recordSync } = require('~/server/services/GroupResync');
 const { setAuthTokens } = require('~/server/services/AuthService');
 const { sendOpenIDAuthResponse } = require('~/server/services/OpenIDRefreshRecovery');
 const getLogStores = require('~/cache/getLogStores');
@@ -78,6 +79,7 @@ function createOAuthHandler(redirectUri = domains.client) {
         isEnabled(process.env.OPENID_REUSE_TOKENS) === true
       ) {
         await syncUserEntraGroupMemberships(req.user, req.user.tokenset.access_token);
+        await recordSync(req.user);
         await sendOpenIDAuthResponse({
           tokenset: req.user.tokenset,
           user: req.user,
