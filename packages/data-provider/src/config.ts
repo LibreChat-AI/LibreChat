@@ -3090,7 +3090,7 @@ export const agentsEndpointSchema = baseEndpointSchema
             .boolean()
             .optional()
             .default(AGENT_BACKGROUND_COMPLETION_RECEIPT_BATCHING_DEFAULT),
-          /** Maximum added wait for compatible siblings once a ready completion reaches the
+          /** Maximum added wait for compatible tool results once a ready tool completion reaches the
            * resolver for an idle parent, after existing queue ordering. Defaults to 10 s,
            * capped at 30 s. Zero disables the wait. */
           completionSettleMs: z

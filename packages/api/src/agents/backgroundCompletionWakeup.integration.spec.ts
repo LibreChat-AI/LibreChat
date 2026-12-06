@@ -3,7 +3,6 @@ import { MongoMemoryServer } from 'mongodb-memory-server';
 import {
   createMethods,
   createModels,
-  AGENT_TRIGGER_WORKER_CAPABILITY_SUBAGENT_COMPLETION_BATCH_V1,
   AGENT_TRIGGER_WORKER_CAPABILITY_BACKGROUND_COMPLETION_BATCH_V3,
 } from '@librechat/data-schemas';
 import type { IMessage } from '@librechat/data-schemas';
@@ -14,19 +13,11 @@ import {
   BACKGROUND_TOOL_COMPLETION_SOURCE,
 } from './backgroundCompletionWakeup';
 import {
-  createSubagentCompletionWakeupHandler,
-  createSubagentCompletionWakeupResolver,
-} from './subagentCompletionWakeup';
-import {
-  createAgentTriggerEnvelope,
-  getAgentTriggerIdempotencyKey,
-  parseAgentTriggerEnvelope,
-} from './triggers/envelope';
-import {
   backgroundTaskRegistry,
   runCheckBackgroundTask,
   getBackgroundCodeDelivery,
 } from './background';
+import { createAgentTriggerEnvelope, getAgentTriggerIdempotencyKey } from './triggers/envelope';
 import { InMemoryEventTransport } from '~/stream/implementations/InMemoryEventTransport';
 import { InMemoryJobStore } from '~/stream/implementations/InMemoryJobStore';
 import { GenerationJobManagerClass } from '~/stream/GenerationJobManager';
@@ -124,9 +115,12 @@ function owner(deliveryKey: string) {
   };
 }
 
-it.each([0, 2])(
-  'dispatches once at the first settle deadline with %i later results',
-  async (count) => {
+it.each([
+  [0, 50_000, 30_000],
+  [2, 10_000, 10_000],
+])(
+  'dispatches once with %i later results and a %i ms configured window',
+  async (count, configured, duration) => {
     const now = Date.now();
     const clock = jest.spyOn(Date, 'now').mockReturnValue(now);
     const root = await ready('first', true, new Date(now));
@@ -144,24 +138,58 @@ it.each([0, 2])(
       prepareContinue: createBackgroundToolCompletionWakeupResolver({
         methods,
         getGenerationJob: async () => null,
-        getSettleMs: () => 10_000,
+        getSettleMs: () => configured,
       }),
       fetch,
       mintToken: () => 'test',
       getBaseUrl: () => 'http://localhost',
     });
     const options = { requiredWorkerCapability: capability };
-    const deadline = new Date(now + 10_000);
+    const deadline = new Date(now + duration);
     await expect(host.dispatch(root, options)).rejects.toMatchObject({
       code: 'COMPLETION_SETTLING',
       deferUntil: deadline,
     });
+    const workerId = 'settle-worker';
+    const claimToken = 'settle-lease';
+    const lease = await methods.claimNextAgentTriggerDelivery({
+      workerId,
+      claimToken,
+      now: new Date(now),
+      leaseUntil: new Date(now + 60_000),
+      workerCapabilities: [capability],
+    });
+    if (lease?.deliveryKey !== getAgentTriggerIdempotencyKey(root)) {
+      throw new Error('Expected the first tool delivery');
+    }
+    const fence = { id: lease.id, workerId, claimToken };
+    const attempt = await methods.beginAgentTriggerDeliveryAttempt({
+      ...fence,
+      now: new Date(now),
+    });
+    if (attempt == null) throw new Error('Expected a leased attempt');
+    await expect(
+      methods.deferAgentTriggerDeliveryAttempt({
+        ...fence,
+        attempt,
+        availableAt: deadline,
+        completionSettleUntil: deadline,
+      }),
+    ).resolves.toBe(true);
     const siblings = [];
     for (let i = 0; i < count; i++) {
       clock.mockReturnValue(now + (i + 1) * 3_000);
       siblings.push(await ready(`result-${i}`, true, new Date(Date.now())));
     }
-    const retry = { ...options, completionSettleUntil: deadline };
+    await methods.expediteAgentTriggerDeliveries({
+      deliveryKeys: [lease.deliveryKey],
+      sourceIds: [BACKGROUND_TOOL_COMPLETION_SOURCE],
+      now: new Date(deadline.getTime() - 1),
+    });
+    const resumed = await methods.getAgentTriggerDelivery(lease.deliveryKey);
+    expect(resumed?.availableAt).toEqual(new Date(deadline.getTime() - 1));
+    expect(resumed?.completionSettleUntil).toEqual(deadline);
+    const retry = { ...options, completionSettleUntil: resumed?.completionSettleUntil };
     clock.mockReturnValue(deadline.getTime() - 1);
     await expect(host.dispatch(root, retry)).rejects.toMatchObject({ deferUntil: deadline });
     expect(fetch).not.toHaveBeenCalled();
@@ -173,382 +201,6 @@ it.each([0, 2])(
     expect(fetch).toHaveBeenCalledTimes(1);
   },
 );
-
-it.each([
-  'replay',
-  'fenced',
-  'started',
-  'refused',
-  'undispatched',
-  'stale',
-  'frozen-retry',
-  'orphan',
-  'reverse-order',
-] as const)('batches ready subagent siblings and handles %s recovery', async (recovery) => {
-  const capability = AGENT_TRIGGER_WORKER_CAPABILITY_SUBAGENT_COMPLETION_BATCH_V1;
-  const now = Date.now();
-  let time = now;
-  const inputs: string[] = [];
-  const deliveries: unknown[] = [];
-  const keys: string[] = [];
-  const fence = jest.fn(async () =>
-    recovery === 'fenced' ? ('fenced' as const) : ('started' as const),
-  );
-  const notify = createSubagentCompletionWakeupHandler(
-    async (envelope, options) => {
-      const row = prepareAgentTriggerDelivery(envelope, options);
-      await methods.enqueueAgentTriggerDelivery(row);
-      keys.push(row.deliveryKey);
-      deliveries.push(envelope);
-    },
-    () => 10_000,
-  );
-  const register = async (taskId: string) => {
-    const threadId = `thread-${taskId}`;
-    await mongoose.models.Conversation.create({
-      conversationId: threadId,
-      user: userId,
-      tenantId: 'tenant-1',
-      endpoint: 'agents',
-      subagentThread: {
-        parentConversationId: conversationId,
-        parentAgentId: agentId,
-        parentMessageId,
-        rootConversationId: conversationId,
-        parentToolCallId: `call-${taskId}`,
-        subagentKind: 'agent',
-        depth: 1,
-        subagentType: 'researcher',
-      },
-    });
-    await notify({
-      userId,
-      tenantId: 'tenant-1',
-      parentAgentId: agentId,
-      parentConversationId: conversationId,
-      parentMessageId,
-      taskId,
-      threadId,
-      subagentType: 'researcher',
-      createdAt: now,
-    });
-  };
-  const complete = async (taskId: string, createdAt: number) => {
-    const threadId = `thread-${taskId}`;
-    await mongoose.models.Message.create({
-      messageId: `${taskId}:assistant`,
-      conversationId: threadId,
-      user: userId,
-      tenantId: 'tenant-1',
-      parentMessageId: `${taskId}:user`,
-      sender: 'researcher',
-      text: `output-${taskId}`,
-      endpoint: 'agents',
-      createdAt: new Date(createdAt),
-      subagentTask: { attemptKey: taskId, parentRunId: parentMessageId, status: 'completed' },
-    });
-  };
-  const finish = async (taskId: string, createdAt: number) => {
-    await register(taskId);
-    await complete(taskId, createdAt);
-  };
-  const resolve = createSubagentCompletionWakeupResolver({
-    methods,
-    getGenerationJob: async () => null,
-    getSettleMs: () => (recovery === 'reverse-order' ? 30_000 : 10_000),
-    now: () => time,
-    fenceGeneration: fence,
-    retireDeadOwner: (deliveryKey, reason) =>
-      methods.retireAgentTriggerDelivery({
-        deliveryKey,
-        reason,
-        sourceId: 'subagent-completion',
-        settledAt: new Date(),
-        onlyIfDead: true,
-        requireTransition: true,
-      }),
-  });
-  const host = createAgentTriggerExecutionHost({
-    prepareContinue: resolve,
-    fetch: async (_url, init) => {
-      inputs.push(JSON.parse(String(init?.body)).text);
-      if (
-        recovery === 'refused' ||
-        recovery === 'undispatched' ||
-        (recovery === 'replay' && inputs.length === 2)
-      ) {
-        throw Object.assign(new Error('connection refused'), { code: 'ECONNREFUSED' });
-      }
-      if (inputs.length === 1 && recovery !== 'orphan' && recovery !== 'reverse-order')
-        throw Object.assign(new Error('response lost'), { code: 'ECONNRESET' });
-      return Response.json({
-        status: 'started',
-        streamId: conversationId,
-        conversationId,
-        generationCreatedAt: now,
-      });
-    },
-    mintToken: () => 'test',
-    getBaseUrl: () => 'http://localhost',
-  });
-  const options = {
-    requiredWorkerCapability: capability,
-    completionSettleUntil: undefined as Date | undefined,
-  };
-  if (recovery === 'reverse-order') {
-    await register('first');
-    await finish('second', now);
-    const second = await methods.getAgentTriggerDelivery(keys[1]);
-    if (second == null) throw new Error('Expected second delivery');
-    expect(await methods.findEarlierAgentTriggerDelivery(second)).not.toBeNull();
-    time = now + 40_000;
-    await complete('first', time - 2_000);
-    const first = parseAgentTriggerEnvelope(deliveries[0]);
-    if (first.mode !== 'continue') throw new Error('Expected a continuation');
-    const baseline = createSubagentCompletionWakeupResolver({
-      methods,
-      now: () => time,
-      getGenerationJob: async () => null,
-    });
-    const baselinePreparation = await baseline(first, { idempotencyKey: keys[0] });
-    expect(baselinePreparation?.status).toBe('ready');
-    if (baselinePreparation?.status !== 'ready') throw new Error('Expected baseline readiness');
-    await baselinePreparation.releaseOnDefiniteFailure?.();
-    const deadline = new Date(time + 30_000);
-    const workerId = 'settle-worker';
-    const claimToken = 'settle-lease';
-    const lease = await methods.claimNextAgentTriggerDelivery({
-      workerId,
-      claimToken,
-      now: new Date(time),
-      leaseUntil: new Date(time + 60_000),
-      workerCapabilities: [capability],
-    });
-    if (lease?.deliveryKey !== keys[0]) throw new Error('Expected first delivery');
-    const fence = { id: lease.id, workerId, claimToken };
-    const attempt = await methods.beginAgentTriggerDeliveryAttempt({
-      ...fence,
-      now: new Date(time),
-    });
-    if (attempt == null) throw new Error('Expected a leased attempt');
-    await expect(host.dispatch(first, options)).rejects.toMatchObject({ deferUntil: deadline });
-    await methods.deferAgentTriggerDeliveryAttempt({
-      ...fence,
-      attempt,
-      availableAt: deadline,
-      completionSettleUntil: deadline,
-    });
-    expect(await methods.findEarlierAgentTriggerDelivery(second)).not.toBeNull();
-    expect(inputs).toHaveLength(0);
-    expect(
-      await mongoose.models.Message.countDocuments({
-        'subagentTask.resultClaim': { $exists: true },
-      }),
-    ).toBe(0);
-    // An expedite can change availability but never restart the settle window.
-    await methods.expediteAgentTriggerDeliveries({
-      deliveryKeys: [keys[0]],
-      sourceIds: ['subagent-completion'],
-      now: new Date(time),
-    });
-    const resumed = await methods.getAgentTriggerDelivery(keys[0]);
-    expect(resumed?.availableAt).toEqual(new Date(time));
-    expect(resumed?.completionSettleUntil).toEqual(deadline);
-    const retry = { ...options, completionSettleUntil: resumed?.completionSettleUntil };
-    time = deadline.getTime() - 1;
-    await expect(host.dispatch(first, retry)).rejects.toMatchObject({ deferUntil: deadline });
-    time++;
-    await expect(host.dispatch(first, retry)).resolves.toMatchObject({ status: 'started' });
-    expect(inputs[0]).toContain('output-first');
-    expect(inputs[0]).toContain('output-second');
-    await expect(host.dispatch(deliveries[1], options)).resolves.toMatchObject({
-      status: 'settled',
-    });
-    expect(inputs).toHaveLength(1);
-    return;
-  }
-  await finish('first', now);
-  await expect(host.dispatch(deliveries[0], options)).rejects.toMatchObject({
-    code: 'COMPLETION_SETTLING',
-  });
-  options.completionSettleUntil = new Date(now + 10_000);
-  await finish('second', now + 4_000);
-  await finish('third', now + 8_000);
-  const list = jest.spyOn(methods, 'listSubagentCompletionSiblings');
-  time = now + 10_000;
-  if (recovery === 'orphan') {
-    const envelope = parseAgentTriggerEnvelope(deliveries[0]);
-    if (envelope.mode !== 'continue') throw new Error('Expected a continuation');
-    const owner = { userId, kind: 'wakeup' as const, claimId: keys[0] };
-    const predecessor = await resolve(envelope, { ...options, idempotencyKey: owner.claimId });
-    if (predecessor?.status !== 'ready') throw new Error('Expected a prepared batch');
-    const assigned = await methods.claimSubagentTaskResult({
-      ...owner,
-      conversationId: 'thread-first',
-      taskId: 'first',
-      replayOnly: true,
-    });
-    const batchId =
-      assigned.status === 'acquired'
-        ? assigned.message.subagentTask?.resultClaim?.batchId
-        : undefined;
-    if (batchId == null) throw new Error('Expected a durable batch epoch');
-    await predecessor.releaseOnDefiniteFailure?.();
-    await methods.claimSubagentTaskResult({
-      ...owner,
-      conversationId: 'thread-second',
-      taskId: 'second',
-      members: [],
-      batchId,
-      batchRoot: { taskId: 'first', threadId: 'thread-first' },
-    });
-    await expect(host.dispatch(deliveries[0], options)).resolves.toMatchObject({
-      status: 'started',
-    });
-    expect(inputs[0]).not.toContain('output-second');
-    await expect(host.dispatch(deliveries[1], options)).resolves.toMatchObject({
-      status: 'started',
-    });
-    expect(inputs[1]).toContain('output-second');
-    return;
-  }
-  if (recovery === 'stale' || recovery === 'frozen-retry') {
-    const envelope = parseAgentTriggerEnvelope(deliveries[0]);
-    if (envelope.mode !== 'continue') throw new Error('Expected a continuation');
-    const context = { ...options, idempotencyKey: keys[0] };
-    const predecessor = await resolve(envelope, context);
-    if (predecessor?.status === 'ready' && recovery === 'frozen-retry') {
-      await predecessor.beginDispatch?.();
-    }
-    const successor = await resolve(envelope, context);
-    if (predecessor?.status !== 'ready' || successor?.status !== 'ready') {
-      throw new Error('Expected both preparations to reuse the claim');
-    }
-    expect(successor.beginDispatch).toBeDefined();
-    await successor.beginDispatch?.();
-    await predecessor.releaseOnDefiniteFailure?.();
-    expect(
-      await mongoose.models.Message.countDocuments({
-        'subagentTask.resultClaim.claimId': keys[0],
-      }),
-    ).toBe(3);
-    await expect(host.dispatch(deliveries[1], options)).resolves.toMatchObject({
-      status: 'settled',
-    });
-    expect(inputs).toHaveLength(0);
-    return;
-  }
-  if (recovery === 'undispatched') {
-    jest
-      .spyOn(methods, 'freezeSubagentCompletion')
-      .mockRejectedValueOnce(new Error('write failed'));
-    await expect(host.dispatch(deliveries[0], { ...options, attempt: 1 })).rejects.toThrow(
-      'write failed',
-    );
-    expect(inputs).toHaveLength(0);
-    await expect(host.dispatch(deliveries[0], { ...options, attempt: 2 })).rejects.toMatchObject({
-      certainty: 'definite',
-      code: 'NETWORK_ERROR',
-    });
-    const manual = await methods.claimSubagentTaskResult({
-      userId,
-      conversationId: 'thread-first',
-      taskId: 'first',
-      kind: 'manual',
-      claimId: 'manual',
-    });
-    expect(manual).toMatchObject({ status: 'acquired', message: { text: 'output-first' } });
-    return;
-  }
-  if (recovery === 'refused') {
-    for (const attempt of [1, 2, 8]) {
-      await expect(host.dispatch(deliveries[0], { ...options, attempt })).rejects.toMatchObject({
-        certainty: 'definite',
-        code: 'NETWORK_ERROR',
-      });
-      const assigned = await mongoose.models.Message.countDocuments({
-        'subagentTask.resultClaim.claimId': keys[0],
-      });
-      expect(assigned).toBe(0);
-    }
-    expect(inputs).toHaveLength(3);
-    return;
-  }
-  await expect(host.dispatch(deliveries[0], options)).rejects.toMatchObject({
-    certainty: 'ambiguous',
-  });
-  expect(await list.mock.results[0]?.value).toHaveLength(2);
-  if (recovery !== 'replay') {
-    await mongoose.models.AgentTriggerDelivery.updateOne(
-      { deliveryKey: keys[0] },
-      { $set: { capabilityStatus: 'dead' } },
-    );
-    for (const [index, taskId] of [
-      [1, 'second'],
-      [2, 'third'],
-    ] as const) {
-      if (recovery === 'fenced' && index === 2) {
-        options.completionSettleUntil = undefined;
-        const deadline = time + 10_000;
-        await expect(host.dispatch(deliveries[index], options)).rejects.toMatchObject({
-          code: 'COMPLETION_SETTLING',
-          deferUntil: new Date(deadline),
-        });
-        time = deadline;
-        options.completionSettleUntil = new Date(deadline);
-      }
-      const expected = recovery === 'fenced' ? 'started' : 'settled';
-      await expect(host.dispatch(deliveries[index], options)).resolves.toMatchObject({
-        status: expected,
-      });
-      if (recovery === 'fenced') expect(inputs[index]).toContain(`output-${taskId}`);
-    }
-    const manual = await methods.claimSubagentTaskResult({
-      userId,
-      conversationId: 'thread-first',
-      taskId: 'first',
-      kind: 'manual',
-      claimId: 'manual',
-    });
-    const retired = await methods.getAgentTriggerDelivery(keys[0]);
-    expect(retired?.status).toBe('succeeded');
-    if (retired == null) throw new Error('Expected a retired owner');
-    await expect(methods.requeueAgentTriggerDelivery(retired.id, new Date())).resolves.toBeNull();
-    if (recovery === 'fenced') {
-      expect(manual).toMatchObject({ status: 'acquired', message: { text: 'output-first' } });
-    } else {
-      expect(manual).toMatchObject({ status: 'claimed' });
-    }
-    expect(fence).toHaveBeenCalledTimes(recovery === 'fenced' ? 1 : 2);
-    expect(inputs).toHaveLength(recovery === 'fenced' ? 3 : 1);
-    return;
-  }
-  await finish('late', time + 1);
-  time += 10_001;
-  await expect(host.dispatch(deliveries[0], { ...options, attempt: 2 })).rejects.toMatchObject({
-    certainty: 'definite',
-  });
-  await expect(host.dispatch(deliveries[0], { ...options, attempt: 3 })).resolves.toMatchObject({
-    status: 'started',
-  });
-  for (const taskId of ['first', 'second', 'third'])
-    expect(inputs[0]).toContain(`output-${taskId}`);
-  expect(inputs[1]).not.toContain('output-late');
-  expect(inputs[2]).not.toContain('output-late');
-  await expect(host.dispatch(deliveries[1], options)).resolves.toMatchObject({
-    status: 'settled',
-  });
-  await expect(host.dispatch(deliveries[2], options)).resolves.toMatchObject({
-    status: 'settled',
-  });
-  expect(inputs).toHaveLength(3);
-  await expect(
-    host.dispatch(deliveries[3], { ...options, completionSettleUntil: new Date(time) }),
-  ).resolves.toMatchObject({
-    status: 'started',
-  });
-  expect(inputs[3]).toContain('output-late');
-});
 
 it('replays exactly the admitted input after a lost response and a definitely rejected retry', async () => {
   const root = await ready('one');

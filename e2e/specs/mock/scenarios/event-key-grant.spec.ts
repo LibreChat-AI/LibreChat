@@ -185,8 +185,10 @@ test("An event a key posts runs under that key's grant for the agent @scenario:e
 
 /**
  * Posts one event whose run starts both children detached and ends without calling the MCP
- * tool. Both child results arrive in one wake-up. Their output carries the marker the fake
- * model answers by calling the MCP tool. Returns the conversation once that turn settles.
+ * tool. Each child's result is reported in a turn of its own, a request the server makes for
+ * the task's wake-up. The child's result carries the marker the fake model answers by calling
+ * the MCP tool, so those turns are where the tool is called. Returns the conversation once
+ * both turns have settled.
  */
 async function deliverDetached(
   request: APIRequestContext,
@@ -207,23 +209,15 @@ async function deliverDetached(
         });
         messages = await read.text();
         const turns = JSON.parse(messages) as { isCreatedByUser?: boolean }[];
-        const batch = turns.find((turn) => {
-          if (turn.isCreatedByUser !== true) return false;
-          const input = JSON.stringify(turn);
-          return [1, 2].every((index) =>
-            input.includes(`E2E detached child ${index} complete E2E_ACTIVITY_REPLY:${label}`),
-          );
-        });
-        const replies = turns.filter(
+        return turns.filter(
           (turn) =>
             turn.isCreatedByUser !== true &&
             JSON.stringify(turn).includes(`E2E activity reply done ${label}`),
-        );
-        return { batched: batch != null, replies: replies.length };
+        ).length;
       },
       { timeout: 120000, intervals: [500, 1000] },
     )
-    .toEqual({ batched: true, replies: 1 });
+    .toBe(2);
   expect(messages).toContain('E2E detached subagents dispatched');
   return messages;
 }

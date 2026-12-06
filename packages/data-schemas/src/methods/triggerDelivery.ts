@@ -27,7 +27,6 @@ import {
   AGENT_BACKGROUND_TOOL_RESULT_STORAGE_MAX_CHARS,
   AGENT_TRIGGER_WORKER_CAPABILITY_BACKGROUND_COMPLETION_V1,
   AGENT_TRIGGER_WORKER_CAPABILITY_DETACHED_ACTION_V1,
-  AGENT_TRIGGER_WORKER_CAPABILITY_SUBAGENT_COMPLETION_BATCH_V1,
   AGENT_TRIGGER_WORKER_CAPABILITY_QUEUED_TURN_V1,
   AGENT_TRIGGER_WORKER_CAPABILITY_QUEUED_TURN_V2,
   AGENT_TRIGGER_WORKER_CAPABILITY_QUEUED_TURN_V3,
@@ -624,14 +623,6 @@ export interface AgentTriggerDeliveryMethods {
     },
     recovery?: { required: boolean },
   ) => Promise<boolean>;
-  listSubagentCompletionSiblings: (input: {
-    deliveryKey: string;
-    userId: string;
-    tenantId?: string;
-    conversationId: string;
-    parentMessageId: string;
-    agentId: string;
-  }) => Promise<{ envelope: unknown }[]>;
   getAgentTriggerDelivery: (deliveryKey: string) => Promise<AgentTriggerDeliveryRecord | null>;
   getAgentTriggerDeliveryStatus: (
     deliveryKey: string,
@@ -1558,8 +1549,6 @@ export function createAgentTriggerDeliveryMethods(
       input.requiredWorkerCapability !==
         AGENT_TRIGGER_WORKER_CAPABILITY_BACKGROUND_COMPLETION_BATCH_V3 &&
       input.requiredWorkerCapability !== AGENT_TRIGGER_WORKER_CAPABILITY_BACKGROUND_COMPLETION_V1 &&
-      input.requiredWorkerCapability !==
-        AGENT_TRIGGER_WORKER_CAPABILITY_SUBAGENT_COMPLETION_BATCH_V1 &&
       input.requiredWorkerCapability !== AGENT_TRIGGER_WORKER_CAPABILITY_QUEUED_TURN_V1 &&
       input.requiredWorkerCapability !== AGENT_TRIGGER_WORKER_CAPABILITY_QUEUED_TURN_V2 &&
       input.requiredWorkerCapability !== AGENT_TRIGGER_WORKER_CAPABILITY_QUEUED_TURN_V3 &&
@@ -5062,34 +5051,6 @@ export function createAgentTriggerDeliveryMethods(
     return true;
   }
 
-  const listSubagentCompletionSiblings: AgentTriggerDeliveryMethods['listSubagentCompletionSiblings'] =
-    async ({ deliveryKey, userId, tenantId, conversationId, parentMessageId, agentId }) => {
-      const root = await Delivery()
-        .findOne({ deliveryKey, user: userId, tenantId: tenantId ?? null })
-        .select('orderingKey laneSequence')
-        .lean<Pick<IAgentTriggerDelivery, 'orderingKey' | 'laneSequence'>>();
-      if (root == null) return [];
-      return Delivery()
-        .find({
-          user: userId,
-          tenantId: tenantId ?? null,
-          orderingKey: root.orderingKey,
-          laneSequence: { $gt: root.laneSequence },
-          requiredWorkerCapability: AGENT_TRIGGER_WORKER_CAPABILITY_SUBAGENT_COMPLETION_BATCH_V1,
-          status: { $in: UNDELIVERED_STATUSES },
-          capabilityStatus: { $in: ['pending', 'leased'] },
-          'envelope.event.source.type': 'internal',
-          'envelope.event.source.id': 'subagent-completion',
-          'envelope.target.conversationId': conversationId,
-          'envelope.target.parentMessageId': parentMessageId,
-          'envelope.target.agentId': agentId,
-        })
-        .sort({ laneSequence: 1 })
-        .limit(32)
-        .select('envelope -_id')
-        .lean<{ envelope: unknown }[]>();
-    };
-
   async function getAgentTriggerDelivery(
     deliveryKey: string,
   ): Promise<AgentTriggerDeliveryRecord | null> {
@@ -5702,7 +5663,6 @@ export function createAgentTriggerDeliveryMethods(
     getAgentEventActorReceiptStorageMetrics,
     retryAgentTriggerDelivery,
     deadLetterAgentTriggerDelivery,
-    listSubagentCompletionSiblings,
     getAgentTriggerDelivery,
     getAgentTriggerDeliveryStatus,
     getAgentTriggerDeadLetters,
