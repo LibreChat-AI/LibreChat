@@ -37,11 +37,11 @@ const common = {
   serviceToken: () => process.env.DISCORD_SERVICE_TOKEN,
   slackToken: () => process.env.CHANNEL_SERVICE_TOKEN,
   credentialKey: () => process.env.CREDS_KEY,
+  keys: createDiscordDeploymentKeys(process.env),
 };
 const access = createDiscordAgentAccess({ access: db, findUser: db.findUser });
 const bindings = createDiscordBindingStorage(mongoose);
 const consent = createDiscordConsentStorage(mongoose);
-const keys = createDiscordDeploymentKeys(process.env);
 module.exports = {
   personal: createDiscordPersonalLinks({
     applications: createDiscordApplicationStorage(mongoose),
@@ -50,7 +50,7 @@ module.exports = {
     consent,
     readSettings,
     canUse: access,
-    keys,
+    keys: common.keys,
     provider: createDiscordProviderFactory({
       publicBaseUrl: process.env.DOMAIN_SERVER,
       fetch: createProxyAwareFetch(),

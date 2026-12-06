@@ -8,8 +8,9 @@ import {
   createDiscordWebhookPause,
   tenantStorage,
 } from '@librechat/data-schemas';
-import { encryptCredential, decryptCredential } from '~/crypto/credentials';
+import { createDiscordDeploymentKeys, discordInboxScope } from './keys';
 import { AgentTriggerExecutionError } from '~/agents/triggers/host';
+import { encryptCredential } from '~/crypto/credentials';
 import { createDiscordWebhookClient } from './webhook';
 import { createDiscordCommandWorker } from './worker';
 import { createDiscordTelemetry } from './telemetry';
@@ -38,6 +39,7 @@ describe.each(['standalone', 'replica set'])(
       lag: jest.fn(),
       rateWait: jest.fn(),
     };
+    const keys = createDiscordDeploymentKeys(process.env);
     const effects = createDiscordEffectStorage(db);
     const inbox = createDiscordInboxStorage(db, randomBytes(32));
     const mark = createDiscordAckMarker(db);
@@ -66,8 +68,7 @@ describe.each(['standalone', 'replica set'])(
       ask,
       execute,
       dropped,
-      encrypt: encryptCredential,
-      decrypt: decryptCredential,
+      keys,
       webhook: createDiscordWebhookClient({
         fetch: request,
         pause: createDiscordWebhookPause(db),
@@ -97,6 +98,7 @@ describe.each(['standalone', 'replica set'])(
       now = new Date(),
       ttl = 60000,
       visible = true,
+      { legacy = false, sealedFor }: { legacy?: boolean; sealedFor?: string } = {},
     ) => {
       const event = {
         ...shape,
@@ -108,7 +110,13 @@ describe.each(['standalone', 'replica set'])(
           ...(visible && { askOwner: owner }),
         }),
       };
-      const payload = await encryptCredential(JSON.stringify(event));
+      const payload = legacy
+        ? await encryptCredential(JSON.stringify(event))
+        : keys.seal(
+            'inbox',
+            JSON.stringify(event),
+            discordInboxScope(applicationId, sealedFor ?? eventId),
+          );
       return scoped(() =>
         inbox.submit(
           {
@@ -322,6 +330,29 @@ describe.each(['standalone', 'replica set'])(
       ]);
       expect(leases.mock.calls).toEqual([[1], [-1], [1], [-1], [1], [-1], [1], [-1]]);
       expect(invalid.mock.calls).toEqual([['123', 429]]);
+    });
+
+    it('executes a payload stored in the earlier format and seals its reply', async () => {
+      await submit('71', 'status', new Date(), 60000, true, { legacy: true });
+      await scoped(() => mark(applicationId, '71'));
+      await expect(work()).resolves.toBe(true);
+      expect(execute).toHaveBeenCalledTimes(1);
+      const stored = await db.models.DiscordInbox.collection.findOne({ eventId: '71' });
+      expect(stored?.encryptedReply).toMatch(/^v4:/);
+      await expect(
+        keys.open('inbox', stored?.encryptedReply, discordInboxScope(applicationId, '71')),
+      ).resolves.toContain('Not linked');
+    });
+
+    it('discards a payload sealed for another interaction without executing it', async () => {
+      await submit('72', 'status', new Date(), 60000, true, { sealedFor: '73' });
+      await scoped(() => mark(applicationId, '72'));
+      await expect(work()).resolves.toBe(true);
+      expect(execute).not.toHaveBeenCalled();
+      expect(dropped).toHaveBeenCalledTimes(1);
+      await expect(
+        db.models.DiscordInbox.collection.findOne({ eventId: '72' }),
+      ).resolves.toMatchObject({ state: 'expired' });
     });
 
     it('prepares status immediately, waits for the flush and retries an early PATCH 404 exactly once', async () => {

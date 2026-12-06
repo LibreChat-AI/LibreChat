@@ -5,10 +5,12 @@ import type { DiscordPrivateReply, createDiscordWebhookClient } from './webhook'
 import type { DiscordWorkerDecision, DiscordTelemetry } from './telemetry';
 import type { createDiscordAskGeneration } from './generation';
 import type { AdmittedInteraction } from './commands';
+import type { DiscordKeyring } from './keys';
 import { AgentTriggerExecutionError } from '~/agents/triggers/host';
 import { discordSnowflakeTime } from './telemetry';
 import { discordAskReceipt } from './generation';
 import { discordWebOrigin } from './commands';
+import { discordInboxScope } from './keys';
 import copy from './locales/en.json';
 
 const ownerSchema = z.object({ userId: z.string().min(1), revision: z.uuid() });
@@ -61,8 +63,7 @@ export function createDiscordCommandWorker(deps: {
   effects: ReturnType<typeof createDiscordEffectStorage>;
   webhook: ReturnType<typeof createDiscordWebhookClient>;
   execute: (event: AdmittedInteraction, fence: DiscordEffectClaim) => Promise<DiscordPrivateReply>;
-  encrypt: (value: string) => Promise<string>;
-  decrypt: (value: string) => Promise<string>;
+  keys: Pick<DiscordKeyring, 'seal' | 'open'>;
   scoped: <T>(tenantId: string | undefined, work: () => Promise<T>) => Promise<T>;
   timeoutMs: () => Promise<number>;
   ask?: {
@@ -102,6 +103,10 @@ export function createDiscordCommandWorker(deps: {
       // A due row may be behind a leased lane head. Continue to the next app
       // immediately, then idle after one sweep if every candidate was blocked.
       if (!job) return (await deps.effects.discover(next.applicationId)) !== null;
+      // Stored payloads and replies open only for the interaction they were sealed for.
+      const bound = discordInboxScope(job.applicationId, job.eventId);
+      const open = (value: string) => deps.keys.open('inbox', value, bound);
+      const seal = (value: string) => deps.keys.seal('inbox', value, bound);
       const view: NonNullable<typeof seen> = {
         correlationId: job.eventId,
         applicationId: job.applicationId,
@@ -120,9 +125,9 @@ export function createDiscordCommandWorker(deps: {
       let receipt: z.infer<typeof discordAskReceipt> | undefined;
       let prepared: DiscordPrivateReply | undefined;
       try {
-        event = captured.parse(JSON.parse(await deps.decrypt(job.encryptedPayload)));
+        event = captured.parse(JSON.parse(await open(job.encryptedPayload)));
         if (job.stage === 'reply') {
-          const saved = JSON.parse(await deps.decrypt(job.encryptedReply ?? ''));
+          const saved = JSON.parse(await open(job.encryptedReply ?? ''));
           if (saved.askOwner) event.askOwner = ownerSchema.parse(saved.askOwner);
           if (event.command === 'ask' && saved.generation)
             receipt = discordAskReceipt.parse(saved.generation);
@@ -198,17 +203,14 @@ export function createDiscordCommandWorker(deps: {
             prepared = { content: owner ? copy.accessChanged : unlinked };
             if (job.stage === 'processing') {
               decide('prepared', 'access_changed');
-              await deps.effects.prepare(
-                job,
-                await deps.encrypt(JSON.stringify({ ...prepared, revokePublic })),
-              );
+              await deps.effects.prepare(job, seal(JSON.stringify({ ...prepared, revokePublic })));
               return true;
             }
           } else if (!discordWebOrigin(webBase)) {
             prepared = { content: copy.askUnconfigured };
             if (job.stage === 'processing') {
               decide('prepared', 'unconfigured');
-              await deps.effects.prepare(job, await deps.encrypt(JSON.stringify(prepared)));
+              await deps.effects.prepare(job, seal(JSON.stringify(prepared)));
               return true;
             }
           } else if (!receipt && !prepared) {
@@ -233,10 +235,7 @@ export function createDiscordCommandWorker(deps: {
             }
             if ('generation' in result) decide('handoff', 'generation_started');
             else decide('prepared', 'generation_rejected');
-            await deps.effects.prepare(
-              job,
-              await deps.encrypt(JSON.stringify({ ...result, askOwner: owner })),
-            );
+            await deps.effects.prepare(job, seal(JSON.stringify({ ...result, askOwner: owner })));
             return true;
           } else if (receipt) {
             const at = now();
@@ -278,7 +277,7 @@ export function createDiscordCommandWorker(deps: {
           return true;
         }
         decide('prepared', 'executed');
-        await deps.effects.prepare(job, await deps.encrypt(JSON.stringify(checked.data)));
+        await deps.effects.prepare(job, seal(JSON.stringify(checked.data)));
       } catch {
         const at = now() + Math.min(30000, 1000 * 2 ** Math.min(job.attempts, 5));
         if (at >= job.expiresAt.getTime() - 1000) {
