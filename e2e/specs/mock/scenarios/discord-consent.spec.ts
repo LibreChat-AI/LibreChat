@@ -22,14 +22,27 @@ async function axe(page: Page) {
   expect(result.violations.map((violation) => violation.id)).toEqual([]);
 }
 
+// Scenario ids are written out so tooling that searches for a literal id finds them.
 for (const viewport of [
-  { name: 'desktop', width: 1280, height: 860 },
-  { name: 'mobile', width: 390, height: 844 },
+  {
+    name: 'desktop',
+    width: 1280,
+    height: 860,
+    redirect: '@scenario:discord-link-oauth-redirect-desktop',
+    result: '@scenario:discord-link-result-desktop',
+  },
+  {
+    name: 'mobile',
+    width: 390,
+    height: 844,
+    redirect: '@scenario:discord-link-oauth-redirect-mobile',
+    result: '@scenario:discord-link-result-mobile',
+  },
 ]) {
   test.describe(viewport.name, () => {
     test.use({ viewport: { width: viewport.width, height: viewport.height } });
 
-    test(`consent shows where the link applies and hands off to Discord OAuth @scenario:discord-link-oauth-redirect-${viewport.name}`, async ({
+    test(`consent shows where the link applies and hands off to Discord OAuth ${viewport.redirect}`, async ({
       page,
       baseURL,
     }) => {
@@ -82,7 +95,7 @@ for (const viewport of [
       expect(discord).toBe(authorize);
     });
 
-    test(`the link result explains success and an account mismatch @scenario:discord-link-result-${viewport.name}`, async ({
+    test(`the link result explains success and an account mismatch ${viewport.result}`, async ({
       page,
       baseURL,
     }) => {
