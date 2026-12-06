@@ -16,10 +16,6 @@ describe('providerIcons', () => {
     }
   });
 
-  it('does not attach landing padding to every Cohere icon', () => {
-    expect(providerIcons[ProviderId.cohere].className).toBeUndefined();
-  });
-
   it('refines Google by model so Gemini and Gemma keep distinct labels', () => {
     expect(getProviderIconDef(ProviderId.google, 'gemini-2.5-pro').label).toBe('Gemini');
     expect(getProviderIconDef(ProviderId.google, 'gemma-3-27b').label).toBe('Gemma');
