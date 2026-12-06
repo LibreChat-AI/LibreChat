@@ -10,6 +10,7 @@ import { once } from 'node:events';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { Constants } from '@librechat/agents';
+import { WORKSPACE_QUARANTINED_NOTICE } from 'librechat-data-provider';
 import { logger } from '@librechat/data-schemas';
 import { tool } from '@librechat/agents/langchain/tools';
 import type {
@@ -7236,35 +7237,42 @@ describe('createToolExecuteHandler', () => {
       });
     });
 
-    it('surfaces an attached create-only conflict without retrying as an overwrite', async () => {
-      const writeWorkspaceFile = jest.fn(async () => {
-        throw new WorkspaceToolHttpError('rejected', 409);
-      });
-      const handler = makeSandboxAuthoringHandler(
-        { writeWorkspaceFile },
-        {
-          codeExecutionContext: {
-            baseUrl: 'https://code.example.com',
-            codeSessionKey: 'attached-session',
-            executionProfile: 'stateful',
-            statefulSessions: true,
-            environmentType: 'attached',
+    it.each([undefined, 'FILE_EXISTS', 'WORKSPACE_QUARANTINED'])(
+      'does not retry an attached create conflict as an overwrite (%s)',
+      async (code) => {
+        const writeWorkspaceFile = jest.fn(async () => {
+          throw new WorkspaceToolHttpError('rejected', 409, JSON.stringify({ code }));
+        });
+        const handler = makeSandboxAuthoringHandler(
+          { writeWorkspaceFile },
+          {
+            codeExecutionContext: {
+              baseUrl: 'https://code.example.com',
+              codeSessionKey: 'attached-session',
+              executionProfile: 'stateful',
+              statefulSessions: true,
+              environmentType: 'attached',
+            },
           },
-        },
-      );
+        );
 
-      const [result] = await invokeHandler(handler, [
-        {
-          id: 'call_create_workspace_conflict',
-          name: 'create_file',
-          args: { path: 'workspace/existing.txt', content: 'replacement' },
-        },
-      ]);
+        const [result] = await invokeHandler(handler, [
+          {
+            id: 'call_create_workspace_conflict',
+            name: 'create_file',
+            args: { path: 'workspace/existing.txt', content: 'replacement' },
+          },
+        ]);
 
-      expect(result.status).toBe('error');
-      expect(result.errorMessage).toContain('overwrite: true');
-      expect(writeWorkspaceFile).toHaveBeenCalledTimes(1);
-    });
+        expect(result.status).toBe('error');
+        if (code === 'WORKSPACE_QUARANTINED') {
+          expect(result.errorMessage).toBe(WORKSPACE_QUARANTINED_NOTICE);
+        } else {
+          expect(result.errorMessage).toContain('overwrite: true');
+        }
+        expect(writeWorkspaceFile).toHaveBeenCalledTimes(1);
+      },
+    );
 
     it('rejects attached workspace writes above the worker protocol limit', async () => {
       const writeWorkspaceFile = jest.fn();
@@ -7714,7 +7722,7 @@ describe('createToolExecuteHandler', () => {
       );
     });
 
-    it('names other 409 rejections by code instead of calling them a text mismatch', async () => {
+    it('describes a quarantined edit without suggesting a reset or exposing upstream text', async () => {
       const errorSpy = jest.spyOn(logger, 'error').mockReturnValue(logger);
       const handler = conflictingEditHandler(
         JSON.stringify({
@@ -7726,9 +7734,7 @@ describe('createToolExecuteHandler', () => {
       const [result] = await invokeHandler(handler, [conflictCall]);
 
       expect(result.status).toBe('error');
-      expect(result.errorMessage).toBe(
-        'The edit to "workspace/src/app.ts" was rejected by the code environment (WORKSPACE_QUARANTINED), so nothing was written. The workspace is quarantined after an earlier operation did not finish; it must be reset on its machine before edits can apply, so retrying will not help.',
-      );
+      expect(result.errorMessage).toBe(WORKSPACE_QUARANTINED_NOTICE);
       expect(errorSpy).toHaveBeenCalledWith(
         '[ON_TOOL_EXECUTE] Tool edit_file error',
         expect.objectContaining({ upstreamBody: '{"code":"WORKSPACE_QUARANTINED"}' }),

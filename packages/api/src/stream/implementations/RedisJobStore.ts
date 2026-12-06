@@ -2110,6 +2110,16 @@ export class RedisJobStore implements IJobStoreV2 {
     this.retireCompaction = handler;
   }
 
+  private staleReapHandler?: (job: SerializableJobData) => void;
+
+  setStaleReapHandler(handler?: (job: SerializableJobData) => void): void {
+    this.staleReapHandler = handler;
+  }
+
+  async readParkedSteers(streamId: string): Promise<string | undefined> {
+    return (await this.redis.get(KEYS.parkedSteers(streamId))) ?? undefined;
+  }
+
   readonly providerGuardedStatusTransitions = true as const;
   readonly providerStartOwnership = true as const;
   readonly providerTerminalPersistence = true as const;
@@ -3669,6 +3679,11 @@ export class RedisJobStore implements IJobStoreV2 {
       previousJob: observedJob,
     });
     this.clearLocalStateUnlessActive(streamId, currentJob, observedJob.createdAt);
+    try {
+      this.staleReapHandler?.(observedJob);
+    } catch (error) {
+      logger.error(`[RedisJobStore] Stale reap handler failed: ${streamId}`, error);
+    }
     return true;
   }
 
