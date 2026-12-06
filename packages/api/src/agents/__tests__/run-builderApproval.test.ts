@@ -8,6 +8,7 @@ import type {
 } from '@librechat/agents';
 import type { AgentBuilderField, TToolApprovalPolicy } from 'librechat-data-provider';
 import { registerAgentBuilderTools, GET_AGENT_TOOL_NAME } from '~/agents/builder';
+import { executionFixture } from '~/agents/authority/execution.helper';
 import { showsApprovalCard } from '~/agents/authority/pause';
 import { createRun } from '~/agents/run';
 
@@ -72,6 +73,7 @@ describe('createRun with Agent Builder write tools', () => {
     hitlCapable?: boolean;
     agent?: ReturnType<typeof makeAgent>;
     builder?: boolean;
+    grantExecution?: Awaited<ReturnType<typeof executionFixture>>['execution'];
   }) {
     const { toolApproval, agent = makeAgent(), builder = true, ...rest } = options;
     create.mockClear();
@@ -257,6 +259,64 @@ describe('createRun with Agent Builder write tools', () => {
     });
 
     expect(names).toContain(CREATE_AGENT_TOOL_NAME);
+  });
+
+  describe('under a grant', () => {
+    const allow = { allow: [CREATE_AGENT_TOOL_NAME] };
+    const grants = {
+      'a whole-agent grant': { everything: true },
+      'a tool-by-tool grant of the marker': {
+        tools: ['agent_builder'],
+        allowTools: ['agent_builder'],
+      },
+    };
+
+    it.each(Object.entries(grants))(
+      'removes an allow-listed create_agent and keeps the reads with %s',
+      async (_label, choice) => {
+        const { execution } = await executionFixture('invoke', undefined, undefined, choice);
+        const { agent, names, config } = await build({
+          toolApproval: allow,
+          agent: makeAgent({ id: 'root' }),
+          grantExecution: execution,
+        });
+
+        expect(names).toEqual(['list_agents', GET_AGENT_TOOL_NAME]);
+        expect(agent.toolRegistry.has(CREATE_AGENT_TOOL_NAME)).toBe(false);
+        expect(await decide(config, CREATE_AGENT_TOOL_NAME, 'root')).not.toBe('ask');
+      },
+    );
+
+    it('removes an allow-listed create_agent that a late subagent brings', async () => {
+      const { execution } = await executionFixture('invoke', undefined, undefined, {
+        everything: true,
+      });
+      const child = makeAgent({ id: 'child' });
+      const { config } = await build({
+        toolApproval: allow,
+        grantExecution: execution,
+        agent: makeAgent(
+          {
+            id: 'root',
+            subagents: { enabled: true, allowSelf: false, agent_ids: ['child'] },
+            lazySubagentConfigs: [
+              { id: 'child', configId: 'child:1', resolve: jest.fn().mockResolvedValue(child) },
+            ],
+          },
+          false,
+        ),
+      });
+      const resolveInputs = config.graphConfig.agents[0].subagentConfigs?.[0].resolveAgentInputs;
+      if (!resolveInputs) throw new Error('Missing lazy subagent resolver');
+      const childInput = await resolveInputs({
+        signal: new AbortController().signal,
+      } as SubagentResolveContext);
+
+      expect(childInput.toolDefinitions?.map((def) => def.name)).not.toContain(
+        CREATE_AGENT_TOOL_NAME,
+      );
+      expect(child.toolRegistry.has(CREATE_AGENT_TOOL_NAME)).toBe(false);
+    });
   });
 });
 

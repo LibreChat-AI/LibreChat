@@ -920,18 +920,25 @@ export interface AgentBuilderRunApproval {
  * asks is kept only where a person sees the approval card and some agent in the graph
  * holds it now; the approval policy is fixed when the run is built, so a tool that arrives
  * later (a lazy subagent) would have no question to ask and is removed instead. A run
- * holding no write tool gets no `asks` and keeps today's policy.
+ * holding no write tool gets no `asks` and keeps today's policy. A run under a grant holds no
+ * write tool, even one `toolApproval.allow` names: grants allow the builder's reads only.
  */
 export function resolveAgentBuilderRunApproval({
   config,
   agents,
   approvalCard,
+  grant = false,
 }: {
   config: Pick<TAgentsEndpoint, 'builder' | 'toolApproval'> | undefined;
   agents: readonly (AgentBuilderToolHolder | null | undefined)[];
   /** Whether a person follows the run and its approval cards can pause it. */
   approvalCard: boolean;
+  /** Whether the run executes under a grant (a schedule's). */
+  grant?: boolean;
 }): AgentBuilderRunApproval {
+  if (grant) {
+    return { asks: [], removed: [...AGENT_BUILDER_WRITE_TOOL_NAMES] };
+  }
   const configured = getAgentBuilderApprovalAsks(config);
   if (configured.length === 0) {
     return { asks: [], removed: [] };

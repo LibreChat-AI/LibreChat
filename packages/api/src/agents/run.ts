@@ -2790,11 +2790,15 @@ export async function createRun({
     prepareQueuedCodeFileContext(agent, codeFileAgents.values(), user?.id);
   }
 
-  /** Builder writes ask before each call, only in a run that holds one now and shows cards. */
+  /**
+   * Builder writes ask before each call, only in a run that holds one now and shows cards. A
+   * run under a grant holds none.
+   */
   const builderApproval = resolveAgentBuilderRunApproval({
     config: appConfig?.endpoints?.[EModelEndpoint.agents],
     agents: [...codeFileAgents.values()],
-    approvalCard: approvalCard && hitlCapable && grantExecution == null,
+    approvalCard: approvalCard && hitlCapable,
+    grant: grantExecution != null,
   });
   removeAgentBuilderTools([...codeFileAgents.values()], builderApproval.removed);
 
