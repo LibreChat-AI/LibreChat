@@ -67,58 +67,69 @@ describe('take: the runs of one clock hour', () => {
     const { id } = await made();
     const taken = [];
     for (let i = 0; i < 4; i++)
-      taken.push(await as(() => subscriptions.take(id, owner, 3, later(i))));
-    expect(taken).toEqual([true, true, true, false]);
+      taken.push(await as(() => subscriptions.take(id, owner, 3, 0, later(i))));
+    expect(taken).toEqual(['taken', 'taken', 'taken', 'capped']);
     expect((await row(id))?.usage).toEqual({ hour, runs: 3 });
   });
 
   it('starts the count again in the next hour', async () => {
     const { id } = await made();
-    await as(() => subscriptions.take(id, owner, 1, later(5)));
-    expect(await as(() => subscriptions.take(id, owner, 1, later(59)))).toBe(false);
-    expect(await as(() => subscriptions.take(id, owner, 1, later(60)))).toBe(true);
+    await as(() => subscriptions.take(id, owner, 1, 0, later(5)));
+    expect(await as(() => subscriptions.take(id, owner, 1, 0, later(59)))).toBe('capped');
+    expect(await as(() => subscriptions.take(id, owner, 1, 0, later(60)))).toBe('taken');
     expect((await row(id))?.usage).toEqual({ hour: later(60), runs: 1 });
   });
 
   it('lets no more than the hour allows through a burst of concurrent runs', async () => {
     const { id } = await made();
     const burst = await as(() =>
-      Promise.all(Array.from({ length: 12 }, () => subscriptions.take(id, owner, 5, later(1)))),
+      Promise.all(Array.from({ length: 12 }, () => subscriptions.take(id, owner, 5, 0, later(1)))),
     );
-    expect(burst.filter(Boolean)).toHaveLength(5);
+    expect(burst.filter((result) => result === 'taken')).toHaveLength(5);
     expect((await row(id))?.usage?.runs).toBe(5);
   });
 
   it('holds a burst that opens a new hour to the same count', async () => {
     const { id } = await made();
-    await as(() => subscriptions.take(id, owner, 4, later(-30)));
+    await as(() => subscriptions.take(id, owner, 4, 0, later(-30)));
     const burst = await as(() =>
-      Promise.all(Array.from({ length: 10 }, () => subscriptions.take(id, owner, 4, later(2)))),
+      Promise.all(Array.from({ length: 10 }, () => subscriptions.take(id, owner, 4, 0, later(2)))),
     );
-    expect(burst.filter(Boolean)).toHaveLength(4);
+    expect(burst.filter((result) => result === 'taken')).toHaveLength(4);
     expect((await row(id))?.usage).toEqual({ hour, runs: 4 });
   });
 
   it('counts a run admitted before the hour turned against the hour it is counted in', async () => {
     const { id } = await made();
-    await as(() => subscriptions.take(id, owner, 2, later(61)));
+    await as(() => subscriptions.take(id, owner, 2, 0, later(61)));
     // Admitted at 10:59, counted after 11:01 was: the count stays in the 11:00 hour.
-    expect(await as(() => subscriptions.take(id, owner, 2, later(59)))).toBe(true);
+    expect(await as(() => subscriptions.take(id, owner, 2, 0, later(59)))).toBe('taken');
     expect((await row(id))?.usage).toEqual({ hour: later(60), runs: 2 });
-    expect(await as(() => subscriptions.take(id, owner, 2, later(59)))).toBe(false);
+    expect(await as(() => subscriptions.take(id, owner, 2, 0, later(59)))).toBe('capped');
   });
 
   it("takes nothing from another owner's subscription, a missing one, or an hour of none", async () => {
     const { id } = await made();
-    expect(await as(() => subscriptions.take(id, other, 3, later(1)))).toBe(false);
-    expect(await as(() => subscriptions.take('sub_none', owner, 3, later(1)))).toBe(false);
-    expect(await as(() => subscriptions.take(id, owner, 0, later(1)))).toBe(false);
+    expect(await as(() => subscriptions.take(id, other, 3, 0, later(1)))).toBe('stale');
+    expect(await as(() => subscriptions.take('sub_none', owner, 3, 0, later(1)))).toBe('stale');
+    expect(await as(() => subscriptions.take(id, owner, 0, 0, later(1)))).toBe('capped');
     expect((await row(id))?.usage).toBeUndefined();
+  });
+
+  it('preserves the current hour across an edit but refuses a stale or disabled revision', async () => {
+    const { id, revision } = await made();
+    await as(() => subscriptions.take(id, owner, 3, revision, hour));
+    await as(() => subscriptions.update(id, owner, { enabled: false }));
+    expect(await as(() => subscriptions.take(id, owner, 3, revision + 1, hour))).toBe('stale');
+    await as(() => subscriptions.update(id, owner, { enabled: true }));
+    expect(await as(() => subscriptions.take(id, owner, 3, revision, hour))).toBe('stale');
+    expect(await as(() => subscriptions.take(id, owner, 3, revision + 2, hour))).toBe('taken');
+    expect((await row(id))?.usage).toEqual({ hour, runs: 2 });
   });
 
   it('never returns the count with the subscription', async () => {
     const { id } = await made();
-    await as(() => subscriptions.take(id, owner, 3, later(1)));
+    await as(() => subscriptions.take(id, owner, 3, 0, later(1)));
     expect(await as(() => subscriptions.get(id, owner))).not.toHaveProperty('usage');
   });
 });

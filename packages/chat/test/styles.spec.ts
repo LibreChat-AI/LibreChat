@@ -74,7 +74,6 @@ describe('the stylesheets behind the package’s classes', () => {
       'fade-in',
       'scroll-animation-enter-active',
       'katex',
-      'composer-slot-resize',
       'composer-effort-thumb',
       'composer-label-in-up',
       'scrollbar-gutter-spacer',
@@ -94,6 +93,12 @@ describe('the stylesheets behind the package’s classes', () => {
     for (const [, animation] of css.matchAll(/animation:\s*([\w-]+)/g)) {
       expect(css).toMatch(new RegExp(`@keyframes ${animation}\\s*\\{`));
     }
+    expect(css).toMatch(
+      /\.fade-in\s*\{\s*animation:\s*fadeInWithOutTranslate 200ms cubic-bezier\(0\.23, 1, 0\.32, 1\);/,
+    );
+    expect(css).toMatch(
+      /@media \(prefers-reduced-motion: reduce\)\s*\{\s*\.fade-in\s*\{\s*animation-name:\s*none;\s*\}\s*\}/,
+    );
   });
 
   it('finds a class the app’s components carry too in the client package’s stylesheet', () => {
@@ -127,5 +132,13 @@ describe('the stylesheets behind the package’s classes', () => {
     expect(published).toMatch(
       /\.markdown\s*\{[^}]*font-size:\s*var\(--markdown-font-size,\s*var\(--font-size-base,\s*1rem\)\)/,
     );
+  });
+
+  it('uses an ease-out exit curve for the scroll-to-bottom control', () => {
+    const css = read(require.resolve('@librechat/chat/style.css')).replace(/\/\*[\s\S]*?\*\//g, '');
+    const scrollExit = /\.scroll-animation-exit-active\s*\{([^}]*)\}/.exec(css)?.[1] ?? '';
+    expect(scrollExit).toContain('180ms');
+    expect(scrollExit).toContain('cubic-bezier(0.22, 1, 0.36, 1)');
+    expect(scrollExit).not.toContain('cubic-bezier(0.4, 0, 1, 1)');
   });
 });

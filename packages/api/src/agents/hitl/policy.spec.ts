@@ -92,6 +92,59 @@ describe('resolveToolApprovalPolicy', () => {
     });
   });
 
+  describe('asks', () => {
+    const decide = async (policy: TToolApprovalPolicy | undefined, toolName: string) => {
+      const hook = createToolPolicyHook(mapToolApprovalPolicy(policy, toolName) ?? {});
+      const result = await hook(
+        {
+          hook_event_name: 'PreToolUse',
+          runId: 'run',
+          toolName,
+          toolInput: {},
+          toolUseId: 'call',
+        } as Parameters<typeof hook>[0],
+        new AbortController().signal,
+      );
+      return result.decision;
+    };
+
+    test('turn approval on in bypass mode, asking only about the named tools', async () => {
+      const policy = resolveToolApprovalPolicy({
+        endpoint: { ask: ['search'], deny: ['rm'] },
+        asks: ['create_agent'],
+      });
+
+      expect(policy).toEqual({ enabled: true, mode: 'bypass', ask: ['create_agent'] });
+      expect(await decide(policy, 'create_agent')).toBe('ask');
+      expect(await decide(policy, 'search')).toBe('allow');
+    });
+
+    test('join an enabled policy, where a bypass mode or an allow entry no longer skips them', async () => {
+      const policy = resolveToolApprovalPolicy({
+        endpoint: { enabled: true, mode: 'bypass', allow: ['*'], ask: ['search'] },
+        asks: ['create_agent'],
+      });
+
+      expect(policy?.ask).toEqual(['search', 'create_agent']);
+      expect(await decide(policy, 'create_agent')).toBe('ask');
+    });
+
+    test('leave a deny rule in charge', async () => {
+      const policy = resolveToolApprovalPolicy({
+        endpoint: { enabled: true, deny: ['create_*'] },
+        asks: ['create_agent'],
+      });
+
+      expect(await decide(policy, 'create_agent')).toBe('deny');
+    });
+
+    test('keep the endpoint kill switch and an empty list as they are', () => {
+      const off: TToolApprovalPolicy = { enabled: false };
+      expect(resolveToolApprovalPolicy({ endpoint: off, asks: ['create_agent'] })).toBe(off);
+      expect(resolveToolApprovalPolicy({ asks: [] })).toBeUndefined();
+    });
+  });
+
   test('lets a grant whose owner approves tools call by call pause a run on its own', () => {
     expect(resolveToolApprovalPolicy({ ownerApproval: true })).toEqual({
       enabled: true,

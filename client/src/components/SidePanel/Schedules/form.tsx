@@ -96,6 +96,7 @@ export default function useScheduleForm({
   const timezone = watch('timezone');
   const selectedAgentId = watch('agent_id');
   const selectedProjectId = watch('chatProjectId');
+  const selectedWorkspaces = watch('codeWorkspaces');
   /** Not named `hour12`: that is already the form's own 12-hour clock VALUE (1-12).
    *  This is the preference deciding whether a time is written with a meridiem. */
   const prefersMeridiem = useClockFormat();
@@ -133,6 +134,14 @@ export default function useScheduleForm({
    * again in the same step that edits it: an edit ends the grant it had.
    */
   const authorizes = schedulesData?.limits.mcpConsent === true;
+  const supportsWorkspaces = schedulesData?.limits.codeWorkspaces === true;
+  const changesRoots =
+    (supportsWorkspaces || schedule?.codeWorkspaces != null) &&
+    (dirtyFields.codeWorkspaces != null ||
+      (schedule?.codeWorkspaces !== undefined && selectedAgentId !== schedule.agent_id));
+  const proposedRoots = changesRoots ? selectedWorkspaces : undefined;
+  const workspaceScope = JSON.stringify([selectedAgentId, proposedRoots]);
+  const [confirmedScope, setConfirmedScope] = useState<string | null>(null);
   /** An older server sends the braces as written, so fields are offered only where it fills them. */
   const fillsFields = schedulesData?.limits.placeholders === true;
   const [authorization, setAuthorization] = useState<Authorization>({
@@ -140,6 +149,8 @@ export default function useScheduleForm({
     owed: false,
     unsaved: false,
   });
+  const confirmation = JSON.stringify([workspaceScope, authorization.value]);
+  const confirmsRoots = confirmedScope === confirmation;
   const {
     items: loadedProjectItems,
     namesById: projectNames,
@@ -292,6 +303,10 @@ export default function useScheduleForm({
    *  validates it even though no cadence travels with it. */
   const timingTouched = cadenceTouched || dirtyFields.timezone === true;
 
+  const choice =
+    !changesRoots || (confirmsRoots && authorization.scope === workspaceScope)
+      ? authorization.value
+      : null;
   const onSubmit = (values: ScheduleFormValues) => {
     /* The checks the form does not hold, such as a weekly cadence with no day, a cadence
        below the floor or an authorization still owed, decide here too: the save shortcut
@@ -317,6 +332,7 @@ export default function useScheduleForm({
         ...(dirtyFields.chatProjectId && pinnedProjectId == null
           ? { chatProjectId: values.chatProjectId || null }
           : {}),
+        ...(changesRoots && { codeWorkspaces: values.codeWorkspaces }),
         ...(cadenceTouched ? { cadence } : {}),
         ...(dirtyFields.timezone === true ? { timezone: values.timezone } : {}),
         ...(dirtyFields.mcpStrict === true ? { mcpStrict: values.mcpStrict } : {}),
@@ -348,7 +364,7 @@ export default function useScheduleForm({
         // overwritten, and the server answers 409 instead.
         payload: {
           ...payload,
-          ...(authorizes && authorization.value && { authorization: authorization.value }),
+          ...(authorizes && choice && { authorization: choice }),
           ...(openedConfigRevision.current != null
             ? { expectedConfigRevision: openedConfigRevision.current }
             : {}),
@@ -363,12 +379,13 @@ export default function useScheduleForm({
       ...(pinnedProjectId == null && values.chatProjectId
         ? { chatProjectId: values.chatProjectId }
         : {}),
+      ...(changesRoots && { codeWorkspaces: values.codeWorkspaces }),
       cadence: buildCadence(values),
       timezone: values.timezone,
       target: 'new' as const,
       enabled: true,
       ...(values.mcpStrict && { mcpStrict: true }),
-      ...(authorizes && authorization.value && { authorization: authorization.value }),
+      ...(authorizes && choice && { authorization: choice }),
     };
     // STABLE across retries of the SAME intent, which is the whole point: the server
     // commits the row and arms it in two writes, so a failure between them leaves the
@@ -453,7 +470,12 @@ export default function useScheduleForm({
     !belowFloor &&
     !isLoading &&
     // Something to allow, and nothing allowed yet: the schedule would only be refused its tools.
-    !(authorizes && authorization.owed && authorization.value == null);
+    !(
+      authorizes &&
+      (changesRoots
+        ? !confirmsRoots || (proposedRoots != null && choice == null)
+        : authorization.owed && choice == null)
+    );
 
   /** The offset disambiguates two similar names, which matters now that the zone is
    *  something the user picks rather than the browser's own. */
@@ -484,6 +506,24 @@ export default function useScheduleForm({
     dismissFailure,
     canSubmit,
     mcpRecoveryOutcomes,
+    workspaces: {
+      visible: supportsWorkspaces || schedule?.codeWorkspaces != null,
+      editable: supportsWorkspaces && authorizes,
+      selections: selectedWorkspaces,
+      proposed: proposedRoots,
+      changed: changesRoots,
+      scope: workspaceScope,
+      confirmed: confirmsRoots,
+      confirm: (checked: boolean) => setConfirmedScope(checked ? confirmation : null),
+      change: (selections: ScheduleFormValues['codeWorkspaces']) => {
+        setConfirmedScope(null);
+        form.setValue('codeWorkspaces', selections, { shouldDirty: true });
+      },
+      changeAgent: () => {
+        setConfirmedScope(null);
+        form.setValue('codeWorkspaces', null, { shouldDirty: true });
+      },
+    },
     authorization: {
       enabled: authorizes,
       onChange: setAuthorization,

@@ -235,6 +235,7 @@ export const AppService = async (params?: {
     fileTrashBatchSize: config.fileTrashBatchSize,
     fileTrashRetentionDays: config.fileTrashRetentionDays,
     fileListLimit: config.fileListLimit,
+    fileSearchMaxLength: config.fileSearchMaxLength,
     projects,
     registration,
     nameChange: config.nameChange,

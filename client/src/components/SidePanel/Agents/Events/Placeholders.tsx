@@ -25,6 +25,7 @@ export default function Placeholders({
   events,
   prompt,
   onInsert,
+  portal = false,
 }: {
   menuId: string;
   provider: string;
@@ -32,6 +33,8 @@ export default function Placeholders({
   events: readonly string[];
   prompt: string;
   onInsert: (placeholder: string) => void;
+  /** Whether to portal the menu to the document body (true outside focus-trapping dialogs). */
+  portal?: boolean;
 }) {
   const localize = useLocalize();
   const [open, setOpen] = useState(false);
@@ -75,8 +78,7 @@ export default function Placeholders({
       >
         <DropdownPopup
           menuId={menuId}
-          // The dialog traps focus, so a menu portaled to the body could not be used.
-          portal={false}
+          portal={portal}
           focusLoop
           unmountOnHide
           isOpen={open}

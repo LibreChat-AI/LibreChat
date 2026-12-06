@@ -3,11 +3,15 @@ import { getDefaultStore } from 'jotai';
 import '@testing-library/jest-dom/extend-expect';
 import { MemoryRouter } from 'react-router-dom';
 import { MessagesSquare, NotebookPen } from 'lucide-react';
-import { act, cleanup, render, fireEvent, screen, within } from '@testing-library/react';
+import { QueryKeys, SystemRoles, roleDefaults } from 'librechat-data-provider';
+import { act, cleanup, render, fireEvent, screen, within, waitFor } from '@testing-library/react';
+import type { TUser } from 'librechat-data-provider';
+import type { TAuthContext } from '~/common';
 import type { NavLink } from '~/common';
 import { ActivePanelProvider, DEFAULT_PANEL, activePanelAtom } from '~/Providers';
 import { leaveGuardAtom } from '~/components/Workspace/Page/guard';
 import { createBalanceTestHarness } from 'test/balance';
+import { AuthContext } from '~/hooks/AuthContext';
 
 const mockNewConversation = jest.fn();
 const mockClearMessagesCache = jest.fn();
@@ -151,6 +155,44 @@ describe('ExpandedPanel', () => {
       );
       expect(screen.queryByTestId('close-sidebar-button')).not.toBeInTheDocument();
       expect(screen.queryByTestId('open-sidebar-button')).not.toBeInTheDocument();
+    });
+
+    it('disables rail transitions while animateLayout is false', () => {
+      const { rerender } = render(
+        <MemoryRouter>
+          <harness.Wrapper>
+            <ActivePanelProvider>
+              <ExpandedPanel
+                links={createLinks()}
+                expanded={false}
+                switchToHistory={true}
+                showLabels={false}
+                animateLayout={false}
+              />
+            </ActivePanelProvider>
+          </harness.Wrapper>
+        </MemoryRouter>,
+      );
+
+      const rail = screen.getByTestId('new-chat-button').closest('[data-sidebar-labels]');
+      expect(rail).toHaveAttribute('data-sidebar-transition', 'none');
+
+      rerender(
+        <MemoryRouter>
+          <harness.Wrapper>
+            <ActivePanelProvider>
+              <ExpandedPanel
+                links={createLinks()}
+                expanded={false}
+                switchToHistory={true}
+                showLabels={true}
+                animateLayout={true}
+              />
+            </ActivePanelProvider>
+          </harness.Wrapper>
+        </MemoryRouter>,
+      );
+      expect(rail).not.toHaveAttribute('data-sidebar-transition');
     });
   });
 
@@ -317,6 +359,81 @@ describe('ExpandedPanel', () => {
 
       expect(mockNewConversation).toHaveBeenCalledTimes(1);
       expect(getDefaultStore().get(activePanelAtom)).toBe('prompts');
+    });
+  });
+
+  describe('loading stability and footer layout', () => {
+    it('holds capability-gated rail links while initial session queries are pending, then commits them together', async () => {
+      let resolveRole!: (value: unknown) => void;
+      const rolePromise = harness.client.fetchQuery(
+        [QueryKeys.roles, SystemRoles.ADMIN],
+        () => new Promise((resolve) => (resolveRole = resolve)),
+      );
+
+      let authValue: TAuthContext = {
+        user: { id: 'u1', role: SystemRoles.ADMIN } as TUser,
+        token: 'tok',
+        isAuthenticated: true,
+        roles: {},
+      } as unknown as TAuthContext;
+
+      const links: NavLink[] = [
+        ...createLinks(),
+        { title: 'com_nav_setting_mcp' as const, icon: NotebookPen, id: 'mcp-builder' },
+        { title: 'com_insights_navigation' as const, icon: NotebookPen, id: 'insights' },
+      ];
+
+      const renderWithAuth = () => (
+        <harness.Wrapper>
+          <AuthContext.Provider value={authValue}>
+            <MemoryRouter initialEntries={['/insights']}>
+              <ActivePanelProvider>
+                <ExpandedPanel
+                  links={links}
+                  expanded={true}
+                  onCollapse={jest.fn()}
+                  onExpand={jest.fn()}
+                  switchToHistory={true}
+                />
+              </ActivePanelProvider>
+            </MemoryRouter>
+          </AuthContext.Provider>
+        </harness.Wrapper>
+      );
+
+      const { rerender } = render(renderWithAuth());
+
+      expect(screen.getByTestId('close-sidebar-button')).toBeInTheDocument();
+      expect(screen.getByTestId('new-chat-button')).toBeInTheDocument();
+      expect(screen.getByTestId('sidebar-rail-loading')).toHaveAttribute('aria-busy', 'true');
+      expect(screen.queryByTestId('nav-panel-conversations')).not.toBeInTheDocument();
+      expect(screen.queryByTestId('nav-panel-insights')).not.toBeInTheDocument();
+
+      resolveRole(roleDefaults[SystemRoles.ADMIN]);
+      await rolePromise;
+
+      authValue = {
+        ...authValue,
+        roles: { [SystemRoles.ADMIN]: roleDefaults[SystemRoles.ADMIN] },
+      } as unknown as TAuthContext;
+      rerender(renderWithAuth());
+
+      await waitFor(() => {
+        expect(screen.queryByTestId('sidebar-rail-loading')).not.toBeInTheDocument();
+        expect(screen.getByTestId('nav-panel-conversations')).toBeInTheDocument();
+        expect(screen.getByTestId('nav-panel-prompts')).toBeInTheDocument();
+        expect(screen.getByTestId('nav-panel-mcp-builder')).toBeInTheDocument();
+        expect(screen.getByTestId('nav-panel-insights')).toBeInTheDocument();
+      });
+    });
+
+    it('keeps Credits and AccountSettings as sibling flex items rather than inside a shared mt-auto wrapper', async () => {
+      renderPanel({ expanded: true });
+      const accountSettings = await screen.findByTestId('account-settings');
+      const accountWrapper = accountSettings.parentElement;
+      expect(accountWrapper).toHaveClass('shrink-0');
+      expect(accountWrapper).not.toHaveClass('mt-auto');
+      expect(accountWrapper?.previousElementSibling).toHaveClass('shrink-0', 'empty:hidden');
     });
   });
 });

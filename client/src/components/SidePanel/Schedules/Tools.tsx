@@ -1,6 +1,8 @@
+import { useId, useState } from 'react';
 import { Controller } from 'react-hook-form';
 import { Checkbox, Label } from '@librechat/client';
 import type { ScheduleForm } from './form';
+import { WorkspaceFields } from '~/components/SidePanel/Agents/Events/Workspaces';
 import { useLocalize } from '~/hooks';
 import Authorize from './Authorize';
 import { FORM_ID } from './values';
@@ -9,14 +11,20 @@ import { FORM_ID } from './values';
  *  where consent is on, what the agent may use while its owner is away. */
 export default function Tools({ f }: { f: ScheduleForm }) {
   const localize = useLocalize();
+  const title = useId();
+  const [editingAgent, edit] = useState<string | null>(null);
   const {
     control,
     schedule,
     authorization,
+    workspaces,
     values: { selectedAgentId },
   } = f;
   return (
-    <div className="flex flex-col gap-4">
+    <section aria-labelledby={title} className="flex flex-col gap-4">
+      <h2 id={title} className="text-sm font-medium">
+        {localize('com_ui_events_grant_title')}
+      </h2>
       <Controller
         name="mcpStrict"
         control={control}
@@ -44,14 +52,48 @@ export default function Tools({ f }: { f: ScheduleForm }) {
           </div>
         )}
       />
+      {workspaces.visible && selectedAgentId !== '' && (
+        <WorkspaceFields
+          agentId={selectedAgentId}
+          selections={workspaces.selections}
+          editing={editingAgent === selectedAgentId}
+          onEdit={(open) => edit(open ? selectedAgentId : null)}
+          onChange={(selections) => {
+            workspaces.change(selections);
+            edit(null);
+          }}
+          readOnly={!workspaces.editable}
+          saving={f.isLoading}
+          note="com_ui_schedule_workspaces_note"
+        />
+      )}
       {authorization.enabled && selectedAgentId !== '' && (
         <Authorize
-          key={selectedAgentId}
+          key={workspaces.scope}
+          scope={workspaces.scope}
+          proposedRoots={workspaces.proposed}
           agentId={selectedAgentId}
           scheduleId={schedule && selectedAgentId === schedule.agent_id ? schedule.id : undefined}
           onChange={authorization.onChange}
         />
       )}
-    </div>
+      {authorization.enabled && workspaces.changed && selectedAgentId !== '' && (
+        <div className="flex items-center gap-2">
+          <Checkbox
+            id={`${FORM_ID}-workspace-confirm`}
+            aria-labelledby={`${FORM_ID}-workspace-confirm-label`}
+            checked={workspaces.confirmed}
+            onCheckedChange={(checked) => workspaces.confirm(checked === true)}
+          />
+          <Label
+            id={`${FORM_ID}-workspace-confirm-label`}
+            htmlFor={`${FORM_ID}-workspace-confirm`}
+            className="text-sm"
+          >
+            {localize('com_ui_schedule_workspaces_confirm')}
+          </Label>
+        </div>
+      )}
+    </section>
   );
 }

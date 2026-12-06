@@ -16,6 +16,7 @@ const {
   isPendingActionStale,
   resolveToolApprovalResume,
   recordToolApprovalAllows,
+  resolveAgentBuilderAllowAlwaysPolicy,
   resolveRequestTenantId,
   getPluginHookSource,
   resolveAskUserQuestionResume,
@@ -1843,7 +1844,7 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle)
       // terminalizes only this claimed job before initializeClient can start provider
       // or tool work.
       const claimedProjectContextConflict = await rejectChangedResumeProjectContext(
-        { req, conversationId, expectedKey: pendingAction?.projectContextKey },
+        { req, conversationId, expectedKey: pendingAction?.projectContextKey, job: job.metadata },
         {
           getConvo,
           getChatProject,
@@ -2054,7 +2055,9 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle)
       await recordToolApprovalAllows({
         userId,
         conversationId,
-        policy: req.config?.endpoints?.[EModelEndpoint.agents]?.toolApproval,
+        policy: resolveAgentBuilderAllowAlwaysPolicy(
+          req.config?.endpoints?.[EModelEndpoint.agents],
+        ),
         pendingAction,
         resolutions: req.body.decisions,
         agents: reachableAgents,

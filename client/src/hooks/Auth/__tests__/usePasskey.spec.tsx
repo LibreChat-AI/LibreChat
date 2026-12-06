@@ -1,5 +1,11 @@
 import { act, renderHook, waitFor } from '@testing-library/react';
 import { clearTwoFactorSetupToken, readTwoFactorSetupToken } from 'librechat-data-provider';
+import {
+  isLogoutPending,
+  retryLogout,
+  markLogoutPending,
+  clearLogoutPending,
+} from '~/utils/logout';
 import { usePasskeySignIn } from '../usePasskey';
 
 type Deferred = {
@@ -160,6 +166,54 @@ describe('usePasskeySignIn', () => {
         replace: true,
       });
       expect(readTwoFactorSetupToken()).toBeFalsy();
+    });
+
+    it('keeps a pending logout while the sign-in still needs a second factor', async () => {
+      markLogoutPending();
+
+      await signInWith({ twoFAPending: true, tempToken: 'challenge-token' });
+
+      expect(isLogoutPending()).toBe(true);
+      clearLogoutPending();
+    });
+
+    it('clears a pending logout once the passkey sign-in completes', async () => {
+      markLogoutPending();
+
+      await signInWith({ token: 'token', user: { id: 'user-1' } });
+
+      expect(isLogoutPending()).toBe(false);
+    });
+
+    it('verifies the passkey only after the logout retry in flight has answered', async () => {
+      let answer: () => void = () => undefined;
+      retryLogout(
+        () =>
+          new Promise<void>((resolve) => {
+            answer = resolve;
+          }),
+      );
+      mockStartAuthentication.mockImplementation(({ useBrowserAutofill }) =>
+        useBrowserAutofill ? deferred().promise : Promise.resolve({ id: 'credential' }),
+      );
+      mockVerifyPasskeyLogin.mockResolvedValue({ twoFAPending: true, tempToken: 'challenge' });
+      const { result } = renderHook(() => usePasskeySignIn({ enabled: true }));
+
+      let signIn: Promise<void> = Promise.resolve();
+      act(() => {
+        signIn = result.current.signIn();
+      });
+      await waitFor(() => expect(mockStartAuthentication).toHaveBeenCalledTimes(2));
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(mockVerifyPasskeyLogin).not.toHaveBeenCalled();
+
+      await act(async () => {
+        answer();
+        await signIn;
+      });
+      expect(mockVerifyPasskeyLogin).toHaveBeenCalledTimes(1);
     });
   });
 });

@@ -208,7 +208,7 @@ describe('createToolExecuteHandler — background tasks at shutdown', () => {
       persistBackgroundCodeResult: () => new Promise(() => undefined),
     });
 
-    await runBatch(handler, {
+    const [dispatch] = await runBatch(handler, {
       toolCalls: [
         {
           id: 'call-code-harvest',
@@ -224,13 +224,21 @@ describe('createToolExecuteHandler — background tasks at shutdown', () => {
     await flushMicrotasks();
     await flushMicrotasks();
     expect(adapter.persistResult).not.toHaveBeenCalled();
+    const taskId = JSON.parse(dispatch.content).background_task_id;
+    const task = registry.get('shutdown_user', 'shutdown_convo', taskId);
+    if (task?.settledAt == null) throw new Error('Expected the code task to have settled');
+    const settledAt = new Date(task.settledAt);
 
     const summary = await registry.drainForShutdown(drainOptions());
 
     expect(summary).toEqual({ tracked: 1, interrupted: 0, flushed: 1, unsettled: 0 });
     expect(adapter.persistResult).toHaveBeenCalledTimes(1);
     expect(adapter.persistResult).toHaveBeenCalledWith(
-      expect.objectContaining({ status: 'completed', output: expect.stringContaining('hello') }),
+      expect.objectContaining({
+        status: 'completed',
+        output: expect.stringContaining('hello'),
+        settledAt,
+      }),
     );
   });
 

@@ -41,15 +41,17 @@ import {
   useUploadAgentAvatarMutation,
 } from '~/data-provider';
 import {
+  createProviderOption,
+  getAvailableAgentSelection,
+  getDefaultAgentFormValues,
+  getApiErrorAgentIds,
+  getApiErrorMessage,
+} from '~/utils';
+import {
   isRestrictedInstructionsPrompt,
   getInstructionsPromptErrorCode,
   instructionsPromptErrorKeys,
 } from './instructionsPromptUtils';
-import {
-  createProviderOption,
-  getAvailableAgentSelection,
-  getDefaultAgentFormValues,
-} from '~/utils';
 import { pruneAgentModelParameters, resolveAgentParameterSettings } from './parameters';
 import { WorkspaceActions, useWorkspace } from '~/components/Workspace/presentation';
 import { useSelectAgent, useLocalize, useAuthContext, useHasAccess } from '~/hooks';
@@ -65,10 +67,12 @@ import Failed from '~/components/Workspace/Page/Failed';
 import { LoadError } from './InstructionsPromptFields';
 import AgentPanelSkeleton from './AgentPanelSkeleton';
 import { agentHistoryOpenAtom } from './Page/state';
+import { PanelTransition } from '~/components/ui';
 import VersionPanel from './Version/VersionPanel';
 import { hasUnsavedEdits } from './Page/unsaved';
 import useQueuedSave from './Page/queue';
 import PageLoading from './Page/Loading';
+import Leaving from './Page/Leaving';
 import Back from './Page/Back';
 import '~/components/Workspace/Page/page.css';
 import './Page/page.css';
@@ -82,6 +86,26 @@ import ModelPanel from './ModelPanel';
 import Channels from './Channels';
 
 /* Helpers */
+function getSaveErrorToastMessage(
+  err: unknown,
+  baseKey: 'com_agents_update_error' | 'com_agents_create_error',
+  localize: (key: TranslationKeys, vars?: Record<string, unknown>) => string,
+): string {
+  const instructionsPromptErrorCode = getInstructionsPromptErrorCode(err);
+  if (instructionsPromptErrorCode) {
+    return localize(instructionsPromptErrorKeys[instructionsPromptErrorCode]);
+  }
+  const fallback =
+    err != null && typeof err === 'object' && 'message' in err && typeof err.message === 'string'
+      ? err.message.trim()
+      : '';
+  const detail = getApiErrorMessage(err, fallback);
+  const agentIds = getApiErrorAgentIds(err);
+  return `${localize(baseKey)}${
+    detail ? ` ${localize('com_ui_error')}: ${detail}` : ''
+  }${agentIds ? ` (${agentIds.join(', ')})` : ''}`;
+}
+
 function getUpdateToastMessage(
   noVersionChange: boolean,
   avatarActionState: AgentForm['avatar_action'],
@@ -909,19 +933,8 @@ export default function AgentPanel() {
     },
     onError: (err) => {
       afterSave.drop();
-      const instructionsPromptErrorCode = getInstructionsPromptErrorCode(err);
-      if (instructionsPromptErrorCode) {
-        showToast({
-          message: localize(instructionsPromptErrorKeys[instructionsPromptErrorCode]),
-          status: 'error',
-        });
-        return;
-      }
-      const error = err as Error;
       showToast({
-        message: `${localize('com_agents_update_error')}${
-          error.message ? ` ${localize('com_ui_error')}: ${error.message}` : ''
-        }`,
+        message: getSaveErrorToastMessage(err, 'com_agents_update_error', localize),
         status: 'error',
       });
     },
@@ -958,19 +971,8 @@ export default function AgentPanel() {
     },
     onError: (err) => {
       afterSave.drop();
-      const instructionsPromptErrorCode = getInstructionsPromptErrorCode(err);
-      if (instructionsPromptErrorCode) {
-        showToast({
-          message: localize(instructionsPromptErrorKeys[instructionsPromptErrorCode]),
-          status: 'error',
-        });
-        return;
-      }
-      const error = err as Error;
       showToast({
-        message: `${localize('com_agents_create_error')}${
-          error.message ? ` ${localize('com_ui_error')}: ${error.message}` : ''
-        }`,
+        message: getSaveErrorToastMessage(err, 'com_agents_create_error', localize),
         status: 'error',
       });
     },
@@ -1448,6 +1450,7 @@ export default function AgentPanel() {
 
   return (
     <FormProvider {...methods}>
+      <Leaving onSaveAndLeave={saveThen} />
       <form
         id={formId}
         onSubmit={handleSubmit(onSubmit)}
@@ -1516,30 +1519,32 @@ export default function AgentPanel() {
               </div>
             </div>
           )}
-          {canEditAgent &&
-            selectionReady &&
-            !agentQuery.isInitialLoading &&
-            activePanel === Panel.model &&
-            modelPanel}
-          {canEditAgent &&
-            selectionReady &&
-            !agentQuery.isInitialLoading &&
-            activePanel === Panel.builder && (
-              <AgentConfig
-                instructionsPromptStatus={instructionsPromptStatus}
-                onRetryInstructionsPrompt={retryInstructionsPrompt}
-                channels={channelsSection}
-                events={eventsSection}
-                providers={providers}
-              />
-            )}
-          {/* Without the editor the builder is not drawn, so a sharer still gets the section here. */}
-          {!canEditAgent && channelsSection}
-          {!canEditAgent && eventsSection}
-          {canEditAgent &&
-            selectionReady &&
-            !agentQuery.isInitialLoading &&
-            activePanel === Panel.advanced && <AdvancedPanel />}
+          <PanelTransition id={activePanel ?? Panel.builder} skipInitial>
+            {canEditAgent &&
+              selectionReady &&
+              !agentQuery.isInitialLoading &&
+              activePanel === Panel.model &&
+              modelPanel}
+            {canEditAgent &&
+              selectionReady &&
+              !agentQuery.isInitialLoading &&
+              activePanel === Panel.builder && (
+                <AgentConfig
+                  instructionsPromptStatus={instructionsPromptStatus}
+                  onRetryInstructionsPrompt={retryInstructionsPrompt}
+                  channels={channelsSection}
+                  events={eventsSection}
+                  providers={providers}
+                />
+              )}
+            {/* Without the editor the builder is not drawn, so a sharer still gets the section here. */}
+            {!canEditAgent && channelsSection}
+            {!canEditAgent && eventsSection}
+            {canEditAgent &&
+              selectionReady &&
+              !agentQuery.isInitialLoading &&
+              activePanel === Panel.advanced && <AdvancedPanel />}
+          </PanelTransition>
         </div>
         {footer}
       </form>

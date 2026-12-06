@@ -1,30 +1,32 @@
-import { useCallback, useContext, useRef, useState } from 'react';
+import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { Folder, Trash2 } from 'lucide-react';
 import * as Toast from '@radix-ui/react-toast';
-import { dataService, FileContext } from 'librechat-data-provider';
+import { useQueryClient } from '@tanstack/react-query';
+import { dataService, FileContext, QueryKeys } from 'librechat-data-provider';
 import {
   Alert,
   Button,
   OGDialog,
   OGDialogContent,
   OGDialogTitle,
+  Radio,
   ToastViewport,
-  Tabs,
-  TabsList,
-  TabsTrigger,
-  TabsContent,
 } from '@librechat/client';
-import type { TFile } from 'librechat-data-provider';
+import type { FileListSortBy, FileListSortOrder, TFile } from 'librechat-data-provider';
 import type { OnTrashed } from '~/hooks/Files/useDeleteFilesFromTable';
 import type { RestoreAttachments } from '~/hooks/Files/useDraftUndo';
 import { DraftUndoContext } from '~/hooks/Files/useDraftUndo';
+import { useFilesInfiniteQuery } from '~/data-provider';
 import useFileTrash from '~/hooks/Files/useFileTrash';
-import { useGetFiles } from '~/data-provider';
 import { useLocalize } from '~/hooks';
 import { displayName } from './name';
 import { DataTable } from './Table';
 import Loading from './Loading';
+import { cn } from '~/utils';
 import Trash from './Trash';
+
+const FILE_PAGE_SIZE = 50;
+const SEARCH_DEBOUNCE_MS = 200;
 
 export function MyFilesModal({
   open,
@@ -36,7 +38,15 @@ export function MyFilesModal({
   triggerRef?: React.RefObject<HTMLElement | null>;
 }) {
   const localize = useLocalize();
+  const queryClient = useQueryClient();
   const [trash, setTrash] = useState(false);
+  const [hasLoaded, setHasLoaded] = useState(false);
+  const [searchInput, setSearchInput] = useState('');
+  const [debouncedSearch, setDebouncedSearch] = useState('');
+  const [source, setSource] = useState<string>();
+  const [context, setContext] = useState<string>();
+  const [sortBy, setSortBy] = useState<FileListSortBy>('updatedAt');
+  const [sortOrder, setSortOrder] = useState<FileListSortOrder>('desc');
   const [offer, setOffer] = useState<{
     ids: string[];
     restore?: RestoreAttachments;
@@ -44,10 +54,99 @@ export function MyFilesModal({
   }>();
   const undo = useFileTrash('restoreFile');
   const capture = useContext(DraftUndoContext);
-  const onTrashed: OnTrashed = (ids, restore) => {
-    undo.reset();
-    setOffer({ ids, restore, retry: false });
-  };
+
+  useEffect(() => {
+    if (searchInput === '') {
+      setDebouncedSearch('');
+      return;
+    }
+    const timer = window.setTimeout(() => setDebouncedSearch(searchInput), SEARCH_DEBOUNCE_MS);
+    return () => window.clearTimeout(timer);
+  }, [searchInput]);
+
+  const queryParams = useMemo(
+    () => ({
+      limit: FILE_PAGE_SIZE,
+      sortBy,
+      sortOrder,
+      ...(debouncedSearch ? { search: debouncedSearch } : {}),
+      ...(source ? { source } : {}),
+      ...(context ? { context } : {}),
+    }),
+    [debouncedSearch, source, context, sortBy, sortOrder],
+  );
+
+  const query = useFilesInfiniteQuery(queryParams, { enabled: open });
+
+  useEffect(() => {
+    if (query.data) {
+      setHasLoaded(true);
+    }
+  }, [query.data]);
+
+  const files = useMemo<TFile[]>(() => {
+    if (!query.data?.pages) return [];
+    const seen = new Set<string>();
+    const list: TFile[] = [];
+    const unnamed = localize('com_files_unnamed');
+    for (const page of query.data.pages) {
+      for (const file of page.files) {
+        if (seen.has(file.file_id)) continue;
+        seen.add(file.file_id);
+        list.push({
+          ...file,
+          filename: displayName(file, unnamed),
+          context: file.context ?? FileContext.unknown,
+        });
+      }
+    }
+    return list;
+  }, [query.data, localize]);
+
+  const firstPage = query.data?.pages[0];
+  const total = firstPage?.total;
+  const facets = firstPage?.facets;
+
+  const { fetchNextPage, refetch, isError: isQueryError } = query;
+
+  const handleFetchNextPage = useCallback(() => {
+    void fetchNextPage({ cancelRefetch: false });
+  }, [fetchNextPage]);
+
+  const handleRetry = useCallback(() => {
+    const fetch = queryClient.getQueryState([QueryKeys.filesPage, queryParams])?.fetchMeta;
+    if (isQueryError && fetch?.fetchMore?.direction === 'forward') {
+      void fetchNextPage({ cancelRefetch: false });
+    } else {
+      void refetch();
+    }
+  }, [isQueryError, fetchNextPage, refetch, queryClient, queryParams]);
+
+  const { reset: resetUndo } = undo;
+
+  const onTrashed = useCallback<OnTrashed>(
+    (ids, restore) => {
+      resetUndo();
+      setOffer({ ids, restore, retry: false });
+    },
+    [resetUndo],
+  );
+
+  const handleClearAllFilters = useCallback(() => {
+    setSearchInput('');
+    setDebouncedSearch('');
+    setSource(undefined);
+    setContext(undefined);
+  }, []);
+
+  const handleSortChange = useCallback(
+    (nextSortBy: FileListSortBy, nextSortOrder: FileListSortOrder) => {
+      setSortBy(nextSortBy);
+      setSortOrder(nextSortOrder);
+    },
+    [],
+  );
+
   async function restoreFiles() {
     if (!offer || undo.isLoading) return;
     let failed = offer.ids;
@@ -70,8 +169,8 @@ export function MyFilesModal({
       });
     }
   }
-  const returnFocusRef = useRef<HTMLElement | null>(null);
 
+  const returnFocusRef = useRef<HTMLElement | null>(null);
   const title = useRef<HTMLHeadingElement>(null);
   const captureReturnFocus = useCallback(
     (event: Event) => {
@@ -97,18 +196,32 @@ export function MyFilesModal({
     [triggerRef],
   );
 
-  const {
-    data: files,
-    isError,
-    refetch,
-  } = useGetFiles<TFile[]>({
-    select: (files) =>
-      files.map((file) => ({
-        ...file,
-        filename: displayName(file, localize('com_files_unnamed')),
-        context: file.context ?? FileContext.unknown,
-      })),
-  });
+  const viewOptions = useMemo(
+    () => [
+      {
+        value: 'files',
+        label: localize('com_files_tab_files'),
+        icon: <Folder className="size-4" />,
+      },
+      {
+        value: 'trash',
+        label: localize('com_files_trash'),
+        icon: <Trash2 className="size-4" />,
+      },
+    ],
+    [localize],
+  );
+
+  const showTable = hasLoaded || Boolean(query.data || searchInput || source || context);
+
+  // Move initial dialog focus from the fallback title onto the filter input once
+  // the first page mounts on non-mobile viewports.
+  useEffect(() => {
+    if (!open || trash || !showTable) return;
+    if (window.matchMedia('(max-width: 639px)').matches) return;
+    if (document.activeElement !== title.current) return;
+    title.current?.closest('[role="dialog"]')?.querySelector<HTMLElement>('#files-filter')?.focus();
+  }, [open, trash, showTable]);
 
   return (
     <OGDialog
@@ -117,6 +230,13 @@ export function MyFilesModal({
         if (!next) {
           setOffer(undefined);
           setTrash(false);
+          setHasLoaded(false);
+          setSearchInput('');
+          setDebouncedSearch('');
+          setSource(undefined);
+          setContext(undefined);
+          setSortBy('updatedAt');
+          setSortOrder('desc');
           undo.reset();
         }
         onOpenChange(next);
@@ -126,56 +246,64 @@ export function MyFilesModal({
       <OGDialogContent
         title={localize('com_nav_my_files')}
         onOpenAutoFocus={captureReturnFocus}
-        className="flex h-[84dvh] max-h-[84dvh] w-11/12 max-w-5xl flex-col overflow-hidden"
+        className="flex h-[84dvh] max-h-[84dvh] w-11/12 max-w-5xl flex-col overflow-hidden max-sm:px-3"
       >
         <OGDialogTitle className="sr-only" tabIndex={-1} ref={title}>
           {localize('com_nav_my_files')}
         </OGDialogTitle>
-        <Tabs
-          value={trash ? 'trash' : 'files'}
-          onValueChange={(value) => setTrash(value === 'trash')}
-          className="flex min-h-0 flex-1 flex-col"
-        >
-          <div className="bg-surface-secondary mb-3 self-start rounded-lg p-1">
-            <TabsList asChild>
-              <div className="bg-surface-secondary">
-                <TabsTrigger value="files">
-                  <Folder className="me-2 size-4" />
-                  {localize('com_files_tab_files')}
-                </TabsTrigger>
-                <TabsTrigger value="trash">
-                  <Trash2 className="me-2 size-4" />
-                  {localize('com_files_trash')}
-                </TabsTrigger>
-              </div>
-            </TabsList>
-          </div>
-          <TabsContent
-            value="trash"
-            flush
-            className="flex min-h-0 flex-1 flex-col data-[state=inactive]:hidden"
-          >
-            {/* Reserve the Files toolbar slot across every Trash state. */}
-            <div aria-hidden="true" className="h-theme-button-sm mb-3 min-h-9 shrink-0" />
-            <Trash />
-          </TabsContent>
-          <TabsContent
-            value="files"
-            flush
-            className="flex min-h-0 flex-1 flex-col data-[state=inactive]:hidden"
-          >
-            {files && <DataTable data={files} onTrashed={onTrashed} capture={capture} />}
-            {!files && isError && (
+        <div className="flex min-h-0 flex-1 flex-col">
+          <Radio
+            options={viewOptions}
+            value={trash ? 'trash' : 'files'}
+            onChange={(value) => setTrash(value === 'trash')}
+            aria-label={localize('com_nav_my_files')}
+            className="mb-3 self-start"
+          />
+          {trash && (
+            <div className="flex min-h-0 flex-1 flex-col">
+              <Trash />
+            </div>
+          )}
+          <div hidden={trash} className={cn('flex min-h-0 flex-1 flex-col', trash && 'hidden')}>
+            {showTable && (
+              <DataTable
+                data={files}
+                total={total}
+                facets={facets}
+                search={searchInput}
+                activeSearch={debouncedSearch}
+                onSearchChange={setSearchInput}
+                source={source}
+                context={context}
+                onSourceChange={setSource}
+                onContextChange={setContext}
+                onClearAllFilters={handleClearAllFilters}
+                sortBy={sortBy}
+                sortOrder={sortOrder}
+                onSortChange={handleSortChange}
+                hasNextPage={Boolean(query.hasNextPage)}
+                isLoading={query.isLoading}
+                isFetching={query.isFetching}
+                isFetchingNextPage={query.isFetchingNextPage}
+                isError={query.isError}
+                onFetchNextPage={handleFetchNextPage}
+                onRetry={handleRetry}
+                pagesLoaded={query.data?.pages.length ?? 0}
+                onTrashed={onTrashed}
+                capture={capture}
+              />
+            )}
+            {!showTable && query.isError && (
               <Alert variant="error">
                 {localize('com_files_load_error')}
-                <Button variant="outline" onClick={() => void refetch()}>
+                <Button variant="outline" onClick={handleRetry}>
                   {localize('com_ui_retry')}
                 </Button>
               </Alert>
             )}
-            {!files && !isError && <Loading />}
-          </TabsContent>
-        </Tabs>
+            {!showTable && !query.isError && <Loading />}
+          </div>
+        </div>
         <Toast.Provider>
           {offer && !offer.retry && (
             <Toast.Root

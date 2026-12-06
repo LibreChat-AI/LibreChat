@@ -7,6 +7,7 @@ import type { Endpoint, LocalizeFunction } from '~/common';
 import { EndpointModelItem, VIRTUALIZE_THRESHOLD } from './EndpointModelItem';
 import MarketplaceItem, { marketplaceSearchMatches } from './Marketplace';
 import { useModelSelectorContext } from '../ModelSelectorContext';
+import OverflowTooltip from '~/components/ui/OverflowTooltip';
 import { CustomMenuItem as MenuItem } from '../CustomMenu';
 import VirtualizedModelList from './VirtualizedModelList';
 import { shouldRenderEndpointOption } from '../utils';
@@ -218,50 +219,60 @@ export function SearchResults({ results, localize, searchValue }: SearchResultsP
         if (result.kind === 'spec') {
           const { spec } = result;
           return (
-            <MenuItem
+            <OverflowTooltip
               key={spec.name}
-              onClick={() => handleSelectSpec(spec)}
-              aria-selected={selectedSpec === spec.name || undefined}
-              aria-posinset={resultOffset + 1}
-              aria-setsize={listboxSetSize}
-              className={cn(
-                'flex w-full cursor-pointer justify-between rounded-lg px-2 text-sm',
-                spec.description ? 'items-start' : 'items-center',
-              )}
-            >
-              <div
-                className={cn(
-                  'flex w-full min-w-0 gap-2 px-1 py-1',
-                  spec.description ? 'items-start' : 'items-center',
-                )}
-              >
-                {(spec.showIconInMenu ?? true) && (
-                  <div className="shrink-0">
-                    <SpecIcon
-                      currentSpec={spec}
-                      endpointsConfig={endpointsConfig}
-                      agentAvatarURL={getSpecAgentAvatarURL(spec, agentsMap)}
-                    />
-                  </div>
-                )}
-                <div className="flex min-w-0 flex-col gap-1">
-                  <span className="truncate text-start">{spec.label}</span>
-                  <SpecDescription description={spec.description} />
-                </div>
-              </div>
-              {selectedSpec === spec.name && (
-                <>
-                  <CheckCircle2
+              description={spec.label}
+              side="top"
+              focusOutline="hidden"
+              tabIndex={-1}
+              render={
+                <MenuItem
+                  onClick={() => handleSelectSpec(spec)}
+                  aria-selected={selectedSpec === spec.name || undefined}
+                  aria-posinset={resultOffset + 1}
+                  aria-setsize={listboxSetSize}
+                  className={cn(
+                    'flex w-full cursor-pointer justify-between rounded-lg px-2 text-sm',
+                    spec.description ? 'items-start' : 'items-center',
+                  )}
+                >
+                  <div
                     className={cn(
-                      'text-text-primary size-4 shrink-0',
-                      spec.description ? 'mt-1' : '',
+                      'flex w-full min-w-0 gap-2 px-1 py-1',
+                      spec.description ? 'items-start' : 'items-center',
                     )}
-                    aria-hidden="true"
-                  />
-                  <VisuallyHidden>{localize('com_a11y_selected')}</VisuallyHidden>
-                </>
-              )}
-            </MenuItem>
+                  >
+                    {(spec.showIconInMenu ?? true) && (
+                      <div className="shrink-0">
+                        <SpecIcon
+                          currentSpec={spec}
+                          endpointsConfig={endpointsConfig}
+                          agentAvatarURL={getSpecAgentAvatarURL(spec, agentsMap)}
+                        />
+                      </div>
+                    )}
+                    <div className="flex min-w-0 flex-col items-start gap-1">
+                      <span data-overflow-target="" dir="auto" className="max-w-full truncate">
+                        {spec.label}
+                      </span>
+                      <SpecDescription description={spec.description} />
+                    </div>
+                  </div>
+                  {selectedSpec === spec.name && (
+                    <>
+                      <CheckCircle2
+                        className={cn(
+                          'text-text-primary size-4 shrink-0',
+                          spec.description ? 'mt-1' : '',
+                        )}
+                        aria-hidden="true"
+                      />
+                      <VisuallyHidden>{localize('com_a11y_selected')}</VisuallyHidden>
+                    </>
+                  )}
+                </MenuItem>
+              }
+            />
           );
         }
 

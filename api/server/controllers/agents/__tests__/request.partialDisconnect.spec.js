@@ -103,14 +103,24 @@ jest.mock('@librechat/api', () => ({
   getPromptAnchorMetadata: jest.requireActual('@librechat/api').getPromptAnchorMetadata,
   attachConversationCreatedAt: jest.requireActual('@librechat/api').attachConversationCreatedAt,
   resolveRunCodeWorkspaces: jest.requireActual('@librechat/api').resolveRunCodeWorkspaces,
-  shouldPersistCodeWorkspaceInitializationError:
-    jest.requireActual('@librechat/api').shouldPersistCodeWorkspaceInitializationError,
+  canPersistEventFireError: jest.requireActual('@librechat/api').canPersistEventFireError,
+  ensureEventTurnConversation: jest.requireActual('@librechat/api').ensureEventTurnConversation,
+  getInitializedAgentJobMetadata:
+    jest.requireActual('@librechat/api').getInitializedAgentJobMetadata,
+  persistEventTurnSnapshot: jest.requireActual('@librechat/api').persistEventTurnSnapshot,
+  shouldPersistEventInitializationError:
+    jest.requireActual('@librechat/api').shouldPersistEventInitializationError,
+  getConversationWriteContext: jest.requireActual('@librechat/api').getConversationWriteContext,
+  isExistingEventProjectTurn: jest.requireActual('@librechat/api').isExistingEventProjectTurn,
   resolvePersistableCodeEnvironmentDecision: (...args) =>
     jest.requireActual('@librechat/api').resolvePersistableCodeEnvironmentDecision(...args),
   getSafeErrorMetadata: jest.requireActual('@librechat/api').getSafeErrorMetadata,
   logGenerationStartFailure: jest.requireActual('@librechat/api').logGenerationStartFailure,
   startAgentProjectContextResolution:
     jest.requireActual('@librechat/api').startAgentProjectContextResolution,
+  prepareForegroundAppend: jest.fn(async ({ parent }) => ({ parent })),
+  foregroundAppendRetry: jest.requireActual('@librechat/api').foregroundAppendRetry,
+  isCompletionTurn: jest.requireActual('@librechat/api').isCompletionTurn,
   assertChatProjectInstructions: jest.requireActual('@librechat/api').assertChatProjectInstructions,
   getChatProjectTurnFailure: jest.requireActual('@librechat/api').getChatProjectTurnFailure,
   GenerationJobManager: mockGenerationJobManager,

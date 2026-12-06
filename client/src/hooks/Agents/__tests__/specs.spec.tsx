@@ -5,7 +5,7 @@ import { act, renderHook, waitFor, cleanup } from '@testing-library/react';
 import { dataService, PermissionBits, QueryKeys, EModelEndpoint } from 'librechat-data-provider';
 import type { AgentListResponse, TStartupConfig } from 'librechat-data-provider';
 import { activateCatalog, resetCatalogWarmup } from '~/hooks/useCatalogWarmup';
-import useModelSpecs from '../specs';
+import useModelSpecs, { getCachedVisibleAgentMap } from '../specs';
 
 jest.mock('librechat-data-provider', () => {
   const actual = jest.requireActual('librechat-data-provider');
@@ -104,4 +104,55 @@ it('removes inaccessible saved-agent specs after a genuinely empty VIEW catalog 
   await waitFor(() =>
     expect(result.current.map((spec) => spec.name)).toEqual(['plain', 'ephemeral']),
   );
+});
+
+describe('getCachedVisibleAgentMap', () => {
+  it('returns undefined when neither the single-agent lookup nor a complete VIEW catalog is cached', () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    expect(getCachedVisibleAgentMap(client, 'agent_view')).toBeUndefined();
+    expect(getCachedVisibleAgentMap(client, 'ephemeral')).toBeUndefined();
+    client.setQueryData([QueryKeys.agents, { requiredPermission: PermissionBits.VIEW }], {
+      pages: [response(['agent_other'], 'next-cursor')],
+      pageParams: [undefined],
+    });
+    expect(getCachedVisibleAgentMap(client, 'agent_view')).toBeUndefined();
+  });
+
+  it('uses a complete VIEW catalog to confirm agent presence or absence', () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    client.setQueryData([QueryKeys.agents, { requiredPermission: PermissionBits.VIEW }], {
+      pages: [response(['agent_view'])],
+      pageParams: [undefined],
+    });
+    expect(getCachedVisibleAgentMap(client, 'agent_view')).toEqual({
+      agent_view: expect.objectContaining({ id: 'agent_view' }),
+    });
+    expect(getCachedVisibleAgentMap(client, 'agent_hidden')).toEqual({});
+  });
+
+  it('treats single-agent 403/404 as confirmed unavailable and transient errors as unknown', async () => {
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+      logger: { log: console.log, warn: console.warn, error: () => {} },
+    });
+    await client
+      .fetchQuery([QueryKeys.agent, 'agent_404'], () =>
+        Promise.reject(Object.assign(new Error('not found'), { status: 404 })),
+      )
+      .catch(() => {});
+    await client
+      .fetchQuery([QueryKeys.agent, 'agent_403'], () =>
+        Promise.reject(Object.assign(new Error('forbidden'), { status: 403 })),
+      )
+      .catch(() => {});
+    await client
+      .fetchQuery([QueryKeys.agent, 'agent_500'], () =>
+        Promise.reject(Object.assign(new Error('server error'), { status: 500 })),
+      )
+      .catch(() => {});
+
+    expect(getCachedVisibleAgentMap(client, 'agent_404')).toEqual({});
+    expect(getCachedVisibleAgentMap(client, 'agent_403')).toEqual({});
+    expect(getCachedVisibleAgentMap(client, 'agent_500')).toBeUndefined();
+  });
 });

@@ -8,8 +8,9 @@ import type {
   TEndpointsConfig,
 } from 'librechat-data-provider';
 import type { useLocalize } from '~/hooks';
+import SelectedModelAvatar from '~/components/Chat/Menus/Endpoints/components/SelectedModelAvatar';
+import { resolveProviderIcon, resolveFallbackProvider } from '~/hooks/Endpoint/useProviderIcon';
 import SpecIcon from '~/components/Chat/Menus/Endpoints/components/SpecIcon';
-import { resolveProviderIcon } from '~/hooks/Endpoint/useProviderIcon';
 import { createEndpointIcon } from '~/hooks/Endpoint/useEndpoints';
 import { Endpoint, SelectedValues } from '~/common';
 import { getSpecAgentAvatarURL } from '~/utils';
@@ -159,31 +160,26 @@ export function getSelectedIcon({
       return null;
     }
 
+    const fallbackIcon = selectedEndpoint.icon
+      ? createEndpointIcon(
+          endpoint,
+          resolveProviderIcon({ endpoint, endpointsConfig }),
+          model,
+          resolveFallbackProvider({ endpoint, endpointsConfig }),
+        )
+      : React.createElement(Bot, {
+          size: 20,
+          className: 'icon-md shrink-0 text-text-primary',
+        });
+
     if (selectedEndpoint.modelIcons?.[model]) {
-      const iconUrl = selectedEndpoint.modelIcons[model];
-      return React.createElement(
-        'div',
-        { className: 'h-5 w-5 overflow-hidden rounded-full' },
-        React.createElement('img', {
-          src: iconUrl,
-          alt: model,
-          className: 'h-full w-full object-cover',
-        }),
-      );
+      return React.createElement(SelectedModelAvatar, {
+        src: selectedEndpoint.modelIcons[model],
+        fallback: fallbackIcon,
+      });
     }
 
-    if (selectedEndpoint.icon) {
-      return createEndpointIcon(
-        endpoint,
-        resolveProviderIcon({ endpoint, endpointsConfig }),
-        model,
-      );
-    }
-
-    return React.createElement(Bot, {
-      size: 20,
-      className: 'icon-md shrink-0 text-text-primary',
-    });
+    return fallbackIcon;
   }
 
   if (endpoint) {

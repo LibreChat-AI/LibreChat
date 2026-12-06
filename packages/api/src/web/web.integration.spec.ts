@@ -574,3 +574,208 @@ describe('web search credentials reach the search library', () => {
     ]);
   });
 });
+
+describe('web search rerankerTimeout reaches the reranker', () => {
+  let rerankDelayMs = 0;
+  let rerankCalls = 0;
+  const pendingTimers = new Set<ReturnType<typeof setTimeout>>();
+
+  const server = http.createServer((req, res) => {
+    const pathname = (req.url ?? '').split('?')[0];
+    req.resume();
+    req.on('end', () => {
+      res.setHeader('Content-Type', 'application/json');
+      if (pathname === '/v1/search') {
+        res.end(
+          JSON.stringify({
+            results: [
+              { title: 'LibreChat', url: 'https://www.librechat.ai/', snippet: 'Open source' },
+            ],
+          }),
+        );
+        return;
+      }
+      if (pathname === '/v1/fetch') {
+        res.end(JSON.stringify({ content: 'Scraped page content for reranking.' }));
+        return;
+      }
+      if (pathname === '/v1/rerank') {
+        rerankCalls += 1;
+        const respond = () => {
+          if (res.writableEnded || res.destroyed) {
+            return;
+          }
+          res.end(
+            JSON.stringify({
+              results: [
+                {
+                  index: 0,
+                  relevance_score: 0.99,
+                  document: { text: 'RERANKED_HIGHLIGHT_MARKER' },
+                },
+              ],
+            }),
+          );
+        };
+        if (rerankDelayMs <= 0) {
+          respond();
+          return;
+        }
+        const timer = setTimeout(() => {
+          pendingTimers.delete(timer);
+          respond();
+        }, rerankDelayMs);
+        pendingTimers.add(timer);
+        res.on('close', () => {
+          if (!res.writableEnded) {
+            clearTimeout(timer);
+            pendingTimers.delete(timer);
+          }
+        });
+        return;
+      }
+      res.statusCode = 404;
+      res.end();
+    });
+  });
+
+  let allowedAddress = '';
+  let originalEnv: NodeJS.ProcessEnv;
+
+  beforeAll(async () => {
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const { port } = server.address() as AddressInfo;
+    allowedAddress = `127.0.0.1:${port}`;
+  });
+
+  afterAll(async () => {
+    for (const timer of pendingTimers) {
+      clearTimeout(timer);
+    }
+    pendingTimers.clear();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  });
+
+  beforeEach(() => {
+    originalEnv = process.env;
+    process.env = { ...originalEnv };
+    process.env.KEENABLE_API_KEY = PLATFORM_KEY;
+    process.env.KEENABLE_API_URL = `http://${allowedAddress}/v1/search`;
+    process.env.KEENABLE_FETCH_URL = `http://${allowedAddress}/v1/fetch`;
+    process.env.JINA_API_KEY = 'jina-test-key';
+    process.env.JINA_API_URL = `http://${allowedAddress}/v1/rerank`;
+    rerankDelayMs = 0;
+    rerankCalls = 0;
+  });
+
+  afterEach(() => {
+    process.env = originalEnv;
+  });
+
+  async function runRerankedSearch(webSearchConfig: TCustomConfig['webSearch']): Promise<string> {
+    const { authenticated, authResult } = await loadWebSearchAuth({
+      userId: 'web-reranker-timeout-user',
+      webSearchConfig,
+      loadAuthValues: async ({ authFields }) => {
+        const values: Record<string, string> = {};
+        for (const field of authFields) {
+          if (process.env[field]) {
+            values[field] = process.env[field] as string;
+          }
+        }
+        return values;
+      },
+    });
+    expect(authenticated).toBe(true);
+
+    const { firecrawlOptions: _firecrawlOptions, ...searchConfig } = authResult;
+    const agents = resolveWebSearchSSRFAgents(authResult, webSearchConfig?.allowedAddresses);
+    const tool = createSearchTool({
+      ...searchConfig,
+      ...agents,
+      logger,
+    });
+    const output = await tool.invoke({ query: 'librechat' });
+    return typeof output === 'string' ? output : String(output);
+  }
+
+  function makeConfig(rerankerTimeout?: number): TCustomConfig['webSearch'] {
+    return loadWebSearchConfig({
+      searchProvider: SearchProviders.KEENABLE,
+      scraperProvider: ScraperProviders.KEENABLE,
+      rerankerType: RerankerTypes.JINA,
+      allowedAddresses: [allowedAddress],
+      ...(rerankerTimeout != null && { rerankerTimeout }),
+    });
+  }
+
+  it('aborts a slow reranker when rerankerTimeout is exceeded and falls back to default ranking', async () => {
+    rerankDelayMs = 300;
+
+    const output = await runRerankedSearch(makeConfig(50));
+
+    expect(rerankCalls).toBe(1);
+    expect(output).toContain('Scraped page content for reranking.');
+    expect(output).not.toContain('RERANKED_HIGHLIGHT_MARKER');
+  });
+
+  it('completes reranking when rerankerTimeout exceeds the reranker latency', async () => {
+    rerankDelayMs = 150;
+
+    const output = await runRerankedSearch(makeConfig(2000));
+
+    expect(rerankCalls).toBe(1);
+    expect(output).toContain('RERANKED_HIGHLIGHT_MARKER');
+  });
+
+  it('preserves rerankerTimeout through admin config overrides and restores default when tombstoned', async () => {
+    const baseInput: TWebSearchConfigInput = {
+      searchProvider: SearchProviders.KEENABLE,
+      scraperProvider: ScraperProviders.KEENABLE,
+      rerankerType: RerankerTypes.JINA,
+      allowedAddresses: [allowedAddress],
+    };
+    const base = { config: { webSearch: baseInput }, webSearch: loadWebSearchConfig(baseInput) };
+    const setProfile = {
+      principalType: 'role',
+      principalId: BASE_CONFIG_PRINCIPAL_ID,
+      principalModel: 'Role',
+      priority: 0,
+      overrides: { webSearch: { rerankerTimeout: 45000 } },
+      isActive: true,
+      configVersion: 1,
+    } as unknown as IConfig;
+    const tombstoneProfile = {
+      principalType: 'role',
+      principalId: 'ADMIN',
+      principalModel: 'Role',
+      priority: 10,
+      overrides: {},
+      tombstones: ['webSearch.rerankerTimeout'],
+      isActive: true,
+      configVersion: 1,
+    } as unknown as IConfig;
+
+    const merged = mergeConfigOverrides(base as AppConfig, [setProfile]).webSearch;
+    const setAuth = await loadWebSearchAuth({
+      userId: 'web-reranker-timeout-user',
+      webSearchConfig: merged,
+      loadAuthValues: async ({ authFields }) =>
+        Object.fromEntries(authFields.map((f) => [f, process.env[f] ?? 'test'])),
+    });
+    expect(setAuth.authResult.rerankerTimeout).toBe(45000);
+
+    const cleared = mergeConfigOverrides(base as AppConfig, [
+      setProfile,
+      tombstoneProfile,
+    ]).webSearch;
+    const clearedAuth = await loadWebSearchAuth({
+      userId: 'web-reranker-timeout-user',
+      webSearchConfig: cleared,
+      loadAuthValues: async ({ authFields }) =>
+        Object.fromEntries(authFields.map((f) => [f, process.env[f] ?? 'test'])),
+    });
+    expect(clearedAuth.authResult.rerankerTimeout).toBeUndefined();
+    expect('rerankerTimeout' in clearedAuth.authResult).toBe(false);
+  });
+});

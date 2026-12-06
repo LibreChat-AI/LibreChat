@@ -3,10 +3,16 @@ import { dataService } from 'librechat-data-provider';
 import { render, screen, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { BrowserRouter, Route, Routes, useLocation } from 'react-router-dom';
+import { stage } from '~/components/Events/pending';
 import EventsConnect from '../EventsConnect';
 
+const mockToast = jest.fn();
 const mockAuth = { isAuthenticated: true, isAuthReady: true };
 
+jest.mock('@librechat/client', () => ({
+  ...jest.requireActual('@librechat/client'),
+  useToastContext: () => ({ showToast: mockToast }),
+}));
 jest.mock('~/hooks', () => ({
   useLocalize: () => (key: string, values?: Record<string, string | number>) =>
     values ? `${key}:${Object.values(values).join(',')}` : key,
@@ -30,6 +36,14 @@ jest.mock('librechat-data-provider', () => ({
 const service = dataService as jest.Mocked<typeof dataService>;
 const STATE = 'aaa.bbb.ccc';
 const CODE = 'code-that-must-not-leak';
+const CONNECTION = {
+  id: 'conn_1',
+  provider: 'github',
+  installation: '4400',
+  account: { id: 'acct-1', name: 'acme' },
+  status: 'active',
+  createdBy: 'user-1',
+} as const;
 const CALLBACK = `/events/connect/github?code=${CODE}&installation_id=4400&setup_action=install&state=${STATE}`;
 
 /** Where sign-in would be: it shows the whole address it was handed. */
@@ -38,17 +52,24 @@ function Login() {
   return <p data-testid="login">{`${location.pathname}${location.search}${location.hash}`}</p>;
 }
 
-function renderAt(path: string) {
+function Destination() {
+  const location = useLocation();
+  return <p data-testid="destination">{`${location.pathname}${location.search}`}</p>;
+}
+
+function renderAt(path: string, { basename = '/', staged = false } = {}) {
   window.history.replaceState(null, '', path);
+  if (staged) stage('github');
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
     logger: { log: () => {}, warn: () => {}, error: () => {} },
   });
   return render(
     <QueryClientProvider client={client}>
-      <BrowserRouter>
+      <BrowserRouter basename={basename}>
         <Routes>
           <Route path="events/connect/:provider?" element={<EventsConnect />} />
+          <Route path="automations" element={<Destination />} />
           <Route path="login" element={<Login />} />
         </Routes>
       </BrowserRouter>
@@ -73,14 +94,7 @@ beforeEach(() => {
     ingress: 'https://chat.example.com/api/agents/events/in/github',
     configured: true,
   });
-  service.bindAgentEventConnection.mockResolvedValue({
-    id: 'conn_1',
-    provider: 'github',
-    installation: '4400',
-    account: { id: 'acct-1', name: 'acme' },
-    status: 'active',
-    createdBy: 'user-1',
-  });
+  service.bindAgentEventConnection.mockResolvedValue(CONNECTION);
 });
 
 describe('EventsConnect', () => {
@@ -90,10 +104,15 @@ describe('EventsConnect', () => {
       seen = window.location.href;
       return { read: true, manage: true };
     });
-    renderAt(CALLBACK);
+    const first = renderAt(CALLBACK);
 
     expect(window.location.search).toBe('');
-    expect(await screen.findByText('com_ui_events_connect_done:acme')).toBeInTheDocument();
+    expect(await screen.findByTestId('destination')).toHaveTextContent(
+      '/automations?tab=connections',
+    );
+    expect(mockToast).toHaveBeenCalledWith(
+      expect.objectContaining({ message: 'com_ui_events_connect_done:acme', status: 'success' }),
+    );
     expect(seen).toBe(`${window.location.origin}/events/connect/github`);
     expect(window.location.href).not.toContain(CODE);
     expect(service.bindAgentEventConnection).toHaveBeenCalledWith({
@@ -101,13 +120,48 @@ describe('EventsConnect', () => {
       state: STATE,
       code: CODE,
     });
+    expect(service.getAgentEventSetupConnections).not.toHaveBeenCalled();
+    expect(window.sessionStorage.getItem('events_connect_pending')).toBeNull();
+    expect(window.history.state.usr).toBeNull();
+    first.unmount();
+
+    renderAt(window.location.pathname + window.location.search);
+    expect(await screen.findByTestId('destination')).toBeInTheDocument();
+    expect(service.bindAgentEventConnection).toHaveBeenCalledTimes(1);
+    expect(mockToast).toHaveBeenCalledTimes(1);
+  });
+
+  it('returns to the Connections tab under the app basename', async () => {
+    renderAt(`/chat${CALLBACK}#secret-fragment`, { basename: '/chat', staged: true });
+
+    expect(window.location.href).toBe(`${window.location.origin}/chat/events/connect/github`);
+    expect(await screen.findByTestId('destination')).toBeInTheDocument();
+    expect(window.location.pathname + window.location.search).toBe(
+      '/chat/automations?tab=connections',
+    );
+    expect(service.bindAgentEventConnection).toHaveBeenCalledTimes(1);
+  });
+
+  it('returns a suspended installation with a warning, not an active confirmation', async () => {
+    service.bindAgentEventConnection.mockResolvedValue({ ...CONNECTION, status: 'suspended' });
+    renderAt(CALLBACK);
+
+    expect(await screen.findByTestId('destination')).toBeInTheDocument();
+    expect(mockToast).toHaveBeenCalledWith(
+      expect.objectContaining({
+        message: 'com_ui_events_connect_done_suspended:acme,com_ui_events_provider_github',
+        status: 'warning',
+      }),
+    );
   });
 
   it("takes Linear's callback off the address and connects the workspace its code names", async () => {
     renderAt(`/events/connect/linear?code=${CODE}&state=${STATE}`);
 
     expect(window.location.search).toBe('');
-    expect(await screen.findByText('com_ui_events_connect_done:acme')).toBeInTheDocument();
+    expect(await screen.findByTestId('destination')).toHaveTextContent(
+      '/automations?tab=connections',
+    );
     expect(screen.queryByText('com_ui_events_connect_unknown')).toBeNull();
     expect(service.bindAgentEventConnection).toHaveBeenCalledWith({
       provider: 'linear',
@@ -132,7 +186,9 @@ describe('EventsConnect', () => {
     mockAuth.isAuthenticated = true;
     renderAt('/events/connect/github');
 
-    expect(await screen.findByText('com_ui_events_connect_done:acme')).toBeInTheDocument();
+    expect(await screen.findByTestId('destination')).toHaveTextContent(
+      '/automations?tab=connections',
+    );
     expect(service.bindAgentEventConnection).toHaveBeenCalledWith({
       installation: '4400',
       state: STATE,
@@ -149,21 +205,27 @@ describe('EventsConnect', () => {
     expect(service.bindAgentEventConnection).not.toHaveBeenCalled();
   });
 
-  it('is the place to manage connections when no callback brought the visitor', async () => {
-    renderAt('/events/connect');
+  it.each(['/events/connect', '/events/connect/github', '/events/connect/linear'])(
+    'preserves direct setup at %s when there is no callback',
+    async (path) => {
+      renderAt(path);
 
-    expect(
-      await screen.findByRole('button', { name: 'com_ui_events_connect_github' }),
-    ).toBeEnabled();
-    expect(service.bindAgentEventConnection).not.toHaveBeenCalled();
-  });
+      expect(
+        await screen.findByRole('button', { name: 'com_ui_events_connect_github' }),
+      ).toBeEnabled();
+      expect(service.bindAgentEventConnection).not.toHaveBeenCalled();
+    },
+  );
 
   it('connects nothing for a visitor with no events grant, and says who to ask', async () => {
     service.getAgentEventSetupAccess.mockResolvedValue({ read: false, manage: false });
     renderAt(CALLBACK);
 
     expect(await screen.findByText('com_ui_events_connect_error_forbidden')).toBeInTheDocument();
-    expect(screen.getByText('com_ui_events_connect_no_grant')).toBeInTheDocument();
+    expect(
+      screen.queryByRole('button', { name: 'com_ui_events_connect_github' }),
+    ).not.toBeInTheDocument();
+    expect(mockToast).not.toHaveBeenCalled();
     expect(service.bindAgentEventConnection).not.toHaveBeenCalled();
     expect(service.getAgentEventSetupConnections).not.toHaveBeenCalled();
   });

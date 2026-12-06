@@ -333,47 +333,19 @@ function Conversation({
     isShiftHeld: isActiveConvo && !isGenerating ? isShiftHeld : false,
   };
 
-  /* The slot takes its width from the row's hover, not from its content. The
-   * overflow menu mounts a tick after the pointer arrives (see `ConvoActions`),
-   * and a content-sized slot grew at that moment, pulling the unpin badge a
-   * button's width leftwards out from under the pointer: the badge's fill,
-   * already fading in, handed off to whichever control had slid into its place.
-   * Reserving the width up front leaves every control where it was drawn. */
-  let actionVisibilityClassName =
-    'pointer-events-none w-0 scale-x-0 opacity-0 group-focus-within:pointer-events-auto group-focus-within:scale-x-100 group-focus-within:opacity-100 group-hover:pointer-events-auto group-hover:scale-x-100 group-hover:opacity-100';
-  let actionWidthClassName = isSmallScreen
-    ? 'group-focus-within:w-9 group-hover:w-9'
-    : 'group-focus-within:w-7 group-hover:w-7';
-  if (isGenerating) {
-    actionVisibilityClassName = 'pointer-events-auto scale-x-100 opacity-100';
-    actionWidthClassName = isSmallScreen ? 'w-9' : 'w-7';
-  } else if (isPopoverActive || isActiveConvo || isSmallScreen) {
-    /** Touch has no hover, so a reveal-on-hover menu is unreachable there. */
-    actionVisibilityClassName = 'pointer-events-auto scale-x-100 opacity-100';
-    /** Shift over the active row swaps the menu for archive and delete. */
-    if (!isPopoverActive && isActiveConvo && isShiftHeld) {
-      actionWidthClassName = 'w-[3.75rem]';
-    } else {
-      actionWidthClassName = isSmallScreen ? 'w-9' : 'w-7';
-    }
+  /* Reserve the trailing action slot width at rest so hovering or focusing a row
+   * reveals controls via compositor opacity without shifting the title, unpin
+   * badge, or pull-request mark. Where any pointer is coarse, keep the slot
+   * visible and tappable without waiting for hover. */
+  const shiftWide = !isPopoverActive && isActiveConvo && isShiftHeld && !isGenerating;
+  let actionWidthClassName = isSmallScreen ? 'w-9' : 'w-7';
+  if (shiftWide) {
+    actionWidthClassName = 'w-[3.75rem]';
   }
-
-  /* A page tile holds its actions' width at rest and fades them in, so revealing them
-   * never moves the text beside them. */
-  if (workspace) {
-    const shiftWide = !isPopoverActive && isActiveConvo && isShiftHeld && !isGenerating;
-    if (shiftWide) {
-      actionWidthClassName = 'w-[3.75rem]';
-    } else {
-      actionWidthClassName = isSmallScreen ? 'w-9' : 'w-7';
-    }
-    if (!isGenerating && !isPopoverActive && !isActiveConvo && !isSmallScreen) {
-      actionVisibilityClassName =
-        'pointer-events-none opacity-0 group-focus-within:pointer-events-auto group-focus-within:opacity-100 group-hover:pointer-events-auto group-hover:opacity-100';
-    } else {
-      actionVisibilityClassName = 'pointer-events-auto opacity-100';
-    }
-  }
+  const alwaysVisibleAction = isGenerating || isPopoverActive || isActiveConvo || isSmallScreen;
+  const actionVisibilityClassName = alwaysVisibleAction
+    ? 'pointer-events-auto opacity-100'
+    : 'pointer-events-auto opacity-100 no-touch:pointer-events-none no-touch:opacity-0 no-touch:transition-opacity no-touch:duration-150 no-touch:ease-out motion-reduce:transition-none no-touch:group-focus-within:pointer-events-auto no-touch:group-focus-within:opacity-100 no-touch:group-hover:pointer-events-auto no-touch:group-hover:opacity-100';
 
   const actionContent = !renaming ? (
     <ConvoActions {...convoOptionsProps} hasInteracted={hasInteracted} />
@@ -559,13 +531,10 @@ function Conversation({
       {!workspace && <span className="flex shrink-0 items-center">{pullRequest}</span>}
       <div
         className={cn(
-          'me-1 flex shrink-0 origin-left items-center justify-center rtl:origin-right',
+          'me-1 flex shrink-0 items-center justify-center',
           actionVisibilityClassName,
           actionWidthClassName,
         )}
-        // Removing aria-hidden to fix accessibility issue: ARIA hidden element must not be focusable or contain focusable elements
-        // but not sure what its original purpose was, so leaving the property commented out until it can be cleared safe to delete.
-        // aria-hidden={!(isPopoverActive || isActiveConvo)}
       >
         {/* Only render ConvoOptions when user interacts (hover/focus) or for active conversation */}
         {actionContent}

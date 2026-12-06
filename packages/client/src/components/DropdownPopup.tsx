@@ -8,6 +8,7 @@ import useRemScale from '~/hooks/useRemScale';
 import './Dropdown.css';
 
 export const dropdownItemSpacing = 'gap-2 px-3 py-3.5 md:px-2.5 md:py-2';
+export const dropdownPanelClasses = 'popover-ui pointer-events-auto';
 
 interface DropdownProps {
   'data-icon-motion'?: 'off';
@@ -163,14 +164,17 @@ const Menu: React.FC<MenuProps> = ({
         key={itemKey(item, index)}
         id={item.id}
         className={cn(
-          'group text-text-primary hover:bg-surface-hover focus:bg-surface-hover flex w-full cursor-pointer items-center rounded-lg text-sm outline-hidden',
+          'group text-text-primary hover:bg-surface-hover focus:bg-surface-hover flex w-full cursor-pointer items-center justify-start rounded-lg text-start text-sm font-normal outline-hidden',
           dropdownItemSpacing,
           disabledInkClasses,
           itemClassName,
           item.className,
         )}
         disabled={item.disabled}
-        render={item.render}
+        render={
+          item.render ??
+          (item.hideOnClick === false && item.ref != null ? <button type="button" /> : undefined)
+        }
         ref={item.ref}
         hideOnClick={item.hideOnClick}
         aria-haspopup={item.ariaHasPopup}
@@ -236,7 +240,7 @@ const Menu: React.FC<MenuProps> = ({
          `pointer-events: none` on body and re-enable it only on their own
          content. Without `pointer-events-auto` the menu inherits `none` and its
          items become hit-transparent (danny-avila/LibreChat#14487). */
-      className={cn('popover-ui pointer-events-auto', className)}
+      className={cn(dropdownPanelClasses, className)}
       {...props}
     >
       {inline ? (

@@ -1,5 +1,5 @@
 import { useId, useState } from 'react';
-import { ChevronDown, Info, Plus } from 'lucide-react';
+import { ChevronDown, Plus } from 'lucide-react';
 import {
   Button,
   Collapsible,
@@ -38,11 +38,7 @@ export function Section({
         <h2 id={headingId} className={headingClass}>
           {title}
         </h2>
-        {info != null && (
-          <InfoHoverCard text={info}>
-            <Info className="text-text-tertiary size-3.5" aria-hidden="true" />
-          </InfoHoverCard>
-        )}
+        {info != null && <InfoHoverCard text={info} />}
         {action != null && <div className="ms-auto flex shrink-0 items-center gap-2">{action}</div>}
       </div>
       {children}
@@ -92,9 +88,9 @@ export function Disclosure({
   );
 }
 
-/** The rows of one section, separated by a hairline. */
+/** The rows of one section. */
 export function Rows({ children }: { children: ReactNode }) {
-  return <div className="divide-border-light flex flex-col divide-y">{children}</div>;
+  return <div className="flex flex-col">{children}</div>;
 }
 
 /** The head of one row: what it is, an info button for what it does, and one control. The
@@ -121,11 +117,7 @@ export function RowHead({
         <h3 id={id} className="text-text-primary text-sm font-medium">
           {label}
         </h3>
-        {info != null && (
-          <InfoHoverCard text={info}>
-            <Info className="text-text-tertiary size-3.5" aria-hidden="true" />
-          </InfoHoverCard>
-        )}
+        {info != null && <InfoHoverCard text={info} />}
       </div>
       {children}
     </div>

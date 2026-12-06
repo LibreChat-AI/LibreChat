@@ -53,22 +53,14 @@ beforeEach(() => {
 });
 
 describe('useSideNavLinks', () => {
-  it('only offers the usage panel to admins alongside Automations', () => {
-    expect(links().some((link) => link.id === 'usage')).toBe(false);
-    mockRole = 'ADMIN';
-    const all = links();
-    expect(all.find((link) => link.id === 'usage')?.Component).toBeDefined();
-    expect(all.some((link) => link.id === 'automations')).toBe(true);
-  });
-
-  it('opens Automations in place of the retired Schedules panel', () => {
+  it('mounts the Automations side panel in place of the retired Schedules panel', () => {
     const all = links();
     expect(all.some((link) => link.id === 'schedules')).toBe(false);
     const automations = all.find((link) => link.id === 'automations');
     expect(automations?.title).toBe('com_ui_automations');
-    expect(automations?.Component).toBeUndefined();
-    automations?.onClick?.();
-    expect(mockNavigate).toHaveBeenCalledWith('/automations');
+    expect(automations?.Component).toBeDefined();
+    expect(automations?.navigates).toBeUndefined();
+    expect(automations?.onClick).toBeUndefined();
   });
 
   it('offers Automations for events alone where the deployment runs them', () => {
@@ -85,5 +77,13 @@ describe('useSideNavLinks', () => {
     mockEventsOn = true;
     mockEventUse = false;
     expect(links().some((link) => link.id === 'automations')).toBe(false);
+  });
+
+  it('only offers the usage panel to admins alongside Automations', () => {
+    expect(links().some((link) => link.id === 'usage')).toBe(false);
+    mockRole = 'ADMIN';
+    const all = links();
+    expect(all.find((link) => link.id === 'usage')?.Component).toBeDefined();
+    expect(all.some((link) => link.id === 'automations')).toBe(true);
   });
 });

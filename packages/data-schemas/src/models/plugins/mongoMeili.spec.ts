@@ -25,7 +25,7 @@ interface DynamicMeiliDocument extends mongoose.Document {
 
 type DynamicMeiliModel = mongoose.Model<DynamicMeiliDocument> & SchemaWithMeiliMethods;
 
-const createDynamicMeiliModel = (modelName: string): DynamicMeiliModel => {
+const createDynamicMeiliModel = (modelName: string, plugin = mongoMeili): DynamicMeiliModel => {
   const schema = new mongoose.Schema<DynamicMeiliDocument>({
     docId: {
       type: String,
@@ -49,7 +49,7 @@ const createDynamicMeiliModel = (modelName: string): DynamicMeiliModel => {
     },
   });
 
-  schema.plugin(mongoMeili, {
+  schema.plugin(plugin, {
     mongoose,
     host: 'foo',
     apiKey: 'bar',
@@ -263,6 +263,67 @@ describe('Meilisearch Mongoose plugin', () => {
     });
 
     expect(mockAddDocuments).not.toHaveBeenCalled();
+  });
+
+  test('coalesces queued refreshes while an earlier Meili write is blocked', async () => {
+    const modelName = 'CoalescedMeiliRefresh';
+    const previous = process.env.SEARCH;
+    let Model!: DynamicMeiliModel;
+    try {
+      process.env.SEARCH = 'true';
+      jest.isolateModules(() => {
+        const { default: plugin } =
+          jest.requireActual<typeof import('./mongoMeili')>('./mongoMeili');
+        Model = createDynamicMeiliModel(modelName, plugin);
+      });
+    } finally {
+      if (previous === undefined) {
+        delete process.env.SEARCH;
+      } else {
+        process.env.SEARCH = previous;
+      }
+    }
+    const findById = jest.spyOn(Model, 'findById');
+    let unblock!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      unblock = resolve;
+    });
+    mockAddDocuments.mockImplementationOnce(async () => {
+      await gate;
+      return { taskUid: 1 };
+    });
+
+    try {
+      const filter = { docId: 'coalesced' };
+      await Model.findOneAndUpdate(
+        filter,
+        { title: 'first', user: 'user', isTemporary: false, expiredAt: null },
+        { upsert: true, new: true },
+      );
+      await waitForMock(mockAddDocuments);
+      expect(mockAddDocuments).toHaveBeenCalledTimes(1);
+
+      for (let index = 0; index < 10; index++) {
+        await Model.findOneAndUpdate(filter, { title: `title-${index}` }, { new: true });
+      }
+      expect(findById).toHaveBeenCalledTimes(1);
+      unblock();
+
+      // The running write reconciles once, then the single queued refresh sees the final value.
+      await waitForMockCalls(mockAddDocuments, 3);
+      expect(mockAddDocuments.mock.lastCall?.[0]).toEqual([
+        expect.objectContaining({ docId: 'coalesced', title: 'title-9' }),
+      ]);
+      await waitForCondition(async () => {
+        const doc = await Model.findOne(filter).select('+_meiliIndex').lean();
+        return doc?._meiliIndex === true;
+      });
+      await wait(50);
+      expect(findById).toHaveBeenCalledTimes(3);
+    } finally {
+      unblock();
+      mongoose.deleteModel(modelName);
+    }
   });
 
   test('findOneAndUpdate loads the private child marker before deciding to index', async () => {

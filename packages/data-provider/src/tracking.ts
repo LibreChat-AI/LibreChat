@@ -142,7 +142,11 @@ export type ProductFlushReason =
   | 'hidden'
   /** The page is unloading or entering the back-forward cache. */
   | 'pagehide'
-  /** The session ended because the user, the tenant or the session settings changed. */
+  /**
+   * The session ended because the user signed in, signed out or was deleted, or the tenant or
+   * session settings changed. The server can already have ended the auth session, so the sink
+   * must not depend on the user's credentials to send.
+   */
   | 'session'
   /** The provider unmounted. */
   | 'unmount';

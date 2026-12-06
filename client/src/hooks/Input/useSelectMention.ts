@@ -15,6 +15,8 @@ import {
   removeUnavailableTools,
   getModelSpecIconURL,
   getConvoSwitchLogic,
+  specDisplayFieldReset,
+  resolvePresetSpec,
   switchesInPlace,
   logger,
 } from '~/utils';
@@ -117,13 +119,25 @@ export default function useSelectMention({
         preset.model = assistantsMap?.[newEndpoint]?.[preset.assistant_id]?.model;
       }
 
+      template.spec = spec.name;
+      template.iconURL = preset.iconURL ?? null;
+      template.modelLabel = preset.modelLabel ?? null;
+      template.greeting = preset.greeting ?? undefined;
+
       const isModular = isCurrentModular && isNewModular && shouldSwitch;
       if (switchesInPlace(logic)) {
         template.endpointType = newEndpointType as EModelEndpoint | undefined;
 
         const currentConvo = getDefaultConversation({
           /* target endpointType is necessary to avoid endpoint mixing */
-          conversation: { ...(conversation ?? {}), endpointType: template.endpointType },
+          conversation: {
+            ...(conversation ?? {}),
+            spec: spec.name,
+            iconURL: preset.iconURL ?? null,
+            modelLabel: preset.modelLabel ?? null,
+            greeting: preset.greeting ?? undefined,
+            endpointType: template.endpointType,
+          },
           preset: template,
           cleanOutput: true,
         });
@@ -199,9 +213,7 @@ export default function useSelectMention({
       }
       clearModelForNonEphemeralAgent(template);
 
-      template.spec = null;
-      template.iconURL = null;
-      template.modelLabel = null;
+      Object.assign(template, specDisplayFieldReset);
       if (switchesInPlace(logic)) {
         template.endpointType = newEndpointType;
 
@@ -209,9 +221,7 @@ export default function useSelectMention({
           /* target endpointType is necessary to avoid endpoint mixing */
           conversation: {
             ...(conversation ?? {}),
-            spec: null,
-            iconURL: null,
-            modelLabel: null,
+            ...specDisplayFieldReset,
             endpointType: template.endpointType,
           },
           preset: template,
@@ -237,7 +247,7 @@ export default function useSelectMention({
           ...(template as Partial<TConversation>),
           chatProjectId: routeChatProjectId ?? conversation?.chatProjectId ?? null,
         },
-        preset: { ...kwargs, spec: null, iconURL: null, modelLabel: null, endpoint: newEndpoint },
+        preset: { ...kwargs, ...specDisplayFieldReset, endpoint: newEndpoint },
         keepAddedConvos: isNewModular,
         retarget: true,
       });
@@ -271,19 +281,24 @@ export default function useSelectMention({
       });
       const { template, shouldSwitch, isNewModular, newEndpointType, isCurrentModular } = logic;
 
-      newPreset.spec = null;
+      newPreset.spec = resolvePresetSpec(newPreset, modelSpecs);
       newPreset.iconURL = newPreset.iconURL ?? null;
       newPreset.modelLabel = newPreset.modelLabel ?? null;
+      newPreset.greeting = newPreset.greeting ?? undefined;
       const isModular = isCurrentModular && isNewModular && shouldSwitch;
       const disableParams = newPreset.defaultPreset === true;
       if (switchesInPlace(logic)) {
         template.endpointType = newEndpointType as EModelEndpoint | undefined;
-        template.spec = null;
-        template.iconURL = null;
-        template.modelLabel = null;
+        Object.assign(template, specDisplayFieldReset);
+        template.greeting = newPreset.greeting;
         const currentConvo = getDefaultConversation({
           /* target endpointType is necessary to avoid endpoint mixing */
-          conversation: { ...(conversation ?? {}), endpointType: template.endpointType },
+          conversation: {
+            ...(conversation ?? {}),
+            ...specDisplayFieldReset,
+            greeting: newPreset.greeting,
+            endpointType: template.endpointType,
+          },
           preset: template,
           cleanInput: true,
         });
@@ -310,6 +325,7 @@ export default function useSelectMention({
     },
     [
       modularChat,
+      modelSpecs,
       getConversation,
       availableTools,
       newConversation,

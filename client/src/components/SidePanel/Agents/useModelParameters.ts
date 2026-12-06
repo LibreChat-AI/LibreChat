@@ -22,6 +22,7 @@ export default function useModelParameters() {
   const model = useWatch({ control, name: 'model' });
   const providerOption = useWatch({ control, name: 'provider' });
   const modelParameters = useWatch({ control, name: 'model_parameters' });
+  const webSearch = modelParameters?.web_search;
 
   const provider = useMemo(() => {
     const value =
@@ -48,9 +49,10 @@ export default function useModelParameters() {
         provider,
         startupConfig,
         webSearchAllowed,
+        webSearch,
         modelReasoning,
       }),
-    [endpointsConfig, model, modelReasoning, provider, startupConfig, webSearchAllowed],
+    [endpointsConfig, model, modelReasoning, provider, startupConfig, webSearchAllowed, webSearch],
   );
 
   /**

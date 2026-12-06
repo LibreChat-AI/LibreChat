@@ -139,7 +139,7 @@ function TokenUsageIndicator({
       wide
       trigger={(open) =>
         compaction.isCompacting && !open ? (
-          <Spinner tone="secondary" className="size-5" />
+          <Spinner tone="secondary" className="size-5 shrink-0" />
         ) : (
           <span
             role="meter"
@@ -147,7 +147,7 @@ function TokenUsageIndicator({
             aria-valuemax={hasMax ? view.maxTokens : undefined}
             aria-valuenow={view.usedTokens}
             aria-label={localize('com_ui_context_usage')}
-            className="flex items-center justify-center"
+            className="flex size-5 shrink-0 items-center justify-center"
           >
             <Gauge percent={view.percent} indeterminate={hasContext && !hasMax} />
           </span>

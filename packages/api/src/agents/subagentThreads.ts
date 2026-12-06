@@ -87,6 +87,7 @@ import { captureTrigger } from '~/agents/authority/trigger';
 import { createConcurrencyLimiter } from '~/utils/promise';
 import { retainMCPRequestContext } from '~/mcp/request';
 import { getSafeErrorMetadata } from '~/utils/errors';
+import { recordPayload } from '~/telemetry/memory';
 import { InMemoryEventTransport } from '~/stream';
 import { aggregateEmittedUsage } from './usage';
 
@@ -537,9 +538,12 @@ function serializeTranscript(
   if (resultMessages == null) {
     return undefined;
   }
+  const started = performance.now();
   const storedResult = mapChatMessagesToStoredMessages(resultMessages);
   const storedResultJson = JSON.stringify(storedResult);
-  if (Buffer.byteLength(storedResultJson, 'utf8') > MAX_TRANSCRIPT_BYTES) {
+  const resultBytes = Buffer.byteLength(storedResultJson);
+  recordPayload('child_transcript_result', resultBytes, performance.now() - started);
+  if (resultBytes > MAX_TRANSCRIPT_BYTES) {
     throw new SubagentThreadPublicError(
       'Subagent thread transcript is too large to persist safely.',
     );
@@ -592,8 +596,11 @@ function serializeTranscript(
       });
     }
   }
+  const rowStarted = performance.now();
   const messagesJson = JSON.stringify(messages);
-  if (Buffer.byteLength(messagesJson, 'utf8') > MAX_TRANSCRIPT_BYTES) {
+  const rowBytes = Buffer.byteLength(messagesJson);
+  recordPayload('child_transcript_row', rowBytes, performance.now() - rowStarted);
+  if (rowBytes > MAX_TRANSCRIPT_BYTES) {
     throw new SubagentThreadPublicError(
       'Subagent thread transcript is too large to persist safely.',
     );

@@ -37,21 +37,21 @@ export function ProviderCard({
           <ProviderIcon provider={provider} className="size-5" />
         </span>
         <div className="flex min-w-0 flex-col">
-          <h2 className="text-text-primary text-sm font-semibold">{title}</h2>
-          <p className="text-text-secondary text-sm text-pretty">{description}</p>
+          <h2 className="text-text-primary text-sm font-semibold wrap-anywhere">{title}</h2>
+          <p className="text-text-secondary text-sm text-pretty wrap-anywhere">{description}</p>
         </div>
       </div>
       {ways != null && (
-        <div className="mt-4 flex flex-col gap-2">
+        <div className="mt-4 flex min-w-0 flex-col gap-2">
           <h3 className="text-text-secondary text-2xs font-medium tracking-wide uppercase">
             {localize('com_ui_events_ways_to_connect')}
           </h3>
-          <ul className="flex flex-col gap-2">{ways}</ul>
+          <ul className="flex min-w-0 flex-col gap-2">{ways}</ul>
         </div>
       )}
-      {children != null && <div className="mt-4 flex flex-col gap-2">{children}</div>}
+      {children != null && <div className="mt-4 flex min-w-0 flex-col gap-2">{children}</div>}
       {installed != null && (
-        <div className="mt-4 flex flex-col gap-2">
+        <div className="mt-4 flex min-w-0 flex-col gap-2">
           <h3 className="text-text-secondary text-2xs font-medium tracking-wide uppercase">
             {localize('com_ui_events_connected')}
           </h3>
@@ -79,20 +79,20 @@ export function Way({
 }) {
   const localize = useLocalize();
   return (
-    <li className="border-border-light bg-surface-primary flex flex-col gap-2 rounded-xl border p-3">
-      <div className="flex flex-wrap items-center justify-between gap-3">
+    <li className="border-border-light bg-surface-primary flex min-w-0 flex-col gap-2 rounded-xl border p-3">
+      <div className="flex min-w-0 flex-wrap items-center justify-between gap-3">
         <div className="flex min-w-0 flex-col">
-          <span className="text-text-primary text-sm font-medium">{title}</span>
-          <span className="text-text-secondary text-xs text-pretty">{note}</span>
+          <span className="text-text-primary text-sm font-medium wrap-anywhere">{title}</span>
+          <span className="text-text-secondary text-xs text-pretty wrap-anywhere">{note}</span>
         </div>
-        <div className="flex shrink-0 flex-wrap items-center gap-2">{actions}</div>
+        <div className="flex max-w-full min-w-0 flex-wrap items-center gap-2">{actions}</div>
       </div>
       {details != null && (
-        <details className="text-text-secondary text-xs">
+        <details className="text-text-secondary min-w-0 text-xs">
           <summary className="cursor-pointer select-none">
             {localize('com_ui_events_setup_details')}
           </summary>
-          <div className="mt-2 flex flex-col gap-2">{details}</div>
+          <div className="mt-2 flex min-w-0 flex-col gap-2">{details}</div>
         </details>
       )}
     </li>

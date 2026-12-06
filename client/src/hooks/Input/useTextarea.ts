@@ -48,6 +48,7 @@ export default function useTextarea({
   submitButtonRef,
   setIsScrollable,
   disabled = false,
+  playground = false,
   placeholder,
   allowSubmitWhileGenerating = false,
   onDuringRunModifier,
@@ -58,6 +59,7 @@ export default function useTextarea({
   submitButtonRef: React.RefObject<HTMLButtonElement>;
   setIsScrollable: React.Dispatch<React.SetStateAction<boolean>>;
   disabled?: boolean;
+  playground?: boolean;
   placeholder?: string;
   /** Lets Enter submit during a run (during-run steering/queuing routes it). */
   allowSubmitWhileGenerating?: boolean;
@@ -185,6 +187,7 @@ export default function useTextarea({
     }
 
     const getPlaceholderText = () => {
+      if (playground) return localize('com_ui_playground_placeholder');
       if (disabled) {
         return localize('com_endpoint_config_placeholder');
       }
@@ -231,7 +234,6 @@ export default function useTextarea({
 
       if (textAreaRef.current?.getAttribute('placeholder') !== placeholderText) {
         textAreaRef.current?.setAttribute('placeholder', placeholderText);
-        forceResize(textAreaRef.current);
       }
     };
 
@@ -243,6 +245,7 @@ export default function useTextarea({
     isAgent,
     localize,
     disabled,
+    playground,
     getSender,
     agentsMap,
     entityName,

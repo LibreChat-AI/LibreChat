@@ -72,7 +72,7 @@ beforeEach(async () => {
   });
 });
 
-async function ready(taskId: string, persistReceipt = true) {
+async function ready(taskId: string, persistReceipt = true, settledAt = new Date()) {
   const envelope = createAgentTriggerEnvelope({
     mode: 'continue',
     requestId: taskId,
@@ -98,7 +98,7 @@ async function ready(taskId: string, persistReceipt = true) {
     await methods.persistAgentBackgroundToolResult({
       deliveryKey: row.deliveryKey,
       sourceId: BACKGROUND_TOOL_COMPLETION_SOURCE,
-      result: { status: 'completed', output: taskId, settledAt: new Date() },
+      result: { status: 'completed', output: taskId, settledAt },
     });
   return envelope;
 }
@@ -114,6 +114,94 @@ function owner(deliveryKey: string) {
     agentId,
   };
 }
+
+it.each([
+  [0, 50_000, 30_000],
+  [2, 10_000, 10_000],
+])(
+  'dispatches once with %i later results and a %i ms configured window',
+  async (count, configured, duration) => {
+    const now = Date.now();
+    const clock = jest.spyOn(Date, 'now').mockReturnValue(now);
+    const root = await ready('first', true, new Date(now));
+    const fetch = jest.fn(async (_url: string | URL, init?: RequestInit) => {
+      const input = JSON.parse(String(init?.body)).text;
+      for (let i = 0; i < count; i++) expect(input).toContain(`result-${i}`);
+      return Response.json({
+        status: 'started',
+        streamId: conversationId,
+        conversationId,
+        generationCreatedAt: now,
+      });
+    });
+    const host = createAgentTriggerExecutionHost({
+      prepareContinue: createBackgroundToolCompletionWakeupResolver({
+        methods,
+        getGenerationJob: async () => null,
+        getSettleMs: () => configured,
+      }),
+      fetch,
+      mintToken: () => 'test',
+      getBaseUrl: () => 'http://localhost',
+    });
+    const options = { requiredWorkerCapability: capability };
+    const deadline = new Date(now + duration);
+    await expect(host.dispatch(root, options)).rejects.toMatchObject({
+      code: 'COMPLETION_SETTLING',
+      deferUntil: deadline,
+    });
+    const leaseTime = new Date(now + 1_000);
+    const workerId = 'settle-worker';
+    const claimToken = 'settle-lease';
+    const lease = await methods.claimNextAgentTriggerDelivery({
+      workerId,
+      claimToken,
+      now: leaseTime,
+      leaseUntil: new Date(now + 60_000),
+      workerCapabilities: [capability],
+    });
+    if (lease?.deliveryKey !== getAgentTriggerIdempotencyKey(root)) {
+      throw new Error('Expected the first tool delivery');
+    }
+    const fence = { id: lease.id, workerId, claimToken };
+    const attempt = await methods.beginAgentTriggerDeliveryAttempt({
+      ...fence,
+      now: leaseTime,
+    });
+    if (attempt == null) throw new Error('Expected a leased attempt');
+    await expect(
+      methods.deferAgentTriggerDeliveryAttempt({
+        ...fence,
+        attempt,
+        availableAt: deadline,
+        completionSettleUntil: deadline,
+      }),
+    ).resolves.toBe(true);
+    const siblings = [];
+    for (let i = 0; i < count; i++) {
+      clock.mockReturnValue(now + (i + 1) * 3_000);
+      siblings.push(await ready(`result-${i}`, true, new Date(Date.now())));
+    }
+    await methods.expediteAgentTriggerDeliveries({
+      deliveryKeys: [lease.deliveryKey],
+      sourceIds: [BACKGROUND_TOOL_COMPLETION_SOURCE],
+      now: new Date(deadline.getTime() - 1),
+    });
+    const resumed = await methods.getAgentTriggerDelivery(lease.deliveryKey);
+    expect(resumed?.availableAt).toEqual(new Date(deadline.getTime() - 1));
+    expect(resumed?.completionSettleUntil).toEqual(deadline);
+    const retry = { ...options, completionSettleUntil: resumed?.completionSettleUntil };
+    clock.mockReturnValue(deadline.getTime() - 1);
+    await expect(host.dispatch(root, retry)).rejects.toMatchObject({ deferUntil: deadline });
+    expect(fetch).not.toHaveBeenCalled();
+    clock.mockReturnValue(deadline.getTime());
+    await expect(host.dispatch(root, retry)).resolves.toMatchObject({ status: 'started' });
+    for (const sibling of siblings) {
+      await expect(host.dispatch(sibling, options)).resolves.toMatchObject({ status: 'settled' });
+    }
+    expect(fetch).toHaveBeenCalledTimes(1);
+  },
+);
 
 it('replays exactly the admitted input after a lost response and a definitely rejected retry', async () => {
   const root = await ready('one');

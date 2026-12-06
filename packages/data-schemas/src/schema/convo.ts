@@ -32,6 +32,28 @@ const convoSchema: Schema<IConversation> = new Schema(
     },
     titleSetByUser: { type: Boolean },
     titleRevision: { type: Number },
+    playgroundSequence: { type: Number, select: false },
+    playgroundPublication: {
+      type: new Schema(
+        { operation: String, owner: String, until: Date, published: Boolean },
+        { _id: false },
+      ),
+      select: false,
+    },
+    playgroundReceipt: {
+      type: new Schema(
+        {
+          requestId: String,
+          digest: String,
+          messageId: String,
+          target: String,
+          action: String,
+          base: { type: String, default: null },
+        },
+        { _id: false },
+      ),
+      select: false,
+    },
     messageHistoryRevision: { type: String },
     messageDeletionInProgress: { type: String, select: false },
     user: {
@@ -46,6 +68,29 @@ const convoSchema: Schema<IConversation> = new Schema(
     },
     ...conversationPreset,
     codeEnvironmentRevision: { type: Number, select: false },
+    codeRestoreGrant: {
+      type: new Schema({ token: String, fingerprint: String }, { _id: false }),
+      select: false,
+    },
+    codeRunGrant: {
+      type: new Schema({ token: String, fingerprint: String }, { _id: false }),
+      select: false,
+    },
+    codeRestoreCommit: { type: String, select: false },
+    codeRestoredLane: {
+      type: new Schema(
+        {
+          environmentId: String,
+          controlPlane: String,
+          worker: String,
+          pairing: String,
+          checkout: String,
+          incarnation: String,
+        },
+        { _id: false },
+      ),
+      select: false,
+    },
     /** Exact tool names the owner chose to auto-approve for this conversation.
      *  Server-written only, through `addConvoToolApprovalAllows`. */
     toolApprovalAllows: { type: [String], default: undefined },
@@ -471,6 +516,12 @@ convoSchema.index({ user: 1, isArchived: 1, title: 1, updatedAt: 1, _id: 1 });
  * Date-range facets need no index of their own: they are a bound on the sort key the
  * indexes above already lead with. */
 convoSchema.index({ user: 1, isArchived: 1, endpoint: 1, updatedAt: -1, _id: -1 });
+
+convoSchema.index({ 'playgroundPublication.until': 1 }, { sparse: true });
+convoSchema.index(
+  { user: 1, 'playgroundReceipt.messageId': 1 },
+  { partialFilterExpression: { 'playgroundPublication.published': true } },
+);
 
 /** The sidebar's pinned section filters on user + pinned and pages by `updatedAt`. */
 convoSchema.index({ user: 1, pinned: 1, updatedAt: -1, _id: -1 });

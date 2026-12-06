@@ -75,7 +75,7 @@ export default function AdvancedPanel() {
           <div
             className={
               workspace
-                ? 'border-border-light flex min-h-12 items-center gap-3 border-t'
+                ? 'flex min-h-12 items-center gap-3'
                 : 'border-border-light flex items-center gap-3 border-t pt-3'
             }
           >

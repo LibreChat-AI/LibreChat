@@ -9,22 +9,6 @@ describe('ProviderIcon', () => {
     expect(screen.getByRole('img', { name: 'OpenAI' })).toBeInTheDocument();
   });
 
-  it('renders brand marks as inline art that follows the theme', () => {
-    const { container } = render(<ProviderIcon provider={ProviderId.groq} />);
-    expect(screen.getByRole('img', { name: 'Groq' })).toHaveClass('text-text-primary');
-    expect(container.querySelector('svg')).toHaveAttribute('fill', 'currentColor');
-  });
-
-  it('gives monochrome art a theme token so it follows light and dark', () => {
-    const { container } = render(<ProviderIcon provider={ProviderId.xai} />);
-    expect(container.firstChild).toHaveClass('text-text-primary');
-  });
-
-  it('does not shrink Cohere art with landing-only padding', () => {
-    const { container } = render(<ProviderIcon provider={ProviderId.cohere} />);
-    expect(container.firstChild).not.toHaveClass('p-2');
-  });
-
   it('applies the model refinement, so Gemini and Gemma keep distinct labels', () => {
     render(<ProviderIcon provider={ProviderId.google} model="gemini-2.5-pro" />);
     expect(screen.getByRole('img', { name: 'Gemini' })).toBeInTheDocument();

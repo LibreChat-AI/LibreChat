@@ -3,6 +3,7 @@ import {
   Constants,
   Tools,
   grantLifetime,
+  codeWorkspaceDefaultsSchema,
   splitMCPToolKey,
   normalizeServerName,
   stripServerNamePrefix,
@@ -27,11 +28,11 @@ import {
   listedMCPKeys,
 } from './policy';
 import { getRunGrantConfigurationRevision } from './configuration';
+import { grantWorkspaceDigest, RunGrantError } from './service';
 import { ScheduledMCPBearerError } from '~/mcp/errors';
 import { findMCPRequestContext } from '~/mcp/request';
 import { isOwnedAbortError } from '~/utils/errors';
 import { waitUntilDeadline } from '~/mcp/utils';
-import { RunGrantError } from './service';
 import { owns } from './principal';
 
 export interface RunGrantInvocation<Identity extends RunGrantIdentity = ScheduledMCPIdentity> {
@@ -113,6 +114,11 @@ export interface RunGrantExecution<Identity extends RunGrantIdentity = Scheduled
   readonly instructions?: string;
   /** Trusted workspace defaults for the subscription's new chats. */
   readonly codeWorkspaces?: CodeWorkspaceSelection[];
+  /** Schedule input and its admission-time fence, evaluated only for effective roots. */
+  readonly scheduleWorkspace?: {
+    defaults?: CodeWorkspaceSelection[] | null;
+    check: () => void;
+  };
   /** Whether the grant asks the owner about any tool, so this run may pause. */
   readonly mayAsk: boolean;
   /** Whether the owner approves each use of this tool, by the name the run calls it. */
@@ -223,6 +229,14 @@ export function grantExecution(
   return context && executions.get(context);
 }
 
+/**
+ * Whether the request's run is under a grant its owner saved. A subject that has no grant,
+ * such as a schedule its owner never enrolled, is attached all the same: this is false for it.
+ */
+export function isGranted(req: object | undefined): boolean {
+  return grantExecution(findMCPRequestContext(req))?.enrolled === true;
+}
+
 export interface RunGrantExecutionDeps<Identity extends RunGrantIdentity = ScheduledMCPIdentity> {
   storage: RunGrantStorage<Identity>;
   /** Fresh for each call; only this attempt may reuse its principal/configuration. */
@@ -274,6 +288,7 @@ export interface RunGrantExecutionOptions {
   instructions?: string;
   /** The subscription revision that authorized these initial workspace choices. */
   workspaceDefaults?: { revision: number; selections: CodeWorkspaceSelection[] };
+  scheduleWorkspace?: { revision?: number; useDefaults: boolean };
   /**
    * What this delivery runs without. Read by `attach` alone, which keeps it for the request
    * whether or not the subject holds a grant.
@@ -453,6 +468,47 @@ export function createRunGrantExecution<Identity extends RunGrantIdentity = Sche
         throw new RunGrantPolicyError('binding_mismatch', '');
       }
     };
+    const schedule = options.scheduleWorkspace;
+    const configured = snapshot.codeWorkspaces;
+    const scheduleWorkspace = schedule && {
+      defaults: schedule.useDefaults ? configured : undefined,
+      check: () => {
+        const grant = snapshot.enrollment;
+        if (
+          !owns(principal, capturedIdentity) ||
+          snapshot.agentId !== capturedIdentity.agentId ||
+          snapshot.enabled !== true ||
+          schedule.revision == null ||
+          schedule.revision !== snapshot.configRevision ||
+          grant?.scheduleRevision !== snapshot.configRevision ||
+          ('scheduleId' in capturedIdentity &&
+            grant.consents.some(
+              ({ identity }) =>
+                !('scheduleId' in identity) ||
+                identity.scheduleId !== capturedIdentity.scheduleId ||
+                identity.agentId !== capturedIdentity.agentId ||
+                identity.ownerId !== capturedIdentity.ownerId ||
+                identity.tenantId !== capturedIdentity.tenantId ||
+                identity.invocationMode !== 'delegated',
+            ))
+        )
+          throw new RunGrantPolicyError('binding_mismatch', '');
+        if (
+          now() >= liveUntil ||
+          !(whole || grant.tools?.some(({ tools }) => tools.includes(Tools.execute_code)))
+        )
+          throw new RunGrantPolicyError('tool_policy_denied', '');
+        if (configured != null) {
+          const parsed = codeWorkspaceDefaultsSchema.safeParse(configured);
+          if (
+            !parsed.success ||
+            grant.version !== 2 ||
+            grant.workspaceDigest !== grantWorkspaceDigest(parsed.data)
+          )
+            throw new RunGrantPolicyError('binding_mismatch', '');
+        }
+      },
+    };
     return Object.freeze({
       identity: capturedIdentity,
       stage,
@@ -460,6 +516,7 @@ export function createRunGrantExecution<Identity extends RunGrantIdentity = Sche
       enrolled,
       detaches: deps.detaches === true,
       completion: options.completion === true,
+      ...(scheduleWorkspace && { scheduleWorkspace }),
       checkEnrollment,
       needsGrant: async (deadline = settleBy()) => {
         if (enrolled || deps.coversTools !== true) return false;

@@ -58,11 +58,16 @@ export { default as SplitText } from './SplitText';
 export { default as PixelCard } from './PixelCard';
 export { default as FileUpload } from './FileUpload';
 export { default as MultiSelect } from './MultiSelect';
-export { default as DropdownPopup, dropdownItemSpacing } from './DropdownPopup';
+export {
+  default as DropdownPopup,
+  dropdownItemSpacing,
+  dropdownPanelClasses,
+} from './DropdownPopup';
 export { default as DelayedRender } from './DelayedRender';
 export { default as CustomIcon } from './CustomIcon';
 export { default as ThemeSelector } from './ThemeSelector';
 export { default as InfoHoverCard } from './InfoHoverCard';
+export type { InfoHoverCardProps } from './InfoHoverCard';
 export { default as ControlCombobox } from './ControlCombobox';
 export { default as EmptyState } from './EmptyState';
 export type { EmptyStateProps } from './EmptyState';

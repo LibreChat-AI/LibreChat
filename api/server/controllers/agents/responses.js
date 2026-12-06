@@ -2,6 +2,7 @@ const { nanoid } = require('nanoid');
 const { logger } = require('@librechat/data-schemas');
 const { Callback } = require('@librechat/agents');
 const {
+  CacheKeys,
   hasSubagentCapability,
   EModelEndpoint,
   ResourceType,
@@ -9,8 +10,10 @@ const {
   hasPermissions,
   AgentCapabilities,
 } = require('librechat-data-provider');
+const { getLogStores } = require('~/cache');
 const {
   createRun,
+  isGranted,
   applyContextToAgent,
   createRemoteExecutionContext,
   getRemoteRunKeyId,
@@ -34,7 +37,7 @@ const {
   recordCollectedUsage,
   createSubagentUsageSink,
   getTransactionsConfig,
-  resolveAgentTokenConfig,
+  createAgentTokenConfigResolver,
   resolveSubagentGraphs,
   inspectContent,
   extractAgentContent,
@@ -87,6 +90,7 @@ const {
   validateResponseRequest,
   bindStoredClientResults,
   formatResponseMessages,
+  prepareResponseRunPrompt,
   buildAggregatedResponse,
   buildResponsesUsage,
   createResponseAggregator,
@@ -208,17 +212,20 @@ function createToolLoader({
     provider,
     tool_options,
     tool_resources,
+    repositoryInstructions,
+    prefetchRepositoryInstructions,
     requestBody,
     codeExecutionContext,
     attachedEnvironmentOptOut,
     accessibleMcpServerNames,
   }) {
-    const agent = { id: agentId, tools, provider, model, tool_options };
+    const agent = { id: agentId, tools, provider, model, tool_options, repositoryInstructions };
     try {
       return await loadAgentTools({
         req,
         res,
         agent,
+        prefetchRepositoryInstructions,
         signal,
         requestBody,
         tool_resources,
@@ -637,7 +644,7 @@ const executeResponse = async (envelope, { req, res }) => {
         getUserKey: db.getUserKey,
         getMessages: db.getMessages,
         getAccessibleMcpServerNames,
-        updateFilesUsage: db.updateFilesUsage,
+        recordFilesUsage: db.recordFilesUsage,
         getUserKeyValues: db.getUserKeyValues,
         getUserCodeFiles: db.getUserCodeFiles,
         getDeferredProvisionFiles: db.getDeferredProvisionFiles,
@@ -876,16 +883,15 @@ const executeResponse = async (envelope, { req, res }) => {
       }
 
       primaryConfig.edges = discoveredEdges;
-      const endpointTokenConfigByAgentId = new Map();
-      for (const [agentId, context] of agentToolContexts) {
-        endpointTokenConfigByAgentId.set(agentId, context.endpointTokenConfig);
-      }
-      const resolveEndpointTokenConfig = (usage) =>
-        resolveAgentTokenConfig({
-          agentId: usage?.agentId,
-          byAgentId: endpointTokenConfigByAgentId,
-          fallback: primaryConfig.endpointTokenConfig,
-        });
+      const { resolveEndpointTokenConfig } = await createAgentTokenConfigResolver({
+        agentToolContexts,
+        fallback: primaryConfig.endpointTokenConfig,
+        appConfig,
+        primaryEndpoint: primaryConfig.endpoint,
+        userId: req.user?.id,
+        tenantId: req.user?.tenantId,
+        tokenConfigStore: getLogStores(CacheKeys.TOKEN_CONFIG),
+      });
       const runAgents = [primaryConfig, ...handoffAgentConfigs.values()];
       const initialSessions = buildInitialToolSessions({ agents: runAgents });
       const modelBoundAgentsById = new Map();
@@ -954,9 +960,6 @@ const executeResponse = async (envelope, { req, res }) => {
       const streamingDisabled = !!primaryConfig.model_parameters?.disableStreaming;
       const actuallyStreaming = isStreaming && !streamingDisabled;
 
-      // Merge previous messages with new input
-      const allMessages = [...previousMessages, ...submitted];
-
       /** The caller's function tools: declared to the model with no server-side
        *  executor, handed back when the model calls one, and reported on the
        *  response as the subset that was actually applied.
@@ -976,63 +979,29 @@ const executeResponse = async (envelope, { req, res }) => {
       primaryConfig.toolDefinitions = clientTools.toolDefinitions;
       context.tools = clientTools.appliedTools;
 
-      const toolSet = buildRunToolSet(
-        primaryConfig,
-        handoffAgentConfigs.values(),
-        undefined,
-        allMessages,
-        true,
-      );
-      const formatted = formatResponseMessages(
-        stripUnusableSummaryParts(stripActivityLabelParts(allMessages)),
-        toolSet,
-      );
-      const formattedMessages = formatted.messages;
-      const initialSummary = formatted.summary;
-      let indexTokenCountMap = formatted.indexTokenCountMap;
-
-      /**
-       * Inject manual + always-apply skill primes so the model sees SKILL.md
-       * bodies for this turn — parity with AgentClient's chat path. The
-       * Responses API uses its own response-builder shape, so LibreChat-
-       * style card SSE events don't apply; only the message-context part
-       * carries over.
-       */
-      const manualSkillPrimes = primaryConfig.manualSkillPrimes;
-      const alwaysApplySkillPrimes = primaryConfig.alwaysApplySkillPrimes;
-      if (
-        (manualSkillPrimes && manualSkillPrimes.length > 0) ||
-        (alwaysApplySkillPrimes && alwaysApplySkillPrimes.length > 0)
-      ) {
-        const primeResult = injectSkillPrimes({
-          initialMessages: formattedMessages,
-          indexTokenCountMap,
-          manualSkillPrimes,
-          alwaysApplySkillPrimes,
-        });
-        indexTokenCountMap = primeResult.indexTokenCountMap;
-        /* Surface the cap-driven always-apply truncation at the controller
-         layer too — `injectSkillPrimes` already logs internally, but the
-         controller-level warn includes endpoint context so operators can
-         tell at a glance which path hit the cap. Mirrors AgentClient's
-         warn in `client.js`. */
-        if (primeResult.alwaysApplyDropped > 0) {
-          logger.warn(
-            `[Responses API] Dropped ${primeResult.alwaysApplyDropped} always-apply prime(s) to stay within MAX_PRIMED_SKILLS_PER_TURN.`,
-          );
-        }
-      }
-
-      const modelBoundFiles = collectModelBoundAgentFiles(modelBoundAgents);
-      assertModelBoundContent({
-        onTraversalFailure: reportLocatorTraversalFailure,
-        filters: appConfig?.filters,
-        legacyPii: appConfig?.messageFilter?.pii,
-        submittedMessages: inputMessages,
-        agents: modelBoundAgents,
-        skills: [...(manualSkillPrimes ?? []), ...(alwaysApplySkillPrimes ?? [])],
-        files: modelBoundFiles,
-      });
+      const { formattedMessages, initialSummary, indexTokenCountMap, modelBoundFiles } =
+        prepareResponseRunPrompt(
+          {
+            primaryConfig,
+            handoffAgents: handoffAgentConfigs.values(),
+            modelBoundAgents,
+            previousMessages,
+            submitted,
+            inputMessages,
+            appConfig,
+            logger,
+          },
+          {
+            buildRunToolSet,
+            formatResponseMessages,
+            stripActivityLabelParts,
+            stripUnusableSummaryParts,
+            injectSkillPrimes,
+            collectModelBoundAgentFiles,
+            assertModelBoundContent,
+            reportLocatorTraversalFailure,
+          },
+        );
 
       /* Stable for the turn: the primary prime list is fixed once
        `initializeAgent` resolves and is used as the fallback when a
@@ -1070,6 +1039,8 @@ const executeResponse = async (envelope, { req, res }) => {
           /* The run terminates a caller-executed call's item itself: the server
              never executes one, so `on_tool_end` cannot. */
           clientToolNames: clientTools.clientToolNames,
+          agentToolContexts,
+          defaultAgentId: primaryConfig.id,
         };
 
         // Emit response.created then response.in_progress per Open Responses spec
@@ -1208,6 +1179,7 @@ const executeResponse = async (envelope, { req, res }) => {
           user: { ...createSafeUser(req.user), id: userId },
           traceContext: { endpoint: EModelEndpoint.agents },
           tenantId: principal.tenantId,
+          granted: isGranted(req),
           isTemporary: isTemporaryTurn(req),
           modelCallbacks: createApiModelCallbacks({
             appConfig,
@@ -1302,6 +1274,7 @@ const executeResponse = async (envelope, { req, res }) => {
             messages: inputChain.messages,
             parentMessageId,
             visibleOutputTokens: tracker.usage.outputTokens,
+            mcpServerNames: tracker.mcpServerNames,
             transport: {
               type: 'stream',
               response: res,
@@ -1331,7 +1304,11 @@ const executeResponse = async (envelope, { req, res }) => {
           artifactWritesCovered = true;
         }
       } else {
-        const aggregatorHandlers = createAggregatorEventHandlers(aggregator);
+        const aggregatorHandlers = createAggregatorEventHandlers(aggregator, {
+          agentToolContexts,
+          defaultAgentId: primaryConfig.id,
+          clientToolNames: clientTools.clientToolNames,
+        });
 
         // Collect usage for balance tracking
 
@@ -1449,6 +1426,7 @@ const executeResponse = async (envelope, { req, res }) => {
           user: { ...createSafeUser(req.user), id: userId },
           traceContext: { endpoint: EModelEndpoint.agents },
           tenantId: principal.tenantId,
+          granted: isGranted(req),
           isTemporary: isTemporaryTurn(req),
           modelCallbacks: createApiModelCallbacks({
             appConfig,
@@ -1556,6 +1534,7 @@ const executeResponse = async (envelope, { req, res }) => {
             messages: inputChain.messages,
             parentMessageId,
             visibleOutputTokens: aggregator.usage.outputTokens,
+            mcpServerNames: aggregator.mcpServerNames,
             transport: { type: 'json', response: res },
           },
           {

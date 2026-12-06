@@ -19,11 +19,13 @@ import type { ShortcutBinding } from '@librechat/chat';
 import type { ShortcutOverride } from '~/store/misc';
 import useOpenConversationId from '~/hooks/Conversations/useOpenConversationId';
 import { useArchiveConvoMutation, useGetStartupConfig } from '~/data-provider';
+import { runPlaygroundAction } from '~/components/Chat/Playground/state';
 import { leaveGuardAtom } from '~/components/Workspace/Page/guard';
 import { mainTextareaId, NotificationSeverity } from '~/common';
 import useSidebarToggle from '~/hooks/Nav/useSidebarToggle';
 import { showFilesDialogAtom } from '~/store/filesDialog';
 import useNewChat from '~/hooks/Conversations/useNewChat';
+import { prepareTextCopy } from '~/utils/clipboard';
 import { useHasAccess, useLocalize } from '~/hooks';
 import store from '~/store';
 
@@ -531,6 +533,7 @@ export function useShortcutActions(): ShortcutAction[] {
   const isRetentionEnforced = isForcedTemporaryRetention(startupConfig?.interface?.retentionMode);
 
   const archiveMutation = useArchiveConvoMutation();
+  const run = useSetAtom(runPlaygroundAction);
   /** The archive outlives the key press: the chat it replaces is the one open when it lands. */
   const getOpenConversationId = useOpenConversationId();
 
@@ -619,21 +622,26 @@ export function useShortcutActions(): ShortcutAction[] {
   }, []);
 
   const handleCopyLastCode = useCallback(() => {
-    const copyLast = () => {
+    const readLast = () => {
       const blocks = document.querySelectorAll('.agent-turn pre code');
-      const text = blocks[blocks.length - 1]?.textContent?.trim() ?? '';
-      return text !== '' && copy(text, { format: 'text/plain' });
+      return blocks[blocks.length - 1]?.textContent?.trim() ?? '';
     };
-    /**
-     * A long thread mounts in steps, and the last block has to be looked for among all of its
-     * rows. One that opened at its start (auto-scroll off) still has its latest rows to come,
-     * so they come in first. One that opened at its end has them already: a block among the
-     * rows in is the last one, and only with none there is the rest of the thread brought in.
-     * Either way it happens within this key press, so the shortcut claims the press only for a
-     * real copy and makes it while the browser still allows one.
-     */
-    finishProgressiveRowMounts('later');
-    return copyLast() || (finishProgressiveRowMounts() && copyLast());
+    let finish: ReturnType<typeof prepareTextCopy>;
+    let text = '';
+    const beforeMount = () => {
+      finish ??= prepareTextCopy();
+    };
+    try {
+      // If the thread opened at its start, its latest rows may not be mounted yet.
+      finishProgressiveRowMounts('later', beforeMount);
+      text = readLast();
+      if (!text && finishProgressiveRowMounts('all', beforeMount)) {
+        text = readLast();
+      }
+      return text !== '' && (finish != null || copy(text, { format: 'text/plain' }));
+    } finally {
+      finish?.(text);
+    }
   }, []);
 
   const handleStopGenerating = useCallback(() => {
@@ -699,20 +707,20 @@ export function useShortcutActions(): ShortcutAction[] {
   const handleScrollToTop = useCallback(() => {
     const container = getMainScrollContainer();
     if (container) {
-      container.scrollTo({ top: 0, behavior: 'smooth' });
+      container.scrollTo({ top: 0, behavior: 'auto' });
       return true;
     }
-    window.scrollTo({ top: 0, behavior: 'smooth' });
+    window.scrollTo({ top: 0, behavior: 'auto' });
     return true;
   }, []);
 
   const handleScrollToBottom = useCallback(() => {
     const container = getMainScrollContainer();
     if (container) {
-      container.scrollTo({ top: container.scrollHeight, behavior: 'smooth' });
+      container.scrollTo({ top: container.scrollHeight, behavior: 'auto' });
       return true;
     }
-    window.scrollTo({ top: document.body.scrollHeight, behavior: 'smooth' });
+    window.scrollTo({ top: document.body.scrollHeight, behavior: 'auto' });
     return true;
   }, []);
 
@@ -795,27 +803,32 @@ export function useShortcutActions(): ShortcutAction[] {
     if (archiveMutation.isLoading) {
       return false;
     }
-    archiveMutation.mutate(
-      { conversationId: convoId, isArchived: true },
-      {
-        onSuccess: () => {
-          if (getOpenConversationId() !== convoId) {
-            return;
-          }
-          newConversation();
-          navigate('/c/new', { replace: true });
-        },
-        onError: () => {
-          showToast({
-            message: localize('com_ui_archive_error'),
-            severity: NotificationSeverity.ERROR,
-            showIcon: true,
-          });
-        },
-      },
+    run(
+      () =>
+        archiveMutation.mutate(
+          { conversationId: convoId, isArchived: true },
+          {
+            onSuccess: () => {
+              if (getOpenConversationId() !== convoId) {
+                return;
+              }
+              newConversation();
+              navigate('/c/new', { replace: true });
+            },
+            onError: () => {
+              showToast({
+                message: localize('com_ui_archive_error'),
+                severity: NotificationSeverity.ERROR,
+                showIcon: true,
+              });
+            },
+          },
+        ),
+      convoId,
     );
     return true;
   }, [
+    run,
     localize,
     showToast,
     routeConvoId,

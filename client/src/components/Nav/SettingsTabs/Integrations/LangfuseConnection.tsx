@@ -1,7 +1,6 @@
 import { useState, useEffect, useRef } from 'react';
 import {
   Button,
-  CircleHelpIcon,
   Dropdown,
   InfoHoverCard,
   Input,
@@ -465,11 +464,7 @@ export default function LangfuseConnection() {
           <div className="border-brand-purple/40 bg-brand-purple/10 text-brand-purple rounded-full border px-2 py-0.5 text-xs font-medium">
             {localize('com_ui_beta')}
           </div>
-          <InfoHoverCard side={ESide.Top} text={localize('com_ui_langfuse_beta_info')}>
-            <span className="text-text-tertiary hover:bg-surface-hover hover:text-text-primary flex size-6 items-center justify-center rounded-md transition-colors">
-              <CircleHelpIcon className="h-4 w-4" aria-hidden="true" />
-            </span>
-          </InfoHoverCard>
+          <InfoHoverCard side={ESide.Top} text={localize('com_ui_langfuse_beta_info')} />
         </div>
         {connectionAvailable && (
           <div

@@ -35,8 +35,8 @@ test.describe('fork and feedback actions', () => {
     const row = messageRender(page, reply);
     await row.hover();
     await row.getByRole('button', { name: 'More options' }).click();
-    await page.getByRole('menuitem', { name: 'Open Fork Menu' }).click();
-    const popover = page.getByRole('dialog', { name: 'Fork conversation' });
+    await page.getByRole('menuitem', { name: 'Fork', exact: true }).click();
+    const popover = page.getByRole('menu', { name: 'Fork', exact: true });
     await popover.getByRole('button', { name: 'More options' }).click();
     await popover.getByRole('radio', { name: 'Visible', exact: true }).click();
     const [response] = await Promise.all([
@@ -65,8 +65,8 @@ test.describe('fork and feedback actions', () => {
     const row = messageRender(page, reply);
     await row.hover();
     await row.getByRole('button', { name: 'More options' }).click();
-    await page.getByRole('menuitem', { name: 'Open Fork Menu' }).click();
-    const popover = page.getByRole('dialog', { name: 'Fork conversation' });
+    await page.getByRole('menuitem', { name: 'Fork', exact: true }).click();
+    const popover = page.getByRole('menu', { name: 'Fork', exact: true });
     await expect(popover.getByRole('radio', { name: 'Up to here' })).toBeChecked();
 
     /** The less common choices wait behind one text link, and stay out of the accessibility tree. */
@@ -127,15 +127,16 @@ test.describe('fork and feedback actions', () => {
     const row = messageRender(page, reply);
     await row.hover();
     await row.getByRole('button', { name: 'More options' }).click();
-    const item = page.getByRole('menuitemcheckbox', { name: 'Needs improvement' });
-    await item.click();
+    await page.getByRole('menuitem', { name: 'Needs improvement' }).click();
     await Promise.all([
       page.waitForResponse(
         (response) => response.request().method() === 'PUT' && response.url().includes('/feedback'),
       ),
-      page.getByRole('dialog').getByRole('button').first().click(),
+      page.getByRole('menu', { name: 'Needs improvement' }).getByRole('menuitem').first().click(),
     ]);
+    const item = page.getByRole('menuitemcheckbox', { name: 'Needs improvement' });
     await expect(item).toHaveAttribute('aria-checked', 'true');
+    await expect(item).toBeFocused();
     await item.focus();
     await page.keyboard.press('Enter');
     const dialog = page.getByRole('dialog', { name: 'Provide additional feedback' });
@@ -146,8 +147,9 @@ test.describe('fork and feedback actions', () => {
     await item.press('Enter');
     await dialog.getByRole('button', { name: 'Delete' }).click();
     await expect(dialog).toBeHidden();
-    await expect(item).toHaveAttribute('aria-checked', 'false');
-    await expect(item).toBeFocused();
+    const cleared = page.getByRole('menuitem', { name: 'Needs improvement' });
+    await expect(cleared).toBeVisible();
+    await expect(cleared).toBeFocused();
   });
 
   test('a positive rating is saved and survives a reload @scenario:feedback-rating-persists', async ({
@@ -158,13 +160,13 @@ test.describe('fork and feedback actions', () => {
     const row = messageRender(page, reply);
     await row.hover();
     await row.getByRole('button', { name: 'More options' }).click();
-    await page.getByRole('menuitemcheckbox', { name: 'Love this' }).click();
+    await page.getByRole('menuitem', { name: 'Love this' }).click();
     const [response] = await Promise.all([
       page.waitForResponse(
         (res) => res.request().method() === 'PUT' && res.url().includes('/feedback'),
         { timeout: 30000 },
       ),
-      page.getByRole('dialog').getByRole('button').first().click(),
+      page.getByRole('menu', { name: 'Love this' }).getByRole('menuitem').first().click(),
     ]);
     expect(response.ok()).toBeTruthy();
 

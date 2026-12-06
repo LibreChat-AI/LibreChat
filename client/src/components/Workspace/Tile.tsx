@@ -1,9 +1,10 @@
 import { Link } from 'react-router-dom';
-import { Button } from '@librechat/client';
 import { ChevronRight } from 'lucide-react';
+import { Button, useImageLoad } from '@librechat/client';
 import type { LucideIcon } from 'lucide-react';
 import type { ReactNode } from 'react';
 import type { VirtualGridProps } from '~/components/ui/VirtualGrid';
+import OverflowTooltip from '~/components/ui/OverflowTooltip';
 import VirtualGrid from '~/components/ui/VirtualGrid';
 import { cn } from '~/utils';
 
@@ -26,6 +27,7 @@ export function Tile({
   badge,
   meta,
   actions,
+  actionsGutter = 'pe-24',
   to,
   onClick,
 }: {
@@ -40,36 +42,96 @@ export function Tile({
   badge?: ReactNode;
   /** A line under the description, such as a date or a count. */
   meta?: ReactNode;
-  /** Controls of the item's own, such as edit and delete. A tile that holds controls is not
-   *  itself a target, so give it neither `to` nor `onClick`. */
+  /** Controls of the item's own, such as edit and delete, laid over the tile's last line (which
+   *  keeps clear of them). A tile that holds controls is not itself a target, so give it
+   *  neither `to` nor `onClick`. */
   actions?: ReactNode;
+  /** Padding that keeps the footer text clear of `actions`, sized to how many there are. */
+  actionsGutter?: string;
   to?: string;
   onClick?: () => void;
 }) {
+  const { src: imageSrc, showImage, imgRef, onLoad, onError } = useImageLoad(image);
   const interactive = to != null || onClick != null;
   const body = (
     <span className="flex w-full items-start gap-3">
       <span className="bg-surface-tertiary text-text-secondary flex size-10 shrink-0 items-center justify-center overflow-hidden rounded-xl">
-        {image ? (
-          <img src={image} alt="" className="size-full object-cover" />
+        {showImage && imageSrc != null ? (
+          <img
+            key={imageSrc}
+            ref={imgRef}
+            src={imageSrc}
+            alt=""
+            aria-hidden="true"
+            className="size-full object-cover"
+            onLoad={onLoad}
+            onError={onError}
+          />
         ) : (
           <Icon className="size-5" aria-hidden={true} />
         )}
       </span>
       <span className="min-w-0 flex-1 text-start">
-        <span className="block truncate text-sm font-medium">{title}</span>
-        <span
-          /* Clipped to one or two lines, so the whole text shows on hover; a reader whose
-             tile offers no other way in, such as a memory without edit access, still sees it. */
-          title={description}
-          className={cn(
-            'text-text-secondary mt-1 block text-xs leading-relaxed',
-            singleLine ? 'truncate' : 'line-clamp-2',
+        <span className="flex min-w-0 justify-start">
+          {interactive ? (
+            <span
+              data-overflow-target=""
+              dir="auto"
+              className="max-w-full truncate text-sm font-medium"
+            >
+              {title}
+            </span>
+          ) : (
+            <OverflowTooltip
+              description={title}
+              side="top"
+              focusOutline="hidden"
+              focusableWhenOverflowing={true}
+              render={
+                <span
+                  dir="auto"
+                  className="focus-visible:ring-text-primary max-w-full truncate rounded-xs text-sm font-medium focus-visible:ring-2"
+                >
+                  {title}
+                </span>
+              }
+            />
           )}
-        >
-          {description}
         </span>
-        {meta != null && <span className="text-text-tertiary mt-1 block text-xs">{meta}</span>}
+        {singleLine ? (
+          <span className="mt-1 flex min-w-0 justify-start">
+            <span
+              /* Clipped to one line, so the whole text shows on hover; a reader whose
+                 tile offers no other way in, such as a memory without edit access, still sees it. */
+              dir="auto"
+              title={description}
+              className="text-text-secondary max-w-full truncate text-xs leading-relaxed"
+            >
+              {description}
+            </span>
+          </span>
+        ) : (
+          <span className="text-text-secondary mt-1 line-clamp-2 text-xs leading-relaxed">
+            <bdi
+              /* Clipped to two lines, so the whole text shows on hover; a reader whose
+                 tile offers no other way in, such as a memory without edit access, still sees it. */
+              dir="auto"
+              title={description}
+            >
+              {description}
+            </bdi>
+          </span>
+        )}
+        {meta != null && (
+          <span
+            className={cn(
+              'text-text-tertiary mt-1 block text-xs',
+              actions != null && actionsGutter,
+            )}
+          >
+            {meta}
+          </span>
+        )}
       </span>
       {badge}
       {interactive && (
@@ -82,22 +144,41 @@ export function Tile({
   );
   if (!interactive) {
     return (
-      <div className="group border-border-light hover:bg-surface-hover flex items-start gap-1 rounded-2xl border px-3.5 py-3">
+      <div className="group border-border-light hover:bg-surface-hover relative flex items-start rounded-2xl border px-3.5 py-3">
         {body}
-        {actions}
+        {/* Laid over the card's last line rather than beside the text, so showing them never
+            moves a word, and the text has the whole width while they rest. */}
+        {actions != null && <div className="absolute inset-e-2 bottom-2">{actions}</div>}
       </div>
     );
   }
   return (
     <div className="border-border-light flex rounded-2xl border">
       {to != null ? (
-        <Button asChild variant="card" size="row" className="h-full w-full items-start">
-          <Link to={to}>{body}</Link>
-        </Button>
+        <OverflowTooltip
+          description={title}
+          side="top"
+          render={
+            <Button asChild variant="card" size="row" className="h-full w-full items-start">
+              <Link to={to}>{body}</Link>
+            </Button>
+          }
+        />
       ) : (
-        <Button variant="card" size="row" className="h-full w-full items-start" onClick={onClick}>
-          {body}
-        </Button>
+        <OverflowTooltip
+          description={title}
+          side="top"
+          render={
+            <Button
+              variant="card"
+              size="row"
+              className="h-full w-full items-start"
+              onClick={onClick}
+            >
+              {body}
+            </Button>
+          }
+        />
       )}
     </div>
   );

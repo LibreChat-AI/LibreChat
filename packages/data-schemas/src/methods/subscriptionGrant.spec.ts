@@ -61,7 +61,7 @@ const identityOf = (
 /** A grant of the whole agent, made for one revision of the subscription. */
 const whole = (
   revision: number,
-  overrides: Partial<RunGrant<SubscriptionIdentity>> = {},
+  overrides: Partial<Extract<RunGrant<SubscriptionIdentity>, { version: 1 }>> = {},
 ): RunGrant<SubscriptionIdentity> => ({
   version: 1,
   scheduleRevision: revision,
