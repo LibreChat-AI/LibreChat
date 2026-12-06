@@ -8,6 +8,7 @@ import { createApplicationModel } from '~/models/discord/application';
 import { createSlackInstallModel } from '~/models/slackWorkspace';
 import { createSlackThreadRouteModel } from '~/models/slackRoute';
 import { createDiscordInstallModel } from '~/models/discord/flow';
+import { createDiscordProofModel } from '~/models/discord/proof';
 import { createAgentApiKeyModel } from '~/models/agentApiKey';
 import { createBindingModel } from '~/models/discord/binding';
 import { createConsentModel } from '~/models/discord/consent';
@@ -114,6 +115,10 @@ export async function eraseChannelPersistenceForUser(
     },
   );
   await createDiscordInstallModel(mongoose).deleteMany({
+    userId: owner.userId,
+    tenantId: owner.tenantId || { $in: [null, ''] },
+  });
+  await createDiscordProofModel(mongoose).deleteMany({
     userId: owner.userId,
     tenantId: owner.tenantId || { $in: [null, ''] },
   });
