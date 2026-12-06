@@ -22,6 +22,7 @@ export const linkErrorKeys: Record<ChannelIdentityError, TranslationKeys> = {
   confirmation_required: 'com_ui_channel_link_confirm_slack',
   revoked: 'com_ui_channel_link_revoked',
   unavailable: 'com_ui_channel_link_error',
+  reauthenticate: 'com_ui_channel_link_error',
 };
 
 const pageCopy = {

@@ -395,6 +395,8 @@ test('shows only the private Discord label before consent and directs the user t
     expiresAtMs: Date.now() + 60000,
     accountLabel: 'Verification code ABCD0123',
     state: 'pending' as const,
+    scopeType: 'channel' as const,
+    authMode: 'oauth' as const,
   };
   api.preview.mockResolvedValue({ ok: true, value });
   api.accept.mockImplementation(async () => {
