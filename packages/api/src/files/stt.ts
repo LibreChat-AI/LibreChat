@@ -4,6 +4,8 @@ import {
   STT_OPENAI_RESERVED_EXTRA_PARAMS,
 } from 'librechat-data-provider';
 import type { Readable } from 'node:stream';
+import type { OpenAISTTConfig, TranscriptionHints } from './transcription';
+import { getTranscriptionHints } from './transcription';
 import { resolveConfigSecret } from '~/admin/secrets';
 import { getSafeErrorMetadata } from '~/utils';
 
@@ -11,7 +13,8 @@ const DEFAULT_OPENAI_STT_URL = 'https://api.openai.com/v1/audio/transcriptions';
 
 export type STTExtraParamValue = string | number | boolean;
 
-export interface OpenAISTTSchema {
+export interface OpenAISTTSchema
+  extends Pick<OpenAISTTConfig, 'prompt' | 'keywords' | 'languages'> {
   url?: string;
   apiKey?: string;
   model: string;
@@ -19,11 +22,10 @@ export interface OpenAISTTSchema {
   extraParams?: Record<string, STTExtraParamValue>;
 }
 
-export interface OpenAISTTRequestData {
+export interface OpenAISTTRequestData extends TranscriptionHints {
   file: Readable | Buffer;
   model: string;
-  language?: string;
-  [key: string]: Readable | Buffer | STTExtraParamValue | undefined;
+  [key: string]: Readable | Buffer | STTExtraParamValue | string[] | undefined;
 }
 
 export interface OpenAISTTHeaders {
@@ -112,6 +114,8 @@ export function sanitizeSTTExtraParams(
 
 /**
  * Prepares the URL, multipart payload, and headers for an OpenAI-compatible STT request.
+ * The server `language` fallback stands in for the user's language when the client sends
+ * none, so on `gpt-transcribe` models it is sent as `languages` like a user's choice would be.
  */
 export function prepareOpenAISTTRequest(
   schema: OpenAISTTSchema,
@@ -126,14 +130,13 @@ export function prepareOpenAISTTRequest(
     model: schema.model,
   };
 
-  const effectiveLanguage = resolveSTTLanguage(language, schema?.language);
-  const validLanguage = getValidatedLanguageCode(effectiveLanguage);
-  if (validLanguage) {
-    data.language = validLanguage;
-  }
-
-  const safeParams = sanitizeSTTExtraParams(schema?.extraParams);
-  Object.assign(data, safeParams);
+  /* extraParams first: the hint fields are validated per model, so they are applied last
+     and a `prompt`, `keywords` or `languages` in extraParams cannot replace them. */
+  Object.assign(
+    data,
+    sanitizeSTTExtraParams(schema?.extraParams),
+    getTranscriptionHints(schema, schema?.model, resolveSTTLanguage(language, schema?.language)),
+  );
 
   const headers: OpenAISTTHeaders = {
     'Content-Type': 'multipart/form-data',
