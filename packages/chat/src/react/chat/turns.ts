@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef } from 'react';
+import { useEffect, useRef } from 'react';
 import { useStore, useSetAtom } from 'jotai';
 import { useQueryClient } from '@tanstack/react-query';
 import { Constants, EModelEndpoint, isAssistantsEndpoint } from 'librechat-data-provider';
@@ -26,6 +26,7 @@ import {
   showStopButtonByIndex,
   launchedConversationFamily,
 } from '../generation';
+import { exceedsInlinePasteLimit } from '../../core/turns/size';
 import { revealedQueuedTurnFamily } from '../steer/atoms';
 import { siblingIdxFamily, siblingKey } from '../thread';
 import { resolveSubmittedReasoning } from './reasoning';
@@ -78,34 +79,6 @@ export function useTurns(
       askInFlightRef.current = false;
     }
   });
-
-  /**
-   * Reads and resets one per-conversation composer queue (manual skills, quoted excerpts) in a
-   * single synchronous store pass, so an item queued between here and the submission is never
-   * lost into a reset atom.
-   */
-  const drain = useCallback(
-    (family: typeof pendingQuotesByConvoId, convoId: string): string[] => {
-      const items = store.get(family(convoId));
-      if (items.length > 0) {
-        store.set(family(convoId), []);
-      }
-      return items;
-    },
-    [store],
-  );
-
-  const drainPendingReasoning = useCallback(
-    (stateKey: string): TMessage['reasoningOverride'] => {
-      const reasoningAtom = pendingReasoningOverrideFamily(stateKey);
-      const reasoningOverride = store.get(reasoningAtom);
-      if (reasoningOverride != null) {
-        store.set(reasoningAtom, undefined);
-      }
-      return reasoningOverride;
-    },
-    [store],
-  );
 
   const ask: TAskFunction = (
     {
@@ -222,35 +195,26 @@ export function useTurns(
       return false;
     }
 
-    setShowStopButton(false);
-
     const convoKey = conversationId ?? Constants.NEW_CONVO;
     const endpointsConfig = services.getEndpointsConfig();
-    /**
-     * Manual skills: an explicit `overrideManualSkills` wins (regenerate and resubmit replay the
-     * original user message's picks); a regenerate, continue or edit without one sends none and
-     * leaves the compose-time queue alone; a fresh submit drains the queue into the message.
-     */
+    // Read the staged context now; only consume it once the whole send is accepted.
     const replaysTurn = regenerateShaped || isContinued || isEdited;
-    const manualSkills =
-      overrideManualSkills ?? (replaysTurn ? [] : drain(pendingManualSkillsByConvoId, convoKey));
-    /**
-     * Quoted excerpts resolve like manual skills, but are skipped entirely for Assistants
-     * endpoints: those bypass the server's quote merge, so the quote UI is hidden there and a
-     * selection queued on another endpoint must not ride along. The queue is left untouched so
-     * it survives a switch back.
-     */
-    let quotes: string[] = [];
-    if (!isAssistantsEndpoint(endpoint)) {
-      quotes = overrideQuotes ?? (replaysTurn ? [] : drain(pendingQuotesByConvoId, convoKey));
-    }
-    let reasoningOverride = overrideReasoning ?? undefined;
-    const reasoningStateKey = getReasoningStateKey(conversationId, index);
-    const drainedReasoning = overrideReasoning === undefined && !replaysTurn;
-    if (drainedReasoning) {
-      reasoningOverride = drainPendingReasoning(reasoningStateKey);
-    }
-    const stagedReasoning = reasoningOverride;
+    const skillsAtom = pendingManualSkillsByConvoId(convoKey);
+    const quotesAtom = pendingQuotesByConvoId(convoKey);
+    const takeSkills = !replaysTurn && overrideManualSkills == null;
+    // Assistants do not merge quotes. Keep the staged selection for another endpoint.
+    const takeQuotes = !replaysTurn && overrideQuotes == null && !isAssistantsEndpoint(endpoint);
+    const manualSkills = overrideManualSkills ?? (takeSkills ? store.get(skillsAtom) : []);
+    const quotes = isAssistantsEndpoint(endpoint)
+      ? []
+      : (overrideQuotes ?? (takeQuotes ? store.get(quotesAtom) : []));
+    const reasoningAtom = pendingReasoningOverrideFamily(
+      getReasoningStateKey(conversationId, index),
+    );
+    const takeReasoning = overrideReasoning === undefined && !replaysTurn;
+    const stagedReasoning = takeReasoning ? store.get(reasoningAtom) : undefined;
+    let reasoningOverride = overrideReasoning ?? stagedReasoning;
+    let keepReasoning = false;
     if (reasoningOverride != null) {
       const resolved = resolveSubmittedReasoning({
         queryClient,
@@ -259,14 +223,11 @@ export function useTurns(
         conversation,
         endpointsConfig,
         reasoningOverride,
-        drainedReasoning: true,
-        stagedReasoning: reasoningOverride,
+        drainedReasoning: takeReasoning,
+        stagedReasoning,
       });
       reasoningOverride = resolved.reasoningOverride;
-      /** Refused only because the catalog is not loaded yet: put a drained choice back. */
-      if (resolved.restoreStaged && drainedReasoning && stagedReasoning != null) {
-        store.set(pendingReasoningOverrideFamily(reasoningStateKey), stagedReasoning);
-      }
+      keepReasoning = resolved.restoreStaged;
     }
 
     const turn = buildTurn({
@@ -309,6 +270,21 @@ export function useTurns(
       code: codeDecision.code,
     });
     const { submission, currentMsg, initialResponse, submissionMessages, fileEffects } = turn;
+    if (fileEffects?.canceledUploadIds?.length && exceedsInlinePasteLimit(submission)) {
+      services.notifyPasteTooLarge?.();
+      return false;
+    }
+
+    if (takeSkills && manualSkills.length > 0) {
+      store.set(skillsAtom, []);
+    }
+    if (takeQuotes && quotes.length > 0) {
+      store.set(quotesAtom, []);
+    }
+    if (stagedReasoning != null && !keepReasoning) {
+      store.set(reasoningAtom, undefined);
+    }
+    setShowStopButton(false);
     conversationId = turn.conversationId;
     logger.log('message_state', initialResponse);
 

@@ -28,6 +28,14 @@ export const generationProtocolHeaders = (): Record<string, string> => ({
   [GENERATION_PROTOCOL_HEADER]: String(GENERATION_PROTOCOL_VERSION),
 });
 
+/** Adds the protocol field sent in generation JSON requests. */
+export const withGenerationProtocolBody = <T extends object>(
+  body: T,
+): T & { generationProtocolVersion: typeof GENERATION_PROTOCOL_VERSION } => ({
+  ...body,
+  generationProtocolVersion: GENERATION_PROTOCOL_VERSION,
+});
+
 /**
  * The route one generation's events are read from, with the resume cursor and the generation
  * fence in its query. Every attachment is built here, so two readers of one generation ask the
