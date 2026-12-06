@@ -1664,6 +1664,10 @@ endpoints:
         default: ['mistral-tiny', 'mistral-small', 'mistral-medium']
         # Fetch option: Set to true to fetch models from API.
         fetch: true # Defaults to false.
+        # Use the context window each fetched model reports (llama.cpp `meta.n_ctx`,
+        # vLLM `max_model_len`, OpenRouter-style `context_length`) before the built-in
+        # model map, e.g. for a local server started with a smaller context.
+        # fetchTokenConfig: true # Defaults to false.
 
       # Optional configurations
 

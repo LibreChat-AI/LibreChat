@@ -1,6 +1,12 @@
 import { EModelEndpoint } from 'librechat-data-provider';
 import type { EndpointTokenConfig } from '~/types';
-import { getModelMaxTokens, findMatchingPattern, matchModelName } from './tokens';
+import {
+  matchModelName,
+  getModelMaxTokens,
+  getReportedContext,
+  findMatchingPattern,
+  processReportedContexts,
+} from './tokens';
 
 describe('Bedrock OpenAI context windows', () => {
   const models = [
@@ -546,5 +552,106 @@ describe('GPT-6 and Gemini 4 context defaults', () => {
     expect(
       findMatchingPattern('gemini-4-neon', { 'gemini-4': 1048576, 'gemini-4-neon': 64000 }),
     ).toBe('gemini-4-neon');
+  });
+});
+
+describe('provider-reported context windows', () => {
+  /** Trimmed from a llama.cpp router's `GET /v1/models` (build b12359) */
+  const router = {
+    object: 'list',
+    data: [
+      {
+        id: 'Qwen4-35B-A3B-Q5_K_S',
+        object: 'model',
+        owned_by: 'llamacpp',
+        context_length: 1048576,
+        meta: { n_ctx: 262144, n_ctx_train: 1048576, n_vocab: 248320 },
+        status: { value: 'loaded', args: ['/usr/bin/llama-server', '--ctx-size', '262144'] },
+      },
+      {
+        id: 'Qwen3.8-27B-Q6_K',
+        object: 'model',
+        owned_by: 'llamacpp',
+        context_length: 262144,
+        meta: null,
+        status: { value: 'unloaded', args: ['--alias', 'Qwen3.8-27B-Q6_K', '-c', '131072'] },
+      },
+      {
+        id: 'Ling-3.0-tiny-Q8_0',
+        object: 'model',
+        owned_by: 'llamacpp',
+        context_length: 131072,
+        meta: null,
+        status: { value: 'unloaded', args: ['--ctx-size=262144'] },
+      },
+      {
+        id: 'Bielik-11B-v3.1-Instruct.Q6_K',
+        object: 'model',
+        owned_by: 'llamacpp',
+        context_length: 32768,
+        meta: null,
+        status: { value: 'unloaded', args: ['--ctx-size', '0'] },
+      },
+    ],
+  };
+
+  it('prefers the context a loaded llama.cpp model runs with over its trained window', () => {
+    expect(getReportedContext(router.data[0])).toBe(262144);
+  });
+
+  it('reads the launch context of a model a llama.cpp router has not loaded', () => {
+    expect(getReportedContext(router.data[1])).toBe(131072);
+  });
+
+  it('caps the launch context at the trained window', () => {
+    expect(getReportedContext(router.data[2])).toBe(131072);
+  });
+
+  it('uses the trained window when llama.cpp is told to take the model default', () => {
+    expect(getReportedContext(router.data[3])).toBe(32768);
+  });
+
+  it('reads vLLM max_model_len and OpenRouter-style context_length', () => {
+    expect(getReportedContext({ id: 'qwen', max_model_len: 65536 })).toBe(65536);
+    expect(getReportedContext({ id: 'gateway/model', context_length: 200000 })).toBe(200000);
+  });
+
+  it('reports nothing for entries without a usable window', () => {
+    expect(getReportedContext({ id: 'plain' })).toBeUndefined();
+    expect(
+      getReportedContext({ id: 'zero', context_length: 0, meta: { n_ctx: 0 } }),
+    ).toBeUndefined();
+    expect(
+      getReportedContext({ id: 'text', context_length: '4096', status: { args: ['-c', 'x'] } }),
+    ).toBeUndefined();
+  });
+
+  it('maps every reporting model and skips the rest', () => {
+    const contexts = processReportedContexts({
+      data: [...router.data, { id: 'no-context' }, { context_length: 4096 }, null],
+    });
+    expect(contexts).toEqual({
+      'Qwen4-35B-A3B-Q5_K_S': { context: 262144 },
+      'Qwen3.8-27B-Q6_K': { context: 131072 },
+      'Ling-3.0-tiny-Q8_0': { context: 131072 },
+      'Bielik-11B-v3.1-Instruct.Q6_K': { context: 32768 },
+    });
+  });
+
+  it('keeps model ids that collide with object keys as plain entries', () => {
+    const contexts = processReportedContexts({ data: [{ id: '__proto__', context_length: 8192 }] });
+    expect(Object.getPrototypeOf(contexts)).toBe(Object.prototype);
+    expect(Object.keys(contexts)).toEqual(['__proto__']);
+  });
+
+  it('returns an empty map for a response without a model list', () => {
+    expect(processReportedContexts(undefined)).toEqual({});
+    expect(processReportedContexts({ models: [] })).toEqual({});
+  });
+
+  it('wins over the built-in map once cached as endpoint token config', () => {
+    const contexts = processReportedContexts(router) as unknown as EndpointTokenConfig;
+    expect(getModelMaxTokens('Qwen4-35B-A3B-Q5_K_S', EModelEndpoint.custom, contexts)).toBe(262144);
+    expect(getModelMaxTokens('Qwen4-35B-A3B-Q5_K_S', EModelEndpoint.custom)).not.toBe(262144);
   });
 });
