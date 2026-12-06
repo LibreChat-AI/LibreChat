@@ -107,7 +107,7 @@ export default function Manage({
   const query = filter.trim().toLowerCase();
   const visible = query
     ? items.filter((link) =>
-        [label(link), link.workspaceName, link.channelName].some((text) =>
+        [label(link), link.workspaceName, link.channelName, link.actorHandle].some((text) =>
           text?.toLowerCase().includes(query),
         ),
       )
