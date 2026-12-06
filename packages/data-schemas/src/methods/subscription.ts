@@ -436,37 +436,44 @@ export function createSubscriptions(mongoose: typeof import('mongoose')): Subscr
 
   const takeManual: Subscriptions['takeManual'] = async (identity, binding, perHour) => {
     if (perHour < 1) return 'capped';
-    const hour = hourOf(new Date());
+    const at = Date.now();
+    const expired = () => Date.now() >= binding.expiresAtMs;
+    if (!(at < binding.expiresAtMs)) return 'stale';
+    const hour = hourOf(new Date(at));
     const live = {
       id: identity.subscriptionId,
       user: identity.ownerId,
-      tenantId: identity.tenantId,
+      // Tenant middleware may add its own partition; it must not replace this one.
+      $and: [{ tenantId: identity.tenantId }],
       agentId: identity.agentId,
       enabled: true,
       revision: binding.revision,
       'grant.revision': binding.grant,
       'grant.revokedAtMs': null,
-      $expr: { $lt: ['$$NOW', new Date(binding.expiresAtMs)] },
     };
-    const fresh = { $lt: [{ $ifNull: ['$usage.hour', new Date(0)] }, hour] };
-    const taken = await Model.updateOne(
-      {
-        ...live,
-        $or: [{ usage: null }, { 'usage.hour': { $lt: hour } }, { 'usage.runs': { $lt: perHour } }],
-      },
-      [
-        {
-          $set: {
-            usage: {
-              hour: { $cond: [fresh, hour, '$usage.hour'] },
-              runs: { $cond: [fresh, 1, { $add: ['$usage.runs', 1] }] },
-            },
-          },
-        },
-      ],
-    );
-    if (taken.modifiedCount === 1) return 'taken';
-    return (await Model.exists(live)) ? 'capped' : 'stale';
+    for (let attempt = 0; attempt < 3; attempt++) {
+      if (expired()) return 'stale';
+      const counted = await Model.updateOne(
+        { ...live, 'usage.hour': { $gte: hour }, 'usage.runs': { $lt: perHour } },
+        { $inc: { 'usage.runs': 1 } },
+      );
+      // A classic update cannot compare against the server clock. Refuse if the deadline
+      // passes in flight, even if the write landed. Do not refund into a moving counter.
+      if (expired()) return 'stale';
+      if (counted.modifiedCount === 1) return 'taken';
+      const started = await Model.updateOne(
+        { ...live, $or: [{ usage: null }, { 'usage.hour': { $lt: hour } }] },
+        { $set: { usage: { hour, runs: 1 } } },
+      );
+      if (expired()) return 'stale';
+      if (started.modifiedCount === 1) return 'taken';
+      const row = await Model.findOne(live, { usage: 1 })
+        .read('primary')
+        .lean<Pick<SubscriptionRecord, 'usage'>>();
+      if (row == null || expired()) return 'stale';
+      if (row.usage != null && row.usage.hour >= hour && row.usage.runs >= perHour) return 'capped';
+    }
+    return 'capped';
   };
 
   async function tally(
