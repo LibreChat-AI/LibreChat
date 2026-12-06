@@ -215,6 +215,7 @@ export interface AgentTriggerExecutionHost {
     options?: {
       signal?: AbortSignal;
       attempt?: number;
+      requeued?: boolean;
       maxAttempts?: number;
       deliveryClaimToken?: string;
       completionSettleUntil?: Date;
@@ -745,6 +746,11 @@ async function startRun(
       throw error;
     });
     const run = envelope.mode === 'fire' ? envelope.run : undefined;
+    const scheduleRetry =
+      run?.conversationId != null &&
+      envelope.event.source.type === 'schedule' &&
+      envelope.event.type === 'schedule.occurrence' &&
+      ((context.attempt ?? 0) > 1 || context.requeued === true);
     const timezone = run?.timezone ?? resolvedTimezone;
     const url = mode === 'fire' ? fireUrl(baseUrl) : continueUrl(baseUrl);
     const fetcher: AgentTriggerFetch = deps.fetch ?? globalThis.fetch;
@@ -862,6 +868,7 @@ async function startRun(
               ...(run?.metadata !== undefined && {
                 metadata: run.metadata,
               }),
+              ...(scheduleRetry && { scheduleRetry: true }),
               /** What a subscription's event was about, for the turn's first message and
                * the model. The router wrote this payload from the bounded catalog fields, so
                * unlike an outside sender's payload it cannot outgrow the chat route's body

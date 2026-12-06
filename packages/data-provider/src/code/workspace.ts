@@ -1,3 +1,4 @@
+import { z } from 'zod';
 import { stripAgentIdSuffix } from '../agents/identity';
 
 /** Host-authored notices carried in the SDK's existing tool error text. */
@@ -281,6 +282,12 @@ export function canonicalizeCodeWorkspaceSelections(
     }))
     .sort((left, right) => left.environmentId.localeCompare(right.environmentId));
 }
+
+export const codeWorkspaceDefaultsSchema = z
+  .custom<
+    CodeWorkspaceSelection[]
+  >((value) => isCodeWorkspaceSelections(value) && value.length > 0 && value.length <= MAX_AGENT_CODE_ENVIRONMENT_CHOICES)
+  .transform(canonicalizeCodeWorkspaceSelections);
 
 /** Whether an agent may run on `candidate`: its own default, or a machine its author allowlisted
  * where per-chat machine choice applies to it. */

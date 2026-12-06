@@ -25,6 +25,7 @@ const mockStoredSchedule = (): TSchedule => stored;
 let mockCanWrite = true;
 let mockCanUseProjects = true;
 let mockConsent = false;
+let mockWorkspaces = false;
 let mockCreating = false;
 let mockUpdating = false;
 /** Outcomes for the next field saves, in order: a stored schedule or an error. */
@@ -63,11 +64,13 @@ jest.mock('../ScheduleMCPRecovery', () => ({
 
 jest.mock('../Authorize', () => ({
   __esModule: true,
-  default: ({ onChange }: { onChange: (next: unknown) => void }) => (
+  default: ({ onChange, scope }: { onChange: (next: unknown) => void; scope?: string }) => (
     <button
       type="button"
       aria-label="authorize"
-      onClick={() => onChange({ value: { mcpServers: ['docs'] }, owed: false, unsaved: true })}
+      onClick={() =>
+        onChange({ scope, value: { mcpServers: ['docs'] }, owed: false, unsaved: true })
+      }
     />
   ),
 }));
@@ -84,6 +87,7 @@ jest.mock('~/data-provider', () => ({
         minIntervalMinutes: mockMinInterval,
         requireProject: mockRequireProject,
         mcpConsent: mockConsent,
+        codeWorkspaces: mockWorkspaces,
       },
     },
   }),
@@ -195,6 +199,7 @@ describe('SchedulePage', () => {
     mockCanWrite = true;
     mockCanUseProjects = true;
     mockConsent = false;
+    mockWorkspaces = false;
     mockCreating = false;
     mockUpdating = false;
     mockProjectsFailed = false;
@@ -353,6 +358,29 @@ describe('SchedulePage', () => {
       await screen.findByRole('button', { name: 'com_agents_editor_leave_save' }),
     ).toBeInTheDocument();
     expect(onLeave).not.toHaveBeenCalled();
+  });
+
+  it('confirms changed workspace defaults and the matching tool choice in one save', async () => {
+    const user = userEvent.setup();
+    mockConsent = true;
+    mockWorkspaces = true;
+    renderPage({ ...stored, codeWorkspaces: [{ environmentId: 'worker', workspaceId: 'notes' }] });
+    expect(screen.getByRole('region', { name: 'com_ui_events_grant_title' })).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'com_ui_clear' }));
+    await user.click(screen.getByRole('button', { name: 'authorize' }));
+    const save = screen.getAllByRole('button', { name: 'com_ui_save' })[0];
+    expect(save).toBeDisabled();
+    await user.click(screen.getByRole('checkbox', { name: 'com_ui_schedule_workspaces_confirm' }));
+    await user.click(save);
+    expect(mockMutate).toHaveBeenCalledWith({
+      id: stored.id,
+      payload: {
+        codeWorkspaces: null,
+        authorization: { mcpServers: ['docs'] },
+        expectedConfigRevision: 3,
+      },
+    });
+    expect(mockConfirm).not.toHaveBeenCalled();
   });
 
   it('is a wide page with one form for the fields and the cadence', () => {

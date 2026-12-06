@@ -79,7 +79,10 @@ export default function Fields({ f, dialog = false }: { f: ScheduleForm; dialog?
                   }
                   selectPlaceholder={localize('com_ui_select_agent')}
                   searchPlaceholder={localize('com_agents_search_name')}
-                  setValue={field.onChange}
+                  setValue={(agentId) => {
+                    if (agentId !== field.value) f.workspaces.changeAgent();
+                    field.onChange(agentId);
+                  }}
                   onBlur={field.onBlur}
                   items={agents.items}
                   ariaLabel={localize('com_ui_agent')}

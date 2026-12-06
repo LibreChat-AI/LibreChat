@@ -497,6 +497,7 @@ export function createAgentTriggerService(deps: AgentTriggerServiceDeps = {}): A
     options?: {
       signal?: AbortSignal;
       attempt?: number;
+      requeued?: boolean;
       maxAttempts?: number;
       deliveryClaimToken?: string;
       completionSettleUntil?: Date;

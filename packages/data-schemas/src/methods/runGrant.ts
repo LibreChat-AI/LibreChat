@@ -9,6 +9,7 @@ import {
   grantLifetime,
 } from 'librechat-data-provider';
 import type {
+  CodeWorkspaceSelection,
   RunGrantIdentity,
   RunGrant,
   AgentKeyMCPIdentity,
@@ -25,6 +26,7 @@ export interface RunGrantSnapshot<Identity extends RunGrantIdentity = ScheduledM
   enrollment: RunGrant<Identity> | null;
   /** The owner edited this schedule without ever authorizing it. */
   required?: boolean;
+  codeWorkspaces?: CodeWorkspaceSelection[] | null;
 }
 export type ScheduleConsentSnapshot = RunGrantSnapshot<ScheduledMCPIdentity>;
 
@@ -92,9 +94,13 @@ interface GrantHolder<Identity extends RunGrantIdentity> {
     input: { expectedConfigRevision?: number; requireEnabled?: boolean },
   ) => Filter;
   select: string;
+  versions?: number[];
   parse: (value: unknown) => RunGrant<Identity> | undefined;
   sameIdentity: (stored: Identity, expected: Identity) => boolean;
-  describe: (row: Row) => Pick<RunGrantSnapshot, 'enabled' | 'configRevision' | 'required'> & {
+  describe: (row: Row) => Pick<
+    RunGrantSnapshot,
+    'enabled' | 'configRevision' | 'required' | 'codeWorkspaces'
+  > & {
     agentId?: string;
   };
   /** Whether the holder's schema validates the grant on write. */
@@ -135,7 +141,7 @@ function untouchedSince(
 export function unchangedRunGrant(basis: RunGrant<RunGrantIdentity> | null): Filter {
   if (basis == null) return { mcpConsent: { $exists: false } };
   return {
-    'mcpConsent.version': 1,
+    'mcpConsent.version': basis.version,
     'mcpConsent.revision': basis.revision,
     ...untouchedSince('mcpConsent', basis),
   };
@@ -160,7 +166,10 @@ function createEmbeddedGrantStorage<Identity extends RunGrantIdentity>(
   const revisionFilter = (path: string, revision: string | null): Filter =>
     revision == null
       ? { [path]: { $exists: false } }
-      : { [`${path}.version`]: 1, [`${path}.revision`]: revision };
+      : {
+          [`${path}.version`]: holder.versions ? { $in: holder.versions } : 1,
+          [`${path}.revision`]: revision,
+        };
   const stored = (row: Row, path: string): unknown =>
     path
       .split('.')
@@ -364,7 +373,8 @@ export function createScheduleMCPConsentStorage(
         agent_id: identity.agentId,
         ...(requireEnabled === true && { enabled: true }),
       }),
-      select: 'agent_id enabled configRevision mcpConsent mcpConsentRequired',
+      select: 'agent_id enabled configRevision mcpConsent mcpConsentRequired codeWorkspaces',
+      versions: [1, 2],
       parse: (value) => {
         const parsed = scheduledMCPEnrollmentSchema.safeParse(value);
         return parsed.success ? parsed.data : undefined;
@@ -379,6 +389,9 @@ export function createScheduleMCPConsentStorage(
         enabled: row.enabled as boolean,
         configRevision: (row.configRevision as number | undefined) ?? 0,
         required: row.mcpConsentRequired === true,
+        ...(row.codeWorkspaces !== undefined && {
+          codeWorkspaces: row.codeWorkspaces as ScheduleConsentSnapshot['codeWorkspaces'],
+        }),
       }),
       runValidators: true,
     },
