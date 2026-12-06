@@ -212,6 +212,7 @@ export const DEPLOYMENT_ONLY_CONFIG_PATHS: Readonly<Record<string, DeploymentOnl
   'interface.colorModeFromUrl': 'startup',
   'fileConfig.skills.deletionCleanupConcurrency': 'operator',
   'fileConfig.pptxMetafile': 'operator',
+  'fileConfig.extractionService': 'operator',
   'registration.openidDiscovery': 'startup',
   'registration.bootstrap': 'operator',
   'registration.oauthStateTtlMs': 'startup',

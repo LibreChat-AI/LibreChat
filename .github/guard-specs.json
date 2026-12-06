@@ -162,6 +162,7 @@
     ]
   },
   "exempt": {
+    "api/server/services/Files/process.spec.js": "Reads back the temporary file it creates to verify upload cancellation preserves unrelated bytes.",
     "packages/api/src/code/environment.live.spec.ts": "Skips unless LIBRECHAT_CODE_TEST_PACKAGE is set, and then reads only the temp directory it creates.",
     "packages/api/src/plugins/runtime.spec.ts": "Reads only logs it writes under os.tmpdir(); process.cwd() appears inside an inline hook command."
   }

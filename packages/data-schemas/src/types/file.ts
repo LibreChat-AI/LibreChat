@@ -28,6 +28,8 @@ export type FileProvisionCommit = {
 };
 
 export type FileStorageDeleteClaim = FileStorageClaim & {
+  /** Fence physical cleanup of an uncommitted snapshot still owned by this provisioning token. */
+  uncommittedProvision?: true;
   updatedAt?: Date | string;
   /** The deadline the deleter saw. An expiry-driven delete only claims a file still dated so. */
   expiredAt?: Date | string | null;

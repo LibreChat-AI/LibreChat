@@ -96,6 +96,7 @@ const downloadCodeOutputBuffer = async ({
   codeApiBaseUrl,
   executionProfile = 'default',
   bridgeWorkerId,
+  signal,
 }) => {
   const baseURL = codeApiBaseUrl ?? getCodeExecutionBaseUrl(executionProfile);
   const authHeaders = await getCodeApiAuthHeaders(req, bridgeWorkerId);
@@ -106,6 +107,7 @@ const downloadCodeOutputBuffer = async ({
       method: 'get',
       url: `${baseURL}/download/${session_id}/${id}${downloadQuery}`,
       responseType: 'arraybuffer',
+      signal,
       headers: {
         'User-Agent': 'LibreChat/1.0',
         ...authHeaders,
@@ -164,6 +166,7 @@ const prepareCodeOutputForInspection = async ({
   executionProfile = 'default',
   bridgeWorkerId,
   executionRouteKey,
+  signal,
 }) => {
   const { endpointFileConfig, fileSizeLimit } = getCodeOutputFileSettings(req);
   const transportLimit =
@@ -176,6 +179,7 @@ const prepareCodeOutputForInspection = async ({
     codeApiBaseUrl,
     executionProfile,
     bridgeWorkerId,
+    signal,
   });
   cachePreparedCodeOutputBuffer({
     req,
@@ -198,6 +202,8 @@ const prepareCodeOutputForInspection = async ({
     extractRawText: extractCodeArtifactRawText,
     extractInspectionText: extractCodeArtifactInspectionText,
     metafileLimits: req.config?.fileConfig?.pptxMetafile,
+    signal,
+    extractionService: req.config?.fileConfig?.extractionService,
   });
 };
 
@@ -309,12 +315,16 @@ const finalizePreview = async ({
   file_id,
   previewRevision,
   officeHtmlOptions,
+  extractionService,
 }) => {
   let text = null;
   let previewError;
   try {
     text = await withTimeout(
-      extractCodeArtifactText(buffer, leafName, mimeType, category, officeHtmlOptions),
+      extractCodeArtifactText(buffer, leafName, mimeType, category, {
+        ...officeHtmlOptions,
+        extractionService,
+      }),
       PREVIEW_FINALIZE_TIMEOUT_MS,
       `Preview extraction exceeded ${PREVIEW_FINALIZE_TIMEOUT_MS}ms`,
     );
@@ -474,6 +484,7 @@ const processCodeOutput = (params) =>
     commitCodeFile,
     fileStorage: getFileStorage(),
     finalizePreview,
+    schedulePreview: runPreviewFinalize,
     hasOfficeHtmlPath,
     sanitizeArtifactPath,
     flattenArtifactPath,

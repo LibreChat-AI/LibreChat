@@ -152,6 +152,7 @@ describe('encodeAndFormatDocuments - fileConfig integration', () => {
         Providers.OPENAI,
         configuredLimit,
         undefined,
+        undefined,
       );
     });
 
@@ -179,6 +180,7 @@ describe('encodeAndFormatDocuments - fileConfig integration', () => {
         expect.any(Buffer),
         expect.any(Number),
         Providers.OPENAI,
+        undefined,
         undefined,
         undefined,
       );
@@ -213,6 +215,7 @@ describe('encodeAndFormatDocuments - fileConfig integration', () => {
         expect.any(Buffer),
         expect.any(Number),
         Providers.OPENAI,
+        undefined,
         undefined,
         undefined,
       );
@@ -255,6 +258,7 @@ describe('encodeAndFormatDocuments - fileConfig integration', () => {
         Providers.ANTHROPIC,
         configuredLimit,
         undefined,
+        undefined,
       );
     });
 
@@ -295,6 +299,7 @@ describe('encodeAndFormatDocuments - fileConfig integration', () => {
         Providers.GOOGLE,
         configuredLimit,
         undefined,
+        undefined,
       );
     });
 
@@ -334,6 +339,7 @@ describe('encodeAndFormatDocuments - fileConfig integration', () => {
         expect.any(Buffer),
         expect.any(Number),
         Providers.OPENAI,
+        undefined,
         undefined,
         undefined,
       );
@@ -430,6 +436,7 @@ describe('encodeAndFormatDocuments - fileConfig integration', () => {
         Providers.OPENAI,
         mbToBytes(5),
         undefined,
+        undefined,
       );
     });
 
@@ -464,6 +471,7 @@ describe('encodeAndFormatDocuments - fileConfig integration', () => {
         expect.any(Number),
         Providers.OPENAI,
         mbToBytes(50),
+        undefined,
         undefined,
       );
     });
@@ -505,6 +513,7 @@ describe('encodeAndFormatDocuments - fileConfig integration', () => {
         Providers.OPENAI,
         mbToBytes(10),
         undefined,
+        undefined,
       );
       expect(mockedValidatePdf).toHaveBeenNthCalledWith(
         2,
@@ -512,6 +521,7 @@ describe('encodeAndFormatDocuments - fileConfig integration', () => {
         expect.any(Number),
         Providers.OPENAI,
         mbToBytes(10),
+        undefined,
         undefined,
       );
     });

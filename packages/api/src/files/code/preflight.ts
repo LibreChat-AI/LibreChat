@@ -57,6 +57,7 @@ export interface CodeOutputPreflightLimits {
 }
 
 export interface PrepareCodeOutputInput {
+  readonly signal?: AbortSignal;
   readonly file: CodeOutputArtifactFile;
   readonly sessionId?: string;
   readonly maxBytes: number;
@@ -64,6 +65,7 @@ export interface PrepareCodeOutputInput {
 }
 
 export interface PreflightCodeOutputBatchInput {
+  readonly signal?: AbortSignal;
   readonly filters?: FiltersConfig;
   readonly artifact?: CodeOutputArtifact | null;
   readonly limits: CodeOutputPreflightLimits;
@@ -180,6 +182,7 @@ async function prefetchCodeOutputs(
           sessionId: entry.sessionId,
           maxBytes: slotBytes,
           inspectContent,
+          signal: input.signal,
         });
         attempts[index] = { maxBytes: slotBytes, prepared };
         const bytes = prepared.buffer.length;
@@ -205,6 +208,7 @@ async function prefetchCodeOutputs(
 export async function preflightCodeOutputBatch(
   input: PreflightCodeOutputBatchInput,
 ): Promise<PreparedCodeOutputEntry[]> {
+  input.signal?.throwIfAborted();
   const selectedFields = getSelectedContentFields(input.filters);
   const pii = input.filters?.files?.pii;
   const inspectionActive =
@@ -281,11 +285,13 @@ export async function preflightCodeOutputBatch(
       sessionId: entry.sessionId,
       maxBytes: transportBytes,
       inspectContent: inspectionActive,
+      signal: input.signal,
     });
   };
 
   let inspectedBytes = 0;
   for (let index = 0; index < entries.length; index++) {
+    input.signal?.throwIfAborted();
     const entry = entries[index];
     const remainingBytes = maxBytes - inspectedBytes;
     const transportBytes = Math.min(remainingBytes, fileSizeLimit);
@@ -301,6 +307,7 @@ export async function preflightCodeOutputBatch(
     try {
       prepared = await prepareEntry(index, entry, transportBytes);
     } catch (error) {
+      input.signal?.throwIfAborted();
       inspectedBytes += transportBytes;
       if (inspectionActive) {
         const blockedField = getBlockedUninspectableFileField(input.filters, selectedFields);
@@ -313,6 +320,7 @@ export async function preflightCodeOutputBatch(
       continue;
     }
 
+    input.signal?.throwIfAborted();
     const preparedBytes = prepared.buffer.length;
     if (
       !Number.isFinite(preparedBytes) ||

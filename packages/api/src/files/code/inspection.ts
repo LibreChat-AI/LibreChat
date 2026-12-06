@@ -1,9 +1,17 @@
 import path from 'node:path';
 import { inferMimeType } from 'librechat-data-provider';
+import type { ExtractionServiceConfig } from 'librechat-data-provider';
 import type { TPptxMetafileConfig } from 'librechat-data-provider';
+import type { DocumentExtractor } from '~/files/extraction/client';
 import type { OfficeHtmlOptions } from '~/files/documents/html';
 import type { PreparedCodeOutput } from './preflight';
+import {
+  createDocumentExtractor,
+  extractionText,
+  getExtractionFormat,
+} from '~/files/extraction/client';
 import { extractCodeArtifactRawText, extractCodeArtifactInspectionText } from './extract';
+import { withExtractionLifetime } from '~/files/extraction/lifetime';
 import { sanitizeArtifactPath } from '~/utils/files';
 import { classifyCodeArtifact } from './classify';
 
@@ -24,8 +32,14 @@ export async function prepareCodeOutputBufferForInspection({
   extractInspectionText = extractCodeArtifactInspectionText,
   metafileLimits,
   officeHtmlOptions,
+  extractionService,
+  extractor,
+  signal,
 }: {
   buffer: Buffer;
+  extractionService?: ExtractionServiceConfig;
+  extractor?: DocumentExtractor;
+  signal?: AbortSignal;
   name: string;
   fileSizeLimit: number;
   inspectContent?: boolean;
@@ -51,6 +65,23 @@ export async function prepareCodeOutputBufferForInspection({
   }
 
   const leafName = path.basename(safeName);
+  const format = getExtractionFormat(leafName, detectedMimeType ?? fallbackType);
+  if (format) {
+    const client = extractor ?? createDocumentExtractor(extractionService);
+    const result = await withExtractionLifetime(
+      { signal, deadlineMs: client.deadlineMs },
+      (signal) => client.extract(buffer, format, signal),
+    );
+    return {
+      buffer,
+      extractedTextComplete: true,
+      file: {
+        ...file,
+        type: detectedMimeType ?? fallbackType,
+        extractedText: extractionText(result),
+      },
+    };
+  }
   const unknownText = detectedType == null ? extractRawText(buffer, 'utf8-text') : null;
   const mimeType = unknownText != null ? 'text/plain' : (detectedMimeType ?? fallbackType);
   const category = unknownText != null ? 'utf8-text' : classify(leafName, mimeType);

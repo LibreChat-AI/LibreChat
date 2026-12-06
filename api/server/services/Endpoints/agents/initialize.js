@@ -423,6 +423,7 @@ const initializeClientWithProvider = async ({
     subagentCodeRouting?.getToolContext(agentId, executionContext);
   let runFileBindings;
   const artifactToolEndCallback = createToolEndCallback({
+    signal,
     req,
     res,
     artifactPromises,

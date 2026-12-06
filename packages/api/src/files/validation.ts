@@ -2,11 +2,11 @@ import { createHash } from 'node:crypto';
 import { Providers } from '@librechat/agents';
 import { logger } from '@librechat/data-schemas';
 import { mbToBytes, EModelEndpoint, isOpenAILikeProvider } from 'librechat-data-provider';
-import type { PDFDocumentLoadingTask } from 'pdfjs-dist/types/src/display/api';
+import type { ExtractionServiceConfig } from 'librechat-data-provider';
 import { runGuardedEncode } from '~/files/encode/memoryGuard';
+import { createDocumentExtractor } from './extraction/client';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { getModelMaxTokens } from '~/utils/tokens';
-import { pdfjs } from './pdfjs';
 
 export interface ValidationResult {
   isValid: boolean;
@@ -39,9 +39,10 @@ export async function validatePdf(
   provider: Providers,
   configuredFileSizeLimit?: number,
   model?: string,
+  extraction?: ExtractionServiceConfig,
 ): Promise<PDFValidationResult> {
   if (provider === Providers.ANTHROPIC) {
-    return validateAnthropicPdf(pdfBuffer, fileSize, configuredFileSizeLimit, model);
+    return validateAnthropicPdf(pdfBuffer, fileSize, configuredFileSizeLimit, model, extraction);
   }
 
   if (provider === Providers.BEDROCK) {
@@ -78,10 +79,10 @@ export function getAnthropicPdfPageLimit(model?: string): number {
 }
 
 const PDF_PAGE_COUNT_CACHE_MAX = 256;
-const pdfPageCountCache = new Map<string, number | null>();
+const pdfPageCountCache = new Map<string, number>();
 const inFlightPdfPageCounts = new Map<string, Promise<number | null>>();
 
-function cachePdfPageCount(key: string, count: number | null): void {
+function cachePdfPageCount(key: string, count: number): void {
   pdfPageCountCache.delete(key);
   if (pdfPageCountCache.size >= PDF_PAGE_COUNT_CACHE_MAX) {
     const oldest = pdfPageCountCache.keys().next().value;
@@ -100,10 +101,16 @@ function cachePdfPageCount(key: string, count: number | null): void {
  * shared encode limiter.
  * @returns The page count, or `null` if the PDF cannot be parsed.
  */
-export async function countPdfPages(pdfBuffer: Buffer): Promise<number | null> {
-  const key = createHash('sha256').update(pdfBuffer).digest('hex');
-  if (pdfPageCountCache.has(key)) {
-    const cached = pdfPageCountCache.get(key) ?? null;
+export async function countPdfPages(
+  pdfBuffer: Buffer,
+  extraction?: ExtractionServiceConfig,
+): Promise<number | null> {
+  const key = createHash('sha256')
+    .update(JSON.stringify(extraction ?? {}))
+    .update(pdfBuffer)
+    .digest('hex');
+  const cached = pdfPageCountCache.get(key);
+  if (cached !== undefined) {
     pdfPageCountCache.delete(key);
     pdfPageCountCache.set(key, cached);
     return cached;
@@ -116,9 +123,17 @@ export async function countPdfPages(pdfBuffer: Buffer): Promise<number | null> {
 
   const pending = (async () => {
     try {
-      const count = await runGuardedEncode(pdfBuffer.length, () => parsePdfPageCount(pdfBuffer));
+      const count = await runGuardedEncode(pdfBuffer.length, () =>
+        createDocumentExtractor(extraction).countPdfPages(pdfBuffer),
+      );
       cachePdfPageCount(key, count);
       return count;
+    } catch (error) {
+      logger.warn(
+        'Could not count PDF pages, leaving the page limit to the provider:',
+        getSafeErrorMetadata(error),
+      );
+      return null;
     } finally {
       inFlightPdfPageCounts.delete(key);
     }
@@ -126,30 +141,6 @@ export async function countPdfPages(pdfBuffer: Buffer): Promise<number | null> {
 
   inFlightPdfPageCounts.set(key, pending);
   return pending;
-}
-
-async function parsePdfPageCount(pdfBuffer: Buffer): Promise<number | null> {
-  let loadingTask: PDFDocumentLoadingTask | undefined;
-  try {
-    loadingTask = pdfjs.getDocument({
-      data: new Uint8Array(pdfBuffer),
-      isEvalSupported: false,
-      disableFontFace: true,
-      useSystemFonts: false,
-      useWasm: false,
-      verbosity: 0,
-    });
-    const { numPages } = await loadingTask.promise;
-    return Number.isInteger(numPages) && numPages >= 0 ? numPages : null;
-  } catch (error) {
-    logger.warn(
-      'Could not count PDF pages, leaving the page limit to the provider:',
-      getSafeErrorMetadata(error),
-    );
-    return null;
-  } finally {
-    await loadingTask?.destroy().catch(() => undefined);
-  }
 }
 
 /**
@@ -165,6 +156,7 @@ async function validateAnthropicPdf(
   fileSize: number,
   configuredFileSizeLimit?: number,
   model?: string,
+  extraction?: ExtractionServiceConfig,
 ): Promise<PDFValidationResult> {
   try {
     const providerLimit = mbToBytes(32);
@@ -205,7 +197,7 @@ async function validateAnthropicPdf(
     }
 
     const pageLimit = getAnthropicPdfPageLimit(model);
-    const pageCount = await countPdfPages(pdfBuffer);
+    const pageCount = await countPdfPages(pdfBuffer, extraction);
     if (pageCount != null && pageCount > pageLimit) {
       return {
         isValid: false,
