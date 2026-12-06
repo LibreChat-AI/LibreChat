@@ -1,9 +1,11 @@
 const mongoose = require('mongoose');
+const { CacheKeys } = require('librechat-data-provider');
 const {
   createDiscordManagementRuntime,
   createDiscordManagementSettingsReader,
   createDiscordDeploymentKeys,
   createProxyAwareFetch,
+  standardCache,
 } = require('@librechat/api');
 const {
   createDiscordDirectoryStorage,
@@ -35,5 +37,6 @@ module.exports = createDiscordManagementRuntime({
   publicBaseUrl: process.env.DOMAIN_SERVER,
   clientBaseUrl: process.env.DOMAIN_CLIENT,
   fetch: createProxyAwareFetch(),
+  cache: standardCache(CacheKeys.DISCORD_METADATA),
   logger,
 });
