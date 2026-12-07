@@ -3,15 +3,16 @@ import { defineConfig } from '@playwright/test';
 import { groups, specs } from './setup/tooling';
 
 /**
- * The tooling specs (`setup/tooling.ts`): they spawn ESLint, the static-checks runner, jest
- * over a copied bundle and the YAML config loader, and request no fixture, so this config
- * starts no server and signs nobody in. They read `packages/client/dist`, and the theme group
- * also `packages/data-provider/dist`, `packages/data-schemas/dist` and `packages/api/dist`, so
- * build those first, then run `npx playwright test --config=e2e/playwright.config.tooling.ts`.
+ * The tooling specs (`setup/tooling.ts`): they spawn ESLint, the static-checks runner, the git
+ * hooks, jest over a copied bundle and node probes against the built packages, and request no
+ * fixture, so this config starts no server and signs nobody in. They read the data-provider,
+ * data-schemas, api, client and chat packages' `dist`, so build those first, then run
+ * `npx playwright test --config=e2e/playwright.config.tooling.ts`.
  *
  * `E2E_TOOLING_GROUP` selects one group, as each CI job does; without it every tooling spec
- * runs. One project: `inOneProject()` skips any project after the first. One worker: two specs
- * write probe files into `client/src/` and would race each other.
+ * runs. One project: `inOneProject()` skips any project after the first. One worker: specs
+ * write probe files into `client/src/` and `packages/client/`, and one rebuilds package
+ * bundles the others read.
  */
 const group = process.env.E2E_TOOLING_GROUP;
 if (group && !Object.hasOwn(groups, group)) {

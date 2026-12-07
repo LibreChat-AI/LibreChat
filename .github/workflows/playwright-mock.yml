@@ -872,56 +872,116 @@ jobs:
       contents: read
       pull-requests: read
     outputs:
-      tooling: ${{ steps.paths.outputs.tooling }}
+      # The groups to run, as a JSON list: on a pull request those whose filter matched (empty
+      # when none did), on every other event all of them. Keep the list in step with the groups
+      # of e2e/setup/tooling.ts; playwright-matrix.test.mjs checks that it is.
+      groups: ${{ github.event_name == 'pull_request' && steps.paths.outputs.changes || '["inline","baseline","theme"]' }}
     steps:
       - uses: actions/checkout@v5
 
-      - name: Detect changes to what the tooling specs read
+      # One filter per group of e2e/setup/tooling.ts, named after it, so a pull request starts
+      # only the groups whose specs read something it changed. The anchored lists are inputs
+      # every group, or every group that runs ESLint, shares.
+      - name: Detect changes to what each tooling group reads
         id: paths
         if: github.event_name == 'pull_request'
         uses: dorny/paths-filter@v4
         with:
           predicate-quantifier: 'some-with-excludes'
           filters: |
-            tooling:
-              # The specs, their helpers, their config and this workflow.
-              - 'e2e/playwright.config.tooling.ts'
-              - 'e2e/setup/tooling.ts'
-              - 'e2e/specs/mock/scenarios/suppression-baseline.spec.ts'
+            inline:
+              # The tooling config, the spec list, the shared helpers and this workflow.
+              - &harness
+                - 'e2e/playwright.config.tooling.ts'
+                - 'e2e/setup/tooling.ts'
+                - 'e2e/specs/mock/scenarios/lint.helpers.ts'
+                - '.github/workflows/playwright-mock.yml'
+                - 'package.json'
+                - 'package-lock.json'
+                - '!**.md'
+              # ESLint, the design rules, the recorded backlog and the bundle they classify
+              # primitives through.
+              - &lint
+                - 'eslint.config.mjs'
+                - 'eslint-suppressions.json'
+                - '**/eslint-suppressions.json'
+                - 'scripts/eslint/**'
+                - 'packages/client/**'
               - 'e2e/specs/mock/scenarios/suppression-inline.spec.ts'
-              - 'e2e/specs/mock/scenarios/theme-cache-pin.spec.ts'
-              - 'e2e/specs/mock/scenarios/disabled-recipe.spec.ts'
-              - 'e2e/specs/mock/scenarios/unknown-classes.spec.ts'
-              - 'e2e/specs/mock/scenarios/yaml-theme-fallback.spec.ts'
-              - 'e2e/specs/mock/scenarios/lint.helpers.ts'
+              - 'e2e/specs/mock/scenarios/pre-push.spec.ts'
+              - 'e2e/specs/mock/scenarios/typecheck.spec.ts'
+              - 'e2e/specs/mock/scenarios/turbo-cache.spec.ts'
+              - 'e2e/specs/mock/scenarios/ci-setup.spec.ts'
+              - 'e2e/specs/mock/scenarios/shard-plan.spec.ts'
+              - 'e2e/specs/mock/scenarios/docker-npm-audit.spec.ts'
+              - 'e2e/specs/mock/scenarios/published-package-peers.spec.ts'
+              # The static-checks runner, the hooks, the workflows the setup and typecheck specs
+              # read, the shard planner, the toolchain pins and every workspace manifest.
+              - 'scripts/**'
+              - '.husky/**'
+              - '.github/workflows/**'
+              - '.github/scripts/playwright-shards.mjs'
+              - 'e2e/timings.mock.json'
+              - '.bun-version'
+              - 'turbo.json'
+              - '**/package.json'
+              - '**/tsconfig*.json'
+              - 'client/jest.config.cjs'
+              - 'packages/api/openapi/**'
+              - 'Dockerfile'
+              - 'Dockerfile.multi'
+            baseline:
+              - *harness
+              - *lint
+              - 'e2e/specs/mock/scenarios/suppression-baseline.spec.ts'
               - 'e2e/specs/mock/scenarios/suppression.helpers.ts'
-              - '.github/workflows/playwright-mock.yml'
-              # ESLint, the design rules, the recorded backlog and the runner that gates on it.
-              - 'eslint.config.mjs'
-              - 'eslint-suppressions.json'
-              - '**/eslint-suppressions.json'
+              - 'e2e/specs/mock/scenarios/unknown-classes.spec.ts'
+              - 'e2e/specs/mock/scenarios/design-rule-enforcement.spec.ts'
+              - 'e2e/specs/mock/scenarios/chat-package.spec.ts'
+              - 'e2e/specs/mock/scenarios/client-bundle-freshness.spec.ts'
+              - 'e2e/specs/mock/scenarios/clickhouse-pinned-pairs.spec.ts'
+              - 'e2e/specs/mock/scenarios/vendor-chunk-paths.spec.ts'
+              # The runner and hook config the backlog checks copy into their scratch roots.
               - 'scripts/**'
               - '.husky/**'
               - '.github/workflows/static-checks.yml'
-              - 'package.json'
-              - 'package-lock.json'
-              # The bundles the rules classify primitives through and the theme cache pins.
-              - 'packages/client/**'
+              # The Tailwind entry the class rules ask about, with the stylesheets it imports,
+              # and the file the design-rule reach check lints.
+              - 'client/src/*.css'
+              - 'packages/chat/src/style.css'
+              - 'client/tailwind.config.*'
+              - 'client/src/App.jsx'
+              # The chat package, the clickhouse theme's jest run and the client build's chunk
+              # naming inputs.
+              - 'packages/chat/**'
+              - 'packages/data-provider/src/theme.ts'
+              - 'packages/data-provider/src/themes/**'
+              - 'config/jest.workers.cjs'
+              - 'client/vite.config.ts'
+              - 'client/sw/**'
+              - 'client/src/lib/sandpack.ts'
+              - 'client/src/Providers/bootVersion.ts'
+              - 'client/src/locales/resolve.ts'
+            theme:
+              - *harness
+              - *lint
+              - 'e2e/specs/mock/scenarios/theme-cache-pin.spec.ts'
+              - 'e2e/specs/mock/scenarios/disabled-recipe.spec.ts'
+              - 'e2e/specs/mock/scenarios/yaml-theme-fallback.spec.ts'
+              - 'e2e/specs/mock/scenarios/admin-audit-integrations.spec.ts'
+              - 'e2e/specs/mock/scenarios/log-email-masking.spec.ts'
+              # The theme sources the cache pins and their build config.
               - 'packages/data-provider/src/theme.ts'
               - 'packages/data-provider/src/themes/**'
               - 'packages/data-provider/package.json'
               - 'packages/data-provider/tsconfig*.json'
               - 'packages/data-provider/tsdown.config.mjs'
-              # The theme cache's jest run, and the Tailwind entry the class rules ask about
-              # with the stylesheets it imports.
+              # The theme cache's jest run.
               - 'client/src/Providers/**'
-              - 'client/src/*.css'
-              - 'packages/chat/src/style.css'
               - 'client/test/**'
               - 'client/jest.config.cjs'
               - 'client/jest.resolver.cjs'
               - 'client/babel.config.cjs'
-              - 'client/tailwind.config.*'
               - 'client/package.json'
               - 'config/jest.workers.cjs'
               # The YAML config loader and what it imports: the schema it validates with, the
@@ -936,22 +996,24 @@ jobs:
               - 'packages/data-provider/src/config.ts'
               - 'packages/data-schemas/src/app/resolution.ts'
               - 'api/server/services/Config/**'
-              - '!**.md'
+              # The built backend the audit and log-masking probes load.
+              - 'packages/api/src/mcp/audit.ts'
+              - 'packages/api/src/admin/**'
+              - 'packages/data-schemas/src/config/**'
 
   e2e_tooling:
     name: e2e tooling (${{ matrix.group }})
     needs: [tooling_select]
-    # Runs unless the selection found nothing these specs read: an outside contributor's pull
-    # request skips the selection and with it this job.
-    if: >-
-      github.event_name != 'pull_request' ||
-      needs.tooling_select.outputs.tooling != 'false'
+    # Runs the groups the selection named, and nothing on a pull request that changes nothing
+    # these specs read. An outside contributor's pull request skips the selection and with it
+    # this job.
+    if: needs.tooling_select.outputs.groups != '[]'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        group: [inline, baseline, theme]
+        group: ${{ fromJSON(needs.tooling_select.outputs.groups) }}
     env:
       CI: 'true'
       E2E_TOOLING_GROUP: ${{ matrix.group }}
@@ -983,9 +1045,10 @@ jobs:
         if: steps.cache-node-modules.outputs.cache-hit != 'true'
         run: npm ci
 
-      # The theme group loads the YAML config through @librechat/api and pins text in the
-      # data-provider and client bundles; the lint groups classify primitives through the
-      # client bundle. Same caches as the mock shards.
+      # The theme group loads the YAML config and the backend probes through the built
+      # packages and pins text in the data-provider and client bundles; the other groups
+      # classify primitives through the client bundle and load the chat package's entries.
+      # Same caches as the mock shards.
       - name: Restore data-provider build cache
         id: cache-data-provider
         uses: actions/cache@v5
@@ -1029,6 +1092,17 @@ jobs:
       - name: Build client-package
         if: steps.cache-client-package.outputs.cache-hit != 'true'
         run: npm run build:client-package
+
+      - name: Restore chat package build cache
+        id: cache-chat
+        uses: actions/cache@v5
+        with:
+          path: packages/chat/dist
+          key: build-chat-${{ runner.os }}-${{ hashFiles('package.json', 'package-lock.json', 'packages/chat/src/**', 'packages/chat/tsconfig*.json', 'packages/chat/tsdown.config.mjs', 'packages/chat/package.json') }}
+
+      - name: Build chat package
+        if: steps.cache-chat.outputs.cache-hit != 'true'
+        run: npm run build:chat
 
       - name: Run the tooling specs
         run: npx playwright test --config=e2e/playwright.config.tooling.ts
@@ -1075,7 +1149,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       # A codegraph-skipped MCP lane reports `skipped`, and so do the tooling specs when the
-      # selection found nothing they read; those are decisions, not failures.
+      # selection named no group; those are decisions, not failures.
       - name: Verify every Playwright job passed
         if: >-
           needs.shard_timings.result != 'success' ||
@@ -1083,7 +1157,7 @@ jobs:
           needs.mcp_apps.result != 'success' ||
           needs.tooling_select.result != 'success' ||
           (needs.e2e_tooling.result != 'success' &&
-          !(needs.e2e_tooling.result == 'skipped' && needs.tooling_select.outputs.tooling == 'false')) ||
+          !(needs.e2e_tooling.result == 'skipped' && needs.tooling_select.outputs.groups == '[]')) ||
           (needs.mcp_tool_list_changed.result != 'success' &&
           !(needs.mcp_tool_list_changed.result == 'skipped' && needs.codegraph_select.outputs.mcp_run == 'false'))
         run: exit 1
