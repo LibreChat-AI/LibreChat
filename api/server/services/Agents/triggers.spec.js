@@ -21,7 +21,7 @@ const mockQueuedTurnLifecycle = {
 const mockWatchContinue = jest.fn();
 
 jest.mock('@librechat/api', () => ({
-  createEphemeralRunAccess: jest.fn(() => jest.fn()),
+  createEphemeralRunAccess: jest.fn(() => ({ authorize: jest.fn(), bind: jest.fn() })),
   createCheckpointDeletionReclaimer: jest.fn((getJobs) => () => getJobs('owner', 'tenant')),
   createBackgroundToolDeadClaimRecovery: jest.fn(() => jest.fn()),
   createAgentTriggerService: (...args) => mockCreateAgentTriggerService(...args),
@@ -169,18 +169,18 @@ describe('agent trigger service composition', () => {
     });
   });
 
-  it('checks a model-only run against the MCP lookup it is initialized with', async () => {
+  it('binds the MCP lookup it is initialized with to the model-only run check', async () => {
     const { initializeAgentTriggerService } = require('./triggers');
-    const { createEphemeralRunAccess } = require('@librechat/api');
-    const access = createEphemeralRunAccess.mock.calls[0][0];
-    /** Before initialization the lookup throws, so admission defers the turn. */
-    expect(() => access.getAccessibleMCPServers('user-1', 'USER')).toThrow();
+    const { createEphemeralRunAccess, createAgentQueuedTurnLifecycle } = require('@librechat/api');
+    const handle = createEphemeralRunAccess.mock.results[0].value;
+    expect(createAgentQueuedTurnLifecycle.mock.calls[0][0].authorizeEphemeralRun).toBe(
+      handle.authorize,
+    );
 
-    const getAccessibleMCPServers = jest.fn(async () => ({ docs: {} }));
+    const getAccessibleMCPServers = jest.fn();
     await initializeAgentTriggerService({ address: 'local', getAccessibleMCPServers });
 
-    await expect(access.getAccessibleMCPServers('user-1', 'USER')).resolves.toEqual({ docs: {} });
-    expect(getAccessibleMCPServers).toHaveBeenCalledWith('user-1', 'USER');
+    expect(handle.bind).toHaveBeenCalledWith(getAccessibleMCPServers);
   });
 
   it('injects the configured background completion batch size', async () => {

@@ -141,6 +141,9 @@ export interface AgentQueuedTurnEphemeralRun {
   /** The model and its parameters, as the chat route parsed them. */
   settings: Record<string, unknown>;
   ephemeralAgent?: TEphemeralAgent;
+  /** The tools the run equipped when it was queued, its spec's defaults
+   * included. Admission holds the turn if the user lost any of them. */
+  tools: string[];
 }
 
 export interface IAgentQueuedTurnDocument extends Omit<IAgentQueuedTurn, '_id'>, Document {}

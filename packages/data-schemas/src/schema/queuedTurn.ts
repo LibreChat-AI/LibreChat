@@ -80,6 +80,7 @@ const ephemeralRunSchema = new Schema(
     spec: { type: String, maxlength: 256 },
     settings: { type: Schema.Types.Mixed },
     ephemeralAgent: { type: Schema.Types.Mixed },
+    tools: { type: [{ type: String, maxlength: 256 }], default: undefined },
   },
   { _id: false },
 );

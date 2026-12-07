@@ -1129,6 +1129,7 @@ describe('promoting the steers of a model-only chat', () => {
     endpoint: 'openAI',
     settings: { model: 'gpt-5', temperature: 0.2 },
     ephemeralAgent: { web_search: true },
+    tools: ['web_search'],
   };
   const user = () => new mongoose.Types.ObjectId(userId);
   const promotedRow = () =>

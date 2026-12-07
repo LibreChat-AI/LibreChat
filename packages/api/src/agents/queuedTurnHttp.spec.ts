@@ -576,6 +576,7 @@ describe('queued turns in a model-only chat', () => {
     endpoint: 'openAI',
     settings: { model: 'gpt-5' },
     ephemeralAgent: { web_search: true },
+    tools: ['web_search'],
   };
   const RUN_CREATED_AT = 1_000;
   const setup = (job: unknown, endpoint = 'openAI') => {

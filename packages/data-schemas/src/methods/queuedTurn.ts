@@ -636,7 +636,9 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 function normalizeEphemeralRun(run: AgentQueuedTurnEphemeralRun): AgentQueuedTurnEphemeralRun {
   if (
     !isPlainObject(run.settings) ||
-    (run.ephemeralAgent != null && !isPlainObject(run.ephemeralAgent))
+    (run.ephemeralAgent != null && !isPlainObject(run.ephemeralAgent)) ||
+    !Array.isArray(run.tools) ||
+    run.tools.length > 64
   ) {
     throw new TypeError('Agent queued turn ephemeral run is invalid');
   }
@@ -646,6 +648,7 @@ function normalizeEphemeralRun(run: AgentQueuedTurnEphemeralRun): AgentQueuedTur
     ...(run.spec != null && { spec: requireBoundedString(run.spec, 256) }),
     settings: run.settings,
     ...(run.ephemeralAgent != null && { ephemeralAgent: run.ephemeralAgent }),
+    tools: run.tools.map((tool) => requireBoundedString(tool, 256)),
   };
 }
 

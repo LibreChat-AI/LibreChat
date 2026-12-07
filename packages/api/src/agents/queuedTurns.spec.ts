@@ -1466,6 +1466,7 @@ describe('Agent queued turns in a model-only chat', () => {
     spec: 'fast',
     settings: { model: 'gpt-5', promptPrefix: 'Be terse.' },
     ephemeralAgent: { web_search: true, mcp: ['docs'] },
+    tools: ['web_search'],
   };
   const ephemeralEnvelope = (): AgentContinueTriggerEnvelope => {
     const delivery = envelope();

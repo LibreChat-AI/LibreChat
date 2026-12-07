@@ -1,6 +1,11 @@
-import { Constants, isAgentsEndpoint, isAssistantsEndpoint } from 'librechat-data-provider';
+import {
+  Constants,
+  isAgentsEndpoint,
+  isAssistantsEndpoint,
+  resolveSpecUserToggles,
+} from 'librechat-data-provider';
 import type { AgentQueuedTurnEphemeralRun, IUser } from '@librechat/data-schemas';
-import type { TEphemeralAgent } from 'librechat-data-provider';
+import type { TEphemeralAgent, TModelSpec } from 'librechat-data-provider';
 import type { CheckAccessParams } from '~/middleware/access';
 import { checkToolRolePermission, toolRolePermissions } from '~/tools/rolePermissions';
 import { resolveEphemeralTools, withRequestedMCPSelection } from './toggles';
@@ -16,10 +21,15 @@ export interface EphemeralRunRequestBody {
   } | null;
 }
 
-/** The run a model-only chat's request starts, as a queued turn behind it
- * replays it; undefined for a saved agent or an Assistants endpoint. */
+/**
+ * The run a model-only chat's request starts, as a queued turn behind it
+ * replays it; undefined for a saved agent or an Assistants endpoint.
+ * `modelSpecs` is the app config's list, which resolves the tools a spec turns
+ * on by default, the same way the run's loader resolves them.
+ */
 export function toEphemeralRun(
   body?: EphemeralRunRequestBody | null,
+  modelSpecs?: { list?: TModelSpec[] } | null,
 ): AgentQueuedTurnEphemeralRun | undefined {
   const option = body?.endpointOption;
   const endpoint = option?.endpoint;
@@ -33,6 +43,8 @@ export function toEphemeralRun(
   }
   /** The user's own picker selection, not the servers a loader resolved onto it. */
   const ephemeralAgent = withRequestedMCPSelection(body?.ephemeralAgent);
+  const spec = typeof option?.spec === 'string' && option.spec !== '' ? option.spec : undefined;
+  const modelSpec = spec != null ? (modelSpecs?.list?.find((s) => s.name === spec) ?? null) : null;
   /** Settings only: identity, routing and per-turn fields belong to the turn. */
   const {
     agent_id: _agent,
@@ -47,9 +59,13 @@ export function toEphemeralRun(
   return {
     endpoint,
     ...(option?.endpointType != null && { endpointType: option.endpointType }),
-    ...(typeof option?.spec === 'string' && option.spec !== '' && { spec: option.spec }),
+    ...(spec != null && { spec }),
     settings,
     ...(ephemeralAgent != null && { ephemeralAgent }),
+    tools: resolveEphemeralTools(
+      resolveSpecUserToggles(ephemeralAgent ?? undefined, modelSpec),
+      modelSpec,
+    ),
   };
 }
 
@@ -71,10 +87,11 @@ export function toEphemeralRequest(run: AgentQueuedTurnEphemeralRun): {
   };
 }
 
+export type MCPServerLookup = (userId: string, role?: string) => Promise<object | null | undefined>;
+
 export interface EphemeralRunAccessDeps {
   getUserById: (userId: string, fields?: string) => Promise<IUser | null>;
   getRoleByName: CheckAccessParams['getRoleByName'];
-  getAccessibleMCPServers: (userId: string, role?: string) => Promise<object | null | undefined>;
 }
 
 export type EphemeralRunAccess = (
@@ -82,19 +99,27 @@ export type EphemeralRunAccess = (
   run: AgentQueuedTurnEphemeralRun,
 ) => Promise<boolean>;
 
+export interface EphemeralRunAccessHandle {
+  authorize: EphemeralRunAccess;
+  /** Supplies the MCP server lookup once the app can provide it. Until then a
+   * run that selects servers throws, which defers its turn instead of failing it. */
+  bind: (lookup: MCPServerLookup | undefined) => void;
+}
+
 /**
  * Whether the user may still use every tool and MCP server a frozen run turns
  * on. No saved agent's permissions cover a model-only run, and a queued turn
  * runs unattended, so one that lost a tool is held for review instead of
- * running without it.
+ * running without it. A failed lookup throws, so admission retries it.
  */
-export function createEphemeralRunAccess(deps: EphemeralRunAccessDeps): EphemeralRunAccess {
-  return async (userId, run) => {
+export function createEphemeralRunAccess(deps: EphemeralRunAccessDeps): EphemeralRunAccessHandle {
+  let lookup: MCPServerLookup | undefined;
+  const authorize: EphemeralRunAccess = async (userId, run) => {
     const user = await deps.getUserById(userId, 'role tenantId');
     if (user == null) {
       return false;
     }
-    for (const tool of resolveEphemeralTools(run.ephemeralAgent, null)) {
+    for (const tool of run.tools) {
       const permissionType = toolRolePermissions[tool];
       if (
         permissionType != null &&
@@ -103,6 +128,7 @@ export function createEphemeralRunAccess(deps: EphemeralRunAccessDeps): Ephemera
           permissionType,
           getRoleByName: deps.getRoleByName,
           context: 'ephemeralRunAccess',
+          throwOnError: true,
         }))
       ) {
         return false;
@@ -112,9 +138,18 @@ export function createEphemeralRunAccess(deps: EphemeralRunAccessDeps): Ephemera
     if (servers.length === 0) {
       return true;
     }
-    const accessible = await deps.getAccessibleMCPServers(userId, user.role);
+    if (lookup == null) {
+      throw new Error('MCP server lookup is not available yet');
+    }
+    const accessible = await lookup(userId, user.role);
     return servers.every(
       (name) => accessible != null && Object.prototype.hasOwnProperty.call(accessible, name),
     );
+  };
+  return {
+    authorize,
+    bind: (next) => {
+      lookup = next;
+    },
   };
 }

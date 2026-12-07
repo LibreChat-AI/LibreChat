@@ -228,6 +228,7 @@ describe('promoting a reaped run’s steers', () => {
       endpoint: 'openAI',
       settings: { model: 'gpt-5', temperature: 0.2 },
       ephemeralAgent: { web_search: true, mcp: ['docs'] },
+      tools: ['web_search'],
     };
     await mongoose.models.Conversation.updateOne(
       { conversationId },

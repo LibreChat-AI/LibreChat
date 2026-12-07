@@ -20,7 +20,7 @@ const promoteUnappliedSteers = (req, input) =>
     {
       ...input,
       user: { id: req.user?.id ?? '', tenantId: req.user?.tenantId },
-      ephemeralRun: toEphemeralRun(req.body),
+      ephemeralRun: toEphemeralRun(req.body, req.config?.modelSpecs),
     },
     {
       methods: db,
