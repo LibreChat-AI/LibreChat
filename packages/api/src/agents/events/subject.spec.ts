@@ -17,6 +17,7 @@ import {
   createMethods,
   tenantStorage,
   createTriggerRuns,
+  createEventStops,
   createConnections,
   createSubscriptions,
   createSubscriptionGrantStorage,
@@ -36,7 +37,9 @@ import type { SubscriptionHost, SubscriptionInput } from './subject';
 import type { MCPToolsSnapshot } from '~/mcp/connection';
 import type { AgentAccess } from '~/schedules/access';
 import type { EventProjectRequest } from './project';
+import type { EventSettings } from './settings';
 import type { ReplyResult } from './provider';
+import type { ReceiveDeps } from './receive';
 import {
   restoreExecutionContext,
   createTriggerExecutionContext,
@@ -44,6 +47,14 @@ import {
   MANUAL_SUBSCRIPTION_EVENT,
   getSourceKey,
 } from '~/agents/authority/context';
+import {
+  WORKSPACE,
+  SECRET,
+  SENT_AT,
+  sessionCreated,
+  sessionPrompted,
+  signed,
+} from './linear/fixtures.helper';
 import { createSubscriptionHost, subscriptionSubject, RunRefusal, runReason } from './subject';
 import { logGenerationResumeFailure, logGenerationStartFailure } from '~/stream/admission';
 import { getConversationWriteContext, saveTurnConversation } from '~/conversations/save';
@@ -58,6 +69,7 @@ import { parseAgentTriggerEnvelope } from '~/agents/triggers/envelope';
 import { scheduleSubject } from '~/schedules/authorization/subject';
 import { createResumeSettler } from '~/agents/authority/settle';
 import { RunGrantPolicyError } from '~/agents/authority/policy';
+import { MAX_BODY_BYTES, WATCH_DEFAULTS } from './settings';
 import { createRunPolicy } from '~/agents/authority/run';
 import { createSubscriptionHandlers } from './handlers';
 import { FAILED_REPLY, STOPPED_REPLY } from './reply';
@@ -65,9 +77,13 @@ import { getMCPRequestContext } from '~/mcp/request';
 import { canPersistEventFireError } from './project';
 import { placeRun } from '~/agents/authority/host';
 import { keySubject } from '~/apiKeys/grants';
+import { createProviders } from './providers';
 import { createSafeUser } from '~/utils/env';
 import { manualEnvelope } from './manual';
+import { createReceive } from './receive';
 import { createRun } from '~/agents/run';
+import { createCancel } from './cancel';
+import { LIMITS } from './occurrence';
 
 const DB_SETUP_TIMEOUT_MS = 60_000;
 const NOW = 1_800_000_000_000;
@@ -228,6 +244,176 @@ beforeAll(async () => {
   await mongoose.models.ScheduleRun.init();
 }, DB_SETUP_TIMEOUT_MS);
 
+describe('signed Linear Stop before run admission', () => {
+  const at = '2026-11-30T10:20:00.000Z';
+  const settings: EventSettings = {
+    limits: LIMITS,
+    maxBodyBytes: MAX_BODY_BYTES,
+    linear: { secret: SECRET, toleranceMs: 60_000, timeoutMs: 1000, paused: 1, accessTtlMs: 1000 },
+    github: null,
+    webhook: null,
+    watch: WATCH_DEFAULTS,
+    window: { defaultMs: 500, maxMs: 1000 },
+    keepMs: 60_000,
+  };
+
+  async function setup() {
+    const connection = await connections.bind({
+      provider: 'linear',
+      installation: WORKSPACE,
+      account: { id: WORKSPACE, name: 'Example' },
+      createdBy: OWNER,
+    });
+    if (!connection.ok) throw new Error('Connection was not bound');
+    const subscription = await made(OWNER, {
+      connection: connection.value.id,
+      actors: 'any',
+      events: ['linear.agent_session.created', 'linear.agent_session.prompted'],
+    });
+    const methods = createMethods(mongoose);
+    const receipts = createEventStops(mongoose);
+    // The signed fixture's clock is old; only receipt retention is relative to the test clock.
+    const now = Date.now();
+    const runs = createTriggerRuns(mongoose);
+    const cancel = createCancel({
+      receipts,
+      subjects: subscriptions.stopSubjects,
+      runs,
+      queued: methods.listAgentEventItemDeliveries,
+      jobs: { getJob: unused, abortJob: unused },
+      stop: {} as never,
+      getAppConfig: unused,
+    });
+    const enqueue = jest.fn<ReturnType<ReceiveDeps['enqueue']>, Parameters<ReceiveDeps['enqueue']>>(
+      async (envelope, options) => {
+        const { delivery, replayed } = await methods.enqueueAgentTriggerDelivery(
+          prepareAgentTriggerDelivery(envelope, options),
+        );
+        return { ...delivery, status: 'pending', replayed };
+      },
+    );
+    const options: ReceiveDeps = {
+      connections,
+      providers: createProviders({ fetch: unused, now: () => SENT_AT }),
+      now: () => now,
+      match: subscriptions.match,
+      enqueue,
+      cancel,
+      stops: receipts,
+    };
+    const receive = createReceive(options);
+    const replica = createReceive({ ...options, stops: createEventStops(mongoose) });
+    const take = jest.spyOn(subscriptions, 'take');
+    host = build({ stops: createEventStops(mongoose), runs });
+
+    async function admit(workerId: string) {
+      const at = new Date();
+      const lease = await methods.claimNextAgentTriggerDelivery({
+        workerId,
+        claimToken: `${workerId}-claim`,
+        now: at,
+        leaseUntil: new Date(at.getTime() + 60_000),
+      });
+      if (lease == null) throw new Error('Expected a queued delivery');
+      const envelope = parseAgentTriggerEnvelope(lease.envelope);
+      const req = delivery(subscription.id, { key: lease.deliveryKey });
+      if (req.body == null) throw new Error('Expected a trigger request body');
+      req.body.agentTrigger = {
+        version: 1,
+        event: envelope.event,
+        detail: envelope.event.payload,
+      };
+      jobStore.set(String(req.body.conversationId), { status: 'running', createdAt: Date.now() });
+      const result = place(inputFor(req));
+      const read = () =>
+        runs.get(
+          {
+            subject: { kind: 'subscription', id: subscription.id },
+            delivery: { key: lease.deliveryKey, event: envelope.event },
+          },
+          ['status', 'error', 'conversationId'],
+        );
+      const release = () =>
+        methods.releaseAgentTriggerDelivery({
+          id: lease.id,
+          workerId,
+          claimToken: lease.claimToken,
+          availableAt: new Date(),
+        });
+      return { result, read, release };
+    }
+
+    return { receive, replica, enqueue, take, admit };
+  }
+
+  it('acknowledges late deliveries and redeliveries without queueing them or extending the cutoff', async () => {
+    const { receive, replica, enqueue, admit } = await setup();
+    const stop = signed(sessionPrompted({ signal: 'stop', createdAt: at }));
+    const older = signed(sessionCreated());
+    await expect(receive(settings, 'linear', stop)).resolves.toMatchObject({
+      body: { code: 'stopped' },
+    });
+    await expect(replica(settings, 'linear', older)).resolves.toMatchObject({
+      body: { code: 'stopped' },
+    });
+    await expect(receive(settings, 'linear', older)).resolves.toMatchObject({
+      body: { code: 'stopped' },
+    });
+    expect(enqueue).not.toHaveBeenCalled();
+
+    await expect(
+      replica(
+        settings,
+        'linear',
+        signed(
+          sessionPrompted({
+            signal: 'stop',
+            createdAt: '2026-11-30T10:22:00.000Z',
+          }),
+        ),
+      ),
+    ).resolves.toMatchObject({ body: { code: 'stopped' } });
+    const newer = signed(
+      sessionPrompted({
+        id: 'e3a1b2c4-5d6f-4a7b-8c9d-0e1f2a3b4c5e',
+        createdAt: '2026-11-30T10:21:00.000Z',
+      }),
+    );
+    await expect(replica(settings, 'linear', newer)).resolves.toMatchObject({
+      body: { enqueued: 1 },
+    });
+    expect(enqueue.mock.calls[0][1]).not.toHaveProperty('window');
+    const run = await admit('first-worker');
+    await expect(run.result).resolves.toBeUndefined();
+    await expect(run.read()).resolves.toMatchObject({ status: 'started' });
+  });
+
+  it('refuses a delivery written after Stop swept the queue, including a redelivered claim', async () => {
+    const { receive, replica, enqueue, take, admit } = await setup();
+    const write = enqueue.getMockImplementation()!;
+    const stop = signed(sessionPrompted({ signal: 'stop', createdAt: at }));
+    enqueue.mockImplementationOnce(async (...args) => {
+      await expect(replica(settings, 'linear', stop)).resolves.toMatchObject({
+        body: { code: 'stopped' },
+      });
+      return write(...args);
+    });
+    await expect(receive(settings, 'linear', signed(sessionCreated()))).resolves.toMatchObject({
+      body: { enqueued: 1 },
+    });
+    const first = await admit('first-worker');
+    await expect(first.result).rejects.toMatchObject({ refusal: 'stopped' });
+    await expect(first.read()).resolves.toMatchObject({ status: 'refused', error: 'stopped' });
+    await expect(first.release()).resolves.toBe(true);
+    const retry = await admit('another-worker');
+    await expect(retry.result).rejects.toMatchObject({ refusal: 'duplicate' });
+    expect(take).not.toHaveBeenCalled();
+    await expect(
+      replica(settings, 'linear', signed(sessionCreated())).then((result) => result.body.code),
+    ).resolves.toBe('stopped');
+  });
+});
+
 const LEGACY = [
   { key: { scheduleId: 1, scheduledFor: 1 }, name: 'scheduleId_1_scheduledFor_1', unique: true },
   {
@@ -269,6 +455,8 @@ beforeEach(async () => {
   await mongoose.models.AgentEventSubscription.deleteMany({});
   await mongoose.models.AgentEventConnection.deleteMany({});
   await mongoose.models.ScheduleRun.deleteMany({});
+  await mongoose.models.AgentEventStop?.deleteMany({});
+  await mongoose.models.AgentTriggerDelivery.deleteMany({});
   const bound = await connections.bind({
     provider: 'github',
     installation: '4242',

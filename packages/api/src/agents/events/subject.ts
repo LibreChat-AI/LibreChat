@@ -15,6 +15,7 @@ import type {
   RecordedRunRef,
   Subscriptions,
   TriggerRuns,
+  EventStops,
   IUser,
 } from '@librechat/data-schemas';
 import type {
@@ -61,6 +62,7 @@ import { manualIdentity, manualRevision } from './manual';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { checkAccess } from '~/middleware/access';
 import { matchesWatchRevision } from './controls';
+import { parseItemKey } from './linear/item';
 import { runSettings } from './settings';
 
 /** A subscription's wording. Both strings are read outside this code: by the model and the client. */
@@ -143,6 +145,7 @@ const RECORD = {
   duplicate: 'binding_mismatch',
   capped: 'binding_mismatch',
   ended: 'binding_mismatch',
+  stopped: 'binding_mismatch',
   project_unavailable: 'binding_mismatch',
 } as const satisfies Record<string, RunGrantFailureReason>;
 
@@ -331,6 +334,7 @@ export function createSubscriptionHost(deps: {
    */
   usable?: (connection: Connection, user: IUser) => Promise<boolean>;
   isOutOfBalance?: (owner: IUser) => Promise<boolean>;
+  stops?: Pick<EventStops, 'covers'>;
   /** The record a subscription's runs are kept in. */
   runs: Pick<
     TriggerRuns,
@@ -620,6 +624,14 @@ export function createSubscriptionHost(deps: {
     requireCurrentGrant(identity, subscription.revision, await deps.storage.readRunGrant(identity));
   };
 
+  function destination(req: SubscriptionInput['req']): ReplyTarget | null {
+    const body = req.body as {
+      agentTrigger?: { detail?: unknown };
+      agentEvent?: { detail?: unknown };
+    };
+    return replyTarget(body?.agentTrigger?.detail ?? body?.agentEvent?.detail);
+  }
+
   /**
    * Where the run posts its answer back, kept on its row: for a subscription that asks to reply
    * on a provider that can, and for an item that waits on an answer whatever was asked, such as
@@ -628,15 +640,9 @@ export function createSubscriptionHost(deps: {
   async function answers(
     subscription: Subscription,
     connection: Connection,
-    req: SubscriptionInput['req'],
+    target: ReplyTarget | null,
   ): Promise<{ reply?: ReplyTarget; waiting?: boolean }> {
-    if (deps.reply == null) return {};
-    const body = req.body as {
-      agentTrigger?: { detail?: unknown };
-      agentEvent?: { detail?: unknown };
-    };
-    const target = replyTarget(body?.agentTrigger?.detail ?? body?.agentEvent?.detail);
-    if (target == null) return {};
+    if (deps.reply == null || target == null) return {};
     const asked =
       subscription.window?.scope !== 'group' &&
       replies(subscription) &&
@@ -705,7 +711,16 @@ export function createSubscriptionHost(deps: {
     // turn in the same conversation is another generation, created at another time. The row
     // holds it, and it is what a later settle of the run is held to.
     const generation = await generating(req);
-    const { reply, waiting } = await answers(subscription, connection, req);
+    const target = deps.reply != null || deps.stops != null ? destination(req) : null;
+    const stops = deps.stops;
+    const session =
+      stops != null &&
+      connection.provider === 'linear' &&
+      target != null &&
+      parseItemKey(target.item)?.kind === 'session'
+        ? target
+        : null;
+    const { reply, waiting } = await answers(subscription, connection, target);
     const row = {
       user: owner.id as never,
       ...(owner.tenantId != null && { tenantId: owner.tenantId }),
@@ -713,7 +728,7 @@ export function createSubscriptionHost(deps: {
       ...(generation && { jobCreatedAt: generation.jobCreatedAt }),
       firedAt: new Date(),
       configRevision: subscription.revision,
-      ...(reply != null && { reply }),
+      ...((session ?? reply) != null && { reply: session ?? reply }),
     };
     const bounds = await settings();
     const perHour = Math.min(subscription.cap?.perHour ?? bounds.perHour, bounds.maxPerHour);
@@ -721,6 +736,20 @@ export function createSubscriptionHost(deps: {
     if ('conflict' in reserved) {
       const code = reserved.conflict === 'blocked' ? 'blocked' : 'duplicate';
       throw refusal(code, identityOf(subscription));
+    }
+    // Publish the exact generation first. If Stop misses this reservation, its receipt
+    // is already visible here; if it lands after this read, Stop can flag and abort this row.
+    if (
+      session != null &&
+      (await stops?.covers(connection, session.item, ref.delivery.event.occurredAt))
+    ) {
+      const ended = await deps.runs.declineAdmission(ref, 'refused', {
+        generation,
+        keepReply: false,
+        stopped: true,
+      });
+      if (ended) await deps.runs.settled(ref);
+      throw refusal('stopped', identityOf(subscription));
     }
     const usage = await deps.usage.take(subscription.id, owner.id, perHour, subscription.revision);
     if (usage !== 'taken') {
@@ -915,7 +944,7 @@ export function createSubscriptionHost(deps: {
     }
     const reason = runReason(run.error);
     const ended = await deps.runs.finish(ref, {
-      status: run.status,
+      status: reason === 'stopped' ? 'interrupted' : run.status,
       ...(reason && { error: reason }),
       ...(run.conversationId && { conversationId: run.conversationId }),
       ...(run.clearConversationId && { clearConversationId: true }),

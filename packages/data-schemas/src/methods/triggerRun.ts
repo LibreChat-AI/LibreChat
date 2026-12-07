@@ -363,7 +363,7 @@ export type TriggerRuns = {
   declineAdmission: (
     ref: RecordedRunRef,
     status: 'skipped_cap' | 'refused',
-    options: { generation?: TriggerRunGeneration; keepReply: boolean },
+    options: { generation?: TriggerRunGeneration; keepReply: boolean; stopped?: true },
   ) => Promise<boolean>;
   /** Adds what an accepted fire learned to the row it reserved, matched by its conversation. */
   detail: (ref: TriggerRunRef, details: TriggerRunDetails) => Promise<void>;
@@ -785,20 +785,32 @@ export function createTriggerRuns(mongoose: typeof import('mongoose')): TriggerR
   async function declineAdmission(
     ref: RecordedRunRef,
     status: 'skipped_cap' | 'refused',
-    { generation, keepReply }: { generation?: TriggerRunGeneration; keepReply: boolean },
+    {
+      generation,
+      keepReply,
+      stopped,
+    }: { generation?: TriggerRunGeneration; keepReply: boolean; stopped?: true },
   ): Promise<boolean> {
     const at = where(ref);
     if (at == null || !('kind' in at)) return false;
     const result = await Run().updateOne(
-      { ...at, status: 'started', ...generated(generation) },
+      {
+        ...at,
+        status: 'started',
+        ...generated(generation),
+        ...(stopped && { stopRequested: { $ne: true } }),
+      },
       {
         $set: {
           status,
           settledAt: new Date(),
           bookkept: false,
-          ...(status === 'refused' && { error: 'binding_mismatch' }),
+          ...(status === 'refused' && { error: stopped ? 'stopped' : 'binding_mismatch' }),
         },
-        ...(status === 'refused' && !keepReply && { $unset: { reply: 1 } }),
+        ...(status === 'refused' &&
+          !keepReply && {
+            $unset: { reply: 1, ...(stopped && { conversationId: 1 }) },
+          }),
       },
     );
     return result.modifiedCount === 1;
@@ -1361,6 +1373,7 @@ export function createTriggerRuns(mongoose: typeof import('mongoose')): TriggerR
       );
       const rows = await Run()
         .find({ ...live, stopRequested: true })
+        .read('primary')
         .select('subject deliveryKey scheduledFor user tenantId conversationId jobCreatedAt')
         .lean<Row[]>();
       const running = rows.flatMap((row): TriggerRunStopping[] =>

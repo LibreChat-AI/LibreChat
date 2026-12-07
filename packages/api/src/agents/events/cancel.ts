@@ -28,7 +28,7 @@ export interface Cancelled {
 }
 
 export interface CancelDeps {
-  receipts: EventStops;
+  receipts: Pick<EventStops, 'record' | 'applied'>;
   subjects: Subscriptions['stopSubjects'];
   runs: Pick<TriggerRuns, 'requestStop' | 'skip' | 'settled'>;
   /** The trigger store's deliveries about an item that have not begun a run. */
@@ -85,6 +85,7 @@ export function createCancel(
     const receipt = await deps.receipts.record(
       connection,
       key,
+      item,
       occurrence.occurredAt,
       delivery.expiresAt,
     );

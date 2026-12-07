@@ -2,6 +2,7 @@ const mongoose = require('mongoose');
 const {
   createTriggerRuns,
   createConnections,
+  createEventStops,
   createSubscriptions,
   createSubscriptionGrantStorage,
 } = require('@librechat/data-schemas');
@@ -42,6 +43,7 @@ module.exports = createSubscriptionHost({
   },
   usable: (connection, user) => require('./sharing').usable(connection, user),
   runs: createTriggerRuns(mongoose),
+  stops: createEventStops(mongoose),
   isOutOfBalance: createRunBalanceCheck(
     {
       getAppConfig,

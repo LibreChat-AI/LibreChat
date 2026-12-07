@@ -30,7 +30,7 @@ let runs: TriggerRuns;
 let counter = 0;
 
 beforeAll(async () => {
-  server = await MongoMemoryServer.create();
+  server = await MongoMemoryServer.create({ instance: { args: ['--nounixsocket'] } });
   await mongoose.connect(server.getUri());
   createModels(mongoose);
   Delivery = mongoose.models.AgentTriggerDelivery as Model<IAgentTriggerDeliveryDocument>;
@@ -148,22 +148,41 @@ describe('durable event Stop', () => {
     const store = createEventStops(mongoose);
     const connection = { id: 'conn_1' };
     const expiresAt = new Date(Date.now() + 60_000);
-    await expect(store.record(connection, 'stop-1', STOP, expiresAt)).resolves.toEqual({
+    await expect(store.record(connection, 'stop-1', ITEM, STOP, expiresAt)).resolves.toEqual({
       cutoff: STOP,
       applied: false,
     });
     const retry = createEventStops(mongoose);
     const attempts = await Promise.all([
-      retry.record(connection, 'stop-1', STOP + 100, expiresAt),
-      store.record(connection, 'stop-1', STOP + 200, expiresAt),
+      retry.record(connection, 'stop-1', ITEM, STOP + 100, expiresAt),
+      store.record(connection, 'stop-1', ITEM, STOP + 200, expiresAt),
     ]);
     expect(attempts).toEqual(Array(2).fill({ cutoff: STOP, applied: false }));
+    await expect(retry.covers(connection, ITEM, STOP)).resolves.toBe(true);
+    await expect(retry.covers(connection, ITEM, STOP + 1)).resolves.toBe(false);
+    await expect(retry.covers({ id: 'conn_2' }, ITEM, STOP)).resolves.toBe(false);
+    await expect(retry.covers({ ...connection, tenantId: 'other' }, ITEM, STOP)).resolves.toBe(
+      false,
+    );
+    await expect(retry.covers(connection, 'linear:session:other', STOP)).resolves.toBe(false);
     await store.applied(connection, 'stop-1');
-    await expect(retry.record(connection, 'stop-1', STOP + 500, expiresAt)).resolves.toEqual({
+    await expect(retry.record(connection, 'stop-1', ITEM, STOP + 500, expiresAt)).resolves.toEqual({
       cutoff: STOP,
       applied: true,
     });
+    await expect(retry.covers(connection, ITEM, STOP)).resolves.toBe(true);
     await expect(retry.applied({ ...connection, tenantId: 'other' }, 'stop-1')).rejects.toThrow();
+  });
+
+  it('matches only the receipt tenant and ignores expired receipts before TTL cleanup', async () => {
+    const store = createEventStops(mongoose);
+    const connection = { id: 'conn_expiry', tenantId: 'tenant-1' };
+    const expired = new Date(Date.now() - 1);
+    await store.record(connection, 'expired', ITEM, STOP + 10, expired);
+    await store.record(connection, 'live', ITEM, STOP, new Date(Date.now() + 10_000));
+    await expect(store.covers(connection, ITEM, STOP)).resolves.toBe(true);
+    await expect(store.covers(connection, ITEM, STOP + 1)).resolves.toBe(false);
+    await expect(store.covers({ id: connection.id }, ITEM, STOP)).resolves.toBe(false);
   });
 
   it('marks only eligible legacy run rows, and fences the answered lookup too', async () => {
