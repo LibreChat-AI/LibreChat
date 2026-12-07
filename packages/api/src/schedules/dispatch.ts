@@ -2,10 +2,10 @@ import { createHash, randomUUID } from 'node:crypto';
 import { fixedOccurrenceToken, getTenantId, getUserId } from '@librechat/data-schemas';
 import { Constants, EModelEndpoint, isAllDataRetention } from 'librechat-data-provider';
 import type { ScheduleMethods } from '@librechat/data-schemas';
-import type { RequestHandler } from 'express';
+import type { RequestHandler, Response } from 'express';
+import type { RecordScheduleOutcomeInput, ScheduleExecutionMethods } from './contracts';
 import type { CreateGenerationJobOptions } from '../stream/GenerationJobManager';
 import type { GenerationJobManagerClass } from '../stream/GenerationJobManager';
-import type { RecordScheduleOutcomeInput, SchedulesService } from './service';
 import type { AgentTriggerEnvelope } from '../agents/triggers/envelope';
 import type { ServerRequest } from '../types/http';
 import { isValidMessageId, MAX_RESPONSE_MESSAGE_ID_LENGTH } from '../utils/message';
@@ -212,7 +212,7 @@ export function rejectLegacyFixedDispatch(input: {
 export async function checkFixedDispatchLive(
   ref: ReturnType<typeof readFixedDispatch>,
   req: Parameters<typeof captureScheduleFireContext>[0],
-  isLive: SchedulesService['isScheduleLive'],
+  isLive: ScheduleExecutionMethods['isScheduleLive'],
 ): Promise<void> {
   if (!ref) return;
   if (
@@ -233,7 +233,7 @@ export async function checkFixedDispatchLive(
 export function createFixedDispatchOutcome(
   ref: ReturnType<typeof readFixedDispatch>,
   jobs: Pick<GenerationJobManagerClass, 'updateMetadata'>,
-  record: SchedulesService['recordScheduleOutcome'],
+  record: ScheduleExecutionMethods['recordScheduleOutcome'],
 ):
   | {
       stage: (
@@ -275,6 +275,93 @@ export function createFixedDispatchOutcome(
           scheduledFor: ref.scheduledFor,
           conversationId: ref.conversationId,
         });
+    },
+  };
+}
+
+interface ScheduleDispatch {
+  stage: (
+    outcome: Pick<RecordScheduleOutcomeInput, 'status' | 'error'>,
+    streamId: string,
+    createdAt: number | undefined,
+    legacy: () => Promise<boolean>,
+  ) => Promise<boolean>;
+  settle: (
+    owner: Parameters<NonNullable<ReturnType<typeof createFixedDispatchOutcome>>['settle']>[0],
+  ) => Promise<void> | undefined;
+  preflight: (scheduled: boolean, isNew: boolean, res: Response) => Promise<boolean> | boolean;
+  usePublicClaim: (id?: string) => boolean;
+  usePublicPredecessor: (error: { code?: string } | null) => boolean;
+  useLegacySchedule: (id: string | null) => boolean;
+  checkLive: () => Promise<void> | undefined;
+  createJob: (
+    streamId: string,
+    userId: string,
+    conversationId: string,
+    options: CreateGenerationJobOptions,
+    input: () => Parameters<typeof createFixedDispatchJob>[2],
+  ) => ReturnType<GenerationJobManagerClass['createJob']>;
+  streamId: (job: { streamId: string }, original: string) => string;
+  acknowledge: (res: Response, createdAt: number, send: () => void) => void;
+}
+
+/** Controller adapter: ordinary chat keeps its public job and acknowledgement. */
+export function createScheduleDispatch(
+  req: Parameters<typeof captureScheduleFireContext>[0],
+  registry: Registry,
+  jobs: Parameters<typeof createFixedDispatchJob>[4] &
+    Pick<GenerationJobManagerClass, 'updateMetadata'>,
+  live: ScheduleExecutionMethods['isScheduleLive'],
+  record: ScheduleExecutionMethods['recordScheduleOutcome'],
+): ScheduleDispatch {
+  const ref = readFixedDispatch(req);
+  const outcome = createFixedDispatchOutcome(ref, jobs, record);
+  return {
+    stage: (input, streamId, createdAt, legacy) =>
+      outcome ? outcome.stage(input, streamId, createdAt) : legacy(),
+    settle: (owner) => outcome?.settle(owner),
+    preflight(isScheduledFire, isNewConvo, res) {
+      if (ref) {
+        return replayFixedDispatch(ref, registry).then((replay) => {
+          if (!replay) return false;
+          res.json(replay);
+          return true;
+        });
+      }
+      const rejection = rejectLegacyFixedDispatch({
+        fixedDispatch: ref,
+        isScheduledFire,
+        isNewConvo,
+      });
+      if (!rejection) return false;
+      res.status(409).json(rejection);
+      return true;
+    },
+    usePublicClaim: (id?: string): boolean => Boolean(id && !ref),
+    usePublicPredecessor: (error: { code?: string } | null): boolean =>
+      error?.code === 'GENERATION_PREDECESSOR_MISMATCH' && !ref,
+    useLegacySchedule: (id: string | null): boolean => Boolean(id && !ref),
+    checkLive: (): Promise<void> | undefined =>
+      ref ? checkFixedDispatchLive(ref, req, live) : undefined,
+    createJob(
+      streamId: string,
+      userId: string,
+      conversationId: string,
+      options: CreateGenerationJobOptions,
+      input: () => Parameters<typeof createFixedDispatchJob>[2],
+    ): ReturnType<GenerationJobManagerClass['createJob']> {
+      return ref
+        ? createFixedDispatchJob(ref, options, input(), registry, jobs)
+        : jobs.createJob(streamId, userId, conversationId, options);
+    },
+    streamId: (job: { streamId: string }, original: string): string =>
+      ref ? job.streamId : original,
+    acknowledge(res: Response, createdAt: number, send: () => void): void {
+      if (ref) {
+        res.json(fixedDispatchReceipt(ref, 'started', createdAt));
+      } else {
+        send();
+      }
     },
   };
 }

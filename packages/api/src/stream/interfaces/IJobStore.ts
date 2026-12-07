@@ -1,14 +1,15 @@
 import type {
+  IAgentEventActorContextMeta,
+  AgentQueuedTurnEphemeralRun,
+  ICompactionSemanticIndexProjection,
+} from '@librechat/data-schemas';
+import type {
   Agents,
   TFile,
   TPendingSteer,
   TMessageTrigger,
   UserSubmittedMessageFieldPath,
 } from 'librechat-data-provider';
-import type {
-  IAgentEventActorContextMeta,
-  ICompactionSemanticIndexProjection,
-} from '@librechat/data-schemas';
 import type {
   CodeApprovalMode,
   ScheduleMCPOutcome,
@@ -204,6 +205,9 @@ export interface SerializableJobData {
   compact?: boolean;
   /** Exact normalized MCP placeholder identity for this turn. */
   mcpRequestBody?: MCPRuntimeRequestBody;
+  /** A model-only run's settings and tool toggles, which a turn queued or
+   * promoted behind it replays. */
+  ephemeralRun?: AgentQueuedTurnEphemeralRun;
   eventProject?: EventProjectBinding;
   /** Exact assistant-message fields authored by the user during this running job. */
   userSubmittedPaths?: string[];
@@ -246,6 +250,8 @@ export interface SerializableJobData {
   compactionSemanticIndex?: ICompactionSemanticIndexProjection;
   /** Calibration and fading state captured atomically with a HITL pause, so a resume seeds its rebuilt pruner from the same tier. */
   contextMeta?: IAgentEventActorContextMeta;
+  /** Partial output from this generation is display-only. */
+  assistantBatch?: true;
   /**
    * Whether the replica that OWNS this generation can seal mid-stream
    * (`PreemptBoundary` wiring). Recorded at createJob because the steer route
@@ -550,6 +556,7 @@ export type JobMetadataPatch = Partial<
     | 'isRegenerate'
     | 'compact'
     | 'mcpRequestBody'
+    | 'ephemeralRun'
     | 'eventProject'
     | 'userSubmittedPaths'
     | 'userSubmittedMessageFieldPaths'
@@ -596,6 +603,7 @@ export type JobMetadataPatch = Partial<
     | 'activityPhaseSnapshot'
     | 'compactionSemanticIndex'
     | 'contextMeta'
+    | 'assistantBatch'
     | 'preemptCapable'
     | 'steerQuotesCapable'
     | 'steerQuotesExecutionId'
@@ -778,6 +786,16 @@ export const STEER_ENQUEUE_QUEUE_FULL = -2;
 export const STEER_ENQUEUE_RECEIPT_FULL = -3;
 
 /** The store rejected a status CAS because its atomic deadline had elapsed. */
+export class JobCreationDeadlineError extends Error {
+  readonly code = 'GENERATION_ADMISSION_EXPIRED';
+  readonly statusCode = 409;
+
+  constructor() {
+    super('The delivery is too old to safely start a generation.');
+    this.name = 'JobCreationDeadlineError';
+  }
+}
+
 export class JobStatusTransitionDeadlineError extends Error {
   readonly notAfterMs: number;
 
@@ -1271,6 +1289,7 @@ export interface IJobStoreV2 extends IJobStore {
     creationAttemptId?: string,
     expectedPredecessorCreatedAt?: number,
     rejectActivePredecessor?: boolean,
+    notAfterMs?: number,
   ): Promise<CreatedJobData>;
 
   /** Remove transaction-time predecessor receipts after their handoff was

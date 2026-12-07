@@ -27,6 +27,7 @@ import type { IJobStoreV2, SerializableJobData } from '~/stream/interfaces/IJobS
 import type { GenerationJobMetadata } from '~/types/stream';
 import { APPROVAL_EXPIRED_ERROR, isPendingActionExpired } from '~/stream/interfaces/IJobStore';
 import { readScheduleFireContext } from './trigger';
+import { isPrivateScheduleStream } from './private';
 
 export async function admitFixedOccurrence(
   req: Parameters<typeof readScheduleFireContext>[0],
@@ -617,4 +618,45 @@ async function closeFixedWrites(
   writes?: { close: () => Promise<void> },
 ): Promise<void> {
   await Promise.all([snapshots?.close(), writes?.close()]);
+}
+
+interface OccurrenceWriter {
+  attach: (metadata: GenerationJobMetadata) => void;
+  save: <T>(write: () => Promise<T>) => Promise<T>;
+  track: (write?: PromiseLike<unknown>) => void;
+  trackResponse: (
+    response: Promise<{ databasePromise?: PromiseLike<unknown> } | undefined>,
+  ) => void;
+  drain: (snapshots?: { close: () => Promise<void> }) => Promise<void> | undefined;
+}
+
+export function createFixedOccurrenceWriter(
+  userId: string,
+  conversationId: string,
+): OccurrenceWriter {
+  let job: GenerationJobMetadata | undefined;
+  let writes: ReturnType<typeof fixedOccurrenceWrites>;
+  return {
+    attach(metadata: GenerationJobMetadata): void {
+      job = metadata;
+      writes = fixedOccurrenceWrites(job);
+    },
+    save: <T>(write: () => Promise<T>): Promise<T> =>
+      persistFixedOccurrence(job, userId, conversationId, write),
+    track: (write?: PromiseLike<unknown>): void => writes?.track(write),
+    trackResponse(response: Promise<{ databasePromise?: PromiseLike<unknown> } | undefined>): void {
+      writes?.track(response.then((value) => value?.databasePromise));
+    },
+    drain: (snapshots?: { close: () => Promise<void> }): Promise<void> | undefined =>
+      drainFixedOccurrenceSnapshots(job, snapshots, writes),
+  };
+}
+
+export function fixedPauseExecution(
+  streamId: string,
+  providerExecutionId?: string,
+): { expectedProviderExecutionId?: string } {
+  return isPrivateScheduleStream(streamId)
+    ? { expectedProviderExecutionId: providerExecutionId }
+    : {};
 }

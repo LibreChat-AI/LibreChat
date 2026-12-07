@@ -77,6 +77,7 @@ const {
   createAgentEventTerminalHandler,
   createScheduleWriteGate,
   startCodeEnvironmentLifecycleReconciler,
+  startMeiliRetention,
   waitForKeyvRedisClient,
   warnOnUnreachableDeliveryPaths,
   createCodeApiUploadRegistry,
@@ -133,6 +134,7 @@ const { startExpiredFileSweep } = require('./services/Files/process');
 const { checkMigrations } = require('./services/start/migration');
 const optionalJwtAuth = require('./middleware/optionalJwtAuth');
 const initializeMCPs = require('./services/initializeMCPs');
+const { getAccessibleMCPServers } = require('./services/MCP');
 const { configureSubagentTaskRouting } = require('./services/Endpoints/agents/subagentThreadStore');
 const { configureTitleStream } = require('./services/Endpoints/agents/titles');
 const configureSocialLogins = require('./socialLogins');
@@ -289,6 +291,15 @@ const startServer = async () => {
   await initializeFavorites(await loadCustomConfig(false, { storageSelection: true }));
   registerShutdownTask('favorites persistence', closeFavorites, { priority: -100 });
   const appConfig = await getAppConfig({ baseOnly: true });
+  registerShutdownTask(
+    'Meili retention',
+    startMeiliRetention(appConfig?.config?.meiliRetention, {
+      env: process.env,
+      indexes: mongoose.models,
+      locks: agentEventMethods,
+      logger,
+    }),
+  );
   registerShutdownTask(
     'playground history recovery',
     startPlaygroundRecovery(
@@ -638,6 +649,7 @@ const startServer = async () => {
       initializeBackgroundResponses(server.address());
       await initializeAgentTriggerService({
         address: server.address(),
+        getAccessibleMCPServers,
         completionSettleMs: appConfig?.endpoints?.agents?.backgroundTasks?.completionSettleMs,
         completionResultBatchSize:
           appConfig?.endpoints?.agents?.backgroundTasks?.completionResultBatchSize,

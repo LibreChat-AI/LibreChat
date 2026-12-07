@@ -63,6 +63,7 @@ const NewChatButton = memo(function NewChatButton({
     <TooltipAnchor
       side={tooltipSide}
       description={tooltipDescription}
+      enabled={!showLabels}
       render={
         <Button
           asChild
@@ -152,7 +153,14 @@ const NavIconButton = memo(function NavIconButton({
       </span>
     </Button>
   );
-  return <TooltipAnchor description={localize(link.title)} side={tooltipSide} render={button} />;
+  return (
+    <TooltipAnchor
+      description={localize(link.title)}
+      side={tooltipSide}
+      enabled={!showLabels}
+      render={button}
+    />
+  );
 });
 
 function ExpandedPanel({
@@ -244,6 +252,7 @@ function ExpandedPanel({
         <TooltipAnchor
           side={tooltipSide}
           description={toggleSidebarHint}
+          enabled={!showLabels}
           render={
             <Button
               id={expanded ? CLOSE_SIDEBAR_ID : undefined}
@@ -306,7 +315,7 @@ function ExpandedPanel({
           list rather than inside a shared `mt-auto` wrapper: mounting or unmounting Credits
           then shrinks only the scroll region's bottom without displacing AccountSettings. */}
       <div className="shrink-0 empty:hidden">
-        <Credits />
+        <Credits labels={showLabels} />
       </div>
       <div className="shrink-0">
         <Suspense

@@ -29,6 +29,7 @@ const {
   exemptFromConcurrencyLimiter,
   isScheduleFireRequest,
   createTriggerExecutionContext,
+  subscriptionGenerationFence,
   toMessageTrigger,
   isCompletionTurn,
   prepareForegroundAppend,
@@ -70,6 +71,8 @@ const {
   getSafeErrorMetadata,
   shouldPersistEventInitializationError,
   getInitializedAgentJobMetadata,
+  assistantBatchJob,
+  partialAssistantFields,
   ensureEventTurnConversation,
   canPersistEventFireError,
   persistEventTurnSnapshot,
@@ -93,17 +96,10 @@ const {
 
   admitTurnTitle,
   settleStoppedTurn,
-  readFixedDispatch,
-  replayFixedDispatch,
-  fixedDispatchReceipt,
-  createFixedDispatchJob,
-  createFixedDispatchOutcome,
-  checkFixedDispatchLive,
-  rejectLegacyFixedDispatch,
-  fixedOccurrenceWrites,
+  createScheduleDispatch,
+  createFixedOccurrenceWriter,
   canSettleScheduleInitialization,
-  persistFixedOccurrence,
-  drainFixedOccurrenceSnapshots,
+  toEphemeralRun,
 } = require('@librechat/api');
 const { disposeClient } = require('~/server/cleanup');
 const {
@@ -837,7 +833,6 @@ const ResumableAgentController = async (req, res, next, initializeClient, genera
   let { parentMessageId = null } = req.body;
   const submittedParent = parentMessageId;
 
-  const fixedDispatch = readFixedDispatch(req);
   const isScheduledFire = isScheduleFireRequest(req);
   const scheduleId = isScheduledFire ? bodyScheduleId : null;
   const scheduledFor = isScheduledFire ? bodyScheduledFor : null;
@@ -982,15 +977,21 @@ const ResumableAgentController = async (req, res, next, initializeClient, genera
     req.body.overrideUserMessageId = `${recoveredSteerId}${Constants.COMMON_DIVIDER}0`;
   }
   const isNewConvo = !reqConversationId || reqConversationId === 'new';
-  const fixedReplay =
-    fixedDispatch && (await replayFixedDispatch(fixedDispatch, { getFixedScheduleJob }));
-  if (fixedReplay) return res.json(fixedReplay);
-  const legacyFixedRejection = rejectLegacyFixedDispatch({
-    fixedDispatch,
-    isScheduledFire,
-    isNewConvo,
-  });
-  if (legacyFixedRejection) return res.status(409).json(legacyFixedRejection);
+  const dispatch = createScheduleDispatch(
+    req,
+    {
+      admitFixedScheduleRun,
+      declineFixedScheduleRun,
+      claimFixedScheduleJob,
+      bindFixedScheduleJob,
+      getFixedScheduleJob,
+    },
+    GenerationJobManager,
+    isScheduleLive,
+    recordScheduleOutcome,
+  );
+  const dispatchPreflight = dispatch.preflight(isScheduledFire, isNewConvo, res);
+  if (dispatchPreflight && (await dispatchPreflight)) return;
   const scheduledNewConversationId = getTrustedNewConversationId({
     isScheduledFire,
     isAgentTrigger: req._isAgentTrigger === true,
@@ -1147,7 +1148,7 @@ const ResumableAgentController = async (req, res, next, initializeClient, genera
    *  about it. Every path that does not start it releases it. */
   let title = null;
 
-  // Generate conversationId upfront if not provided - streamId === conversationId always
+  // Ordinary jobs use conversationId as their streamId; fixed dispatch replaces it with a private ID.
   // Treat "new" as a placeholder that needs a real UUID (frontend may send "new" for new convos)
   let streamId = conversationId;
   req.body.conversationId = conversationId;
@@ -1204,7 +1205,7 @@ const ResumableAgentController = async (req, res, next, initializeClient, genera
   // check so a deduped retry is never counted against the limiter. Once a
   // stable id is present, an ambiguous store outcome must fail closed.
   let ownedIdempotencyClaim = null;
-  if (clientRequestId && !fixedDispatch) {
+  if (dispatch.usePublicClaim(clientRequestId)) {
     let claim = null;
     try {
       claim = await GenerationJobManager.claimGeneration(
@@ -1661,17 +1662,9 @@ const ResumableAgentController = async (req, res, next, initializeClient, genera
   let appendEpoch;
   let providerExecutionId;
   let releaseEventChildLease;
-  let occurrenceJob;
-  let occurrenceWrites;
   let disconnectSnapshots;
-  const persistOccurrence = (save) =>
-    persistFixedOccurrence(occurrenceJob, userId, conversationId, save);
-  const fixedOutcome = createFixedDispatchOutcome(
-    fixedDispatch,
-    GenerationJobManager,
-    recordScheduleOutcome,
-  );
-  const settleFixed = () => fixedOutcome?.settle({ streamId, jobCreatedAt, providerExecutionId });
+  const occurrence = createFixedOccurrenceWriter(userId, conversationId);
+  const settleFixed = () => dispatch.settle({ streamId, jobCreatedAt, providerExecutionId });
   let scheduleTerminalOutcomeRecorded = false;
   const settleScheduledRun = async ({ status, error, clearConversationId = false }) => {
     if (!scheduleId) {
@@ -1684,27 +1677,28 @@ const ResumableAgentController = async (req, res, next, initializeClient, genera
         checkpointNamespace: client?.checkpointNamespace,
       });
     }
-    if (fixedOutcome) return fixedOutcome.stage({ status, error }, streamId, jobCreatedAt);
-    if (status !== 'requires_action' && scheduleTerminalOutcomeRecorded) {
-      return true;
-    }
-    const recorded = await recordScheduleOutcome({
-      scheduleId,
-      scheduledFor,
-      streamId,
-      jobCreatedAt,
-      status,
-      conversationId,
-      ...(status === 'requires_action' && client?.checkpointNamespace != null
-        ? { checkpointNamespace: client.checkpointNamespace }
-        : {}),
-      clearConversationId,
-      error,
+    return dispatch.stage({ status, error }, streamId, jobCreatedAt, async () => {
+      if (status !== 'requires_action' && scheduleTerminalOutcomeRecorded) {
+        return true;
+      }
+      const recorded = await recordScheduleOutcome({
+        scheduleId,
+        scheduledFor,
+        streamId,
+        jobCreatedAt,
+        status,
+        conversationId,
+        ...(status === 'requires_action' && client?.checkpointNamespace != null
+          ? { checkpointNamespace: client.checkpointNamespace }
+          : {}),
+        clearConversationId,
+        error,
+      });
+      if (recorded && status !== 'requires_action') {
+        scheduleTerminalOutcomeRecorded = true;
+      }
+      return recorded;
     });
-    if (recorded && status !== 'requires_action') {
-      scheduleTerminalOutcomeRecorded = true;
-    }
-    return recorded;
   };
   /** The loopback trigger host binds this lifecycle identity to the same
    * idempotency key that owns generation admission. Ignore mismatched or
@@ -1783,7 +1777,11 @@ const ResumableAgentController = async (req, res, next, initializeClient, genera
             ),
           ),
         );
-    if (fixedDispatch) await checkFixedDispatchLive(fixedDispatch, req, isScheduleLive);
+    const fence = await subscriptionGenerationFence(req, executionContext, conversationId, () =>
+      require('~/server/services/Events/subject'),
+    );
+    const checkDispatch = dispatch.checkLive();
+    if (checkDispatch) await checkDispatch;
     const jobOptions = {
       startupTelemetry,
       ...(recoveredSteerId && { recoveredSteerId }),
@@ -1791,15 +1789,15 @@ const ResumableAgentController = async (req, res, next, initializeClient, genera
       ...((appendEpoch ?? expectedPredecessorCreatedAt) != null && {
         expectedPredecessorCreatedAt: appendEpoch ?? expectedPredecessorCreatedAt,
       }),
-      ...(isTriggerContinuation && {
-        rejectActivePredecessor: true,
-      }),
+      ...(isTriggerContinuation && { rejectActivePredecessor: true }),
+      ...fence,
       ...(ownedIdempotencyClaim?.claimToken && {
         idempotencyClientRequestId: clientRequestId,
         idempotencyClaimToken: ownedIdempotencyClaim.claimToken,
       }),
       initialMetadata: {
         ...getPromptAnchorMetadata(req.config, anchor.createdAt),
+        ...assistantBatchJob(req.config),
         messageHistoryRevision: req.resolvedConversation?.messageHistoryRevision,
         conversationId,
         isNewConversation: isNewConvo,
@@ -1818,6 +1816,8 @@ const ResumableAgentController = async (req, res, next, initializeClient, genera
         // Persist the originating agent so a HITL resume can refuse to rebuild this
         // paused run on a different agent (see resume.js).
         agent_id: endpointOption.agent_id ?? req.body?.agent_id,
+        // A model-only run's settings, which turns queued or promoted behind it replay.
+        ephemeralRun: toEphemeralRun(req.body, req.config?.modelSpecs),
         // Persist temporary-chat state so a HITL resume keeps the resumed response
         // non-persisted instead of trusting the resume request to re-send the flag.
         ...resolveResumableRetention(req, createChatExpirationDate),
@@ -1862,34 +1862,19 @@ const ResumableAgentController = async (req, res, next, initializeClient, genera
         userMessage: preliminaryUserMessage,
       },
     };
-    const job = await (fixedDispatch
-      ? createFixedDispatchJob(
-          fixedDispatch,
-          jobOptions,
-          {
-            agentId: endpointOption.agent_id,
-            parentMessageId,
-            isTemporary: isTemporaryTurn(req),
-            retentionMode: req.config?.interfaceConfig?.retentionMode,
-          },
-          {
-            admitFixedScheduleRun,
-            declineFixedScheduleRun,
-            claimFixedScheduleJob,
-            bindFixedScheduleJob,
-            getFixedScheduleJob,
-          },
-          GenerationJobManager,
-        )
-      : GenerationJobManager.createJob(streamId, userId, conversationId, jobOptions));
-    if (fixedDispatch) streamId = job.streamId;
-    occurrenceJob = job.metadata;
+    const job = await dispatch.createJob(streamId, userId, conversationId, jobOptions, () => ({
+      agentId: endpointOption.agent_id,
+      parentMessageId,
+      isTemporary: isTemporaryTurn(req),
+      retentionMode: req.config?.interfaceConfig?.retentionMode,
+    }));
+    streamId = dispatch.streamId(job, streamId);
+    occurrence.attach(job.metadata);
     startupTelemetry?.mark('job_created');
     generationProtocolVersion = negotiateExistingGenerationProtocol(req, job);
     jobCreatedAt = job.createdAt; // Capture creation time to detect job replacement
     req.turnStartedAt = jobCreatedAt;
     providerExecutionId = job.metadata?.providerExecutionId;
-    occurrenceWrites = fixedOccurrenceWrites(occurrenceJob);
 
     /** Account-deletion admission is enforced inside `createJob`, after the job is committed, so a
      * fence that wins first refuses this run and one that starts later finds the job in its drain. */
@@ -1947,8 +1932,7 @@ const ResumableAgentController = async (req, res, next, initializeClient, genera
       }
     }
     if (
-      scheduleId &&
-      !fixedDispatch &&
+      dispatch.useLegacySchedule(scheduleId) &&
       !(await isScheduleLive(scheduleId, scheduleConfigRevision, {
         automatic: req._isManualScheduledFire !== true,
         policy: true,
@@ -1986,12 +1970,13 @@ const ResumableAgentController = async (req, res, next, initializeClient, genera
             initialAgentId: verifiedInitialAgentId,
           },
         }),
-        save: (...args) => persistOccurrence(() => saveErrorTurn(...args)),
+        save: (...args) => occurrence.save(() => saveErrorTurn(...args)),
         settle: () => disconnectSnapshots.settle(),
       },
     });
     await finalization.begin();
-    if (fixedDispatch) await checkFixedDispatchLive(fixedDispatch, req, isScheduleLive);
+    const recheckDispatch = dispatch.checkLive();
+    if (recheckDispatch) await recheckDispatch;
     acceptAgentStartupTelemetry(req, streamId);
     startupTelemetry?.mark('metadata_persisted');
     req._resumableStreamId = streamId;
@@ -2025,19 +2010,19 @@ const ResumableAgentController = async (req, res, next, initializeClient, genera
         return;
       }
       generationStartResponseSent = true;
-      if (fixedDispatch)
-        return res.json(fixedDispatchReceipt(fixedDispatch, 'started', jobCreatedAt));
-      sendGenerationJson(
-        res,
-        200,
-        buildGenerationStartedResponse({
-          streamId,
-          conversationId,
-          generationCreatedAt: jobCreatedAt,
-          responseMessageId: preallocatedResponseMessageId,
-          ...(parentMessageId !== submittedParent && { parentMessageId }),
-        }),
-        generationProtocolVersion,
+      dispatch.acknowledge(res, jobCreatedAt, () =>
+        sendGenerationJson(
+          res,
+          200,
+          buildGenerationStartedResponse({
+            streamId,
+            conversationId,
+            generationCreatedAt: jobCreatedAt,
+            responseMessageId: preallocatedResponseMessageId,
+            ...(parentMessageId !== submittedParent && { parentMessageId }),
+          }),
+          generationProtocolVersion,
+        ),
       );
     };
     /** Ordinary clients need the stream id before tool discovery. A queued
@@ -2139,6 +2124,7 @@ const ResumableAgentController = async (req, res, next, initializeClient, genera
           sender: client?.sender ?? 'AI',
           content: snapshot.content,
           unfinished: snapshot.unfinished,
+          ...partialAssistantFields(jobRecord),
           error: snapshot.error,
           isCreatedByUser: false,
           user: userId,
@@ -2208,7 +2194,7 @@ const ResumableAgentController = async (req, res, next, initializeClient, genera
         settle: settleCompactionSnapshot,
       },
       isCompaction,
-      persist: (content) => persistOccurrence(() => persistDisconnectSnapshot(content)),
+      persist: (content) => occurrence.save(() => persistDisconnectSnapshot(content)),
       readContent: async () =>
         (await GenerationJobManager.getJobStore().getContentParts(streamId, jobCreatedAt))
           ?.content ?? [],
@@ -2294,7 +2280,7 @@ const ResumableAgentController = async (req, res, next, initializeClient, genera
         }
         client = null;
         if (providerExecutionId) {
-          await drainFixedOccurrenceSnapshots(occurrenceJob, disconnectSnapshots, occurrenceWrites);
+          await occurrence.drain(disconnectSnapshots);
           await GenerationJobManager.markProviderExecutionDrained?.(
             streamId,
             jobCreatedAt,
@@ -2400,7 +2386,7 @@ const ResumableAgentController = async (req, res, next, initializeClient, genera
        *  earliest proof the title's row exists. Waiting for the turn to end
        *  instead leaves the database on "New Chat" for the whole run, and every
        *  reader without the live stream reads that. */
-      occurrenceWrites?.track(data.userMessagePromise);
+      occurrence.track(data.userMessagePromise);
       convoSignal.observeMessageWrite(data.userMessagePromise);
       // conversationId is pre-generated, no need to update from callback
     };
@@ -2868,7 +2854,7 @@ const ResumableAgentController = async (req, res, next, initializeClient, genera
             })
           : client.sendMessage(text, messageOptions);
 
-        occurrenceWrites?.track(sendPromise.then((response) => response?.databasePromise));
+        occurrence.trackResponse(sendPromise);
 
         if (hasQueuedTurnAdmissionSource) {
           const {
@@ -3549,7 +3535,8 @@ const ResumableAgentController = async (req, res, next, initializeClient, genera
     };
 
     // Start generation and handle any unhandled errors
-    void persistOccurrence(startGeneration)
+    void occurrence
+      .save(startGeneration)
       .catch(async (err) => {
         logger.error(
           '[ResumableAgentController] Unhandled error in background generation',
@@ -3597,7 +3584,7 @@ const ResumableAgentController = async (req, res, next, initializeClient, genera
         /** The title is the conversation's own task now: follow-up turns waiting on this
          *  provider's drain never wait for it. */
         await title?.release();
-        await drainFixedOccurrenceSnapshots(occurrenceJob, disconnectSnapshots, occurrenceWrites);
+        await occurrence.drain(disconnectSnapshots);
         await finalization.drain(releaseEventChildLease);
         await settleFixed();
       })
@@ -3623,7 +3610,7 @@ const ResumableAgentController = async (req, res, next, initializeClient, genera
         if (retry != null) {
           res.set('Retry-After', retry.retryAfter);
           sendGenerationJson(res, retry.status, retry.body, generationProtocolVersion);
-        } else if (error?.code === 'GENERATION_PREDECESSOR_MISMATCH' && !fixedDispatch) {
+        } else if (dispatch.usePublicPredecessor(error)) {
           const currentJob = error.currentJob;
           const currentStatus = currentJob?.status;
           if (isTriggerContinuation && (currentJob?.active === true || isCompletionTurn(req))) {
@@ -3721,7 +3708,7 @@ const ResumableAgentController = async (req, res, next, initializeClient, genera
       const completionPromise = persistInitializationError
         ? GenerationJobManager.completeJob(streamId, initializationError, jobCreatedAt, {
             beforeErrorPublication: () =>
-              persistOccurrence(() =>
+              occurrence.save(() =>
                 savePrivateTextErrorTurn(req, error, () =>
                   saveErrorTurn(req, {
                     conversationId,
@@ -3767,7 +3754,7 @@ const ResumableAgentController = async (req, res, next, initializeClient, genera
       disposeClient(client);
     }
     if (jobCreatedAt != null && providerExecutionId) {
-      await drainFixedOccurrenceSnapshots(occurrenceJob, disconnectSnapshots, occurrenceWrites);
+      await occurrence.drain(disconnectSnapshots);
       await GenerationJobManager.markProviderExecutionDrained?.(
         streamId,
         jobCreatedAt,

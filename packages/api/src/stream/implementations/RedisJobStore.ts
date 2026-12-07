@@ -46,6 +46,7 @@ import {
   JobCreationSupersededError,
   JobStatusTransitionDeadlineError,
   JobPredecessorMismatchError,
+  JobCreationDeadlineError,
   STEER_ENQUEUE_NOT_RUNNING,
   STEER_QUEUE_MAX_DEPTH,
   REAPED_JOB_ERROR,
@@ -429,7 +430,7 @@ const REPLACEMENT_RECEIPT_ACK_LUA =
  *          generationProtocolVersion,
  *          creationAttemptId | "",
  *          expectedPredecessorCreatedAt | "", rejectActivePredecessor ("1" | "0"),
- *          ...hsetPairs]
+ *          notAfterMs | "", ...hsetPairs]
  *   Returns: [previousUserId | "", previousTenantId | "", createdAt, "",
  *             replacedCreatedAt | "", replacedStatus | "", replacedConversationId | "",
  *             replacedProviderAbortReady | "", replacedProviderExecutionId | "",
@@ -446,6 +447,9 @@ const JOB_CREATE_LUA =
   'local ok, claim = pcall(cjson.decode, claimRaw) ' +
   'if not ok or claim.claimToken ~= ARGV[8] or claim.startedAt then ' +
   'return { "", "", "0", "claim_lost" } end end ' +
+  'if ARGV[14] ~= "" then local time = redis.call("TIME") ' +
+  'if tonumber(time[1]) * 1000 + math.floor(tonumber(time[2]) / 1000) >= tonumber(ARGV[14]) then ' +
+  'return { "", "", "0", "admission_expired" } end end ' +
   'local previousJobExists = redis.call("EXISTS", KEYS[1]) ' +
   'local previousUserId = redis.call("HGET", KEYS[1], "userId") ' +
   'local previousTenantId = redis.call("HGET", KEYS[1], "tenantId") ' +
@@ -662,7 +666,7 @@ const JOB_CREATE_LUA =
   'local ttl = tonumber(ARGV[1]) ' +
   'local generationEpochGraceTtl = tonumber(ARGV[3]) ' +
   'local hset = {} ' +
-  'for i = 14, #ARGV do hset[#hset + 1] = ARGV[i] end ' +
+  'for i = 15, #ARGV do hset[#hset + 1] = ARGV[i] end ' +
   'redis.call("HSET", KEYS[1], unpack(hset)) ' +
   'redis.call("HSET", KEYS[1], "createdAt", tostring(createdAt)) ' +
   'if ARGV[11] ~= "" then redis.call("HSET", KEYS[1], "__creationAttemptId", ARGV[11]) end ' +
@@ -2292,6 +2296,7 @@ export class RedisJobStore implements IJobStoreV2 {
     creationAttemptId?: string,
     expectedPredecessorCreatedAt?: number,
     rejectActivePredecessor?: boolean,
+    notAfterMs?: number,
   ): Promise<CreatedJobData> {
     if (typeof userId !== 'string' || userId.length === 0) {
       throw new Error('Generation job requires a non-empty user id');
@@ -2312,6 +2317,9 @@ export class RedisJobStore implements IJobStoreV2 {
       (!Number.isSafeInteger(expectedPredecessorCreatedAt) || expectedPredecessorCreatedAt < 0)
     ) {
       throw new Error('Invalid expected generation predecessor');
+    }
+    if (notAfterMs != null && (!Number.isSafeInteger(notAfterMs) || notAfterMs <= 0)) {
+      throw new TypeError('Invalid generation creation deadline');
     }
     if (rejectActivePredecessor != null && typeof rejectActivePredecessor !== 'boolean') {
       throw new Error('Invalid active generation predecessor policy');
@@ -2398,8 +2406,12 @@ export class RedisJobStore implements IJobStoreV2 {
       creationAttemptId ?? '',
       expectedPredecessorCreatedAt == null ? '' : String(expectedPredecessorCreatedAt),
       rejectActivePredecessor === true ? '1' : '0',
+      notAfterMs == null ? '' : String(notAfterMs),
       ...hsetPairs,
     );
+    if (Array.isArray(previousOwner) && previousOwner[3] === 'admission_expired') {
+      throw new JobCreationDeadlineError();
+    }
     if (Array.isArray(previousOwner) && previousOwner[3] === 'claim_lost') {
       throw new Error('Generation idempotency claim was taken over before job creation');
     }
@@ -6086,6 +6098,7 @@ export class RedisJobStore implements IJobStoreV2 {
       compact: data.compact != null ? data.compact === '1' : undefined,
       mcpRequestBody: data.mcpRequestBody ? JSON.parse(data.mcpRequestBody) : undefined,
       eventProject: data.eventProject ? JSON.parse(data.eventProject) : undefined,
+      ephemeralRun: data.ephemeralRun ? JSON.parse(data.ephemeralRun) : undefined,
       userSubmittedPaths: data.userSubmittedPaths ? JSON.parse(data.userSubmittedPaths) : undefined,
       userSubmittedMessageFieldPaths: data.userSubmittedMessageFieldPaths
         ? JSON.parse(data.userSubmittedMessageFieldPaths)
@@ -6197,6 +6210,7 @@ export class RedisJobStore implements IJobStoreV2 {
       /** Calibration and fading state captured at a HITL pause; without this line
        *  every Redis deployment would resume with no tier to seed. */
       contextMeta: data.contextMeta ? JSON.parse(data.contextMeta) : undefined,
+      ...(data.assistantBatch === '1' && { assistantBatch: true }),
       /** The owning replica's seal capability. `serializeJob` writes every
        *  boolean generically, but this mapper is explicit — omitting it here
        *  drops the flag on every read, so the steer route would compute

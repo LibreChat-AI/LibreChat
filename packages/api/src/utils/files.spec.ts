@@ -600,6 +600,53 @@ describe('resolveUploadErrorMessage', () => {
     expect(result).not.toContain('PRIVATE-UPLOAD');
   });
 
+  describe('destination rejections', () => {
+    const rejections = [
+      {
+        name: 'cannot be read by',
+        message: 'Files of type image/png cannot be read by file search.',
+        fixed: 'File type cannot be used with this upload destination',
+      },
+      {
+        name: 'not sent to the model',
+        message:
+          'Files of type image/png are not sent to the model here, and this conversation has no agent whose tools could read them. Attach it to an agent with the code interpreter or file search enabled, or upload a supported file type.',
+        fixed: 'File type is not supported in this conversation',
+      },
+      {
+        name: 'context disabled',
+        message:
+          'Files of type application/pdf are saved to an agent as extracted text, and the context capability is disabled. Enable it for Agents, or attach the file to a message instead.',
+        fixed: 'The context capability is disabled for Agents',
+      },
+      {
+        name: 'no agent resource',
+        message:
+          'Files of type image/png cannot be saved to an agent on their own. Attach the file to a message, or enable the code interpreter or file search so the agent has somewhere to keep it.',
+        fixed: 'File type cannot be saved to an agent on its own',
+      },
+    ];
+
+    it.each(rejections)('shows the server message for $name', ({ message }) => {
+      expect(resolveUploadErrorMessage({ message })).toBe(message);
+    });
+
+    it.each(rejections)('maps $name to a fixed message under redaction', ({ message, fixed }) => {
+      const result = resolveUploadErrorMessage({ message }, undefined, true);
+
+      expect(result).toBe(fixed);
+      expect(result).not.toContain('image/png');
+    });
+
+    test('ignores provider text that only shares a phrase', () => {
+      expect(
+        resolveUploadErrorMessage({
+          message: 'Upstream: the document cannot be read by the model',
+        }),
+      ).toBe('Error processing file');
+    });
+  });
+
   test('accepts a custom default message', () => {
     expect(resolveUploadErrorMessage(null, 'Custom default')).toBe('Custom default');
   });

@@ -174,6 +174,7 @@ describe('stopping an item a person asked to stop', () => {
       configRevision: 2,
       status: 'refused',
       error: 'stopped',
+      stopItem: ITEM,
     });
     expect(deps.runs.settled).toHaveBeenCalledWith(ref);
     // Withdrawn first: a run that began since is either flagged or finds the row and never starts.

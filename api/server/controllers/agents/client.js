@@ -213,7 +213,7 @@ const {
   attachSubagentContent,
   getDynamicToolContexts,
   getSafeErrorMetadata,
-  isPrivateScheduleStream,
+  fixedPauseExecution,
   createInitializedAgentContextFingerprint,
   getTemporalAgentInstructions,
   createSkillContentDigest,
@@ -239,6 +239,8 @@ const {
   hasEntityEmbeddings,
   restoreGoogleThoughtSignatures,
   getGoogleHistoryFormatOptions,
+  excludeAssistantPrefix,
+  settleAssistantPrefix,
 } = require('@librechat/api');
 const {
   Run,
@@ -2356,6 +2358,7 @@ class AgentClient extends BaseClient {
       messages,
       parentMessageId,
       summary: this.shouldSummarize,
+      omit: excludeAssistantPrefix,
       mapMethod: createMultiAgentMapper(this.options.agent, this.agentConfigs),
       mapCondition: (message) => message.addedConvo === true,
     });
@@ -4090,9 +4093,7 @@ class AgentClient extends BaseClient {
     }
     const pauseProjection = {
       expectedCreatedAt: this.jobCreatedAt,
-      ...(isPrivateScheduleStream(staged.streamId) && {
-        expectedProviderExecutionId: this.providerExecutionId,
-      }),
+      ...fixedPauseExecution(staged.streamId, this.providerExecutionId),
       ...(staged.discoveredTools.length > 0 ? { discoveredTools: staged.discoveredTools } : {}),
       authoredSkills: staged.authoredSkills,
       invokedSkills: staged.invokedSkills,
@@ -5016,6 +5017,7 @@ class AgentClient extends BaseClient {
           subagentTasks: this.options.subagentTasks,
           runFiles: this.options.runFiles,
           watch: this.options.watch,
+          sessionReads: this.options.sessionReads,
         }).then((createdRun) => {
           if (!createdRun) {
             throw new Error('Failed to create run');
@@ -5149,6 +5151,7 @@ class AgentClient extends BaseClient {
       /** BaseClient spreads `metadata` onto the response row. */
       this.metadata = settleOutputTruncation(this.truncationSink, this.contentParts, {
         continued: this.options.req?.body?.isContinued === true,
+        run,
       });
       completionContent = contentBeforeReshape;
     } catch (err) {
@@ -5212,6 +5215,8 @@ class AgentClient extends BaseClient {
         );
       } else {
         terminalRunError.log(err, abortController.signal);
+        const protection = settleAssistantPrefix(run, err, this.metadata);
+        this.metadata = protection.fields;
         const videoError = resolveGoogleVideoError({
           error: err,
           provider: this.options.agent?.provider,
@@ -5221,6 +5226,7 @@ class AgentClient extends BaseClient {
           type: ContentTypes.ERROR,
           [ContentTypes.ERROR]:
             videoError ??
+            protection.notice ??
             terminalRunError.getUserFacingError(err, () =>
               getUserFacingRequestError(
                 'An error occurred while processing the request',
@@ -5840,6 +5846,7 @@ class AgentClient extends BaseClient {
         subagentTasks: this.options.subagentTasks,
         runFiles: this.options.runFiles,
         watch: this.options.watch,
+        sessionReads: this.options.sessionReads,
       });
 
       if (!run) {

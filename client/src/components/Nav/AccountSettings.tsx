@@ -137,8 +137,10 @@ function AccountSettings({ collapsed = false }: { collapsed?: boolean }) {
       setOpen={(open) => open && setOpened(true)}
     >
       <TooltipAnchor
-        description={collapsed ? localize('com_nav_account_settings') : accountName}
-        side={collapsed ? 'right' : 'top'}
+        description={localize('com_nav_account_settings')}
+        side="right"
+        /* Expanded, the button draws the account name itself. */
+        enabled={collapsed}
         render={
           <Menu.MenuButton
             ref={accountSettingsButtonRef}

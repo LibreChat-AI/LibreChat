@@ -8,6 +8,7 @@ import type { Providers } from './providers';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { eventSettings } from './settings';
 import { describe } from './providers';
+import { eventItem } from './item';
 import { bounded } from './post';
 
 export { bounded, stableUuid, REPLY_MAX } from './post';
@@ -23,16 +24,11 @@ export function replies(subscription: Pick<Subscription, 'after'>): boolean {
  */
 export function replyTarget(detail: unknown): ReplyTarget | null {
   if (detail == null || typeof detail !== 'object') return null;
-  const { item, thread, groupWindow } = detail as {
-    item?: unknown;
-    thread?: unknown;
-    groupWindow?: unknown;
-  };
+  const { thread, groupWindow } = detail as { thread?: unknown; groupWindow?: unknown };
   // This follows the queued run even if a later edit enables replies again.
   if (groupWindow === true) return null;
-  const key =
-    item != null && typeof item === 'object' ? (item as { key?: unknown }).key : undefined;
-  if (typeof key !== 'string' || key.length === 0 || key.length > 256) return null;
+  const key = eventItem(detail);
+  if (key == null) return null;
   return {
     item: key,
     ...(typeof thread === 'string' && /^\d{1,20}$/.test(thread) && { thread }),

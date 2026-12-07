@@ -259,20 +259,18 @@ jest.mock('@librechat/data-schemas', () => ({
 }));
 
 jest.mock('@librechat/api', () => ({
-  readFixedDispatch: jest.requireActual('@librechat/api').readFixedDispatch,
-  replayFixedDispatch: jest.requireActual('@librechat/api').replayFixedDispatch,
-  rejectLegacyFixedDispatch: jest.requireActual('@librechat/api').rejectLegacyFixedDispatch,
-  checkFixedDispatchLive: jest.requireActual('@librechat/api').checkFixedDispatchLive,
-  createFixedDispatchOutcome: jest.requireActual('@librechat/api').createFixedDispatchOutcome,
+  createScheduleDispatch: jest.requireActual('@librechat/api').createScheduleDispatch,
+  createFixedOccurrenceWriter: jest.requireActual('@librechat/api').createFixedOccurrenceWriter,
   admitFixedOccurrence: jest.requireActual('@librechat/api').admitFixedOccurrence,
   bindFixedOccurrence: jest.requireActual('@librechat/api').bindFixedOccurrence,
-  fixedOccurrenceWrites: jest.requireActual('@librechat/api').fixedOccurrenceWrites,
   canSettleScheduleInitialization:
     jest.requireActual('@librechat/api').canSettleScheduleInitialization,
   loadFixedOccurrence: jest.requireActual('@librechat/api').loadFixedOccurrence,
-  persistFixedOccurrence: jest.requireActual('@librechat/api').persistFixedOccurrence,
-  drainFixedOccurrenceSnapshots: jest.requireActual('@librechat/api').drainFixedOccurrenceSnapshots,
+  assistantBatchJob: (...args) => jest.requireActual('@librechat/api').assistantBatchJob(...args),
+  partialAssistantFields: (...args) =>
+    jest.requireActual('@librechat/api').partialAssistantFields(...args),
   projectsAccessFor: () => async () => true,
+  toEphemeralRun: (...args) => jest.requireActual('@librechat/api').toEphemeralRun(...args),
   completedOutcome: (...args) => jest.requireActual('@librechat/api').completedOutcome(...args),
   getTrustedNewConversationId: (...args) =>
     jest.requireActual('@librechat/api').getTrustedNewConversationId(...args),
@@ -316,6 +314,7 @@ jest.mock('@librechat/api', () => ({
     jest.requireActual('@librechat/api').persistedReasoningOverrideFields,
   logAgentMemorySnapshot: jest.fn(),
   isScheduleFireRequest: (...args) => mockIsScheduleFireRequest(...args),
+  subscriptionGenerationFence: jest.fn(() => undefined),
   createTriggerExecutionContext: (...args) =>
     jest.requireActual('@librechat/api').createTriggerExecutionContext(...args),
   toMessageTrigger: (...args) => jest.requireActual('@librechat/api').toMessageTrigger(...args),

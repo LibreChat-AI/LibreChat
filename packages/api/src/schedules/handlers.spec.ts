@@ -162,9 +162,9 @@ const CREATE_BODY = {
   clientRequestId: 'intent-1',
 };
 
-function makeCreateReq(): ServerRequest {
+function makeCreateReq(body: Record<string, unknown> = CREATE_BODY): ServerRequest {
   return {
-    body: { ...CREATE_BODY },
+    body: { ...body },
     user: { id: 'user-1', tenantId: 't1', role: 'USER' },
   } as unknown as ServerRequest;
 }
@@ -234,9 +234,16 @@ describe('fixed chat creation', () => {
       await handlers.listSchedules(req, list.res);
       if (mode === 'enabled') expect(list.captured.body).toHaveProperty('limits.fixed', true);
       else expect(list.captured.body).not.toHaveProperty('limits.fixed');
-      req.body = { ...CREATE_BODY, target: 'fixed', targetConversationId: target, enabled: false };
       const { res, captured } = makeRes();
-      await handlers.createSchedule(req, res);
+      await handlers.createSchedule(
+        makeCreateReq({
+          ...CREATE_BODY,
+          target: 'fixed',
+          targetConversationId: target,
+          enabled: false,
+        }),
+        res,
+      );
       expect(captured.status).toBe(mode === 'enabled' ? 201 : 403);
       if (mode === 'enabled') {
         expect(captured.body).toMatchObject({ target: 'fixed', targetConversationId: target });
@@ -271,8 +278,7 @@ describe('fixed chat creation', () => {
     jest
       .spyOn(deps.methods, 'createScheduleWithSlot')
       .mockRejectedValue(new FixedScheduleConflict());
-    const req = makeCreateReq();
-    req.body = { ...CREATE_BODY, target: 'fixed', targetConversationId: target };
+    const req = makeCreateReq({ ...CREATE_BODY, target: 'fixed', targetConversationId: target });
     const { res, captured } = makeRes();
     await createSchedulesHandlers(deps).createSchedule(req, res);
     expect(captured).toMatchObject({
@@ -297,7 +303,8 @@ describe('fixed chat creation', () => {
       { chatProjectId: 'another-project' },
       { agent_id: 'other' },
     ]) {
-      const req = { ...makeCreateReq(), params: { id: 'sched-1' }, body };
+      const req = makeCreateReq(body);
+      req.params = { id: 'sched-1' };
       const { res, captured } = makeRes();
       await handlers.updateSchedule(req, res);
       expect(captured).toMatchObject({

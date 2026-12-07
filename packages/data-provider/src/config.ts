@@ -219,6 +219,7 @@ export const DEPLOYMENT_ONLY_CONFIG_PATHS: Readonly<Record<string, DeploymentOnl
   'registration.bootstrap': 'operator',
   'registration.oauthStateTtlMs': 'startup',
   'registration.samlPendingRequests': 'startup',
+  'endpoints.agents.sessionReadBudgets': 'operator',
   'endpoints.agents.subagentActivity': 'startup',
   'endpoints.agents.eventDriven': 'startup',
   'endpoints.agents.events': 'operator',
@@ -2016,6 +2017,32 @@ export const hostFileEditLimitsSchema = z
 
 export type HostFileEditLimits = z.infer<typeof hostFileEditLimitsSchema>;
 
+/** Keep the original content envelope as the ceiling for excerpts and redaction. */
+export const SESSION_READ_EXCERPT_MAX = 1600;
+export const SESSION_READ_PARTS_MAX = 16;
+
+export const sessionReadBudgetsSchema = z
+  .object({
+    /** MongoDB execution limit for each direct session-reader query. */
+    timeoutMs: z.number().int().min(100).max(10_000).default(2000),
+    ledgerRows: z.number().int().min(1).max(500).default(500),
+    excerptChars: z
+      .number()
+      .int()
+      .min(1)
+      .max(SESSION_READ_EXCERPT_MAX)
+      .default(SESSION_READ_EXCERPT_MAX),
+    excerptParts: z
+      .number()
+      .int()
+      .min(1)
+      .max(SESSION_READ_PARTS_MAX)
+      .default(SESSION_READ_PARTS_MAX),
+  })
+  .strict();
+
+export type TSessionReadBudgets = z.infer<typeof sessionReadBudgetsSchema>;
+
 /** Server-side resource and recovery policy for ephemeral child activity. */
 export const subagentActivityConfigSchema = z.object({
   /** Run each background child as a resumable generation job keyed by its thread id, so its
@@ -2060,6 +2087,9 @@ const agentBuilderListLimitSchema = z.number().int().min(1).max(AGENT_BUILDER_LI
 /** The Agent Builder tool that creates an agent; see {@link agentBuilderConfigSchema}. */
 export const CREATE_AGENT_TOOL_NAME = 'create_agent';
 
+/** The Agent Builder tool that updates an agent; see {@link agentBuilderConfigSchema}. */
+export const UPDATE_AGENT_TOOL_NAME = 'update_agent';
+
 /** Agent fields an Agent Builder write operation can list in `fields`. */
 export const AGENT_BUILDER_FIELDS = [
   'name',
@@ -2102,6 +2132,8 @@ export const agentBuilderConfigSchema = z
         },
       )
       .optional(),
+    /** `update_agent`. Listing `tools` offers `add_tools` and `remove_tools`. */
+    update: agentBuilderOperationSchema.optional(),
     list: z
       .object({
         /** Omitted: the smaller of the default page size and `maxLimit`. */
@@ -2385,6 +2417,10 @@ export const agentsEndpointSchema = baseEndpointSchema
       /** Whether a self-spawned copy of an agent keeps that agent's explicit subagents, so
        * the copy can delegate to them. Off, the copy has the agent's tools only. */
       subagentSelfNesting: z.boolean().optional().default(true),
+      /** Let signed-in tenant owners inspect persisted agent sessions from chat. */
+      sessionReads: z.boolean().optional().default(false),
+      /** Operator budgets for enabled reads; omission preserves the built-in limits. */
+      sessionReadBudgets: sessionReadBudgetsSchema.optional(),
       /** Live replay retention, publication recovery and process-local cache budgets. */
       subagentActivity: subagentActivityConfigSchema.optional(),
       /** Run-scoped file access for explicitly opted-in subagent delegations. */
@@ -4120,7 +4156,7 @@ export const interfaceSchema = z
     sidebarLabels: z.boolean().optional(),
     /** Opens navigation sections in the main canvas instead of beside a conversation. */
     sidebarPresentation: z.enum(['panel', 'workspace']).optional(),
-    playground: z.boolean().default(false),
+    playground: z.boolean().default(true),
     privacyPolicy: z
       .object({
         externalUrl: linkUrlSchema.optional(),
@@ -4466,7 +4502,7 @@ export const interfaceSchema = z
       .default(DEFAULT_HISTORY_CACHE_MAX_BYTES),
   })
   .prefault({
-    playground: false,
+    playground: true,
     modelSelect: true,
     runningChatRename: true,
     codeHighlightThrottleMs: DEFAULT_CODE_HIGHLIGHT_THROTTLE_MS,
@@ -5730,6 +5766,15 @@ export const displayNameSchema = z
   .max(80)
   .regex(/^[\p{L}\p{M}\p{N}\p{Zs}.'’ʼ-]+$/u);
 
+export const meiliRetentionSchema = z
+  .object({
+    /** Zero disables scheduled removal of expired search projections. */
+    intervalMs: z.number().int().min(0).max(2_147_483_647).default(60_000),
+    /** Maximum documents selected per index per sweep. */
+    batchSize: z.number().int().min(1).max(1_000).default(100),
+  })
+  .strict();
+
 export const configSchema = z.object({
   persistence: persistenceConfigSchema,
   version: z.string(),
@@ -5769,6 +5814,7 @@ export const configSchema = z.object({
   projects: chatProjectsConfigSchema,
   ocr: ocrSchema.optional(),
   webSearch: webSearchSchema.optional(),
+  meiliRetention: meiliRetentionSchema.optional(),
   githubCompare: z
     .object({
       enabled: z.boolean().default(false),
@@ -6716,6 +6762,9 @@ export enum ViolationTypes {
 export enum ErrorTypes {
   ASSISTANT_OUTPUT_UNSUPPORTED = 'assistant_output_unsupported',
   ASSISTANT_OUTPUT_WITHHELD = 'assistant_output_withheld',
+  TOOL_OUTPUT_WITHHELD = 'tool_output_withheld',
+  TOOL_OUTPUT_UNSUPPORTED = 'tool_output_unsupported',
+  ASSISTANT_OUTPUT_BLOCKED = 'assistant_output_blocked',
   /**
    * No User-provided Key.
    */
@@ -7067,6 +7116,8 @@ export enum Constants {
    * is withheld for this reason because the notice already offers the way forward.
    */
   TOOL_CALL_LIMIT_FINISH_REASON = 'tool_call_limit',
+  ASSISTANT_OUTPUT_BLOCKED_FINISH_REASON = 'assistant_output_blocked',
+  ASSISTANT_OUTPUT_FAILED_FINISH_REASON = 'assistant_output_failed',
 }
 
 /**

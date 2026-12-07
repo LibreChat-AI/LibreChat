@@ -28,6 +28,26 @@ const recordStarts = (page: Page) =>
 const started = (page: Page) =>
   page.evaluate(() => (window as unknown as { __starts?: string[] }).__starts ?? []);
 
+/** The lowest opacity the open dialog reaches before it leaves the page: an exit that runs but
+ *  never changes anything draws no fade, and its `exit` animation name alone cannot tell. */
+const lowestOpacity = (page: Page) =>
+  page.evaluate(
+    () =>
+      new Promise<number>((resolve) => {
+        let lowest = 1;
+        const sample = () => {
+          const dialog = document.querySelector('[role="dialog"]');
+          if (dialog == null) {
+            resolve(lowest);
+            return;
+          }
+          lowest = Math.min(lowest, Number(getComputedStyle(dialog).opacity));
+          requestAnimationFrame(sample);
+        };
+        sample();
+      }),
+  );
+
 async function openFileLibrary(page: Page) {
   await openSidebar(page);
   await page.getByTestId('nav-user').filter({ visible: true }).first().click();
@@ -55,9 +75,33 @@ test.describe('panel and dialog motion', () => {
     await page.goto(NEW_CHAT_PATH, { timeout: 15000 });
     await openFileLibrary(page);
     await recordStarts(page);
+    const lowest = lowestOpacity(page);
     await page.keyboard.press('Escape');
     await expect.poll(() => started(page)).toContain('exit');
     await expect(page.getByRole('dialog')).toBeHidden();
+    expect(await lowest).toBeLessThan(1);
+  });
+
+  test('opening the composer palette turns the plus glyph and not the button @scenario:opening-the-composer-palette-turns-the-plus-glyph-and-not-the-button', async ({
+    page,
+  }) => {
+    await page.goto(NEW_CHAT_PATH, { timeout: 15000 });
+    const button = page.getByTestId('composer-palette-button');
+    const turning = () =>
+      button.evaluate((element) =>
+        element
+          .getAnimations({ subtree: true })
+          .filter(
+            (animation) =>
+              animation instanceof CSSTransition &&
+              ['rotate', 'transform'].includes(animation.transitionProperty),
+          )
+          .map((animation) =>
+            (animation.effect as KeyframeEffect).target instanceof SVGElement ? 'glyph' : 'button',
+          ),
+      );
+    await button.click();
+    await expect.poll(turning).toEqual(['glyph']);
   });
 
   test.describe('reduced motion', () => {

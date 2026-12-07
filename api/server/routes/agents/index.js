@@ -30,6 +30,7 @@ const {
   startSseKeepalive,
   rejectPrivateScheduleStream,
   rejectFixedStreamReference,
+  rejectBatchedAssistantSteer,
 } = require('@librechat/api');
 const { createSseStreamTelemetry } = require('@librechat/api/telemetry');
 const { logger } = require('@librechat/data-schemas');
@@ -790,6 +791,7 @@ if (isEnabled(LIMIT_MESSAGE_USER)) {
 router.post(
   '/chat/compact',
   chatConfigMiddleware,
+  rejectBatchedAssistantSteer,
   requireTermsAcceptance,
   ...steerLimiters,
   (req, res) =>
@@ -804,6 +806,7 @@ router.post(
 router.post(
   '/chat/steer',
   chatConfigMiddleware,
+  rejectBatchedAssistantSteer,
   ...steerLimiters,
   createMessageFilterPii({
     onTraversalFailure: reportLocatorTraversalFailure,
@@ -825,6 +828,7 @@ router.post(
 router.post(
   '/chat/steer/deliver',
   chatConfigMiddleware,
+  rejectBatchedAssistantSteer,
   ...steerLimiters,
   createMessageFilterPii({
     onTraversalFailure: reportLocatorTraversalFailure,
@@ -858,6 +862,7 @@ router.post(
 router.post(
   '/chat/steer/arm',
   chatConfigMiddleware,
+  rejectBatchedAssistantSteer,
   ...steerLimiters,
   SteerController.SteerArmController,
 );

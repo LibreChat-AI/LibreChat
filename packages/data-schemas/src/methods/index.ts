@@ -23,6 +23,9 @@ import type { ToolApprovalGrantStorage } from 'librechat-data-provider';
 import type { ClearFileCodeEnvRefsParams } from '~/types/file';
 import type { FileStorageMethods } from './fileStorage';
 import { createToolApprovalGrantMethods } from './toolApprovalGrant';
+import type { SessionReadStorage } from './sessionReads';
+import { createSessionReadMethods } from './sessionReads';
+
 export {
   createScheduleMCPConsentStorage,
   createAgentKeyMCPConsentStorage,
@@ -396,7 +399,8 @@ export type AllMethods = {
   ConfigMethods &
   PrincipalMethods &
   MCPAuthorityMethods &
-  InsightsMethods;
+  InsightsMethods &
+  SessionReadStorage;
 
 /** Dependencies injected from the api layer into createMethods */
 export interface CreateMethodsDeps {
@@ -670,6 +674,10 @@ export function createMethods(
     ...createScheduleMethods(mongoose),
     /* Tier 5 */
     ...agentMethods,
+    createSessionReader: createSessionReadMethods(mongoose, {
+      getUserPrincipals: userGroupMethods.getUserPrincipals,
+      findAccessibleResources: aclEntryMethods.findAccessibleResources,
+    }),
     /* Config */
     ...createConfigMethods(mongoose),
     ...createPrincipalMethods(mongoose),

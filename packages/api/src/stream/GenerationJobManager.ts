@@ -19,6 +19,7 @@ import type {
   TMessageTrigger,
   Agents,
 } from 'librechat-data-provider';
+import type { AgentQueuedTurnEphemeralRun } from '@librechat/data-schemas';
 import type { StandardGraph } from '@librechat/agents';
 import type {
   SerializableJobData,
@@ -51,6 +52,7 @@ import {
   GenerationPublicationFencedError,
   JobCreationSupersededError,
   JobPredecessorMismatchError,
+  JobCreationDeadlineError,
   GenerationAdmissionDeniedError,
   GenerationAdmissionUnavailableError,
   isPendingActionStale,
@@ -111,7 +113,7 @@ import { markAbortedCompactionContent } from '~/agents/compaction';
 import { ApprovalLifecycle, pausePersistenceActionId } from './ApprovalLifecycle';
 import { projectPendingMCPOAuthPrompts } from '~/mcp/oauth/resume';
 import { isPrivateScheduleStream } from '~/schedules/private';
-import { sanitizeJobMetadata, isListedChatJob } from './metadata';
+import { sanitizeJobMetadata, isListedChatJob, partialAssistantFields } from './metadata';
 
 /** Un-awaited coalesced publications allowed per stream before the emitter
  * awaits a receipt. Healthy settlement keeps outstanding counts in the single
@@ -737,6 +739,8 @@ export interface CreateGenerationJobOptions {
   rejectActivePredecessor?: boolean;
   /** Only invoked at the store CAS boundary on a definite, unapplied refusal. */
   onPredecessorRefused?: () => Promise<void>;
+  /** Deadline checked inside the atomic job create, not just before dispatch. */
+  notAfterMs?: number;
 }
 
 /**
@@ -764,6 +768,7 @@ export interface InterruptedGeneration {
   userId: string;
   tenantId?: string;
   responseMessageId?: string;
+  ephemeralRun?: AgentQueuedTurnEphemeralRun;
 }
 
 export type InterruptedGenerationHandler = (target: InterruptedGeneration) => Promise<void>;
@@ -1013,6 +1018,8 @@ class GenerationJobManagerClass {
 
   /** Exact local runtime observed when a claim won; never clean a later runtime. */
   private terminalClaimRuntimes = new WeakMap<TerminalJobClaim, RuntimeJobState | null>();
+  /** Runtimes whose claimant is still finalizing: their cleanup belongs to finishTerminalJob. */
+  private finalizingRuntimes = new WeakSet<RuntimeJobState>();
   private terminalClaimRecoveries = new WeakMap<TerminalJobClaim, RedisFinalizationRecovery>();
 
   /** Claims whose durable final exists but whose DONE transport publication
@@ -1119,6 +1126,7 @@ class GenerationJobManagerClass {
         ...(job.tenantId != null && { tenantId: job.tenantId }),
         /** An unsaved response leaves the user message as the turn's anchor. */
         responseMessageId: job.responseMessageId ?? job.userMessage?.messageId,
+        ...(job.ephemeralRun != null && { ephemeralRun: job.ephemeralRun }),
       });
     } catch (error) {
       logger.error(
@@ -1493,6 +1501,13 @@ class GenerationJobManagerClass {
         this.releaseJobOwnership(streamId, createdAt);
         return;
       }
+    }
+
+    const current = this.runtimeState.get(streamId);
+    if (current?.createdAt === createdAt && this.finalizingRuntimes.has(current)) {
+      // A reader that observes the terminal status before the claimant finishes
+      // must not stop work the claimant still runs (title, persistence, DONE).
+      return;
     }
 
     if (
@@ -2838,6 +2853,7 @@ class GenerationJobManagerClass {
         creationAttemptId,
         options.expectedPredecessorCreatedAt,
         options.rejectActivePredecessor,
+        options.notAfterMs,
       );
     } catch (error) {
       if (error instanceof JobPredecessorMismatchError) {
@@ -2851,6 +2867,9 @@ class GenerationJobManagerClass {
             );
           }
         }
+        throw error;
+      }
+      if (error instanceof JobCreationDeadlineError) {
         throw error;
       }
       if (error instanceof JobCreationSupersededError) {
@@ -3355,6 +3374,7 @@ class GenerationJobManagerClass {
         isRegenerate: jobData.isRegenerate,
         mcpRequestBody: jobData.mcpRequestBody,
         eventProject: jobData.eventProject,
+        ephemeralRun: jobData.ephemeralRun,
         userSubmittedPaths: jobData.userSubmittedPaths,
         userSubmittedMessageFieldPaths: jobData.userSubmittedMessageFieldPaths,
         sender: jobData.sender,
@@ -4476,6 +4496,7 @@ class GenerationJobManagerClass {
       drainedSteers: Object.freeze([...drainedSteers]),
     });
     this.terminalClaimRuntimes.set(claim, runtime ?? null);
+    if (runtime) this.finalizingRuntimes.add(runtime);
     if (recovery) this.terminalClaimRecoveries.set(claim, recovery);
 
     // An aborted claim must stop its exact generation immediately. Cleanup is
@@ -4722,7 +4743,10 @@ class GenerationJobManagerClass {
       return Promise.reject(new Error('Terminal claim was not issued by this manager'));
     }
 
-    const finishing = this.finishTerminalJobInternal(claim);
+    const finishing = this.finishTerminalJobInternal(claim).finally(() => {
+      const runtime = this.terminalClaimRuntimes.get(claim);
+      if (runtime) this.finalizingRuntimes.delete(runtime);
+    });
     this.terminalFinishPromises.set(claim, finishing);
     return finishing;
   }
@@ -5498,6 +5522,7 @@ class GenerationJobManagerClass {
               parentMessageId: userMessageId,
               conversationId: jobData.conversationId,
               content: abortContent,
+              ...partialAssistantFields(jobData),
               sender: jobData.sender ?? 'AI',
               endpoint: jobData.endpoint,
               iconURL: jobData.iconURL,
@@ -10383,6 +10408,10 @@ class GenerationJobManagerClass {
 
     // Cleanup runtime state for deleted jobs
     for (const [streamId, observedRuntime] of this.runtimeState) {
+      if (this.finalizingRuntimes.has(observedRuntime)) {
+        // Its claimant's finishTerminalJob aborts and releases it.
+        continue;
+      }
       const jobExists = await this.jobStore.hasJob(streamId);
       if (jobExists) {
         const shouldInspectRemoteTerminal =

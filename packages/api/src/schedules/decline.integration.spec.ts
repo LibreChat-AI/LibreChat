@@ -14,6 +14,7 @@ import {
   tenantStorage,
 } from '@librechat/data-schemas';
 import type { FixedScheduleResume } from '@librechat/data-schemas';
+import type { Request, Response } from 'express';
 import type { IJobStoreV2 } from '~/stream/interfaces/IJobStore';
 import {
   admitFixedOccurrence,
@@ -22,6 +23,7 @@ import {
   loadFixedResumeTarget,
   registerFixedOccurrenceJob,
 } from './occurrence';
+import { createFixedApprovalResolver, createScheduleResume, FIXED_APPROVAL_HEADER } from './resume';
 import { GenerationJobManager, GenerationJobManagerClass } from '~/stream/GenerationJobManager';
 import { LazyMongoSaver, LIBRECHAT_CHECKPOINT_NAMESPACE_KEY } from '~/agents/checkpointer';
 import { InMemoryEventTransport } from '~/stream/implementations/InMemoryEventTransport';
@@ -576,6 +578,36 @@ it.each(outcomes)('settles only exact private terminal proof (%s)', async (outco
       const approval = await issuer.issue('approval', resolved, expected);
       const stream = await issuer.issue('stream', resolved, expected);
       if (!approval || !stream) throw new Error('Missing pause references');
+      const resumeReq = {
+        user: { id: ref.userId, tenantId },
+        headers: { [FIXED_APPROVAL_HEADER]: approval },
+        body: {
+          conversationId: ref.conversationId,
+          actionId: action.actionId,
+          generationCreatedAt: createdAt,
+        },
+      } as unknown as Request;
+      const reject = jest.fn();
+      const approved = await createFixedApprovalResolver({
+        getKey: () => deps.key,
+        registry: methods,
+        canAccess: async () => true,
+        jobs,
+      })(resumeReq, { status: reject } as unknown as Response);
+      if (!approved) throw new Error('Missing resolved generation');
+      const schedule = createScheduleResume(
+        resumeReq,
+        ref.conversationId,
+        jobs,
+        async () => true,
+        reject,
+      );
+      expect(await schedule.getJob()).toMatchObject({ streamId, createdAt });
+      expect(schedule.rejectTarget(approved)).toBeUndefined();
+      expect(schedule.acknowledgement).toEqual({
+        conversationId: ref.conversationId,
+        status: 'resuming',
+      });
       const open = () => reader.resolve('approval', ref, approval);
       const attach = () => reader.resolve('stream', ref, stream);
       await expect(open()).resolves.toMatchObject({ target: { pause: proof } });
@@ -700,16 +732,20 @@ it.each(outcomes)('settles only exact private terminal proof (%s)', async (outco
       await expect(attach()).resolves.toBeNull();
 
       const next = loser.attempt;
+      const execution = schedule.start(approved, next, ref.userId);
+      expect(execution.claimOptions({ automatic: true }).fixed).toEqual(loser);
+      expect(execution.canFinalize(await store.getJob(streamId))).toBe(false);
       expect(
         await jobs.approvals.resolve(
           streamId,
           action.actionId,
           { providerExecutionId: next, providerDrained: true },
           createdAt,
-          provider,
+          ...execution.previousProvider,
         ),
       ).toBe(true);
-      expect(await jobs.beginProviderExecution(streamId, createdAt, next)).toBe(true);
+      await execution.beginFixed();
+      expect(execution.canFinalize(await store.getJob(streamId))).toBe(true);
       expect(await store.getJob(streamId)).toMatchObject({
         status: 'running',
         conversationId: ref.conversationId,

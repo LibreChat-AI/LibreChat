@@ -15,6 +15,7 @@ import type {
   RecordedRunRef,
   Subscriptions,
   TriggerRuns,
+  EventStops,
   IUser,
 } from '@librechat/data-schemas';
 import type {
@@ -32,12 +33,14 @@ import type {
 } from '~/agents/authority/execution';
 import type { SubjectAdapter, SubjectInput, Settle } from '~/agents/authority/subject';
 import type { PreflightDeps, PreflightOptions } from '~/agents/authority/preflight';
+import type { CreateGenerationJobOptions } from '~/stream/GenerationJobManager';
 import type { AgentTriggerExecutionHostDeps } from '~/agents/triggers/host';
 import type { EventProjectDeps, EventProjectRequest } from './project';
 import type { ExecutionContext } from '~/agents/authority/context';
 import type { RunGrantService } from '~/agents/authority/service';
 import type { RunGrantOfferDeps } from '~/agents/authority/offer';
 import type { CheckAccessParams } from '~/middleware/access';
+import type { createManualCapSettlement } from './manual';
 import type { AgentAccess } from '~/schedules/access';
 import type { RunSettings } from './settings';
 import type { ReplyTarget } from './provider';
@@ -50,8 +53,10 @@ import {
 import { MANUAL_SUBSCRIPTION_EVENT, SUBSCRIPTION_SOURCE } from '~/agents/authority/context';
 import { createRunGrantService, RunGrantError } from '~/agents/authority/service';
 import { replyInstructions, deliverReply, replies, replyTarget } from './reply';
+import { JobCreationDeadlineError } from '~/stream/interfaces/IJobStore';
 import { AgentTriggerExecutionError } from '~/agents/triggers/host';
 import { admitEventProject, restoreEventProject } from './project';
+import { generationBusy } from '~/agents/triggers/bindingResolver';
 import { RunGrantPolicyError } from '~/agents/authority/policy';
 import { createPreflight } from '~/agents/authority/preflight';
 import { createRunGrantOffer } from '~/agents/authority/offer';
@@ -62,6 +67,8 @@ import { getSafeErrorMetadata } from '~/utils/errors';
 import { checkAccess } from '~/middleware/access';
 import { matchesWatchRevision } from './controls';
 import { runSettings } from './settings';
+import { describe } from './providers';
+import { eventItem } from './item';
 
 /** A subscription's wording. Both strings are read outside this code: by the model and the client. */
 export const SUBSCRIPTION_WORDING: PolicyWording = {
@@ -143,6 +150,7 @@ const RECORD = {
   duplicate: 'binding_mismatch',
   capped: 'binding_mismatch',
   ended: 'binding_mismatch',
+  stopped: 'binding_mismatch',
   project_unavailable: 'binding_mismatch',
 } as const satisfies Record<string, RunGrantFailureReason>;
 
@@ -267,7 +275,45 @@ export interface JobSource {
     | undefined;
 }
 
+function recoveryOrigin(metadata: unknown): { item: string; occurredAt: number } | undefined {
+  if (metadata == null || typeof metadata !== 'object' || !('stopOrigin' in metadata)) return;
+  const origin = metadata.stopOrigin;
+  if (
+    origin == null ||
+    typeof origin !== 'object' ||
+    !('item' in origin) ||
+    !('occurredAt' in origin)
+  )
+    return;
+  if (
+    typeof origin.item === 'string' &&
+    typeof origin.occurredAt === 'number' &&
+    Number.isSafeInteger(origin.occurredAt)
+  ) {
+    return { item: origin.item, occurredAt: origin.occurredAt };
+  }
+}
+
+type GenerationFence = Pick<
+  CreateGenerationJobOptions,
+  'expectedPredecessorCreatedAt' | 'rejectActivePredecessor' | 'notAfterMs'
+>;
+
+// Shorter than the minimum Stop receipt retention (one day), the generation
+// idempotency tombstone and the run row TTL. Requeue does not renew event time.
+const STOP_ADMISSION_AGE_MS = 18 * 60 * 60_000;
+// Leave one hour of margin below the 25h idempotency TTL, even at the
+// largest accepted future webhook skew (six hours).
+const STOP_EVENT_CLOCK_SKEW_MS = 6 * 60 * 60_000;
+// Do not let an in-flight request outlive the generation epoch grace (five minutes).
+const STOP_ADMISSION_MS = 60_000;
+
 export interface SubscriptionHost extends Pick<Adapter, 'resolve'> {
+  fenceGeneration: (
+    req: SubscriptionInput['req'],
+    context: ExecutionContext | undefined,
+    conversationId: string,
+  ) => Promise<GenerationFence | undefined>;
   checkManualGrant: (subscription: Subscription) => Promise<void>;
   skipForBalance: NonNullable<AgentTriggerExecutionHostDeps['skipForBalance']>;
   restoreEventProject: (
@@ -331,6 +377,25 @@ export function createSubscriptionHost(deps: {
    */
   usable?: (connection: Connection, user: IUser) => Promise<boolean>;
   isOutOfBalance?: (owner: IUser) => Promise<boolean>;
+  stops?: Pick<EventStops, 'covers' | 'cutoff'>;
+  generation?: {
+    getEpoch: (id: string) => Promise<number>;
+    getJob: (id: string) => Promise<
+      | {
+          createdAt: number;
+          status: string;
+          metadata?: { idempotencyClientRequestId?: string; terminalPersistencePending?: boolean };
+        }
+      | null
+      | undefined
+    >;
+    getConvo: (
+      owner: string,
+      id: string,
+      options: { omitMessages: true },
+    ) => Promise<object | null>;
+  };
+  settleManualCap?: ReturnType<typeof createManualCapSettlement>;
   /** The record a subscription's runs are kept in. */
   runs: Pick<
     TriggerRuns,
@@ -620,6 +685,114 @@ export function createSubscriptionHost(deps: {
     requireCurrentGrant(identity, subscription.revision, await deps.storage.readRunGrant(identity));
   };
 
+  function eventDetail(req: SubscriptionInput['req']): unknown {
+    const body = req.body as {
+      agentTrigger?: { detail?: unknown };
+      agentEvent?: { detail?: unknown };
+    };
+    return body?.agentTrigger?.detail ?? body?.agentEvent?.detail;
+  }
+
+  function destination(req: SubscriptionInput['req']): ReplyTarget | null {
+    return replyTarget(eventDetail(req));
+  }
+
+  async function fenceGeneration(
+    req: SubscriptionInput['req'],
+    context: ExecutionContext | undefined,
+    conversationId: string,
+  ): Promise<GenerationFence | undefined> {
+    const source = context?.source;
+    const user = req.user;
+    if (req._isAgentTrigger !== true || source?.type !== 'trigger' || source.resumed || !user)
+      return;
+    const ref = recordOf(context);
+    const event = source.delivery?.event;
+    const item = eventItem(eventDetail(req));
+    if (
+      ref == null ||
+      event == null ||
+      item == null ||
+      !describe(item.split(':', 1)[0])?.stopEvents?.(item)?.includes(event.type)
+    )
+      return;
+    const { stops, generation } = deps;
+    if (stops == null || generation == null)
+      throw refusal('dependency_unavailable', { subscriptionId: ref.subject.id });
+
+    const now = Date.now();
+    const notAfterMs = Math.min(event.occurredAt + STOP_ADMISSION_AGE_MS, now + STOP_ADMISSION_MS);
+    if (
+      !Number.isSafeInteger(notAfterMs) ||
+      now >= notAfterMs ||
+      event.occurredAt > now + STOP_EVENT_CLOCK_SKEW_MS
+    )
+      throw new JobCreationDeadlineError();
+    // Sample the epoch BEFORE durable reads. The store rejects a change between
+    // this check and createJob, even if the replacement has already finished.
+    const epoch = await generation.getEpoch(conversationId);
+    const [subscription, existing] = await Promise.all([
+      deps.getSubscription(ref.subject.id, user.id),
+      deps.runs.get(ref, ['status']),
+    ]);
+    const identity = { subscriptionId: ref.subject.id, agentId: context?.agentId };
+    if (existing != null) throw refusal('duplicate', identity);
+    const fire = req.body?.agentTrigger;
+    const metadata =
+      fire != null && typeof fire === 'object' && 'metadata' in fire ? fire.metadata : undefined;
+    if (
+      !subscription?.enabled ||
+      subscription.user !== user.id ||
+      (subscription.tenantId ?? null) !== (user.tenantId ?? null) ||
+      subscription.agentId !== context?.agentId ||
+      (fire != null
+        ? (manualRevision(metadata) ?? 0) !== subscription.revision
+        : !matchesWatchRevision(eventDetail(req), subscription.revision))
+    ) {
+      throw refusal('binding_mismatch', identity);
+    }
+    const scope = { id: subscription.connection, tenantId: subscription.tenantId };
+    const original = recoveryOrigin(metadata);
+    const [covered, cutoff, job, conversation] = await Promise.all([
+      stops.covers(scope, item, event.occurredAt),
+      original != null ? stops.cutoff(scope, original.item, original.occurredAt) : undefined,
+      fire != null && epoch !== 0 ? generation.getJob(conversationId) : undefined,
+      fire != null
+        ? generation.getConvo(user.id, conversationId, { omitMessages: true })
+        : undefined,
+    ]);
+    if (original != null && cutoff == null) throw refusal('binding_mismatch', identity);
+    if (covered || (cutoff != null && event.occurredAt <= cutoff)) {
+      const written = await deps.runs.skip(ref, {
+        user: user.id as never,
+        ...(user.tenantId != null && { tenantId: user.tenantId }),
+        configRevision: subscription.revision,
+        status: 'refused',
+        error: 'stopped',
+        stopItem: item,
+      });
+      if (written != null && 'conflict' in written) throw refusal('blocked', identity);
+      if (written != null) await deps.runs.settled(ref);
+      throw refusal('stopped', identity);
+    }
+    // Initial fire may install no predecessor or retry its own failed setup,
+    // never replace somebody else's epoch or resurrect a persisted chat.
+    // Recovery carries the exact predecessor approved by the watch resolver.
+    const expected = req.body?.expectedPredecessorCreatedAt;
+    const recovery = original != null;
+    const same =
+      job?.createdAt === epoch &&
+      !generationBusy(job) &&
+      job.metadata?.idempotencyClientRequestId === ref.delivery.key;
+    if (
+      fire != null &&
+      (conversation != null || (!same && (recovery ? epoch !== expected : epoch !== 0)))
+    ) {
+      throw refusal('duplicate', identity);
+    }
+    return { expectedPredecessorCreatedAt: epoch, rejectActivePredecessor: true, notAfterMs };
+  }
+
   /**
    * Where the run posts its answer back, kept on its row: for a subscription that asks to reply
    * on a provider that can, and for an item that waits on an answer whatever was asked, such as
@@ -628,15 +801,9 @@ export function createSubscriptionHost(deps: {
   async function answers(
     subscription: Subscription,
     connection: Connection,
-    req: SubscriptionInput['req'],
+    target: ReplyTarget | null,
   ): Promise<{ reply?: ReplyTarget; waiting?: boolean }> {
-    if (deps.reply == null) return {};
-    const body = req.body as {
-      agentTrigger?: { detail?: unknown };
-      agentEvent?: { detail?: unknown };
-    };
-    const target = replyTarget(body?.agentTrigger?.detail ?? body?.agentEvent?.detail);
-    if (target == null) return {};
+    if (deps.reply == null || target == null) return {};
     const asked =
       subscription.window?.scope !== 'group' &&
       replies(subscription) &&
@@ -705,7 +872,12 @@ export function createSubscriptionHost(deps: {
     // turn in the same conversation is another generation, created at another time. The row
     // holds it, and it is what a later settle of the run is held to.
     const generation = await generating(req);
-    const { reply, waiting } = await answers(subscription, connection, req);
+    const target = deps.reply != null ? destination(req) : null;
+    const stops = deps.stops;
+    const item = stops == null ? undefined : eventItem(eventDetail(req));
+    const stopItem =
+      item != null && describe(connection.provider)?.stopEvents?.(item) != null ? item : undefined;
+    const { reply, waiting } = await answers(subscription, connection, target);
     const row = {
       user: owner.id as never,
       ...(owner.tenantId != null && { tenantId: owner.tenantId }),
@@ -714,6 +886,7 @@ export function createSubscriptionHost(deps: {
       firedAt: new Date(),
       configRevision: subscription.revision,
       ...(reply != null && { reply }),
+      ...(stopItem != null && { stopItem }),
     };
     const bounds = await settings();
     const perHour = Math.min(subscription.cap?.perHour ?? bounds.perHour, bounds.maxPerHour);
@@ -721,6 +894,21 @@ export function createSubscriptionHost(deps: {
     if ('conflict' in reserved) {
       const code = reserved.conflict === 'blocked' ? 'blocked' : 'duplicate';
       throw refusal(code, identityOf(subscription));
+    }
+    // Publish the exact generation first. If Stop misses this reservation, its receipt
+    // is already visible here; if it lands after this read, Stop can flag and abort this row.
+    if (
+      stopItem != null &&
+      (Date.now() >= ref.delivery.event.occurredAt + STOP_ADMISSION_AGE_MS ||
+        (await stops?.covers(connection, stopItem, ref.delivery.event.occurredAt)))
+    ) {
+      const ended = await deps.runs.declineAdmission(ref, 'refused', {
+        generation,
+        keepReply: false,
+        stopped: true,
+      });
+      if (ended) await deps.runs.settled(ref);
+      throw refusal('stopped', identityOf(subscription));
     }
     const usage = await deps.usage.take(subscription.id, owner.id, perHour, subscription.revision);
     if (usage !== 'taken') {
@@ -775,10 +963,15 @@ export function createSubscriptionHost(deps: {
       return;
     }
     const capped = usage === 'capped';
-    await deps.runs.declineAdmission(ref, capped ? 'skipped_cap' : 'refused', {
+    const ended = await deps.runs.declineAdmission(ref, capped ? 'skipped_cap' : 'refused', {
       generation,
       keepReply: false,
     });
+    if (ended && capped) {
+      await accountManualCap(ref, identity.ownerId, identity.tenantId).catch((error: unknown) => {
+        logger.warn('[events] manual cap bookkeeping deferred', getSafeErrorMetadata(error));
+      });
+    }
     throw refusal(capped ? 'capped' : 'binding_mismatch', identity);
   }
 
@@ -862,6 +1055,20 @@ export function createSubscriptionHost(deps: {
     if (ended != null) await account(ref, owner, ended.status, ended.revision);
   }
 
+  async function accountManualCap(ref: RunRef, owner: string, tenantId: string | null) {
+    if (
+      !(await deps.settleManualCap?.({
+        deliveryKey: ref.delivery.key,
+        subscription: ref.subject.id,
+        owner,
+        tenantId,
+      }))
+    )
+      return false;
+    await deps.runs.settled(ref);
+    return true;
+  }
+
   /**
    * The subscription's own step for a run that ended: its answer posted back, its failure
    * streak, then the mark. Every path that ends a run comes through here: a settle, a halt, the
@@ -915,7 +1122,7 @@ export function createSubscriptionHost(deps: {
     }
     const reason = runReason(run.error);
     const ended = await deps.runs.finish(ref, {
-      status: run.status,
+      status: reason === 'stopped' ? 'interrupted' : run.status,
       ...(reason && { error: reason }),
       ...(run.conversationId && { conversationId: run.conversationId }),
       ...(run.clearConversationId && { clearConversationId: true }),
@@ -975,7 +1182,11 @@ export function createSubscriptionHost(deps: {
         }
         // An ended run whose answer was never posted, by this sweep or before a crash, is posted
         // by its accounting; one already claimed posts nothing.
-        await account(ref as RunRef, run.owner, status, run.revision);
+        if (status === 'skipped_cap' && run.manualAdmitted === false) {
+          if (!(await accountManualCap(ref as RunRef, run.owner, run.tenantId ?? null))) continue;
+        } else {
+          await account(ref as RunRef, run.owner, status, run.revision);
+        }
         finished++;
       } catch {
         // One row that cannot be finished now is left for the next pass; the rest go on.
@@ -1094,6 +1305,7 @@ export function createSubscriptionHost(deps: {
 
   return {
     checkManualGrant,
+    fenceGeneration,
     skipForBalance,
     restoreEventProject: (job) => restoreEventProject(job, verification),
     service,
@@ -1172,8 +1384,23 @@ export function createSubscriptionHost(deps: {
           !matchesWatchRevision('detail' in event ? event.detail : undefined, subscription.revision)
         )
           return refuse('binding_mismatch');
+        const fire = req.body?.agentTrigger;
+        const metadata =
+          fire != null && typeof fire === 'object' && 'metadata' in fire
+            ? fire.metadata
+            : undefined;
+        if (
+          ref != null &&
+          !source.resumed &&
+          req._isAgentTrigger === true &&
+          metadata != null &&
+          typeof metadata === 'object' &&
+          'watchRecovery' in metadata &&
+          metadata.watchRecovery === true &&
+          manualRevision(metadata) !== subscription.revision
+        )
+          throw refusal('binding_mismatch', identity);
         if (freshManual) {
-          const fire = req.body?.agentTrigger;
           if (
             !source.manual ||
             ref == null ||
@@ -1181,7 +1408,7 @@ export function createSubscriptionHost(deps: {
             fire == null ||
             typeof fire !== 'object' ||
             'detail' in fire ||
-            manualRevision('metadata' in fire ? fire.metadata : undefined) !== subscription.revision
+            manualRevision(metadata) !== subscription.revision
           )
             return refuse('binding_mismatch');
         }
@@ -1277,4 +1504,22 @@ export function createSubscriptionHost(deps: {
       };
     },
   };
+}
+
+/** Only an authenticated subscription trigger may invoke the pre-create gate. */
+export function subscriptionGenerationFence(
+  req: SubscriptionInput['req'],
+  context: ExecutionContext | undefined,
+  conversationId: string,
+  getHost: () => Pick<SubscriptionHost, 'fenceGeneration'>,
+): Promise<GenerationFence | undefined> | undefined {
+  const source = context?.source;
+  if (
+    req._isAgentTrigger !== true ||
+    source?.type !== 'trigger' ||
+    source.subject?.kind !== 'subscription' ||
+    source.origin != null
+  )
+    return;
+  return getHost().fenceGeneration(req, context, conversationId);
 }

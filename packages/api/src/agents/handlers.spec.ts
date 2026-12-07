@@ -7366,6 +7366,102 @@ describe('createToolExecuteHandler', () => {
       });
     });
 
+    describe('arguments outside the file tool schemas', () => {
+      const attachedContext = {
+        codeExecutionContext: {
+          baseUrl: 'https://code.example.com',
+          codeSessionKey: 'attached-session',
+          executionProfile: 'stateful',
+          statefulSessions: true,
+          environmentType: 'attached',
+        },
+      };
+
+      it('refuses an edit that names a worktree instead of editing the checkout', async () => {
+        const editWorkspaceFile = jest.fn();
+        const handler = makeSandboxAuthoringHandler({ editWorkspaceFile }, attachedContext);
+
+        const [result] = await invokeHandler(handler, [
+          {
+            id: 'call_edit_worktree_argument',
+            name: 'edit_file',
+            args: {
+              path: 'workspace/client/src/utils/configHtml.ts',
+              workspace: 'project-a',
+              worktree: 'deps-dompurify-mongoose',
+              old_text: 'draft',
+              new_text: 'ready',
+            },
+          },
+        ]);
+
+        expect(result.status).toBe('error');
+        expect(result.errorMessage).toBe(
+          'edit_file does not accept the argument "worktree", so nothing was run. Remove it and retry. To target a linked worktree, use a path under workspace/.worktrees/<name>/ for file tools, or cwd for bash_tool.',
+        );
+        expect(editWorkspaceFile).not.toHaveBeenCalled();
+      });
+
+      it.each([
+        ['create_file', { path: 'workspace/a.txt', content: 'x', mode: '0644' }, ['mode']],
+        ['read_file', { path: 'workspace/a.txt', offset: 3, limit: 9 }, ['offset', 'limit']],
+        ['search_workspace', { query: 'todo', glob: '*.ts' }, ['glob']],
+        ['list_workspace_files', { path: 'src', recursive: true }, ['recursive']],
+      ])('refuses unknown %s arguments by name', async (name, args, keys) => {
+        const workspace = {
+          writeWorkspaceFile: jest.fn(),
+          readWorkspaceFile: jest.fn(),
+          searchWorkspace: jest.fn(),
+          listWorkspaceFiles: jest.fn(),
+        };
+        const handler = makeSandboxAuthoringHandler(workspace, attachedContext);
+
+        const [result] = await invokeHandler(handler, [{ id: `call_${name}`, name, args }]);
+
+        expect(result.status).toBe('error');
+        expect(result.errorMessage).toBe(
+          `${name} does not accept ${keys.length === 1 ? 'the argument' : 'the arguments'} ${keys
+            .map((key) => `"${key}"`)
+            .join(
+              ', ',
+            )}, so nothing was run. Remove ${keys.length === 1 ? 'it' : 'them'} and retry.`,
+        );
+        Object.values(workspace).forEach((call) => expect(call).not.toHaveBeenCalled());
+      });
+
+      it('keeps accepting the workspace selector and the intent label', async () => {
+        const editWorkspaceFile = jest.fn(async () => ({
+          protocolVersion: 1 as const,
+          operation: 'edit_file' as const,
+          workspaceId: 'project-a',
+          path: '.worktrees/lane/src/app.ts',
+          replacements: 1,
+          bytesWritten: 10,
+        }));
+        const handler = makeSandboxAuthoringHandler({ editWorkspaceFile }, attachedContext);
+
+        const [result] = await invokeHandler(handler, [
+          {
+            id: 'call_edit_known_arguments',
+            name: 'edit_file',
+            args: {
+              path: 'workspace/.worktrees/lane/src/app.ts',
+              workspace: 'project-a',
+              intent: 'Mark the lane ready',
+              old_text: 'draft',
+              new_text: 'ready',
+              replace_all: false,
+            },
+          },
+        ]);
+
+        expect(result.status).toBe('success');
+        expect(editWorkspaceFile).toHaveBeenCalledWith(
+          expect.objectContaining({ file_path: '.worktrees/lane/src/app.ts' }),
+        );
+      });
+    });
+
     const negotiatedEditContext = (editFileFeatures?: string[], tolerantMatching?: boolean) => ({
       codeExecutionContext: {
         baseUrl: 'https://code.example.com',

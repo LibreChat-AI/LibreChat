@@ -49,19 +49,17 @@ jest.mock('@librechat/data-schemas', () => ({
 }));
 
 jest.mock('@librechat/api', () => ({
-  readFixedDispatch: jest.requireActual('@librechat/api').readFixedDispatch,
-  replayFixedDispatch: jest.requireActual('@librechat/api').replayFixedDispatch,
-  rejectLegacyFixedDispatch: jest.requireActual('@librechat/api').rejectLegacyFixedDispatch,
-  checkFixedDispatchLive: jest.requireActual('@librechat/api').checkFixedDispatchLive,
-  createFixedDispatchOutcome: jest.requireActual('@librechat/api').createFixedDispatchOutcome,
+  createScheduleDispatch: jest.requireActual('@librechat/api').createScheduleDispatch,
+  createFixedOccurrenceWriter: jest.requireActual('@librechat/api').createFixedOccurrenceWriter,
   admitFixedOccurrence: jest.requireActual('@librechat/api').admitFixedOccurrence,
   bindFixedOccurrence: jest.requireActual('@librechat/api').bindFixedOccurrence,
-  fixedOccurrenceWrites: jest.requireActual('@librechat/api').fixedOccurrenceWrites,
   canSettleScheduleInitialization:
     jest.requireActual('@librechat/api').canSettleScheduleInitialization,
-  persistFixedOccurrence: jest.requireActual('@librechat/api').persistFixedOccurrence,
-  drainFixedOccurrenceSnapshots: jest.requireActual('@librechat/api').drainFixedOccurrenceSnapshots,
+  assistantBatchJob: (...args) => jest.requireActual('@librechat/api').assistantBatchJob(...args),
+  partialAssistantFields: (...args) =>
+    jest.requireActual('@librechat/api').partialAssistantFields(...args),
   projectsAccessFor: () => async () => true,
+  toEphemeralRun: (...args) => jest.requireActual('@librechat/api').toEphemeralRun(...args),
   getTrustedNewConversationId: (...args) =>
     jest.requireActual('@librechat/api').getTrustedNewConversationId(...args),
   buildGenerationStartedResponse: (...args) =>
@@ -92,6 +90,7 @@ jest.mock('@librechat/api', () => ({
   persistedReasoningOverrideFields:
     jest.requireActual('@librechat/api').persistedReasoningOverrideFields,
   isScheduleFireRequest: jest.fn(() => false),
+  subscriptionGenerationFence: jest.fn(() => undefined),
   createTriggerExecutionContext: jest.fn(() => undefined),
   toMessageTrigger: jest.fn(() => undefined),
   stampMessageTrigger: (_req, message) => message,

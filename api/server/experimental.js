@@ -62,6 +62,7 @@ const {
   createAgentEventTerminalHandler,
   createCompactionRetirement,
   startCodeEnvironmentLifecycleReconciler,
+  startMeiliRetention,
   waitForKeyvRedisClient,
   createCodeApiUploadRegistry,
   createSdkFileHost,
@@ -532,6 +533,15 @@ if (cluster.isMaster) {
     await initializeFavorites(await loadCustomConfig(false, { storageSelection: true }));
     registerShutdownTask('favorites persistence', closeFavorites, { priority: -100 });
     const appConfig = await getAppConfig({ baseOnly: true });
+    registerShutdownTask(
+      'Meili retention',
+      startMeiliRetention(appConfig?.config?.meiliRetention, {
+        env: process.env,
+        indexes: mongoose.models,
+        locks: agentEventMethods,
+        logger,
+      }),
+    );
     registerShutdownTask(
       'playground history recovery',
       startPlaygroundRecovery(

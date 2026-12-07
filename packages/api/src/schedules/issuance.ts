@@ -3,12 +3,12 @@ import type { ScheduleMethods } from '@librechat/data-schemas';
 import type { RequestHandler } from 'express';
 import type { GenerationJobManagerClass } from '~/stream/GenerationJobManager';
 import type { FixedPauseTarget, FixedStopTarget } from './reference';
+import type { ScheduleExecutionMethods } from './contracts';
 import type { ServerRequest } from '~/types/http';
-import type { SchedulesService } from './service';
 import { createFixedPauseReferences } from './reference';
 
 export function createFixedPauseAccess(deps: {
-  isScheduleLive: SchedulesService['isScheduleLive'];
+  isScheduleLive: ScheduleExecutionMethods['isScheduleLive'];
   getConvoOwnership: (
     userId: string,
     conversationId: string,

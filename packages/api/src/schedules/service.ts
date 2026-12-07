@@ -40,6 +40,14 @@ import type {
   ScheduleMCPFailureInput,
   ScheduleMCPSettlementBoundary,
 } from './types';
+import type {
+  RecordScheduleOutcomeInput,
+  ScheduleExecutionMethods,
+  ScheduleLiveOptions,
+  ScheduleResumeClaimResult,
+  ScheduleResumeOptions,
+  ScheduleRunOutcomeStatus,
+} from './contracts';
 import type { SerializableJobData, ScheduleProviderOwner } from '../stream/interfaces/IJobStore';
 import type { AgentCheckpointGeneration } from '../agents/checkpointer';
 import type { RunGrantExecution } from '~/agents/authority/execution';
@@ -89,8 +97,7 @@ import { startScheduleEngine } from './engine';
 import { withCapacitySlot } from './capacity';
 import { isEnabled } from '../utils/common';
 
-/** Recordable terminal/paused run outcome, as accepted by `recordRunOutcome`. */
-type ScheduleRunOutcomeStatus = Parameters<ScheduleMethods['recordRunOutcome']>[0]['status'];
+export type { RecordScheduleOutcomeInput, ScheduleResumeClaimResult } from './contracts';
 
 /** How a TERMINAL job status projects onto its run row. Mirrors the reconciler's
  *  mapping, so a run settled from a retained job reads the same either way. */
@@ -147,26 +154,6 @@ export async function recordExpiredScheduleApproval(
     : await service.recordScheduleOutcome(input);
   if (!recorded) throw new Error('Failed to settle expired scheduled approval');
 }
-
-export interface RecordScheduleOutcomeInput {
-  scheduleId?: string;
-  scheduledFor?: string | Date;
-  /** Exact generation whose terminal evidence is being persisted. */
-  streamId?: string;
-  jobCreatedAt?: number;
-  /** Required for terminal settlement of a private occurrence. */
-  providerExecutionId?: string;
-  status: ScheduleRunOutcomeStatus;
-  conversationId?: string;
-  checkpointNamespace?: string;
-  /** Erase the row's reserved conversationId (pre-start abort: no conversation exists). */
-  clearConversationId?: boolean;
-  error?: string;
-}
-
-export type ScheduleResumeClaimResult =
-  | { capacitySlot: number; claimToken: string; leaseBy: string }
-  | { conflict: 'capacity' | 'overlap' | 'not-paused' | 'inactive' };
 
 /**
  * Api-side dependencies the schedules service needs injected: model methods,
@@ -229,20 +216,7 @@ export interface SchedulesServiceDeps extends RunBalanceStore {
   getTriggerDelivery: ScheduleEngineDeps['getTriggerDelivery'];
 }
 
-interface ScheduleLiveOptions {
-  automatic?: boolean;
-  policy?: boolean;
-  scheduledFor?: string | Date;
-  fixed?: {
-    userId: string;
-    tenantId?: string;
-    conversationId: string;
-    agentId: string;
-    dispatch?: true;
-  };
-}
-
-export interface SchedulesService {
+export interface SchedulesService extends ScheduleExecutionMethods {
   getLimits: (user?: ScheduleUserContext) => Promise<ScheduleLimits>;
   engineDeps: ScheduleEngineDeps;
   fireScheduleNow: (
@@ -250,7 +224,6 @@ export interface SchedulesService {
     limits: ScheduleLimits,
     options?: { signal?: AbortSignal },
   ) => Promise<FireResult | null>;
-  recordScheduleOutcome: (input: RecordScheduleOutcomeInput) => Promise<boolean>;
   recordFixedApprovalExpiry: (
     input: RecordScheduleOutcomeInput,
     job: SerializableJobData,
@@ -292,7 +265,7 @@ export interface SchedulesService {
   claimScheduleResume: (
     scheduleId: string,
     scheduledFor: string | Date,
-    options?: { expectedConfigRevision?: number; automatic?: boolean; fixed?: FixedScheduleResume },
+    options?: ScheduleResumeOptions,
   ) => Promise<ScheduleResumeClaimResult>;
   /** Guarded rollback when the approval CAS did not consume the paused action. */
   releaseScheduleResumeClaim: (
@@ -311,19 +284,6 @@ export interface SchedulesService {
   ) => Promise<boolean>;
   /** Releases only the schedule-document fence after an unconsumed/ambiguous approval CAS. */
   releaseScheduleResumeFence: (scheduleId: string, leaseBy: string) => Promise<void>;
-  /**
-   * Whether a schedule is still live (exists and not soft-deleted). The loopback
-   * chat controller calls this right after creating the generation job to re-fence
-   * a fire against a delete/quiesce that landed in the claim -> POST window (when
-   * the reservation row exists but the job did not yet, so the deletion's abort
-   * missed it) — aborting before any messages are persisted.
-   */
-  isScheduleLive: (
-    scheduleId: string,
-    expectedConfigRevision?: number,
-    options?: ScheduleLiveOptions,
-  ) => Promise<boolean>;
-  /** Soft-deletes an owner's schedule: stop claims, abort active runs, drain, erase. */
   deleteScheduleForOwner: (scheduleId: string, userId: string) => Promise<ScheduleDeleteResult>;
   /**
    * Quiesces all of a user's schedules ahead of account deletion (reversible suspension +
@@ -2112,7 +2072,7 @@ export function createSchedulesService(
   async function claimScheduleResume(
     scheduleId: string,
     scheduledFor: string | Date,
-    options?: { expectedConfigRevision?: number; automatic?: boolean; fixed?: FixedScheduleResume },
+    options?: ScheduleResumeOptions,
   ): Promise<ScheduleResumeClaimResult> {
     const schedule = await methods.getScheduleById(scheduleId);
     if (schedule == null) {

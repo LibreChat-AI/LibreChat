@@ -232,7 +232,7 @@ test('the Playwright merge group matrix is the pull request profile with no lane
   const profile = JSON.parse(selector.env.FULL_INCLUDE);
   const queued = simulate(workflow, mergeGroup());
   assert.deepEqual(queued.e2e_shards.matrix, profile);
-  assert.equal(profile.include.length, 44);
+  assert.equal(profile.include.length, 40);
   assert.deepEqual(ran(queued).sort(), [
     'e2e',
     'e2e_shards',
@@ -245,7 +245,15 @@ test('the Playwright merge group matrix is the pull request profile with no lane
   const opened = simulate(workflow, pullRequest('opened'));
   assert.deepEqual(opened.e2e_shards.matrix, profile);
   const nightly = simulate(workflow, { event_name: 'schedule', event: {} });
-  assert.equal(nightly.e2e_shards.matrix.include.length, 50);
+  assert.equal(nightly.e2e_shards.matrix.include.length, 46);
+  /** A night whose head a push run already passed runs the Redis shards alone. */
+  const covered = simulate(
+    workflow,
+    { event_name: 'schedule', event: {} },
+    { outputs: { shard_timings: { memory_covered: 'true' } } },
+  );
+  assert.equal(covered.e2e_shards.matrix.include.length, 10);
+  assert.ok(covered.e2e_shards.matrix.include.every((lane) => lane.stream_store === 'redis'));
 });
 
 test('pull request runs keep their selection: full when opened, narrowed on synchronize', () => {
