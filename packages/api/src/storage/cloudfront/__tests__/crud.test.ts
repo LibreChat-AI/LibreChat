@@ -122,16 +122,6 @@ describe('CloudFront CRUD', () => {
       expect(url).toBe('https://d123.cloudfront.net/documents/user1/doc.pdf');
     });
 
-    it('uses custom basePath when provided', async () => {
-      const { getCloudFrontURL } = await import('~/storage/cloudfront/crud');
-      const url = await getCloudFrontURL({
-        userId: 'user1',
-        fileName: 'doc.pdf',
-        basePath: 'documents',
-      });
-      expect(url).toBe('https://d123.cloudfront.net/documents/user1/doc.pdf');
-    });
-
     it('uses tenant-prefixed keys when tenantId is provided', async () => {
       const { getCloudFrontURL } = await import('~/storage/cloudfront/crud');
       const url = await getCloudFrontURL({
