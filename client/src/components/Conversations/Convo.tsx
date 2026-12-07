@@ -13,18 +13,20 @@ import {
 import type { TConversation } from 'librechat-data-provider';
 import type { ConversationDragItem } from './dnd';
 import {
-  useGetStartupConfig,
-  usePinConversationMutation,
-  useUpdateConversationMutation,
-} from '~/data-provider';
-import {
   cn,
   logger,
   setDocumentTitle,
   isConversationUnseen,
   hasRealTitle,
   rowActionCellClasses,
+  rowActionBesideClasses,
+  rowActionBesideReserve,
 } from '~/utils';
+import {
+  useGetStartupConfig,
+  usePinConversationMutation,
+  useUpdateConversationMutation,
+} from '~/data-provider';
 import { useNavigateToConvo, useLocalize, useShiftKey, useProjectsAccess } from '~/hooks';
 import { isCodeConversation } from '~/components/Chat/PullRequest/code';
 import PullRequestRowMark from '~/components/Chat/PullRequest/RowMark';
@@ -379,6 +381,15 @@ function Conversation({
     </span>
   );
 
+  const unpinProps = {
+    testId: 'convo-unpin-button',
+    keepVisible: isPopoverActive,
+    onClick: (e: React.MouseEvent<HTMLButtonElement>) => {
+      e.stopPropagation();
+      unpinConvo();
+    },
+  };
+
   return (
     <div
       ref={containerRef}
@@ -524,26 +535,23 @@ function Conversation({
       {isSharedBadgeVisible && (
         <Link2 className="icon-sm text-text-secondary me-1 shrink-0" aria-hidden="true" />
       )}
-      {conversation.pinned === true && (
-        <UnpinButton
-          testId="convo-unpin-button"
-          className="me-1"
-          keepVisible={isPopoverActive}
-          onClick={(e) => {
-            e.stopPropagation();
-            unpinConvo();
-          }}
-        />
+      {conversation.pinned === true && !workspace && (
+        <UnpinButton {...unpinProps} className="me-1" />
       )}
       {!workspace && <span className="flex shrink-0 items-center">{pullRequest}</span>}
       <div
         className={cn(
           workspace
-            ? rowActionCellClasses
+            ? cn(rowActionCellClasses, conversation.pinned === true && rowActionBesideReserve)
             : cn('me-1 flex shrink-0 items-center justify-center', actionWidthClassName),
           actionVisibilityClassName,
         )}
       >
+        {workspace && conversation.pinned === true && (
+          <span className={rowActionBesideClasses}>
+            <UnpinButton {...unpinProps} />
+          </span>
+        )}
         {/* Only render ConvoOptions when user interacts (hover/focus) or for active conversation */}
         {actionContent}
       </div>
