@@ -19,7 +19,13 @@ const {
   createWatchContinueResolver,
 } = require('@librechat/api');
 const mongoose = require('mongoose');
-const { createWatches, createSubscriptions, createEventLogs } = require('@librechat/data-schemas');
+const {
+  createWatches,
+  createSubscriptions,
+  createEventLogs,
+  createEventStops,
+  createTriggerRuns,
+} = require('@librechat/data-schemas');
 const methods = require('~/models');
 const subscriptions = createSubscriptions(mongoose);
 
@@ -67,6 +73,13 @@ const watchContinueAdapter = createWatchContinueResolver({
   watches: createWatches(mongoose),
   subscriptions,
   getMessages: methods.getMessages,
+  recovery: {
+    runs: createTriggerRuns(mongoose),
+    getDelivery: methods.getAgentTriggerDelivery,
+    stops: createEventStops(mongoose),
+    getConvo: methods.getConvo,
+    getEpoch: (id) => GenerationJobManager.getGenerationEpoch(id),
+  },
   getGenerationJob: (conversationId) => GenerationJobManager.getJob(conversationId),
 });
 const eventActorAdapter = createAgentEventContinueResolver({

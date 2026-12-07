@@ -52,6 +52,7 @@ import {
   GenerationPublicationFencedError,
   JobCreationSupersededError,
   JobPredecessorMismatchError,
+  JobCreationDeadlineError,
   GenerationAdmissionDeniedError,
   GenerationAdmissionUnavailableError,
   isPendingActionStale,
@@ -737,6 +738,8 @@ export interface CreateGenerationJobOptions {
   /** Atomically refuse to replace a running/paused predecessor while allowing
    * an absent or terminal predecessor. Used by automatic continuations. */
   rejectActivePredecessor?: boolean;
+  /** Deadline checked inside the atomic job create, not just before dispatch. */
+  notAfterMs?: number;
 }
 
 /**
@@ -2830,9 +2833,13 @@ class GenerationJobManagerClass {
         creationAttemptId,
         options.expectedPredecessorCreatedAt,
         options.rejectActivePredecessor,
+        options.notAfterMs,
       );
     } catch (error) {
-      if (error instanceof JobPredecessorMismatchError) {
+      if (
+        error instanceof JobPredecessorMismatchError ||
+        error instanceof JobCreationDeadlineError
+      ) {
         throw error;
       }
       if (error instanceof JobCreationSupersededError) {

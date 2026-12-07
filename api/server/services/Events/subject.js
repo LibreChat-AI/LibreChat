@@ -3,6 +3,7 @@ const {
   createTriggerRuns,
   createEventLogs,
   createConnections,
+  createEventStops,
   createSubscriptions,
   createSubscriptionGrantStorage,
 } = require('@librechat/data-schemas');
@@ -44,6 +45,12 @@ module.exports = createSubscriptionHost({
   },
   usable: (connection, user) => require('./sharing').usable(connection, user),
   runs: createTriggerRuns(mongoose),
+  stops: createEventStops(mongoose),
+  generation: {
+    getEpoch: (id) => GenerationJobManager.getGenerationEpoch(id),
+    getJob: (id) => GenerationJobManager.getJob(id),
+    getConvo: methods.getConvo,
+  },
   settleManualCap: createManualCapSettlement({
     delivery: methods.settleManualSubscriptionCap,
     log: createEventLogs(mongoose).settle,

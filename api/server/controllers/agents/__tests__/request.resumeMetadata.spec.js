@@ -307,6 +307,7 @@ jest.mock('@librechat/api', () => ({
     jest.requireActual('@librechat/api').persistedReasoningOverrideFields,
   logAgentMemorySnapshot: jest.fn(),
   isScheduleFireRequest: (...args) => mockIsScheduleFireRequest(...args),
+  subscriptionGenerationFence: jest.fn(() => undefined),
   createTriggerExecutionContext: (...args) =>
     jest.requireActual('@librechat/api').createTriggerExecutionContext(...args),
   toMessageTrigger: (...args) => jest.requireActual('@librechat/api').toMessageTrigger(...args),

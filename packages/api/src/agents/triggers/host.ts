@@ -68,6 +68,8 @@ export type AgentTriggerContinuePreparation =
       scheduleMCPIdentity?: ScheduledMCPIdentity;
       input: string;
       parentMessageId: string;
+      /** A stopped first turn left this reserved conversation unstarted. */
+      start?: { revision: number; stopOrigin: { item: string; occurredAt: number } };
       expectedPredecessorCreatedAt?: number;
       /** Complete user-turn context for internal continuations that must start
        * a fresh ordinary Agent turn rather than inject into an existing run. */
@@ -752,7 +754,13 @@ async function startRun(
       scope.abort();
       throw error;
     });
+    const start = envelope.mode === 'continue' ? readyPreparation?.start : undefined;
+    const fire = envelope.mode === 'fire' || start != null;
     const run = envelope.mode === 'fire' ? envelope.run : undefined;
+    const newConversationId =
+      start != null && envelope.mode === 'continue'
+        ? envelope.target.conversationId
+        : run?.conversationId;
     const scheduleRetry =
       run?.conversationId != null &&
       envelope.event.source.type === 'schedule' &&
@@ -762,7 +770,7 @@ async function startRun(
     const ephemeral = readyPreparation?.ephemeral;
     /** A model-only turn posts to the same admission path: the trigger token is
      * valid only there, and the body's endpoint selects the model. */
-    const url = mode === 'fire' ? fireUrl(baseUrl) : continueUrl(baseUrl);
+    const url = fire ? fireUrl(baseUrl) : continueUrl(baseUrl);
     const fetcher: AgentTriggerFetch = deps.fetch ?? globalThis.fetch;
     let response: Response;
     await readyPreparation?.beginDispatch?.();
@@ -795,9 +803,10 @@ async function startRun(
           ...(readyPreparation?.expectedPredecessorCreatedAt != null && {
             expectedPredecessorCreatedAt: readyPreparation.expectedPredecessorCreatedAt,
           }),
-          ...(envelope.mode === 'continue' && {
-            conversationId: envelope.target.conversationId,
-          }),
+          ...(!fire &&
+            envelope.mode === 'continue' && {
+              conversationId: envelope.target.conversationId,
+            }),
           ...(readyPreparation?.files != null && {
             files: readyPreparation.files,
           }),
@@ -843,7 +852,8 @@ async function startRun(
             }),
           /** Any other continuation names its event here, identity only as above, so the
            * route can tell what delivery started every run the engine starts. */
-          ...(envelope.mode === 'continue' &&
+          ...(!fire &&
+            envelope.mode === 'continue' &&
             envelope.target.bindingId == null && {
               agentEvent: {
                 id: envelope.event.id,
@@ -867,7 +877,7 @@ async function startRun(
               ...(kept && { trigger: kept }),
             },
           }),
-          ...(envelope.mode === 'fire' && {
+          ...(fire && {
             agentTrigger: {
               version: envelope.version,
               deliveryId: envelope.deliveryId,
@@ -877,9 +887,9 @@ async function startRun(
                 occurredAt: envelope.event.occurredAt,
                 source: envelope.event.source,
               },
-              ...(run?.metadata !== undefined && {
-                metadata: run.metadata,
-              }),
+              ...(start != null
+                ? { metadata: { ...start, watchRecovery: true } }
+                : run?.metadata !== undefined && { metadata: run.metadata }),
               ...(scheduleRetry && { scheduleRetry: true }),
               /** What a subscription's event was about, for the turn's first message and
                * the model. The router wrote this payload from the bounded catalog fields, so
@@ -891,9 +901,7 @@ async function startRun(
                 }),
             },
           }),
-          ...(run?.conversationId != null && {
-            newConversationId: run.conversationId,
-          }),
+          ...(newConversationId != null && { newConversationId }),
           ...(run?.chatProjectId != null && {
             chatProjectId: run.chatProjectId,
           }),
@@ -938,21 +946,23 @@ async function startRun(
     }
     const payload = parseJson(boundedBody.text);
     if (!response.ok) {
+      const code = errorCode(payload);
       const message =
         errorMessage(payload) ?? (boundedBody.text.slice(0, 300) || 'request rejected');
       const deferredContinue =
         mode === 'continue' &&
         response.status === 409 &&
-        (['PARENT_NOT_READY', 'EVENT_ACTOR_NOT_READY'].includes(errorCode(payload) ?? '') ||
-          ((envelope.event.type === 'subagent.completion' ||
-            envelope.event.type === 'background-tool.completion') &&
-            errorCode(payload) === 'GENERATION_PREDECESSOR_MISMATCH'));
+        (['PARENT_NOT_READY', 'EVENT_ACTOR_NOT_READY'].includes(code ?? '') ||
+          (code === 'GENERATION_PREDECESSOR_MISMATCH' &&
+            (start != null ||
+              envelope.event.type === 'subagent.completion' ||
+              envelope.event.type === 'background-tool.completion')));
       throw executionError(`Agent trigger ${mode} was rejected (${response.status}): ${message}`, {
         mode,
         certainty: 'definite',
         retryable: isRetryableStatus(response.status) || deferredContinue,
         deferWithoutAttempt: deferredContinue,
-        code: errorCode(payload) ?? (mode === 'fire' ? 'FIRE_REJECTED' : 'CONTINUE_REJECTED'),
+        code: code ?? (mode === 'fire' ? 'FIRE_REJECTED' : 'CONTINUE_REJECTED'),
         status: response.status,
         ...(response.headers.get('retry-after') != null && {
           retryAfter: response.headers.get('retry-after') ?? undefined,

@@ -29,6 +29,7 @@ const {
   exemptFromConcurrencyLimiter,
   isScheduleFireRequest,
   createTriggerExecutionContext,
+  subscriptionGenerationFence,
   toMessageTrigger,
   isCompletionTurn,
   prepareForegroundAppend,
@@ -1748,6 +1749,9 @@ const ResumableAgentController = async (req, res, next, initializeClient, genera
             ),
           ),
         );
+    const fence = await subscriptionGenerationFence(req, executionContext, conversationId, () =>
+      require('~/server/services/Events/subject'),
+    );
     const job = await GenerationJobManager.createJob(streamId, userId, conversationId, {
       startupTelemetry,
       ...(recoveredSteerId && { recoveredSteerId }),
@@ -1756,6 +1760,7 @@ const ResumableAgentController = async (req, res, next, initializeClient, genera
         expectedPredecessorCreatedAt: appendEpoch ?? expectedPredecessorCreatedAt,
       }),
       ...(isTriggerContinuation && { rejectActivePredecessor: true }),
+      ...fence,
       ...(ownedIdempotencyClaim?.claimToken && {
         idempotencyClientRequestId: clientRequestId,
         idempotencyClaimToken: ownedIdempotencyClaim.claimToken,

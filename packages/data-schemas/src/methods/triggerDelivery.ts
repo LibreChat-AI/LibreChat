@@ -5525,6 +5525,7 @@ export function createAgentTriggerDeliveryMethods(
             'envelope.event.source.id': 1,
             'envelope.event.occurredAt': 1,
             'envelope.run.metadata.revision': 1,
+            'envelope.event.payload.subscriptionRevision': 1,
           },
         )
         .sort({ 'envelope.event.occurredAt': 1 })
@@ -5532,7 +5533,11 @@ export function createAgentTriggerDeliveryMethods(
           Array<
             Pick<IAgentTriggerDelivery, 'deliveryKey' | 'user' | 'tenantId'> & {
               envelope?: {
-                event?: { source?: { id?: unknown }; occurredAt?: unknown };
+                event?: {
+                  source?: { id?: unknown };
+                  occurredAt?: unknown;
+                  payload?: { subscriptionRevision?: unknown };
+                };
                 run?: { metadata?: { revision?: unknown } };
               };
             }
@@ -5543,7 +5548,8 @@ export function createAgentTriggerDeliveryMethods(
     return rows.flatMap((row): AgentEventItemDelivery[] => {
       const subscription = row.envelope?.event?.source?.id;
       const occurredAt = row.envelope?.event?.occurredAt;
-      const revision = row.envelope?.run?.metadata?.revision;
+      const revision =
+        row.envelope?.run?.metadata?.revision ?? row.envelope?.event?.payload?.subscriptionRevision;
       if (typeof subscription !== 'string' || typeof occurredAt !== 'number') return [];
       return [
         {

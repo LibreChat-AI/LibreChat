@@ -153,6 +153,8 @@ export interface IScheduleRun {
    * conditional update claimed it, so a replay or a second replica posts nothing.
    */
   reply?: IScheduleRunReply;
+  /** Concrete event item used for Stop, even on runs that cannot post a reply. */
+  stopItem?: string;
   /** A person asked the item an event subscription's run answers to stop, while it ran. */
   stopRequested?: boolean;
   stopRequestedAt?: Date;
