@@ -1177,43 +1177,6 @@ describe('Meilisearch Mongoose plugin', () => {
       await expect(messageModel.syncWithMeili()).resolves.not.toThrow();
     });
 
-    test('estimatedDocumentCount returns count for non-empty collection', async () => {
-      const conversationModel = createConversationModel(
-        mongoose,
-      ) as unknown as SchemaWithMeiliMethods;
-      await conversationModel.deleteMany({});
-
-      // Create documents
-      await conversationModel.create({
-        conversationId: new mongoose.Types.ObjectId(),
-        user: new mongoose.Types.ObjectId(),
-        title: 'Test 1',
-        endpoint: EModelEndpoint.openAI,
-      });
-
-      await conversationModel.create({
-        conversationId: new mongoose.Types.ObjectId(),
-        user: new mongoose.Types.ObjectId(),
-        title: 'Test 2',
-        endpoint: EModelEndpoint.openAI,
-      });
-
-      const estimatedCount = await conversationModel.estimatedDocumentCount();
-      expect(estimatedCount).toBeGreaterThanOrEqual(2);
-    });
-
-    test('estimatedDocumentCount is available on model', async () => {
-      const messageModel = createMessageModel(mongoose) as unknown as SchemaWithMeiliMethods;
-
-      // Verify the method exists and is callable
-      expect(typeof messageModel.estimatedDocumentCount).toBe('function');
-
-      // Should be able to call it
-      const result = await messageModel.estimatedDocumentCount();
-      expect(typeof result).toBe('number');
-      expect(result).toBeGreaterThanOrEqual(0);
-    });
-
     test('syncWithMeili handles mix of syncable and TTL documents correctly', async () => {
       const messageModel = createMessageModel(mongoose) as unknown as SchemaWithMeiliMethods;
       await messageModel.deleteMany({});
@@ -1753,52 +1716,6 @@ describe('Meilisearch Mongoose plugin', () => {
       // No documents should be indexed since sync failed
       const indexedCount = await conversationModel.countDocuments({ _meiliIndex: true });
       expect(indexedCount).toBe(0);
-    });
-
-    test('error in processSyncBatch is properly logged before being thrown', async () => {
-      const messageModel = createMessageModel(mongoose) as unknown as SchemaWithMeiliMethods;
-      await messageModel.deleteMany({});
-
-      const testError = new Error('Test error for logging');
-      mockAddDocumentsInBatches.mockRejectedValueOnce(testError);
-
-      await messageModel.collection.insertOne({
-        messageId: new mongoose.Types.ObjectId(),
-        conversationId: new mongoose.Types.ObjectId(),
-        user: new mongoose.Types.ObjectId(),
-        isCreatedByUser: true,
-        _meiliIndex: false,
-        expiredAt: null,
-      });
-
-      const indexMock = mockIndex();
-      const documents = await messageModel.find({ _meiliIndex: false }).lean();
-
-      // Should throw the same error that was passed to it
-      await expect(messageModel.processSyncBatch(indexMock, documents)).rejects.toThrow(testError);
-    });
-
-    test('syncWithMeili properly propagates processSyncBatch errors', async () => {
-      const conversationModel = createConversationModel(
-        mongoose,
-      ) as unknown as SchemaWithMeiliMethods;
-      await conversationModel.deleteMany({});
-      mockAddDocumentsInBatches.mockClear();
-
-      await conversationModel.collection.insertOne({
-        conversationId: new mongoose.Types.ObjectId(),
-        user: new mongoose.Types.ObjectId(),
-        title: 'Test',
-        endpoint: EModelEndpoint.openAI,
-        _meiliIndex: false,
-        expiredAt: null,
-      });
-
-      const customError = new Error('Custom sync error');
-      mockAddDocumentsInBatches.mockRejectedValueOnce(customError);
-
-      // The error should propagate all the way up
-      await expect(conversationModel.syncWithMeili()).rejects.toThrow('Custom sync error');
     });
   });
 

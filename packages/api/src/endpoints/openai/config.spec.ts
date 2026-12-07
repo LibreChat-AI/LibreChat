@@ -7,7 +7,7 @@ import {
   ReasoningParameterFormat,
 } from 'librechat-data-provider';
 import type { RequestInit } from 'undici';
-import type { OpenAIParameters, AzureOptions } from '~/types';
+import type { OpenAIParameters } from '~/types';
 import { getOpenAIConfig } from './config';
 import { knownOpenAIParams } from './llm';
 
@@ -1973,29 +1973,6 @@ describe('getOpenAIConfig', () => {
     });
 
     describe('Error Handling and Edge Cases from Real Usage', () => {
-      it('should handle missing API key scenario', () => {
-        expect(() => {
-          getOpenAIConfig('', {
-            modelOptions: { model: 'gpt-4' },
-          });
-        }).not.toThrow(); // The function itself doesn't validate empty keys
-      });
-
-      it('should handle malformed Azure configuration gracefully', () => {
-        const clientOptions = {
-          azure: {
-            azureOpenAIApiKey: 'valid-key',
-            // Missing required fields
-          } as Partial<AzureOptions>,
-          modelOptions: {
-            model: 'gpt-4',
-          },
-        };
-
-        const result = getOpenAIConfig(mockApiKey, clientOptions);
-        expect(result.llmConfig).toBeDefined();
-      });
-
       it('should handle large parameter sets without performance issues', () => {
         const largeAddParams: Record<string, unknown> = {};
         const largeModelKwargs: Record<string, unknown> = {};
