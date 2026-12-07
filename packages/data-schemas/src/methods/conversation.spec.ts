@@ -6401,6 +6401,53 @@ describe('Conversation Operations', () => {
       expect(result?.conversations).toHaveLength(25);
       expect(result?.nextCursor).toBeNull(); // No next page
     });
+
+    it('reads one page past a deep cursor instead of rescanning the rows before it', async () => {
+      /* A cursor was only an `$or` of boundary clauses, which gives the planner no index
+         bounds, so page N examined every row of the pages before it again. */
+      await Conversation.init();
+      const base = Date.parse('2026-01-01T00:00:00.000Z');
+      await Conversation.collection.insertMany(
+        Array.from({ length: 200 }, (_, i) => ({
+          conversationId: uuidv4(),
+          user: 'user123',
+          title: `Conversation ${String(i).padStart(3, '0')}`,
+          endpoint: EModelEndpoint.openAI,
+          expiredAt: null,
+          isArchived: i % 2 === 0,
+          ...(i % 2 === 0 ? { archivedAt: new Date(base + i * 1000) } : {}),
+          createdAt: new Date(base + i * 1000),
+          updatedAt: new Date(base + i * 1000),
+        })),
+      );
+      const db = mongoose.connection.db!;
+      const views = [
+        { sortBy: 'updatedAt' },
+        { sortBy: 'title', sortDirection: 'desc' },
+        { isArchived: true, sortBy: 'archivedAt' },
+      ];
+
+      for (const view of views) {
+        let cursor: string | null = null;
+        for (let page = 0; page < 8; page++) {
+          ({ nextCursor: cursor } = await getConvosByCursor('user123', {
+            ...view,
+            limit: 10,
+            cursor,
+          }));
+        }
+        await db.command({ profile: 2 });
+        await getConvosByCursor('user123', { ...view, limit: 10, cursor });
+        await db.command({ profile: 0 });
+        const [read] = await db
+          .collection('system.profile')
+          .find({ ns: `${db.databaseName}.conversations`, op: 'query' })
+          .toArray();
+        await db.collection('system.profile').drop();
+
+        expect(read.docsExamined).toBeLessThan(30);
+      }
+    });
   });
 
   describe('getConvosByCursor archivedAt sorting', () => {

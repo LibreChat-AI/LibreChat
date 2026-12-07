@@ -3952,9 +3952,9 @@ export function createConversationMethods(
     }
 
     if (projectId === 'unassigned') {
-      filters.push({
-        $or: [{ chatProjectId: null }, { chatProjectId: { $exists: false } }],
-      } as FilterQuery<IConversation>);
+      /* `null` already matches a missing field; the `$exists` branch only made the planner
+         fetch every row twice. */
+      filters.push({ chatProjectId: null } as FilterQuery<IConversation>);
     } else if (projectId) {
       filters.push({ chatProjectId: projectId } as FilterQuery<IConversation>);
     }
@@ -4116,6 +4116,24 @@ export function createConversationMethods(
         }
 
         cursorFilter = { $or: clauses } as FilterQuery<IConversation>;
+        /* A disjunction yields no index bounds, so without this every later page rescanned
+           the list from its top and discarded the rows already shown. Each clause above lies
+           on one side of the boundary's sort value; stating that side as a plain range lets
+           the scan start at the boundary. The descending missing-value group stays reachable. */
+        const inclusive = descending ? '$lte' : '$gte';
+        let range: FilterQuery<IConversation> | null = null;
+        if (primary != null && (!descending || !sortFieldIsNullable)) {
+          range = { [finalSortBy]: { [inclusive]: primaryValue } };
+        } else if (primary != null) {
+          /* `$lte` stops at its own type and an `$or` with the missing group gives no bounds;
+             `$not: { $gt }` keeps both in one range that ends at the boundary. */
+          range = { [finalSortBy]: { $not: { $gt: primaryValue } } };
+        } else if (descending) {
+          range = { [finalSortBy]: null, [secondaryField]: { [inclusive]: secondaryValue } };
+        }
+        if (range) {
+          cursorFilter = { $and: [cursorFilter, range] } as FilterQuery<IConversation>;
+        }
       } catch {
         logger.warn('[getConvosByCursor] Invalid cursor format, starting from beginning');
       }
