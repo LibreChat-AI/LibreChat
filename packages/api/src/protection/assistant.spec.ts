@@ -10,6 +10,7 @@ import {
   GraphEvents,
   Providers,
   createContentAggregator,
+  ProviderTextProtectionError,
   formatAgentMessages,
 } from '@librechat/agents';
 import type { MessageDeltaEvent, RunStep, TPayload } from '@librechat/agents';
@@ -23,6 +24,7 @@ import {
   runAssistantSideEffect,
   createAssistantProtection,
   inspectAssistantHistory,
+  settleAssistantPrefix,
 } from './assistant';
 import { InMemoryEventTransport } from '~/stream/implementations/InMemoryEventTransport';
 import { createModelBoundChatModelCallback } from '~/middleware/modelBoundContent';
@@ -255,6 +257,26 @@ it('refuses steering only for effective batching, using the client queue code', 
   expect(response.status).toHaveBeenCalledTimes(1);
   expect(response.status).toHaveBeenCalledWith(501);
   expect(json).toHaveBeenCalledWith({ code: 'STEER_UNSUPPORTED' });
+});
+
+it('settles batched failures while preserving existing finish metadata', () => {
+  const providerTextProtection = createAssistantProtection({
+    ...config.outputProtection.assistantText,
+    batching: { batchBytes: 128, flushMs: 25 },
+  });
+  const run = { Graph: { providerTextProtection } };
+  const error = new ProviderTextProtectionError('blocked');
+  const fields = { finish_reason: 'length' };
+  const notice = '{"type":"assistant_output_blocked"}';
+  expect(settleAssistantPrefix(undefined, error, fields)).toEqual({ fields });
+  expect(settleAssistantPrefix(run, error, fields)).toEqual({ fields, notice });
+  expect(settleAssistantPrefix(run, error)).toEqual({
+    fields: { finish_reason: 'assistant_output_blocked' },
+    notice,
+  });
+  expect(settleAssistantPrefix(run, new Error('provider failed'))).toEqual({
+    fields: { finish_reason: 'assistant_output_failed' },
+  });
 });
 
 it('suppresses auxiliary producers only when protection is required', () => {

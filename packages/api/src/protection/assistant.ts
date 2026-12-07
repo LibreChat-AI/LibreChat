@@ -177,14 +177,17 @@ export function excludeAssistantPrefix(row: {
   );
 }
 
+export type AssistantRun = { Graph?: { providerTextProtection?: ProviderTextProtection } };
+
 export function settleAssistantPrefix(
-  run: { Graph?: { providerTextProtection?: ProviderTextProtection } } | null | undefined,
+  run: AssistantRun | null | undefined,
   error: unknown,
-): { fields: { finish_reason: string }; notice?: string } | undefined {
-  if (run?.Graph?.providerTextProtection?.batching == null) return;
+  fields?: { finish_reason: string } | null,
+): { fields: { finish_reason: string } | null | undefined; notice?: string } {
+  if (run?.Graph?.providerTextProtection?.batching == null) return { fields };
   const blocked = error instanceof ProviderTextProtectionError && error.code === 'blocked';
   return {
-    fields: {
+    fields: fields ?? {
       finish_reason: String(
         blocked
           ? Constants.ASSISTANT_OUTPUT_BLOCKED_FINISH_REASON

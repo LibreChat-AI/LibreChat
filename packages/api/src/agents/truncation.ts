@@ -1,5 +1,6 @@
 import { GraphNodeKeys } from '@librechat/agents';
 import { ContentTypes, ErrorTypes } from 'librechat-data-provider';
+import type { AssistantRun } from '../protection/assistant';
 
 /**
  * Gemini's raw finish reasons for a call that stopped at its output budget. `CONTINUATION` ends a
@@ -211,7 +212,7 @@ export function recordModelTruncation(
 export function settleOutputTruncation(
   sink: OutputTruncationSink | null | undefined,
   contentParts: TruncationContentPart[],
-  { continued = false, batched = false }: { continued?: boolean; batched?: boolean } = {},
+  { continued = false, run }: { continued?: boolean; run?: AssistantRun } = {},
 ): { finish_reason: string } | undefined {
   const endings = Object.values(sink?.calls ?? {});
   const codes = new Set<ErrorTypes>();
@@ -231,5 +232,7 @@ export function settleOutputTruncation(
     return { finish_reason: 'length' };
   }
   // A successful batch must replace the display-only finish reason of a disconnect snapshot.
-  return continued || batched ? { finish_reason: 'stop' } : undefined;
+  return continued || run?.Graph?.providerTextProtection?.batching != null
+    ? { finish_reason: 'stop' }
+    : undefined;
 }
