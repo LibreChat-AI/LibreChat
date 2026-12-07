@@ -17,6 +17,7 @@ import {
 } from 'librechat-data-provider';
 import type {
   FixedScheduleGeneration,
+  FixedScheduleDrain,
   FixedScheduleStop,
   ScheduleMethods,
   AppConfig,
@@ -57,8 +58,12 @@ import {
   captureAgentCheckpointGeneration,
   checkpointStorageConfigs,
 } from '../agents/checkpointer';
+import {
+  cancelUnstartedFixedOccurrence,
+  fixedOccurrenceDrained,
+  fixedTerminalExecution,
+} from './occurrence';
 import { isStopConfirmed, PROVIDER_DRAIN_TIMEOUT_MS } from '../stream/interfaces/IJobStore';
-import { cancelUnstartedFixedOccurrence, fixedOccurrenceDrained } from './occurrence';
 import { isShutdownInProgress, getShutdownSignal } from '../app/shutdown';
 import { scheduleMCPFailurePriority } from '~/stream/scheduleFailure';
 import { fireSchedule, BALANCE_SKIP_DISABLE_THRESHOLD } from './fire';
@@ -750,8 +755,10 @@ export function createSchedulesService(
         (job.tenantId ?? null) === pending.identity.tenantId
           ? pending.outcomes.reduce(preferFailure, job.scheduleMCPFailure ?? pending.outcomes[0])
           : job.scheduleMCPFailure;
+      const fixedTerminal = fixedTerminalExecution(job);
       return {
         status: job.status,
+        ...(fixedTerminal && { fixedTerminal }),
         createdAt: job.createdAt,
         checkpointNamespace: job.checkpointNamespace,
         scheduleId: job.scheduleId,
@@ -918,8 +925,7 @@ export function createSchedulesService(
           createdAt: job.createdAt,
           providerExecutionId: job.providerExecutionId,
         };
-        // A paused owner cannot certify terminal drain. Preserve the exact live
-        // receipt path for terminalized pauses and older owners with no Mongo receipt.
+        // Older owners can still supply exact live proof. A staged pause is not terminal proof.
         if (
           !drain &&
           !(await GenerationJobManager.hasProviderDrainReceipt(
@@ -1506,6 +1512,7 @@ export function createSchedulesService(
       if (!acknowledged?.admitted) return false;
       mcp = mergeReceipts(mcp, acknowledged.outcomes);
     }
+    let fixedTerminal: FixedScheduleDrain | undefined;
     if (streamId && jobCreatedAt != null) {
       try {
         const job = await GenerationJobManager.getJobStore()?.getJob(streamId);
@@ -1514,6 +1521,7 @@ export function createSchedulesService(
           job.scheduleId === scheduleId &&
           new Date(job.scheduledFor ?? '').getTime() === new Date(scheduledFor).getTime()
         ) {
+          if (terminal) fixedTerminal = fixedTerminalExecution(job, true);
           mcp = mergeReceipts(
             mcp,
             readScheduleMCPReceipts(job.scheduleOutcomeError),
@@ -1628,6 +1636,7 @@ export function createSchedulesService(
             : {}),
           error: effectiveError,
           ...(mcp.length > 0 ? { mcp } : {}),
+          ...(fixedTerminal && { fixedTerminal }),
           autoDisableAfterFailures: limits.autoDisableAfterFailures,
           balanceSkipDisableThreshold: BALANCE_SKIP_DISABLE_THRESHOLD,
         });

@@ -8,6 +8,18 @@ import type { ScheduledMCPEnrollment } from 'librechat-data-provider';
 import type { ScheduleMCPOutcome } from 'librechat-data-provider';
 import type { Document, Types } from 'mongoose';
 
+export interface ScheduleHoldRef {
+  scheduleId: string;
+  scheduledFor: Date;
+  userId: string;
+  tenantId?: string;
+  conversationId: string;
+}
+
+export type FixedScheduleGeneration = ScheduleHoldRef & { createdAt: number };
+export type FixedScheduleDrain = FixedScheduleGeneration & { providerExecutionId: string };
+export type FixedScheduleStop = FixedScheduleGeneration & { attempt: string };
+
 export interface ISchedule {
   _id?: Types.ObjectId;
   id: string;
@@ -104,6 +116,8 @@ export interface IScheduleRun {
   /** Fixed destination, retained independently of public outcome projection until released. */
   fixedScheduleTarget?: string;
   fixedScheduleAdmission?: 'pending' | 'admitted' | 'never_started';
+  /** Owner drain observed during a pause; not a terminal certificate. */
+  fixedPausedDrainExecution?: string;
   fixedDrainExecution?: string;
   checkpointNamespace?: string;
   status: ScheduleRunStatus;

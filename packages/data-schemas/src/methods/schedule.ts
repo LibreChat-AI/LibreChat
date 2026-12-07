@@ -4,6 +4,10 @@ import type { ScheduleRunStatus, ScheduleDisabledReason } from 'librechat-data-p
 import type { ScheduleMCPOutcome, ScheduledMCPIdentity } from 'librechat-data-provider';
 import type { Model, Types, AnyBulkWriteOperation } from 'mongoose';
 import type {
+  FixedScheduleGeneration,
+  FixedScheduleDrain,
+  FixedScheduleStop,
+  ScheduleHoldRef,
   ISchedule,
   IScheduleDocument,
   IScheduleRun,
@@ -108,6 +112,8 @@ export interface RecordRunOutcomeParams {
    * the hand-off's completion signal.
    */
   resumeClaimStaleBefore?: Date;
+  /** Exact terminal job observed by the caller, not evidence of provider drain on its own. */
+  fixedTerminal?: FixedScheduleDrain;
 }
 
 export interface UpdateScheduleOptions {
@@ -121,18 +127,7 @@ export interface UpdateScheduleOptions {
   replacesMCPConsent?: ISchedule['mcpConsent'] | null;
 }
 
-export interface ScheduleHoldRef {
-  scheduleId: string;
-  scheduledFor: Date;
-  userId: string;
-  tenantId?: string;
-  conversationId: string;
-}
-
 type FixedDelivery = ScheduleHoldRef & { deliveryKey: string };
-export type FixedScheduleGeneration = ScheduleHoldRef & { createdAt: number };
-export type FixedScheduleDrain = FixedScheduleGeneration & { providerExecutionId: string };
-export type FixedScheduleStop = FixedScheduleGeneration & { attempt: string };
 
 export type ScheduleMethods = {
   /** Only the acknowledged pending → admitted transition authorizes a creator. */
@@ -142,7 +137,7 @@ export type ScheduleMethods = {
   bindFixedScheduleGeneration: (ref: FixedScheduleGeneration) => Promise<boolean>;
   beginFixedScheduleStop: (ref: FixedScheduleGeneration) => Promise<string | false>;
   acknowledgeFixedScheduleStop: (ref: FixedScheduleStop) => Promise<boolean>;
-  recordFixedScheduleDrain: (ref: FixedScheduleDrain) => Promise<boolean>;
+  recordFixedScheduleDrain: (ref: FixedScheduleDrain, phase?: 'paused') => Promise<boolean>;
   getScheduleHoldsForRelease: (olderThan: Date, limit: number) => Promise<IScheduleRun[]>;
   /** Live proof is only supplied with an exact terminal job and provider receipt. */
   releaseSettledScheduleHold: (
@@ -441,18 +436,24 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
     return result.acknowledged && result.matchedCount === 1;
   }
 
-  // Only the terminal execution owner may write this receipt. Unlike a paused
-  // drain, terminal proof cannot be superseded by a resume of the same epoch.
-  async function recordFixedScheduleDrain(ref: FixedScheduleDrain): Promise<boolean> {
+  async function recordFixedScheduleDrain(
+    ref: FixedScheduleDrain,
+    phase?: 'paused',
+  ): Promise<boolean> {
     if (!validDrain(ref)) return false;
+    const provider = ref.providerExecutionId;
     const result = await ScheduleRun().updateOne(
       {
-        $and: [fixedRun(ref)],
         jobCreatedAt: new Date(ref.createdAt),
         fixedScheduleAdmission: 'admitted',
-        $or: [{ fixedDrainExecution: null }, { fixedDrainExecution: ref.providerExecutionId }],
+        $and: [fixedRun(ref)],
+        ...(phase === 'paused'
+          ? { fixedDrainExecution: null }
+          : { $or: [{ fixedDrainExecution: null }, { fixedDrainExecution: provider }] }),
       },
-      { $set: { fixedDrainExecution: ref.providerExecutionId } },
+      phase === 'paused'
+        ? { $set: { fixedPausedDrainExecution: provider } }
+        : { $set: { fixedDrainExecution: provider }, $unset: { fixedPausedDrainExecution: 1 } },
       admissionWrite,
     );
     return result.acknowledged && result.matchedCount === 1;
@@ -1650,15 +1651,19 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
     // leaves `bookkept` false and it turns true only after bookkeeping lands, so a crash
     // between is re-applied by the reconciler (getUnbookkeptRuns) while countedFor keeps
     // counters idempotent.
-    const settled = await runs.finish(ref, {
-      status: params.status,
-      error: params.error,
-      mcp: params.mcp,
-      conversationId: params.conversationId,
-      clearConversationId: params.clearConversationId,
-      durationMs: params.durationMs,
-      resumeClaimStaleBefore: params.resumeClaimStaleBefore,
-    });
+    const settled = await runs.finish(
+      ref,
+      {
+        status: params.status,
+        error: params.error,
+        mcp: params.mcp,
+        conversationId: params.conversationId,
+        clearConversationId: params.clearConversationId,
+        durationMs: params.durationMs,
+        resumeClaimStaleBefore: params.resumeClaimStaleBefore,
+      },
+      params.fixedTerminal,
+    );
     // No-match guard: never touch schedule bookkeeping without a matching run.
     if (settled == null) {
       return;

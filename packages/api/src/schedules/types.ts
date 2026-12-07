@@ -318,6 +318,7 @@ export interface JobIdentity {
 
 /** Job-store state plus the job's scheduled identity (absent on a replacement turn). */
 export interface JobState {
+  fixedTerminal?: FixedScheduleDrain;
   providerDrained?: boolean;
   terminalPersistencePending?: boolean;
   terminalHostActionPending?: boolean;

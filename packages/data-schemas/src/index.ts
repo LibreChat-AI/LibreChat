@@ -220,12 +220,6 @@ export {
 } from './types/triggerDelivery';
 export type * from './types';
 export type * from './methods';
-export type {
-  ScheduleHoldRef,
-  FixedScheduleGeneration,
-  FixedScheduleStop,
-  FixedScheduleDrain,
-} from './methods/schedule';
 export {
   AUDIT_ACTIONS,
   AUDIT_CATEGORIES,

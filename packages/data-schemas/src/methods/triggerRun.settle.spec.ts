@@ -160,11 +160,17 @@ const hidden = {
     fixedScheduleTarget: 0,
     fixedScheduleAdmission: 0,
     fixedDrainExecution: 0,
+    fixedPausedDrainExecution: 0,
     checkpointNamespace: 0,
   },
 };
 const after = {
-  projection: { fixedScheduleAdmission: 0, fixedDrainExecution: 0, checkpointNamespace: 0 },
+  projection: {
+    fixedScheduleAdmission: 0,
+    fixedDrainExecution: 0,
+    fixedPausedDrainExecution: 0,
+    checkpointNamespace: 0,
+  },
   returnDocument: 'after',
   returnOriginal: false,
 };

@@ -16,6 +16,7 @@ import {
   JobStatusTransitionDeadlineError,
   isPendingActionExpired,
   isPendingActionStale,
+  APPROVAL_EXPIRED_ERROR,
   PAUSE_PERSISTENCE_TIMEOUT_ERROR,
   PAUSE_PERSISTENCE_TIMEOUT_MS,
 } from '~/stream/interfaces/IJobStore';
@@ -415,6 +416,8 @@ export class ApprovalLifecycle {
       (this.store.providerGuardedStatusTransitions !== true ||
         job.providerDrained !== true ||
         !job.providerExecutionId ||
+        !resumePatch?.providerExecutionId ||
+        resumePatch.providerExecutionId === job.providerExecutionId ||
         !(await this.callbacks.hasProviderDrain?.(
           streamId,
           job.createdAt,
@@ -521,7 +524,7 @@ export class ApprovalLifecycle {
     }
     const createdAt = job.createdAt;
     const completedAt = Date.now();
-    const error = 'Approval expired before a decision was made';
+    const error = APPROVAL_EXPIRED_ERROR;
     const expiredJob: SerializableJobData = {
       ...job,
       status: 'aborted',
@@ -545,8 +548,10 @@ export class ApprovalLifecycle {
         completedAt,
         ...(options?.markHostActionPending === true && { terminalHostActionPending: true }),
       },
-      expectActionId: expectedActionId,
+      expectActionId:
+        expectedActionId ?? (job.fixedScheduleToken ? job.pendingActionId : undefined),
       expectCreatedAt: createdAt,
+      ...(job.fixedScheduleToken && { expectProviderExecutionId: job.providerExecutionId }),
     });
     if (ok) {
       this.callbacks.onExpired?.(streamId, createdAt);

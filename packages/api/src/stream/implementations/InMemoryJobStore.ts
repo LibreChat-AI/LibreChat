@@ -39,6 +39,7 @@ import {
   STEER_ENQUEUE_RECEIPT_FULL,
   STEER_QUEUE_MAX_DEPTH,
   REAPED_JOB_ERROR,
+  APPROVAL_EXPIRED_ERROR,
   PAUSE_PERSISTENCE_TIMEOUT_ERROR,
   PAUSE_PERSISTENCE_TIMEOUT_MS,
   PROVIDER_DRAIN_TIMEOUT_MS,
@@ -1428,7 +1429,7 @@ export class InMemoryJobStore implements IJobStoreV2 {
         this.parkQueuedSteers(streamId, job, now);
         job.status = 'aborted';
         job.completedAt = now;
-        job.error = 'Approval expired before a decision was made';
+        job.error = APPROVAL_EXPIRED_ERROR;
         // Store-won expiry (the manager's own sweep did not win the CAS): mark the host
         // action pending so the manager relay still runs its lifecycle hook, and RETAIN the
         // job (even under zero terminal retention) so a sweep can enumerate it — cleared and

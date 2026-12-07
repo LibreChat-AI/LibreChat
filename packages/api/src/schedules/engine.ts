@@ -114,6 +114,7 @@ export function startScheduleEngine(deps: ScheduleEngineDeps): ScheduleEngine {
                 scheduleId: run.scheduleId,
                 scheduledFor: run.scheduledFor,
                 ...projection,
+                ...(jobState?.fixedTerminal && { fixedTerminal: jobState.fixedTerminal }),
                 ...(projection.status === 'requires_action' && jobState?.checkpointNamespace != null
                   ? { checkpointNamespace: jobState.checkpointNamespace }
                   : {}),

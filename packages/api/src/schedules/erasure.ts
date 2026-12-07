@@ -184,6 +184,7 @@ async function settleAbandonedRuns(deps: ScheduleErasureDeps, scheduleId: string
           identity ? readScheduleMCPReceipts(job.state?.scheduleOutcomeError) : [],
         ),
         conversationId: run.conversationId,
+        ...(identity && job.state?.fixedTerminal && { fixedTerminal: job.state.fixedTerminal }),
         autoDisableAfterFailures: Number.MAX_SAFE_INTEGER,
       });
     } catch (err) {
@@ -280,6 +281,7 @@ async function settleFromObservedJob(
     ...(terminal === 'interrupted' && job.createdEventEmitted !== true
       ? { clearConversationId: true }
       : { conversationId: run.conversationId }),
+    ...(job.fixedTerminal && { fixedTerminal: job.fixedTerminal }),
     autoDisableAfterFailures: Number.MAX_SAFE_INTEGER,
   });
   // AFTER the outcome write, never before: the retained job is the only surviving

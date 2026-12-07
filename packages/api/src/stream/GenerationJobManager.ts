@@ -57,6 +57,7 @@ import {
   isPendingActionExpired,
   REAPED_JOB_ERROR,
   SHUTDOWN_JOB_ERROR,
+  APPROVAL_EXPIRED_ERROR,
   PAUSE_PERSISTENCE_TIMEOUT_ERROR,
   PROVIDER_DRAIN_TIMEOUT_MS,
   STEER_QUEUE_MAX_DEPTH,
@@ -110,9 +111,6 @@ import { markAbortedCompactionContent } from '~/agents/compaction';
 import { ApprovalLifecycle, pausePersistenceActionId } from './ApprovalLifecycle';
 import { projectPendingMCPOAuthPrompts } from '~/mcp/oauth/resume';
 import { sanitizeJobMetadata, isListedChatJob } from './metadata';
-
-/** Terminal error surfaced to a client still attached when its approval window lapses. */
-const APPROVAL_EXPIRED_ERROR = 'Approval expired before a decision was made';
 
 /** Un-awaited coalesced publications allowed per stream before the emitter
  * awaits a receipt. Healthy settlement keeps outstanding counts in the single
@@ -1046,7 +1044,12 @@ class GenerationJobManagerClass {
    */
   private readonly openProviderExecutions = new Map<
     string,
-    { promise: Promise<void>; settle: () => void; redisRecovery?: RedisFinalizationRecovery }
+    {
+      promise: Promise<void>;
+      settle: () => void;
+      redisRecovery?: RedisFinalizationRecovery;
+      pausedDrain?: Promise<void>;
+    }
   >();
 
   /** Whether we're using Redis stores */
@@ -1056,7 +1059,7 @@ class GenerationJobManagerClass {
    * Off (the default) preserves the awaited per-event emitChunk contract exactly. */
   private _deltaCoalescingEnabled = false;
 
-  private recordFixedDrain?: (job: SerializableJobData) => Promise<void>;
+  private recordFixedDrain?: (job: SerializableJobData, paused?: true) => Promise<void>;
   private retireCompaction?: (job: SerializableJobData) => Promise<void>;
 
   /** Whether to cleanup event transport immediately on job completion */
@@ -1164,7 +1167,7 @@ class GenerationJobManagerClass {
     isRedis?: boolean;
     cleanupOnComplete?: boolean;
     retireCompaction?: (job: SerializableJobData) => Promise<void>;
-    recordFixedDrain?: (job: SerializableJobData) => Promise<void>;
+    recordFixedDrain?: (job: SerializableJobData, paused?: true) => Promise<void>;
   }): void {
     assertJobStoreV2(services.jobStore);
     this.cancelFencedRuntimeRetirements();
@@ -8890,11 +8893,27 @@ class GenerationJobManagerClass {
     if (terminalPersistencePending && this.jobStore.providerTerminalPersistence !== true)
       throw new Error('Provider terminal persistence barrier is unavailable');
 
+    const key = this.providerExecutionKey(streamId, expectedCreatedAt, providerExecutionId);
+    const owner = this.openProviderExecutions.get(key);
     const recover = async () => {
       const job = await this.jobStore.getJob(streamId);
       if (job?.createdAt === expectedCreatedAt && job.providerExecutionId === providerExecutionId) {
         // Flush the run-step evidence before advertising that no more can arrive.
         await this.persistAgentEventRunStepEvidence(streamId, job);
+        // Persist before the drain becomes visible to a resumer. An old owner must
+        // never overwrite a later paused segment's proof after handing off.
+        if (
+          job.fixedScheduleToken &&
+          job.status === 'requires_action' &&
+          job.providerDrained === false &&
+          job.providerExecutionStartedId === providerExecutionId &&
+          owner &&
+          this.recordFixedDrain &&
+          terminalPersistencePending !== true
+        ) {
+          owner.pausedDrain ??= this.recordFixedDrain(job, true);
+          await owner.pausedDrain;
+        }
       }
     };
     const mark = () =>
@@ -8904,11 +8923,7 @@ class GenerationJobManagerClass {
         providerExecutionId,
         terminalPersistencePending,
       ) ?? Promise.resolve(false);
-    const key = this.providerExecutionKey(streamId, expectedCreatedAt, providerExecutionId);
-    const recovery =
-      terminalPersistencePending !== true
-        ? this.openProviderExecutions.get(key)?.redisRecovery
-        : undefined;
+    const recovery = terminalPersistencePending !== true ? owner?.redisRecovery : undefined;
     await retryRedisFinalization(recovery, recover);
     const [marked, recorded] = await Promise.all([
       retryRedisFinalization(recovery, mark),
@@ -9978,6 +9993,8 @@ class GenerationJobManagerClass {
     streamId: string,
     job: SerializableJobData,
   ): Promise<void> {
+    // An expiry racing a fixed pause drain must not consume its schedule outbox early.
+    if (job.fixedScheduleToken && job.providerDrained !== true) return;
     try {
       await this.approvalExpiredHandler?.(streamId, job);
       if (job.agentEventDeliveryKey != null) {

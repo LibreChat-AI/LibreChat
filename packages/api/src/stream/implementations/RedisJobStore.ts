@@ -49,6 +49,7 @@ import {
   STEER_ENQUEUE_NOT_RUNNING,
   STEER_QUEUE_MAX_DEPTH,
   REAPED_JOB_ERROR,
+  APPROVAL_EXPIRED_ERROR,
   PAUSE_PERSISTENCE_TIMEOUT_ERROR,
   PAUSE_PERSISTENCE_TIMEOUT_MS,
   PROVIDER_DRAIN_TIMEOUT_MS,
@@ -4189,7 +4190,7 @@ export class RedisJobStore implements IJobStoreV2 {
               to: 'aborted',
               clear: ['pendingAction', 'pendingActionId'],
               patch: {
-                error: 'Approval expired before a decision was made',
+                error: APPROVAL_EXPIRED_ERROR,
                 completedAt: Date.now(),
                 // Store-won expiry: mark the host action pending (and extend retention via
                 // the TTL rule above) so the manager relay still runs its lifecycle hook on
@@ -4201,8 +4202,11 @@ export class RedisJobStore implements IJobStoreV2 {
               // pendingActionId no longer matches and this no-ops instead of aborting the
               // valid new pause. (Undefined for a missing/malformed pendingAction — nothing
               // to protect — so it falls back to the status-only check.)
-              expectActionId: job.pendingAction?.actionId,
+              expectActionId:
+                job.pendingAction?.actionId ??
+                (job.fixedScheduleToken ? job.pendingActionId : undefined),
               expectCreatedAt: job.createdAt,
+              ...(job.fixedScheduleToken && { expectProviderExecutionId: job.providerExecutionId }),
             });
             return expired ? 1 : 0;
           }

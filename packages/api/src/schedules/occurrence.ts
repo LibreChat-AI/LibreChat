@@ -6,11 +6,13 @@ import {
 } from '@librechat/data-schemas';
 import type {
   FixedScheduleGeneration,
+  FixedScheduleDrain,
   ScheduleMethods,
   IScheduleRun,
 } from '@librechat/data-schemas';
 import type { SerializableJobData } from '~/stream/interfaces/IJobStore';
 import type { GenerationJobMetadata } from '~/types/stream';
+import { APPROVAL_EXPIRED_ERROR } from '~/stream/interfaces/IJobStore';
 import { readScheduleFireContext } from './trigger';
 
 export async function admitFixedOccurrence(
@@ -144,6 +146,7 @@ export function fixedOccurrenceWrites(
 export function fixedOccurrenceDrained(
   job: SerializableJobData | null,
   ref: Parameters<typeof fixedOccurrenceToken>[0],
+  scheduleOnlyExpiry = false,
 ): boolean {
   return (
     job != null &&
@@ -156,20 +159,52 @@ export function fixedOccurrenceDrained(
     job.conversationId === ref.conversationId &&
     job.providerDrained === true &&
     job.terminalPersistencePending !== true &&
-    job.terminalHostActionPending !== true &&
+    (job.terminalHostActionPending !== true || scheduleOnlyExpiry) &&
     (job.status === 'aborted' || job.status === 'error' || job.status === 'complete')
   );
 }
 
+export function fixedTerminalExecution(
+  job: SerializableJobData,
+  settlingExpiry = false,
+): FixedScheduleDrain | undefined {
+  if (
+    !job.fixedScheduleToken ||
+    !job.providerExecutionId ||
+    job.providerExecutionStartedId !== job.providerExecutionId ||
+    job.streamId !== job.conversationId ||
+    job.status === 'running' ||
+    job.status === 'requires_action'
+  )
+    return;
+  const ref = fixedGeneration(job, job.createdAt);
+  // For schedule-only expiry the host action is the bookkeeping we're about to run.
+  const expiry =
+    settlingExpiry &&
+    job.status === 'aborted' &&
+    job.error === APPROVAL_EXPIRED_ERROR &&
+    job.agentEventDeliveryKey == null;
+  if (ref && fixedOccurrenceDrained(job, ref, expiry)) {
+    return { ...ref, providerExecutionId: job.providerExecutionId };
+  }
+}
+
 export function createFixedDrainRecorder(
   record: ScheduleMethods['recordFixedScheduleDrain'],
-): (job: SerializableJobData) => Promise<void> {
-  return async (job) => {
+): (job: SerializableJobData, paused?: true) => Promise<void> {
+  return async (job, paused) => {
     const ref = fixedGeneration(job, job.createdAt);
-    if (!ref || !job.providerExecutionId || !fixedOccurrenceDrained(job, ref)) return;
+    if (
+      !ref ||
+      !job.providerExecutionId ||
+      (paused
+        ? job.status !== 'requires_action' || job.terminalPersistencePending === true
+        : !fixedOccurrenceDrained(job, ref))
+    )
+      return;
     const providerExecutionId = job.providerExecutionId;
     await tenantStorage.run({ tenantId: ref.tenantId, userId: ref.userId }, async () => {
-      await record({ ...ref, providerExecutionId });
+      await record({ ...ref, providerExecutionId }, paused ? 'paused' : undefined);
     });
   };
 }

@@ -27,7 +27,12 @@ import type {
   TriggerRunReservation,
   TriggerRunGeneration,
 } from '~/types/triggerRun';
-import type { IScheduleRun, IScheduleRunReply, IScheduleRunDocument } from '~/types/schedule';
+import type {
+  FixedScheduleDrain,
+  IScheduleRunDocument,
+  IScheduleRunReply,
+  IScheduleRun,
+} from '~/types/schedule';
 import { tenantPartitionFilter } from '~/models/plugins/tenantIsolation';
 import { runAsSystem } from '~/config/tenantContext';
 import logger from '~/config/winston';
@@ -416,7 +421,11 @@ export type TriggerRuns = {
    * clears the mark once the subject's own step has landed. `null` when no active run is on
    * record, a resume holds the row, or the row is another generation's than the one named.
    */
-  finish: (ref: TriggerRunRef, outcome: TriggerRunOutcome) => Promise<TriggerRunSettlement | null>;
+  finish: (
+    ref: TriggerRunRef,
+    outcome: TriggerRunOutcome,
+    terminal?: FixedScheduleDrain,
+  ) => Promise<TriggerRunSettlement | null>;
   /**
    * Inserts the row of a run that never starts, marked as not yet settled with its subject.
    * A delivery that already has a row is answered from that row while it is the same skip,
@@ -1068,6 +1077,7 @@ export function createTriggerRuns(mongoose: typeof import('mongoose')): TriggerR
   async function finish(
     ref: TriggerRunRef,
     outcome: TriggerRunOutcome,
+    terminal?: FixedScheduleDrain,
   ): Promise<TriggerRunSettlement | null> {
     const at = where(ref);
     if (at == null) return null;
@@ -1109,24 +1119,78 @@ export function createTriggerRuns(mongoose: typeof import('mongoose')): TriggerR
     });
     let status: TriggerRunOutcome['status'] = refused ? 'error' : outcome.status;
     let error = refused ? refusal : outcome.error;
-    let row = await Run()
-      .findOneAndUpdate(
-        { ...live, ...(overridable ? { $nor: refusals() } : {}) },
-        update(status, error),
-        { new: true },
-      )
-      .select('+fixedScheduleTarget')
-      .lean<Row>();
-    if (row == null && overridable) {
-      row = await Run()
-        .findOneAndUpdate({ $and: [live, { $or: refusals() }] }, update('error', refusal), {
-          new: true,
-        })
+    const exact =
+      terminal &&
+      !('kind' in at) &&
+      terminal.scheduleId === at.scheduleId &&
+      terminal.scheduledFor.getTime() === at.scheduledFor.getTime()
+        ? {
+            user: terminal.userId,
+            tenantId: terminal.tenantId ?? null,
+            fixedScheduleTarget: terminal.conversationId,
+            jobCreatedAt: new Date(terminal.createdAt),
+            fixedScheduleAdmission: 'admitted',
+          }
+        : undefined;
+    const write = async (provider?: string) => {
+      const match = exact
+        ? {
+            $and: [
+              live,
+              exact,
+              {
+                $or: [
+                  { abortSource: null, abortRequestedAt: null },
+                  {
+                    abortSource: 'stop',
+                    fixedStopAttempt: { $type: 'string', $ne: '' },
+                    $expr: { $eq: ['$fixedStopAttempt', '$fixedStopAcknowledged'] },
+                  },
+                  // Other abort sources can still settle through the legacy path, but
+                  // cannot turn a staged drain into a terminal certificate.
+                  ...(!provider ? [{ abortSource: { $ne: 'stop' } }] : []),
+                ],
+                ...(provider && { fixedPausedDrainExecution: provider, fixedDrainExecution: null }),
+              },
+            ],
+          }
+        : live;
+      const save = (status: TriggerRunOutcome['status'], error: string | undefined) => {
+        const patch = update(status, error);
+        return provider
+          ? {
+              ...patch,
+              $set: { ...patch.$set, fixedDrainExecution: provider },
+              $unset: { ...patch.$unset, fixedPausedDrainExecution: 1 },
+            }
+          : patch;
+      };
+      const options = provider
+        ? { new: true, writeConcern: { w: 'majority' as const, j: true } }
+        : { new: true };
+      let row = await Run()
+        .findOneAndUpdate(
+          { ...match, ...(overridable ? { $nor: refusals() } : {}) },
+          save(status, error),
+          options,
+        )
         .select('+fixedScheduleTarget')
         .lean<Row>();
-      status = 'error';
-      error = refusal;
-    }
+      if (row == null && overridable) {
+        row = await Run()
+          .findOneAndUpdate({ $and: [match, { $or: refusals() }] }, save('error', refusal), options)
+          .select('+fixedScheduleTarget')
+          .lean<Row>();
+        if (row != null) {
+          status = 'error';
+          error = refusal;
+        }
+      }
+      return row;
+    };
+    if (terminal && !exact) return null;
+    const row =
+      (exact && terminal ? await write(terminal.providerExecutionId) : null) ?? (await write());
     if (row == null) return null;
     return {
       status,

@@ -53,6 +53,7 @@ const scheduleRunSchema: Schema<IScheduleRunDocument> = new Schema(
       select: false,
     },
     fixedDrainExecution: { type: String, select: false },
+    fixedPausedDrainExecution: { type: String, select: false },
     checkpointNamespace: {
       type: String,
       select: false,

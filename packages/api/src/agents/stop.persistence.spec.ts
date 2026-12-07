@@ -34,7 +34,9 @@ let mongo: MongoMemoryServer;
 let methods: ReturnType<typeof createMethods>;
 
 beforeAll(async () => {
-  mongo = await MongoMemoryServer.create({ instance: { args: ['--nounixsocket'] } });
+  mongo = await MongoMemoryServer.create({
+    instance: { args: ['--nounixsocket'], storageEngine: 'wiredTiger' },
+  });
   await database.connect(mongo.getUri());
   createModels(database);
   methods = createMethods(database);
@@ -382,6 +384,13 @@ it('keeps the existing destination and workspace even after the subscription cha
     }
   }));
 
+async function restartMongo(): Promise<void> {
+  await database.disconnect();
+  await mongo.stop({ doCleanup: false });
+  await mongo.start();
+  await database.connect(mongo.getUri());
+}
+
 async function fixedFixture(tenantId: string) {
   const owner = new database.Types.ObjectId();
   const user = { id: owner.toString(), tenantId };
@@ -509,6 +518,11 @@ async function fixedFixture(tenantId: string) {
           .lean<Pick<IConversation, 'fixedScheduleHold'>>()
       )?.fixedScheduleHold,
     reconcile: () => service.engineDeps.reconcileFixedHolds!(new Date(), 100),
+    service,
+    row: async () =>
+      database.models.ScheduleRun.findOne({ scheduleId })
+        .select('+fixedDrainExecution +fixedPausedDrainExecution')
+        .lean<IScheduleRun>(),
     receipt: async () =>
       (
         await database.models.ScheduleRun.findOne({ scheduleId })
@@ -589,48 +603,186 @@ it('recovers the acknowledged Stop after losing both job and provider receipt', 
     }
   }));
 
-it('does not certify a paused or superseded provider in the same generation', () =>
-  inTenant(async (tenantId) => {
-    const f = await fixedFixture(tenantId);
-    const id = f.ref.conversationId;
-    const epoch = f.job.createdAt;
-    const provider = randomUUID();
-    try {
-      const action = buildPendingAction(buildToolApprovalPayload([]), {
+it(
+  'promotes the exact paused drain at expiry and recovers bookkeeping after Mongo restart',
+  () =>
+    inTenant(async (tenantId) => {
+      const f = await fixedFixture(tenantId);
+      const id = f.ref.conversationId;
+      const outcome = {
+        ...f.ref,
         streamId: id,
-        conversationId: id,
-        runId: 'run',
-        responseMessageId: f.responseMessageId,
-      });
-      await expect(f.jobs.approvals.pause(id, action)).resolves.toBe(true);
-      await expect(f.jobs.markProviderExecutionDrained(id, epoch, f.provider)).resolves.toBe(true);
-      expect(await f.receipt()).toBeUndefined();
-      await expect(
-        f.jobs.approvals.resolve(
-          id,
-          action.actionId,
-          {
-            providerExecutionId: provider,
-            providerDrained: true,
-          },
-          epoch,
-        ),
-      ).resolves.toBe(true);
-      await expect(f.jobs.beginProviderExecution(id, epoch, provider)).resolves.toBe(true);
-      await expect(f.stop()).resolves.toMatchObject({ ok: true });
-      await expect(f.jobs.markProviderExecutionDrained(id, epoch, f.provider)).resolves.toBe(false);
-      await f.reconcile();
-      expect(await f.receipt()).toBeUndefined();
-      expect(await f.hold()).toBe(f.token);
-      await expect(f.jobs.markProviderExecutionDrained(id, epoch, provider)).resolves.toBe(true);
-      expect(await f.receipt()).toBe(provider);
-      await f.restart();
-      await f.reconcile();
-      expect(await f.hold()).toBeUndefined();
-    } finally {
-      await f.dispose();
-    }
-  }));
+        jobCreatedAt: f.job.createdAt,
+        status: 'interrupted' as const,
+      };
+      try {
+        const action = buildPendingAction(buildToolApprovalPayload([]), {
+          streamId: id,
+          conversationId: id,
+          runId: 'run',
+          responseMessageId: f.responseMessageId,
+        });
+        await expect(f.jobs.approvals.pause(id, action)).resolves.toBe(true);
+        await f.service.recordScheduleOutcome({ ...outcome, status: 'requires_action' });
+        await expect(
+          f.jobs.markProviderExecutionDrained(id, f.job.createdAt, 'wrong-provider'),
+        ).resolves.toBe(false);
+        expect((await f.row())?.fixedPausedDrainExecution).toBeUndefined();
+        await expect(
+          f.jobs.markProviderExecutionDrained(id, f.job.createdAt, f.provider),
+        ).resolves.toBe(true);
+        await restartMongo();
+        expect(await f.row()).toMatchObject({
+          status: 'requires_action',
+          fixedPausedDrainExecution: f.provider,
+        });
+        expect(await f.receipt()).toBeUndefined();
+        await f.reconcile();
+        expect(await f.hold()).toBe(f.token);
+
+        f.jobs.setApprovalExpiredHandler(async () => {
+          if (!(await f.service.recordScheduleOutcome(outcome))) throw new Error('outcome pending');
+        });
+        // Interrupt after the actual run-row terminal write and before schedule bookkeeping.
+        const write = jest.spyOn(database.models.Schedule, 'updateOne').mockImplementation(() => {
+          throw new Error('bookkeeping unavailable');
+        });
+        try {
+          await expect(f.jobs.expireApproval(id, action.actionId, f.job.createdAt)).resolves.toBe(
+            true,
+          );
+          expect(await f.row()).toMatchObject({
+            status: 'interrupted',
+            bookkept: false,
+            fixedDrainExecution: f.provider,
+          });
+        } finally {
+          write.mockRestore();
+        }
+        await f.restart();
+        await restartMongo();
+        await f.reconcile();
+        expect(await f.hold()).toBe(f.token);
+        await methods.finalizeBookkeeping({ ...outcome, autoDisableAfterFailures: 3 });
+        await f.reconcile();
+        expect(await f.hold()).toBeUndefined();
+      } finally {
+        f.jobs.setApprovalExpiredHandler(undefined);
+        await f.dispose();
+      }
+    }),
+  60_000,
+);
+
+it(
+  'does not promote paused proof for Stop until the exact acknowledgment lands',
+  () =>
+    inTenant(async (tenantId) => {
+      const f = await fixedFixture(tenantId);
+      const id = f.ref.conversationId;
+      try {
+        const action = buildPendingAction(buildToolApprovalPayload([]), {
+          streamId: id,
+          conversationId: id,
+          runId: 'run',
+          responseMessageId: f.responseMessageId,
+        });
+        await expect(f.jobs.approvals.pause(id, action)).resolves.toBe(true);
+        await f.jobs.markProviderExecutionDrained(id, f.job.createdAt, f.provider);
+        // Keep the hold through Stop's eager cleanup so restart recovery must release it.
+        const release = jest
+          .spyOn(f.service.engineDeps.methods, 'releaseSettledScheduleHold')
+          .mockResolvedValue(false);
+        const ack = jest.spyOn(f.deps.schedules, 'acknowledgeFixedScheduleStop');
+        ack.mockImplementationOnce(async (ref) => {
+          await restartMongo();
+          expect(
+            await methods.acknowledgeFixedScheduleStop({ ...ref, attempt: randomUUID() }),
+          ).toBe(false);
+          const job = await f.service.engineDeps.getJobStatus(id);
+          expect(job?.fixedTerminal?.providerExecutionId).toBe(f.provider);
+          await methods.recordRunOutcome({
+            ...f.ref,
+            status: 'interrupted',
+            fixedTerminal: job?.fixedTerminal,
+            autoDisableAfterFailures: 3,
+          });
+          expect(await f.row()).toMatchObject({ status: 'started' });
+          expect(await f.receipt()).toBeUndefined();
+          await f.reconcile();
+          expect(await f.hold()).toBe(f.token);
+          return methods.acknowledgeFixedScheduleStop(ref);
+        });
+        await expect(f.stop()).resolves.toMatchObject({
+          ok: true,
+          value: { persistenceFailed: false },
+        });
+        release.mockRestore();
+        expect(await f.receipt()).toBe(f.provider);
+        expect(await f.hold()).toBe(f.token);
+        await f.restart();
+        await restartMongo();
+        await f.reconcile();
+        expect(await f.hold()).toBeUndefined();
+      } finally {
+        await f.dispose();
+      }
+    }),
+  60_000,
+);
+
+it(
+  'does not certify a paused or superseded provider in the same generation',
+  () =>
+    inTenant(async (tenantId) => {
+      const f = await fixedFixture(tenantId);
+      const id = f.ref.conversationId;
+      const epoch = f.job.createdAt;
+      const provider = randomUUID();
+      try {
+        const action = buildPendingAction(buildToolApprovalPayload([]), {
+          streamId: id,
+          conversationId: id,
+          runId: 'run',
+          responseMessageId: f.responseMessageId,
+        });
+        await expect(f.jobs.approvals.pause(id, action)).resolves.toBe(true);
+        await expect(f.jobs.markProviderExecutionDrained(id, epoch, f.provider)).resolves.toBe(
+          true,
+        );
+        expect((await f.row())?.fixedPausedDrainExecution).toBe(f.provider);
+        expect(await f.receipt()).toBeUndefined();
+        await expect(
+          f.jobs.approvals.resolve(
+            id,
+            action.actionId,
+            {
+              providerExecutionId: provider,
+              providerDrained: true,
+            },
+            epoch,
+          ),
+        ).resolves.toBe(true);
+        await restartMongo();
+        await expect(f.jobs.beginProviderExecution(id, epoch, provider)).resolves.toBe(true);
+        await expect(f.stop()).resolves.toMatchObject({ ok: true });
+        await expect(f.jobs.markProviderExecutionDrained(id, epoch, f.provider)).resolves.toBe(
+          false,
+        );
+        await f.reconcile();
+        expect(await f.receipt()).toBeUndefined();
+        expect(await f.hold()).toBe(f.token);
+        await expect(f.jobs.markProviderExecutionDrained(id, epoch, provider)).resolves.toBe(true);
+        expect(await f.receipt()).toBe(provider);
+        await f.restart();
+        await f.reconcile();
+        expect(await f.hold()).toBeUndefined();
+      } finally {
+        await f.dispose();
+      }
+    }),
+  60_000,
+);
 
 it.each(['missing job', 'lost abort response'] as const)(
   'keeps the fixed hold after %s',
@@ -671,6 +823,40 @@ it.each(['missing job', 'lost abort response'] as const)(
       }
     }),
 );
+
+it('does not call the fixed drain recorder for an ordinary paused generation', async () => {
+  const jobs = new GenerationJobManagerClass();
+  const recordFixedDrain = jest.fn(async () => {});
+  jobs.configure({
+    jobStore: new InMemoryJobStore(),
+    eventTransport: new InMemoryEventTransport(),
+    recordFixedDrain,
+  });
+  jobs.initialize();
+  const id = randomUUID();
+  try {
+    const job = await jobs.createJob(id, randomUUID(), id);
+    const provider = job.metadata!.providerExecutionId!;
+    await expect(jobs.beginProviderExecution(id, job.createdAt, provider)).resolves.toBe(true);
+    await expect(
+      jobs.approvals.pause(
+        id,
+        buildPendingAction(buildToolApprovalPayload([]), {
+          streamId: id,
+          conversationId: id,
+          runId: 'run',
+          responseMessageId: randomUUID(),
+        }),
+      ),
+    ).resolves.toBe(true);
+    await expect(jobs.markProviderExecutionDrained(id, job.createdAt, provider)).resolves.toBe(
+      true,
+    );
+    expect(recordFixedDrain).not.toHaveBeenCalled();
+  } finally {
+    await jobs.destroy({ settlementBudgetMs: 0 });
+  }
+});
 
 it('does not allocate a persistence drain for a default turn', () => {
   expect(fixedOccurrenceWrites(undefined)).toBeUndefined();
