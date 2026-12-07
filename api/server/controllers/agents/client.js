@@ -238,6 +238,8 @@ const {
   hasEntityEmbeddings,
   restoreGoogleThoughtSignatures,
   getGoogleHistoryFormatOptions,
+  excludeAssistantPrefix,
+  settleAssistantPrefix,
 } = require('@librechat/api');
 const {
   Run,
@@ -2355,6 +2357,7 @@ class AgentClient extends BaseClient {
       messages,
       parentMessageId,
       summary: this.shouldSummarize,
+      omit: excludeAssistantPrefix,
       mapMethod: createMultiAgentMapper(this.options.agent, this.agentConfigs),
       mapCondition: (message) => message.addedConvo === true,
     });
@@ -5145,6 +5148,7 @@ class AgentClient extends BaseClient {
       /** BaseClient spreads `metadata` onto the response row. */
       this.metadata = settleOutputTruncation(this.truncationSink, this.contentParts, {
         continued: this.options.req?.body?.isContinued === true,
+        run,
       });
       completionContent = contentBeforeReshape;
     } catch (err) {
@@ -5208,6 +5212,8 @@ class AgentClient extends BaseClient {
         );
       } else {
         terminalRunError.log(err, abortController.signal);
+        const protection = settleAssistantPrefix(run, err, this.metadata);
+        this.metadata = protection.fields;
         const videoError = resolveGoogleVideoError({
           error: err,
           provider: this.options.agent?.provider,
@@ -5217,6 +5223,7 @@ class AgentClient extends BaseClient {
           type: ContentTypes.ERROR,
           [ContentTypes.ERROR]:
             videoError ??
+            protection.notice ??
             terminalRunError.getUserFacingError(err, () =>
               getUserFacingRequestError(
                 'An error occurred while processing the request',

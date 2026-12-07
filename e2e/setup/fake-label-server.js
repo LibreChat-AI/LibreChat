@@ -81,6 +81,9 @@ function assistantChunks(text) {
   if (!text.includes('E2E_ASSISTANT_OUTPUT:')) {
     return undefined;
   }
+  if (text.includes('block late')) {
+    return ['Approved prefix. '.repeat(12), 'private phrase ', 'example.'];
+  }
   if (text.includes('withhold')) {
     return ['Do not send this private ', 'phrase example.'];
   }

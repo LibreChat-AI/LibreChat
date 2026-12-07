@@ -914,6 +914,7 @@
   "com_endpoint_use_url_context": "URL Context",
   "com_endpoint_verbosity": "Verbosity",
   "com_error_assistant_output_unsupported": "Assistant reply protection requires a new text-only turn in Agent chat. Send a new message without attachments instead of regenerating or continuing.",
+  "com_error_assistant_output_blocked": "Blocked by reply privacy checks. Only the approved text is shown.",
   "com_error_assistant_output_withheld": "The reply was withheld because it could not pass privacy checks. Try rephrasing your request.",
   "com_error_agent_access": "You do not have access to this agent.",
   "com_error_agent_not_found": "This agent is no longer available.",
