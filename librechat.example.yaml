@@ -1271,6 +1271,11 @@ endpoints:
   #   # read from this file only. Setup: see the Event Subscriptions page in the LibreChat documentation.
   #   # Turn it on only once every replica runs a version that knows event subscriptions. Users
   #   # also need the interface.agentEvents permission above.
+  #   # Before relying on the per-user subscription cap, build the partial unique
+  #   # { user: 1, tenantId: 1, slot: 1 } index on agenteventsubscriptions with filter
+  #   # { slot: { $exists: true } }. Drain every pre-#19602 subscription writer, including
+  #   # in-flight creates. Existing slotless rows count and need no backfill, but the index
+  #   # cannot stop older writers from inserting new slotless rows during a rolling upgrade.
   #   events:
   #     enabled: true # default false
   #     # The GitHub App registered for this deployment: one app, one webhook secret, one webhook
