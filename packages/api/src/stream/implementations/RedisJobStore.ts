@@ -6070,6 +6070,7 @@ export class RedisJobStore implements IJobStoreV2 {
       compact: data.compact != null ? data.compact === '1' : undefined,
       mcpRequestBody: data.mcpRequestBody ? JSON.parse(data.mcpRequestBody) : undefined,
       eventProject: data.eventProject ? JSON.parse(data.eventProject) : undefined,
+      ephemeralRun: data.ephemeralRun ? JSON.parse(data.ephemeralRun) : undefined,
       userSubmittedPaths: data.userSubmittedPaths ? JSON.parse(data.userSubmittedPaths) : undefined,
       userSubmittedMessageFieldPaths: data.userSubmittedMessageFieldPaths
         ? JSON.parse(data.userSubmittedMessageFieldPaths)

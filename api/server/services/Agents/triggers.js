@@ -11,6 +11,7 @@ const {
   createBackgroundToolDeadClaimRecovery,
   BACKGROUND_TOOL_COMPLETION_SOURCE,
   createAgentQueuedTurnLifecycle,
+  createEphemeralRunAccess,
   completePromotedSteerHandoff,
   AGENT_QUEUED_TURN_SOURCE,
   GenerationJobManager,
@@ -73,11 +74,17 @@ const eventActorAdapter = createAgentEventContinueResolver({
   getGenerationJob: (conversationId) => GenerationJobManager.getJob(conversationId),
 });
 let service;
+/** Its MCP lookup is bound at initialization, keeping this module off the MCP service graph. */
+const ephemeralRunAccess = createEphemeralRunAccess({
+  getUserById: methods.getUserById,
+  getRoleByName: methods.getRoleByName,
+});
 const queuedTurnLifecycle = createAgentQueuedTurnLifecycle({
   methods,
   getGenerationJob: (conversationId) => GenerationJobManager.getJob(conversationId),
   completeSteerHandoff: (handoff) =>
     completePromotedSteerHandoff(GenerationJobManager.steering, handoff),
+  authorizeEphemeralRun: ephemeralRunAccess.authorize,
   getGenerationAdmissionEvidence,
   enqueue: (...args) => service.enqueue(...args),
   retireDelivery: (...args) => service.retire(...args),
@@ -112,6 +119,7 @@ service = createAgentTriggerService({
 });
 
 const initializeAgentTriggerService = async (options) => {
+  ephemeralRunAccess.bind(options?.getAccessibleMCPServers);
   await service.initialize(options);
   await queuedTurnLifecycle.initialize({
     maxIdleIntervalMs: options?.idlePolling?.queuedTurnMaxIntervalMs,

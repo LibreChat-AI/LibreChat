@@ -78,6 +78,9 @@ export type AgentTriggerContinuePreparation =
        * revalidates it against live policy; event payloads cannot supply it. */
       codeApprovalMode?: CodeApprovalMode;
       reasoningOverride?: TReasoningOverride;
+      /** A model-only chat's frozen run: the endpoint route it posts to and the
+       * settings and tool toggles its body carries in place of an agent. */
+      ephemeral?: { endpoint: string; body: Record<string, unknown> };
       /** Trusted source identity committed by execution enrollment before the
        * provider-start fence opens. */
       admissionSource?: AgentContinuationAdmissionSource;
@@ -756,6 +759,9 @@ async function startRun(
       envelope.event.type === 'schedule.occurrence' &&
       ((context.attempt ?? 0) > 1 || context.requeued === true);
     const timezone = run?.timezone ?? resolvedTimezone;
+    const ephemeral = readyPreparation?.ephemeral;
+    /** A model-only turn posts to the same admission path: the trigger token is
+     * valid only there, and the body's endpoint selects the model. */
     const url = mode === 'fire' ? fireUrl(baseUrl) : continueUrl(baseUrl);
     const fetcher: AgentTriggerFetch = deps.fetch ?? globalThis.fetch;
     let response: Response;
@@ -780,9 +786,11 @@ async function startRun(
           [GENERATION_PROTOCOL_HEADER]: '2',
         },
         body: JSON.stringify({
+          ...ephemeral?.body,
           text: input,
-          endpoint: EModelEndpoint.agents,
-          agent_id: envelope.target.agentId,
+          ...(ephemeral != null
+            ? { endpoint: ephemeral.endpoint }
+            : { endpoint: EModelEndpoint.agents, agent_id: envelope.target.agentId }),
           parentMessageId,
           ...(readyPreparation?.expectedPredecessorCreatedAt != null && {
             expectedPredecessorCreatedAt: readyPreparation.expectedPredecessorCreatedAt,

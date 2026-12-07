@@ -72,6 +72,7 @@ export function sanitizeJobMetadata(metadata: Partial<GenerationJobMetadata>): J
     patch.mcpRequestBody = metadata.mcpRequestBody;
   }
   if (metadata.eventProject) patch.eventProject = metadata.eventProject;
+  if (metadata.ephemeralRun) patch.ephemeralRun = metadata.ephemeralRun;
   if (metadata.sender) {
     patch.sender = metadata.sender;
   }

@@ -327,17 +327,14 @@ test.describe('chat-owned queue state', () => {
       });
     await expect(messagesView(page).getByText(followUp)).toHaveCount(0);
 
-    const { terminalOutcome } = await fetchJson<{ terminalOutcome: Agents.TerminalOutcome }>(
-      page,
-      `/api/agents/chat/status/${encodeURIComponent(conversationId)}`,
-      token,
-    );
     await page.goBack();
     await expect(page).toHaveURL(new RegExp(`/c/${conversationId}(\\?.*)?$`));
     await expect(
       messagesView(page).locator('.user-turn').filter({ hasText: followUp }),
     ).toBeVisible({ timeout: 30000 });
     await expect(queuedRows(page).filter({ hasText: followUp })).toHaveCount(0);
+    /** A durable queue may already have sent the follow-up, so the run it waited
+     * on is found in the stored tree rather than in the latest run's status. */
     await expect
       .poll(async () => {
         const rows = await fetchJson<TMessage[]>(
@@ -345,9 +342,18 @@ test.describe('chat-owned queue state', () => {
           `/api/messages/${encodeURIComponent(conversationId)}`,
           token,
         );
-        return rows.find((row) => row.isCreatedByUser && row.text === followUp)?.parentMessageId;
+        const prompt = rows.find(
+          (row) => row.isCreatedByUser && row.text === `E2E_SLOW_REPLY:${label}`,
+        );
+        const reply = rows.find(
+          (row) => !row.isCreatedByUser && row.parentMessageId === prompt?.messageId,
+        );
+        const parent = rows.find(
+          (row) => row.isCreatedByUser && row.text === followUp,
+        )?.parentMessageId;
+        return reply != null && parent === reply.messageId;
       })
-      .toBe(terminalOutcome.responseMessageId);
+      .toBe(true);
   });
 
   test('a follow-up queued before the user stopped and left the run stays queued on return @scenario:stopped-run-left-keeps-follow-up-queued', async ({
