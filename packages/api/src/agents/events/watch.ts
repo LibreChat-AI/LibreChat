@@ -3,13 +3,20 @@ import { logger } from '@librechat/data-schemas';
 import { Constants } from 'librechat-data-provider';
 import { tool } from '@librechat/agents/langchain/tools';
 import type {
+  Watches,
+  Subscriptions,
+  Connections,
+  IUser,
+  EventStops,
+  TriggerRuns,
+} from '@librechat/data-schemas';
+import type {
   Connection,
   ListedWatch,
   Subscription,
   Watch,
   WatchErrorCode,
 } from 'librechat-data-provider';
-import type { Watches, Subscriptions, Connections, IUser } from '@librechat/data-schemas';
 import type { GenericTool } from '@librechat/agents';
 import type { Response } from 'express';
 import type {
@@ -23,12 +30,15 @@ import type { WatchSettings } from './settings';
 import type { EventConfig } from './settings';
 import type { ServerRequest } from '~/types';
 import { governs, pauseOf, matchesWatchRevision, WATCH_TOOL, UNWATCH_TOOL } from './controls';
+import { getAgentTriggerIdempotencyKey } from '~/agents/triggers/envelope';
 import { AgentTriggerExecutionError } from '~/agents/triggers/host';
 import { generationBusy } from '~/agents/triggers/bindingResolver';
 import { SUBSCRIPTION_SOURCE } from '~/agents/authority/context';
 import { eventSettings, watchSettings } from './settings';
 import { getSafeErrorMetadata } from '~/utils/errors';
+import { parseItemKey } from './linear/item';
 import { ProviderError } from './provider';
+import { replyTarget } from './reply';
 
 export { governs, pauseOf, WATCH_TOOL, UNWATCH_TOOL, WATCH_TOOLS } from './controls';
 
@@ -198,6 +208,12 @@ export interface WatchContinueResolverDeps {
   getGenerationJob?: (
     conversationId: string,
   ) => Promise<ContinueGenerationState | null | undefined>;
+  recovery?: {
+    runs: Pick<TriggerRuns, 'get'>;
+    stops: Pick<EventStops, 'covers'>;
+    getConvo: (user: string, id: string, options: { omitMessages: true }) => Promise<object | null>;
+    getEpoch: (id: string) => Promise<number>;
+  };
   now?: () => number;
 }
 
@@ -217,6 +233,82 @@ function watchOf(envelope: AgentContinueTriggerEnvelope): string | undefined {
   if (payload == null || typeof payload !== 'object' || Array.isArray(payload)) return;
   const id = (payload as Record<string, unknown>).watch;
   return typeof id === 'string' && id.length > 0 ? id : undefined;
+}
+
+const SESSION_EVENTS = ['linear.agent_session.created', 'linear.agent_session.prompted'];
+
+/** Keep the watch and its lane: queued turns already name this conversation. */
+async function recoverStart(
+  deps: NonNullable<WatchContinueResolverDeps['recovery']>,
+  envelope: AgentContinueTriggerEnvelope,
+  watch: Watch & { origin: string },
+  subscription: Subscription,
+  getGenerationJob: WatchContinueResolverDeps['getGenerationJob'],
+): Promise<AgentTriggerContinuePreparation | undefined> {
+  const { event } = envelope;
+  if (
+    subscription.group?.by !== 'item' ||
+    subscription.group.only === true ||
+    !SESSION_EVENTS.includes(event.type) ||
+    replyTarget(event.payload)?.item !== watch.item ||
+    parseItemKey(watch.item)?.kind !== 'session'
+  )
+    return;
+
+  const scope = { id: watch.connection, tenantId: watch.tenantId };
+  if (await deps.stops.covers(scope, watch.item, event.occurredAt)) return { status: 'settled' };
+  // Linear session starts are unbatched. The watch stores the original fire's event/delivery
+  // ID, while the run row uses the trigger key, which also incorporates the event type.
+  const origins = await Promise.all(
+    SESSION_EVENTS.map((type) =>
+      deps.runs.get(
+        {
+          subject: { kind: 'subscription', id: watch.subscription },
+          delivery: {
+            key: getAgentTriggerIdempotencyKey({
+              ...envelope,
+              mode: 'fire',
+              deliveryId: watch.origin,
+              event: { ...event, id: watch.origin, type },
+            }),
+            event,
+          },
+        },
+        ['status', 'error', 'owner', 'tenantId', 'conversationId', 'delivery'],
+      ),
+    ),
+  );
+  const origin = origins.find(
+    (run) =>
+      run?.status === 'refused' &&
+      run.error === 'stopped' &&
+      run.owner === watch.user &&
+      (run.tenantId ?? null) === (watch.tenantId ?? null) &&
+      run.conversationId == null,
+  );
+  if (origin == null) return;
+  const occurredAt = origin.delivery.at.getTime();
+  if (event.occurredAt <= occurredAt) return { status: 'settled' };
+  // Without a retained receipt we cannot distinguish a post-cutoff prompt from
+  // a delayed pre-cutoff continuation newer than the origin.
+  if (!(await deps.stops.covers(scope, watch.item, occurredAt))) return;
+  if (await deps.stops.covers(scope, watch.item, event.occurredAt)) return { status: 'settled' };
+  // Read the epoch before rechecking the busy state and absence of a chat. A
+  // replacement after this read must lose the existing predecessor CAS.
+  const epoch = await deps.getEpoch(watch.conversationId);
+  const [active, conversation] = await Promise.all([
+    getGenerationJob?.(watch.conversationId),
+    deps.getConvo(watch.user, watch.conversationId, { omitMessages: true }),
+  ]);
+  if (active && generationBusy(active)) return;
+  if (conversation != null) return;
+  return {
+    status: 'ready',
+    input: envelope.input,
+    parentMessageId: Constants.NO_PARENT as string,
+    start: { revision: subscription.revision },
+    expectedPredecessorCreatedAt: epoch,
+  };
 }
 
 /**
@@ -241,6 +333,8 @@ export function createWatchContinueResolver(deps: WatchContinueResolverDeps): Co
     }
     if (
       watch == null ||
+      watch.user !== user ||
+      (watch.tenantId ?? null) !== (envelope.principal.tenantId ?? null) ||
       watch.conversationId !== envelope.target.conversationId ||
       watch.agentId !== envelope.target.agentId ||
       watch.subscription !== envelope.event.source.id
@@ -295,6 +389,20 @@ export function createWatchContinueResolver(deps: WatchContinueResolverDeps): Co
       throw refused('Conversation history is temporarily unavailable.', true, 'WATCH_UNAVAILABLE');
     }
     if (latest == null && watch.origin != null) {
+      if (deps.recovery != null) {
+        try {
+          const recovered = await recoverStart(
+            deps.recovery,
+            envelope,
+            { ...watch, origin: watch.origin },
+            subscription,
+            deps.getGenerationJob,
+          );
+          if (recovered != null) return recovered;
+        } catch {
+          throw refused('Watch start state is temporarily unavailable.', true, 'WATCH_UNAVAILABLE');
+        }
+      }
       // A group's conversation whose first turn has not answered yet: it may still be retried.
       const age = (deps.now ?? Date.now)() - Date.parse(watch.createdAt);
       if (age < CLAIM_PENDING_MS) {

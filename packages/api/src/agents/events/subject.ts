@@ -1201,8 +1201,23 @@ export function createSubscriptionHost(deps: {
           !matchesWatchRevision('detail' in event ? event.detail : undefined, subscription.revision)
         )
           return refuse('binding_mismatch');
+        const fire = req.body?.agentTrigger;
+        const metadata =
+          fire != null && typeof fire === 'object' && 'metadata' in fire
+            ? fire.metadata
+            : undefined;
+        if (
+          ref != null &&
+          !source.resumed &&
+          req._isAgentTrigger === true &&
+          metadata != null &&
+          typeof metadata === 'object' &&
+          'watchRecovery' in metadata &&
+          metadata.watchRecovery === true &&
+          manualRevision(metadata) !== subscription.revision
+        )
+          throw refusal('binding_mismatch', identity);
         if (freshManual) {
-          const fire = req.body?.agentTrigger;
           if (
             !source.manual ||
             ref == null ||
@@ -1210,7 +1225,7 @@ export function createSubscriptionHost(deps: {
             fire == null ||
             typeof fire !== 'object' ||
             'detail' in fire ||
-            manualRevision('metadata' in fire ? fire.metadata : undefined) !== subscription.revision
+            manualRevision(metadata) !== subscription.revision
           )
             return refuse('binding_mismatch');
         }
