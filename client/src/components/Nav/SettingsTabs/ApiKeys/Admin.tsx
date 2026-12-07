@@ -27,9 +27,13 @@ export default function Admin() {
   });
 
   const trigger = (
-    <Button variant="outline" size="sm" className="text-text-secondary gap-1.5">
-      <ShieldEllipsis className="size-theme-icon" aria-hidden="true" />
-      {localize('com_ui_admin_panel')}
+    <Button
+      variant="outline"
+      size="sm"
+      className="h-auto min-h-9 max-w-full text-center whitespace-normal"
+    >
+      <ShieldEllipsis className="size-theme-icon shrink-0" aria-hidden="true" />
+      <span className="py-1.5">{localize('com_ui_admin_panel')}</span>
     </Button>
   );
 

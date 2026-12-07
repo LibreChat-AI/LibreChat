@@ -141,6 +141,9 @@ const scheduleRunSchema: Schema<IScheduleRunDocument> = new Schema(
     admissionOnly: {
       type: Boolean,
     },
+    manualAdmitted: {
+      type: Boolean,
+    },
     /** When an abort was requested. The run keeps holding its capacity slot until the
      *  generation owner confirms settlement, so capacity is never freed early. */
     abortRequestedAt: {

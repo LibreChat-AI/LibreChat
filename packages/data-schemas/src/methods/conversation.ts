@@ -100,7 +100,15 @@ function stripActorCheckpointFields(record: Record<string, unknown>): void {
 }
 
 /** Written only by the lane methods, so no save, unset or import may reach them. */
-const LANE_PRIVATE_FIELDS = ['laneGit', 'laneGitSeq', 'codeAttachmentEpoch'] as const;
+const LANE_PRIVATE_FIELDS = [
+  'laneGit',
+  'laneGitSeq',
+  'codeAttachmentEpoch',
+  'codeRestoreGrant',
+  'codeRunGrant',
+  'codeRestoreCommit',
+  'codeRestoredLane',
+] as const;
 
 /** The lane state a reader may see; the sequence number that fences writes stays private. */
 export type ConvoLaneGitView = Omit<NonNullable<IConversation['laneGit']>, 'seq'>;
@@ -489,6 +497,14 @@ export interface ConversationMethods {
     toolNames: string[];
     max: number;
   }): Promise<boolean>;
+  readScheduleRetryCodeEnvironmentDecision(scope: {
+    user: string;
+    tenantId: string | null;
+    conversationId: string;
+  }): Promise<Pick<
+    IConversation,
+    'conversationId' | 'codeEnvironmentMode' | 'codeWorkspaces' | 'codeAttachmentEpoch'
+  > | null>;
   readAdmittedConvoCodeEnvironmentDecision(
     user: string,
     conversationId: string,
@@ -3579,6 +3595,18 @@ export function createConversationMethods(
     });
   }
 
+  async function readScheduleRetryCodeEnvironmentDecision({
+    user,
+    tenantId,
+    conversationId,
+  }: Parameters<ConversationMethods['readScheduleRetryCodeEnvironmentDecision']>[0]) {
+    const Conversation = mongoose.models.Conversation as Model<IConversation>;
+    // The tenant middleware also applies its own predicate; neither scope can replace the other.
+    return Conversation.findOne({ user, conversationId, $and: [{ tenantId }] })
+      .select('conversationId codeEnvironmentMode codeWorkspaces +codeAttachmentEpoch')
+      .lean<IConversation>();
+  }
+
   /**
    * The decision a run is admitted on, with the attachment epoch of that same document. The epoch
    * is `0` for a conversation never moved, so a lane report can be fenced by exactly the snapshot
@@ -3647,17 +3675,27 @@ export function createConversationMethods(
           codeEnvironmentMode: expected.codeEnvironmentMode ?? { $in: [null] },
           codeWorkspaces: expected.codeWorkspaces ?? { $in: [null] },
           codeEnvironmentRevision: expected.codeEnvironmentRevision ?? { $in: [null] },
+          codeRestoreGrant: { $exists: false },
+          codeRunGrant: { $exists: false },
         },
         /** The reported lane belongs to the workspace being replaced, so it goes with it. */
         codeEnvironmentMode === 'attached'
           ? {
               $set: { codeEnvironmentMode, codeWorkspaces },
-              ...(preserveLane ? {} : { $unset: { laneGit: 1 } }),
+              $unset: {
+                codeRestoreCommit: 1,
+                ...(preserveLane ? {} : { laneGit: 1, codeRestoredLane: 1 }),
+              },
               $inc: { codeEnvironmentRevision: 1, codeAttachmentEpoch: 1 },
             }
           : {
               $set: { codeEnvironmentMode },
-              $unset: { codeWorkspaces: 1, laneGit: 1 },
+              $unset: {
+                codeWorkspaces: 1,
+                laneGit: 1,
+                codeRestoreCommit: 1,
+                codeRestoredLane: 1,
+              },
               $inc: { codeEnvironmentRevision: 1, codeAttachmentEpoch: 1 },
             },
         { new: true, timestamps: false },
@@ -4994,6 +5032,7 @@ export function createConversationMethods(
     getConvoLaneGit,
     getConvosLaneGit,
     getConvoLaneContext,
+    readScheduleRetryCodeEnvironmentDecision,
     readAdmittedConvoCodeEnvironmentDecision,
     replaceConvoCodeEnvironmentDecision,
     bulkSaveConvos,

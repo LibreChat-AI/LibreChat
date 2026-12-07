@@ -49,6 +49,7 @@ const {
   loadToolApprovalHooks,
   maybeInjectQueryDevtoolsBootstrap,
   injectConfiguredFooterBootstrap,
+  injectSidebarBootstrap,
   injectColorModeHandoff,
   readBundledThemeBoot,
   createDeploymentThemeShell,
@@ -120,6 +121,7 @@ const {
   stopChannelCleanup,
 } = require('./services/Channels');
 const { resumeAgentEventDetachedAction } = require('./services/Agents/detachedActionResume');
+const { promoteInterruptedRunSteers } = require('./controllers/agents/promotion');
 const subscriptionRuns = require('./services/Events/reconcile');
 const redeliveries = require('./services/Events/redeliver');
 const renewals = require('./services/Events/renew');
@@ -185,6 +187,7 @@ const configureGenerationStreams = () => {
       resumeDetachedAction: resumeAgentEventDetachedAction,
     }),
   );
+  GenerationJobManager.setInterruptedGenerationHandler(promoteInterruptedRunSteers);
   GenerationJobManager.initialize();
   // Stop active generations and close their SSE streams while the HTTP server drains.
   registerShutdownTask(
@@ -384,6 +387,8 @@ const startServer = async () => {
     customFooter: process.env.CUSTOM_FOOTER,
     landingFooter: appConfig?.interfaceConfig?.landingFooter,
   });
+
+  indexHTML = injectSidebarBootstrap(indexHTML, appConfig?.interfaceConfig);
 
   indexHTML = injectColorModeHandoff(indexHTML, appConfig.interfaceConfig?.colorModeFromUrl);
   const indexShell = createDeploymentThemeShell(
@@ -628,6 +633,7 @@ const startServer = async () => {
       initializeBackgroundResponses(server.address());
       await initializeAgentTriggerService({
         address: server.address(),
+        completionSettleMs: appConfig?.endpoints?.agents?.backgroundTasks?.completionSettleMs,
         completionResultBatchSize:
           appConfig?.endpoints?.agents?.backgroundTasks?.completionResultBatchSize,
         completionReceiptBatching:

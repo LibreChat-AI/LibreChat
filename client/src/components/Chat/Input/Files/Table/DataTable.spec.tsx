@@ -1,11 +1,22 @@
 import { createStore, Provider } from 'jotai';
 import { ToastProvider } from '@librechat/client';
 import userEvent from '@testing-library/user-event';
-import { FileContext, FileSources } from 'librechat-data-provider';
-import { act, fireEvent, render, screen } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { dataService, FileContext, FileSources } from 'librechat-data-provider';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type { FileListSortBy, FileListSortOrder, TFile } from 'librechat-data-provider';
 import DataTable from './DataTable';
+
+jest.mock('librechat-data-provider', () => {
+  const actual = jest.requireActual('librechat-data-provider');
+  return {
+    ...actual,
+    dataService: {
+      ...actual.dataService,
+      getFileDownload: jest.fn(),
+    },
+  };
+});
 
 const mockLocalize = (key: string, values?: Record<string, unknown>) =>
   values ? `${key}:${JSON.stringify(values)}` : key;
@@ -15,7 +26,7 @@ jest.mock('~/hooks', () => ({
 }));
 
 jest.mock('react-i18next', () => ({
-  useTranslation: () => ({ i18n: { language: 'en' } }),
+  useTranslation: () => ({ t: mockLocalize, i18n: { language: 'en' } }),
 }));
 
 function makeFiles(count: number, offset = 0): TFile[] {
@@ -261,5 +272,180 @@ describe('File library DataTable', () => {
     expect(screen.getByRole('alert')).toHaveTextContent('com_files_load_error');
     await user.click(screen.getByRole('button', { name: 'com_ui_retry' }));
     expect(onRetry).toHaveBeenCalledTimes(1);
+  });
+
+  it('isolates BiDi stems and extensions under dir="auto" without mounting closed row menus', async () => {
+    const user = userEvent.setup();
+    const files: TFile[] = [
+      {
+        ...makeFiles(1)[0],
+        file_id: 'bidi-1',
+        filename: 'تقرير_المشروع_النهائي.pdf',
+      },
+      {
+        ...makeFiles(1)[0],
+        file_id: 'no-ext-1',
+        filename: 'README',
+      },
+    ];
+    renderTable({ data: files, total: 2, hasNextPage: false });
+
+    const bidiName = screen.getByLabelText('تقرير_المشروع_النهائي.pdf');
+    expect(bidiName).toHaveAttribute('dir', 'auto');
+    expect(bidiName).toHaveClass('w-fit', 'max-w-full');
+    const [stem, ext] = Array.from(bidiName.children);
+    expect(stem).toHaveTextContent('تقرير_المشروع_النهائي');
+    expect(stem).toHaveClass('[unicode-bidi:isolate]');
+    expect(ext).toHaveTextContent('.pdf');
+    expect(ext).toHaveClass('[unicode-bidi:isolate]');
+
+    const plainName = screen.getByLabelText('README');
+    expect(plainName.children).toHaveLength(1);
+    expect(plainName.children[0]).toHaveTextContent('README');
+
+    // Closed row and toolbar menus stay unmounted until opened.
+    expect(screen.queryAllByRole('menu', { hidden: true })).toHaveLength(0);
+    expect(screen.queryAllByRole('menuitem', { hidden: true })).toHaveLength(0);
+
+    const actionsTrigger = screen.getByRole('button', {
+      name: 'com_files_action_for:{"action":"com_assistants_actions","name":"تقرير_المشروع_النهائي.pdf"}',
+    });
+    await user.click(actionsTrigger);
+    expect(await screen.findByRole('menuitem', { name: 'com_ui_details' })).toBeVisible();
+    expect(screen.getByRole('menuitem', { name: 'com_ui_download' })).toBeVisible();
+  });
+
+  it('keeps row selection empty across search keystrokes without resetting scroll when already at top', () => {
+    const files = makeFiles(4);
+    const { rerenderWith } = renderTable({ data: files, total: 4, search: '' });
+    const list = document.getElementById('my-files-list');
+    expect(list).not.toBeNull();
+    if (list) {
+      list.scrollTop = 0;
+    }
+
+    rerenderWith({ data: files, total: 4, search: 'd' });
+    rerenderWith({ data: files, total: 4, search: 'do' });
+    rerenderWith({ data: files, total: 4, search: 'doc' });
+
+    expect(screen.getByRole('textbox', { name: 'com_files_filter' })).toHaveValue('doc');
+    expect(screen.queryAllByRole('menu', { hidden: true })).toHaveLength(0);
+  });
+
+  it('defers download queries until a row menu opens and runs download when clicked', async () => {
+    const user = userEvent.setup();
+    const files = makeFiles(3);
+    const getDownload = (dataService.getFileDownload as jest.Mock).mockResolvedValue({
+      data: new Blob(['hello'], { type: 'text/plain' }),
+      headers: {
+        'x-file-metadata': encodeURIComponent(JSON.stringify(files[0])),
+      },
+    });
+    getDownload.mockClear();
+    const anchorClick = jest
+      .spyOn(HTMLAnchorElement.prototype, 'click')
+      .mockImplementation(() => {});
+    const originalCreateObjectURL = window.URL.createObjectURL;
+    const originalRevokeObjectURL = window.URL.revokeObjectURL;
+    window.URL.createObjectURL = jest.fn(() => 'blob:mock-download');
+    window.URL.revokeObjectURL = jest.fn();
+
+    try {
+      renderTable({ data: files, total: 3, hasNextPage: false });
+      expect(getDownload).not.toHaveBeenCalled();
+
+      const actionsTrigger = screen.getByRole('button', {
+        name: 'com_files_action_for:{"action":"com_assistants_actions","name":"Document 000.txt"}',
+      });
+      await user.click(actionsTrigger);
+      const downloadItem = await screen.findByRole('menuitem', { name: 'com_ui_download' });
+      await user.click(downloadItem);
+
+      await waitFor(() => expect(getDownload).toHaveBeenCalledWith('user-1', 'file-0'));
+    } finally {
+      anchorClick.mockRestore();
+      getDownload.mockReset();
+      window.URL.createObjectURL = originalCreateObjectURL;
+      window.URL.revokeObjectURL = originalRevokeObjectURL;
+    }
+  });
+
+  it('keeps the row menu trigger active while open and left-aligns all row menu items', async () => {
+    const user = userEvent.setup();
+    renderTable({ data: makeFiles(2), total: 2, hasNextPage: false });
+    const actionsTrigger = screen.getByRole('button', {
+      name: 'com_files_action_for:{"action":"com_assistants_actions","name":"Document 000.txt"}',
+    });
+    expect(actionsTrigger).toHaveAttribute('aria-expanded', 'false');
+    expect(actionsTrigger).toHaveClass('aria-expanded:bg-surface-hover-alt');
+
+    await user.click(actionsTrigger);
+    expect(actionsTrigger).toHaveAttribute('aria-expanded', 'true');
+
+    const details = await screen.findByRole('menuitem', { name: 'com_ui_details' });
+    const download = screen.getByRole('menuitem', { name: 'com_ui_download' });
+    const remove = screen.getByRole('menuitem', { name: 'com_ui_delete' });
+
+    for (const item of [details, download, remove]) {
+      expect(item).toHaveClass('justify-start', 'text-start', 'font-normal');
+      expect(item).not.toHaveClass('justify-center');
+    }
+    expect(details.tagName).toBe('BUTTON');
+    expect(remove.tagName).toBe('BUTTON');
+  });
+
+  it('centers the empty state inside the Files table container without row hover styling', () => {
+    const { rerenderWith } = renderTable({ data: [], total: 0, hasNextPage: false });
+    const list = document.getElementById('my-files-list');
+    expect(list).toHaveClass('flex', 'flex-col');
+    const table = screen.getByRole('table');
+    expect(table).toHaveClass('h-full');
+    const emptyText = screen.getByText('com_files_empty_library');
+    expect(table).toContainElement(emptyText);
+
+    const emptyRow = emptyText.closest('tr');
+    expect(emptyRow).not.toBeNull();
+    expect(emptyRow).not.toHaveClass('hover:bg-surface-hover');
+    expect(emptyRow?.className ?? '').not.toMatch(/\bhover:/);
+
+    rerenderWith({ data: [], total: 0, hasNextPage: false, search: 'missing' });
+    const filteredEmptyRow = screen.getByText('com_files_no_results').closest('tr');
+    expect(filteredEmptyRow).not.toBeNull();
+    expect(filteredEmptyRow).not.toHaveClass('hover:bg-surface-hover');
+    expect(filteredEmptyRow?.className ?? '').not.toMatch(/\bhover:/);
+  });
+
+  it('aligns toolbar input, Filters, and Sort controls on the same border token, radius, and height', () => {
+    const { rerenderWith } = renderTable({ data: [], total: 0, hasNextPage: false });
+    const filterInput = screen.getByRole('textbox', { name: 'com_files_filter' });
+    const filtersButton = screen.getByRole('button', { name: 'com_files_filters' });
+    const sortButton = screen.getByRole('button', { name: 'com_ui_sort' });
+
+    for (const control of [filterInput, filtersButton, sortButton]) {
+      expect(control).toHaveClass(
+        'border',
+        'border-border-control',
+        'rounded-lg',
+        'h-theme-button-sm',
+      );
+      expect(control).not.toHaveClass('border-border-light');
+    }
+
+    expect(filtersButton).toBeDisabled();
+    expect(filtersButton).toHaveClass('disabled:opacity-100', 'disabled:text-text-primary/50');
+    expect(filtersButton).toHaveAttribute('aria-pressed', 'false');
+    expect(sortButton).not.toHaveAttribute('aria-pressed');
+
+    rerenderWith({ data: makeFiles(2), total: 2, source: FileSources.local });
+    const activeFilters = screen.getByRole('button', {
+      name: 'com_ui_filters_active:{"count":1}',
+    });
+    expect(activeFilters).toHaveAttribute('aria-pressed', 'true');
+    expect(activeFilters).toHaveClass(
+      'border',
+      'border-border-control',
+      'rounded-lg',
+      'h-theme-button-sm',
+    );
   });
 });

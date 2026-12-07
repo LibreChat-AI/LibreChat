@@ -175,7 +175,7 @@ const renderDeleteButton = (
   <Button
     variant="destructive"
     className={cn(
-      'bg-surface-tertiary text-text-primary hover:bg-surface-tertiary mt-4 w-full gap-0 transition-all duration-200',
+      'bg-surface-tertiary text-text-primary hover:bg-surface-tertiary mt-4 w-full gap-0',
       isLocked
         ? 'cursor-not-allowed opacity-30 disabled:opacity-30'
         : 'bg-surface-destructive text-text-on-status hover:bg-surface-destructive-hover disabled:opacity-100',

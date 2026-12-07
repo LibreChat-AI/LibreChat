@@ -133,12 +133,7 @@ const RevokeKeysButton = ({
             <Button variant="outline" onClick={() => setOpen(false)}>
               {localize('com_ui_cancel')}
             </Button>
-            <Button
-              variant="destructive"
-              onClick={onClick}
-              disabled={isLoading}
-              className="transition-all duration-200"
-            >
+            <Button variant="destructive" onClick={onClick} disabled={isLoading}>
               {isLoading ? <Spinner /> : localize('com_ui_revoke')}
             </Button>
           </OGDialogFooter>

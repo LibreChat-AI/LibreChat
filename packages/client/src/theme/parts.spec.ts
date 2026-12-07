@@ -65,6 +65,20 @@ describe('composer palette styles', () => {
       expect(reducedMotion).toMatch(new RegExp(`\\.${name}[\\s,{:[]`));
     },
   );
+
+  it('keeps virtualized palette grid height and resizable popovers free of layout transitions', () => {
+    expect(parts).not.toMatch(/\.composer-palette-rows\s+\.ReactVirtualized__Grid/);
+    expect(parts).not.toMatch(/\.animate-composer-popover-resize[\s,{]/);
+  });
+
+  it('uses an ease-out curve for departing palette rows', () => {
+    expect(parts).toMatch(
+      /\.animate-composer-palette-row-out\s*\{[^}]*cubic-bezier\(0\.23,\s*1,\s*0\.32,\s*1\)/,
+    );
+    expect(parts).not.toMatch(
+      /\.animate-composer-palette-row-out\s*\{[^}]*cubic-bezier\(0\.4,\s*0,\s*1,\s*1\)/,
+    );
+  });
 });
 
 /** The plain top-level rules of the app stylesheet: what can outrank a rule of `parts.css`. */
@@ -243,5 +257,22 @@ describe('in-flight label sweep in Firefox', () => {
       /\.shimmer-band \{[^}]*mask: var\(--shimmer-mask\)[^}]*animation: shimmer-band 2s linear infinite;/,
     );
     expect(elsewhere).toMatch(/\.shimmer-copy \{[^}]*animation: shimmer-copy 2s linear infinite;/);
+  });
+});
+
+describe('attachment settle styles', () => {
+  it('keeps transform-origin without permanent will-change and scopes transitions to settling', () => {
+    const baseRule = parts.match(/\.attachment-settle\s*\{([^}]*)\}/);
+    expect(baseRule).not.toBeNull();
+    expect(baseRule?.[1]).toContain('transform-origin: center top;');
+    expect(baseRule?.[1]).not.toContain('will-change');
+
+    expect(parts).toMatch(/\.attachment-settle\[data-settle='entering'\]/);
+    expect(parts).toMatch(
+      /\.attachment-settle\[data-settle='settling'\][\s\S]*?opacity 200ms cubic-bezier\(0\.23, 1, 0\.32, 1\)/,
+    );
+    expect(reducedMotion).toContain(".attachment-settle[data-settle='entering']");
+    expect(reducedMotion).toContain(".attachment-settle[data-settle='settling']");
+    expect(reducedMotion).toContain('transition: none;');
   });
 });

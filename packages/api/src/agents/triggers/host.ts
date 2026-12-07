@@ -17,7 +17,7 @@ import {
   EVENT_ACTOR_DETACHED_COMPLETION_TYPE,
   parseAgentEventActorDetachedCompletion,
 } from './detachedAction';
-import { SUBSCRIPTION_SOURCE } from '~/agents/authority/context';
+import { MANUAL_SUBSCRIPTION_EVENT, SUBSCRIPTION_SOURCE } from '~/agents/authority/context';
 import { readRunTrigger } from '~/agents/authority/trigger';
 import { fill } from '~/agents/events/placeholders';
 import { dispatchAgentTrigger } from './dispatch';
@@ -103,6 +103,8 @@ export interface AgentTriggerExecutionErrorOptions {
   code?: string;
   status?: number;
   retryAfter?: string;
+  /** Exact readiness deadline, not subject to the polling backoff floor. */
+  deferUntil?: Date;
 }
 
 /**
@@ -118,6 +120,7 @@ export class AgentTriggerExecutionError extends Error {
   readonly code?: string;
   readonly status?: number;
   readonly retryAfter?: string;
+  readonly deferUntil?: Date;
 
   constructor(message: string, options: AgentTriggerExecutionErrorOptions) {
     super(message);
@@ -129,6 +132,7 @@ export class AgentTriggerExecutionError extends Error {
     this.code = options.code;
     this.status = options.status;
     this.retryAfter = options.retryAfter;
+    this.deferUntil = options.deferUntil;
   }
 }
 
@@ -211,8 +215,10 @@ export interface AgentTriggerExecutionHost {
     options?: {
       signal?: AbortSignal;
       attempt?: number;
+      requeued?: boolean;
       maxAttempts?: number;
       deliveryClaimToken?: string;
+      completionSettleUntil?: Date;
       requiredWorkerCapability?: string;
     },
   ) => Promise<AgentTriggerExecutionResult>;
@@ -610,6 +616,7 @@ function canReleasePreparedResult(error: AgentTriggerExecutionError): boolean {
     return true;
   }
   if (
+    (error.code === 'GENERATION_PREDECESSOR_MISMATCH' && error.deferWithoutAttempt === true) ||
     error.code === 'PARENT_NOT_READY' ||
     error.code === 'PARENT_STATE_UNAVAILABLE' ||
     error.code === 'EVENT_ACTOR_NOT_READY'
@@ -726,9 +733,13 @@ async function startRun(
       setupValue(
         () =>
           deps.getBaseUrl(
-            detachedCompletion == null && readyPreparation?.admissionSource == null
-              ? undefined
-              : { localOnly: true },
+            detachedCompletion != null ||
+              readyPreparation?.admissionSource != null ||
+              (mode === 'fire' &&
+                envelope.event.source.type === SUBSCRIPTION_SOURCE &&
+                envelope.event.type === MANUAL_SUBSCRIPTION_EVENT)
+              ? { localOnly: true }
+              : undefined,
           ),
         mode,
         scope,
@@ -739,6 +750,11 @@ async function startRun(
       throw error;
     });
     const run = envelope.mode === 'fire' ? envelope.run : undefined;
+    const scheduleRetry =
+      run?.conversationId != null &&
+      envelope.event.source.type === 'schedule' &&
+      envelope.event.type === 'schedule.occurrence' &&
+      ((context.attempt ?? 0) > 1 || context.requeued === true);
     const timezone = run?.timezone ?? resolvedTimezone;
     const url = mode === 'fire' ? fireUrl(baseUrl) : continueUrl(baseUrl);
     const fetcher: AgentTriggerFetch = deps.fetch ?? globalThis.fetch;
@@ -856,6 +872,7 @@ async function startRun(
               ...(run?.metadata !== undefined && {
                 metadata: run.metadata,
               }),
+              ...(scheduleRetry && { scheduleRetry: true }),
               /** What a subscription's event was about, for the turn's first message and
                * the model. The router wrote this payload from the bounded catalog fields, so
                * unlike an outside sender's payload it cannot outgrow the chat route's body
@@ -918,7 +935,10 @@ async function startRun(
       const deferredContinue =
         mode === 'continue' &&
         response.status === 409 &&
-        ['PARENT_NOT_READY', 'EVENT_ACTOR_NOT_READY'].includes(errorCode(payload) ?? '');
+        (['PARENT_NOT_READY', 'EVENT_ACTOR_NOT_READY'].includes(errorCode(payload) ?? '') ||
+          ((envelope.event.type === 'subagent.completion' ||
+            envelope.event.type === 'background-tool.completion') &&
+            errorCode(payload) === 'GENERATION_PREDECESSOR_MISMATCH'));
       throw executionError(`Agent trigger ${mode} was rejected (${response.status}): ${message}`, {
         mode,
         certainty: 'definite',

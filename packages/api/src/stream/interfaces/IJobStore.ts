@@ -1054,6 +1054,9 @@ export interface ScheduleCleanupScope {
 }
 
 export interface IJobStore {
+  /** The latest observed epoch, or zero when no generation evidence exists. */
+  getGenerationEpoch?(streamId: string): Promise<number>;
+
   /** Only an active exact generation can enable, accept, or claim this one-shot request. */
   updateQueuedCompaction?(
     streamId: string,
@@ -1070,6 +1073,13 @@ export interface IJobStore {
   /** Synchronous exact-epoch notification after a retained stale transition.
    * Cancellation is not drain acknowledgement; provider owners still record drain. */
   setStaleGenerationHandler?(handler?: (streamId: string, createdAt: number) => void): void;
+
+  /** Notified after this store's stale reap wins, with the job it reaped. The
+   * steers it parked can then be promoted; the reap itself never waits. */
+  setStaleReapHandler?(handler?: (job: SerializableJobData) => void): void;
+
+  /** Plain read of the parked payload, without the claim's owner gate or lease. */
+  readParkedSteers?(streamId: string): Promise<string | undefined>;
 
   initialize(): Promise<void>;
 

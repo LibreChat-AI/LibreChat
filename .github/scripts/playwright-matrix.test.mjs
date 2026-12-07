@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { condition, interpolate } from './expressions.mjs';
+import { groups } from '../../e2e/setup/tooling.ts';
 
 const scriptsDir = fileURLToPath(new URL('.', import.meta.url));
 const workflow = yaml.load(
@@ -124,7 +125,7 @@ function resolve(github, { inputs = {}, select = {} } = {}) {
 const everyLane = { select: true, shards: true, mcp: true, apps: true, gate: true };
 
 /** True when the gate's only step runs, which is the step that fails the required check. */
-function gateFails(results, mcpRun = '') {
+function gateFails(results, mcpRun = '', groups = '') {
   return condition(workflow.jobs.e2e.steps[0].if, {
     needs: {
       shard_timings: { result: results.timings ?? 'success' },
@@ -132,6 +133,8 @@ function gateFails(results, mcpRun = '') {
       mcp_apps: { result: results.apps ?? 'success' },
       mcp_tool_list_changed: { result: results.mcp ?? 'success' },
       codegraph_select: { outputs: { mcp_run: mcpRun } },
+      tooling_select: { result: results.selection ?? 'success', outputs: { groups } },
+      e2e_tooling: { result: results.tooling ?? 'success' },
     },
   });
 }
@@ -438,6 +441,8 @@ test('the required gate still waits for all shards and rejects failures without 
     'e2e_shards',
     'mcp_tool_list_changed',
     'mcp_apps',
+    'tooling_select',
+    'e2e_tooling',
   ]);
   assert.equal(shards.strategy['fail-fast'], false);
   assert.match(gate.if, /!cancelled\(\)/);
@@ -464,6 +469,25 @@ test('a push to dev runs every lane on the pull request matrix with nothing narr
   /** No selector ran on a push, so a skipped MCP lane is a fault there, not a decision. */
   assert.equal(gateFails({ mcp: 'skipped' }), true);
   assert.equal(gateFails({ mcp: 'skipped' }, 'false'), false);
+  assert.equal(gateFails({ tooling: 'failure' }), true);
+  assert.equal(gateFails({ selection: 'failure' }), true);
+  /** The tooling specs may skip only when the selection named no group, which a push never does. */
+  assert.equal(gateFails({ tooling: 'skipped' }), true);
+  assert.equal(gateFails({ tooling: 'skipped' }, '', '[]'), false);
+});
+
+test('the tooling selection runs every group of e2e/setup/tooling.ts and filters each one', () => {
+  const select = workflow.jobs.tooling_select;
+  const all = JSON.parse(select.outputs.groups.match(/'(\[[^']*\])'/)[1]);
+  const paths = select.steps.find((step) => step.id === 'paths');
+  const filters = Object.keys(yaml.load(paths.with.filters));
+  const names = Object.keys(groups);
+  assert.deepEqual(all, names);
+  assert.deepEqual(filters, names);
+  assert.equal(
+    workflow.jobs.e2e_tooling.strategy.matrix.group,
+    '${{ fromJSON(needs.tooling_select.outputs.groups) }}',
+  );
 });
 
 test('dev pushes never cancel each other and share no group with any other event', () => {

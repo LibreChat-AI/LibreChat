@@ -39,6 +39,9 @@ import type {
   SubscriptionsResponse,
   SubscriptionRunsResponse,
   SubscriptionTestRequest,
+  SubscriptionRunRequest,
+  SubscriptionRunQueued,
+  ManualSubscriptionRun,
   SubscriptionTestResult,
   EventActivityPage,
   Subscription,
@@ -71,6 +74,7 @@ import type { TInsightsAccessResponse, TInsightsParams, TInsightsResponse } from
 import type { CodeSetupAttempt, CodeSetupApprovalRequest } from './codeSetup';
 import type { PlaygroundChange, PlaygroundState } from './playground';
 import type { RunGrantView, ConfirmRunGrant } from './types/runGrant';
+import type { CodeWorkspaceSelection } from './code/workspace';
 import type { WatchesResponse } from './types/watches';
 import type { TFileConfig } from './file-config';
 import type * as tl from './types/tools';
@@ -2521,8 +2525,11 @@ export const getActiveJobs = (): Promise<ActiveJobsResponse> => {
 export function getScheduleMCPConsent(id: string): Promise<RunGrantView> {
   return request.get(endpoints.scheduleMCPConsent(id));
 }
-export function getScheduleMCPOffer(agentId: string): Promise<RunGrantView> {
-  return request.post(endpoints.scheduleMCPOffer(), { agent_id: agentId });
+export function getScheduleMCPOffer(
+  agentId: string,
+  options?: { scheduleId?: string; codeWorkspaces?: CodeWorkspaceSelection[] | null },
+): Promise<RunGrantView> {
+  return request.post(endpoints.scheduleMCPOffer(), { agent_id: agentId, ...options });
 }
 export function confirmScheduleMCPConsent(
   id: string,
@@ -2588,6 +2595,13 @@ export function getAgentEventSubscriptionRuns(
 ): Promise<SubscriptionRunsResponse> {
   return request.get(endpoints.agentEventSubscriptionRuns(id, limit));
 }
+export function getAgentEventSubscriptionReceipt(
+  id: string,
+  key: string,
+  options: { signal?: AbortSignal; timeout: number },
+): Promise<ManualSubscriptionRun> {
+  return request.get(endpoints.agentEventSubscriptionReceipt(id, key), options);
+}
 /** What the subscription's latest events did, the latest first; `before` pages further back. */
 export function getAgentEventSubscriptionActivity(
   id: string,
@@ -2604,6 +2618,13 @@ export function getAgentEventSetupActivity(before?: string): Promise<EventActivi
   return request.get(endpoints.agentEventSetupActivity(before));
 }
 /** Runs a sample of one event type through the subscription's rules; nothing is started. */
+export function runAgentEventSubscription(
+  id: string,
+  body: SubscriptionRunRequest,
+): Promise<SubscriptionRunQueued> {
+  return request.post(endpoints.agentEventSubscriptionRun(id), body);
+}
+
 export function testAgentEventSubscription(
   id: string,
   body: SubscriptionTestRequest,

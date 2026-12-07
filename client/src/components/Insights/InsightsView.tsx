@@ -1,8 +1,15 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { AlertCircle, Check, Minus } from 'lucide-react';
 import { Navigate, useSearchParams } from 'react-router-dom';
-import { AlertCircle, Check, Info, Minus, Search } from 'lucide-react';
-import { Button, Input, MultiSelect, Spinner, TooltipAnchor } from '@librechat/client';
+import {
+  Button,
+  FilterInput,
+  InfoHoverCard,
+  MultiSelect,
+  Spinner,
+  TooltipAnchor,
+} from '@librechat/client';
 import {
   INSIGHTS_MAX_RANGE_DAYS,
   INSIGHTS_SEARCH_MAX_LENGTH,
@@ -16,6 +23,7 @@ import type {
   TInsightsUser,
 } from 'librechat-data-provider';
 import type { TranslationKeys } from '~/hooks';
+import { formatDateWithFormatter, formatRecentChatDate, parseValidDate } from './dates';
 import { clearAgentFilters, shouldRecoverAgentFilters } from './agentFilters';
 import { useGetStartupConfig, useInsightsQuery } from '~/data-provider';
 import { useAuthContext, useDocumentTitle, useLocalize } from '~/hooks';
@@ -57,41 +65,37 @@ function formatExactValue(value: number, locale: string) {
   return new Intl.NumberFormat(locale).format(value);
 }
 
-function formatDate(value: string, locale: string) {
-  return new Intl.DateTimeFormat(locale, {
-    month: 'short',
-    day: 'numeric',
-    year: 'numeric',
-  }).format(new Date(value));
+function displayUserName(name: string | null | undefined, localize: Localize) {
+  return (typeof name === 'string' ? name.trim() : '') || localize('com_insights_unknown_user');
 }
 
-function formatRecentChatDate(value: string, locale: string) {
-  const date = new Date(value);
-  const now = new Date();
-  const elapsedMinutes = Math.floor((now.getTime() - date.getTime()) / 60_000);
-  const relativeTime = new Intl.RelativeTimeFormat(locale, { numeric: 'auto', style: 'narrow' });
+const isOverflowing = (event: React.MouseEvent<HTMLElement>) => {
+  const target = event.currentTarget;
+  return target.scrollWidth > target.clientWidth || target.scrollHeight > target.clientHeight;
+};
 
-  if (elapsedMinutes < 1) {
-    return relativeTime.format(0, 'minute');
+function TruncatedText({
+  text,
+  className,
+  dir,
+}: {
+  text: string;
+  className?: string;
+  dir?: 'ltr' | 'rtl' | 'auto';
+}) {
+  if (!text) {
+    return null;
   }
-  if (elapsedMinutes < 60) {
-    return relativeTime.format(-elapsedMinutes, 'minute');
-  }
-  if (elapsedMinutes < 24 * 60) {
-    return relativeTime.format(-Math.floor(elapsedMinutes / 60), 'hour');
-  }
-  if (elapsedMinutes < 7 * 24 * 60) {
-    return relativeTime.format(-Math.floor(elapsedMinutes / (24 * 60)), 'day');
-  }
-  return new Intl.DateTimeFormat(locale, {
-    month: 'short',
-    day: 'numeric',
-    ...(date.getFullYear() === now.getFullYear() ? {} : { year: 'numeric' }),
-  }).format(date);
-}
-
-function displayUserName(name: string, localize: Localize) {
-  return name || localize('com_insights_unknown_user');
+  return (
+    <TooltipAnchor
+      description={text}
+      showOnHover={isOverflowing}
+      className="cursor-default"
+      render={<span dir={dir} className={cn('block', className)} />}
+    >
+      {text}
+    </TooltipAnchor>
+  );
 }
 
 function responseStatus(error: unknown) {
@@ -145,48 +149,185 @@ function Sparkline({
   locale: string;
 }) {
   const patternId = useId().replace(/:/g, '');
+  const tooltipId = useId();
   const [activeIndex, setActiveIndex] = useState<number>();
-  const points = useMemo(() => {
+  const [bounds, setBounds] = useState<{ width: number; height: number } | null>(null);
+  const chartRef = useRef<HTMLDivElement | null>(null);
+  const boundsRef = useRef<{ left: number; width: number; height: number } | null>(null);
+  const frameRef = useRef<number | null>(null);
+  const pointerXRef = useRef<number>(0);
+
+  const { points, line, area } = useMemo(() => {
     if (values.length < 2) {
-      return [];
+      return { points: [], line: '', area: '' };
     }
     const maximum = Math.max(1, ...values.map((point) => point.value));
-    return values.map((point, index) => ({
+    const computed = values.map((point, index) => ({
       ...point,
       x: (index / (values.length - 1)) * 300,
       y: 52 - (point.value / maximum) * 46,
     }));
+    return {
+      points: computed,
+      line: computed.map((point) => `${point.x},${point.y}`).join(' '),
+      area: `M 0 56 L ${computed.map((point) => `${point.x} ${point.y}`).join(' L ')} L 300 56 Z`,
+    };
   }, [values]);
 
+  const formatter = useMemo(
+    () =>
+      new Intl.DateTimeFormat(locale, {
+        month: 'short',
+        day: 'numeric',
+        year: 'numeric',
+        timeZone: 'UTC',
+      }),
+    [locale],
+  );
+
+  useEffect(
+    () => () => {
+      if (frameRef.current != null) {
+        window.cancelAnimationFrame(frameRef.current);
+      }
+    },
+    [],
+  );
+
+  useEffect(() => {
+    if (activeIndex == null || typeof ResizeObserver === 'undefined') {
+      return;
+    }
+    const node = chartRef.current;
+    if (!node) {
+      return;
+    }
+    const observer = new ResizeObserver(() => {
+      const rect = node.getBoundingClientRect();
+      const measured = { left: rect.left, width: rect.width, height: rect.height };
+      boundsRef.current = measured;
+      setBounds((current) =>
+        current && current.width === measured.width && current.height === measured.height
+          ? current
+          : { width: measured.width, height: measured.height },
+      );
+    });
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [activeIndex]);
+
   if (points.length < 2) {
-    return <div className="h-14" />;
+    return <div className="mt-2 h-14" />;
   }
 
-  const line = points.map((point) => `${point.x},${point.y}`).join(' ');
-  const area = `M 0 56 L ${points.map((point) => `${point.x} ${point.y}`).join(' L ')} L 300 56 Z`;
-  const activePoint = activeIndex == null ? undefined : points[activeIndex];
-  const formatter = new Intl.DateTimeFormat(locale, {
-    month: 'short',
-    day: 'numeric',
-    year: 'numeric',
-    timeZone: 'UTC',
-  });
+  const measureBounds = (element: HTMLDivElement) => {
+    const rect = element.getBoundingClientRect();
+    const measured = { left: rect.left, width: rect.width, height: rect.height };
+    boundsRef.current = measured;
+    setBounds((current) =>
+      current && current.width === measured.width && current.height === measured.height
+        ? current
+        : { width: measured.width, height: measured.height },
+    );
+    return measured;
+  };
+
+  const clearPendingFrame = () => {
+    if (frameRef.current != null) {
+      window.cancelAnimationFrame(frameRef.current);
+      frameRef.current = null;
+    }
+  };
+
+  const handleMouseMove = (event: React.MouseEvent<HTMLDivElement>) => {
+    pointerXRef.current = event.clientX;
+    if (frameRef.current != null) {
+      return;
+    }
+    const element = event.currentTarget;
+    frameRef.current = window.requestAnimationFrame(() => {
+      frameRef.current = null;
+      const currentBounds =
+        boundsRef.current && boundsRef.current.width > 0
+          ? boundsRef.current
+          : measureBounds(element);
+      if (currentBounds.width <= 0) {
+        return;
+      }
+      const ratio = Math.max(
+        0,
+        Math.min(1, (pointerXRef.current - currentBounds.left) / currentBounds.width),
+      );
+      const nextIndex = Math.round(ratio * (points.length - 1));
+      setActiveIndex((current) => (current === nextIndex ? current : nextIndex));
+    });
+  };
+
+  const handleKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    if (event.key === 'Escape') {
+      setActiveIndex(undefined);
+      return;
+    }
+    if (event.key === 'ArrowLeft') {
+      event.preventDefault();
+      setActiveIndex((current) => Math.max(0, (current ?? points.length - 1) - 1));
+      return;
+    }
+    if (event.key === 'ArrowRight') {
+      event.preventDefault();
+      setActiveIndex((current) => Math.min(points.length - 1, (current ?? 0) + 1));
+      return;
+    }
+    if (event.key === 'Home') {
+      event.preventDefault();
+      setActiveIndex(0);
+      return;
+    }
+    if (event.key === 'End') {
+      event.preventDefault();
+      setActiveIndex(points.length - 1);
+    }
+  };
+
+  const clampedIndex =
+    activeIndex == null ? undefined : Math.max(0, Math.min(activeIndex, points.length - 1));
+  const activePoint = clampedIndex == null ? undefined : points[clampedIndex];
+  const xRatio = activePoint ? activePoint.x / 300 : 0;
+  const yRatio = activePoint ? activePoint.y / 56 : 0;
+  const tooltipRatio = Math.max(0.14, Math.min(0.86, xRatio));
+  const usePixelTransforms = bounds != null && bounds.width > 0 && bounds.height > 0;
+  const formattedActiveDate = activePoint
+    ? formatDateWithFormatter(activePoint.date, formatter)
+    : '';
 
   return (
     <div
+      ref={chartRef}
       dir="ltr"
-      className="text-status-info relative mt-2 h-14 w-full outline-hidden"
+      className="text-status-info focus-visible:ring-text-primary relative mt-2 h-14 w-full rounded outline-hidden focus-visible:ring-2 focus-visible:ring-offset-2"
       role="img"
       tabIndex={0}
       aria-label={label}
-      onFocus={() => setActiveIndex(points.length - 1)}
-      onBlur={() => setActiveIndex(undefined)}
-      onMouseLeave={() => setActiveIndex(undefined)}
-      onMouseMove={(event) => {
-        const bounds = event.currentTarget.getBoundingClientRect();
-        const ratio = Math.max(0, Math.min(1, (event.clientX - bounds.left) / bounds.width));
-        setActiveIndex(Math.round(ratio * (points.length - 1)));
+      aria-describedby={activePoint ? tooltipId : undefined}
+      onFocus={(event) => {
+        measureBounds(event.currentTarget);
+        setActiveIndex(points.length - 1);
       }}
+      onBlur={() => {
+        clearPendingFrame();
+        boundsRef.current = null;
+        setActiveIndex(undefined);
+      }}
+      onMouseEnter={(event) => {
+        measureBounds(event.currentTarget);
+      }}
+      onMouseLeave={() => {
+        clearPendingFrame();
+        boundsRef.current = null;
+        setActiveIndex(undefined);
+      }}
+      onMouseMove={handleMouseMove}
+      onKeyDown={handleKeyDown}
     >
       <svg
         className="h-full w-full overflow-visible"
@@ -216,22 +357,45 @@ function Sparkline({
       {activePoint && (
         <>
           <span
-            className="bg-border-medium pointer-events-none absolute top-0 h-full w-px"
-            style={{ left: `${(activePoint.x / 300) * 100}%` }}
+            aria-hidden="true"
+            className="bg-border-medium pointer-events-none absolute top-0 left-0 h-full w-px"
+            style={
+              usePixelTransforms
+                ? { transform: `translate3d(${xRatio * bounds.width}px, 0, 0)` }
+                : { left: `${xRatio * 100}%` }
+            }
           />
           <span
-            className="bg-status-info ring-surface-primary pointer-events-none absolute size-2 -translate-x-1/2 -translate-y-1/2 rounded-full ring-2"
-            style={{
-              left: `${(activePoint.x / 300) * 100}%`,
-              top: `${(activePoint.y / 56) * 100}%`,
-            }}
+            aria-hidden="true"
+            className="bg-status-info ring-surface-primary pointer-events-none absolute top-0 left-0 size-2 rounded-full ring-2"
+            style={
+              usePixelTransforms
+                ? {
+                    transform: `translate3d(${xRatio * bounds.width}px, ${yRatio * bounds.height}px, 0) translate(-50%, -50%)`,
+                  }
+                : {
+                    left: `${xRatio * 100}%`,
+                    top: `${yRatio * 100}%`,
+                    transform: 'translate(-50%, -50%)',
+                  }
+            }
           />
           <span
-            className="border-border-light bg-surface-primary text-text-primary pointer-events-none absolute bottom-full mb-2 -translate-x-1/2 rounded-lg border px-2.5 py-1.5 text-xs whitespace-nowrap shadow-lg"
-            style={{ left: `${Math.max(14, Math.min(86, (activePoint.x / 300) * 100))}%` }}
+            id={tooltipId}
+            role="tooltip"
+            className="border-border-light bg-surface-primary text-text-primary pointer-events-none absolute bottom-full left-0 mb-2 rounded-lg border px-2.5 py-1.5 text-xs whitespace-nowrap shadow-lg"
+            style={
+              usePixelTransforms
+                ? {
+                    transform: `translate3d(${tooltipRatio * bounds.width}px, 0, 0) translateX(-50%)`,
+                  }
+                : {
+                    left: `${tooltipRatio * 100}%`,
+                    transform: 'translateX(-50%)',
+                  }
+            }
           >
-            {formatter.format(new Date(activePoint.date))}{' '}
-            <strong>{formatExactValue(activePoint.value, locale)}</strong>
+            {formattedActiveDate} <strong>{formatExactValue(activePoint.value, locale)}</strong>
           </span>
         </>
       )}
@@ -245,20 +409,7 @@ function KpiCard({ card, locale }: { card: KpiCardData; locale: string }) {
     <Panel>
       <h2 className="text-text-muted inline-flex items-center gap-1.5 text-sm font-normal">
         {card.title}
-        {card.description && (
-          <TooltipAnchor
-            description={card.description}
-            render={
-              <button
-                type="button"
-                aria-label={card.description}
-                className="text-text-muted hover:text-text-secondary"
-              >
-                <Info className="size-3.5" aria-hidden="true" />
-              </button>
-            }
-          />
-        )}
+        {card.description && <InfoHoverCard text={card.description} />}
       </h2>
       <div className="text-text-primary mt-3 text-4xl leading-none font-semibold tabular-nums">
         {formatValue(card.value, locale)}
@@ -283,9 +434,19 @@ function TablePanel({ title, children }: { title: React.ReactNode; children: Rea
 
 function UserCell({ name, email, localize }: { name: string; email: string; localize: Localize }) {
   return (
-    <div className="min-w-0">
-      <div className="text-text-primary truncate">{displayUserName(name, localize)}</div>
-      <div className="text-text-secondary truncate text-xs">{email}</div>
+    <div className="flex min-w-0 flex-col items-start">
+      <TruncatedText
+        text={displayUserName(name, localize)}
+        dir="auto"
+        className="text-text-primary max-w-full truncate"
+      />
+      {email && (
+        <TruncatedText
+          text={email}
+          dir="ltr"
+          className="text-text-secondary max-w-full truncate text-xs"
+        />
+      )}
     </div>
   );
 }
@@ -305,26 +466,36 @@ function TopUsersTable({
         <EmptyState message={localize('com_insights_no_data')} />
       ) : (
         <div className="overflow-x-auto">
-          <table className="w-full min-w-[26.25rem] text-start text-sm">
+          <table className="w-full min-w-[26.25rem] table-fixed text-start text-sm">
             <thead className="border-border-medium text-text-secondary border-b text-xs">
               <tr>
-                <th className="px-2 py-2 font-medium">{localize('com_insights_user')}</th>
-                <th className="px-2 py-2 text-end font-medium">
+                <th scope="col" className="px-2 py-2 text-start font-medium">
+                  {localize('com_insights_user')}
+                </th>
+                <th
+                  scope="col"
+                  className="w-[6.5rem] px-2 py-2 text-end font-medium whitespace-nowrap"
+                >
                   {localize('com_insights_messages')}
                 </th>
-                <th className="px-2 py-2 text-end font-medium">{localize('com_insights_chats')}</th>
+                <th
+                  scope="col"
+                  className="w-[5.5rem] px-2 py-2 text-end font-medium whitespace-nowrap"
+                >
+                  {localize('com_insights_chats')}
+                </th>
               </tr>
             </thead>
             <tbody className="divide-border-light divide-y">
               {rows.map((entry) => (
                 <tr key={entry.userId} className="hover:bg-surface-hover">
-                  <td className="px-2 py-3">
+                  <td className="overflow-hidden px-2 py-3">
                     <UserCell {...entry} localize={localize} />
                   </td>
-                  <td className="px-2 py-3 text-end tabular-nums">
+                  <td className="px-2 py-3 text-end whitespace-nowrap tabular-nums">
                     {formatExactValue(entry.messages, locale)}
                   </td>
-                  <td className="px-2 py-3 text-end tabular-nums">
+                  <td className="px-2 py-3 text-end whitespace-nowrap tabular-nums">
                     {formatExactValue(entry.conversations, locale)}
                   </td>
                 </tr>
@@ -347,23 +518,21 @@ function ChurnedUsersTable({
   locale: string;
 }) {
   const definition = localize('com_insights_churned_users_definition');
+  const dateFormatter = useMemo(
+    () =>
+      new Intl.DateTimeFormat(locale, {
+        month: 'short',
+        day: 'numeric',
+        year: 'numeric',
+      }),
+    [locale],
+  );
   return (
     <TablePanel
       title={
         <span className="inline-flex items-center gap-1.5">
           {localize('com_insights_churned_users')}
-          <TooltipAnchor
-            description={definition}
-            render={
-              <button
-                type="button"
-                aria-label={definition}
-                className="text-text-secondary hover:text-text-primary"
-              >
-                <Info className="size-4" aria-hidden="true" />
-              </button>
-            }
-          />
+          <InfoHoverCard text={definition} />
         </span>
       }
     >
@@ -374,17 +543,31 @@ function ChurnedUsersTable({
           <table className="w-full min-w-[35rem] table-fixed text-start text-sm">
             <thead className="border-border-medium text-text-secondary border-b text-xs">
               <tr>
-                <th className="w-[34%] px-2 py-2 font-medium">{localize('com_insights_user')}</th>
-                <th className="w-[12%] px-2 py-2 text-end font-medium">
+                <th scope="col" className="px-2 py-2 text-start font-medium">
+                  {localize('com_insights_user')}
+                </th>
+                <th
+                  scope="col"
+                  className="w-[5.75rem] px-2 py-2 text-end font-medium whitespace-nowrap"
+                >
                   {localize('com_insights_messages')}
                 </th>
-                <th className="w-[12%] px-2 py-2 text-end font-medium">
+                <th
+                  scope="col"
+                  className="w-[4.75rem] px-2 py-2 text-end font-medium whitespace-nowrap"
+                >
                   {localize('com_insights_chats')}
                 </th>
-                <th className="w-[21%] px-2 py-2 text-end font-medium">
+                <th
+                  scope="col"
+                  className="w-[6.5rem] px-2 py-2 text-end font-medium whitespace-nowrap"
+                >
                   {localize('com_insights_first_seen')}
                 </th>
-                <th className="w-[21%] px-2 py-2 text-end font-medium">
+                <th
+                  scope="col"
+                  className="w-[6.5rem] px-2 py-2 text-end font-medium whitespace-nowrap"
+                >
                   {localize('com_insights_last_seen')}
                 </th>
               </tr>
@@ -395,17 +578,17 @@ function ChurnedUsersTable({
                   <td className="overflow-hidden px-2 py-3">
                     <UserCell {...entry} localize={localize} />
                   </td>
-                  <td className="px-2 py-3 text-end tabular-nums">
+                  <td className="px-2 py-3 text-end whitespace-nowrap tabular-nums">
                     {formatExactValue(entry.messages, locale)}
                   </td>
-                  <td className="px-2 py-3 text-end tabular-nums">
+                  <td className="px-2 py-3 text-end whitespace-nowrap tabular-nums">
                     {formatExactValue(entry.conversations, locale)}
                   </td>
                   <td className="text-text-secondary px-2 py-3 text-end whitespace-nowrap">
-                    {formatDate(entry.firstSeen, locale)}
+                    {formatDateWithFormatter(entry.firstSeen, dateFormatter)}
                   </td>
                   <td className="text-text-secondary px-2 py-3 text-end whitespace-nowrap">
-                    {formatDate(entry.lastSeen, locale)}
+                    {formatDateWithFormatter(entry.lastSeen, dateFormatter)}
                   </td>
                 </tr>
               ))}
@@ -440,6 +623,12 @@ function LatestConversations({
   localize: Localize;
   locale: string;
 }) {
+  const searchInputId = useId();
+  const normalizedPages = Number.isFinite(pages) && pages > 0 ? Math.floor(pages) : 0;
+  const normalizedPage = Number.isFinite(page) && page > 0 ? Math.floor(page) : 1;
+  const totalPages = Math.max(1, normalizedPages);
+  const showPagination = rows.length > 0 || normalizedPage > 1 || normalizedPages > 1;
+
   return (
     <Panel className="overflow-hidden">
       <div className="mb-3 flex min-w-0 flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
@@ -449,33 +638,42 @@ function LatestConversations({
           </h2>
           {isFetching && <Spinner tone="secondary" className="size-4" />}
         </div>
-        <div className="relative w-full sm:max-w-md">
-          <Search
-            className="text-text-secondary pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2"
-            aria-hidden="true"
-          />
-          <Input
-            aria-label={localize('com_insights_search_placeholder')}
-            className="pl-9"
-            maxLength={INSIGHTS_SEARCH_MAX_LENGTH}
-            onChange={(event) => setSearch(event.target.value)}
-            placeholder={localize('com_insights_search_placeholder')}
-            value={search}
-          />
-        </div>
+        <FilterInput
+          inputId={searchInputId}
+          label={localize('com_insights_search_placeholder')}
+          maxLength={INSIGHTS_SEARCH_MAX_LENGTH}
+          onChange={(event) => setSearch(event.target.value)}
+          onClear={() => setSearch('')}
+          value={search}
+          containerClassName="w-full sm:max-w-md"
+        />
       </div>
       <div className="overflow-x-auto">
         <table className="w-full min-w-[56.25rem] table-fixed text-start text-sm">
           <thead className="border-border-medium text-text-secondary border-b text-xs">
             <tr>
-              <th className="w-[7.5rem] px-2 py-2 font-medium">{localize('com_insights_date')}</th>
-              <th className="w-[12rem] px-2 py-2 font-medium">{localize('com_insights_user')}</th>
-              <th className="w-[10rem] px-2 py-2 font-medium">{localize('com_insights_agent')}</th>
-              <th className="px-2 py-2 font-medium">{localize('com_insights_first_message')}</th>
-              <th className="w-20 px-2 py-2 text-end font-medium">
+              <th
+                scope="col"
+                className="w-[7.5rem] px-2 py-2 text-start font-medium whitespace-nowrap"
+              >
+                {localize('com_insights_date')}
+              </th>
+              <th scope="col" className="w-[12rem] px-2 py-2 text-start font-medium">
+                {localize('com_insights_user')}
+              </th>
+              <th scope="col" className="w-[10rem] px-2 py-2 text-start font-medium">
+                {localize('com_insights_agent')}
+              </th>
+              <th scope="col" className="px-2 py-2 text-start font-medium">
+                {localize('com_insights_first_message')}
+              </th>
+              <th
+                scope="col"
+                className="w-[6.5rem] px-2 py-2 text-end font-medium whitespace-nowrap"
+              >
                 {localize('com_insights_messages')}
               </th>
-              <th className="w-20 px-2 py-2 text-end font-medium">
+              <th scope="col" className="w-24 px-2 py-2 text-end font-medium whitespace-nowrap">
                 {localize('com_insights_total_tokens')}
               </th>
             </tr>
@@ -489,19 +687,31 @@ function LatestConversations({
                 <td className="text-text-secondary px-2 py-3 whitespace-nowrap">
                   {formatRecentChatDate(conversation.date, locale)}
                 </td>
-                <td className="px-2 py-3">
+                <td className="overflow-hidden px-2 py-3">
                   <UserCell {...conversation} localize={localize} />
                 </td>
-                <td className="text-text-secondary truncate px-2 py-3">{conversation.agentName}</td>
-                <td className="max-w-xl px-2 py-3">
-                  <span className="line-clamp-2">
-                    {conversation.firstMessage || localize('com_insights_no_message')}
-                  </span>
+                <td className="overflow-hidden px-2 py-3">
+                  <div className="flex min-w-0 items-start">
+                    <TruncatedText
+                      text={conversation.agentName}
+                      dir="auto"
+                      className="text-text-secondary max-w-full truncate"
+                    />
+                  </div>
                 </td>
-                <td className="px-2 py-3 text-end tabular-nums">
+                <td className="max-w-xl px-2 py-3">
+                  <div className="flex min-w-0 items-start">
+                    <TruncatedText
+                      text={conversation.firstMessage || localize('com_insights_no_message')}
+                      dir="auto"
+                      className="line-clamp-2 max-w-full wrap-anywhere"
+                    />
+                  </div>
+                </td>
+                <td className="px-2 py-3 text-end whitespace-nowrap tabular-nums">
                   {formatExactValue(conversation.messages, locale)}
                 </td>
-                <td className="px-2 py-3 text-end tabular-nums">
+                <td className="px-2 py-3 text-end whitespace-nowrap tabular-nums">
                   {formatValue(conversation.totalTokens, locale)}
                 </td>
               </tr>
@@ -518,27 +728,31 @@ function LatestConversations({
           }
         />
       )}
-      <div className="border-border-light text-text-secondary mt-3 flex items-center justify-between gap-3 border-t pt-3 text-sm">
-        <span>{localize('com_insights_page_of', { page, pages })}</span>
-        <div className="flex gap-2">
-          <Button
-            variant="outline"
-            size="sm"
-            disabled={isFetching || page <= 1}
-            onClick={() => setPage((value) => Math.max(1, value - 1))}
-          >
-            {localize('com_ui_prev')}
-          </Button>
-          <Button
-            variant="outline"
-            size="sm"
-            disabled={isFetching || page >= pages}
-            onClick={() => setPage((value) => value + 1)}
-          >
-            {localize('com_ui_next')}
-          </Button>
+      {showPagination && (
+        <div className="border-border-light text-text-secondary mt-3 flex items-center justify-between gap-3 border-t pt-3 text-sm">
+          <span>
+            {localize('com_insights_page_of', { page: normalizedPage, pages: totalPages })}
+          </span>
+          <div className="flex gap-2">
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={isFetching || normalizedPage <= 1}
+              onClick={() => setPage((value) => Math.max(1, Math.min(value - 1, totalPages)))}
+            >
+              {localize('com_ui_prev')}
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={isFetching || normalizedPage >= totalPages}
+              onClick={() => setPage((value) => value + 1)}
+            >
+              {localize('com_ui_next')}
+            </Button>
+          </div>
         </div>
-      </div>
+      )}
     </Panel>
   );
 }
@@ -681,11 +895,19 @@ export default function InsightsView() {
   }, [data, localize]);
 
   const handleSelectDateRange = (startDate: Date, endDate: Date) => {
+    const validStart = parseValidDate(startDate);
+    const validEnd = parseValidDate(endDate);
+    if (!validStart || !validEnd) {
+      return;
+    }
     if (dateRangeSelectionTimeout.current != null) {
       window.clearTimeout(dateRangeSelectionTimeout.current);
     }
     dateRangeSelectionTimeout.current = window.setTimeout(() => {
-      setCustomDateRange({ startDate: new Date(startDate), endDate: new Date(endDate) });
+      setCustomDateRange({
+        startDate: new Date(validStart.getTime()),
+        endDate: new Date(validEnd.getTime()),
+      });
       setPage(1);
       dateRangeSelectionTimeout.current = undefined;
     }, dateRangeSelectionDelayMs);
@@ -864,7 +1086,7 @@ export default function InsightsView() {
         </div>
       </header>
       <main className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto">
-        <div className="flex w-full min-w-0 flex-col gap-3 px-8 pt-8 pb-4">
+        <div className="flex w-full min-w-0 flex-col gap-3 px-4 pt-4 pb-4 sm:px-5 md:px-6 lg:px-8 lg:pt-8">
           {insights.isLoading && <LoadingState message={localize('com_insights_loading')} />}
           {insights.isError && (
             <Panel className="flex items-center gap-2">

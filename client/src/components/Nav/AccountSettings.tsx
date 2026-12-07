@@ -3,7 +3,7 @@ import { useSetAtom } from 'jotai';
 import { useSetRecoilState } from 'recoil';
 import * as Menu from '@ariakit/react/menu';
 import { useNavigate } from 'react-router-dom';
-import { GearIcon, Avatar } from '@librechat/client';
+import { GearIcon, Avatar, Skeleton, TooltipAnchor } from '@librechat/client';
 import {
   Archive,
   ChevronRight,
@@ -116,40 +116,56 @@ function AccountSettings({ collapsed = false }: { collapsed?: boolean }) {
   /** Asked once the menu has opened, and only where the deployment has events on. */
   const [opened, setOpened] = useState(false);
   const navigate = useNavigate();
-  const events = useEventSetupAccess(opened && startupConfig?.agentEventsEnabled === true);
-  const setsUpEvents =
+  const eventsEnabled =
     startupConfig?.agentEventsEnabled === true &&
+    startupConfig.automationsUnavailable !== 'clustered';
+  const events = useEventSetupAccess(opened && eventsEnabled);
+  const setsUpEvents =
+    eventsEnabled &&
     (events.data?.read === true || events.data?.manage === true || events.data?.use === true);
   const accountSettingsButtonRef = useRef<HTMLButtonElement>(null);
   /** The collapsed rail opens the menu beside it, toward the content. */
   const railSide = inlineSide(useDirection(), 'end');
+  const loadingEvents = events.isInitialLoading;
+  const trimmedEmail = user?.email?.trim();
+  const accountName = user?.name?.trim() || user?.username?.trim() || localize('com_nav_user');
+  const accountEmail = trimmedEmail || localize('com_nav_user');
 
   return (
     <Menu.MenuProvider
       placement={collapsed ? `${railSide}-end` : 'top-start'}
       setOpen={(open) => open && setOpened(true)}
     >
-      <Menu.MenuButton
-        ref={accountSettingsButtonRef}
-        aria-label={localize('com_nav_account_settings')}
-        data-testid="nav-user"
-        className={
-          collapsed
-            ? 'hover:bg-surface-nav-hover aria-[expanded=true]:bg-surface-nav-selected flex h-9 w-9 items-center justify-center rounded-lg transition-colors'
-            : 'hover:bg-surface-nav-hover aria-[expanded=true]:bg-surface-nav-selected flex h-auto w-full items-center gap-2 rounded-xl p-2 text-sm transition-all duration-200 ease-in-out'
+      <TooltipAnchor
+        description={collapsed ? localize('com_nav_account_settings') : accountName}
+        side={collapsed ? 'right' : 'top'}
+        render={
+          <Menu.MenuButton
+            ref={accountSettingsButtonRef}
+            aria-label={localize('com_nav_account_settings')}
+            data-testid="nav-user"
+            className={
+              collapsed
+                ? 'hover:bg-surface-nav-hover aria-[expanded=true]:bg-surface-nav-selected flex h-9 w-9 items-center justify-center rounded-lg transition-colors'
+                : 'hover:bg-surface-nav-hover aria-[expanded=true]:bg-surface-nav-selected duration-theme-fast flex h-auto w-full items-center gap-2 rounded-xl p-2 text-sm transition-colors ease-out motion-reduce:transition-none'
+            }
+          >
+            <div className={collapsed ? 'size-7 shrink-0' : 'h-8 w-8 shrink-0'}>
+              <div className="relative flex">
+                <Avatar user={user} size={collapsed ? 28 : 32} />
+              </div>
+            </div>
+            {!collapsed && (
+              <div
+                dir="auto"
+                className="text-text-primary min-w-0 grow truncate ltr:text-left rtl:text-right"
+              >
+                {accountName}
+              </div>
+            )}
+          </Menu.MenuButton>
         }
-      >
-        <div className={collapsed ? 'size-7 shrink-0' : 'h-8 w-8 shrink-0'}>
-          <div className="relative flex">
-            <Avatar user={user} size={collapsed ? 28 : 32} />
-          </div>
-        </div>
-        {!collapsed && (
-          <div className="text-text-primary grow overflow-hidden text-start text-ellipsis whitespace-nowrap">
-            {user?.name ?? user?.username ?? localize('com_nav_user')}
-          </div>
-        )}
-      </Menu.MenuButton>
+      />
       <Menu.Menu
         data-icon-motion-scope="account-menu"
         portal
@@ -161,9 +177,20 @@ function AccountSettings({ collapsed = false }: { collapsed?: boolean }) {
           translate: collapsed ? `${railSide === 'right' ? 4 : -4}px 0` : '0 -4px',
         }}
       >
-        <div className="text-text-secondary ms-3 me-2 py-2 text-sm" role="note">
-          {user?.email ?? localize('com_nav_user')}
-        </div>
+        <TooltipAnchor
+          description={accountEmail}
+          side="top"
+          focusable={false}
+          render={
+            <div
+              dir={trimmedEmail ? 'ltr' : undefined}
+              className="text-text-secondary ms-3 me-2 min-w-0 cursor-default truncate py-2 text-sm rtl:text-right"
+              role="note"
+            >
+              {accountEmail}
+            </div>
+          }
+        />
         <Menu.MenuSeparator className="bg-surface-hover -mx-1 my-1 h-px border-0" />
         <HelpSubmenu
           helpAndFaqURL={startupConfig?.helpAndFaqURL}
@@ -199,6 +226,16 @@ function AccountSettings({ collapsed = false }: { collapsed?: boolean }) {
             <Plug className="icon-md" aria-hidden="true" />
             {localize('com_nav_event_connections')}
           </Menu.MenuItem>
+        )}
+        {!setsUpEvents && loadingEvents && (
+          <div
+            aria-hidden="true"
+            data-testid="nav-event-connections-loading"
+            className="select-item pointer-events-none cursor-default text-sm"
+          >
+            <Skeleton className="icon-md shrink-0 rounded" />
+            <Skeleton className="h-5 w-24 rounded" />
+          </div>
         )}
         <Menu.MenuItem
           onClick={() => setShowSettings(true)}

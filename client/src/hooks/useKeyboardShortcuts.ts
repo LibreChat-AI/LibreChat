@@ -707,20 +707,20 @@ export function useShortcutActions(): ShortcutAction[] {
   const handleScrollToTop = useCallback(() => {
     const container = getMainScrollContainer();
     if (container) {
-      container.scrollTo({ top: 0, behavior: 'smooth' });
+      container.scrollTo({ top: 0, behavior: 'auto' });
       return true;
     }
-    window.scrollTo({ top: 0, behavior: 'smooth' });
+    window.scrollTo({ top: 0, behavior: 'auto' });
     return true;
   }, []);
 
   const handleScrollToBottom = useCallback(() => {
     const container = getMainScrollContainer();
     if (container) {
-      container.scrollTo({ top: container.scrollHeight, behavior: 'smooth' });
+      container.scrollTo({ top: container.scrollHeight, behavior: 'auto' });
       return true;
     }
-    window.scrollTo({ top: document.body.scrollHeight, behavior: 'smooth' });
+    window.scrollTo({ top: document.body.scrollHeight, behavior: 'auto' });
     return true;
   }, []);
 

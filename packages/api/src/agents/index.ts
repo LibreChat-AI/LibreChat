@@ -46,6 +46,7 @@ export type {
   ConnectionSharingDeps,
 } from './events/sharing';
 export * from './events/handlers';
+export { createManualActivity } from './events/manual';
 export * from './events/setup';
 export * from './events/sources';
 export * from './events/tokens';
@@ -65,6 +66,7 @@ export * from './harvest';
 export * from './backgroundCompletion';
 export * from './backgroundClaims';
 export * from './backgroundCompletionWakeup';
+export * from './completionBranch';
 export * from './initialize';
 export * from './instructions';
 export * from './legacy';
@@ -73,6 +75,7 @@ export * from './listingAvatars';
 export * from './lazySubagents';
 export * from './lazyHistory';
 export * from './memory';
+export * from './builder';
 export * from './management';
 export * from './failures';
 export * from './marketplace';

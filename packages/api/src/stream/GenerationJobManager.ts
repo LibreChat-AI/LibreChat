@@ -754,6 +754,19 @@ export interface GenerationSettledEvent {
 
 export type GenerationSettledListener = (event: GenerationSettledEvent) => void;
 
+/** A generation its server ended on the owner's behalf (a shutdown claim or a
+ * stale reap) after parking whatever steers it had accepted but not applied. */
+export interface InterruptedGeneration {
+  streamId: string;
+  createdAt: number;
+  conversationId: string;
+  userId: string;
+  tenantId?: string;
+  responseMessageId?: string;
+}
+
+export type InterruptedGenerationHandler = (target: InterruptedGeneration) => Promise<void>;
+
 export interface TerminalJobClaim {
   readonly streamId: string;
   readonly createdAt: number;
@@ -995,6 +1008,7 @@ class GenerationJobManagerClass {
   /** Makes terminal cleanup idempotent while keeping claims opaque to callers. */
   private terminalFinishPromises = new WeakMap<TerminalJobClaim, Promise<void>>();
   private generationSettledListeners = new Set<GenerationSettledListener>();
+  private interruptedHandler?: InterruptedGenerationHandler;
 
   /** Exact local runtime observed when a claim won; never clean a later runtime. */
   private terminalClaimRuntimes = new WeakMap<TerminalJobClaim, RuntimeJobState | null>();
@@ -1075,6 +1089,36 @@ class GenerationJobManagerClass {
       this.releaseJobOwnership(streamId, createdAt);
       // Keep buffers, subscribers and the open provider segment until its actual drain.
     });
+    store.setStaleReapHandler?.((job) => {
+      if (this.jobStore === store) void this.handleInterrupted(job);
+    });
+  }
+
+  /** Receives every generation this process ends on its owner's behalf, so the
+   * steers it parked can outlive the parked payload's short TTL. */
+  setInterruptedGenerationHandler(handler?: InterruptedGenerationHandler): void {
+    this.interruptedHandler = handler;
+  }
+
+  /** Never throws: a failed hand-off leaves the steers parked, as before. */
+  private async handleInterrupted(job: SerializableJobData): Promise<void> {
+    if (this.interruptedHandler == null || !job.userId) return;
+    try {
+      await this.interruptedHandler({
+        streamId: job.streamId,
+        createdAt: job.createdAt,
+        conversationId: job.conversationId ?? job.streamId,
+        userId: job.userId,
+        ...(job.tenantId != null && { tenantId: job.tenantId }),
+        /** An unsaved response leaves the user message as the turn's anchor. */
+        responseMessageId: job.responseMessageId ?? job.userMessage?.messageId,
+      });
+    } catch (error) {
+      logger.error(
+        `[GenerationJobManager] Interrupted steer hand-off failed: ${job.streamId}`,
+        error,
+      );
+    }
   }
 
   /**
@@ -1169,6 +1213,7 @@ class GenerationJobManagerClass {
     setGenerationJobsInFlight(previousStore, 0);
 
     this.jobStore.setStaleGenerationHandler?.(undefined);
+    this.jobStore.setStaleReapHandler?.(undefined);
     this.jobStore.setCompactionRetirement?.(undefined);
     this.jobStore = services.jobStore;
     this.setCompactionRetirement(services.retireCompaction);
@@ -3542,6 +3587,11 @@ class GenerationJobManagerClass {
       { ...job.metadata, createdAt: job.createdAt },
       job.finalEvent,
     );
+  }
+
+  async getGenerationEpoch(streamId: string): Promise<number> {
+    if (this.jobStore.getGenerationEpoch != null) return this.jobStore.getGenerationEpoch(streamId);
+    return (await this.jobStore.getJob(streamId))?.createdAt ?? 0;
   }
 
   async getJob(streamId: string): Promise<t.GenerationJob | undefined> {
@@ -10494,10 +10544,13 @@ class GenerationJobManagerClass {
         if (claim == null) {
           return;
         }
+        /** Started at once: the deployment's stop grace can be shorter than this budget. */
+        const handoff = this.handleInterrupted(job);
         try {
           if (job.compact && job.providerDrained === false) await this.retireCompaction?.(job);
         } finally {
           await this.finishTerminalJob(claim);
+          await handoff;
         }
       }),
     );
@@ -10576,6 +10629,7 @@ class GenerationJobManagerClass {
         : undefined;
     await this.finalizeOwnedJobsForShutdown(recovery);
     this.jobStore.setStaleGenerationHandler?.(undefined);
+    this.jobStore.setStaleReapHandler?.(undefined);
     await this.jobStore.destroy();
     this.eventTransport.destroy();
     /** Whatever the bounded wait left behind must not outlive this store: a later

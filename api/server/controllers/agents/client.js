@@ -19,7 +19,7 @@ const {
   resolveRequestTenantId,
   countTokens,
   getBalanceConfig,
-  omitTitleOptions,
+  prepareTitleClientOptions,
   getProviderConfig,
   resolveTitleConfig,
   formatMemoryContext,
@@ -90,6 +90,9 @@ const {
   canAgentGraphPause,
   resolveRunPause,
   waitsUnattended,
+  showsApprovalCard,
+  resolveAgentBuilderRunApproval,
+  resolveAgentBuilderAllowAlwaysPolicy,
   getPluginHookSource,
   captureAgentCheckpointGeneration,
   isContentFilterError,
@@ -4294,7 +4297,9 @@ class AgentClient extends BaseClient {
         ? markToolApprovalAllowAlways(
             markNativeCodeToolApprovalRequests(interrupt.payload, reachableAgents),
             {
-              policy: appConfig?.endpoints?.[EModelEndpoint.agents]?.toolApproval,
+              policy: resolveAgentBuilderAllowAlwaysPolicy(
+                appConfig?.endpoints?.[EModelEndpoint.agents],
+              ),
               agents: reachableAgents,
               aliases: getRunMCPToolAliases(run),
               storedTools: resolveRunToolApprovalAllows(
@@ -4461,6 +4466,11 @@ class AgentClient extends BaseClient {
         endpoint: agentsEConfig?.toolApproval,
         attachedCodeEnvironment: attachedCodeEnvironmentAgentIds.size > 0,
         ownerApproval: runGrant?.mayAsk === true,
+        asks: resolveAgentBuilderRunApproval({
+          config: agentsEConfig,
+          agents: topLevelAgents,
+          approvalCard: showsApprovalCard(this.options.req),
+        }).asks,
       });
       const resolvedToolApprovalHooks = isHITLEnabled(effectiveToolApprovalPolicy)
         ? buildToolApprovalHooks({
@@ -4932,6 +4942,7 @@ class AgentClient extends BaseClient {
           // leave this off so an approval-gated tool can't pause where there's no resume path.
           // So does a scheduled run on a deployment that could not hold its pause.
           hitlCapable: pause.capable,
+          approvalCard: showsApprovalCard(this.options.req),
           pauseGap: pause.missing,
           toolApprovalStorage: db,
           resolvedToolApprovalHooks,
@@ -5764,6 +5775,7 @@ class AgentClient extends BaseClient {
         // The resumed run can pause AGAIN (another tool, a follow-up question), and this
         // controller owns that lifecycle, so it must keep the HITL wiring on the rebuilt run.
         hitlCapable: true,
+        approvalCard: showsApprovalCard(this.options.req),
         toolApprovalStorage: db,
         reviewedToolApprovals,
         resolvedToolApprovalHooks,
@@ -6122,39 +6134,11 @@ class AgentClient extends BaseClient {
     }
 
     /** @type {import('@librechat/agents').ClientOptions} */
-    clientOptions = { ...options.llmConfig };
-    if (options.configOptions) {
-      clientOptions.configuration = options.configOptions;
-    }
-
-    if (clientOptions.maxTokens != null) {
-      delete clientOptions.maxTokens;
-    }
-    if (clientOptions?.modelKwargs?.max_completion_tokens != null) {
-      delete clientOptions.modelKwargs.max_completion_tokens;
-    }
-    if (clientOptions?.modelKwargs?.max_output_tokens != null) {
-      delete clientOptions.modelKwargs.max_output_tokens;
-    }
-
-    /** `omitTitleOptions` drops the Anthropic `clientOptions` carrier (thinking,
-     *  streaming, etc.), which would also drop its `defaultHeaders` — preserve the
-     *  original `clientOptions` object so gateway/reverse-proxy metadata still
-     *  reaches title requests (the proxy may require it for auth/routing). Restore
-     *  the SAME object reference, not a copy: the Vertex `createClient` closure from
-     *  `getLLMConfig` closes over this object, so `resolveConfigHeaders` must mutate
-     *  the very object the client is built from. */
-    const anthropicClientOptions = clientOptions?.clientOptions;
-
-    clientOptions = Object.assign(
-      Object.fromEntries(
-        Object.entries(clientOptions).filter(([key]) => !omitTitleOptions.has(key)),
-      ),
-    );
-
-    if (anthropicClientOptions?.defaultHeaders != null && clientOptions.clientOptions == null) {
-      clientOptions.clientOptions = anthropicClientOptions;
-    }
+    clientOptions = prepareTitleClientOptions({
+      llmConfig: options.llmConfig,
+      configOptions: options.configOptions,
+      titleMethod: titleConfig.titleMethod,
+    });
 
     if (
       provider === Providers.GOOGLE &&

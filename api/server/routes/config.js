@@ -28,6 +28,7 @@ const {
   getClientLimits,
   resolvePullRequestCapabilities,
   eventsCapabilities,
+  resolveAutomationsAvailability,
   resolvePreLoginAppConfig,
   withSafePolicyLinks,
   resolveCompactionCapabilities,
@@ -266,6 +267,8 @@ router.get('/', async function (req, res) {
       return res.status(200).send(payload);
     }
 
+    const automations = resolveAutomationsAvailability(req, res);
+
     const [appConfig, conversationListLimits] = await Promise.all([
       getAppConfig({
         ...getAppConfigOptionsFromUser(req.user),
@@ -351,6 +354,7 @@ router.get('/', async function (req, res) {
       ...resolvePullRequestCapabilities(appConfig, process.env),
       /** Lets the client skip asking who may set agent events up when they are off. */
       ...eventsCapabilities(appConfig?.endpoints?.[EModelEndpoint.agents]?.events),
+      ...automations,
       ...resolveCompactionCapabilities(appConfig),
       ...(codeEnvironmentDecisionVersion != null ? { codeEnvironmentDecisionVersion } : {}),
       mcpApps: resolveMCPAppsPolicy(

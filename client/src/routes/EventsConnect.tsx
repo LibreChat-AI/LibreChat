@@ -7,6 +7,7 @@ import type { Pending } from '~/components/Events/pending';
 import { isProvider, providerLabels, returnPath, take } from '~/components/Events/pending';
 import { useAuthContext, useClockFormat, useLocalize } from '~/hooks';
 import { useEventSetupAccess } from '~/data-provider/Events';
+import { setupErrorCode } from '~/components/Events/errors';
 import { AuthContextProvider } from '~/hooks/AuthContext';
 import Connections from '~/components/Events/Connections';
 import Callback from '~/components/Events/Callback';
@@ -40,6 +41,9 @@ function Page({ pending, unknown }: { pending?: Pending; unknown: boolean }) {
   }
   if (access.isLoading) {
     return <Loading />;
+  }
+  if (setupErrorCode(access.error) === 'AGENT_EVENTS_NOT_SUPPORTED') {
+    return <Alert variant="warning">{localize('com_ui_automations_unavailable_clustered')}</Alert>;
   }
   if (access.isError || access.data == null) {
     return (
@@ -114,9 +118,11 @@ export default function EventsConnect() {
 
   return (
     <main className="bg-surface-primary text-text-primary min-h-screen">
-      <div className="mx-auto flex max-w-xl flex-col gap-4 p-6">
-        <h1 className="text-xl font-semibold">{localize('com_ui_events_connect_title')}</h1>
-        <p className="text-text-secondary text-sm">
+      <div className="mx-auto flex w-full max-w-xl flex-col gap-4 p-4 sm:p-6">
+        <h1 className="text-xl font-semibold wrap-anywhere">
+          {localize('com_ui_events_connect_title')}
+        </h1>
+        <p className="text-text-secondary text-sm wrap-anywhere">
           {localize('com_ui_events_connections_description')}
         </p>
         {location.search || location.hash ? (

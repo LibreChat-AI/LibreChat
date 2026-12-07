@@ -129,7 +129,7 @@ test('playground keeps a draft when another tab deletes its anchor @scenario:pla
   await editor.getByRole('button', { name: 'Save', exact: true }).click();
   await expect(editor).toHaveCount(0);
   await expect(
-    messagesView(page).getByText('Keep this text', { exact: true }).first(),
+    messagesView(page).locator('.message-render').getByText('Keep this text', { exact: true }),
   ).toBeVisible();
 });
 
@@ -442,7 +442,10 @@ test('an added turn is deleted from the hover row like any other @scenario:playg
   const editor = page.getByRole('form', { name: 'Add message' });
   await editor.getByRole('textbox').fill('A scratch note');
   await editor.getByRole('button', { name: 'Save', exact: true }).click();
-  await expect(messagesView(page).getByText('A scratch note', { exact: true })).toBeVisible();
+  await expect(editor).toHaveCount(0);
+  await expect(
+    messagesView(page).locator('.message-render').getByText('A scratch note', { exact: true }),
+  ).toBeVisible();
   const deleted = page.waitForRequest(
     (request) => request.method() === 'DELETE' && request.url().includes('/api/messages/'),
   );
@@ -475,7 +478,10 @@ test('the keyboard adds a turn from the gap and deletes it from the row @scenari
   await expect(editor.getByRole('textbox')).toBeFocused();
   await page.keyboard.type('Typed with the keyboard');
   await page.keyboard.press('Control+Enter');
-  await expect(messagesView(page).getByText('Typed with the keyboard')).toBeVisible();
+  await expect(editor).toHaveCount(0);
+  await expect(
+    messagesView(page).locator('.message-render').getByText('Typed with the keyboard'),
+  ).toBeVisible();
   await expect(messagesView(page).locator('[id^="playground-add-"]').nth(2)).toBeFocused();
   const row = messagesView(page).locator('.message-render').nth(2);
   await row.getByRole('button', { name: 'Delete message' }).focus();
@@ -523,12 +529,29 @@ test('the add control hides again after Save once the pointer leaves @scenario:p
   const editor = page.getByRole('form', { name: 'Add message' });
   await editor.getByRole('textbox').fill('Pointer note');
   await editor.getByRole('button', { name: 'Save', exact: true }).click();
-  await expect(messagesView(page).getByText('Pointer note', { exact: true })).toBeVisible();
   await expect(editor).toHaveCount(0);
+  await expect(
+    messagesView(page).locator('.message-render').getByText('Pointer note', { exact: true }),
+  ).toBeVisible();
   await page.mouse.move(2, 2);
   for (const control of await messagesView(page).locator('[id^="playground-add-"]').all()) {
     await expect(control.locator('xpath=..')).toHaveCSS('opacity', '0');
   }
+});
+
+test('clicking Save while the add editor is revealing still submits @scenario:playground-ui-insertion', async ({
+  page,
+}) => {
+  await open(page);
+  await enterPlayground(page);
+  await messagesView(page).locator('[id^="playground-add-"]').first().click();
+  const editor = page.getByRole('form', { name: 'Add message' });
+  await editor.getByRole('textbox').fill('Mid-reveal note');
+  await editor.getByRole('button', { name: 'Save', exact: true }).click({ delay: 60 });
+  await expect(editor).toHaveCount(0);
+  await expect(
+    messagesView(page).locator('.message-render').getByText('Mid-reveal note', { exact: true }),
+  ).toBeVisible();
 });
 
 test('the keyboard gets the add control back after Escape and sees it @scenario:playground-ui-keyboard', async ({

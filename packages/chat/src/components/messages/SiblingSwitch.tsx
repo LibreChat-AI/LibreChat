@@ -34,6 +34,8 @@ export default function SiblingSwitch({
     setSiblingIdx?.(siblingIdx + 1);
   };
 
+  const sizer = '0'.repeat(String(siblingCount).length);
+
   return siblingCount > 1 ? (
     <nav
       className={cn(
@@ -51,15 +53,22 @@ export default function SiblingSwitch({
       >
         <ChevronLeft size="19" className="rtl:-scale-x-100" aria-hidden="true" />
       </Button>
-      <span
-        className="shrink-0 grow tabular-nums"
-        aria-live="polite"
-        aria-atomic="true"
-        role="status"
-      >
-        <bdi>
-          {siblingIdx + 1} / {siblingCount}
-        </bdi>
+      {/* Reserve the widest digit count in the same grid cell so stepping across
+          10 -> 9 or 100 -> 99 never shifts the next chevron or trailing toolbar. */}
+      <span className="inline-grid shrink-0 grow place-items-center whitespace-nowrap tabular-nums">
+        <span
+          aria-hidden="true"
+          className="pointer-events-none invisible select-none [grid-area:1/1]"
+        >
+          <bdi>
+            {sizer} / {siblingCount}
+          </bdi>
+        </span>
+        <span className="[grid-area:1/1]" aria-live="polite" aria-atomic="true" role="status">
+          <bdi>
+            {siblingIdx + 1} / {siblingCount}
+          </bdi>
+        </span>
       </span>
       <Button
         variant="message-action"

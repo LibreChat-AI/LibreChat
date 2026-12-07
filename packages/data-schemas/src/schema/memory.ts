@@ -1,11 +1,8 @@
 import { Schema } from 'mongoose';
+import { isValidMemoryKey, MEMORY_KEY_ERROR_MESSAGE } from 'librechat-data-provider';
 import type { IMemoryEntry } from '~/types/memory';
 
-const MEMORY_KEY_REGEX = /^[a-z_]+$/;
-
-export function isValidMemoryKey(key: string): boolean {
-  return MEMORY_KEY_REGEX.test(key);
-}
+export { isValidMemoryKey };
 
 const MemoryEntrySchema: Schema<IMemoryEntry> = new Schema({
   userId: {
@@ -19,7 +16,7 @@ const MemoryEntrySchema: Schema<IMemoryEntry> = new Schema({
     required: true,
     validate: {
       validator: isValidMemoryKey,
-      message: 'Key must only contain lowercase letters and underscores',
+      message: MEMORY_KEY_ERROR_MESSAGE,
     },
   },
   value: {

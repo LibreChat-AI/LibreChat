@@ -66,6 +66,16 @@ describe('i18next translation tests', () => {
 
     await changeLanguageSafely('fr');
     expect(i18n.t('com_endpoint_default_with_num', { 0: 'Marie' })).toBe('par défaut : Marie');
+
+    await changeLanguageSafely('en');
+    expect(i18n.t('com_auth_email_max_length_limit', { 0: 254 })).toBe(
+      'Email should not be longer than 254 characters',
+    );
+
+    await changeLanguageSafely('de');
+    expect(i18n.t('com_auth_email_max_length_limit', { 0: 254 })).toBe(
+      'Email should not be longer than 254 characters',
+    );
   });
 
   it('should normalize language selector values to locale files', () => {
@@ -223,9 +233,19 @@ describe('English plural key families', () => {
       'took 1.4 seconds',
     );
 
+    expect(i18n.t('com_agents_grid_announcement', { count: 1, category: 'All' })).toBe(
+      'Showing 1 agent in All category',
+    );
+    expect(i18n.t('com_agents_grid_announcement', { count: 2, category: 'All' })).toBe(
+      'Showing 2 agents in All category',
+    );
+
     /** German still carries the pre-rename base key until Locize fills `_other`. */
     await changeLanguageSafely('de');
     expect(i18n.t('com_ui_tools_count', { count: 2 })).toBe('2 Tools');
+    expect(i18n.t('com_agents_grid_announcement', { count: 2, category: 'All' })).toBe(
+      'Zeige 2 Agenten in der Kategorie All',
+    );
     await changeLanguageSafely('en');
   });
 });
