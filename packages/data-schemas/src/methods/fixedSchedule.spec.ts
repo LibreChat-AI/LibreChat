@@ -161,6 +161,78 @@ it('allows the pre-claimed child write and preserves first-message-before-parent
     );
   }));
 
+it('rejects a new message deletion when a hold wins after the deletion read', () =>
+  inTenant(async () => {
+    const scope = await setup();
+    const root = message(scope.conversationId);
+    const child = { ...message(scope.conversationId), parentMessageId: root.messageId };
+    await messages.saveMessage(ctx, root);
+    await messages.saveMessage(ctx, child);
+    const input = { ...scope, messageId: root.messageId };
+    const token = randomUUID();
+    const fence = jest.fn(async () => {
+      await expect(hold.acquire(scope, token)).resolves.toBe(true);
+    });
+    await expect(messages.deleteMessage(input, fence)).resolves.toBe('conversation_busy');
+    expect(fence).toHaveBeenCalledTimes(1);
+    expect(await mongoose.models.Message.exists(input)).not.toBeNull();
+    expect(await messages.getMessage({ user, messageId: child.messageId })).toMatchObject({
+      parentMessageId: root.messageId,
+    });
+    expect(
+      await mongoose.models.Conversation.exists({
+        ...scope,
+        messageDeletionInProgress: { $ne: null },
+      }),
+    ).toBeNull();
+    await hold.release(scope, token);
+    await expect(messages.deleteMessage(input)).resolves.toBeUndefined();
+    expect(await mongoose.models.Message.exists(input)).toBeNull();
+  }));
+
+it('rejects hold acquisition until an interrupted message deletion finishes', () =>
+  inTenant(async () => {
+    const scope = await setup({ agent_id: 'agent' });
+    const root = message(scope.conversationId);
+    await messages.saveMessage(ctx, root);
+    const input = { ...scope, messageId: root.messageId };
+    const token = randomUUID();
+    const target = { ...scope, agentId: 'agent' };
+    const interrupted = new Error('interrupted after deletion claim');
+    const fence = jest
+      .fn(async () => {})
+      .mockResolvedValueOnce(undefined)
+      .mockRejectedValueOnce(interrupted);
+    await expect(messages.deleteMessage(input, fence)).rejects.toBe(interrupted);
+    expect(
+      await mongoose.models.Conversation.exists({
+        ...scope,
+        messageDeletionInProgress: root.messageId,
+      }),
+    ).not.toBeNull();
+    await expect(hold.available(target)).resolves.toBe(false);
+    await expect(hold.acquire(scope, token, target)).resolves.toBe(false);
+    await expect(hold.acquire(scope, token)).resolves.toBe(false);
+    await expect(messages.deleteMessage(input)).resolves.toBeUndefined();
+    expect(await mongoose.models.Message.exists(input)).toBeNull();
+    await expect(hold.acquire(scope, token, target)).resolves.toBe(true);
+  }));
+
+it('does not put the tree-edit fence on the whole-account storage cascade', () =>
+  inTenant(async () => {
+    const scope = { user: randomUUID(), conversationId: randomUUID() };
+    await mongoose.models.Conversation.create({ ...scope, endpoint: 'agents' });
+    await messages.saveMessage({ userId: scope.user }, message(scope.conversationId));
+    await expect(hold.acquire(scope, randomUUID())).resolves.toBe(true);
+    await expect(
+      conversations.deleteConvos(scope.user, {}, { allowEmpty: true }),
+    ).resolves.toMatchObject({
+      deletedCount: 1,
+    });
+    expect(await mongoose.models.Conversation.exists(scope)).toBeNull();
+    expect(await mongoose.models.Message.exists(scope)).toBeNull();
+  }));
+
 it.each([RetentionMode.ALL, RetentionMode.EPHEMERAL])(
   'skips held chats before archive-all can stamp child retention (%s)',
   (retentionMode) =>
@@ -567,6 +639,41 @@ it.each(['admitFixedScheduleRun', 'cancelFixedScheduleRun'] as const)(
       );
     }),
 );
+
+it('fails closed but leaves the hold pinned when its pre-job acknowledgment is lost', () =>
+  inTenant(async () => {
+    const ref = await reserve();
+    const scope = { user: ref.userId, conversationId: ref.conversationId };
+    const token = fixedOccurrenceToken(ref);
+    const collection = mongoose.models.Conversation.collection;
+    const write = collection.findOneAndUpdate.bind(collection);
+    const lost = new Error('Mongo hold reply lost after commit');
+    const fault = jest
+      .spyOn(collection, 'findOneAndUpdate')
+      .mockImplementationOnce(async (...args) => {
+        await write(...args);
+        throw lost;
+      });
+    try {
+      await expect(schedules.admitFixedScheduleRun(ref)).rejects.toBe(lost);
+    } finally {
+      fault.mockRestore();
+    }
+    const replay = createScheduleMethods(mongoose);
+    await expect(replay.admitFixedScheduleRun(ref)).resolves.toBe(false);
+    await expect(replay.cancelFixedScheduleRun(ref)).resolves.toBe(false);
+    expect(
+      await mongoose.models.ScheduleRun.findOne({ scheduleId: ref.scheduleId }).select(
+        '+fixedScheduleAdmission',
+      ),
+    ).toMatchObject({ fixedScheduleAdmission: 'admitted' });
+    expect(
+      await mongoose.models.ScheduleRun.exists({ scheduleId: ref.scheduleId, jobCreatedAt: null }),
+    ).not.toBeNull();
+    expect(
+      await mongoose.models.Conversation.exists({ ...scope, fixedScheduleHold: token }),
+    ).not.toBeNull();
+  }));
 
 it.each([
   { expiredAt: new Date('2099-01-01') },

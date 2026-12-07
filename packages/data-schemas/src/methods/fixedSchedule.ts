@@ -103,7 +103,6 @@ export function createFixedScheduleHold(mongoose: typeof import('mongoose')): {
     agent_id: target.agentId,
     chatProjectId: target.chatProjectId ?? null,
     agentEventBinding: null,
-    messageDeletionInProgress: null,
   });
   const childrenExpire = async (scope: Scope) => {
     const Message = mongoose.models.Message as Model<IMessage>;
@@ -145,6 +144,7 @@ export function createFixedScheduleHold(mongoose: typeof import('mongoose')): {
           ...partition(target),
           ...eligible,
           ...destination(target),
+          messageDeletionInProgress: null,
           playgroundPublication: null,
         })
         .read('primary');
@@ -159,6 +159,7 @@ export function createFixedScheduleHold(mongoose: typeof import('mongoose')): {
             ...filter,
             ...eligible,
             ...noFixedScheduleHold,
+            messageDeletionInProgress: null,
             playgroundPublication: null,
             ...(target && destination(target)),
           },

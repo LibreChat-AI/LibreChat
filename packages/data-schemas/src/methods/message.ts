@@ -23,6 +23,7 @@ import type { FixedScheduleClaim } from './fixedSchedule';
 import type { FileReferences } from './fileReferences';
 import { createChatExpirationDate, createTempChatExpirationDate } from '~/utils/tempChatRetention';
 import { activeExpirationFilter, createFallbackRetentionDate } from '~/utils/retention';
+import { FixedScheduleConflict, noFixedScheduleHold } from './fixedSchedule';
 import { fitBoundAppSnapshots, hasBoundAppSnapshots } from './appSnapshots';
 import { clearDeletionJournal, deletionJournal } from './deletionJournal';
 import { applySharedParents, retainSharedParents } from './shareParents';
@@ -35,7 +36,6 @@ import { tenantSafeBulkWrite } from '~/utils/tenantBulkWrite';
 import { holdFiles, holdRows, holdScope } from './fileHolds';
 import { createConversationRetention } from './retention';
 import { hideTrashedMessageFiles } from './messageFiles';
-import { FixedScheduleConflict } from './fixedSchedule';
 import { CLIENT_MESSAGE_SELECT } from './messageSelect';
 import { tenantStorage } from '~/config/tenantContext';
 import { referencedFileIds } from './fileReferences';
@@ -4844,13 +4844,16 @@ export function createMessageMethods(
     if (expires) await journal.ensureExpiration();
     // Remove public grants before removing their source. A retry can still find the row.
     await fence?.();
-    // Serialize durable publications with the tree edit on the same conversation document.
+    // New tree edits exclude holds; an interrupted edit can replay its existing claim.
     const claimed = await Conversation.updateOne(
       {
         ...scope,
         $nor: durable,
         playgroundPublication: null,
-        messageDeletionInProgress: { $in: [null, messageId] },
+        $or: [
+          { messageDeletionInProgress: messageId },
+          { messageDeletionInProgress: null, ...noFixedScheduleHold },
+        ],
       },
       { $set: { messageDeletionInProgress: messageId }, $inc: { agentEventActorEpoch: 1 } },
       { timestamps: false },
