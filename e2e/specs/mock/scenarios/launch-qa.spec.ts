@@ -343,7 +343,7 @@ test.describe('sidebar', () => {
       for (const heading of ['Projects', 'Chats']) {
         await expect
           .poll(async () => {
-            const left = await textLeft(page, 'button > span', heading);
+            const left = await textLeft(page, 'nav button > span', heading);
             return Math.abs((left ?? 0) - (await dateLeft()));
           })
           .toBeLessThan(1);
