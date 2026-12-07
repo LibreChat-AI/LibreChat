@@ -6,7 +6,7 @@ import { spawn } from 'node:child_process';
 import { expect, test } from '@playwright/test';
 import type { AddressInfo } from 'node:net';
 import type { Db } from 'mongodb';
-import { getMongoUri } from '../db';
+import { getMongoUri } from '../../../setup/env';
 
 /**
  * The loopback fixture captures document writes from the real Meilisearch SDK.
@@ -363,6 +363,78 @@ for (const mode of ['incremental', 'bulk'] as const) {
           .get('messages')
           ?.sort((a, b) => String(a.messageId).localeCompare(String(b.messageId))),
       ).toStrictEqual([control, approved]);
+    } finally {
+      await search.close();
+      await withScenarioDb(mongoUri, (db) => db.dropDatabase());
+    }
+  });
+}
+
+for (const mode of ['incremental', 'bulk'] as const) {
+  test(`${mode} Meili sync replaces stale fields and excludes expired messages @scenario:meili-${mode}-reconciles-message-lifecycle`, async () => {
+    test.setTimeout(120_000);
+    const mongoUri = scenarioMongoUri();
+    const common = { conversationId: randomUUID(), user: 'synthetic-owner', sender: 'User' };
+    const active = { isTemporary: false, expiredAt: new Date(Date.now() + 3_600_000) };
+    const expiredAt = new Date(0);
+    const approved = { ...common, messageId: 'replacement', text: 'Approved replacement' };
+    const stale = { ...common, messageId: 'expired', text: 'Previously retained' };
+    const fresh = { ...common, messageId: 'never-indexed', text: 'Already expired at write' };
+    const control = { ...common, messageId: 'control', text: 'Unchanged retained message' };
+    const sidecar = { privateText: 'synthetic-obsolete-index-field' };
+    const previous = { ...approved, text: 'Superseded text' };
+    const search = await startFakeSearch({
+      messages: searchIndex('messageId', [{ ...previous, ...sidecar }, stale, control]),
+      convos: searchIndex('conversationId', []),
+    });
+
+    try {
+      await withScenarioDb(mongoUri, (db) =>
+        db.collection('messages').insertMany([
+          { ...indexed, ...active, ...control },
+          ...(mode === 'bulk'
+            ? [
+                { ...indexed, ...active, ...approved, ...sidecar, _meiliIndexSchemaVersion: 0 },
+                { ...indexed, ...active, ...stale, expiredAt },
+                { ...active, ...fresh, expiredAt },
+              ]
+            : [
+                { ...indexed, ...active, ...previous, ...sidecar },
+                { ...indexed, ...active, ...stale },
+              ]),
+        ]),
+      );
+
+      const messages = search.indexes.get('messages')!.documents;
+      if (mode === 'bulk') {
+        // The stale schema marker triggers a sync; expiry alone need not trigger a scan.
+        await runIndexing(mongoUri, search.url);
+      } else {
+        await runIndexing(mongoUri, search.url, [
+          { ...approved, ...sidecar },
+          { ...stale, expiredAt },
+          { ...fresh, isTemporary: false, expiredAt },
+        ]);
+      }
+
+      expect(search.writes.get('messages')).toStrictEqual([approved]);
+      expect(messages).toStrictEqual(searchIndex('messageId', [approved, control]).documents);
+
+      const records = await withScenarioDb(mongoUri, (db) =>
+        db.collection('messages').find({}).toArray(),
+      );
+      expect(records).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ ...approved, ...sidecar, ...indexed, ...active }),
+          expect.objectContaining({ messageId: stale.messageId, isTemporary: false, expiredAt }),
+          expect.objectContaining({ messageId: fresh.messageId, isTemporary: false, expiredAt }),
+        ]),
+      );
+      for (const id of [stale.messageId, fresh.messageId]) {
+        const record = records.find((doc) => doc.messageId === id);
+        expect(record).not.toHaveProperty('_meiliIndex');
+        expect(record).not.toHaveProperty('_meiliIndexAttempted');
+      }
     } finally {
       await search.close();
       await withScenarioDb(mongoUri, (db) => db.dropDatabase());

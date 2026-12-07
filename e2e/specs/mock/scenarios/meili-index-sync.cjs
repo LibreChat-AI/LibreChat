@@ -27,8 +27,14 @@ async function main() {
       );
     }
 
-    // The write hook is detached. Wait for its acknowledgements before disconnecting MongoDB.
-    const filter = { messageId: { $in: documents.map((doc) => doc.messageId) }, _meiliIndex: true };
+    // The write hook acknowledges either an index write or a cleanup before we disconnect.
+    const filter = {
+      messageId: { $in: documents.map((doc) => doc.messageId) },
+      $or: [
+        { _meiliIndex: true },
+        { _meiliCleanupVersion: { $exists: true }, _meiliIndexAttempted: { $exists: false } },
+      ],
+    };
     const deadline = Date.now() + 10_000;
     while ((await Message.countDocuments(filter)) !== documents.length) {
       if (Date.now() >= deadline) {
