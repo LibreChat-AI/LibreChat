@@ -276,16 +276,18 @@ function ExpandedPanel({
         } as CSSProperties
       }
     >
-      <div className="border-border-light -mx-2 flex h-[calc(var(--chrome-bar-h)+1px)] shrink-0 items-center gap-2 border-b px-2">
-        {showLabels && (
+      <div className="border-border-light relative -mx-2 flex h-[calc(var(--chrome-bar-h)+1px)] shrink-0 items-center border-b px-2">
+        <div
+          data-sidebar-brand=""
+          aria-hidden={!showLabels}
+          className="pointer-events-none absolute inset-y-0 start-2 end-12 flex items-center gap-2"
+        >
           <img src="assets/logo.svg" alt="" className="size-9 shrink-0 object-contain p-1" />
-        )}
-        {showLabels && (
           <span className="text-text-primary min-w-0 flex-1 truncate text-base font-semibold">
             {config?.appTitle || DEFAULT_APP_TITLE}
           </span>
-        )}
-        {toggle}
+        </div>
+        <div className="ms-auto">{toggle}</div>
       </div>
       <NewChatButton
         setActive={setActive}

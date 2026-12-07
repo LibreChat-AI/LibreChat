@@ -56,7 +56,7 @@ test.describe('desktop rail', () => {
   }) => {
     await open(page, true, 6000);
     const rail = page.locator('aside [data-sidebar-labels]');
-    const header = rail.locator('img[src$="assets/logo.svg"]').locator('..');
+    const header = rail.locator('[data-sidebar-brand]').locator('..');
     await expect(header.getByText('LibreChat')).toBeVisible();
     const close = header.getByTestId('close-sidebar-button');
     await expect(close).toBeVisible();
@@ -85,8 +85,7 @@ test.describe('desktop rail', () => {
   }) => {
     await open(page, false);
     const rail = page.locator('aside [data-sidebar-labels]');
-    await expect(rail.locator('img[src$="assets/logo.svg"]')).toHaveCount(0);
-    await expect(rail.getByText('LibreChat')).toHaveCount(0);
+    await expect(rail.locator('[data-sidebar-brand]')).toBeHidden();
     const toggle = rail.getByRole('button', { name: /sidebar$/i }).first();
     await toggle.focus();
     await expect(toggle).toBeFocused();
