@@ -407,12 +407,20 @@ async function validateForReaders(
   mimeType: string,
   size: number,
   buffer?: Buffer,
+  extraction?: NonNullable<ServerRequest['config']>['fileConfig'],
 ): Promise<void> {
   const isPdf = mimeType === 'application/pdf';
   for (const { provider, model, fileSizeLimit } of checks) {
     let validation: ValidationResult | undefined;
     if (isPdf && buffer) {
-      validation = await validatePdf(buffer, size, provider, fileSizeLimit, model);
+      validation = await validatePdf(
+        buffer,
+        size,
+        provider,
+        fileSizeLimit,
+        model,
+        extraction?.extractionService,
+      );
     } else if (provider === Providers.BEDROCK) {
       validation = await validateBedrockDocument(size, mimeType, buffer, fileSizeLimit, model);
     } else if (fileSizeLimit && size > fileSizeLimit) {
@@ -704,7 +712,13 @@ export async function encodeAndFormatDocuments(
       if (!validation.isValid) {
         throw new Error(`Document validation failed: ${validation.error}`);
       }
-      await validateForReaders(readerChecks, mimeType, fileBuffer.length, fileBuffer);
+      await validateForReaders(
+        readerChecks,
+        mimeType,
+        fileBuffer.length,
+        fileBuffer,
+        req.config?.fileConfig,
+      );
 
       /** Raw bytes would serialize as a number array in traces and checkpoints, and a restored
        *  checkpoint would hold a plain object instead of bytes; base64 stays a string. */
@@ -729,12 +743,19 @@ export async function encodeAndFormatDocuments(
         provider,
         configuredFileSizeLimit,
         model,
+        req.config?.fileConfig?.extractionService,
       );
 
       if (!validation.isValid) {
         throw new Error(`PDF validation failed: ${validation.error}`);
       }
-      await validateForReaders(readerChecks, mimeType, pdfBuffer.length, pdfBuffer);
+      await validateForReaders(
+        readerChecks,
+        mimeType,
+        pdfBuffer.length,
+        pdfBuffer,
+        req.config?.fileConfig,
+      );
 
       const block = formatBlock(mimeType, content, file.filename);
       if (block) {

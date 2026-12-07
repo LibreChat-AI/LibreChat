@@ -109,6 +109,7 @@ export function recordAgentUpload<T>({
   addLink,
   removeLinks,
   createRecord,
+  assertActive,
 }: {
   cleanup: StoredUploadCleanup;
   link?: AgentFileLink;
@@ -118,6 +119,7 @@ export function recordAgentUpload<T>({
     files: Array<{ tool_resource: string; file_id: string }>;
   }) => Promise<unknown>;
   createRecord: () => Promise<T>;
+  assertActive?: () => void;
 }): Promise<T> {
   let attempted = false;
   const revert = async () => {
@@ -128,11 +130,13 @@ export function recordAgentUpload<T>({
     await removeLinks({ agent_id, files: [{ tool_resource, file_id }] });
   };
   return withStoredUploadCleanup({ ...cleanup, trackWrite: true, revert }, async (beginWrite) => {
+    assertActive?.();
     if (link != null) {
       /* A rejected link write may still have committed, so it is reverted too. */
       attempted = true;
       await addLink(link);
     }
+    assertActive?.();
     beginWrite();
     return createRecord();
   });

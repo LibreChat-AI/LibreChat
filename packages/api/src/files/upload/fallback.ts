@@ -1,10 +1,13 @@
 import { logger } from '@librechat/data-schemas';
 import { isNativelyReadableText, documentParserMimeTypes } from 'librechat-data-provider';
 import type {
+  ExtractionServiceConfig,
   FiltersConfig,
   EndpointFileConfig,
   TDefaultLLMDeliveryPath,
 } from 'librechat-data-provider';
+import type { ExtractionUploadPersistence } from '~/files/extraction/commit';
+import type { ExtractionLifetime } from '~/files/extraction/lifetime';
 import type { ServerRequest } from '~/types';
 import {
   extractInspectableFileText,
@@ -12,6 +15,8 @@ import {
   MAX_STORED_EXTRACTED_TEXT_BYTES,
 } from '~/files/extract';
 import { extractFileContent } from '~/protection/adapters/submissions';
+import { resolveUploadDocumentText } from '~/files/extraction/upload';
+import { assertExtractionActive } from '~/files/extraction/lifetime';
 import { hasActiveFileFieldPolicy } from '~/protection/files';
 import { parseDocument } from '~/files/documents/crud';
 import { inspectContent } from '~/protection/runtime';
@@ -95,9 +100,19 @@ export async function resolveUploadFallbackText({
   req,
   filters,
   extractors = builtInExtractors,
+  extractionService,
+  persistence,
+  request,
+  response,
+  signal,
   ...route
 }: Omit<UploadFallbackTextRoute, 'mimeType'> & {
   file: Express.Multer.File;
+  extractionService?: ExtractionServiceConfig;
+  persistence?: ExtractionUploadPersistence;
+  request?: ExtractionLifetime['request'];
+  response?: ExtractionLifetime['response'];
+  signal?: AbortSignal;
   fileId: string;
   req?: Pick<ServerRequest, 'config'>;
   filters?: FiltersConfig;
@@ -121,12 +136,22 @@ export async function resolveUploadFallbackText({
     return undefined;
   };
   try {
+    const extract = () =>
+      plan === UPLOAD_FALLBACK_TEXT_PLANS.documentParser
+        ? extractors.parseDocument({ file, req })
+        : extractors.parseTextNative(file);
     const result = await extractInspectableFileText({
       filters,
       extract: () =>
-        plan === UPLOAD_FALLBACK_TEXT_PLANS.documentParser
-          ? extractors.parseDocument({ file, req })
-          : extractors.parseTextNative(file),
+        resolveUploadDocumentText({
+          file,
+          config: extractionService,
+          persistence,
+          request,
+          response,
+          signal,
+          extract,
+        }),
     });
     const text = result?.text;
     if (typeof text !== 'string' || text.trim().length === 0) {
@@ -144,6 +169,7 @@ export async function resolveUploadFallbackText({
     }
     return text;
   } catch (error) {
+    assertExtractionActive({ request, response, signal });
     return skip('extraction failed', error);
   }
 }

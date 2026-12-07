@@ -1,71 +1,107 @@
-import path from 'node:path';
-import { fork } from 'node:child_process';
-import type { PdfExtractionResult } from './pdf.helper';
+import { createHash } from 'node:crypto';
+import type { ExtractionResult } from '../extraction/client';
+import { capabilities, fixture, reply } from '../extraction/fixture.helper';
+import { createDocumentExtractor } from '../extraction/client';
+import { createPdf } from './pdf.helper';
+import { parseDocument } from './crud';
 
-/** Native Node preserves pdf.js's ESM import without changing the workspace's CJS Jest setup. */
-function extractPdfs(mode: 'serial' | 'concurrent' | 'errors'): Promise<PdfExtractionResult[]> {
-  return new Promise((resolve, reject) => {
-    const child = fork(path.join(__dirname, 'pdf.helper.ts'), [mode], {
-      execArgv: ['-r', 'ts-node/register/transpile-only'],
-      env: {
-        ...process.env,
-        TS_NODE_PROJECT: path.join(__dirname, '../../../tsconfig.json'),
-        TS_NODE_COMPILER_OPTIONS: JSON.stringify({
-          module: 'NodeNext',
-          moduleResolution: 'NodeNext',
-        }),
-      },
-      silent: true,
-    });
-    let results: PdfExtractionResult[] | undefined;
-    let diagnostics = '';
-    child.stdout?.on('data', (chunk: Buffer) => (diagnostics += chunk.toString()));
-    child.stderr?.on('data', (chunk: Buffer) => (diagnostics += chunk.toString()));
-    child.on('message', (message: PdfExtractionResult[]) => (results = message));
-    child.once('error', reject);
-    const timer = setTimeout(() => child.kill('SIGKILL'), 12000);
-    child.once('close', (code, signal) => {
-      clearTimeout(timer);
-      if (code !== 0 || results == null) {
-        reject(new Error(`PDF subprocess failed (${signal ?? code}): ${diagnostics}`));
-        return;
+const limit = 64 * 1024;
+const digest = (input: Buffer) => createHash('sha256').update(input).digest('hex');
+
+/** The live processor and its PDF parser are exercised by scripts/extraction-container.mjs. */
+describe('isolated PDF document extraction', () => {
+  const documents = [27, 18, 5, 2].map((pages, index) => {
+    const name = String(index);
+    const bytes = createPdf(name, pages, index === 3 ? 20 : 0);
+    const segments = Array.from({ length: pages }, (_, page) => ({
+      kind: 'page' as const,
+      index: page + 1,
+      text: `Document ${name} page ${page + 1}`,
+    }));
+    return { name, bytes, segments };
+  });
+  const results = new Map<string, ExtractionResult>(
+    documents.map(({ bytes, segments }) => {
+      const inputSha256 = digest(bytes);
+      return [
+        inputSha256,
+        {
+          version: 1,
+          operation: 'document.extract-text',
+          format: 'pdf',
+          inputSha256,
+          textBytes: segments.reduce((sum, page) => sum + Buffer.byteLength(page.text), 0),
+          segments,
+        },
+      ];
+    }),
+  );
+  const blank = createPdf('blank', 1);
+  let server: Awaited<ReturnType<typeof fixture>>;
+  let extractor: ReturnType<typeof createDocumentExtractor>;
+
+  beforeEach(async () => {
+    server = await fixture((req, res) => {
+      if (req.url === '/v1/capabilities') {
+        req.resume();
+        return reply(res, capabilities);
       }
-      resolve(results);
+      const hash = createHash('sha256');
+      req.on('data', (chunk) => hash.update(chunk));
+      req.on('end', () => {
+        const id = hash.digest('hex');
+        const result = results.get(id);
+        if (result && req.url === '/v1/extract-text') return reply(res, result);
+        reply(
+          res,
+          { error: { code: id === digest(blank) ? 'EMPTY_OUTPUT' : 'INVALID_DOCUMENT' } },
+          422,
+        );
+      });
+    });
+    extractor = createDocumentExtractor({
+      url: server.url,
+      tokenFile: server.tokenFile,
+      maxInputBytes: limit,
     });
   });
-}
+  afterEach(async () => server.close());
 
-function expectComplete(results: PdfExtractionResult[]): void {
-  for (const result of results) {
-    expect(result.error).toBeUndefined();
-    const expected = Array.from(
-      { length: result.pages },
-      (_, index) => `Document ${result.name} page ${index + 1}\n`,
-    ).join('');
-    expect(result.text).toBe(expected);
-    expect(result.bytes).toBe(Buffer.byteLength(expected));
+  const extract = (bytes: Buffer, name: string) =>
+    parseDocument({
+      file: {
+        buffer: bytes,
+        originalname: `${name}.pdf`,
+        mimetype: 'application/pdf',
+      } as Express.Multer.File,
+      extractor,
+    });
+
+  function expected({ segments }: (typeof documents)[number]) {
+    const text = segments.map((page) => page.text).join('\n');
+    return { text, bytes: Buffer.byteLength(text) };
   }
-}
 
-describe('real PDF document extraction', () => {
-  it('extracts every page from serial uploads', async () => {
-    const results = await extractPdfs('serial');
-    expect(results).toHaveLength(4);
-    expectComplete(results);
+  it('returns every page in order for serial uploads', async () => {
+    for (const document of documents) {
+      await expect(extract(document.bytes, document.name)).resolves.toMatchObject(
+        expected(document),
+      );
+    }
   });
 
-  it('preserves complete text for every concurrently extracted PDF', async () => {
-    const results = await extractPdfs('concurrent');
-    expect(results).toHaveLength(20);
-    expectComplete(results);
+  it('keeps every concurrent upload bound to its own pages', async () => {
+    const batch = Array.from({ length: 5 }, () => documents).flat();
+    await expect(
+      Promise.all(batch.map(({ bytes, name }) => extract(bytes, name))),
+    ).resolves.toMatchObject(batch.map(expected));
   });
 
-  it('rejects invalid, textless and oversized PDFs instead of reporting success', async () => {
-    const results = await extractPdfs('errors');
-    expect(results).toEqual([
-      { name: 'blank', pages: 1, error: 'No text found in document' },
-      { name: 'invalid', pages: 1, error: expect.stringMatching(/Invalid PDF/) },
-      { name: 'oversized', pages: 1, error: expect.stringMatching(/exceeds the 15MB/) },
-    ]);
+  it.each([
+    ['blank', blank, 'EMPTY_OUTPUT'],
+    ['invalid', Buffer.from('not a PDF'), 'INVALID_DOCUMENT'],
+    ['oversized', Buffer.alloc(limit + 1), 'INPUT_LIMIT'],
+  ])('rejects a %s PDF', async (kind, bytes, code) => {
+    await expect(extract(bytes, kind)).rejects.toMatchObject({ code });
   });
 });

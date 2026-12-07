@@ -10,14 +10,16 @@ import {
 } from '@librechat/agents';
 import type { ConverseStreamOutput, ConverseStreamCommand } from '@aws-sdk/client-bedrock-runtime';
 import type { BaseMessage } from '@librechat/agents/langchain/messages';
+import type { ExtractionServiceConfig } from 'librechat-data-provider';
 import type { IMongoFile } from '@librechat/data-schemas';
 import type { AppConfig } from '@librechat/data-schemas';
 import type { ServerRequest, StrategyFunctions } from '~/types';
+import { pageCountFixture } from '../extraction/fixture.helper';
 import { encodeAndFormatDocuments } from './document';
 import { encodeAndFormatAudios } from './audio';
 import { encodeAndFormatVideos } from './video';
 
-/** Builds a minimal valid PDF with `pages` real pages so the production parser counts them. */
+/** Builds a minimal valid PDF with `pages` real pages for the provider request. */
 function createValidPdf(pages: number): Buffer {
   const objects = ['', '<< /Type /Catalog /Pages 2 0 R >>', ''];
   const kids: string[] = [];
@@ -104,12 +106,13 @@ async function encode(
   readers: Agent[],
   file: IMongoFile,
   content: Buffer,
+  extractionService?: ExtractionServiceConfig,
 ): Promise<BaseMessage> {
   const strategy: StrategyFunctions = {
     getDownloadStream: async () => Readable.from([content]),
   };
   const { documents } = await encodeAndFormatDocuments(
-    { config: {} } as ServerRequest,
+    { config: { fileConfig: { extractionService } } } as ServerRequest,
     [file],
     {
       provider: primary.provider,
@@ -295,10 +298,16 @@ describe('documents in a history that agents on different providers read', () =>
     const content = createValidPdf(101);
     const file = createFile('application/pdf', 'scans.pdf', content.length);
 
-    await expect(encode(gpt, [], file, content)).resolves.toBeDefined();
-    await expect(encode(gpt, [claude], file, content)).rejects.toThrow(
-      "PDF validation failed: PDF has 101 pages, exceeding Anthropic's 100-page limit",
-    );
+    const service = await pageCountFixture(content, 101);
+    const config = { url: service.url, tokenFile: service.tokenFile };
+    try {
+      await expect(encode(gpt, [], file, content, config)).resolves.toBeDefined();
+      await expect(encode(gpt, [claude], file, content, config)).rejects.toThrow(
+        "PDF validation failed: PDF has 101 pages, exceeding Anthropic's 100-page limit",
+      );
+    } finally {
+      await service.close();
+    }
   });
 
   it("refuses a PDF over a 200k Anthropic reader's limit when the primary is a 1M Anthropic model", async () => {
@@ -309,10 +318,16 @@ describe('documents in a history that agents on different providers read', () =>
     const content = createValidPdf(150);
     const file = createFile('application/pdf', 'report.pdf', content.length);
 
-    await expect(encode(opus1m, [], file, content)).resolves.toBeDefined();
-    await expect(encode(opus1m, [claude], file, content)).rejects.toThrow(
-      "PDF validation failed: PDF has 150 pages, exceeding Anthropic's 100-page limit",
-    );
+    const service = await pageCountFixture(content, 150);
+    const config = { url: service.url, tokenFile: service.tokenFile };
+    try {
+      await expect(encode(opus1m, [], file, content, config)).resolves.toBeDefined();
+      await expect(encode(opus1m, [claude], file, content, config)).rejects.toThrow(
+        "PDF validation failed: PDF has 150 pages, exceeding Anthropic's 100-page limit",
+      );
+    } finally {
+      await service.close();
+    }
   });
 
   it('leaves a document out for an agent whose provider cannot read its type', async () => {

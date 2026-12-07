@@ -162,6 +162,7 @@ mcpServers:
 # - Mock Provider B uses the unified single button with spreadsheet/csv routed
 #   to llmDeliveryPath 'none' (unified-upload.spec.ts).
 fileConfig:
+  # __E2E_EXTRACTION_CONFIG__
   # Preserve original generated images while testing the separate model image budget.
   imageGeneration:
     percentage: 100
