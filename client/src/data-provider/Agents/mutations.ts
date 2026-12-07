@@ -186,9 +186,19 @@ export const useSetAgentOfficialStatusMutation = (
         const patch = (agent: t.Agent): t.Agent =>
           agent.id === result.id ? { ...agent, is_official: result.is_official } : agent;
 
-        queryClient.setQueriesData<t.AgentListResponse>([QueryKeys.agents], (listRes) =>
-          listRes?.data ? { ...listRes, data: listRes.data.map(patch) } : listRes,
-        );
+        queryClient
+          .getQueryCache()
+          .findAll([QueryKeys.agents])
+          .forEach(({ queryKey }) => {
+            const listRes = getAgentListQueryData(queryClient, queryKey);
+            if (!listRes) {
+              return;
+            }
+            setAgentListQueryData(queryClient, queryKey, {
+              ...listRes,
+              data: listRes.data.map(patch),
+            });
+          });
         queryClient.setQueriesData<t.Agent>([QueryKeys.agent, result.id], (agent) =>
           agent ? patch(agent) : agent,
         );

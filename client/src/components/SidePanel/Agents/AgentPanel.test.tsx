@@ -45,6 +45,7 @@ let mockModelPanelProps: Pick<
 > | null = null;
 let mockFormDefaults: Partial<AgentForm> = {};
 let mockAgentConfigStatus: InstructionsPromptStatus | undefined;
+let mockAgentConfigIsOfficial: boolean | undefined;
 let mockAgentSelectAgentQueryData: Agent | undefined;
 let mockUserRole = 'USER';
 let mockHasPermission = true;
@@ -218,9 +219,11 @@ jest.mock('./AgentConfig', () => ({
   __esModule: true,
   default: (props: {
     instructionsPromptStatus?: InstructionsPromptStatus;
+    isOfficial: boolean;
     channels?: React.ReactNode;
   }) => {
     mockAgentConfigStatus = props.instructionsPromptStatus;
+    mockAgentConfigIsOfficial = props.isOfficial;
     return (
       <div>
         {`Agent Config - ${props.instructionsPromptStatus ?? 'ready'}`}
@@ -391,6 +394,7 @@ describe('AgentPanel - Update Agent Toast Messages', () => {
     capturedFormMethods = null;
     mockModelPanelProps = null;
     mockAgentConfigStatus = undefined;
+    mockAgentConfigIsOfficial = undefined;
     mockAgentSelectAgentQueryData = undefined;
     mockUserRole = 'USER';
     mockHasPermission = true;
@@ -414,6 +418,22 @@ describe('AgentPanel - Update Agent Toast Messages', () => {
   });
 
   describe('AgentPanel', () => {
+    it.each([
+      ['official', { is_official: true }, true],
+      ['unmarked', {}, false],
+    ] as const)(
+      'passes the already-loaded %s agent status without adding another basic-agent query',
+      async (_label, status, expected) => {
+        const { mockUseGetAgentByIdQuery } = setupMocks();
+        mockAgentQuery(mockUseGetAgentByIdQuery, status);
+
+        render(<AgentPanel />, { wrapper: createWrapper() });
+
+        await waitFor(() => expect(mockAgentConfigIsOfficial).toBe(expected));
+        expect(mockUseGetAgentByIdQuery).toHaveBeenCalledTimes(1);
+      },
+    );
+
     it.each([
       [PermissionBits.SHARE, true, true],
       [PermissionBits.SHARE, false, true],

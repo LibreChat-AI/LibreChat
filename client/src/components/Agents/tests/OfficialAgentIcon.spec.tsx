@@ -30,6 +30,21 @@ describe('OfficialAgentIcon', () => {
     );
   });
 
+  it('does not bubble activation keys into a containing selector option', async () => {
+    const user = userEvent.setup();
+    const onKeyDown = jest.fn();
+    render(
+      <div role="option" aria-selected={false} onKeyDown={onKeyDown}>
+        <OfficialAgentIcon />
+      </div>,
+    );
+
+    await user.tab();
+    await user.keyboard('{Enter}');
+
+    expect(onKeyDown).not.toHaveBeenCalled();
+  });
+
   it('renders nothing while official status is disabled', () => {
     mockOfficialStatus = { ...mockOfficialStatus, enabled: false };
     const { container } = render(<OfficialAgentIcon />);

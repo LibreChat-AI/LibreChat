@@ -11,7 +11,11 @@ jest.mock('~/utils', () => ({
 }));
 
 jest.mock('~/hooks', () => ({
-  useAgentOfficialStatus: () => ({ enabled: true, description: 'Official agent', canManage: false }),
+  useAgentOfficialStatus: () => ({
+    enabled: true,
+    description: 'Official agent',
+    canManage: false,
+  }),
   useLocalize: () => (key: string) => {
     const labels: Record<string, string> = {
       com_ui_agent: 'Agent',
@@ -105,7 +109,7 @@ describe('AgentCard', () => {
     expect(badge).toBeInTheDocument();
     expect(badge).toHaveClass('text-status-info');
     expect(screen.getByRole('heading', { name: agent.name as string })).toHaveClass('items-center');
-    expect(badge.querySelector('svg')).toHaveClass('lucide-landmark', 'size-full');
+    expect(badge.querySelector('svg')).toHaveClass('lucide-badge-check', 'size-full');
 
     rerender(<AgentCard agent={{ ...agent, is_official: false }} onSelect={jest.fn()} />);
     expect(screen.queryByRole('img', { name: 'Official agent' })).not.toBeInTheDocument();
@@ -115,6 +119,19 @@ describe('AgentCard', () => {
     render(<AgentCard agent={agent} onSelect={jest.fn()} />);
 
     expect(screen.queryByRole('img', { name: 'Official agent' })).not.toBeInTheDocument();
+  });
+
+  it('allows keyboard users to focus the badge tooltip without selecting the card', async () => {
+    const user = userEvent.setup();
+    const onSelect = jest.fn();
+    render(<AgentCard agent={{ ...agent, is_official: true }} onSelect={onSelect} />);
+
+    await user.tab();
+    await user.tab();
+    const badge = screen.getByRole('img', { name: 'Official agent' });
+    expect(badge).toHaveFocus();
+    expect(await screen.findByRole('tooltip')).toHaveTextContent('Official agent');
+    expect(onSelect).not.toHaveBeenCalled();
   });
 
   it.each(['{Enter}', ' '])('uses native keyboard activation for %s', async (key) => {

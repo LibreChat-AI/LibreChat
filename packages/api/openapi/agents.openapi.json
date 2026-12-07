@@ -174,11 +174,11 @@
           {
             "in": "query",
             "name": "is_official",
-            "description": "When true, return only centrally official agents.",
             "schema": {
-              "type": "boolean",
-              "default": false
-            }
+              "description": "When true, return only centrally official agents.",
+              "type": "boolean"
+            },
+            "description": "When true, return only centrally official agents."
           }
         ],
         "responses": {
@@ -4241,13 +4241,12 @@
               "null"
             ]
           },
-          "is_official": {
-            "type": "boolean",
-            "description": "Whether this agent is centrally official."
-          },
           "id": {
             "type": "string",
             "minLength": 1
+          },
+          "is_official": {
+            "type": "boolean"
           },
           "version": {
             "type": "integer",
@@ -4269,6 +4268,7 @@
           "provider",
           "model",
           "id",
+          "is_official",
           "version",
           "createdAt",
           "updatedAt"

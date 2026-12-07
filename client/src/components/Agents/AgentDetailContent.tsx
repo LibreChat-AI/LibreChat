@@ -24,6 +24,7 @@ import {
   MORPH_OPEN_TRANSITION,
 } from './morph';
 import Description, { getPlainDescription, isHtmlDescription } from '~/components/ui/Description';
+import AgentOfficialStatus from '~/components/SidePanel/Agents/AgentOfficialStatus';
 import AgentContact, { resolveAgentContact } from './AgentContact';
 import { useMarketplaceHost } from './MarketplaceContext';
 import { useFavorites, useLocalize } from '~/hooks';
@@ -350,6 +351,12 @@ const AgentDetailContent: React.FC<AgentDetailContentProps> = ({
               {localize('com_agents_details_hint')}
             </OGDialogDescription>
           </OGDialogHeader>
+
+          {!actionsUnavailable && !actionsDisabled && (
+            <div className="mt-6">
+              <AgentOfficialStatus agentId={agent.id} isOfficial={agent.is_official === true} />
+            </div>
+          )}
 
           {actionsUnavailable && (
             <p

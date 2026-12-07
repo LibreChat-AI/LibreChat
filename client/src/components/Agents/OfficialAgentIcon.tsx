@@ -1,6 +1,7 @@
 import { useId } from 'react';
 import { BadgeCheck } from 'lucide-react';
 import { TooltipAnchor } from '@librechat/client';
+import type { KeyboardEvent } from 'react';
 import { useAgentOfficialStatus, useLocalize } from '~/hooks';
 import { cn } from '~/utils';
 
@@ -31,6 +32,11 @@ export default function OfficialAgentIcon({
 
   const label = localize('com_ui_official_agent');
   const hasExplanation = description !== label;
+  const stopActivation = (event: KeyboardEvent<HTMLSpanElement>) => {
+    if (event.key === 'Enter' || event.key === ' ') {
+      event.stopPropagation();
+    }
+  };
   const badgeClass = cn(
     'text-status-info inline-flex size-[0.8em] shrink-0 items-center',
     !isStatic && 'cursor-help',
@@ -56,6 +62,7 @@ export default function OfficialAgentIcon({
             role="img"
             aria-label={label}
             aria-describedby={hasExplanation ? descriptionId : undefined}
+            onKeyDown={stopActivation}
             className={badgeClass}
           >
             {badge}

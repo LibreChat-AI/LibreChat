@@ -766,7 +766,6 @@ describe('Agent Controllers - Mass Assignment Protection', () => {
           model: 'gpt-4',
           avatar: { filepath: 'avatars/managed.png', source: 'local' },
           conversation_starters: ['Help me get started'],
-          is_official: true,
         });
 
       expect(createdResponse.status).toBe(201);
@@ -850,7 +849,6 @@ describe('Agent Controllers - Mass Assignment Protection', () => {
           name: 'Updated Managed Agent',
           avatar: null,
           conversation_starters: [],
-          is_official: false,
         });
 
       expect(updatedResponse.status).toBe(200);

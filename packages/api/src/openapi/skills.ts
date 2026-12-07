@@ -20,7 +20,7 @@ import {
   messageResponseSchema,
   jsonParseErrorSchema,
 } from './errors';
-import { agentManagementListSchema, agentManagementErrorSchema } from '../agents/management';
+import { agentManagementPaginationSchema, agentManagementErrorSchema } from '../agents/management';
 
 const TAG = 'Skills';
 const SECURITY = ['oidcBearer'];
@@ -95,7 +95,7 @@ export const skillContracts: EndpointContract[] = [
     tags: [TAG],
     summary: 'List skills',
     security: SECURITY,
-    query: agentManagementListSchema,
+    query: agentManagementPaginationSchema,
     responses: [
       { status: 200, description: 'A page of skills', schema: skillListResponseSchema },
       ...errorResponses,

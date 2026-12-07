@@ -106,18 +106,24 @@ describe('Agent Management create handler', () => {
     expect(deps.createAgent).not.toHaveBeenCalled();
   });
 
-  it('strips caller-supplied official state before creation', async () => {
-    const deps = makeDeps();
-    const request = makeRequest({
-      body: { ...validBody, is_official: true },
-    });
-    const response = makeResponse();
+  it.each([true, false])(
+    'rejects caller-supplied official state %s before creation',
+    async (value) => {
+      const deps = makeDeps();
+      const response = makeResponse();
 
-    await createAgentManagementCreateHandler(deps)(request, response);
+      await createAgentManagementCreateHandler(deps)(
+        makeRequest({ body: { ...validBody, is_official: value } }),
+        response,
+      );
 
-    expect(deps.createAgent).toHaveBeenCalledWith(request, expect.anything());
-    expect(request.body).not.toHaveProperty('is_official');
-  });
+      expect(response.status).toHaveBeenCalledWith(400);
+      expect(response.json).toHaveBeenCalledWith(
+        expect.objectContaining({ error: expect.objectContaining({ code: 'invalid_request' }) }),
+      );
+      expect(deps.createAgent).not.toHaveBeenCalled();
+    },
+  );
 
   it('rejects a null model as invalid input before persistence', async () => {
     const deps = makeDeps();

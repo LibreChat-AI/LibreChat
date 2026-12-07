@@ -42,6 +42,7 @@ export type AgentManagementUpdate = Omit<
 export type AgentManagementList = {
   limit: number;
   cursor?: string;
+  is_official?: boolean;
 };
 export type AgentManagementResponse = Omit<
   z.output<typeof agentUpdateSchema>,
@@ -101,16 +102,6 @@ export type AgentManagementError = {
   };
 };
 
-export function stripAgentOfficialStatusFromPayload(body: unknown): unknown {
-  if (body === null || typeof body !== 'object' || Array.isArray(body)) {
-    return body;
-  }
-
-  const payload: Record<string, unknown> = { ...body };
-  delete payload.is_official;
-  return payload;
-}
-
 /**
  * Agent Management accepts the browser-supported configuration fields, but unlike the
  * browser endpoints it rejects unknown top-level fields instead of silently stripping them.
@@ -153,10 +144,23 @@ const agentManagementCursorSchema = z
     }
   });
 
+const agentManagementPaginationShape = {
+  limit: z.coerce.number().int().min(1).max(MAX_LIST_LIMIT).default(DEFAULT_LIST_LIMIT),
+  cursor: agentManagementCursorSchema.optional(),
+};
+
+export const agentManagementPaginationSchema: z.ZodType<
+  Pick<AgentManagementList, 'limit' | 'cursor'>,
+  unknown
+> = z.object(agentManagementPaginationShape).strict();
+
 export const agentManagementListSchema: z.ZodType<AgentManagementList, unknown> = z
   .object({
-    limit: z.coerce.number().int().min(1).max(MAX_LIST_LIMIT).default(DEFAULT_LIST_LIMIT),
-    cursor: agentManagementCursorSchema.optional(),
+    ...agentManagementPaginationShape,
+    is_official: z
+      .boolean()
+      .optional()
+      .describe('When true, return only centrally official agents.'),
   })
   .strict();
 

@@ -100,9 +100,7 @@ describe('Agent Management update handler', () => {
 
   it('delegates a partial update and returns the management projection', async () => {
     const deps = makeDeps();
-    const request = makeRequest({
-      body: { name: updatedAgent.name, is_official: true },
-    });
+    const request = makeRequest({ body: { name: updatedAgent.name } });
     const response = makeResponse();
 
     await createAgentManagementUpdateHandler(deps)(request, response);
@@ -134,6 +132,25 @@ describe('Agent Management update handler', () => {
       }),
     );
   });
+
+  it.each([true, false])(
+    'rejects caller-supplied official state %s before updating',
+    async (value) => {
+      const deps = makeDeps();
+      const response = makeResponse();
+
+      await createAgentManagementUpdateHandler(deps)(
+        makeRequest({ body: { name: 'Updated Agent', is_official: value } }),
+        response,
+      );
+
+      expect(response.status).toHaveBeenCalledWith(400);
+      expect(response.json).toHaveBeenCalledWith(
+        expect.objectContaining({ error: expect.objectContaining({ code: 'invalid_request' }) }),
+      );
+      expect(deps.updateAgent).not.toHaveBeenCalled();
+    },
+  );
 
   it('rejects caller-supplied ownership and tenant fields before updating', async () => {
     const deps = makeDeps();

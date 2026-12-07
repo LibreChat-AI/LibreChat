@@ -14,6 +14,7 @@ import AgentDetailContent from '../AgentDetailContent';
 const mockToggleFavoriteAgent = jest.fn();
 let mockIsFavorite = false;
 let mockIsUpdating = false;
+let mockCanManageOfficialStatus = false;
 const mockOpenerLabel = 'Marketplace opener';
 const queryClients = new Set<QueryClient>();
 
@@ -23,7 +24,11 @@ jest.mock('@librechat/client', () => ({
 }));
 
 jest.mock('~/hooks', () => ({
-  useAgentOfficialStatus: () => ({ enabled: true, description: 'Official agent', canManage: false }),
+  useAgentOfficialStatus: () => ({
+    enabled: true,
+    description: 'Official agent',
+    canManage: mockCanManageOfficialStatus,
+  }),
   useFavorites: () => ({
     isFavoriteAgent: () => mockIsFavorite,
     toggleFavoriteAgent: mockToggleFavoriteAgent,
@@ -49,6 +54,8 @@ jest.mock('~/hooks', () => ({
       com_ui_pin: 'Pin',
       com_ui_unpin: 'Unpin',
       com_ui_updating: 'Updating...',
+      com_ui_official_status: 'Official status',
+      com_ui_mark_official_agent: 'Mark agent as official',
       com_agents_chat_with: `Chat with ${values?.name ?? ''}`,
     };
     return translations[key] || key;
@@ -190,6 +197,7 @@ describe('AgentDetailContent', () => {
     jest.clearAllMocks();
     mockIsFavorite = false;
     mockIsUpdating = false;
+    mockCanManageOfficialStatus = false;
   });
 
   afterEach(() => {
@@ -218,12 +226,21 @@ describe('AgentDetailContent', () => {
       'mailto:support@example.com',
     );
     expect(screen.queryByText('Contact:')).not.toBeInTheDocument();
+    expect(screen.queryByText('Official status')).not.toBeInTheDocument();
   });
 
   it('shows the official status badge in the detail title', () => {
     renderDetail({ ...baseAgent, is_official: true });
 
     expect(screen.getByRole('img', { name: 'Official agent' })).toBeInTheDocument();
+  });
+
+  it('lets a capability manager set official status from the read-only detail view', () => {
+    mockCanManageOfficialStatus = true;
+    renderDetail({ ...baseAgent, is_official: false, isEditable: false });
+
+    expect(screen.getByText('Official status')).toBeInTheDocument();
+    expect(screen.getByRole('checkbox', { name: 'Mark agent as official' })).toBeInTheDocument();
   });
 
   it('renders a rich description as sanitized markup outside a paragraph', () => {

@@ -9255,6 +9255,41 @@ describe('getAgentManagementListByAccess', () => {
     expect(result.data.map(({ name }) => name)).toEqual(['A']);
   });
 
+  it('filters official agents without crossing tenant or ACL scope', async () => {
+    const tenantId = `tenant-official-${uuidv4()}`;
+    const author = new mongoose.Types.ObjectId();
+    const [official, ordinary] = await tenantStorage.run({ tenantId }, () =>
+      Promise.all([
+        createAgent({
+          id: `agent_${uuidv4()}`,
+          name: 'Official',
+          provider: 'openai',
+          model: 'gpt-4',
+          author,
+          is_official: true,
+        }),
+        createAgent({
+          id: `agent_${uuidv4()}`,
+          name: 'Ordinary',
+          provider: 'openai',
+          model: 'gpt-4',
+          author,
+        }),
+      ]),
+    );
+
+    const result = await tenantStorage.run({ tenantId }, () =>
+      getAgentManagementListByAccess({
+        accessibleIds: [official._id, ordinary._id],
+        tenantId,
+        limit: 20,
+        isOfficial: true,
+      }),
+    );
+
+    expect(result.data.map(({ id }) => id)).toEqual([official.id]);
+  });
+
   it('paginates deterministically without overlap', async () => {
     const tenantId = `tenant-${uuidv4()}`;
     const author = new mongoose.Types.ObjectId();

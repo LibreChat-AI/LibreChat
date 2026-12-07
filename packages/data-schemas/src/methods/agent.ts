@@ -1311,6 +1311,7 @@ export function createAgentMethods(
     tenantId: string;
     limit: number;
     after?: string | null;
+    isOfficial?: boolean;
   }) => Promise<{
     data: Array<IAgent & { version: number; createdAt: Date; updatedAt: Date }>;
     has_more: boolean;
@@ -3107,12 +3108,14 @@ export function createAgentMethods(
     tenantId,
     limit,
     after = null,
+    isOfficial,
   }: {
     /** `null` means the caller already passed the unrestricted management-capability check. */
     accessibleIds: Types.ObjectId[] | null;
     tenantId: string;
     limit: number;
     after?: string | null;
+    isOfficial?: boolean;
   }): Promise<{
     data: Array<IAgent & { version: number; createdAt: Date; updatedAt: Date }>;
     has_more: boolean;
@@ -3122,6 +3125,7 @@ export function createAgentMethods(
     const match: FilterQuery<IAgent> = {
       tenantId,
       ...(accessibleIds != null ? { _id: { $in: accessibleIds } } : {}),
+      ...(isOfficial === true ? { is_official: true } : {}),
     };
 
     if (after) {

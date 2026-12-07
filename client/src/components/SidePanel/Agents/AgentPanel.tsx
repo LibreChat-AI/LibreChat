@@ -1200,6 +1200,7 @@ export default function AgentPanel() {
               <AgentConfig
                 instructionsPromptStatus={instructionsPromptStatus}
                 onRetryInstructionsPrompt={retryInstructionsPrompt}
+                isOfficial={basicAgentQuery.data?.is_official === true}
                 channels={channelsSection}
                 events={eventsSection}
               />

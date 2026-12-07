@@ -7,7 +7,6 @@ import { ResolvedProviderIcon } from '~/components/Endpoints/ResolvedProviderIco
 import AgentCategorySelector from './AgentCategorySelector';
 import { useLocalize, useAgentCapabilities } from '~/hooks';
 import AgentOfficialStatus from './AgentOfficialStatus';
-import { useGetAgentByIdQuery } from '~/data-provider';
 import { useAgentFileEntries } from './Tools/hooks';
 import { useAgentPanelContext } from '~/Providers';
 import { useProviderIcon } from '~/hooks/Endpoint';
@@ -27,9 +26,11 @@ export default function AgentConfig({
   onRetryInstructionsPrompt,
   channels,
   events,
+  isOfficial,
 }: {
   instructionsPromptStatus?: InstructionsPromptStatus;
   onRetryInstructionsPrompt?: () => void;
+  isOfficial: boolean;
   /** The Channels section, placed with the other parts that shape how people reach the agent. */
   channels?: ReactNode;
   /** The viewer's event subscriptions on the agent: what outside events start a run of it. */
@@ -49,9 +50,6 @@ export default function AgentConfig({
   const agent = useWatch({ control, name: 'agent' });
   const agent_id = useWatch({ control, name: 'id' });
   const { contextFiles } = useAgentFileEntries();
-  /** Not a form field: the official status mutation patches this cached view directly. */
-  const { data: savedAgent } = useGetAgentByIdQuery(agent_id);
-  const isOfficial = savedAgent?.is_official === true;
 
   const providerValue = typeof provider === 'string' ? provider : provider?.value;
   const { provider: providerId, imageURL } = useProviderIcon({

@@ -13,7 +13,6 @@ import {
   agentManagementUpdateSchema,
   mapAgentManagementError,
   projectAgentManagementResponse,
-  stripAgentOfficialStatusFromPayload,
 } from './management';
 import { checkAccessWithRequestCache } from '../middleware/access';
 
@@ -143,9 +142,7 @@ export function createAgentManagementUpdateHandler(
         return sendError(res, 'permission_denied');
       }
 
-      const parsedBody = agentManagementUpdateSchema.safeParse(
-        stripAgentOfficialStatusFromPayload(req.body),
-      );
+      const parsedBody = agentManagementUpdateSchema.safeParse(req.body);
       if (!parsedBody.success) {
         return sendError(res, 'invalid_request', parsedBody.error);
       }
