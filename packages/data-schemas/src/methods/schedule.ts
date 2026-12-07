@@ -5,6 +5,7 @@ import type { ScheduleMCPOutcome, ScheduledMCPIdentity } from 'librechat-data-pr
 import type { Model, Types, AnyBulkWriteOperation } from 'mongoose';
 import type {
   FixedScheduleGeneration,
+  FixedScheduleJob,
   FixedScheduleDrain,
   FixedScheduleStop,
   ScheduleHoldRef,
@@ -15,6 +16,7 @@ import type {
 } from '~/types/schedule';
 import type { TriggerRunReservation, TriggerRunClaim, ScheduleRunRef } from '~/types/triggerRun';
 import type { DuplicateKeyError } from './triggerRun';
+import type { IMessage } from '~/types/message';
 import {
   createFixedScheduleHold,
   FixedScheduleConflict,
@@ -148,6 +150,9 @@ export type ScheduleMethods = {
   /** True proves the occurrence never started and no hold remains to release. */
   cancelFixedScheduleRun: (ref: FixedDelivery) => Promise<boolean>;
   bindFixedScheduleGeneration: (ref: FixedScheduleGeneration) => Promise<boolean>;
+  claimFixedScheduleJob: (ref: FixedDecline, anchorMessageId: string) => Promise<string | null>;
+  bindFixedScheduleJob: (ref: FixedDecline, job: FixedScheduleJob) => Promise<boolean>;
+  getFixedScheduleJob: (ref: FixedDelivery) => Promise<FixedScheduleJob | null>;
   beginFixedScheduleStop: (ref: FixedScheduleGeneration) => Promise<string | false>;
   bindFixedScheduleStop: (ref: FixedScheduleStop) => Promise<boolean>;
   acknowledgeFixedScheduleStop: (ref: FixedScheduleStop) => Promise<boolean>;
@@ -494,6 +499,7 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
         fixedScheduleTarget: ref.conversationId,
         fixedScheduleAdmission: 'admitted',
         fixedScheduleCreator: ref.creator,
+        fixedJob: null,
         jobCreatedAt: null,
       },
       {
@@ -620,12 +626,107 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
     return released.acknowledged && released.modifiedCount === 1;
   }
 
+  const registeredJob = (ref: FixedDelivery) => ({
+    ...fixedDelivery(ref),
+    fixedScheduleTarget: ref.conversationId,
+    fixedScheduleAdmission: 'admitted',
+  });
+  const fixedStream = (ref: FixedDelivery) => `fixed-schedule:${fixedOccurrenceToken(ref)}`;
+
+  async function claimFixedScheduleJob(
+    ref: FixedDecline,
+    anchorMessageId: string,
+  ): Promise<string | null> {
+    if (!ref.creator || !anchorMessageId || !ref.deliveryKey || ref.tenantId !== getTenantId())
+      return null;
+    const parent = { user: ref.userId, conversationId: ref.conversationId };
+    if (!(await fixed.held(parent, fixedOccurrenceToken(ref)))) return null;
+    const Message = mongoose.models.Message as Model<IMessage>;
+    const anchor = await Message.exists({
+      ...parent,
+      tenantId: ref.tenantId ?? null,
+      messageId: anchorMessageId,
+      expiredAt: null,
+      unfinished: { $ne: true },
+    })
+      .read('primary')
+      .readConcern('majority');
+    if (!anchor) return null;
+    const streamId = fixedStream(ref);
+    if (streamId === ref.conversationId) return null;
+    const result = await ScheduleRun().updateOne(
+      {
+        ...registeredJob(ref),
+        status: 'started',
+        abortRequestedAt: null,
+        fixedScheduleCreator: ref.creator,
+        fixedJob: null,
+        jobCreatedAt: null,
+      },
+      { $set: { fixedJob: { streamId, anchorMessageId } } },
+      admissionWrite,
+    );
+    return result.acknowledged && result.modifiedCount === 1 ? streamId : null;
+  }
+
+  async function bindFixedScheduleJob(ref: FixedDecline, job: FixedScheduleJob): Promise<boolean> {
+    if (
+      !ref.creator ||
+      ref.tenantId !== getTenantId() ||
+      !job.checkpointNamespace ||
+      !Number.isSafeInteger(job.createdAt) ||
+      job.createdAt <= 0 ||
+      job.streamId !== fixedStream(ref)
+    )
+      return false;
+    const jobCreatedAt = new Date(job.createdAt);
+    const result = await ScheduleRun().updateOne(
+      {
+        ...registeredJob(ref),
+        status: 'started',
+        fixedScheduleCreator: ref.creator,
+        'fixedJob.streamId': job.streamId,
+        'fixedJob.anchorMessageId': job.anchorMessageId,
+        $or: [
+          { jobCreatedAt: null, 'fixedJob.createdAt': null, 'fixedJob.checkpointNamespace': null },
+          {
+            jobCreatedAt,
+            'fixedJob.createdAt': job.createdAt,
+            'fixedJob.checkpointNamespace': job.checkpointNamespace,
+          },
+        ],
+      },
+      { $set: { fixedJob: job, jobCreatedAt } },
+      admissionWrite,
+    );
+    return result.acknowledged && result.matchedCount === 1;
+  }
+
+  async function getFixedScheduleJob(ref: FixedDelivery): Promise<FixedScheduleJob | null> {
+    const row = await ScheduleRun()
+      .findOne(registeredJob(ref))
+      .select('fixedJob')
+      .read('primary')
+      .readConcern('majority')
+      .lean<Pick<IScheduleRun, 'fixedJob'>>();
+    const job = row?.fixedJob;
+    if (!job?.streamId || !job.anchorMessageId || !job.createdAt || !job.checkpointNamespace)
+      return null;
+    return {
+      streamId: job.streamId,
+      anchorMessageId: job.anchorMessageId,
+      createdAt: job.createdAt,
+      checkpointNamespace: job.checkpointNamespace,
+    };
+  }
+
   async function bindFixedScheduleGeneration(ref: FixedScheduleGeneration): Promise<boolean> {
     const jobCreatedAt = new Date(ref.createdAt);
     const result = await ScheduleRun().updateOne(
       {
         $and: [fixedRun(ref)],
         fixedScheduleAdmission: 'admitted',
+        fixedJob: null,
         status: 'started',
         $or: [{ jobCreatedAt: null }, { jobCreatedAt }],
       },
@@ -2640,6 +2741,9 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
     releaseDeclinedScheduleHold,
     cancelFixedScheduleRun,
     bindFixedScheduleGeneration,
+    claimFixedScheduleJob,
+    bindFixedScheduleJob,
+    getFixedScheduleJob,
     beginFixedScheduleStop,
     bindFixedScheduleStop,
     acknowledgeFixedScheduleStop,

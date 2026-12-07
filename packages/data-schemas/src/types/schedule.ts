@@ -17,6 +17,13 @@ export interface ScheduleHoldRef {
   conversationId: string;
 }
 
+export interface FixedScheduleJob {
+  streamId: string;
+  anchorMessageId: string;
+  createdAt: number;
+  checkpointNamespace: string;
+}
+
 export type FixedScheduleGeneration = ScheduleHoldRef & { createdAt: number };
 export type FixedScheduleDrain = FixedScheduleGeneration & { providerExecutionId: string };
 export type FixedScheduleStop = FixedScheduleDrain & { attempt: string };
@@ -117,6 +124,8 @@ export interface IScheduleRun {
   conversationId?: string;
   /** Fixed destination, retained independently of public outcome projection until released. */
   fixedScheduleTarget?: string;
+  /** Private registry for an occurrence, distinct from its destination conversation. */
+  fixedJob?: Partial<FixedScheduleJob>;
   fixedScheduleAdmission?: 'pending' | 'acquiring' | 'admitted' | 'never_started';
   /** Opaque capability for the admitted creator's pre-create refusal. */
   fixedScheduleCreator?: string;

@@ -8,12 +8,14 @@ import {
 } from '@librechat/data-schemas';
 import type {
   FixedScheduleGeneration,
+  FixedScheduleJob,
   FixedScheduleDrain,
   ScheduleMethods,
   IScheduleRun,
 } from '@librechat/data-schemas';
 import type { RetentionMode } from 'librechat-data-provider';
-import type { SerializableJobData } from '~/stream/interfaces/IJobStore';
+import type { IJobStoreV2, SerializableJobData } from '~/stream/interfaces/IJobStore';
+import type { GenerationJobManagerClass } from '~/stream/GenerationJobManager';
 import type { GenerationJobMetadata } from '~/types/stream';
 import { APPROVAL_EXPIRED_ERROR } from '~/stream/interfaces/IJobStore';
 import { readScheduleFireContext } from './trigger';
@@ -67,6 +69,72 @@ export async function admitFixedOccurrence(
       await decline(ref, token);
     },
   };
+}
+
+type FixedDelivery = Parameters<ScheduleMethods['getFixedScheduleJob']>[0];
+
+/** A missing or replaced job is not evidence that this occurrence drained. */
+export async function getFixedOccurrenceJob(
+  ref: FixedDelivery,
+  registry: Pick<ScheduleMethods, 'getFixedScheduleJob'>,
+  store: Pick<IJobStoreV2, 'getJob'>,
+  anchorMessageId?: string,
+): Promise<SerializableJobData | null> {
+  const entry = await registry.getFixedScheduleJob(ref);
+  if (!entry || (anchorMessageId != null && entry.anchorMessageId !== anchorMessageId)) return null;
+  const job = await store.getJob(entry.streamId);
+  if (
+    !job ||
+    job.streamId !== entry.streamId ||
+    job.createdAt !== entry.createdAt ||
+    job.checkpointNamespace !== entry.checkpointNamespace ||
+    job.fixedScheduleToken !== fixedOccurrenceToken(ref) ||
+    job.scheduleId !== ref.scheduleId ||
+    job.scheduledFor !== ref.scheduledFor.toISOString() ||
+    job.userId !== ref.userId ||
+    job.tenantId !== ref.tenantId ||
+    job.conversationId !== ref.conversationId
+  )
+    return null;
+  return job;
+}
+
+/** Registry seam for an admitted reservation. Does not dispatch or start a provider. */
+export async function registerFixedOccurrenceJob(
+  ref: Parameters<ScheduleMethods['claimFixedScheduleJob']>[0],
+  anchorMessageId: string,
+  registry: Pick<
+    ScheduleMethods,
+    'claimFixedScheduleJob' | 'bindFixedScheduleJob' | 'getFixedScheduleJob'
+  >,
+  jobs: Pick<GenerationJobManagerClass, 'createJob' | 'getJobStore'>,
+): Promise<FixedScheduleJob | null> {
+  const streamId = await registry.claimFixedScheduleJob(ref, anchorMessageId);
+  if (streamId == null) {
+    const job = await getFixedOccurrenceJob(ref, registry, jobs.getJobStore(), anchorMessageId);
+    if (!job?.checkpointNamespace) return null;
+    return {
+      streamId: job.streamId,
+      anchorMessageId,
+      createdAt: job.createdAt,
+      checkpointNamespace: job.checkpointNamespace,
+    };
+  }
+  const job = await jobs.createJob(streamId, ref.userId, ref.conversationId, {
+    expectedPredecessorCreatedAt: 0,
+    initialMetadata: {
+      scheduleId: ref.scheduleId,
+      scheduledFor: ref.scheduledFor.toISOString(),
+      fixedScheduleToken: fixedOccurrenceToken(ref),
+    },
+  });
+  const checkpointNamespace = job.metadata?.checkpointNamespace;
+  if (!checkpointNamespace) throw new Error('Fixed schedule checkpoint identity is unavailable');
+  const entry = { streamId, anchorMessageId, createdAt: job.createdAt, checkpointNamespace };
+  if (!(await registry.bindFixedScheduleJob(ref, entry))) {
+    throw new Error('Fixed schedule job could not be bound');
+  }
+  return entry;
 }
 
 /** Mongo must prove cancellation; an admitted creator may still be about to create its job. */

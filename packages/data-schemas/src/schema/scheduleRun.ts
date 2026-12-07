@@ -47,6 +47,18 @@ const scheduleRunSchema: Schema<IScheduleRunDocument> = new Schema(
       type: String,
     },
     fixedScheduleTarget: { type: String, select: false },
+    fixedJob: {
+      type: new Schema(
+        {
+          streamId: String,
+          anchorMessageId: String,
+          createdAt: Number,
+          checkpointNamespace: String,
+        },
+        { _id: false },
+      ),
+      select: false,
+    },
     fixedScheduleAdmission: {
       type: String,
       enum: ['pending', 'acquiring', 'admitted', 'never_started'],

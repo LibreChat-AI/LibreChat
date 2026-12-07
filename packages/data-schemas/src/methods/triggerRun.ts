@@ -1055,6 +1055,7 @@ export function createTriggerRuns(mongoose: typeof import('mongoose')): TriggerR
       {
         ...at,
         status: { $in: ACTIVE_RUN_STATUSES },
+        fixedJob: null,
         $nor: [...refusals(), ...fixedHoldPending],
         ...unclaimed(hold.resumeClaimStaleBefore),
         ...generated(hold.generation),
@@ -1096,6 +1097,8 @@ export function createTriggerRuns(mongoose: typeof import('mongoose')): TriggerR
       status: { $in: ACTIVE_RUN_STATUSES },
       ...unclaimed(outcome.resumeClaimStaleBefore),
       ...generated(outcome.generation),
+      // Legacy settlement cannot certify the private job or its provider drain.
+      fixedJob: null,
       $and: [{ $nor: fixedHoldPending }],
     };
     const overridable =

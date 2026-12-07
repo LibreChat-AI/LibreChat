@@ -12,11 +12,15 @@ import {
   tenantStorage,
 } from '@librechat/data-schemas';
 import type { IJobStoreV2 } from '~/stream/interfaces/IJobStore';
+import {
+  admitFixedOccurrence,
+  getFixedOccurrenceJob,
+  registerFixedOccurrenceJob,
+} from './occurrence';
 import { InMemoryEventTransport } from '~/stream/implementations/InMemoryEventTransport';
 import { InMemoryJobStore } from '~/stream/implementations/InMemoryJobStore';
 import { GenerationJobManagerClass } from '~/stream/GenerationJobManager';
 import { RedisJobStore } from '~/stream/implementations/RedisJobStore';
-import { admitFixedOccurrence } from './occurrence';
 
 const db = new mongoose.Mongoose();
 let mongo: MongoMemoryServer;
@@ -275,5 +279,106 @@ it('replays an acknowledged decline across a lost Mongo reply without looking at
     await runAsSystem(() => methods.releaseDeclinedScheduleHold(f.ref));
     expect(await f.hold()).not.toHaveProperty('fixedScheduleHold');
     expect(await f.run()).toHaveProperty('settledAt', expect.any(Date));
+  });
+});
+
+it('binds one private job and checkpoint to the admitted occurrence and committed anchor', async () => {
+  const owner = context();
+  await tenantStorage.run(owner, async () => {
+    const f = await fixture(owner, 5);
+    const ref = { ...f.ref, creator: randomUUID(), configRevision: 0 };
+    const anchor = randomUUID();
+    const unfinished = randomUUID();
+    const alternate = randomUUID();
+    for (const messageId of [anchor, unfinished, alternate]) {
+      await methods.saveMessage(
+        { userId: owner.userId },
+        {
+          conversationId: ref.conversationId,
+          messageId,
+          text: 'Stored response',
+          unfinished: messageId === unfinished,
+        },
+      );
+    }
+    const store = new InMemoryJobStore();
+    const jobs = manager(store);
+    try {
+      expect(await registerFixedOccurrenceJob(ref, anchor, methods, jobs)).toBeNull();
+      expect(await methods.admitFixedScheduleRun(ref)).toBe(true);
+      expect(await registerFixedOccurrenceJob(ref, unfinished, methods, jobs)).toBeNull();
+      expect(await registerFixedOccurrenceJob(ref, randomUUID(), methods, jobs)).toBeNull();
+      expect(
+        await registerFixedOccurrenceJob({ ...ref, creator: randomUUID() }, anchor, methods, jobs),
+      ).toBeNull();
+      const foreground = await store.createJob(
+        ref.conversationId,
+        ref.userId,
+        ref.conversationId,
+        tenantId,
+      );
+      const entry = await registerFixedOccurrenceJob(ref, anchor, methods, jobs);
+      if (!entry) throw new Error('Missing registered job');
+      expect(entry.streamId).not.toBe(ref.conversationId);
+      expect(entry.checkpointNamespace).not.toBe(foreground.checkpointNamespace);
+      expect(await registerFixedOccurrenceJob(ref, anchor, methods, jobs)).toEqual(entry);
+      expect(await registerFixedOccurrenceJob(ref, alternate, methods, jobs)).toBeNull();
+      expect(await methods.getFixedScheduleJob({ ...ref, deliveryKey: randomUUID() })).toBeNull();
+      expect(
+        await methods.bindFixedScheduleJob(ref, { ...entry, checkpointNamespace: 'replacement' }),
+      ).toBe(false);
+      expect(await f.run()).not.toHaveProperty('fixedJob');
+
+      const job = await getFixedOccurrenceJob(ref, methods, store);
+      expect(job).toMatchObject({
+        streamId: entry.streamId,
+        conversationId: ref.conversationId,
+        createdAt: entry.createdAt,
+        checkpointNamespace: entry.checkpointNamespace,
+      });
+      expect(
+        await store.transitionStatus(entry.streamId, {
+          from: 'running',
+          to: 'requires_action',
+          expectCreatedAt: entry.createdAt,
+        }),
+      ).toBe(true);
+      const paused = await getFixedOccurrenceJob(ref, methods, store);
+      expect(paused).toMatchObject({
+        status: 'requires_action',
+        checkpointNamespace: entry.checkpointNamespace,
+      });
+      expect(
+        await store.transitionStatus(entry.streamId, {
+          from: 'requires_action',
+          to: 'running',
+          expectCreatedAt: entry.createdAt,
+        }),
+      ).toBe(true);
+      expect(await getFixedOccurrenceJob(ref, methods, store)).toMatchObject({
+        status: 'running',
+        checkpointNamespace: entry.checkpointNamespace,
+      });
+      const stopped = await jobs.abortJob(entry.streamId, { expectedCreatedAt: entry.createdAt });
+      expect(stopped.success).toBe(true);
+      expect(await store.getJob(ref.conversationId)).toMatchObject({
+        createdAt: foreground.createdAt,
+        status: 'running',
+      });
+      await store.deleteJob(entry.streamId, entry.createdAt);
+      expect(await getFixedOccurrenceJob(ref, methods, store)).toBeNull();
+      expect(await registerFixedOccurrenceJob(ref, anchor, methods, jobs)).toBeNull();
+      expect(await methods.cancelFixedScheduleRun(ref)).toBe(false);
+      await methods.recordRunOutcome({
+        scheduleId: ref.scheduleId,
+        scheduledFor: ref.scheduledFor,
+        status: 'interrupted',
+        autoDisableAfterFailures: 3,
+      });
+      expect(await f.run()).toMatchObject({ status: 'started', capacitySlot: 5 });
+      expect(await f.hold()).toMatchObject({ fixedScheduleHold: fixedOccurrenceToken(ref) });
+    } finally {
+      await jobs.destroy();
+    }
   });
 });
