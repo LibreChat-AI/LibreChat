@@ -963,7 +963,7 @@ describe('createAgentTriggerExecutionHost continue adapter', () => {
     },
   );
 
-  it("posts a model-only chat's turn to its endpoint route with the frozen run as its body", async () => {
+  it("posts a model-only chat's turn to the admission route with the frozen run as its body", async () => {
     const fetcher = fetchMock(async () =>
       response({ streamId: 'conversation-1', conversationId: 'conversation-1', status: 'started' }),
     );
@@ -989,7 +989,9 @@ describe('createAgentTriggerExecutionHost continue adapter', () => {
     await host.dispatch(createContinueEnvelope());
 
     const [input, init] = fetcher.mock.calls[0];
-    expect(String(input)).toMatch(/\/api\/agents\/chat\/My%20Endpoint$/);
+    /** The trigger token is valid only on the agents admission path; the body's
+     * endpoint selects the model. */
+    expect(String(input)).toBe('http://127.0.0.1:3080/api/agents/chat/agents');
     const body = JSON.parse(String(init?.body));
     expect(body).toMatchObject({
       text: 'queued words',

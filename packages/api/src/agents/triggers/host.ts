@@ -537,8 +537,8 @@ function fireUrl(baseUrl: string): string {
   return triggerUrl(baseUrl, `/api/agents/chat/${EModelEndpoint.agents}`, 'fire');
 }
 
-function continueUrl(baseUrl: string, endpoint: string = EModelEndpoint.agents): string {
-  return triggerUrl(baseUrl, `/api/agents/chat/${encodeURIComponent(endpoint)}`, 'continue');
+function continueUrl(baseUrl: string): string {
+  return triggerUrl(baseUrl, `/api/agents/chat/${EModelEndpoint.agents}`, 'continue');
 }
 
 function steerUrl(baseUrl: string): string {
@@ -760,7 +760,9 @@ async function startRun(
       ((context.attempt ?? 0) > 1 || context.requeued === true);
     const timezone = run?.timezone ?? resolvedTimezone;
     const ephemeral = readyPreparation?.ephemeral;
-    const url = mode === 'fire' ? fireUrl(baseUrl) : continueUrl(baseUrl, ephemeral?.endpoint);
+    /** A model-only turn posts to the same admission path: the trigger token is
+     * valid only there, and the body's endpoint selects the model. */
+    const url = mode === 'fire' ? fireUrl(baseUrl) : continueUrl(baseUrl);
     const fetcher: AgentTriggerFetch = deps.fetch ?? globalThis.fetch;
     let response: Response;
     await readyPreparation?.beginDispatch?.();
