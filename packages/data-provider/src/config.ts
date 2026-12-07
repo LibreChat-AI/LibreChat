@@ -5764,6 +5764,15 @@ export const displayNameSchema = z
   .max(80)
   .regex(/^[\p{L}\p{M}\p{N}\p{Zs}.'’ʼ-]+$/u);
 
+export const meiliRetentionSchema = z
+  .object({
+    /** Zero disables scheduled removal of expired search projections. */
+    intervalMs: z.number().int().min(0).max(2_147_483_647).default(60_000),
+    /** Maximum documents selected per index per sweep. */
+    batchSize: z.number().int().min(1).max(1_000).default(100),
+  })
+  .strict();
+
 export const configSchema = z.object({
   persistence: persistenceConfigSchema,
   version: z.string(),
@@ -5803,6 +5812,7 @@ export const configSchema = z.object({
   projects: chatProjectsConfigSchema,
   ocr: ocrSchema.optional(),
   webSearch: webSearchSchema.optional(),
+  meiliRetention: meiliRetentionSchema.optional(),
   githubCompare: z
     .object({
       enabled: z.boolean().default(false),

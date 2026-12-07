@@ -68,6 +68,7 @@ export type { EncodingName } from './utils/tokenizer';
 export * from './db/connect';
 export * from './db/utils';
 export * from './db/migration';
+export * from './db/meiliRetention';
 /* HTML */
 export * from './html';
 /* OAuth */

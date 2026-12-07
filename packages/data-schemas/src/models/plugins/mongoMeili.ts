@@ -90,6 +90,7 @@ export interface SchemaWithMeiliMethods extends Model<DocumentWithMeiliIndex> {
     delayMs: number,
   ): Promise<void>;
   cleanupOwnerlessMeiliIndex(): Promise<void>;
+  cleanupExpiredMeiliIndex(limit: number, fence: () => Promise<boolean>): Promise<void>;
   setMeiliIndexSettings(settings: Record<string, unknown>): Promise<unknown>;
   meiliSearch(
     q: string,
@@ -131,6 +132,8 @@ const meiliRequestTimeoutMs = 10_000;
 const meiliWriteMaxAttempts = 3;
 const meiliRetryBaseDelayMs = 250;
 const meiliVersionReconcileMaxAttempts = 3;
+// Additive metadata: leave the schema marker unchanged to avoid a full reindex.
+const expiryField = '_retentionExpiresAt';
 /** Matches documents indexed before `user` joined the projection. */
 const ownerlessFilter = 'user NOT EXISTS OR user IS NULL OR user IS EMPTY';
 const completeDetachedOperation: CallbackWithoutResultAndOptionalError = () => undefined;
@@ -343,6 +346,28 @@ const createMeiliMongooseModel = ({
   syncOptions: { batchSize: number; delayMs: number };
 }) => {
   const syncConfig = { ...getSyncConfig(), ...syncOptions };
+  const hasExpiry = attributesToIndex.includes('expiredAt');
+  let expiryReady = false;
+
+  const waitForTask = async (taskUid: number): Promise<void> => {
+    const task = await client.waitForTask(taskUid, {
+      timeOutMs: meiliRequestTimeoutMs,
+      intervalMs: 100,
+    });
+    if (task.status !== 'succeeded') {
+      throw new Error(`Meili cleanup task ${taskUid} ended with ${task.status}`);
+    }
+  };
+
+  function projectExpiry(object: Record<string, unknown>): Record<string, unknown> {
+    const expiredAt = object.expiredAt;
+    delete object.expiredAt;
+    if (expiredAt instanceof Date || typeof expiredAt === 'string') {
+      const deadline = new Date(expiredAt).getTime();
+      if (Number.isFinite(deadline)) object[expiryField] = deadline;
+    }
+    return object;
+  }
 
   const loadLatestDocument = async (
     doc: DocumentWithMeiliIndex,
@@ -355,7 +380,6 @@ const createMeiliMongooseModel = ({
       '+_meiliIndexVersion',
       '+_meiliIndexSchemaVersion',
       'isTemporary',
-      'expiredAt',
       'unfinished',
       ...(excludeFromIndexPath == null ? [] : [`+${excludeFromIndexPath}`]),
     ].join(' ');
@@ -366,13 +390,7 @@ const createMeiliMongooseModel = ({
     const deletion = await index.deleteDocument(
       String(doc[primaryKey as keyof DocumentWithMeiliIndex]),
     );
-    const deletionTask = await client.waitForTask(deletion.taskUid, {
-      timeOutMs: meiliRequestTimeoutMs,
-      intervalMs: 100,
-    });
-    if (deletionTask.status !== 'succeeded') {
-      throw new Error(`Meili cleanup task ${deletion.taskUid} ended with ${deletionTask.status}`);
-    }
+    await waitForTask(deletion.taskUid);
   };
 
   /**
@@ -411,6 +429,10 @@ const createMeiliMongooseModel = ({
         }
       } else {
         const object = doc.preprocessObjectForIndex!();
+        if (mode === 'update' && doc.expiredAt == null && hasExpiry) {
+          // A merge must clear the old deadline when the row becomes permanent.
+          object[expiryField] = null;
+        }
         await retryDetachedMeiliWrite(async () => {
           const enqueued =
             mode === 'update'
@@ -609,7 +631,7 @@ const createMeiliMongooseModel = ({
 
       // Format documents for MeiliSearch
       const formattedDocs = documents.map((doc) =>
-        _.omitBy(_.pick(doc, attributesToIndex), (_v, k) => k.startsWith('$')),
+        projectExpiry(_.omitBy(_.pick(doc, attributesToIndex), (_v, k) => k.startsWith('$'))),
       );
 
       try {
@@ -789,6 +811,48 @@ const createMeiliMongooseModel = ({
         }
       } catch (error) {
         logger.error('[cleanupMeiliIndex] Error during cleanup:', error);
+      }
+    }
+
+    /** The index carries the deadline so MongoDB TTL cannot erase the cleanup candidate. */
+    static async cleanupExpiredMeiliIndex(
+      limit: number,
+      fence: () => Promise<boolean>,
+    ): Promise<void> {
+      if (!meiliEnabled || !hasExpiry) return;
+      try {
+        if (!expiryReady) {
+          const settings = await index.getSettings();
+          const fields = settings.filterableAttributes ?? [];
+          const missing = ['user', expiryField, primaryKey].filter(
+            (field) => !fields.includes(field),
+          );
+          if (missing.length > 0) {
+            if (!(await fence())) return;
+            const update = await index.updateSettings({
+              filterableAttributes: [...fields, ...missing],
+            });
+            await waitForTask(update.taskUid);
+          }
+          expiryReady = true;
+        }
+        const due = `${expiryField} <= ${Date.now()}`;
+        const { results } = await index.getDocuments({ filter: due, fields: [primaryKey], limit });
+        if (results.length === 0) return;
+        // Meili primary keys are integers or strings of alphanumerics, underscores and hyphens.
+        const ids = results.map((doc) => String(doc[primaryKey] ?? ''));
+        if (!ids.every((id) => /^[a-zA-Z0-9_-]+$/.test(id))) {
+          throw new Error(`Invalid primary key in ${index.uid} expiry batch`);
+        }
+        if (!(await fence())) return;
+        // Recheck expiry in the deletion task itself, after any replacement queued ahead of it.
+        const deletion = await index.deleteDocuments({
+          filter: `${due} AND ${primaryKey} IN [${ids.map((id) => JSON.stringify(id)).join(',')}]`,
+        });
+        await waitForTask(deletion.taskUid);
+      } catch (error) {
+        expiryReady = false;
+        if ((error as { code?: string }).code !== 'index_not_found') throw error;
       }
     }
 
@@ -984,7 +1048,7 @@ const createMeiliMongooseModel = ({
         delete object.content;
       }
 
-      return object;
+      return projectExpiry(object);
     }
 
     /** Adds the current document to the MeiliSearch index. */
@@ -1250,10 +1314,11 @@ export default function mongoMeili(schema: Schema, options: MongoMeiliOptions): 
     }
 
     try {
-      await index.updateSettings({
-        filterableAttributes: ['user'],
-      });
-      logger.debug(`[mongoMeili] Updated index ${indexName} settings to make 'user' filterable`);
+      const settings = await index.getSettings();
+      const fields = settings.filterableAttributes ?? [];
+      if (!fields.includes('user')) {
+        await index.updateSettings({ filterableAttributes: [...fields, 'user'] });
+      }
     } catch (settingsError) {
       logger.error(`[mongoMeili] Error updating index settings for ${indexName}:`, settingsError);
     }
@@ -1272,6 +1337,10 @@ export default function mongoMeili(schema: Schema, options: MongoMeiliOptions): 
   if (schema.obj.user && !attributesToIndex.includes('user')) {
     attributesToIndex.push('user');
     logger.debug(`[mongoMeili] Added 'user' field to ${indexName} index attributes`);
+  }
+
+  if (hasSchemaPath(schema, 'expiredAt')) {
+    attributesToIndex.push('expiredAt');
   }
 
   schema.loadClass(
