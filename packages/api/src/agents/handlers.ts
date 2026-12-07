@@ -57,6 +57,7 @@ import type { SkillFileRecord, PrimeSkillFilesResult } from './skillFiles';
 import type { RunGrantExecution } from '~/agents/authority/execution';
 import type { InterruptibleToolBatchRequest } from './steering/tools';
 import type { ToolExecutionIdentity } from '~/telemetry/tools';
+import type { ToolBatchLoader } from '~/protection/calculator';
 import type { RunContext } from '~/agents/authority/trigger';
 import type { ArtifactDeliveryFailure } from '~/files/code';
 import type { BackgroundToolResultState } from './harvest';
@@ -317,22 +318,7 @@ export interface ToolExecuteOptions {
   /** Run id owned by `runSignal`; detached child runs carry a different id. */
   foregroundRunId?: string;
   /** Loads tools by name, using agentId to look up agent-specific context */
-  loadTools: (
-    toolNames: string[],
-    agentId?: string,
-    /** Immutable run configuration available before deferred tools connect. */
-    configurable?: Record<string, unknown>,
-    /** SDK-owned live caller capability projection for this agent context. */
-    callerCapabilityProjection?: CallerCapabilityProjectionSnapshot,
-    /** Effective cancellation signal for this tool-execute batch. */
-    signal?: AbortSignal,
-    /** SDK-authored lineage; never derive child identity from saved agent IDs. */
-    executionContext?: SubagentExecutionContext,
-  ) => Promise<{
-    loadedTools: StructuredToolInterface[];
-    /** Additional configurable properties to merge (e.g., userMCPAuthMap) */
-    configurable?: Record<string, unknown>;
-  }>;
+  loadTools: ToolBatchLoader;
   /** Trusted detached-subagent task scope for polling and parent controls. */
   subagentTasks?: SubagentTaskConfig;
   /** Shared-file grants and tool contexts scoped to the executing run instance. */

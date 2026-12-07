@@ -11,14 +11,16 @@ import {
 } from '@librechat/agents';
 import type {
   AgentInputs,
+  CallerCapabilityProjectionSnapshot,
+  SubagentExecutionContext,
   EventHandler,
   ToolCallRequest,
   ToolExecuteBatchRequest,
   ToolResultProtection,
 } from '@librechat/agents';
+import type { StructuredToolInterface } from '@librechat/agents/langchain/tools';
 import type { BaseMessage } from '@librechat/agents/langchain/messages';
 import type { TCustomConfig } from 'librechat-data-provider';
-import type { ToolExecuteOptions } from '~/agents/handlers';
 import type { ServerRequest } from '~/types';
 import { createPatternContentInspector } from './detectors/pattern';
 import { runOutsideTracing } from '~/utils/tracing';
@@ -118,18 +120,35 @@ async function invokeProtectedCalculator(tool: unknown, input: string): Promise<
   return result;
 }
 
+export type ToolBatchLoader = (
+  toolNames: string[],
+  agentId?: string,
+  /** Immutable run configuration available before deferred tools connect. */
+  configurable?: Record<string, unknown>,
+  /** SDK-owned live caller capability projection for this agent context. */
+  callerCapabilityProjection?: CallerCapabilityProjectionSnapshot,
+  /** Effective cancellation signal for this tool-execute batch. */
+  signal?: AbortSignal,
+  /** SDK-authored lineage; never derive child identity from saved agent IDs. */
+  executionContext?: SubagentExecutionContext,
+) => Promise<{
+  loadedTools: StructuredToolInterface[];
+  /** Additional configurable properties to merge (e.g., userMCPAuthMap) */
+  configurable?: Record<string, unknown>;
+}>;
+
 type Blocked = (call: ToolCallRequest, req: ServerRequest | undefined, content?: string) => boolean;
 const calculatorLoaders = new WeakMap<
   EventHandler,
   {
-    load: ToolExecuteOptions['loadTools'];
+    load: ToolBatchLoader;
     blocked: Blocked;
   }
 >();
 
 export function bindCalculatorLoader(
   handler: EventHandler,
-  load: ToolExecuteOptions['loadTools'],
+  load: ToolBatchLoader,
   blocked: Blocked,
 ): void {
   calculatorLoaders.set(handler, { load, blocked });
