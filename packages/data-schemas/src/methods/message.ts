@@ -43,6 +43,7 @@ import logger from '~/config/winston';
 
 /** Simple UUID v4 regex to replace zod validation */
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const HISTORY_BATCH_SIZE = 10_000;
 const MAX_STORED_USER_SUBMITTED_PATHS = 256;
 const MAX_NORMALIZED_USER_SUBMITTED_PATHS = MAX_STORED_USER_SUBMITTED_PATHS + 1;
 const MAX_STORED_USER_SUBMITTED_FIELD_PATHS = MAX_NORMALIZED_USER_SUBMITTED_PATHS;
@@ -3399,6 +3400,10 @@ export function createMessageMethods(
       }
       if (options.limit != null && options.limit > 0) {
         query.limit(options.limit);
+      } else {
+        /* A full history read materializes every row anyway; the driver's default first batch
+           of 101 only adds a getMore round trip to longer chats. Batches still cap at 16 MB. */
+        query.batchSize(HISTORY_BATCH_SIZE);
       }
 
       const rows = await hideTrashedMessageFiles(
