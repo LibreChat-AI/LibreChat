@@ -28,6 +28,32 @@ const recordStarts = (page: Page) =>
 const started = (page: Page) =>
   page.evaluate(() => (window as unknown as { __starts?: string[] }).__starts ?? []);
 
+/** Records which part of the composer palette button each rotate or transform transition runs
+ *  on. `transitionrun` fires as a transition is created, so a turn shorter than the gap between
+ *  two polls is still seen. */
+const recordTurns = (page: Page) =>
+  page.evaluate(() => {
+    const turns: string[] = [];
+    (window as unknown as { __turns: string[] }).__turns = turns;
+    document.addEventListener(
+      'transitionrun',
+      (event) => {
+        const target = event.target;
+        if (
+          !(target instanceof Element) ||
+          !['rotate', 'transform'].includes(event.propertyName) ||
+          target.closest('[data-testid="composer-palette-button"]') == null
+        ) {
+          return;
+        }
+        turns.push(target instanceof SVGElement ? 'glyph' : 'button');
+      },
+      true,
+    );
+  });
+const turned = (page: Page) =>
+  page.evaluate(() => (window as unknown as { __turns?: string[] }).__turns ?? []);
+
 /** The lowest opacity the open dialog reaches before it leaves the page: an exit that runs but
  *  never changes anything draws no fade, and its `exit` animation name alone cannot tell. */
 const lowestOpacity = (page: Page) =>
@@ -86,22 +112,9 @@ test.describe('panel and dialog motion', () => {
     page,
   }) => {
     await page.goto(NEW_CHAT_PATH, { timeout: 15000 });
-    const button = page.getByTestId('composer-palette-button');
-    const turning = () =>
-      button.evaluate((element) =>
-        element
-          .getAnimations({ subtree: true })
-          .filter(
-            (animation) =>
-              animation instanceof CSSTransition &&
-              ['rotate', 'transform'].includes(animation.transitionProperty),
-          )
-          .map((animation) =>
-            (animation.effect as KeyframeEffect).target instanceof SVGElement ? 'glyph' : 'button',
-          ),
-      );
-    await button.click();
-    await expect.poll(turning).toEqual(['glyph']);
+    await recordTurns(page);
+    await page.getByTestId('composer-palette-button').click();
+    await expect.poll(() => turned(page)).toEqual(['glyph']);
   });
 
   test.describe('reduced motion', () => {
