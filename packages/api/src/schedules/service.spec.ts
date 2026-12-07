@@ -87,6 +87,7 @@ function makeService(
     suspendUserSchedulesForDeletion: jest.fn(async () => undefined),
     restoreUserSchedulesFromDeletion: jest.fn(async () => undefined),
     getActiveRunsForUser,
+    hasFixedScheduleHoldForUser: jest.fn(async () => false),
     countActiveRuns: jest.fn(async () => 0),
     requestRunAbort: jest.fn(async () => true),
     getScheduleRunAbortState: jest.fn(async () => null),
@@ -823,6 +824,7 @@ describe('deleteScheduleForOwner', () => {
       const deleting = jest.fn(async () => []);
       Object.assign(methods, {
         getDeletingSchedules: deleting,
+        getScheduleHoldsForRelease: jest.fn(async () => []),
         markEraseAttempted: jest.fn(async () => undefined),
         getRunsForReconciliation: jest.fn(async () => []),
         getUnbookkeptRuns: jest.fn(async () => []),
@@ -854,6 +856,7 @@ describe('deleteScheduleForOwner', () => {
       const deleting = jest.fn(async () => []);
       Object.assign(service.engineDeps.methods, {
         getDeletingSchedules: deleting,
+        getScheduleHoldsForRelease: jest.fn(async () => []),
         markEraseAttempted: jest.fn(async () => undefined),
         getRunsForReconciliation: jest.fn(async () => []),
         getUnbookkeptRuns: jest.fn(async () => []),

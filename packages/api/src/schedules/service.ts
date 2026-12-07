@@ -21,6 +21,7 @@ import type {
   FixedScheduleDrain,
   FixedScheduleStop,
   ScheduleMethods,
+  IScheduleRun,
   AppConfig,
   IChatProject,
 } from '@librechat/data-schemas';
@@ -58,6 +59,7 @@ import {
   cancelUnstartedFixedOccurrence,
   fixedOccurrenceDrained,
   fixedTerminalExecution,
+  getFixedDrainJob,
   privateTerminalExecution,
 } from './occurrence';
 import {
@@ -735,6 +737,7 @@ export function createSchedulesService(
 
   const engineDeps: ScheduleEngineDeps = {
     reconcileRetainedJobs,
+    drainFixedRun,
     eraseSettledSchedule,
     preflightMCP: deps.preflightMCP,
     methods,
@@ -1101,6 +1104,8 @@ export function createSchedulesService(
       clearReconciledJob: engineDeps.clearReconciledJob,
       abortScheduledJob: engineDeps.abortScheduledJob,
       reconcileRetainedJobs,
+      drainFixedRun,
+      reconcileFixedHolds: engineDeps.reconcileFixedHolds,
       eraseSettledSchedule,
       // If topology itself prevented arming, this process's missing job says
       // nothing about peer liveness. If only index creation failed, the topology
@@ -1599,6 +1604,19 @@ export function createSchedulesService(
               pending?.identity?.scheduleId === scheduleId ? pending.outcomes : [],
             );
             const owner = await engineDeps.getUserContext(proof.userId);
+            if (job.status === 'aborted' && job.pendingActionId != null && !expiry) {
+              const cfg = owner
+                ? (await deps.getAppConfig(getAppConfigOptionsFromUser(owner)))?.endpoints?.agents
+                    ?.checkpointer
+                : undefined;
+              const stores = await checkpointStorageConfigs(proof.userId, proof.tenantId, cfg);
+              for (const storage of stores) {
+                await deleteAgentCheckpoint(proof.conversationId, storage, undefined, {
+                  checkpointNamespace: proof.checkpointNamespace,
+                  throwOnError: true,
+                });
+              }
+            }
             const limits = await getLimits(owner ?? undefined);
             if (
               !(await methods.recordPrivateFixedOutcome({
@@ -2295,6 +2313,92 @@ export function createSchedulesService(
     return true;
   }
 
+  /** Fixed occurrences never borrow the public conversation's job or its absence. */
+  async function drainFixedRun(run: IScheduleRun, userId: string): Promise<boolean> {
+    if (String(run.user) !== userId || !run.fixedScheduleTarget || !run.deliveryKey) return false;
+    const ref = {
+      scheduleId: run.scheduleId,
+      scheduledFor: run.scheduledFor,
+      conversationId: run.fixedScheduleTarget,
+      deliveryKey: run.deliveryKey,
+      tenantId: run.tenantId,
+      userId,
+    };
+    try {
+      return await tenantStorage.run({ tenantId: ref.tenantId, userId }, async () => {
+        if (!run.fixedJob) {
+          if (!(await cancelUnstartedFixedOccurrence(run, methods.cancelFixedScheduleRun)))
+            return false;
+          await methods.recordRunOutcome({
+            scheduleId: ref.scheduleId,
+            scheduledFor: ref.scheduledFor,
+            status: 'interrupted',
+            error: 'Schedule stopped before the run started',
+            autoDisableAfterFailures: DEFAULT_SCHEDULE_LIMITS.autoDisableAfterFailures,
+          });
+          return true;
+        }
+        const store = GenerationJobManager.getJobStore();
+        if (!store) return false;
+        let job = await getFixedDrainJob(ref, methods, store);
+        if (!job?.providerExecutionId) return false;
+        const { streamId, createdAt, providerExecutionId } = job;
+        if (job.status === 'running' || job.status === 'requires_action') {
+          // Do not interrupt pause persistence or a hand-off to another provider.
+          if (job.status === 'requires_action') {
+            const { pendingActionId: actionId, checkpointNamespace } = job;
+            if (
+              !actionId ||
+              !checkpointNamespace ||
+              job.terminalPersistencePending !== false ||
+              job.providerDrained !== true ||
+              !(await GenerationJobManager.hasProviderDrainReceipt(
+                streamId,
+                createdAt,
+                providerExecutionId,
+              )) ||
+              !(await methods.fenceFixedSchedulePauseForDeletion({
+                ...ref,
+                streamId,
+                createdAt,
+                providerExecutionId,
+                checkpointNamespace,
+                actionId,
+              }))
+            )
+              return false;
+          }
+          const result = await GenerationJobManager.abortJob(streamId, {
+            expectedCreatedAt: createdAt,
+            expectedProviderExecutionId: providerExecutionId,
+            expectedActiveStatus: job.status,
+            awaitProviderDrain: true,
+          });
+          if (!isStopConfirmed(result) || result.persistenceFailed) return false;
+          job = await getFixedDrainJob(ref, methods, store);
+          if (job?.createdAt !== createdAt || job.providerExecutionId !== providerExecutionId)
+            return false;
+        }
+        const outcome =
+          job.status === 'aborted'
+            ? { status: 'interrupted' as const, error: 'Schedule stopped' }
+            : retainedOutcome(job, job.status === 'complete' ? 'success' : 'error');
+        return recordPrivateOutcome({
+          ...outcome,
+          scheduleId: ref.scheduleId,
+          scheduledFor: ref.scheduledFor,
+          conversationId: ref.conversationId,
+          streamId,
+          jobCreatedAt: createdAt,
+          providerExecutionId,
+        });
+      });
+    } catch (error) {
+      logger.warn('[schedules] fixed occurrence drain deferred:', error);
+      return false;
+    }
+  }
+
   /** Resolve the owner's durable-checkpointer config (in their tenant context) so a
    *  paused-run checkpoint can be pruned on delete, mirroring the interactive abort. */
   async function resolveOwnerCheckpointer(
@@ -2357,7 +2461,11 @@ export function createSchedulesService(
     // Resolve the checkpointer config once (only when a paused run needs pruning) in
     // the owner's tenant context, matching the interactive abort endpoint's prune.
     const hasPausedRun = active.some(
-      (run) => run.status === 'requires_action' && run.conversationId != null,
+      (run) =>
+        !run.fixedJob &&
+        !run.fixedScheduleTarget &&
+        run.status === 'requires_action' &&
+        run.conversationId != null,
     );
     // BEST-EFFORT: the prune this feeds is itself best-effort, and a lookup failure
     // must not cost the aborts below.
@@ -2379,8 +2487,8 @@ export function createSchedulesService(
     let unconfirmed = 0;
     const cleanupPending: typeof active = [];
     for (const run of active) {
-      if (run.fixedJob) {
-        unconfirmed += 1;
+      if (run.fixedJob || run.fixedScheduleTarget) {
+        if (!(await drainFixedRun(run, userId))) unconfirmed += 1;
         continue;
       }
       // UNKNOWN is not ABSENT — the same distinction the quiesce path draws. A lookup
@@ -2444,10 +2552,7 @@ export function createSchedulesService(
         live.known &&
         !hasAbortInFlight(run, Date.now()) &&
         !pauseHandoffInFlight &&
-        !(isThisGeneration && deletionSettlementBlocked(live.job)) &&
-        (isThisGeneration ||
-          run.fixedScheduleTarget == null ||
-          (await cancelUnstartedFixedOccurrence(run, methods.cancelFixedScheduleRun)));
+        !(isThisGeneration && deletionSettlementBlocked(live.job));
       if (settleable) {
         // Positive evidence nothing is generating: settle the row HERE so the erase
         // below can proceed without any reconciler — the clustered entrypoint has
@@ -2590,8 +2695,8 @@ export function createSchedulesService(
     const unconfirmed: string[] = [];
     const cleanupPending: typeof active = [];
     for (const run of active) {
-      if (run.fixedJob) {
-        unconfirmed.push(run.scheduleId);
+      if (run.fixedJob || run.fixedScheduleTarget) {
+        if (!(await drainFixedRun(run, userId))) unconfirmed.push(run.scheduleId);
         continue;
       }
       // Current resumes promote the row back to `started` with a capacity slot, but a
@@ -2637,10 +2742,7 @@ export function createSchedulesService(
         live.known &&
         !abortInFlight &&
         !pauseHandoffInFlight &&
-        !(isThisGeneration && deletionSettlementBlocked(live.job)) &&
-        (isThisGeneration ||
-          run.fixedScheduleTarget == null ||
-          (await cancelUnstartedFixedOccurrence(run, methods.cancelFixedScheduleRun)));
+        !(isThisGeneration && deletionSettlementBlocked(live.job));
       // Aborts here never preserve for reconcile: account deletion hard-deletes these
       // run rows, so no reconcile pass would ever finalize or clear a retained job.
       const retainedOutcome = isThisGeneration
@@ -2724,7 +2826,8 @@ export function createSchedulesService(
     const confirmed =
       remaining === 0 &&
       !(await cleanupStillPending(cleanupPending)) &&
-      !(await hasScheduleCleanupObligation({ userId }));
+      !(await hasScheduleCleanupObligation({ userId })) &&
+      !(await methods.hasFixedScheduleHoldForUser(userId));
     if (confirmed && unconfirmed.length > 0) {
       logger.info(
         `[schedules] ${unconfirmed.length} abort(s) were not confirmed delivered but their ` +

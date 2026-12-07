@@ -95,12 +95,18 @@ async function readFixedOccurrenceJob(
   registry: Pick<ScheduleMethods, 'getFixedScheduleJob'>,
   store: Pick<IJobStoreV2, 'getJob'>,
   anchorMessageId?: string,
+  mode?: 'drain',
 ): Promise<{
   entry: NonNullable<Awaited<ReturnType<ScheduleMethods['getFixedScheduleJob']>>>;
   job: SerializableJobData;
 } | null> {
-  const entry = await registry.getFixedScheduleJob(ref);
-  if (!entry || (anchorMessageId != null && entry.anchorMessageId !== anchorMessageId)) return null;
+  const entry = await registry.getFixedScheduleJob(ref, mode);
+  if (
+    !entry ||
+    (mode === 'drain' && entry.streamId !== `fixed-schedule:${fixedOccurrenceToken(ref)}`) ||
+    (anchorMessageId != null && entry.anchorMessageId !== anchorMessageId)
+  )
+    return null;
   const job = await store.getJob(entry.streamId);
   if (
     !job ||
@@ -116,6 +122,29 @@ async function readFixedOccurrenceJob(
   )
     return null;
   return { entry, job };
+}
+
+/** Resolve the actual provider segment, not a staged resume or a previous pause. */
+export async function getFixedDrainJob(
+  ref: FixedDelivery,
+  registry: Pick<ScheduleMethods, 'getFixedScheduleJob'>,
+  store: Pick<IJobStoreV2, 'getJob'>,
+): Promise<SerializableJobData | null> {
+  const found = await readFixedOccurrenceJob(ref, registry, store, undefined, 'drain');
+  if (!found) return null;
+  const { job, entry } = found;
+  const provider = entry.drainProviderExecutionId;
+  if (
+    !provider ||
+    job.providerExecutionId !== provider ||
+    job.providerExecutionStartedId !== provider ||
+    (job.status === 'requires_action' &&
+      (job.pendingActionId !== entry.pausedActionId ||
+        !entry.pausedActionId ||
+        entry.pausedProviderExecutionId !== provider))
+  )
+    return null;
+  return job;
 }
 
 /** Input from a server-side occurrence resolver, never from a chat request body. */

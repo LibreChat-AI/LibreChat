@@ -165,7 +165,13 @@ export type ScheduleMethods = {
   bindFixedScheduleJob: (ref: FixedDecline, job: FixedScheduleJob) => Promise<boolean>;
   getFixedScheduleJob: (
     ref: FixedDelivery,
-  ) => Promise<(FixedScheduleJob & { pausedProviderExecutionId?: string }) | null>;
+    mode?: 'drain',
+  ) => Promise<
+    | (FixedScheduleJob & { pausedProviderExecutionId?: string; drainProviderExecutionId?: string })
+    | null
+  >;
+  fenceFixedSchedulePauseForDeletion: (ref: FixedSchedulePause) => Promise<boolean>;
+  hasFixedScheduleHoldForUser: (userId: string) => Promise<boolean>;
   findFixedSchedulePause: (
     id: string,
     scope: { userId: string; tenantId?: string },
@@ -838,6 +844,7 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
 
   async function getFixedScheduleJob(
     ref: FixedDelivery,
+    mode?: 'drain',
   ): ReturnType<ScheduleMethods['getFixedScheduleJob']> {
     const row = await ScheduleRun()
       .findOne({
@@ -853,13 +860,23 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
           },
         ],
       })
-      .select('status abortSource abortRequestedAt +fixedJob +fixedPausedDrainExecution')
+      .select(
+        'status abortSource abortRequestedAt abortPersistedAt resumeClaimedAt +fixedJob +fixedPausedDrainExecution +fixedResumeAttempt +fixedDrainExecution',
+      )
       .read('primary')
       .readConcern('majority')
       .lean<
         Pick<
           IScheduleRun,
-          'fixedJob' | 'status' | 'fixedPausedDrainExecution' | 'abortSource' | 'abortRequestedAt'
+          | 'fixedJob'
+          | 'status'
+          | 'fixedPausedDrainExecution'
+          | 'fixedResumeAttempt'
+          | 'fixedDrainExecution'
+          | 'resumeClaimedAt'
+          | 'abortSource'
+          | 'abortRequestedAt'
+          | 'abortPersistedAt'
         >
       >();
     const job = row?.fixedJob;
@@ -871,7 +888,20 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
       !job.checkpointNamespace
     )
       return null;
+    let drainProviderExecutionId = row.fixedDrainExecution;
+    if (row.status === 'started') {
+      drainProviderExecutionId =
+        row.resumeClaimedAt != null ? row.fixedResumeAttempt : job.initialProviderExecutionId;
+    } else if (row.status === 'requires_action') {
+      drainProviderExecutionId = row.fixedPausedDrainExecution;
+    }
+    if (
+      mode === 'drain' &&
+      (!drainProviderExecutionId || (row.abortSource === 'stop' && !row.abortPersistedAt))
+    )
+      return null;
     return {
+      ...(mode === 'drain' && { drainProviderExecutionId }),
       streamId: job.streamId,
       anchorMessageId: job.anchorMessageId,
       createdAt: job.createdAt,
@@ -880,8 +910,8 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
         initialProviderExecutionId: job.initialProviderExecutionId,
       }),
       ...(row.status === 'requires_action' &&
-        row.abortSource == null &&
-        row.abortRequestedAt == null &&
+        ((row.abortSource == null && row.abortRequestedAt == null) ||
+          (mode === 'drain' && row.abortSource === 'deletion')) &&
         job.pausedActionId &&
         row.fixedPausedDrainExecution && {
           pausedActionId: job.pausedActionId,
@@ -901,6 +931,37 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
         $or: [{ jobCreatedAt: null }, { jobCreatedAt }],
       },
       { $set: { jobCreatedAt }, $unset: { fixedScheduleCreator: 1 } },
+      admissionWrite,
+    );
+    return result.acknowledged && result.matchedCount === 1;
+  }
+
+  async function fenceFixedSchedulePauseForDeletion(ref: FixedSchedulePause): Promise<boolean> {
+    if (!validPrivatePause(ref)) return false;
+    const result = await ScheduleRun().updateOne(
+      {
+        $and: [fixedRun(ref)],
+        ...privateJob(ref),
+        kind: null,
+        jobCreatedAt: new Date(ref.createdAt),
+        fixedScheduleAdmission: 'admitted',
+        fixedPausedDrainExecution: ref.providerExecutionId,
+        'fixedJob.pausedActionId': ref.actionId,
+        status: 'requires_action',
+        resumeClaimedAt: null,
+        fixedResumeAttempt: null,
+        $or: [
+          { abortSource: null, abortRequestedAt: null },
+          { abortSource: 'deletion', fixedStopExecution: ref.providerExecutionId },
+        ],
+      },
+      {
+        $set: {
+          abortSource: 'deletion',
+          abortRequestedAt: new Date(),
+          fixedStopExecution: ref.providerExecutionId,
+        },
+      },
       admissionWrite,
     );
     return result.acknowledged && result.matchedCount === 1;
@@ -1105,10 +1166,13 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
     if (!settled) return false;
     if (
       (settled.abortRequestedAt != null || settled.abortSource != null) &&
-      (settled.abortSource !== 'stop' ||
-        !settled.fixedStopAttempt ||
-        settled.fixedStopAcknowledged !== settled.fixedStopAttempt ||
-        settled.fixedStopExecution !== ref.providerExecutionId)
+      !(
+        settled.fixedStopExecution === ref.providerExecutionId &&
+        ((privateDrain && settled.abortSource === 'deletion' && !settled.fixedStopAttempt) ||
+          (settled.abortSource === 'stop' &&
+            settled.fixedStopAttempt &&
+            settled.fixedStopAcknowledged === settled.fixedStopAttempt))
+      )
     )
       return false;
     if (settled.fixedScheduleTarget == null) return true;
@@ -1531,6 +1595,7 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
         {
           id,
           deleting: { $ne: true },
+          deletionSuspension: null,
           ...(requireEnabled ? { enabled: true } : {}),
           ...(expectedConfigRevision !== undefined
             ? { configRevision: expectedConfigRevision }
@@ -1572,6 +1637,7 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
         claimToken: expectedClaimToken,
         leaseBy: expectedLeaseBy,
         deleting: { $ne: true },
+        deletionSuspension: null,
         leaseUntil: { $gt: new Date() },
         ...(requireEnabled ? { enabled: true } : {}),
         ...(expectedConfigRevision !== undefined ? { configRevision: expectedConfigRevision } : {}),
@@ -2667,6 +2733,14 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
       .lean<IScheduleRun[]>();
   }
 
+  async function hasFixedScheduleHoldForUser(userId: string): Promise<boolean> {
+    const run = await ScheduleRun()
+      .exists({ user: userId, kind: null, fixedScheduleTarget: { $exists: true } })
+      .read('primary')
+      .readConcern('majority');
+    return run != null;
+  }
+
   /**
    * Marks all of a user's schedules non-claimable ahead of account deletion, so
    * the engine cannot fire a new occurrence while the cascade runs. Rotates each
@@ -3008,6 +3082,8 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
     claimFixedScheduleJob,
     bindFixedScheduleJob,
     getFixedScheduleJob,
+    fenceFixedSchedulePauseForDeletion,
+    hasFixedScheduleHoldForUser,
     findFixedSchedulePause,
     beginFixedScheduleStop,
     bindFixedScheduleStop,

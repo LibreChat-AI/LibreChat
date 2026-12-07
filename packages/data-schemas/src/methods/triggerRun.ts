@@ -1308,6 +1308,15 @@ export function createTriggerRuns(mongoose: typeof import('mongoose')): TriggerR
                     fixedStopAttempt: { $type: 'string', $ne: '' },
                     $expr: { $eq: ['$fixedStopAttempt', '$fixedStopAcknowledged'] },
                   },
+                  ...(privateDrain
+                    ? [
+                        {
+                          abortSource: 'deletion',
+                          fixedStopAttempt: null,
+                          fixedStopExecution: provider,
+                        },
+                      ]
+                    : []),
                   // Other abort sources can still settle through the legacy path, but
                   // cannot turn a staged drain into a terminal certificate.
                   ...(!provider ? [{ abortSource: { $ne: 'stop' } }] : []),

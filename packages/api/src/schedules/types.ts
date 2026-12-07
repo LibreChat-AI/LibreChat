@@ -2,6 +2,7 @@ import type {
   FixedScheduleDrain,
   ScheduleMethods,
   ISchedule,
+  IScheduleRun,
   AgentTriggerDeliveryStatus,
   AgentTriggerDeliveryFailure,
 } from '@librechat/data-schemas';
@@ -204,6 +205,7 @@ export interface ScheduleEngineDeps {
    *  retained jobs it examined when it reports one. */
   reconcileRetainedJobs?: () => Promise<number | void>;
   reconcileFixedHolds?: (olderThan: Date, limit: number) => Promise<void>;
+  drainFixedRun?: (run: IScheduleRun, userId: string) => Promise<boolean>;
   /** Host erasure fence for exact-generation receipt acknowledgements. */
   eraseSettledSchedule?: ScheduleMethods['eraseScheduleIfDrained'];
   preflightMCP: ScheduleMCPPreflight;

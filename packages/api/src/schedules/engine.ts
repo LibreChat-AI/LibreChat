@@ -412,6 +412,13 @@ export function startScheduleEngine(deps: ScheduleEngineDeps): ScheduleEngine {
       await runAsSystem(async () => {
         const deleting = await deps.methods.getDeletingSchedules(RECONCILE_BATCH);
         for (const schedule of deleting) {
+          if (schedule.target === 'fixed' && deps.drainFixedRun) {
+            for (const run of await deps.methods.getActiveRunsForSchedule(schedule.id)) {
+              if (run.fixedJob || run.fixedScheduleTarget) {
+                await deps.drainFixedRun(run, String(schedule.user));
+              }
+            }
+          }
           await (
             deps.eraseSettledSchedule
               ? deps.eraseSettledSchedule(schedule.id)

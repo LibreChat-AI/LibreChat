@@ -42,10 +42,12 @@ beforeAll(async () => {
   mongo = await MongoMemoryServer.create({ instance: { args: ['--nounixsocket'] } });
   createModels(db);
   await db.connect(mongo.getUri());
+  await mongoose.connect(mongo.getUri());
   await methods.ensureScheduleIndexes();
 });
 
 afterAll(async () => {
+  await mongoose.disconnect();
   await db.disconnect();
   await mongo?.stop();
 });
@@ -994,3 +996,245 @@ it('still projects an ordinary schedule pause without private lifecycle evidence
     });
   });
 });
+
+it.each(['delete', 'quiesce'] as const)(
+  '%s drains only the exact running private occurrence and retries a failed hold release',
+  async (mode) => {
+    const owner = context();
+    await tenantStorage.run(owner, async () => {
+      const f = await deletionFixture(owner);
+      const { store, jobs, ref, entry, foreground, service, foregroundJob, drain } = f;
+      try {
+        const abort = jest.spyOn(jobs, 'abortJob');
+        const original = store.getJob.bind(store);
+        const probe = jest.spyOn(store, 'getJob').mockImplementation(async (id) => {
+          if (id !== entry.streamId) return original(id);
+          throw new Error('Read unavailable');
+        });
+        await expect(drain(mode)).resolves.toBe(mode === 'delete' ? 'unconfirmed' : false);
+        expect(abort).not.toHaveBeenCalled();
+        probe.mockImplementation((id) =>
+          id === entry.streamId ? Promise.resolve(null) : original(id),
+        );
+        await expect(drain(mode)).resolves.toBe(mode === 'delete' ? 'unconfirmed' : false);
+        expect(abort).not.toHaveBeenCalled();
+        probe.mockImplementation(async (id) => {
+          const job = await original(id);
+          return id === entry.streamId && job ? { ...job, providerExecutionId: 'stale' } : job;
+        });
+        await expect(drain(mode)).resolves.toBe(mode === 'delete' ? 'unconfirmed' : false);
+        expect(abort).not.toHaveBeenCalled();
+        probe.mockRestore();
+        await expect(
+          service.deleteScheduleForOwner(ref.scheduleId, context().userId),
+        ).resolves.toBe('not_found');
+        await expect(service.quiesceUserSchedules(context().userId, 'foreign')).resolves.toBe(true);
+        expect(abort).not.toHaveBeenCalled();
+        expect(await f.run()).toMatchObject({ status: 'started', capacitySlot: 20 });
+        expect(await f.hold()).toMatchObject({ fixedScheduleHold: fixedOccurrenceToken(ref) });
+
+        const release = jest.spyOn(service.engineDeps.methods, 'releaseSettledScheduleHold');
+        release.mockResolvedValue(false);
+        const pending = drain(mode);
+        await f.aborted;
+        expect(await f.run()).toMatchObject({ status: 'started', capacitySlot: 20 });
+        expect(release).not.toHaveBeenCalled();
+        await f.finishProvider();
+        await expect(pending).resolves.toBe(mode === 'delete' ? 'draining' : false);
+        expect(await f.run()).toMatchObject({ status: 'interrupted', bookkept: true });
+        expect(await f.hold()).toMatchObject({ fixedScheduleHold: fixedOccurrenceToken(ref) });
+        expect(await store.getJob(entry.streamId)).not.toBeNull();
+        release.mockRestore();
+        await service.reconcileRetainedJobs();
+        await expect(drain(mode)).resolves.toBe(mode === 'delete' ? 'not_found' : true);
+        expect(await f.hold()).not.toHaveProperty('fixedScheduleHold');
+        expect(await store.getJob(entry.streamId)).toBeNull();
+        expect(await store.getJob(foreground.streamId)).toEqual(foregroundJob);
+      } finally {
+        await jobs.destroy({ settlementBudgetMs: 0 });
+      }
+    });
+  },
+);
+
+it.each(['delete', 'quiesce'] as const)(
+  '%s prunes only the drained private pause namespace, not the foreground checkpoint',
+  async (mode) => {
+    const owner = context();
+    const slot = mode === 'delete' ? 21 : 22;
+    await tenantStorage.run(owner, async () => {
+      const f = await deletionFixture(owner, slot);
+      const { jobs, ref, entry, foreground, foregroundJob, store, drain } = f;
+      const {
+        streamId,
+        createdAt,
+        checkpointNamespace,
+        initialProviderExecutionId: provider,
+      } = entry;
+      const action = buildPendingAction(
+        buildToolApprovalPayload([{ name: 'read', arguments: {}, tool_call_id: 'tool' }]),
+        {
+          streamId,
+          conversationId: ref.conversationId,
+          threadId: ref.conversationId,
+          runId: 'run',
+          responseMessageId: 'reply',
+          ttlMs: 60_000,
+        },
+      );
+      try {
+        const saver = new LazyMongoSaver({
+          repository: createMongoCheckpointRepository({ client: db.connection.getClient() }),
+        });
+        const config = (namespace: string) => ({
+          configurable: {
+            thread_id: ref.conversationId,
+            checkpoint_ns: '',
+            [LIBRECHAT_CHECKPOINT_NAMESPACE_KEY]: namespace,
+          },
+        });
+        const foregroundConfig = config(foreground.metadata.checkpointNamespace!);
+        const privateConfig = config(checkpointNamespace);
+        const write = async (cfg: typeof privateConfig) => {
+          const checkpoint = emptyCheckpoint();
+          await saver.putWrites(
+            { configurable: { ...cfg.configurable, checkpoint_id: checkpoint.id } },
+            [[INTERRUPT, { id: 'approval' }]],
+            'task',
+          );
+          await saver.put(cfg, checkpoint, { source: 'loop', step: 0, parents: {} });
+        };
+        await write(foregroundConfig);
+        await write(privateConfig);
+        const pause = () =>
+          jobs.approvals.pause(streamId, action, {
+            persistencePending: true,
+            expectedCreatedAt: createdAt,
+            expectedProviderExecutionId: provider,
+          });
+        // The pause wins between the registry read and the abort CAS. It is not
+        // covered by the running observation and must be retried after hand-off.
+        const abort = jobs.abortJob.bind(jobs);
+        jest.spyOn(jobs, 'abortJob').mockImplementationOnce(async (...args) => {
+          expect(await pause()).toBe(true);
+          return abort(...args);
+        });
+        await expect(drain(mode)).resolves.toBe(mode === 'delete' ? 'unconfirmed' : false);
+        expect(await store.getJob(streamId)).toMatchObject({ status: 'requires_action' });
+        expect(await saver.getTuple(privateConfig)).toBeDefined();
+        expect(
+          await jobs.approvals.finishPausePersistence(
+            streamId,
+            action.actionId,
+            createdAt,
+            provider,
+          ),
+        ).toBe(true);
+        await f.finishProvider();
+        expect(await f.run()).toMatchObject({ status: 'requires_action' });
+        const claim = {
+          ...ref,
+          streamId,
+          createdAt,
+          checkpointNamespace,
+          providerExecutionId: provider,
+          actionId: action.actionId,
+          attempt: randomUUID(),
+        };
+        expect(
+          await methods.markRunResumeClaimed(ref.scheduleId, ref.scheduledFor, slot, claim),
+        ).toEqual({ capacitySlot: slot });
+        await expect(drain(mode)).resolves.toBe(mode === 'delete' ? 'unconfirmed' : false);
+        expect(await store.getJob(streamId)).toMatchObject({ status: 'requires_action' });
+        expect(
+          await methods.releaseRunResumeClaim(ref.scheduleId, ref.scheduledFor, slot, claim),
+        ).toBe(true);
+        await expect(drain(mode)).resolves.toBe(mode === 'delete' ? 'deleted' : true);
+        expect(await f.hold()).not.toHaveProperty('fixedScheduleHold');
+        expect(await saver.getTuple(privateConfig)).toBeUndefined();
+        expect(await saver.getTuple(foregroundConfig)).toBeDefined();
+        expect(await store.getJob(foreground.streamId)).toEqual(foregroundJob);
+      } finally {
+        await jobs.destroy({ settlementBudgetMs: 0 });
+      }
+    });
+  },
+);
+
+async function deletionFixture(owner: ReturnType<typeof context>, slot = 20) {
+  const f = await fixture(owner, slot);
+  const ref = { ...f.ref, creator: randomUUID(), configRevision: 0 };
+  const anchor = randomUUID();
+  await methods.saveMessage(
+    { userId: owner.userId },
+    { conversationId: ref.conversationId, messageId: anchor, text: 'Committed anchor' },
+  );
+  const store = new InMemoryJobStore();
+  const jobs = GenerationJobManager;
+  jobs.configure({
+    jobStore: store,
+    eventTransport: new InMemoryEventTransport(),
+    recordFixedDrain: createFixedDrainRecorder(methods.recordFixedScheduleDrain, {
+      getJob: (id) => store.getJob(id),
+      recordPause: methods.recordFixedSchedulePause,
+    }),
+  });
+  try {
+    expect(await methods.admitFixedScheduleRun(ref)).toBe(true);
+    const entry = await registerFixedOccurrenceJob(ref, anchor, methods, jobs, {
+      initialMetadata: { endpoint: 'agents', agent_id: ref.agentId },
+    });
+    if (!entry?.job || !entry.initialProviderExecutionId) throw new Error('Missing private job');
+    const { streamId, createdAt, initialProviderExecutionId: provider } = entry;
+    expect(await jobs.beginProviderExecution(streamId, createdAt, provider)).toBe(true);
+    const foreground = await jobs.createJob(ref.conversationId, ref.userId, ref.conversationId);
+    const foregroundJob = { ...(await store.getJob(foreground.streamId)) };
+    const service = createSchedulesService(
+      {
+        methods: {
+          ...methods,
+          getRoleByName: async () => null,
+          getFiles: async () => [],
+          extendFilesTTL: async () => 0,
+        },
+        preflightMCP: async () => [],
+        getAppConfig: async () => undefined,
+        findUserById: async () => null,
+        findBalance: async () => null,
+        upsertBalance: async () => null,
+        initializeNullBalance: async () => null,
+        resolveAgentFireAccess: async () => 'ok',
+        getChatProject: async () => null,
+        isUserDeleting: async () => false,
+        enqueueAgentTrigger: async () => undefined,
+        getTriggerDelivery: async () => null,
+      },
+      { drainTimeoutMs: 10, drainPollMs: 2 },
+    );
+    const signal = entry.job.abortController.signal;
+    const aborted = new Promise<void>((resolve) =>
+      signal.addEventListener('abort', () => resolve(), { once: true }),
+    );
+    return {
+      ...f,
+      ref,
+      store,
+      jobs,
+      entry: { ...entry, initialProviderExecutionId: provider },
+      foreground,
+      foregroundJob,
+      service,
+      aborted,
+      finishProvider: async () => {
+        expect(await jobs.markProviderExecutionDrained(streamId, createdAt, provider)).toBe(true);
+      },
+      drain: (mode: 'delete' | 'quiesce') =>
+        mode === 'delete'
+          ? service.deleteScheduleForOwner(ref.scheduleId, owner.userId)
+          : service.quiesceUserSchedules(owner.userId, 'attempt'),
+    };
+  } catch (error) {
+    await jobs.destroy({ settlementBudgetMs: 0 });
+    throw error;
+  }
+}

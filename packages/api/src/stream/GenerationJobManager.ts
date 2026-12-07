@@ -5070,6 +5070,9 @@ class GenerationJobManagerClass {
        * same-stream replacement between authorization and the manager read
        * could be stopped by a stale request intended for its predecessor. */
       expectedCreatedAt?: number;
+      /** A private occurrence drain cannot adopt a successor resume in the same epoch. */
+      expectedProviderExecutionId?: string;
+      expectedActiveStatus?: 'running' | 'requires_action';
       /** Destructive user cleanup must wait until the provider owner has
        * completed every trailing persistence task, not merely received Stop. */
       awaitProviderDrain?: boolean;
@@ -5128,7 +5131,11 @@ class GenerationJobManagerClass {
       };
     }
 
-    if (jobData.status === 'requires_action' && jobData.terminalPersistencePending === true) {
+    if (
+      jobData.status === 'requires_action' &&
+      jobData.terminalPersistencePending === true &&
+      options?.expectedActiveStatus !== 'running'
+    ) {
       const unlockedJob = await this._approvals.waitForPausePersistence(
         streamId,
         jobData.createdAt,
@@ -5151,7 +5158,36 @@ class GenerationJobManagerClass {
       jobData = unlockedJob;
     }
 
+    const expectedProvider = options?.expectedProviderExecutionId;
+    if (expectedProvider != null && jobData.providerExecutionId !== expectedProvider) {
+      return {
+        text: '',
+        content: [],
+        jobData,
+        success: false,
+        failureReason: 'generation_replaced',
+        finalEvent: null,
+        collectedUsage: [],
+      };
+    }
+
     const abortableStatus = jobData.status;
+    const expectedStatus = options?.expectedActiveStatus;
+    if (
+      expectedStatus != null &&
+      (abortableStatus === 'running' || abortableStatus === 'requires_action') &&
+      abortableStatus !== expectedStatus
+    )
+      return {
+        text: '',
+        content: [],
+        jobData,
+        success: false,
+        failureReason: 'job_still_active',
+        finalEvent: null,
+        collectedUsage: [],
+      };
+
     if (abortableStatus !== 'running' && abortableStatus !== 'requires_action') {
       if (options?.awaitProviderDrain) {
         await this.waitForProviderDrainIfRequired(streamId, jobData);
@@ -5218,9 +5254,9 @@ class GenerationJobManagerClass {
     for (let attempt = 0; attempt < 3 && drainedSteers == null; attempt++) {
       const expectedActionId =
         transitionFrom === 'requires_action' ? currentAfterConflict?.pendingActionId : undefined;
-      const provider = jobData.fixedScheduleToken
-        ? currentAfterConflict?.providerExecutionId
-        : undefined;
+      const provider =
+        expectedProvider ??
+        (jobData.fixedScheduleToken ? currentAfterConflict?.providerExecutionId : undefined);
       if (
         jobData.fixedScheduleToken &&
         (!provider || !this.jobStore.providerGuardedStatusTransitions)
@@ -5249,6 +5285,7 @@ class GenerationJobManagerClass {
       }
       currentAfterConflict = await this.jobStore.getJob(streamId);
       if (
+        expectedStatus !== 'running' &&
         currentAfterConflict?.createdAt === jobData.createdAt &&
         currentAfterConflict.status === 'requires_action' &&
         currentAfterConflict.terminalPersistencePending === true
@@ -5260,6 +5297,9 @@ class GenerationJobManagerClass {
       }
       if (
         currentAfterConflict?.createdAt !== jobData.createdAt ||
+        (expectedStatus != null && currentAfterConflict.status !== expectedStatus) ||
+        (expectedProvider != null &&
+          currentAfterConflict.providerExecutionId !== expectedProvider) ||
         (currentAfterConflict.status !== 'running' &&
           currentAfterConflict.status !== 'requires_action')
       ) {
@@ -5277,6 +5317,17 @@ class GenerationJobManagerClass {
     }
     if (drainedSteers == null) {
       const currentJob = await this.jobStore.getJob(streamId);
+      if (expectedProvider != null && currentJob?.providerExecutionId !== expectedProvider) {
+        return {
+          text: '',
+          content: [],
+          jobData: currentJob,
+          success: false,
+          failureReason: 'generation_replaced',
+          finalEvent: null,
+          collectedUsage: [],
+        };
+      }
       this.reconcileInactiveGeneration(streamId, jobData.createdAt, currentJob, runtime);
       const jobStillActive =
         currentJob?.createdAt === jobData.createdAt &&
