@@ -51,8 +51,10 @@ logout, another connected application in the same browser) actually sends a `sid
 before relying on it in enforce mode.
 
 **Keycloak**: set the client's back-channel logout URL to the same endpoint and enable "Backchannel
-logout session required" so Keycloak includes `sid`. In testing, Keycloak did not retry a failed
-delivery, so do not rely on a `503` answer being delivered again.
+logout session required" so Keycloak includes `sid`. Verify failed-delivery behavior for the Keycloak version and logout
+path you use. The [real-provider tests](../e2e/openid/README.md) observe one failed HTTP delivery
+(502) and no retry within 120 seconds on Keycloak 26.1.5. These tests do not show whether later
+retries occur. LibreChat can enforce only notifications it receives.
 
 ## Rollout
 
