@@ -3948,7 +3948,11 @@ export function createConversationMethods(
     }
 
     if (Array.isArray(tags) && tags.length > 0) {
-      filters.push({ tags: { $in: tags } } as FilterQuery<IConversation>);
+      /* Any tag match implies a first tag; naming it makes the partial tag index eligible. */
+      filters.push({
+        tags: { $in: tags },
+        'tags.0': { $exists: true },
+      } as FilterQuery<IConversation>);
     }
 
     if (projectId === 'unassigned') {
