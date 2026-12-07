@@ -10,10 +10,10 @@ import type { restoreEventProject } from './events/project';
 import type { SchedulesService } from '~/schedules/service';
 import type { GenerationJob } from '~/types/stream';
 import { attachAskUserQuestionAnswers, attachAskUserQuestionArgs } from './hitl/resume';
+import { fixedGeneration, persistFixedOccurrence } from '~/schedules/occurrence';
 import { saveAbortedUserMessage } from '~/protection/private/submission';
 import { hasPersistableAbortContent } from '~/stream/abortContent';
 import { announceStoppedReply } from '~/conversations/announce';
-import { persistFixedOccurrence } from '~/schedules/occurrence';
 import { resolveAbortedTurnPersistence } from './compaction';
 import { buildAbortedResponseMetadata } from './usage';
 import { isListedChatJob } from '~/stream/metadata';
@@ -64,7 +64,11 @@ export interface StopGenerationDeps {
   };
   schedules: Pick<
     SchedulesService,
-    'beginScheduledStop' | 'acknowledgeScheduledStopPersistence' | 'recordScheduleOutcome'
+    | 'beginScheduledStop'
+    | 'acknowledgeScheduledStopPersistence'
+    | 'recordScheduleOutcome'
+    | 'beginFixedScheduleStop'
+    | 'acknowledgeFixedScheduleStop'
   >;
 }
 
@@ -238,8 +242,11 @@ export async function stopGeneration(
   const stopScheduleId = job.metadata?.scheduleId;
   const stopScheduledFor = job.metadata?.scheduledFor;
   const isScheduledStop = stopScheduleId != null && stopScheduledFor != null;
+  const fixed = fixedGeneration(job.metadata, job.createdAt);
+  const attempt = fixed && (await deps.schedules.beginFixedScheduleStop(fixed));
+  if (attempt === false) return { ok: false, error: { code: 'stop_in_progress' } };
   let scheduledStopStamped = false;
-  if (isScheduledStop) {
+  if (!fixed && isScheduledStop) {
     const stopStamp = await deps.schedules.beginScheduledStop({
       scheduleId: stopScheduleId,
       scheduledFor: stopScheduledFor,
@@ -250,6 +257,7 @@ export async function stopGeneration(
     scheduledStopStamped = stopStamp === true;
   }
 
+  let fixedPersisted = false;
   const abortResult = await deps.jobs.abortJob(streamId, {
     expectedCreatedAt: job.createdAt,
     transformAbortContent: (content, abortJobData) => {
@@ -280,16 +288,27 @@ export async function stopGeneration(
      * That frame can immediately drain a queued follow-up, whose parent must already exist
      * and whose graph must not see a stale HITL checkpoint. Throwing makes the manager
      * publish a conservative reconciliation frame instead of an unsafe normal FINAL. */
-    beforePublish: (pending) =>
-      persistFixedOccurrence(pending.jobData ?? undefined, user.id, streamId, () =>
-        persistStoppedTurn(pending, {
-          input,
-          deps,
-          shouldPruneCheckpoint,
-          checkpointNamespace,
-          checkpointGeneration,
-        }),
-      ),
+    beforePublish: (pending) => {
+      const save = () =>
+        persistFixedOccurrence(pending.jobData ?? undefined, user.id, streamId, () =>
+          persistStoppedTurn(pending, {
+            input,
+            deps,
+            shouldPruneCheckpoint,
+            checkpointNamespace,
+            checkpointGeneration,
+          }),
+        );
+      if (!fixed) return save();
+      if (
+        pending.jobData?.createdAt !== fixed.createdAt ||
+        pending.jobData.fixedScheduleToken !== job.metadata?.fixedScheduleToken
+      )
+        throw new Error('Fixed schedule Stop generation changed');
+      return save().then(() => {
+        fixedPersisted = true;
+      });
+    },
   });
 
   // The abort did not land (replaced/still-active/already-settled), so no persistence is in
@@ -367,12 +386,29 @@ export async function stopGeneration(
     });
   }
 
+  const fixedAcknowledged =
+    fixed && attempt && fixedPersisted && !abortResult.persistenceFailed
+      ? await deps.schedules.acknowledgeFixedScheduleStop({ ...fixed, attempt })
+      : false;
+  if (fixed && fixedAcknowledged) {
+    await deps.schedules.recordScheduleOutcome({
+      scheduleId: fixed.scheduleId,
+      scheduledFor: fixed.scheduledFor,
+      streamId,
+      jobCreatedAt: fixed.createdAt,
+      status: 'interrupted',
+      conversationId: fixed.conversationId,
+      error: 'Scheduled run was stopped',
+    });
+  }
+
   // A paused generation has no live provider owner left to report the stop. Persist its
   // scheduled occurrence here, after abortJob's required partial response/checkpoint work
   // AND its acknowledgement above, while running generations continue to settle from
   // their owning request/resume controller. A failed persistence skips settlement so the
   // incomplete run is not terminalized.
   if (
+    !fixed &&
     job.status === 'requires_action' &&
     job.metadata?.scheduleId &&
     !abortResult.persistenceFailed
@@ -393,7 +429,8 @@ export async function stopGeneration(
     ok: true,
     value: {
       streamId,
-      persistenceFailed: abortResult.persistenceFailed === true,
+      persistenceFailed:
+        abortResult.persistenceFailed === true || (fixed != null && !fixedAcknowledged),
       ...(abortResult.pendingSteers != null && { pendingSteers: abortResult.pendingSteers }),
     },
   };
@@ -587,11 +624,11 @@ async function persistStoppedTurn(
         },
         finalEvent: pending.finalEvent,
         appendMessageIds: [persistedRequestId, persistedResponse._id],
-        noUpsert: needsParent,
+        noUpsert: needsParent || jobData.fixedScheduleToken != null,
         context: `${CONTEXT} - abort reply stamp`,
       } as Parameters<typeof announceStoppedReply>[1]);
-      if (needsParent && !announced) {
-        throw new Error('Stopped event messages could not be recorded on the conversation');
+      if ((needsParent || jobData.fixedScheduleToken != null) && !announced) {
+        throw new Error('Stopped messages could not be recorded on the conversation');
       }
     } catch (error) {
       persistenceErrors.push(error);

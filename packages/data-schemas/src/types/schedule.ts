@@ -143,6 +143,8 @@ export interface IScheduleRun {
    *  terminal settlement until this appears so the run can never leave the active
    *  set while the route is still persisting. */
   abortPersistedAt?: Date;
+  fixedStopAttempt?: string;
+  fixedStopAcknowledged?: string;
   /** The schedule's configRevision at claim time. */
   configRevision?: number;
   /** When reconciliation last examined this row; rotates each bounded non-terminal

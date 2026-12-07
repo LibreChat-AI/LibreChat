@@ -130,12 +130,17 @@ export interface ScheduleHoldRef {
 }
 
 type FixedDelivery = ScheduleHoldRef & { deliveryKey: string };
+export type FixedScheduleGeneration = ScheduleHoldRef & { createdAt: number };
+export type FixedScheduleStop = FixedScheduleGeneration & { attempt: string };
 
 export type ScheduleMethods = {
   /** Only the acknowledged pending → admitted transition authorizes a creator. */
   admitFixedScheduleRun: (ref: FixedDelivery) => Promise<boolean>;
   /** True is durable evidence of never_started, including on cancellation replay. */
   cancelFixedScheduleRun: (ref: FixedDelivery) => Promise<boolean>;
+  bindFixedScheduleGeneration: (ref: FixedScheduleGeneration) => Promise<boolean>;
+  beginFixedScheduleStop: (ref: FixedScheduleGeneration) => Promise<string | false>;
+  acknowledgeFixedScheduleStop: (ref: FixedScheduleStop) => Promise<boolean>;
   getScheduleHoldsForRelease: (olderThan: Date, limit: number) => Promise<IScheduleRun[]>;
   releaseSettledScheduleHold: (
     ref: ScheduleHoldRef,
@@ -382,6 +387,57 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
     return cancelled != null;
   }
 
+  async function bindFixedScheduleGeneration(ref: FixedScheduleGeneration): Promise<boolean> {
+    const jobCreatedAt = new Date(ref.createdAt);
+    const result = await ScheduleRun().updateOne(
+      {
+        $and: [fixedRun(ref)],
+        fixedScheduleAdmission: 'admitted',
+        status: 'started',
+        $or: [{ jobCreatedAt: null }, { jobCreatedAt }],
+      },
+      { $set: { jobCreatedAt } },
+      admissionWrite,
+    );
+    return result.acknowledged && result.matchedCount === 1;
+  }
+
+  async function beginFixedScheduleStop(ref: FixedScheduleGeneration): Promise<string | false> {
+    const attempt = randomUUID();
+    const result = await ScheduleRun().updateOne(
+      {
+        $and: [fixedRun(ref)],
+        jobCreatedAt: new Date(ref.createdAt),
+        fixedScheduleAdmission: 'admitted',
+        status: { $in: ACTIVE_RUN_STATUSES },
+        // Never overwrite an unresolved writer. Age alone cannot fence its writes.
+        abortSource: null,
+        abortRequestedAt: null,
+      },
+      {
+        $set: { abortRequestedAt: new Date(), abortSource: 'stop', fixedStopAttempt: attempt },
+        $unset: { abortPersistedAt: 1, fixedStopAcknowledged: 1 },
+      },
+      admissionWrite,
+    );
+    return result.acknowledged && result.modifiedCount === 1 ? attempt : false;
+  }
+
+  async function acknowledgeFixedScheduleStop(ref: FixedScheduleStop): Promise<boolean> {
+    const result = await ScheduleRun().updateOne(
+      {
+        $and: [fixedRun(ref)],
+        jobCreatedAt: new Date(ref.createdAt),
+        fixedScheduleAdmission: 'admitted',
+        abortSource: 'stop',
+        fixedStopAttempt: ref.attempt,
+      },
+      { $set: { abortPersistedAt: new Date(), fixedStopAcknowledged: ref.attempt } },
+      admissionWrite,
+    );
+    return result.acknowledged && result.matchedCount === 1;
+  }
+
   async function getScheduleHoldsForRelease(
     olderThan: Date,
     limit: number,
@@ -412,17 +468,33 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
       jobCreatedAt: new Date(createdAt),
       bookkept: true,
       status: { $in: TERMINAL_CARD_STATUSES },
-      // Stop acknowledgments are occurrence-scoped, not attempt-scoped. Even a
-      // stamped acknowledgment cannot rule out a late write from a predecessor.
-      abortRequestedAt: null,
-      abortSource: null,
     };
     const settled = await ScheduleRun()
       .findOne(proof)
-      .select('_id fixedScheduleTarget')
+      .select(
+        '_id fixedScheduleTarget abortRequestedAt abortSource fixedStopAttempt fixedStopAcknowledged',
+      )
       .read('primary')
-      .lean<Pick<IScheduleRun, '_id' | 'fixedScheduleTarget'>>();
+      .readConcern('majority')
+      .lean<
+        Pick<
+          IScheduleRun,
+          | '_id'
+          | 'fixedScheduleTarget'
+          | 'abortRequestedAt'
+          | 'abortSource'
+          | 'fixedStopAttempt'
+          | 'fixedStopAcknowledged'
+        >
+      >();
     if (!settled) return false;
+    if (
+      (settled.abortRequestedAt != null || settled.abortSource != null) &&
+      (settled.abortSource !== 'stop' ||
+        !settled.fixedStopAttempt ||
+        settled.fixedStopAcknowledged !== settled.fixedStopAttempt)
+    )
+      return false;
     if (settled.fixedScheduleTarget == null) return true;
     if (settled.fixedScheduleTarget !== fixedScheduleTarget) return false;
     // Cross-tenant recovery uses the run's immutable partition, not the current user record.
@@ -2210,6 +2282,9 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
   return {
     admitFixedScheduleRun,
     cancelFixedScheduleRun,
+    bindFixedScheduleGeneration,
+    beginFixedScheduleStop,
+    acknowledgeFixedScheduleStop,
     getScheduleHoldsForRelease,
     releaseSettledScheduleHold,
     ensureScheduleIndexes,

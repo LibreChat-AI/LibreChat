@@ -49,6 +49,13 @@ jest.mock('@librechat/data-schemas', () => ({
 }));
 
 jest.mock('@librechat/api', () => ({
+  admitFixedOccurrence: jest.requireActual('@librechat/api').admitFixedOccurrence,
+  bindFixedOccurrence: jest.requireActual('@librechat/api').bindFixedOccurrence,
+  fixedOccurrenceWrites: jest.requireActual('@librechat/api').fixedOccurrenceWrites,
+  canSettleScheduleInitialization:
+    jest.requireActual('@librechat/api').canSettleScheduleInitialization,
+  persistFixedOccurrence: jest.requireActual('@librechat/api').persistFixedOccurrence,
+  drainFixedOccurrenceSnapshots: jest.requireActual('@librechat/api').drainFixedOccurrenceSnapshots,
   projectsAccessFor: () => async () => true,
   getTrustedNewConversationId: (...args) =>
     jest.requireActual('@librechat/api').getTrustedNewConversationId(...args),

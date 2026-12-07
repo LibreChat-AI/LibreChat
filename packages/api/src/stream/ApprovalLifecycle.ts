@@ -21,6 +21,7 @@ import {
 } from '~/stream/interfaces/IJobStore';
 
 export interface ApprovalLifecycleCallbacks {
+  hasProviderDrain?: (streamId: string, createdAt: number, provider: string) => Promise<boolean>;
   onPaused?: (streamId: string, createdAt: number) => void;
   onResumed?: (streamId: string, createdAt: number) => void;
   onExpired?: (streamId: string, createdAt: number) => void;
@@ -408,6 +409,19 @@ export class ApprovalLifecycle {
     ) {
       return false;
     }
+    // Do not replace the paused segment until its fixed conversation writers have closed.
+    if (
+      job.fixedScheduleToken &&
+      (this.store.providerGuardedStatusTransitions !== true ||
+        job.providerDrained !== true ||
+        !job.providerExecutionId ||
+        !(await this.callbacks.hasProviderDrain?.(
+          streamId,
+          job.createdAt,
+          job.providerExecutionId,
+        )))
+    )
+      return false;
     if (!job.pendingAction) {
       // The prompt was lost (e.g. a malformed record dropped on deserialize).
       // It can't be reviewed, so finalize the job instead of driving a resumed
@@ -461,7 +475,9 @@ export class ApprovalLifecycle {
       patch: { lastActiveAt: Date.now(), ...boundPatch },
       expectActionId: expectedActionId,
       expectCreatedAt: job.createdAt,
-      expectProviderExecutionId: expectedProviderExecutionId,
+      expectProviderExecutionId: job.fixedScheduleToken
+        ? job.providerExecutionId
+        : expectedProviderExecutionId,
     });
     if (resumed) {
       this.callbacks.onResumed?.(streamId, job.createdAt);

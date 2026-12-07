@@ -38,6 +38,7 @@ jest.mock('../stream/GenerationJobManager', () => ({
     getJobStore: () =>
       mockJobStore && { ...mockJobStore, hasScheduleCleanupObligation: async () => false },
     abortJob: jest.fn(),
+    hasProviderDrainReceipt: jest.fn(async () => true),
     updateMetadata: jest.fn(async () => undefined),
     isRedis: false,
   },
@@ -2570,6 +2571,7 @@ describe('fixed schedule hold recovery', () => {
     createdAt,
     status: 'complete',
     providerDrained: true,
+    providerExecutionId: 'provider',
   };
 
   afterEach(() => {

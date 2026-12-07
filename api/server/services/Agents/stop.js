@@ -8,6 +8,8 @@ const {
   getPersistedPrivateTextId,
 } = require('~/models');
 const {
+  beginFixedScheduleStop,
+  acknowledgeFixedScheduleStop,
   beginScheduledStop,
   recordScheduleOutcome,
   acknowledgeScheduledStopPersistence,
@@ -20,5 +22,11 @@ module.exports = {
   restoreEventProject: (job) =>
     require('~/server/services/Events/subject').restoreEventProject(job),
   checkpoints: { capture: captureAgentCheckpointGeneration, remove: deleteAgentCheckpoint },
-  schedules: { beginScheduledStop, acknowledgeScheduledStopPersistence, recordScheduleOutcome },
+  schedules: {
+    beginFixedScheduleStop,
+    acknowledgeFixedScheduleStop,
+    beginScheduledStop,
+    acknowledgeScheduledStopPersistence,
+    recordScheduleOutcome,
+  },
 };

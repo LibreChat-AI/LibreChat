@@ -3,7 +3,11 @@ import {
   getTenantId,
   withFixedScheduleWriter,
 } from '@librechat/data-schemas';
-import type { ScheduleMethods, IScheduleRun } from '@librechat/data-schemas';
+import type {
+  FixedScheduleGeneration,
+  ScheduleMethods,
+  IScheduleRun,
+} from '@librechat/data-schemas';
 import type { SerializableJobData } from '~/stream/interfaces/IJobStore';
 import type { GenerationJobMetadata } from '~/types/stream';
 import { readScheduleFireContext } from './trigger';
@@ -62,6 +66,78 @@ export function canSettleScheduleInitialization(
   jobCreatedAt?: number,
 ): boolean {
   return finalized && !recorded && (!scheduled || isNewConversation || jobCreatedAt != null);
+}
+
+export function fixedGeneration(
+  job:
+    | Pick<
+        GenerationJobMetadata,
+        | 'fixedScheduleToken'
+        | 'scheduleId'
+        | 'scheduledFor'
+        | 'userId'
+        | 'tenantId'
+        | 'conversationId'
+      >
+    | undefined,
+  createdAt: number,
+): FixedScheduleGeneration | undefined {
+  if (!job?.fixedScheduleToken) return;
+  const scheduledFor = new Date(job.scheduledFor ?? '');
+  if (!job.scheduleId || !job.conversationId || !Number.isFinite(scheduledFor.getTime())) {
+    throw new Error('Fixed schedule generation identity is unavailable');
+  }
+  const ref = {
+    scheduleId: job.scheduleId,
+    scheduledFor,
+    userId: job.userId,
+    tenantId: job.tenantId,
+    conversationId: job.conversationId,
+    createdAt,
+  };
+  if (fixedOccurrenceToken(ref) !== job.fixedScheduleToken) {
+    throw new Error('Fixed schedule generation identity changed');
+  }
+  return ref;
+}
+
+export function bindFixedOccurrence(
+  job: Parameters<typeof fixedGeneration>[0],
+  createdAt: number,
+  bind: ScheduleMethods['bindFixedScheduleGeneration'],
+): Promise<void> | undefined {
+  const ref = fixedGeneration(job, createdAt);
+  if (ref)
+    return bind(ref).then((bound) => {
+      if (!bound) throw new Error('Fixed schedule generation could not be bound');
+    });
+}
+
+/** A fixed turn can start its user write before the provider returns or throws. */
+export function fixedOccurrenceWrites(
+  job: Pick<GenerationJobMetadata, 'fixedScheduleToken'> | undefined,
+):
+  | {
+      track: (write: PromiseLike<unknown> | undefined) => void;
+      close: () => Promise<void>;
+    }
+  | undefined {
+  if (!job?.fixedScheduleToken) return;
+  const pending = new Set<Promise<void>>();
+  return {
+    track(write) {
+      if (!write) return;
+      const settled = Promise.resolve(write).then(
+        () => {},
+        () => {},
+      );
+      pending.add(settled);
+      void settled.then(() => pending.delete(settled));
+    },
+    async close() {
+      while (pending.size) await Promise.all(pending);
+    },
+  };
 }
 
 export function fixedOccurrenceDrained(
@@ -128,6 +204,14 @@ export function persistFixedOccurrence<T>(
 export function drainFixedOccurrenceSnapshots(
   job: Pick<GenerationJobMetadata, 'fixedScheduleToken'> | undefined,
   snapshots?: { close: () => Promise<void> },
+  writes?: { close: () => Promise<void> },
 ): Promise<void> | undefined {
-  if (job?.fixedScheduleToken) return snapshots?.close();
+  if (job?.fixedScheduleToken) return closeFixedWrites(snapshots, writes);
+}
+
+async function closeFixedWrites(
+  snapshots?: { close: () => Promise<void> },
+  writes?: { close: () => Promise<void> },
+): Promise<void> {
+  await Promise.all([snapshots?.close(), writes?.close()]);
 }

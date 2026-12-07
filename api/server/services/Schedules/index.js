@@ -82,6 +82,8 @@ module.exports = {
       () => getService().recordMCPToolAuthFailure,
       () => getService().getMCPReceiptRetryPolicy(input),
     ),
+  beginFixedScheduleStop: invoke('beginFixedScheduleStop'),
+  acknowledgeFixedScheduleStop: invoke('acknowledgeFixedScheduleStop'),
   beginScheduledStop: invoke('beginScheduledStop'),
   acknowledgeScheduledStopPersistence: invoke('acknowledgeScheduledStopPersistence'),
   claimScheduleResume: invoke('claimScheduleResume'),

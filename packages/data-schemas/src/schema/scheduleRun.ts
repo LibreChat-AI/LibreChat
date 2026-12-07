@@ -165,6 +165,8 @@ const scheduleRunSchema: Schema<IScheduleRunDocument> = new Schema(
     abortPersistedAt: {
       type: Date,
     },
+    fixedStopAttempt: String,
+    fixedStopAcknowledged: String,
     /** When reconciliation last examined this row. Rotates each bounded non-terminal
      *  window so a full batch of live runs cannot starve an abandoned row behind it. */
     reconciledAt: {

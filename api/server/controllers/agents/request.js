@@ -94,6 +94,8 @@ const {
   admitTurnTitle,
   settleStoppedTurn,
   admitFixedOccurrence,
+  bindFixedOccurrence,
+  fixedOccurrenceWrites,
   canSettleScheduleInitialization,
   persistFixedOccurrence,
   drainFixedOccurrenceSnapshots,
@@ -110,6 +112,7 @@ const {
   saveMessage,
   settleCompactionSnapshot,
   admitFixedScheduleRun,
+  bindFixedScheduleGeneration,
   saveConvo,
   getMessages,
   getConvo,
@@ -1641,6 +1644,7 @@ const ResumableAgentController = async (req, res, next, initializeClient, genera
   let providerExecutionId;
   let releaseEventChildLease;
   let occurrenceJob;
+  let occurrenceWrites;
   let disconnectSnapshots;
   const persistOccurrence = (save) =>
     persistFixedOccurrence(occurrenceJob, userId, conversationId, save);
@@ -1842,6 +1846,13 @@ const ResumableAgentController = async (req, res, next, initializeClient, genera
     jobCreatedAt = job.createdAt; // Capture creation time to detect job replacement
     req.turnStartedAt = jobCreatedAt;
     providerExecutionId = job.metadata?.providerExecutionId;
+    const fixedBinding = bindFixedOccurrence(
+      occurrenceJob,
+      jobCreatedAt,
+      bindFixedScheduleGeneration,
+    );
+    if (fixedBinding) await fixedBinding;
+    occurrenceWrites = fixedOccurrenceWrites(occurrenceJob);
 
     /** Account-deletion admission is enforced inside `createJob`, after the job is committed, so a
      * fence that wins first refuses this run and one that starts later finds the job in its drain. */
@@ -2242,7 +2253,7 @@ const ResumableAgentController = async (req, res, next, initializeClient, genera
         }
         client = null;
         if (providerExecutionId) {
-          await drainFixedOccurrenceSnapshots(occurrenceJob, disconnectSnapshots);
+          await drainFixedOccurrenceSnapshots(occurrenceJob, disconnectSnapshots, occurrenceWrites);
           await GenerationJobManager.markProviderExecutionDrained?.(
             streamId,
             jobCreatedAt,
@@ -2347,6 +2358,7 @@ const ResumableAgentController = async (req, res, next, initializeClient, genera
        *  earliest proof the title's row exists. Waiting for the turn to end
        *  instead leaves the database on "New Chat" for the whole run, and every
        *  reader without the live stream reads that. */
+      occurrenceWrites?.track(data.userMessagePromise);
       convoSignal.observeMessageWrite(data.userMessagePromise);
       // conversationId is pre-generated, no need to update from callback
     };
@@ -2813,6 +2825,8 @@ const ResumableAgentController = async (req, res, next, initializeClient, genera
               return value;
             })
           : client.sendMessage(text, messageOptions);
+
+        occurrenceWrites?.track(sendPromise.then((response) => response?.databasePromise));
 
         if (hasQueuedTurnAdmissionSource) {
           const {
@@ -3541,7 +3555,7 @@ const ResumableAgentController = async (req, res, next, initializeClient, genera
         /** The title is the conversation's own task now: follow-up turns waiting on this
          *  provider's drain never wait for it. */
         await title?.release();
-        await drainFixedOccurrenceSnapshots(occurrenceJob, disconnectSnapshots);
+        await drainFixedOccurrenceSnapshots(occurrenceJob, disconnectSnapshots, occurrenceWrites);
         await finalization.drain(releaseEventChildLease);
       })
       .catch((drainError) => {
@@ -3710,7 +3724,7 @@ const ResumableAgentController = async (req, res, next, initializeClient, genera
       disposeClient(client);
     }
     if (jobCreatedAt != null && providerExecutionId) {
-      await drainFixedOccurrenceSnapshots(occurrenceJob, disconnectSnapshots);
+      await drainFixedOccurrenceSnapshots(occurrenceJob, disconnectSnapshots, occurrenceWrites);
       await GenerationJobManager.markProviderExecutionDrained?.(
         streamId,
         jobCreatedAt,

@@ -8,7 +8,9 @@ import {
   createConnections,
   createSubscriptions,
   tenantStorage,
+  fixedOccurrenceToken,
 } from '@librechat/data-schemas';
+import type { IConversation, IScheduleRun } from '@librechat/data-schemas';
 import type { EventProjectDeps, EventProjectRequest } from './events/project';
 import type { StopGenerationDeps } from './stop';
 import {
@@ -16,11 +18,13 @@ import {
   getInitializedAgentJobMetadata,
   restoreEventProject,
 } from './events/project';
+import { GenerationJobManager, GenerationJobManagerClass } from '~/stream/GenerationJobManager';
 import { InMemoryEventTransport } from '~/stream/implementations/InMemoryEventTransport';
 import { InMemoryJobStore } from '~/stream/implementations/InMemoryJobStore';
-import { GenerationJobManagerClass } from '~/stream/GenerationJobManager';
 import { createTriggerExecutionContext } from './authority/context';
 import { ensureEventTurnConversation } from '~/conversations/save';
+import { fixedOccurrenceWrites } from '~/schedules/occurrence';
+import { createSchedulesService } from '~/schedules/service';
 import { stopGeneration } from './stop';
 
 const database = new mongoose.Mongoose();
@@ -42,6 +46,7 @@ afterAll(async () => {
 const agentId = 'agent-event-stop';
 const text = 'Partial automation response';
 let installation = 0;
+let capacitySlot = 0;
 
 async function fixture(
   tenantId: string,
@@ -189,6 +194,8 @@ async function fixture(
       restoreEventProject: (saved) => restoreEventProject(saved, verification),
       checkpoints: { capture: jest.fn(), remove: jest.fn() },
       schedules: {
+        beginFixedScheduleStop: methods.beginFixedScheduleStop,
+        acknowledgeFixedScheduleStop: methods.acknowledgeFixedScheduleStop,
         beginScheduledStop: jest.fn(),
         acknowledgeScheduledStopPersistence: jest.fn(),
         recordScheduleOutcome: jest.fn(),
@@ -370,5 +377,260 @@ it('keeps the existing destination and workspace even after the subscription cha
       expect(await env.messages()).toHaveLength(2);
     } finally {
       await env.dispose();
+    }
+  }));
+
+async function fixedFixture(tenantId: string) {
+  const owner = new database.Types.ObjectId();
+  const user = { id: owner.toString(), tenantId };
+  const conversationId = randomUUID();
+  const scheduleId = randomUUID();
+  await methods.createSchedule({
+    id: scheduleId,
+    user: owner,
+    agent_id: agentId,
+    name: 'Fixed',
+    prompt: 'Prompt',
+    cadence: { frequency: 'daily', hour: 8, minute: 0 },
+    timezone: 'UTC',
+    target: 'new',
+    enabled: true,
+  });
+  const scheduledFor = new Date(Date.now() - 1000);
+  const ref = { scheduleId, scheduledFor, userId: user.id, tenantId, conversationId };
+  const token = fixedOccurrenceToken(ref);
+  const deliveryKey = randomUUID();
+  await methods.saveConvo({ userId: user.id }, { conversationId, endpoint: 'agents' });
+  const reservation = await methods.reserveStartedRun({
+    scheduleId,
+    scheduledFor,
+    user: owner,
+    conversationId,
+    capacitySlot: capacitySlot++,
+    deliveryKey,
+    fixedScheduleTarget: conversationId,
+  });
+  if ('conflict' in reservation) throw new Error(`Reservation failed: ${reservation.conflict}`);
+  if (!(await methods.admitFixedScheduleRun({ ...ref, deliveryKey }))) throw new Error('admission');
+  await database.models.Conversation.updateOne(
+    { conversationId, user: user.id },
+    { $set: { fixedScheduleHold: token } },
+  );
+  const store = new InMemoryJobStore({ ttlAfterComplete: 0 });
+  const jobs = GenerationJobManager;
+  jobs.configure({
+    jobStore: store,
+    eventTransport: new InMemoryEventTransport(),
+    isRedis: false,
+    cleanupOnComplete: true,
+  });
+  jobs.initialize();
+  const service = createSchedulesService({
+    methods: {
+      ...methods,
+      getRoleByName: async () => null,
+      getFiles: async () => [],
+      extendFilesTTL: async () => 0,
+    },
+    preflightMCP: async () => [],
+    getAppConfig: async () => undefined,
+    findUserById: async () => null,
+    findBalance: async () => null,
+    upsertBalance: async () => null,
+    initializeNullBalance: async () => null,
+    resolveAgentFireAccess: async () => 'ok',
+    getChatProject: async () => null,
+    isUserDeleting: async () => false,
+    enqueueAgentTrigger: async () => undefined,
+    getTriggerDelivery: async () => null,
+  });
+  const userMessage = {
+    messageId: randomUUID(),
+    conversationId,
+    parentMessageId: String(Constants.NO_PARENT),
+    text: 'Prompt',
+  };
+  const responseMessageId = randomUUID();
+  const job = await jobs.createJob(conversationId, user.id, conversationId, {
+    initialMetadata: {
+      scheduleId,
+      scheduledFor: scheduledFor.toISOString(),
+      fixedScheduleToken: token,
+      preserveForScheduleReconcile: true,
+      endpoint: 'agents',
+      userMessage,
+      responseMessageId,
+    },
+  });
+  const generation = { ...ref, createdAt: job.createdAt };
+  if (!(await methods.bindFixedScheduleGeneration(generation))) throw new Error('binding');
+  const provider = job.metadata!.providerExecutionId!;
+  if (!(await jobs.beginProviderExecution(conversationId, job.createdAt, provider)))
+    throw new Error('provider');
+  await jobs.emitChunk(
+    conversationId,
+    {
+      created: true,
+      streamId: conversationId,
+      message: { ...userMessage, sender: 'User', isCreatedByUser: true },
+    },
+    { expectedCreatedAt: job.createdAt },
+  );
+  jobs.setContentParts(conversationId, [{ type: 'text', text }], job.createdAt);
+  const deps: StopGenerationDeps = {
+    jobs,
+    messages: methods,
+    getConvo: methods.getConvo,
+    saveConvo: methods.saveConvo,
+    restoreEventProject: jest.fn(),
+    checkpoints: { capture: jest.fn(), remove: jest.fn() },
+    schedules: service,
+  };
+  return {
+    deps,
+    ref,
+    generation,
+    store,
+    jobs,
+    provider,
+    job,
+    user,
+    token,
+    responseMessageId,
+    stop: () => stopGeneration({ streamId: conversationId, user, job }, deps),
+    hold: async () =>
+      (
+        await database.models.Conversation.findOne({ conversationId, user: user.id })
+          .select('+fixedScheduleHold')
+          .lean<Pick<IConversation, 'fixedScheduleHold'>>()
+      )?.fixedScheduleHold,
+    reconcile: () => service.reconcileRetainedJobs(),
+    dispose: async () => {
+      await jobs.markProviderExecutionDrained(conversationId, job.createdAt, provider);
+      await jobs.destroy({ settlementBudgetMs: 0 });
+    },
+  };
+}
+
+it('persists the fixed Stop partial before releasing on a real exact provider drain', () =>
+  inTenant(async (tenantId) => {
+    const f = await fixedFixture(tenantId);
+    try {
+      await expect(f.stop()).resolves.toMatchObject({
+        ok: true,
+        value: { persistenceFailed: false },
+      });
+      const saved = await methods.getMessages({
+        user: f.user.id,
+        conversationId: f.ref.conversationId,
+      });
+      expect(saved).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            messageId: f.responseMessageId,
+            unfinished: true,
+            content: [{ type: 'text', text }],
+          }),
+        ]),
+      );
+      expect(await f.hold()).toBe(f.token);
+      // A recovered drain flag is not the provider's exact receipt.
+      await f.store.updateJob(f.ref.conversationId, { providerDrained: true }, f.job.createdAt);
+      await f.reconcile();
+      expect(await f.hold()).toBe(f.token);
+      await f.jobs.markProviderExecutionDrained(f.ref.conversationId, f.job.createdAt, f.provider);
+      await f.reconcile();
+      expect(await f.hold()).toBeUndefined();
+      expect(await f.store.getJob(f.ref.conversationId)).toBeNull();
+    } finally {
+      await f.dispose();
+    }
+  }));
+
+it.each(['missing job', 'lost abort response'] as const)(
+  'keeps the fixed hold after %s',
+  (reason) =>
+    inTenant(async (tenantId) => {
+      const f = await fixedFixture(tenantId);
+      try {
+        if (reason === 'missing job') {
+          await f.store.deleteJob(f.ref.conversationId, f.job.createdAt);
+          await expect(f.stop()).resolves.toMatchObject({ ok: false });
+        } else {
+          f.deps.jobs = {
+            getJob: f.jobs.getJob.bind(f.jobs),
+            abortJob: async (...args) => {
+              await f.jobs.abortJob(...args);
+              throw new Error('abort result lost');
+            },
+          };
+          await expect(f.stop()).rejects.toThrow('abort result lost');
+        }
+        const row = await database.models.ScheduleRun.findOne({
+          scheduleId: f.ref.scheduleId,
+        }).lean<Pick<IScheduleRun, 'fixedStopAcknowledged'>>();
+        expect(row).toMatchObject({ abortSource: 'stop', fixedStopAttempt: expect.any(String) });
+        expect(row?.fixedStopAcknowledged).toBeUndefined();
+        expect(await f.hold()).toBe(f.token);
+        await f.jobs.markProviderExecutionDrained(
+          f.ref.conversationId,
+          f.job.createdAt,
+          f.provider,
+        );
+        await f.reconcile();
+        expect(await f.hold()).toBe(f.token);
+      } finally {
+        await f.dispose();
+      }
+    }),
+);
+
+it('does not allocate a persistence drain for a default turn', () => {
+  expect(fixedOccurrenceWrites(undefined)).toBeUndefined();
+});
+
+it('waits for a detached write that adds another write before it settles', async () => {
+  const writes = fixedOccurrenceWrites({ fixedScheduleToken: 'fixed' })!;
+  const user = Promise.withResolvers<void>();
+  const response = Promise.withResolvers<void>();
+  writes.track(user.promise.then(() => writes.track(response.promise)));
+  const drained = jest.fn();
+  const closing = writes.close().then(drained);
+  user.resolve();
+  await user.promise;
+  expect(drained).not.toHaveBeenCalled();
+  response.resolve();
+  await closing;
+  expect(drained).toHaveBeenCalledTimes(1);
+});
+
+it('keeps the hold on stale and unscoped acknowledgments after the provider drained', () =>
+  inTenant(async (tenantId) => {
+    const f = await fixedFixture(tenantId);
+    try {
+      const attempt = await methods.beginFixedScheduleStop(f.generation);
+      expect(typeof attempt).toBe('string');
+      await f.jobs.completeJob(f.ref.conversationId, undefined, f.job.createdAt);
+      await f.jobs.markProviderExecutionDrained(f.ref.conversationId, f.job.createdAt, f.provider);
+      await methods.recordRunOutcome({
+        ...f.ref,
+        status: 'interrupted',
+        autoDisableAfterFailures: 3,
+      });
+      await methods.markRunAbortPersisted(f.ref.scheduleId, f.ref.scheduledFor);
+      await expect(
+        methods.acknowledgeFixedScheduleStop({ ...f.generation, attempt: randomUUID() }),
+      ).resolves.toBe(false);
+      await expect(
+        methods.acknowledgeFixedScheduleStop({
+          ...f.generation,
+          attempt: String(attempt),
+          createdAt: f.job.createdAt - 1,
+        }),
+      ).resolves.toBe(false);
+      await f.reconcile();
+      expect(await f.hold()).toBe(f.token);
+    } finally {
+      await f.dispose();
     }
   }));

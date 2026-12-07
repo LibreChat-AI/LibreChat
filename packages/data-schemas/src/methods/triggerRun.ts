@@ -855,6 +855,7 @@ export function createTriggerRuns(mongoose: typeof import('mongoose')): TriggerR
         {
           ...at,
           status: { $in: ACTIVE_RUN_STATUSES },
+          fixedScheduleAdmission: { $exists: false },
           $nor: [
             {
               abortSource: 'stop',
@@ -897,7 +898,11 @@ export function createTriggerRuns(mongoose: typeof import('mongoose')): TriggerR
   async function abortSaved(ref: TriggerRunRef): Promise<void> {
     const at = where(ref);
     if (at == null) return;
-    await Run().updateOne(at, { $set: { abortPersistedAt: new Date() } }, { timestamps: false });
+    await Run().updateOne(
+      { ...at, fixedScheduleAdmission: { $exists: false } },
+      { $set: { abortPersistedAt: new Date() } },
+      { timestamps: false },
+    );
   }
 
   /**

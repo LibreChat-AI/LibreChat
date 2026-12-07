@@ -9,7 +9,13 @@ import {
   readScheduleMCPReceipts,
   mergeScheduleMCPReceipts,
 } from 'librechat-data-provider';
-import type { ScheduleMethods, AppConfig, IChatProject } from '@librechat/data-schemas';
+import type {
+  FixedScheduleGeneration,
+  FixedScheduleStop,
+  ScheduleMethods,
+  AppConfig,
+  IChatProject,
+} from '@librechat/data-schemas';
 import type { TCheckpointerConfig } from 'librechat-data-provider';
 import type { ScheduleMCPOutcome } from 'librechat-data-provider';
 import type { Types } from 'mongoose';
@@ -215,6 +221,8 @@ export interface SchedulesService {
      *  owner deferred past its poll budget still converges where no reconciler is armed. */
     settle?: { status: ScheduleRunOutcomeStatus; conversationId?: string; error?: string };
   }) => Promise<void>;
+  beginFixedScheduleStop: (ref: FixedScheduleGeneration) => Promise<string | false>;
+  acknowledgeFixedScheduleStop: (ref: FixedScheduleStop) => Promise<boolean>;
   /** Re-enters a paused occurrence into the DB-enforced global/same-schedule
    * capacity set before its approval job is allowed to resume. */
   claimScheduleResume: (
@@ -876,7 +884,16 @@ export function createSchedulesService(
           tenantId: job.tenantId,
           conversationId,
         };
-        if (!fixedOccurrenceDrained(job, ref)) return;
+        if (
+          !fixedOccurrenceDrained(job, ref) ||
+          !job.providerExecutionId ||
+          !(await GenerationJobManager.hasProviderDrainReceipt(
+            conversationId,
+            job.createdAt,
+            job.providerExecutionId,
+          ))
+        )
+          return;
         if (!(await methods.releaseSettledScheduleHold(ref, job.fixedScheduleToken, job.createdAt)))
           return;
       }
@@ -2451,6 +2468,8 @@ export function createSchedulesService(
     recordMCPToolAuthFailure,
     getMCPReceiptRetryPolicy,
     registerMCPSettlement,
+    beginFixedScheduleStop: methods.beginFixedScheduleStop,
+    acknowledgeFixedScheduleStop: methods.acknowledgeFixedScheduleStop,
     beginScheduledStop,
     acknowledgeScheduledStopPersistence,
     claimScheduleResume,

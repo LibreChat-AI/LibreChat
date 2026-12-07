@@ -1340,6 +1340,8 @@ class GenerationJobManagerClass {
 
   private createApprovalLifecycle(store: IJobStoreV2): ApprovalLifecycle {
     return new ApprovalLifecycle(store, {
+      hasProviderDrain: (streamId, createdAt, provider) =>
+        this.hasProviderDrainReceipt(streamId, createdAt, provider),
       onPaused: (streamId, createdAt) => this.releaseJobOwnership(streamId, createdAt),
       onResumed: (streamId, createdAt) => this.acquireResumedJobOwnership(streamId, createdAt),
       onExpired: (streamId, createdAt) => this.releaseJobOwnership(streamId, createdAt),
@@ -9121,6 +9123,18 @@ class GenerationJobManagerClass {
       entry.settle();
     }
     this.openProviderExecutions.clear();
+  }
+
+  /** Positive owner receipt; a job flag alone also covers initialization and owner loss. */
+  hasProviderDrainReceipt(
+    streamId: string,
+    createdAt: number,
+    providerExecutionId: string,
+  ): Promise<boolean> {
+    return (
+      this.eventTransport.hasProviderDrain?.(streamId, createdAt, providerExecutionId) ??
+      Promise.resolve(false)
+    );
   }
 
   /** Resolves true once the exact provider segment recorded its drain and false
