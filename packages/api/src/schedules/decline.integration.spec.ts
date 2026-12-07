@@ -11,6 +11,7 @@ import {
   runAsSystem,
   tenantStorage,
 } from '@librechat/data-schemas';
+import type { FixedScheduleResume } from '@librechat/data-schemas';
 import type { IJobStoreV2 } from '~/stream/interfaces/IJobStore';
 import {
   admitFixedOccurrence,
@@ -387,7 +388,7 @@ it('binds one private job and checkpoint to the admitted occurrence and committe
   });
 });
 
-it('projects a private pause and fences its resume capacity and approval CAS from foreground', async () => {
+it('rotates a claimed private re-pause without touching the same-chat foreground job', async () => {
   const owner = context();
   await tenantStorage.run(owner, async () => {
     const f = await fixture(owner, 6);
@@ -449,12 +450,17 @@ it('projects a private pause and fences its resume capacity and approval CAS fro
         { ...live, providerExecutionId: 'old', providerExecutionStartedId: 'old' },
         { ...live, pendingActionId: 'old', pendingAction: { ...action, actionId: 'old' } },
         { ...live, pendingAction: { ...action, conversationId: 'foreign' } },
+        { ...live, pendingAction: { ...action, threadId: 'foreign' } },
       ]) {
         await recorder(stale, true);
       }
       expect(record).not.toHaveBeenCalled();
       const proof = {
-        ...f.ref,
+        scheduleId: ref.scheduleId,
+        scheduledFor: ref.scheduledFor,
+        userId: ref.userId,
+        tenantId: ref.tenantId,
+        conversationId: ref.conversationId,
         streamId,
         createdAt,
         checkpointNamespace,
@@ -500,6 +506,8 @@ it('projects a private pause and fences its resume capacity and approval CAS fro
       expect(await f.hold()).toMatchObject({ fixedScheduleHold: fixedOccurrenceToken(ref) });
 
       const foreground = await jobs.createJob(ref.conversationId, ref.userId, ref.conversationId);
+      const foregroundNamespace = foreground.metadata.checkpointNamespace;
+      if (!foregroundNamespace) throw new Error('Missing foreground checkpoint namespace');
       const resolved = { ...ref, anchorMessageId: anchor };
       const expected = {
         userId: ref.userId,
@@ -527,14 +535,15 @@ it('projects a private pause and fences its resume capacity and approval CAS fro
         loadFixedResumeTarget(resolved, { ...expected, actionId: 'old' }, methods, store),
       ).resolves.toBeNull();
       const claim = { ...proof, attempt: randomUUID() };
-      const reserve = (fixed?: typeof claim) =>
+      const reserve = (fixed?: FixedScheduleResume) =>
         methods.markRunResumeClaimed(ref.scheduleId, ref.scheduledFor, 6, fixed);
-      const release = (fixed?: typeof claim) =>
+      const release = (fixed?: FixedScheduleResume) =>
         methods.releaseRunResumeClaim(ref.scheduleId, ref.scheduledFor, 6, fixed);
       expect(await reserve()).toEqual({ conflict: 'not-paused' });
       for (const stale of [
         { ...claim, actionId: 'old' },
         { ...claim, providerExecutionId: 'old' },
+        { ...claim, attempt: provider },
         { ...claim, createdAt: createdAt + 1 },
         { ...claim, streamId: ref.conversationId },
         { ...claim, checkpointNamespace: 'other' },
@@ -561,7 +570,7 @@ it('projects a private pause and fences its resume capacity and approval CAS fro
       expect(await release(winner)).toBe(false);
       await expect(load()).resolves.toBeNull();
 
-      const next = randomUUID();
+      const next = loser.attempt;
       expect(
         await jobs.approvals.resolve(
           streamId,
@@ -579,19 +588,99 @@ it('projects a private pause and fences its resume capacity and approval CAS fro
         createdAt,
         providerExecutionStartedId: next,
       });
+      const nextAction = buildPendingAction(action.payload, {
+        streamId,
+        conversationId: ref.conversationId,
+        threadId: ref.conversationId,
+        runId: 'run',
+        responseMessageId: 'reply',
+      });
+      const nextProof = { ...proof, actionId: nextAction.actionId, providerExecutionId: next };
+      for (const stale of [
+        proof,
+        { ...nextProof, actionId: action.actionId },
+        { ...nextProof, providerExecutionId: winner.attempt },
+        { ...nextProof, createdAt: createdAt + 1 },
+        { ...nextProof, checkpointNamespace: foregroundNamespace },
+        { ...nextProof, scheduledFor: new Date(ref.scheduledFor.getTime() + 1) },
+      ]) {
+        expect(await methods.recordFixedSchedulePause(stale)).toBe(false);
+      }
+      expect(
+        await tenantStorage.run(context(), () => methods.recordFixedSchedulePause(nextProof)),
+      ).toBe(false);
       expect(await f.run()).toMatchObject({ status: 'started', capacitySlot: 6 });
+      expect(
+        await jobs.approvals.pause(streamId, nextAction, {
+          persistencePending: true,
+          expectedCreatedAt: createdAt,
+          expectedProviderExecutionId: next,
+        }),
+      ).toBe(true);
+      const repausing = await store.getJob(streamId);
+      if (!repausing) throw new Error('Missing re-pausing job');
+      await recorder(repausing, true);
+      expect(record).toHaveBeenCalledTimes(1);
+      expect(await jobs.markProviderExecutionDrained(streamId, createdAt, provider)).toBe(false);
+      expect(
+        await jobs.approvals.finishPausePersistence(streamId, nextAction.actionId, createdAt, next),
+      ).toBe(true);
+      expect(await jobs.markProviderExecutionDrained(streamId, createdAt, next)).toBe(true);
+      expect(record).toHaveBeenNthCalledWith(2, expect.objectContaining(nextProof));
+      const rotated = await db.models.ScheduleRun.findOne({ scheduleId: ref.scheduleId })
+        .select('+fixedJob +fixedPausedDrainExecution +checkpointNamespace +fixedResumeAttempt')
+        .lean();
+      expect(rotated).toMatchObject({
+        status: 'requires_action',
+        scheduledFor: ref.scheduledFor,
+        checkpointNamespace,
+        fixedJob: {
+          streamId,
+          createdAt,
+          anchorMessageId: anchor,
+          pausedActionId: nextAction.actionId,
+        },
+        fixedPausedDrainExecution: next,
+      });
+      expect(rotated).not.toHaveProperty('capacitySlot');
+      expect(rotated).not.toHaveProperty('resumeClaimedAt');
+      expect(rotated).not.toHaveProperty('fixedResumeAttempt');
+      expect(await f.hold()).toMatchObject({ fixedScheduleHold: fixedOccurrenceToken(ref) });
+      await expect(load()).resolves.toBeNull();
+      await expect(
+        loadFixedResumeTarget(
+          resolved,
+          { ...expected, actionId: nextAction.actionId },
+          methods,
+          store,
+        ),
+      ).resolves.toEqual({
+        pause: expect.objectContaining({
+          actionId: nextAction.actionId,
+          providerExecutionId: next,
+        }),
+        checkpoint: { threadId: ref.conversationId, namespace: checkpointNamespace },
+      });
+      expect(await methods.recordFixedSchedulePause(nextProof)).toBe(true);
+      expect(await methods.recordFixedSchedulePause(proof)).toBe(false);
+      expect(await release(loser)).toBe(false);
+      expect(await reserve(loser)).toEqual({ conflict: 'not-paused' });
+      const subsequent = { ...nextProof, attempt: randomUUID() };
+      expect(await reserve(subsequent)).toEqual({ capacitySlot: 6 });
+      expect(await methods.recordFixedSchedulePause(nextProof)).toBe(false);
+      expect(await release(subsequent)).toBe(true);
       expect(await store.getJob(ref.conversationId)).toMatchObject({
         status: 'running',
         createdAt: foreground.createdAt,
-        checkpointNamespace: foreground.metadata.checkpointNamespace,
+        checkpointNamespace: foregroundNamespace,
       });
-      expect(foreground.metadata.checkpointNamespace).not.toBe(checkpointNamespace);
+      expect(foregroundNamespace).not.toBe(checkpointNamespace);
 
       await store.deleteJob(streamId, createdAt);
       await store.createJob(streamId, ref.userId, ref.conversationId, ref.tenantId);
       await expect(load()).resolves.toBeNull();
       await recorder({ ...live, providerDrained: false }, true);
-      expect(record).toHaveBeenCalledTimes(1);
+      expect(record).toHaveBeenCalledTimes(2);
     } finally {
       await jobs.destroy();
     }

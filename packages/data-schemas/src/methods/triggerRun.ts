@@ -1132,16 +1132,26 @@ export function createTriggerRuns(mongoose: typeof import('mongoose')): TriggerR
               ...privateOccurrence(fixed),
               abortRequestedAt: null,
               abortSource: null,
-              resumeClaimedAt: null,
-              fixedResumeAttempt: null,
+              // The resume reserves its next provider ID before consuming the old action.
               $or: [
                 {
                   status: 'started',
+                  resumeClaimedAt: null,
+                  fixedResumeAttempt: null,
                   'fixedJob.pausedActionId': null,
                   fixedPausedDrainExecution: null,
                 },
                 {
+                  status: 'started',
+                  resumeClaimedAt: { $ne: null },
+                  fixedResumeAttempt: fixed.providerExecutionId,
+                  'fixedJob.pausedActionId': { $nin: [null, fixed.actionId] },
+                  fixedPausedDrainExecution: { $nin: [null, fixed.providerExecutionId] },
+                },
+                {
                   status: 'requires_action',
+                  resumeClaimedAt: null,
+                  fixedResumeAttempt: null,
                   'fixedJob.pausedActionId': fixed.actionId,
                   fixedPausedDrainExecution: fixed.providerExecutionId,
                 },
@@ -1170,7 +1180,7 @@ export function createTriggerRuns(mongoose: typeof import('mongoose')): TriggerR
                   : {}),
               }),
         },
-        $unset: { capacitySlot: 1, resumeClaimedAt: 1 },
+        $unset: { capacitySlot: 1, resumeClaimedAt: 1, ...(fixed && { fixedResumeAttempt: 1 }) },
       },
       { new: false, ...(fixed && { writeConcern: { w: 'majority', j: true } }) },
     );

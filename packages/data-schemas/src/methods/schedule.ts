@@ -837,7 +837,7 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
     return result.acknowledged && result.matchedCount === 1;
   }
 
-  /** Project the first private pause only. A future private resume must rotate its fence. */
+  /** Project a private pause without releasing its conversation hold. */
   async function recordFixedSchedulePause(ref: FixedSchedulePause): Promise<boolean> {
     if (!validPrivatePause(ref)) return false;
     const paused = await runs.pause(occurrence(ref.scheduleId, ref.scheduledFor), { fixed: ref });
@@ -874,7 +874,8 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
       validPrivatePause(ref) &&
       typeof ref.attempt === 'string' &&
       ref.attempt.length > 0 &&
-      ref.attempt.length <= 128
+      ref.attempt.length <= 128 &&
+      ref.attempt !== ref.providerExecutionId
     );
   }
 

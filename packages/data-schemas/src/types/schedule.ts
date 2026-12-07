@@ -32,6 +32,7 @@ export type FixedSchedulePause = FixedScheduleDrain & {
   checkpointNamespace: string;
   actionId: string;
 };
+/** The claim uses a fresh attempt ID as the next provider execution ID. */
 export type FixedScheduleResume = FixedSchedulePause & { attempt: string };
 export type FixedScheduleStop = FixedScheduleDrain & { attempt: string };
 

@@ -146,12 +146,7 @@ export async function loadFixedResumeTarget(
   )
     return null;
   const pause = privatePause(found.job, true);
-  if (
-    !pause ||
-    pause.actionId !== expected.actionId ||
-    found.job.pendingAction?.threadId !== pause.conversationId
-  )
-    return null;
+  if (!pause || pause.actionId !== expected.actionId) return null;
   return {
     pause,
     checkpoint: { threadId: pause.conversationId, namespace: pause.checkpointNamespace },
@@ -363,6 +358,7 @@ function privatePause(job: SerializableJobData, drained = false): FixedScheduleP
     job.pendingActionId !== action.actionId ||
     action.streamId !== job.streamId ||
     action.conversationId !== job.conversationId ||
+    action.threadId !== job.conversationId ||
     isPendingActionExpired(job)
   )
     return;
