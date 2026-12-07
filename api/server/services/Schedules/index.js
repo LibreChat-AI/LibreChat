@@ -62,6 +62,7 @@ module.exports = {
       () => getService().getMCPReceiptRetryPolicy(input),
     ),
   beginFixedScheduleStop: invoke('beginFixedScheduleStop'),
+  releaseFixedScheduleStop: invoke('releaseFixedScheduleStop'),
   bindFixedScheduleStop: invoke('bindFixedScheduleStop'),
   acknowledgeFixedScheduleStop: invoke('acknowledgeFixedScheduleStop'),
   beginScheduledStop: invoke('beginScheduledStop'),

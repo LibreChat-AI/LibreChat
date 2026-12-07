@@ -12,6 +12,7 @@ import type {
   FixedScheduleGeneration,
   FixedScheduleJob,
   FixedSchedulePause,
+  FixedScheduleStopTarget,
   FixedSchedulePrivateDrain,
   FixedScheduleDrain,
   ScheduleMethods,
@@ -198,6 +199,61 @@ export async function loadFixedResumeTarget(
     automatic: found.job.scheduleManual !== true,
     expiresAt: found.job.pendingAction.expiresAt,
     generationProtocolVersion: found.job.generationProtocolVersion,
+  };
+}
+
+/** A stoppable segment is either durably paused or running under its reserved provider. */
+export async function loadFixedStopTarget(
+  ref: ResolvedFixedResume & { createdAt: number },
+  registry: Pick<ScheduleMethods, 'getFixedScheduleJob'>,
+  store: Pick<IJobStoreV2, 'getJob'>,
+): Promise<{
+  identity: FixedScheduleStopTarget;
+  agentId: string;
+  configRevision?: number;
+  automatic: boolean;
+  expiresAt?: number;
+} | null> {
+  const found = await readFixedOccurrenceJob(ref, registry, store, ref.anchorMessageId, 'drain');
+  if (!found) return null;
+  const { job, entry } = found;
+  const provider = entry.drainProviderExecutionId;
+  if (
+    !provider ||
+    job.createdAt !== ref.createdAt ||
+    job.endpoint !== 'agents' ||
+    !job.agent_id ||
+    job.providerExecutionId !== provider ||
+    job.providerExecutionStartedId !== provider ||
+    job.terminalPersistencePending === true
+  )
+    return null;
+  const pause = job.status === 'requires_action' ? privatePause(job, true) : undefined;
+  if (
+    job.status !== 'running' &&
+    (!pause ||
+      entry.pausedActionId !== pause.actionId ||
+      entry.pausedProviderExecutionId !== provider)
+  )
+    return null;
+  if (job.status === 'running' && job.providerDrained !== false) return null;
+  return {
+    identity: {
+      userId: ref.userId,
+      tenantId: ref.tenantId,
+      conversationId: ref.conversationId,
+      scheduleId: ref.scheduleId,
+      scheduledFor: ref.scheduledFor,
+      createdAt: ref.createdAt,
+      streamId: entry.streamId,
+      checkpointNamespace: entry.checkpointNamespace,
+      providerExecutionId: provider,
+      ...(pause && { actionId: pause.actionId }),
+    },
+    agentId: job.agent_id,
+    configRevision: job.scheduleConfigRevision,
+    automatic: job.scheduleManual !== true,
+    expiresAt: pause ? job.pendingAction?.expiresAt : undefined,
   };
 }
 

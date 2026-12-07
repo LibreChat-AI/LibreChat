@@ -16,7 +16,6 @@ import {
   mergeScheduleMCPReceipts,
 } from 'librechat-data-provider';
 import type {
-  FixedScheduleGeneration,
   FixedScheduleResume,
   FixedScheduleDrain,
   FixedScheduleStop,
@@ -284,7 +283,8 @@ export interface SchedulesService {
      *  owner deferred past its poll budget still converges where no reconciler is armed. */
     settle?: { status: ScheduleRunOutcomeStatus; conversationId?: string; error?: string };
   }) => Promise<void>;
-  beginFixedScheduleStop: (ref: FixedScheduleGeneration) => Promise<string | false>;
+  beginFixedScheduleStop: ScheduleMethods['beginFixedScheduleStop'];
+  releaseFixedScheduleStop: ScheduleMethods['releaseFixedScheduleStop'];
   bindFixedScheduleStop: (ref: FixedScheduleStop) => Promise<boolean>;
   acknowledgeFixedScheduleStop: (ref: FixedScheduleStop) => Promise<boolean>;
   /** Re-enters a paused occurrence into the DB-enforced global/same-schedule
@@ -2868,6 +2868,7 @@ export function createSchedulesService(
     getMCPReceiptRetryPolicy,
     registerMCPSettlement,
     beginFixedScheduleStop: methods.beginFixedScheduleStop,
+    releaseFixedScheduleStop: methods.releaseFixedScheduleStop,
     bindFixedScheduleStop: methods.bindFixedScheduleStop,
     acknowledgeFixedScheduleStop: methods.acknowledgeFixedScheduleStop,
     beginScheduledStop,

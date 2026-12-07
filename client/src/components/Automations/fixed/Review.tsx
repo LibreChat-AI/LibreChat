@@ -38,6 +38,7 @@ import { useGetStartupConfig } from '~/data-provider/Endpoints';
 import useDeadline from '~/components/Responses/useDeadline';
 import { getMessageTimestamp } from '~/utils';
 import { FIXED_RUN_PARAM } from './route';
+import FixedStop from './Halt';
 
 const NOTES = {
   following: 'com_ui_fixed_run_following',
@@ -107,13 +108,23 @@ export default function FixedRunReview({
           <DialogTitle>{localize('com_ui_fixed_run_review')}</DialogTitle>
           <DialogDescription>{localize('com_ui_fixed_run_description')}</DialogDescription>
         </DialogHeader>
-        <Review
+        <FixedStop
           key={JSON.stringify([principal, conversationId, run])}
           principal={principal}
           run={run}
           conversationId={conversationId}
-          token={token}
-        />
+        >
+          {({ refresh, running }) => (
+            <Review
+              principal={principal}
+              run={run}
+              conversationId={conversationId}
+              token={token}
+              refreshStop={refresh}
+              running={running}
+            />
+          )}
+        </FixedStop>
         <DialogClose asChild>
           <Button type="button" variant="outline" size="sm">
             {localize('com_ui_close')}
@@ -129,11 +140,15 @@ function Review({
   principal,
   conversationId,
   token,
+  refreshStop,
+  running,
 }: {
   run: string;
   principal: string;
   conversationId: string;
   token: string;
+  refreshStop: () => void;
+  running: boolean;
 }) {
   const localize = useLocalize();
   const query = useQuery({
@@ -154,6 +169,7 @@ function Review({
   });
   if (query.isFetching) return <p role="status">{localize('com_ui_fixed_run_loading')}</p>;
   if (query.isError || !query.data) {
+    if (running && unavailable(query.error)) return null;
     return (
       <div className="space-y-2">
         <Alert variant="error">
@@ -161,7 +177,14 @@ function Review({
             unavailable(query.error) ? 'com_ui_fixed_run_unavailable' : 'com_ui_fixed_run_error',
           )}
         </Alert>
-        <Button variant="outline" size="sm" onClick={() => void query.refetch()}>
+        <Button
+          variant="outline"
+          size="sm"
+          onClick={() => {
+            refreshStop();
+            void query.refetch();
+          }}
+        >
           {localize('com_ui_retry')}
         </Button>
       </div>
@@ -172,7 +195,11 @@ function Review({
       key={query.dataUpdatedAt}
       pause={query.data}
       token={token}
-      refresh={() => void query.refetch()}
+      refreshStop={refreshStop}
+      refresh={() => {
+        refreshStop();
+        void query.refetch();
+      }}
     />
   );
 }
@@ -180,11 +207,13 @@ function Review({
 function Decision({
   pause,
   token,
+  refreshStop,
   refresh,
 }: {
   pause: TFixedSchedulePause;
   token: string;
   refresh: () => void;
+  refreshStop: () => void;
 }) {
   const localize = useLocalize();
   const { i18n } = useTranslation();
@@ -227,11 +256,13 @@ function Decision({
         onText: setOutput,
         onEnd: (next) => {
           setState(next);
+          refreshStop();
           void client.invalidateQueries([QueryKeys.scheduleRuns]);
           void client.invalidateQueries([QueryKeys.schedules]);
         },
       });
       if (!controller.signal.aborted) setState((current) => current ?? 'following');
+      if (mounted.current) refreshStop();
       // The FINAL frame can precede the durable occurrence write. Leave the next
       // Activity mount stale even if the stream is closed before FINAL arrives.
       void client.invalidateQueries({ queryKey: [QueryKeys.scheduleRuns], refetchType: 'none' });

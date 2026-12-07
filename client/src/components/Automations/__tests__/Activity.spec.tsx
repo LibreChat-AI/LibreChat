@@ -60,6 +60,10 @@ jest.mock('~/hooks/useLocalize', () => ({
       com_ui_clear_search: 'Clear search',
       com_ui_no_results_found: 'No results found',
       com_ui_retry: 'Retry',
+      com_ui_stop: 'Stop',
+      com_ui_fixed_run_stop_done: 'Scheduled run stopped.',
+      com_ui_fixed_run_stop_error: 'Could not confirm Stop',
+      com_ui_fixed_run_check: 'Check this run',
     };
     return map[key] ?? key;
   },
@@ -73,6 +77,8 @@ jest.mock('librechat-data-provider', () => ({
     getSchedules: jest.fn(),
     getScheduleRunHistory: jest.fn(),
     getFixedSchedulePause: jest.fn(),
+    getFixedScheduleStop: jest.fn(),
+    stopFixedSchedule: jest.fn(),
     getAgentEventSubscriptions: jest.fn(),
     getAgentEventActivity: jest.fn(),
     getAgentEventSetupActivity: jest.fn(),
@@ -249,6 +255,7 @@ function renderActivity(options?: {
 describe('Automations Activity page', () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    service.getFixedScheduleStop.mockRejectedValue({ response: { status: 404 } });
     service.getStartupConfig.mockResolvedValue({
       agentEventsEnabled: true,
       interface: { schedules: true },
@@ -349,11 +356,62 @@ describe('Automations Activity page', () => {
     expect(screen.queryByTestId('tool-approval')).not.toBeInTheDocument();
   });
 
+  it('stops the selected running occurrence and never falls back after a failed Stop', async () => {
+    service.getStartupConfig.mockResolvedValue({
+      interface: { schedules: { fixed: true } },
+    } as never);
+    service.getSchedules.mockResolvedValue({
+      schedules: [{ ...sampleSchedule, target: 'fixed', targetConversationId: 'chat-fixed' }],
+      limits: { maxPerUser: 10, minIntervalMinutes: 1, requireProject: false },
+    });
+    service.getScheduleRunHistory.mockResolvedValue({
+      runs: [
+        {
+          id: 'run-active',
+          scheduleId: sampleSchedule.id,
+          conversationId: 'chat-fixed',
+          scheduledFor: '2026-12-06T08:00:00.000Z',
+          status: 'started',
+        },
+      ],
+    });
+    service.getFixedSchedulePause.mockRejectedValue({ response: { status: 404 } });
+    const target = { conversationId: 'chat-fixed', paused: false, expiresAt: Date.now() + 60_000 };
+    service.getFixedScheduleStop
+      .mockResolvedValueOnce({ ...target, stopRef: 'first-stop-ref' })
+      .mockResolvedValueOnce({ ...target, stopRef: 'fresh-stop-ref' });
+    service.stopFixedSchedule
+      .mockRejectedValueOnce({ response: { status: 404 } })
+      .mockResolvedValueOnce(undefined);
+    renderActivity();
+    fireEvent.click(await screen.findByRole('link', { name: 'Review scheduled run' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Stop' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Could not confirm Stop');
+    expect(service.stopFixedSchedule).toHaveBeenCalledTimes(1);
+    expect(service.stopFixedSchedule).toHaveBeenLastCalledWith(
+      'run-active',
+      'chat-fixed',
+      'first-stop-ref',
+    );
+    expect(screen.queryByRole('button', { name: 'Stop' })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Check this run' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Stop' }));
+    expect(await screen.findByText('Scheduled run stopped.')).toBeInTheDocument();
+    expect(service.stopFixedSchedule).toHaveBeenCalledTimes(2);
+    expect(service.stopFixedSchedule).toHaveBeenLastCalledWith(
+      'run-active',
+      'chat-fixed',
+      'fresh-stop-ref',
+    );
+    expect(document.body.innerHTML).not.toContain('fresh-stop-ref');
+  });
+
   it('never issues a fixed pause on a chat deep link with the flag off', async () => {
     renderActivity({ initialEntry: '/c/chat-fixed?scheduleRun=run-selected' });
     await waitFor(() => expect(service.getStartupConfig).toHaveBeenCalled());
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
     expect(service.getFixedSchedulePause).not.toHaveBeenCalled();
+    expect(service.getFixedScheduleStop).not.toHaveBeenCalled();
   });
 
   it('renders schedule and event runs in VirtualizedDataTable with Open chat and dual cursor paging', async () => {

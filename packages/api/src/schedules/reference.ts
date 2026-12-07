@@ -3,8 +3,8 @@ import { getTenantId, getUserId, SYSTEM_TENANT_ID } from '@librechat/data-schema
 import type { ScheduleMethods } from '@librechat/data-schemas';
 import type { IJobStoreV2 } from '~/stream/interfaces/IJobStore';
 import type { ResolvedFixedResume } from './occurrence';
+import { loadFixedResumeTarget, loadFixedStopTarget } from './occurrence';
 import { createPrivateTextCipher } from '~/protection/private/crypto';
-import { loadFixedResumeTarget } from './occurrence';
 
 type Purpose = 'approval' | 'stream';
 type Scope = { userId: string; tenantId?: string; conversationId: string };
@@ -43,9 +43,9 @@ const claims = z.object({
   expiresAt: z.number().int().positive(),
 });
 
-function binding(purpose: Purpose, scope: Scope): string[] | undefined {
+function binding(purpose: Purpose | 'stop', scope: Scope): string[] | undefined {
   if (
-    (purpose !== 'approval' && purpose !== 'stream') ||
+    (purpose !== 'approval' && purpose !== 'stream' && purpose !== 'stop') ||
     !scope.userId ||
     !scope.conversationId ||
     scope.userId !== getUserId() ||
@@ -166,6 +166,81 @@ export function createFixedPauseReferences(deps: {
       )
         return null;
       return { ref, target };
+    },
+  };
+}
+
+const stopClaims = claims.extend({ actionId: claims.shape.actionId.optional() });
+const STOP_REFERENCE_MS = 60_000;
+
+type StopRef = ResolvedFixedResume & { createdAt: number };
+export type FixedStopTarget = NonNullable<Awaited<ReturnType<typeof loadFixedStopTarget>>>;
+
+export function createFixedStopReferences(deps: Parameters<typeof createFixedPauseReferences>[0]): {
+  issue(
+    ref: StopRef,
+    canAccess: (target: FixedStopTarget) => Promise<boolean>,
+  ): Promise<{
+    stopRef: string;
+    expiresAt: number;
+    paused: boolean;
+  } | null>;
+  resolve(scope: Scope, reference: unknown): Promise<FixedStopTarget | null>;
+} {
+  const cipher = createPrivateTextCipher(deps.key);
+  const load = (ref: StopRef) => loadFixedStopTarget(ref, deps.registry, deps.store);
+  return {
+    async issue(ref, canAccess) {
+      const aad = binding('stop', ref);
+      if (!aad) return null;
+      const target = await load(ref);
+      if (!target || !(await canAccess(target))) return null;
+      const now = Date.now();
+      const expiresAt = Math.min(now + STOP_REFERENCE_MS, target.expiresAt ?? Infinity);
+      if (expiresAt <= now) return null;
+      const { actionId, providerExecutionId, checkpointNamespace } = target.identity;
+      const data = stopClaims.safeParse({
+        ...ref,
+        scheduledFor: ref.scheduledFor.getTime(),
+        actionId,
+        providerExecutionId,
+        checkpointNamespace,
+        expiresAt,
+      });
+      if (!data.success) return null;
+      const stopRef = cipher.seal(JSON.stringify(data.data), aad);
+      return stopRef.length <= MAX_REFERENCE_LENGTH
+        ? { stopRef, expiresAt, paused: actionId != null }
+        : null;
+    },
+    async resolve(scope, reference) {
+      const aad = binding('stop', scope);
+      if (!aad || typeof reference !== 'string' || reference.length > MAX_REFERENCE_LENGTH)
+        return null;
+      let parsed: z.infer<typeof stopClaims>;
+      try {
+        parsed = stopClaims.parse(JSON.parse(cipher.open(reference, aad)));
+      } catch {
+        return null;
+      }
+      if (parsed.expiresAt <= Date.now()) return null;
+      const target = await load({
+        ...scope,
+        scheduleId: parsed.scheduleId,
+        scheduledFor: new Date(parsed.scheduledFor),
+        deliveryKey: parsed.deliveryKey,
+        anchorMessageId: parsed.anchorMessageId,
+        createdAt: parsed.createdAt,
+      });
+      if (
+        !target ||
+        parsed.expiresAt <= Date.now() ||
+        target.identity.providerExecutionId !== parsed.providerExecutionId ||
+        target.identity.checkpointNamespace !== parsed.checkpointNamespace ||
+        target.identity.actionId !== parsed.actionId
+      )
+        return null;
+      return target;
     },
   };
 }

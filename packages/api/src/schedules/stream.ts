@@ -6,10 +6,10 @@ import type { ServerSentEvent } from '~/types/events';
 import type { FixedPauseTarget } from './reference';
 import type { ServerRequest } from '~/types/http';
 import { TERMINAL_PUBLICATION_RECONNECT_ERROR } from '~/stream/GenerationJobManager';
+import { FIXED_STOP_HEADER, isPrivateScheduleStream } from './private';
 import { createSseStreamTelemetry } from '~/telemetry/stream';
 import { createFixedPauseReferences } from './reference';
 import { startSseKeepalive } from '~/stream/keepalive';
-import { isPrivateScheduleStream } from './private';
 import { FIXED_APPROVAL_HEADER } from './resume';
 
 export const FIXED_STREAM_HEADER = 'x-librechat-fixed-stream-token' as const;
@@ -20,7 +20,11 @@ function notFound(res: Response): void {
 
 /** A private reference on the ordinary endpoint is a routing error, not a foreground attach. */
 export const rejectFixedStreamReference: RequestHandler = (req, res, next) => {
-  if (req.headers[FIXED_STREAM_HEADER] != null || req.headers[FIXED_APPROVAL_HEADER] != null)
+  if (
+    req.headers[FIXED_STREAM_HEADER] != null ||
+    req.headers[FIXED_APPROVAL_HEADER] != null ||
+    req.headers[FIXED_STOP_HEADER] != null
+  )
     return notFound(res);
   next();
 };
@@ -66,7 +70,8 @@ function projectFinal(event: ServerSentEvent, conversationId: string): object {
       responseMessage: {
         conversationId,
         content: textParts(response.content),
-        ...(typeof response.text === 'string' && { text: response.text }),
+        ...(final?.aborted !== true &&
+          typeof response.text === 'string' && { text: response.text }),
         ...(response.unfinished === true && { unfinished: true }),
         isCreatedByUser: false,
       },

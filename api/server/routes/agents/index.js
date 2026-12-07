@@ -615,6 +615,7 @@ router.get(
  */
 router.post(
   '/chat/abort',
+  rejectFixedStreamReference,
   createBackgroundChildAbortGuard({
     getJob: (streamId) => GenerationJobManager.getJob(streamId),
   }),

@@ -9241,6 +9241,25 @@ class GenerationJobManagerClass {
     );
   }
 
+  /** Wait for the exact owner receipt before private Stop persists over the drained turn. */
+  async waitForPrivateStopDrain(
+    streamId: string,
+    createdAt: number,
+    providerExecutionId: string,
+  ): Promise<void> {
+    if (
+      !(await this.waitForProviderExecutionDrain(
+        streamId,
+        createdAt,
+        providerExecutionId,
+        undefined,
+        true,
+      ))
+    ) {
+      throw new Error('Private Stop provider drain was not confirmed');
+    }
+  }
+
   /** Resolves true once the exact provider segment recorded its drain and false
    * when `deadline` passes without one. The drain is read at least once, even
    * when the deadline has already passed. A read failure is not evidence about
@@ -9252,6 +9271,7 @@ class GenerationJobManagerClass {
     expectedCreatedAt: number,
     providerExecutionId: string,
     deadline = Date.now() + PROVIDER_DRAIN_TIMEOUT_MS,
+    receiptOnly = false,
   ): Promise<boolean> {
     for (;;) {
       let unreadable: { error: unknown } | undefined;
@@ -9264,7 +9284,7 @@ class GenerationJobManagerClass {
       if (recorded === true) {
         return true;
       }
-      const job = await this.jobStore.getJob(streamId);
+      const job = receiptOnly ? null : await this.jobStore.getJob(streamId);
       if (
         job?.createdAt === expectedCreatedAt &&
         job.providerExecutionId === providerExecutionId &&

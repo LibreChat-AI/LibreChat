@@ -6,6 +6,7 @@ const {
   generateCheckAccess,
   createSchedulesHandlers,
   createFixedPauseHandler,
+  createFixedStopHandlers,
   GenerationJobManager,
   rejectClusteredScheduleWrites,
 } = require('@librechat/api');
@@ -120,6 +121,15 @@ router.get(
     jobs: GenerationJobManager,
   }),
 );
+const fixedStop = createFixedStopHandlers({
+  getKey: () => process.env.CREDS_KEY,
+  canAccess: canAccessFixedPause,
+  registry: methods,
+  jobs: GenerationJobManager,
+  stop: require('~/server/services/Agents/stop'),
+});
+router.get('/runs/:runId/stop', checkSchedulesAccess, fixedStop.issue);
+router.post('/runs/:runId/stop', checkSchedulesAccess, fixedStop.stop);
 router.get('/:id', checkSchedulesAccess, handlers.getSchedule);
 router.post('/', checkSchedulesCreate, handlers.createSchedule);
 router.patch('/:id', checkSchedulesCreate, handlers.updateSchedule);

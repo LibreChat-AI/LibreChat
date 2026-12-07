@@ -140,7 +140,7 @@ export function buildActivityRows({
       automationKey: `schedule:${run.scheduleId}`,
       rawId: run.scheduleId,
       ...(schedule?.target === 'fixed' &&
-        run.status === 'requires_action' && {
+        (run.status === 'requires_action' || run.status === 'started') && {
           fixedPauseRunId: run.id,
         }),
       kind: 'schedule',

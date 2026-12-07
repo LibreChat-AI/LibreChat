@@ -833,9 +833,15 @@ it.each(outcomes)('settles only exact private terminal proof (%s)', async (outco
         ),
       ).toBe(true);
       expect(await jobs.beginProviderExecution(streamId, createdAt, subsequent.attempt)).toBe(true);
-      const stopAttempt =
-        outcome === 'interrupted' && (await methods.beginFixedScheduleStop(proof));
+      let stopAttempt: string | false = false;
       if (outcome === 'interrupted') {
+        expect(await methods.beginFixedScheduleStop(proof)).toBe(false);
+        const { actionId: _pausedAction, ...running } = proof;
+        expect(await methods.beginFixedScheduleStop(running)).toBe(false);
+        stopAttempt = await methods.beginFixedScheduleStop({
+          ...running,
+          providerExecutionId: subsequent.attempt,
+        });
         expect(stopAttempt).toEqual(expect.any(String));
         expect((await jobs.abortJob(streamId, { expectedCreatedAt: createdAt })).success).toBe(
           true,

@@ -1,5 +1,7 @@
 import type { RequestHandler } from 'express';
 
+export const FIXED_STOP_HEADER = 'x-librechat-fixed-stop-token' as const;
+
 export function isPrivateScheduleStream(value: unknown): boolean {
   return typeof value === 'string' && value.startsWith('fixed-schedule:');
 }

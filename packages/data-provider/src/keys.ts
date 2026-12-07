@@ -129,6 +129,7 @@ export enum QueryKeys {
   schedules = 'schedules',
   scheduleRuns = 'scheduleRuns',
   fixedSchedulePause = 'fixedSchedulePause',
+  fixedScheduleStop = 'fixedScheduleStop',
   scheduleMCPConsent = 'scheduleMCPConsent',
   scheduleMCPOffer = 'scheduleMCPOffer',
   /* Agent event subscriptions */
@@ -178,6 +179,7 @@ export const DynamicQueryKeys = {
 
 export enum MutationKeys {
   resumeFixedSchedule = 'resumeFixedSchedule',
+  stopFixedSchedule = 'stopFixedSchedule',
   trashFile = 'trashFile',
   restoreFile = 'restoreFile',
   purgeFile = 'purgeFile',

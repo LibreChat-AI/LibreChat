@@ -3,6 +3,7 @@ import type { GenerationJobManagerClass } from '~/stream/GenerationJobManager';
 import type { createFixedApprovalResolver } from '~/schedules/resume';
 import { FIXED_APPROVAL_HEADER } from '~/schedules/resume';
 import { FIXED_STREAM_HEADER } from '~/schedules/stream';
+import { FIXED_STOP_HEADER } from '~/schedules/private';
 import { applyResumeRequest } from './policy';
 
 /** Chat may restore chat checkpoints only; Responses owns its separate admission journal. */
@@ -13,7 +14,10 @@ export function createChatResumeContext(deps: {
 }): RequestHandler {
   return async (req, res, next) => {
     if (req.path.replace(/\/+$/, '').toLowerCase() !== '/resume') return next();
-    if (req.headers[FIXED_STREAM_HEADER] !== undefined) {
+    if (
+      req.headers[FIXED_STREAM_HEADER] !== undefined ||
+      req.headers[FIXED_STOP_HEADER] !== undefined
+    ) {
       res.status(409).json({ code: 'FIXED_RESUME_TARGET_CHANGED' });
       return;
     }

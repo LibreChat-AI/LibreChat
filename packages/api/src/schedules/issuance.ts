@@ -2,7 +2,7 @@ import type { TFixedSchedulePause } from 'librechat-data-provider';
 import type { ScheduleMethods } from '@librechat/data-schemas';
 import type { RequestHandler } from 'express';
 import type { GenerationJobManagerClass } from '~/stream/GenerationJobManager';
-import type { FixedPauseTarget } from './reference';
+import type { FixedPauseTarget, FixedStopTarget } from './reference';
 import type { ServerRequest } from '~/types/http';
 import type { SchedulesService } from './service';
 import { createFixedPauseReferences } from './reference';
@@ -14,9 +14,11 @@ export function createFixedPauseAccess(deps: {
     conversationId: string,
     tenantId: string | null,
   ) => Promise<{ subagentThread?: object } | null>;
-}): (target: FixedPauseTarget) => Promise<boolean> {
-  return async ({ pause, agentId, configRevision, automatic }) => {
-    const { userId, tenantId, conversationId, scheduleId, scheduledFor } = pause;
+}): (target: FixedPauseTarget | FixedStopTarget) => Promise<boolean> {
+  return async (target) => {
+    const { agentId, configRevision, automatic } = target;
+    const { userId, tenantId, conversationId, scheduleId, scheduledFor } =
+      'pause' in target ? target.pause : target.identity;
     const [conversation, live] = await Promise.all([
       deps.getConvoOwnership(userId, conversationId, tenantId ?? null),
       deps.isScheduleLive(scheduleId, configRevision, {

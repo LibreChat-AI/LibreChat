@@ -1,6 +1,10 @@
 import { logger } from '@librechat/data-schemas';
+import type {
+  ConversationMethods,
+  MessageMethods,
+  FixedScheduleStopTarget,
+} from '@librechat/data-schemas';
 import type { TMessageContentParts, TPendingSteer } from 'librechat-data-provider';
-import type { ConversationMethods, MessageMethods } from '@librechat/data-schemas';
 import type { captureAgentCheckpointGeneration, deleteAgentCheckpoint } from './checkpointer';
 import type { GenerationJobManager } from '~/stream/GenerationJobManager';
 import type { SerializableJobData } from '~/stream/interfaces/IJobStore';
@@ -33,6 +37,8 @@ export interface StopGenerationInput {
   user: StopUser;
   /** The epoch the caller expects to stop; a different live epoch is `run_replaced`. */
   generationCreatedAt?: number;
+  /** Server-resolved private identity. Never constructed from public abort parameters. */
+  privateTarget?: FixedScheduleStopTarget;
   /** The agents endpoint config: tool approval decides checkpoint pruning, `checkpointer`
    *  where the paused checkpoint lives. */
   agents?: {
@@ -45,7 +51,8 @@ export interface StopGenerationInput {
 }
 
 export interface StopGenerationDeps {
-  jobs: Pick<typeof GenerationJobManager, 'getJob' | 'abortJob'>;
+  jobs: Pick<typeof GenerationJobManager, 'getJob' | 'abortJob'> &
+    Partial<Pick<typeof GenerationJobManager, 'waitForPrivateStopDrain'>>;
   messages: Pick<
     MessageMethods,
     'saveMessage' | 'getPersistedPrivateTextId' | 'getPrivateMessageTexts'
@@ -70,7 +77,8 @@ export interface StopGenerationDeps {
     | 'beginFixedScheduleStop'
     | 'bindFixedScheduleStop'
     | 'acknowledgeFixedScheduleStop'
-  >;
+  > &
+    Partial<Pick<SchedulesService, 'releaseFixedScheduleStop'>>;
 }
 
 export type StopGenerationResult =
@@ -203,7 +211,7 @@ export async function stopGeneration(
   input: StopGenerationInput,
   deps: StopGenerationDeps,
 ): Promise<StopGenerationResult> {
-  const { streamId, job, user, generationCreatedAt, agents } = input;
+  const { streamId, job, user, generationCreatedAt, agents, privateTarget } = input;
   if (!canStopGeneration(job, user)) {
     logger.warn(`[AgentStream] Unauthorized abort attempt for ${streamId} by user ${user.id}`);
     return { ok: false, error: { code: 'unauthorized' } };
@@ -219,6 +227,7 @@ export async function stopGeneration(
   // (not after) means the LIVE client gets the question too, not just the saved message.
   const initialResolvedAskUserQuestions = job.metadata?.resolvedAskUserQuestions;
   const shouldPruneCheckpoint =
+    privateTarget != null ||
     isHITLEnabled(agents?.toolApproval) ||
     job.metadata?.pendingAction != null ||
     (initialResolvedAskUserQuestions?.length ?? 0) > 0;
@@ -244,7 +253,13 @@ export async function stopGeneration(
   const stopScheduledFor = job.metadata?.scheduledFor;
   const isScheduledStop = stopScheduleId != null && stopScheduledFor != null;
   const fixed = fixedGeneration(job.metadata, job.createdAt);
-  const attempt = fixed && (await deps.schedules.beginFixedScheduleStop(fixed));
+  // A paused Stop must win Mongo admission before an approval can claim it. A
+  // running Stop stamps only after winning the job CAS, so it cannot block a re-pause.
+  let attempt =
+    fixed &&
+    (!privateTarget || privateTarget.actionId
+      ? await deps.schedules.beginFixedScheduleStop(privateTarget ?? fixed)
+      : undefined);
   if (attempt === false) return { ok: false, error: { code: 'stop_in_progress' } };
   let scheduledStopStamped = false;
   if (!fixed && isScheduledStop) {
@@ -261,6 +276,10 @@ export async function stopGeneration(
   let fixedPersisted = false;
   const abortResult = await deps.jobs.abortJob(streamId, {
     expectedCreatedAt: job.createdAt,
+    ...(privateTarget && {
+      expectedProviderExecutionId: privateTarget.providerExecutionId,
+      expectedActiveStatus: privateTarget.actionId ? 'requires_action' : 'running',
+    }),
     transformAbortContent: (content, abortJobData) => {
       if (!Array.isArray(content)) {
         return content;
@@ -304,7 +323,12 @@ export async function stopGeneration(
               checkpointGeneration,
             }),
         );
-      if (!fixed || !attempt) return save();
+      if (!fixed) return save();
+      if (privateTarget && !attempt) {
+        attempt = await deps.schedules.beginFixedScheduleStop(privateTarget);
+        if (!attempt) throw new Error('Fixed schedule Stop claim changed');
+      }
+      if (!attempt) return save();
       const providerExecutionId = pending.jobData?.providerExecutionId;
       if (
         pending.jobData?.createdAt !== fixed.createdAt ||
@@ -313,6 +337,11 @@ export async function stopGeneration(
         !(await deps.schedules.bindFixedScheduleStop({ ...fixed, attempt, providerExecutionId }))
       )
         throw new Error('Fixed schedule Stop generation changed');
+      if (privateTarget) {
+        if (!deps.jobs.waitForPrivateStopDrain)
+          throw new Error('Private Stop drain is unavailable');
+        await deps.jobs.waitForPrivateStopDrain(streamId, fixed.createdAt, providerExecutionId);
+      }
       await save();
       fixedPersisted = true;
     },
@@ -329,6 +358,9 @@ export async function stopGeneration(
       scheduledFor: stopScheduledFor,
     });
     scheduledStopStamped = false;
+  }
+  if (privateTarget && attempt && !abortResult.success) {
+    await deps.schedules.releaseFixedScheduleStop?.({ ...privateTarget, attempt });
   }
   if (abortResult.failureReason === 'generation_replaced') {
     return { ok: false, error: { code: 'run_replaced' } };
@@ -402,8 +434,9 @@ export async function stopGeneration(
           providerExecutionId,
         })
       : false;
+  let fixedSettled = false;
   if (fixed && fixedAcknowledged) {
-    await deps.schedules.recordScheduleOutcome({
+    fixedSettled = await deps.schedules.recordScheduleOutcome({
       scheduleId: fixed.scheduleId,
       scheduledFor: fixed.scheduledFor,
       streamId,
@@ -443,7 +476,9 @@ export async function stopGeneration(
     value: {
       streamId,
       persistenceFailed:
-        abortResult.persistenceFailed === true || (fixed != null && !fixedAcknowledged),
+        abortResult.persistenceFailed === true ||
+        (fixed != null && !fixedAcknowledged) ||
+        (privateTarget != null && !fixedSettled),
       ...(abortResult.pendingSteers != null && { pendingSteers: abortResult.pendingSteers }),
     },
   };

@@ -44,6 +44,10 @@ jest.mock('~/server/services/Schedules', () => ({
   releaseScheduleResumeFence: (...args) => mockSchedule.releaseScheduleResumeFence(...args),
   isScheduleLive: (...args) => mockSchedule.isScheduleLive(...args),
   recordScheduleOutcome: (...args) => mockSchedule.recordScheduleOutcome(...args),
+  beginFixedScheduleStop: (...args) => mockSchedule.beginFixedScheduleStop(...args),
+  releaseFixedScheduleStop: (...args) => mockSchedule.releaseFixedScheduleStop(...args),
+  bindFixedScheduleStop: (...args) => mockSchedule.bindFixedScheduleStop(...args),
+  acknowledgeFixedScheduleStop: (...args) => mockSchedule.acknowledgeFixedScheduleStop(...args),
 }));
 
 const mockLogger = { debug: jest.fn(), info: jest.fn(), warn: jest.fn(), error: jest.fn() };
@@ -70,6 +74,7 @@ jest.mock('~/models', () => ({
   claimFixedScheduleJob: (...args) => mockMethods.claimFixedScheduleJob(...args),
   bindFixedScheduleJob: (...args) => mockMethods.bindFixedScheduleJob(...args),
   getFixedScheduleJob: (...args) => mockMethods.getFixedScheduleJob(...args),
+  findFixedScheduleOccurrence: (...args) => mockMethods.findFixedScheduleOccurrence(...args),
   findFixedSchedulePause: (...args) => mockMethods.findFixedSchedulePause(...args),
   getConvoOwnership: (...args) => mockMethods.getConvoOwnership(...args),
   listScheduleRunHistory: (...args) => mockMethods.listScheduleRunHistory(...args),
@@ -118,7 +123,18 @@ jest.mock('~/server/services/Responses', () => ({
   submitBackgroundResponseReview: jest.fn(),
   cancelOwnerBackgroundResponse: jest.fn(),
 }));
-jest.mock('~/server/services/Agents/stop', () => jest.fn());
+jest.mock('~/server/services/Agents/stop', () => {
+  const stop = jest.requireActual('~/server/services/Agents/stop');
+  return {
+    ...stop,
+    saveConvo: (...args) => mockMethods.saveConvo(...args),
+    messages: {
+      ...stop.messages,
+      saveMessage: (...args) => mockMethods.saveMessage(...args),
+      getMessages: (...args) => mockMethods.getMessages(...args),
+    },
+  };
+});
 jest.mock('~/server/controllers/agents/steer', () =>
   Object.assign(jest.fn(), {
     SteerDeliveryController: jest.fn(),
@@ -167,6 +183,7 @@ const {
   DEFAULT_SCHEDULE_LIMITS,
   FIXED_APPROVAL_HEADER,
   FIXED_STREAM_HEADER,
+  FIXED_STOP_HEADER,
 } = require('@librechat/api');
 const AgentController = require('~/server/controllers/agents/request');
 const ResumeAgentController = require('~/server/controllers/agents/resume');
@@ -485,9 +502,14 @@ describe('HITL checkpoint lifecycle (full wiring)', () => {
     expect(job).toBeDefined();
   });
 
-  test('only the current owner can replay and follow the private checkpoint through HTTP resume', async () => {
+  test.each(['complete', 'stop-paused', 'stop-running'])(
+    'only the owner can follow or stop the private checkpoint through HTTP: %s',
+    fixedLifecycle,
+  );
+
+  async function fixedLifecycle(mode) {
     const conversationId = randomUUID();
-    const tenantId = 'fixed-tenant';
+    const tenantId = `fixed-tenant-${mode}`;
     const owner = { userId: USER_ID, tenantId };
     const asOwner = (fn) => tenantStorage.run(owner, fn);
     const agentId = 'agent-e2e';
@@ -562,6 +584,7 @@ describe('HITL checkpoint lifecycle (full wiring)', () => {
     });
     const { streamId, createdAt, checkpointNamespace } = entry;
     const responseMessageId = randomUUID();
+    const userMessageId = randomUUID();
     const foreground = await asOwner(() =>
       GenerationJobManager.createJob(conversationId, USER_ID, conversationId),
     );
@@ -613,7 +636,17 @@ describe('HITL checkpoint lifecycle (full wiring)', () => {
     });
     await GenerationJobManager.updateMetadata(
       streamId,
-      { endpoint: 'agents', agent_id: agentId, responseMessageId, scheduleConfigRevision: 0 },
+      {
+        endpoint: 'agents',
+        agent_id: agentId,
+        responseMessageId,
+        scheduleConfigRevision: 0,
+        userMessage: {
+          messageId: userMessageId,
+          text: 'Run fixed tool',
+          parentMessageId: ref.anchorMessageId,
+        },
+      },
       createdAt,
     );
     const first = (await GenerationJobManager.getJob(streamId)).metadata.providerExecutionId;
@@ -662,6 +695,7 @@ describe('HITL checkpoint lifecycle (full wiring)', () => {
       releaseResume = resolve;
     });
     let continuation;
+    let resumed;
 
     const initialize = jest.fn(async ({ req, checkpointNamespace: namespace }) => ({
       client: {
@@ -684,6 +718,15 @@ describe('HITL checkpoint lifecycle (full wiring)', () => {
             status: 'started',
             fixedResumeAttempt: live.metadata.providerExecutionStartedId,
           });
+          if (mode === 'stop-running') {
+            this.contentParts.push({ type: 'text', text: 'Private continuation.' });
+            resumed = live.metadata.providerExecutionStartedId;
+            await new Promise((resolve) => {
+              if (abortController.signal.aborted) resolve();
+              else abortController.signal.addEventListener('abort', resolve, { once: true });
+            });
+            return;
+          }
           await resumeGate;
           const rebuilt = await buildHitlRun({
             saver,
@@ -708,7 +751,10 @@ describe('HITL checkpoint lifecycle (full wiring)', () => {
             streamId,
             {
               event: 'on_message_delta',
-              data: { streamId, delta: { content: { type: 'text', text: 'Live text.', hidden } } },
+              data: {
+                streamId,
+                delta: { content: { type: 'text', text: 'Live text.', hidden } },
+              },
             },
             { expectedCreatedAt: createdAt },
           );
@@ -763,7 +809,17 @@ describe('HITL checkpoint lifecycle (full wiring)', () => {
     ]);
     const issue = (auth = 'owner', id = history.body.runs[0].id) =>
       request(app).get(`/api/schedules/runs/${id}/pause`).set('Authorization', `Bearer ${auth}`);
+    const stopPath = `/api/schedules/runs/${history.body.runs[0].id}/stop`;
+    const issueStop = (auth = 'owner') =>
+      request(app).get(stopPath).set('Authorization', `Bearer ${auth}`);
+    const stop = (reference, auth = 'owner', data = { conversationId }) =>
+      request(app)
+        .post(stopPath)
+        .set('Authorization', `Bearer ${auth}`)
+        .set(FIXED_STOP_HEADER, reference)
+        .send(data);
     expect((await issue()).status).toBe(404);
+    expect((await issueStop()).status).toBe(404);
     fixed = true;
     expect((await issue('anonymous')).status).toBe(401);
     expect((await issue('foreign')).status).toBe(404);
@@ -805,6 +861,79 @@ describe('HITL checkpoint lifecycle (full wiring)', () => {
     });
     expect(reloaded.body.approvalRef).not.toBe(token);
 
+    const issuedStop = await issueStop();
+    expect(issuedStop.status).toBe(200);
+    expect(issuedStop.headers['cache-control']).toBe('no-store');
+    expect(issuedStop.body).toEqual({
+      conversationId,
+      paused: true,
+      expiresAt: expect.any(Number),
+      stopRef: expect.any(String),
+    });
+    const stopRef = issuedStop.body.stopRef;
+    for (const denied of [
+      await issueStop('foreign'),
+      await issueStop('other-tenant'),
+      await stop(stopRef, 'foreign'),
+      await stop(stopRef, 'other-tenant'),
+      await stop(streamToken),
+      await stop(token),
+      await stop(stopRef, 'owner', { conversationId, streamId }),
+      await stop(stopRef, 'owner', { conversationId: streamId }),
+      await request(app)
+        .post('/api/agents/chat/abort')
+        .set('Authorization', 'Bearer owner')
+        .set(FIXED_STOP_HEADER, stopRef)
+        .send({ conversationId }),
+    ]) {
+      expect(denied.status).toBe(404);
+      expect(denied.text).not.toContain(streamId);
+    }
+    expect((await issueStop('anonymous')).status).toBe(401);
+    const assertStopped = async (reference, expectedText, execution) => {
+      const stopped = await stop(reference);
+      expect(stopped.status).toBe(204);
+      expect(stopped.text).toBe('');
+      expect((await stop(reference)).status).toBe(404);
+      const settled = await asOwner(() =>
+        mongoose.models.ScheduleRun.findOne({ scheduleId: ref.scheduleId })
+          .select(
+            '+fixedScheduleTarget +fixedDrainExecution +fixedStopAttempt +fixedStopAcknowledged +fixedStopExecution +capacitySlot',
+          )
+          .lean(),
+      );
+      expect(settled).toMatchObject({
+        status: 'interrupted',
+        conversationId,
+        bookkept: true,
+        fixedDrainExecution: execution,
+        fixedStopExecution: execution,
+        fixedStopAttempt: expect.any(String),
+        fixedStopAcknowledged: settled.fixedStopAttempt,
+      });
+      expect(settled.fixedScheduleTarget).toBeUndefined();
+      expect(settled.capacitySlot).toBeUndefined();
+      const messages = await asOwner(() =>
+        mockMethods.getMessages({ user: USER_ID, conversationId }),
+      );
+      expect(messages.map(({ messageId }) => messageId).sort()).toEqual(
+        [ref.anchorMessageId, userMessageId, responseMessageId].sort(),
+      );
+      expect(messages.find(({ messageId }) => messageId === responseMessageId)).toMatchObject({
+        conversationId,
+        parentMessageId: userMessageId,
+        unfinished: true,
+        text: expectedText,
+      });
+      expect(await jobs.getJob(streamId)).toBeUndefined();
+      expect(await jobs.getJob(conversationId)).toMatchObject({
+        createdAt: foreground.createdAt,
+        status: 'requires_action',
+        metadata: { pendingAction: { actionId: fgAction.actionId } },
+      });
+      expect(await checkpointCounts(conversationId)).toEqual(foregroundCheckpoints);
+    };
+
     const body = {
       conversationId,
       actionId: pendingAction.actionId,
@@ -822,11 +951,16 @@ describe('HITL checkpoint lifecycle (full wiring)', () => {
     for (const denied of [
       await post({ ...body, generationCreatedAt: createdAt - 1 }),
       await post(body, 'owner', streamToken),
+      await post(body, 'owner', stopRef),
       await request(app)
         .post('/api/agents/chat/resume')
         .set('Authorization', 'Bearer owner')
         .set(FIXED_STREAM_HEADER, streamToken)
-        .send({ ...body, actionId: fgAction.actionId, generationCreatedAt: foreground.createdAt }),
+        .send({
+          ...body,
+          actionId: fgAction.actionId,
+          generationCreatedAt: foreground.createdAt,
+        }),
       await post({ ...body, actionId: fgAction.actionId }),
       await post({ ...body, userId: USER_ID, tenantId }, 'foreign'),
     ]) {
@@ -852,6 +986,7 @@ describe('HITL checkpoint lifecycle (full wiring)', () => {
     for (const denied of [
       await get(privatePath),
       await get(privatePath, token),
+      await get(privatePath, stopRef),
       await get(privatePath, 'malformed-reference'),
       await get(privatePath, streamToken, 'foreign'),
       await get(privatePath, streamToken, 'other-tenant'),
@@ -887,6 +1022,7 @@ describe('HITL checkpoint lifecycle (full wiring)', () => {
       try {
         expect([403, 404]).toContain((await issue()).status);
         expect((await post()).status).toBe(409);
+        expect([403, 404]).toContain((await stop(stopRef)).status);
         expect((await get(privatePath, streamToken)).status).toBe(404);
       } finally {
         restore();
@@ -895,6 +1031,7 @@ describe('HITL checkpoint lifecycle (full wiring)', () => {
     const clock = jest.spyOn(Date, 'now').mockReturnValue(pendingAction.expiresAt);
     try {
       expect((await issue()).status).toBe(404);
+      expect((await stop(stopRef)).status).toBe(404);
       expect((await post()).status).toBe(409);
       expect((await get(privatePath, streamToken)).status).toBe(404);
     } finally {
@@ -908,6 +1045,23 @@ describe('HITL checkpoint lifecycle (full wiring)', () => {
       );
       expect(denied.status).toBe(404);
       expect(denied.text).not.toContain(streamId);
+    }
+
+    if (mode === 'stop-paused') {
+      const privateStream = startSse(get(privatePath, streamToken));
+      try {
+        await privateStream.sync;
+        await assertStopped(stopRef, `${privateText} ${hidden}`, first);
+        const stoppedStream = await privateStream.done;
+        expect(stoppedStream.frames.at(-1)).toMatchObject({ final: true, aborted: true });
+        expect(stoppedStream.raw).not.toContain(hidden);
+        expect(stoppedStream.raw).not.toContain(streamId);
+        expect((await post()).status).toBe(409);
+        expect(initialize).not.toHaveBeenCalled();
+      } finally {
+        privateStream.abort();
+      }
+      return;
     }
 
     const server = await new Promise((resolve) => {
@@ -1005,7 +1159,9 @@ describe('HITL checkpoint lifecycle (full wiring)', () => {
       expect(requests).toHaveBeenCalledWith(
         '/api/agents/chat/resume',
         expect.objectContaining({
-          headers: expect.objectContaining({ [FIXED_APPROVAL_HEADER]: reloaded.body.approvalRef }),
+          headers: expect.objectContaining({
+            [FIXED_APPROVAL_HEADER]: reloaded.body.approvalRef,
+          }),
           body: expect.any(String),
         }),
       );
@@ -1022,6 +1178,21 @@ describe('HITL checkpoint lifecycle (full wiring)', () => {
       // The old pause token no longer attaches even while the same generation is running.
       expect((await get(privatePath, streamToken)).status).toBe(404);
       expect((await issue()).status).toBe(404);
+      expect((await stop(stopRef)).status).toBe(404);
+      if (mode === 'stop-running') {
+        await waitFor(() => resumed != null);
+        const active = await issueStop();
+        expect(active.status).toBe(200);
+        expect(active.body.paused).toBe(false);
+        await assertStopped(active.body.stopRef, 'Private continuation.', resumed);
+        expect((await privateStream.done).frames.at(-1)).toMatchObject({
+          final: true,
+          aborted: true,
+        });
+        expect(foregroundStream.frames).toEqual([foregroundSync]);
+        await continuation;
+        return;
+      }
       releaseResume();
       const sse = await privateStream.done;
       expect(sse.headers['content-type']).toContain('text/event-stream');
@@ -1083,7 +1254,7 @@ describe('HITL checkpoint lifecycle (full wiring)', () => {
       status: 'requires_action',
       metadata: { pendingAction: { actionId: fgAction.actionId } },
     });
-  });
+  }
 
   test('an abandoned pause expires without deleting a replacement-scoped checkpoint', async () => {
     const conversationId = `e2e-expiry-${Date.now()}`;

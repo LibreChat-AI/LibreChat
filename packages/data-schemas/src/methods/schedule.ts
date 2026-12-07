@@ -15,6 +15,7 @@ import type {
   FixedScheduleDrain,
   FixedSchedulePrivateDrain,
   FixedScheduleStop,
+  FixedScheduleStopTarget,
   ScheduleHoldRef,
   ISchedule,
   IScheduleDocument,
@@ -178,7 +179,15 @@ export type ScheduleMethods = {
   ) => Promise<
     (FixedDelivery & { anchorMessageId: string; actionId: string; createdAt: number }) | null
   >;
-  beginFixedScheduleStop: (ref: FixedScheduleGeneration) => Promise<string | false>;
+  findFixedScheduleOccurrence: (
+    id: string,
+    scope: { userId: string; tenantId?: string },
+    mode: 'stop',
+  ) => Promise<(FixedDelivery & { anchorMessageId: string; createdAt: number }) | null>;
+  beginFixedScheduleStop: (
+    ref: FixedScheduleGeneration | FixedScheduleStopTarget,
+  ) => Promise<string | false>;
+  releaseFixedScheduleStop: (ref: FixedScheduleStopTarget & { attempt: string }) => Promise<void>;
   bindFixedScheduleStop: (ref: FixedScheduleStop) => Promise<boolean>;
   acknowledgeFixedScheduleStop: (ref: FixedScheduleStop) => Promise<boolean>;
   recordFixedScheduleDrain: (ref: FixedScheduleDrain, phase?: 'paused') => Promise<boolean>;
@@ -781,10 +790,11 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
     return result.acknowledged && result.matchedCount === 1;
   }
 
-  async function findFixedSchedulePause(
+  async function findFixedScheduleOccurrence(
     id: string,
     scope: { userId: string; tenantId?: string },
-  ): ReturnType<ScheduleMethods['findFixedSchedulePause']> {
+    mode: 'pause' | 'stop',
+  ) {
     const { userId, tenantId } = scope;
     if (
       !/^[a-f0-9]{24}$/.test(id) ||
@@ -799,7 +809,7 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
         user: userId,
         $and: [{ tenantId: tenantId ?? null }],
         kind: null,
-        status: 'requires_action',
+        status: mode === 'pause' ? 'requires_action' : { $in: ACTIVE_RUN_STATUSES },
         firedAt: { $ne: null },
         fixedScheduleAdmission: 'admitted',
         abortSource: null,
@@ -825,7 +835,6 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
       row.conversationId !== row.fixedScheduleTarget ||
       !row.deliveryKey ||
       !job?.anchorMessageId ||
-      !job.pausedActionId ||
       !job.createdAt
     )
       return null;
@@ -840,6 +849,14 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
       actionId: job.pausedActionId,
       createdAt: job.createdAt,
     };
+  }
+
+  async function findFixedSchedulePause(
+    id: string,
+    scope: { userId: string; tenantId?: string },
+  ): ReturnType<ScheduleMethods['findFixedSchedulePause']> {
+    const ref = await findFixedScheduleOccurrence(id, scope, 'pause');
+    return ref?.actionId ? { ...ref, actionId: ref.actionId } : null;
   }
 
   async function getFixedScheduleJob(
@@ -967,14 +984,44 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
     return result.acknowledged && result.matchedCount === 1;
   }
 
-  async function beginFixedScheduleStop(ref: FixedScheduleGeneration): Promise<string | false> {
+  async function beginFixedScheduleStop(
+    ref: FixedScheduleGeneration | FixedScheduleStopTarget,
+  ): Promise<string | false> {
+    const exact = 'streamId' in ref ? ref : undefined;
+    if (exact && !validPrivateDrain(exact)) return false;
     const attempt = randomUUID();
     const result = await ScheduleRun().updateOne(
       {
         $and: [fixedRun(ref)],
         jobCreatedAt: new Date(ref.createdAt),
         fixedScheduleAdmission: 'admitted',
-        status: { $in: ACTIVE_RUN_STATUSES },
+        ...(exact
+          ? {
+              ...privateJob(exact),
+              ...(exact.actionId
+                ? {
+                    status: 'requires_action',
+                    'fixedJob.pausedActionId': exact.actionId,
+                    fixedPausedDrainExecution: exact.providerExecutionId,
+                    resumeClaimedAt: null,
+                    fixedResumeAttempt: null,
+                  }
+                : {
+                    status: 'started',
+                    $or: [
+                      {
+                        resumeClaimedAt: null,
+                        fixedResumeAttempt: null,
+                        'fixedJob.initialProviderExecutionId': exact.providerExecutionId,
+                      },
+                      {
+                        resumeClaimedAt: { $ne: null },
+                        fixedResumeAttempt: exact.providerExecutionId,
+                      },
+                    ],
+                  }),
+            }
+          : { status: { $in: ACTIVE_RUN_STATUSES } }),
         // Never overwrite an unresolved writer. Age alone cannot fence its writes.
         abortSource: null,
         abortRequestedAt: null,
@@ -995,6 +1042,17 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
     abortSource: 'stop',
     fixedStopAttempt: ref.attempt,
   });
+
+  async function releaseFixedScheduleStop(
+    ref: FixedScheduleStopTarget & { attempt: string },
+  ): Promise<void> {
+    if (!validPrivateDrain(ref)) return;
+    await ScheduleRun().updateOne(
+      { ...fixedStop(ref), ...privateJob(ref), fixedStopExecution: null },
+      { $unset: { abortRequestedAt: 1, abortSource: 1, fixedStopAttempt: 1 } },
+      admissionWrite,
+    );
+  }
 
   async function bindFixedScheduleStop(ref: FixedScheduleStop): Promise<boolean> {
     if (!validDrain(ref)) return false;
@@ -3085,6 +3143,8 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
     fenceFixedSchedulePauseForDeletion,
     hasFixedScheduleHoldForUser,
     findFixedSchedulePause,
+    findFixedScheduleOccurrence,
+    releaseFixedScheduleStop,
     beginFixedScheduleStop,
     bindFixedScheduleStop,
     acknowledgeFixedScheduleStop,

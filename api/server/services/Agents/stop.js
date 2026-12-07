@@ -9,6 +9,7 @@ const {
 } = require('~/models');
 const {
   beginFixedScheduleStop,
+  releaseFixedScheduleStop,
   bindFixedScheduleStop,
   acknowledgeFixedScheduleStop,
   beginScheduledStop,
@@ -25,6 +26,7 @@ module.exports = {
   checkpoints: { capture: captureAgentCheckpointGeneration, remove: deleteAgentCheckpoint },
   schedules: {
     beginFixedScheduleStop,
+    releaseFixedScheduleStop,
     bindFixedScheduleStop,
     acknowledgeFixedScheduleStop,
     beginScheduledStop,

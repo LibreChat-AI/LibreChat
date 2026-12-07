@@ -28,7 +28,7 @@ const PRODUCT_HEADERS = new Set(
 );
 const BODY_SPAN_ATTRIBUTE = /^http\.(?:request|response)\.body$/i;
 const CREDENTIAL_ROUTES = [
-  /\/api\/schedules\/runs\/[^/]+\/pause\/?$/i,
+  /\/api\/schedules\/runs\/[^/]+\/(?:pause|stop)\/?$/i,
   // Private fixed-run replay carries owner-only text even with network body capture enabled.
   /\/api\/agents\/chat\/fixed\/dispatch\/?$/i,
   /\/api\/agents\/chat\/fixed\/stream\/[^/]+\/?$/i,
