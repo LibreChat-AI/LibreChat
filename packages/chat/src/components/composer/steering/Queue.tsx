@@ -3,6 +3,7 @@ import { useAtomValue } from 'jotai';
 import { createPortal } from 'react-dom';
 import * as Ariakit from '@ariakit/react';
 import { useDrag, useDrop } from 'react-dnd';
+import { isPromotedSteerRequestId } from 'librechat-data-provider';
 import {
   Button,
   IconButton,
@@ -51,6 +52,13 @@ const QUEUE_ENTER_ANIMATION = 'composer-queue-enter';
 const QUEUE_ROW_ENTER_ANIMATION = 'composer-queue-row-enter';
 /** Bounded cleanup fallback when CSS `animationend` cannot fire (e.g. hidden container or jsdom). */
 const ENTER_FALLBACK_MS = 220;
+/** Admission holds a successor of a run that ended abnormally, or whose
+ * response was never saved, for review instead of running it. */
+const INTERRUPTED_RUN_CODES = new Set([
+  'PARENT_NOT_FOUND',
+  'PREDECESSOR_ABORTED',
+  'PREDECESSOR_FAILED',
+]);
 
 function useOneShotEnter(
   ref: RefObject<HTMLDivElement | null>,
@@ -203,11 +211,13 @@ function QueueRow({
   let statusLabel:
     | 'com_ui_queued_turn_reconciliation_required'
     | 'com_ui_steer_delivery_unconfirmed'
+    | 'com_ui_promoted_steer_interrupted'
     | 'com_ui_queued_turn_failed' = 'com_ui_queued_turn_failed';
   /** Why the row is in that state, for a status the label alone does not explain. */
   let statusHint:
     | 'com_ui_queued_turn_reconciliation_hint'
     | 'com_ui_queued_turn_unconfirmed_hint'
+    | 'com_ui_promoted_steer_interrupted_hint'
     | undefined;
   if (isIndeterminate) {
     statusLabel = 'com_ui_queued_turn_reconciliation_required';
@@ -219,6 +229,15 @@ function QueueRow({
        reached the agent, so the owner checks the conversation before resending. */
     statusLabel = 'com_ui_steer_delivery_unconfirmed';
     statusHint = 'com_ui_queued_turn_unconfirmed_hint';
+  } else if (
+    isRejected &&
+    isPromotedSteerRequestId(message.clientRequestId) &&
+    INTERRUPTED_RUN_CODES.has(message.server?.errorCode ?? '')
+  ) {
+    /* A steer the run accepted but never applied, kept when a restart or crash
+       ended that run. Its words were never sent, so the owner decides. */
+    statusLabel = 'com_ui_promoted_steer_interrupted';
+    statusHint = 'com_ui_promoted_steer_interrupted_hint';
   }
   /* A server-owned row is a durable ordering boundary. Local rows may move
      only within their contiguous local segment; the client cannot persist a
@@ -718,6 +737,7 @@ function QueueRow({
             title={statusHint != null ? localize(statusHint) : undefined}
           >
             {localize(statusLabel)}
+            {statusHint != null && <span className="sr-only">{localize(statusHint)}</span>}
           </span>
         )}
         {heldByUser && !revealed && (

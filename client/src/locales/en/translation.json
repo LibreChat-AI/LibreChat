@@ -3175,6 +3175,8 @@
   "com_ui_questions_remaining_one": "{{0}} question still needs an answer",
   "com_ui_questions_remaining_other": "{{0}} questions still need an answer",
   "com_ui_answer_questions_above": "Answer the questions above",
+  "com_ui_promoted_steer_interrupted": "Interrupted, not sent",
+  "com_ui_promoted_steer_interrupted_hint": "The response this message was waiting for ended before it could be applied, usually because the server restarted. Your message was kept and has not been sent. Send it now, edit it, or remove it.",
   "com_ui_question_unanswered": "No answer was given",
   "com_ui_queue": "Queue",
   "com_ui_queue_disable": "Disable Queue",
