@@ -2,6 +2,7 @@ const { logger } = require('@librechat/data-schemas');
 const { createProviderSessionService, getOpenIdSessionExpiry } = require('@librechat/api');
 const { getOpenIdConfig } = require('~/strategies/openidStrategy');
 const { getAppConfig } = require('~/server/services/Config');
+const { storeOpenIDSession } = require('~/server/services/AuthService');
 const {
   establishProviderSession,
   authorizeProviderSession,
@@ -16,6 +17,8 @@ const {
   isOpenIdConfigured,
   revokeProviderSession: revokeProviderSessionService,
   providerSessionAuthorizer,
+  establishOAuthProviderSession,
+  persistOAuthAdminBinding,
 } = createProviderSessionService({
   methods: {
     establish: establishProviderSession,
@@ -26,6 +29,7 @@ const {
   getOpenIdClient: getOpenIdConfig,
   getClientId: () => process.env.OPENID_CLIENT_ID,
   getLoginSessionMaxAgeMs: () => getOpenIdSessionExpiry(),
+  storeOpenIDSession,
   logger,
 });
 
@@ -37,4 +41,6 @@ module.exports = {
   isOpenIdConfigured,
   revokeProviderSession: revokeProviderSessionService,
   providerSessionAuthorizer,
+  establishOAuthProviderSession,
+  persistOAuthAdminBinding,
 };
