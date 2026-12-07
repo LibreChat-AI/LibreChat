@@ -1,3 +1,4 @@
+import { isAllDataRetention } from 'librechat-data-provider';
 import {
   fixedOccurrenceToken,
   getTenantId,
@@ -10,6 +11,7 @@ import type {
   ScheduleMethods,
   IScheduleRun,
 } from '@librechat/data-schemas';
+import type { RetentionMode } from 'librechat-data-provider';
 import type { SerializableJobData } from '~/stream/interfaces/IJobStore';
 import type { GenerationJobMetadata } from '~/types/stream';
 import { APPROVAL_EXPIRED_ERROR } from '~/stream/interfaces/IJobStore';
@@ -21,6 +23,9 @@ export async function admitFixedOccurrence(
     userId: string;
     conversationId: string;
     deliveryKey?: string;
+    agentId?: string;
+    retentionMode?: RetentionMode;
+    isTemporary?: boolean;
     isNewConversation: boolean;
   },
   admit: ScheduleMethods['admitFixedScheduleRun'],
@@ -28,7 +33,14 @@ export async function admitFixedOccurrence(
   if (input.isNewConversation) return;
   const fire = readScheduleFireContext(req);
   if (!fire) return;
-  if (!input.deliveryKey) throw new Error('Fixed schedule delivery identity is unavailable');
+  if (
+    !input.deliveryKey ||
+    !input.agentId ||
+    input.isTemporary ||
+    isAllDataRetention(input.retentionMode)
+  ) {
+    throw new Error('Fixed schedule occurrence is unavailable');
+  }
   const ref = {
     scheduleId: fire.scheduleId,
     scheduledFor: new Date(fire.scheduledFor),
@@ -37,7 +49,14 @@ export async function admitFixedOccurrence(
     conversationId: input.conversationId,
     deliveryKey: input.deliveryKey,
   };
-  if (!(await admit(ref))) throw new Error('Fixed schedule occurrence is unavailable');
+  if (
+    !(await admit({
+      ...ref,
+      agentId: input.agentId,
+      ...(fire.configRevision != null && { configRevision: fire.configRevision }),
+    }))
+  )
+    throw new Error('Fixed schedule occurrence is unavailable');
   return fixedOccurrenceToken(ref);
 }
 

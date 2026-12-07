@@ -273,6 +273,7 @@ export type WireSchedule = Pick<
   | 'cadence'
   | 'timezone'
   | 'target'
+  | 'targetConversationId'
   | 'chatProjectId'
   | 'codeWorkspaces'
   | 'file_ids'
@@ -346,6 +347,9 @@ export function toWireSchedule(
     cadence: schedule.cadence,
     timezone: schedule.timezone,
     target: schedule.target,
+    ...(schedule.targetConversationId != null && {
+      targetConversationId: schedule.targetConversationId,
+    }),
     chatProjectId: resolveScheduleProjectId(limits ?? {}, schedule.chatProjectId),
     file_ids: schedule.file_ids,
     ...(schedule.codeWorkspaces !== undefined && { codeWorkspaces: schedule.codeWorkspaces }),

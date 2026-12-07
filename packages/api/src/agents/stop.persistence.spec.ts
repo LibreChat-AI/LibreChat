@@ -397,6 +397,10 @@ async function fixedFixture(tenantId: string) {
   const user = { id: owner.toString(), tenantId };
   const conversationId = randomUUID();
   const scheduleId = randomUUID();
+  await methods.saveConvo(
+    { userId: user.id },
+    { conversationId, endpoint: 'agents', agent_id: agentId },
+  );
   await methods.createSchedule({
     id: scheduleId,
     user: owner,
@@ -405,30 +409,28 @@ async function fixedFixture(tenantId: string) {
     prompt: 'Prompt',
     cadence: { frequency: 'daily', hour: 8, minute: 0 },
     timezone: 'UTC',
-    target: 'new',
+    target: 'fixed',
+    targetConversationId: conversationId,
     enabled: true,
   });
   const scheduledFor = new Date(Date.now() - 1000);
   const ref = { scheduleId, scheduledFor, userId: user.id, tenantId, conversationId };
   const token = fixedOccurrenceToken(ref);
   const deliveryKey = randomUUID();
-  await methods.saveConvo({ userId: user.id }, { conversationId, endpoint: 'agents' });
   const reservation = await methods.reserveStartedRun({
     scheduleId,
     scheduledFor,
     firedAt: scheduledFor,
     user: owner,
     conversationId,
+    configRevision: 0,
     capacitySlot: capacitySlot++,
     deliveryKey,
     fixedScheduleTarget: conversationId,
   });
   if ('conflict' in reservation) throw new Error(`Reservation failed: ${reservation.conflict}`);
-  if (!(await methods.admitFixedScheduleRun({ ...ref, deliveryKey }))) throw new Error('admission');
-  await database.models.Conversation.updateOne(
-    { conversationId, user: user.id },
-    { $set: { fixedScheduleHold: token } },
-  );
+  if (!(await methods.admitFixedScheduleRun({ ...ref, deliveryKey, agentId, configRevision: 0 })))
+    throw new Error('admission');
   const store = new InMemoryJobStore({ ttlAfterComplete: 0 });
   const jobs = GenerationJobManager;
   jobs.configure({

@@ -276,6 +276,13 @@ export async function fireSchedule(
     return { fired: false, skipped: 'workspace_enable_required' };
   }
 
+  // The durable fire host still addresses new chats only. Never let a stored fixed
+  // destination fall through to its generated conversation ID.
+  if (schedule.target === 'fixed') {
+    await advance();
+    return { fired: false, error: 'Fixed schedule dispatch is unavailable' };
+  }
+
   if (nextRunAt == null) {
     await methods.disableSchedule(schedule.id, 'invalid_schedule', claimToken);
     await advance();

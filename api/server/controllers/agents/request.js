@@ -1760,7 +1760,15 @@ const ResumableAgentController = async (req, res, next, initializeClient, genera
         );
     const fixedScheduleToken = await admitFixedOccurrence(
       req,
-      { userId, conversationId, deliveryKey: clientRequestId, isNewConversation: isNewConvo },
+      {
+        userId,
+        conversationId,
+        deliveryKey: clientRequestId,
+        isNewConversation: isNewConvo,
+        agentId: endpointOption.agent_id,
+        retentionMode: req.config?.interfaceConfig?.retentionMode,
+        isTemporary: isScheduledFire && !isNewConvo && isTemporaryTurn(req),
+      },
       admitFixedScheduleRun,
     );
     const job = await GenerationJobManager.createJob(streamId, userId, conversationId, {
@@ -1770,7 +1778,9 @@ const ResumableAgentController = async (req, res, next, initializeClient, genera
       ...((appendEpoch ?? expectedPredecessorCreatedAt) != null && {
         expectedPredecessorCreatedAt: appendEpoch ?? expectedPredecessorCreatedAt,
       }),
-      ...(isTriggerContinuation && { rejectActivePredecessor: true }),
+      ...((isTriggerContinuation || fixedScheduleToken != null) && {
+        rejectActivePredecessor: true,
+      }),
       ...(ownedIdempotencyClaim?.claimToken && {
         idempotencyClientRequestId: clientRequestId,
         idempotencyClaimToken: ownedIdempotencyClaim.claimToken,

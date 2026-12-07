@@ -330,12 +330,15 @@ it.each(['no abort', 'lost Stop ack', 'unbound Stop ack'])(
     const createdAt = scheduledFor.getTime() + 1;
     await inTenant(async () => {
       const conversationId = randomUUID();
-      await mongoose.models.Conversation.create({
-        user: String(owner),
+      const ref = {
+        scheduleId,
+        scheduledFor,
+        userId: String(owner),
+        tenantId,
         conversationId,
-        endpoint: 'agents',
-      });
-      const ref = { scheduleId, scheduledFor, userId: String(owner), tenantId, conversationId };
+        agentId,
+      };
+      await createTarget(ref);
       const token = fixedOccurrenceToken(ref);
       const drain = { ...ref, createdAt, providerExecutionId: randomUUID() };
       await methods.reserveStartedRun({
@@ -346,17 +349,21 @@ it.each(['no abort', 'lost Stop ack', 'unbound Stop ack'])(
         conversationId,
         deliveryKey,
         fixedScheduleTarget: conversationId,
+        configRevision: 0,
         firedAt: scheduledFor,
       });
-      expect(await methods.admitFixedScheduleRun({ ...ref, deliveryKey: 'other' })).toBe(false);
-      expect(await methods.admitFixedScheduleRun({ ...ref, deliveryKey })).toBe(true);
-      // The reservation can be visible to dispatch before the conversation CAS.
+      expect(
+        await methods.admitFixedScheduleRun({ ...ref, deliveryKey: 'other', configRevision: 0 }),
+      ).toBe(false);
+      // A reserved occurrence cannot write before it acquires the hold.
       await expect(
         withFixedScheduleWriter({ user: String(owner), conversationId, tenantId, token }, () =>
           hold.claim({ user: String(owner), conversationId }),
         ),
       ).rejects.toBeInstanceOf(FixedScheduleConflict);
-      expect(await hold.acquire({ user: String(owner), conversationId }, token)).toBe(true);
+      expect(await methods.admitFixedScheduleRun({ ...ref, deliveryKey, configRevision: 0 })).toBe(
+        true,
+      );
       expect(await methods.releaseSettledScheduleHold(drain, token)).toBe(false);
       await expect(hold.claim({ user: String(owner), conversationId })).rejects.toBeInstanceOf(
         FixedScheduleConflict,
@@ -423,6 +430,22 @@ it.each(['no abort', 'lost Stop ack', 'unbound Stop ack'])(
 );
 
 const schedules = createScheduleMethods(mongoose);
+const agentId = 'agent_fixed';
+
+async function createTarget(ref: { scheduleId: string; conversationId: string; userId: string }) {
+  await setup({ user: ref.userId, conversationId: ref.conversationId, agent_id: agentId });
+  await schedules.createSchedule({
+    id: ref.scheduleId,
+    user: new mongoose.Types.ObjectId(ref.userId),
+    agent_id: agentId,
+    name: 'Fixed',
+    prompt: 'Prompt',
+    cadence: { frequency: 'daily', hour: 8, minute: 0 },
+    timezone: 'UTC',
+    target: 'fixed',
+    targetConversationId: ref.conversationId,
+  });
+}
 
 async function reserve(fixed = true) {
   const ref = {
@@ -432,8 +455,11 @@ async function reserve(fixed = true) {
     tenantId,
     conversationId: randomUUID(),
     deliveryKey: randomUUID(),
+    agentId,
+    configRevision: 0,
   };
-  const { userId, ...row } = ref;
+  await createTarget(ref);
+  const { userId, agentId: _agentId, ...row } = ref;
   await schedules.reserveStartedRun({
     ...row,
     user: new mongoose.Types.ObjectId(userId),
@@ -541,3 +567,132 @@ it.each(['admitFixedScheduleRun', 'cancelFixedScheduleRun'] as const)(
       );
     }),
 );
+
+it.each([
+  { expiredAt: new Date('2099-01-01') },
+  { retentionDeadline: new Date('2099-01-01') },
+  { agent_id: 'other' },
+  { endpoint: 'openAI' },
+  { isTemporary: true },
+  { chatProjectId: 'moved' },
+])('refuses a reserved occurrence after the chat changes: %j', (update) =>
+  inTenant(async () => {
+    const ref = await reserve();
+    await mongoose.models.Conversation.updateOne(
+      { conversationId: ref.conversationId },
+      { $set: update },
+    );
+    await expect(schedules.admitFixedScheduleRun(ref)).resolves.toBe(false);
+    expect(
+      await mongoose.models.ScheduleRun.findOne({ scheduleId: ref.scheduleId }).select(
+        '+fixedScheduleAdmission +fixedScheduleTarget',
+      ),
+    ).toMatchObject({ fixedScheduleAdmission: 'never_started' });
+    expect(
+      await mongoose.models.Conversation.countDocuments({
+        conversationId: ref.conversationId,
+        fixedScheduleHold: { $exists: true },
+      }),
+    ).toBe(0);
+  }),
+);
+
+it('refuses a fixed create for any missing, foreign or expiring destination', () =>
+  inTenant(async () => {
+    const ref = await reserve();
+    const source = await schedules.getScheduleById(ref.scheduleId, ref.userId);
+    if (!source) throw new Error('Missing schedule fixture');
+    const { _id, ...data } = source;
+    const input = { ...data, id: randomUUID() };
+    await expect(
+      schedules.createSchedule({ ...input, targetConversationId: randomUUID() }),
+    ).rejects.toBeInstanceOf(FixedScheduleConflict);
+    await expect(
+      schedules.createSchedule({ ...input, user: new mongoose.Types.ObjectId() }),
+    ).rejects.toBeInstanceOf(FixedScheduleConflict);
+    await expect(
+      inTenant(() => schedules.createSchedule({ ...input, tenantId: 'tenant-b' }), 'tenant-b'),
+    ).rejects.toBeInstanceOf(FixedScheduleConflict);
+    await mongoose.models.Message.create({
+      ...message(ref.conversationId),
+      user: ref.userId,
+      expiredAt: new Date('2099-01-01'),
+    });
+    await expect(schedules.createSchedule(input)).rejects.toBeInstanceOf(FixedScheduleConflict);
+    await expect(schedules.admitFixedScheduleRun(ref)).resolves.toBe(false);
+    await expect(
+      hold.claim({ user: ref.userId, conversationId: ref.conversationId }),
+    ).resolves.toBeUndefined();
+  }));
+
+it('cannot retarget a fixed schedule or change its agent', () =>
+  inTenant(async () => {
+    const ref = await reserve();
+    await expect(
+      schedules.updateScheduleById(ref.scheduleId, ref.userId, {
+        targetConversationId: randomUUID(),
+      }),
+    ).rejects.toBeInstanceOf(FixedScheduleConflict);
+    await expect(
+      schedules.updateScheduleById(ref.scheduleId, ref.userId, { target: 'new' }),
+    ).resolves.toBeNull();
+    await expect(
+      schedules.updateScheduleById(ref.scheduleId, ref.userId, { agent_id: 'other' }),
+    ).resolves.toBeNull();
+    await expect(schedules.admitFixedScheduleRun({ ...ref, agentId: 'other' })).resolves.toBe(
+      false,
+    );
+    await expect(schedules.admitFixedScheduleRun({ ...ref, configRevision: 1 })).resolves.toBe(
+      false,
+    );
+    await expect(schedules.admitFixedScheduleRun(ref)).resolves.toBe(true);
+  }));
+
+it('does not displace a competing occurrence or authorize replay after a lost hold response', () =>
+  inTenant(async () => {
+    const ref = await reserve();
+    const scope = { user: ref.userId, conversationId: ref.conversationId };
+    const token = randomUUID();
+    await expect(hold.acquire(scope, token)).resolves.toBe(true);
+    await expect(schedules.admitFixedScheduleRun(ref)).resolves.toBe(false);
+    await expect(hold.claim(scope)).rejects.toBeInstanceOf(FixedScheduleConflict);
+    await hold.release(scope, token);
+    await expect(schedules.admitFixedScheduleRun(ref)).resolves.toBe(false);
+
+    const next = await reserve();
+    const collection = mongoose.models.Conversation.collection;
+    const write = collection.findOneAndUpdate.bind(collection);
+    const lost = new Error('Hold response lost after commit');
+    const fault = jest
+      .spyOn(collection, 'findOneAndUpdate')
+      .mockImplementationOnce(async (...args) => {
+        await write(...args);
+        throw lost;
+      });
+    try {
+      await expect(schedules.admitFixedScheduleRun(next)).rejects.toBe(lost);
+    } finally {
+      fault.mockRestore();
+    }
+    await expect(schedules.cancelFixedScheduleRun(next)).resolves.toBe(false);
+    await expect(schedules.admitFixedScheduleRun(next)).resolves.toBe(false);
+    await expect(
+      hold.claim({ user: next.userId, conversationId: next.conversationId }),
+    ).rejects.toBeInstanceOf(FixedScheduleConflict);
+  }));
+
+it('scrubs the immutable destination when erasing a fixed schedule', () =>
+  inTenant(async () => {
+    const ref = await reserve();
+    await mongoose.models.ScheduleRun.deleteOne({ scheduleId: ref.scheduleId });
+    await mongoose.models.Schedule.updateOne(
+      { id: ref.scheduleId },
+      { $set: { clientRequestId: randomUUID() } },
+    );
+    await schedules.markScheduleDeleting(ref.scheduleId, ref.userId);
+    await expect(schedules.eraseScheduleIfDrained(ref.scheduleId)).resolves.toBe(true);
+    const tombstone = await mongoose.models.Schedule.findOne({ id: ref.scheduleId }).lean();
+    expect(tombstone).toMatchObject({ erased: true });
+    expect(tombstone).not.toHaveProperty('target');
+    expect(tombstone).not.toHaveProperty('targetConversationId');
+  }));

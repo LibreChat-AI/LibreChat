@@ -19,7 +19,7 @@ export type ScheduleFrequency = (typeof scheduleFrequencies)[number];
  *  list: an every-minute-of-the-hour cadence spelled out runs past two hundred chars. */
 export const SCHEDULE_CRON_MAX_LENGTH = 256;
 
-export const scheduleTargets = ['new'] as const;
+export const scheduleTargets = ['new', 'fixed'] as const;
 export type ScheduleTarget = (typeof scheduleTargets)[number];
 
 export type ScheduleDisabledReason =
@@ -87,7 +87,7 @@ export const createSchedulePayloadSchema = z.object({
   agent_id: z.string().trim().min(1),
   cadence: scheduleCadenceSchema,
   timezone: z.string().min(1),
-  target: z.enum(scheduleTargets).default('new'),
+  target: z.literal('new').default('new'),
   file_ids: z
     .array(z.string())
     .max(10)
@@ -164,6 +164,7 @@ export type TSchedule = {
   cadence: TScheduleCadence;
   timezone: string;
   target: ScheduleTarget;
+  targetConversationId?: string;
   file_ids?: string[];
   chatProjectId?: string | null;
   codeWorkspaces?: CodeWorkspaceSelection[] | null;

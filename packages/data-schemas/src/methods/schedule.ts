@@ -15,11 +15,15 @@ import type {
 } from '~/types/schedule';
 import type { TriggerRunReservation, TriggerRunClaim, ScheduleRunRef } from '~/types/triggerRun';
 import type { DuplicateKeyError } from './triggerRun';
+import {
+  createFixedScheduleHold,
+  FixedScheduleConflict,
+  fixedOccurrenceToken,
+} from './fixedSchedule';
+import { getTenantId, SYSTEM_TENANT_ID, tenantStorage } from '~/config/tenantContext';
 import { createTriggerRuns, ACTIVE_RUN_STATUSES, DUPLICATE_KEY } from './triggerRun';
-import { createFixedScheduleHold, fixedOccurrenceToken } from './fixedSchedule';
 import { tenantSafeBulkWrite } from '~/utils/tenantBulkWrite';
 import { createIndexesWithRetry } from '~/utils/retry';
-import { tenantStorage } from '~/config/tenantContext';
 import { holdFiles, holdScope } from './fileHolds';
 import { unchangedRunGrant } from './runGrant';
 
@@ -128,10 +132,11 @@ export interface UpdateScheduleOptions {
 }
 
 type FixedDelivery = ScheduleHoldRef & { deliveryKey: string };
+type FixedAdmission = FixedDelivery & { agentId: string; configRevision?: number };
 
 export type ScheduleMethods = {
   /** Only the acknowledged pending → admitted transition authorizes a creator. */
-  admitFixedScheduleRun: (ref: FixedDelivery) => Promise<boolean>;
+  admitFixedScheduleRun: (ref: FixedAdmission) => Promise<boolean>;
   /** True is durable evidence of never_started, including on cancellation replay. */
   cancelFixedScheduleRun: (ref: FixedDelivery) => Promise<boolean>;
   bindFixedScheduleGeneration: (ref: FixedScheduleGeneration) => Promise<boolean>;
@@ -357,19 +362,58 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
   });
   const admissionWrite = { timestamps: false, writeConcern: { w: 'majority' as const, j: true } };
 
-  async function admitFixedScheduleRun(ref: FixedDelivery): Promise<boolean> {
+  async function admitFixedScheduleRun(ref: FixedAdmission): Promise<boolean> {
+    if (getTenantId() === SYSTEM_TENANT_ID || ref.tenantId !== getTenantId() || !ref.agentId)
+      return false;
+    const schedule = await Schedule()
+      .findOne({
+        $and: [{ tenantId: ref.tenantId ?? null }],
+        id: ref.scheduleId,
+        user: ref.userId,
+        agent_id: ref.agentId,
+        target: 'fixed',
+        targetConversationId: ref.conversationId,
+        configRevision: ref.configRevision ?? null,
+        deleting: { $ne: true },
+        erased: { $ne: true },
+        deletionSuspension: null,
+      })
+      .select('chatProjectId')
+      .read('primary')
+      .lean<Pick<ISchedule, 'chatProjectId'>>();
+    if (!schedule) return false;
+    const match = {
+      ...fixedDelivery(ref),
+      conversationId: ref.conversationId,
+      configRevision: ref.configRevision ?? null,
+      status: 'started',
+    };
     const result = await ScheduleRun().updateOne(
-      {
-        ...fixedDelivery(ref),
-        conversationId: ref.conversationId,
-        status: 'started',
-        fixedScheduleAdmission: 'pending',
-        abortRequestedAt: null,
-      },
+      { ...match, fixedScheduleAdmission: 'pending', abortRequestedAt: null },
       { $set: { fixedScheduleAdmission: 'admitted' } },
       admissionWrite,
     );
-    return result.acknowledged && result.modifiedCount === 1;
+    if (!result.acknowledged || result.modifiedCount !== 1) return false;
+
+    // Only the CAS winner may acquire a hold. A lost acknowledgment is not proof of
+    // absence, so an exception leaves admission evidence intact and grants no writer.
+    const scope = { user: ref.userId, conversationId: ref.conversationId };
+    if (
+      await fixed.acquire(scope, fixedOccurrenceToken(ref), {
+        agentId: ref.agentId,
+        chatProjectId: schedule.chatProjectId,
+      })
+    )
+      return true;
+
+    // A definitive miss has no hold and no generation. Retain the decision, but let
+    // normal terminal bookkeeping and TTL run without waiting for provider drain.
+    await ScheduleRun().updateOne(
+      { ...match, fixedScheduleAdmission: 'admitted', jobCreatedAt: null },
+      { $set: { fixedScheduleAdmission: 'never_started' }, $unset: { fixedScheduleTarget: 1 } },
+      admissionWrite,
+    );
+    return false;
   }
 
   async function cancelFixedScheduleRun(ref: FixedDelivery): Promise<boolean> {
@@ -588,7 +632,28 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
     await holdFiles(mongoose, ids as string[], holdScope(String(user)), {});
   };
 
+  async function validateTarget(data: Partial<ISchedule>): Promise<void> {
+    if (data.target !== 'fixed') {
+      if (data.targetConversationId != null) throw new FixedScheduleConflict();
+      return;
+    }
+    if (
+      !data.user ||
+      !data.targetConversationId ||
+      !data.agent_id ||
+      (data.tenantId != null && data.tenantId !== getTenantId()) ||
+      !(await fixed.available({
+        user: String(data.user),
+        conversationId: data.targetConversationId,
+        agentId: data.agent_id,
+        chatProjectId: data.chatProjectId,
+      }))
+    )
+      throw new FixedScheduleConflict();
+  }
+
   async function createSchedule(data: Partial<ISchedule>): Promise<ISchedule> {
+    await validateTarget(data);
     await hold(data.user, data.file_ids);
     const doc = await Schedule().create(data);
     return doc.toObject();
@@ -605,6 +670,7 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
     data: Partial<ISchedule>,
     maxPerUser: number,
   ): Promise<ISchedule | 'limit'> {
+    await validateTarget(data);
     const userId = data.user;
     let held = false;
     // Bound the retries by maxPerUser+1: each collision advances to a distinct
@@ -673,6 +739,13 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
      *  persist state derived from a row the other has already replaced. */
     options?: UpdateScheduleOptions,
   ): Promise<ISchedule | null> {
+    if (
+      'targetConversationId' in update ||
+      (update.target != null && update.target !== 'new') ||
+      'targetConversationId' in (unset ?? {}) ||
+      'target' in (unset ?? {})
+    )
+      throw new FixedScheduleConflict();
     const preserveConsent = options?.preserveMCPConsentRevision != null;
     // A grant written with an edit replaces the stored one whole. Consent writes do not move
     // the edit generation, so without naming what it replaces the edit would undo a
@@ -696,6 +769,11 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
       id,
       user: userId,
       deleting: { $ne: true },
+      ...(update.target === 'new' && { target: { $ne: 'fixed' } }),
+      ...(update.target !== 'new' &&
+        update.agent_id != null && {
+          $nor: [{ target: 'fixed', agent_id: { $ne: update.agent_id } }],
+        }),
       ...(preserveConsent && {
         'mcpConsent.version': { $in: [1, 2] },
         'mcpConsent.revision': options!.preserveMCPConsentRevision,
@@ -2348,7 +2426,7 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
         $unset: Object.fromEntries(contentFields.map((field) => [field, 1])),
         // Not a config edit; the tombstone must not surface in updated-time listings.
       },
-      { timestamps: false },
+      { timestamps: false, overwriteImmutable: true },
     );
     if (tombstoned.matchedCount === 0) {
       await Schedule().deleteOne({ id, deleting: true });

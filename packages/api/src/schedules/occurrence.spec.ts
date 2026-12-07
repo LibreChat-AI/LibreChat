@@ -1,5 +1,6 @@
 /* eslint jest/no-standalone-expect: ["error", { "additionalTestBlockFunctions": ["testRedis"] }] */
 import Redis from 'ioredis';
+import { RetentionMode } from 'librechat-data-provider';
 import { fixedOccurrenceToken, tenantStorage } from '@librechat/data-schemas';
 import { fixedOccurrenceDrained, admitFixedOccurrence, persistFixedOccurrence } from './occurrence';
 import { InMemoryJobStore } from '~/stream/implementations/InMemoryJobStore';
@@ -13,7 +14,7 @@ const ref = {
   tenantId: 'tenant',
   conversationId: 'conversation',
 };
-const input = { ...ref, isNewConversation: false, deliveryKey: 'delivery' };
+const input = { ...ref, isNewConversation: false, deliveryKey: 'delivery', agentId: 'agent' };
 const req = {
   _isAgentTrigger: true,
   body: {
@@ -43,8 +44,21 @@ it('admits only an existing destination enrolled by the verified schedule delive
       ...ref,
       scheduledFor: new Date(ref.scheduledFor),
       deliveryKey: 'delivery',
+      agentId: 'agent',
     });
   });
+});
+
+it.each([
+  { isTemporary: true },
+  { retentionMode: RetentionMode.ALL },
+  { retentionMode: RetentionMode.EPHEMERAL },
+])('refuses effective expiring retention before acquiring the hold: %j', async (retention) => {
+  const admit = jest.fn(async () => true);
+  await expect(admitFixedOccurrence(req, { ...input, ...retention }, admit)).rejects.toThrow(
+    'Fixed schedule occurrence is unavailable',
+  );
+  expect(admit).not.toHaveBeenCalled();
 });
 
 it('restores writer scope from stored metadata and requires the exact terminal drain', async () => {

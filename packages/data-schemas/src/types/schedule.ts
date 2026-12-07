@@ -1,6 +1,7 @@
 import type {
   CodeWorkspaceSelection,
   ScheduleRunStatus,
+  ScheduleTarget,
   ScheduleDisabledReason,
   TScheduleCadence,
 } from 'librechat-data-provider';
@@ -30,7 +31,8 @@ export interface ISchedule {
   agent_id: string;
   cadence: TScheduleCadence;
   timezone: string;
-  target: 'new';
+  target: ScheduleTarget;
+  targetConversationId?: string;
   /** Chat project every run's conversation is filed under. Re-validated at each
    *  fire; a pinned operator project (interface.schedules.projectId) overrides it. */
   chatProjectId?: string;
