@@ -471,6 +471,14 @@ export function isApprovedAgentConflictError(error: unknown): error is { message
   );
 }
 
+/** Whether an agent write was refused because the agent changed after the caller read it. */
+export function isAgentRevisionConflict(error: unknown): boolean {
+  return (
+    readErrorField(error, 'name') === 'AgentRevisionConflictError' &&
+    readErrorField(error, 'statusCode') === 409
+  );
+}
+
 /**
  * Maps an unexpected failure on an agent write route to the response it sends. An approved
  * conflict keeps 409 with its own message; any other error is 500 with `fallbackMessage`,
