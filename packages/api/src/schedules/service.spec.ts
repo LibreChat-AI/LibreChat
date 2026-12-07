@@ -1,7 +1,7 @@
 import mongoose from 'mongoose';
 import { MongoMemoryServer } from 'mongodb-memory-server';
 import { McpError, ErrorCode } from '@modelcontextprotocol/sdk/types.js';
-import { logger, createModels, createMethods } from '@librechat/data-schemas';
+import { logger, createModels, createMethods, fixedOccurrenceToken } from '@librechat/data-schemas';
 import type { SchedulesServiceDeps } from './service';
 import {
   createSchedulesService,
@@ -2551,6 +2551,80 @@ describe('deleteScheduleForOwner waits for the settle acknowledgement', () => {
     // ...but the run row leaving the active set is the durable acknowledgement, so
     // the delete converges instead of answering a spurious 503.
     await expect(service.deleteScheduleForOwner('s1', 'user-1')).resolves.toBe('deleted');
+  });
+});
+
+describe('fixed schedule hold recovery', () => {
+  const ref = {
+    scheduleId: 's1',
+    scheduledFor: new Date('2026-01-01T00:00:00.000Z'),
+    userId: 'owner',
+    tenantId: 'tenant',
+    conversationId: 'c1',
+  };
+  const fixedScheduleToken = fixedOccurrenceToken(ref);
+  const createdAt = ref.scheduledFor.getTime() + 2;
+  const terminal = {
+    ...ref,
+    fixedScheduleToken,
+    createdAt,
+    status: 'complete',
+    providerDrained: true,
+  };
+
+  afterEach(() => {
+    mockJobStore = null;
+  });
+
+  it.each([
+    ['no job', null],
+    ['a drained predecessor', { ...terminal, createdAt: createdAt - 1 }],
+    ['a job without fixed identity', { ...terminal, fixedScheduleToken: undefined }],
+    ['pending final persistence', { ...terminal, terminalPersistencePending: true }],
+    ['an exact drained job', terminal],
+  ])('uses the reservation epoch when reconciliation finds %s', async (_case, job) => {
+    const { engineDeps } = makeService(jest.fn(async (_userId: string) => []));
+    const getJob = jest.fn(async () => job);
+    const release = jest.fn(async () => true);
+    const deleteJob = jest.fn(async () => undefined);
+    mockJobStore = { getJob, deleteJob };
+    const row = {
+      scheduleId: ref.scheduleId,
+      scheduledFor: ref.scheduledFor,
+      fixedScheduleTarget: ref.conversationId,
+      jobCreatedAt: new Date(createdAt),
+    } as Awaited<ReturnType<typeof engineDeps.methods.getScheduleHoldsForRelease>>[number];
+    const rows = [{ ...row, jobCreatedAt: undefined }, row];
+    engineDeps.methods.getScheduleHoldsForRelease = jest.fn(async () => rows);
+    engineDeps.methods.markRunsReconciled = jest.fn(async () => undefined);
+    engineDeps.methods.releaseSettledScheduleHold = release;
+    const cutoff = new Date();
+    await engineDeps.reconcileFixedHolds?.(cutoff, 2);
+    expect(engineDeps.methods.getScheduleHoldsForRelease).toHaveBeenCalledWith(cutoff, 2);
+    expect(engineDeps.methods.markRunsReconciled).toHaveBeenCalledWith(rows);
+    expect(getJob).toHaveBeenCalledTimes(1);
+    expect(engineDeps.getTriggerDelivery).not.toHaveBeenCalled();
+    if (job === terminal) {
+      expect(release).toHaveBeenCalledWith(ref, fixedScheduleToken, createdAt);
+      expect(deleteJob).toHaveBeenCalledWith(ref.conversationId, createdAt);
+    } else {
+      expect(release).not.toHaveBeenCalled();
+      expect(deleteJob).not.toHaveBeenCalled();
+    }
+  });
+
+  it('does not add lookups to ordinary job cleanup', async () => {
+    const { engineDeps } = makeService(jest.fn(async (_userId: string) => []));
+    const getJob = jest.fn(async () => ({ ...terminal, fixedScheduleToken: undefined }));
+    const deleteJob = jest.fn(async () => undefined);
+    engineDeps.methods.releaseSettledScheduleHold = jest.fn();
+    mockJobStore = { getJob, deleteJob };
+    await engineDeps.clearReconciledJob(ref.conversationId, { ...ref, createdAt });
+    expect(getJob).toHaveBeenCalledTimes(1);
+    expect(deleteJob).toHaveBeenCalledTimes(1);
+    expect(engineDeps.getTriggerDelivery).not.toHaveBeenCalled();
+    expect(engineDeps.methods.getScheduleRunAbortState).not.toHaveBeenCalled();
+    expect(engineDeps.methods.releaseSettledScheduleHold).not.toHaveBeenCalled();
   });
 });
 

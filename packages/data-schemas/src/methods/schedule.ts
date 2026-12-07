@@ -132,7 +132,11 @@ export interface ScheduleHoldRef {
 export type ScheduleMethods = {
   getFixedScheduleTarget: (ref: ScheduleHoldRef & { deliveryKey: string }) => Promise<boolean>;
   getScheduleHoldsForRelease: (olderThan: Date, limit: number) => Promise<IScheduleRun[]>;
-  releaseSettledScheduleHold: (ref: ScheduleHoldRef, token: string) => Promise<boolean>;
+  releaseSettledScheduleHold: (
+    ref: ScheduleHoldRef,
+    token: string,
+    createdAt: number,
+  ) => Promise<boolean>;
   /** Resolves live state only for a task's captured schedule identity. */
   /**
    * What a background task's completion turn may still act for. `null` when the schedule is
@@ -366,14 +370,29 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
       .lean<IScheduleRun[]>();
   }
 
-  async function releaseSettledScheduleHold(ref: ScheduleHoldRef, token: string): Promise<boolean> {
-    if (token !== fixedOccurrenceToken(ref)) return false;
+  async function releaseSettledScheduleHold(
+    ref: ScheduleHoldRef,
+    token: string,
+    createdAt: number,
+  ): Promise<boolean> {
+    if (!Number.isSafeInteger(createdAt) || createdAt <= 0 || token !== fixedOccurrenceToken(ref))
+      return false;
     const { fixedScheduleTarget, ...scope } = fixedRun(ref);
+    const proof = {
+      ...scope,
+      jobCreatedAt: new Date(createdAt),
+      bookkept: true,
+      status: { $in: TERMINAL_CARD_STATUSES },
+      // Stop acknowledgments are occurrence-scoped, not attempt-scoped. Even a
+      // stamped acknowledgment cannot rule out a late write from a predecessor.
+      abortRequestedAt: null,
+      abortSource: null,
+    };
     const settled = await ScheduleRun()
-      .findOne({ ...scope, bookkept: true, status: { $in: TERMINAL_CARD_STATUSES } })
-      .select('fixedScheduleTarget')
+      .findOne(proof)
+      .select('_id fixedScheduleTarget')
       .read('primary')
-      .lean<Pick<IScheduleRun, 'fixedScheduleTarget'>>();
+      .lean<Pick<IScheduleRun, '_id' | 'fixedScheduleTarget'>>();
     if (!settled) return false;
     if (settled.fixedScheduleTarget == null) return true;
     if (settled.fixedScheduleTarget !== fixedScheduleTarget) return false;
@@ -382,7 +401,7 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
       fixed.release({ user: ref.userId, conversationId: ref.conversationId }, token),
     );
     await ScheduleRun().updateOne(
-      { ...scope, fixedScheduleTarget },
+      { ...proof, _id: settled._id, fixedScheduleTarget },
       { $unset: { fixedScheduleTarget: 1 }, $set: { settledAt: new Date() } },
       { timestamps: false },
     );

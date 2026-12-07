@@ -831,11 +831,13 @@ export function createSchedulesService(
     reconcileFixedHolds: async (olderThan, limit) => {
       const runs = await methods.getScheduleHoldsForRelease(olderThan, limit);
       for (const run of runs) {
-        if (!run.fixedScheduleTarget) continue;
+        if (!run.fixedScheduleTarget || !run.jobCreatedAt) continue;
         try {
           await engineDeps.clearReconciledJob(run.fixedScheduleTarget, {
             scheduleId: run.scheduleId,
             scheduledFor: run.scheduledFor,
+            createdAt: run.jobCreatedAt.getTime(),
+            fixedSchedule: true,
           });
         } catch {
           logger.warn('[schedules] fixed hold release deferred for a run');
@@ -851,7 +853,11 @@ export function createSchedulesService(
       const job = await store.getJob(conversationId);
       // Only delete when the job still carries THIS run's identity, so a
       // replacement generation occupying the same conversationId is never destroyed.
-      if (job == null || !jobMatchesIdentity(job, identity)) {
+      if (
+        job == null ||
+        (identity.fixedSchedule && !job.fixedScheduleToken) ||
+        !jobMatchesIdentity(job, identity)
+      ) {
         return;
       }
       if (
@@ -871,11 +877,8 @@ export function createSchedulesService(
           conversationId,
         };
         if (!fixedOccurrenceDrained(job, ref)) return;
-        const stop = await methods.getScheduleRunAbortState(ref.scheduleId, ref.scheduledFor);
-        // The general scheduler can age out a Stop stamp to settle the card.
-        // That timeout does not prove a fixed-chat writer has stopped writing.
-        if (stop?.abortSource === 'stop' && !stop.abortPersistedAt) return;
-        if (!(await methods.releaseSettledScheduleHold(ref, job.fixedScheduleToken))) return;
+        if (!(await methods.releaseSettledScheduleHold(ref, job.fixedScheduleToken, job.createdAt)))
+          return;
       }
       if (job.preserveForScheduleReconcile === true)
         await GenerationJobManager.updateMetadata(
