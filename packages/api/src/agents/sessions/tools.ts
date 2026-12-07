@@ -7,6 +7,7 @@ import type {
   SessionReadMethods,
   SessionReaderScope,
   SessionReadPosition,
+  SessionReadStorage,
 } from '@librechat/data-schemas';
 import type { GenericTool } from '@librechat/agents';
 import type { ServerRequest } from '~/types';
@@ -53,8 +54,6 @@ type Request = Pick<ServerRequest, 'user' | 'resolvedConversation' | 'authStrate
   _isScheduledFire?: boolean;
 };
 
-type Deps = SessionReadMethods;
-
 function scrub(text: string): string {
   const matches = createPatternContentInspector(credentials, { linearTime: true }).locate(
     text,
@@ -71,7 +70,7 @@ function scrub(text: string): string {
   return text;
 }
 
-function usage(result: NonNullable<Awaited<ReturnType<Deps['readSessionUsage']>>>) {
+function usage(result: NonNullable<Awaited<ReturnType<SessionReadMethods['readSessionUsage']>>>) {
   let prompt: number | null = null;
   let completion: number | null = null;
   let credits: number | null = null;
@@ -101,17 +100,18 @@ export function createSessionReadTools(
   req: Request,
   agentId: string,
   key: string | undefined,
-  deps: Deps,
+  storage: SessionReadStorage,
 ): SessionTools | undefined {
+  const config = req.config?.endpoints?.agents;
   if (
-    req.config?.endpoints?.agents?.sessionReads !== true ||
+    config?.sessionReads !== true ||
     !key ||
     (req.authStrategy !== 'jwt' && req.authStrategy !== 'openidJwt') ||
     isEphemeralAgentId(agentId) ||
     req._isAgentTrigger ||
     req._isScheduledFire ||
     isTemporaryTurn(req) ||
-    req.config.config?.outputProtection != null
+    req.config?.config?.outputProtection != null
   )
     return;
   const user = req.user;
@@ -133,6 +133,7 @@ export function createSessionReadTools(
     role: user.role,
     idOnTheSource: user.idOnTheSource ?? null,
   };
+  const deps = storage.createSessionReader(config.sessionReadBudgets);
   const secret = createHmac('sha256', key).update('librechat:session-reads:cursor:v1').digest();
   const bind = (operation: string, id?: string) =>
     Buffer.from(JSON.stringify([scope.userId, scope.tenantId, agentId, operation, id]));
@@ -242,7 +243,10 @@ export function createSessionReadTools(
               );
               return (
                 result && {
-                  events: result.rows.map((row) => ({ ...row, text: scrub(row.text) })),
+                  events: result.rows.map(({ redactionText, text, ...row }) => ({
+                    ...row,
+                    text: scrub(redactionText ?? text) ? text : '',
+                  })),
                   cursor: encode(base, result.next),
                 }
               );

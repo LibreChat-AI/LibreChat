@@ -1,6 +1,6 @@
 import { configSchema } from 'librechat-data-provider';
 import { tenantStorage } from '@librechat/data-schemas';
-import type { SessionReadMethods } from '@librechat/data-schemas';
+import type { SessionReadMethods, SessionReadStorage } from '@librechat/data-schemas';
 import { createSessionReadTools } from './tools';
 
 const id = '507f1f77bcf86cd799439011';
@@ -19,7 +19,7 @@ const key = 'fixture-signing-key';
 const within = <T>(fn: () => Promise<T>) => tenantStorage.run({ tenantId, userId: id }, fn);
 
 function fixture() {
-  return {
+  const deps = {
     canReadAgentSessions: jest.fn(async (): Promise<boolean> => true),
     listReadableSessions: jest.fn(async () => ({ rows: [], next: { id: position.id } })),
     listReadableAgents: jest.fn(async () => ({ rows: [], next: null })),
@@ -51,10 +51,16 @@ function fixture() {
       next: position,
     })),
   } satisfies SessionReadMethods;
+  const storage = {
+    createSessionReader: jest.fn(
+      (_budgets?: Parameters<SessionReadStorage['createSessionReader']>[0]) => deps,
+    ),
+  } satisfies SessionReadStorage;
+  return { deps, storage };
 }
 
 it('defaults off and does no storage work at registration', async () => {
-  const deps = fixture();
+  const { deps, storage } = fixture();
   const config = configSchema.parse({ version: '1.3.0', endpoints: { agents: {} } });
   expect(config.endpoints?.agents?.sessionReads).toBe(false);
   await within(async () => {
@@ -69,30 +75,82 @@ it('defaults off and does no storage work at registration', async () => {
         },
         agentId,
         key,
-        deps,
+        storage,
       ),
     ).toBeUndefined();
     expect(
-      createSessionReadTools({ ...request, authStrategy: undefined }, agentId, key, deps),
+      createSessionReadTools({ ...request, authStrategy: undefined }, agentId, key, storage),
     ).toBeUndefined();
     expect(
-      createSessionReadTools({ ...request, tenantId: 'other' }, agentId, key, deps),
+      createSessionReadTools({ ...request, tenantId: 'other' }, agentId, key, storage),
     ).toBeUndefined();
     expect(
-      createSessionReadTools({ ...request, _isScheduledFire: true }, agentId, key, deps),
+      createSessionReadTools({ ...request, _isScheduledFire: true }, agentId, key, storage),
     ).toBeUndefined();
+    expect(storage.createSessionReader).not.toHaveBeenCalled();
     expect(
-      createSessionReadTools(request, agentId, key, deps)?.tools.map(({ name }) => name),
+      createSessionReadTools(request, agentId, key, storage)?.tools.map(({ name }) => name),
     ).toEqual(['inspect', 'list_events']);
+    expect(storage.createSessionReader).toHaveBeenCalledTimes(1);
+    expect(storage.createSessionReader).toHaveBeenCalledWith(undefined);
   });
-  expect(createSessionReadTools(request, agentId, key, deps)).toBeUndefined();
+  expect(createSessionReadTools(request, agentId, key, storage)).toBeUndefined();
   for (const mock of Object.values(deps)) expect(mock).not.toHaveBeenCalled();
 });
 
-it('marks all excerpts untrusted and rejects malformed, tampered and mis-scoped cursors before reads', async () => {
-  const deps = fixture();
+it('passes resolved overrides into the reader and keeps redaction context off the wire', async () => {
+  const { deps, storage } = fixture();
+  const config = configSchema.parse({
+    version: '1.3.0',
+    endpoints: {
+      agents: { sessionReads: true, sessionReadBudgets: { timeoutMs: 3000, excerptChars: 6 } },
+    },
+  });
+  deps.listReadableSessionEvents.mockResolvedValueOnce({
+    rows: [
+      {
+        messageId: 'credential',
+        createdAt: new Date(position.createdAt),
+        role: 'assistant',
+        text: 'https:',
+        truncated: true,
+        redactionText: 'https://user:secret@example.test',
+      },
+    ],
+    next: null,
+  });
   await within(async () => {
-    const [inspect, events] = createSessionReadTools(request, agentId, key, deps)!.tools;
+    const [, events] = createSessionReadTools(
+      { ...request, config: { config, endpoints: { agents: config.endpoints?.agents } } },
+      agentId,
+      key,
+      storage,
+    )!.tools;
+    expect(storage.createSessionReader).toHaveBeenCalledTimes(1);
+    expect(storage.createSessionReader).toHaveBeenCalledWith({
+      timeoutMs: 3000,
+      ledgerRows: 500,
+      excerptChars: 6,
+      excerptParts: 16,
+    });
+    expect(deps.canReadAgentSessions).not.toHaveBeenCalled();
+    const response = JSON.parse(await events.invoke({ conversation_id: conversationId }));
+    expect(response.events).toEqual([
+      {
+        messageId: 'credential',
+        createdAt: position.createdAt,
+        role: 'assistant',
+        text: '',
+        truncated: true,
+      },
+    ]);
+  });
+});
+
+it('marks all excerpts untrusted and rejects malformed, tampered and mis-scoped cursors before reads', async () => {
+  const { deps, storage } = fixture();
+  await within(async () => {
+    const [inspect, events] = createSessionReadTools(request, agentId, key, storage)!.tools;
     const result = JSON.parse(await events.invoke({ conversation_id: conversationId }));
     expect(result).toMatchObject({
       trust: 'untrusted',
@@ -115,7 +173,7 @@ it('marks all excerpts untrusted and rejects malformed, tampered and mis-scoped 
     expect(JSON.parse(await inspect.invoke({ operation: 'get_session' }))).toEqual({
       error: 'invalid_input',
     });
-    const another = createSessionReadTools(request, 'agent_other', key, deps)!.tools[1];
+    const another = createSessionReadTools(request, 'agent_other', key, storage)!.tools[1];
     expect(
       JSON.parse(await another.invoke({ conversation_id: conversationId, cursor: result.cursor })),
     ).toEqual({ error: 'invalid_cursor' });
@@ -132,9 +190,9 @@ it('marks all excerpts untrusted and rejects malformed, tampered and mis-scoped 
 });
 
 it('distinguishes absent, partial and unavailable usage without exposing accounting internals', async () => {
-  const deps = fixture();
+  const { deps, storage } = fixture();
   await within(async () => {
-    const [inspect] = createSessionReadTools(request, agentId, key, deps)!.tools;
+    const [inspect] = createSessionReadTools(request, agentId, key, storage)!.tools;
     const invoke = async () =>
       JSON.parse(await inspect.invoke({ operation: 'get_usage', conversation_id: conversationId }));
     expect((await invoke()).usage).toMatchObject({

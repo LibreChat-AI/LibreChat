@@ -336,4 +336,5 @@ export type {
   SessionReadMethods,
   SessionReadPosition,
   SessionReaderScope,
+  SessionReadStorage,
 } from './methods/sessionReads';

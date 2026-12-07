@@ -22,7 +22,8 @@ const createdAt = new Date('2026-01-01');
 const later = new Date('2099-01-01');
 const within = <T>(fn: () => Promise<T>) =>
   tenantStorage.run({ tenantId, userId: String(user) }, fn);
-const db = createMethods(mongoose);
+const storage = createMethods(mongoose);
+const db = storage.createSessionReader();
 let mongo: MongoMemoryServer;
 let grantId: mongoose.Types.ObjectId;
 
@@ -190,13 +191,24 @@ it('walks bounded candidate pages, returning only eligible sessions', async () =
 
 it('projects committed events in stable order with a fixed query budget', async () => {
   const commands: string[] = [];
-  const listener = (command: { commandName: string }) => commands.push(command.commandName);
+  const timeouts: number[] = [];
+  const listener = ({
+    commandName,
+    command,
+  }: {
+    commandName: string;
+    command: { maxTimeMS?: number };
+  }) => {
+    commands.push(commandName);
+    if (command.maxTimeMS != null) timeouts.push(command.maxTimeMS);
+  };
   await within(async () => {
     const client = mongoose.connection.getClient();
     client.on('commandStarted', listener);
     try {
       const page = await db.listReadableSessionEvents(scope, conversationId, 20);
       expect(commands).toEqual(['find', 'find', 'find', 'distinct', 'aggregate', 'find']);
+      expect(timeouts).toEqual([2000, 2000, 2000, 2000]);
       expect(page?.next).toBeNull();
       expect(page?.rows).toEqual([
         {
@@ -239,4 +251,69 @@ it('returns only session-attributable prompt/completion rows', async () => {
     });
     expect(await db.readSessionUsage(scope, randomUUID())).toBeNull();
   });
+});
+
+it('applies overrides to Mongo queries without changing authorization, paging or private text isolation', async () => {
+  const reader = storage.createSessionReader({
+    timeoutMs: 4000,
+    ledgerRows: 1,
+    excerptChars: 3,
+    excerptParts: 2,
+  });
+  const tx = await mongoose.models.Transaction.collection.insertOne({
+    tenantId,
+    user,
+    conversationId,
+    tokenType: 'completion',
+    rawAmount: -4,
+    tokenValue: -2,
+  });
+  const commands: Array<{ find?: string; aggregate?: string; maxTimeMS?: number; limit?: number }> =
+    [];
+  const listener = ({ command }: { command: (typeof commands)[number] }) => {
+    if (command.maxTimeMS != null) commands.push(command);
+  };
+  const client = mongoose.connection.getClient();
+  client.on('commandStarted', listener);
+  try {
+    await within(async () => {
+      await expect(reader.canReadAgentSessions(scope)).resolves.toBe(true);
+      await expect(reader.readSessionUsage(scope, conversationId)).resolves.toEqual({
+        rows: [{ tokenType: 'completion', rawAmount: -4, tokenValue: -2 }],
+        capped: true,
+      });
+      const page = await reader.listReadableSessionEvents(scope, conversationId, 20);
+      expect(page?.next).toBeNull();
+      expect(
+        page?.rows.map(({ messageId, text, truncated, redactionText }) => ({
+          messageId,
+          text,
+          truncated,
+          redactionText,
+        })),
+      ).toEqual([
+        {
+          messageId: 'long',
+          text: '🦉'.repeat(3),
+          truncated: true,
+          redactionText: '🦉'.repeat(1600),
+        },
+        { messageId: 'private', text: '', truncated: false, redactionText: '' },
+        { messageId: 'second', text: '', truncated: true, redactionText: 'Visible answer' },
+        { messageId: 'first', text: 'Use', truncated: true, redactionText: 'User question' },
+      ]);
+      await expect(reader.listReadableSessionEvents(scope, conversationId, 21)).rejects.toThrow(
+        'Invalid session read limit',
+      );
+      await expect(
+        reader.readSessionUsage({ ...scope, userId: String(other) }, conversationId),
+      ).rejects.toThrow('Invalid session read scope');
+    });
+    expect(commands).toHaveLength(9);
+    expect(commands.every(({ maxTimeMS }) => maxTimeMS === 4000)).toBe(true);
+    expect(commands).toContainEqual(expect.objectContaining({ find: 'transactions', limit: 2 }));
+  } finally {
+    client.off('commandStarted', listener);
+    await mongoose.models.Transaction.collection.deleteOne({ _id: tx.insertedId });
+  }
 });

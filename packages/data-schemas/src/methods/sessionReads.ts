@@ -6,7 +6,11 @@ import {
   Permissions,
   ResourceType,
   isEphemeralAgentId,
+  sessionReadBudgetsSchema,
+  SESSION_READ_EXCERPT_MAX,
+  SESSION_READ_PARTS_MAX,
 } from 'librechat-data-provider';
+import type { TSessionReadBudgets } from 'librechat-data-provider';
 import type { Model } from 'mongoose';
 import type { IAgent, IConversation, IMessage, IRole } from '~/types';
 import type { createUserGroupMethods } from './userGroup';
@@ -41,6 +45,8 @@ type Event = {
   role: 'user' | 'assistant';
   text: string;
   truncated: boolean;
+  /** Server-only inspection context when the configured excerpt cuts earlier. */
+  redactionText?: string;
 };
 interface UsageRow {
   tokenType: 'prompt' | 'completion';
@@ -74,10 +80,11 @@ export interface SessionReadMethods {
 }
 
 const MAX_PAGE = 20;
-const LEDGER_LIMIT = 500;
-const TEXT_LIMIT = 1600;
-const PART_LIMIT = 16;
-const TIMEOUT_MS = 2000;
+const defaults = sessionReadBudgetsSchema.parse({});
+
+export interface SessionReadStorage {
+  createSessionReader(budgets?: TSessionReadBudgets): SessionReadMethods;
+}
 
 type Row = { _id: Types.ObjectId };
 type SessionRow = Row &
@@ -133,7 +140,17 @@ export function createSessionReadMethods(
   mongoose: typeof import('mongoose'),
   deps: Pick<ReturnType<typeof createUserGroupMethods>, 'getUserPrincipals'> &
     Pick<ReturnType<typeof createAclEntryMethods>, 'findAccessibleResources'>,
+): SessionReadStorage['createSessionReader'] {
+  return (budgets) =>
+    reader(mongoose, deps, budgets ? sessionReadBudgetsSchema.parse(budgets) : defaults);
+}
+
+function reader(
+  mongoose: typeof import('mongoose'),
+  deps: Parameters<typeof createSessionReadMethods>[1],
+  { timeoutMs, ledgerRows, excerptChars, excerptParts }: TSessionReadBudgets,
 ): SessionReadMethods {
+  const shorter = excerptChars < SESSION_READ_EXCERPT_MAX || excerptParts < SESSION_READ_PARTS_MAX;
   function scopeFor(scope: SessionReaderScope) {
     if (
       !scope.tenantId ||
@@ -182,7 +199,7 @@ export function createSessionReadMethods(
     const rows = await Agent.find({ tenantId: scope.tenantId, id: { $in: ids } })
       .select('id')
       .read('primary')
-      .maxTimeMS(TIMEOUT_MS)
+      .maxTimeMS(timeoutMs)
       .lean<Array<Row & { id: string }>>();
     const grants = await allowed(
       scope,
@@ -196,7 +213,7 @@ export function createSessionReadMethods(
     return Conversation.findOne({ ...scopeFor(scope), ...eligible(), conversationId })
       .select(sessionFields)
       .read('primary')
-      .maxTimeMS(TIMEOUT_MS)
+      .maxTimeMS(timeoutMs)
       .lean<SessionRow>();
   }
 
@@ -224,7 +241,7 @@ export function createSessionReadMethods(
       const role = await Role.findOne({ tenantId: scope.tenantId, name: scope.role })
         .select('permissions.AGENTS')
         .read('primary')
-        .maxTimeMS(TIMEOUT_MS)
+        .maxTimeMS(timeoutMs)
         .lean();
       return role?.permissions?.[PermissionTypes.AGENTS]?.[Permissions.USE] === true;
     },
@@ -240,7 +257,7 @@ export function createSessionReadMethods(
         .sort({ _id: -1 })
         .limit(limit + 1)
         .read('primary')
-        .maxTimeMS(TIMEOUT_MS)
+        .maxTimeMS(timeoutMs)
         .lean<Row[]>();
       const next = page(candidates, limit, ({ _id }) => ({ id: String(_id) }));
       if (!candidates.length) return { rows: [], next };
@@ -253,7 +270,7 @@ export function createSessionReadMethods(
         .sort({ _id: -1 })
         .limit(limit)
         .read('primary')
-        .maxTimeMS(TIMEOUT_MS)
+        .maxTimeMS(timeoutMs)
         .lean<SessionRow[]>();
       const visible = await visibleIds(scope, [...new Set(rows.map(({ agent_id }) => agent_id!))]);
       return { rows: rows.filter(({ agent_id }) => visible.has(agent_id!)).map(metadata), next };
@@ -274,7 +291,7 @@ export function createSessionReadMethods(
         .sort({ _id: -1 })
         .limit(limit + 1)
         .read('primary')
-        .maxTimeMS(TIMEOUT_MS)
+        .maxTimeMS(timeoutMs)
         .lean<Array<Row & Agent>>();
       const next = page(rows, limit, ({ _id }) => ({ id: String(_id) }));
       const grants = await allowed(
@@ -295,18 +312,27 @@ export function createSessionReadMethods(
       const Message = mongoose.models.Message as Model<IMessage>;
       const date = after?.createdAt ? new Date(after.createdAt) : undefined;
       const parts = { $cond: [{ $isArray: '$content' }, '$content', []] };
-      const textParts = {
-        $reduce: {
-          input: { $slice: [parts, PART_LIMIT] },
-          initialValue: '',
-          in: {
-            $cond: [
-              { $eq: ['$$this.type', 'text'] },
-              { $concat: ['$$value', prefix(string('$$this.text'), TEXT_LIMIT + 1)] },
-              '$$value',
-            ],
+      const excerpt = (chars: number, count: number) => ({
+        $cond: [
+          { $gt: [{ $size: parts }, 0] },
+          {
+            $reduce: {
+              input: { $slice: [parts, count] },
+              initialValue: '',
+              in: {
+                $cond: [
+                  { $eq: ['$$this.type', 'text'] },
+                  { $concat: ['$$value', prefix(string('$$this.text'), chars)] },
+                  '$$value',
+                ],
+              },
+            },
           },
-        },
+          prefix(string('$text'), chars),
+        ],
+      });
+      const publicText = {
+        $and: [absent('privateText'), absent('privateTextTokens'), absent('privacyRevision')],
       };
       const rows = await Message.aggregate<ArrayRow>([
         {
@@ -350,26 +376,21 @@ export function createSessionReadMethods(
                   messageId: '$messageId',
                   createdAt: '$createdAt',
                   role: { $cond: ['$isCreatedByUser', 'user', 'assistant'] },
-                  excerpt: {
-                    $cond: [
-                      {
-                        $and: [
-                          absent('privateText'),
-                          absent('privateTextTokens'),
-                          absent('privacyRevision'),
-                        ],
-                      },
-                      {
-                        $cond: [
-                          { $gt: [{ $size: parts }, 0] },
-                          textParts,
-                          prefix(string('$text'), TEXT_LIMIT + 1),
-                        ],
-                      },
-                      '',
-                    ],
-                  },
-                  moreParts: { $gt: [{ $size: parts }, PART_LIMIT] },
+                  excerpt: { $cond: [publicText, excerpt(excerptChars + 1, excerptParts), ''] },
+                  moreParts: { $gt: [{ $size: parts }, excerptParts] },
+                  // A smaller display cap must not hide a credential marker from the scrubber.
+                  ...(shorter && {
+                    redactionText: {
+                      $cond: [
+                        publicText,
+                        prefix(
+                          excerpt(SESSION_READ_EXCERPT_MAX, SESSION_READ_PARTS_MAX),
+                          SESSION_READ_EXCERPT_MAX,
+                        ),
+                        '',
+                      ],
+                    },
+                  }),
                 },
                 null,
               ],
@@ -386,11 +407,12 @@ export function createSessionReadMethods(
                   messageId: '$event.messageId',
                   createdAt: '$event.createdAt',
                   role: '$event.role',
-                  text: prefix(string('$event.excerpt'), TEXT_LIMIT),
+                  text: prefix(string('$event.excerpt'), excerptChars),
+                  ...(shorter && { redactionText: '$event.redactionText' }),
                   truncated: {
                     $or: [
                       '$event.moreParts',
-                      { $gt: [{ $strLenCP: string('$event.excerpt') }, TEXT_LIMIT] },
+                      { $gt: [{ $strLenCP: string('$event.excerpt') }, excerptChars] },
                     ],
                   },
                 },
@@ -401,7 +423,7 @@ export function createSessionReadMethods(
         },
       ])
         .read('primary')
-        .option({ maxTimeMS: TIMEOUT_MS });
+        .option({ maxTimeMS: timeoutMs });
       if (!(await current(scope, row))) return null;
       const next = page(rows, limit, ({ _id, createdAt }) => ({
         id: String(_id),
@@ -420,12 +442,12 @@ export function createSessionReadMethods(
       })
         .select('-_id tokenType rawAmount tokenValue')
         .sort({ _id: -1 })
-        .limit(LEDGER_LIMIT + 1)
+        .limit(ledgerRows + 1)
         .read('primary')
-        .maxTimeMS(TIMEOUT_MS)
+        .maxTimeMS(timeoutMs)
         .lean<UsageRow[]>();
       if (!(await current(scope, row))) return null;
-      const capped = rows.length > LEDGER_LIMIT;
+      const capped = rows.length > ledgerRows;
       if (capped) rows.pop();
       return { rows, capped };
     },

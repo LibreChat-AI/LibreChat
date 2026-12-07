@@ -598,6 +598,46 @@ describe('agent builder configuration', () => {
   });
 });
 
+describe('session read budgets', () => {
+  const parse = (sessionReadBudgets: unknown) =>
+    configSchema.safeParse({ version: '1.3.0', endpoints: { agents: { sessionReadBudgets } } });
+
+  it('keeps the switch off and resolves omitted fields to the original budgets', () => {
+    expect(parse(undefined).data?.endpoints?.agents).toMatchObject({ sessionReads: false });
+    expect(parse({}).data?.endpoints?.agents?.sessionReadBudgets).toEqual({
+      timeoutMs: 2000,
+      ledgerRows: 500,
+      excerptChars: 1600,
+      excerptParts: 16,
+    });
+    expect(
+      parse({ timeoutMs: 10_000, ledgerRows: 1, excerptParts: 2 }).data?.endpoints?.agents
+        ?.sessionReadBudgets,
+    ).toEqual({
+      timeoutMs: 10_000,
+      ledgerRows: 1,
+      excerptChars: 1600,
+      excerptParts: 2,
+    });
+  });
+
+  it.each([
+    ['timeoutMs', 99],
+    ['timeoutMs', 10_001],
+    ['timeoutMs', '2000'],
+    ['ledgerRows', 0],
+    ['ledgerRows', 501],
+    ['ledgerRows', 1.5],
+    ['excerptChars', 0],
+    ['excerptChars', 1601],
+    ['excerptParts', 0],
+    ['excerptParts', 17],
+    ['unknown', 1],
+  ])('rejects %s = %p', (key, value) => {
+    expect(parse({ [key]: value }).success).toBe(false);
+  });
+});
+
 describe('linked instructions configuration', () => {
   it('defaults optional reads and the native cache TTL, and bounds operator overrides', () => {
     expect(agentsEndpointSchema.parse({}).linkedInstructions).toBeUndefined();
