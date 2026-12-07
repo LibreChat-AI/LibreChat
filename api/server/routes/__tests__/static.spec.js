@@ -12,6 +12,13 @@ jest.mock('~/config/paths', () => ({
   imageOutput: mockTestDir,
 }));
 
+/** `beforeEach` resets the module registry, which also loaded these packages whole again for every
+ * test. Neither holds state a test reads, so one copy of each serves every load. */
+const mockActualSchemas = jest.requireActual('@librechat/data-schemas');
+const mockActualApi = jest.requireActual('@librechat/api');
+jest.mock('@librechat/data-schemas', () => mockActualSchemas);
+jest.mock('@librechat/api', () => mockActualApi);
+
 describe('Static Route Integration', () => {
   let app;
   let staticRoute;
