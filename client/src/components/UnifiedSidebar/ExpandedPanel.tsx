@@ -271,6 +271,7 @@ function ExpandedPanel({
       style={
         {
           width: pxToRem(showLabels ? LABELED_WIDTH : COLLAPSED_WIDTH),
+          '--sidebar-labeled-width': pxToRem(LABELED_WIDTH),
           '--sidebar-navigation-duration': `${TRANSITION_MS}ms`,
           '--sidebar-navigation-easing': EASING,
         } as CSSProperties

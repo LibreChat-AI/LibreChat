@@ -37,6 +37,59 @@
   padding-block: 0;
 }
 
+/* The usage card and the collapsed ring share one slot. The card holds its labeled
+ * width and is clipped by the rail, so its text never reflows while the width animates;
+ * the slot grows to the card with the rail and both faces fade like the labels. */
+[data-sidebar-labels] [data-sidebar-usage] {
+  display: grid;
+  grid-template-rows: 0fr;
+  min-height: 2.25rem;
+  transition: grid-template-rows var(--sidebar-navigation-duration) var(--sidebar-navigation-easing);
+}
+
+[data-sidebar-labels='true'] [data-sidebar-usage] {
+  grid-template-rows: 1fr;
+}
+
+[data-sidebar-usage-card] {
+  min-height: 0;
+  overflow: hidden;
+  opacity: 0;
+  visibility: hidden;
+  transition:
+    opacity 180ms ease,
+    visibility 180ms;
+}
+
+[data-sidebar-usage-card] [data-usage-card] {
+  width: calc(var(--sidebar-labeled-width) - 1.0625rem);
+}
+
+[data-sidebar-usage-ring] {
+  position: absolute;
+  inset-block-end: 0;
+  inset-inline-start: 0;
+  opacity: 1;
+  transition:
+    opacity 180ms ease,
+    visibility 180ms;
+}
+
+[data-sidebar-labels='true'] [data-sidebar-usage-ring] {
+  opacity: 0;
+  visibility: hidden;
+}
+
+[data-sidebar-labels='true'] [data-sidebar-usage-card] {
+  opacity: 1;
+  visibility: visible;
+  transition-delay: 80ms;
+}
+
+[data-sidebar-labels] [data-testid='nav-user'] {
+  width: 100%;
+}
+
 [data-sidebar-brand] {
   opacity: 0;
   visibility: hidden;
@@ -90,6 +143,9 @@
 [data-sidebar-shell][data-sidebar-transition='none'] [data-sidebar-panel-fade],
 [data-sidebar-panel-fade][data-sidebar-transition='none'],
 [data-sidebar-labels][data-sidebar-transition='none'],
+[data-sidebar-labels][data-sidebar-transition='none'] [data-sidebar-usage],
+[data-sidebar-labels][data-sidebar-transition='none'] [data-sidebar-usage-card],
+[data-sidebar-labels][data-sidebar-transition='none'] [data-sidebar-usage-ring],
 [data-sidebar-labels][data-sidebar-transition='none'] [data-sidebar-brand],
 [data-sidebar-labels][data-sidebar-transition='none'] [data-sidebar-navigation-label] {
   transition: none;
@@ -99,6 +155,9 @@
   [data-sidebar-shell],
   [data-sidebar-panel-fade],
   [data-sidebar-labels],
+  [data-sidebar-usage],
+  [data-sidebar-usage-card],
+  [data-sidebar-usage-ring],
   [data-sidebar-brand],
   [data-sidebar-navigation-label] {
     transition: none;

@@ -2,6 +2,7 @@ import AxeBuilder from '@axe-core/playwright';
 import { expect, test } from '@playwright/test';
 import type { Page } from '@playwright/test';
 import { NEW_CHAT_PATH } from '../helpers';
+import { openSidebar } from './sidebar';
 
 /**
  * The labeled rail opens with the brand and its toggle on one row, lists Agent Marketplace with
@@ -10,7 +11,7 @@ import { NEW_CHAT_PATH } from '../helpers';
  */
 test.use({ serviceWorkers: 'block' });
 
-async function open(page: Page, labels: boolean, tokenCredits = 80000) {
+async function open(page: Page, labels: boolean, tokenCredits = 80000, drawer = false) {
   await page.addInitScript((value) => {
     localStorage.setItem('sidebarLabels', JSON.stringify(value ? 'labels' : 'icons'));
   }, labels);
@@ -45,8 +46,107 @@ async function open(page: Page, labels: boolean, tokenCredits = 80000) {
     }),
   );
   await page.goto(NEW_CHAT_PATH, { timeout: 15000 });
+  if (drawer) {
+    await openSidebar(page);
+  }
   await expect(page.getByTestId('account-usage-button')).toBeVisible({ timeout: 30000 });
 }
+
+type Frame = { card: number[]; title: number[]; name: number[]; avatar: number[]; width: number };
+
+/** Every painted frame of the rail while its labels switch, so mid-animation wrapping shows. */
+async function sample(page: Page, labels: boolean): Promise<Frame[]> {
+  await page.evaluate(() => {
+    const rect = (el: Element | null) => {
+      const box = el?.getBoundingClientRect();
+      return box ? [box.left, box.top, box.width, box.height].map(Math.round) : [];
+    };
+    const frames: Frame[] = [];
+    const w = window as unknown as { __frames: Frame[]; __sampling: boolean };
+    w.__frames = frames;
+    w.__sampling = true;
+    const tick = () => {
+      const card = document.querySelector('[data-usage-card]');
+      const user = document.querySelector('[data-testid="nav-user"]');
+      frames.push({
+        card: rect(card),
+        title: rect(card?.querySelector('span span') ?? null),
+        name: rect(user?.querySelector('[data-sidebar-navigation-label] span') ?? null),
+        avatar: rect(user?.firstElementChild ?? null),
+        width: Math.round(
+          document.querySelector('[data-sidebar-labels]')?.getBoundingClientRect().width ?? 0,
+        ),
+      });
+      if (w.__sampling) {
+        requestAnimationFrame(tick);
+      }
+    };
+    requestAnimationFrame(tick);
+  });
+  await page.getByTestId('sidebar-labels-switch').click();
+  await expect
+    .poll(async () =>
+      page.locator('[data-sidebar-labels]').evaluate((el) => el.getBoundingClientRect().width),
+    )
+    .toBe(labels ? 224 : 52);
+  return page.evaluate(() => {
+    const w = window as unknown as { __frames: Frame[]; __sampling: boolean };
+    w.__sampling = false;
+    return w.__frames;
+  });
+}
+
+async function openLabelsSwitch(page: Page) {
+  await page.getByTestId('nav-user').click();
+  await page.getByRole('menuitem', { name: /^settings$/i }).click();
+  await expect(page.getByTestId('sidebar-labels-switch')).toBeVisible();
+}
+
+{
+  test.describe('rail motion', () => {
+    test.use({ viewport: { width: 1280, height: 800 }, isMobile: false, hasTouch: false });
+
+    for (const labels of [true, false]) {
+      test(`usage card and account name never reflow while labels turn ${labels ? 'on' : 'off'} @scenario:sidebar-usage-no-reflow`, async ({
+        page,
+      }) => {
+        await open(page, !labels, 6000);
+        await openLabelsSwitch(page);
+        const frames = (await sample(page, labels)).filter((f) => f.width > 0);
+        expect(frames.length).toBeGreaterThan(4);
+        const settled = labels ? frames.at(-1)! : frames[0];
+        const shown = frames.filter((f) => f.card.length === 4 && f.card[2] > 0);
+        expect(shown.length).toBeGreaterThan(0);
+        for (const frame of shown) {
+          /** The title stays one line and the card keeps its labeled width. */
+          expect(frame.title[3]).toBe(settled.title[3]);
+          expect(frame.title[2]).toBe(settled.title[2]);
+          expect(frame.card[2]).toBe(settled.card[2]);
+          /** The avatar stays put and the name never changes line count. */
+          expect(frame.avatar[0]).toBe(settled.avatar[0]);
+          expect(frame.name[3]).toBe(settled.name[3]);
+        }
+      });
+    }
+  });
+}
+
+test.describe('mobile drawer', () => {
+  test.use({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+
+  test('keeps the icon usage control and the avatar-only account button @scenario:sidebar-usage-mobile', async ({
+    page,
+  }) => {
+    await open(page, true, 6000, true);
+    const gauge = page.getByTestId('account-usage-button');
+    await expect(gauge).toHaveCount(1);
+    await expect(gauge).not.toContainText('Current usage');
+    const user = page.getByTestId('nav-user');
+    const box = await user.boundingBox();
+    expect(Math.round(box?.width ?? 0)).toBe(36);
+    await expect(user.getByText('Dev User')).toBeHidden();
+  });
+});
 
 test.describe('desktop rail', () => {
   test.use({ viewport: { width: 1280, height: 800 }, isMobile: false, hasTouch: false });

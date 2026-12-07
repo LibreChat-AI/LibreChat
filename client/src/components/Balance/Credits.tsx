@@ -108,6 +108,7 @@ export default function Credits({ mobile = false, labels = false }: CreditsProps
   const [hovered, setHovered] = useState(false);
   const [pinned, setPinned] = useState(false);
   const triggerRef = useRef<HTMLButtonElement>(null);
+  const cardRef = useRef<HTMLButtonElement>(null);
   const openingSettings = useRef(false);
   /** Closing the popover returns focus to the row, which would reopen the preview */
   const returning = useRef(false);
@@ -133,7 +134,7 @@ export default function Credits({ mobile = false, labels = false }: CreditsProps
   const figure = state.status === 'success' ? usageFigure(state.summary, currency) : null;
   const value = figure?.value ?? null;
   const unit = figure ? localize(figure.unit) : '';
-  const card = labels && !mobile;
+  const rail = !mobile;
   const used = state.status === 'success' ? state.summary.usedPercent : null;
 
   const manage = () => {
@@ -143,34 +144,33 @@ export default function Credits({ mobile = false, labels = false }: CreditsProps
     openSettings({
       tab: SettingsTabValues.ACCOUNT,
       section: 'billing',
-      trigger: triggerRef.current,
+      trigger: (labels && !mobile ? cardRef : triggerRef).current,
     });
   };
 
-  if (card) {
-    /** The card already shows everything the details would, so it goes straight to the usage
-     *  settings: no preview to open, and no hover fill that would suggest one. */
-    return (
-      <Button
-        ref={triggerRef}
-        variant="meter"
-        size="stack"
-        className="w-full shrink-0"
-        aria-label={`${label}${value != null ? `, ${value} ${unit}` : ''}, ${localize('com_ui_manage_usage')}`}
-        data-usage-card
-        data-testid="account-usage-button"
-        onClick={manage}
-      >
-        <Face
-          state={state}
-          currency={currency}
-          label={localize('com_ui_current_usage')}
-          value={value}
-          unit={unit}
-        />
-      </Button>
-    );
-  }
+  /** The card already shows everything the details would, so it goes straight to the usage
+   *  settings: no preview to open, and no hover fill that would suggest one. */
+  const card = (
+    <Button
+      ref={cardRef}
+      variant="meter"
+      size="stack"
+      className="shrink-0"
+      aria-label={`${label}${value != null ? `, ${value} ${unit}` : ''}, ${localize('com_ui_manage_usage')}`}
+      data-usage-card
+      data-testid={labels ? 'account-usage-button' : undefined}
+      tabIndex={labels ? undefined : -1}
+      onClick={manage}
+    >
+      <Face
+        state={state}
+        currency={currency}
+        label={localize('com_ui_current_usage')}
+        value={value}
+        unit={unit}
+      />
+    </Button>
+  );
 
   const body = (
     <>
@@ -187,7 +187,7 @@ export default function Credits({ mobile = false, labels = false }: CreditsProps
     </>
   );
 
-  return (
+  const ring = (
     <Popover
       open={pinned}
       onOpenChange={(next) => {
@@ -227,7 +227,7 @@ export default function Credits({ mobile = false, labels = false }: CreditsProps
               onPointerEnter={() => {
                 returning.current = false;
               }}
-              data-testid="account-usage-button"
+              data-testid={rail && labels ? undefined : 'account-usage-button'}
             >
               <Gauge percent={used ?? 0} indeterminate={used == null} tone={tone} />
             </Button>
@@ -265,5 +265,30 @@ export default function Credits({ mobile = false, labels = false }: CreditsProps
         </PopoverContent>
       </PopoverPortal>
     </Popover>
+  );
+
+  if (!rail) {
+    return ring;
+  }
+
+  /** Both faces stay mounted so the rail can cross-fade them with its labels: the card keeps
+   *  its labeled width while the rail grows, so its text never reflows mid-animation. */
+  return (
+    <div data-sidebar-usage="" className="relative">
+      <div
+        data-sidebar-usage-card=""
+        aria-hidden={!labels}
+        inert={labels ? undefined : ('' as unknown as boolean)}
+      >
+        {card}
+      </div>
+      <div
+        data-sidebar-usage-ring=""
+        aria-hidden={labels}
+        inert={labels ? ('' as unknown as boolean) : undefined}
+      >
+        {ring}
+      </div>
+    </div>
   );
 }
