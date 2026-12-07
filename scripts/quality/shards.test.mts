@@ -43,6 +43,7 @@ assert.equal(subject.enabled, true);\n`,
   const script = `import { Stryker } from ${JSON.stringify(import.meta.resolve('@stryker-mutator/core'))};
 import { mutationTarget } from ${JSON.stringify(new URL('./risk.mts', import.meta.url).href)};
 import { planShards, mutantKey, assertMutants, mutationPatterns } from ${JSON.stringify(new URL('./shards.mts', import.meta.url).href)};
+import { assignment, CHECKER_NAME, dropForeign } from ${JSON.stringify(new URL('./checker.mts', import.meta.url).href)};
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 const source = readFileSync('subject[one].js', 'utf8');
 const target = mutationTarget('subject[one].js', source, [{start: 1, count: 6}]);
@@ -51,18 +52,23 @@ writeFileSync('plan.json', JSON.stringify(plan));
 for (const index of [0,1,2,3,4]) {
   const shard = plan.shards[index - 1];
   const targets = shard?.targets ?? [target];
-  const output = 'report-' + index;
+  const output = process.cwd() + '/report-' + index;
   mkdirSync(output);
   writeFileSync(output + '/functions.json', JSON.stringify(targets));
   if (shard?.expected.length === 0) continue;
-  const results = await new Stryker({
-    plugins: [${JSON.stringify(new URL('./progress.mts', import.meta.url).href)}],
+  // As run.mts does: the checker skips, and the results and JSON report drop, other shards' mutants.
+  const foreign = new Set(shard ? assignment(plan, index, process.cwd()).foreign : []);
+  if (shard) writeFileSync(output + '/assignment.json', JSON.stringify(assignment(plan, index, process.cwd())));
+  const results = (await new Stryker({
+    plugins: [${JSON.stringify(new URL('./progress.mts', import.meta.url).href)}, ${JSON.stringify(new URL('./checker.mts', import.meta.url).href)}],
+    checkers: shard ? [CHECKER_NAME] : [],
     testRunner: 'command', commandRunner: { command: ${JSON.stringify(JSON.stringify(process.execPath) + ' test.cjs')} },
     ignorePatterns: ['**', '!subject[[]one].js', '!test.cjs'],
     mutate: mutationPatterns(targets), reporters: ['function-progress', 'json'],
     jsonReporter: {fileName: output + '/mutation.json'},
     coverageAnalysis: 'off', concurrency: 1, timeoutMS: 1000, thresholds: {break: 0},
-  }).runMutationTest();
+  }).runMutationTest()).filter((m) => !foreign.has(mutantKey('subject[one].js', m)));
+  writeFileSync(output + '/mutation.json', JSON.stringify(dropForeign(JSON.parse(readFileSync(output + '/mutation.json', 'utf8')), foreign)));
   if (shard) assertMutants(shard.expected, results.map(m => mutantKey('subject[one].js', m)));
 }`;
   writeFileSync(join(directory, 'run.mjs'), script);
