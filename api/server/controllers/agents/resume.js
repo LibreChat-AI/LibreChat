@@ -66,6 +66,7 @@ const {
   applyForcedTemporaryRequest,
   applyResumeRetention,
   announceReply,
+  persistFixedOccurrence,
 } = require('@librechat/api');
 const { disposeClient } = require('~/server/cleanup');
 const { decryptMetadata } = require('~/server/services/ActionService');
@@ -1760,6 +1761,8 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle)
         generationProtocolVersion,
       );
     }
+    const persistOccurrence = (save) =>
+      persistFixedOccurrence(job.metadata, userId, conversationId, save);
     let client = null;
     /** Re-pause progress failures use the action/epoch-scoped terminal CAS. The
      * generic resume catch must not subsequently call completeJob, because the
@@ -2073,7 +2076,7 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle)
         addConvoToolApprovalAllows,
       });
       if (eventActorResumePromise == null) {
-        await resumeClient();
+        await persistOccurrence(resumeClient);
       } else {
         eventActorContinuationStarted = true;
         eventActorStartGate.resolve(async (actorContext) => {
@@ -2081,7 +2084,7 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle)
           client.eventActorCheckpointId = actorContext.checkpointId;
           client.eventActorInvocationId = actorContext.invocationId;
           client.eventActorContinuation = actorContext.continuation;
-          return resumeClient();
+          return persistOccurrence(resumeClient);
         });
         const actorResult = await eventActorResumePromise;
         if (actorResult.execution.status === 'suspended') {
@@ -2128,14 +2131,16 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle)
             // overwrites content and merges attachments onto the saved message. A failed
             // required write must reject into the error-finalization path rather than expose
             // the next action while its preceding segment is absent from durable history.
-            await persistRePauseProgress({
-              req,
-              client,
-              job,
-              streamId,
-              conversationId,
-              pendingAction,
-            });
+            await persistOccurrence(() =>
+              persistRePauseProgress({
+                req,
+                client,
+                job,
+                streamId,
+                conversationId,
+                pendingAction,
+              }),
+            );
           } catch (pausePersistenceError) {
             pausePersistenceFailed = true;
             try {
@@ -2212,17 +2217,19 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle)
         return;
       }
 
-      await finalizeResumedTurn({
-        pendingAction,
-        req,
-        client,
-        job,
-        streamId,
-        conversationId,
-        addTitle,
-        checkpointGeneration,
-        appliedEventActor,
-      });
+      await persistOccurrence(() =>
+        finalizeResumedTurn({
+          pendingAction,
+          req,
+          client,
+          job,
+          streamId,
+          conversationId,
+          addTitle,
+          checkpointGeneration,
+          appliedEventActor,
+        }),
+      );
     } catch (err) {
       await rejectPendingEventActorResume(err);
       logGenerationResumeFailure(err, streamId);

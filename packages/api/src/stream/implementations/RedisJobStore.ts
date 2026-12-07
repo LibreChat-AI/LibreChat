@@ -6130,6 +6130,7 @@ export class RedisJobStore implements IJobStoreV2 {
           : parseScheduleMCPCompletion(data.scheduleMCPCompletion, true),
       scheduleId: data.scheduleId || undefined,
       scheduledFor: data.scheduledFor || undefined,
+      fixedScheduleToken: data.fixedScheduleToken || undefined,
       scheduleConfigRevision: data.scheduleConfigRevision
         ? parseInt(data.scheduleConfigRevision, 10)
         : undefined,

@@ -192,6 +192,7 @@ export type TriggerRunOrigin = {
  * receipt on the row after the write.
  */
 export type TriggerRunSettlement = TriggerRunOrigin & {
+  fixedSchedule?: boolean;
   status: TriggerRunEnd;
   error?: string;
   mcp?: ScheduleMCPOutcome[];

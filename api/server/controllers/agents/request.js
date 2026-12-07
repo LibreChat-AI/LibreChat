@@ -93,6 +93,9 @@ const {
 
   admitTurnTitle,
   settleStoppedTurn,
+  loadFixedOccurrence,
+  persistFixedOccurrence,
+  drainFixedOccurrenceSnapshots,
 } = require('@librechat/api');
 const { disposeClient } = require('~/server/cleanup');
 const {
@@ -105,6 +108,7 @@ const settleTriggeredRun = require('~/server/services/Events/settle');
 const {
   saveMessage,
   settleCompactionSnapshot,
+  getFixedScheduleTarget,
   saveConvo,
   getMessages,
   getConvo,
@@ -1635,6 +1639,10 @@ const ResumableAgentController = async (req, res, next, initializeClient, genera
   let appendEpoch;
   let providerExecutionId;
   let releaseEventChildLease;
+  let occurrenceJob;
+  let disconnectSnapshots;
+  const persistOccurrence = (save) =>
+    persistFixedOccurrence(occurrenceJob, userId, conversationId, save);
   let scheduleTerminalOutcomeRecorded = false;
   const settleScheduledRun = async ({ status, error, clearConversationId = false }) => {
     if (!scheduleId) {
@@ -1745,6 +1753,11 @@ const ResumableAgentController = async (req, res, next, initializeClient, genera
             ),
           ),
         );
+    const fixedScheduleToken = await loadFixedOccurrence(
+      req,
+      { userId, conversationId, deliveryKey: clientRequestId, isNewConversation: isNewConvo },
+      getFixedScheduleTarget,
+    );
     const job = await GenerationJobManager.createJob(streamId, userId, conversationId, {
       startupTelemetry,
       ...(recoveredSteerId && { recoveredSteerId }),
@@ -1808,6 +1821,7 @@ const ResumableAgentController = async (req, res, next, initializeClient, genera
           ? {
               scheduleId,
               scheduledFor,
+              ...(fixedScheduleToken && { fixedScheduleToken }),
               preserveForScheduleReconcile: true,
               ...(Number.isSafeInteger(scheduleConfigRevision) && {
                 scheduleConfigRevision,
@@ -1821,6 +1835,7 @@ const ResumableAgentController = async (req, res, next, initializeClient, genera
         userMessage: preliminaryUserMessage,
       },
     });
+    occurrenceJob = job.metadata;
     startupTelemetry?.mark('job_created');
     generationProtocolVersion = negotiateExistingGenerationProtocol(req, job);
     jobCreatedAt = job.createdAt; // Capture creation time to detect job replacement
@@ -1921,7 +1936,7 @@ const ResumableAgentController = async (req, res, next, initializeClient, genera
             initialAgentId: verifiedInitialAgentId,
           },
         }),
-        save: saveErrorTurn,
+        save: (...args) => persistOccurrence(() => saveErrorTurn(...args)),
         settle: () => disconnectSnapshots.settle(),
       },
     });
@@ -2131,7 +2146,7 @@ const ResumableAgentController = async (req, res, next, initializeClient, genera
         logger.error('[ResumableAgentController] Error saving partial response:', error);
       }
     };
-    const disconnectSnapshots = createDisconnectSnapshotQueue({
+    disconnectSnapshots = createDisconnectSnapshotQueue({
       owner: {
         streamId,
         createdAt: jobCreatedAt,
@@ -2140,7 +2155,7 @@ const ResumableAgentController = async (req, res, next, initializeClient, genera
         settle: settleCompactionSnapshot,
       },
       isCompaction,
-      persist: persistDisconnectSnapshot,
+      persist: (content) => persistOccurrence(() => persistDisconnectSnapshot(content)),
       readContent: async () =>
         (await GenerationJobManager.getJobStore().getContentParts(streamId, jobCreatedAt))
           ?.content ?? [],
@@ -2226,6 +2241,7 @@ const ResumableAgentController = async (req, res, next, initializeClient, genera
         }
         client = null;
         if (providerExecutionId) {
+          await drainFixedOccurrenceSnapshots(occurrenceJob, disconnectSnapshots);
           await GenerationJobManager.markProviderExecutionDrained?.(
             streamId,
             jobCreatedAt,
@@ -3476,7 +3492,7 @@ const ResumableAgentController = async (req, res, next, initializeClient, genera
     };
 
     // Start generation and handle any unhandled errors
-    void startGeneration()
+    void persistOccurrence(startGeneration)
       .catch(async (err) => {
         logger.error(
           '[ResumableAgentController] Unhandled error in background generation',
@@ -3524,6 +3540,7 @@ const ResumableAgentController = async (req, res, next, initializeClient, genera
         /** The title is the conversation's own task now: follow-up turns waiting on this
          *  provider's drain never wait for it. */
         await title?.release();
+        await drainFixedOccurrenceSnapshots(occurrenceJob, disconnectSnapshots);
         await finalization.drain(releaseEventChildLease);
       })
       .catch((drainError) => {
@@ -3646,14 +3663,16 @@ const ResumableAgentController = async (req, res, next, initializeClient, genera
       const completionPromise = persistInitializationError
         ? GenerationJobManager.completeJob(streamId, initializationError, jobCreatedAt, {
             beforeErrorPublication: () =>
-              savePrivateTextErrorTurn(req, error, () =>
-                saveErrorTurn(req, {
-                  conversationId,
-                  endpointOption,
-                  isNewConvo,
-                  errorText: initializationError,
-                  initialAgentId: verifiedInitialAgentId,
-                }),
+              persistOccurrence(() =>
+                savePrivateTextErrorTurn(req, error, () =>
+                  saveErrorTurn(req, {
+                    conversationId,
+                    endpointOption,
+                    isNewConvo,
+                    errorText: initializationError,
+                    initialAgentId: verifiedInitialAgentId,
+                  }),
+                ),
               ),
           })
         : GenerationJobManager.completeJob(streamId, initializationError, jobCreatedAt);
@@ -3682,6 +3701,7 @@ const ResumableAgentController = async (req, res, next, initializeClient, genera
       disposeClient(client);
     }
     if (jobCreatedAt != null && providerExecutionId) {
+      await drainFixedOccurrenceSnapshots(occurrenceJob, disconnectSnapshots);
       await GenerationJobManager.markProviderExecutionDrained?.(
         streamId,
         jobCreatedAt,

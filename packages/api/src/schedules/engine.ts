@@ -59,6 +59,12 @@ export function startScheduleEngine(deps: ScheduleEngineDeps): ScheduleEngine {
       await runAsSystem(async () => deps.reconcileRetainedJobs?.()).catch((error) =>
         logger.warn('[schedules] retained job recovery deferred:', error),
       );
+      await runAsSystem(async () =>
+        deps.reconcileFixedHolds?.(
+          new Date(Date.now() - RECONCILE_MIN_RUN_AGE_MS),
+          RECONCILE_BATCH,
+        ),
+      ).catch((error) => logger.warn('[schedules] fixed hold release deferred:', error));
       const limits = await deps.getLimits();
       const runs = await runAsSystem(() =>
         deps.methods.getRunsForReconciliation(

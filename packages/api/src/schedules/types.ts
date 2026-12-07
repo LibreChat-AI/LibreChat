@@ -199,6 +199,7 @@ export interface ScheduleEngineDeps {
   /** Retried even when Mongo has no active/unbookkept run left to enumerate. Resolves how many
    *  retained jobs it examined when it reports one. */
   reconcileRetainedJobs?: () => Promise<number | void>;
+  reconcileFixedHolds?: (olderThan: Date, limit: number) => Promise<void>;
   /** Host erasure fence for exact-generation receipt acknowledgements. */
   eraseSettledSchedule?: ScheduleMethods['eraseScheduleIfDrained'];
   preflightMCP: ScheduleMCPPreflight;

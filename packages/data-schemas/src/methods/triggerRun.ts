@@ -428,7 +428,7 @@ export type TriggerRuns = {
     (ref: TriggerRunRef, row: EventRunSkip): Promise<TriggerRunOrigin | null | TriggerRunBlocked>;
   };
   /** Marks a run as settled with its subject, once the subject's own step has landed. */
-  settled: (ref: TriggerRunRef) => Promise<void>;
+  settled: (ref: TriggerRunRef, fixed?: boolean) => Promise<void>;
   /**
    * The latest runs of one subscription that belong to one owner, the latest fired first and
    * at most `limit`: started, ended, skipped and refused alike. Nothing for any other kind.
@@ -1110,12 +1110,14 @@ export function createTriggerRuns(mongoose: typeof import('mongoose')): TriggerR
         update(status, error),
         { new: true },
       )
+      .select('+fixedScheduleTarget')
       .lean<Row>();
     if (row == null && overridable) {
       row = await Run()
         .findOneAndUpdate({ $and: [live, { $or: refusals() }] }, update('error', refusal), {
           new: true,
         })
+        .select('+fixedScheduleTarget')
         .lean<Row>();
       status = 'error';
       error = refusal;
@@ -1123,6 +1125,7 @@ export function createTriggerRuns(mongoose: typeof import('mongoose')): TriggerR
     if (row == null) return null;
     return {
       status,
+      ...(row.fixedScheduleTarget != null && { fixedSchedule: true }),
       error,
       mcp: row.mcp,
       firedAt: row.firedAt ?? now,
@@ -1169,10 +1172,13 @@ export function createTriggerRuns(mongoose: typeof import('mongoose')): TriggerR
     return { firedAt: existing.firedAt ?? now, revision: existing.configRevision };
   }
 
-  async function settled(ref: TriggerRunRef): Promise<void> {
+  async function settled(ref: TriggerRunRef, fixed = false): Promise<void> {
     const at = where(ref);
     if (at == null) return;
-    await Run().updateOne(at, { $set: { bookkept: true } });
+    await Run().updateOne(fixed ? { ...at, fixedScheduleTarget: { $exists: true } } : at, {
+      $set: { bookkept: true },
+      ...(fixed && { $unset: { settledAt: 1 } }),
+    });
   }
 
   async function recent(

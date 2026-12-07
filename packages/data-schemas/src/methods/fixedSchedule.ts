@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { ClientSession, FilterQuery, Model } from 'mongoose';
 import type { IConversation, IMessage } from '~/types';
@@ -17,6 +17,29 @@ interface Scope {
 interface Occurrence extends Scope {
   tenantId?: string;
   token: string;
+}
+
+export interface FixedOccurrence {
+  scheduleId: string;
+  scheduledFor: string | Date;
+  userId: string;
+  tenantId?: string;
+  conversationId: string;
+}
+
+/** Equality fence, not a credential. Only trusted run/job records grant writer scope. */
+export function fixedOccurrenceToken(ref: FixedOccurrence): string {
+  return createHash('sha256')
+    .update(
+      JSON.stringify([
+        ref.scheduleId,
+        new Date(ref.scheduledFor).toISOString(),
+        ref.userId,
+        ref.tenantId ?? null,
+        ref.conversationId,
+      ]),
+    )
+    .digest('hex');
 }
 
 const writer = new AsyncLocalStorage<Occurrence>();

@@ -3363,6 +3363,7 @@ class GenerationJobManagerClass {
         trigger: jobData.trigger,
         scheduleId: jobData.scheduleId,
         scheduledFor: jobData.scheduledFor,
+        fixedScheduleToken: jobData.fixedScheduleToken,
         scheduleConfigRevision: jobData.scheduleConfigRevision,
         scheduleManual: jobData.scheduleManual,
         scheduleMCPCompletion: jobData.scheduleMCPCompletion,

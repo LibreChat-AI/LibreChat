@@ -13,6 +13,7 @@ import { attachAskUserQuestionAnswers, attachAskUserQuestionArgs } from './hitl/
 import { saveAbortedUserMessage } from '~/protection/private/submission';
 import { hasPersistableAbortContent } from '~/stream/abortContent';
 import { announceStoppedReply } from '~/conversations/announce';
+import { persistFixedOccurrence } from '~/schedules/occurrence';
 import { resolveAbortedTurnPersistence } from './compaction';
 import { buildAbortedResponseMetadata } from './usage';
 import { isListedChatJob } from '~/stream/metadata';
@@ -280,13 +281,15 @@ export async function stopGeneration(
      * and whose graph must not see a stale HITL checkpoint. Throwing makes the manager
      * publish a conservative reconciliation frame instead of an unsafe normal FINAL. */
     beforePublish: (pending) =>
-      persistStoppedTurn(pending, {
-        input,
-        deps,
-        shouldPruneCheckpoint,
-        checkpointNamespace,
-        checkpointGeneration,
-      }),
+      persistFixedOccurrence(pending.jobData ?? undefined, user.id, streamId, () =>
+        persistStoppedTurn(pending, {
+          input,
+          deps,
+          shouldPruneCheckpoint,
+          checkpointNamespace,
+          checkpointGeneration,
+        }),
+      ),
   });
 
   // The abort did not land (replaced/still-active/already-settled), so no persistence is in

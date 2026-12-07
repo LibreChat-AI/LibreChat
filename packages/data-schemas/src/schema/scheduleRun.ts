@@ -46,6 +46,7 @@ const scheduleRunSchema: Schema<IScheduleRunDocument> = new Schema(
     conversationId: {
       type: String,
     },
+    fixedScheduleTarget: { type: String, select: false },
     checkpointNamespace: {
       type: String,
       select: false,
@@ -273,6 +274,15 @@ scheduleRunSchema.index({ status: 1, firedAt: 1 });
 // Non-terminal reconciliation windows sort on {reconciledAt, firedAt} within a status;
 // without this the round-robin rotation re-sorts the whole live set every tick.
 scheduleRunSchema.index({ status: 1, reconciledAt: 1, firedAt: 1 });
+
+// A terminal run stays discoverable after bookkeeping until its conversation hold is released.
+scheduleRunSchema.index(
+  { bookkept: 1, reconciledAt: 1, firedAt: 1 },
+  {
+    name: 'fixed_schedule_release',
+    partialFilterExpression: { fixedScheduleTarget: { $exists: true } },
+  },
+);
 
 // Owner-scoped automatic-completion admission, including settled occurrences.
 scheduleRunSchema.index({ user: 1, tenantId: 1, conversationId: 1 });

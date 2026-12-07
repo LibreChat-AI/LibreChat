@@ -304,6 +304,8 @@ export interface SerializableJobData {
   /** Trusted schedule identity copied atomically into the generation job. */
   scheduleId?: string;
   scheduledFor?: string;
+  /** Server-only authority for this occurrence’s fixed destination. */
+  fixedScheduleToken?: string;
   scheduleConfigRevision?: number;
   scheduleManual?: boolean;
   /** Original schedule root for a legacy completion, never occurrence bookkeeping. */
@@ -574,6 +576,7 @@ export type JobMetadataPatch = Partial<
     | 'trigger'
     | 'scheduleId'
     | 'scheduledFor'
+    | 'fixedScheduleToken'
     | 'scheduleConfigRevision'
     | 'scheduleManual'
     | 'scheduleMCPCompletion'

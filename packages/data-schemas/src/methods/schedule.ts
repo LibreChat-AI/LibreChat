@@ -12,8 +12,10 @@ import type {
 import type { TriggerRunReservation, TriggerRunClaim, ScheduleRunRef } from '~/types/triggerRun';
 import type { DuplicateKeyError } from './triggerRun';
 import { createTriggerRuns, ACTIVE_RUN_STATUSES, DUPLICATE_KEY } from './triggerRun';
+import { createFixedScheduleHold, fixedOccurrenceToken } from './fixedSchedule';
 import { tenantSafeBulkWrite } from '~/utils/tenantBulkWrite';
 import { createIndexesWithRetry } from '~/utils/retry';
+import { tenantStorage } from '~/config/tenantContext';
 import { holdFiles, holdScope } from './fileHolds';
 import { unchangedRunGrant } from './runGrant';
 
@@ -119,7 +121,18 @@ export interface UpdateScheduleOptions {
   replacesMCPConsent?: ISchedule['mcpConsent'] | null;
 }
 
+export interface ScheduleHoldRef {
+  scheduleId: string;
+  scheduledFor: Date;
+  userId: string;
+  tenantId?: string;
+  conversationId: string;
+}
+
 export type ScheduleMethods = {
+  getFixedScheduleTarget: (ref: ScheduleHoldRef & { deliveryKey: string }) => Promise<boolean>;
+  getScheduleHoldsForRelease: (olderThan: Date, limit: number) => Promise<IScheduleRun[]>;
+  releaseSettledScheduleHold: (ref: ScheduleHoldRef, token: string) => Promise<boolean>;
   /** Resolves live state only for a task's captured schedule identity. */
   /**
    * What a background task's completion turn may still act for. `null` when the schedule is
@@ -313,6 +326,68 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
   const Schedule = () => mongoose.models.Schedule as Model<IScheduleDocument>;
   const ScheduleRun = () => mongoose.models.ScheduleRun as Model<IScheduleRunDocument>;
   const runs = createTriggerRuns(mongoose);
+  const fixed = createFixedScheduleHold(mongoose);
+  const fixedRun = (ref: ScheduleHoldRef) => ({
+    scheduleId: ref.scheduleId,
+    scheduledFor: ref.scheduledFor,
+    user: ref.userId,
+    tenantId: ref.tenantId ?? null,
+    fixedScheduleTarget: ref.conversationId,
+  });
+
+  async function getFixedScheduleTarget(
+    ref: ScheduleHoldRef & { deliveryKey: string },
+  ): Promise<boolean> {
+    const run = await ScheduleRun()
+      .exists({
+        ...fixedRun(ref),
+        deliveryKey: ref.deliveryKey,
+        conversationId: ref.conversationId,
+        status: 'started',
+      })
+      .read('primary');
+    return run != null;
+  }
+
+  async function getScheduleHoldsForRelease(
+    olderThan: Date,
+    limit: number,
+  ): Promise<IScheduleRun[]> {
+    return ScheduleRun()
+      .find({
+        fixedScheduleTarget: { $exists: true },
+        bookkept: true,
+        firedAt: { $lt: olderThan },
+      })
+      .select('+fixedScheduleTarget')
+      .sort({ reconciledAt: 1, firedAt: 1 })
+      .limit(limit)
+      .read('primary')
+      .lean<IScheduleRun[]>();
+  }
+
+  async function releaseSettledScheduleHold(ref: ScheduleHoldRef, token: string): Promise<boolean> {
+    if (token !== fixedOccurrenceToken(ref)) return false;
+    const { fixedScheduleTarget, ...scope } = fixedRun(ref);
+    const settled = await ScheduleRun()
+      .findOne({ ...scope, bookkept: true, status: { $in: TERMINAL_CARD_STATUSES } })
+      .select('fixedScheduleTarget')
+      .read('primary')
+      .lean<Pick<IScheduleRun, 'fixedScheduleTarget'>>();
+    if (!settled) return false;
+    if (settled.fixedScheduleTarget == null) return true;
+    if (settled.fixedScheduleTarget !== fixedScheduleTarget) return false;
+    // Cross-tenant recovery uses the run's immutable partition, not the current user record.
+    await tenantStorage.run({ tenantId: ref.tenantId, userId: ref.userId }, () =>
+      fixed.release({ user: ref.userId, conversationId: ref.conversationId }, token),
+    );
+    await ScheduleRun().updateOne(
+      { ...scope, fixedScheduleTarget },
+      { $unset: { fixedScheduleTarget: 1 }, $set: { settledAt: new Date() } },
+      { timestamps: false },
+    );
+    return true;
+  }
 
   /** One occurrence of a schedule, as the run it started is found by. */
   const occurrence = (scheduleId: string, scheduledFor: string | Date): ScheduleRunRef => ({
@@ -1457,7 +1532,7 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
         expectConfigRevision: settled.revision,
       });
     }
-    await runs.settled(ref);
+    await runs.settled(ref, settled.fixedSchedule);
   }
 
   async function recordSkippedRun(
@@ -1593,7 +1668,10 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
     // retries) after the fact, and stamping the replay time onto lastRun would keep
     // walking the card's timestamp forward every time the recovery path fires.
     const ref = occurrence(params.scheduleId, params.scheduledFor);
-    const run = await runs.get(ref, ['revision', 'firedAt']);
+    const run = await ScheduleRun()
+      .findOne({ scheduleId: params.scheduleId, scheduledFor: params.scheduledFor, kind: null })
+      .select('configRevision firedAt fixedScheduleTarget')
+      .lean<Pick<IScheduleRun, 'configRevision' | 'firedAt' | 'fixedScheduleTarget'>>();
     const firedAt = run?.firedAt ?? new Date();
     if (params.status === 'skipped_balance') {
       await applyBalanceSkipBookkeeping({
@@ -1601,7 +1679,7 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
         scheduledFor: params.scheduledFor,
         firedAt,
         conversationId: params.conversationId,
-        rowRevision: run?.revision,
+        rowRevision: run?.configRevision,
         balanceSkipDisableThreshold: params.balanceSkipDisableThreshold,
       });
     } else if (params.status === 'skipped_overlap') {
@@ -1609,16 +1687,16 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
         scheduleId: params.scheduleId,
         scheduledFor: params.scheduledFor,
         firedAt,
-        rowRevision: run?.revision,
+        rowRevision: run?.configRevision,
       });
     } else {
       await applyTerminalBookkeeping({
         ...params,
         firedAt,
-        expectConfigRevision: run?.revision,
+        expectConfigRevision: run?.configRevision,
       });
     }
-    await runs.settled(ref);
+    await runs.settled(ref, run?.fixedScheduleTarget != null);
   }
 
   /**
@@ -2022,7 +2100,10 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
       return false;
     }
     const active = await ScheduleRun()
-      .findOne({ scheduleId: id, status: { $in: ACTIVE_RUN_STATUSES } })
+      .findOne({
+        scheduleId: id,
+        $or: [{ status: { $in: ACTIVE_RUN_STATUSES } }, { fixedScheduleTarget: { $exists: true } }],
+      })
       .select('_id')
       .lean();
     if (active != null) {
@@ -2068,6 +2149,9 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
   }
 
   return {
+    getFixedScheduleTarget,
+    getScheduleHoldsForRelease,
+    releaseSettledScheduleHold,
     ensureScheduleIndexes,
     createSchedule,
     createScheduleWithSlot,

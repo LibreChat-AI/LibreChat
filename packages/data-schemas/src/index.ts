@@ -39,6 +39,11 @@ export {
   createScheduleMCPConsentStorage,
 } from './methods/runGrant';
 export type { OwnedRunGrant, SubscriptionGrantStorage } from './methods/runGrant';
+export {
+  fixedOccurrenceToken,
+  withFixedScheduleWriter,
+  FixedScheduleConflict,
+} from './methods/fixedSchedule';
 export { createTriggerRuns } from './methods/triggerRun';
 export type { TriggerRuns, TriggerRunAnswering, TriggerRunStopping } from './methods/triggerRun';
 export { createConnections } from './methods/connection';
@@ -215,6 +220,7 @@ export {
 } from './types/triggerDelivery';
 export type * from './types';
 export type * from './methods';
+export type { ScheduleHoldRef } from './methods/schedule';
 export {
   AUDIT_ACTIONS,
   AUDIT_CATEGORIES,

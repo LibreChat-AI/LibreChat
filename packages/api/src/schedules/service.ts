@@ -56,6 +56,7 @@ import { getAppConfigOptionsFromUser } from '../app/service';
 import { createTermsBlockCheck } from '../middleware/terms';
 import { OboTokenResolutionError } from '../mcp/oauth/obo';
 import { ScheduledMCPBearerError } from '../mcp/errors';
+import { fixedOccurrenceDrained } from './occurrence';
 import { startScheduleErasureSweep } from './erasure';
 import { isTopologySafeToArm } from './topology';
 import { waitUntilDeadline } from '~/mcp/utils';
@@ -827,6 +828,21 @@ export function createSchedulesService(
         });
       return true;
     },
+    reconcileFixedHolds: async (olderThan, limit) => {
+      const runs = await methods.getScheduleHoldsForRelease(olderThan, limit);
+      for (const run of runs) {
+        if (!run.fixedScheduleTarget) continue;
+        try {
+          await engineDeps.clearReconciledJob(run.fixedScheduleTarget, {
+            scheduleId: run.scheduleId,
+            scheduledFor: run.scheduledFor,
+          });
+        } catch {
+          logger.warn('[schedules] fixed hold release deferred for a run');
+        }
+      }
+      await methods.markRunsReconciled(runs);
+    },
     clearReconciledJob: async (conversationId, identity) => {
       const store = GenerationJobManager.getJobStore();
       if (store == null) {
@@ -846,6 +862,21 @@ export function createSchedulesService(
         job.status === 'requires_action'
       )
         return;
+      if (job.fixedScheduleToken) {
+        const ref = {
+          scheduleId: identity.scheduleId,
+          scheduledFor: new Date(identity.scheduledFor),
+          userId: job.userId,
+          tenantId: job.tenantId,
+          conversationId,
+        };
+        if (!fixedOccurrenceDrained(job, ref)) return;
+        const stop = await methods.getScheduleRunAbortState(ref.scheduleId, ref.scheduledFor);
+        // The general scheduler can age out a Stop stamp to settle the card.
+        // That timeout does not prove a fixed-chat writer has stopped writing.
+        if (stop?.abortSource === 'stop' && !stop.abortPersistedAt) return;
+        if (!(await methods.releaseSettledScheduleHold(ref, job.fixedScheduleToken))) return;
+      }
       if (job.preserveForScheduleReconcile === true)
         await GenerationJobManager.updateMetadata(
           conversationId,
@@ -1557,11 +1588,19 @@ export function createSchedulesService(
               (!latest.admitted || mergeReceipts(mcp, latest.outcomes).length !== mcp.length)
             )
               return false;
-            await GenerationJobManager.updateMetadata(
-              streamId,
-              { preserveForScheduleReconcile: false },
-              jobCreatedAt,
-            );
+            if (current?.createdAt === jobCreatedAt && current.fixedScheduleToken) {
+              await engineDeps.clearReconciledJob(streamId, {
+                scheduleId,
+                scheduledFor,
+                createdAt: jobCreatedAt,
+              });
+            } else {
+              await GenerationJobManager.updateMetadata(
+                streamId,
+                { preserveForScheduleReconcile: false },
+                jobCreatedAt,
+              );
+            }
           } catch (error) {
             logger.warn('[schedules] failed to release terminal outcome evidence:', error);
             return false;

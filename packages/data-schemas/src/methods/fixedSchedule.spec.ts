@@ -6,10 +6,12 @@ import type { IConversation } from '~/types';
 import {
   createFixedScheduleHold,
   FixedScheduleConflict,
+  fixedOccurrenceToken,
   withFixedScheduleWriter,
 } from './fixedSchedule';
 import { createConversationMethods } from './conversation';
 import { tenantStorage } from '~/config/tenantContext';
+import { createScheduleMethods } from './schedule';
 import { createMessageMethods } from './message';
 import { createMethods } from './index';
 import { createModels } from '~/models';
@@ -316,3 +318,52 @@ it('rejects the entire held bulk batch and scopes upserts by conversation on bot
     await expect(methods.bulkSaveMessages([ordinary])).resolves.toMatchObject({ upsertedCount: 1 });
     await expect(methods.bulkSaveMessages([ordinary])).resolves.toMatchObject({ matchedCount: 1 });
   }));
+
+it('keeps a bookkept fixed occurrence discoverable until its exact hold is released', async () => {
+  const methods = createScheduleMethods(mongoose);
+  const owner = new mongoose.Types.ObjectId();
+  const scheduleId = randomUUID();
+  const scheduledFor = new Date(Date.now() - 300_000);
+  const deliveryKey = randomUUID();
+  await inTenant(async () => {
+    const conversationId = randomUUID();
+    await mongoose.models.Conversation.create({
+      user: String(owner),
+      conversationId,
+      endpoint: 'agents',
+    });
+    const ref = { scheduleId, scheduledFor, userId: String(owner), tenantId, conversationId };
+    const token = fixedOccurrenceToken(ref);
+    await methods.reserveStartedRun({
+      scheduleId,
+      scheduledFor,
+      user: owner,
+      tenantId,
+      conversationId,
+      deliveryKey,
+      fixedScheduleTarget: conversationId,
+      firedAt: scheduledFor,
+    });
+    expect(await methods.getFixedScheduleTarget({ ...ref, deliveryKey })).toBe(true);
+    expect(await methods.getFixedScheduleTarget({ ...ref, deliveryKey: 'other' })).toBe(false);
+    expect(await hold.acquire({ user: String(owner), conversationId }, token)).toBe(true);
+    expect(await methods.releaseSettledScheduleHold(ref, token)).toBe(false);
+    await methods.recordRunOutcome({
+      scheduleId,
+      scheduledFor,
+      status: 'interrupted',
+      clearConversationId: true,
+      autoDisableAfterFailures: 3,
+    });
+    const pending = await methods.getScheduleHoldsForRelease(new Date(), 1);
+    expect(pending).toEqual([
+      expect.objectContaining({ bookkept: true, fixedScheduleTarget: conversationId }),
+    ]);
+    expect(pending[0].settledAt).toBeUndefined();
+    expect(await methods.releaseSettledScheduleHold(ref, randomUUID())).toBe(false);
+    expect(await methods.releaseSettledScheduleHold(ref, token)).toBe(true);
+    expect(await methods.getScheduleHoldsForRelease(new Date(), 1)).toEqual([]);
+    expect(await methods.releaseSettledScheduleHold(ref, token)).toBe(true);
+    await expect(hold.claim({ user: String(owner), conversationId })).resolves.toBeUndefined();
+  });
+});

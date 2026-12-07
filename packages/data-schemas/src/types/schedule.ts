@@ -101,6 +101,8 @@ export interface IScheduleRun {
   scheduledFor: Date;
   firedAt?: Date;
   conversationId?: string;
+  /** Fixed destination, retained independently of public outcome projection until released. */
+  fixedScheduleTarget?: string;
   checkpointNamespace?: string;
   status: ScheduleRunStatus;
   error?: string;
