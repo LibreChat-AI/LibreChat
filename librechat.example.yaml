@@ -265,7 +265,7 @@ interface:
   # Same behavior as sidebarLabels. Omit it to let users choose (default: panel).
   # sidebarPresentation: workspace
   # Allow conversation owners to insert user or assistant text without sending a model request.
-  # Each conversation opens with playground mode off.
+  # Each conversation opens with playground mode off. Enabled by default; set false to disable.
   # playground: false
   customWelcome: 'Welcome to LibreChat! Enjoy your experience.'
   # What heads the welcome screen when an agent, assistant or model spec is selected (default: entity).
