@@ -25,6 +25,7 @@ function createAuthorizer(
   return {
     establish: jest.fn().mockResolvedValue({ ok: true }),
     authorize: jest.fn().mockResolvedValue({ ok: true }),
+    preCheck: jest.fn().mockResolvedValue({ ok: true }),
     getMode: jest.fn().mockResolvedValue('record'),
     ...overrides,
   };
