@@ -32,6 +32,8 @@ export type {
   RunGrantSnapshot,
   ScheduleMCPConsentStorage,
   ScheduleConsentSnapshot,
+  OwnedRunGrant,
+  SubscriptionGrantStorage,
 } from './runGrant';
 import type {
   FileMethods,

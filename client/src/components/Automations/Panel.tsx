@@ -24,7 +24,7 @@ import type { AutomationItem } from './items';
 import {
   useAllEventSubscriptions,
   useEventConnections,
-  useEventGrants,
+  useEventGrantStates,
   useEventSetupAccess,
 } from '~/data-provider/Events';
 import { useAuthContext, useClockFormat, useHasAccess, useLocalize, useWeekStart } from '~/hooks';
@@ -173,11 +173,7 @@ function AvailableAutomations({
   const connections = useEventConnections(canEvents);
   const access = useEventSetupAccess(isAuthenticated && eventsOn);
   const agents = useAgentsMap({ isAuthenticated, enabled: isAuthenticated });
-  const subscriptionIds = useMemo(
-    () => (subscriptions.data?.subscriptions ?? []).map((sub) => sub.id),
-    [subscriptions.data?.subscriptions],
-  );
-  const grantStates = useEventGrants(subscriptionIds, canEvents);
+  const grantStates = useEventGrantStates(canEvents);
 
   useRunSync(canSchedules ? schedules.data?.schedules : undefined, schedules.dataUpdatedAt);
 

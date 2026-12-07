@@ -37,6 +37,7 @@ import type {
   SubscriptionCreateInput,
   SubscriptionUpdateInput,
   SubscriptionsResponse,
+  SubscriptionGrantStates,
   SubscriptionRunsResponse,
   SubscriptionTestRequest,
   SubscriptionRunRequest,
@@ -2700,6 +2701,9 @@ export function dismissAgentEventDeadLetter(id: string): Promise<DeadLetterDismi
 }
 export function getAgentEventSubscriptionGrant(id: string): Promise<RunGrantView> {
   return request.get(endpoints.agentEventSubscriptionGrant(id));
+}
+export function getAgentEventSubscriptionGrants(): Promise<SubscriptionGrantStates> {
+  return request.get(endpoints.agentEventSubscriptionGrants());
 }
 export function confirmAgentEventSubscriptionGrant(
   id: string,
