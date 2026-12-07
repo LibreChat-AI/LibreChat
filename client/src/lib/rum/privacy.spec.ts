@@ -251,6 +251,8 @@ it.each(['request', 'response'])(
       'X_HDX_API_KEY',
       'token',
       'x-access-token',
+      'x-librechat-fixed-approval-token',
+      'x_librechat_fixed_approval_token',
       'X_Refresh_Token',
       'x-amz-security-token',
       'signature',

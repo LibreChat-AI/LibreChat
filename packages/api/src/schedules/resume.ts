@@ -1,34 +1,105 @@
+import { fixedOccurrenceToken } from '@librechat/data-schemas';
 import type { ScheduleMethods } from '@librechat/data-schemas';
-import type { Response } from 'express';
-import type { IJobStoreV2 } from '~/stream/interfaces/IJobStore';
-import type { ResolvedFixedResume } from './occurrence';
-import { loadFixedResumeTarget } from './occurrence';
+import type { Request, Response } from 'express';
+import type { GenerationJobManagerClass } from '~/stream/GenerationJobManager';
+import type { GenerationJob } from '~/types/stream';
+import { createFixedPauseReferences } from './reference';
 
-/** The internal controller entry is read-only until re-pause and terminal settlement are fenced. */
-export async function respondToFixedResumeLoad(
-  ref: ResolvedFixedResume,
-  req: { user: { id: string; tenantId?: string }; body?: Record<string, unknown> },
-  res: Response,
-  registry: Pick<ScheduleMethods, 'getFixedScheduleJob'>,
-  store: Pick<IJobStoreV2, 'getJob'>,
-): Promise<void> {
-  const { conversationId, actionId, generationCreatedAt } = req.body ?? {};
-  const target =
-    ref.tenantId === req.user.tenantId &&
-    typeof conversationId === 'string' &&
-    typeof actionId === 'string' &&
-    typeof generationCreatedAt === 'number' &&
-    Number.isSafeInteger(generationCreatedAt)
-      ? await loadFixedResumeTarget(
-          ref,
-          { userId: req.user.id, conversationId, actionId, createdAt: generationCreatedAt },
-          registry,
-          store,
-        )
-      : null;
-  if (!target) {
+export const FIXED_APPROVAL_HEADER = 'x-librechat-fixed-approval-token' as const;
+
+type Target = NonNullable<
+  Awaited<ReturnType<ReturnType<typeof createFixedPauseReferences>['resolve']>>
+>['target'];
+const targets = new WeakMap<Request, Target>();
+
+export function readFixedApproval(req: Request): Target | undefined {
+  return targets.get(req);
+}
+
+export function createFixedApprovalResolver(deps: {
+  getKey: () => string;
+  registry: Pick<ScheduleMethods, 'getFixedScheduleJob'>;
+  jobs: Pick<GenerationJobManagerClass, 'getJobStore' | 'getJob'>;
+}): (req: Request, res: Response) => Promise<GenerationJob | null> {
+  return async (req, res) => {
+    const { conversationId, actionId, generationCreatedAt } = req.body ?? {};
+    const user = req.user;
+    const reference = req.headers[FIXED_APPROVAL_HEADER];
+    const key = deps.getKey();
+    if (
+      typeof reference === 'string' &&
+      key &&
+      user?.id &&
+      typeof conversationId === 'string' &&
+      typeof actionId === 'string' &&
+      Number.isSafeInteger(generationCreatedAt)
+    ) {
+      const references = createFixedPauseReferences({
+        key,
+        registry: deps.registry,
+        store: deps.jobs.getJobStore(),
+      });
+      const resolved = await references.resolve(
+        'approval',
+        { userId: user.id, tenantId: user.tenantId, conversationId },
+        reference,
+      );
+      if (
+        resolved?.target.pause.actionId === actionId &&
+        resolved.target.pause.createdAt === generationCreatedAt
+      ) {
+        const job = await deps.jobs.getJob(resolved.target.pause.streamId);
+        if (matchesFixedApproval(job, resolved.target)) {
+          targets.set(req, resolved.target);
+          return job;
+        }
+      }
+    }
     res.status(409).json({ code: 'FIXED_RESUME_TARGET_CHANGED' });
-    return;
-  }
-  res.status(503).json({ code: 'FIXED_RESUME_UNAVAILABLE' });
+    return null;
+  };
+}
+
+export function matchesFixedApprovalRequest(req: Request, target: Target): boolean {
+  const { conversationId, actionId, generationCreatedAt } = req.body ?? {};
+  const { pause } = target;
+  return (
+    req.user?.id === pause.userId &&
+    req.user.tenantId === pause.tenantId &&
+    conversationId === pause.conversationId &&
+    actionId === pause.actionId &&
+    generationCreatedAt === pause.createdAt
+  );
+}
+
+export function matchesFixedApproval(
+  job: GenerationJob | null | undefined,
+  target: Target,
+): job is GenerationJob {
+  const { pause, expiresAt } = target;
+  return (
+    job?.streamId === pause.streamId &&
+    job.createdAt === pause.createdAt &&
+    job.status === 'requires_action' &&
+    job.metadata.userId === pause.userId &&
+    job.metadata.tenantId === pause.tenantId &&
+    job.metadata.conversationId === pause.conversationId &&
+    job.metadata.endpoint === 'agents' &&
+    Boolean(job.metadata.agent_id) &&
+    job.metadata.scheduleId === pause.scheduleId &&
+    job.metadata.scheduledFor === pause.scheduledFor.toISOString() &&
+    job.metadata.fixedScheduleToken === fixedOccurrenceToken(pause) &&
+    job.metadata.checkpointNamespace === pause.checkpointNamespace &&
+    job.metadata.providerExecutionId === pause.providerExecutionId &&
+    job.metadata.providerExecutionStartedId === pause.providerExecutionId &&
+    job.metadata.providerDrained === true &&
+    job.metadata.terminalPersistencePending === false &&
+    job.metadata.pendingAction?.actionId === pause.actionId &&
+    job.metadata.pendingAction.streamId === pause.streamId &&
+    job.metadata.pendingAction.conversationId === pause.conversationId &&
+    job.metadata.pendingAction.threadId === target.checkpoint.threadId &&
+    job.metadata.pendingAction.expiresAt === expiresAt &&
+    expiresAt != null &&
+    expiresAt > Date.now()
+  );
 }

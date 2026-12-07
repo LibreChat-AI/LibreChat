@@ -68,7 +68,9 @@ const {
   announceReply,
   persistFixedOccurrence,
   isPrivateScheduleStream,
-  respondToFixedResumeLoad,
+  readFixedApproval,
+  matchesFixedApproval,
+  matchesFixedApprovalRequest,
 } = require('@librechat/api');
 const { disposeClient } = require('~/server/cleanup');
 const { decryptMetadata } = require('~/server/services/ActionService');
@@ -80,7 +82,6 @@ const {
 const {
   saveMessage,
   getConvo,
-  getFixedScheduleJob,
   getChatProject,
   addConvoToolApprovalAllows,
   getMessages,
@@ -445,6 +446,7 @@ async function finalizeResumedTurn({
   addTitle,
   checkpointGeneration,
   appliedEventActor,
+  fixedExecution,
 }) {
   const userId = req.user.id;
   const checkpointerCfg = req.config?.endpoints?.[EModelEndpoint.agents]?.checkpointer;
@@ -579,7 +581,10 @@ async function finalizeResumedTurn({
     'complete',
     undefined,
     job.createdAt,
-    { persistencePending: true },
+    {
+      persistencePending: true,
+      ...(fixedExecution && { expectedProviderExecutionId: fixedExecution }),
+    },
   );
   if (!terminalClaim) {
     logger.warn(
@@ -704,23 +709,24 @@ async function finalizeResumedTurn({
     }
     conversation.title = conversation.title || 'New Chat';
 
-    if (meta.scheduleId) {
+    const outcome = completedOutcome({
+      preempted: preemptIncomplete,
+      stepLimit: stepLimitReached,
+      content,
+    });
+    if (meta.scheduleId && !fixedExecution) {
       await recordScheduleOutcome({
         scheduleId: meta.scheduleId,
         scheduledFor: meta.scheduledFor,
         streamId,
         jobCreatedAt: job.createdAt,
         conversationId,
-        ...completedOutcome({
-          preempted: preemptIncomplete,
-          stepLimit: stepLimitReached,
-          content,
-        }),
+        ...outcome,
       });
     }
     await settleResumedRun(req, job, {
       conversationId,
-      ...completedOutcome({ preempted: preemptIncomplete, stepLimit: stepLimitReached, content }),
+      ...outcome,
     });
 
     const { pendingSteers, promotedSteers } = await promoteUnappliedSteers(req, {
@@ -753,7 +759,10 @@ async function finalizeResumedTurn({
     };
 
     terminalPublicationStarted = true;
-    await GenerationJobManager.publishTerminalClaim(terminalClaim, finalEvent);
+    const publication = await GenerationJobManager.publishTerminalClaim(terminalClaim, finalEvent);
+    return fixedExecution && (publication?.persistenceFailed || publication?.publicationFenced)
+      ? { status: 'error', error: GENERIC_RESUME_ERROR }
+      : outcome;
   } catch (error) {
     if (!terminalPublicationStarted) {
       try {
@@ -764,6 +773,10 @@ async function finalizeResumedTurn({
           getSafeErrorMetadata(publishError),
         );
       }
+    }
+    if (fixedExecution) {
+      logGenerationResumeFailure(error, streamId);
+      return { status: 'error', error: GENERIC_RESUME_ERROR };
     }
     throw error;
   } finally {
@@ -802,22 +815,13 @@ async function finalizeResumedTurn({
  * @param {express.NextFunction} next
  * @param {Function} initializeClient
  * @param {Function} addTitle
- * @param {import('@librechat/api').ResolvedFixedResume} [fixed] - Server-resolved only.
  */
-const ResumeAgentController = async (req, res, next, initializeClient, addTitle, fixed) => {
-  if (fixed !== undefined) {
-    return respondToFixedResumeLoad(
-      fixed,
-      req,
-      res,
-      { getFixedScheduleJob },
-      GenerationJobManager.getJobStore(),
-    );
-  }
+const ResumeAgentController = async (req, res, next, initializeClient, addTitle) => {
+  const fixed = readFixedApproval(req);
   const userId = req.user.id;
   let generationProtocolVersion = negotiateNewGenerationProtocol(req);
   const { conversationId, actionId, generationCreatedAt } = req.body;
-  const streamId = conversationId;
+  const streamId = fixed?.pause.streamId ?? conversationId;
 
   if (!streamId || streamId === 'new') {
     return sendGenerationJson(
@@ -839,9 +843,23 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle,
     );
   }
 
-  const job = isPrivateScheduleStream(streamId)
-    ? undefined
-    : await GenerationJobManager.getJob(streamId);
+  const job =
+    !fixed && isPrivateScheduleStream(streamId)
+      ? undefined
+      : await GenerationJobManager.getJob(streamId);
+  if (
+    fixed &&
+    (!matchesFixedApproval(job, fixed) ||
+      !matchesFixedApprovalRequest(req, fixed) ||
+      req._agentEventBindingParentConversationId != null)
+  ) {
+    return sendGenerationJson(
+      res,
+      409,
+      { code: 'FIXED_RESUME_TARGET_CHANGED' },
+      generationProtocolVersion,
+    );
+  }
   if (!job) {
     return sendGenerationJson(
       res,
@@ -911,6 +929,14 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle,
       scheduledFor,
     }))
   ) {
+    if (fixed) {
+      return sendGenerationJson(
+        res,
+        409,
+        { code: 'SCHEDULE_NO_LONGER_ACTIVE' },
+        generationProtocolVersion,
+      );
+    }
     let stopped = false;
     try {
       const abortResult = await GenerationJobManager.abortJob(streamId, {
@@ -1155,7 +1181,18 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle,
   try {
     resumeState = await GenerationJobManager.getResumeState(streamId, job.createdAt, {
       validateEarlyBufferRecovery: true,
+      ...(fixed && {
+        readIf: (data) => data.providerExecutionId === fixed.pause.providerExecutionId,
+      }),
     });
+    if (fixed && !resumeState) {
+      return sendGenerationJson(
+        res,
+        409,
+        { code: 'FIXED_RESUME_TARGET_CHANGED' },
+        generationProtocolVersion,
+      );
+    }
     const batchedAnswer =
       mapped.resumeValue?.answers != null &&
       typeof mapped.resumeValue.answers === 'object' &&
@@ -1210,7 +1247,7 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle,
       '[ResumeAgentController] Resume content preflight failed',
       getSafeErrorMetadata(err),
     );
-    if (scheduleId) {
+    if (scheduleId && !fixed) {
       const terminalJob = await GenerationJobManager.getJob(streamId).catch(() => null);
       if (
         terminalJob?.createdAt === job.createdAt &&
@@ -1278,6 +1315,8 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle,
   let scheduleCapacitySlot;
   let scheduleResumeClaimToken;
   let scheduleResumeLeaseBy;
+  const providerExecutionId = randomUUID();
+  const fixedAttempt = fixed && { ...fixed.pause, attempt: providerExecutionId };
   const scheduleResumeOptions = {
     expectedConfigRevision: job.metadata?.scheduleConfigRevision,
     automatic: job.metadata?.scheduleManual !== true,
@@ -1285,7 +1324,10 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle,
   if (scheduleId) {
     let scheduleClaim;
     try {
-      scheduleClaim = await claimScheduleResume(scheduleId, scheduledFor, scheduleResumeOptions);
+      scheduleClaim = await claimScheduleResume(scheduleId, scheduledFor, {
+        ...scheduleResumeOptions,
+        ...(fixedAttempt && { fixed: fixedAttempt }),
+      });
     } catch (err) {
       await decrementPendingRequest(userId);
       logger.error('[ResumeAgentController] Failed to claim scheduled resume capacity', err);
@@ -1354,12 +1396,18 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle,
       scheduleId == null ||
       scheduleCapacitySlot == null ||
       currentJob?.createdAt !== job.createdAt ||
-      currentJob?.status !== 'requires_action'
+      currentJob?.status !== 'requires_action' ||
+      (fixed && !matchesFixedApproval(currentJob, fixed))
     ) {
       return;
     }
     try {
-      await releaseScheduleResumeClaim(scheduleId, scheduledFor, scheduleCapacitySlot);
+      await releaseScheduleResumeClaim(
+        scheduleId,
+        scheduledFor,
+        scheduleCapacitySlot,
+        ...(fixedAttempt ? [fixedAttempt] : []),
+      );
     } catch (rollbackError) {
       logger.warn(
         '[ResumeAgentController] Failed to release unconsumed scheduled resume capacity',
@@ -1378,7 +1426,8 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle,
   let eventActorContinuationStarted = false;
   let eventActorActionRecorder;
   let appliedEventActor;
-  const providerExecutionId = randomUUID();
+  let fixedStarted = false;
+  let fixedOutcome;
   let resumeAcknowledged = false;
   let resumeSlotReleased = false;
   const rejectPendingEventActorResume = async (error) => {
@@ -1608,6 +1657,7 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle,
           ...(userSubmittedMessageFieldPaths.length > 0 && { userSubmittedMessageFieldPaths }),
         },
         job.createdAt,
+        ...(fixed ? [fixed.pause.providerExecutionId] : []),
       );
     let claimed;
     try {
@@ -1755,11 +1805,25 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle,
       }
     } catch (err) {
       const currentJob = await GenerationJobManager.getJob(streamId).catch(() => null);
-      await rollbackUnconsumedScheduleClaim(currentJob);
-      await releaseScheduleFence();
-      await decrementPendingRequest(userId);
-      logger.error('[ResumeAgentController] Failed to claim resume', getSafeErrorMetadata(err));
-      return sendGenerationJson(res, 500, { error: 'Failed to resume' }, generationProtocolVersion);
+      if (
+        fixed &&
+        currentJob?.createdAt === job.createdAt &&
+        currentJob.status === 'running' &&
+        currentJob.metadata?.providerExecutionId === providerExecutionId
+      ) {
+        claimed = true;
+      } else {
+        await rollbackUnconsumedScheduleClaim(currentJob);
+        await releaseScheduleFence();
+        await decrementPendingRequest(userId);
+        logger.error('[ResumeAgentController] Failed to claim resume', getSafeErrorMetadata(err));
+        return sendGenerationJson(
+          res,
+          500,
+          { error: 'Failed to resume' },
+          generationProtocolVersion,
+        );
+      }
     }
     if (!claimed) {
       await decrementPendingRequest(userId);
@@ -1785,6 +1849,17 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle,
     let pausePersistenceFailed = false;
     let pausePersistenceFailureFinalized = false;
     try {
+      if (fixed) {
+        // Own the continuation before any fallible setup. A refused setup can then
+        // settle this exact attempt without ever entering the provider or tool graph.
+        fixedStarted = await GenerationJobManager.beginProviderExecution(
+          streamId,
+          job.createdAt,
+          providerExecutionId,
+          randomUUID(),
+        );
+        if (!fixedStarted) throw new Error('Fixed schedule resume ownership changed');
+      }
       // Linearize the consumed approval against the schedule's live config. The schedule
       // document fence was acquired only after all async policy reads, and this atomic
       // consume checks its token/revision/enabled state immediately after the approval CAS.
@@ -1804,6 +1879,9 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle,
           await releaseScheduleFence();
         }
         if (!scheduleClaimCurrent) {
+          if (fixed) {
+            throw new Error('Fixed schedule resume fence changed');
+          }
           resumeSlotReleased = true;
           await decrementPendingRequest(userId);
           let stopped = false;
@@ -1871,7 +1949,12 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle,
           projectsConfig: req.config?.projects,
           logger,
           finalizeJob: async (reason) =>
-            (await GenerationJobManager.completeJob(streamId, reason, job.createdAt)) === true,
+            (await GenerationJobManager.completeJob(
+              streamId,
+              reason,
+              job.createdAt,
+              ...(fixed ? [{ expectedProviderExecutionId: providerExecutionId }] : []),
+            )) === true,
           deleteCheckpoint: () =>
             deleteResumedGenerationCheckpoint({
               conversationId,
@@ -1887,7 +1970,9 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle,
         resumeSlotReleased = true;
         await decrementPendingRequest(userId);
         await releaseScheduleFence();
-        if (scheduleId) {
+        if (fixed) {
+          fixedOutcome = { status: 'interrupted', error: PROJECT_CONTEXT_CHANGED_REASON };
+        } else if (scheduleId) {
           await recordScheduleOutcome({
             scheduleId,
             scheduledFor,
@@ -1960,20 +2045,22 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle,
       sendGenerationJson(
         res,
         200,
-        { streamId, conversationId, status: 'resuming' },
+        { ...(!fixed && { streamId }), conversationId, status: 'resuming' },
         generationProtocolVersion,
       );
       resumeAcknowledged = true;
 
       restorePromptTimes(req, job);
 
-      await applyResumeRetention(
-        req,
-        conversationId,
-        streamId,
-        job,
-        { stampForcedRetention },
-        GenerationJobManager,
+      await persistOccurrence(() =>
+        applyResumeRetention(
+          req,
+          conversationId,
+          streamId,
+          job,
+          { stampForcedRetention },
+          GenerationJobManager,
+        ),
       );
       if (userSubmittedPaths.length > 0) {
         job.metadata.userSubmittedPaths = userSubmittedPaths;
@@ -1986,30 +2073,32 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle,
         job.metadata.mcpRequestBody ??
         createMCPRuntimeRequestBody({
           messageId: job.metadata.responseMessageId,
-          conversationId: streamId,
+          conversationId,
           codeEnvironmentMode:
             req.body.codeEnvironmentMode ?? req.resolvedConversation?.codeEnvironmentMode,
           codeWorkspaces: req.body.codeWorkspaces ?? req.resolvedConversation?.codeWorkspaces,
           parentMessageId: job.metadata.userMessage?.messageId ?? Constants.NO_PARENT,
         });
-      const result = await initializeClient({
-        executionContext: restoreExecutionContext(req, job.metadata),
-        scheduleJobIdentity: job.metadata,
-        approvedToolCalls: collectApprovedToolCalls(mapped.resumeValue),
-        req,
-        res,
-        endpointOption: req.body.endpointOption,
-        signal: job.abortController.signal,
-        jobCreatedAt: job.createdAt,
-        checkpointNamespace,
-        foregroundRunId: mcpRequestBody.messageId,
-        requestBody: mcpRequestBody,
-        toolTimingReplayEvents: resumeState?.replayEvents,
-        // This turn's generation was already counted when it first ran; resuming
-        // replays it rather than repeating it, so linked-prompt usage is not
-        // recorded again. Resolution itself still runs, cache-first.
-        isResume: true,
-      });
+      const result = await persistOccurrence(() =>
+        initializeClient({
+          executionContext: restoreExecutionContext(req, job.metadata),
+          scheduleJobIdentity: job.metadata,
+          approvedToolCalls: collectApprovedToolCalls(mapped.resumeValue),
+          req,
+          res,
+          endpointOption: req.body.endpointOption,
+          signal: job.abortController.signal,
+          jobCreatedAt: job.createdAt,
+          checkpointNamespace,
+          foregroundRunId: mcpRequestBody.messageId,
+          requestBody: mcpRequestBody,
+          toolTimingReplayEvents: resumeState?.replayEvents,
+          // This turn's generation was already counted when it first ran; resuming
+          // replays it rather than repeating it, so linked-prompt usage is not
+          // recorded again. Resolution itself still runs, cache-first.
+          isResume: true,
+        }),
+      );
       client = result.client;
 
       const reachableAgents = collectReachableAgents([
@@ -2020,7 +2109,7 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle,
       assertCodeExecutionApprovalBinding(pendingAction.codeExecutionBinding, reachableAgents);
 
       // Bind the rebuilt client to the in-flight turn's identity (no new user message).
-      client.conversationId = streamId;
+      client.conversationId = conversationId;
       // The resume operates on the SAME job (it moved it running again), so its identity is
       // the paused job's createdAt, used by the re-pause CAS pre-check + checkpoint prune to
       // avoid acting on a job a newer request has since replaced.
@@ -2059,6 +2148,7 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle,
           compactionSemanticIndex: job.metadata?.compactionSemanticIndex,
         });
       if (
+        !fixed &&
         !(await GenerationJobManager.beginProviderExecution(
           streamId,
           job.createdAt,
@@ -2070,26 +2160,28 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle,
         });
       }
 
-      await recordToolApprovalAllows({
-        userId,
-        conversationId,
-        policy: resolveAgentBuilderAllowAlwaysPolicy(
-          req.config?.endpoints?.[EModelEndpoint.agents],
-        ),
-        pendingAction,
-        resolutions: req.body.decisions,
-        agents: reachableAgents,
-        hookContext: {
+      await persistOccurrence(() =>
+        recordToolApprovalAllows({
           userId,
           conversationId,
-          tenantId: resolveRequestTenantId(req),
-          appConfig: req.config,
-        },
-        pluginHookSource: getPluginHookSource(),
-        asksEveryUse: asksEveryUse(req),
-        request: req,
-        addConvoToolApprovalAllows,
-      });
+          policy: resolveAgentBuilderAllowAlwaysPolicy(
+            req.config?.endpoints?.[EModelEndpoint.agents],
+          ),
+          pendingAction,
+          resolutions: req.body.decisions,
+          agents: reachableAgents,
+          hookContext: {
+            userId,
+            conversationId,
+            tenantId: resolveRequestTenantId(req),
+            appConfig: req.config,
+          },
+          pluginHookSource: getPluginHookSource(),
+          asksEveryUse: asksEveryUse(req),
+          request: req,
+          addConvoToolApprovalAllows,
+        }),
+      );
       if (eventActorResumePromise == null) {
         await persistOccurrence(resumeClient);
       } else {
@@ -2138,6 +2230,7 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle,
           streamId,
           pauseActionId,
           pauseCreatedAt,
+          ...(fixed ? [providerExecutionId] : []),
         );
         if (ownsPausePersistence) {
           try {
@@ -2165,6 +2258,7 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle,
                   pauseActionId,
                   getUserFacingResumeError(pausePersistenceError, req.config),
                   pauseCreatedAt,
+                  ...(fixed ? [providerExecutionId] : []),
                 )) === true;
               if (!pausePersistenceFailureFinalized) {
                 logger.warn(
@@ -2184,13 +2278,14 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle,
             streamId,
             pauseActionId,
             pauseCreatedAt,
+            ...(fixed ? [providerExecutionId] : []),
           );
           if (!released) {
             logger.warn(
               `[ResumeAgentController] Re-pause persistence barrier changed before release: ${streamId}`,
             );
           }
-          if (scheduleId) {
+          if (scheduleId && !fixed) {
             await recordScheduleOutcome({
               scheduleId,
               scheduledFor,
@@ -2218,7 +2313,9 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle,
         logger.debug(
           `[ResumeAgentController] Aborted during resume; abort route finalizes: ${streamId}`,
         );
-        if (scheduleId) {
+        if (fixed) {
+          fixedOutcome = completedOutcome({ stopped: true });
+        } else if (scheduleId) {
           await recordScheduleOutcome({
             scheduleId,
             scheduledFor,
@@ -2232,7 +2329,7 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle,
         return;
       }
 
-      await persistOccurrence(() =>
+      fixedOutcome = await persistOccurrence(() =>
         finalizeResumedTurn({
           pendingAction,
           req,
@@ -2243,6 +2340,7 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle,
           addTitle,
           checkpointGeneration,
           appliedEventActor,
+          fixedExecution: fixed && providerExecutionId,
         }),
       );
     } catch (err) {
@@ -2264,7 +2362,9 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle,
             're-pause persistence failure',
           );
         }
-        if (scheduleId && pausePersistenceFailureFinalized) {
+        if (fixed && pausePersistenceFailureFinalized) {
+          fixedOutcome = { status: 'error', error: GENERIC_RESUME_ERROR };
+        } else if (scheduleId && pausePersistenceFailureFinalized) {
           await recordScheduleOutcome({
             scheduleId,
             scheduledFor,
@@ -2282,17 +2382,20 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle,
       // newer request reused this conversationId while the resume was failing, do NOT emit
       // the error to / complete / prune the NEWER turn's job. The finally still releases
       // the slot + disposes. Proceed with finalization if the replacement check itself fails.
-      let stillLive = true;
+      let stillLive = !fixed;
       try {
         const liveJob = await GenerationJobManager.getJobStore().getJob(streamId);
-        stillLive = !!liveJob && liveJob.createdAt === job.createdAt;
+        stillLive =
+          !!liveJob &&
+          liveJob.createdAt === job.createdAt &&
+          (!fixed || liveJob.providerExecutionId === providerExecutionId);
       } catch (readErr) {
         logger.warn(
           '[ResumeAgentController] Replacement check failed; finalizing anyway',
           getSafeErrorMetadata(readErr),
         );
       }
-      if (!stillLive) {
+      if (!stillLive || (fixed && !fixedStarted)) {
         logger.warn(
           `[ResumeAgentController] Skipping failed-resume finalization: job ${streamId} was replaced`,
         );
@@ -2303,8 +2406,12 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle,
         let errorFinalized = false;
         try {
           errorFinalized =
-            (await GenerationJobManager.completeJob(streamId, errorMessage, job.createdAt)) ===
-            true;
+            (await GenerationJobManager.completeJob(
+              streamId,
+              fixed ? GENERIC_RESUME_ERROR : errorMessage,
+              job.createdAt,
+              ...(fixed ? [{ expectedProviderExecutionId: providerExecutionId }] : []),
+            )) === true;
         } catch (completeErr) {
           logger.error(
             '[ResumeAgentController] Failed to finalize failed resume',
@@ -2322,7 +2429,9 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle,
             'failed resume finalization',
           );
         }
-        if (scheduleId && errorFinalized) {
+        if (fixed && errorFinalized) {
+          fixedOutcome = { status: 'error', error: GENERIC_RESUME_ERROR };
+        } else if (scheduleId && errorFinalized) {
           const balanceRefusal = err?.message?.includes(ViolationTypes.TOKEN_BALANCE);
           await recordScheduleOutcome({
             scheduleId,
@@ -2359,13 +2468,24 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle,
           disposeClient(client);
         }
       } finally {
-        await GenerationJobManager.markProviderExecutionDrained?.(
+        const drained = await GenerationJobManager.markProviderExecutionDrained?.(
           streamId,
           job.createdAt,
           providerExecutionId,
         ).catch((drainError) => {
           logger.warn('[ResumeAgentController] Failed to record provider drain', drainError);
         });
+        if (fixed && fixedStarted && drained && fixedOutcome) {
+          await recordScheduleOutcome({
+            scheduleId,
+            scheduledFor,
+            streamId,
+            jobCreatedAt: job.createdAt,
+            providerExecutionId,
+            conversationId,
+            ...fixedOutcome,
+          });
+        }
         await releaseEventChildLease?.();
         releaseEventChildLease = undefined;
       }

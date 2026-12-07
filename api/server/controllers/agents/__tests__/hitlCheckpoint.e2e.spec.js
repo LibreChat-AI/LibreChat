@@ -9,6 +9,7 @@
  * concurrency gate are mocked. This is the cross-layer seam none of the unit suites cover:
  * pause → durable checkpoint → HTTP approval → rebuilt-run resume → finalize prune.
  */
+const { randomUUID } = require('node:crypto');
 const express = require('express');
 const request = require('supertest');
 const mongoose = require('mongoose');
@@ -17,6 +18,18 @@ const { z } = require('zod');
 const { tool } = require('@langchain/core/tools');
 const { HumanMessage } = require('@langchain/core/messages');
 const { Run, Providers, FakeChatModel } = require('@librechat/agents');
+const { PermissionTypes, Permissions } = require('librechat-data-provider');
+
+let mockSchedule;
+let mockMethods;
+jest.mock('~/server/services/Schedules', () => ({
+  claimScheduleResume: (...args) => mockSchedule.claimScheduleResume(...args),
+  releaseScheduleResumeClaim: (...args) => mockSchedule.releaseScheduleResumeClaim(...args),
+  finalizeScheduleResumeClaim: (...args) => mockSchedule.finalizeScheduleResumeClaim(...args),
+  releaseScheduleResumeFence: (...args) => mockSchedule.releaseScheduleResumeFence(...args),
+  isScheduleLive: (...args) => mockSchedule.isScheduleLive(...args),
+  recordScheduleOutcome: (...args) => mockSchedule.recordScheduleOutcome(...args),
+}));
 
 const mockLogger = { debug: jest.fn(), info: jest.fn(), warn: jest.fn(), error: jest.fn() };
 
@@ -60,9 +73,19 @@ const {
   LIBRECHAT_CHECKPOINT_NAMESPACE_KEY,
   __resetCheckpointerForTests,
 } = require('@librechat/api');
+const { createMethods, createModels, tenantStorage } = require('@librechat/data-schemas');
+const {
+  createChatResumeContext,
+  createFixedApprovalResolver,
+  createFixedPauseReferences,
+  createFixedDrainRecorder,
+  createSchedulesService,
+  registerFixedOccurrenceJob,
+  FIXED_APPROVAL_HEADER,
+} = require('@librechat/api');
 const ResumeAgentController = require('~/server/controllers/agents/resume');
 
-const USER_ID = 'hitl-e2e-user';
+const USER_ID = '507f1f77bcf86cd799439011';
 const MONGO_CFG = { type: 'mongo', ttl: 3600 };
 const GATED_TOOL = 'guarded_echo';
 
@@ -150,10 +173,21 @@ let saver;
 beforeAll(async () => {
   mongoServer = await MongoMemoryServer.create();
   await mongoose.connect(mongoServer.getUri());
+  createModels(mongoose);
+  mockMethods = createMethods(mongoose);
+  await mockMethods.ensureScheduleIndexes();
   __resetCheckpointerForTests();
   saver = await getAgentCheckpointer(MONGO_CFG);
 
-  GenerationJobManager.configure({ ...createStreamServices(), cleanupOnComplete: false });
+  const streams = createStreamServices();
+  GenerationJobManager.configure({
+    ...streams,
+    cleanupOnComplete: false,
+    recordFixedDrain: createFixedDrainRecorder(mockMethods.recordFixedScheduleDrain, {
+      getJob: (id) => streams.jobStore.getJob(id),
+      recordPause: mockMethods.recordFixedSchedulePause,
+    }),
+  });
   GenerationJobManager.initialize();
 }, 60000);
 
@@ -321,6 +355,289 @@ describe('HITL checkpoint lifecycle (full wiring)', () => {
     expect(await checkpointCounts(conversationId)).toEqual({ checkpoints: 0, writes: 0 });
 
     expect(job).toBeDefined();
+  });
+
+  test('owner approval resumes the registered private checkpoint without an SSE attachment', async () => {
+    const conversationId = randomUUID();
+    const tenantId = 'fixed-tenant';
+    const owner = { userId: USER_ID, tenantId };
+    const asOwner = (fn) => tenantStorage.run(owner, fn);
+    const agentId = 'agent-e2e';
+    const user = new mongoose.Types.ObjectId(USER_ID);
+    const ref = {
+      ...owner,
+      conversationId,
+      scheduleId: randomUUID(),
+      scheduledFor: new Date(),
+      agentId,
+      deliveryKey: randomUUID(),
+      anchorMessageId: randomUUID(),
+      creator: randomUUID(),
+      configRevision: 0,
+    };
+    mockSchedule = createSchedulesService({
+      methods: {
+        ...mockMethods,
+        getRoleByName: async () => ({
+          permissions: { [PermissionTypes.SCHEDULES]: { [Permissions.USE]: true } },
+        }),
+      },
+      getAppConfig: async () => ({ interfaceConfig: { schedules: true } }),
+      preflightMCP: async () => [],
+      findUserById: async () => ({ _id: user, tenantId, role: 'USER' }),
+      findBalance: async () => null,
+      upsertBalance: async () => null,
+      initializeNullBalance: async () => null,
+      resolveAgentFireAccess: async () => 'ok',
+      getChatProject: async () => null,
+      isUserDeleting: async () => false,
+      enqueueAgentTrigger: async () => undefined,
+      getTriggerDelivery: async () => null,
+    });
+    const entry = await asOwner(async () => {
+      await mockMethods.saveConvo(
+        { userId: USER_ID },
+        { conversationId, endpoint: 'agents', agent_id: agentId },
+      );
+      await mockMethods.saveMessage(
+        { userId: USER_ID },
+        { conversationId, messageId: ref.anchorMessageId, text: 'Committed anchor' },
+      );
+      await mockMethods.createSchedule({
+        id: ref.scheduleId,
+        user,
+        agent_id: agentId,
+        name: 'Fixed chat',
+        prompt: 'Run',
+        cadence: { frequency: 'daily', hour: 8, minute: 0 },
+        timezone: 'UTC',
+        target: 'fixed',
+        targetConversationId: conversationId,
+      });
+      expect(
+        await mockMethods.reserveStartedRun({
+          ...ref,
+          user,
+          firedAt: ref.scheduledFor,
+          capacitySlot: 0,
+          configRevision: 0,
+          fixedScheduleTarget: conversationId,
+        }),
+      ).not.toHaveProperty('conflict');
+      expect(await mockMethods.admitFixedScheduleRun(ref)).toBe(true);
+      return registerFixedOccurrenceJob(
+        ref,
+        ref.anchorMessageId,
+        mockMethods,
+        GenerationJobManager,
+      );
+    });
+    const { streamId, createdAt, checkpointNamespace } = entry;
+    const responseMessageId = randomUUID();
+    const foreground = await asOwner(() =>
+      GenerationJobManager.createJob(conversationId, USER_ID, conversationId),
+    );
+    const fgAction = buildPendingAction(
+      { type: 'ask_user_question', question: 'Foreground?' },
+      {
+        streamId: conversationId,
+        conversationId,
+        runId: 'foreground',
+        ttlMs: 60_000,
+      },
+    );
+    expect(await GenerationJobManager.approvals.pause(conversationId, fgAction)).toBe(true);
+    const foregroundRun = await buildHitlRun({
+      saver,
+      conversationId,
+      responses: ['Foreground pause.'],
+      runId: 'foreground',
+      toolCalls: [
+        { name: GATED_TOOL, args: { text: 'foreground' }, id: 'tc_fg', type: 'tool_call' },
+      ],
+    });
+    await foregroundRun.processStream(
+      { messages: [new HumanMessage('foreground')] },
+      runConfig(conversationId, foreground.metadata.checkpointNamespace),
+    );
+    expect(foregroundRun.getInterrupt()).toBeTruthy();
+    const foregroundCheckpoints = await checkpointCounts(conversationId);
+    expect(foregroundCheckpoints.checkpoints).toBeGreaterThan(0);
+    const run = await buildHitlRun({
+      saver,
+      conversationId,
+      responses: ['Waiting.'],
+      runId: responseMessageId,
+      toolCalls: [{ name: GATED_TOOL, args: { text: 'fixed' }, id: 'tc_fixed', type: 'tool_call' }],
+    });
+    await run.processStream(
+      { messages: [new HumanMessage('run fixed tool')] },
+      runConfig(conversationId, checkpointNamespace),
+    );
+    expect(toolExecutions).toBe(0);
+    const pendingAction = buildPendingAction(run.getInterrupt().payload, {
+      streamId,
+      conversationId,
+      threadId: conversationId,
+      runId: responseMessageId,
+      responseMessageId,
+      ttlMs: 60_000,
+    });
+    await GenerationJobManager.updateMetadata(
+      streamId,
+      { endpoint: 'agents', agent_id: agentId, responseMessageId },
+      createdAt,
+    );
+    const first = (await GenerationJobManager.getJob(streamId)).metadata.providerExecutionId;
+    expect(await GenerationJobManager.beginProviderExecution(streamId, createdAt, first)).toBe(
+      true,
+    );
+    expect(
+      await GenerationJobManager.approvals.pause(streamId, pendingAction, {
+        expectedCreatedAt: createdAt,
+        expectedProviderExecutionId: first,
+        persistencePending: true,
+      }),
+    ).toBe(true);
+    expect(
+      await GenerationJobManager.approvals.finishPausePersistence(
+        streamId,
+        pendingAction.actionId,
+        createdAt,
+        first,
+      ),
+    ).toBe(true);
+    expect(
+      await GenerationJobManager.markProviderExecutionDrained(streamId, createdAt, first),
+    ).toBe(true);
+
+    const getKey = () => 'ab'.repeat(32);
+    const refs = createFixedPauseReferences({
+      key: getKey(),
+      registry: mockMethods,
+      store: GenerationJobManager.getJobStore(),
+    });
+    const issue = () =>
+      refs.issue('approval', ref, {
+        ...owner,
+        conversationId,
+        createdAt,
+        actionId: pendingAction.actionId,
+      });
+    const foreign = { userId: '507f1f77bcf86cd799439012', tenantId };
+    expect(await tenantStorage.run(foreign, issue)).toBeNull();
+    const token = await asOwner(issue);
+    expect(token).toEqual(expect.any(String));
+    let continuation;
+    const initialize = jest.fn(async ({ req, checkpointNamespace: namespace }) => ({
+      client: {
+        contentParts: [],
+        artifactPromises: [],
+        async resumeCompletion({ resumeValue, abortController }) {
+          expect(this.conversationId).toBe(conversationId);
+          expect(this.checkpointNamespace).toBe(checkpointNamespace);
+          expect(namespace).toBe(checkpointNamespace);
+          expect(req._resumableStreamId).toBe(streamId);
+          const live = await GenerationJobManager.getJob(streamId);
+          expect(live.status).toBe('running');
+          expect(live.metadata.providerExecutionStartedId).not.toBe(first);
+          const occurrence = await mongoose.models.ScheduleRun.findOne({
+            scheduleId: ref.scheduleId,
+          })
+            .select('+fixedResumeAttempt')
+            .lean();
+          expect(occurrence).toMatchObject({
+            status: 'started',
+            fixedResumeAttempt: live.metadata.providerExecutionStartedId,
+          });
+          const rebuilt = await buildHitlRun({
+            saver,
+            conversationId,
+            responses: ['Done.'],
+            runId: responseMessageId,
+          });
+          await rebuilt.resume(resumeValue, {
+            ...runConfig(this.conversationId, namespace),
+            signal: abortController.signal,
+          });
+          expect(rebuilt.getInterrupt()).toBeFalsy();
+          this.contentParts.push({ type: 'text', text: 'Done.' });
+        },
+      },
+    }));
+    const app = express();
+    const jobs = GenerationJobManager;
+    // The fixture supplies the authenticated principal before the real chat resume middleware.
+    app.use(express.json(), (req, _res, next) => {
+      const principal = req.get('authorization') === 'Bearer owner' ? owner : foreign;
+      req.user = { id: principal.userId, tenantId: principal.tenantId, role: 'USER' };
+      req.config = { endpoints: { agents: { checkpointer: MONGO_CFG } }, interfaceConfig: {} };
+      tenantStorage.run(principal, next);
+    });
+    const router = express.Router();
+    router.use(
+      createChatResumeContext({
+        jobs,
+        resolveFixed: createFixedApprovalResolver({ getKey, registry: mockMethods, jobs }),
+        onError: mockLogger.error,
+      }),
+    );
+    router.post('/resume', (req, res, next) => {
+      continuation = ResumeAgentController(req, res, next, initialize);
+      return continuation.catch(next);
+    });
+    app.use('/api/agents/chat', router);
+    const body = {
+      conversationId,
+      actionId: pendingAction.actionId,
+      generationCreatedAt: createdAt,
+      agent_id: agentId,
+      endpoint: 'agents',
+      decisions: [{ tool_call_id: 'tc_fixed', decision: 'approve' }],
+    };
+    const post = (data = body, auth = 'owner') =>
+      request(app)
+        .post('/api/agents/chat/resume')
+        .set('Authorization', `Bearer ${auth}`)
+        .set(FIXED_APPROVAL_HEADER, token)
+        .send(data);
+    for (const denied of [
+      await post({ ...body, generationCreatedAt: createdAt - 1 }),
+      await post({ ...body, actionId: fgAction.actionId }),
+      await post({ ...body, userId: USER_ID, tenantId }, 'foreign'),
+    ]) {
+      expect(denied.status).toBe(409);
+      expect(denied.body).toEqual({ code: 'FIXED_RESUME_TARGET_CHANGED' });
+    }
+    expect(initialize).not.toHaveBeenCalled();
+    const raw = await request(app)
+      .post('/api/agents/chat/resume')
+      .set('Authorization', 'Bearer owner')
+      .send({ ...body, conversationId: streamId });
+    expect(raw.status).toBe(404);
+    expect(raw.text).not.toContain(streamId);
+    const response = await post();
+    expect(response.status).toBe(200);
+    expect(response.body).toEqual({
+      conversationId,
+      status: 'resuming',
+      generationProtocolVersion: expect.any(Number),
+    });
+    await continuation;
+    expect(toolExecutions).toBe(1);
+    expect(initialize).toHaveBeenCalledTimes(1);
+    expect(await asOwner(() => mockMethods.getFixedScheduleJob(ref))).toBeNull();
+    expect(await jobs.getJob(streamId)).toBeUndefined();
+    expect(await checkpointCounts(conversationId)).toEqual(foregroundCheckpoints);
+    expect(await asOwner(() => mockMethods.listScheduleRunHistory(USER_ID, { limit: 10 }))).toEqual(
+      [expect.objectContaining({ scheduleId: ref.scheduleId, status: 'success' })],
+    );
+    expect((await post()).status).toBe(409);
+    expect(await jobs.getJob(conversationId)).toMatchObject({
+      createdAt: foreground.createdAt,
+      status: 'requires_action',
+      metadata: { pendingAction: { actionId: fgAction.actionId } },
+    });
   });
 
   test('an abandoned pause expires without deleting a replacement-scoped checkpoint', async () => {

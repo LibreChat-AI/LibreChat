@@ -17,6 +17,7 @@ import {
 } from 'librechat-data-provider';
 import type {
   FixedScheduleGeneration,
+  FixedScheduleResume,
   FixedScheduleDrain,
   FixedScheduleStop,
   ScheduleMethods,
@@ -276,13 +277,14 @@ export interface SchedulesService {
   claimScheduleResume: (
     scheduleId: string,
     scheduledFor: string | Date,
-    options?: { expectedConfigRevision?: number; automatic?: boolean },
+    options?: { expectedConfigRevision?: number; automatic?: boolean; fixed?: FixedScheduleResume },
   ) => Promise<ScheduleResumeClaimResult>;
   /** Guarded rollback when the approval CAS did not consume the paused action. */
   releaseScheduleResumeClaim: (
     scheduleId: string,
     scheduledFor: string | Date,
     capacitySlot: number,
+    fixed?: FixedScheduleResume,
   ) => Promise<boolean>;
   /** Atomically validates the live schedule generation after the approval CAS and
    * releases its short-lived document fence. This is the resume linearization point. */
@@ -2051,7 +2053,7 @@ export function createSchedulesService(
   async function claimScheduleResume(
     scheduleId: string,
     scheduledFor: string | Date,
-    options?: { expectedConfigRevision?: number; automatic?: boolean },
+    options?: { expectedConfigRevision?: number; automatic?: boolean; fixed?: FixedScheduleResume },
   ): Promise<ScheduleResumeClaimResult> {
     const schedule = await methods.getScheduleById(scheduleId);
     if (schedule == null) {
@@ -2107,6 +2109,7 @@ export function createSchedulesService(
               scheduleId,
               new Date(scheduledFor),
               capacitySlot,
+              ...(options?.fixed ? ([options.fixed] as const) : []),
             );
             return 'conflict' in attempt && attempt.conflict === 'slot-taken'
               ? 'slot-taken'
@@ -2143,8 +2146,14 @@ export function createSchedulesService(
     scheduleId: string,
     scheduledFor: string | Date,
     capacitySlot: number,
+    fixed?: FixedScheduleResume,
   ): Promise<boolean> {
-    return methods.releaseRunResumeClaim(scheduleId, new Date(scheduledFor), capacitySlot);
+    return methods.releaseRunResumeClaim(
+      scheduleId,
+      new Date(scheduledFor),
+      capacitySlot,
+      ...(fixed ? ([fixed] as const) : []),
+    );
   }
 
   async function finalizeScheduleResumeClaim(

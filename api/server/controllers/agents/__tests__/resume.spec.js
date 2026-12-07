@@ -84,7 +84,6 @@ const mockCheckpointGetTuple = jest.fn();
 
 const mockSaveMessage = jest.fn();
 const mockGetConvo = jest.fn();
-const mockGetFixedScheduleJob = jest.fn();
 const mockGetChatProject = jest.fn();
 const mockGetMessages = jest.fn();
 const mockGetFiles = jest.fn();
@@ -157,7 +156,6 @@ jest.mock('~/models', () => ({
   saveMessage: (...args) => mockSaveMessage(...args),
   stampForcedRetention: (...args) => mockStampForcedRetention(...args),
   getConvo: (...args) => mockGetConvo(...args),
-  getFixedScheduleJob: (...args) => mockGetFixedScheduleJob(...args),
   getChatProject: (...args) => mockGetChatProject(...args),
   getMessages: (...args) => mockGetMessages(...args),
   getFiles: (...args) => mockGetFiles(...args),
@@ -217,7 +215,7 @@ jest.mock('~/server/services/MCPRequestContext', () => ({
 }));
 
 // Import after mocks
-const { tenantStorage, fixedOccurrenceToken } = require('@librechat/data-schemas');
+const { tenantStorage } = require('@librechat/data-schemas');
 const ResumeAgentController = require('~/server/controllers/agents/resume');
 const { captureCodeExecutionApprovalBinding } = require('@librechat/api');
 
@@ -341,7 +339,6 @@ describe('ResumeAgentController (POST /agents/chat/resume)', () => {
   let requestConfigOverrides;
   let requestStateOverrides;
   let endpointAgent;
-  let fixed;
   let settle;
   let settled;
 
@@ -349,7 +346,6 @@ describe('ResumeAgentController (POST /agents/chat/resume)', () => {
     jest.clearAllMocks();
 
     capturedInit = null;
-    fixed = undefined;
     requestConfigOverrides = {};
     requestStateOverrides = {};
     mockCheckAndIncrementPendingRequest.mockResolvedValue({ allowed: true });
@@ -504,7 +500,7 @@ describe('ResumeAgentController (POST /agents/chat/resume)', () => {
     });
     app.post('/api/agents/chat/resume', (req, res, next) =>
       tenantStorage.run({ userId: USER_ID, tenantId: TENANT_ID }, () =>
-        ResumeAgentController(req, res, next, mockInitializeClient, mockAddTitle, fixed),
+        ResumeAgentController(req, res, next, mockInitializeClient, mockAddTitle),
       ),
     );
   });
@@ -518,97 +514,6 @@ describe('ResumeAgentController (POST /agents/chat/resume)', () => {
     endpoint: 'agents',
     decisions: [{ tool_call_id: 'tc1', decision: 'approve' }],
     ...extra,
-  });
-
-  it('loads the server-selected private pause without consuming it or touching the foreground', async () => {
-    fixed = {
-      userId: USER_ID,
-      tenantId: TENANT_ID,
-      conversationId: CONVO_ID,
-      scheduleId: 'schedule',
-      scheduledFor: new Date('2026-12-01T12:00:00.000Z'),
-      deliveryKey: 'delivery',
-      anchorMessageId: 'anchor',
-    };
-    const fixedScheduleToken = fixedOccurrenceToken(fixed);
-    const streamId = `fixed-schedule:${fixedScheduleToken}`;
-    const createdAt = 2000;
-    const checkpointNamespace = 'private-checkpoint';
-    const providerExecutionId = 'paused-provider';
-    mockGetFixedScheduleJob.mockResolvedValue({
-      streamId,
-      createdAt,
-      checkpointNamespace,
-      anchorMessageId: fixed.anchorMessageId,
-      pausedActionId: ACTION_ID,
-      pausedProviderExecutionId: providerExecutionId,
-    });
-    const job = {
-      ...fixed,
-      scheduledFor: fixed.scheduledFor.toISOString(),
-      streamId,
-      fixedScheduleToken,
-      createdAt,
-      checkpointNamespace,
-      providerExecutionId,
-      providerExecutionStartedId: providerExecutionId,
-      status: 'requires_action',
-      terminalPersistencePending: false,
-      providerDrained: true,
-      pendingActionId: ACTION_ID,
-      pendingAction: makeToolApprovalJob({
-        metadata: { pendingAction: { streamId, conversationId: CONVO_ID, threadId: CONVO_ID } },
-      }).metadata.pendingAction,
-    };
-    mockJobStore.getJob.mockResolvedValue(job);
-    const request = approveBody({ generationCreatedAt: createdAt });
-    const response = await post(request);
-    expect(response.status).toBe(503);
-    expect(response.body).toEqual({ code: 'FIXED_RESUME_UNAVAILABLE' });
-    expect(mockJobStore.getJob).toHaveBeenCalledWith(streamId);
-    expect(mockGetFixedScheduleJob).toHaveBeenCalledWith(fixed);
-
-    for (const stale of [
-      { ...request, conversationId: 'another-chat' },
-      { ...request, generationCreatedAt: createdAt - 1 },
-      { ...request, actionId: 'old-action' },
-    ]) {
-      const denied = await post(stale);
-      expect(denied.status).toBe(409);
-      expect(denied.body).toEqual({ code: 'FIXED_RESUME_TARGET_CHANGED' });
-    }
-    for (const replaced of [
-      { ...job, providerExecutionId: 'replacement', providerExecutionStartedId: 'replacement' },
-      { ...job, checkpointNamespace: 'replacement' },
-      { ...job, pendingAction: { ...job.pendingAction, threadId: streamId } },
-    ]) {
-      mockJobStore.getJob.mockResolvedValueOnce(replaced);
-      expect((await post(request)).status).toBe(409);
-    }
-    expect(mockGenerationJobManager.getJob).not.toHaveBeenCalled();
-    expect(mockClaimScheduleResume).not.toHaveBeenCalled();
-    expect(mockGenerationJobManager.approvals.resolve).not.toHaveBeenCalled();
-    expect(mockInitializeClient).not.toHaveBeenCalled();
-
-    const untrusted = fixed;
-    fixed = undefined;
-    const direct = await post(approveBody({ conversationId: streamId }));
-    expect(direct.status).toBe(404);
-    expect(mockGenerationJobManager.getJob).not.toHaveBeenCalled();
-    mockGetFixedScheduleJob.mockClear();
-    mockGenerationJobManager.getJob.mockResolvedValue(makeToolApprovalJob());
-    const foreground = await post(approveBody({ fixed: untrusted, streamId }));
-    expect(foreground.status).toBe(200);
-    expect(foreground.body.streamId).toBe(CONVO_ID);
-    await settled;
-    await flush();
-    expect(mockGetFixedScheduleJob).not.toHaveBeenCalled();
-    expect(mockGenerationJobManager.approvals.resolve).toHaveBeenCalledWith(
-      CONVO_ID,
-      ACTION_ID,
-      expect.anything(),
-      1000,
-    );
   });
 
   /** Enable "Always allow" and offer it on the paused `tc1` call. */
