@@ -10267,6 +10267,10 @@ class GenerationJobManagerClass {
 
     // Cleanup runtime state for deleted jobs
     for (const [streamId, observedRuntime] of this.runtimeState) {
+      if (this.finalizingRuntimes.has(observedRuntime)) {
+        // Its claimant's finishTerminalJob aborts and releases it.
+        continue;
+      }
       const jobExists = await this.jobStore.hasJob(streamId);
       if (jobExists) {
         const shouldInspectRemoteTerminal =
