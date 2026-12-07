@@ -13,6 +13,7 @@ const {
   GenerationJobManager,
   createProxyAwareFetch,
   createSubscriptionHost,
+  createRunBalanceCheck,
   createScheduledPauseCheck,
 } = require('@librechat/api');
 const { resolveAgentFireAccess } = require('~/server/services/Schedules/access');
@@ -34,8 +35,21 @@ module.exports = createSubscriptionHost({
   findUser: (id) => methods.findUser({ _id: id }),
   getRoleByName: methods.getRoleByName,
   access: resolveAgentFireAccess,
+  projects: {
+    getConvo: methods.getConvo,
+    getChatProject: methods.getChatProject,
+    getProjectFiles: methods.getProjectFiles,
+  },
   usable: (connection, user) => require('./sharing').usable(connection, user),
   runs: createTriggerRuns(mongoose),
+  isOutOfBalance: createRunBalanceCheck(
+    {
+      getAppConfig,
+      findBalance: (userId, options) =>
+        methods.findBalanceByUser(userId, { includeReservedCredits: true, ...options }),
+    },
+    { readOnly: true },
+  ),
   usage: subscriptions,
   jobs: GenerationJobManager,
   // What a schedule's run needs to wait for its owner: a subscription's run waits the same way.

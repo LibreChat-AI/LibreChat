@@ -24,6 +24,15 @@ import {
   MAX_PII_PATTERN_LENGTH,
 } from './filters';
 import {
+  EModelEndpoint,
+  eModelEndpointSchema,
+  isAgentsEndpoint,
+  eReasoningEffortSchema,
+  eReasoningParameterFormatSchema,
+  eReasoningResponseKeySchema,
+  localizedStringSchema,
+} from './schemas';
+import {
   REFILL_INTERVAL_UNITS,
   BALANCE_DISPLAY_MODES,
   BALANCE_REFILL_MODES,
@@ -31,14 +40,6 @@ import {
   DEFAULT_BALANCE_RESERVATION_TTL_MS,
   parseRefillAnchor,
 } from './balance';
-import {
-  EModelEndpoint,
-  eModelEndpointSchema,
-  isAgentsEndpoint,
-  eReasoningEffortSchema,
-  eReasoningParameterFormatSchema,
-  eReasoningResponseKeySchema,
-} from './schemas';
 import { runGrantResourceBindingSchema } from './types/runGrant';
 import { connectionKinds } from './types/connections';
 import { partialWithoutDefaults } from './zod';
@@ -54,6 +55,8 @@ export const AGENT_BACKGROUND_COMPLETION_RESULT_MAX_CHARS_DEFAULT = 24 * 1024;
 export const AGENT_BACKGROUND_COMPLETION_RESULT_MAX_CHARS_HARD_MAX = 64 * 1024;
 /** Coalesces a conversation's ready background results into one wake-up turn. */
 export const AGENT_BACKGROUND_COMPLETION_RECEIPT_BATCHING_DEFAULT: boolean = true;
+export const AGENT_COMPLETION_SETTLE_MS_DEFAULT = 10_000;
+export const AGENT_COMPLETION_SETTLE_MS_MAX = 30_000;
 export const AGENT_BACKGROUND_SHUTDOWN_INTERRUPT_GRACE_MS_DEFAULT = 5_000;
 export const DEFAULT_SKILL_DELETION_BATCH_SIZE = 100;
 import {
@@ -68,6 +71,8 @@ import {
   CODE_WORKSPACE_RECOVERY_VERSION,
   CODE_WORKSPACE_INHERITANCE_VERSION,
   MAX_AGENT_CODE_ENVIRONMENT_CHOICES,
+  REPOSITORY_INSTRUCTION_FILES,
+  REPOSITORY_INSTRUCTION_MAX_BYTES,
 } from './code/workspace';
 import { ComponentTypes, SettingTypes, OptionTypes } from './generate';
 import { STATEFUL_CODE_ENVIRONMENTS } from './stateful-code';
@@ -117,6 +122,8 @@ export const TERMS_NOT_ACCEPTED_CODE = 'terms_not_accepted' as const;
 /** A federated record was refused a password login, so the only way in is its identity provider. */
 export const TWO_FACTOR_FEDERATED_LOGIN_BLOCKED_CODE =
   'TWO_FACTOR_FEDERATED_LOGIN_BLOCKED' as const;
+
+export const AUTH_SESSION_CHECK_UNAVAILABLE = 'AUTH_SESSION_CHECK_UNAVAILABLE' as const;
 
 const TWO_FACTOR_POLICY_PROVIDERS = new Set(['local', 'ldap']);
 
@@ -207,15 +214,19 @@ export const DEPLOYMENT_ONLY_CONFIG_PATHS: Readonly<Record<string, DeploymentOnl
   filteredTools: 'operator',
   'interface.colorModeFromUrl': 'startup',
   'fileConfig.skills.deletionCleanupConcurrency': 'operator',
+  'fileConfig.pptxMetafile': 'operator',
   'registration.openidDiscovery': 'startup',
+  'registration.bootstrap': 'operator',
   'registration.oauthStateTtlMs': 'startup',
   'server.readiness.checks.redis': 'startup',
   'server.readiness.checks.oidc': 'startup',
+  'registration.samlPendingRequests': 'startup',
   'endpoints.agents.subagentActivity': 'startup',
   'endpoints.agents.eventDriven': 'startup',
   'endpoints.agents.events': 'operator',
   'endpoints.agents.channels.slackApp': 'operator',
   'endpoints.agents.backgroundTasks.shutdownInterruptGraceMs': 'startup',
+  'endpoints.agents.backgroundTasks.completionSettleMs': 'startup',
   'endpoints.agents.backgroundTasks.completionResultBatchSize': 'startup',
   'endpoints.agents.backgroundTasks.completionReceiptBatching': 'startup',
   'endpoints.agents.toolApproval.hooks': 'operator',
@@ -550,6 +561,69 @@ export const SKILL_SYNC_MIN_INTERVAL_MINUTES = 5;
 export const SKILL_SYNC_MAX_INTERVAL_MINUTES = Math.floor(2147483647 / 60_000);
 export const SKILL_SYNC_DEFAULT_DISCOVERY_DEPTH = 2;
 export const SKILL_SYNC_MAX_DISCOVERY_DEPTH = 10;
+export const DEFAULT_GITHUB_SKILL_SYNC_API_URL = 'https://api.github.com';
+
+const SKILL_SYNC_API_URL_MAX_LENGTH = 2048;
+
+function hasInvalidUrlCharacter(value: string): boolean {
+  for (const char of value) {
+    const code = char.charCodeAt(0);
+    if (code <= 32 || code === 127 || char === '\\') {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Validates and normalizes a GitHub skill sync API base URL. Enforces `https://`
+ * with no embedded credentials, query string, or fragment, and strips trailing
+ * slashes so endpoint paths can be appended cleanly.
+ */
+export function normalizeSkillSyncGitHubApiUrl(value: string): string | null {
+  const trimmed = value.trim();
+  if (
+    !trimmed ||
+    trimmed.length > SKILL_SYNC_API_URL_MAX_LENGTH ||
+    !/^https:\/\//i.test(trimmed) ||
+    hasInvalidUrlCharacter(trimmed) ||
+    trimmed.includes('?') ||
+    trimmed.includes('#')
+  ) {
+    return null;
+  }
+  const authority = trimmed.slice('https://'.length).split('/', 1)[0];
+  if (!authority || authority.includes('@')) {
+    return null;
+  }
+  try {
+    const url = new URL(trimmed);
+    if (
+      url.protocol !== 'https:' ||
+      !url.hostname ||
+      url.origin === 'null' ||
+      url.username ||
+      url.password ||
+      url.search.length > 0 ||
+      url.hash.length > 0
+    ) {
+      return null;
+    }
+    const normalizedPath = url.pathname.replace(/\/+$/, '');
+    return `${url.origin}${normalizedPath}`;
+  } catch {
+    return null;
+  }
+}
+
+const skillSyncGitHubApiUrlSchema = z
+  .string()
+  .trim()
+  .max(SKILL_SYNC_API_URL_MAX_LENGTH)
+  .refine((value) => normalizeSkillSyncGitHubApiUrl(value) !== null, {
+    message: 'must be an https:// base URL without credentials, query parameters, or fragments',
+  })
+  .transform((value) => normalizeSkillSyncGitHubApiUrl(value) as string);
 
 const skillSyncGitHubOwnerSchema = z
   .string()
@@ -699,6 +773,7 @@ const agentEventReferenceSchema = z
 export const skillSyncGitHubSourceSchema = z
   .object({
     id: skillSyncIdentifierSchema,
+    apiUrl: skillSyncGitHubApiUrlSchema.optional(),
     owner: skillSyncGitHubOwnerSchema,
     repo: skillSyncGitHubRepoSchema,
     ref: skillSyncGitHubRefSchema.default('main'),
@@ -941,6 +1016,9 @@ export enum AgentCapabilities {
   ocr = 'ocr',
   run_in_background = 'run_in_background',
   tool_intents = 'tool_intents',
+  /** Agent Builder tools; off unless listed in `endpoints.agents.capabilities`. Read-only
+   * unless `endpoints.agents.builder` lists write operations. */
+  agent_builder = 'agent_builder',
 }
 
 export const defaultAssistantsVersion = {
@@ -1186,8 +1264,8 @@ const remoteApiAuthSchema = z.object({
 
 /**
  * Which of the key owner's MCP servers a run started with an API key may use.
- * `owner`, the default: every server the owner can use. `delegated`: only the servers and
- * tools the owner approved for that key and that agent; anything else is refused.
+ * `owner`: every server the owner can use. `delegated`: only the servers and tools the owner
+ * approved for that key and agent. Declaring resources selects delegated mode unless overridden.
  */
 const remoteApiIntegrationsSchema = z.object({
   mode: z.enum(['owner', 'delegated']).optional(),
@@ -1880,6 +1958,12 @@ export type CodeWorkerEnrollmentPolicy = NonNullable<
 
 /** Agents whose S3 avatar refresh is remembered for one user; see `avatarRefresh`. */
 export const DEFAULT_AVATAR_REFRESH_COVERAGE_LIMIT = 1000;
+/** S3-backed avatars one agent list response signs at most; see `avatarRefresh.maxAgents`. */
+export const DEFAULT_AVATAR_REFRESH_MAX_AGENTS = 1000;
+/** Avatars signed and persisted at the same time; see `avatarRefresh.batchSize`. */
+export const DEFAULT_AVATAR_REFRESH_BATCH_SIZE = 20;
+/** Thirty minutes, in milliseconds, that a checked avatar stays covered; see `avatarRefresh.coverageTtlMs`. */
+export const DEFAULT_AVATAR_REFRESH_COVERAGE_TTL_MS = 1_800_000;
 
 export const DEFAULT_MAX_PROVIDER_ERROR_CHARS = 2000;
 export const DEFAULT_AGENT_MODEL_RESPONSE_BODY_TIMEOUT_MS = 900_000;
@@ -1891,6 +1975,13 @@ export const DEFAULT_REDIS_FINALIZATION_RECOVERY_TIMEOUT_MS: number = 30_000;
 export const DEFAULT_CACHE_CLEAR_TIMEOUT_MS = 1000;
 
 /** Deployment tuning cannot remove the parser's deadline or process admission ceiling. */
+export const registrationBootstrapSchema = z.object({
+  waitMs: z.number().int().min(1_000).max(60_000).default(12_000),
+  indexBuildWaitMs: z.number().int().min(1_000).max(30_000).default(8_000),
+});
+
+export type RegistrationBootstrap = z.input<typeof registrationBootstrapSchema>;
+
 export const spreadsheetParsingSchema = z
   .object({
     timeoutMs: z.number().int().min(100).max(60_000).default(5000),
@@ -1954,6 +2045,84 @@ export type TSubagentActivityConfig = z.infer<typeof subagentActivityConfigSchem
 
 /** The longest `endpoints.agents.eventDriven.idlePolling.maxIntervalMs` may ask a loop to wait: one hour. */
 export const MAX_IDLE_POLLING_INTERVAL_MS = 60 * 60_000;
+
+export const DEFAULT_WORKSPACE_RESTORE_RECEIPT_CAPACITY = 32;
+
+/** Default `list_agents` page size. */
+export const AGENT_BUILDER_LIST_DEFAULT_LIMIT = 20;
+/** Default largest `list_agents` page size the model may request. */
+export const AGENT_BUILDER_LIST_MAX_LIMIT = 50;
+/** Highest page size `endpoints.agents.builder.list` accepts. */
+export const AGENT_BUILDER_LIST_LIMIT_CEILING = 100;
+
+const agentBuilderListLimitSchema = z.number().int().min(1).max(AGENT_BUILDER_LIST_LIMIT_CEILING);
+
+/** The Agent Builder tool that creates an agent; see {@link agentBuilderConfigSchema}. */
+export const CREATE_AGENT_TOOL_NAME = 'create_agent';
+
+/** Agent fields an Agent Builder write operation can list in `fields`. */
+export const AGENT_BUILDER_FIELDS = [
+  'name',
+  'description',
+  'instructions',
+  'provider',
+  'model',
+  'tools',
+] as const;
+
+export type AgentBuilderField = (typeof AGENT_BUILDER_FIELDS)[number];
+
+/** Fields a new agent cannot be saved without. */
+export const AGENT_BUILDER_CREATE_REQUIRED_FIELDS: readonly AgentBuilderField[] = [
+  'provider',
+  'model',
+];
+
+/** One write operation. `fields` is required, so a release that adds a field widens no install. */
+export const agentBuilderOperationSchema = z
+  .object({ fields: z.array(z.enum(AGENT_BUILDER_FIELDS)).min(1) })
+  .strict();
+
+/**
+ * `endpoints.agents.builder`: settings for the tools behind the `agent_builder`
+ * capability. With no write operation listed, the builder is read-only; an operation that is
+ * not listed is not offered, and its tool schema holds only the listed fields. Each write
+ * asks for approval unless `toolApproval.allow` names the tool.
+ */
+export const agentBuilderConfigSchema = z
+  .object({
+    /** `create_agent`. `fields` must include `provider` and `model`. */
+    create: agentBuilderOperationSchema
+      .refine(
+        ({ fields }) =>
+          AGENT_BUILDER_CREATE_REQUIRED_FIELDS.every((field) => fields.includes(field)),
+        {
+          message: `create.fields must include ${AGENT_BUILDER_CREATE_REQUIRED_FIELDS.join(' and ')}`,
+          path: ['fields'],
+        },
+      )
+      .optional(),
+    list: z
+      .object({
+        /** Omitted: the smaller of the default page size and `maxLimit`. */
+        defaultLimit: agentBuilderListLimitSchema.optional(),
+        maxLimit: agentBuilderListLimitSchema.default(AGENT_BUILDER_LIST_MAX_LIMIT),
+      })
+      .strict()
+      .refine((list) => list.defaultLimit == null || list.defaultLimit <= list.maxLimit, {
+        message: '`defaultLimit` must not be greater than `maxLimit`',
+        path: ['defaultLimit'],
+      })
+      .transform((list) => ({
+        defaultLimit:
+          list.defaultLimit ?? Math.min(AGENT_BUILDER_LIST_DEFAULT_LIMIT, list.maxLimit),
+        maxLimit: list.maxLimit,
+      }))
+      .optional(),
+  })
+  .strict();
+
+export type TAgentBuilderConfig = z.infer<typeof agentBuilderConfigSchema>;
 
 export const agentsEndpointSchema = baseEndpointSchema
   .omit({ baseURL: true })
@@ -2093,10 +2262,34 @@ export const agentsEndpointSchema = baseEndpointSchema
       /** Graph steps an agent run may take; a run with fewer than 1 cannot take a step. */
       recursionLimit: z.number().int().min(1).optional(),
       disableBuilder: z.boolean().optional().default(false),
-      /** Optional workspace guidance acquisition budget, separate from command execution. */
+      /** `stableContext` keeps the prompt prefix stable across turns for provider prompt caching:
+       * prompt time is anchored to the conversation start, a later date is announced in history. */
+      promptCache: z.object({ stableContext: z.boolean().optional().default(false) }).optional(),
+      /** Prefixes every user message in the prompt with the time it was sent, to the second. */
+      promptMessageTimestamps: z.boolean().optional().default(false),
+      /** The instructions file (`AGENTS.md`, else `CLAUDE.md`) at each attached workspace root,
+       * loaded into the agent's context. Agents without an attached workspace are unaffected. */
       repositoryInstructions: z
         .object({
+          /** `false` stops loading for every agent; an agent may also opt out on its own. */
+          enabled: z.boolean().optional().default(true),
+          /** Read budget, counted from workspace resolution and separate from command execution. */
           timeoutMs: z.number().int().min(100).max(30_000).optional().default(2000),
+          /** Bytes of one workspace's file put in context, cut with a notice past it; additional
+           * workspaces share one more budget of this size. */
+          maxBytes: z
+            .number()
+            .int()
+            .min(1024)
+            .max(REPOSITORY_INSTRUCTION_MAX_BYTES)
+            .optional()
+            .default(REPOSITORY_INSTRUCTION_MAX_BYTES),
+          /** Files that may load. A worker offers one per root, `AGENTS.md` before `CLAUDE.md`. */
+          files: z
+            .array(z.enum(REPOSITORY_INSTRUCTION_FILES))
+            .min(1)
+            .optional()
+            .default([...REPOSITORY_INSTRUCTION_FILES]),
         })
         .optional(),
       /** How long a turn on an attached workspace may spend copying chat attachments into it
@@ -2164,6 +2357,18 @@ export const agentsEndpointSchema = baseEndpointSchema
         .min(0)
         .optional()
         .default(DEFAULT_MAX_RETAINED_TOOL_COUNT_CHARS),
+      /** Run-local reuse of token counts for unchanged projected text. Zero disables the cache. */
+      tokenCountCache: z
+        .object({
+          maxEntries: z.number().int().min(0).max(4096).optional(),
+          maxCodeUnits: z
+            .number()
+            .int()
+            .min(0)
+            .max(32 * 1024 * 1024)
+            .optional(),
+        })
+        .optional(),
       maxCitations: z.number().min(1).max(50).optional().default(30),
       maxCitationsPerFile: z.number().min(1).max(10).optional().default(7),
       minRelevanceScore: z.number().min(0.0).max(1.0).optional().default(0.45),
@@ -2206,6 +2411,37 @@ export const agentsEndpointSchema = baseEndpointSchema
       /** S3 avatar re-signing for agent list responses. */
       avatarRefresh: z
         .object({
+          /** Most S3-backed avatars one list response signs and saves; the rest keep their
+           *  stored URL until a later response reaches them. Raised when `coverageLimit`
+           *  could not remember the rest of the page, so every avatar is still reached. A
+           *  page never lists more than 1000 agents, so only a lower value changes anything. */
+          maxAgents: z
+            .number()
+            .int()
+            .min(1)
+            .max(1_000)
+            .optional()
+            .default(DEFAULT_AVATAR_REFRESH_MAX_AGENTS),
+          /** Avatars signed and saved at the same time. The saves share the database
+           *  connection pool, so lower it when refreshes crowd out the rest of the app. */
+          batchSize: z
+            .number()
+            .int()
+            .min(1)
+            .max(1_000)
+            .optional()
+            .default(DEFAULT_AVATAR_REFRESH_BATCH_SIZE),
+          /** How long an agent counts as refreshed for one user before it is checked again.
+           *  A URL that would expire within twice this window is signed again when it is
+           *  checked, so keep `S3_URL_EXPIRY_SECONDS` longer than the window. At most seven
+           *  days, the longest an S3 signed URL can last. */
+          coverageTtlMs: z
+            .number()
+            .int()
+            .min(1)
+            .max(604_800_000)
+            .optional()
+            .default(DEFAULT_AVATAR_REFRESH_COVERAGE_TTL_MS),
           /** Per-agent refresh deadlines remembered for one user across pages. Once this
            *  many are held the oldest are dropped, and a dropped agent is signed and
            *  persisted again when a later page shows it, so deployments whose readers
@@ -2224,11 +2460,14 @@ export const agentsEndpointSchema = baseEndpointSchema
         .array(z.nativeEnum(AgentCapabilities))
         .optional()
         .default(defaultAgentCapabilities),
+      builder: agentBuilderConfigSchema.optional(),
       /** Controls which workspace-sharing scopes users may select for stateful code sessions.
        *  Omit this block to preserve the legacy behavior of allowing every scope. */
       statefulCodeSessions: z
         .object({
           allowedEnvironments: z.array(z.enum(STATEFUL_CODE_ENVIRONMENTS)).min(1),
+          /** Maximum retained restore receipts per binding; full bindings refuse new restores. */
+          restoreReceiptCapacity: z.number().int().min(1).max(256).optional(),
           /** Let new chats pick a machine from their agent's saved allowlist instead of its default.
            * Omission allows it; `false` keeps every agent on its fixed machine. */
           allowEnvironmentSelection: z.boolean().optional(),
@@ -2492,6 +2731,9 @@ export const agentsEndpointSchema = baseEndpointSchema
           /** Turn on only once every replica runs a version that knows event subscriptions: an
            *  older replica would run a subscription's delivery without its grant. */
           enabled: z.boolean().optional().default(false),
+          /** Allow owner-initiated event runs once every replica supports manual admission. */
+          manualRuns: z.boolean().optional(),
+          maxPerUser: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER).optional(),
           /** Largest webhook body accepted at `POST /api/agents/events/in/:provider`, in bytes;
            *  a longer one is refused with 413 before it is read further or parsed. Default
            *  1048576 (1 MiB), about four times the largest catalog delivery. GitHub sends
@@ -2503,6 +2745,9 @@ export const agentsEndpointSchema = baseEndpointSchema
               /** Longest copy of a review's or a comment's text kept from a delivery, in
                *  characters. The turn links to the full text. Default 2000. */
               excerpt: z.number().int().min(16).max(65_536).optional(),
+              /** Linear session context and prompts. Defaults to the configured excerpt limit,
+               * or 8192 characters when neither is set. */
+              linearSessionPrompt: z.number().int().min(16).max(65_536).optional(),
               /** Most pull requests one finished check suite becomes events for. Default 10. */
               fanout: z.number().int().min(1).max(100).optional(),
             })
@@ -2684,6 +2929,9 @@ export const agentsEndpointSchema = baseEndpointSchema
            *  check is never reused, and a call that finds the owner's sign-in rejected drops it.
            *  Default 300. */
           readyTtlSeconds: z.number().int().min(0).max(3600).optional(),
+          /** Allow selecting projects for new event chats. Enable only once every chat
+           * consumer supports event projects. Disabling does not clear saved choices. */
+          projectSelection: z.boolean().optional(),
           /** Connections as shared credentials. `accessTtlSeconds` is how long an answer that a
            *  subscription's owner may use its connection is reused when an event arrives; 0
            *  checks every time. Only a yes is reused, and a failed check never is, so a
@@ -2847,7 +3095,19 @@ export const agentsEndpointSchema = baseEndpointSchema
             .boolean()
             .optional()
             .default(AGENT_BACKGROUND_COMPLETION_RECEIPT_BATCHING_DEFAULT),
+          /** Maximum added wait for compatible tool results once a ready tool completion reaches the
+           * resolver for an idle parent, after existing queue ordering. Defaults to 10 s,
+           * capped at 30 s. Zero disables the wait. */
+          completionSettleMs: z
+            .number()
+            .int()
+            .min(0)
+            .max(AGENT_COMPLETION_SETTLE_MS_MAX)
+            .optional()
+            .default(AGENT_COMPLETION_SETTLE_MS_DEFAULT),
           /** Maximum compatible sibling results in one continuation. */
+          /** Maximum completed background turns a stale foreground send may follow. Defaults to 16. */
+          completionAppendMaxTurns: z.number().int().min(1).max(32).optional(),
           completionResultBatchSize: z.number().int().min(1).max(16).optional().default(8),
           /** Cooperative cancellation for process-local ordinary tools. Off
            * by default so existing deployments opt into the new control. */
@@ -2936,6 +3196,9 @@ export const paramDefinitionSchema = z.object({
   selectPlaceholderCode: z.boolean().optional(),
 });
 
+export const DEFAULT_MODEL_FETCH_TIMEOUT_MS = 5_000;
+export const MAX_MODEL_FETCH_TIMEOUT_MS = 300_000;
+
 export const endpointSchema = baseEndpointSchema.merge(
   z.object({
     name: z.string().refine((value) => !eModelEndpointSchema.safeParse(value).success, {
@@ -2953,11 +3216,27 @@ export const endpointSchema = baseEndpointSchema.merge(
     models: z.object({
       default: z.array(modelItemSchema).min(1),
       fetch: z.boolean().optional(),
+      /**
+       * Timeout in milliseconds when fetching models from this endpoint.
+       * Defaults to 5000 ms (max 300000 ms).
+       */
+      fetchTimeoutMs: z.number().int().positive().max(MAX_MODEL_FETCH_TIMEOUT_MS).optional(),
       userIdQuery: z.boolean().optional(),
     }),
     vision: visionSchema,
     iconURL: z.string().optional(),
     modelDisplayLabel: z.string().optional(),
+    /**
+     * Display labels keyed by model id (`claude-opus-4-8: 'Opus 4.8'`). Purely
+     * presentational: the id stays what is declared, matched and sent upstream,
+     * and an unlabelled model renders its id.
+     */
+    modelLabels: z
+      .record(
+        z.string(),
+        z.string().transform((label) => label.trim()),
+      )
+      .optional(),
     /**
      * Forces the endpoint to use a provider's native client / request format
      * instead of the default OpenAI-compatible client. Currently supports
@@ -3003,6 +3282,8 @@ export const endpointSchema = baseEndpointSchema.merge(
       .strict()
       .optional(),
     directEndpoint: z.boolean().optional(),
+    /** Marks all models on this custom endpoint as cost-free (zero prompt, completion, and cache rates). */
+    freeOfCharge: z.boolean().optional(),
     titleMessageRole: z.enum(['system', 'user', 'assistant']).optional(),
     /** Static per-model token config: context window and per-million-token rates */
     tokenConfig: z
@@ -3189,6 +3470,8 @@ export const modelListEndpointSchema = baseEndpointSchema.merge(
 );
 
 export const googleEndpointSchema = modelListEndpointSchema.extend({
+  /** Append Gemini chat models discovered with a server `GOOGLE_KEY` to the default list. */
+  fetch: z.boolean().optional(),
   /** USD per million tokens, including an explicit cached-input rate for the billing tier. */
   tokenConfig: z
     .record(
@@ -3265,24 +3548,61 @@ const ttsLocalaiSchema = z.object({
   backend: z.string(),
 });
 
+/** Default number of chunked read-aloud requests kept in flight concurrently (1 keeps synthesis serial). */
+export const DEFAULT_TTS_PREFETCH_CHUNKS = 1;
+/** Hard upper bound on concurrent chunked read-aloud requests. */
+export const MAX_TTS_PREFETCH_CHUNKS = 32;
+
 const ttsSchema = z.object({
   allowedAddresses: allowedAddressesSchema,
   /** Longest text one request may synthesize; each 1,000 characters is a separate paid call. */
   maxInputChars: z.number().int().positive().optional(),
   cacheMaxEntries: z.number().int().nonnegative().safe().optional(),
+  /** Concurrent chunk requests kept in flight during chunked read aloud; defaults to 1 (serial). */
+  prefetchChunks: z.number().int().min(1).max(MAX_TTS_PREFETCH_CHUNKS).optional(),
   openai: ttsOpenaiSchema.optional(),
   azureOpenAI: ttsAzureOpenAISchema.optional(),
   elevenlabs: ttsElevenLabsSchema.optional(),
   localai: ttsLocalaiSchema.optional(),
 });
 
+export const STT_LANGUAGE_LOCALE_REGEX = /^[a-z]{2}(-[a-z]{2})?$/i;
+
+export const STT_OPENAI_RESERVED_EXTRA_PARAMS: ReadonlySet<string> = new Set([
+  'file',
+  'model',
+  'language',
+  'stream',
+  'response_format',
+  '__proto__',
+  'constructor',
+  'prototype',
+]);
+
+const sttOpenaiExtraParamsSchema = z
+  .record(z.string().min(1), z.union([z.string(), z.number().finite(), z.boolean()]))
+  .superRefine((params, ctx) => {
+    for (const key of Object.keys(params)) {
+      if (STT_OPENAI_RESERVED_EXTRA_PARAMS.has(key)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: [key],
+          message: `Reserved field "${key}" is not allowed in extraParams`,
+        });
+      }
+    }
+  });
+
 const sttOpenaiSchema = z.object({
   url: z.string().optional(),
   apiKey: z.string(),
   apiKeyPreview: apiKeyPreviewSchema,
   model: z.string(),
+  language: z.string().regex(STT_LANGUAGE_LOCALE_REGEX).optional(),
+  extraParams: sttOpenaiExtraParamsSchema.optional(),
 });
 
+/** Note: language and extraParams are only supported for the OpenAI provider. */
 const sttAzureOpenAISchema = z.object({
   instanceName: z.string(),
   apiKey: z.string(),
@@ -3406,7 +3726,7 @@ export const outboundTimeoutsSchema = z.object({
   toolsMs: outboundTimeoutMs,
   /** Each text-to-speech or speech-to-text provider request. */
   speechMs: outboundTimeoutMs,
-  /** Each Stable Diffusion image generation request. */
+  /** Each Stable Diffusion, `image_gen_oai`, or `image_edit_oai` request. */
   imageGenerationMs: outboundTimeoutMs,
 });
 
@@ -3567,9 +3887,6 @@ const termsOfServiceSchema = z.object({
 });
 
 export type TTermsOfService = z.infer<typeof termsOfServiceSchema>;
-
-// Schema for localized string (either simple string or language-keyed object)
-const localizedStringSchema = z.union([z.string(), z.record(z.string(), z.string())]);
 
 export const mcpRefreshDefaults = {
   toolsRefreshInterval: 5 * 60 * 1000,
@@ -3799,6 +4116,11 @@ export const isForcedTemporaryRetention = (mode?: RetentionMode | null): boolean
 export const interfaceSchema = z
   .object({
     theme: deploymentThemeSchema.optional(),
+    /** Enforces desktop navigation labels when set. Omit to let users choose in their browser. */
+    sidebarLabels: z.boolean().optional(),
+    /** Opens navigation sections in the main canvas instead of beside a conversation. */
+    sidebarPresentation: z.enum(['panel', 'workspace']).optional(),
+    playground: z.boolean().default(false),
     privacyPolicy: z
       .object({
         externalUrl: linkUrlSchema.optional(),
@@ -4142,6 +4464,7 @@ export const interfaceSchema = z
       .default(DEFAULT_HISTORY_CACHE_MAX_BYTES),
   })
   .prefault({
+    playground: false,
     modelSelect: true,
     runningChatRename: true,
     codeHighlightThrottleMs: DEFAULT_CODE_HIGHLIGHT_THROTTLE_MS,
@@ -4489,6 +4812,8 @@ export type TStartupConfig = {
   /** `endpoints.agents.events.enabled`; signed in only. Without it the client never asks who
    *  may set events up. */
   agentEventsEnabled?: boolean;
+  /** Present only when the server entrypoint cannot run Automations. */
+  automationsUnavailable?: 'clustered';
   /** Whether pull requests are active (on unless turned off, with a token and a repository scope);
    *  the header does not ask for a pull request without it. */
   pullRequestsEnabled?: boolean;
@@ -4582,7 +4907,6 @@ export type TStartupConfig = {
   ragEnabled?: boolean;
   sharePointFilePickerEnabled?: boolean;
   sharePointBaseUrl?: string;
-  sharePointPickerGraphScope?: string;
   sharePointPickerSharePointScope?: string;
   openidReuseTokens?: boolean;
   allowAccountDeletion: boolean;
@@ -4727,6 +5051,7 @@ export const webSearchSchema = z.object({
   scraperProvider: z.nativeEnum(ScraperProviders).optional(),
   rerankerType: z.nativeEnum(RerankerTypes).optional(),
   scraperTimeout: z.number().int().nonnegative().optional(),
+  rerankerTimeout: outboundTimeoutMs,
   safeSearch: z.nativeEnum(SafeSearchTypes).default(SafeSearchTypes.MODERATE),
   firecrawlOptions: z
     .object({
@@ -5183,6 +5508,24 @@ export const langfuseConfigSchema = z.object({
       enabled: z.boolean().optional(),
       lockLeaseMs: z.number().int().min(60000).max(3600000).optional(),
       maxPages: z.number().int().min(1).max(1000).optional(),
+    })
+    .optional(),
+  /**
+   * Content privacy policy for exported traces, applied before trace data
+   * leaves the server. `metricsOnly` replaces message, tool, and media
+   * content with a redaction marker while keeping trace structure, timing,
+   * model, token usage, cost, and error status. The default `full` mode
+   * exports content unchanged.
+   *
+   * Fails closed: when the tracing runtime cannot enforce the policy, trace
+   * export is disabled for the run instead of sending unmasked content.
+   */
+  privacy: z
+    .object({
+      mode: z.enum(['full', 'metricsOnly']).optional(),
+      /** Replacement text used for suppressed content. Blank after
+       * trimming is rejected so a configured marker always exists. */
+      redactionText: z.string().trim().min(1).max(128).optional(),
     })
     .optional(),
 });
@@ -5647,6 +5990,8 @@ export const configSchema = z.object({
   fileTrashRetentionDays: z.number().int().min(1).max(3650).default(30),
   /** Maximum rows an explicitly limited GET /files request may return. */
   fileListLimit: z.number().int().positive().default(100),
+  /** Maximum query length accepted by GET /files and GET /files/trash `search` parameters. */
+  fileSearchMaxLength: z.number().int().positive().default(500),
   fileStrategy: fileStorageSchema.default(FileSources.local),
   fileStrategies: fileStrategiesSchema,
   cloudfront: cloudfrontConfigSchema,
@@ -5654,14 +5999,24 @@ export const configSchema = z.object({
     .object({
       allowedDomains: z.array(z.string()).optional(),
       allowedAddresses: allowedAddressesSchema,
+      /** Decoded response bytes accepted from an Action. Defaults to 8 MiB. */
+      maxResponseBytes: z
+        .number()
+        .int()
+        .positive()
+        .max(64 * 1024 * 1024)
+        .optional(),
     })
     .optional(),
   registration: z
     .object({
       socialLogins: z.array(z.string()).optional(),
+      bootstrap: registrationBootstrapSchema.optional(),
       allowedDomains: z.array(z.string()).optional(),
       /** Milliseconds a started social login may take to reach its callback; defaults to `DEFAULT_OAUTH_STATE_TTL_MS`. */
       oauthStateTtlMs: z.number().int().min(60_000).max(3_600_000).optional(),
+      /** Per-process pending SAML requests when Redis is disabled. */
+      samlPendingRequests: z.number().int().min(1).max(100_000).optional(),
       /** OpenID discovery retries; an unset field falls back to its `OPENID_DISCOVERY_RETRY_*` env var, then the schema default. */
       openidDiscovery: partialWithoutDefaults(openIdDiscoverySchema).optional(),
     })
@@ -5706,6 +6061,8 @@ export const configSchema = z.object({
   violationLog: violationLogSchema.optional(),
   messages: z
     .object({
+      /** Maximum operations visited per playground recovery batch. */
+      playgroundRepairBatchSize: z.number().int().min(1).max(1000).optional(),
       /** Largest `pageSize` accepted by `GET /api/messages`. Defaults to 1000. */
       maxPageSize: z.number().int().min(1).max(10000).optional(),
     })
@@ -6264,6 +6621,7 @@ export enum CacheKeys {
   /**
    * Key for SAML session.
    */
+  SAML_REQUEST = 'SAML_REQUEST',
   SAML_SESSION = 'SAML_SESSION',
   /**
    * Key for admin panel OAuth exchange codes (one-time-use, short TTL).
@@ -6744,9 +7102,17 @@ export function normalizeServerName(serverName: string): string {
     return serverName;
   }
 
-  const normalized = serverName.replace(/[^a-zA-Z0-9_.-]/g, '_').replace(/^_+|_+$/g, '');
-  if (normalized) {
-    return normalized;
+  const normalized = serverName.replace(/[^a-zA-Z0-9_.-]/g, '_');
+  let start = 0;
+  let end = normalized.length;
+  while (start < end && normalized[start] === '_') {
+    start++;
+  }
+  while (end > start && normalized[end - 1] === '_') {
+    end--;
+  }
+  if (start < end) {
+    return normalized.slice(start, end);
   }
 
   /** All characters were stripped; hash the original so the name stays unique. */
@@ -7148,6 +7514,26 @@ export const specialVariables = {
 };
 
 export type TSpecialVarLabel = `com_ui_special_var_${keyof typeof specialVariables}`;
+
+/**
+ * Looks up the trimmed display label for a model id, returning `undefined`
+ * when unset, inherited from Object.prototype, non-string, or blank.
+ */
+export function getModelLabel(
+  modelLabels: Record<string, string> | null | undefined,
+  modelId: string | null | undefined,
+): string | undefined {
+  if (!modelLabels || !modelId || !Object.prototype.hasOwnProperty.call(modelLabels, modelId)) {
+    return undefined;
+  }
+
+  const label = modelLabels[modelId];
+  if (typeof label !== 'string') {
+    return undefined;
+  }
+
+  return label.trim() || undefined;
+}
 
 /**
  * Retrieves a specific field from the endpoints configuration for a given endpoint key.

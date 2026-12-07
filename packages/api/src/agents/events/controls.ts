@@ -68,3 +68,12 @@ export function governs(
 ): subscription is Subscription {
   return pauseOf(watch, subscription) === undefined;
 }
+
+/** A pre-upgrade continuation can only be attributed safely to an unedited subscription. */
+export function matchesWatchRevision(payload: unknown, revision: number): boolean {
+  const routed =
+    payload != null && typeof payload === 'object' && 'subscriptionRevision' in payload
+      ? payload.subscriptionRevision
+      : undefined;
+  return routed === undefined ? revision === 0 : routed === revision;
+}

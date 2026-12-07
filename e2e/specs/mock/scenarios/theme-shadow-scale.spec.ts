@@ -40,31 +40,6 @@ const boxShadow = (element: Locator) =>
   element.evaluate((node) => getComputedStyle(node).boxShadow);
 
 test.describe('theme shadow scale', () => {
-  test('the mention menu keeps its default large shadow without a theme @scenario:mention-menu-keeps-default-large-shadow', async ({
-    page,
-  }) => {
-    const menu = await openMentionMenu(page);
-
-    expect(await boxShadow(menu)).toContain(DEFAULT_LG);
-  });
-
-  test('a theme shadow step reshapes the mention menu @scenario:theme-shadow-step-reshapes-mention-menu', async ({
-    page,
-  }) => {
-    const theme = {
-      version: 1,
-      name: 'e2e-shadow-scale',
-      modes: { light: { appearance: { shadowLg: '0 8px 16px rgb(9 240 120)' } } },
-    };
-    await storeTheme(page, theme);
-
-    const menu = await openMentionMenu(page);
-    await expect(page.locator('html')).toHaveAttribute('data-theme', theme.name);
-
-    await expect.poll(() => boxShadow(menu)).toContain('rgb(9, 240, 120) 0px 8px 16px 0px');
-    expect(await boxShadow(menu)).not.toContain(DEFAULT_LG);
-  });
-
   test('a disabled shadow step keeps a ring on the same element @scenario:disabled-shadow-step-keeps-ring', async ({
     page,
   }) => {

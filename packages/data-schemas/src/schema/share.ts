@@ -10,6 +10,12 @@ export interface ISharedLink extends Document {
   shareId?: string;
   targetMessageId?: string;
   fixedMessageSet?: boolean;
+  playgroundFence?: number;
+  playgroundSnapshot?: {
+    operation: string;
+    parents: { messageId: string; parentMessageId: string }[];
+  };
+  publicParents?: { messageId: string; parentMessageId: string }[];
   expiredAt?: Date;
   createdAt?: Date;
   updatedAt?: Date;
@@ -59,6 +65,21 @@ const shareSchema: Schema<ISharedLink> = new Schema(
     user: {
       type: String,
       index: true,
+    },
+    playgroundFence: { type: Number, select: false },
+    playgroundSnapshot: {
+      type: new Schema(
+        {
+          operation: String,
+          parents: [new Schema({ messageId: String, parentMessageId: String }, { _id: false })],
+        },
+        { _id: false },
+      ),
+      select: false,
+    },
+    publicParents: {
+      type: [new Schema({ messageId: String, parentMessageId: String }, { _id: false })],
+      default: undefined,
     },
     messages: [{ type: mongoose.Schema.Types.ObjectId, ref: 'Message' }],
     shareId: {

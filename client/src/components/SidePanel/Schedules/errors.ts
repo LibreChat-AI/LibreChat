@@ -121,6 +121,8 @@ export function scheduleMCPErrorMessage(
   const response = (
     error as Error & { response?: { status?: number; data?: { code?: string; mcp?: object } } }
   ).response;
+  if (response?.data?.code === 'workspace_enable_required')
+    return localize('com_ui_schedule_workspace_enable_required');
   return response?.data?.code === 'mcp_unavailable'
     ? localize(MCP_STATUS_LABELS.mcp_unavailable)
     : undefined;

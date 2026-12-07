@@ -12,7 +12,10 @@ export * from './compaction';
 export * from './stop';
 export * from './queuedCompaction';
 export * from './contact';
+export * from './content';
 export * from './context';
+export * from './contextUpdates';
+export * from './historyPrompt';
 export * from './control';
 export * from './conversation';
 export * from './creates';
@@ -24,6 +27,12 @@ export * from './eventRetention';
 export * from './envelope';
 export * from './authority';
 export * from './events/subject';
+export {
+  canPersistEventFireError,
+  getInitializedAgentJobMetadata,
+  persistEventTurnSnapshot,
+  shouldPersistEventInitializationError,
+} from './events/project';
 export * from './events/reconcile';
 export { createRedeliverer } from './events/redeliver';
 export type { Redeliverer, RedeliverDeps } from './events/redeliver';
@@ -37,6 +46,7 @@ export type {
   ConnectionSharingDeps,
 } from './events/sharing';
 export * from './events/handlers';
+export { createManualActivity } from './events/manual';
 export * from './events/setup';
 export * from './events/sources';
 export * from './events/tokens';
@@ -56,6 +66,7 @@ export * from './harvest';
 export * from './backgroundCompletion';
 export * from './backgroundClaims';
 export * from './backgroundCompletionWakeup';
+export * from './completionBranch';
 export * from './initialize';
 export * from './instructions';
 export * from './legacy';
@@ -64,6 +75,7 @@ export * from './listingAvatars';
 export * from './lazySubagents';
 export * from './lazyHistory';
 export * from './memory';
+export * from './builder';
 export * from './management';
 export * from './failures';
 export * from './marketplace';
@@ -79,6 +91,7 @@ export * from './input';
 export * from './plan';
 export * from './policy';
 export * from './prewarm';
+export * from './promptCache';
 export * from './ptc';
 export * from './openai';
 export * from './transactions';
@@ -115,6 +128,7 @@ export * from './summary';
 export * from './validation';
 export * from './added';
 export * from './load';
+export { createPrimaryAgentAccess } from './authorized';
 export * from './sender';
 export * from './hitl';
 export * from './hooks';

@@ -25,8 +25,12 @@ import {
   REPOSITORY_ID,
   INSTALLATION_ID,
   reviewSubmitted,
+  pullRequest,
+  pullRequestClosed,
   checkSuiteCompleted,
+  plainIssueCommentCreated,
   issueCommentCreated,
+  issueOpened,
 } from './fixtures.helper';
 import { MAX_BODY_BYTES, WATCH_DEFAULTS, WINDOW_DEFAULTS } from './settings';
 import { prepareAgentTriggerDelivery } from '~/agents/triggers/delivery';
@@ -380,6 +384,87 @@ describe('receive', () => {
     expect(row.tenantId).toBe('tenant-a');
     expect(row.envelope.principal).toEqual({ userId: OWNER, tenantId: 'tenant-a' });
     expect(row.envelope.event.source).toEqual({ type: 'subscription', id: subscription.id });
+  });
+
+  it('routes a close delivery with a reopened snapshot only as an unmerged close', async () => {
+    const connection = await bind();
+    const events: Subscription['events'] = ['github.pull_request.closed'];
+    const subscription = await subscribe(connection, { events });
+    await subscribe(connection, {
+      events,
+      when: { match: 'all', rules: [{ field: 'outcome', op: 'is', value: 'merged' }] },
+    });
+    const updatedAt = '2026-11-20T12:00:03Z';
+    const body = set(pullRequestClosed(), 'pull_request', {
+      ...pullRequest(),
+      merged: false,
+      updated_at: updatedAt,
+    });
+    const result = await createReceive(deps())(settings(), 'github', signed('pull_request', body));
+    expect(result).toEqual({
+      status: 202,
+      body: { code: 'routed', enqueued: 1, duplicates: 0, skipped: { condition: 1 } },
+    });
+    const rows = await queued();
+    expect(rows).toHaveLength(1);
+    expect(rows[0].envelope.event).toMatchObject({
+      source: { id: subscription.id },
+      payload: { state: 'closed', occurredAt: Date.parse(updatedAt) },
+    });
+  });
+
+  it('continues a triage chat from a human issue comment without waking PR subscriptions or replying to itself', async () => {
+    const connection = await bind();
+    const triage = await subscribe(connection, {
+      events: ['github.issues.opened', 'github.issues.commented'],
+      group: { by: 'item' },
+      bots: true,
+    });
+    const reviews = await subscribe(connection, { events: ['github.issue_comment.created'] });
+    const receive = createReceive(
+      deps({
+        watches: {
+          following: watches.following,
+          subscription: subscriptions.get,
+          claim: watches.claim,
+          publish: watches.publish,
+        },
+      }),
+    );
+    const config = settings();
+    const comment = plainIssueCommentCreated();
+    const own = set(plainIssueCommentCreated(), 'comment.performed_via_github_app', { id: 12345 });
+    for (const inbound of [signed('issues', issueOpened()), signed('issue_comment', comment)]) {
+      const result = await receive(config, 'github', inbound);
+      expect(result.body).toMatchObject({ code: 'routed', enqueued: 1 });
+    }
+    expect((await receive(config, 'github', signed('issue_comment', own))).body).toMatchObject({
+      enqueued: 0,
+      skipped: { own: 1 },
+    });
+    expect((await receive(config, 'github', signed('issue_comment', comment))).body).toMatchObject({
+      enqueued: 0,
+      duplicates: 1,
+    });
+    await receive(config, 'github', signed('issue_comment', issueCommentCreated()));
+
+    const rows = await queued();
+    expect(rows).toHaveLength(3);
+    const [opened, followup, pull] = rows.map(({ envelope }) => envelope);
+    if (opened.mode !== 'fire' || followup.mode !== 'continue') {
+      throw new Error('Expected the issue comment to continue the opened issue’s chat');
+    }
+    expect(opened.run?.conversationId).toEqual(expect.any(String));
+    expect(followup.target.conversationId).toBe(opened.run?.conversationId);
+    expect(followup.event).toMatchObject({
+      type: 'github.issues.commented',
+      source: { id: triage.id },
+      payload: { item: { key: `github:issue:${REPOSITORY_ID}#57` } },
+    });
+    expect(pull.event).toMatchObject({
+      type: 'github.issue_comment.created',
+      source: { id: reviews.id },
+    });
   });
 
   describe('a pull request a conversation follows', () => {

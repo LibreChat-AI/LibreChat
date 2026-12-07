@@ -113,8 +113,8 @@ for (const mode of ['light', 'dark'] as const) {
     await page.reload();
     const form = await openAgentBuilder(page, { navigate: false });
     await expect(form.getByRole('heading', { name: 'Channels', exact: true })).toBeVisible();
-    await expect(form.getByText('Save this Agent to configure channels.')).toBeVisible();
-    await form.getByText('Save this Agent to configure channels.').scrollIntoViewIfNeeded();
+    await expect(form.getByText('Save this agent to set up channels.')).toBeVisible();
+    await form.getByText('Save this agent to set up channels.').scrollIntoViewIfNeeded();
     await form.getByRole('heading', { name: 'Channels', exact: true }).scrollIntoViewIfNeeded();
     if (process.env.E2E_CHANNEL_VISUAL_PREFIX) {
       await page.screenshot({

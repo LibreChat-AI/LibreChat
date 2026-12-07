@@ -6,6 +6,8 @@ import {
   TooltipAnchor,
   disabledFillClasses,
   usePopoverZIndex,
+  useDialogDepth,
+  useHeldEscape,
 } from '@librechat/client';
 import {
   MAX_ADDITIONAL_CODE_WORKSPACES,
@@ -40,6 +42,7 @@ import type {
   CodeWorkspaceTransition,
   CodeWorkspaceEnvironmentResult,
 } from '../../core';
+import { reconcileDraftWorkspaceCheckout } from '../../core/code/workspace';
 import { composerChipClasses } from './chip';
 
 export type WorkspaceLocalize = (
@@ -405,6 +408,8 @@ function GitContext({
   } = composerChipClasses();
   const zIndex = usePopoverZIndex();
   const checkoutStore = Ariakit.useMenuStore({ focusLoop: true, placement: 'top-start' });
+  const portal = useDialogDepth() === 0;
+  useHeldEscape(checkoutStore);
   const checkoutOpen = checkoutStore.useState('open');
   const descriptor = target.workspaces.find(({ id }) => id === target.selected?.workspaceId);
   if (descriptor == null) return null;
@@ -478,7 +483,13 @@ function GitContext({
               />
             )}
           </TooltipAnchor>
-          <Ariakit.Menu portal gutter={8} unmountOnHide className={menuClasses} style={{ zIndex }}>
+          <Ariakit.Menu
+            portal={portal}
+            gutter={8}
+            unmountOnHide
+            className={menuClasses}
+            style={{ zIndex }}
+          >
             <Ariakit.MenuHeading render={<div />} className={headingClasses}>
               {localize('com_ui_code_checkout_mode')}
             </Ariakit.MenuHeading>
@@ -594,8 +605,11 @@ export default function CodeWorkspaceMenu({
     chipMenuItemClasses: menuItemClasses,
   } = composerChipClasses();
   const menuStore = Ariakit.useMenuStore({ focusLoop: true, placement: 'top-start' });
+  const portal = useDialogDepth() === 0;
+  useHeldEscape(menuStore);
   const isOpen = menuStore.useState('open');
   const machineMenuStore = Ariakit.useMenuStore({ focusLoop: true, placement: 'top-start' });
+  useHeldEscape(machineMenuStore);
   const machineMenuOpen = machineMenuStore.useState('open');
   const [machineId, setMachineId] = useState<string | null>(null);
   const [attachmentMenu, setAttachmentMenu] = useState<string | null>(null);
@@ -649,12 +663,10 @@ export default function CodeWorkspaceMenu({
   const environmentIds = new Set(workspace.environments.map(({ environment }) => environment.id));
   const selectWorkspace = (selection: CodeWorkspaceSelection, inheritCheckout = true) => {
     if (disabled || workspace.locked) return;
-    const previous = workspace.environments.find(
+    const target = workspace.environments.find(
       ({ environment }) => environment.id === selection.environmentId,
-    )?.selected;
-    if (inheritCheckout && selection.checkout == null && previous?.checkout != null) {
-      selection = { ...selection, checkout: previous.checkout };
-    }
+    );
+    selection = reconcileDraftWorkspaceCheckout(selection, target, inheritCheckout);
     workspace.rememberSelection(selection);
     const replacedIds = new Set(
       workspace.machineOptionGroups?.filter((ids) => ids.includes(selection.environmentId)).flat(),
@@ -840,7 +852,19 @@ export default function CodeWorkspaceMenu({
   ) {
     requirements.unshift(localize('com_ui_code_workspace_graph_requirement'));
   }
-  const details = [...requirements, ...checkoutSummaries];
+  const draftAttachments =
+    workspace.locked || workspace.mode !== 'attached'
+      ? []
+      : workspace.environments.flatMap(({ selected, workspaces }) => {
+          if (!selected?.additionalWorkspaceIds?.length) return [];
+          const names = sessionNames(workspaces);
+          return [
+            localize('com_ui_code_workspace_draft_attachments', {
+              0: selected.additionalWorkspaceIds.map((id) => names.get(id) ?? id).join(', '),
+            }),
+          ];
+        });
+  const details = [...requirements, ...checkoutSummaries, ...draftAttachments];
   const description = details.join(' ');
 
   const decision = workspace.additionalWorkspaceDecision;
@@ -908,7 +932,7 @@ export default function CodeWorkspaceMenu({
             <DropdownPopup
               key={environment.id}
               menuId={`${requirementsId}-attachments-${environment.id}`}
-              portal
+              portal={portal}
               focusLoop
               unmountOnHide
               isOpen={attachmentMenu === environment.id}
@@ -1143,7 +1167,7 @@ export default function CodeWorkspaceMenu({
             <ChevronDown className="text-text-secondary size-3 shrink-0" aria-hidden="true" />
           </TooltipAnchor>
           <Ariakit.Menu
-            portal
+            portal={portal}
             gutter={8}
             unmountOnHide
             autoFocusOnHide={() => !menuStore.getState().open}
@@ -1226,7 +1250,7 @@ export default function CodeWorkspaceMenu({
           <WorkspaceRequirements id={requirementsId} requirements={requirements} />
         </div>
         <Ariakit.Menu
-          portal={true}
+          portal={portal}
           gutter={8}
           unmountOnHide={true}
           aria-label={localize('com_ui_code_workspace')}

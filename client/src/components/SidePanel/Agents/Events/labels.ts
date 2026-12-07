@@ -68,6 +68,9 @@ export const eventLabels: Record<AgentEventType, TranslationKeys> = {
   'github.issue_comment.created': 'com_ui_events_type_comment',
   'github.check_suite.completed': 'com_ui_events_type_checks',
   'github.pull_request.closed': 'com_ui_events_type_closed',
+  'github.issues.opened': 'com_ui_events_type_github_issue_opened',
+  'github.issues.reopened': 'com_ui_events_type_github_issue_reopened',
+  'github.issues.commented': 'com_ui_events_type_issue_comment',
   'webhook.received': 'com_ui_events_type_webhook',
   'linear.issue.create': 'com_ui_events_type_issue_created',
   'linear.issue.update': 'com_ui_events_type_issue_updated',
@@ -261,6 +264,7 @@ export const skipLabels: Record<string, TranslationKeys> = {
 
 export const reasonLabels: Record<string, TranslationKeys> = {
   binding_mismatch: 'com_ui_events_reason_changed',
+  project_unavailable: 'com_ui_events_project_unavailable',
   provider_missing: 'com_ui_events_reason_connection',
   rbac_denied: 'com_ui_events_reason_access',
   dependency_unavailable: 'com_ui_events_reason_unavailable',
@@ -275,6 +279,9 @@ const errorLabels: Record<string, TranslationKeys> = {
   subscription_placeholder: 'com_ui_events_error_placeholder',
   subscription_not_found: 'com_ui_events_error_not_found',
   subscription_conflict: 'com_ui_events_error_conflict',
+  subscription_limit: 'com_ui_events_error_limit',
+  project_unavailable: 'com_ui_events_project_unavailable',
+  project_selection_unavailable: 'com_ui_events_project_selection_unavailable',
   agent_unavailable: 'com_ui_events_error_agent',
   connection_not_found: 'com_ui_events_error_connection',
   subscription_repositories: 'com_ui_events_error_repositories',

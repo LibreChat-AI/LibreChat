@@ -19,6 +19,7 @@ export interface ScheduleLimits {
     maxLifetimeHours: number;
     /** From then on a never-authorized schedule can no longer use MCP tools. */
     requireAfterMs?: number;
+    declaredServers?: readonly string[];
   };
   maxPerUser: number;
   minIntervalMinutes: number;
@@ -353,6 +354,7 @@ export interface FireResult {
     | 'project_deleted'
     | 'project_required'
     | 'rate_limited'
+    | 'workspace_enable_required'
     | 'disabled';
   error?: string;
 }

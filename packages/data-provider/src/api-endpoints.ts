@@ -126,6 +126,9 @@ export const messageToolCallPart = (params: q.ToolCallPartParams) =>
     params,
   );
 
+export const playground = (conversationId: string) =>
+  `${messagesRoot}/playground/${encodeURIComponent(conversationId)}`;
+
 export const messagesBranch = () => `${messagesRoot}/branch`;
 
 const shareRoot = `${BASE_URL}/api/share`;
@@ -609,8 +612,11 @@ export const agentEventWatches = (conversationId: string) =>
 export const agentEventWatch = (id: string) => `${agentEvents()}/watches/${encodeURIComponent(id)}`;
 export const agentEventSubscriptionRuns = (id: string, limit?: number) =>
   `${agentEventSubscription(id)}/runs${buildQuery({ limit })}`;
+export const agentEventSubscriptionReceipt = (id: string, key: string) =>
+  `${agentEventSubscription(id)}/runs/${encodeURIComponent(key)}`;
 export const agentEventSubscriptionActivity = (id: string, before?: string) =>
   `${agentEventSubscription(id)}/activity${buildQuery({ before })}`;
+export const agentEventSubscriptionRun = (id: string) => `${agentEventSubscription(id)}/run`;
 export const agentEventSubscriptionTest = (id: string) => `${agentEventSubscription(id)}/test`;
 export const agentEventActivity = (before?: string) =>
   `${agentEvents()}/activity${buildQuery({ before })}`;
@@ -833,8 +839,11 @@ export const getEffectivePermissions = (resourceType: ResourceType, resourceId: 
 export const getAllEffectivePermissions = (resourceType: ResourceType) =>
   `${BASE_URL}/api/permissions/${resourceType}/effective/all`;
 
-// SharePoint Graph API Token
+// SharePoint picker and file download
 export const graphToken = (scopes: string) =>
   `${BASE_URL}/api/auth/graph-token?scopes=${encodeURIComponent(scopes)}`;
+
+export const sharePointDownload = (driveId: string, itemId: string) =>
+  `${BASE_URL}/api/auth/sharepoint-download?${new URLSearchParams({ driveId, itemId })}`;
 
 export const resetToolApprovalGrants = (): string => `${BASE_URL}/api/agents/tools/approvals/reset`;

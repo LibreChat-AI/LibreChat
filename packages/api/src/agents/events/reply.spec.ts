@@ -11,6 +11,7 @@ import {
   createAnswerReader,
   deliverReply,
   replies,
+  replyInstructions,
   replyTarget,
   stableUuid,
 } from './reply';
@@ -105,9 +106,20 @@ describe('the helpers a reply is made with', () => {
     expect(replyTarget({ item: { key: 'github:pr:7#3' }, thread: '../x' })).toEqual({
       item: 'github:pr:7#3',
     });
+    expect(replyTarget({ item: { key: 'github:pr:7#3' }, groupWindow: true })).toBeNull();
     expect(replyTarget({ kind: 'invoice.paid' })).toBeNull();
     expect(replyTarget(null)).toBeNull();
     expect(replyTarget({ item: { key: 'x'.repeat(300) } })).toBeNull();
+  });
+
+  it('omits reply guidance for disabled connections and invalid provider targets', () => {
+    const target = { item: 'github:pr:7#3' };
+    expect(replyInstructions(target, { provider: 'github', kind: 'github_token' })).toBeUndefined();
+    expect(replyInstructions(target, { provider: 'webhook' })).toBeUndefined();
+    expect(replyInstructions(target, { provider: 'linear' })).toBeUndefined();
+    expect(
+      replyInstructions({ ...target, thread: '9007199254740993' }, { provider: 'github' }),
+    ).toBeUndefined();
   });
 
   it("reads an answer from a message's text parts, or its plain text", () => {

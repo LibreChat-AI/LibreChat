@@ -101,13 +101,19 @@ describe('eventSettings', () => {
     expect(eventSettings({ enabled: true, maxBodyBytes: 65_536 }, env)?.maxBodyBytes).toBe(65_536);
   });
 
-  it('takes each bound that is set and keeps the default for the other', () => {
-    expect(eventSettings({ enabled: true, limits: { excerpt: 500 } }, env)?.limits).toEqual({
+  it('honors the general excerpt limit unless the Linear session limit is set separately', () => {
+    const config = { enabled: true, limits: { excerpt: 500 } };
+    expect(eventSettings(config, env)?.limits).toEqual({
+      ...LIMITS,
       excerpt: 500,
-      fanout: LIMITS.fanout,
+      linearSessionPrompt: 500,
     });
+    expect(
+      eventSettings({ ...config, limits: { ...config.limits, linearSessionPrompt: 7500 } }, env)
+        ?.limits,
+    ).toEqual({ ...LIMITS, excerpt: 500, linearSessionPrompt: 7500 });
     expect(eventSettings({ enabled: true, limits: { fanout: 3 } }, env)?.limits).toEqual({
-      excerpt: LIMITS.excerpt,
+      ...LIMITS,
       fanout: 3,
     });
   });

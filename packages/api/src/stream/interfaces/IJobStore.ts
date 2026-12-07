@@ -25,6 +25,7 @@ import type { RedisFinalizationRecovery } from '../redisOutage';
 import type { RecoveredSteerPayload } from '../SteerRecovery';
 import type { AuthoredSkillBinding } from '~/agents/authored';
 import type { RunTrigger } from '~/agents/authority/trigger';
+import type { EventProjectBinding } from '~/types/stream';
 import type { MCPRuntimeRequestBody } from '~/mcp/types';
 
 /**
@@ -202,6 +203,7 @@ export interface SerializableJobData {
   compact?: boolean;
   /** Exact normalized MCP placeholder identity for this turn. */
   mcpRequestBody?: MCPRuntimeRequestBody;
+  eventProject?: EventProjectBinding;
   /** Exact assistant-message fields authored by the user during this running job. */
   userSubmittedPaths?: string[];
   /** Exact request-only message fields embedded at caller-authored paths. */
@@ -384,6 +386,7 @@ export interface SerializableJobData {
   /** Original server-authenticated retention deadline, serialized across replicas. */
   retentionExpiresAt?: string;
   messageHistoryRevision?: string;
+  conversationCreatedAt?: string;
   agentEventDeliveryKey?: string;
   /** Original actor invocation when an internal completion delivery owns this generation. */
   agentEventInvocationKey?: string;
@@ -540,6 +543,7 @@ export type JobMetadataPatch = Partial<
     | 'isRegenerate'
     | 'compact'
     | 'mcpRequestBody'
+    | 'eventProject'
     | 'userSubmittedPaths'
     | 'userSubmittedMessageFieldPaths'
     | 'sender'
@@ -554,6 +558,7 @@ export type JobMetadataPatch = Partial<
     | 'isNewConversation'
     | 'retentionExpiresAt'
     | 'messageHistoryRevision'
+    | 'conversationCreatedAt'
     | 'responseCheckpointConfigJSON'
     | 'agentEventDeliveryKey'
     | 'agentEventInvocationKey'
@@ -1049,6 +1054,9 @@ export interface ScheduleCleanupScope {
 }
 
 export interface IJobStore {
+  /** The latest observed epoch, or zero when no generation evidence exists. */
+  getGenerationEpoch?(streamId: string): Promise<number>;
+
   /** Only an active exact generation can enable, accept, or claim this one-shot request. */
   updateQueuedCompaction?(
     streamId: string,
@@ -1065,6 +1073,13 @@ export interface IJobStore {
   /** Synchronous exact-epoch notification after a retained stale transition.
    * Cancellation is not drain acknowledgement; provider owners still record drain. */
   setStaleGenerationHandler?(handler?: (streamId: string, createdAt: number) => void): void;
+
+  /** Notified after this store's stale reap wins, with the job it reaped. The
+   * steers it parked can then be promoted; the reap itself never waits. */
+  setStaleReapHandler?(handler?: (job: SerializableJobData) => void): void;
+
+  /** Plain read of the parked payload, without the claim's owner gate or lease. */
+  readParkedSteers?(streamId: string): Promise<string | undefined>;
 
   initialize(): Promise<void>;
 

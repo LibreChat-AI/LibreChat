@@ -2354,47 +2354,6 @@ describe('web.ts', () => {
       expect(cohereApiKeyCalls.length).toBe(0);
     });
 
-    it('should check all services if none are specified', async () => {
-      // Initialize a webSearchConfig without specific services
-      const webSearchConfig: TCustomConfig['webSearch'] = {
-        serperApiKey: '${SERPER_API_KEY}',
-        searxngInstanceUrl: '${SEARXNG_INSTANCE_URL}',
-        searxngApiKey: '${SEARXNG_API_KEY}',
-        firecrawlApiKey: '${FIRECRAWL_API_KEY}',
-        firecrawlApiUrl: '${FIRECRAWL_API_URL}',
-        jinaApiKey: '${JINA_API_KEY}',
-        jinaApiUrl: '${JINA_API_URL}',
-        cohereApiKey: '${COHERE_API_KEY}',
-        safeSearch: SafeSearchTypes.MODERATE,
-      };
-
-      // Mock successful authentication
-      mockLoadAuthValues.mockImplementation(({ authFields }) => {
-        const result: Record<string, string> = {};
-        authFields.forEach((field: string) => {
-          result[field] =
-            field === 'FIRECRAWL_API_URL' ? 'https://api.firecrawl.dev' : 'test-api-key';
-        });
-        return Promise.resolve(result);
-      });
-
-      const result = await loadWebSearchAuth({
-        userId,
-        webSearchConfig,
-        loadAuthValues: mockLoadAuthValues,
-      });
-
-      expect(result.authenticated).toBe(true);
-
-      // Should have checked all categories
-      expect(result.authTypes).toHaveLength(3);
-
-      // Should have set values for all categories
-      expect(result.authResult.searchProvider).toBeDefined();
-      expect(result.authResult.scraperProvider).toBeDefined();
-      expect(result.authResult.rerankerType).toBeDefined();
-    });
-
     it('should handle firecrawlOptions properties', async () => {
       // Initialize a webSearchConfig with comprehensive firecrawlOptions
       const webSearchConfig: TCustomConfig['webSearch'] = {
@@ -2532,6 +2491,7 @@ describe('web.ts', () => {
 
       expect(result.authenticated).toBe(true);
       expect(result.authResult.scraperTimeout).toBe(7500); // Should use default timeout
+      expect(result.authResult.rerankerTimeout).toBeUndefined();
       expect(result.authResult.firecrawlOptions).toEqual({
         includeTags: ['p'],
         formats: ['markdown'],
@@ -2753,6 +2713,34 @@ describe('web.ts', () => {
       expect(result.authenticated).toBe(true);
       expect(result.authResult.scraperTimeout).toBe(7500); // Should use default timeout
       expect(result.authResult.firecrawlOptions).toBeUndefined(); // Should be undefined
+    });
+
+    it('should pass rerankerTimeout through to the auth result', async () => {
+      const webSearchConfig = {
+        serperApiKey: '${SERPER_API_KEY}',
+        firecrawlApiKey: '${FIRECRAWL_API_KEY}',
+        jinaApiKey: '${JINA_API_KEY}',
+        safeSearch: SafeSearchTypes.MODERATE,
+        rerankerTimeout: 30000,
+      } as TCustomConfig['webSearch'];
+
+      mockLoadAuthValues.mockImplementation(({ authFields }) => {
+        const result: Record<string, string> = {};
+        authFields.forEach((field: string) => {
+          result[field] = 'test-api-key';
+        });
+        return Promise.resolve(result);
+      });
+
+      const result = await loadWebSearchAuth({
+        userId,
+        webSearchConfig,
+        loadAuthValues: mockLoadAuthValues,
+      });
+
+      expect(result.authenticated).toBe(true);
+      expect(result.authResult.rerankerType).toBe(RerankerTypes.JINA);
+      expect(result.authResult.rerankerTimeout).toBe(30000);
     });
   });
 

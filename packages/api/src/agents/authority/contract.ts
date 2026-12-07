@@ -68,6 +68,7 @@ export type RunGrantAuthorizationResult =
 /** A call under a whole-agent grant on a server the grant holds no consent for. */
 export interface RunGrantStandingRequest<Identity extends RunGrantIdentity = ScheduledMCPIdentity> {
   readonly identity: Identity;
+  readonly serverName: string;
   /** The grant the run started under. A later one is another decision. */
   readonly revision: string;
   readonly stage: 'activation' | 'invoke' | 'resume';

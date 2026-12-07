@@ -1,12 +1,13 @@
 import { EModelEndpoint } from 'librechat-data-provider';
 import type { TModelSpec } from 'librechat-data-provider';
 import {
-  applyModelSpecPreset,
+  sanitizeModelSpecs,
   findModelSpecByName,
+  applyModelSpecPreset,
   isModelSpecEndpointMatch,
   resolveModelSpecForEndpoint,
   resolveModelSpecPromptPrefixVariables,
-  sanitizeModelSpecs,
+  inspectModelSpecPromptPrefixUserVariables,
 } from './index';
 
 describe('modelSpecs helpers', () => {
@@ -293,9 +294,63 @@ describe('modelSpecs helpers', () => {
 
   it('should resolve special variables in model spec prompt prefixes', () => {
     expect(
-      resolveModelSpecPromptPrefixVariables({ promptPrefix: 'Help {{current_user}}.' }, {
-        name: 'Ada',
-      } as never).promptPrefix,
+      resolveModelSpecPromptPrefixVariables(
+        { promptPrefix: 'Help {{current_user}}.' },
+        {
+          name: 'Ada',
+        },
+      ).promptPrefix,
     ).toBe('Help Ada.');
+
+    expect(
+      resolveModelSpecPromptPrefixVariables(
+        {
+          promptPrefix:
+            'USERNAME={{LIBRECHAT_USER_USERNAME}} USER_ID={{LIBRECHAT_USER_ID}} EMAIL={{LIBRECHAT_USER_EMAIL}}',
+        },
+        {
+          _id: 'user-42',
+          username: 'ada',
+          email: 'ada@example.com',
+        },
+      ).promptPrefix,
+    ).toBe('USERNAME=ada USER_ID=user-42 EMAIL=ada@example.com');
+  });
+
+  it('should inspect substituted LIBRECHAT_USER_* values without flagging static text or unreferenced fields', () => {
+    const filters = {
+      prompts: {
+        pii: {
+          fields: ['preset_text' as const],
+          starterPatterns: [],
+          customPatterns: [
+            {
+              id: 'blocked',
+              label: 'blocked content',
+              regex: 'BLOCK-[A-Z]+',
+            },
+          ],
+        },
+      },
+    };
+
+    expect(
+      inspectModelSpecPromptPrefixUserVariables(
+        'Static BLOCK-STATIC. User: {{LIBRECHAT_USER_USERNAME}}',
+        { username: 'ada', email: 'BLOCK-EMAIL@example.com' },
+        filters,
+      ),
+    ).toBeNull();
+
+    expect(
+      inspectModelSpecPromptPrefixUserVariables(
+        'Static text. Email: {{LIBRECHAT_USER_EMAIL}}',
+        { username: 'ada', email: 'BLOCK-EMAIL@example.com' },
+        filters,
+      ),
+    ).toMatchObject({
+      source: 'prompt',
+      field: 'preset_text',
+    });
   });
 });

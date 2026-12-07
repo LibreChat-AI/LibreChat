@@ -15,6 +15,7 @@ import type { SearchResponse, SearchParams, Index, MeiliSearchErrorInfo } from '
 import type { IConversation, IMessage } from '~/types';
 import { buildRetentionVisibilityFilter, legacyPermanentExpirationFilter } from '~/utils/retention';
 import { runAfterTransaction } from '~/utils/postCommit';
+import { tenantStorage } from '~/config/tenantContext';
 import logger from '~/config/meiliLogger';
 
 /** Internal per-query bypass for writes to non-searchable bookkeeping fields. A WeakSet keeps
@@ -156,21 +157,42 @@ const retryDetachedMeiliWrite = async (
   throw lastError;
 };
 
+type DetachedOperation = () => Promise<void> | void;
+
 const createDetachedMeiliRunner = () => {
-  const pendingOperations = new Map<string, Promise<void>>();
+  const pending = new Map<string, { settled: Promise<void>; refreshKey?: string }>();
 
-  return (key: string, operation: () => Promise<void> | void, context: string): void => {
-    const previousOperation = pendingOperations.get(key) ?? Promise.resolve();
-    const operationPromise = previousOperation.then(operation).catch((error) => {
-      logger.error(context, error);
-    });
-    const trackedOperation = operationPromise.finally(() => {
-      if (pendingOperations.get(key) === trackedOperation) {
-        pendingOperations.delete(key);
+  return (
+    key: string,
+    operation: DetachedOperation,
+    context: string,
+    refreshKey?: string,
+  ): void => {
+    const previous = pending.get(key);
+    // A queued refresh reads the latest committed state when it starts. Coalesce
+    // only adjacent refreshes for the same document and read scope.
+    if (refreshKey !== undefined && previous?.refreshKey === refreshKey) {
+      return;
+    }
+
+    const run = () => {
+      const entry = pending.get(key);
+      if (entry?.settled === settled) {
+        entry.refreshKey = undefined;
       }
-    });
-
-    pendingOperations.set(key, trackedOperation);
+      return operation();
+    };
+    const settled = (previous?.settled ?? Promise.resolve())
+      .then(run)
+      .catch((error) => {
+        logger.error(context, error);
+      })
+      .finally(() => {
+        if (pending.get(key)?.settled === settled) {
+          pending.delete(key);
+        }
+      });
+    pending.set(key, { settled, refreshKey });
   };
 };
 
@@ -1438,32 +1460,33 @@ export default function mongoMeili(schema: Schema, options: MongoMeiliOptions): 
         return;
       }
 
-      const savedDoc = doc;
-      const model = (this as Query<unknown, DocumentWithMeiliIndex>).model;
+      const { _id } = doc;
+      const key = getOperationKey(doc);
+      const query = this as Query<unknown, DocumentWithMeiliIndex>;
+      const { model } = query;
+      const { session } = query.getOptions();
       next();
-      void runAfterTransaction(
-        (this as Query<unknown, DocumentWithMeiliIndex>).getOptions().session ?? undefined,
-        async () => {
-          runDetachedMeiliOperation(
-            getOperationKey(savedDoc),
-            async () => {
-              const latestDoc = await model
-                .findById(savedDoc._id)
-                .select(
-                  [
-                    '+_meiliIndex',
-                    '+_meiliIndexAttempted',
-                    '+_meiliIndexVersion',
-                    ...(privateExcludedPath == null ? [] : [`+${privateExcludedPath}`]),
-                  ].join(' '),
-                )
-                .exec();
-              await latestDoc?.addObjectToMeili?.(completeDetachedOperation);
-            },
-            '[mongoMeili] Detached findOneAndUpdate indexing failed:',
-          );
-        },
-      );
+      void runAfterTransaction(session ?? undefined, async () => {
+        runDetachedMeiliOperation(
+          key,
+          async () => {
+            const latestDoc = await model
+              .findById(_id)
+              .select(
+                [
+                  '+_meiliIndex',
+                  '+_meiliIndexAttempted',
+                  '+_meiliIndexVersion',
+                  ...(privateExcludedPath == null ? [] : [`+${privateExcludedPath}`]),
+                ].join(' '),
+              )
+              .exec();
+            await latestDoc?.addObjectToMeili?.(completeDetachedOperation);
+          },
+          '[mongoMeili] Detached findOneAndUpdate indexing failed:',
+          `${String(_id)}:${tenantStorage.getStore()?.tenantId ?? ''}`,
+        );
+      });
     },
   );
 }

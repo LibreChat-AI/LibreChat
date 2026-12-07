@@ -31,9 +31,9 @@ const isToken = (installation: number | string): boolean =>
   CONNECTION_ID.test(String(installation));
 
 /**
- * Posts a run's answer as a comment on the pull request its event was about, under the review
- * comment's thread when the event was one. A failed run is not posted: a pull request does not
- * wait on an answer. A comment cannot be named by the caller, so the caller's claim is what
+ * Posts a run's answer as a comment on the pull request or issue its event was about, under the
+ * review comment's thread when the event was one; an issue has no such thread. A failed run is
+ * not posted: neither waits on an answer. A comment cannot be named by the caller, so the caller's claim is what
  * posts it once. Only through the deployment's app: a token connection's subscriptions are not
  * offered replies, since a comment in the token's account would read as that person's own.
  */
@@ -42,7 +42,12 @@ function gitHubReplying(app: Pick<App, 'comment'>): Replying {
     async post(installation, target, body, _key, kind) {
       const pull = parseItemKey(target.item);
       const thread = target.thread != null ? Number(target.thread) : undefined;
-      if (pull == null || kind !== 'answer' || isToken(installation)) {
+      if (
+        pull == null ||
+        (pull.kind === 'issue' && thread != null) ||
+        kind !== 'answer' ||
+        isToken(installation)
+      ) {
         return { ok: false, code: 'invalid' };
       }
       try {

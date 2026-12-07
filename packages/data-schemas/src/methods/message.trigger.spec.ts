@@ -42,6 +42,9 @@ describe("a message's trigger detail", () => {
         type: 'github.pull_request_review_comment.created',
         occurredAt: '2025-11-24T15:59:00.000Z',
         actor: 'hubot',
+        repo: 'acme/other',
+        number: 57,
+        kind: 'issue' as const,
         bot: true,
         text: 'Earlier note.',
         labels: ['ready'],
@@ -85,6 +88,27 @@ describe("a message's trigger detail", () => {
     const row = await stored('single');
     expect(row?.trigger?.detail).toEqual(detail);
     expect(row?.trigger?.detail).not.toHaveProperty('more');
+  });
+
+  it('keeps that the repository and number name an issue', async () => {
+    const issue = {
+      ...detail,
+      kind: 'issue' as const,
+      number: 57,
+      url: 'https://github.com/acme/widgets/issues/57',
+    };
+    await Message.create({
+      messageId: 'issue',
+      conversationId: 'convo-1',
+      user: 'user-1',
+      trigger: {
+        event: { type: 'github.issues.opened', occurredAt: '2025-11-24T16:00:00Z' },
+        subject: { kind: 'subscription', id: 'sub_1' },
+        detail: issue,
+      },
+    });
+    const row = await stored('issue');
+    expect(row?.trigger?.detail).toEqual(issue);
   });
 
   it('refuses another event that names no type, time or account', async () => {

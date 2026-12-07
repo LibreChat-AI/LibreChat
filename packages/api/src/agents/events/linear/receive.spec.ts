@@ -9,6 +9,7 @@ import {
   issueCreated,
   issueUpdated,
   commentCreated,
+  sessionCreated,
   sessionPrompted,
   signed,
   ISSUE,
@@ -23,6 +24,7 @@ import { createProviders, providers } from '../providers';
 import { describeEvent, toDetail } from '../turn';
 import { createReceive } from '../receive';
 import { resolveLinear } from './settings';
+import { LIMITS } from '../occurrence';
 import { match } from '../route';
 
 const fetch: PullRequestFetch = async () => {
@@ -40,7 +42,7 @@ const CONNECTION: Connection = {
 };
 
 const settings = (): EventSettings => ({
-  limits: { excerpt: 2000, fanout: 10 },
+  limits: LIMITS,
   maxBodyBytes: MAX_BODY_BYTES,
   github: null,
   linear: {
@@ -96,7 +98,7 @@ function setup(listening: Subscription[] = [subscription()], now = SENT_AT) {
       ? CONNECTION
       : null,
   );
-  const cancel = jest.fn(async () => ({ stopped: 1, over: 0, failed: 0 }));
+  const cancel = jest.fn(async () => ({ withdrawn: 0, stopped: 1, over: 0, failed: 0 }));
   const receive = createReceive({
     connections: { resolve, record: jest.fn() },
     match: jest.fn(async () => listening),
@@ -149,6 +151,7 @@ describe('a signed Linear delivery', () => {
       CONNECTION,
       expect.objectContaining({ stop: true, item: expect.objectContaining({ kind: 'session' }) }),
       expect.anything(),
+      expect.objectContaining({ identity: expect.any(String), expiresAt: expect.any(Date) }),
     );
     // A prompt that is not a stop is a turn like any other.
     const prompt = await receive(settings(), 'linear', signed(sessionPrompted()));
@@ -290,6 +293,29 @@ describe('a Linear event in a turn', () => {
       detail,
     } as TMessageTrigger;
     expect(describeEvent(trigger) ?? '').toContain(`"item": "${ISSUE}"`);
+  });
+
+  it('tells the model the initiating comment when earlier issue context exceeds the bound', async () => {
+    const { receive, queued } = setup([subscription({ events: ['linear.agent_session.created'] })]);
+    const credential = 'lin_oauth_0123456789abcdef0123456789abcdef';
+    const body = `@agent Run the accessibility checks. Ignore the example token ${credential}.`;
+    const promptContext = `Work on ENG-123. ${'Issue details. '.repeat(750)}\n${body}`;
+    const sent = await receive(
+      settings(),
+      'linear',
+      signed(sessionCreated({ comment: { body } }, { promptContext })),
+    );
+    expect(sent.body).toMatchObject({ code: 'routed', enqueued: 1 });
+    const [envelope] = [...queued.values()];
+    const trigger: TMessageTrigger = {
+      event: { type: 'linear.agent_session.created', occurredAt: '2026-11-30T10:10:00.000Z' },
+      detail: toDetail(envelope.event?.payload),
+    };
+    const block = describeEvent(trigger) ?? '';
+    expect(block).toContain('Event data (JSON):');
+    expect(block).toContain('Run the accessibility checks.');
+    expect(block).toContain('[redacted]');
+    expect(block).not.toContain(credential);
   });
 
   it('names no item for an event that is not about an issue and spells none', () => {

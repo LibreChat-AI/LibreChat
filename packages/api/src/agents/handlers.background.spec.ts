@@ -457,9 +457,12 @@ describe('createToolExecuteHandler — background tool calls', () => {
     expect(retire).toHaveBeenCalledWith('background tool result was not persisted', undefined);
   });
 
-  it('copies committed manual reconciliation into the final background projection retry', async () => {
+  it('copies a manual claim into the final projection without moving settlement', async () => {
     let finishPersistence: (persisted: boolean) => void = () => undefined;
-    let resolveProjection: (() => { resultClaim?: { receiptReconciled?: true } }) | undefined;
+    let resolveProjection:
+      | (() => { settledAt: Date; resultClaim?: { receiptReconciled?: true } })
+      | undefined;
+    const persistResult = jest.fn(async () => true);
     const tool = makeSearchTool({ calls: 0 });
     const handler = createToolExecuteHandler({
       loadTools: async () => ({ loadedTools: [tool] }),
@@ -467,7 +470,7 @@ describe('createToolExecuteHandler — background tool calls', () => {
         preregister: async () => ({
           renew: async () => true,
           retire: async () => true,
-          persistResult: async () => true,
+          persistResult,
         }),
         claim: async () => ({ status: 'not_ready' }),
         persist: (params) => {
@@ -493,8 +496,14 @@ describe('createToolExecuteHandler — background tool calls', () => {
     });
     await flushMicrotasks();
     const taskId = JSON.parse(dispatch.content).background_task_id as string;
+    const task = backgroundTaskRegistry.get('exec_user', 'manual-marker-convo', taskId);
+    const now = jest.spyOn(Date, 'now');
     try {
+      const settledAt = resolveProjection?.().settledAt;
+      expect(settledAt?.getTime()).toBe(task?.settledAt);
+      expect(persistResult).toHaveBeenCalledWith(expect.objectContaining({ settledAt }));
       expect(resolveProjection?.().resultClaim).toBeUndefined();
+      now.mockReturnValue(Date.now() + 60_000);
       expect(
         backgroundTaskRegistry.claimResult('exec_user', 'manual-marker-convo', taskId, {
           kind: 'manual',
@@ -503,8 +512,12 @@ describe('createToolExecuteHandler — background tool calls', () => {
           generationId: 'manual-marker-generation',
         }),
       ).toBe('acquired');
-      expect(resolveProjection?.().resultClaim).toMatchObject({ receiptReconciled: true });
+      expect(resolveProjection?.()).toMatchObject({
+        settledAt,
+        resultClaim: { receiptReconciled: true },
+      });
     } finally {
+      now.mockRestore();
       finishPersistence(true);
       await flushMicrotasks();
     }

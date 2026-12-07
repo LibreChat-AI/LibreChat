@@ -75,6 +75,7 @@ import {
   claimBackgroundArtifact,
   restoreBackgroundArtifact,
   getBackgroundCodeDelivery,
+  backgroundTaskSettledAt,
   isBackgroundRequested,
   hasRunInBackgroundArg,
   stripRunInBackgroundArg,
@@ -104,6 +105,7 @@ import {
   HOST_FILE_AUTHORING_ARTIFACT_KEY,
   workspaceFileOperation,
   LIST_WORKSPACE_FILES_TOOL_NAME,
+  MODEL_ONLY_ARTIFACT_KEY,
   SEARCH_WORKSPACE_TOOL_NAME,
   isCodeFileToolName,
   isCodeSessionToolName,
@@ -153,6 +155,7 @@ import {
 } from './intent';
 import { editConflictExcerptText, formatEditConflict, parseEditConflict } from '~/code/edits';
 import { buildSkillPrimeMessage, isSkillFilePath, SKILL_FILE_PREFIX } from './skills';
+import { CODE_FILE_CONTEXT_ROOTS, getCodeFileLocation } from '~/files/code/priming';
 import { resolveCallerCapabilityProjectionSnapshot } from './callerCapabilities';
 import { SteerToolInterrupt, interruptedToolResult } from './steering/tools';
 import { BACKGROUND_TOOL_INVOCATION_CONFIG_KEY } from './invocation';
@@ -1868,6 +1871,8 @@ const BINARY_EXTENSIONS_NEVER_READABLE = new Set([
   '.docx',
   '.xls',
   '.xlsx',
+  '.xlsm',
+  '.xlsb',
   '.ppt',
   '.pptx',
   '.potx',
@@ -2058,8 +2063,9 @@ function isCompleteImage(buffer: Buffer, mime: string): boolean {
  * Builds the `read_file` success result for an image: a short text line the
  * model reads plus the `image_url` block in `artifact.content`. The SDK
  * folds `artifact.content` into what the model sees (Anthropic tool_result
- * or a trailing Human message for OpenAI/Google), and the host tool-end
- * callback saves the same data URL as a viewable attachment. Shared by the
+ * or a trailing Human message for OpenAI/Google). The model-only marker keeps
+ * the host tool-end callback from attaching every read to the chat: a read
+ * loop over one file would otherwise show it once per call. Shared by the
  * skill-file and sandbox read paths so both surface images identically.
  */
 function buildImageArtifactResult(
@@ -2074,6 +2080,7 @@ function buildImageArtifactResult(
     status: 'success',
     content: `Image: ${displayPath} (${bytes} bytes, ${mimeType})`,
     artifact: {
+      [MODEL_ONLY_ARTIFACT_KEY]: true,
       content: [{ type: 'image_url', image_url: { url: `data:${mimeType};base64,${base64}` } }],
     },
   };
@@ -2745,13 +2752,16 @@ function mergeSandboxSessionArtifact(
       continue;
     }
     /* Carry the ref whole: the Code API reads fields this host never
-     * inspects, so a copy is a downgrade. Only the storage session is
-     * defaulted, and it resolves exactly as `getPreparedCodeOutputBuffer`
-     * resolves it — the legacy per-file `session_id` outranks the execution
-     * session, or an older Code API response would be remounted against the
-     * bucket that merely produced it. */
+     * inspects, so a copy is a downgrade. The storage session resolves
+     * exactly as `getPreparedCodeOutputBuffer` resolves it: the legacy
+     * per-file `session_id` outranks the execution session, or an older Code
+     * API response would be remounted against the bucket that merely
+     * produced it. */
     const merged: SandboxFileRef = { ...ref };
-    merged.storage_session_id ??= ref.session_id ?? execSessionId;
+    const storageSessionId = ref.storage_session_id ?? ref.session_id ?? execSessionId;
+    if (storageSessionId !== undefined) {
+      merged.storage_session_id = storageSessionId;
+    }
 
     /* One artifact can name the same stored file twice. Fold the repeat into
      * the entry already collected rather than mounting it again: codeapi
@@ -2780,6 +2790,17 @@ function mergeSandboxSessionArtifact(
     }
     if (!incomingNames.has(existing.name)) {
       retained.push(existing);
+    }
+  }
+  /* Default resource identity after folding repeats and existing refs so an
+   * echoed skill or agent ref without `kind`/`resource_id` preserves its own
+   * identity instead of being rewritten as a user ref. For `kind: 'user'`,
+   * codeapi only requires a non-empty `resource_id` to be present, so the
+   * storage id stands in, matching ToolNode before a code call mounts refs. */
+  for (const entry of incoming) {
+    entry.kind ??= 'user';
+    if (entry.kind === 'user' && (entry.resource_id == null || entry.resource_id === '')) {
+      entry.resource_id = entry.id;
     }
   }
   context.files = [...retained, ...incoming];
@@ -3991,7 +4012,11 @@ async function handleAttachedWorkspaceCreateFileCall({
     });
   } catch (error) {
     if (error instanceof WorkspaceToolHttpError) {
-      if (error.upstreamStatus === 409 && !overwrite) {
+      if (
+        error.upstreamStatus === 409 &&
+        (error.upstreamCode == null || error.upstreamCode === 'FILE_EXISTS') &&
+        !overwrite
+      ) {
         error.message += '. File already exists. Pass overwrite: true to replace.';
       }
       throw explainWorkspacePathRejection(error, 'write', `workspace/${path.filePath}`);
@@ -4036,19 +4061,14 @@ class AttachedEditRejectionError extends WorkspaceToolHttpError {
 }
 
 /**
- * Any other 409, such as a quarantined workspace, is not a text mismatch the model can fix by
- * re-reading. Only its validated code is kept, in host words.
+ * Other conflicts are not text mismatches. Only the validated code is kept, in host words.
  */
 function attachedEditRejection(
   filePath: string,
   error: WorkspaceToolHttpError,
   code: string,
 ): AttachedEditRejectionError {
-  const guidance =
-    code === 'WORKSPACE_QUARANTINED'
-      ? ' The workspace is quarantined after an earlier operation did not finish; it must be reset on its machine before edits can apply, so retrying will not help.'
-      : '';
-  const message = `The edit to "workspace/${filePath}" was rejected by the code environment (${code}), so nothing was written.${guidance}`;
+  const message = `The edit to "workspace/${filePath}" was rejected by the code environment (${code}), so nothing was written.`;
   return new AttachedEditRejectionError(error.reason, message, message, code);
 }
 
@@ -4218,6 +4238,7 @@ async function handleAttachedWorkspaceEditFileCall({
         throw explainWorkspacePathRejection(error, 'edit', `workspace/${path.filePath}`);
       }
       const code = error.upstreamCode;
+      if (code === 'WORKSPACE_QUARANTINED') throw error;
       throw code == null || code === 'EDIT_CONFLICT'
         ? attachedEditConflict(
             tc,
@@ -5328,7 +5349,12 @@ async function handleSkillToolCall(
     return filtered;
   }
 
-  const injectedMessages: InjectedMessage[] = [buildSkillPrimeMessage({ name: skill.name, body })];
+  const codeEnvAvailable = mergedConfigurable?.codeEnvAvailable === true;
+  const codeExecutionContext = getCodeExecutionContext(mergedConfigurable);
+  const codeFileLocation = getCodeFileLocation(codeExecutionContext);
+  const injectedMessages: InjectedMessage[] = [
+    buildSkillPrimeMessage({ name: skill.name, body }, codeFileLocation),
+  ];
 
   let contentText = `Skill "${args.skillName}" loaded. Follow the instructions below.`;
   let artifact:
@@ -5350,8 +5376,6 @@ async function handleSkillToolCall(
   // Prime skill files to code env — only when the `execute_code` capability
   // is enabled for this run. The flag is threaded via configurable upstream
   // so this gate cannot be bypassed.
-  const codeEnvAvailable = mergedConfigurable?.codeEnvAvailable === true;
-  const codeExecutionContext = getCodeExecutionContext(mergedConfigurable);
   if (
     codeEnvAvailable &&
     skill.fileCount > 0 &&
@@ -5420,7 +5444,7 @@ async function handleSkillToolCall(
        * and burns turns on missing-path errors. */
       contentText +=
         `\n\nNote: this skill's bundled files could not be loaded into the code environment ` +
-        `(upload failed or was rate-limited). Paths under /mnt/data/${SKILL_FILE_PREFIX}${skill.name}/ ` +
+        `(upload failed or was rate-limited). Paths under ${CODE_FILE_CONTEXT_ROOTS[codeFileLocation]}/${SKILL_FILE_PREFIX}${skill.name}/ ` +
         `are NOT available to bash or code execution this turn. Use the read_file tool to view bundled files instead.`;
     }
   }
@@ -6270,7 +6294,6 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                 const writeDurableReceipt = (receipt: {
                   status: 'completed' | 'error' | 'cancelled';
                   output?: string;
-                  settledAt: Date;
                 }): Promise<boolean> => {
                   if (durableReceiptWrite != null) {
                     return durableReceiptWrite;
@@ -6286,7 +6309,7 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                           receipt.output ?? '',
                           backgroundCompletionResultMaxChars,
                         ),
-                        settledAt: receipt.settledAt,
+                        settledAt: new Date(backgroundTaskSettledAt(task)),
                       });
                     } catch (receiptError) {
                       durableReceiptAmbiguous = true;
@@ -6345,7 +6368,7 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                       toolName: tc.name,
                       status: params.status === 'cancelled' ? 'error' : params.status,
                       ...(params.status === 'cancelled' ? { cancelled: true } : {}),
-                      settledAt: new Date(current?.updatedAt ?? Date.now()),
+                      settledAt: new Date(backgroundTaskSettledAt(task)),
                       ...(completionPreregistered ? { completionWakeup: true } : {}),
                       ...(completionAdmission?.persistResult != null
                         ? { completionReceipt: true }
@@ -6374,11 +6397,6 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                   );
                   const backgroundTask = resolveBackgroundTask();
                   let durableReceiptReady = false;
-                  const persistDurableReceipt = (receipt: {
-                    status: 'completed' | 'error' | 'cancelled';
-                    output?: string;
-                  }): Promise<boolean> =>
-                    writeDurableReceipt({ ...receipt, settledAt: backgroundTask.settledAt });
                   const retireFailedPersistence = async (
                     reason: string,
                     certainty: 'definite' | 'ambiguous',
@@ -6442,7 +6460,7 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                     }
                   };
                   if (!harvestEnabled || !persistBackgroundCodeResult) {
-                    durableReceiptReady = await persistDurableReceipt({
+                    durableReceiptReady = await writeDurableReceipt({
                       status: params.status,
                       output: params.output ?? localTask?.result,
                     });
@@ -6537,7 +6555,7 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                       return;
                     }
                     if (persisted.deliveryReady !== false) {
-                      durableReceiptReady = await persistDurableReceipt({
+                      durableReceiptReady = await writeDurableReceipt({
                         status: params.status,
                         output: params.output ?? localTask?.result,
                       });
@@ -6569,7 +6587,7 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                         task.id,
                         blockedMessage,
                       );
-                      durableReceiptReady = await persistDurableReceipt({
+                      durableReceiptReady = await writeDurableReceipt({
                         status: 'error',
                         output: blockedMessage,
                       });
@@ -7012,7 +7030,7 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                     if (durableReceiptWrite != null) {
                       await durableReceiptWrite;
                     } else if (settledReceipt != null) {
-                      await writeDurableReceipt({ ...settledReceipt, settledAt: new Date() });
+                      await writeDurableReceipt(settledReceipt);
                     } else {
                       forcedShutdownResult = true;
                       const failure = toBackgroundToolFailure(tc.name, reason);
@@ -7035,7 +7053,6 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                         await writeDurableReceipt({
                           status: 'error',
                           output: failure,
-                          settledAt: new Date(),
                         });
                       } else if (completionAdmission != null) {
                         await persistSettledBackgroundResult(

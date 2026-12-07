@@ -28,12 +28,17 @@ import {
   ContentTraversalLimitError,
 } from '~/protection/adapters/nested';
 import {
+  validatePdf,
+  validateBedrockDocument,
+  getBedrockDocumentLimit,
+  getAnthropicPdfPageLimit,
+} from '~/files/validation';
+import {
   getFileStream,
   AttachmentSizeError,
   skipMissingAttachment,
   getConfiguredFileSizeLimit,
 } from './utils';
-import { validatePdf, validateBedrockDocument, getBedrockDocumentLimit } from '~/files/validation';
 import { configuredRequestBudget } from '~/utils/timeouts';
 import { someReachableAgent } from '~/agents/traversal';
 import { getSafeErrorMetadata } from '~/utils/errors';
@@ -350,9 +355,16 @@ interface DocumentCheck {
   fileSizeLimit?: number;
 }
 
-/** Only Bedrock's limits depend on the model, so other providers' checks ignore it. */
-const getCheckKey = ({ provider, model, fileSizeLimit }: DocumentCheck): string =>
-  `${provider}:${provider === Providers.BEDROCK ? (model ?? '') : ''}:${fileSizeLimit ?? ''}`;
+/** Bedrock and Anthropic limits depend on the model, so other providers' checks ignore it. */
+const getCheckKey = ({ provider, model, fileSizeLimit }: DocumentCheck): string => {
+  let modelKey = '';
+  if (provider === Providers.BEDROCK) {
+    modelKey = model ?? '';
+  } else if (provider === Providers.ANTHROPIC) {
+    modelKey = String(getAnthropicPdfPageLimit(model));
+  }
+  return `${provider}:${modelKey}:${fileSizeLimit ?? ''}`;
+};
 
 /**
  * The checks of the other agents reading the history that differ from the primary agent's own. A

@@ -9,6 +9,24 @@ const MAX_TOKENIZER_INPUT_LENGTH = 4 * 1024;
 /** Bound BPE's quadratic merge work on uninterrupted text, including whitespace. */
 const MAX_TOKENIZER_RUN_LENGTH = 256;
 const WHITESPACE = /\s/u;
+const LATIN1_WHITESPACE = Uint8Array.from({ length: 256 }, (_, code) =>
+  Number(WHITESPACE.test(String.fromCharCode(code))),
+);
+
+/** ECMAScript whitespace and line terminators above Latin-1. */
+function isWhitespace(code: number): boolean {
+  return code < 256
+    ? LATIN1_WHITESPACE[code] === 1
+    : code === 0x1680 ||
+        (code >= 0x2000 && code <= 0x200a) ||
+        code === 0x2028 ||
+        code === 0x2029 ||
+        code === 0x202f ||
+        code === 0x205f ||
+        code === 0x3000 ||
+        code === 0xfeff;
+}
+
 const LETTER = /[\p{L}\p{M}]/u;
 const NUMBER = /\p{N}/u;
 /** Unbroken runs up to this many UTF-8 bytes cost no more than their length to merge. */
@@ -105,7 +123,7 @@ function countBoundedTokens(text: string, tokenizer: AiTokenizer): number {
     let runLength = 0;
     let previousWhitespace = false;
     for (let index = offset; index < end; index++) {
-      const whitespace = WHITESPACE.test(text[index]);
+      const whitespace = isWhitespace(text.charCodeAt(index));
       runLength = whitespace === previousWhitespace ? runLength + 1 : 1;
       previousWhitespace = whitespace;
       if (runLength >= MAX_TOKENIZER_RUN_LENGTH) {
@@ -118,7 +136,7 @@ function countBoundedTokens(text: string, tokenizer: AiTokenizer): number {
     if (last >= 0xd800 && last <= 0xdbff && next >= 0xdc00 && next <= 0xdfff) {
       end--;
     }
-    tokens += tokenizer.count(text.slice(offset, end));
+    tokens += tokenizer.encode(text.slice(offset, end), [], []).length;
     offset = end;
   }
   return tokens;
@@ -131,6 +149,7 @@ function estimateUnavailableTokenCount(text: string): number {
 }
 
 class Tokenizer {
+  private readonly warnedEncodings = new Set<EncodingName>();
   private tokenizersCache: Partial<Record<EncodingName, AiTokenizer>> = {};
   private loadingPromises: Partial<Record<EncodingName, Promise<void>>> = {};
 
@@ -161,8 +180,8 @@ class Tokenizer {
 
   /** Fire-and-forget warm-up; a load failure is logged instead of surfacing as an unhandled rejection. */
   private warmEncoding(encoding: EncodingName): void {
-    this.initEncoding(encoding).catch((error) => {
-      logger.error(`[Tokenizer] Failed to load encoding ${encoding}`, error);
+    this.initEncoding(encoding).catch(() => {
+      this.warnCountFailure(encoding);
     });
   }
 
@@ -177,8 +196,39 @@ class Tokenizer {
       try {
         return countBoundedTokens(text, tokenizer);
       } catch (error) {
-        this.handleCountError(encoding, tokenizer, error);
+        this.handleCountError(encoding, tokenizer);
         throw error;
+      }
+    };
+  }
+
+  /** Keeps the request path usable after a tokenizer failure, without mixing partial counts. */
+  async createBudgetTokenCounter(
+    encoding: EncodingName,
+    wrap?: (count: (text: string) => number) => (text: string) => number,
+  ): Promise<(text: string) => number> {
+    try {
+      await this.initEncoding(encoding);
+    } catch {
+      this.warnCountFailure(encoding);
+    }
+    if (wrap == null) return (text) => this.getTokenCount(text, encoding);
+    const count = wrap((text) => {
+      const tokenizer = this.tokenizersCache[encoding];
+      if (tokenizer == null) throw new Error('Tokenizer unavailable');
+      try {
+        return countBoundedTokens(text, tokenizer);
+      } catch (error) {
+        this.handleCountError(encoding, tokenizer);
+        throw error;
+      }
+    });
+    return (text) => {
+      try {
+        return count(text);
+      } catch {
+        this.warmEncoding(encoding);
+        return estimateUnavailableTokenCount(text);
       }
     };
   }
@@ -191,8 +241,8 @@ class Tokenizer {
     }
     try {
       return countBoundedTokens(text, tokenizer);
-    } catch (error) {
-      this.handleCountError(encoding, tokenizer, error);
+    } catch {
+      this.handleCountError(encoding, tokenizer);
       return estimateUnavailableTokenCount(text);
     }
   }
@@ -221,22 +271,32 @@ class Tokenizer {
       return undefined;
     }
     try {
-      return tokenizer.count(text);
-    } catch (error) {
-      this.handleCountError(encoding, tokenizer, error);
+      return tokenizer.encode(text, [], []).length;
+    } catch {
+      this.handleCountError(encoding, tokenizer);
       return undefined;
     }
   }
 
-  private handleCountError(encoding: EncodingName, tokenizer: AiTokenizer, error: unknown): void {
-    logger.error('[Tokenizer] Error getting token count:', error);
+  private warnCountFailure(encoding: EncodingName): void {
+    if (this.warnedEncodings.has(encoding)) {
+      return;
+    }
+    this.warnedEncodings.add(encoding);
+    logger.error(
+      `[Tokenizer] Token counting unavailable for ${encoding}; exact accounting skipped or estimated`,
+    );
+  }
+
+  private handleCountError(encoding: EncodingName, tokenizer: AiTokenizer): void {
+    this.warnCountFailure(encoding);
     if (this.tokenizersCache[encoding] !== tokenizer) {
       return;
     }
     delete this.tokenizersCache[encoding];
     delete this.loadingPromises[encoding];
-    void this.initEncoding(encoding).catch((initError: unknown) => {
-      logger.error(`[Tokenizer] Error reloading ${encoding} encoding:`, initError);
+    void this.initEncoding(encoding).catch(() => {
+      this.warnCountFailure(encoding);
     });
   }
 }
@@ -249,8 +309,8 @@ const TokenizerSingleton: Tokenizer = new Tokenizer();
  * @returns The number of tokens in the provided text.
  */
 export async function countTokens(text = ''): Promise<number> {
-  await TokenizerSingleton.initEncoding('o200k_base');
-  return TokenizerSingleton.getTokenCount(text, 'o200k_base');
+  const count = await TokenizerSingleton.createBudgetTokenCounter('o200k_base');
+  return count(text);
 }
 
 export default TokenizerSingleton;

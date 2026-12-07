@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import type { Subscription } from '../types/subscriptions';
 import type { AgentEventType } from '../types/eventTypes';
 import { AGENT_EVENT_TYPES, WEBHOOK_EVENT_TYPE } from '../types/eventTypes';
 
@@ -95,7 +96,7 @@ export const ASSOCIATIONS = [
 /** The author's relation to the repository, as GitHub reports it on reviews and comments. */
 const ASSOCIATION = tested('actor.association', 'enum', 'safe', ASSOCIATIONS);
 
-/** What every GitHub event about a pull request or its conversation names. */
+/** What every GitHub event about a pull request, an issue, or its conversation names. */
 const GITHUB: EventField[] = [
   folded(field('repo', 'string', 'safe', 'repo')),
   field('number', 'number', 'safe', 'number'),
@@ -161,6 +162,10 @@ export const EVENT_FIELDS: Readonly<Record<AgentEventType, readonly EventField[]
     field('base', 'string', 'safe', 'branch'),
     field('outcome', 'enum', 'safe', 'state', CLOSE_OUTCOMES),
   ],
+  // An issue is opened or reopened: its author's own words are its body.
+  'github.issues.opened': [...GITHUB, BODY, ASSOCIATION],
+  'github.issues.reopened': [...GITHUB, BODY, ASSOCIATION],
+  'github.issues.commented': [...GITHUB, BODY, ASSOCIATION],
   // A sender's own name for its event is chosen by whoever holds the source's secret, which is
   // the trust a webhook source rests on. Its body is whatever it posted.
   [WEBHOOK_EVENT_TYPE]: [
@@ -215,6 +220,27 @@ export function placeholders(prompt: string): string[] {
   const names = new Set<string>();
   for (const match of prompt.matchAll(PLACEHOLDER)) names.add(match[1]);
   return [...names];
+}
+
+/** Whether the saved subscription can run without a provider event. */
+export function canRunSubscriptionManually(
+  subscription: Pick<
+    Subscription,
+    'enabled' | 'target' | 'group' | 'watch' | 'window' | 'when' | 'filters' | 'after' | 'prompt'
+  >,
+): boolean {
+  return (
+    subscription.enabled &&
+    subscription.target === 'new' &&
+    (subscription.group?.by ?? 'event') === 'event' &&
+    subscription.group?.only !== true &&
+    !subscription.watch &&
+    subscription.window == null &&
+    subscription.when == null &&
+    Object.keys(subscription.filters ?? {}).length === 0 &&
+    !subscription.after?.length &&
+    placeholders(subscription.prompt).length === 0
+  );
 }
 
 /**

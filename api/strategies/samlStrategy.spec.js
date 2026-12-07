@@ -29,6 +29,8 @@ jest.mock('@librechat/data-schemas', () => ({
   hashToken: jest.fn().mockResolvedValue('hashed-token'),
   tenantStorage: { run: (_store, fn) => fn() },
 }));
+const mockAccept = jest.fn().mockResolvedValue(true);
+jest.mock('~/cache/getLogStores', () => jest.fn());
 jest.mock('~/models', () => ({
   findUser: jest.fn(),
   createUserIfAbsent: jest.fn(),
@@ -45,6 +47,9 @@ jest.mock('~/server/services/Config', () => ({
   getAppConfig: jest.fn().mockResolvedValue({}),
 }));
 jest.mock('@librechat/api', () => ({
+  createSamlRelayBinding: jest.requireActual('@librechat/api').createSamlRelayBinding,
+  withSamlRequestCorrelation: jest.requireActual('@librechat/api').withSamlRequestCorrelation,
+  createSamlRequestStore: () => ({ cacheProvider: {}, accept: mockAccept }),
   findSamlUser: jest.requireActual('@librechat/api').findSamlUser,
   provisionSamlUser: jest.requireActual('@librechat/api').provisionSamlUser,
   isEmailDomainAllowed: jest.fn(() => true),
@@ -329,6 +334,16 @@ u7wlOSk+oFzDIO/UILIA
     resizeAvatar.mockResolvedValue(Buffer.from('safe avatar'));
 
     await setupSaml();
+  });
+
+  it('requires correlation before looking up a user', async () => {
+    mockAccept.mockResolvedValueOnce(false);
+    const { user } = await validate({ ...baseProfile });
+    expect(user).toBe(false);
+    expect(findUser).not.toHaveBeenCalled();
+    for (const [options] of SamlStrategy.mock.calls) {
+      expect(options).toMatchObject({ validateInResponseTo: 'always' });
+    }
   });
 
   it('should create a new user with correct username when username claim exists', async () => {

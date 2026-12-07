@@ -29,6 +29,7 @@ import ClockFormatSelector from '../SettingsTabs/General/ClockFormatSelector';
 import ImportConversations from '../SettingsTabs/Data/ImportConversations';
 import AnalyticsConsentToggle from '../SettingsTabs/Data/AnalyticsConsent';
 import WeekStartSelector from '../SettingsTabs/General/WeekStartSelector';
+import SettingsConnections from '~/components/Events/SettingsConnections';
 import { ArchiveAllChats } from '../SettingsTabs/Data/ArchiveAllChats';
 import { toggleControl, ThemeSetting, LangSetting } from './controls';
 import BackupCodesItem from '../SettingsTabs/Account/BackupCodesItem';
@@ -36,8 +37,9 @@ import UiScaleSelector from '../SettingsTabs/General/UiScaleSelector';
 import { sessionRailAutoOpen } from '~/components/Chat/Session/state';
 import FontSizeSelector from '../SettingsTabs/Chat/FontSizeSelector';
 import ChatTitleInTab from '../SettingsTabs/General/ChatTitleInTab';
-import AdvancedPrompts from '../SettingsTabs/Chat/AdvancedPrompts';
+import SidebarContent from '../SettingsTabs/General/SidebarContent';
 import DuringRunAction from '../SettingsTabs/Chat/DuringRunAction';
+import SidebarLabels from '../SettingsTabs/General/SidebarLabels';
 import DeleteAccount from '../SettingsTabs/Account/DeleteAccount';
 import StatefulWorkspaceDefault from './StatefulWorkspaceDefault';
 import { ForkSettings } from '../SettingsTabs/Chat/ForkSettings';
@@ -139,6 +141,22 @@ export const registry: SettingEntry[] = [
   },
   // General · Layout
   {
+    id: 'sidebarContent',
+    tab: GENERAL,
+    section: 'layout',
+    labelKey: 'com_nav_sidebar_content',
+    keywords: ['sidebar', 'workspace', 'pages', 'navigation', 'panels'],
+    Component: SidebarContent,
+  },
+  {
+    id: 'sidebarLabels',
+    tab: GENERAL,
+    section: 'layout',
+    labelKey: 'com_nav_sidebar_labels',
+    keywords: ['sidebar', 'navigation', 'icons', 'labels', 'compact'],
+    Component: SidebarLabels,
+  },
+  {
     id: 'maximizeChatSpace',
     tab: GENERAL,
     section: 'layout',
@@ -232,7 +250,6 @@ export const registry: SettingEntry[] = [
       stateAtom: unseenTabBadgeAtom,
       localizationKey: 'com_nav_unseen_tab_badge',
       switchId: 'unseenTabBadge',
-      hoverCardText: 'com_nav_info_unseen_tab_badge',
     }),
   },
   {
@@ -245,7 +262,6 @@ export const registry: SettingEntry[] = [
       stateAtom: replyNotificationsAtom,
       localizationKey: 'com_nav_reply_notifications',
       switchId: 'replyNotifications',
-      hoverCardText: 'com_nav_info_reply_notifications',
       /* The toggle click is the user gesture browsers require before asking for
          desktop-notification permission. */
       onCheckedChange: (value) => {
@@ -265,7 +281,6 @@ export const registry: SettingEntry[] = [
       stateAtom: replyNotificationSoundAtom,
       localizationKey: 'com_nav_reply_notification_sound',
       switchId: 'replyNotificationSound',
-      hoverCardText: 'com_nav_info_reply_notification_sound',
       /* Browsers only let an audio output open behind a user gesture, and alerts fire while
          the tab is unfocused; this click is the gesture that unlocks it. */
       onCheckedChange: (value) => {
@@ -447,7 +462,6 @@ export const registry: SettingEntry[] = [
       stateAtom: smoothStreamingAtom,
       localizationKey: 'com_nav_smooth_streaming',
       switchId: 'smoothStreaming',
-      hoverCardText: 'com_nav_info_smooth_streaming',
     }),
   },
   {
@@ -530,15 +544,6 @@ export const registry: SettingEntry[] = [
   },
   // Chat · Prompts
   {
-    id: 'advancedPrompts',
-    tab: CHAT,
-    section: 'prompts',
-    labelKey: 'com_nav_advanced_prompts',
-    keywords: ['prompt'],
-    show: (ctx) => ctx.hasPrompts,
-    Component: AdvancedPrompts,
-  },
-  {
     id: 'alwaysMakeProd',
     tab: CHAT,
     section: 'prompts',
@@ -560,7 +565,6 @@ export const registry: SettingEntry[] = [
       stateAtom: store.autoSendPrompts,
       localizationKey: 'com_nav_auto_send_prompts',
       switchId: 'autoSendPrompts',
-      hoverCardText: 'com_nav_auto_send_prompts_desc',
     }),
   },
 
@@ -858,6 +862,15 @@ export const registry: SettingEntry[] = [
     labelKey: 'com_ui_channel_link_personal',
     keywords: ['slack', 'channel', 'identity', 'link', 'revoke'],
     Component: LinksSettings,
+  },
+  {
+    id: 'eventConnections',
+    tab: ACCOUNT,
+    section: 'connections',
+    labelKey: 'com_ui_events_connections_title',
+    keywords: ['automations', 'events', 'github', 'linear', 'webhook', 'connect', 'disconnect'],
+    show: (ctx) => ctx.hasEventConnections,
+    Component: SettingsConnections,
   },
   {
     id: 'pullRequestAccount',

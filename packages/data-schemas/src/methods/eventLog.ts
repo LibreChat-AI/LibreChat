@@ -75,6 +75,8 @@ export type EventLogs = {
    * so an event that once continued a chat cannot start another when it is delivered again.
    */
   decide: (decisions: readonly EventLogDecision[]) => Promise<Set<string>>;
+  /** Records an accepted manual delivery once, independently of its execution outcome. */
+  recordManual: (draft: EventLogDraft, delivery: string) => Promise<void>;
   /** Writes how each claimed event ended up, in one round trip. */
   settle: (settlements: readonly EventLogSettlement[]) => Promise<void>;
   /**
@@ -84,7 +86,7 @@ export type EventLogs = {
    */
   list: (
     scope: EventLogScope,
-    page: { before?: EventLogCursor; limit: number },
+    page: { before?: EventLogCursor; limit: number; connections?: readonly string[] },
   ) => Promise<EventLogEntry[]>;
   /** Removes one owner's subscription's entries, as the subscription itself is removed. */
   forget: (subscription: string, owner: string) => Promise<void>;
@@ -197,6 +199,22 @@ export function createEventLogs(mongoose: typeof import('mongoose')): EventLogs 
     return handled;
   }
 
+  async function recordManual(draft: EventLogDraft, delivery: string): Promise<void> {
+    await indexed();
+    await within(draft.tenantId ?? null, async () => {
+      try {
+        await Model.updateOne(
+          { key: draft.key, tenantId: draft.tenantId ?? null },
+          { $setOnInsert: { ...stored(draft), outcome: 'queued', mode: 'start', delivery } },
+          { upsert: true },
+        );
+      } catch (error) {
+        // The same delivery can be reclaimed while an earlier write is in flight.
+        if ((error as { code?: number })?.code !== DUPLICATE_KEY) throw error;
+      }
+    });
+  }
+
   async function settle(settlements: readonly EventLogSettlement[]): Promise<void> {
     if (settlements.length === 0) return;
     // A key names one entry wherever it is, so this is written as the system.
@@ -230,13 +248,15 @@ export function createEventLogs(mongoose: typeof import('mongoose')): EventLogs 
 
   async function list(
     scope: EventLogScope,
-    page: { before?: EventLogCursor; limit: number },
+    page: { before?: EventLogCursor; limit: number; connections?: readonly string[] },
   ): Promise<EventLogEntry[]> {
-    const { before } = page;
+    const { before, connections } = page;
+    if (connections?.length === 0) return [];
     const scoped: FilterQuery<EventLogRecord> =
       'tenant' in scope
         ? tenantPartitionFilter('eventLog.list')
         : {
+            ...tenantPartitionFilter('eventLog.list'),
             ...(scope.subscription != null && { subscription: scope.subscription }),
             ...(scope.owner != null && { user: scope.owner }),
           };
@@ -251,6 +271,7 @@ export function createEventLogs(mongoose: typeof import('mongoose')): EventLogs 
               { $or: [{ at: { $lt: before.at } }, { at: before.at, key: { $lt: before.key } }] },
             ],
           };
+    if (connections != null) filter.connection = { $in: connections };
     const rows = await Model.find(filter)
       .sort({ at: -1, key: -1 })
       .limit(page.limit)
@@ -263,7 +284,7 @@ export function createEventLogs(mongoose: typeof import('mongoose')): EventLogs 
     await Model.deleteMany({ subscription, user: owner });
   }
 
-  return { decide, settle, list, forget };
+  return { decide, recordManual, settle, list, forget };
 }
 
 /** Runs a write inside one tenant, or as the system for a tenantless subscription's entries. */

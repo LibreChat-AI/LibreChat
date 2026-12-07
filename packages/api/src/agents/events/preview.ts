@@ -22,13 +22,14 @@ export function sample(subscription: Subscription, type: AgentEventType): Occurr
     const entry = first(filters.repositories);
     const id = entry != null && /^\d+$/.test(entry) ? Number(entry) : 1;
     const name = entry != null && entry.includes('/') ? entry : 'sample-org/sample-repo';
+    const kind = type.startsWith('github.issues.') ? 'issue' : 'pr';
     return {
       type,
-      item: { provider: 'github', kind: 'pr', repo: id, number: 1 },
+      item: { provider: 'github', kind, repo: id, number: 1 },
       repo: { id, name },
       actor: { login: 'sample-user', bot: false },
       occurredAt,
-      ...(first(filters.branches) != null && { branch: first(filters.branches) }),
+      ...(kind === 'pr' && first(filters.branches) != null && { branch: first(filters.branches) }),
       ...(filters.labels != null && filters.labels.length > 0 && { labels: [filters.labels[0]] }),
     };
   }

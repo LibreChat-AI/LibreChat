@@ -184,6 +184,7 @@ securityContext:
 
 service:
   type: ClusterIP # LoadBalancer, NodePort, ClusterIP
+  loadBalancerClass: ""
   port: 3080
   targetPort: 3080
   containerPort: 3080
@@ -233,7 +234,7 @@ livenessProbe:
     port: 3080
 readinessProbe:
   httpGet:
-    path: /health
+    path: /readyz
     port: 3080
 
 # Additional init containers on the output Deployment definition.

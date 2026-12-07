@@ -292,6 +292,19 @@ describe('list', () => {
     expect(new Set(seen).size).toBe(5);
   });
 
+  it('filters connections before applying the page limit', async () => {
+    await seed();
+    await log.decide([
+      pending({ key: 'evl_hidden', connection: 'conn_hidden', at: new Date(NOW.getTime() + 6000) }),
+    ]);
+
+    await tenantStorage.run({ tenantId: TENANT_A }, async () => {
+      const page = await log.list({ owner }, { limit: 1, connections: ['conn_1'] });
+      expect(page.map(({ key }) => key)).toEqual(['evl_4']);
+      expect(await log.list({ owner }, { limit: 1, connections: [] })).toEqual([]);
+    });
+  });
+
   it("never reads another tenant's entries", async () => {
     await seed();
     const listed = await tenantStorage.run({ tenantId: TENANT_B }, () =>

@@ -140,7 +140,7 @@ const configureSocialLogins = async (app, appConfig, openIdReadiness) => {
     };
     app.use(session(sessionOptions));
     app.use(passport.session());
-    setupSaml();
+    setupSaml(appConfig?.registration?.samlPendingRequests);
 
     logger.info('SAML Connect configured.');
   }

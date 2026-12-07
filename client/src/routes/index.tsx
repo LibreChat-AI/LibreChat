@@ -1,4 +1,4 @@
-import { createBrowserRouter, Navigate, Outlet } from 'react-router-dom';
+import { createBrowserRouter, matchRoutes, Navigate, Outlet } from 'react-router-dom';
 import {
   Login,
   VerifyEmail,
@@ -12,6 +12,7 @@ import { OAuthSuccess, OAuthError } from '~/components/OAuth';
 import { AuthContextProvider } from '~/hooks/AuthContext';
 import { importWithRecovery } from '~/lib/assets/lazy';
 import RouteErrorBoundary from './RouteErrorBoundary';
+import { stage } from '~/components/Events/pending';
 import ChannelLinkRoute from './ChannelLinkRoute';
 import StartupLayout from './Layouts/Startup';
 import { codeSetupRoute } from './CodeSetup';
@@ -31,12 +32,17 @@ const AuthLayout = () => (
 );
 
 const loadInlinePromptsView = () =>
-  importWithRecovery(() => import('~/components/Prompts/layouts/InlinePromptsView')).then((m) => ({
+  importWithRecovery(() => import('./Prompts')).then((m) => ({
     Component: m.default,
   }));
 
 const loadSkillsView = () =>
-  importWithRecovery(() => import('~/components/Skills/layouts/SkillsView')).then((m) => ({
+  importWithRecovery(() => import('./Skills')).then((m) => ({
+    Component: m.default,
+  }));
+
+const loadWorkspace = () =>
+  importWithRecovery(() => import('~/components/Workspace/Workspace')).then((m) => ({
     Component: m.default,
   }));
 
@@ -84,6 +90,15 @@ const loadMarketplace = () =>
 const baseEl = document.querySelector('base');
 const baseHref = baseEl?.getAttribute('href') || '/';
 
+const eventsConnectPath = 'events/connect/:provider?';
+if (window.location.search || window.location.hash) {
+  const [match] =
+    matchRoutes([{ path: eventsConnectPath }], window.location.pathname, baseHref) ?? [];
+  if (match != null) {
+    stage(match.params.provider);
+  }
+}
+
 export const router = createBrowserRouter(
   [
     {
@@ -92,7 +107,7 @@ export const router = createBrowserRouter(
       errorElement: <RouteErrorBoundary />,
     },
     {
-      path: 'events/connect/:provider?',
+      path: eventsConnectPath,
       lazy: loadEventsConnect,
       errorElement: <RouteErrorBoundary />,
     },
@@ -193,13 +208,16 @@ export const router = createBrowserRouter(
                   lazy: loadSearch,
                 },
                 {
+                  path: 'workspace/:section',
+                  lazy: loadWorkspace,
+                },
+                {
                   path: 'prompts',
                   element: <Navigate to="/c/new" replace={true} />,
                 },
                 {
-                  /** Prompts are created from a dialog, so there is no "new" page to land on */
                   path: 'prompts/new',
-                  element: <Navigate to="/c/new" replace={true} />,
+                  lazy: loadInlinePromptsView,
                 },
                 {
                   path: 'prompts/:promptId',

@@ -425,7 +425,7 @@ export class InMemoryJobStore implements IJobStoreV2 {
       }
       if (
         expectedPredecessorCreatedAt == null ||
-        currentCreatedAt === expectedPredecessorCreatedAt
+        (currentCreatedAt ?? 0) === expectedPredecessorCreatedAt
       ) {
         return;
       }
@@ -751,6 +751,10 @@ export class InMemoryJobStore implements IJobStoreV2 {
     if (action === 'close' && state === 'open') job.queuedCompaction = 'closed';
     if (action === 'claim' && state === 'closed') job.queuedCompaction = 'open';
     return false;
+  }
+
+  async getGenerationEpoch(streamId: string): Promise<number> {
+    return this.jobs.get(streamId)?.createdAt ?? this.getRetainedGenerationEpoch(streamId) ?? 0;
   }
 
   async getJob(streamId: string): Promise<SerializableJobData | null> {
@@ -2581,6 +2585,11 @@ export class InMemoryJobStore implements IJobStoreV2 {
       payload: normalizedPayload,
       expiresAt: Date.now() + PARKED_STEERS_TTL_MS,
     });
+  }
+
+  async readParkedSteers(streamId: string): Promise<string | undefined> {
+    const parked = this.parkedSteers.get(streamId);
+    return parked != null && parked.expiresAt > Date.now() ? parked.payload : undefined;
   }
 
   async claimParkedSteers(

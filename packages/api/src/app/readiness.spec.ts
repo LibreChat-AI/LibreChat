@@ -9,6 +9,7 @@ import type { RespServer } from '~/cache/__tests__/resp.helper';
 import type { RedisReadinessClients } from './readiness';
 import type { ReadinessOptions } from './readiness';
 import {
+  createChatReadinessGate,
   createOpenIdReadiness,
   createReadinessHandler,
   createServerReadinessSettings,
@@ -112,6 +113,14 @@ describe('createReadinessHandler', () => {
 
   it('returns 503 before startup completes', () => {
     expect(probe(false, clients())).toEqual({ code: 503, body: 'NOT_READY' });
+  });
+
+  it('returns 503 while draining even with startup complete and Redis connected', () => {
+    expect(
+      respond(
+        createReadinessHandler(() => true, clients(), { isDraining: () => true }),
+      ),
+    ).toEqual({ code: 503, body: 'NOT_READY' });
   });
 
   it('returns 503 after startup when Redis drops', () => {
@@ -272,5 +281,29 @@ describe('worker startup readiness', () => {
     openIdReadiness.markReady();
     expect((await request(app).get('/readyz')).status).toBe(200);
     expect((await request(app).get('/api/work')).status).toBe(200);
+  });
+});
+
+describe('createChatReadinessGate', () => {
+  it('allows stop requests but returns a retryable 503 for new turns while draining', async () => {
+    const app = express();
+    app.use(
+      createChatReadinessGate(
+        () => true,
+        () => true,
+      ),
+    );
+    app.post('/agents', (_req, res) => {
+      res.sendStatus(204);
+    });
+    app.post('/abort', (_req, res) => {
+      res.sendStatus(204);
+    });
+    await request(app)
+      .post('/agents')
+      .expect('Retry-After', '1')
+      .expect(503)
+      .expect(({ body }) => expect(body.code).toBe('SERVER_NOT_READY'));
+    await request(app).post('/abort').expect(204);
   });
 });

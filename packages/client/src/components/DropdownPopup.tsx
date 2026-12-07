@@ -8,8 +8,10 @@ import useRemScale from '~/hooks/useRemScale';
 import './Dropdown.css';
 
 export const dropdownItemSpacing = 'gap-2 px-3 py-3.5 md:px-2.5 md:py-2';
+export const dropdownPanelClasses = 'popover-ui pointer-events-auto';
 
 interface DropdownProps {
+  'data-icon-motion'?: 'off';
   children?: React.ReactNode;
   keyPrefix?: string;
   trigger: React.ReactNode;
@@ -82,6 +84,7 @@ const hasSubmenu = (item: t.MenuItemProps): boolean =>
   (item.subItems?.length ?? 0) > 0 || (item.groupItems?.some(hasSubmenu) ?? false);
 
 const Menu: React.FC<MenuProps> = ({
+  'data-icon-motion': iconMotion,
   items,
   children,
   menuId,
@@ -145,6 +148,7 @@ const Menu: React.FC<MenuProps> = ({
       return (
         <SubMenuItem
           key={itemKey(item, index)}
+          iconMotion={iconMotion}
           item={item}
           subItems={subItems}
           menuId={`${parent}-${index}`}
@@ -160,14 +164,17 @@ const Menu: React.FC<MenuProps> = ({
         key={itemKey(item, index)}
         id={item.id}
         className={cn(
-          'group text-text-primary hover:bg-surface-hover focus:bg-surface-hover flex w-full cursor-pointer items-center rounded-lg text-sm outline-hidden',
+          'group text-text-primary hover:bg-surface-hover focus:bg-surface-hover flex w-full cursor-pointer items-center justify-start rounded-lg text-start text-sm font-normal outline-hidden',
           dropdownItemSpacing,
           disabledInkClasses,
           itemClassName,
           item.className,
         )}
         disabled={item.disabled}
-        render={item.render}
+        render={
+          item.render ??
+          (item.hideOnClick === false && item.ref != null ? <button type="button" /> : undefined)
+        }
         ref={item.ref}
         hideOnClick={item.hideOnClick}
         aria-haspopup={item.ariaHasPopup}
@@ -212,6 +219,7 @@ const Menu: React.FC<MenuProps> = ({
     .map((item, index) => renderItem(item, index, menuId));
   const popup = (
     <Ariakit.Menu
+      data-icon-motion={iconMotion}
       id={menuId}
       modal={modal}
       gutter={gutter}
@@ -232,7 +240,7 @@ const Menu: React.FC<MenuProps> = ({
          `pointer-events: none` on body and re-enable it only on their own
          content. Without `pointer-events-auto` the menu inherits `none` and its
          items become hit-transparent (danny-avila/LibreChat#14487). */
-      className={cn('popover-ui pointer-events-auto', className)}
+      className={cn(dropdownPanelClasses, className)}
       {...props}
     >
       {inline ? (
@@ -258,13 +266,14 @@ const Menu: React.FC<MenuProps> = ({
 
 /** Owns its store: sharing one across siblings would open every submenu of a menu together. */
 const SubMenuItem: React.FC<{
+  iconMotion?: 'off';
   item: t.MenuItemProps;
   subItems: t.MenuItemProps[];
   menuId: string;
   hideAll: () => void;
   iconClassName?: string;
   itemClassName?: string;
-}> = ({ item, subItems, menuId, hideAll, iconClassName, itemClassName }) => {
+}> = ({ item, subItems, menuId, hideAll, iconClassName, itemClassName, iconMotion }) => {
   const store = Ariakit.useMenuStore();
   /** Ariakit takes the gutter in pixels while the parent menu's padding is in rem: scaling it keeps
    *  the submenu clear of the parent menu at every UI scale. */
@@ -305,6 +314,7 @@ const SubMenuItem: React.FC<{
         <Ariakit.MenuButtonArrow className="stroke-1 text-base opacity-75" />
       </Ariakit.MenuItem>
       <Menu
+        data-icon-motion={iconMotion}
         items={subItems}
         menuId={menuId}
         gutter={(item.subMenuGutter ?? 14) * remScale}

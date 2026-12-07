@@ -4,6 +4,7 @@ export enum QueryKeys {
   agentChannelWorkspaceRoutes = 'agentChannelWorkspaceRoutes',
   agentChannelWorkspaceTarget = 'agentChannelWorkspaceTarget',
   messages = 'messages',
+  playground = 'playground',
   /* Full content of one tool-call part, fetched when its preview is not enough */
   toolCallPart = 'toolCallPart',
   /* Child calls of a message's subagent transcripts that files reaching it late belong to */
@@ -50,6 +51,7 @@ export enum QueryKeys {
   channelLinks = 'channelLinks',
   agentChannelManifest = 'agentChannelManifest',
   files = 'files',
+  filesPage = 'filesPage',
   fileCatalog = 'fileCatalog',
   trashedFiles = 'trashedFiles',
   fileConfig = 'fileConfig',
@@ -134,6 +136,7 @@ export enum QueryKeys {
   agentEventSubscriptionGrant = 'agentEventSubscriptionGrant',
   agentEventWatches = 'agentEventWatches',
   agentEventSubscriptionRuns = 'agentEventSubscriptionRuns',
+  agentEventSubscriptionReceipt = 'agentEventSubscriptionReceipt',
   agentEventSubscriptionActivity = 'agentEventSubscriptionActivity',
   agentEventActivity = 'agentEventActivity',
   agentEventSetupAccess = 'agentEventSetupAccess',
@@ -212,6 +215,7 @@ export enum MutationKeys {
   createAgentEventSubscription = 'createAgentEventSubscription',
   updateAgentEventSubscription = 'updateAgentEventSubscription',
   deleteAgentEventSubscription = 'deleteAgentEventSubscription',
+  runAgentEventSubscription = 'runAgentEventSubscription',
   testAgentEventSubscription = 'testAgentEventSubscription',
   deleteAgentEventWatch = 'deleteAgentEventWatch',
   confirmAgentEventSubscriptionGrant = 'confirmAgentEventSubscriptionGrant',
@@ -274,6 +278,7 @@ export enum MutationKeys {
    *  another instance of itself — the pane is remounted when it changes hosts. */
   editArtifact = 'editArtifact',
   deleteMessage = 'deleteMessage',
+  changePlayground = 'changePlayground',
   convoPin = 'convoPin',
   archiveAllConversations = 'archiveAllConversations',
   createSchedule = 'createSchedule',

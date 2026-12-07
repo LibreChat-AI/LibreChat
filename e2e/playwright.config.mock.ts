@@ -5,6 +5,7 @@ import fs from 'fs';
 import path from 'path';
 import { getLocalE2EEnv, getE2EBaseURL } from './setup/env';
 import { managementAuth } from './setup/agent-management';
+import { specs as tooling } from './setup/tooling';
 import { storageStatePath } from './setup/user';
 import { serialProjects } from './setup/serial';
 
@@ -421,6 +422,16 @@ function writeRuntimeMockConfig() {
     .replace('# __E2E_MCP_APPS_SETTING__', mcpAppsConfig.setting)
     .replace('# __E2E_MCP_APPS_ALLOWED_DOMAIN__', mcpAppsConfig.allowedDomain)
     .replace('# __E2E_MCP_APPS_SERVER__', mcpAppsConfig.server)
+    .replace(
+      '# __E2E_MCP_ALLOWED_ADDRESSES__',
+      [
+        ...(enableDynamicMcp ? ['127.0.0.1:8766'] : []),
+        ...(enableMcpApps ? [`127.0.0.1:${MCP_APP_PORT}`] : []),
+        ...(process.env.E2E_MCP_CONNECTION_STATUS === 'true' ? ['127.0.0.1:28769'] : []),
+      ]
+        .map((address) => `- ${address}`)
+        .join('\n    '),
+    )
     .replace('# __E2E_MCP_APP_RATE_LIMITS__', mcpAppsRateLimits);
   const codeBridgeURL = process.env.E2E_CODE_BRIDGE_URL;
   const codeBridgePairing = process.env.E2E_CODE_BRIDGE_ADMIN_TOKEN
@@ -632,6 +643,8 @@ export default defineConfig({
   expect: {
     timeout: 10000,
   },
+  /** The tooling specs open no page and need no server: `playwright.config.tooling.ts` runs
+   *  them in a path-filtered job of their own, so every lane here leaves them out. */
   projects: serialProjects(
     {
       name: chromiumChannel ?? 'chromium',
@@ -641,6 +654,7 @@ export default defineConfig({
       },
     },
     path.resolve(__dirname, 'specs/mock'),
+    tooling,
   ),
   webServer: [
     {

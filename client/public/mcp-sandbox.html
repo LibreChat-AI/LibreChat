@@ -247,11 +247,65 @@
         );
       }
 
+      // An opaque View has no origin to keep anything for, so reading document.cookie, localStorage
+      // or sessionStorage throws a SecurityError inside it, and an App that touches them without a
+      // guard crashes before it renders. Give each View in-memory stand-ins, but only for what
+      // actually throws, so a View that is ever granted real storage keeps it. Nothing is shared
+      // between Views or persisted, and the frame stays opaque: isolation is unchanged. indexedDB is
+      // left alone, since it has no small synchronous stand-in. The View policy allows inline
+      // scripts, and this runs right after the bootstrap, ahead of any App script.
+      function buildStorageStandIns() {
+        return (
+          '<script>(function(){' +
+          'function blocked(read){try{read();return false}catch(e){return true}}' +
+          'function memoryStorage(){var items=Object.create(null);' +
+          'var api={getItem:function(k){k=String(k);return k in items?items[k]:null},' +
+          'setItem:function(k,v){items[String(k)]=String(v)},' +
+          'removeItem:function(k){delete items[String(k)]},' +
+          'clear:function(){items=Object.create(null)},' +
+          'key:function(i){var keys=Object.keys(items);var n=Math.trunc(Number(i));' +
+          'return n>=0&&n<keys.length?keys[n]:null}};' +
+          'return new Proxy({},{get:function(t,p){if(p==="length")return Object.keys(items).length;' +
+          'if(Object.prototype.hasOwnProperty.call(api,p))return api[p];' +
+          'if(typeof p==="string"&&p in items)return items[p];' +
+          'if(p===Symbol.toStringTag)return"Storage";return t[p]},' +
+          'set:function(t,p,v){if(typeof p==="string")items[p]=String(v);return true},' +
+          'deleteProperty:function(t,p){if(typeof p==="string")delete items[p];return true},' +
+          'has:function(t,p){return p==="length"||Object.prototype.hasOwnProperty.call(api,p)||' +
+          '(typeof p==="string"&&p in items)||p in t},' +
+          'ownKeys:function(){return Object.keys(items)},' +
+          'getOwnPropertyDescriptor:function(t,p){if(typeof p==="string"&&p in items)' +
+          'return{value:items[p],enumerable:true,configurable:true,writable:true};return undefined}})}' +
+          '["localStorage","sessionStorage"].forEach(function(name){' +
+          'if(blocked(function(){return window[name]})){' +
+          'try{Object.defineProperty(window,name,{value:memoryStorage(),configurable:true,enumerable:true})}' +
+          'catch(e){}}});' +
+          'if(blocked(function(){return document.cookie})){var jar=Object.create(null);' +
+          'function prune(now){Object.keys(jar).forEach(function(k){' +
+          'var e=jar[k];if(e.exp!==null&&e.exp<=now)delete jar[k]})}' +
+          'try{Object.defineProperty(Document.prototype,"cookie",{configurable:true,enumerable:true,' +
+          'get:function(){prune(Date.now());' +
+          'return Object.keys(jar).map(function(k){return k+"="+jar[k].val}).join("; ")},' +
+          'set:function(v){var parts=String(v).split(";");var pair=parts[0];' +
+          'var i=pair.indexOf("=");if(i<1)return;' +
+          'var k=pair.slice(0,i).trim();if(!k)return;var val=pair.slice(i+1).trim();' +
+          'var maxAge=null,expires=null;' +
+          'for(var j=1;j<parts.length;j+=1){var a=parts[j];var eq=a.indexOf("=");' +
+          'var n=(eq===-1?a:a.slice(0,eq)).trim().toLowerCase();' +
+          'var x=eq===-1?"":a.slice(eq+1).trim();' +
+          'if(n==="max-age"&&/^-?\\d+$/.test(x))maxAge=Number(x);' +
+          'else if(n==="expires"&&x){var t=Date.parse(x);if(!isNaN(t))expires=t}}' +
+          'var now=Date.now();var exp=maxAge!==null?now+maxAge*1000:expires;' +
+          'if(exp!==null&&exp<=now)delete jar[k];else jar[k]={val:val,exp:exp}}})}catch(e){}}' +
+          '})();<\/script>'
+        );
+      }
+
       function buildViewInjection(nonce) {
         const meta = document.createElement('meta');
         meta.httpEquiv = 'Content-Security-Policy';
         meta.content = window.__MCP_VIEW_CSP;
-        return meta.outerHTML + buildBootstrap(nonce);
+        return meta.outerHTML + buildBootstrap(nonce) + buildStorageStandIns();
       }
 
       function createInnerFrame(params) {

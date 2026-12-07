@@ -129,21 +129,21 @@ function RequestPasswordReset() {
   }
 
   return (
-    <div className="bg-surface-primary flex min-h-screen flex-col items-center justify-center pt-6 sm:pt-0">
+    <div className="bg-surface-primary relative flex min-h-screen flex-col items-center justify-center px-4 py-16">
       <div className="absolute inset-s-0 bottom-0 m-4">
         <ThemeSelector />
       </div>
-      <div className="flex flex-col items-center justify-center">
+      <div className="flex w-full max-w-md min-w-0 flex-col items-center justify-center">
         <h1
           aria-live="polite"
           aria-atomic="true"
-          className="text-text-primary mb-4 text-center text-3xl font-semibold"
+          className="text-text-primary mb-4 w-full text-center text-3xl font-semibold wrap-anywhere"
         >
           {statusText}
         </h1>
         {awaitingConfirmation && (
           <>
-            <p className="text-text-secondary mb-6 max-w-md px-4 text-center text-lg">
+            <p className="text-text-secondary mb-6 w-full text-center text-lg wrap-anywhere">
               {localize('com_auth_email_verification_confirm_description', { 0: email })}
             </p>
             <Button type="button" onClick={handleConfirm}>
@@ -161,12 +161,12 @@ function RequestPasswordReset() {
           </div>
         )}
         {resolved && countdown > 0 && (
-          <p className="text-text-secondary text-center text-lg">
+          <p className="text-text-secondary w-full text-center text-lg wrap-anywhere tabular-nums">
             {localize('com_auth_email_verification_redirecting', { 0: countdown.toString() })}
           </p>
         )}
         {resolved && canResend && countdown === 0 && (
-          <p className="text-text-secondary text-center text-lg">
+          <p className="text-text-secondary w-full text-center text-lg wrap-anywhere">
             {localize('com_auth_email_verification_resend_prompt')}
             <Button
               type="button"

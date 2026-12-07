@@ -31,6 +31,7 @@ import type {
 import type { NewConversationOptions } from './Chat/contract';
 import {
   getLocalStorageItems,
+  getPinnedNewChatPreset,
   isNotFoundError,
   getDefaultModelSpec,
   getDefaultEndpoint,
@@ -55,10 +56,12 @@ import {
   setDocumentTitle,
 } from '~/utils';
 import { useDeleteFilesMutation, useGetEndpointsQuery, useGetStartupConfig } from '~/data-provider';
+import { guardPlaygroundNavigation } from '~/components/Chat/Playground/state';
 import { supersedeNavigation } from './Conversations/useNavigateToConvo';
 import useGetConversation from './Conversations/useGetConversation';
 import { useChatSettings } from '~/Providers/ChatSettingsContext';
 import { clearUploadRecovery } from './Files/useFileHandling';
+import { getCachedVisibleAgentMap } from './Agents/specs';
 import { useApplyModelSpecEffects } from './Agents';
 import { usePauseGlobalAudio } from './Audio';
 import { useHasAccess } from '~/hooks';
@@ -188,16 +191,16 @@ const useNewConvo = (index = 0, { routed = true }: { routed?: boolean } = {}) =>
           'chatProjectId',
         );
         const explicitChatProjectId = conversation.chatProjectId;
+        const pinnedAgentsMap = defaultPreset?.presetId
+          ? getCachedVisibleAgentMap(queryClient, defaultPreset.agent_id)
+          : undefined;
+        const pinnedDefault =
+          !preset && buildDefaultConversation && !hasModelSelection(conversation)
+            ? getPinnedNewChatPreset(defaultPreset, startupConfig, pinnedAgentsMap)
+            : undefined;
         const activePreset =
-          // use default preset only when it's defined,
-          // preset is not provided,
-          // endpoint matches or is null (to allow endpoint change),
-          // and buildDefaultConversation is true
-          defaultPreset &&
-          !preset &&
-          (defaultPreset.endpoint === endpoint || !endpoint) &&
-          buildDefaultConversation
-            ? defaultPreset
+          pinnedDefault && (pinnedDefault.endpoint === endpoint || !endpoint)
+            ? pinnedDefault
             : preset;
 
         const disableParams =
@@ -351,21 +354,31 @@ const useNewConvo = (index = 0, { routed = true }: { routed?: boolean } = {}) =>
         }
         navigate(path, { replace: true });
       },
-    [index, routed, endpointsConfig, defaultPreset, queryClient, hasAgentAccess, searchParams],
+    [
+      index,
+      routed,
+      endpointsConfig,
+      defaultPreset,
+      startupConfig,
+      queryClient,
+      hasAgentAccess,
+      searchParams,
+    ],
   );
 
   const newConversation = useCallback(
-    function createNewConvo({
-      template: _template = {},
-      preset: _preset,
-      modelsData,
-      disableFocus,
-      buildDefault = true,
-      keepAddedConvos = false,
-      keepComposerState = false,
-      retarget = false,
-      disableParams,
-    }: NewConversationOptions = {}) {
+    function createNewConvo(options: NewConversationOptions = {}) {
+      const {
+        template: _template = {},
+        preset: _preset,
+        modelsData,
+        disableFocus,
+        buildDefault = true,
+        keepAddedConvos = false,
+        keepComposerState = false,
+        retarget = false,
+        disableParams,
+      } = options;
       const nextConversationId = _template.conversationId ?? '';
       if (!routed) {
         const held = getConversation()?.conversationId ?? '';
@@ -373,6 +386,17 @@ const useNewConvo = (index = 0, { routed = true }: { routed?: boolean } = {}) =>
           return;
         }
       }
+      // Route hydration passes its saved record as both template and preset.
+      const changesPreset = _preset != null && _preset !== _template;
+      if (
+        routed &&
+        jotaiStore.set(
+          guardPlaygroundNavigation,
+          retarget || changesPreset ? null : nextConversationId,
+          () => createNewConvo(options),
+        )
+      )
+        return;
       const prevConversation = getConversation();
       /** A selection made in the unsent chat changes what that chat is sent to, and the user stays
        * in its composer, so the attachments stay with it, as an open conversation's do through the
@@ -413,7 +437,15 @@ const useNewConvo = (index = 0, { routed = true }: { routed?: boolean } = {}) =>
         updatedAt: '',
       };
 
-      let preset = _preset;
+      /** A bare new chat starts from the user's pinned preset before any spec default. */
+      const pinnedAgentsMap = defaultPreset?.presetId
+        ? getCachedVisibleAgentMap(queryClient, defaultPreset.agent_id)
+        : undefined;
+      let preset =
+        _preset ??
+        (hasModelSelection(_template)
+          ? undefined
+          : getPinnedNewChatPreset(defaultPreset, startupConfig, pinnedAgentsMap));
       const result = getDefaultModelSpec(startupConfig, endpointsConfig, agentsMap);
       const defaultModelSpec = result?.default ?? result?.last ?? result?.softDefault;
       const shouldApplyModelSpec =
@@ -592,7 +624,9 @@ const useNewConvo = (index = 0, { routed = true }: { routed?: boolean } = {}) =>
       agentsMap,
       saveDrafts,
       mutateAsync,
+      defaultPreset,
       startupConfig,
+      queryClient,
       endpointsConfig,
       getConversation,
       pauseGlobalAudio,

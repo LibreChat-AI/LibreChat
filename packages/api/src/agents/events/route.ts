@@ -452,7 +452,10 @@ export function createRoute(deps: RouteDeps): Route {
         type: occurrence.type,
         occurredAt: occurrence.occurredAt,
         source: { type: SUBSCRIPTION_SOURCE, id: subscription.id },
-        payload: payload(occurrence, itemKey(occurrence.item)),
+        payload: {
+          ...payload(occurrence, itemKey(occurrence.item)),
+          ...(subscription.window?.scope === 'group' && { groupWindow: true }),
+        },
       },
       input: subscription.prompt,
       run: {
@@ -528,6 +531,7 @@ export function createRoute(deps: RouteDeps): Route {
     occurrence: Occurrence,
     digest: string,
     ms: number,
+    group?: string,
   ): Promise<Queued> => {
     const key = itemKey(occurrence.item);
     const id = `${occurrence.item.provider}_${hash([digest, occurrence.type, key, watch.id])}`;
@@ -550,14 +554,19 @@ export function createRoute(deps: RouteDeps): Route {
         type: occurrence.type,
         occurredAt: occurrence.occurredAt,
         source: { type: SUBSCRIPTION_SOURCE, id: subscription.id },
-        payload: { ...payload(occurrence, key), watch: watch.id },
+        payload: {
+          ...payload(occurrence, key),
+          watch: watch.id,
+          subscriptionRevision: subscription.revision,
+          ...(subscription.window?.scope === 'group' && { groupWindow: true }),
+        },
       },
       input: subscription.prompt,
     });
     try {
       const receipt = await deps.enqueue(envelope, {
         orderingKey: lane(watch.user, watch.conversationId),
-        ...gathered([key, subscription.revision, watch.id], ms),
+        ...gathered([group ?? key, subscription.revision, watch.id], ms),
       });
       return { fresh: !receipt.replayed, delivery: receipt.deliveryKey, mode: 'continue' };
     } catch (error) {
@@ -603,8 +612,7 @@ export function createRoute(deps: RouteDeps): Route {
    * Puts an event about a group into the batch its start is gathering, while that start has not
    * run and its window is open: the conversation then begins with every event of its first burst
    * in one turn. `null` when there is nothing to join; the event then continues the
-   * conversation instead. Only a group of one item gathers into its start, since a turn's
-   * gathered events are told as events about the start's item.
+   * conversation instead. Broader groups gather across items only when the owner opted in.
    *
    * Joining is the subscription's own route for the event, as continuing is, so the event log
    * keys both by the event and subscription alone: an event joined or continued before is not
@@ -617,7 +625,12 @@ export function createRoute(deps: RouteDeps): Route {
     digest: string,
     ms: number,
   ): Promise<Queued | null> => {
-    if (deps.join == null || ms <= 0 || subscription.group?.by !== 'item') return null;
+    if (
+      deps.join == null ||
+      ms <= 0 ||
+      (subscription.group?.by !== 'item' && subscription.window?.scope !== 'group')
+    )
+      return null;
     const key = itemKey(occurrence.item);
     const id = `${occurrence.item.provider}_${hash([digest, occurrence.type, key, 'join', claim.id])}`;
     // The store settles a key held with other content itself, by whether that row joined.
@@ -638,7 +651,14 @@ export function createRoute(deps: RouteDeps): Route {
     ms: number,
   ): Promise<Queued> =>
     (await join(claim, subscription, occurrence, digest, ms)) ??
-    continueWatch(claim, subscription, occurrence, digest, ms);
+    continueWatch(
+      claim,
+      subscription,
+      occurrence,
+      digest,
+      ms,
+      subscription.window?.scope === 'group' ? claim.item : undefined,
+    );
 
   /** True when a watch may still continue its conversation under this subscription here. */
   const binds = (

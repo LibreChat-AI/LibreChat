@@ -20,6 +20,9 @@ const LABELS: Readonly<Record<string, string>> = {
   'github.issue_comment.created': 'com_ui_events_origin_comment',
   'github.check_suite.completed': 'com_ui_events_origin_checks',
   'github.pull_request.closed': 'com_ui_events_origin_closed',
+  'github.issues.opened': 'com_ui_events_origin_issue_opened',
+  'github.issues.reopened': 'com_ui_events_origin_issue_reopened',
+  'github.issues.commented': 'com_ui_events_origin_comment',
 };
 
 type EventMessage = Pick<TMessage, 'isCreatedByUser' | 'isUserSubmitted' | 'trigger'> &
@@ -54,18 +57,24 @@ export default function EventOrigin({
           (origin.pull ? 'com_ui_events_origin_generic' : 'com_ui_events_origin_outside'),
       );
   const { item } = origin;
-  const Icon = origin.pull ? GitPullRequest : CircleDot;
+  const Icon = origin.pull && !origin.mixed ? GitPullRequest : CircleDot;
+  const mixed = origin.mixed
+    ? localize('com_ui_events_origin_batch_mixed', { 0: event })
+    : undefined;
+  let summary = mixed;
+  if (summary == null) {
+    summary = several
+      ? localize('com_ui_events_origin_batch_on', { 0: event, 1: item })
+      : localize('com_ui_events_origin', { 0: event, 1: item, 2: origin.actor });
+  }
   return (
     <Card
-      summary={
-        several
-          ? localize('com_ui_events_origin_batch_on', { 0: event, 1: item })
-          : localize('com_ui_events_origin', { 0: event, 1: item, 2: origin.actor })
-      }
+      summary={summary}
       icon={<Icon aria-hidden="true" className="size-4 shrink-0" />}
-      event={event}
+      event={mixed ?? event}
       subject={
-        origin.url != null ? (
+        !origin.mixed &&
+        (origin.url != null ? (
           <a
             href={origin.url}
             target="_blank"
@@ -82,7 +91,7 @@ export default function EventOrigin({
           <span aria-hidden="true" className="text-text-primary min-w-0 truncate">
             {item}
           </span>
-        )
+        ))
       }
       actor={several ? undefined : origin.actor}
       at={origin.at}

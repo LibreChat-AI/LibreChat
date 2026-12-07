@@ -1,4 +1,9 @@
-const { promoteDrainedSteers, GenerationJobManager } = require('@librechat/api');
+const {
+  promoteDrainedSteers,
+  isShutdownInProgress,
+  promoteInterruptedSteers,
+  GenerationJobManager,
+} = require('@librechat/api');
 const db = require('~/models');
 
 /** Trigger-service composition stays lazy: it is only needed once a steer is promoted. */
@@ -12,7 +17,21 @@ const lifecycle = {
 const promoteUnappliedSteers = (req, input) =>
   promoteDrainedSteers(
     { ...input, user: { id: req.user?.id ?? '', tenantId: req.user?.tenantId } },
-    { methods: db, lifecycle, steering: GenerationJobManager.steering },
+    {
+      methods: db,
+      lifecycle,
+      steering: GenerationJobManager.steering,
+      isShuttingDown: isShutdownInProgress,
+    },
   );
 
-module.exports = { promoteUnappliedSteers };
+/** The same for runs a shutdown claim or stale reap ends; see `promoteInterruptedSteers`. */
+const promoteInterruptedRunSteers = (target) =>
+  promoteInterruptedSteers(target, {
+    methods: db,
+    lifecycle,
+    steering: GenerationJobManager.steering,
+    isShuttingDown: isShutdownInProgress,
+  });
+
+module.exports = { promoteUnappliedSteers, promoteInterruptedRunSteers };

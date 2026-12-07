@@ -468,6 +468,7 @@ describe('ResumeAgentController (POST /agents/chat/resume)', () => {
           files: req.body.files,
           isTemporary: req.body.isTemporary,
           turnStartedAt: req.turnStartedAt,
+          conversationCreatedAt: req.conversationCreatedAt,
           isScheduledFire: req._isScheduledFire,
           timezone: req.body.timezone,
           checkpointNamespace,
@@ -1668,6 +1669,34 @@ describe('ResumeAgentController (POST /agents/chat/resume)', () => {
       await settled;
       expect(capturedInit.turnStartedAt).toBe(1234);
     });
+
+    it.each([true, false])(
+      'restores the conversation anchor before rebuilding (pinned: %s)',
+      async (pinned) => {
+        const jobAnchor = '2026-03-09T20:00:00.000Z';
+        const storedAnchor = '2026-03-09T20:00:01.000Z';
+        requestConfigOverrides = {
+          endpoints: {
+            agents: { checkpointer: { type: 'mongo' }, promptCache: { stableContext: true } },
+          },
+        };
+        mockGetConvo.mockResolvedValue({
+          conversationId: CONVO_ID,
+          createdAt: new Date(storedAnchor),
+        });
+        mockGenerationJobManager.getJob.mockResolvedValue(
+          makeToolApprovalJob({
+            createdAt: Date.parse('2026-03-10T09:00:00.000Z'),
+            metadata: pinned ? { conversationCreatedAt: jobAnchor } : {},
+          }),
+        );
+
+        const res = await post(approveBody({ conversationCreatedAt: '2000-01-01T00:00:00.000Z' }));
+        expect(res.status).toBe(200);
+        await settled;
+        expect(capturedInit.conversationCreatedAt).toBe(pinned ? jobAnchor : storedAnchor);
+      },
+    );
 
     /**
      * `approvals.resolve` atomically records capability and flips the job to
@@ -3455,6 +3484,23 @@ describe('ResumeAgentController (POST /agents/chat/resume)', () => {
       expect(mockInitializeClient.mock.invocationCallOrder[0]).toBeLessThan(
         mockAddConvoToolApprovalAllows.mock.invocationCallOrder[0],
       );
+    });
+
+    it('approves a builder write once without storing it', async () => {
+      const job = withAllowAlways(makeToolApprovalJob());
+      requestConfigOverrides.endpoints.agents.builder = {
+        create: { fields: ['name', 'provider', 'model'] },
+      };
+      job.metadata.pendingAction.payload.action_requests[0].name = 'create_agent';
+      mockGenerationJobManager.getJob.mockResolvedValue(job);
+      const client = makeClient();
+      mockInitializeClient.mockResolvedValue({ client, userMCPAuthMap: {} });
+      const res = await post(allowAlwaysBody());
+      await settled;
+      await flush();
+      expect(res.status).toBe(200);
+      expect(mockAddConvoToolApprovalAllows).not.toHaveBeenCalled();
+      expect(client.resumeCompletion).toHaveBeenCalledTimes(1);
     });
 
     it('approves once without storing when a hook registered after the pause applies', async () => {

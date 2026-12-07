@@ -164,12 +164,9 @@ describe('EventSubagentActivityGroup', () => {
       </ChatSurfaceHarness>,
     );
 
-    expect(screen.getByRole('region', { name: 'Agent activity' }).parentElement).toHaveClass(
-      'px-4',
-      'sm:px-0',
-      'md:max-w-3xl',
-      'xl:max-w-4xl',
-    );
+    const wrapper = screen.getByRole('region', { name: 'Agent activity' }).parentElement;
+    expect(wrapper).toHaveClass('px-4', 'sm:px-0', 'md:max-w-3xl', 'xl:max-w-4xl');
+    expect(wrapper).not.toHaveClass('transition-max-width', 'duration-theme-normal');
     expect(screen.queryByRole('button', { name: /Visible Agent/ })).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: /Agent activity/ }));
     fireEvent.click(screen.getByRole('button', { name: /Visible Agent/ }));

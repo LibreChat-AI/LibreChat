@@ -77,11 +77,8 @@ html {
 }
 .t-icon-swap .t-icon {
   grid-area: 1 / 1;
-  transition:
-    opacity var(--icon-swap-dur) var(--icon-swap-ease),
-    filter var(--icon-swap-dur) var(--icon-swap-ease),
-    transform var(--icon-swap-dur) var(--icon-swap-ease);
-  will-change: opacity, filter, transform;
+  /* Instant by default: icons only move inside an icon-motion scope (below). */
+  transition: none;
 }
 .t-icon-swap[data-state='a'] .t-icon[data-icon='a'],
 .t-icon-swap[data-state='b'] .t-icon[data-icon='b'] {
@@ -95,6 +92,18 @@ html {
   filter: blur(var(--icon-swap-blur));
   transform: scale(var(--icon-swap-start-scale));
   pointer-events: none;
+}
+/* Icons only move inside an icon-motion scope (the sidebar and the account menu); anywhere
+   else a swap such as Copy to Check is instant, like the rest of the static icons. */
+[data-icon-motion-scope] .t-icon-swap .t-icon {
+  transition:
+    opacity var(--icon-swap-dur) var(--icon-swap-ease),
+    filter var(--icon-swap-dur) var(--icon-swap-ease),
+    transform var(--icon-swap-dur) var(--icon-swap-ease);
+}
+/* A part of a scope that opts out, such as the sidebar's panel content, stays instant too. */
+[data-icon-motion='off'] .t-icon-swap .t-icon {
+  transition: none;
 }
 @media (prefers-reduced-motion: reduce) {
   .t-icon-swap .t-icon {
@@ -291,22 +300,6 @@ html.high-contrast.dark .btn-neutral:hover {
   }
 }
 
-p > small {
-  opacity: 0;
-  animation: fadein 3s forwards;
-}
-
-@keyframes fadein {
-  from {
-    opacity: 0;
-    transform: translateY(-20px);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0);
-  }
-}
-
 @layer base {
   blockquote,
   dd,
@@ -350,7 +343,12 @@ p > small {
   line-height: 1.25rem;
   padding: 0.5rem 0.75rem;
   pointer-events: auto;
-  transition: all 0.1s ease-in-out;
+  transition:
+    background-color 0.1s ease-in-out,
+    border-color 0.1s ease-in-out,
+    color 0.1s ease-in-out,
+    box-shadow 0.1s ease-in-out,
+    opacity 0.1s ease-in-out;
 }
 .custom-btn {
   align-items: center;
@@ -361,7 +359,12 @@ p > small {
   font-size: 0.875rem;
   line-height: 1.25rem;
   padding: 0.5rem 0.75rem;
-  transition: all 0.1s ease-in-out;
+  transition:
+    background-color 0.1s ease-in-out,
+    border-color 0.1s ease-in-out,
+    color 0.1s ease-in-out,
+    box-shadow 0.1s ease-in-out,
+    opacity 0.1s ease-in-out;
 }
 .btn:focus {
   outline: 2px solid transparent;
@@ -380,7 +383,12 @@ p > small {
   color: rgb(var(--button-neutral-text) / var(--tw-text-opacity));
   font-size: 0.875rem;
   line-height: 1.25rem;
-  transition: all 0.1s ease-in-out;
+  transition:
+    background-color 0.1s ease-in-out,
+    border-color 0.1s ease-in-out,
+    color 0.1s ease-in-out,
+    box-shadow 0.1s ease-in-out,
+    opacity 0.1s ease-in-out;
 }
 
 .btn-neutral:hover {
@@ -411,6 +419,14 @@ p > small {
 }
 .btn-small {
   padding: 0.25rem 0.5rem;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .btn,
+  .custom-btn,
+  .btn-neutral {
+    transition: none;
+  }
 }
 
 /* Webkit scrollbar */
@@ -520,16 +536,17 @@ html {
   display: flex;
   flex-direction: column;
   height: 0;
-  transition: all 0.24s cubic-bezier(0, 0, 0.2, 1);
+  transition-property: transform, opacity;
+  transition-duration: 200ms;
+  transition-timing-function: cubic-bezier(0.23, 1, 0.32, 1);
 }
 
 .toast-root[data-state='open'] {
-  -webkit-animation: toast-open 0.24s cubic-bezier(0.175, 0.885, 0.32, 1.175) both;
-  animation: toast-open 0.24s cubic-bezier(0.175, 0.885, 0.32, 1.175) both;
+  animation: toast-open 200ms cubic-bezier(0.23, 1, 0.32, 1) both;
 }
 .toast-root[data-state='closed'] {
-  -webkit-animation: toast-close 0.12s cubic-bezier(0.4, 0, 1, 1) both;
-  animation: toast-close 0.12s cubic-bezier(0.4, 0, 1, 1) both;
+  animation: toast-close 150ms cubic-bezier(0.23, 1, 0.32, 1) both;
+  pointer-events: none;
 }
 .toast-root .alert-root {
   box-shadow:
@@ -538,43 +555,37 @@ html {
   flex-shrink: 0;
   pointer-events: all;
 }
-
-@-webkit-keyframes toast-open {
-  0% {
-    opacity: 0;
-    -webkit-transform: translateY(-100%);
-    transform: translateY(-100%);
-  }
-  to {
-    -webkit-transform: translateY(0);
-    transform: translateY(0);
-  }
+.toast-root[data-state='closed'] .alert-root {
+  pointer-events: none;
 }
+
 @keyframes toast-open {
   0% {
     opacity: 0;
-    -webkit-transform: translateY(-100%);
-    transform: translateY(-100%);
+    transform: translateY(-12px) scale(0.98);
   }
   to {
-    -webkit-transform: translateY(0);
-    transform: translateY(0);
-  }
-}
-@-webkit-keyframes toast-close {
-  0% {
     opacity: 1;
-  }
-  to {
-    opacity: 0;
+    transform: translateY(0) scale(1);
   }
 }
 @keyframes toast-close {
   0% {
     opacity: 1;
+    transform: translateY(0) scale(1);
   }
   to {
     opacity: 0;
+    transform: translateY(-6px) scale(0.98);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .toast-root,
+  .toast-root[data-state='open'],
+  .toast-root[data-state='closed'] {
+    animation: none;
+    transition: none;
   }
 }
 
@@ -613,51 +624,6 @@ html {
 .dark .assistant-item:after {
   --tw-shadow: inset 0 0 0 1px rgb(var(--black) / 0.25);
   --tw-shadow-colored: inset 0 0 0 0 1px var(--tw-shadow-color);
-}
-
-/* Keyframes */
-
-@keyframes rotateAdjustAndBack {
-  0% {
-    transform: rotate(-33deg) scale(1);
-  }
-  5% {
-    transform: rotate(67deg) scale(1);
-  }
-  6%,
-  20% {
-    transform: rotate(57deg) scale(1);
-  }
-  22% {
-    transform: rotate(65deg) scale(1);
-  }
-  26%,
-  40% {
-    transform: rotate(-33deg) scale(1);
-  }
-  42% {
-    transform: rotate(-40deg) scale(1);
-  }
-  45%,
-  75% {
-    transform: rotate(30deg) scale(0.7);
-  }
-  77%,
-  85% {
-    transform: rotate(57deg) scale(1);
-  }
-  87% {
-    transform: rotate(65deg) scale(1);
-  }
-  90%,
-  100% {
-    transform: rotate(-33deg) scale(1);
-  }
-}
-
-.rotate-adjust-and-back {
-  animation: rotateAdjustAndBack 10s ease-in-out infinite;
-  transform-origin: 50% 50%;
 }
 
 /* The message editor reads as the message it edits does. `.message-content` carries the same three
@@ -790,7 +756,7 @@ html[data-input-modality='keyboard']
   transform-origin: var(--popover-transform-origin, top);
   opacity: 0;
   transition-property: opacity, scale;
-  transition-timing-function: cubic-bezier(0.4, 0, 0.2, 1);
+  transition-timing-function: cubic-bezier(0.23, 1, 0.32, 1);
   transition-duration: 150ms;
   scale: 0.95;
   margin-top: 4px;
@@ -798,15 +764,19 @@ html[data-input-modality='keyboard']
 }
 
 .popover-animate {
+  transform-origin: var(--popover-transform-origin, top);
   opacity: 0;
-  transform: scale(0.95) translateY(-0.5rem);
+  transform: scale(0.95);
   transition:
-    opacity 150ms cubic-bezier(0.4, 0, 0.2, 1),
-    transform 150ms cubic-bezier(0.4, 0, 0.2, 1);
+    opacity 150ms cubic-bezier(0.23, 1, 0.32, 1),
+    transform 150ms cubic-bezier(0.23, 1, 0.32, 1);
 }
 .popover-animate[data-enter] {
   opacity: 1;
-  transform: scale(1) translateY(0);
+  transform: scale(1);
+}
+.popover-animate[data-leave] {
+  transition-duration: 100ms;
 }
 
 .popover-ui:focus-visible,
@@ -850,83 +820,89 @@ html[data-input-modality='keyboard']
   scale: 1;
 }
 
-.popover-ui.popover-from-left {
-  transform-origin: left;
-  translate: -0.5rem 0;
-  margin-top: 0;
+.popover-ui[data-leave] {
+  transition-duration: 100ms;
 }
-.popover-ui.popover-from-left[data-enter] {
-  translate: 0 0;
+
+.popover-ui.popover-from-left {
+  transform-origin: var(--popover-transform-origin, left);
+  margin-top: 0;
 }
 [dir='rtl'] .popover-ui.popover-from-left,
 .popover-ui.popover-from-left:dir(rtl) {
-  transform-origin: right;
-  translate: 0.5rem 0;
-}
-[dir='rtl'] .popover-ui.popover-from-left[data-enter],
-.popover-ui.popover-from-left[data-enter]:dir(rtl) {
-  translate: 0 0;
+  transform-origin: var(--popover-transform-origin, right);
 }
 
 .animate-popover-top,
-.animate-popover {
-  transform-origin: top;
+.animate-popover,
+.animate-popover-left,
+.animate-popover-top-left {
   opacity: 0;
+  transform: scale(0.95);
   transition:
-    opacity 150ms cubic-bezier(0.4, 0, 0.2, 1),
-    transform 150ms cubic-bezier(0.4, 0, 0.2, 1);
-  transform: scale(0.95) translateY(-0.5rem);
+    opacity 150ms cubic-bezier(0.23, 1, 0.32, 1),
+    transform 150ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+.animate-popover-top,
+.animate-popover {
+  transform-origin: var(--popover-transform-origin, top);
+}
+.animate-popover-left {
+  transform-origin: var(--popover-transform-origin, left);
+}
+.animate-popover-top-left {
+  transform-origin: var(--popover-transform-origin, top left);
 }
 .animate-popover-top[data-enter],
-.animate-popover[data-enter] {
+.animate-popover[data-enter],
+.animate-popover-left[data-enter],
+.animate-popover-top-left[data-enter] {
   opacity: 1;
-  transform: scale(1) translateY(0);
+  transform: scale(1);
 }
-
-/* Left (existing) */
-.animate-popover-left {
-  transform-origin: left;
-  opacity: 0;
-  transition:
-    opacity 150ms cubic-bezier(0.4, 0, 0.2, 1),
-    transform 150ms cubic-bezier(0.4, 0, 0.2, 1);
-  transform: scale(0.95) translateX(-0.5rem);
-}
-.animate-popover-left[data-enter] {
-  opacity: 1;
-  transform: scale(1) translateX(0);
+.animate-popover-top[data-leave],
+.animate-popover[data-leave],
+.animate-popover-left[data-leave],
+.animate-popover-top-left[data-leave] {
+  transition-duration: 100ms;
 }
 [dir='rtl'] .animate-popover-left,
 .animate-popover-left:dir(rtl) {
-  transform-origin: right;
-  transform: scale(0.95) translateX(0.5rem);
-}
-[dir='rtl'] .animate-popover-left[data-enter],
-.animate-popover-left[data-enter]:dir(rtl) {
-  transform: scale(1) translateX(0);
-}
-
-/* Corners */
-.animate-popover-top-left {
-  transform-origin: top left;
-  opacity: 0;
-  transition:
-    opacity 150ms cubic-bezier(0.4, 0, 0.2, 1),
-    transform 150ms cubic-bezier(0.4, 0, 0.2, 1);
-  transform: scale(0.95) translate(-0.5rem, -0.5rem);
-}
-.animate-popover-top-left[data-enter] {
-  opacity: 1;
-  transform: scale(1) translate(0, 0);
+  transform-origin: var(--popover-transform-origin, right);
 }
 [dir='rtl'] .animate-popover-top-left,
 .animate-popover-top-left:dir(rtl) {
-  transform-origin: top right;
-  transform: scale(0.95) translate(0.5rem, -0.5rem);
+  transform-origin: var(--popover-transform-origin, top right);
 }
-[dir='rtl'] .animate-popover-top-left[data-enter],
-.animate-popover-top-left[data-enter]:dir(rtl) {
-  transform: scale(1) translate(0, 0);
+
+html[data-input-modality='keyboard'] .popover-ui,
+html[data-input-modality='keyboard'] .popover-animate,
+html[data-input-modality='keyboard'] .animate-popover-top,
+html[data-input-modality='keyboard'] .animate-popover,
+html[data-input-modality='keyboard'] .animate-popover-left,
+html[data-input-modality='keyboard'] .animate-popover-top-left {
+  transition: none;
+  scale: 1;
+  transform: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .popover-ui,
+  .popover-ui[data-leave],
+  .popover-animate,
+  .popover-animate[data-leave],
+  .animate-popover-top,
+  .animate-popover-top[data-leave],
+  .animate-popover,
+  .animate-popover[data-leave],
+  .animate-popover-left,
+  .animate-popover-left[data-leave],
+  .animate-popover-top-left,
+  .animate-popover-top-left[data-leave] {
+    transition: none;
+    scale: 1;
+    transform: none;
+  }
 }
 
 /** AnimatedSearchInput style */
@@ -960,35 +936,14 @@ html[data-input-modality='keyboard']
 }
 
 .animate-fadeIn {
-  animation: fadeIn 0.5s ease-out forwards;
+  animation: fadeIn 200ms cubic-bezier(0.23, 1, 0.32, 1) forwards;
 }
 
-/* Chat Badges Animation */
-
-@keyframes ios-wiggle {
-  0% {
-    transform: rotate(-1deg);
+@media (prefers-reduced-motion: reduce) {
+  .animate-gradient-x,
+  .animate-fadeIn {
+    animation: none;
   }
-  50% {
-    transform: rotate(1deg);
-  }
-  100% {
-    transform: rotate(-1deg);
-  }
-}
-
-.ios-wiggle {
-  animation: ios-wiggle 0.2s ease-in-out infinite;
-}
-
-.ghost-badge {
-  transition:
-    left 0.3s cubic-bezier(0.25, 0.46, 0.45, 0.94),
-    top 0.3s cubic-bezier(0.25, 0.46, 0.45, 0.94);
-}
-
-.badge-icon {
-  transition: transform 0.3s cubic-bezier(0.25, 0.46, 0.45, 0.94);
 }
 
 .sharepoint-picker-bg {
@@ -1022,4 +977,12 @@ html[data-input-modality='keyboard']
 /* react-virtualized writes an inline `direction: ltr` on its scroll container; only !important beats an inline style, and without it every virtualized list stays LTR in an RTL UI. */
 .ReactVirtualized__Grid {
   direction: inherit !important;
+}
+
+/* Narrow explicit transition utility for floating form labels (`translate`, `scale`, `color`),
+ * not covered by shared preset tokens. Pair with `motion-reduce:transition-none`. */
+@utility transition-float-label {
+  transition-property: translate, scale, color;
+  transition-timing-function: var(--tw-ease, var(--default-transition-timing-function));
+  transition-duration: var(--tw-duration, var(--default-transition-duration));
 }

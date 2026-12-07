@@ -48,7 +48,10 @@ export default function useDeleteFilesFromTable(
       });
     }
     if (failed.size) {
-      await queryClient.invalidateQueries({ queryKey: [QueryKeys.files], exact: true });
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: [QueryKeys.files], exact: true }),
+        queryClient.invalidateQueries({ queryKey: [QueryKeys.filesPage] }),
+      ]);
     }
     return failed;
   }

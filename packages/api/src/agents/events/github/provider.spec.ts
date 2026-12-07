@@ -7,6 +7,9 @@ import {
   set,
   reviewSubmitted,
   pullRequestClosed,
+  issueReopened,
+  issueOpened,
+  plainIssueCommentCreated,
   issueCommentCreated,
   checkSuiteCompleted,
   reviewCommentCreated,
@@ -27,6 +30,9 @@ const fixtures: Record<Type, () => Payload> = {
   'github.issue_comment.created': issueCommentCreated,
   'github.check_suite.completed': checkSuiteCompleted,
   'github.pull_request.closed': pullRequestClosed,
+  'github.issues.opened': issueOpened,
+  'github.issues.reopened': issueReopened,
+  'github.issues.commented': plainIssueCommentCreated,
 };
 
 function sign(body: Uint8Array, secret = SECRET): string {
@@ -249,7 +255,7 @@ describe('github.parse', () => {
     const payload = fixtures[type]();
     const outcome = github.parse(verified(bytes(payload), catalog[type].event));
     expect(outcome).toEqual(normalize('github', catalog[type].event, payload));
-    expect(outcome.ok).toBe(true);
+    expect(outcome.ok && outcome.value[0].type).toBe(type);
   });
 
   it('passes the caller its limits', () => {

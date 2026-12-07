@@ -19,6 +19,86 @@ import { Tools } from './types/tools';
 
 export const isUUID = z.guid();
 
+export const localizedStringSchema = z.union([z.string(), z.record(z.string(), z.string())]);
+export type LocalizedString = z.infer<typeof localizedStringSchema>;
+export type LocalizedStringInput = string | Partial<Record<string, string>>;
+export type LocalizedLocaleInput = string | ReadonlyArray<string | null | undefined>;
+
+const ownNonEmpty = (
+  record: Partial<Record<string, string>>,
+  key: string | undefined,
+): string | undefined => {
+  if (!key || !Object.prototype.hasOwnProperty.call(record, key)) {
+    return undefined;
+  }
+  const entry = record[key];
+  return typeof entry === 'string' && entry.length > 0 ? entry : undefined;
+};
+
+const findCaseInsensitive = (
+  record: Partial<Record<string, string>>,
+  target: string | undefined,
+): string | undefined => {
+  if (!target) {
+    return undefined;
+  }
+  const lower = target.toLowerCase();
+  for (const [key, entry] of Object.entries(record)) {
+    if (key.toLowerCase() === lower && typeof entry === 'string' && entry.length > 0) {
+      return entry;
+    }
+  }
+  return undefined;
+};
+
+/**
+ * Resolves a localized config value (plain string or locale-keyed record) to a display string.
+ * For records: checks exact candidate locales in order, then their base languages (e.g. `de` from
+ * `de-DE`), then `'en'`, then the first non-empty own value, and finally `fallback`.
+ */
+export function resolveLocalizedString(
+  value: LocalizedStringInput | null | undefined,
+  lang?: LocalizedLocaleInput,
+  fallback = '',
+): string {
+  if (value == null) {
+    return fallback;
+  }
+  if (typeof value === 'string') {
+    return value;
+  }
+  const candidates = Array.isArray(lang) ? lang : [lang];
+  for (const candidate of candidates) {
+    if (!candidate) {
+      continue;
+    }
+    const exact = ownNonEmpty(value, candidate) ?? findCaseInsensitive(value, candidate);
+    if (exact !== undefined) {
+      return exact;
+    }
+  }
+  for (const candidate of candidates) {
+    if (!candidate) {
+      continue;
+    }
+    const baseLang = candidate.split(/[-_]/)[0];
+    const base = ownNonEmpty(value, baseLang) ?? findCaseInsensitive(value, baseLang);
+    if (base !== undefined) {
+      return base;
+    }
+  }
+  const english = ownNonEmpty(value, 'en') ?? findCaseInsensitive(value, 'en');
+  if (english !== undefined) {
+    return english;
+  }
+  for (const entry of Object.values(value)) {
+    if (typeof entry === 'string' && entry.length > 0) {
+      return entry;
+    }
+  }
+  return fallback;
+}
+
 export enum AuthType {
   OVERRIDE_AUTH = 'override_auth',
   USER_PROVIDED = 'user_provided',
@@ -438,6 +518,7 @@ export const defaultAgentFormValues = {
   code_environment_id: undefined as string | null | undefined,
   code_environment_ids: [] as string[],
   code_workspace_id: undefined as string | undefined,
+  code_additional_workspace_ids: undefined as string[] | undefined,
   repositoryInstructions: undefined as 'prefer' | 'defer' | 'off' | undefined,
   category: 'general',
   support_contact: {
@@ -980,27 +1061,40 @@ const triggerDetailFields = {
   labels: z.array(z.string()).optional(),
 };
 
-/** Another event about the same pull request that the same turn answers. */
-export const tTriggerDetailEventSchema = tTriggerEventSchema.extend(triggerDetailFields);
-
-export type TTriggerDetailEvent = z.infer<typeof tTriggerDetailEventSchema>;
-
-export const tTriggerDetailSchema = z.object({
+const triggerItemFields = {
   /**
    * `owner/name` of the repository, as it read when the event was sent. With `number`, on an
-   * event about a pull request; absent on one about another kind of item, which has `item`.
+   * event about a pull request or a GitHub issue; absent on one about another kind of item,
+   * which has `item`.
    */
   repo: z.string().optional(),
-  /** The pull request's number in that repository. */
+  /** The pull request's or issue's number in that repository. */
   number: z.number().optional(),
+  /**
+   * With `repo` and `number`, `issue` on an event about a GitHub issue. Absent on one about a
+   * pull request, which every turn before issues were offered is.
+   */
+  kind: z.literal('issue').optional(),
   /**
    * The item as its provider spells it, such as a Linear issue's `ENG-123`, on an event that
    * is not about a pull request. Display text; never an identity.
    */
   item: z.string().optional(),
+};
+
+/** Another event answered by this turn; absent item fields inherit the root's item. */
+export const tTriggerDetailEventSchema = tTriggerEventSchema.extend({
+  ...triggerItemFields,
+  ...triggerDetailFields,
+});
+
+export type TTriggerDetailEvent = z.infer<typeof tTriggerDetailEventSchema>;
+
+export const tTriggerDetailSchema = z.object({
+  ...triggerItemFields,
   ...triggerDetailFields,
   /**
-   * On a turn that answers several events about the pull request at once: the others, oldest
+   * On a turn that answers several events at once: the others, oldest
    * first. The fields beside this one describe the event the turn's delivery carried. A client
    * that does not know the field shows that one event alone.
    */
@@ -1047,6 +1141,7 @@ export const tMessageTriggerSchema = z.object({
 export type TMessageTrigger = z.infer<typeof tMessageTriggerSchema>;
 
 export const tMessageSchema = z.object({
+  playgroundOrigin: z.boolean().optional(),
   messageId: z.string(),
   endpoint: z.string().optional(),
   clientId: z.string().nullable().optional(),

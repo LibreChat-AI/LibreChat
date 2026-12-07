@@ -1,5 +1,4 @@
 import { useMemo } from 'react';
-import { useNavigate } from 'react-router-dom';
 import { MCPIcon, OpenAIMinimalIcon } from '@librechat/client';
 import {
   Bot,
@@ -28,7 +27,7 @@ import {
   useHasAccess,
 } from '~/hooks';
 import { schedulesEnabled } from '~/components/SidePanel/Schedules/enabled';
-import { PromptsAccordion } from '~/components/Prompts';
+import PromptsPanel from '~/components/SidePanel/Prompts/Panel';
 import { useGetStartupConfig } from '~/data-provider';
 import { SkillsAccordion } from '~/components/Skills';
 import { lazyWithRecovery } from '~/lib/assets/lazy';
@@ -46,6 +45,7 @@ const BookmarkPanel = lazyWithRecovery(
 const PanelSwitch = lazyWithRecovery(() => import('~/components/SidePanel/Builder/PanelSwitch'));
 const Parameters = lazyWithRecovery(() => import('~/components/SidePanel/Parameters/Panel'));
 const MemoryPanel = lazyWithRecovery(() => import('~/components/SidePanel/Memories/MemoryPanel'));
+const AutomationsPanel = lazyWithRecovery(() => import('~/components/Automations/Panel'));
 
 export default function useSideNavLinks({
   hidePanel,
@@ -55,6 +55,7 @@ export default function useSideNavLinks({
   interfaceConfig,
   endpointsConfig,
   includeHidePanel = true,
+  workspace = false,
 }: {
   hidePanel?: () => void;
   keyProvided: boolean;
@@ -63,6 +64,7 @@ export default function useSideNavLinks({
   interfaceConfig: Partial<TInterfaceConfig>;
   endpointsConfig: TEndpointsConfig;
   includeHidePanel?: boolean;
+  workspace?: boolean;
 }) {
   const hasAccessToPrompts = useHasAccess({
     permissionType: PermissionTypes.PROMPTS,
@@ -108,7 +110,6 @@ export default function useSideNavLinks({
     permissionType: PermissionTypes.AGENT_EVENTS,
     permission: Permissions.USE,
   });
-  const navigate = useNavigate();
   const { data: startupConfig } = useGetStartupConfig();
   const eventsEnabled = startupConfig?.agentEventsEnabled === true;
   const { availableMCPServers } = useMCPServerManager();
@@ -122,7 +123,7 @@ export default function useSideNavLinks({
     if (
       endpointsConfig?.[EModelEndpoint.agents] &&
       hasAccessToAgents &&
-      hasAccessToCreateAgents &&
+      (hasAccessToCreateAgents || workspace) &&
       endpointsConfig[EModelEndpoint.agents].disableBuilder !== true
     ) {
       links.push({
@@ -163,9 +164,9 @@ export default function useSideNavLinks({
       });
     }
 
-    // Schedules and event subscriptions are managed together on the Automations page. Scheduled
-    // chats are default-OFF: `schedulesEnabled` mirrors the server's getLimits, so the entry never
-    // offers what the backend rejects. Events count only where the deployment turned them on.
+    // Schedules and event subscriptions live in the Automations side panel (and /workspace/automations).
+    // Scheduled chats are default-OFF: `schedulesEnabled` mirrors the server's getLimits, so the entry
+    // never offers what the backend rejects. Events count only where the deployment turned them on.
     if (
       (hasAccessToSchedules && schedulesEnabled(interfaceConfig.schedules)) ||
       (hasAccessToEvents && eventsEnabled)
@@ -175,7 +176,7 @@ export default function useSideNavLinks({
         label: '',
         icon: Workflow,
         id: 'automations',
-        onClick: () => navigate('/automations'),
+        Component: AutomationsPanel,
       });
     }
 
@@ -185,7 +186,7 @@ export default function useSideNavLinks({
         label: '',
         icon: NotebookPen,
         id: 'prompts',
-        Component: PromptsAccordion,
+        Component: PromptsPanel,
       });
     }
 
@@ -221,6 +222,7 @@ export default function useSideNavLinks({
         icon: SlidersHorizontal,
         id: 'parameters',
         Component: Parameters,
+        bar: false,
       });
     }
 
@@ -254,6 +256,7 @@ export default function useSideNavLinks({
     keyProvided,
     hasAccessToAgents,
     hasAccessToCreateAgents,
+    workspace,
     hasAccessToPrompts,
     hasAccessToSkills,
     skillsEnabled,
@@ -262,7 +265,6 @@ export default function useSideNavLinks({
     hasAccessToSchedules,
     hasAccessToEvents,
     eventsEnabled,
-    navigate,
     interfaceConfig.schedules,
     interfaceConfig.parameters,
     endpointType,

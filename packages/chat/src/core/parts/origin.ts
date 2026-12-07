@@ -5,8 +5,8 @@ export type EventOrigin = {
   /** The event's type id, such as `github.pull_request_review.submitted`. */
   type: string;
   /**
-   * What the event is about, as it is shown: a pull request's `owner/name#123`, or another
-   * provider's item as that provider spells it, such as `ENG-123`.
+   * What the event is about, as it is shown: a pull request's or GitHub issue's `owner/name#123`,
+   * or another provider's item as that provider spells it, such as `ENG-123`.
    */
   item: string;
   /** True when the item is a pull request. */
@@ -17,6 +17,8 @@ export type EventOrigin = {
   url?: string;
   /** How many events the turn answers, when a window gathered more than this one. */
   count?: number;
+  /** True when the turn covers more than the root event's item. */
+  mixed?: boolean;
   /** When the event happened, as the provider dated it (ISO 8601). */
   at: string;
   /** The subscription the turn ran under. */
@@ -46,11 +48,12 @@ export function parseEventOrigin(
   const trigger = message.trigger;
   const detail = trigger?.detail;
   if (detail == null || trigger?.subject?.kind !== 'subscription') return null;
-  const pull = detail.repo != null && detail.number != null;
-  const item = pull ? `${detail.repo}#${detail.number}` : detail.item;
+  const numbered = detail.repo != null && detail.number != null;
+  const pull = numbered && detail.kind !== 'issue';
+  const item = numbered ? `${detail.repo}#${detail.number}` : detail.item;
   if (item == null) return null;
   const url = web(detail.url);
-  const more = Array.isArray(detail.more) ? detail.more.length : 0;
+  const more = Array.isArray(detail.more) ? detail.more : [];
   return {
     type: trigger.event.type,
     item,
@@ -59,7 +62,8 @@ export function parseEventOrigin(
     at: trigger.event.occurredAt,
     subscription: trigger.subject.id,
     ...(url != null && { url }),
-    ...(more > 0 && { count: more + 1 }),
+    ...(more.length > 0 && { count: more.length + 1 }),
+    ...(more.some((event) => event?.number != null || event?.item != null) && { mixed: true }),
   };
 }
 

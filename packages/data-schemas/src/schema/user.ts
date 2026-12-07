@@ -122,6 +122,10 @@ const userSchema: Schema<IUser> = new Schema<IUser>(
       type: Date,
       default: null,
     },
+    twoFactorSetupCancelledAt: {
+      type: Date,
+      select: false,
+    },
     totpSecret: {
       type: String,
       select: false,

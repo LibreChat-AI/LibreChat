@@ -1,4 +1,5 @@
 import { logger } from '@librechat/data-schemas';
+import { subscriptionShape } from 'librechat-data-provider';
 import type { TriggerRunAnswering, TriggerRuns, TriggerRunRef } from '@librechat/data-schemas';
 import type { Connection, Subscription, SubscriptionAction } from 'librechat-data-provider';
 import type { Env, ReplyResult, ReplyTarget, Source } from './provider';
@@ -6,6 +7,7 @@ import type { EventsConfigSource } from './settings';
 import type { Providers } from './providers';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { eventSettings } from './settings';
+import { describe } from './providers';
 import { bounded } from './post';
 
 export { bounded, stableUuid, REPLY_MAX } from './post';
@@ -21,7 +23,13 @@ export function replies(subscription: Pick<Subscription, 'after'>): boolean {
  */
 export function replyTarget(detail: unknown): ReplyTarget | null {
   if (detail == null || typeof detail !== 'object') return null;
-  const { item, thread } = detail as { item?: unknown; thread?: unknown };
+  const { item, thread, groupWindow } = detail as {
+    item?: unknown;
+    thread?: unknown;
+    groupWindow?: unknown;
+  };
+  // This follows the queued run even if a later edit enables replies again.
+  if (groupWindow === true) return null;
   const key =
     item != null && typeof item === 'object' ? (item as { key?: unknown }).key : undefined;
   if (typeof key !== 'string' || key.length === 0 || key.length > 256) return null;
@@ -29,6 +37,17 @@ export function replyTarget(detail: unknown): ReplyTarget | null {
     item: key,
     ...(typeof thread === 'string' && /^\d{1,20}$/.test(thread) && { thread }),
   };
+}
+
+/** Model guidance for the recorded destination. No provider-supplied text becomes instructions. */
+export function replyInstructions(
+  target: ReplyTarget,
+  connection: Pick<Connection, 'provider' | 'kind'>,
+): string | undefined {
+  if (subscriptionShape(connection).reply !== true) return;
+  const destination = describe(connection.provider)?.replyDestination?.(target);
+  if (destination == null) return;
+  return `LibreChat will post your final answer as ${destination}. Write the answer for that audience. You do not need to post it yourself or ask someone else to relay it.`;
 }
 
 type Part = { type?: unknown; text?: unknown };

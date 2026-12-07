@@ -19,6 +19,13 @@ import type { RunTrigger } from '~/agents/authority/trigger';
 import type { MCPRuntimeRequestBody } from '../mcp/types';
 import type { ServerSentEvent } from './events';
 
+/** The insert intent only. Owner, tenant, agent, and subscription come from the same job. */
+export interface EventProjectBinding {
+  id: string | null;
+  conversationId: string;
+  revision: number;
+}
+
 export interface GenerationJobMetadata {
   userId: string;
   tenantId?: string;
@@ -43,6 +50,8 @@ export interface GenerationJobMetadata {
   /** Exact normalized MCP placeholder identity for this turn. Persisted so HITL
    * resume does not reconstruct a different parent or overridden conversation. */
   mcpRequestBody?: MCPRuntimeRequestBody;
+  /** Authorized first insert for a subscription delivery, absent on legacy jobs. */
+  eventProject?: EventProjectBinding;
   /** Exact assistant-message fields authored by the user during this running job. */
   userSubmittedPaths?: string[];
   /** Exact HITL message-filter fields embedded at those assistant-message paths. */
@@ -66,6 +75,8 @@ export interface GenerationJobMetadata {
   /** Original server-authenticated retention deadline, serialized across replicas. */
   retentionExpiresAt?: string;
   messageHistoryRevision?: string;
+  /** Exact prompt-time anchor of the originating turn, retained across a HITL pause. */
+  conversationCreatedAt?: string;
   /** Exact durable delivery whose accepted continuation created this generation. */
   agentEventDeliveryKey?: string;
   /** Original actor invocation when the current mailbox delivery is an internal completion. */

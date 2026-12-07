@@ -1,5 +1,7 @@
 import sharp from 'sharp';
 import type { Artifacts, FormattedContent } from '~/mcp/types';
+import type { MODEL_ONLY_ARTIFACT_KEY } from '~/agents/tools';
+import { isModelOnlyArtifact } from '~/agents/tools';
 
 /**
  * Downscales an image buffer until its encoded size fits within `maxBytes`,
@@ -87,6 +89,11 @@ export async function createImageToolArtifact(input: Buffer): Promise<NonNullabl
 }
 
 /** Existing storage policy applies to originals, including configured resolution. */
-export function getImageAttachmentContent(artifact: NonNullable<Artifacts>): FormattedContent[] {
+export function getImageAttachmentContent(
+  artifact: NonNullable<Artifacts> & { [MODEL_ONLY_ARTIFACT_KEY]?: boolean },
+): FormattedContent[] {
+  if (isModelOnlyArtifact(artifact)) {
+    return [];
+  }
   return artifact.imageAttachments ?? artifact.content ?? [];
 }
