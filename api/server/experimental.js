@@ -75,6 +75,7 @@ const {
   createProductTrackingMiddleware,
   getAgentCheckpointer,
   parseTrustedProxyHops,
+  excludeBackchannelLogoutBodyParser,
 } = require('@librechat/api');
 const { connectDb, indexSync } = require('~/db');
 const initializeOAuthReconnectManager = require('./services/initializeOAuthReconnectManager');
@@ -106,6 +107,7 @@ const {
 } = require('./services/Schedules');
 const { configureSubagentTaskRouting } = require('./services/Endpoints/agents/subagentThreadStore');
 const { configureTitleStream } = require('./services/Endpoints/agents/titles');
+const { initializeBackchannelLogoutConfig } = require('./services/ProviderSession');
 const { jwtLogin, ldapLogin, passportLogin } = require('~/strategies');
 const { updateInterfacePermissions: updateInterfacePerms } = require('@librechat/api');
 const {
@@ -564,6 +566,7 @@ if (cluster.isMaster) {
     initializeFileStorage(appConfig);
     initializeGitHubSkillSync(appConfig);
     startSkillDeletionSweep(appConfig.skillDeletion);
+    await initializeBackchannelLogoutConfig();
     // Register configured tool-approval policy hooks (mirrors the standard startup path).
     // Honors the `enabled` kill switch; hooks are registered process-wide.
     await configureSubagentTaskRouting(appConfig?.endpoints?.agents?.subagentActivity);
@@ -663,8 +666,10 @@ if (cluster.isMaster) {
     app.use(createProductTrackingMiddleware(appConfig.config?.telemetry));
     app.use(requestContextMiddleware);
     app.use(noIndex);
-    app.use(express.json({ limit: '3mb' }));
-    app.use(express.urlencoded({ extended: true, limit: '3mb' }));
+    app.use(excludeBackchannelLogoutBodyParser(express.json({ limit: '3mb' })));
+    app.use(
+      excludeBackchannelLogoutBodyParser(express.urlencoded({ extended: true, limit: '3mb' })),
+    );
 
     app.use(handleJsonParseError);
 

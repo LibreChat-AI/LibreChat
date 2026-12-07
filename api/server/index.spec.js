@@ -120,7 +120,7 @@ describe('Telemetry wiring', () => {
       "app.use('/api/agents/chat', agentStartupIngressMiddleware);",
     );
     const jsonParserIndex = source.indexOf(
-      "app.use(excludeRumBodyParser(express.json({ limit: '3mb' })));",
+      "app.use(excludeBackchannelLogoutBodyParser(excludeRumBodyParser(express.json({ limit: '3mb' }))));",
     );
     const recorderIndex = source.indexOf(
       "app.use('/api/agents/chat', agentStartupTelemetryMiddleware);",
@@ -142,15 +142,13 @@ describe('Agent event ingress wiring', () => {
 
   it('mounts signed deliveries before every body parser and the session-guarded routes', () => {
     const ingressIndex = source.indexOf("app.use('/api/agents/events/in', routes.ingress);");
-    const jsonParserIndex = source.indexOf(
-      "app.use(excludeRumBodyParser(express.json({ limit: '3mb' })));",
-    );
-    const formParserIndex = source.indexOf(
-      "app.use(excludeRumBodyParser(express.urlencoded({ extended: true, limit: '3mb' })));",
-    );
+    const jsonParserIndex = source.indexOf("express.json({ limit: '3mb' })");
+    const formParserIndex = source.indexOf("express.urlencoded({ extended: true, limit: '3mb' })");
     const eventsIndex = source.indexOf("app.use('/api/agents/events', routes.events);");
 
     expect(ingressIndex).toBeGreaterThan(-1);
+    expect(jsonParserIndex).toBeGreaterThan(-1);
+    expect(formParserIndex).toBeGreaterThan(-1);
     expect(ingressIndex).toBeLessThan(jsonParserIndex);
     expect(ingressIndex).toBeLessThan(formParserIndex);
     expect(ingressIndex).toBeLessThan(eventsIndex);
@@ -206,6 +204,21 @@ describe('Startup readiness wiring', () => {
 
       expect([name, appConfigIndex > -1]).toEqual([name, true]);
       expect([name, socialLoginsIndex > appConfigIndex]).toEqual([name, true]);
+    }
+  });
+
+  it('loads the back-channel logout config before accepting requests in both server entries', () => {
+    const experimental = fs.readFileSync(path.join(__dirname, 'experimental.js'), 'utf8');
+
+    for (const [name, contents] of [
+      ['index.js', source],
+      ['experimental.js', experimental],
+    ]) {
+      const initIndex = contents.indexOf('await initializeBackchannelLogoutConfig();');
+      const listenIndex = contents.indexOf('const server = app.listen');
+
+      expect([name, initIndex > -1]).toEqual([name, true]);
+      expect([name, initIndex < listenIndex]).toEqual([name, true]);
     }
   });
 

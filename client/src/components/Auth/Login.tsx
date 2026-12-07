@@ -1,7 +1,13 @@
 import { useCallback, useEffect, useState } from 'react';
-import { ErrorTypes, registerPage } from 'librechat-data-provider';
 import { useOutletContext, useSearchParams, useLocation } from 'react-router-dom';
 import { Button, OGDialog, OGDialogTemplate, OpenIDIcon, useToastContext } from '@librechat/client';
+import {
+  ErrorTypes,
+  registerPage,
+  OPENID_LOGIN_EXPIRED,
+  OPENID_SESSION_ENDED,
+  AUTH_SESSION_CHECK_UNAVAILABLE,
+} from 'librechat-data-provider';
 import type { TLoginLayoutContext } from '~/common';
 import type { TranslationKeys } from '~/hooks';
 import MarkdownLite from '~/components/Chat/Messages/Content/MarkdownLite';
@@ -24,6 +30,9 @@ const oauthErrorKeys: Record<string, TranslationKeys> = {
   [ErrorTypes.AUTH_FAILED]: 'com_auth_error_oauth_failed',
   [ErrorTypes.AUTH_RATE_LIMITED]: 'com_auth_error_login_rl',
   [ErrorTypes.AUTH_BANNED]: 'com_auth_error_login_ban',
+  [OPENID_LOGIN_EXPIRED]: 'com_auth_openid_login_expired',
+  [OPENID_SESSION_ENDED]: 'com_auth_openid_session_ended',
+  [AUTH_SESSION_CHECK_UNAVAILABLE]: 'com_auth_session_check_unavailable_login',
 };
 
 function Login() {
