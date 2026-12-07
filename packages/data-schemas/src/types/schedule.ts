@@ -22,10 +22,16 @@ export interface FixedScheduleJob {
   anchorMessageId: string;
   createdAt: number;
   checkpointNamespace: string;
+  pausedActionId?: string;
 }
 
 export type FixedScheduleGeneration = ScheduleHoldRef & { createdAt: number };
 export type FixedScheduleDrain = FixedScheduleGeneration & { providerExecutionId: string };
+export type FixedSchedulePause = FixedScheduleDrain & {
+  streamId: string;
+  checkpointNamespace: string;
+  actionId: string;
+};
 export type FixedScheduleStop = FixedScheduleDrain & { attempt: string };
 
 export interface ISchedule {

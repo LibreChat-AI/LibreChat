@@ -9,6 +9,7 @@ import {
 import type {
   FixedScheduleGeneration,
   FixedScheduleJob,
+  FixedSchedulePause,
   FixedScheduleDrain,
   ScheduleMethods,
   IScheduleRun,
@@ -17,7 +18,7 @@ import type { RetentionMode } from 'librechat-data-provider';
 import type { IJobStoreV2, SerializableJobData } from '~/stream/interfaces/IJobStore';
 import type { GenerationJobManagerClass } from '~/stream/GenerationJobManager';
 import type { GenerationJobMetadata } from '~/types/stream';
-import { APPROVAL_EXPIRED_ERROR } from '~/stream/interfaces/IJobStore';
+import { APPROVAL_EXPIRED_ERROR, isPendingActionExpired } from '~/stream/interfaces/IJobStore';
 import { readScheduleFireContext } from './trigger';
 
 export async function admitFixedOccurrence(
@@ -289,10 +290,66 @@ export function fixedTerminalExecution(
   }
 }
 
+function privatePause(job: SerializableJobData): FixedSchedulePause | undefined {
+  const action = job.pendingAction;
+  if (
+    !job.fixedScheduleToken ||
+    job.streamId === job.conversationId ||
+    job.status !== 'requires_action' ||
+    job.terminalPersistencePending !== false ||
+    job.providerDrained !== false ||
+    !job.providerExecutionId ||
+    job.providerExecutionStartedId !== job.providerExecutionId ||
+    !job.checkpointNamespace ||
+    !action?.actionId ||
+    job.pendingActionId !== action.actionId ||
+    action.streamId !== job.streamId ||
+    action.conversationId !== job.conversationId ||
+    isPendingActionExpired(job)
+  )
+    return;
+  const ref = fixedGeneration(job, job.createdAt);
+  if (ref && job.streamId === `fixed-schedule:${job.fixedScheduleToken}`) {
+    return {
+      ...ref,
+      streamId: job.streamId,
+      checkpointNamespace: job.checkpointNamespace,
+      providerExecutionId: job.providerExecutionId,
+      actionId: action.actionId,
+    };
+  }
+}
+
 export function createFixedDrainRecorder(
   record: ScheduleMethods['recordFixedScheduleDrain'],
+  privateJobs?: {
+    getJob: IJobStoreV2['getJob'];
+    recordPause: ScheduleMethods['recordFixedSchedulePause'];
+  },
 ): (job: SerializableJobData, paused?: true) => Promise<void> {
   return async (job, paused) => {
+    if (job.fixedScheduleToken && job.streamId !== job.conversationId) {
+      if (!paused || !privateJobs) return;
+      const proof = privatePause(job);
+      if (!proof) return;
+      const live = await privateJobs.getJob(proof.streamId);
+      const current = live && privatePause(live);
+      if (
+        !current ||
+        current.streamId !== proof.streamId ||
+        current.createdAt !== proof.createdAt ||
+        current.checkpointNamespace !== proof.checkpointNamespace ||
+        current.providerExecutionId !== proof.providerExecutionId ||
+        current.actionId !== proof.actionId
+      )
+        return;
+      // The owner calls before publishing its provider drain, so resume cannot win
+      // the job CAS ahead of this write. Mongo fences competing Stop and claims.
+      await tenantStorage.run({ tenantId: current.tenantId, userId: current.userId }, async () => {
+        await privateJobs.recordPause(current);
+      });
+      return;
+    }
     const ref = fixedGeneration(job, job.createdAt);
     if (
       !ref ||

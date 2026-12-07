@@ -6,6 +6,7 @@ import type { Model, Types, AnyBulkWriteOperation } from 'mongoose';
 import type {
   FixedScheduleGeneration,
   FixedScheduleJob,
+  FixedSchedulePause,
   FixedScheduleDrain,
   FixedScheduleStop,
   ScheduleHoldRef,
@@ -22,7 +23,7 @@ import {
   FixedScheduleConflict,
   fixedOccurrenceToken,
 } from './fixedSchedule';
-import { getTenantId, SYSTEM_TENANT_ID, tenantStorage } from '~/config/tenantContext';
+import { getTenantId, getUserId, SYSTEM_TENANT_ID, tenantStorage } from '~/config/tenantContext';
 import { createTriggerRuns, ACTIVE_RUN_STATUSES, DUPLICATE_KEY } from './triggerRun';
 import { tenantSafeBulkWrite } from '~/utils/tenantBulkWrite';
 import { createIndexesWithRetry } from '~/utils/retry';
@@ -157,6 +158,7 @@ export type ScheduleMethods = {
   bindFixedScheduleStop: (ref: FixedScheduleStop) => Promise<boolean>;
   acknowledgeFixedScheduleStop: (ref: FixedScheduleStop) => Promise<boolean>;
   recordFixedScheduleDrain: (ref: FixedScheduleDrain, phase?: 'paused') => Promise<boolean>;
+  recordFixedSchedulePause: (ref: FixedSchedulePause) => Promise<boolean>;
   getScheduleHoldsForRelease: (olderThan: Date, limit: number) => Promise<IScheduleRun[]>;
   /** Live proof is only supplied with an exact terminal job and provider receipt. */
   releaseSettledScheduleHold: (
@@ -631,7 +633,7 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
     fixedScheduleTarget: ref.conversationId,
     fixedScheduleAdmission: 'admitted',
   });
-  const fixedStream = (ref: FixedDelivery) => `fixed-schedule:${fixedOccurrenceToken(ref)}`;
+  const fixedStream = (ref: ScheduleHoldRef) => `fixed-schedule:${fixedOccurrenceToken(ref)}`;
 
   async function claimFixedScheduleJob(
     ref: FixedDecline,
@@ -696,7 +698,13 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
           },
         ],
       },
-      { $set: { fixedJob: job, jobCreatedAt } },
+      {
+        $set: {
+          'fixedJob.createdAt': job.createdAt,
+          'fixedJob.checkpointNamespace': job.checkpointNamespace,
+          jobCreatedAt,
+        },
+      },
       admissionWrite,
     );
     return result.acknowledged && result.matchedCount === 1;
@@ -796,6 +804,7 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
       {
         jobCreatedAt: new Date(ref.createdAt),
         fixedScheduleAdmission: 'admitted',
+        fixedJob: null,
         $and: [fixedRun(ref)],
         ...(phase === 'paused'
           ? { fixedDrainExecution: null }
@@ -807,6 +816,35 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
       admissionWrite,
     );
     return result.acknowledged && result.matchedCount === 1;
+  }
+
+  /** Project the first private pause only. A future private resume must rotate its fence. */
+  async function recordFixedSchedulePause(ref: FixedSchedulePause): Promise<boolean> {
+    if (
+      !validDrain(ref) ||
+      !ref.actionId ||
+      !ref.checkpointNamespace ||
+      !Number.isFinite(ref.scheduledFor.getTime()) ||
+      ref.streamId === ref.conversationId ||
+      ref.streamId !== fixedStream(ref) ||
+      ref.tenantId === SYSTEM_TENANT_ID ||
+      ref.tenantId !== getTenantId() ||
+      ref.userId !== getUserId()
+    )
+      return false;
+    const paused = await runs.pause(occurrence(ref.scheduleId, ref.scheduledFor), { fixed: ref });
+    if (!paused) return false;
+    await projectLastRun(
+      ref.scheduleId,
+      { status: 'requires_action', conversationId: ref.conversationId, firedAt: paused.firedAt },
+      ref.scheduledFor,
+      {
+        user: ref.userId,
+        tenantId: ref.tenantId ?? null,
+        ...(paused.revision != null && { configRevision: paused.revision }),
+      },
+    );
+    return true;
   }
 
   function validDrain(ref: FixedScheduleDrain): boolean {
@@ -2748,6 +2786,7 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
     bindFixedScheduleStop,
     acknowledgeFixedScheduleStop,
     recordFixedScheduleDrain,
+    recordFixedSchedulePause,
     getScheduleHoldsForRelease,
     releaseSettledScheduleHold,
     ensureScheduleIndexes,

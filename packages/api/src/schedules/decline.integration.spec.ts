@@ -14,13 +14,16 @@ import {
 import type { IJobStoreV2 } from '~/stream/interfaces/IJobStore';
 import {
   admitFixedOccurrence,
+  createFixedDrainRecorder,
   getFixedOccurrenceJob,
   registerFixedOccurrenceJob,
 } from './occurrence';
 import { InMemoryEventTransport } from '~/stream/implementations/InMemoryEventTransport';
+import { buildToolApprovalPayload } from '~/agents/hitl/__fixtures__/approval';
 import { InMemoryJobStore } from '~/stream/implementations/InMemoryJobStore';
 import { GenerationJobManagerClass } from '~/stream/GenerationJobManager';
 import { RedisJobStore } from '~/stream/implementations/RedisJobStore';
+import { buildPendingAction } from '~/agents/hitl/policy';
 
 const db = new mongoose.Mongoose();
 let mongo: MongoMemoryServer;
@@ -380,5 +383,162 @@ it('binds one private job and checkpoint to the admitted occurrence and committe
     } finally {
       await jobs.destroy();
     }
+  });
+});
+
+it('projects an acknowledged private pause from started through the provider owner drain', async () => {
+  const owner = context();
+  await tenantStorage.run(owner, async () => {
+    const f = await fixture(owner, 6);
+    const ref = { ...f.ref, creator: randomUUID(), configRevision: 0 };
+    const anchor = randomUUID();
+    await methods.saveMessage(
+      { userId: owner.userId },
+      { conversationId: ref.conversationId, messageId: anchor, text: 'Committed anchor' },
+    );
+    const store = new InMemoryJobStore();
+    const record = jest.fn(methods.recordFixedSchedulePause);
+    const recorder = createFixedDrainRecorder(methods.recordFixedScheduleDrain, {
+      getJob: (id) => store.getJob(id),
+      recordPause: record,
+    });
+    const jobs = new GenerationJobManagerClass();
+    jobs.configure({
+      jobStore: store,
+      eventTransport: new InMemoryEventTransport(),
+      recordFixedDrain: recorder,
+    });
+    try {
+      expect(await methods.admitFixedScheduleRun(ref)).toBe(true);
+      const entry = await registerFixedOccurrenceJob(ref, anchor, methods, jobs);
+      if (!entry) throw new Error('Missing registered job');
+      const { streamId, createdAt, checkpointNamespace } = entry;
+      const job = await store.getJob(streamId);
+      const provider = job?.providerExecutionId;
+      if (!provider) throw new Error('Missing provider identity');
+      expect(await jobs.beginProviderExecution(streamId, createdAt, provider)).toBe(true);
+      const action = buildPendingAction(
+        buildToolApprovalPayload([{ name: 'read', arguments: {}, tool_call_id: 'tool' }]),
+        { streamId, conversationId: ref.conversationId, runId: 'run', responseMessageId: 'reply' },
+      );
+      expect(
+        await jobs.approvals.pause(streamId, action, {
+          persistencePending: true,
+          expectedCreatedAt: createdAt,
+          expectedProviderExecutionId: provider,
+        }),
+      ).toBe(true);
+      const pending = await store.getJob(streamId);
+      if (!pending) throw new Error('Missing pending job');
+      await recorder(pending, true);
+      expect(record).not.toHaveBeenCalled();
+      expect(
+        await jobs.approvals.finishPausePersistence(streamId, action.actionId, createdAt, provider),
+      ).toBe(true);
+      const live = await store.getJob(streamId);
+      if (!live) throw new Error('Missing live job');
+      for (const stale of [
+        { ...live, createdAt: createdAt - 1 },
+        { ...live, providerExecutionId: 'old', providerExecutionStartedId: 'old' },
+        { ...live, pendingActionId: 'old', pendingAction: { ...action, actionId: 'old' } },
+        { ...live, pendingAction: { ...action, conversationId: 'foreign' } },
+      ]) {
+        await recorder(stale, true);
+      }
+      expect(record).not.toHaveBeenCalled();
+      const proof = {
+        ...f.ref,
+        streamId,
+        createdAt,
+        checkpointNamespace,
+        providerExecutionId: provider,
+        actionId: action.actionId,
+      };
+      for (const foreign of [
+        { ...proof, streamId: ref.conversationId },
+        { ...proof, createdAt: createdAt + 1 },
+        { ...proof, checkpointNamespace: 'foreign' },
+        { ...proof, tenantId: 'foreign' },
+        { ...proof, userId: context().userId },
+        { ...proof, scheduledFor: new Date(ref.scheduledFor.getTime() + 1) },
+      ]) {
+        expect(await methods.recordFixedSchedulePause(foreign)).toBe(false);
+      }
+      await methods.recordRunOutcome({
+        scheduleId: ref.scheduleId,
+        scheduledFor: ref.scheduledFor,
+        status: 'requires_action',
+        autoDisableAfterFailures: 3,
+      });
+      expect(await methods.recordFixedScheduleDrain(proof, 'paused')).toBe(false);
+      expect(await f.run()).toMatchObject({ status: 'started', capacitySlot: 6 });
+      expect(await jobs.markProviderExecutionDrained(streamId, createdAt, provider)).toBe(true);
+      expect(record).toHaveBeenCalledTimes(1);
+      const paused = await db.models.ScheduleRun.findOne({ scheduleId: ref.scheduleId })
+        .select('+fixedJob +fixedPausedDrainExecution +checkpointNamespace')
+        .lean();
+      expect(paused).toMatchObject({
+        status: 'requires_action',
+        checkpointNamespace,
+        fixedJob: { pausedActionId: action.actionId },
+        fixedPausedDrainExecution: provider,
+      });
+      expect(paused).not.toHaveProperty('capacitySlot');
+      expect(await f.run()).not.toHaveProperty('fixedJob');
+      expect(await methods.getScheduleById(ref.scheduleId)).toMatchObject({
+        lastRun: { status: 'requires_action', conversationId: ref.conversationId },
+      });
+      expect(await methods.recordFixedSchedulePause(proof)).toBe(true);
+      expect(await methods.recordFixedSchedulePause({ ...proof, actionId: 'old' })).toBe(false);
+      expect(await f.hold()).toMatchObject({ fixedScheduleHold: fixedOccurrenceToken(ref) });
+      await store.deleteJob(streamId, createdAt);
+      await store.createJob(streamId, ref.userId, ref.conversationId, ref.tenantId);
+      await recorder({ ...live, providerDrained: false }, true);
+      expect(record).toHaveBeenCalledTimes(1);
+    } finally {
+      await jobs.destroy();
+    }
+  });
+});
+
+it('still projects an ordinary schedule pause without private lifecycle evidence', async () => {
+  const owner = context();
+  await tenantStorage.run(owner, async () => {
+    const scheduleId = randomUUID();
+    const scheduledFor = new Date();
+    const conversationId = randomUUID();
+    const user = new db.Types.ObjectId(owner.userId);
+    await methods.createSchedule({
+      id: scheduleId,
+      user,
+      agent_id: 'agent',
+      name: 'Ordinary schedule',
+      prompt: 'Run',
+      cadence: { frequency: 'daily', hour: 8, minute: 0 },
+      timezone: 'UTC',
+    });
+    expect(
+      await methods.reserveStartedRun({ scheduleId, scheduledFor, user, capacitySlot: 7 }),
+    ).not.toHaveProperty('conflict');
+    await methods.recordRunOutcome({
+      scheduleId,
+      scheduledFor,
+      conversationId,
+      checkpointNamespace: 'ordinary-checkpoint',
+      status: 'requires_action',
+      autoDisableAfterFailures: 3,
+    });
+    const row = await db.models.ScheduleRun.findOne({ scheduleId, scheduledFor })
+      .select('+checkpointNamespace')
+      .lean();
+    expect(row).toMatchObject({
+      status: 'requires_action',
+      conversationId,
+      checkpointNamespace: 'ordinary-checkpoint',
+    });
+    expect(row).not.toHaveProperty('capacitySlot');
+    expect(await methods.getScheduleById(scheduleId)).toMatchObject({
+      lastRun: { status: 'requires_action', conversationId },
+    });
   });
 });

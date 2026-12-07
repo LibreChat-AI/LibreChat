@@ -1,5 +1,5 @@
 import type { ScheduleMCPOutcome, ScheduleRunStatus } from 'librechat-data-provider';
-import type { IScheduleRun } from './schedule';
+import type { FixedSchedulePause, IScheduleRun } from './schedule';
 
 /**
  * What one run is found by: who it acts for and the delivery that started it. A run's own
@@ -162,6 +162,7 @@ export type TriggerRunPause = Replay &
   Held & {
     conversationId?: string;
     checkpointNamespace?: string;
+    fixed?: FixedSchedulePause;
   };
 
 /** The row of a run that never starts: its columns as given, with the skip it is recorded as. */

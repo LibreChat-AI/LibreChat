@@ -1050,27 +1050,74 @@ export function createTriggerRuns(mongoose: typeof import('mongoose')): TriggerR
   ): Promise<TriggerRunOrigin | null> {
     const at = where(ref);
     if (at == null) return null;
+    const fixed = hold.fixed;
+    if (
+      fixed &&
+      ('kind' in at ||
+        at.scheduleId !== fixed.scheduleId ||
+        at.scheduledFor.getTime() !== fixed.scheduledFor.getTime())
+    )
+      return null;
     const now = new Date();
     const paused = await Run().findOneAndUpdate(
       {
         ...at,
         status: { $in: ACTIVE_RUN_STATUSES },
-        fixedJob: null,
+        ...(fixed
+          ? {
+              kind: null,
+              user: fixed.userId,
+              tenantId: fixed.tenantId ?? null,
+              conversationId: fixed.conversationId,
+              fixedScheduleTarget: fixed.conversationId,
+              fixedScheduleAdmission: 'admitted',
+              jobCreatedAt: new Date(fixed.createdAt),
+              'fixedJob.streamId': fixed.streamId,
+              'fixedJob.createdAt': fixed.createdAt,
+              'fixedJob.checkpointNamespace': fixed.checkpointNamespace,
+              abortRequestedAt: null,
+              abortSource: null,
+              resumeClaimedAt: null,
+              fixedDrainExecution: null,
+              $or: [
+                {
+                  status: 'started',
+                  'fixedJob.pausedActionId': null,
+                  fixedPausedDrainExecution: null,
+                },
+                {
+                  status: 'requires_action',
+                  'fixedJob.pausedActionId': fixed.actionId,
+                  fixedPausedDrainExecution: fixed.providerExecutionId,
+                },
+              ],
+            }
+          : {
+              fixedJob: null,
+              ...unclaimed(hold.resumeClaimStaleBefore),
+              ...generated(hold.generation),
+            }),
         $nor: [...refusals(), ...fixedHoldPending],
-        ...unclaimed(hold.resumeClaimStaleBefore),
-        ...generated(hold.generation),
       },
       {
         $set: {
           status: 'requires_action',
-          ...(hold.conversationId ? { conversationId: hold.conversationId } : {}),
-          ...(hold.checkpointNamespace != null
-            ? { checkpointNamespace: hold.checkpointNamespace }
-            : {}),
+          ...(fixed
+            ? {
+                checkpointNamespace: fixed.checkpointNamespace,
+                'fixedJob.pausedActionId': fixed.actionId,
+                fixedPausedDrainExecution: fixed.providerExecutionId,
+              }
+            : {
+                ...(hold.conversationId ? { conversationId: hold.conversationId } : {}),
+                ...(hold.checkpointNamespace != null
+                  ? { checkpointNamespace: hold.checkpointNamespace }
+                  : {}),
+              }),
         },
         $unset: { capacitySlot: 1, resumeClaimedAt: 1 },
       },
-      { new: false },
+      { new: false, ...(fixed && { writeConcern: { w: 'majority', j: true } }) },
     );
     if (paused == null) return null;
     // The row's own fire time: a pause is repeated every sweep for as long as it waits.
