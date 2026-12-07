@@ -1,16 +1,6 @@
 import { memo, useRef, useMemo, useState, useEffect, useCallback } from 'react';
-import { CircleHelp } from 'lucide-react';
 import { Constants, reasoningOverrideSchema } from 'librechat-data-provider';
-import {
-  Button,
-  HoverCard,
-  IconButton,
-  HoverCardTrigger,
-  HoverCardContent,
-  HoverCardPortal,
-  useLocalize,
-  cn,
-} from '@librechat/client';
+import { Button, ESide, InfoHoverCard, useLocalize, cn } from '@librechat/client';
 import type { SettingDefinition, TConversation, TReasoningOverride } from 'librechat-data-provider';
 import type { CSSProperties, NamedExoticComponent } from 'react';
 import useReducedMotion from '../../../react/motion';
@@ -564,21 +554,11 @@ function Effort({ setting, conversation, value, onChange }: EffortProps): React.
               </Button>
             )}
             {descriptionText != null && descriptionText !== '' && (
-              <HoverCard openDelay={200}>
-                <HoverCardTrigger asChild>
-                  {/* A button rather than a bare span: this is the only place
-                      the provider's own explanation of the parameter appears,
-                      and hovering was the only way to reach it. */}
-                  <IconButton label={localize('com_ui_more_info')} size="xs">
-                    <CircleHelp className="text-text-secondary h-3.5 w-3.5" aria-hidden="true" />
-                  </IconButton>
-                </HoverCardTrigger>
-                <HoverCardPortal>
-                  <HoverCardContent side="top" className="w-72">
-                    <span className="text-sm">{descriptionText}</span>
-                  </HoverCardContent>
-                </HoverCardPortal>
-              </HoverCard>
+              <InfoHoverCard
+                side={ESide.Top}
+                text={descriptionText}
+                label={localize('com_ui_more_info')}
+              />
             )}
           </span>
         </div>
