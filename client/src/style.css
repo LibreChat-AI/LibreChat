@@ -106,7 +106,7 @@ html {
 }
 /* An icon's parts move past its 24-unit frame (the Chats bubble swings out of the top-left
    corner), so inside a scope the frame stops clipping them. Nothing at rest reaches past it. */
-[data-icon-motion-scope] svg.lucide {
+[data-icon-motion-scope] svg[class*='lucide'] {
   overflow: visible;
 }
 /* A part of a scope that opts out, such as the sidebar's panel content, stays instant too. */
