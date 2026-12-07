@@ -13,6 +13,7 @@ import type {
   Types,
   UpdateQuery,
 } from 'mongoose';
+import type { CodeApprovalMode } from 'librechat-data-provider';
 import type { SearchParams } from 'meilisearch';
 import type { ClientSession } from 'mongoose';
 import type {
@@ -439,6 +440,11 @@ export interface ConversationMethods {
     ctx: { userId: string; interfaceConfig?: AppConfig['interfaceConfig'] },
     target: { conversationId: string; messageIds?: string[] },
   ): Promise<Date | undefined>;
+  setConvoCodeApprovalMode(
+    user: string,
+    conversationId: string,
+    mode: CodeApprovalMode,
+  ): Promise<void>;
   setConvoPinned(
     user: string,
     conversationId: string,
@@ -3126,6 +3132,19 @@ export function createConversationMethods(
     }
   }
 
+  async function setConvoCodeApprovalMode(
+    user: string,
+    conversationId: string,
+    mode: CodeApprovalMode,
+  ): Promise<void> {
+    const Conversation = mongoose.models.Conversation as Model<IConversation>;
+    await Conversation.updateOne(
+      { conversationId, user },
+      { $set: { codeApprovalMode: mode } },
+      { timestamps: false },
+    );
+  }
+
   /**
    * Flips the pinned flag on its own rather than routing through `saveConvo`.
    *
@@ -5049,6 +5068,7 @@ export function createConversationMethods(
     stampForcedRetention,
     saveConvo,
     setConvoPinned,
+    setConvoCodeApprovalMode,
     getConvoExcludedFiles,
     setConvoFileExclusion,
     appendConvoMessageReference,

@@ -11,6 +11,7 @@ import {
   markNativeCodeToolApprovalRequests,
   resolveAttachedCodeApprovalMode,
   resolvePersistedCodeApprovalMode,
+  resolveInteractiveResumeApprovalMode,
   getCodeApprovalPreservedFields,
 } from './byom';
 import { canAgentGraphPause } from './admission';
@@ -1050,6 +1051,30 @@ describe('approval mode without attached targets', () => {
       resolvePersistedCodeApprovalMode({ requested: 'ask', policies: [], approvalsEnabled: false }),
     ).toBeUndefined();
     expect(getCodeApprovalPreservedFields([], false)).toEqual([]);
+  });
+
+  test('accepts an interactive choice only when the attached policies still permit it', () => {
+    expect(
+      resolveInteractiveResumeApprovalMode({
+        requested: 'fullAccess',
+        policies: [fullAccessSettings],
+      }),
+    ).toBe('fullAccess');
+    expect(
+      resolveInteractiveResumeApprovalMode({
+        requested: 'fullAccess',
+        policies: [restrictedSettings],
+      }),
+    ).toBeUndefined();
+    expect(
+      resolveInteractiveResumeApprovalMode({ requested: 'fullAccess', policies: [] }),
+    ).toBeUndefined();
+    expect(
+      resolveInteractiveResumeApprovalMode({
+        requested: 'invalid',
+        policies: [fullAccessSettings],
+      }),
+    ).toBeUndefined();
   });
 
   describe('persisted mode', () => {

@@ -399,6 +399,22 @@ export function resolvePersistedCodeApprovalMode({
   return makesNoCodeApprovalDecision(policies, approvalsEnabled) ? undefined : effective;
 }
 
+/** An interactive resume may change modes only when the rebuilt targets allow the exact choice. */
+export function resolveInteractiveResumeApprovalMode({
+  requested,
+  policies,
+  approvalsEnabled,
+}: Parameters<typeof resolvePersistedCodeApprovalMode>[0]): CodeApprovalMode | undefined {
+  if (!isCodeApprovalMode(requested)) return;
+  try {
+    const effective = resolvePersistedCodeApprovalMode({ requested, policies, approvalsEnabled });
+    return effective === requested ? effective : undefined;
+  } catch (error) {
+    if (!(error instanceof CodeApprovalModeError)) throw error;
+    return undefined;
+  }
+}
+
 /**
  * Conversation fields a turn's writes keep as stored although its save options omit them. A turn
  * with no attached target makes no approval decision, so the mode stored on whichever
