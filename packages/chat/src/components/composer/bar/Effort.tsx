@@ -121,6 +121,8 @@ function Effort({ setting, conversation, value, onChange }: EffortProps): React.
   /** Ref drives the gesture (pointermove fires before a state flush would land);
    *  the state only feeds styling. */
   const draggingRef = useRef(false);
+  /** The pointer that owns the gesture, so a second finger or button cannot take it over. */
+  const pointerIdRef = useRef<number | null>(null);
   /** One per stop, so an arrow key can move focus along with the selection. */
   const stopRefs = useRef<(HTMLButtonElement | null)[]>([]);
   const [dragging, setDragging] = useState(false);
@@ -334,6 +336,13 @@ function Effort({ setting, conversation, value, onChange }: EffortProps): React.
         dir="ltr"
         style={{ height: THUMB_ACTIVE }}
         onPointerDown={(e) => {
+          if (e.pointerType === 'mouse' && e.button !== 0) {
+            return;
+          }
+          if (draggingRef.current && pointerIdRef.current !== e.pointerId) {
+            return;
+          }
+          pointerIdRef.current = e.pointerId;
           /* Capture keeps the sweep alive past the track's edges. It throws for
              pointers the element never saw, which must not abort the gesture. */
           try {
@@ -346,11 +355,14 @@ function Effort({ setting, conversation, value, onChange }: EffortProps): React.
           selectFromPointer(e.clientX);
         }}
         onPointerMove={(e) => {
-          if (draggingRef.current) {
+          if (draggingRef.current && pointerIdRef.current === e.pointerId) {
             selectFromPointer(e.clientX);
           }
         }}
         onPointerUp={(e) => {
+          if (!draggingRef.current || pointerIdRef.current !== e.pointerId) {
+            return;
+          }
           try {
             e.currentTarget.releasePointerCapture(e.pointerId);
           } catch {
@@ -360,7 +372,16 @@ function Effort({ setting, conversation, value, onChange }: EffortProps): React.
           setDragging(false);
           settle();
         }}
-        onPointerCancel={() => {
+        onPointerCancel={(e) => {
+          if (!draggingRef.current || pointerIdRef.current !== e.pointerId) {
+            return;
+          }
+          /* A canceled gesture must not still commit the stop it was heading for. */
+          if (frameRef.current != null) {
+            cancelAnimationFrame(frameRef.current);
+            frameRef.current = null;
+          }
+          pendingRef.current = null;
           draggingRef.current = false;
           setDragging(false);
           settle();
