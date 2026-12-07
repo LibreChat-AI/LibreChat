@@ -306,7 +306,7 @@ function ExpandedPanel({
           list rather than inside a shared `mt-auto` wrapper: mounting or unmounting Credits
           then shrinks only the scroll region's bottom without displacing AccountSettings. */}
       <div className="shrink-0 empty:hidden">
-        <Credits />
+        <Credits labels={showLabels} />
       </div>
       <div className="shrink-0">
         <Suspense

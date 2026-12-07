@@ -27,7 +27,8 @@
 [data-sidebar-labels] [data-testid='new-chat-button'],
 [data-sidebar-labels] [data-testid='nav-agents-marketplace-button'],
 [data-sidebar-labels] [data-testid='open-sidebar-button'],
-[data-sidebar-labels] [data-testid='close-sidebar-button'] {
+[data-sidebar-labels] [data-testid='close-sidebar-button'],
+[data-sidebar-labels] [data-testid='account-usage-button'] {
   position: relative;
   justify-content: flex-start;
   padding-inline: 0.4375rem;
@@ -48,6 +49,11 @@
   transition:
     opacity 180ms ease,
     visibility 180ms;
+}
+
+/* A label that carries a value at the row's end spans the room the icon leaves. */
+[data-sidebar-navigation-label][data-sidebar-label-fill] {
+  width: calc(100% - 2.5rem);
 }
 
 [data-sidebar-labels='true'] [data-sidebar-navigation-label] {

@@ -98,29 +98,28 @@ test.describe('tooltip and popover motion, positioning, and reduced motion', () 
       timeout: 30_000,
     });
 
-    const usageBtn = await reachableInSidebar(
-      page,
-      page.getByTestId('account-usage-button'),
-      'the account usage button',
-    );
-
-    // Keyboard focus shows instantaneously (0s) with trigger-relative origin and dismisses cleanly on Escape.
-    await page.keyboard.press('Tab');
-    await usageBtn.focus();
-    const kbdTooltip = page.getByRole('tooltip');
-    await expect(kbdTooltip).toBeVisible();
-    await expect(kbdTooltip).toHaveAttribute('data-instant', '');
-    await expect(kbdTooltip).toHaveCSS('transition-duration', '0s');
-    const kbdOrigin = await readOriginMatch(kbdTooltip, '--popover-transform-origin');
-    expectOriginMatches(kbdOrigin);
-    await page.keyboard.press('Escape');
-    await expect(kbdTooltip).toBeHidden();
-
     if (!isMobile) {
+      const tooltipBtn = await reachableInSidebar(
+        page,
+        page.getByTestId('new-chat-button'),
+        'the new chat button',
+      );
+      // Keyboard focus shows instantaneously (0s) with trigger-relative origin and dismisses cleanly on Escape.
+      await page.keyboard.press('Tab');
+      await tooltipBtn.focus();
+      const kbdTooltip = page.getByRole('tooltip');
+      await expect(kbdTooltip).toBeVisible();
+      await expect(kbdTooltip).toHaveAttribute('data-instant', '');
+      await expect(kbdTooltip).toHaveCSS('transition-duration', '0s');
+      const kbdOrigin = await readOriginMatch(kbdTooltip, '--popover-transform-origin');
+      expectOriginMatches(kbdOrigin);
+      await page.keyboard.press('Escape');
+      await expect(kbdTooltip).toBeHidden();
+
       // Wait past skipTimeout so the pointer hover is cold.
       await page.waitForTimeout(400);
       await page.mouse.move(10, 10);
-      const usageBox = await usageBtn.boundingBox();
+      const usageBox = await tooltipBtn.boundingBox();
       expect(usageBox).not.toBeNull();
       await page.mouse.move(usageBox!.x + usageBox!.width / 2, usageBox!.y + usageBox!.height / 2, {
         steps: 4,
@@ -182,7 +181,7 @@ test.describe('tooltip and popover motion, positioning, and reduced motion', () 
         document.documentElement.dir = 'rtl';
       });
       await page.keyboard.press('Tab');
-      await usageBtn.focus();
+      await tooltipBtn.focus();
       const rtlTooltip = page.getByRole('tooltip');
       await expect(rtlTooltip).toBeVisible();
       await expect(rtlTooltip).toHaveAttribute('data-side', 'left');
@@ -191,8 +190,6 @@ test.describe('tooltip and popover motion, positioning, and reduced motion', () 
       await page.keyboard.press('Escape');
       await expect(rtlTooltip).toBeHidden();
     } else {
-      // Pressing Escape above also dismisses the mobile sidebar drawer; wait for it to finish closing before reopening.
-      await expect(page.getByTestId('close-sidebar-button').first()).toBeHidden();
       const mobileUsageBtn = await reachableInSidebar(
         page,
         page.getByTestId('account-usage-button'),
