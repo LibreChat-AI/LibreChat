@@ -735,12 +735,15 @@ export async function createAgentChatCompletion(
   deps: ChatCompletionDependencies,
 ): Promise<void> {
   if (requiresAssistantProtection(deps.appConfig)) {
+    const toolText = deps.appConfig?.config?.outputProtection?.toolText != null;
     sendErrorResponse(
       res,
       400,
-      'Assistant reply protection is not supported on this endpoint.',
+      toolText
+        ? 'Tool output protection is not supported on this endpoint.'
+        : 'Assistant reply protection is not supported on this endpoint.',
       'invalid_request_error',
-      ErrorTypes.ASSISTANT_OUTPUT_UNSUPPORTED,
+      toolText ? ErrorTypes.TOOL_OUTPUT_UNSUPPORTED : ErrorTypes.ASSISTANT_OUTPUT_UNSUPPORTED,
     );
     return;
   }

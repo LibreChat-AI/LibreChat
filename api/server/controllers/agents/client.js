@@ -5015,6 +5015,7 @@ class AgentClient extends BaseClient {
           subagentTasks: this.options.subagentTasks,
           runFiles: this.options.runFiles,
           watch: this.options.watch,
+          sessionReads: this.options.sessionReads,
         }).then((createdRun) => {
           if (!createdRun) {
             throw new Error('Failed to create run');
@@ -5843,6 +5844,7 @@ class AgentClient extends BaseClient {
         subagentTasks: this.options.subagentTasks,
         runFiles: this.options.runFiles,
         watch: this.options.watch,
+        sessionReads: this.options.sessionReads,
       });
 
       if (!run) {

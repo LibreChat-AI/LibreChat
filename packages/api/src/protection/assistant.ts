@@ -4,12 +4,14 @@ import {
   Constants,
   DEFAULT_PII_REDACTION_MAX_CHARACTERS,
   ErrorTypes,
+  EModelEndpoint,
   assistantTextProtectionSchema,
 } from 'librechat-data-provider';
 import {
   Providers,
   initializeModel,
   ProviderTextProtectionError,
+  ToolResultProtectionError,
   PROVIDER_TEXT_PROTECTION_VERSION,
   PROVIDER_TEXT_BATCHING_VERSION,
 } from '@librechat/agents';
@@ -76,6 +78,7 @@ export const admitAssistantRequest: RequestHandler = (req, res, next) => {
     return next();
   }
   const body = req.body;
+  const toolText = request.config?.config?.outputProtection?.toolText != null;
   if (
     req.method !== 'POST' ||
     /^\/resume\/?$/i.test(req.path) ||
@@ -88,12 +91,17 @@ export const admitAssistantRequest: RequestHandler = (req, res, next) => {
     body.editedContent != null ||
     body.files?.length ||
     body.quotes?.length ||
-    body.responseMessageId != null
+    body.responseMessageId != null ||
+    (toolText &&
+      ((req.path !== '/' && req.path !== `/${EModelEndpoint.agents}`) ||
+        (body.parentMessageId != null && body.parentMessageId !== Constants.NO_PARENT)))
   ) {
     res.status(400).json({
-      code: ErrorTypes.ASSISTANT_OUTPUT_UNSUPPORTED,
+      code: toolText ? ErrorTypes.TOOL_OUTPUT_UNSUPPORTED : ErrorTypes.ASSISTANT_OUTPUT_UNSUPPORTED,
       error: 'content_filter_block',
-      message: 'Start a regular text-only Agent turn to use assistant reply protection.',
+      message: toolText
+        ? 'Start a new text-only Agent chat to use tool output protection.'
+        : 'Start a regular text-only Agent turn to use assistant reply protection.',
     });
     return;
   }
@@ -110,23 +118,37 @@ export function assistantBatchJob(config?: AssistantConfig | null): { assistantB
 
 export const rejectBatchedAssistantSteer: RequestHandler = (req, res, next) => {
   const config = (req as typeof req & { config?: AssistantConfig }).config;
-  if (assistantBatchJob(config).assistantBatch !== true) return next();
+  if (
+    config?.config?.outputProtection?.toolText == null &&
+    assistantBatchJob(config).assistantBatch !== true
+  ) {
+    return next();
+  }
   res.status(501).json({ code: 'STEER_UNSUPPORTED' });
 };
 
 export const rejectLegacyAssistantOutput: RequestHandler = (req, res, next) => {
-  if (!requiresAssistantProtection((req as typeof req & { config?: AssistantConfig }).config)) {
+  const config = (req as typeof req & { config?: AssistantConfig }).config;
+  if (!requiresAssistantProtection(config)) {
     return next();
   }
   res.status(400).json({
-    code: ErrorTypes.ASSISTANT_OUTPUT_UNSUPPORTED,
+    code:
+      config?.config?.outputProtection?.toolText != null
+        ? ErrorTypes.TOOL_OUTPUT_UNSUPPORTED
+        : ErrorTypes.ASSISTANT_OUTPUT_UNSUPPORTED,
     error: 'content_filter_block',
-    message: 'Assistant reply protection is not supported on this endpoint.',
+    message:
+      config?.config?.outputProtection?.toolText != null
+        ? 'Tool output protection is not supported on this endpoint.'
+        : 'Assistant reply protection is not supported on this endpoint.',
   });
 };
 
 export function isAssistantProtectionError(error: unknown): boolean {
-  return error instanceof ProviderTextProtectionError;
+  return (
+    error instanceof ProviderTextProtectionError && !(error instanceof ToolResultProtectionError)
+  );
 }
 
 function classify(content: string): 'prose' | 'unsupported' {

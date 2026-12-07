@@ -1,6 +1,7 @@
 const mongoose = require('mongoose');
 const {
   createTriggerRuns,
+  createEventLogs,
   createConnections,
   createEventStops,
   createSubscriptions,
@@ -14,6 +15,7 @@ const {
   GenerationJobManager,
   createProxyAwareFetch,
   createSubscriptionHost,
+  createManualCapSettlement,
   createRunBalanceCheck,
   createScheduledPauseCheck,
 } = require('@librechat/api');
@@ -49,6 +51,10 @@ module.exports = createSubscriptionHost({
     getJob: (id) => GenerationJobManager.getJob(id),
     getConvo: methods.getConvo,
   },
+  settleManualCap: createManualCapSettlement({
+    delivery: methods.settleManualSubscriptionCap,
+    log: createEventLogs(mongoose).settle,
+  }),
   isOutOfBalance: createRunBalanceCheck(
     {
       getAppConfig,

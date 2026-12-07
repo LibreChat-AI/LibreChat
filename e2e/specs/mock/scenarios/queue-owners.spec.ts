@@ -1,5 +1,6 @@
 import { expect, test } from '@playwright/test';
 import { cleanupAgent, createAgent, selectAgent } from '../agents.helpers';
+import { requestResult } from '../content-filters.helpers';
 import type { Page } from '@playwright/test';
 import type { Agents, TMessage } from 'librechat-data-provider';
 import {
@@ -313,10 +314,20 @@ test.describe('chat-owned queue state', () => {
     const token = await getAccessToken(page);
     await expect
       .poll(async () => {
-        const status = await fetchJson<{
+        const result = await requestResult(page.request, {
+          path: `/api/agents/chat/status/${encodeURIComponent(conversationId)}`,
+          token,
+        });
+        /** The reply is stored before its run's terminal state is durable, and until it is the
+         * route answers 503 `SERVER_NOT_READY` with `Retry-After`: ask again, as the client does. */
+        if (result.status === 503) {
+          return undefined;
+        }
+        expect(result.ok, result.text).toBe(true);
+        const status = result.body as {
           active: boolean;
           terminalOutcome?: Agents.TerminalOutcome;
-        }>(page, `/api/agents/chat/status/${encodeURIComponent(conversationId)}`, token);
+        };
         return status.active ? undefined : status.terminalOutcome;
       })
       .toMatchObject({

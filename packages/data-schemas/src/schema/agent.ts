@@ -264,4 +264,7 @@ agentSchema.index(
   },
 );
 
+// Bounded candidate pages for owner-scoped session inspection.
+agentSchema.index({ tenantId: 1, _id: -1 });
+
 export default agentSchema;

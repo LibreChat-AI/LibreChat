@@ -47,7 +47,7 @@ export type {
   ConnectionSharingDeps,
 } from './events/sharing';
 export * from './events/handlers';
-export { createManualActivity } from './events/manual';
+export { createManualActivity, createManualCapSettlement } from './events/manual';
 export * from './events/setup';
 export * from './events/sources';
 export * from './events/tokens';
@@ -160,3 +160,5 @@ export * from './turn';
 
 export { createSdkFileHost, createChatSdkFileSession } from './remoteSdk/attachments';
 export type { SdkFileHost, SdkFileSession } from './remoteSdk/attachments';
+
+export * from './sessions/tools';

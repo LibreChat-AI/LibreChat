@@ -332,3 +332,10 @@ export type {
 
 export { createEventStops } from './methods/eventStop';
 export type { EventStops } from './methods/eventStop';
+
+export type {
+  SessionReadMethods,
+  SessionReadPosition,
+  SessionReaderScope,
+  SessionReadStorage,
+} from './methods/sessionReads';
