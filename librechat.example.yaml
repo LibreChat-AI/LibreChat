@@ -1740,6 +1740,17 @@ endpoints:
       dropParams: ['stop']
       modelDisplayLabel: 'OpenRouter'
 
+    # Inference.net Example
+    - name: 'Inference.net'
+      apiKey: '${INFERENCE_API_KEY}'
+      baseURL: 'https://api.inference.net/v1'
+      models:
+        default: ['moonshotai/kimi-k3.1-pro', 'deepseek-v4.1-flash', 'glm-5.3']
+        fetch: true
+      titleConvo: true
+      titleModel: 'deepseek-v4.1-flash'
+      modelDisplayLabel: 'Inference.net'
+
   # AWS Bedrock Example
   # Note: Bedrock endpoint is configured via environment variables
   # bedrock:
