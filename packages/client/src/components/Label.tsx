@@ -32,9 +32,9 @@ const labelVariants: (props?: LabelVariantOptions) => string = cva('', {
       option:
         'text-(length:--theme-label-size) leading-(--theme-label-leading) font-theme-label text-text-secondary hover:text-text-primary',
       /** The name of a settings row: the theme's label size and weight, at the line height of body
-       *  text (20 over 14) unless the theme's label leading is looser, so every row reads alike
+       *  text (the theme's small-text leading, 20 over 14 by default), so every row reads alike
        *  whichever primitive heads it instead of sitting at a form label's leading of 1. */
-      row: 'text-(length:--theme-label-size) leading-[max(calc(20/14),var(--theme-label-leading))] font-theme-label text-text-primary',
+      row: 'text-(length:--theme-label-size) leading-(--theme-text-sm-leading) font-theme-label text-text-primary',
       /** Eyebrow above a field or settings group. */
       section: 'text-[11px] font-medium uppercase tracking-wide text-text-secondary',
     },

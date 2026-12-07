@@ -198,6 +198,29 @@ describe('ExpandedPanel', () => {
   });
 
   describe('sidebar toggle button', () => {
+    it('keeps focus on the toggle when the labels flip and it changes place', () => {
+      const props = {
+        links: createLinks(),
+        expanded: true,
+        onCollapse: jest.fn(),
+        onExpand: jest.fn(),
+        switchToHistory: true,
+      };
+      const tree = (showLabels: boolean) => (
+        <MemoryRouter>
+          <harness.Wrapper>
+            <ActivePanelProvider>
+              <ExpandedPanel {...props} showLabels={showLabels} />
+            </ActivePanelProvider>
+          </harness.Wrapper>
+        </MemoryRouter>
+      );
+      const { rerender } = render(tree(false));
+      screen.getByTestId('close-sidebar-button').focus();
+      rerender(tree(true));
+      expect(screen.getByTestId('close-sidebar-button')).toHaveFocus();
+    });
+
     it('collapses without forwarding the click event as an afterSlide callback', () => {
       const { onCollapse } = renderPanel({ expanded: true });
       fireEvent.click(screen.getByTestId('close-sidebar-button'));
