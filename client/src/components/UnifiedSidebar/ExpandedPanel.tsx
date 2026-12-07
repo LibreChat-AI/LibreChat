@@ -1,10 +1,10 @@
-import { memo, useRef, useCallback, useMemo, useLayoutEffect, Suspense } from 'react';
+import { memo, useCallback, useMemo, Suspense } from 'react';
 import { useAtomValue } from 'jotai';
 import { SquarePen } from 'lucide-react';
 import { useLocation } from 'react-router-dom';
 import { EModelEndpoint } from 'librechat-data-provider';
 import { Skeleton, Sidebar, Button, TooltipAnchor, pxToRem } from '@librechat/client';
-import type { CSSProperties, MouseEvent, ReactNode } from 'react';
+import type { CSSProperties, MouseEvent } from 'react';
 import type { NavLink } from '~/common';
 import { COLLAPSED_WIDTH, LABELED_WIDTH, TRANSITION_MS, EASING } from './constants';
 import { useShortcutAriaKey, useShortcutHint } from '~/hooks/useKeyboardShortcuts';
@@ -235,22 +235,8 @@ function ExpandedPanel({
   const toggleSidebarHint = useShortcutHint('toggleSidebar', localize(toggleLabel));
   const toggleSidebarAriaKey = useShortcutAriaKey('toggleSidebar');
   const { data: config } = useGetStartupConfig();
-  const root = useRef<HTMLDivElement>(null);
-  const held = useRef(false);
-  /** The toggle changes parent when the labels flip, which drops focus to the page: hand it
-   *  to the toggle that replaces it. */
-  useLayoutEffect(() => {
-    if (!held.current) {
-      return;
-    }
-    held.current = false;
-    const active = document.activeElement;
-    if (active == null || active === document.body) {
-      root.current?.querySelector<HTMLElement>('[data-testid$="-sidebar-button"]')?.focus();
-    }
-  }, [showLabels]);
   const toggle = workspace ? (
-    <WorkspaceToggle header={showLabels} />
+    <WorkspaceToggle />
   ) : (
     <TooltipAnchor
       side={tooltipSide}
@@ -277,23 +263,8 @@ function ExpandedPanel({
     />
   );
 
-  const seat = (node: ReactNode) => (
-    <span
-      className="contents"
-      onFocus={() => {
-        held.current = true;
-      }}
-      onBlur={() => {
-        held.current = false;
-      }}
-    >
-      {node}
-    </span>
-  );
-
   return (
     <div
-      ref={root}
       data-sidebar-labels={showLabels}
       data-sidebar-transition={animateLayout ? undefined : 'none'}
       className="border-border-light bg-surface-sidebar flex h-full shrink-0 flex-col gap-2 border-e px-2 pb-2"
@@ -306,15 +277,16 @@ function ExpandedPanel({
       }
     >
       <div className="border-border-light -mx-2 flex h-[calc(var(--chrome-bar-h)+1px)] shrink-0 items-center gap-2 border-b px-2">
-        <img src="assets/logo.svg" alt="" className="size-9 shrink-0 object-contain p-1" />
+        {showLabels && (
+          <img src="assets/logo.svg" alt="" className="size-9 shrink-0 object-contain p-1" />
+        )}
         {showLabels && (
           <span className="text-text-primary min-w-0 flex-1 truncate text-base font-semibold">
             {config?.appTitle || DEFAULT_APP_TITLE}
           </span>
         )}
-        {showLabels && seat(toggle)}
+        {toggle}
       </div>
-      {!showLabels && seat(toggle)}
       <NewChatButton
         setActive={setActive}
         switchToHistory={switchToHistory}

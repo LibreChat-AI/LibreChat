@@ -80,12 +80,12 @@ test.describe('desktop rail', () => {
     expect(axe.violations).toEqual([]);
   });
 
-  test('icon rail keeps the logo, a keyboard-reachable toggle and the compact usage row @scenario:sidebar-header-usage-icons', async ({
+  test('icon rail leads with the expand toggle in place of the logo, keyboard reachable, and the compact usage row @scenario:sidebar-header-usage-icons', async ({
     page,
   }) => {
     await open(page, false);
     const rail = page.locator('aside [data-sidebar-labels]');
-    await expect(rail.locator('img[src$="assets/logo.svg"]')).toBeVisible();
+    await expect(rail.locator('img[src$="assets/logo.svg"]')).toHaveCount(0);
     await expect(rail.getByText('LibreChat')).toHaveCount(0);
     const toggle = rail.getByRole('button', { name: /sidebar$/i }).first();
     await toggle.focus();

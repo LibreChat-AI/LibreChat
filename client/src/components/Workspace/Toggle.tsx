@@ -12,16 +12,14 @@ import useDrawerViewport from '~/hooks/Nav/useDrawerViewport';
 import { useGetStartupConfig } from '~/data-provider';
 import { useLocalize } from '~/hooks';
 
-/** `header` is where the rail seats it: at the end of the labeled header (true) or atop the
- *  icon rail (false); it renders only while the preference matches. */
-export default function WorkspaceToggle({ header }: { header?: boolean }) {
+export default function WorkspaceToggle() {
   const localize = useLocalize();
   const mobile = useDrawerViewport();
   const tooltipSide = inlineSide(useDirection(), 'end');
   const { data: config, isSuccess } = useGetStartupConfig();
   const [preference, setPreference] = useAtom(sidebarLabelsAtom);
   if (mobile) {
-    return header ? null : <OpenSidebar testId="workspace-navigation-toggle" />;
+    return <OpenSidebar testId="workspace-navigation-toggle" />;
   }
   const configuredLabels = resolveConfiguredSidebarLabels(
     config?.interface?.sidebarLabels,
@@ -31,9 +29,6 @@ export default function WorkspaceToggle({ header }: { header?: boolean }) {
     return null;
   }
   const labels = resolveSidebarLabels(preference);
-  if (header != null && labels !== header) {
-    return null;
-  }
   const label = localize(labels ? 'com_nav_close_sidebar' : 'com_nav_open_sidebar');
   return (
     <TooltipAnchor
