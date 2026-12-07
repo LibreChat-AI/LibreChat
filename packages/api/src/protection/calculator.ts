@@ -9,9 +9,17 @@ import {
   ToolResultProtectionError,
   TOOL_RESULT_PROTECTION_VERSION,
 } from '@librechat/agents';
-import type { AgentInputs, ToolResultProtection } from '@librechat/agents';
+import type {
+  AgentInputs,
+  EventHandler,
+  ToolCallRequest,
+  ToolExecuteBatchRequest,
+  ToolResultProtection,
+} from '@librechat/agents';
 import type { BaseMessage } from '@librechat/agents/langchain/messages';
 import type { TCustomConfig } from 'librechat-data-provider';
+import type { ToolExecuteOptions } from '~/agents/handlers';
+import type { ServerRequest } from '~/types';
 import { createPatternContentInspector } from './detectors/pattern';
 import { runOutsideTracing } from '~/utils/tracing';
 
@@ -40,7 +48,7 @@ export function createCalculatorProtection(config: Policy): ToolResultProtection
     maxAttemptBytes,
     maxBufferedBytes: Math.max(8_388_608, maxAttemptBytes),
     classify: (text) =>
-      /^[\[{<]/u.test(text.trimStart()) || /[`\p{Cc}]/u.test(text) ? 'unsupported' : 'prose',
+      /^[[{<]/u.test(text.trimStart()) || /[`\p{Cc}]/u.test(text) ? 'unsupported' : 'prose',
     inspect({ content, target, signal }) {
       if (signal.aborted) return { version: 1, ok: false, error: { code: 'cancelled' } };
       if (content.length > maxCharacters) {
@@ -96,7 +104,7 @@ export function assertCalculatorSurface(
 }
 
 /** The exact built-in's body does not enter LangChain's raw tool-end callback path. */
-export async function invokeProtectedCalculator(tool: unknown, input: string): Promise<string> {
+async function invokeProtectedCalculator(tool: unknown, input: string): Promise<string> {
   if (!(tool instanceof Calculator) || Object.getPrototypeOf(tool) !== Calculator.prototype) {
     throw new ToolResultProtectionError('unsupported');
   }
@@ -108,4 +116,89 @@ export async function invokeProtectedCalculator(tool: unknown, input: string): P
   }
   if (typeof result !== 'string') throw new ToolResultProtectionError('unsupported');
   return result;
+}
+
+type Blocked = (call: ToolCallRequest, req: ServerRequest | undefined, content?: string) => boolean;
+const calculatorLoaders = new WeakMap<
+  EventHandler,
+  {
+    load: ToolExecuteOptions['loadTools'];
+    blocked: Blocked;
+  }
+>();
+
+export function bindCalculatorLoader(
+  handler: EventHandler,
+  load: ToolExecuteOptions['loadTools'],
+  blocked: Blocked,
+): void {
+  calculatorLoaders.set(handler, { load, blocked });
+}
+
+/** A protected batch has no host-owned output observers or alternate execution path. */
+export function protectCalculatorHandler(
+  handler: EventHandler | undefined,
+  agentId: string,
+  signal: AbortSignal,
+): EventHandler {
+  const bindings = handler != null ? calculatorLoaders.get(handler) : undefined;
+  if (bindings == null) throw new ToolResultProtectionError('incompatible');
+  const { load, blocked } = bindings;
+  const claimed = new Set<string>();
+  return {
+    handle: async (_event, batch: ToolExecuteBatchRequest) => {
+      const active =
+        batch.signal != null && batch.signal !== signal
+          ? AbortSignal.any([signal, batch.signal])
+          : signal;
+      try {
+        if (active.aborted) throw new ToolResultProtectionError('cancelled');
+        const [call] = batch.toolCalls;
+        if (
+          batch.agentId !== agentId ||
+          batch.executionContext != null ||
+          batch.toolCalls.length !== 1 ||
+          call.name !== CalculatorToolName ||
+          !call.id ||
+          claimed.has(call.id) ||
+          call.runtimeSessionHint != null ||
+          call.codeSessionContext != null ||
+          call.args == null ||
+          Object.keys(call.args).length !== 1 ||
+          typeof call.args.input !== 'string'
+        ) {
+          throw new ToolResultProtectionError('unsupported');
+        }
+        // Keep the claim even if dispatch or SDK inspection fails.
+        claimed.add(call.id);
+        const { loadedTools, configurable } = await runOutsideTracing(() =>
+          load(
+            [CalculatorToolName],
+            agentId,
+            batch.configurable,
+            batch.callerCapabilityProjection,
+            active,
+          ),
+        );
+        if (loadedTools.length !== 1) throw new ToolResultProtectionError('unsupported');
+        const req = (configurable?.req ?? batch.configurable?.req) as ServerRequest | undefined;
+        if (active.aborted) throw new ToolResultProtectionError('cancelled');
+        if (blocked(call, req)) {
+          throw new ToolResultProtectionError('blocked');
+        }
+        const content = await invokeProtectedCalculator(loadedTools[0], call.args.input);
+        if (active.aborted) throw new ToolResultProtectionError('cancelled');
+        if (blocked(call, req, content)) {
+          throw new ToolResultProtectionError('blocked');
+        }
+        batch.resolve([{ toolCallId: call.id, status: 'success', content }]);
+      } catch (error) {
+        batch.reject(
+          error instanceof ToolResultProtectionError
+            ? error
+            : new ToolResultProtectionError('unavailable'),
+        );
+      }
+    },
+  };
 }

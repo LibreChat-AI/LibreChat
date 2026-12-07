@@ -130,6 +130,11 @@ import {
   isSteerTerminalContinuationSupported,
 } from '~/agents/steering/runtime';
 import {
+  assertCalculatorSurface,
+  createCalculatorProtection,
+  protectCalculatorHandler,
+} from '~/protection/calculator';
+import {
   createAssistantModel,
   createAssistantProtection,
   inspectAssistantHistory,
@@ -146,7 +151,6 @@ import {
 import { resolveToolApprovalPolicy, exemptAskUserQuestionFromApproval } from '~/agents/hitl/policy';
 import { applyCustomHandoffPromptKeyCompatibility } from '~/agents/handoffPromptKeyCompatibility';
 import { stripIntentFromToolRegistry, stripIntentFromToolDefinitions } from '~/agents/intent';
-import { assertCalculatorSurface, createCalculatorProtection } from '~/protection/calculator';
 import { resolveAgentBuilderRunApproval, removeAgentBuilderTools } from '~/agents/builder';
 import { createAgentToolApprovalSession, bindRunToolApprovalSession } from './hitl/modes';
 import { resolveConfigHeaders, resolveModelHeaders, mergeHeaders } from '~/utils/headers';
@@ -169,7 +173,6 @@ import { createSafeUser, createSafeAgent } from '~/utils/env';
 import { shareDeferredDefinitions } from '~/agents/deferral';
 import { buildToolApprovalHooks } from '~/agents/hitl/hooks';
 import { getAgentCheckpointer } from '~/agents/checkpointer';
-import { protectCalculatorHandler } from '~/agents/handlers';
 import { getPluginHookSource } from '~/agents/hooks/source';
 import { getOpenAIConfig } from '~/endpoints/openai/config';
 import { createStepBudgetHook } from '~/agents/stepBudget';
@@ -3571,22 +3574,18 @@ export async function createRun({
   }
   const toolHandler = customHandlers?.[GraphEvents.ON_TOOL_EXECUTE];
   if (toolProtection != null) assertCalculatorSurface(agentInputs[0], messages);
-  const runHandlers =
-    toolProtection != null
-      ? {
-          ...customHandlers,
-          [GraphEvents.ON_TOOL_EXECUTE]: protectCalculatorHandler(
-            toolHandler,
-            agents[0].id,
-            signal,
-          ),
-        }
-      : toolHandler != null && preemption != null && isSteerPreemptSupported()
-        ? {
-            ...customHandlers,
-            [GraphEvents.ON_TOOL_EXECUTE]: interruptToolHandler(toolHandler, preemption),
-          }
-        : customHandlers;
+  let runHandlers = customHandlers;
+  if (toolProtection != null) {
+    runHandlers = {
+      ...customHandlers,
+      [GraphEvents.ON_TOOL_EXECUTE]: protectCalculatorHandler(toolHandler, agents[0].id, signal),
+    };
+  } else if (toolHandler != null && preemption != null && isSteerPreemptSupported()) {
+    runHandlers = {
+      ...customHandlers,
+      [GraphEvents.ON_TOOL_EXECUTE]: interruptToolHandler(toolHandler, preemption),
+    };
+  }
 
   const assistantModel =
     protection == null

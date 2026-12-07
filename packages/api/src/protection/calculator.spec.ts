@@ -15,10 +15,11 @@ import {
 import type { ContentAggregator, EventHandler, ToolExecuteBatchRequest } from '@librechat/agents';
 import type { BaseChatModel } from '@langchain/core/language_models/chat_models';
 import { InMemoryEventTransport } from '~/stream/implementations/InMemoryEventTransport';
-import { createToolExecuteHandler, protectCalculatorHandler } from '~/agents/handlers';
 import { InMemoryJobStore } from '~/stream/implementations/InMemoryJobStore';
 import { GenerationJobManagerClass } from '~/stream/GenerationJobManager';
 import { getUserFacingRequestError } from '~/agents/failures/terminal';
+import { createToolExecuteHandler } from '~/agents/handlers';
+import { protectCalculatorHandler } from './calculator';
 import { getPiiRegexProgramSize } from './programSize';
 import { createRun } from '~/agents/run';
 
