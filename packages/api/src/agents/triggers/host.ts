@@ -69,7 +69,7 @@ export type AgentTriggerContinuePreparation =
       input: string;
       parentMessageId: string;
       /** A stopped first turn left this reserved conversation unstarted. */
-      start?: { revision: number };
+      start?: { revision: number; stopOrigin: { item: string; occurredAt: number } };
       expectedPredecessorCreatedAt?: number;
       /** Complete user-turn context for internal continuations that must start
        * a fresh ordinary Agent turn rather than inject into an existing run. */
@@ -880,7 +880,7 @@ async function startRun(
                 source: envelope.event.source,
               },
               ...(start != null
-                ? { metadata: { revision: start.revision, watchRecovery: true } }
+                ? { metadata: { ...start, watchRecovery: true } }
                 : run?.metadata !== undefined && { metadata: run.metadata }),
               ...(scheduleRetry && { scheduleRetry: true }),
               /** What a subscription's event was about, for the turn's first message and

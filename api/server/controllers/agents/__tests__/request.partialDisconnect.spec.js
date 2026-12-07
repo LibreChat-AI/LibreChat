@@ -80,6 +80,7 @@ jest.mock('@librechat/api', () => ({
   persistedReasoningOverrideFields:
     jest.requireActual('@librechat/api').persistedReasoningOverrideFields,
   isScheduleFireRequest: jest.fn(() => false),
+  subscriptionGenerationFence: jest.fn(() => undefined),
   createTriggerExecutionContext: jest.fn(() => undefined),
   toMessageTrigger: jest.fn(() => undefined),
   stampMessageTrigger: (_req, message) => message,

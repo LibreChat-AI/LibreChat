@@ -109,6 +109,7 @@ export function createCancel(
           ...(delivery.revision != null && { configRevision: delivery.revision }),
           status: 'refused',
           error: 'stopped',
+          stopItem: item,
         });
         if (written != null && 'conflict' in written) {
           throw new Error('Subscription run store is not ready');

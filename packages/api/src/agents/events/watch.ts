@@ -3,6 +3,7 @@ import { logger } from '@librechat/data-schemas';
 import { Constants } from 'librechat-data-provider';
 import { tool } from '@librechat/agents/langchain/tools';
 import type {
+  AgentTriggerDeliveryMethods,
   Watches,
   Subscriptions,
   Connections,
@@ -29,16 +30,26 @@ import type { Providers, Referred } from './providers';
 import type { WatchSettings } from './settings';
 import type { EventConfig } from './settings';
 import type { ServerRequest } from '~/types';
-import { governs, pauseOf, matchesWatchRevision, WATCH_TOOL, UNWATCH_TOOL } from './controls';
-import { getAgentTriggerIdempotencyKey } from '~/agents/triggers/envelope';
+import {
+  claims,
+  governs,
+  pauseOf,
+  matchesWatchRevision,
+  WATCH_TOOL,
+  UNWATCH_TOOL,
+} from './controls';
+import {
+  getAgentTriggerIdempotencyKey,
+  parseAgentTriggerEnvelope,
+} from '~/agents/triggers/envelope';
 import { AgentTriggerExecutionError } from '~/agents/triggers/host';
 import { generationBusy } from '~/agents/triggers/bindingResolver';
 import { SUBSCRIPTION_SOURCE } from '~/agents/authority/context';
 import { eventSettings, watchSettings } from './settings';
 import { getSafeErrorMetadata } from '~/utils/errors';
-import { parseItemKey } from './linear/item';
 import { ProviderError } from './provider';
-import { replyTarget } from './reply';
+import { describe } from './providers';
+import { eventItem } from './item';
 
 export { governs, pauseOf, WATCH_TOOL, UNWATCH_TOOL, WATCH_TOOLS } from './controls';
 
@@ -210,7 +221,8 @@ export interface WatchContinueResolverDeps {
   ) => Promise<ContinueGenerationState | null | undefined>;
   recovery?: {
     runs: Pick<TriggerRuns, 'get'>;
-    stops: Pick<EventStops, 'covers'>;
+    getDelivery: AgentTriggerDeliveryMethods['getAgentTriggerDelivery'];
+    stops: Pick<EventStops, 'covers' | 'cutoff'>;
     getConvo: (user: string, id: string, options: { omitMessages: true }) => Promise<object | null>;
     getEpoch: (id: string) => Promise<number>;
   };
@@ -235,8 +247,6 @@ function watchOf(envelope: AgentContinueTriggerEnvelope): string | undefined {
   return typeof id === 'string' && id.length > 0 ? id : undefined;
 }
 
-const SESSION_EVENTS = ['linear.agent_session.created', 'linear.agent_session.prompted'];
-
 /** Keep the watch and its lane: queued turns already name this conversation. */
 async function recoverStart(
   deps: NonNullable<WatchContinueResolverDeps['recovery']>,
@@ -246,37 +256,43 @@ async function recoverStart(
   getGenerationJob: WatchContinueResolverDeps['getGenerationJob'],
 ): Promise<AgentTriggerContinuePreparation | undefined> {
   const { event } = envelope;
+  const provider = describe(watch.item.split(':', 1)[0]);
+  const item = eventItem(event.payload);
+  const types = item == null ? undefined : provider?.stopEvents?.(item);
   if (
-    subscription.group?.by !== 'item' ||
-    subscription.group.only === true ||
-    !SESSION_EVENTS.includes(event.type) ||
-    replyTarget(event.payload)?.item !== watch.item ||
-    parseItemKey(watch.item)?.kind !== 'session'
+    !claims(watch, subscription) ||
+    subscription.group?.only === true ||
+    item == null ||
+    !types?.includes(event.type)
   )
     return;
 
   const scope = { id: watch.connection, tenantId: watch.tenantId };
-  if (await deps.stops.covers(scope, watch.item, event.occurredAt)) return { status: 'settled' };
-  // Linear session starts are unbatched. The watch stores the original fire's event/delivery
-  // ID, while the run row uses the trigger key, which also incorporates the event type.
+  if (await deps.stops.covers(scope, item, event.occurredAt)) return { status: 'settled' };
+  // Stoppable session starts are unbatched. The watch stores the original event ID,
+  // while its run key also incorporates the event type.
   const origins = await Promise.all(
-    SESSION_EVENTS.map((type) =>
-      deps.runs.get(
-        {
-          subject: { kind: 'subscription', id: watch.subscription },
-          delivery: {
-            key: getAgentTriggerIdempotencyKey({
-              ...envelope,
-              mode: 'fire',
-              deliveryId: watch.origin,
-              event: { ...event, id: watch.origin, type },
-            }),
-            event,
-          },
-        },
-        ['status', 'error', 'owner', 'tenantId', 'conversationId', 'delivery'],
-      ),
-    ),
+    types.map((type) => {
+      const key = getAgentTriggerIdempotencyKey({
+        ...envelope,
+        mode: 'fire',
+        deliveryId: watch.origin,
+        event: { ...event, id: watch.origin, type },
+      });
+      return deps.runs.get(
+        { subject: { kind: 'subscription', id: watch.subscription }, delivery: { key, event } },
+        [
+          'status',
+          'error',
+          'owner',
+          'tenantId',
+          'conversationId',
+          'delivery',
+          'revision',
+          'stopItem',
+        ],
+      );
+    }),
   );
   const origin = origins.find(
     (run) =>
@@ -284,15 +300,43 @@ async function recoverStart(
       run.error === 'stopped' &&
       run.owner === watch.user &&
       (run.tenantId ?? null) === (watch.tenantId ?? null) &&
+      (run.revision ?? 0) === subscription.revision &&
       run.conversationId == null,
   );
   if (origin == null) return;
   const occurredAt = origin.delivery.at.getTime();
   if (event.occurredAt <= occurredAt) return { status: 'settled' };
-  // Without a retained receipt we cannot distinguish a post-cutoff prompt from
-  // a delayed pre-cutoff continuation newer than the origin.
-  if (!(await deps.stops.covers(scope, watch.item, occurredAt))) return;
-  if (await deps.stops.covers(scope, watch.item, event.occurredAt)) return { status: 'settled' };
+  let original = origin.stopItem;
+  if (original == null && subscription.group?.by === 'item' && provider?.stopEvents?.(watch.item)) {
+    original = watch.item;
+  }
+  if (original == null && origin.delivery.key != null) {
+    // Older broad claims never stored the concrete item on the run. Its exact
+    // queued fire can prove it; the new prompt and group key cannot.
+    const stored = await deps.getDelivery(origin.delivery.key);
+    if (
+      stored != null &&
+      stored.user === watch.user &&
+      (stored.tenantId ?? null) === (watch.tenantId ?? null)
+    ) {
+      const fire = parseAgentTriggerEnvelope(stored.envelope);
+      if (
+        fire.mode === 'fire' &&
+        fire.run?.conversationId === watch.conversationId &&
+        fire.event.id === watch.origin &&
+        fire.event.occurredAt === occurredAt &&
+        getAgentTriggerIdempotencyKey(fire) === origin.delivery.key
+      ) {
+        original = eventItem(fire.event.payload);
+      }
+    }
+  }
+  if (original == null || provider?.stopEvents?.(original) == null) return;
+  // Do not guess a cutoff after its receipt expired, including for a different
+  // session in the same group. The candidate's own Stop is checked separately.
+  const cutoff = await deps.stops.cutoff(scope, original, occurredAt);
+  if (cutoff == null) return;
+  if (event.occurredAt <= cutoff) return { status: 'settled' };
   // Read the epoch before rechecking the busy state and absence of a chat. A
   // replacement after this read must lose the existing predecessor CAS.
   const epoch = await deps.getEpoch(watch.conversationId);
@@ -306,7 +350,7 @@ async function recoverStart(
     status: 'ready',
     input: envelope.input,
     parentMessageId: Constants.NO_PARENT as string,
-    start: { revision: subscription.revision },
+    start: { revision: subscription.revision, stopOrigin: { item: original, occurredAt } },
     expectedPredecessorCreatedAt: epoch,
   };
 }

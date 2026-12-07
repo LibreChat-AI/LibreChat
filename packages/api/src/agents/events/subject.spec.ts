@@ -49,12 +49,17 @@ import {
   getSourceKey,
 } from '~/agents/authority/context';
 import {
+  createAgentTriggerEnvelope,
+  getAgentTriggerIdempotencyKey,
+  parseAgentTriggerEnvelope,
+} from '~/agents/triggers/envelope';
+import {
   WORKSPACE,
   SECRET,
-  SENT_AT,
+  agentSession,
   sessionCreated,
   sessionPrompted,
-  signed,
+  signed as sign,
 } from './linear/fixtures.helper';
 import { createSubscriptionHost, subscriptionSubject, RunRefusal, runReason } from './subject';
 import { logGenerationResumeFailure, logGenerationStartFailure } from '~/stream/admission';
@@ -62,12 +67,11 @@ import { getConversationWriteContext, saveTurnConversation } from '~/conversatio
 import { grantExecution, narrowGrantedTools } from '~/agents/authority/execution';
 import { createAgentTriggerIngressHandlers } from '~/agents/triggers/ingress';
 import { resolveConversationCodeEnvironmentDecision } from '~/code/decision';
+import { InMemoryJobStore } from '~/stream/implementations/InMemoryJobStore';
 import { resolveRunPause, waitsUnattended } from '~/agents/authority/pause';
 import { createAgentTriggerExecutionHost } from '~/agents/triggers/host';
 import { prepareAgentTriggerDelivery } from '~/agents/triggers/delivery';
 import { exemptTriggerFromUserLimiter } from '~/agents/authority/limits';
-import { createAgentTriggerEnvelope } from '~/agents/triggers/envelope';
-import { parseAgentTriggerEnvelope } from '~/agents/triggers/envelope';
 import { scheduleSubject } from '~/schedules/authorization/subject';
 import { createResumeSettler } from '~/agents/authority/settle';
 import { RunGrantPolicyError } from '~/agents/authority/policy';
@@ -248,7 +252,12 @@ beforeAll(async () => {
 }, DB_SETUP_TIMEOUT_MS);
 
 describe('signed Linear Stop before run admission', () => {
-  const at = '2026-11-30T10:20:00.000Z';
+  const stamp = Date.now();
+  const time = (minutes = 0) => new Date(stamp + minutes * 60_000).toISOString();
+  const at = time();
+  const signed = (payload: ReturnType<typeof sessionCreated>) =>
+    sign({ ...payload, webhookTimestamp: stamp });
+  const created = () => sessionCreated({ createdAt: time(-10) });
   const settings: EventSettings = {
     limits: LIMITS,
     maxBodyBytes: MAX_BODY_BYTES,
@@ -257,10 +266,10 @@ describe('signed Linear Stop before run admission', () => {
     webhook: null,
     watch: WATCH_DEFAULTS,
     window: { defaultMs: 500, maxMs: 1000 },
-    keepMs: 60_000,
+    keepMs: 24 * 60 * 60_000,
   };
 
-  async function setup(grouped = false) {
+  async function setup(by?: 'item' | 'single' | 'repository') {
     const connection = await connections.bind({
       provider: 'linear',
       installation: WORKSPACE,
@@ -272,12 +281,11 @@ describe('signed Linear Stop before run admission', () => {
       connection: connection.value.id,
       actors: 'any',
       events: ['linear.agent_session.created', 'linear.agent_session.prompted'],
-      ...(grouped && { group: { by: 'item' } }),
+      ...(by && { group: { by }, ...(by !== 'item' && { window: { scope: 'group', ms: 500 } }) }),
     });
     const methods = createMethods(mongoose);
     const receipts = createEventStops(mongoose);
     const watches = createWatches(mongoose);
-    // The signed fixture's clock is old; only receipt retention is relative to the test clock.
     const now = Date.now();
     const runs = createTriggerRuns(mongoose);
     const cancel = createCancel({
@@ -299,13 +307,13 @@ describe('signed Linear Stop before run admission', () => {
     );
     const options: ReceiveDeps = {
       connections,
-      providers: createProviders({ fetch: unused, now: () => SENT_AT }),
+      providers: createProviders({ fetch: unused, now: () => stamp }),
       now: () => now,
       match: subscriptions.match,
       enqueue,
       cancel,
       stops: receipts,
-      ...(grouped && { watches: { ...watches, subscription: subscriptions.get } }),
+      ...(by && { watches: { ...watches, subscription: subscriptions.get } }),
     };
     const receive = createReceive(options);
     const replica = createReceive({ ...options, stops: createEventStops(mongoose) });
@@ -362,7 +370,7 @@ describe('signed Linear Stop before run admission', () => {
   it('acknowledges late deliveries and redeliveries without queueing them or extending the cutoff', async () => {
     const { receive, replica, enqueue, admit } = await setup();
     const stop = signed(sessionPrompted({ signal: 'stop', createdAt: at }));
-    const older = signed(sessionCreated());
+    const older = signed(created());
     await expect(receive(settings, 'linear', stop)).resolves.toMatchObject({
       body: { code: 'stopped' },
     });
@@ -381,7 +389,7 @@ describe('signed Linear Stop before run admission', () => {
         signed(
           sessionPrompted({
             signal: 'stop',
-            createdAt: '2026-11-30T10:22:00.000Z',
+            createdAt: time(2),
           }),
         ),
       ),
@@ -389,7 +397,7 @@ describe('signed Linear Stop before run admission', () => {
     const newer = signed(
       sessionPrompted({
         id: 'e3a1b2c4-5d6f-4a7b-8c9d-0e1f2a3b4c5e',
-        createdAt: '2026-11-30T10:21:00.000Z',
+        createdAt: time(1),
       }),
     );
     await expect(replica(settings, 'linear', newer)).resolves.toMatchObject({
@@ -411,7 +419,7 @@ describe('signed Linear Stop before run admission', () => {
       });
       return write(...args);
     });
-    await expect(receive(settings, 'linear', signed(sessionCreated()))).resolves.toMatchObject({
+    await expect(receive(settings, 'linear', signed(created()))).resolves.toMatchObject({
       body: { enqueued: 1 },
     });
     const first = await admit('first-worker');
@@ -422,127 +430,218 @@ describe('signed Linear Stop before run admission', () => {
     await expect(retry.result).rejects.toMatchObject({ refusal: 'duplicate' });
     expect(take).not.toHaveBeenCalled();
     await expect(
-      replica(settings, 'linear', signed(sessionCreated())).then((result) => result.body.code),
+      replica(settings, 'linear', signed(created())).then((result) => result.body.code),
     ).resolves.toBe('stopped');
   });
 
-  it('starts the reserved chat with a newer prompt behind a stale queued continuation', async () => {
-    const { receive, replica, enqueue, take, admit, claim, methods, runs, receipts, watches } =
-      await setup(true);
-    const write = enqueue.getMockImplementation()!;
-    const send = (body: ReturnType<typeof sessionPrompted>) =>
-      replica(settings, 'linear', signed(body));
-    const older = sessionPrompted({
-      id: 'e3a1b2c4-5d6f-4a7b-8c9d-0e1f2a3b4c5e',
-      createdAt: '2026-11-30T10:19:00.000Z',
-    });
-    const newer = sessionPrompted({
-      id: 'e3a1b2c4-5d6f-4a7b-8c9d-0e1f2a3b4c5f',
-      createdAt: '2026-11-30T10:21:00.000Z',
-    });
-    enqueue.mockImplementationOnce(async (...args) => {
-      enqueue.mockImplementationOnce(async (...continuation) => {
-        expect((await send(sessionPrompted({ signal: 'stop', createdAt: at }))).body.code).toBe(
-          'stopped',
-        );
-        return write(...continuation);
+  it.each(['item', 'single', 'repository'] as const)(
+    'recovers a %s grouped chat behind a stale signed continuation',
+    async (by) => {
+      const { receive, replica, enqueue, take, admit, claim, methods, runs, receipts, watches } =
+        await setup(by);
+      const write = enqueue.getMockImplementation()!;
+      const send = (body: ReturnType<typeof sessionPrompted>) =>
+        replica(settings, 'linear', signed(body));
+      const older = sessionPrompted({
+        id: 'e3a1b2c4-5d6f-4a7b-8c9d-0e1f2a3b4c5e',
+        createdAt: time(-1),
       });
-      expect((await send(older)).body.enqueued).toBe(1);
-      expect((await send(newer)).body.enqueued).toBe(1);
-      return write(...args);
-    });
-    expect((await receive(settings, 'linear', signed(sessionCreated()))).body.enqueued).toBe(1);
-    const [watch] = await mongoose.models.AgentEventWatch.find({}).lean();
-    expect(watch).toMatchObject({ origin: expect.any(String), conversationId: expect.any(String) });
-    const conversation = () => methods.getConvo(OWNER, watch.conversationId);
-    expect(await conversation()).toBeNull();
+      const newer = sessionPrompted(
+        { id: 'e3a1b2c4-5d6f-4a7b-8c9d-0e1f2a3b4c5f', createdAt: time(1) },
+        by === 'item'
+          ? {}
+          : { agentSession: agentSession({ id: '9460cc6e-d726-4200-a600-5532f9cbf03a' }) },
+      );
+      enqueue.mockImplementationOnce(async (...args) => {
+        enqueue.mockImplementationOnce(async (...continuation) => {
+          expect((await send(sessionPrompted({ signal: 'stop', createdAt: at }))).body.code).toBe(
+            'stopped',
+          );
+          return write(...continuation);
+        });
+        expect((await send(older)).body.enqueued).toBe(1);
+        expect((await send(newer)).body.enqueued).toBe(1);
+        return write(...args);
+      });
+      expect((await receive(settings, 'linear', signed(created()))).body.enqueued).toBe(1);
+      const [watch] = await mongoose.models.AgentEventWatch.find({}).lean();
+      expect(watch).toMatchObject({
+        origin: expect.any(String),
+        conversationId: expect.any(String),
+      });
+      const conversation = () => methods.getConvo(OWNER, watch.conversationId);
+      expect(await conversation()).toBeNull();
 
-    const fetch = jest.fn(async (_url: string | URL, options?: RequestInit) => {
-      const body = JSON.parse(String(options?.body));
-      const req = delivery(undefined);
-      expect(body).toMatchObject({
-        newConversationId: watch.conversationId,
-        agentTrigger: { event: { occurredAt: Date.parse('2026-11-30T10:21:00.000Z') } },
-      });
-      expect(body).not.toHaveProperty('conversationId');
-      req.body = { ...body, conversationId: watch.conversationId };
-      jobStore.set(watch.conversationId, { status: 'running', createdAt: Date.now() });
-      await place(inputFor(req));
-      await mongoose.models.Conversation.create({
-        conversationId: watch.conversationId,
-        user: OWNER,
-        endpoint: body.endpoint,
-      });
-      return Response.json({
-        status: 'started',
-        streamId: watch.conversationId,
-        conversationId: watch.conversationId,
-      });
-    });
-    const dispatch = createAgentTriggerExecutionHost({
-      getBaseUrl: () => 'http://127.0.0.1:3080',
-      mintToken: () => 'test-token',
-      fetch,
-      prepareContinue: createWatchContinueResolver({
-        watches,
-        subscriptions,
-        getMessages: methods.getMessages,
-        getGenerationJob: async (id) => jobStore.get(id),
-        recovery: {
-          runs,
-          stops: receipts,
-          getConvo: methods.getConvo,
+      host = build({
+        stops: receipts,
+        runs,
+        generation: {
           getEpoch: async (id) => jobStore.get(id)?.createdAt ?? 0,
+          getJob: async (id) => jobStore.get(id),
+          getConvo: methods.getConvo,
         },
-      }),
-    }).dispatch;
-    const stale = await claim('stale');
-    expect(stale.envelope).toMatchObject({
-      mode: 'continue',
-      target: { conversationId: watch.conversationId },
-    });
-    const discarded = await dispatch(stale.envelope);
-    expect(discarded).toMatchObject({ status: 'settled' });
-    expect(fetch).not.toHaveBeenCalled();
-    const attempt = await methods.beginAgentTriggerDeliveryAttempt({
-      id: stale.id,
-      workerId: 'stale',
-      claimToken: stale.claimToken,
-      now: new Date(),
-    });
-    if (attempt == null) throw new Error('Expected a delivery attempt');
-    await expect(
-      methods.completeAgentTriggerDelivery({
+      });
+      const fetch = jest.fn(async (_url: string | URL, options?: RequestInit) => {
+        const body = JSON.parse(String(options?.body));
+        const req = delivery(undefined);
+        expect(body).toMatchObject({
+          newConversationId: watch.conversationId,
+          agentTrigger: { event: { occurredAt: Date.parse(time(1)) } },
+        });
+        expect(body).not.toHaveProperty('conversationId');
+        req.body = { ...body, conversationId: watch.conversationId };
+        await expect(
+          host.fenceGeneration(req, createTriggerExecutionContext(req), watch.conversationId),
+        ).resolves.toMatchObject({
+          expectedPredecessorCreatedAt: 0,
+          rejectActivePredecessor: true,
+        });
+        jobStore.set(watch.conversationId, { status: 'running', createdAt: Date.now() });
+        await place(inputFor(req));
+        await mongoose.models.Conversation.create({
+          conversationId: watch.conversationId,
+          user: OWNER,
+          endpoint: body.endpoint,
+        });
+        return Response.json({
+          status: 'started',
+          streamId: watch.conversationId,
+          conversationId: watch.conversationId,
+        });
+      });
+      const dispatch = createAgentTriggerExecutionHost({
+        getBaseUrl: () => 'http://127.0.0.1:3080',
+        mintToken: () => 'test-token',
+        fetch,
+        prepareContinue: createWatchContinueResolver({
+          watches,
+          subscriptions,
+          getMessages: methods.getMessages,
+          getGenerationJob: async (id) => jobStore.get(id),
+          recovery: {
+            runs,
+            getDelivery: methods.getAgentTriggerDelivery,
+            stops: receipts,
+            getConvo: methods.getConvo,
+            getEpoch: async (id) => jobStore.get(id)?.createdAt ?? 0,
+          },
+        }),
+      }).dispatch;
+      const stale = await claim('stale');
+      expect(stale.envelope).toMatchObject({
+        mode: 'continue',
+        target: { conversationId: watch.conversationId },
+      });
+      const discarded = await dispatch(stale.envelope);
+      expect(discarded).toMatchObject({ status: 'settled' });
+      expect(fetch).not.toHaveBeenCalled();
+      const attempt = await methods.beginAgentTriggerDeliveryAttempt({
         id: stale.id,
         workerId: 'stale',
         claimToken: stale.claimToken,
-        attempt,
-        result: discarded,
-        settledAt: new Date(),
-      }),
-    ).resolves.toBe(true);
+        now: new Date(),
+      });
+      if (attempt == null) throw new Error('Expected a delivery attempt');
+      await expect(
+        methods.completeAgentTriggerDelivery({
+          id: stale.id,
+          workerId: 'stale',
+          claimToken: stale.claimToken,
+          attempt,
+          result: discarded,
+          settledAt: new Date(),
+        }),
+      ).resolves.toBe(true);
 
-    const prompt = await claim('newer');
-    const first = await admit('first');
-    await expect(first.result).rejects.toMatchObject({ refusal: 'stopped' });
-    await expect(first.read()).resolves.toMatchObject({ status: 'refused', error: 'stopped' });
-    expect(await conversation()).toBeNull();
-    expect(take).not.toHaveBeenCalled();
-    jobStore.delete(watch.conversationId);
-    await expect(dispatch(prompt.envelope)).resolves.toMatchObject({
-      mode: 'continue',
-      status: 'started',
-      conversationId: watch.conversationId,
+      const prompt = await claim('newer');
+      const first = await admit('first');
+      await expect(first.result).rejects.toMatchObject({ refusal: 'stopped' });
+      await expect(first.read()).resolves.toMatchObject({ status: 'refused', error: 'stopped' });
+      expect(await conversation()).toBeNull();
+      expect(take).not.toHaveBeenCalled();
+      const stoppedFilter = { error: 'stopped', deliveryKey: { $ne: stale.deliveryKey } };
+      const stopped = await mongoose.models.ScheduleRun.findOne(stoppedFilter).lean();
+      expect(stopped).toMatchObject({ stopItem: expect.stringMatching(/^linear:session:/) });
+      expect(stopped).not.toHaveProperty('reply');
+      // A rolling upgrade can leave the old run without stopItem. For broad
+      // groups only the exact retained origin delivery can supply that identity.
+      if (by === 'repository') {
+        await mongoose.models.ScheduleRun.updateOne(stoppedFilter, { $unset: { stopItem: 1 } });
+      }
+      jobStore.delete(watch.conversationId);
+      await expect(dispatch(prompt.envelope)).resolves.toMatchObject({
+        mode: 'continue',
+        status: 'started',
+        conversationId: watch.conversationId,
+      });
+      expect(fetch).toHaveBeenCalledTimes(1);
+      expect(take).toHaveBeenCalledTimes(1);
+      expect(await conversation()).toMatchObject({ conversationId: watch.conversationId });
+      expect(await watches.get(watch.id, OWNER)).toMatchObject({
+        conversationId: watch.conversationId,
+      });
+      expect(
+        await mongoose.models.ScheduleRun.findOne({ deliveryKey: stale.deliveryKey }),
+      ).toBeNull();
+    },
+  );
+
+  it('keeps a newer generation when the original signed fire is delayed or requeued after TTL', async () => {
+    const { receive, replica, enqueue, methods, runs, receipts } = await setup('single');
+    const write = enqueue.getMockImplementation()!;
+    enqueue.mockImplementationOnce(async (...args) => {
+      await replica(settings, 'linear', signed(sessionPrompted({ signal: 'stop', createdAt: at })));
+      return write(...args);
     });
-    expect(fetch).toHaveBeenCalledTimes(1);
-    expect(take).toHaveBeenCalledTimes(1);
-    expect(await conversation()).toMatchObject({ conversationId: watch.conversationId });
-    expect(await watches.get(watch.id, OWNER)).toMatchObject({
-      conversationId: watch.conversationId,
-    });
-    expect(
-      await mongoose.models.ScheduleRun.findOne({ deliveryKey: stale.deliveryKey }),
-    ).toBeNull();
+    await receive(settings, 'linear', signed(created()));
+    const old = enqueue.mock.calls[0][0];
+    if (old.mode !== 'fire' || old.run?.conversationId == null)
+      throw new Error('Expected reserved fire');
+    const id = old.run.conversationId;
+    const store = new InMemoryJobStore();
+    const now = jest.spyOn(Date, 'now').mockReturnValue(Date.parse(at));
+    try {
+      host = build({
+        stops: receipts,
+        runs,
+        generation: {
+          getEpoch: (id) => store.getGenerationEpoch(id),
+          getJob: async (id) => {
+            const job = await store.getJob(id);
+            return job == null
+              ? null
+              : {
+                  ...job,
+                  metadata: { idempotencyClientRequestId: job.idempotencyClientRequestId },
+                };
+          },
+          getConvo: methods.getConvo,
+        },
+      });
+      const req = delivery(old.event.source.id, { key: getAgentTriggerIdempotencyKey(old) });
+      req.body!.agentTrigger = {
+        event: old.event,
+        detail: old.event.payload,
+        metadata: old.run.metadata,
+      };
+      const fence = () => host.fenceGeneration(req, createTriggerExecutionContext(req), id);
+      await expect(fence()).rejects.toMatchObject({ refusal: 'stopped' });
+      const newer = await store.createJob(id, OWNER, id);
+      await expect(fence()).rejects.toMatchObject({ refusal: 'duplicate' });
+      // A missing historical run is not permission to replace current work.
+      await mongoose.models.ScheduleRun.deleteMany({});
+      await expect(fence()).rejects.toMatchObject({ refusal: 'stopped' });
+      expect((await store.getJob(id))?.createdAt).toBe(newer.createdAt);
+
+      await mongoose.models.ScheduleRun.deleteMany({});
+      await mongoose.models.AgentEventStop.deleteMany({});
+      now.mockReturnValue(Date.parse(at) + 26 * 60 * 60_000);
+      await expect(fence()).rejects.toMatchObject({ code: 'GENERATION_ADMISSION_EXPIRED' });
+      expect((await store.getJob(id))?.createdAt).toBe(newer.createdAt);
+    } finally {
+      now.mockRestore();
+      await store.destroy();
+    }
   });
 });
 

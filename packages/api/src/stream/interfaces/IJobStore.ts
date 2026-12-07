@@ -770,6 +770,16 @@ export const STEER_ENQUEUE_QUEUE_FULL = -2;
 export const STEER_ENQUEUE_RECEIPT_FULL = -3;
 
 /** The store rejected a status CAS because its atomic deadline had elapsed. */
+export class JobCreationDeadlineError extends Error {
+  readonly code = 'GENERATION_ADMISSION_EXPIRED';
+  readonly statusCode = 409;
+
+  constructor() {
+    super('The delivery is too old to safely start a generation.');
+    this.name = 'JobCreationDeadlineError';
+  }
+}
+
 export class JobStatusTransitionDeadlineError extends Error {
   readonly notAfterMs: number;
 
@@ -1263,6 +1273,7 @@ export interface IJobStoreV2 extends IJobStore {
     creationAttemptId?: string,
     expectedPredecessorCreatedAt?: number,
     rejectActivePredecessor?: boolean,
+    notAfterMs?: number,
   ): Promise<CreatedJobData>;
 
   /** Remove transaction-time predecessor receipts after their handoff was

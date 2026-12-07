@@ -27,6 +27,8 @@ export interface EventStops {
   ) => Promise<{ cutoff: number; applied: boolean }>;
   /** Whether an unexpired receipt covers the event, even before Stop is applied. */
   covers: (connection: Scope, item: string, occurredAt: number) => Promise<boolean>;
+  /** Latest active signed Stop on this item that covers the original event, if any. */
+  cutoff: (connection: Scope, item: string, occurredAt: number) => Promise<number | undefined>;
   applied: (connection: Scope, key: string) => Promise<void>;
 }
 
@@ -91,6 +93,23 @@ export function createEventStops(mongoose: typeof import('mongoose')): EventStop
           expiresAt: { $gt: new Date() },
         }).read('primary');
         return receipt != null;
+      }),
+    cutoff: (connection, item, occurredAt) =>
+      runAsSystem(async () => {
+        await indexed();
+        const receipt = await Model.findOne(
+          {
+            ...scope(connection),
+            item,
+            cutoff: { $gte: occurredAt },
+            expiresAt: { $gt: new Date() },
+          },
+          { cutoff: 1, _id: 0 },
+        )
+          .sort({ cutoff: -1 })
+          .read('primary')
+          .lean<Pick<Receipt, 'cutoff'>>();
+        return receipt?.cutoff;
       }),
     applied: (connection, key) =>
       runAsSystem(async () => {

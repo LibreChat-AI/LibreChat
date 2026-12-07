@@ -184,6 +184,7 @@ const columns: Record<Field, string> = {
   abortSource: 'abortSource',
   abortPersistedAt: 'abortPersistedAt',
   jobCreatedAt: 'jobCreatedAt',
+  stopItem: 'stopItem',
   reply: 'reply',
 };
 
@@ -217,6 +218,7 @@ const read: { [K in Field]: (row: Row) => TriggerRun[K] | undefined } = {
   abortSource: (row) => row.abortSource,
   abortPersistedAt: (row) => row.abortPersistedAt,
   jobCreatedAt: (row) => row.jobCreatedAt,
+  stopItem: (row) => row.stopItem,
   // Where a reply goes is the run's own business; an owner's read is told how it went.
   reply: (row) =>
     row.reply?.state == null
@@ -1361,7 +1363,7 @@ export function createTriggerRuns(mongoose: typeof import('mongoose')): TriggerR
       const eligible = {
         kind: 'subscription',
         subject: { $in: scope.subjects },
-        'reply.item': scope.item,
+        $or: [{ stopItem: scope.item }, { stopItem: { $exists: false }, 'reply.item': scope.item }],
         scheduledFor: { $lte: new Date(scope.cutoff) },
         ...(scope.tenantId ? { tenantId: scope.tenantId } : tenantPartitionFilter('Run Stop')),
       };

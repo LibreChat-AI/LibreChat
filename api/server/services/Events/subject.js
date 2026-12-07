@@ -44,6 +44,11 @@ module.exports = createSubscriptionHost({
   usable: (connection, user) => require('./sharing').usable(connection, user),
   runs: createTriggerRuns(mongoose),
   stops: createEventStops(mongoose),
+  generation: {
+    getEpoch: (id) => GenerationJobManager.getGenerationEpoch(id),
+    getJob: (id) => GenerationJobManager.getJob(id),
+    getConvo: methods.getConvo,
+  },
   isOutOfBalance: createRunBalanceCheck(
     {
       getAppConfig,

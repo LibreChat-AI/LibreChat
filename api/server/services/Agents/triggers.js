@@ -74,6 +74,7 @@ const watchContinueAdapter = createWatchContinueResolver({
   getMessages: methods.getMessages,
   recovery: {
     runs: createTriggerRuns(mongoose),
+    getDelivery: methods.getAgentTriggerDelivery,
     stops: createEventStops(mongoose),
     getConvo: methods.getConvo,
     getEpoch: (id) => GenerationJobManager.getGenerationEpoch(id),

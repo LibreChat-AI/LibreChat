@@ -314,7 +314,11 @@ export function createReceive(deps: ReceiveDeps) {
           if (occurrence.stop !== true) continue;
           await cancel(connection, occurrence, source, {
             identity: delivery.key ?? delivery.digest,
-            expiresAt: new Date(now() + (settings.keepMs ?? retentionMs(undefined))),
+            // Keep coverage at least as long as a delivery at the signed cutoff
+            // could still pass admission, even when Linear's clock leads ours.
+            expiresAt: new Date(
+              Math.max(now(), occurrence.occurredAt) + (settings.keepMs ?? retentionMs(undefined)),
+            ),
           });
         }
       }

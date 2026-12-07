@@ -181,8 +181,31 @@ describe('durable event Stop', () => {
     await store.record(connection, 'expired', ITEM, STOP + 10, expired);
     await store.record(connection, 'live', ITEM, STOP, new Date(Date.now() + 10_000));
     await expect(store.covers(connection, ITEM, STOP)).resolves.toBe(true);
+    await expect(store.cutoff(connection, ITEM, STOP)).resolves.toBe(STOP);
+    await expect(store.cutoff({ id: connection.id }, ITEM, STOP)).resolves.toBeUndefined();
     await expect(store.covers(connection, ITEM, STOP + 1)).resolves.toBe(false);
     await expect(store.covers({ id: connection.id }, ITEM, STOP)).resolves.toBe(false);
+  });
+
+  it('stops grouped runs without a reply destination, by their concrete item', async () => {
+    const make = (key: string, stopItem: string) =>
+      ScheduleRun.create({
+        kind: 'subscription',
+        subject: 'sub_1',
+        deliveryKey: key,
+        tenantId: 'tenant-1',
+        user: owner,
+        firedAt: new Date(STOP),
+        scheduledFor: new Date(STOP),
+        status: 'started',
+        stopItem,
+      });
+    await make('concrete', ITEM);
+    await make('group-key', 'linear:team:group');
+    await make('other-session', 'linear:session:other');
+    expect((await runs.requestStop(scope)).running.map((row) => row.ref.delivery.key)).toEqual([
+      'concrete',
+    ]);
   });
 
   it('marks only eligible legacy run rows, and fences the answered lookup too', async () => {
