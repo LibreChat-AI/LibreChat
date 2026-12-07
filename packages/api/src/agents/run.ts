@@ -9,6 +9,7 @@ import {
   GraphEvents,
   HookRegistry,
   ProviderTextProtectionError,
+  ToolResultProtectionError,
 } from '@librechat/agents';
 import {
   hasActivePiiPatterns,
@@ -145,6 +146,7 @@ import {
 import { resolveToolApprovalPolicy, exemptAskUserQuestionFromApproval } from '~/agents/hitl/policy';
 import { applyCustomHandoffPromptKeyCompatibility } from '~/agents/handoffPromptKeyCompatibility';
 import { stripIntentFromToolRegistry, stripIntentFromToolDefinitions } from '~/agents/intent';
+import { assertCalculatorSurface, createCalculatorProtection } from '~/protection/calculator';
 import { resolveAgentBuilderRunApproval, removeAgentBuilderTools } from '~/agents/builder';
 import { createAgentToolApprovalSession, bindRunToolApprovalSession } from './hitl/modes';
 import { resolveConfigHeaders, resolveModelHeaders, mergeHeaders } from '~/utils/headers';
@@ -167,6 +169,7 @@ import { createSafeUser, createSafeAgent } from '~/utils/env';
 import { shareDeferredDefinitions } from '~/agents/deferral';
 import { buildToolApprovalHooks } from '~/agents/hitl/hooks';
 import { getAgentCheckpointer } from '~/agents/checkpointer';
+import { protectCalculatorHandler } from '~/agents/handlers';
 import { getPluginHookSource } from '~/agents/hooks/source';
 import { getOpenAIConfig } from '~/endpoints/openai/config';
 import { createStepBudgetHook } from '~/agents/stepBudget';
@@ -2703,8 +2706,43 @@ export async function createRun({
       ) === true,
   );
   const output = appConfig?.config?.outputProtection;
+  const toolText = output?.toolText;
+  if (toolText != null) {
+    if (
+      output?.version !== 1 ||
+      output.assistantText != null ||
+      !interactiveAssistant ||
+      registration != null ||
+      !streaming ||
+      summarizeOnly ||
+      initialSummary != null ||
+      eventActorCheckpointing ||
+      grantExecution != null ||
+      granted ||
+      sdkResumeState != null ||
+      sessionStartSource === 'resume' ||
+      watch != null ||
+      clientToolNames?.size ||
+      agents.length !== 1 ||
+      agents[0].edges?.length ||
+      agents[0].subagents?.enabled ||
+      agents[0].subagentAgentConfigs?.length ||
+      agents[0].hasDeferredTools ||
+      agents[0].backgroundToolNames?.length ||
+      agents[0].intentToolNames?.length ||
+      agents[0].codeEnvAvailable ||
+      agentRequestsAskUserQuestion(agents[0]) ||
+      getPluginHookSource()?.hasHooks() === true
+    ) {
+      throw new ToolResultProtectionError('unsupported');
+    }
+    hitlCapable = false;
+    steering = undefined;
+  }
+  const toolProtection = toolText == null ? undefined : createCalculatorProtection(toolText);
   if (
     output !== undefined &&
+    toolText == null &&
     (!interactiveAssistant ||
       output?.version !== 1 ||
       output.assistantText == null ||
@@ -2718,13 +2756,15 @@ export async function createRun({
   ) {
     throw new ProviderTextProtectionError('unsupported');
   }
-  const protection = output == null ? undefined : createAssistantProtection(output.assistantText!);
+  const protection =
+    output?.assistantText == null ? undefined : createAssistantProtection(output.assistantText);
   if (protection != null) {
     hitlCapable = false;
     if (protection.batching != null) steering = undefined;
     if (messages != null) inspectAssistantHistory(protection, messages, signal);
   }
   const runFilesActive =
+    toolProtection == null &&
     runFiles?.activate(
       resolvedRunId,
       conversationId ?? requestBody?.conversationId ?? '',
@@ -2748,7 +2788,8 @@ export async function createRun({
   // hooks and narrowed tools, and its completion turn resolves the schedule's grant afresh.
   // A grant whose completion turn could not find it again (`detaches` false) still does.
   const foregroundOnly = grantExecution?.enrolled === true && grantExecution.detaches !== true;
-  const activeSubagentTasks = runFilesActive || foregroundOnly ? undefined : subagentTasks;
+  const activeSubagentTasks =
+    toolProtection != null || runFilesActive || foregroundOnly ? undefined : subagentTasks;
   /**
    * Only extract discovered tools if:
    * 1. We have message history to parse
@@ -3094,7 +3135,11 @@ export async function createRun({
       vision: agent.vision,
       discoveredTools:
         !isSubagent && discoveredTools.size > 0 ? Array.from(discoveredTools) : undefined,
-      summarizationEnabled: protection == null && summarization.enabled && summarizationViable,
+      summarizationEnabled:
+        protection == null &&
+        toolProtection == null &&
+        summarization.enabled &&
+        summarizationViable,
       summarizationConfig: summarization.config,
       ...(!isSubagent && compactionSemanticIndex != null ? { compactionSemanticIndex } : {}),
       initialSummary: isSubagent ? undefined : initialSummary,
@@ -3525,13 +3570,23 @@ export async function createRun({
     preemption = undefined;
   }
   const toolHandler = customHandlers?.[GraphEvents.ON_TOOL_EXECUTE];
+  if (toolProtection != null) assertCalculatorSurface(agentInputs[0], messages);
   const runHandlers =
-    toolHandler != null && preemption != null && isSteerPreemptSupported()
+    toolProtection != null
       ? {
           ...customHandlers,
-          [GraphEvents.ON_TOOL_EXECUTE]: interruptToolHandler(toolHandler, preemption),
+          [GraphEvents.ON_TOOL_EXECUTE]: protectCalculatorHandler(
+            toolHandler,
+            agents[0].id,
+            signal,
+          ),
         }
-      : customHandlers;
+      : toolHandler != null && preemption != null && isSteerPreemptSupported()
+        ? {
+            ...customHandlers,
+            [GraphEvents.ON_TOOL_EXECUTE]: interruptToolHandler(toolHandler, preemption),
+          }
+        : customHandlers;
 
   const assistantModel =
     protection == null
@@ -3555,6 +3610,7 @@ export async function createRun({
     tokenCounter,
     customHandlers: runHandlers,
     ...(protection != null && { providerTextProtection: protection }),
+    ...(toolProtection != null && { toolResultProtection: toolProtection }),
     initialSessions,
     calibrationRatio,
     fadingTier,
@@ -3580,7 +3636,7 @@ export async function createRun({
     // `interrupt()` from its tool body, which must run inside the Pregel task
     // frame — a speculative eager execution could never pause the run.
     eagerEventToolExecution: {
-      enabled: eagerToolExecution,
+      enabled: toolProtection == null && eagerToolExecution,
       excludeToolNames: [
         CREATE_FILE_TOOL_NAME,
         EDIT_FILE_TOOL_NAME,
@@ -3626,7 +3682,7 @@ export async function createRun({
     // feedback route in api/server/routes/messages.js). No-op unless Langfuse
     // tracing is enabled. Requires @librechat/agents >= 3.2.21.
     langfuse:
-      protection != null
+      protection != null || toolProtection != null
         ? { enabled: false }
         : buildLangfuseConfig({
             appConfig,
@@ -3680,6 +3736,9 @@ export async function createRun({
         },
       })
     : await Run.create(runConfig);
+  if (toolProtection != null && run.Graph?.toolResultProtection !== toolProtection) {
+    throw new ToolResultProtectionError('incompatible');
+  }
   if (assistantModel != null) {
     if (run.Graph == null || run.Graph.providerTextProtection !== protection) {
       throw new ProviderTextProtectionError('incompatible');

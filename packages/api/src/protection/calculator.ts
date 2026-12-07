@@ -1,0 +1,111 @@
+import {
+  DEFAULT_PII_REDACTION_MAX_CHARACTERS,
+  toolTextProtectionSchema,
+} from 'librechat-data-provider';
+import {
+  Calculator,
+  CalculatorToolName,
+  Providers,
+  ToolResultProtectionError,
+  TOOL_RESULT_PROTECTION_VERSION,
+} from '@librechat/agents';
+import type { AgentInputs, ToolResultProtection } from '@librechat/agents';
+import type { BaseMessage } from '@librechat/agents/langchain/messages';
+import type { TCustomConfig } from 'librechat-data-provider';
+import { createPatternContentInspector } from './detectors/pattern';
+import { runOutsideTracing } from '~/utils/tracing';
+
+type Policy = NonNullable<NonNullable<TCustomConfig['outputProtection']>['toolText']>;
+const compiled = new WeakMap<Policy, ToolResultProtection>();
+
+export function createCalculatorProtection(config: Policy): ToolResultProtection {
+  if (TOOL_RESULT_PROTECTION_VERSION !== 1) throw new ToolResultProtectionError('incompatible');
+  const previous = compiled.get(config);
+  if (previous != null) return previous;
+  const parsed = toolTextProtectionSchema.safeParse(config);
+  if (!parsed.success) throw new ToolResultProtectionError('incompatible');
+  const { timeoutMs, maxCharacters = DEFAULT_PII_REDACTION_MAX_CHARACTERS } = parsed.data;
+  let detector: ReturnType<typeof createPatternContentInspector>;
+  try {
+    detector = createPatternContentInspector(parsed.data, { linearTime: true });
+  } catch {
+    throw new ToolResultProtectionError('unavailable');
+  }
+  // The SDK budgets both copies of the text and its inspection bookkeeping.
+  const maxAttemptBytes = maxCharacters * 16 + 65_536;
+  const policy: ToolResultProtection = {
+    version: 1,
+    toolNames: [CalculatorToolName],
+    timeoutMs,
+    maxAttemptBytes,
+    maxBufferedBytes: Math.max(8_388_608, maxAttemptBytes),
+    classify: (text) =>
+      /^[\[{<]/u.test(text.trimStart()) || /[`\p{Cc}]/u.test(text) ? 'unsupported' : 'prose',
+    inspect({ content, target, signal }) {
+      if (signal.aborted) return { version: 1, ok: false, error: { code: 'cancelled' } };
+      if (content.length > maxCharacters) {
+        return { version: 1, ok: false, error: { code: 'overflow' } };
+      }
+      const finding = detector.inspectFragment({
+        ...target,
+        id: 'calculator.output',
+        path: '/output',
+        format: 'plain',
+        treatment: 'inspect_only',
+        text: content,
+      });
+      return finding != null
+        ? { version: 1, ok: false, error: { code: 'blocked' } }
+        : { version: 1, ok: true, value: { content, replacements: 0, categories: [] } };
+    },
+  };
+  compiled.set(config, policy);
+  return policy;
+}
+
+export function assertCalculatorSurface(
+  agent: AgentInputs,
+  messages?: readonly BaseMessage[],
+): void {
+  const options = agent.clientOptions;
+  const definition = agent.toolDefinitions?.[0];
+  const entry = agent.toolRegistry?.get(CalculatorToolName);
+  if (
+    agent.provider !== Providers.OPENAI ||
+    options == null ||
+    ('useResponsesApi' in options && options.useResponsesApi === true) ||
+    ('fallbacks' in options && Array.isArray(options.fallbacks) && options.fallbacks.length > 0) ||
+    messages?.length !== 1 ||
+    messages[0]._getType() !== 'human' ||
+    typeof messages[0].content !== 'string' ||
+    agent.tools?.length ||
+    agent.graphTools?.length ||
+    agent.subagentConfigs?.length ||
+    agent.toolDefinitions?.length !== 1 ||
+    definition?.name !== CalculatorToolName ||
+    definition.defer_loading === true ||
+    agent.toolRegistry?.size !== 1 ||
+    entry?.name !== CalculatorToolName ||
+    entry.serverName != null ||
+    entry.toolType !== 'builtin' ||
+    entry.defer_loading === true ||
+    entry.allowed_callers?.some((caller) => caller !== 'direct')
+  ) {
+    throw new ToolResultProtectionError('unsupported');
+  }
+}
+
+/** The exact built-in's body does not enter LangChain's raw tool-end callback path. */
+export async function invokeProtectedCalculator(tool: unknown, input: string): Promise<string> {
+  if (!(tool instanceof Calculator) || Object.getPrototypeOf(tool) !== Calculator.prototype) {
+    throw new ToolResultProtectionError('unsupported');
+  }
+  let result: unknown;
+  try {
+    result = await runOutsideTracing(() => Calculator.prototype._call.call(tool, input));
+  } catch {
+    throw new ToolResultProtectionError('unavailable');
+  }
+  if (typeof result !== 'string') throw new ToolResultProtectionError('unsupported');
+  return result;
+}

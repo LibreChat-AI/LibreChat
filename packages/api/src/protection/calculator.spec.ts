@@ -1,0 +1,302 @@
+import { HumanMessage } from '@librechat/agents/langchain/messages';
+import {
+  FileSources,
+  outputProtectionSchema,
+  setPiiRegexProgramSizer,
+} from 'librechat-data-provider';
+import {
+  Calculator,
+  CalculatorToolDefinition,
+  createContentAggregator,
+  GraphEvents,
+  Providers,
+  ToolResultProtectionError,
+} from '@librechat/agents';
+import type { ContentAggregator, EventHandler, ToolExecuteBatchRequest } from '@librechat/agents';
+import type { BaseChatModel } from '@langchain/core/language_models/chat_models';
+import { InMemoryEventTransport } from '~/stream/implementations/InMemoryEventTransport';
+import { createToolExecuteHandler, protectCalculatorHandler } from '~/agents/handlers';
+import { InMemoryJobStore } from '~/stream/implementations/InMemoryJobStore';
+import { GenerationJobManagerClass } from '~/stream/GenerationJobManager';
+import { getUserFacingRequestError } from '~/agents/failures/terminal';
+import { getPiiRegexProgramSize } from './programSize';
+import { createRun } from '~/agents/run';
+
+const canary = 'synthetic private marker';
+const toolText = {
+  timeoutMs: 5_000,
+  maxCharacters: 80,
+  starterPatterns: [],
+  customPatterns: [{ id: 'canary', label: 'Canary', regex: canary }],
+};
+const outputProtection = { version: 1 as const, toolText };
+const definition = {
+  name: CalculatorToolDefinition.name,
+  description: CalculatorToolDefinition.description,
+  parameters: { ...CalculatorToolDefinition.schema, required: ['input'] },
+};
+const agent = {
+  id: 'agent_calculator',
+  name: 'Calculator',
+  provider: Providers.OPENAI,
+  description: '',
+  avatar: null,
+  created_at: 0,
+  model: 'gpt-4o-mini',
+  model_parameters: {
+    model: 'gpt-4o-mini',
+    apiKey: 'test-key',
+    useResponsesApi: false,
+    temperature: null,
+    maxContextTokens: null,
+    max_context_tokens: null,
+    max_output_tokens: null,
+    top_p: null,
+    frequency_penalty: null,
+    presence_penalty: null,
+  },
+  toolDefinitions: [definition],
+  toolRegistry: new Map([[definition.name, { ...definition, toolType: 'builtin' as const }]]),
+};
+const call = { id: 'call_calc', name: definition.name, args: { input: '6 * 7' } };
+
+beforeAll(() => setPiiRegexProgramSizer(getPiiRegexProgramSize));
+
+async function fixture(
+  overrides: Partial<Parameters<typeof createRun>[0]> = {},
+  manager?: GenerationJobManagerClass,
+) {
+  const controller = new AbortController();
+  const messages = [new HumanMessage('Please calculate the answer.')];
+  const toolEndCallback = jest.fn();
+  const loader = jest.fn(async () => ({ loadedTools: [new Calculator()] }));
+  const handler = createToolExecuteHandler({ loadTools: loader, toolEndCallback });
+  const event = jest.fn();
+  const { contentParts, aggregateContent } = createContentAggregator();
+  const streamId = 'calculator-output';
+  if (manager != null) {
+    const job = await manager.createJob(streamId, 'owner', streamId);
+    manager.setContentParts(
+      streamId,
+      contentParts as NonNullable<(typeof contentParts)[number]>[],
+      job.createdAt,
+    );
+  }
+  const capture: EventHandler = {
+    handle: async (eventName, data) => {
+      const payload = { event: eventName, data } as Parameters<ContentAggregator>[0];
+      event(payload);
+      aggregateContent(payload);
+      await manager?.emitChunk(streamId, payload);
+    },
+  };
+  const run = await createRun({
+    agents: [agent],
+    messages,
+    signal: controller.signal,
+    interactiveAssistant: true,
+    tokenCounter: () => 1,
+    appConfig: {
+      fileStrategy: FileSources.local,
+      imageOutputType: 'png',
+      config: { outputProtection },
+    },
+    customHandlers: {
+      [GraphEvents.ON_TOOL_EXECUTE]: handler,
+      [GraphEvents.TOOL_END]: { handle: toolEndCallback },
+      [GraphEvents.ON_RUN_STEP]: capture,
+      [GraphEvents.ON_RUN_STEP_DELTA]: capture,
+      [GraphEvents.ON_RUN_STEP_COMPLETED]: capture,
+    },
+    ...overrides,
+  });
+  run.Graph!.overrideTestModel(['', 'Calculation complete.'], 1, [{ ...call, type: 'tool_call' }]);
+  const model = run.Graph!.overrideModel as BaseChatModel;
+  const modelStream = jest.spyOn(model, '_streamResponseChunks');
+  return {
+    run,
+    loader,
+    handler,
+    event,
+    toolEndCallback,
+    controller,
+    modelStream,
+    contentParts,
+    resume: () => manager?.getResumeState(streamId),
+    stream: () => run.processStream({ messages }, { version: 'v2', signal: controller.signal }),
+  };
+}
+
+it('admits only a single block-only output policy', () => {
+  expect(outputProtectionSchema.safeParse(outputProtection).success).toBe(true);
+  for (const invalid of [
+    { version: 1 },
+    { version: 2, toolText },
+    { version: 1, toolText, assistantText: { timeoutMs: 10 } },
+    { version: 1, toolText: { ...toolText, action: 'audit' } },
+    { version: 1, toolText: { ...toolText, toolNames: ['other'] } },
+  ])
+    expect(outputProtectionSchema.safeParse(invalid).success).toBe(false);
+});
+
+it('releases approved text to model reuse, events, and the job snapshot only after inspection', async () => {
+  const manager = new GenerationJobManagerClass();
+  manager.configure({
+    jobStore: new InMemoryJobStore(),
+    eventTransport: new InMemoryEventTransport(),
+    isRedis: false,
+  });
+  manager.initialize();
+  try {
+    const { run, stream, resume, loader, toolEndCallback, event, modelStream, contentParts } =
+      await fixture({}, manager);
+    const invoke = jest.spyOn(Calculator.prototype, '_call');
+    const policy = run.Graph!.toolResultProtection!;
+    const inspect = policy.inspect;
+    let start!: () => void;
+    let finish!: () => void;
+    const started = new Promise<void>((resolve) => {
+      start = resolve;
+    });
+    const hold = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    jest.spyOn(policy, 'inspect').mockImplementationOnce(async (input) => {
+      start();
+      await hold;
+      return inspect(input);
+    });
+    const pending = stream();
+    try {
+      await Promise.race([started, pending]);
+      expect(modelStream).toHaveBeenCalledTimes(1);
+      expect(JSON.stringify(event.mock.calls)).not.toContain('"output":"42"');
+      expect(JSON.stringify(await resume())).not.toContain('"output":"42"');
+    } finally {
+      finish();
+      await pending;
+    }
+    expect(loader).toHaveBeenCalledTimes(1);
+    expect(invoke).toHaveBeenCalledTimes(1);
+    expect(toolEndCallback).not.toHaveBeenCalled();
+    expect(JSON.stringify(event.mock.calls)).toContain('"output":"42"');
+    expect(JSON.stringify(event.mock.calls)).toContain(call.id);
+    expect(JSON.stringify(contentParts)).toContain('"output":"42"');
+    expect(JSON.stringify(await resume())).toContain('"output":"42"');
+    expect(modelStream).toHaveBeenCalledTimes(2);
+    expect(JSON.stringify(modelStream.mock.calls[1][0])).toContain('42');
+  } finally {
+    await manager.destroy();
+  }
+});
+
+it.each([
+  ['blocked', canary],
+  ['unsupported', '[1, 2]'],
+  ['overflow', 'a'.repeat(81)],
+] as const)('withholds %s results before any completion or model reuse', async (code, text) => {
+  const { stream, toolEndCallback, event, modelStream } = await fixture();
+  const invoke = jest.spyOn(Calculator.prototype, '_call').mockResolvedValue(text);
+  await expect(stream()).rejects.toMatchObject({ code });
+  expect(invoke).toHaveBeenCalledTimes(1);
+  expect(toolEndCallback).not.toHaveBeenCalled();
+  expect(JSON.stringify(event.mock.calls)).not.toContain(text);
+  expect(modelStream).toHaveBeenCalledTimes(1);
+});
+
+it('does not fall back when the SDK inspector is unavailable or times out', async () => {
+  for (const code of ['unavailable', 'timeout'] as const) {
+    const { run, stream, event, modelStream } = await fixture({
+      appConfig: {
+        fileStrategy: FileSources.local,
+        imageOutputType: 'png',
+        config: { outputProtection: { version: 1, toolText: { ...toolText, timeoutMs: 50 } } },
+      },
+    });
+    const policy = run.Graph!.toolResultProtection!;
+    const inspect = jest.spyOn(policy, 'inspect').mockImplementation(() => {
+      if (code === 'unavailable') throw new Error(canary);
+      return new Promise(() => {});
+    });
+    await expect(stream()).rejects.toMatchObject({ code });
+    expect(inspect).toHaveBeenCalledTimes(1);
+    inspect.mockRestore();
+    expect(JSON.stringify(event.mock.calls)).not.toContain('"output":"42"');
+    expect(modelStream).toHaveBeenCalledTimes(1);
+  }
+});
+
+it('does not publish tool exceptions and sends a separate stable error code', async () => {
+  const { stream, toolEndCallback, event } = await fixture();
+  const invoke = jest.spyOn(Calculator.prototype, '_call').mockRejectedValue(new Error(canary));
+  const error: unknown = await stream().catch((error) => error);
+  expect(error).toBeInstanceOf(ToolResultProtectionError);
+  expect(error).toMatchObject({ code: 'unavailable' });
+  expect(getUserFacingRequestError('fallback', error as Error)).toBe(
+    '{"type":"tool_output_withheld"}',
+  );
+  expect(invoke).toHaveBeenCalledTimes(1);
+  expect(toolEndCallback).not.toHaveBeenCalled();
+  expect(JSON.stringify(event.mock.calls)).not.toContain(canary);
+});
+
+it('does not execute the same call after rejection or publish a late result after Stop', async () => {
+  const controller = new AbortController();
+  const loader = jest.fn(async () => ({ loadedTools: [new Calculator()] }));
+  const handler = protectCalculatorHandler(
+    createToolExecuteHandler({ loadTools: loader }),
+    agent.id,
+    controller.signal,
+  );
+  let finish!: (value: string) => void;
+  let start!: () => void;
+  const started = new Promise<void>((resolve) => {
+    start = resolve;
+  });
+  const invoke = jest.spyOn(Calculator.prototype, '_call').mockImplementation(() => {
+    start();
+    return new Promise<string>((resolve) => {
+      finish = resolve;
+    });
+  });
+  const batch: ToolExecuteBatchRequest = {
+    agentId: agent.id,
+    toolCalls: [call],
+    resolve: jest.fn(),
+    reject: jest.fn(),
+    onResult: jest.fn(),
+  };
+  const first = handler.handle(GraphEvents.ON_TOOL_EXECUTE, batch);
+  await started;
+  await handler.handle(GraphEvents.ON_TOOL_EXECUTE, batch);
+  expect(batch.reject).toHaveBeenNthCalledWith(1, expect.objectContaining({ code: 'unsupported' }));
+  controller.abort();
+  finish(canary);
+  await first;
+  expect(batch.reject).toHaveBeenNthCalledWith(2, expect.objectContaining({ code: 'cancelled' }));
+  expect(invoke).toHaveBeenCalledTimes(1);
+  expect(batch.resolve).not.toHaveBeenCalled();
+  expect(batch.onResult).not.toHaveBeenCalled();
+});
+
+it.each([
+  { interactiveAssistant: false },
+  { agents: [{ ...agent, provider: Providers.GOOGLE }] },
+  {
+    agents: [{ ...agent, model_parameters: { ...agent.model_parameters, useResponsesApi: true } }],
+  },
+  { eventActorCheckpointing: true },
+  { messages: [new HumanMessage('First'), new HumanMessage('Second')] },
+  { agents: [{ ...agent, toolDefinitions: [...agent.toolDefinitions, { name: 'other' }] }] },
+  { agents: [{ ...agent, backgroundToolNames: ['calculator'] }] },
+  {
+    agents: [
+      {
+        ...agent,
+        toolRegistry: new Map([[definition.name, { ...definition, toolType: 'mcp' as const }]]),
+      },
+    ],
+  },
+])('rejects unadmitted topology before creating a run ($#)', async (overrides) => {
+  await expect(fixture(overrides)).rejects.toMatchObject({ code: 'unsupported' });
+});

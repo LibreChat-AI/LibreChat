@@ -1,6 +1,11 @@
 import yaml from 'js-yaml';
 import { Types } from 'mongoose';
-import { Constants, ToolEndHandler } from '@librechat/agents';
+import {
+  Constants,
+  ToolEndHandler,
+  CalculatorToolName,
+  ToolResultProtectionError,
+} from '@librechat/agents';
 import {
   logger,
   normalizeSkillFrontmatterKeys,
@@ -159,6 +164,7 @@ import { CODE_FILE_CONTEXT_ROOTS, getCodeFileLocation } from '~/files/code/primi
 import { resolveCallerCapabilityProjectionSnapshot } from './callerCapabilities';
 import { SteerToolInterrupt, interruptedToolResult } from './steering/tools';
 import { BACKGROUND_TOOL_INVOCATION_CONFIG_KEY } from './invocation';
+import { invokeProtectedCalculator } from '~/protection/calculator';
 import { mergeCodeFilesIntoContext } from './codeFilesSession';
 import { toolValidationFeedback } from './validationFeedback';
 import { explainWorkspacePathRejection } from '~/code/paths';
@@ -5701,6 +5707,75 @@ function getToolFailureFeedback(content: ToolExecuteResult['content']): string {
   return messages.join('\n') || 'Tool execution failed.';
 }
 
+const calculatorLoaders = new WeakMap<EventHandler, ToolExecuteOptions['loadTools']>();
+
+/** A protected batch has no host-owned output observers or alternate execution path. */
+export function protectCalculatorHandler(
+  handler: EventHandler | undefined,
+  agentId: string,
+  signal: AbortSignal,
+): EventHandler {
+  const load = handler != null ? calculatorLoaders.get(handler) : undefined;
+  if (load == null) throw new ToolResultProtectionError('incompatible');
+  const claimed = new Set<string>();
+  return {
+    handle: async (_event, batch: ToolExecuteBatchRequest) => {
+      const active =
+        batch.signal != null && batch.signal !== signal
+          ? AbortSignal.any([signal, batch.signal])
+          : signal;
+      try {
+        if (active.aborted) throw new ToolResultProtectionError('cancelled');
+        const [call] = batch.toolCalls;
+        if (
+          batch.agentId !== agentId ||
+          batch.executionContext != null ||
+          batch.toolCalls.length !== 1 ||
+          call.name !== CalculatorToolName ||
+          !call.id ||
+          claimed.has(call.id) ||
+          call.runtimeSessionHint != null ||
+          call.codeSessionContext != null ||
+          call.args == null ||
+          Object.keys(call.args).length !== 1 ||
+          typeof call.args.input !== 'string'
+        ) {
+          throw new ToolResultProtectionError('unsupported');
+        }
+        // Keep the claim even if dispatch or SDK inspection fails.
+        claimed.add(call.id);
+        const { loadedTools, configurable } = await runOutsideTracing(() =>
+          load(
+            [CalculatorToolName],
+            agentId,
+            batch.configurable,
+            batch.callerCapabilityProjection,
+            active,
+          ),
+        );
+        if (loadedTools.length !== 1) throw new ToolResultProtectionError('unsupported');
+        const req = (configurable?.req ?? batch.configurable?.req) as ServerRequest | undefined;
+        if (active.aborted) throw new ToolResultProtectionError('cancelled');
+        if (filteredToolArgumentsResult(call, req, call.args) != null) {
+          throw new ToolResultProtectionError('blocked');
+        }
+        const content = await invokeProtectedCalculator(loadedTools[0], call.args.input);
+        if (active.aborted) throw new ToolResultProtectionError('cancelled');
+        if (filteredToolOutputResult(call, req, { content }) != null) {
+          throw new ToolResultProtectionError('blocked');
+        }
+        batch.resolve([{ toolCallId: call.id, status: 'success', content }]);
+      } catch (error) {
+        batch.reject(
+          error instanceof ToolResultProtectionError
+            ? error
+            : new ToolResultProtectionError('unavailable'),
+        );
+      }
+    },
+  };
+}
+
 export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): EventHandler {
   const authoredSkills = new AuthoredSkillState();
   const resumedSkillConfigurables = new Map<string, Record<string, unknown>>();
@@ -8058,5 +8133,6 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
     },
   };
   authoredSkills.bind(handler);
+  calculatorLoaders.set(handler, loadTools);
   return handler;
 }
