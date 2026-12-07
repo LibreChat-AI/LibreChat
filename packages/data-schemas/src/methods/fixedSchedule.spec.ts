@@ -347,8 +347,8 @@ it.each(['no abort', 'lost Stop ack', 'unbound Stop ack'])(
         fixedScheduleTarget: conversationId,
         firedAt: scheduledFor,
       });
-      expect(await methods.getFixedScheduleTarget({ ...ref, deliveryKey })).toBe(true);
-      expect(await methods.getFixedScheduleTarget({ ...ref, deliveryKey: 'other' })).toBe(false);
+      expect(await methods.admitFixedScheduleRun({ ...ref, deliveryKey: 'other' })).toBe(false);
+      expect(await methods.admitFixedScheduleRun({ ...ref, deliveryKey })).toBe(true);
       // The reservation can be visible to dispatch before the conversation CAS.
       await expect(
         withFixedScheduleWriter({ user: String(owner), conversationId, tenantId, token }, () =>
@@ -408,4 +408,124 @@ it.each(['no abort', 'lost Stop ack', 'unbound Stop ack'])(
       await expect(hold.claim({ user: String(owner), conversationId })).resolves.toBeUndefined();
     });
   },
+);
+
+const schedules = createScheduleMethods(mongoose);
+
+async function reserve(fixed = true) {
+  const ref = {
+    scheduleId: randomUUID(),
+    scheduledFor: new Date(),
+    userId: new mongoose.Types.ObjectId().toString(),
+    tenantId,
+    conversationId: randomUUID(),
+    deliveryKey: randomUUID(),
+  };
+  const { userId, ...row } = ref;
+  await schedules.reserveStartedRun({
+    ...row,
+    user: new mongoose.Types.ObjectId(userId),
+    ...(fixed && { fixedScheduleTarget: ref.conversationId }),
+  });
+  return ref;
+}
+
+it('lets only one of concurrent fixed creators proceed and never cancels their admission', () =>
+  inTenant(async () => {
+    const ref = await reserve();
+    const winners = await Promise.all(
+      Array.from({ length: 8 }, () => createScheduleMethods(mongoose).admitFixedScheduleRun(ref)),
+    );
+    expect(winners.filter(Boolean)).toHaveLength(1);
+    // The creator can disappear before createJob; a fresh caller still cannot take over.
+    await schedules.deleteScheduleRun(
+      ref.scheduleId,
+      ref.scheduledFor,
+      'started',
+      ref.conversationId,
+    );
+    const replay = createScheduleMethods(mongoose);
+    await expect(replay.admitFixedScheduleRun(ref)).resolves.toBe(false);
+    await expect(replay.cancelFixedScheduleRun(ref)).resolves.toBe(false);
+    expect(
+      await mongoose.models.ScheduleRun.findOne({ scheduleId: ref.scheduleId }).select(
+        '+fixedScheduleAdmission',
+      ),
+    ).toMatchObject({ fixedScheduleAdmission: 'admitted' });
+  }));
+
+it('arbitrates admission and cancellation on one row and replays only the cancellation proof', () =>
+  inTenant(async () => {
+    for (const cancelFirst of [false, true]) {
+      const ref = await reserve();
+      const admit = () => schedules.admitFixedScheduleRun(ref);
+      const cancel = () => createScheduleMethods(mongoose).cancelFixedScheduleRun(ref);
+      const cancelRace = cancelFirst ? cancel() : undefined;
+      const [admitted, cancelled] = await Promise.all([admit(), cancelRace ?? cancel()]);
+      expect(Number(admitted) + Number(cancelled)).toBe(1);
+      await expect(admit()).resolves.toBe(false);
+      await expect(cancel()).resolves.toBe(cancelled);
+      if (cancelled) {
+        await schedules.recordRunOutcome({
+          scheduleId: ref.scheduleId,
+          scheduledFor: ref.scheduledFor,
+          status: 'interrupted',
+          clearConversationId: true,
+          autoDisableAfterFailures: 3,
+        });
+        await expect(cancel()).resolves.toBe(true);
+      }
+    }
+  }));
+
+it('matches the whole fixed delivery identity and fails closed for ordinary, legacy, or erased rows', () =>
+  inTenant(async () => {
+    const ref = await reserve();
+    const wrong = [
+      { tenantId: 'tenant-b' },
+      { userId: new mongoose.Types.ObjectId().toString() },
+      { scheduleId: randomUUID() },
+      { scheduledFor: new Date(0) },
+      { conversationId: randomUUID() },
+      { deliveryKey: randomUUID() },
+    ];
+    for (const patch of wrong) {
+      await expect(schedules.admitFixedScheduleRun({ ...ref, ...patch })).resolves.toBe(false);
+      await expect(schedules.cancelFixedScheduleRun({ ...ref, ...patch })).resolves.toBe(false);
+    }
+    const ordinary = await reserve(false);
+    await expect(schedules.admitFixedScheduleRun(ordinary)).resolves.toBe(false);
+    await expect(schedules.cancelFixedScheduleRun(ordinary)).resolves.toBe(false);
+    const query = { scheduleId: ref.scheduleId };
+    await mongoose.models.ScheduleRun.updateOne(query, { $unset: { fixedScheduleAdmission: 1 } });
+    await expect(schedules.admitFixedScheduleRun(ref)).resolves.toBe(false);
+    await expect(schedules.cancelFixedScheduleRun(ref)).resolves.toBe(false);
+    await mongoose.models.ScheduleRun.deleteOne(query);
+    await expect(schedules.admitFixedScheduleRun(ref)).resolves.toBe(false);
+    await expect(schedules.cancelFixedScheduleRun(ref)).resolves.toBe(false);
+  }));
+
+it.each(['admitFixedScheduleRun', 'cancelFixedScheduleRun'] as const)(
+  'does not authorize a creator after %s commits but its response is lost',
+  (decide) =>
+    inTenant(async () => {
+      const ref = await reserve();
+      const collection = mongoose.models.ScheduleRun.collection;
+      const write = collection.updateOne.bind(collection);
+      const lost = new Error('Mongo reply lost after commit');
+      const fault = jest.spyOn(collection, 'updateOne').mockImplementationOnce(async (...args) => {
+        await write(...args);
+        throw lost;
+      });
+      try {
+        await expect(schedules[decide](ref)).rejects.toBe(lost);
+      } finally {
+        fault.mockRestore();
+      }
+      const replay = createScheduleMethods(mongoose);
+      await expect(replay.admitFixedScheduleRun(ref)).resolves.toBe(false);
+      await expect(replay.cancelFixedScheduleRun(ref)).resolves.toBe(
+        decide === 'cancelFixedScheduleRun',
+      );
+    }),
 );

@@ -93,7 +93,8 @@ const {
 
   admitTurnTitle,
   settleStoppedTurn,
-  loadFixedOccurrence,
+  admitFixedOccurrence,
+  canSettleScheduleInitialization,
   persistFixedOccurrence,
   drainFixedOccurrenceSnapshots,
 } = require('@librechat/api');
@@ -108,7 +109,7 @@ const settleTriggeredRun = require('~/server/services/Events/settle');
 const {
   saveMessage,
   settleCompactionSnapshot,
-  getFixedScheduleTarget,
+  admitFixedScheduleRun,
   saveConvo,
   getMessages,
   getConvo,
@@ -1753,10 +1754,10 @@ const ResumableAgentController = async (req, res, next, initializeClient, genera
             ),
           ),
         );
-    const fixedScheduleToken = await loadFixedOccurrence(
+    const fixedScheduleToken = await admitFixedOccurrence(
       req,
       { userId, conversationId, deliveryKey: clientRequestId, isNewConversation: isNewConvo },
-      getFixedScheduleTarget,
+      admitFixedScheduleRun,
     );
     const job = await GenerationJobManager.createJob(streamId, userId, conversationId, {
       startupTelemetry,
@@ -3685,7 +3686,15 @@ const ResumableAgentController = async (req, res, next, initializeClient, genera
           return false;
         })) === true;
     }
-    if (initializationFinalized && !scheduleTerminalOutcomeRecorded) {
+    if (
+      canSettleScheduleInitialization(
+        initializationFinalized,
+        scheduleTerminalOutcomeRecorded,
+        isScheduledFire,
+        isNewConvo,
+        jobCreatedAt,
+      )
+    ) {
       await settleScheduledRun(classifyScheduledFailure(error));
     }
     if (ownedIdempotencyClaim) {

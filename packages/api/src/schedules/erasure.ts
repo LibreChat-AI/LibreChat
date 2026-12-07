@@ -13,6 +13,7 @@ import {
   RESUME_HANDOFF_STALE_MS,
 } from './types';
 import { createIdleRecoveryLoop, resolveIdleCeilingMs } from '~/agents/recovery';
+import { cancelUnstartedFixedOccurrence } from './occurrence';
 import { registerShutdownTask } from '~/app/shutdown';
 
 const SWEEP_MS = 5 * 60_000;
@@ -62,6 +63,7 @@ export interface ScheduleErasureDeps {
     | 'markRunsReconciled'
     | 'finalizeBookkeeping'
     | 'recordRunOutcome'
+    | 'cancelFixedScheduleRun'
   >;
   /** Job state at a run's conversationId; null = confirmed absent, throw = unknown. */
   getJobStatus: (conversationId: string) => Promise<JobState | null>;
@@ -162,6 +164,12 @@ async function settleAbandonedRuns(deps: ScheduleErasureDeps, scheduleId: string
           },
           { preserve: true },
         ))
+      )
+        continue;
+      if (
+        !identity &&
+        run.fixedScheduleTarget != null &&
+        !(await cancelUnstartedFixedOccurrence(run, deps.methods.cancelFixedScheduleRun))
       )
         continue;
       await deps.methods.recordRunOutcome({
@@ -366,6 +374,11 @@ async function settleStrandedRuns(deps: ScheduleErasureDeps): Promise<number> {
       if (delivery.lastError?.certainty !== 'definite' && !deps.canInferOwnerDeathFromMissingJob) {
         continue;
       }
+      if (
+        run.fixedScheduleTarget != null &&
+        !(await cancelUnstartedFixedOccurrence(run, deps.methods.cancelFixedScheduleRun))
+      )
+        continue;
       await deps.methods.recordRunOutcome({
         scheduleId: run.scheduleId,
         scheduledFor: run.scheduledFor,

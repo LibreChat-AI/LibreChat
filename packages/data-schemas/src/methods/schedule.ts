@@ -129,8 +129,13 @@ export interface ScheduleHoldRef {
   conversationId: string;
 }
 
+type FixedDelivery = ScheduleHoldRef & { deliveryKey: string };
+
 export type ScheduleMethods = {
-  getFixedScheduleTarget: (ref: ScheduleHoldRef & { deliveryKey: string }) => Promise<boolean>;
+  /** Only the acknowledged pending → admitted transition authorizes a creator. */
+  admitFixedScheduleRun: (ref: FixedDelivery) => Promise<boolean>;
+  /** True is durable evidence of never_started, including on cancellation replay. */
+  cancelFixedScheduleRun: (ref: FixedDelivery) => Promise<boolean>;
   getScheduleHoldsForRelease: (olderThan: Date, limit: number) => Promise<IScheduleRun[]>;
   releaseSettledScheduleHold: (
     ref: ScheduleHoldRef,
@@ -339,18 +344,42 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
     fixedScheduleTarget: ref.conversationId,
   });
 
-  async function getFixedScheduleTarget(
-    ref: ScheduleHoldRef & { deliveryKey: string },
-  ): Promise<boolean> {
-    const run = await ScheduleRun()
-      .exists({
-        ...fixedRun(ref),
-        deliveryKey: ref.deliveryKey,
+  // Keep the explicit tenant predicate even when the tenant plugin injects its own.
+  const fixedDelivery = (ref: FixedDelivery) => ({
+    $and: [{ ...fixedRun(ref), deliveryKey: ref.deliveryKey }],
+  });
+  const admissionWrite = { timestamps: false, writeConcern: { w: 'majority' as const, j: true } };
+
+  async function admitFixedScheduleRun(ref: FixedDelivery): Promise<boolean> {
+    const result = await ScheduleRun().updateOne(
+      {
+        ...fixedDelivery(ref),
         conversationId: ref.conversationId,
         status: 'started',
-      })
-      .read('primary');
-    return run != null;
+        fixedScheduleAdmission: 'pending',
+        abortRequestedAt: null,
+      },
+      { $set: { fixedScheduleAdmission: 'admitted' } },
+      admissionWrite,
+    );
+    return result.acknowledged && result.modifiedCount === 1;
+  }
+
+  async function cancelFixedScheduleRun(ref: FixedDelivery): Promise<boolean> {
+    const scope = fixedDelivery(ref);
+    const result = await ScheduleRun().updateOne(
+      { ...scope, fixedScheduleAdmission: 'pending', status: 'started' },
+      { $set: { fixedScheduleAdmission: 'never_started' } },
+      admissionWrite,
+    );
+    if (!result.acknowledged) return false;
+    if (result.modifiedCount === 1) return true;
+    // A replay can confirm cancellation, but only after the decision is durable.
+    const cancelled = await ScheduleRun()
+      .exists({ ...scope, fixedScheduleAdmission: 'never_started' })
+      .read('primary')
+      .readConcern('majority');
+    return cancelled != null;
   }
 
   async function getScheduleHoldsForRelease(
@@ -1062,7 +1091,11 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
    */
   async function reserveStartedRun(data: Partial<IScheduleRun>): Promise<TriggerRunReservation> {
     // A reservation always names its occurrence; the row type leaves both columns optional.
-    return runs.reserve(occurrence(data.scheduleId as string, data.scheduledFor as Date), data);
+    const row =
+      data.fixedScheduleTarget == null
+        ? data
+        : { ...data, fixedScheduleAdmission: 'pending' as const };
+    return runs.reserve(occurrence(data.scheduleId as string, data.scheduledFor as Date), row);
   }
 
   /** Capacity-slot occupancy for the allocator: which slots are held by generation
@@ -1624,6 +1657,7 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
       // legitimate long-running generations can hide a newer abandoned run forever.
       ScheduleRun()
         .find({ status: 'started', firedAt: { $lt: olderThan }, kind: null })
+        .select('+fixedScheduleTarget')
         .sort({ reconciledAt: 1, firedAt: 1 })
         .limit(limit)
         .lean<IScheduleRun[]>(),
@@ -1731,9 +1765,14 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
     expectedStatus?: ScheduleRunStatus,
     expectedConversationId?: string,
   ): Promise<void> {
-    await runs.remove(occurrence(scheduleId, scheduledFor), {
-      status: expectedStatus,
-      conversationId: expectedConversationId,
+    // The ordinary pre-enqueue rollback must not discard fixed admission evidence.
+    await ScheduleRun().deleteOne({
+      scheduleId,
+      scheduledFor,
+      fixedScheduleTarget: { $exists: false },
+      fixedScheduleAdmission: { $exists: false },
+      ...(expectedStatus != null && { status: expectedStatus }),
+      ...(expectedConversationId != null && { conversationId: expectedConversationId }),
     });
   }
 
@@ -1775,7 +1814,7 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
   async function getActiveRunsForSchedule(scheduleId: string): Promise<IScheduleRun[]> {
     return ScheduleRun()
       .find({ scheduleId, status: { $in: ACTIVE_RUN_STATUSES } })
-      .select('+checkpointNamespace')
+      .select('+checkpointNamespace +fixedScheduleTarget')
       .lean<IScheduleRun[]>();
   }
 
@@ -1833,6 +1872,7 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
   ): Promise<IScheduleRun[]> {
     return ScheduleRun()
       .find({ user: userId, status: { $in: statuses }, kind: null })
+      .select(statuses === ACTIVE_RUN_STATUSES ? '+fixedScheduleTarget' : '')
       .lean<IScheduleRun[]>();
   }
 
@@ -2168,7 +2208,8 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
   }
 
   return {
-    getFixedScheduleTarget,
+    admitFixedScheduleRun,
+    cancelFixedScheduleRun,
     getScheduleHoldsForRelease,
     releaseSettledScheduleHold,
     ensureScheduleIndexes,

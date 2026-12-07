@@ -1,7 +1,7 @@
 /* eslint jest/no-standalone-expect: ["error", { "additionalTestBlockFunctions": ["testRedis"] }] */
 import Redis from 'ioredis';
 import { fixedOccurrenceToken, tenantStorage } from '@librechat/data-schemas';
-import { fixedOccurrenceDrained, loadFixedOccurrence, persistFixedOccurrence } from './occurrence';
+import { fixedOccurrenceDrained, admitFixedOccurrence, persistFixedOccurrence } from './occurrence';
 import { InMemoryJobStore } from '~/stream/implementations/InMemoryJobStore';
 import { RedisJobStore } from '~/stream/implementations/RedisJobStore';
 import { sanitizeJobMetadata } from '~/stream/metadata';
@@ -28,17 +28,17 @@ const req = {
   },
 };
 
-it('loads only an existing destination enrolled by the verified schedule delivery', async () => {
+it('admits only an existing destination enrolled by the verified schedule delivery', async () => {
   const target = jest.fn(async () => true);
   await expect(
-    loadFixedOccurrence({ ...req, _isAgentTrigger: false }, input, target),
+    admitFixedOccurrence({ ...req, _isAgentTrigger: false }, input, target),
   ).resolves.toBeUndefined();
   await expect(
-    loadFixedOccurrence(req, { ...input, isNewConversation: true }, target),
+    admitFixedOccurrence(req, { ...input, isNewConversation: true }, target),
   ).resolves.toBeUndefined();
   expect(target).not.toHaveBeenCalled();
   await tenantStorage.run(ref, async () => {
-    await expect(loadFixedOccurrence(req, input, target)).resolves.toBe(fixedOccurrenceToken(ref));
+    await expect(admitFixedOccurrence(req, input, target)).resolves.toBe(fixedOccurrenceToken(ref));
     expect(target).toHaveBeenCalledWith({
       ...ref,
       scheduledFor: new Date(ref.scheduledFor),

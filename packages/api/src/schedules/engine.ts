@@ -5,6 +5,7 @@ import type { ScheduleEngineDeps, JobState } from './types';
 import { hasAbortInFlight, hasResumeHandoffInFlight, retainedOutcome } from './types';
 import { isShutdownInProgress, registerShutdownTask } from '~/app/shutdown';
 import { fireSchedule, BALANCE_SKIP_DISABLE_THRESHOLD } from './fire';
+import { cancelUnstartedFixedOccurrence } from './occurrence';
 import { computeNextRunAt } from './cadence';
 
 const TICK_MS = 30_000;
@@ -285,6 +286,13 @@ export function startScheduleEngine(deps: ScheduleEngineDeps): ScheduleEngine {
                 deliveryStatus === 'leased'
               ) {
                 // Admission is still live; the delivery will fire or dead-letter later.
+                continue;
+              }
+              if (
+                (deliveryStatus === 'dead' || ageMs > ORPHAN_RUN_AGE_MS) &&
+                run.fixedScheduleTarget != null &&
+                !(await cancelUnstartedFixedOccurrence(run, deps.methods.cancelFixedScheduleRun))
+              ) {
                 continue;
               }
               if (deliveryStatus === 'dead') {

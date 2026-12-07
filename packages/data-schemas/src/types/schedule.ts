@@ -103,6 +103,7 @@ export interface IScheduleRun {
   conversationId?: string;
   /** Fixed destination, retained independently of public outcome projection until released. */
   fixedScheduleTarget?: string;
+  fixedScheduleAdmission?: 'pending' | 'admitted' | 'never_started';
   checkpointNamespace?: string;
   status: ScheduleRunStatus;
   error?: string;

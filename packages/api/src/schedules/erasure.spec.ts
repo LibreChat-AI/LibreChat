@@ -17,10 +17,14 @@ const oldRun = (overrides: Partial<IScheduleRun> = {}): IScheduleRun =>
 async function sweepOnce(options: {
   canInferOwnerDeathFromMissingJob: boolean;
   job?: JobState | null;
+  fixed?: { cancelled: boolean };
 }) {
   const methods = {
     getDeletingSchedules: jest.fn(async () => [{ id: 'schedule-1' }]),
-    getActiveRunsForSchedule: jest.fn(async () => [oldRun()]),
+    getActiveRunsForSchedule: jest.fn(async () => [
+      oldRun(options.fixed && { fixedScheduleTarget: 'conversation-1', deliveryKey: 'delivery' }),
+    ]),
+    cancelFixedScheduleRun: jest.fn(async () => options.fixed?.cancelled ?? false),
     recordRunOutcome: jest.fn(async () => undefined),
     eraseScheduleIfDrained: jest.fn(async () => false),
     markEraseAttempted: jest.fn(async () => undefined),
@@ -94,6 +98,18 @@ describe('schedule erasure fallback owner-death evidence', () => {
       }),
     );
   });
+
+  it.each([false, true])(
+    'requires a durable fixed cancellation decision (%s) on erasure',
+    async (cancelled) => {
+      const methods = await sweepOnce({
+        canInferOwnerDeathFromMissingJob: true,
+        fixed: { cancelled },
+      });
+      expect(methods.cancelFixedScheduleRun).toHaveBeenCalledTimes(1);
+      expect(methods.recordRunOutcome).toHaveBeenCalledTimes(Number(cancelled));
+    },
+  );
 
   it('still trusts an identity-matched terminal job in an unsafe topology', async () => {
     const methods = await sweepOnce({

@@ -46,6 +46,7 @@ import {
   checkpointStorageConfigs,
 } from '../agents/checkpointer';
 import { isStopConfirmed, PROVIDER_DRAIN_TIMEOUT_MS } from '../stream/interfaces/IJobStore';
+import { cancelUnstartedFixedOccurrence, fixedOccurrenceDrained } from './occurrence';
 import { isShutdownInProgress, getShutdownSignal } from '../app/shutdown';
 import { scheduleMCPFailurePriority } from '~/stream/scheduleFailure';
 import { fireSchedule, BALANCE_SKIP_DISABLE_THRESHOLD } from './fire';
@@ -56,7 +57,6 @@ import { getAppConfigOptionsFromUser } from '../app/service';
 import { createTermsBlockCheck } from '../middleware/terms';
 import { OboTokenResolutionError } from '../mcp/oauth/obo';
 import { ScheduledMCPBearerError } from '../mcp/errors';
-import { fixedOccurrenceDrained } from './occurrence';
 import { startScheduleErasureSweep } from './erasure';
 import { isTopologySafeToArm } from './topology';
 import { waitUntilDeadline } from '~/mcp/utils';
@@ -2139,7 +2139,10 @@ export function createSchedulesService(
         live.known &&
         !hasAbortInFlight(run, Date.now()) &&
         !pauseHandoffInFlight &&
-        !(isThisGeneration && deletionSettlementBlocked(live.job));
+        !(isThisGeneration && deletionSettlementBlocked(live.job)) &&
+        (isThisGeneration ||
+          run.fixedScheduleTarget == null ||
+          (await cancelUnstartedFixedOccurrence(run, methods.cancelFixedScheduleRun)));
       if (settleable) {
         // Positive evidence nothing is generating: settle the row HERE so the erase
         // below can proceed without any reconciler — the clustered entrypoint has
@@ -2325,7 +2328,10 @@ export function createSchedulesService(
         live.known &&
         !abortInFlight &&
         !pauseHandoffInFlight &&
-        !(isThisGeneration && deletionSettlementBlocked(live.job));
+        !(isThisGeneration && deletionSettlementBlocked(live.job)) &&
+        (isThisGeneration ||
+          run.fixedScheduleTarget == null ||
+          (await cancelUnstartedFixedOccurrence(run, methods.cancelFixedScheduleRun)));
       // Aborts here never preserve for reconcile: account deletion hard-deletes these
       // run rows, so no reconcile pass would ever finalize or clear a retained job.
       const retainedOutcome = isThisGeneration

@@ -3,12 +3,12 @@ import {
   getTenantId,
   withFixedScheduleWriter,
 } from '@librechat/data-schemas';
-import type { ScheduleMethods } from '@librechat/data-schemas';
+import type { ScheduleMethods, IScheduleRun } from '@librechat/data-schemas';
 import type { SerializableJobData } from '~/stream/interfaces/IJobStore';
 import type { GenerationJobMetadata } from '~/types/stream';
 import { readScheduleFireContext } from './trigger';
 
-export async function loadFixedOccurrence(
+export async function admitFixedOccurrence(
   req: Parameters<typeof readScheduleFireContext>[0],
   input: {
     userId: string;
@@ -16,7 +16,7 @@ export async function loadFixedOccurrence(
     deliveryKey?: string;
     isNewConversation: boolean;
   },
-  getTarget: ScheduleMethods['getFixedScheduleTarget'],
+  admit: ScheduleMethods['admitFixedScheduleRun'],
 ): Promise<string | undefined> {
   if (input.isNewConversation) return;
   const fire = readScheduleFireContext(req);
@@ -30,8 +30,38 @@ export async function loadFixedOccurrence(
     conversationId: input.conversationId,
     deliveryKey: input.deliveryKey,
   };
-  if (!(await getTarget(ref))) throw new Error('Fixed schedule occurrence is unavailable');
+  if (!(await admit(ref))) throw new Error('Fixed schedule occurrence is unavailable');
   return fixedOccurrenceToken(ref);
+}
+
+/** A job-store miss is not proof: an admitted creator may still be about to create its job. */
+export async function cancelUnstartedFixedOccurrence(
+  run: Pick<
+    IScheduleRun,
+    'scheduleId' | 'scheduledFor' | 'user' | 'tenantId' | 'fixedScheduleTarget' | 'deliveryKey'
+  >,
+  cancel: ScheduleMethods['cancelFixedScheduleRun'],
+): Promise<boolean> {
+  if (!run.scheduleId || !run.fixedScheduleTarget || !run.deliveryKey) return false;
+  return cancel({
+    scheduleId: run.scheduleId,
+    scheduledFor: run.scheduledFor,
+    userId: String(run.user),
+    tenantId: run.tenantId,
+    conversationId: run.fixedScheduleTarget,
+    deliveryKey: run.deliveryKey,
+  });
+}
+
+/** A denied or ambiguous fixed admission cannot settle a different creator's run. */
+export function canSettleScheduleInitialization(
+  finalized: boolean,
+  recorded: boolean,
+  scheduled: boolean,
+  isNewConversation: boolean,
+  jobCreatedAt?: number,
+): boolean {
+  return finalized && !recorded && (!scheduled || isNewConversation || jobCreatedAt != null);
 }
 
 export function fixedOccurrenceDrained(
