@@ -13,12 +13,22 @@ const { randomUUID } = require('node:crypto');
 const express = require('express');
 const request = require('supertest');
 const mongoose = require('mongoose');
+const { JSDOM } = require('jsdom');
 const { MongoMemoryServer } = require('mongodb-memory-server');
 const { z } = require('zod');
 const { tool } = require('@langchain/core/tools');
 const { HumanMessage } = require('@langchain/core/messages');
 const { Run, Providers, FakeChatModel } = require('@librechat/agents');
 const { PermissionTypes, Permissions } = require('librechat-data-provider');
+// Load the real transport and protocol without the browser barrel's Markdown dependencies.
+jest.mock('@librechat/chat', () => ({
+  ...jest.requireActual('../../../../../packages/chat/src/core/transport/sse'),
+  ...jest.requireActual('../../../../../packages/chat/src/core/transport/frames'),
+  ...jest.requireActual('../../../../../packages/chat/src/core/protocol'),
+}));
+const {
+  followFixedPause,
+} = require('../../../../../client/src/components/Automations/fixed/stream');
 
 let mockSchedule;
 let mockMethods;
@@ -746,6 +756,7 @@ describe('HITL checkpoint lifecycle (full wiring)', () => {
     expect(issued.headers['cache-control']).toBe('no-store');
     expect(issued.body).toEqual({
       conversationId,
+      scheduledFor: ref.scheduledFor.toISOString(),
       agentId,
       generationCreatedAt: createdAt,
       actionId: pendingAction.actionId,
@@ -873,6 +884,30 @@ describe('HITL checkpoint lifecycle (full wiring)', () => {
       expect(denied.text).not.toContain(streamId);
     }
 
+    const server = await new Promise((resolve) => {
+      const listener = app.listen(0, '127.0.0.1', () => resolve(listener));
+    });
+    const origin = `http://127.0.0.1:${server.address().port}`;
+    const dom = new JSDOM('', { url: origin });
+    const originalXhr = global.XMLHttpRequest;
+    global.XMLHttpRequest = dom.window.XMLHttpRequest;
+    const fetch = global.fetch;
+    const responses = [];
+    const requests = jest.spyOn(global, 'fetch').mockImplementation(async (url, options) => {
+      const response = await fetch(new URL(url, origin), options);
+      responses.push({ status: response.status, body: await response.clone().json() });
+      return response;
+    });
+    const review = new AbortController();
+    const follow = (pause, onText, onEnd) =>
+      followFixedPause({
+        pause,
+        resolution: body.decisions,
+        token: 'owner',
+        controller: review,
+        onText,
+        onEnd,
+      });
     const foregroundStream = startSse(get(foregroundPath));
     const privateStream = startSse(get(privatePath, streamToken));
     try {
@@ -912,7 +947,8 @@ describe('HITL checkpoint lifecycle (full wiring)', () => {
       const racing = get(privatePath, streamToken).timeout({ deadline: 5_000 });
       const denied = racing.then((res) => res);
       denied.catch(() => {});
-      let response;
+      const output = [];
+      const terminal = jest.fn();
       try {
         await Promise.race([
           prepared,
@@ -920,19 +956,43 @@ describe('HITL checkpoint lifecycle (full wiring)', () => {
             throw new Error('Attachment was not prepared');
           }),
         ]);
-        response = await post();
+        const deniedReview = new AbortController();
+        await expect(
+          followFixedPause({
+            pause: { ...reloaded.body, streamRef: reloaded.body.approvalRef },
+            resolution: body.decisions,
+            token: 'owner',
+            controller: deniedReview,
+            onText: jest.fn(),
+            onEnd: jest.fn(),
+          }),
+        ).rejects.toMatchObject({ response: { status: 404 } });
+        expect(requests).not.toHaveBeenCalled();
+        await follow(reloaded.body, (text) => output.push(text), terminal);
       } finally {
         finishAttach();
         spy.mockRestore();
       }
       expect((await denied).body).toEqual({ code: 'FIXED_STREAM_NOT_FOUND' });
       expect((await denied).status).toBe(404);
-      expect(response.status).toBe(200);
-      expect(response.body).toEqual({
-        conversationId,
-        status: 'resuming',
-        generationProtocolVersion: expect.any(Number),
+      expect(requests).toHaveBeenCalledTimes(1);
+      expect(requests).toHaveBeenCalledWith(
+        '/api/agents/chat/resume',
+        expect.objectContaining({
+          headers: expect.objectContaining({ [FIXED_APPROVAL_HEADER]: reloaded.body.approvalRef }),
+          body: expect.any(String),
+        }),
+      );
+      expect(JSON.parse(requests.mock.calls[0][1].body)).toEqual({
+        ...body,
+        generationProtocolVersion: 2,
       });
+      expect(responses).toEqual([
+        {
+          status: 200,
+          body: { conversationId, status: 'resuming', generationProtocolVersion: 2 },
+        },
+      ]);
       // The old pause token no longer attaches even while the same generation is running.
       expect((await get(privatePath, streamToken)).status).toBe(404);
       expect((await issue()).status).toBe(404);
@@ -967,8 +1027,16 @@ describe('HITL checkpoint lifecycle (full wiring)', () => {
       ]) {
         expect(sse.raw).not.toContain(forbidden);
       }
+      await waitFor(() => terminal.mock.calls.length > 0);
+      expect(terminal).toHaveBeenCalledWith('complete');
+      expect(output).toEqual([privateText, `${privateText}Live text.`, 'Done.']);
       expect(foregroundStream.frames).toEqual([foregroundSync]);
     } finally {
+      review.abort();
+      dom.window.close();
+      global.XMLHttpRequest = originalXhr;
+      requests.mockRestore();
+      server.close();
       releaseResume();
       privateStream.abort();
       foregroundStream.abort();

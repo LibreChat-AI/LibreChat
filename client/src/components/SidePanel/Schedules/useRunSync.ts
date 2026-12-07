@@ -76,6 +76,8 @@ export default function useRunSync(schedules?: TSchedule[], observedAt?: number)
     const current = new Map<string, string>();
     const live = new Set<string>();
     for (const schedule of schedules) {
+      // Fixed runs do not admit a chat or use its foreground title and active-job watchers.
+      if (schedule.target === 'fixed') continue;
       current.set(schedule.id, runState(schedule));
       for (const conversationId of inFlightChats(schedule)) {
         live.add(conversationId);

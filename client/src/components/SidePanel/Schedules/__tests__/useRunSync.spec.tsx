@@ -128,6 +128,18 @@ describe('useRunSync', () => {
     queryClient.clear();
   });
 
+  it('does not register a fixed occurrence as a foreground chat admission', async () => {
+    const queryClient = createQueryClient();
+    renderWith(queryClient, [running('existing', { target: 'fixed' })]);
+
+    await admit();
+
+    expect(mockGetConversationById).not.toHaveBeenCalled();
+    expect(trackedRunCount()).toBe(0);
+    expect(isStale(queryClient)).toBe(false);
+    queryClient.clear();
+  });
+
   it('watches a run once, however many polls list it', async () => {
     const queryClient = createQueryClient();
     const { rerender } = renderWith(queryClient, [running()]);

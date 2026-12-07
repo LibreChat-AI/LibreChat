@@ -201,6 +201,7 @@ export type TScheduleRunHistory = { runs: TScheduleRunEntry[]; next?: string };
 
 export type TFixedSchedulePause = {
   conversationId: string;
+  scheduledFor: string;
   agentId: string;
   generationCreatedAt: number;
   actionId: string;

@@ -1,5 +1,5 @@
 import { RecoilRoot } from 'recoil';
-import { MemoryRouter } from 'react-router-dom';
+import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { createStore, Provider as JotaiProvider } from 'jotai';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
@@ -7,12 +7,14 @@ import { dataService, Permissions, PermissionTypes } from 'librechat-data-provid
 import type {
   EventActivityPage,
   Subscription,
+  TFixedSchedulePause,
   TSchedule,
   TScheduleRunHistory,
   TUser,
 } from 'librechat-data-provider';
 import type { ReactNode } from 'react';
 import { AuthContext } from '~/hooks/AuthContext';
+import FixedRunReview from '../fixed/Review';
 import Activity from '../Activity';
 
 jest.mock('react-i18next', () => ({
@@ -40,6 +42,9 @@ jest.mock('~/hooks/useLocalize', () => ({
       com_ui_automations_result_failed: 'Failed',
       com_ui_automations_result_skipped: 'Skipped',
       com_ui_automations_open_chat: 'Open chat',
+      com_ui_fixed_run_review: 'Review scheduled run',
+      com_ui_fixed_run_loading: 'Loading the scheduled run',
+      com_ui_fixed_run_unavailable: 'This review is no longer available',
       com_ui_automations_trigger_schedule: 'Schedule',
       com_ui_automations_schedule_deleted: 'Deleted schedule',
       com_ui_automations_activity_empty_title: 'No activity yet',
@@ -67,6 +72,7 @@ jest.mock('librechat-data-provider', () => ({
     getStartupConfig: jest.fn(),
     getSchedules: jest.fn(),
     getScheduleRunHistory: jest.fn(),
+    getFixedSchedulePause: jest.fn(),
     getAgentEventSubscriptions: jest.fn(),
     getAgentEventActivity: jest.fn(),
     getAgentEventSetupActivity: jest.fn(),
@@ -189,6 +195,7 @@ function makeAuth(options?: { canSchedules?: boolean; canEvents?: boolean }) {
   const canEvents = options?.canEvents ?? true;
   return {
     isAuthenticated: true,
+    token: 'test-access-token',
     user: { id: 'user-1', role: 'USER' } as TUser,
     roles: {
       USER: {
@@ -230,7 +237,13 @@ function renderActivity(options?: {
       </QueryClientProvider>
     </RecoilRoot>
   );
-  return render(<Activity />, { wrapper: Wrapper });
+  return render(
+    <Routes>
+      <Route path="/automations" element={<Activity />} />
+      <Route path="/c/chat-fixed" element={<FixedRunReview conversationId="chat-fixed" />} />
+    </Routes>,
+    { wrapper: Wrapper },
+  );
 }
 
 describe('Automations Activity page', () => {
@@ -262,6 +275,85 @@ describe('Automations Activity page', () => {
       ],
       has_more: false,
     } as never);
+  });
+
+  it('links the selected fixed occurrence and reissues on a fresh chat load', async () => {
+    service.getStartupConfig.mockResolvedValue({
+      appTitle: 'LibreChat',
+      interface: { schedules: { fixed: true } },
+    } as never);
+    service.getSchedules.mockResolvedValue({
+      schedules: [{ ...sampleSchedule, target: 'fixed', targetConversationId: 'chat-fixed' }],
+      limits: { maxPerUser: 10, minIntervalMinutes: 1, requireProject: false },
+    });
+    const previous = {
+      id: 'run-older',
+      scheduleId: sampleSchedule.id,
+      conversationId: 'chat-fixed',
+      scheduledFor: '2026-12-05T08:00:00.000Z',
+      status: 'requires_action' as const,
+    };
+    const run = { ...previous, id: 'run-selected', scheduledFor: '2026-12-06T08:00:00.000Z' };
+    service.getScheduleRunHistory.mockResolvedValue({ runs: [run, previous] });
+    let issue: (pause: TFixedSchedulePause) => void = () => undefined;
+    service.getFixedSchedulePause.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          issue = resolve;
+        }),
+    );
+    const page = renderActivity();
+    const links = await screen.findAllByRole('link', { name: 'Review scheduled run' });
+    expect(links.map((link) => link.getAttribute('href'))).toEqual([
+      '/c/chat-fixed?scheduleRun=run-selected',
+      '/c/chat-fixed?scheduleRun=run-older',
+    ]);
+    expect(service.getFixedSchedulePause).not.toHaveBeenCalled();
+    fireEvent.click(links[0]);
+    expect(await screen.findByText('Loading the scheduled run')).toBeInTheDocument();
+    expect(service.getFixedSchedulePause).toHaveBeenCalledWith(run.id, expect.any(AbortSignal));
+    issue({
+      conversationId: run.conversationId,
+      scheduledFor: run.scheduledFor,
+      agentId: sampleSchedule.agent_id,
+      actionId: 'action',
+      generationCreatedAt: 1,
+      expiresAt: Date.now() + 60_000,
+      approvalRef: 'opaque-approval',
+      streamRef: 'opaque-stream',
+      payload: {
+        type: 'tool_approval',
+        action_requests: [
+          { name: 'Echo', arguments: { text: 'Selected occurrence' }, tool_call_id: 'call' },
+        ],
+        review_configs: [
+          { action_name: 'Echo', tool_call_id: 'call', allowed_decisions: ['approve'] },
+        ],
+      },
+    });
+    expect(await screen.findByText(/Selected occurrence/)).toBeInTheDocument();
+    expect(screen.getByTestId('tool-approval')).toBeInTheDocument();
+    expect(document.body.innerHTML).not.toContain('opaque-stream');
+
+    page.unmount();
+    service.getFixedSchedulePause.mockRejectedValueOnce({
+      isAxiosError: true,
+      response: { status: 404 },
+    });
+    renderActivity({ initialEntry: '/c/chat-fixed?scheduleRun=run-selected' });
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'This review is no longer available',
+    );
+    expect(service.getFixedSchedulePause).toHaveBeenCalledTimes(2);
+    expect(service.getFixedSchedulePause).toHaveBeenLastCalledWith(run.id, expect.any(AbortSignal));
+    expect(screen.queryByTestId('tool-approval')).not.toBeInTheDocument();
+  });
+
+  it('never issues a fixed pause on a chat deep link with the flag off', async () => {
+    renderActivity({ initialEntry: '/c/chat-fixed?scheduleRun=run-selected' });
+    await waitFor(() => expect(service.getStartupConfig).toHaveBeenCalled());
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(service.getFixedSchedulePause).not.toHaveBeenCalled();
   });
 
   it('renders schedule and event runs in VirtualizedDataTable with Open chat and dual cursor paging', async () => {

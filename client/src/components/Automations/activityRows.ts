@@ -25,6 +25,7 @@ export type ActivityRow = {
   id: string;
   automationKey?: string;
   rawId?: string;
+  fixedPauseRunId?: string;
   kind: 'schedule' | 'event';
   provider?: ConnectionProvider;
   name: string;
@@ -138,6 +139,10 @@ export function buildActivityRows({
       id: `schedule:${run.id}`,
       automationKey: `schedule:${run.scheduleId}`,
       rawId: run.scheduleId,
+      ...(schedule?.target === 'fixed' &&
+        run.status === 'requires_action' && {
+          fixedPauseRunId: run.id,
+        }),
       kind: 'schedule',
       name: schedule?.name ?? gone,
       detail: [localize('com_ui_automations_trigger_schedule'), agent].filter(Boolean).join(' · '),

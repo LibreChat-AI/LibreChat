@@ -61,6 +61,7 @@ export function createFixedPauseHandler(deps: {
             const { approvalRef, streamRef, target, expiresAt } = issued;
             const result: TFixedSchedulePause = {
               conversationId: target.pause.conversationId,
+              scheduledFor: target.pause.scheduledFor.toISOString(),
               agentId: target.agentId,
               generationCreatedAt: target.pause.createdAt,
               actionId: target.pause.actionId,

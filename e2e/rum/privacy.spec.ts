@@ -328,6 +328,7 @@ for (const mode of ['proxy', 'direct'] as const) {
             'x-api-key': `response-api-${secret}`,
             'x-auth-token': `response-token-${secret}`,
             'x-librechat-fixed-stream-token': `response-stream-${secret}`,
+            'x-librechat-fixed-approval-token': `response-approval-${secret}`,
             'x-signature': `response-signature-${secret}`,
             'x-request-id': 'safe-response-id',
           },
@@ -352,6 +353,7 @@ for (const mode of ['proxy', 'direct'] as const) {
             'X-API-Key': `request-api-${secret}`,
             'X-Auth-Token': `request-token-${secret}`,
             'X-LibreChat-Fixed-Stream-Token': `request-stream-${secret}`,
+            'X-LibreChat-Fixed-Approval-Token': `request-approval-${secret}`,
             'X-Signature': `request-signature-${secret}`,
             'X-Request-ID': 'safe-request-id',
           };
@@ -378,6 +380,7 @@ for (const mode of ['proxy', 'direct'] as const) {
         expect(headers['x-api-key']).toBe(`request-api-${secret}`);
         expect(headers['x-auth-token']).toBe(`request-token-${secret}`);
         expect(headers['x-librechat-fixed-stream-token']).toBe(`request-stream-${secret}`);
+        expect(headers['x-librechat-fixed-approval-token']).toBe(`request-approval-${secret}`);
         expect(headers['x-signature']).toBe(`request-signature-${secret}`);
       }
       for (const transport of ['fetch', 'xhr']) {
@@ -399,6 +402,7 @@ for (const mode of ['proxy', 'direct'] as const) {
           'x_api_key',
           'x_auth_token',
           'x_librechat_fixed_stream_token',
+          'x_librechat_fixed_approval_token',
           'x_signature',
         ]) {
           expect(exported).not.toContain(`http.${direction}.header.${header}`);
