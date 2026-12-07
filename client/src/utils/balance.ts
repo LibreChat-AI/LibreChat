@@ -82,7 +82,30 @@ export function summarizeBalance(
   };
 }
 
-export { formatBalanceAmount } from '@librechat/chat';
+import { formatBalanceAmount } from '@librechat/chat';
+import type { CurrencyConfig } from './tokens';
+
+export { formatBalanceAmount };
+
+/** What has been spent, in the unit the deployment chose to show; null when the allowance is
+ *  unknown, since a spent amount is measured against it. */
+export function formatUsedAmount(
+  summary: BalanceSummary,
+  currency?: CurrencyConfig,
+): string | null {
+  const { display, credits, allotment, usedPercent } = summary;
+  if (display === 'percent') {
+    return usedPercent == null ? null : `${usedPercent}%`;
+  }
+  if (allotment == null) {
+    return null;
+  }
+  return formatBalanceAmount(
+    Math.min(Math.max(allotment - credits, 0), allotment),
+    display,
+    currency,
+  );
+}
 
 const MINUTE_MS = 60_000;
 const HOUR_MS = 60 * MINUTE_MS;

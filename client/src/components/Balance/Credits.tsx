@@ -23,7 +23,7 @@ import Meter, { TONE_TEXT, TONE_VARIANT, useRefillText } from './Meter';
 import useDirection, { inlineSide } from '~/hooks/Nav/useDirection';
 import { openSettingsAtom } from '~/components/Nav/Settings';
 import useBalanceSummary from '~/hooks/useBalanceSummary';
-import { formatBalanceAmount } from '~/utils/balance';
+import { formatUsedAmount } from '~/utils/balance';
 import { useAuthContext } from '~/hooks/AuthContext';
 import useLocalize from '~/hooks/useLocalize';
 import cn from '~/utils/cn';
@@ -32,17 +32,7 @@ const VALUE_TONE = { ...TONE_TEXT, normal: 'text-text-secondary' };
 
 /** The short form of the card's figure, sized for the end of a nav row. */
 function compactValue(state: BalanceState, currency?: CurrencyConfig): string | null {
-  if (state.status !== 'success') {
-    return null;
-  }
-  const { display, credits, usedPercent } = state.summary;
-  if (display === 'percent') {
-    return usedPercent == null ? null : `${100 - usedPercent}%`;
-  }
-  if (display === 'credits') {
-    return new Intl.NumberFormat(undefined, { notation: 'compact' }).format(credits);
-  }
-  return formatBalanceAmount(credits, display, currency);
+  return state.status === 'success' ? formatUsedAmount(state.summary, currency) : null;
 }
 
 /** The labeled rail's card: the figure, a thin bar and the reset line, at a glance. */
@@ -152,8 +142,8 @@ export default function Credits({ mobile = false, labels = false }: CreditsProps
   const used = state.status === 'success' ? state.summary.usedPercent : null;
   const unit = localize(
     state.status === 'success' && state.summary.display === 'credits'
-      ? 'com_ui_usage_credits_left'
-      : 'com_ui_usage_left',
+      ? 'com_ui_usage_credits_used'
+      : 'com_ui_usage_used',
   );
 
   const manage = () => {

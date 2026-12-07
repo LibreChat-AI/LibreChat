@@ -67,7 +67,7 @@ test.describe('desktop rail', () => {
 
     const card = page.getByTestId('account-usage-button');
     await expect(card).toContainText('Current usage');
-    await expect(card).toContainText('6% left');
+    await expect(card).toContainText('94% used');
     await expect(card).toContainText(/resets in \d+ days?/i);
     await card.hover();
     await expect(page.getByRole('dialog', { name: 'Account usage' })).toHaveCount(0);
@@ -93,7 +93,7 @@ test.describe('desktop rail', () => {
     const gauge = page.getByTestId('account-usage-button');
     await expect(gauge).not.toContainText('Current usage');
     await gauge.hover();
-    await expect(page.getByTestId('balance-value')).toHaveText(/^\d+% left$/);
+    await expect(page.getByTestId('balance-value')).toHaveText(/^\d+% used$/);
     const axe = await new AxeBuilder({ page }).include('aside').analyze();
     expect(axe.violations).toEqual([]);
   });

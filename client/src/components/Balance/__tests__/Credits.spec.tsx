@@ -38,7 +38,7 @@ describe('sidebar credits', () => {
       renderCredits(mobile);
       const card = await openCard();
       expect(await within(card).findByTestId('balance-value')).toHaveTextContent(
-        '3,100,000 credits left',
+        '1,900,000 credits used',
       );
       expect(within(card).getByTestId('balance-refill')).toHaveTextContent(
         '+5,000,000 available in 3 days',
@@ -52,7 +52,7 @@ describe('sidebar credits', () => {
     await waitFor(() => expect(harness.getBalance).toHaveBeenCalledTimes(1));
     act(() => trigger.focus());
     act(() => jest.advanceTimersByTime(200));
-    expect(await screen.findByTestId('balance-value')).toHaveTextContent('3,100,000 credits left');
+    expect(await screen.findByTestId('balance-value')).toHaveTextContent('1,900,000 credits used');
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
   });
 
@@ -85,20 +85,20 @@ describe('sidebar credits', () => {
     renderCredits();
     let card = await openCard();
     expect(await within(card).findByTestId('balance-value')).toHaveTextContent(
-      '3,100,000 credits left',
+      '1,900,000 credits used',
     );
     await closeCard();
     harness.getBalance.mockResolvedValue(response({ ...balance, tokenCredits: 1_500_000 }));
 
     card = await openCard();
-    expect(within(card).getByTestId('balance-value')).toHaveTextContent('3,100,000 credits left');
+    expect(within(card).getByTestId('balance-value')).toHaveTextContent('1,900,000 credits used');
     expect(harness.getBalance).toHaveBeenCalledTimes(1);
     await closeCard();
     act(() => jest.advanceTimersByTime(30_001));
 
     card = await openCard();
     await waitFor(() =>
-      expect(within(card).getByTestId('balance-value')).toHaveTextContent('1,500,000 credits'),
+      expect(within(card).getByTestId('balance-value')).toHaveTextContent('3,500,000 credits used'),
     );
     expect(harness.getBalance).toHaveBeenCalledTimes(2);
   });
@@ -117,7 +117,7 @@ describe('sidebar credits', () => {
     expect(within(card).getByTestId('balance-summary')).toHaveAttribute('aria-busy', 'true');
     pending.resolve(balance);
     expect(await within(card).findByTestId('balance-value')).toHaveTextContent(
-      '3,100,000 credits left',
+      '1,900,000 credits used',
     );
     expect(harness.getBalance).toHaveBeenCalledTimes(attempts + 1);
   });
@@ -158,7 +158,7 @@ describe('sidebar credits', () => {
     pending.resolve(config());
     const card = await openCard();
     expect(await within(card).findByTestId('balance-value')).toHaveTextContent(
-      '3,100,000 credits left',
+      '1,900,000 credits used',
     );
   });
 
@@ -178,7 +178,7 @@ describe('sidebar credits', () => {
     harness.getConfig.mockResolvedValue(response(config({ display: 'percent' })));
     renderCredits();
     const card = await openCard();
-    expect(await within(card).findByTestId('balance-value')).toHaveTextContent('62% left');
+    expect(await within(card).findByTestId('balance-value')).toHaveTextContent('38% used');
     expect(card).not.toHaveTextContent(/credits|3,100,000|5,000,000|\$/i);
   });
 
@@ -193,7 +193,7 @@ describe('sidebar credits', () => {
     renderCredits();
     const card = await openCard();
     expect(await within(card).findByTestId('balance-value')).toHaveTextContent('Usage unavailable');
-    expect(card).not.toHaveTextContent('0% left');
+    expect(card).not.toHaveTextContent('0% used');
   });
 
   it('keeps exhausted credits visible after a real failed refetch', async () => {
@@ -202,13 +202,15 @@ describe('sidebar credits', () => {
       .mockRejectedValue(new Error('Balance service unavailable'));
     renderCredits();
     const card = await openCard();
-    expect(await within(card).findByTestId('balance-value')).toHaveTextContent('0 credits left');
+    expect(await within(card).findByTestId('balance-value')).toHaveTextContent(
+      '5,000,000 credits used',
+    );
     await act(async () => {
       await harness.client.refetchQueries({ queryKey: [QueryKeys.balance], exact: true });
     });
     expect(harness.getBalance).toHaveBeenCalledTimes(2);
     expect(harness.client.getQueryState([QueryKeys.balance])?.status).toBe('error');
-    expect(within(card).getByTestId('balance-value')).toHaveTextContent('0 credits left');
+    expect(within(card).getByTestId('balance-value')).toHaveTextContent('5,000,000 credits used');
     expect(within(card).getByTestId('balance-refill')).toHaveTextContent('Out of credits');
     expect(within(card).queryByRole('alert')).not.toBeInTheDocument();
     await closeCard();
@@ -216,7 +218,7 @@ describe('sidebar credits', () => {
     const reopened = await openCard();
     await waitFor(() =>
       expect(within(reopened).getByTestId('balance-value')).toHaveTextContent(
-        '3,100,000 credits left',
+        '1,900,000 credits used',
       ),
     );
     expect(harness.getBalance).toHaveBeenCalledTimes(3);
@@ -231,7 +233,7 @@ describe('sidebar credits', () => {
     expect(harness.getBalance).toHaveBeenCalledTimes(1);
     pending.resolve(balance);
     expect(await within(card).findByTestId('balance-value')).toHaveTextContent(
-      '3,100,000 credits left',
+      '1,900,000 credits used',
     );
   });
 

@@ -3,7 +3,12 @@ import { useTimeTick } from '@librechat/chat/react';
 import { Progress, Skeleton } from '@librechat/client';
 import type { BalanceSummary, BalanceTone, CurrencyConfig } from '~/utils';
 import type { BalanceState } from '~/hooks/useBalanceSummary';
-import { formatBalanceAmount, formatResetDate, formatTimeUntil } from '~/utils/balance';
+import {
+  formatBalanceAmount,
+  formatResetDate,
+  formatTimeUntil,
+  formatUsedAmount,
+} from '~/utils/balance';
 import useLocalize from '~/hooks/useLocalize';
 import cn from '~/utils/cn';
 
@@ -19,18 +24,18 @@ export const TONE_VARIANT = {
   danger: 'error',
 } as const satisfies Record<BalanceTone, 'default' | 'warning' | 'error'>;
 
-/** What is left, in the unit the deployment chose to show; null when the allowance is unknown. */
+/** What has been used, in the unit the deployment chose to show; null when the allowance is unknown. */
 export function useFigure(summary: BalanceSummary, currency?: CurrencyConfig) {
   const localize = useLocalize();
-  const { display, credits, usedPercent } = summary;
-  if (display === 'percent') {
-    return usedPercent == null
-      ? null
-      : { value: `${100 - usedPercent}%`, unit: localize('com_ui_usage_left') };
+  const value = formatUsedAmount(summary, currency);
+  if (value == null) {
+    return null;
   }
   return {
-    value: formatBalanceAmount(credits, display, currency),
-    unit: localize(display === 'credits' ? 'com_ui_usage_credits_left' : 'com_ui_usage_left'),
+    value,
+    unit: localize(
+      summary.display === 'credits' ? 'com_ui_usage_credits_used' : 'com_ui_usage_used',
+    ),
   };
 }
 
