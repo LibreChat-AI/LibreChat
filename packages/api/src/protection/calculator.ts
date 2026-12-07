@@ -73,6 +73,23 @@ export function createCalculatorProtection(config: Policy): ToolResultProtection
   return policy;
 }
 
+function isTextOnly(content: BaseMessage['content']): boolean {
+  if (typeof content === 'string') return true;
+  if (!Array.isArray(content) || content.length === 0) return false;
+  for (const part of content) {
+    if (
+      part == null ||
+      typeof part !== 'object' ||
+      part.type !== 'text' ||
+      typeof part.text !== 'string' ||
+      Object.keys(part).some((key) => key !== 'type' && key !== 'text')
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
 export function assertCalculatorSurface(
   agent: AgentInputs,
   messages?: readonly BaseMessage[],
@@ -87,7 +104,7 @@ export function assertCalculatorSurface(
     ('fallbacks' in options && Array.isArray(options.fallbacks) && options.fallbacks.length > 0) ||
     messages?.length !== 1 ||
     messages[0]._getType() !== 'human' ||
-    typeof messages[0].content !== 'string' ||
+    !isTextOnly(messages[0].content) ||
     agent.tools?.length ||
     agent.graphTools?.length ||
     agent.subagentConfigs?.length ||

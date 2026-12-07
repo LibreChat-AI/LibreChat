@@ -9,6 +9,7 @@ import {
   CalculatorToolDefinition,
   createContentAggregator,
   GraphEvents,
+  formatAgentMessages,
   Providers,
   ToolResultProtectionError,
 } from '@librechat/agents';
@@ -68,7 +69,10 @@ async function fixture(
   manager?: GenerationJobManagerClass,
 ) {
   const controller = new AbortController();
-  const messages = [new HumanMessage('Please calculate the answer.')];
+  const { messages } = formatAgentMessages([
+    { role: 'user', content: 'Please calculate the answer.' },
+  ]);
+  expect(messages[0].content).toEqual([{ type: 'text', text: 'Please calculate the answer.' }]);
   const toolEndCallback = jest.fn();
   const loader = jest.fn(async () => ({ loadedTools: [new Calculator()] }));
   const handler = createToolExecuteHandler({ loadTools: loader, toolEndCallback });
@@ -288,6 +292,24 @@ it.each([
   },
   { eventActorCheckpointing: true },
   { messages: [new HumanMessage('First'), new HumanMessage('Second')] },
+  { messages: [new HumanMessage({ content: [] })] },
+  {
+    messages: [
+      new HumanMessage({
+        content: [
+          { type: 'text', text: 'Calculate this.' },
+          { type: 'image_url', image_url: 'https://example.invalid/image.png' },
+        ],
+      }),
+    ],
+  },
+  {
+    messages: [
+      new HumanMessage({
+        content: [{ type: 'text', text: 'Calculate this.', metadata: { source: 'unexpected' } }],
+      }),
+    ],
+  },
   { agents: [{ ...agent, toolDefinitions: [...agent.toolDefinitions, { name: 'other' }] }] },
   { agents: [{ ...agent, backgroundToolNames: ['calculator'] }] },
   {
