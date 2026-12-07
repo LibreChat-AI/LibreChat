@@ -88,6 +88,19 @@ import {
   RUN_IN_BACKGROUND_ARG,
 } from './background';
 import {
+  CREATE_FILE_TOOL_NAME,
+  EDIT_FILE_TOOL_NAME,
+  HOST_FILE_AUTHORING_ARTIFACT_KEY,
+  workspaceFileOperation,
+  LIST_WORKSPACE_FILES_TOOL_NAME,
+  MODEL_ONLY_ARTIFACT_KEY,
+  SEARCH_WORKSPACE_TOOL_NAME,
+  isCodeFileToolName,
+  isCodeSessionToolName,
+  isFileResourceToolName,
+  unknownFileToolArguments,
+} from './tools';
+import {
   contentFilterUninspectableResponse,
   extractFileContent,
   extractSkillContent,
@@ -99,18 +112,6 @@ import {
   isContentTraversalLimitError,
   isContentTraversalProtected,
 } from '~/protection';
-import {
-  CREATE_FILE_TOOL_NAME,
-  EDIT_FILE_TOOL_NAME,
-  HOST_FILE_AUTHORING_ARTIFACT_KEY,
-  workspaceFileOperation,
-  LIST_WORKSPACE_FILES_TOOL_NAME,
-  MODEL_ONLY_ARTIFACT_KEY,
-  SEARCH_WORKSPACE_TOOL_NAME,
-  isCodeFileToolName,
-  isCodeSessionToolName,
-  isFileResourceToolName,
-} from './tools';
 import {
   resolveAttachedWorkspaceReadFileLines,
   WorkspaceToolHttpError,
@@ -164,6 +165,7 @@ import { mergeCodeFilesIntoContext } from './codeFilesSession';
 import { toolValidationFeedback } from './validationFeedback';
 import { explainWorkspacePathRejection } from '~/code/paths';
 import { captureTrigger } from '~/agents/authority/trigger';
+import { unknownArgumentsMessage } from '~/code/arguments';
 import { createSkillContentDigest } from './compatibility';
 import { isMissingSandboxPathError } from '~/files/code';
 import { observeToolExecution } from '~/telemetry/tools';
@@ -7415,6 +7417,10 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                     const filtered = filteredToolArgumentsResult(tc, req, tc.args);
                     if (filtered != null) {
                       return filtered;
+                    }
+                    const unknown = unknownFileToolArguments(tc.name, tc.args);
+                    if (unknown.length > 0) {
+                      return errorResult(tc, unknownArgumentsMessage(tc.name, unknown));
                     }
                     let fileConfigurable = mergedConfigurable;
                     const args = tc.args as { workspace?: unknown; path?: unknown };
