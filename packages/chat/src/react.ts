@@ -29,6 +29,7 @@ export type {
   MessagePartMessage,
   MessagePartsMarkdownProps,
   MessagePartsImageProps,
+  MessagePartsFileLinkProps,
   MessagePartsFilePreviewProps,
   MarkdownCodeBlockProps,
   MarkdownMermaidProps,
@@ -62,6 +63,7 @@ export {
   activeGenerationProtocolVersionByConvoId,
 } from './react/steer/atoms';
 export type { RevealedQueuedTurn } from './react/steer/atoms';
+export { useCompactionPhase, recordCompactionAtom } from './react/stream/compaction';
 export {
   runEndByIndex,
   resetQueueFamilies,
@@ -194,6 +196,8 @@ export {
   useMessagesHost,
   createMessagesHost,
   MessagesHostProvider,
+  PlaygroundGapProvider,
+  PlaygroundEditingContext,
   setDefaultMessagesHost,
   setDefaultMessageIcon,
   MessageIconSlot,
@@ -220,6 +224,7 @@ export type {
   MessageAudioButtonProps,
   MessageSlotProps,
   WakeupSlotProps,
+  EventSubscriptionSlotProps,
   MessageBodySlotProps,
 } from './react/messages/host';
 export { default as useStreamedAttachments } from './react/messages/useStreamedAttachments';
@@ -310,7 +315,12 @@ export { CodeBlockContext, CodeBlockProvider, useCodeBlockContext } from './reac
 export type { CodeBlockIndex } from './react/parts/codeIndex';
 export { ArtifactContext, ArtifactProvider, useArtifactContext } from './react/parts/artifactIndex';
 export type { ArtifactIndex } from './react/parts/artifactIndex';
-export { MediaContext, useMediaContext } from './react/parts/media';
+export {
+  MediaContext,
+  useMediaContext,
+  ConversationFilesContext,
+  ConversationFilesProvider,
+} from './react/parts/media';
 export { SearchContext, useSearchContext } from './react/parts/search';
 export { AppSuppressionContext } from './react/parts/apps';
 export type { SearchResults } from './react/parts/search';

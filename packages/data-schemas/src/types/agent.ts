@@ -49,6 +49,7 @@ export interface IAgent extends Omit<Document, 'model'> {
   code_environment_id?: string;
   code_environment_ids?: string[];
   code_workspace_id?: string;
+  code_additional_workspace_ids?: string[];
   repositoryInstructions?: 'prefer' | 'defer' | 'off';
   git_identity?: AgentGitIdentity | null;
   /** Replaces inline instructions with a linked prompt group revision. */

@@ -6,7 +6,11 @@ import {
   SESSION_HINT_COOKIE,
   isTwoFactorPolicyProvider,
 } from 'librechat-data-provider';
-import type { TwoFactorEnrollmentGuard, TwoFactorEnrollmentUpdate } from '@librechat/data-schemas';
+import type {
+  AuthMethod,
+  TwoFactorEnrollmentGuard,
+  TwoFactorEnrollmentUpdate,
+} from '@librechat/data-schemas';
 import type { NextFunction, Request, Response } from 'express';
 import type { AppConfig } from '@librechat/data-schemas';
 import type { UserDocumentId } from '~/auth/verification';
@@ -43,6 +47,15 @@ export const TWO_FACTOR_TOKEN_PURPOSE = {
   REQUIRED_ACKNOWLEDGEMENT: 'required_2fa_acknowledgement',
   REQUIRED_FINALIZATION: 'required_2fa_finalization',
 } as const;
+
+/** Every method a Session doc's `authMethod` may carry; a claim outside this set is read back as absent. */
+const AUTH_METHODS = new Set<AuthMethod>(['local', 'ldap', 'saml', 'openid', 'social', 'passkey']);
+
+function readAuthMethodClaim(value: unknown): AuthMethod | undefined {
+  return typeof value === 'string' && AUTH_METHODS.has(value as AuthMethod)
+    ? (value as AuthMethod)
+    : undefined;
+}
 
 /** The expiry options a setup token's verification may relax; nothing else about it is negotiable. */
 type SetupTokenVerifyOptions = Pick<jwt.VerifyOptions, 'ignoreExpiration' | 'maxAge'>;
@@ -88,6 +101,7 @@ export interface TwoFactorAccount extends TokenRetirementSignals {
   totpSecret?: string;
   backupCodes?: TwoFactorBackupCode[];
   pendingTotpSecret?: string;
+  twoFactorSetupCancelledAt?: Date | null;
   pendingBackupCodes?: TwoFactorBackupCode[];
   twoFactorAcknowledgementNonceHash?: string | null;
   twoFactorFinalizationNonceHash?: string | null;
@@ -103,6 +117,8 @@ export const TOKEN_RETIREMENT_FIELDS = 'twoFactorEnrolledAt credentialsChangedAt
 export interface TwoFactorEnrollmentCredential {
   userId: string;
   nonce: string;
+  /** The login method the setup token that started this chain carried, if any; see {@link TwoFactorTokenCredential.authMethod}. */
+  authMethod?: AuthMethod;
 }
 
 /**
@@ -120,16 +136,26 @@ export interface TokenIssuance {
 /** Identity plus the mint time that lets a later account event retire the credential. */
 export interface TwoFactorTokenCredential extends TokenIssuance {
   userId: string;
+  /** The method `createLoginController` recorded for the login this credential continues, so the
+   *  session it eventually mints can record the same method instead of defaulting to `'local'`.
+   *  Absent on a credential minted outside a login (for example, enrollment forced onto an already
+   *  authenticated session) or on one minted before this claim existed. */
+  authMethod?: AuthMethod;
 }
 
 /** An Express request that a required-enrollment credential has been validated for. */
 export type TwoFactorEnrollmentRequest = Request & {
   user?: { id: string };
   twoFactorEnrollmentNonce?: string;
+  /** The login method carried by the setup, acknowledgement, or finalization token this request
+   *  presented; read by the next step of the chain so it reaches the session the chain ends in. */
+  twoFactorEnrollmentAuthMethod?: AuthMethod;
   twoFactorSetupIssuedAt?: number;
   twoFactorSetupIssuedAtMs?: number;
-  /** Set when the setup token was honored past its own expiry, which only a sign-out may do. */
+  twoFactorSetupCancelledAt?: Date | null;
+  /** Set when a sign-out may end the browser session without changing enrollment state. */
   twoFactorSetupExpired?: boolean;
+  twoFactorSetupSignOut?: boolean;
 };
 
 export type TwoFactorSetupUser = Pick<
@@ -437,20 +463,27 @@ function generateDatedTwoFactorToken(
   jwtSecret: string,
   purpose: string,
   expiresIn: jwt.SignOptions['expiresIn'],
+  authMethod?: AuthMethod,
 ): string {
-  return jwt.sign({ userId, purpose, issuedAtMs: Date.now() }, jwtSecret, { expiresIn });
+  return jwt.sign(
+    { userId, purpose, issuedAtMs: Date.now(), ...(authMethod ? { authMethod } : {}) },
+    jwtSecret,
+    { expiresIn },
+  );
 }
 
 export function generateTwoFactorSetupToken(
   userId: string,
   jwtSecret: string,
   config?: Lifetimes,
+  authMethod?: AuthMethod,
 ): string {
   return generateDatedTwoFactorToken(
     userId,
     jwtSecret,
     TWO_FACTOR_TOKEN_PURPOSE.REQUIRED_SETUP,
     tokenLifetime('setupTtlSeconds', config),
+    authMethod,
   );
 }
 
@@ -458,12 +491,14 @@ export function generateTwoFactorLoginChallengeToken(
   userId: string,
   jwtSecret: string,
   config?: Lifetimes,
+  authMethod?: AuthMethod,
 ): string {
   return generateDatedTwoFactorToken(
     userId,
     jwtSecret,
     TWO_FACTOR_TOKEN_PURPOSE.LOGIN_CHALLENGE,
     tokenLifetime('loginChallengeTtlSeconds', config),
+    authMethod,
   );
 }
 
@@ -491,6 +526,7 @@ function verifyDatedTwoFactorToken(
       userId: payload.userId,
       issuedAt: payload.iat,
       issuedAtMs: typeof payload.issuedAtMs === 'number' ? payload.issuedAtMs : undefined,
+      authMethod: readAuthMethodClaim(payload.authMethod),
     };
   } catch {
     return undefined;
@@ -509,9 +545,15 @@ export function generateTwoFactorSetupFinalizationToken(
   nonce: string,
   jwtSecret: string,
   config?: Lifetimes,
+  authMethod?: AuthMethod,
 ): string {
   return jwt.sign(
-    { userId, nonce, purpose: TWO_FACTOR_TOKEN_PURPOSE.REQUIRED_FINALIZATION },
+    {
+      userId,
+      nonce,
+      purpose: TWO_FACTOR_TOKEN_PURPOSE.REQUIRED_FINALIZATION,
+      ...(authMethod ? { authMethod } : {}),
+    },
     jwtSecret,
     { expiresIn: tokenLifetime('finalizationTtlSeconds', config) },
   );
@@ -522,9 +564,15 @@ export function generateTwoFactorSetupAcknowledgementToken(
   nonce: string,
   jwtSecret: string,
   config?: Lifetimes,
+  authMethod?: AuthMethod,
 ): string {
   return jwt.sign(
-    { userId, nonce, purpose: TWO_FACTOR_TOKEN_PURPOSE.REQUIRED_ACKNOWLEDGEMENT },
+    {
+      userId,
+      nonce,
+      purpose: TWO_FACTOR_TOKEN_PURPOSE.REQUIRED_ACKNOWLEDGEMENT,
+      ...(authMethod ? { authMethod } : {}),
+    },
     jwtSecret,
     { expiresIn: tokenLifetime('acknowledgementTtlSeconds', config) },
   );
@@ -551,7 +599,11 @@ function verifyEnrollmentCredential(
     ) {
       return undefined;
     }
-    return { userId: payload.userId, nonce: payload.nonce };
+    return {
+      userId: payload.userId,
+      nonce: payload.nonce,
+      authMethod: readAuthMethodClaim(payload.authMethod),
+    };
   } catch {
     return undefined;
   }
@@ -593,7 +645,12 @@ export function verifyTwoFactorSetupToken(
 }
 
 export interface BlockRetiredSetupTokenDependencies {
-  getUserById: (userId: string, projection: string) => Promise<TokenRetirementSignals | null>;
+  getUserById: (
+    userId: string,
+    projection: string,
+  ) => Promise<
+    (TokenRetirementSignals & Pick<TwoFactorAccount, 'twoFactorSetupCancelledAt'>) | null
+  >;
 }
 
 /**
@@ -616,25 +673,26 @@ export function createBlockRetiredSetupToken(deps: BlockRetiredSetupTokenDepende
         return res.status(401).json({ message: 'Invalid or expired two-factor setup token' });
       }
 
-      const user = await deps.getUserById(userId, TOKEN_RETIREMENT_FIELDS);
+      const user = await deps.getUserById(
+        userId,
+        `${TOKEN_RETIREMENT_FIELDS} +twoFactorSetupCancelledAt`,
+      );
       if (!user) {
         return res.status(401).json({ message: 'Invalid or expired two-factor setup token' });
       }
 
-      if (
-        isTokenRetired(
-          {
-            issuedAt: setupRequest.twoFactorSetupIssuedAt,
-            issuedAtMs: setupRequest.twoFactorSetupIssuedAtMs,
-          },
-          user,
-        )
-      ) {
-        logger.warn(
-          `[blockRetiredSetupToken] Setup token predates enrollment or password reset: userId=${userId}`,
-        );
+      const issuance = {
+        issuedAt: setupRequest.twoFactorSetupIssuedAt,
+        issuedAtMs: setupRequest.twoFactorSetupIssuedAtMs,
+      };
+      const cancelled = isTokenIssuedBefore(issuance, user.twoFactorSetupCancelledAt, true);
+      if (isTokenRetired(issuance, user) || (cancelled && !setupRequest.twoFactorSetupSignOut)) {
+        logger.warn(`[blockRetiredSetupToken] Setup token retired: userId=${userId}`);
         return res.status(401).json({ message: 'Invalid or expired two-factor setup token' });
       }
+      // A repeat sign-out can still finish deleting its own browser session.
+      if (cancelled) setupRequest.twoFactorSetupExpired = true;
+      setupRequest.twoFactorSetupCancelledAt = user.twoFactorSetupCancelledAt ?? null;
 
       next();
     } catch (err) {
@@ -684,6 +742,8 @@ function createRequireTwoFactorSetupToken(allowExpiredForSignOut = false): Setup
     setupRequest.twoFactorSetupIssuedAt = credential.issuedAt;
     setupRequest.twoFactorSetupIssuedAtMs = credential.issuedAtMs;
     setupRequest.twoFactorSetupExpired = expired;
+    setupRequest.twoFactorSetupSignOut = allowExpiredForSignOut;
+    setupRequest.twoFactorEnrollmentAuthMethod = credential.authMethod;
     next();
   };
 }
@@ -724,6 +784,7 @@ export function requireTwoFactorSetupFinalizationToken(
   const setupRequest = req as TwoFactorEnrollmentRequest;
   setupRequest.user = { id: credential.userId };
   setupRequest.twoFactorEnrollmentNonce = credential.nonce;
+  setupRequest.twoFactorEnrollmentAuthMethod = credential.authMethod;
   next();
 }
 
@@ -748,6 +809,7 @@ export function requireTwoFactorSetupAcknowledgementToken(
   const setupRequest = req as TwoFactorEnrollmentRequest;
   setupRequest.user = { id: credential.userId };
   setupRequest.twoFactorEnrollmentNonce = credential.nonce;
+  setupRequest.twoFactorEnrollmentAuthMethod = credential.authMethod;
   next();
 }
 
@@ -783,6 +845,7 @@ export async function confirmTwoFactorSetup(
   userId: string,
   token: string | undefined,
   deps: TwoFactorEnrollmentDependencies,
+  cancelledAt?: Date | null,
 ): Promise<TwoFactorConfirmResult> {
   const user = await deps.getUserById(userId, TWO_FACTOR_ENROLLMENT_PROJECTION);
   if (!user || user.twoFactorEnabled || !isTwoFactorSetupEligible(user)) {
@@ -812,6 +875,7 @@ export async function confirmTwoFactorSetup(
   const updatedUser = await deps.updateTwoFactorEnrollment(
     userId,
     {
+      ...(cancelledAt !== undefined && { twoFactorSetupCancelledAt: cancelledAt }),
       pendingTotpSecret: user.pendingTotpSecret,
       pendingBackupCodes: user.pendingBackupCodes,
     },

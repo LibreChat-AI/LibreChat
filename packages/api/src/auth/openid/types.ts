@@ -23,6 +23,7 @@ export interface OpenIDClaims {
   sub: string;
   oid?: string;
   email?: string;
+  email_verified?: boolean;
   iss?: string;
 }
 
@@ -110,6 +111,7 @@ export interface OpenIDRefreshResolution {
   user?: OpenIDUser | null;
   error?: string | null;
   migration?: boolean;
+  needsEmailBinding?: boolean;
 }
 
 export interface OpenIDLogger {

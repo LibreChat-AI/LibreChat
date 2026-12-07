@@ -22,6 +22,7 @@ import { tenantStorage, runAsSystem } from '~/config/tenantContext';
 import { createChatProjectMethods } from './chatProject';
 import { MAX_EXCLUDED_FILES } from '~/types/convo';
 import { createResponseStorage } from './response';
+import { createMessageMethods } from './message';
 import { waitForPause } from './test-helpers';
 import { createModels } from '../models';
 
@@ -1895,6 +1896,18 @@ describe('Conversation Operations', () => {
       const stored = (conversationId: string) =>
         methods.getConvoCodeEnvironmentDecision('user123', conversationId);
 
+      it('keeps the primary lane when attaching and detaching a secondary root', async () => {
+        const conversationId = await seedDecision({
+          codeEnvironmentMode: 'attached',
+          codeWorkspaces: [mac],
+          laneGit: lane,
+        });
+        await moveFromStored(conversationId, [{ ...mac, additionalWorkspaceIds: ['secondary'] }]);
+        await expect(methods.getConvoLaneGit('user123', conversationId)).resolves.toEqual(lane);
+        await moveFromStored(conversationId, [mac]);
+        await expect(methods.getConvoLaneGit('user123', conversationId)).resolves.toEqual(lane);
+      });
+
       it('is cleared when the chat moves to another workspace', async () => {
         const conversationId = await seedDecision({
           codeEnvironmentMode: 'attached',
@@ -1985,6 +1998,48 @@ describe('Conversation Operations', () => {
       const result = await moveFromStored(conversationId, [vm]);
 
       expect(result?.codeWorkspaces).toEqual([vm]);
+    });
+
+    it('reads a scheduled retry decision once without writing or crossing owner or tenant', async () => {
+      const conversationId = uuidv4();
+      const scope = { conversationId, user: 'user123', tenantId: 'tenant-a' };
+      await Conversation.collection.insertMany([
+        {
+          ...scope,
+          codeEnvironmentMode: 'attached',
+          codeWorkspaces: [mac],
+          codeAttachmentEpoch: 3,
+        },
+        { ...scope, tenantId: 'tenant-b', codeEnvironmentMode: 'without_attached' },
+        { ...scope, user: 'other', codeEnvironmentMode: 'without_attached' },
+      ]);
+      const calls: string[] = [];
+      mongoose.set('debug', (collection: string, method: string) => {
+        if (collection === Conversation.collection.name) calls.push(method);
+      });
+      try {
+        const decision = await methods.readScheduleRetryCodeEnvironmentDecision(scope);
+        expect(decision).toMatchObject({
+          conversationId,
+          codeEnvironmentMode: 'attached',
+          codeWorkspaces: [mac],
+          codeAttachmentEpoch: 3,
+        });
+        expect(calls).toEqual(['findOne']);
+        expect(
+          await methods.readScheduleRetryCodeEnvironmentDecision({ ...scope, tenantId: null }),
+        ).toBeNull();
+        expect(
+          await methods.readScheduleRetryCodeEnvironmentDecision({ ...scope, user: 'missing' }),
+        ).toBeNull();
+        expect(
+          await tenantStorage.run({ tenantId: 'tenant-b' }, () =>
+            methods.readScheduleRetryCodeEnvironmentDecision(scope),
+          ),
+        ).toBeNull();
+      } finally {
+        mongoose.set('debug', false);
+      }
     });
 
     it('advances the revision and returns the snapshot in one database round trip', async () => {
@@ -2198,6 +2253,66 @@ describe('Conversation Operations', () => {
       const stored = await Conversation.findOne({ conversationId }).lean<IConversation>();
       expect(stored?.codeWorkspaces).toEqual([mac]);
     });
+  });
+
+  describe('conversation message-reference projection', () => {
+    it.each([1_000, 10_000])(
+      'omits %i references from internal reads and save results only',
+      async (count) => {
+        const conversationId = uuidv4();
+        const ctx = { userId: 'projection-owner' };
+        const messages = Array.from({ length: count }, () => new mongoose.Types.ObjectId());
+        const filter = { user: ctx.userId, conversationId };
+        await Conversation.create({
+          ...filter,
+          messages,
+          title: 'New Chat',
+          endpoint: EModelEndpoint.agents,
+        });
+
+        const full = await getConvo(ctx.userId, conversationId);
+        const projected = await getConvo(ctx.userId, conversationId, { omitMessages: true });
+        expect(full?.messages).toEqual(messages);
+        expect(projected).not.toHaveProperty('messages');
+        expect({ ...projected, messages }).toEqual(full);
+        expect(await getConvo('another-user', conversationId, { omitMessages: true })).toBeNull();
+        expect((await methods.getConvoForDisplay(ctx.userId, conversationId))?.messages).toEqual(
+          messages,
+        );
+
+        const saved = await saveConvo(
+          ctx,
+          { conversationId, title: 'Generated' },
+          {
+            titleSource: 'generated',
+            appendMessageIds: [],
+            noUpsert: true,
+            preserveUpdatedAt: true,
+            omitMessages: true,
+          },
+        );
+        expect(saved).not.toHaveProperty('messages');
+        expect(saved).toMatchObject({ title: 'Generated', updatedAt: full?.updatedAt });
+        const stored = await getConvo(ctx.userId, conversationId);
+        expect(stored).toMatchObject({ ...saved, messages });
+        expect(
+          await saveConvo(
+            ctx,
+            { conversationId, title: 'Other title' },
+            {
+              titleSource: 'generated',
+              appendMessageIds: [],
+              noUpsert: true,
+              preserveUpdatedAt: true,
+              omitMessages: true,
+            },
+          ),
+        ).toBeNull();
+
+        const unprojected = await saveConvo(ctx, { conversationId }, { appendMessageIds: [] });
+        expect(unprojected?.messages).toEqual(messages);
+      },
+    );
   });
 
   describe('saveConvo appendMessageIds', () => {
@@ -6970,7 +7085,7 @@ describe('Conversation Operations', () => {
       );
     });
 
-    it.each(['owned', 'legacy'])(
+    it.each(['owned', 'legacy', 'delete-first', 'publish-first'])(
       'serializes %s suspension ownership through claim, re-pause, and resumed commit',
       async (storage) => {
         const conversationId = uuidv4();
@@ -7049,6 +7164,46 @@ describe('Conversation Operations', () => {
           }),
         ).resolves.toBe(true);
         const first = suspension('first', 0);
+        if (storage === 'delete-first' || storage === 'publish-first') {
+          const messageId = uuidv4();
+          await mongoose.models.Message.create({ ...owner, messageId, text: 'event context' });
+          const remove = () =>
+            createMessageMethods(mongoose).deleteMessage({
+              user: owner.user,
+              conversationId,
+              messageId,
+            });
+          const publish = () =>
+            methods.storeAgentEventActorSuspension({
+              ...owner,
+              expectedEpoch: 0,
+              suspension: first,
+              actionId: 'action-first',
+              jobCreatedAt: 123,
+            });
+          if (storage === 'publish-first') {
+            await expect(publish()).resolves.toEqual({ status: 'stored' });
+            const visible = await methods.getConvoForDisplay(owner.user, conversationId);
+            expect(visible).toMatchObject({ messageDeletionLocked: true });
+            expect(visible).not.toHaveProperty('agentEventActorSuspension');
+            await expect(remove()).resolves.toBe('agent_history_locked');
+            expect(await mongoose.models.Message.exists({ messageId })).toBeTruthy();
+          } else {
+            await remove();
+            expect(await mongoose.models.Message.exists({ messageId })).toBeNull();
+            await expect(publish()).resolves.toEqual({ status: 'stale' });
+            const result = await methods.commitAgentEventActorState({
+              ...owner,
+              invocationId: 'event-pause',
+              expectedEpoch: 0,
+              action: { toolName: 'submit_move' },
+              checkpoint: checkpoint('fork'),
+            });
+            expect(result.status).toBe('stale');
+          }
+          return;
+        }
+
         await expect(
           methods.storeAgentEventActorSuspension({
             ...owner,
@@ -10076,6 +10231,17 @@ describe('Conversation Operations', () => {
       });
 
       expect(result.conversations.map((c) => c.conversationId)).toEqual([match.conversationId]);
+    });
+
+    it('restarts title pagination when the cursor contains a non-string title', async () => {
+      await makeConvo({ title: 'First', files: ['file'] });
+      await makeConvo({ title: 'Second', files: ['file'] });
+      const options = { hasFiles: true, sortBy: 'title' as const, limit: 1 };
+      const first = await getConvosByCursor(user, options);
+      const cursor = Buffer.from(
+        JSON.stringify({ primary: { unexpected: 'title' }, secondary: new Date().toISOString() }),
+      ).toString('base64');
+      expect(await getConvosByCursor(user, { ...options, cursor })).toEqual(first);
     });
 
     it('carries the facets across a paged cursor', async () => {

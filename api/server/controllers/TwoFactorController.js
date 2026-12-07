@@ -2,6 +2,7 @@ const { encryptV3, logger } = require('@librechat/data-schemas');
 const {
   clearCloudFrontCookies,
   clearEnrollmentNonces,
+  createFinishTwoFactorSetup,
   createOptInTwoFactorConfirmation,
 } = require('@librechat/api');
 const {
@@ -16,10 +17,13 @@ const { setAuthTokens } = require('~/server/services/AuthService');
 const {
   getUserById,
   updateUser,
+  updateTwoFactorEnrollment,
   findSession,
   deleteAllUserSessions,
   awaitAuthUserDocEviction,
 } = require('~/models');
+
+const finishSetup = createFinishTwoFactorSetup({ updateUser, updateTwoFactorEnrollment });
 
 const safeAppTitle = (process.env.APP_TITLE || 'LibreChat').replace(/\s+/g, '');
 
@@ -55,18 +59,15 @@ const enable2FA = async (req, res) => {
     const { plainCodes, codeObjects } = await generateBackupCodes();
     const encryptedSecret = encryptV3(secret);
 
-    const user = await updateUser(
+    return await finishSetup(req, res, {
       userId,
-      clearEnrollmentNonces({
-        pendingTotpSecret: encryptedSecret,
-        pendingBackupCodes: codeObjects,
-      }),
-    );
-
-    const email = user.email || (existingUser && existingUser.email) || '';
-    const otpauthUrl = `otpauth://totp/${safeAppTitle}:${email}?secret=${secret}&issuer=${safeAppTitle}`;
-
-    return res.status(200).json({ otpauthUrl, backupCodes: plainCodes });
+      encryptedSecret,
+      backupCodes: codeObjects,
+      plainCodes,
+      email: existingUser?.email,
+      otpauthUrl: (email) =>
+        `otpauth://totp/${safeAppTitle}:${email}?secret=${secret}&issuer=${safeAppTitle}`,
+    });
   } catch (err) {
     logger.error('[enable2FA]', err);
     return res.status(500).json({ message: err.message });

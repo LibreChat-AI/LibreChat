@@ -87,6 +87,40 @@ async function fixture(
   });
 }
 
+it.each([1, 2] as const)('recovers a v%s turn receipt with role-only input', async (version) => {
+  const record = await fixture('owner', [
+    { role: 'user', content: 'Role only' },
+    { type: 'message', role: 'user', content: 'Typed' },
+  ]);
+  const layouts =
+    version === 1
+      ? [{ index: 0, messageId: 'typed', parentMessageId: 'root' }]
+      : [
+          { index: 0, messageId: 'role-only', parentMessageId: 'root' },
+          { index: 1, messageId: 'typed', parentMessageId: 'role-only' },
+        ];
+  const projected = projectCanonicalResponseTurn(record, {
+    generationCreatedAt: 1,
+    providerExecutionId: 'provider',
+    status: 'completed',
+    responseJSON: JSON.stringify({
+      ...buildPendingBackgroundResponse(record),
+      status: 'completed',
+    }),
+    turnJSON: JSON.stringify({
+      version,
+      context: { userId },
+      conversation: { conversationId: record.conversationId, agent_id: record.agentId },
+      inputs: layouts,
+      parentMessageId: 'typed',
+      trace: {},
+    }),
+  });
+  expect(projected?.messages.slice(0, -1).map(({ text }) => text)).toEqual(
+    version === 1 ? ['Typed'] : ['Role only', 'Typed'],
+  );
+});
+
 it('uses the stored admitted continuation without rereading the original parent', async () => {
   const input = [
     { type: 'function_call', call_id: 'call_lookup', name: 'lookup', arguments: '{}' },
@@ -143,6 +177,95 @@ it('uses the stored admitted continuation without rereading the original parent'
       },
     ],
   });
+});
+
+it('projects mcpServerName from turn intent onto canonical background output and replayed inputs', async () => {
+  const input = [
+    {
+      type: 'function_call',
+      call_id: 'call_input',
+      name: 'gitlab-get_mcp_server_version_mcp_bar',
+      arguments: '{}',
+    },
+    { type: 'function_call_output', call_id: 'call_input', output: '16.0' },
+  ];
+  const record = await fixture('owner', input);
+  const projected = projectCanonicalResponseTurn(record, {
+    generationCreatedAt: 1,
+    providerExecutionId: 'provider',
+    status: 'completed',
+    responseJSON: JSON.stringify({
+      ...buildPendingBackgroundResponse(record),
+      status: 'completed',
+      output: [
+        {
+          type: 'function_call',
+          id: 'fc_1',
+          call_id: 'call_output',
+          name: 'gitlab-get_mcp_server_version_mcp_bar',
+          arguments: '{}',
+          status: 'completed',
+        },
+        {
+          type: 'function_call_output',
+          id: 'fco_1',
+          call_id: 'call_output',
+          output: '17.0',
+          status: 'completed',
+        },
+      ],
+    }),
+    turnJSON: JSON.stringify({
+      version: 1,
+      context: { userId },
+      conversation: { conversationId: record.conversationId, agent_id: record.agentId },
+      inputs: [
+        {
+          index: 0,
+          messageId: 'input_0',
+          parentMessageId: '00000000-0000-0000-0000-000000000000',
+          mcpServerNames: { call_input: 'bar' },
+        },
+      ],
+      parentMessageId: 'input_0',
+      mcpServerNames: { call_output: 'Connector: Company' },
+      trace: {},
+    }),
+  });
+
+  expect(projected?.messages[0]).toMatchObject({
+    content: [{ tool_call: { id: 'call_input', mcpServerName: 'bar' } }],
+  });
+  expect(projected?.messages[1]).toMatchObject({
+    content: [{ tool_call: { id: 'call_output', mcpServerName: 'Connector__Company' } }],
+  });
+
+  expect(() =>
+    projectCanonicalResponseTurn(record, {
+      generationCreatedAt: 1,
+      providerExecutionId: 'provider',
+      status: 'completed',
+      responseJSON: JSON.stringify({
+        ...buildPendingBackgroundResponse(record),
+        status: 'completed',
+      }),
+      turnJSON: JSON.stringify({
+        version: 1,
+        context: { userId },
+        conversation: { conversationId: record.conversationId, agent_id: record.agentId },
+        inputs: [
+          {
+            index: 0,
+            messageId: 'input_0',
+            parentMessageId: '00000000-0000-0000-0000-000000000000',
+          },
+        ],
+        parentMessageId: 'input_0',
+        mcpServerNames: { call_output: 42 },
+        trace: {},
+      }),
+    }),
+  ).toThrow('Response turn projection identity changed');
 });
 
 function app(contextTenant?: string, onWorker?: RequestHandler) {

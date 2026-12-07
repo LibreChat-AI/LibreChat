@@ -352,6 +352,13 @@ message needs the host's editor, `renderMessageEditor`; without one a message as
 as it is. `ContentRow` draws a message with no content parts this way too, read-only, so an app
 can draw any message with it.
 
+### Files on a prompt
+
+The files a user attached to a prompt sit above its text, drawn by the package's `MessageFiles`:
+images inline, through the parts host's `renderImage`, and every other file as a card that opens
+`renderFilePreview` (which draws nothing when left out, so a card then opens nothing). A host with a
+renderer of its own names it with `renderFiles` on the messages host.
+
 ### Author icons
 
 A row's author icon is the package's `MessageIcon`: the image a message names by URL, the agent's
@@ -360,6 +367,15 @@ the signed-in user's avatar (`useUser().avatar`) or their initials, and a plain 
 is signed in. The icons a deployment configured per endpoint come from the endpoints config, which
 a host supplies with the optional `useEndpointsConfig` member of its messages host. A host with
 icons of its own names them with `renderMessageIcon`.
+
+### Wake-up turns
+
+When a background tool or a detached subagent finishes, the server posts a turn that wakes the
+agent with the task's result. A row draws such a turn as the package's `Wakeup` card rather than
+the prompt the model reads: a header naming the outcome and the tools that ran, which opens on
+each task's result. A subagent's result also offers "View activity" where a `ChatSurfaceProvider`
+can open the activity panel. A host with a card of its own names it with `renderWakeup` on the
+messages host.
 
 ### An app outside LibreChat, checked
 

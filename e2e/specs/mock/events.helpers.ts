@@ -2,11 +2,15 @@ import { createHmac, randomUUID } from 'node:crypto';
 import { expect, test } from '@playwright/test';
 import type { APIRequestContext, Locator, Page } from '@playwright/test';
 import type { Payload } from '../../../packages/api/src/agents/events/fixtures.helper';
+import type { RuntimeConfig } from './content-filters.helpers';
 import {
   set,
   user,
   pullRequest,
   reviewSubmitted,
+  suitePullRequest,
+  checkSuiteCompleted,
+  reviewCommentCreated,
 } from '../../../packages/api/src/agents/events/fixtures.helper';
 import { restoreRuntimeFilters, rewriteRuntimeConfig } from './content-filters.helpers';
 import { openAgentBuilder, uniqueAgentName } from './agents.helpers';
@@ -19,12 +23,13 @@ const INSTALLATION = 4400;
 const CODE = 'e2e-events-code';
 const GIT_HOST = `localhost:${process.env.E2E_GIT_HOST_PORT || '8793'}`;
 
-const SUBSCRIPTIONS = '/api/agents/events/subscriptions';
+export const SUBSCRIPTIONS = '/api/agents/events/subscriptions';
 const CONNECTIONS = '/api/admin/events/connections';
-const INGRESS = '/api/agents/events/in/github';
+export const INGRESS = '/api/agents/events/in/github';
 
 /** The model's reply to a turn whose instructions carry this marker (`fake-model.js`). */
 const EVENT_PROMPT = 'E2E_REPLY:event-turn Say what changed on this pull request.';
+export const EVENT_REPLY = 'E2E reply event-turn';
 
 type Headers = { Authorization: string };
 type Json = Record<string, unknown>;
@@ -56,29 +61,19 @@ async function json<T>(
   return { status, body: body as T };
 }
 
-type EventsPermission = { USE: boolean; CREATE: boolean };
-
-/** The role every lane account holds: global setup gives each worker's user the first user's. */
-const ROLE = 'ADMIN';
-
 async function configured(request: APIRequestContext, token: string): Promise<boolean | undefined> {
   return (await json<{ configured?: boolean }>(request, token, 'GET', CONNECTIONS)).body.configured;
 }
 
-async function permit(
-  request: APIRequestContext,
-  token: string,
-  permission: EventsPermission,
-): Promise<void> {
-  const response = await request.put(`/api/roles/${ROLE}/agent-events`, {
-    headers: bearer(token),
-    data: permission,
-    failOnStatusCode: false,
-  });
-  const status = response.status();
-  const text = await response.text();
-  await response.dispose();
-  expect(status, text).toBe(200);
+/** The base config with `interface.agentEvents` set, which the reload applies to the roles. */
+function withAgentEvents(config: RuntimeConfig, allowed: boolean): RuntimeConfig {
+  return {
+    ...config,
+    interface: {
+      ...(config.interface as Json),
+      agentEvents: { use: allowed, create: allowed },
+    },
+  };
 }
 
 /**
@@ -87,13 +82,18 @@ async function permit(
  * runs in the serial project (`e2e/setup/serial.ts`) and calls `restoreRuntimeEvents` when it is
  * done.
  *
- * Two things are changed, because a config reload does not apply `interface.agentEvents` to
- * roles the way a start does: the events block in the base config, and the role's permission
- * through the roles route. The config may only name environment variables;
+ * One reload carries both: the events block, and `interface.agentEvents`, which the reload grants
+ * to the roles as a start would. The config may only name environment variables;
  * `playwright.config.mock.ts` puts the app's throwaway credentials in the server's environment.
  */
-export async function setRuntimeEvents(request: APIRequestContext, token: string): Promise<void> {
-  await rewriteRuntimeConfig(request, token, (config) => {
+export async function setRuntimeEvents(
+  request: APIRequestContext,
+  token: string,
+  /** More of the events block, such as how long a connection share is reused. */
+  extra: Json = {},
+): Promise<void> {
+  await rewriteRuntimeConfig(request, token, (base) => {
+    const config = withAgentEvents(base, true);
     const endpoints = (config.endpoints ?? {}) as Json;
     return {
       ...config,
@@ -102,10 +102,12 @@ export async function setRuntimeEvents(request: APIRequestContext, token: string
         agents: {
           ...(endpoints.agents as Json),
           events: {
+            ...extra,
             enabled: true,
             // The fake keeps no deliveries to ask for again.
             redeliver: { enabled: false },
             github: {
+              ...(extra.github as Json),
               appId: '${E2E_EVENTS_APP_ID}',
               privateKey: '${E2E_EVENTS_APP_KEY}',
               webhookSecret: '${E2E_EVENTS_WEBHOOK_SECRET}',
@@ -123,15 +125,18 @@ export async function setRuntimeEvents(request: APIRequestContext, token: string
   await expect
     .poll(() => configured(request, token), { timeout: 30_000, intervals: [100, 250, 500, 1000] })
     .toBe(true);
-  await permit(request, token, { USE: true, CREATE: true });
 }
 
-/** Puts the lane's own config and the role's permission back, with events off. */
+/**
+ * Puts the lane's own config and the roles' permission back, with events off. A reload keeps a
+ * stored permission the file no longer names, as a start does, so the permission is withdrawn by
+ * a reload that sets it false before the lane's own file is restored.
+ */
 export async function restoreRuntimeEvents(
   request: APIRequestContext,
   token: string,
 ): Promise<void> {
-  await permit(request, token, { USE: false, CREATE: false });
+  await rewriteRuntimeConfig(request, token, (base) => withAgentEvents(base, false));
   await restoreRuntimeFilters(request, token);
   await expect
     .poll(() => configured(request, token), { timeout: 30_000, intervals: [100, 250, 500, 1000] })
@@ -183,6 +188,7 @@ export interface StoredSubscription {
   enabled: boolean;
   watch?: boolean;
   window?: { ms: number };
+  when?: { match: 'all' | 'any'; rules: Record<string, unknown>[] };
 }
 
 /** The caller's subscriptions on one agent, and whether the deployment can record their runs. */
@@ -190,22 +196,39 @@ export async function listSubscriptions(
   request: APIRequestContext,
   token: string,
   agentId: string,
-): Promise<{ recorded?: boolean; subscriptions: StoredSubscription[] }> {
-  const listed = await json<{ recorded?: boolean; subscriptions: StoredSubscription[] }>(
-    request,
-    token,
-    'GET',
-    `${SUBSCRIPTIONS}?agentId=${encodeURIComponent(agentId)}`,
-  );
+): Promise<{ recorded?: boolean; placeholders?: boolean; subscriptions: StoredSubscription[] }> {
+  const listed = await json<{
+    recorded?: boolean;
+    placeholders?: boolean;
+    subscriptions: StoredSubscription[];
+  }>(request, token, 'GET', `${SUBSCRIPTIONS}?agentId=${encodeURIComponent(agentId)}`);
   expect(listed.status, JSON.stringify(listed.body)).toBe(200);
   return listed.body;
 }
 
-/** Subscribes the agent to reviews, review comments and finished checks, over the REST route. */
+/**
+ * Subscribes the agent to reviews, review comments and finished checks, over the REST route.
+ * Each event starts its own conversation unless `group` says otherwise, as every scenario
+ * written before grouping expects.
+ */
 export async function subscribe(
   request: APIRequestContext,
   token: string,
-  input: { connection: string; agentId: string; watch?: boolean; window?: { ms: number } },
+  input: {
+    connection: string;
+    agentId: string;
+    watch?: boolean;
+    window?: { ms: number };
+    /** The instructions, in place of the lane's own `EVENT_PROMPT`. */
+    prompt?: string;
+    /** Conditions an event has to meet, as the subscription stores them. */
+    when?: { match: 'all' | 'any'; rules: Record<string, unknown>[] };
+    group?: { by: 'item' | 'event' | 'repository' | 'single'; only?: boolean };
+    /** What happens after a run, such as posting its answer back. */
+    after?: Array<{ kind: 'reply' }>;
+    /** Which repositories it hears; a token connection makes a webhook on each. */
+    filters?: { repositories?: string[] };
+  },
 ): Promise<StoredSubscription> {
   const created = await json<StoredSubscription>(request, token, 'POST', SUBSCRIPTIONS, {
     events: [
@@ -215,6 +238,7 @@ export async function subscribe(
     ],
     prompt: EVENT_PROMPT,
     actors: 'write',
+    group: { by: 'event' },
     ...input,
   });
   expect(created.status, JSON.stringify(created.body)).toBe(201);
@@ -259,6 +283,20 @@ export async function removeSubscription(
   expect([200, 204, 404]).toContain(removed.status);
 }
 
+/** A comment the fake GitHub app was posted, as it keeps it. */
+export interface PostedComment {
+  repo: string;
+  number: number;
+  thread?: number;
+  body: string;
+}
+
+/** The comments posted back on the fake GitHub app, oldest first. */
+export async function postedComments(request: APIRequestContext): Promise<PostedComment[]> {
+  const res = await request.get(`https://${GIT_HOST}/__comments`, { ignoreHTTPSErrors: true });
+  return (await res.json()) as PostedComment[];
+}
+
 /** GitHub's own addresses in a payload, moved to the fake host the app is registered on. */
 function hosted(body: Payload): string {
   return JSON.stringify(body)
@@ -280,6 +318,21 @@ export function review(number: number, id: number, login = 'example-reviewer'): 
   return body;
 }
 
+export function reviewComment(number: number, id: number): Payload {
+  const body = reviewCommentCreated();
+  set(body, 'pull_request', pullRequest(number));
+  set(body, 'comment.id', id);
+  set(body, 'comment.html_url', `https://github.com/${REPO}/pull/${number}#discussion_r${id}`);
+  return body;
+}
+
+export function checks(number: number, id: number): Payload {
+  const body = checkSuiteCompleted();
+  set(body, 'check_suite.pull_requests', [suitePullRequest(number)]);
+  set(body, 'check_suite.id', id);
+  return body;
+}
+
 export interface Delivered {
   status: number;
   body: {
@@ -293,16 +346,18 @@ export interface Delivered {
 /**
  * Posts one webhook delivery to the ingress the way GitHub does: the raw body, its event name
  * and a signature made with `secret`, the app's own webhook secret unless a scenario forges one.
+ * `address` is the app's ingress unless the delivery is a token connection's own webhook.
  */
 export async function deliver(
   request: APIRequestContext,
-  event: 'pull_request_review',
+  event: 'pull_request_review' | 'pull_request_review_comment' | 'check_suite',
   payload: Payload,
   secret = process.env.E2E_EVENTS_WEBHOOK_SECRET ?? '',
+  address = INGRESS,
 ): Promise<Delivered> {
   expect(secret, 'the lane sets the app webhook secret').not.toBe('');
   const raw = hosted(payload);
-  const response = await request.post(INGRESS, {
+  const response = await request.post(address, {
     headers: {
       'content-type': 'application/json',
       'x-github-event': event,
@@ -347,9 +402,32 @@ export function conversationIds(userId: string): Promise<string[]> {
   );
 }
 
+/** How many messages the conversation holds, and whether the last is a finished reply. */
+export function thread(conversationId: string): Promise<{ count: number; settled: boolean }> {
+  return withMongo(async (db) => {
+    const rows = await db
+      .collection<{ isCreatedByUser?: boolean; unfinished?: boolean }>('messages')
+      .find({ conversationId })
+      .sort({ createdAt: 1 })
+      .project<{ isCreatedByUser?: boolean; unfinished?: boolean }>({
+        _id: 0,
+        isCreatedByUser: 1,
+        unfinished: 1,
+      })
+      .toArray();
+    const last = rows[rows.length - 1];
+    return {
+      count: rows.length,
+      settled: last != null && last.isCreatedByUser === false && last.unfinished !== true,
+    };
+  });
+}
+
 export interface RunLine {
   status: string;
   reason?: string;
+  /** How posting its answer back went, for a run whose subscription replies. */
+  reply?: { status: string; code?: string };
 }
 
 /** The subscription's latest runs, newest first: what its card's last-run line reads. */
@@ -449,13 +527,13 @@ export async function stage(
   return { userId, agent, connection, cleanup };
 }
 
-/** Opens the agent builder on the agent and returns its Events section. */
+/** Opens the agent builder on the agent and returns its Automations section. */
 export async function openEvents(page: Page, agentName: string): Promise<Locator> {
   const form = await openAgentBuilder(page);
   await form.getByRole('combobox', { name: 'Agent', exact: true }).click();
   await page.getByRole('option', { name: agentName }).click();
   await expect(form.getByLabel('Agent name')).toHaveValue(agentName);
-  const region = page.getByRole('region', { name: 'Events' });
+  const region = page.getByRole('region', { name: 'Automations', exact: true });
   await region.scrollIntoViewIfNeeded();
   return region;
 }

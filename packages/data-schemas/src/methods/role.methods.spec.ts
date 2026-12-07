@@ -44,6 +44,7 @@ let listUsersByRole: ReturnType<typeof createRoleMethods>['listUsersByRole'];
 let countUsersByRole: ReturnType<typeof createRoleMethods>['countUsersByRole'];
 let updateRoleByName: ReturnType<typeof createRoleMethods>['updateRoleByName'];
 let setRolePermissions: ReturnType<typeof createRoleMethods>['setRolePermissions'];
+let markRoleMigration: ReturnType<typeof createRoleMethods>['markRoleMigration'];
 let listRoles: ReturnType<typeof createRoleMethods>['listRoles'];
 let countRoles: ReturnType<typeof createRoleMethods>['countRoles'];
 let getPartitionRole: ReturnType<typeof createRoleMethods>['getPartitionRole'];
@@ -66,6 +67,7 @@ beforeAll(async () => {
   deleteRoleByName = methods.deleteRoleByName;
   updateRoleByName = methods.updateRoleByName;
   setRolePermissions = methods.setRolePermissions;
+  markRoleMigration = methods.markRoleMigration;
   updateUsersByRole = methods.updateUsersByRole;
   updateUsersRoleByIds = methods.updateUsersRoleByIds;
   listUsersByRole = methods.listUsersByRole;
@@ -1714,6 +1716,78 @@ describe('setRolePermissions', () => {
 
     expect(role?.permissions?.[PermissionTypes.PROMPTS]).toEqual({ [Permissions.USE]: true });
     expect(await setRolePermissions('ghost', PermissionTypes.PROMPTS, {})).toBeNull();
+  });
+});
+
+describe('markRoleMigration', () => {
+  it('records a migration once and invalidates the cached role', async () => {
+    await createRoleByName({ name: 'editor' });
+    mockCache.set.mockClear();
+
+    expect(await markRoleMigration('editor', 'first')).toBe(true);
+    expect(await markRoleMigration('editor', 'first')).toBe(true);
+    expect(await markRoleMigration('editor', 'second')).toBe(true);
+
+    const stored = await Role.findOne({ name: 'editor' }).lean();
+    expect(stored?.migrations).toEqual(['first', 'second']);
+    expect(mockCache.set).toHaveBeenCalledWith('editor', null);
+  });
+
+  it('records it only while the stored flags hold the expected values', async () => {
+    await createRoleByName({
+      name: 'editor',
+      permissions: { [PermissionTypes.MCP_SERVERS]: { [Permissions.CREATE]: true } },
+    });
+    const expected = { [PermissionTypes.MCP_SERVERS]: { [Permissions.CREATE]: false } };
+
+    expect(await markRoleMigration('editor', 'fix', { expected })).toBe(false);
+    expect((await Role.findOne({ name: 'editor' }).lean())?.migrations).toBeUndefined();
+
+    await setRolePermissions('editor', PermissionTypes.MCP_SERVERS, {
+      [Permissions.CREATE]: false,
+    });
+    expect(await markRoleMigration('editor', 'fix', { expected })).toBe(true);
+    expect((await Role.findOne({ name: 'editor' }).lean())?.migrations).toEqual(['fix']);
+  });
+
+  it('returns false when no role matches the name or the id', async () => {
+    await createRoleByName({ name: 'editor' });
+
+    expect(await markRoleMigration('ghost', 'fix')).toBe(false);
+    expect(
+      await markRoleMigration('editor', 'fix', { id: new mongoose.Types.ObjectId().toString() }),
+    ).toBe(false);
+    expect((await Role.findOne({ name: 'editor' }).lean())?.migrations).toBeUndefined();
+  });
+
+  it('records a migration when the methods were created without a role cache', async () => {
+    await createRoleByName({ name: 'editor' });
+    const { markRoleMigration: mark } = createRoleMethods(mongoose);
+
+    expect(await mark('editor', 'fix')).toBe(true);
+    expect((await Role.findOne({ name: 'editor' }).lean())?.migrations).toEqual(['fix']);
+  });
+
+  it('refuses to run without a tenant context under strict isolation', async () => {
+    await createRoleByName({ name: 'editor' });
+    process.env.TENANT_ISOLATION_STRICT = 'true';
+    _resetStrictCache();
+
+    try {
+      await expect(markRoleMigration('editor', 'fix')).rejects.toThrow(
+        'markRoleMigration attempted without tenant context',
+      );
+    } finally {
+      delete process.env.TENANT_ISOLATION_STRICT;
+      _resetStrictCache();
+    }
+    expect((await Role.findOne({ name: 'editor' }).lean())?.migrations).toBeUndefined();
+  });
+
+  it('stores migration names as strings', async () => {
+    await Role.create({ name: 'editor', migrations: [1] as unknown as string[] });
+
+    expect((await Role.collection.findOne({ name: 'editor' }))?.migrations).toEqual(['1']);
   });
 });
 

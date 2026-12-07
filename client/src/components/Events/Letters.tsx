@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import * as Ariakit from '@ariakit/react';
 import { useTranslation } from 'react-i18next';
 import { Ellipsis, RotateCcw, Trash } from 'lucide-react';
@@ -16,8 +16,8 @@ import type { MutableRefObject } from 'react';
 import { useEventDeadLetterMutations, useEventDeadLetters } from '~/data-provider/Events';
 import { eventLabels } from '~/components/SidePanel/Agents/Events/labels';
 import { getMessageTimestamp, rowActionClasses } from '~/utils';
-import { useClockFormat, useLocalize } from '~/hooks';
 import { setupErrorLabel } from './errors';
+import { useLocalize } from '~/hooks';
 
 const PAGE = 10;
 
@@ -26,7 +26,14 @@ const PAGE = 10;
  * `read:events`, and requeueing or dismissing with `manage:events`. Only the server's stable
  * failure code is shown; a delivery's input, result and failure text never leave the server.
  */
-export default function Letters({ access }: { access: EventSetupAccess }) {
+export default function Letters({
+  access,
+  hour12,
+}: {
+  access: EventSetupAccess;
+  /** The reader's clock preference, resolved by the host: this feature reads no app store. */
+  hour12: boolean;
+}) {
   const localize = useLocalize();
   const [offset, setOffset] = useState(0);
   const list = useEventDeadLetters({ limit: PAGE, offset }, access.read);
@@ -35,6 +42,18 @@ export default function Letters({ access }: { access: EventSetupAccess }) {
   const failure: unknown = requeue.error ?? dismiss.error;
   const page = list.data;
   const letters = page?.letters ?? [];
+
+  // Another reader can requeue or dismiss rows while this page is open, so a refreshed total
+  // can end before this offset; step back to the last page that still holds rows. Only a
+  // finished read of this very page counts: a page kept from before, or a cached total that is
+  // being read again, can be older than the queue and would undo a valid move forward.
+  const settled = page != null && page.offset === offset && !list.isFetching;
+  useEffect(() => {
+    if (!settled || page == null || offset === 0 || offset < page.total) {
+      return;
+    }
+    setOffset(Math.max(0, Math.floor((page.total - 1) / PAGE) * PAGE));
+  }, [settled, page, offset]);
 
   if (!access.read) {
     return null;
@@ -91,6 +110,7 @@ export default function Letters({ access }: { access: EventSetupAccess }) {
               canManage={access.manage}
               busy={requeue.isLoading || dismiss.isLoading}
               onAct={(action, close) => act(action, letter.id, close)}
+              hour12={hour12}
             />
           ))}
         </ul>
@@ -103,7 +123,7 @@ export default function Letters({ access }: { access: EventSetupAccess }) {
         </p>
       )}
       {failure != null && <Alert variant="error">{localize(setupErrorLabel(failure))}</Alert>}
-      {page != null && page.total > PAGE && (
+      {page != null && (page.total > PAGE || offset > 0) && (
         <div className="flex items-center justify-between gap-2">
           <p className="text-text-secondary text-xs">
             {localize('com_ui_events_dead_range', {
@@ -142,15 +162,16 @@ function Row({
   canManage,
   busy,
   onAct,
+  hour12,
 }: {
   letter: DeadLetter;
   canManage: boolean;
   busy: boolean;
   onAct: (action: 'requeued' | 'dismissed', close: () => void) => void;
+  hour12: boolean;
 }) {
   const localize = useLocalize();
   const { i18n } = useTranslation();
-  const hour12 = useClockFormat();
   const [menuOpen, setMenuOpen] = useState(false);
   const [asking, setAsking] = useState<'requeued' | 'dismissed' | null>(null);
   const requeueRef = useRef<HTMLButtonElement | null>(null);

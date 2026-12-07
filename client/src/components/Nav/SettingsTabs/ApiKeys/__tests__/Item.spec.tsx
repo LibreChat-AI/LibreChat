@@ -60,9 +60,45 @@ describe('Item', () => {
     expect(getByText('Expires in 1 day')).toBeInTheDocument();
   });
 
-  it('shows the expired badge for past expiry', () => {
-    const { getByText } = renderItem({ ...baseKey, expiresAt: '2020-01-01T00:00:00Z' });
+  it('shows the expired badge and past-tense expiry copy for past expiry', () => {
+    const { getByText, queryByText } = renderItem({
+      ...baseKey,
+      expiresAt: '2020-01-01T12:00:00Z',
+    });
     expect(getByText('Expired')).toBeInTheDocument();
+    const expiredTime = getByText(/Expired on .*2020/);
+    expect(expiredTime.tagName).toBe('TIME');
+    expect(expiredTime).toHaveAttribute('dateTime', '2020-01-01T12:00:00.000Z');
+    expect(queryByText(/Expires on /)).not.toBeInTheDocument();
+  });
+
+  it('renders far-future lastUsedAt as an absolute date instead of future relative wording', () => {
+    const future = new Date(Date.now() + 5 * 86400000).toISOString();
+    const { getByText, queryByText } = renderItem({ ...baseKey, lastUsedAt: future });
+    const lastUsed = getByText(/Last used /);
+    expect(lastUsed.tagName).toBe('TIME');
+    expect(lastUsed).toHaveAttribute('dateTime', future);
+    expect(queryByText(/Last used in \d+/i)).not.toBeInTheDocument();
+  });
+
+  it('omits invalid timestamp fragments without falsely claiming never used or no expiration', () => {
+    const { queryByText } = renderItem({
+      ...baseKey,
+      lastUsedAt: 'not-a-date',
+      expiresAt: 'garbage-date',
+    });
+    expect(queryByText(/Last used/)).not.toBeInTheDocument();
+    expect(queryByText(/Never used/)).not.toBeInTheDocument();
+    expect(queryByText(/Expires on|Expired on/)).not.toBeInTheDocument();
+    expect(queryByText(/No expiration/)).not.toBeInTheDocument();
+  });
+
+  it('keeps prefix LTR without orphaned middle-dot separators', () => {
+    const { container, getByText } = renderItem();
+    const prefix = getByText(/lc-abc123/);
+    expect(prefix.tagName).toBe('CODE');
+    expect(prefix).toHaveAttribute('dir', 'ltr');
+    expect(container.textContent).not.toContain('·');
   });
 
   it('exposes a labelled delete button that opens the delete dialog', async () => {

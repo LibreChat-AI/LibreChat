@@ -6,7 +6,16 @@ import { IconButton } from './IconButton';
 import { cn } from '~/utils';
 
 type ChipVariantProps = {
-  tone?: 'surface' | 'neutral' | 'info' | 'success' | 'warning' | 'error' | 'merged' | null;
+  tone?:
+    | 'surface'
+    | 'outline'
+    | 'neutral'
+    | 'info'
+    | 'success'
+    | 'warning'
+    | 'error'
+    | 'merged'
+    | null;
   size?: 'sm' | 'md' | 'theme' | null;
   shape?: 'round' | 'theme' | null;
 };
@@ -17,6 +26,8 @@ const chipVariants: (props?: ChipVariantProps & ClassProp) => string = cva(
     variants: {
       tone: {
         surface: 'border-border-chrome bg-surface-secondary text-text-secondary',
+        // Stands apart from a card drawn on surface-secondary, in light and dark alike.
+        outline: 'border-border-medium bg-surface-primary text-text-primary',
         neutral: 'border-status-neutral-border bg-status-neutral-subtle text-status-neutral',
         info: 'border-status-info-border bg-status-info-subtle text-status-info',
         success: 'border-status-success-border bg-status-success-subtle text-status-success',

@@ -1109,7 +1109,7 @@ describe('Agent Methods', () => {
               { tools: [...tools, 'lookup_action_api---example---com'] },
               { preserveMCPAccess: true },
             ),
-          ).rejects.toThrow('Agent changed during Action update');
+          ).rejects.toThrow('Agent changed during update; reload and try again');
         } finally {
           read.mockRestore();
         }
@@ -2905,6 +2905,27 @@ describe('Agent Methods', () => {
       expect(agent!.versions).toBeUndefined();
     });
 
+    test('getAgentWithVersionCount omits the favorite counters', async () => {
+      const agentId = `agent_${uuidv4()}`;
+      await createAgent({
+        id: agentId,
+        name: 'Favorite',
+        provider: 'test',
+        model: 'test-model',
+        author: new mongoose.Types.ObjectId(),
+      });
+      await mongoose.models.Agent.updateOne(
+        { id: agentId },
+        { $set: { favoriteCount: 3, favoriteRaisedAt: new Date() } },
+      );
+
+      const agent = await getAgentWithVersionCount({ id: agentId });
+
+      expect(agent).not.toBeNull();
+      expect(agent).not.toHaveProperty('favoriteCount');
+      expect(agent).not.toHaveProperty('favoriteRaisedAt');
+    });
+
     test('getAgentWithVersionCount returns null for a non-existent agent', async () => {
       const agent = await getAgentWithVersionCount({ id: `agent_${uuidv4()}` });
       expect(agent).toBeNull();
@@ -3082,6 +3103,24 @@ describe('Agent Methods', () => {
       expect((await getAgent({ id: agentId }))?.code_workspace_id).toBe('');
       expect((await revertAgentVersion({ id: agentId }, 1))?.code_workspace_id).toBe('project-a');
       expect((await revertAgentVersion({ id: agentId }, 0))?.code_workspace_id).toBeUndefined();
+    });
+
+    test('version restore removes additional workspace defaults absent from the saved version', async () => {
+      const id = `agent_${uuidv4()}`;
+      await createAgent({
+        id,
+        provider: 'test',
+        model: 'test-model',
+        author: new mongoose.Types.ObjectId(),
+      });
+      await updateAgent({ id }, { code_additional_workspace_ids: ['librechat'] });
+      await updateAgent({ id }, { code_additional_workspace_ids: [] });
+
+      await revertAgentVersion({ id }, 1);
+      expect((await getAgent({ id }))?.code_additional_workspace_ids).toEqual(['librechat']);
+
+      await revertAgentVersion({ id }, 0);
+      expect((await getAgent({ id }))?.code_additional_workspace_ids).toBeUndefined();
     });
 
     test('restores machine selection opt-in and clears it when restoring an older version', async () => {

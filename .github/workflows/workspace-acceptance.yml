@@ -86,6 +86,12 @@ jobs:
           BYOM_CODE_REPO: ${{ github.workspace }}/.native-code
         run: node e2e/byom/run.mjs
 
+      - name: Exercise two workspaces on one native worker
+        env:
+          BYOM_WORKSPACE_ATTACHMENTS: 'true'
+          BYOM_CODE_REPO: ${{ github.workspace }}/.native-code
+        run: node e2e/byom/run.mjs
+
       # The native harness retains private identities and cookies for local debugging.
       # Never upload its run directory, raw logs, or browser storage state from CI.
       - name: Record acceptance scope

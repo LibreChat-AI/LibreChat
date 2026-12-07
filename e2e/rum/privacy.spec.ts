@@ -112,6 +112,18 @@ for (const mode of ['proxy', 'direct'] as const) {
           credential: true,
         },
         {
+          path: '/api/auth/graph-token',
+          method: 'GET',
+          responseBody: JSON.stringify({ access_token: secret }),
+          credential: true,
+        },
+        {
+          path: '/api/auth/sharepoint-download',
+          method: 'GET',
+          responseBody: JSON.stringify({ fileContents: secret }),
+          credential: true,
+        },
+        {
           path: '/api/auth/refresh',
           method: 'POST',
           requestBody: JSON.stringify({ refreshToken: secret }),
@@ -159,6 +171,21 @@ for (const mode of ['proxy', 'direct'] as const) {
             url: `https://github.com/apps/example/installations/new?state=${secret}`,
             authorize: `https://github.com/login/oauth/authorize?state=${secret}`,
           }),
+          credential: true,
+        },
+        {
+          // Adding a webhook source answers with its signing secret, the one time it is shown.
+          path: '/api/agents/events/setup/sources',
+          method: 'POST',
+          requestBody: JSON.stringify({ name: 'Billing alerts' }),
+          responseBody: JSON.stringify({ source: { id: 'conn_1' }, secret }),
+          credential: true,
+        },
+        {
+          path: '/api/agents/events/setup/sources/conn_1/rotate',
+          method: 'POST',
+          requestBody: undefined,
+          responseBody: JSON.stringify({ source: { id: 'conn_1' }, secret }),
           credential: true,
         },
         {

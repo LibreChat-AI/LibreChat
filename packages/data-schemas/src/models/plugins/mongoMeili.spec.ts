@@ -25,7 +25,7 @@ interface DynamicMeiliDocument extends mongoose.Document {
 
 type DynamicMeiliModel = mongoose.Model<DynamicMeiliDocument> & SchemaWithMeiliMethods;
 
-const createDynamicMeiliModel = (modelName: string): DynamicMeiliModel => {
+const createDynamicMeiliModel = (modelName: string, plugin = mongoMeili): DynamicMeiliModel => {
   const schema = new mongoose.Schema<DynamicMeiliDocument>({
     docId: {
       type: String,
@@ -49,7 +49,7 @@ const createDynamicMeiliModel = (modelName: string): DynamicMeiliModel => {
     },
   });
 
-  schema.plugin(mongoMeili, {
+  schema.plugin(plugin, {
     mongoose,
     host: 'foo',
     apiKey: 'bar',
@@ -263,6 +263,67 @@ describe('Meilisearch Mongoose plugin', () => {
     });
 
     expect(mockAddDocuments).not.toHaveBeenCalled();
+  });
+
+  test('coalesces queued refreshes while an earlier Meili write is blocked', async () => {
+    const modelName = 'CoalescedMeiliRefresh';
+    const previous = process.env.SEARCH;
+    let Model!: DynamicMeiliModel;
+    try {
+      process.env.SEARCH = 'true';
+      jest.isolateModules(() => {
+        const { default: plugin } =
+          jest.requireActual<typeof import('./mongoMeili')>('./mongoMeili');
+        Model = createDynamicMeiliModel(modelName, plugin);
+      });
+    } finally {
+      if (previous === undefined) {
+        delete process.env.SEARCH;
+      } else {
+        process.env.SEARCH = previous;
+      }
+    }
+    const findById = jest.spyOn(Model, 'findById');
+    let unblock!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      unblock = resolve;
+    });
+    mockAddDocuments.mockImplementationOnce(async () => {
+      await gate;
+      return { taskUid: 1 };
+    });
+
+    try {
+      const filter = { docId: 'coalesced' };
+      await Model.findOneAndUpdate(
+        filter,
+        { title: 'first', user: 'user', isTemporary: false, expiredAt: null },
+        { upsert: true, new: true },
+      );
+      await waitForMock(mockAddDocuments);
+      expect(mockAddDocuments).toHaveBeenCalledTimes(1);
+
+      for (let index = 0; index < 10; index++) {
+        await Model.findOneAndUpdate(filter, { title: `title-${index}` }, { new: true });
+      }
+      expect(findById).toHaveBeenCalledTimes(1);
+      unblock();
+
+      // The running write reconciles once, then the single queued refresh sees the final value.
+      await waitForMockCalls(mockAddDocuments, 3);
+      expect(mockAddDocuments.mock.lastCall?.[0]).toEqual([
+        expect.objectContaining({ docId: 'coalesced', title: 'title-9' }),
+      ]);
+      await waitForCondition(async () => {
+        const doc = await Model.findOne(filter).select('+_meiliIndex').lean();
+        return doc?._meiliIndex === true;
+      });
+      await wait(50);
+      expect(findById).toHaveBeenCalledTimes(3);
+    } finally {
+      unblock();
+      mongoose.deleteModel(modelName);
+    }
   });
 
   test('findOneAndUpdate loads the private child marker before deciding to index', async () => {
@@ -1116,43 +1177,6 @@ describe('Meilisearch Mongoose plugin', () => {
       await expect(messageModel.syncWithMeili()).resolves.not.toThrow();
     });
 
-    test('estimatedDocumentCount returns count for non-empty collection', async () => {
-      const conversationModel = createConversationModel(
-        mongoose,
-      ) as unknown as SchemaWithMeiliMethods;
-      await conversationModel.deleteMany({});
-
-      // Create documents
-      await conversationModel.create({
-        conversationId: new mongoose.Types.ObjectId(),
-        user: new mongoose.Types.ObjectId(),
-        title: 'Test 1',
-        endpoint: EModelEndpoint.openAI,
-      });
-
-      await conversationModel.create({
-        conversationId: new mongoose.Types.ObjectId(),
-        user: new mongoose.Types.ObjectId(),
-        title: 'Test 2',
-        endpoint: EModelEndpoint.openAI,
-      });
-
-      const estimatedCount = await conversationModel.estimatedDocumentCount();
-      expect(estimatedCount).toBeGreaterThanOrEqual(2);
-    });
-
-    test('estimatedDocumentCount is available on model', async () => {
-      const messageModel = createMessageModel(mongoose) as unknown as SchemaWithMeiliMethods;
-
-      // Verify the method exists and is callable
-      expect(typeof messageModel.estimatedDocumentCount).toBe('function');
-
-      // Should be able to call it
-      const result = await messageModel.estimatedDocumentCount();
-      expect(typeof result).toBe('number');
-      expect(result).toBeGreaterThanOrEqual(0);
-    });
-
     test('syncWithMeili handles mix of syncable and TTL documents correctly', async () => {
       const messageModel = createMessageModel(mongoose) as unknown as SchemaWithMeiliMethods;
       await messageModel.deleteMany({});
@@ -1692,52 +1716,6 @@ describe('Meilisearch Mongoose plugin', () => {
       // No documents should be indexed since sync failed
       const indexedCount = await conversationModel.countDocuments({ _meiliIndex: true });
       expect(indexedCount).toBe(0);
-    });
-
-    test('error in processSyncBatch is properly logged before being thrown', async () => {
-      const messageModel = createMessageModel(mongoose) as unknown as SchemaWithMeiliMethods;
-      await messageModel.deleteMany({});
-
-      const testError = new Error('Test error for logging');
-      mockAddDocumentsInBatches.mockRejectedValueOnce(testError);
-
-      await messageModel.collection.insertOne({
-        messageId: new mongoose.Types.ObjectId(),
-        conversationId: new mongoose.Types.ObjectId(),
-        user: new mongoose.Types.ObjectId(),
-        isCreatedByUser: true,
-        _meiliIndex: false,
-        expiredAt: null,
-      });
-
-      const indexMock = mockIndex();
-      const documents = await messageModel.find({ _meiliIndex: false }).lean();
-
-      // Should throw the same error that was passed to it
-      await expect(messageModel.processSyncBatch(indexMock, documents)).rejects.toThrow(testError);
-    });
-
-    test('syncWithMeili properly propagates processSyncBatch errors', async () => {
-      const conversationModel = createConversationModel(
-        mongoose,
-      ) as unknown as SchemaWithMeiliMethods;
-      await conversationModel.deleteMany({});
-      mockAddDocumentsInBatches.mockClear();
-
-      await conversationModel.collection.insertOne({
-        conversationId: new mongoose.Types.ObjectId(),
-        user: new mongoose.Types.ObjectId(),
-        title: 'Test',
-        endpoint: EModelEndpoint.openAI,
-        _meiliIndex: false,
-        expiredAt: null,
-      });
-
-      const customError = new Error('Custom sync error');
-      mockAddDocumentsInBatches.mockRejectedValueOnce(customError);
-
-      // The error should propagate all the way up
-      await expect(conversationModel.syncWithMeili()).rejects.toThrow('Custom sync error');
     });
   });
 

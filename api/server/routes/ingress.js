@@ -2,16 +2,29 @@ const express = require('express');
 const mongoose = require('mongoose');
 const {
   createWatches,
+  createEventLogs,
+  createEventStops,
   createConnections,
+  createTriggerRuns,
   createSubscriptions,
 } = require('@librechat/data-schemas');
-const { createProviders, createIngressHandler, createProxyAwareFetch } = require('@librechat/api');
-const { enqueueAgentTrigger } = require('~/server/services/Agents/triggers');
+const {
+  createCancel,
+  createProviders,
+  createTokenStore,
+  GenerationJobManager,
+  createIngressHandler,
+  createProxyAwareFetch,
+} = require('@librechat/api');
+const { listAgentEventItemDeliveries } = require('~/models');
+const stop = require('~/server/services/Agents/stop');
+const { enqueueAgentTrigger, joinAgentTriggerBatch } = require('~/server/services/Agents/triggers');
 const { getAppConfig } = require('~/server/services/Config/app');
 
 const router = express.Router();
 const subscriptions = createSubscriptions(mongoose);
 const connections = createConnections(mongoose);
+const watches = createWatches(mongoose);
 
 // Thin wiring over the TypeScript implementation in packages/api: signed deliveries from the
 // deployment's event provider apps, and from webhook sources at their own addresses. No user
@@ -21,9 +34,32 @@ const receive = createIngressHandler({
   env: process.env,
   connections,
   match: subscriptions.match,
-  watches: { following: createWatches(mongoose).following, subscription: subscriptions.get },
+  watches: {
+    following: watches.following,
+    subscription: subscriptions.get,
+    claim: watches.claim,
+    publish: watches.publish,
+    release: watches.release,
+  },
   enqueue: enqueueAgentTrigger,
-  providers: createProviders({ fetch: createProxyAwareFetch(), secrets: connections.secrets }),
+  join: joinAgentTriggerBatch,
+  log: createEventLogs(mongoose),
+  providers: createProviders({
+    fetch: createProxyAwareFetch(),
+    secrets: connections.secrets,
+    credentials: connections,
+    tokens: createTokenStore({ connections, subscriptions, watches, env: process.env }),
+  }),
+  // A person asking an item to stop ends its running turn, as the owner's Stop in the chat does.
+  cancel: createCancel({
+    runs: createTriggerRuns(mongoose),
+    receipts: createEventStops(mongoose),
+    subjects: subscriptions.stopSubjects,
+    queued: listAgentEventItemDeliveries,
+    jobs: GenerationJobManager,
+    getAppConfig,
+    stop,
+  }),
 });
 
 router.post('/:provider', receive);

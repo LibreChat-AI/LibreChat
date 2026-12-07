@@ -5,6 +5,7 @@ const {
   SCHEDULE_FILE_HOLD,
   generateCheckAccess,
   createSchedulesHandlers,
+  rejectClusteredScheduleWrites,
 } = require('@librechat/api');
 const { requireJwtAuth, configMiddleware, messageIpLimiter } = require('~/server/middleware');
 const {
@@ -19,7 +20,7 @@ const methods = require('~/models');
 const { getRoleByName } = methods;
 
 const router = express.Router();
-router.use(requireJwtAuth);
+router.use(requireJwtAuth, rejectClusteredScheduleWrites);
 router.use(configMiddleware);
 
 const checkSchedulesAccess = generateCheckAccess({
@@ -105,6 +106,7 @@ router.post('/:id/mcp-consent', checkSchedulesCreate, consentHost.handlers.confi
 router.delete('/:id/mcp-consent', checkSchedulesCreate, consentHost.handlers.revoke);
 
 router.get('/', checkSchedulesAccess, handlers.listSchedules);
+router.get('/runs', checkSchedulesAccess, handlers.listRunHistory);
 router.get('/:id', checkSchedulesAccess, handlers.getSchedule);
 router.post('/', checkSchedulesCreate, handlers.createSchedule);
 router.patch('/:id', checkSchedulesCreate, handlers.updateSchedule);

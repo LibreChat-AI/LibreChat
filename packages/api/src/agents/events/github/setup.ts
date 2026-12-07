@@ -4,10 +4,10 @@ import type { App, AppConfig } from './app';
 const INSTALLATION = /^[1-9][0-9]{0,15}$/;
 
 /**
- * The authorization code each callback carried, kept here and not on the value handed out, so
- * a callback `claim` is given can only be one `gitHubCallback` read.
+ * The authorization code and installation each callback carried, kept here and not on the value
+ * handed out, so a callback `claim` is given can only be one `gitHubCallback` read.
  */
-const codes = new WeakMap<Callback, string>();
+const codes = new WeakMap<Callback, { code: string; installation: string }>();
 
 /** The installation id GitHub sent the Setup URL, as a string or a number. */
 function installationOf(value: unknown): number | null {
@@ -29,15 +29,16 @@ export function gitHubCallback(body: Readonly<Record<string, unknown>>): Callbac
   if (id == null || typeof code !== 'string') {
     return null;
   }
-  const callback: Callback = Object.freeze({ installation: String(id) });
-  codes.set(callback, code);
+  const installation = String(id);
+  const callback: Callback = Object.freeze({ installation });
+  codes.set(callback, { code, installation });
   return callback;
 }
 
 /**
  * Binding an install of the GitHub App. The install link is the app's own page, and the
  * authorize link its OAuth screen, for an admin whose install already exists. Two proofs are
- * GitHub's to give: the code, redeemed for the admin's token, shows the admin can access the
+ * GitHub's to give: the code, redeemed for the admin's token, proves the user owns the personal account or administers the organization holding the
  * installation, since the id alone could be anyone's installation of the app; and the app's
  * own token shows the installation is this app's.
  */
@@ -64,11 +65,12 @@ export function gitHubSetup(
       };
     },
     async claim(callback) {
-      const code = codes.get(callback);
-      if (code == null) {
+      const read = codes.get(callback);
+      if (read == null) {
         throw new Error('claim takes only a callback that was read');
       }
-      const id = Number(callback.installation);
+      const { code, installation } = read;
+      const id = Number(installation);
       const owned = await app.owns(code, id);
       if (!owned.ok) {
         return owned;
@@ -81,7 +83,7 @@ export function gitHubSetup(
         return reported;
       }
       const { account, suspended } = reported.value;
-      return { ok: true, value: { installation: callback.installation, account, suspended } };
+      return { ok: true, value: { installation, account, suspended } };
     },
   };
 }

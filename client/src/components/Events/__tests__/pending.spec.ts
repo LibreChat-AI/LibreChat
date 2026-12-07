@@ -6,6 +6,7 @@ import {
   remember,
   leave,
   clear,
+  stage,
   take,
 } from '../pending';
 
@@ -47,6 +48,15 @@ describe('fromQuery', () => {
     });
   });
 
+  it("reads Linear's callback: a code and the state, and no installation", () => {
+    expect(fromQuery('linear', '?code=lin_code_1&state=aaa.bbb.ccc', 5)).toEqual({
+      provider: 'linear',
+      state: 'aaa.bbb.ccc',
+      code: 'lin_code_1',
+      savedAt: 5,
+    });
+  });
+
   it('reads a cancelled authorization as cancelled, with no code', () => {
     expect(
       fromQuery('github', `?error=access_denied&error_description=nope&state=${STATE}`, NOW),
@@ -85,6 +95,21 @@ describe('take', () => {
     expect(window.location.href).not.toContain('abc123');
     // What a sign-in on the way comes back to.
     expect(take('github', NOW + 1000)).toEqual(pending);
+  });
+
+  it('scrubs before routing and carries the current callback even if tab storage rejects it', () => {
+    const write = jest.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new DOMException('Blocked', 'SecurityError');
+    });
+    visit(`/events/connect/github?code=abc123&state=${STATE}#fragment`);
+
+    stage('github', NOW);
+
+    expect(window.location.href).toBe(`${window.location.origin}/events/connect/github`);
+    expect(take('github', NOW)).toMatchObject({ code: 'abc123', state: STATE });
+    clear();
+    expect(take('github', NOW)).toBeUndefined();
+    write.mockRestore();
   });
 
   it('takes a query that is no callback off the address too, and keeps nothing', () => {
@@ -139,13 +164,17 @@ describe('leaving and coming back', () => {
     },
   );
 
-  it.each(['//evil.example/x', 'https://evil.example/x', '/events/connect/github', ''])(
-    'leads back nowhere for %s',
-    (path) => {
-      remember(path);
-      expect(returnPath()).toBeUndefined();
-    },
-  );
+  it.each([
+    '//evil.example/x',
+    '/\\evil.example/x',
+    '/\t/evil.example/x',
+    'https://evil.example/x',
+    '/EVENTS/CONNECT/github',
+    '',
+  ])('leads back nowhere for %s', (path) => {
+    remember(path);
+    expect(returnPath()).toBeUndefined();
+  });
 
   it("names this app's own connect page as the callback address", () => {
     expect(callbackUrl('github')).toBe(`${window.location.origin}/events/connect/github`);

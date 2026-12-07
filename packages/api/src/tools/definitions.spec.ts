@@ -14,7 +14,7 @@ import type {
 } from './definitions';
 import { loadToolDefinitions, orderMCPServerNames } from './definitions';
 import { toolkitExpansion, toolkitParent } from './toolkits/mapping';
-import { getToolDefinition } from './registry/definitions';
+import * as registryDefinitions from './registry/definitions';
 import { getToolApprovalIdentity } from './approval';
 import { formatMCPServerTools } from '~/mcp/tools';
 import { getToolApprovalName } from './approval';
@@ -30,7 +30,7 @@ describe('definitions.ts', () => {
   });
 
   it('keeps the registered web_search description within common API limits', () => {
-    const definition = getToolDefinition(WebSearchToolDefinition.name);
+    const definition = registryDefinitions.getToolDefinition(WebSearchToolDefinition.name);
 
     if (definition == null) {
       throw new Error('Expected web_search tool definition to be registered');
@@ -177,6 +177,109 @@ describe('definitions.ts', () => {
         );
         expect(actionDef).toBeDefined();
         expect(actionDef?.parameters).toBeUndefined();
+      });
+
+      /* OpenAPI-derived schemas reach Gemini/Vertex the same way MCP schemas do, and a
+         keyword like `uniqueItems` or `discriminator` fails the whole request with a 400. */
+      describe('Google/Vertex schema sanitization', () => {
+        const createActionDefs = (): ActionToolDefinition[] => [
+          {
+            name: 'createOrder_action_shop_example_com',
+            description: 'Create an order',
+            /* Real OpenAPI input, so it carries keywords `JsonSchemaType` does not model. */
+            parameters: {
+              type: 'object',
+              'x-openai-isConsequential': true,
+              $defs: {
+                Tag: { type: 'string', 'x-meta': 'tag' },
+              },
+              properties: {
+                'x-api-key': { type: 'string', 'x-header-hint': 'secret' },
+                tags: {
+                  type: 'array',
+                  items: { $ref: '#/$defs/Tag' },
+                  uniqueItems: true,
+                },
+                payment: {
+                  oneOf: [
+                    {
+                      type: 'object',
+                      properties: { kind: { type: 'string', enum: ['card'] } },
+                    },
+                    {
+                      type: 'object',
+                      properties: { kind: { type: 'string', enum: ['invoice'] } },
+                    },
+                  ],
+                  discriminator: { propertyName: 'kind' },
+                },
+              },
+              required: ['payment'],
+            } as unknown as ActionToolDefinition['parameters'],
+          },
+        ];
+
+        const loadActionResult = async (provider?: Providers) => {
+          const result = await loadToolDefinitions(
+            {
+              userId: 'user-123',
+              agentId: 'agent-123',
+              tools: ['createOrder_action_shop---example---com'],
+              provider,
+            },
+            {
+              getOrFetchMCPServerTools: mockGetOrFetchMCPServerTools,
+              isBuiltInTool: mockIsBuiltInTool,
+              getActionToolDefinitions: jest.fn().mockResolvedValue(createActionDefs()),
+            },
+          );
+          return {
+            actionDef: result.toolDefinitions.find(
+              (d) => d.name === 'createOrder_action_shop_example_com',
+            ),
+            registryDef: result.toolRegistry.get('createOrder_action_shop_example_com'),
+          };
+        };
+
+        it.each([Providers.GOOGLE, Providers.VERTEXAI])(
+          'strips Gemini-rejected keywords, vendor extensions, and $defs from action schemas for %s',
+          async (provider) => {
+            const { actionDef, registryDef } = await loadActionResult(provider);
+
+            const serialized = JSON.stringify(actionDef?.parameters);
+            expect(serialized).not.toContain('uniqueItems');
+            expect(serialized).not.toContain('discriminator');
+            expect(serialized).not.toContain('oneOf');
+            expect(serialized).not.toContain('x-openai-isConsequential');
+            expect(serialized).not.toContain('x-header-hint');
+            expect(serialized).not.toContain('$defs');
+            expect(serialized).not.toContain('$ref');
+            expect(actionDef?.parameters?.required).toEqual(['payment']);
+            expect(
+              (
+                actionDef?.parameters?.properties as Record<
+                  string,
+                  { type?: string; items?: { type?: string } }
+                >
+              )['x-api-key'],
+            ).toEqual({ type: 'string' });
+            expect(
+              (
+                actionDef?.parameters?.properties as Record<
+                  string,
+                  { type?: string; items?: { type?: string } }
+                >
+              ).tags,
+            ).toEqual({ type: 'array', items: { type: 'string' } });
+            expect(registryDef?.parameters).toEqual(actionDef?.parameters);
+          },
+        );
+
+        it('keeps action schemas unchanged for other providers', async () => {
+          const { actionDef } = await loadActionResult(Providers.OPENAI);
+
+          expect(actionDef?.parameters).toEqual(createActionDefs()[0].parameters);
+        });
       });
 
       it('collects OAuth action tool names and strips the marker from emitted defs', async () => {
@@ -1807,6 +1910,163 @@ describe('definitions.ts', () => {
         const editDefs = result.toolDefinitions.filter((d) => d.name === 'image_edit_oai');
         expect(editDefs).toHaveLength(1);
       });
+
+      it('should include a toolkit child selected on its own', async () => {
+        /** `image_edit_oai` is not a manifest plugin/toolkit key, so the runtime
+         *  predicate reports it as not built-in. Recognition must come from the
+         *  toolkit parent mapping; otherwise the definition is dropped and the
+         *  model writes the call as plain text instead of invoking the tool. */
+        mockIsBuiltInTool.mockImplementation((name) => name === 'image_gen_oai');
+
+        const params: LoadToolDefinitionsParams = {
+          userId: 'user-123',
+          agentId: 'agent-123',
+          tools: ['image_edit_oai'],
+        };
+
+        const deps: LoadToolDefinitionsDeps = {
+          getOrFetchMCPServerTools: mockGetOrFetchMCPServerTools,
+          isBuiltInTool: mockIsBuiltInTool,
+        };
+
+        const result = await loadToolDefinitions(params, deps);
+
+        const editDef = result.toolDefinitions.find((d) => d.name === 'image_edit_oai');
+        expect(editDef).toBeDefined();
+        expect(editDef?.parameters).toBeDefined();
+        expect(result.toolRegistry.has('image_edit_oai')).toBe(true);
+      });
+
+      it('should respect isBuiltInTool when the parent toolkit is not built-in', async () => {
+        mockIsBuiltInTool.mockReturnValue(false);
+
+        const result = await loadToolDefinitions(
+          {
+            userId: 'user-123',
+            agentId: 'agent-123',
+            tools: ['image_edit_oai'],
+          },
+          {
+            getOrFetchMCPServerTools: mockGetOrFetchMCPServerTools,
+            isBuiltInTool: mockIsBuiltInTool,
+          },
+        );
+
+        expect(result.toolDefinitions).toHaveLength(0);
+        expect(result.toolRegistry.has('image_edit_oai')).toBe(false);
+      });
+
+      it('should not duplicate image_edit_oai when both toolkit and child are selected', async () => {
+        mockIsBuiltInTool.mockImplementation((name) => name === 'image_gen_oai');
+
+        const result = await loadToolDefinitions(
+          {
+            userId: 'user-123',
+            agentId: 'agent-123',
+            tools: ['image_gen_oai', 'image_edit_oai'],
+          },
+          {
+            getOrFetchMCPServerTools: mockGetOrFetchMCPServerTools,
+            isBuiltInTool: mockIsBuiltInTool,
+          },
+        );
+
+        const editDefs = result.toolDefinitions.filter((d) => d.name === 'image_edit_oai');
+        const genDefs = result.toolDefinitions.filter((d) => d.name === 'image_gen_oai');
+        expect(editDefs).toHaveLength(1);
+        expect(genDefs).toHaveLength(1);
+      });
+
+      it.each([Providers.GOOGLE, Providers.VERTEXAI])(
+        'sanitizes built-in and toolkit-expanded schemas for %s without mutating registry schemas',
+        async (provider) => {
+          mockIsBuiltInTool.mockImplementation((name) => name === 'image_gen_oai');
+          const parentSchema = {
+            type: 'object',
+            properties: {
+              prompt: { type: 'string' },
+              tags: { type: 'array', items: { type: 'string' }, uniqueItems: true },
+            },
+            required: ['prompt'],
+          };
+          const childSchema = {
+            type: 'object',
+            properties: {
+              image_ids: { type: 'array', items: { type: 'string' }, uniqueItems: true },
+            },
+            unevaluatedProperties: false,
+          };
+          const spy = jest.spyOn(registryDefinitions, 'getToolDefinition').mockImplementation(((
+            name: string,
+          ) => {
+            if (name === 'image_gen_oai') {
+              return {
+                name,
+                description: 'Generate image',
+                schema: parentSchema,
+                toolType: 'builtin',
+              };
+            }
+            if (name === 'image_edit_oai') {
+              return {
+                name,
+                description: 'Edit image',
+                schema: childSchema,
+                toolType: 'builtin',
+              };
+            }
+            return undefined;
+          }) as typeof registryDefinitions.getToolDefinition);
+
+          try {
+            const googleResult = await loadToolDefinitions(
+              {
+                userId: 'user-123',
+                agentId: 'agent-123',
+                tools: ['image_gen_oai'],
+                provider,
+              },
+              {
+                getOrFetchMCPServerTools: mockGetOrFetchMCPServerTools,
+                isBuiltInTool: mockIsBuiltInTool,
+              },
+            );
+
+            const genDef = googleResult.toolDefinitions.find((d) => d.name === 'image_gen_oai');
+            const editDef = googleResult.toolDefinitions.find((d) => d.name === 'image_edit_oai');
+            expect(JSON.stringify(genDef?.parameters)).not.toContain('uniqueItems');
+            expect(JSON.stringify(editDef?.parameters)).not.toContain('uniqueItems');
+            expect(JSON.stringify(editDef?.parameters)).not.toContain('unevaluatedProperties');
+            expect(googleResult.toolRegistry.get('image_edit_oai')?.parameters).toEqual(
+              editDef?.parameters,
+            );
+            /* Underlying registry schemas stay intact for non-Google providers. */
+            expect(parentSchema.properties.tags.uniqueItems).toBe(true);
+            expect(childSchema.unevaluatedProperties).toBe(false);
+
+            const openAIResult = await loadToolDefinitions(
+              {
+                userId: 'user-123',
+                agentId: 'agent-123',
+                tools: ['image_gen_oai'],
+                provider: Providers.OPENAI,
+              },
+              {
+                getOrFetchMCPServerTools: mockGetOrFetchMCPServerTools,
+                isBuiltInTool: mockIsBuiltInTool,
+              },
+            );
+            expect(
+              openAIResult.toolDefinitions.find((d) => d.name === 'image_gen_oai')?.parameters,
+            ).toBe(parentSchema);
+            expect(
+              openAIResult.toolDefinitions.find((d) => d.name === 'image_edit_oai')?.parameters,
+            ).toBe(childSchema);
+          } finally {
+            spy.mockRestore();
+          }
+        },
+      );
     });
 
     describe('toolkit mapping invariants', () => {
@@ -1819,9 +2079,9 @@ describe('definitions.ts', () => {
 
       it('every toolkitExpansion entry should reference existing tool definitions', () => {
         for (const [parent, children] of Object.entries(toolkitExpansion)) {
-          expect(getToolDefinition(parent)).toBeDefined();
+          expect(registryDefinitions.getToolDefinition(parent)).toBeDefined();
           for (const child of children) {
-            expect(getToolDefinition(child)).toBeDefined();
+            expect(registryDefinitions.getToolDefinition(child)).toBeDefined();
           }
         }
       });

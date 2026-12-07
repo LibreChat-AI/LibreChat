@@ -11,6 +11,7 @@ import {
   useDuplicateAgentMutation,
   useSetAgentOfficialStatusMutation,
   useUpdateAgentMutation,
+  invalidateAgentMarketplaceQueries,
 } from '../mutations';
 
 jest.mock('librechat-data-provider', () => {
@@ -544,4 +545,23 @@ it('calls action update success once with absent list caches', async () => {
   });
   expect(onSuccess).toHaveBeenCalledTimes(1);
   client.clear();
+});
+
+describe('invalidateAgentMarketplaceQueries', () => {
+  it('marks paged agent lists stale, such as the workspace list, and leaves the selector lists alone', () => {
+    const queryClient = new QueryClient();
+    const paged = [QueryKeys.agents, { requiredPermission: PermissionBits.VIEW, limit: 25 }];
+    const searched = [
+      QueryKeys.agents,
+      { requiredPermission: PermissionBits.VIEW, limit: 25, search: 'res' },
+    ];
+    const selector = [QueryKeys.agents, { requiredPermission: PermissionBits.VIEW }];
+    for (const key of [paged, searched, selector]) {
+      queryClient.setQueryData(key, { pages: [], pageParams: [] });
+    }
+    invalidateAgentMarketplaceQueries(queryClient);
+    expect(queryClient.getQueryState(paged)?.isInvalidated).toBe(true);
+    expect(queryClient.getQueryState(searched)?.isInvalidated).toBe(true);
+    expect(queryClient.getQueryState(selector)?.isInvalidated).toBe(false);
+  });
 });

@@ -1,4 +1,6 @@
 import {
+  AGENT_TRIGGER_WORKER_CAPABILITY_SUBSCRIPTION_MANUAL_V1,
+  AGENT_TRIGGER_WORKER_CAPABILITY_SUBSCRIPTION_MANUAL_V2,
   AGENT_TRIGGER_WORKER_CAPABILITY_BACKGROUND_COMPLETION_RECEIPT_V2,
   AGENT_TRIGGER_WORKER_CAPABILITY_BACKGROUND_COMPLETION_BATCH_V3,
   AGENT_TRIGGER_WORKER_CAPABILITY_BACKGROUND_COMPLETION_V1,
@@ -190,6 +192,7 @@ describe('durable agent trigger service', () => {
     expect(methods.claimNextAgentTriggerDelivery).toHaveBeenCalledWith(
       expect.objectContaining({
         workerCapabilities: [
+          AGENT_TRIGGER_WORKER_CAPABILITY_SUBSCRIPTION_MANUAL_V1,
           AGENT_TRIGGER_WORKER_CAPABILITY_BACKGROUND_COMPLETION_RECEIPT_V2,
           AGENT_TRIGGER_WORKER_CAPABILITY_BACKGROUND_COMPLETION_BATCH_V3,
           AGENT_TRIGGER_WORKER_CAPABILITY_BACKGROUND_COMPLETION_V1,
@@ -427,6 +430,7 @@ describe('durable agent trigger service', () => {
     expect(methods.claimNextAgentTriggerDelivery).toHaveBeenCalledWith(
       expect.objectContaining({
         workerCapabilities: [
+          AGENT_TRIGGER_WORKER_CAPABILITY_SUBSCRIPTION_MANUAL_V1,
           AGENT_TRIGGER_WORKER_CAPABILITY_BACKGROUND_COMPLETION_RECEIPT_V2,
           AGENT_TRIGGER_WORKER_CAPABILITY_BACKGROUND_COMPLETION_BATCH_V3,
           AGENT_TRIGGER_WORKER_CAPABILITY_BACKGROUND_COMPLETION_V1,
@@ -437,6 +441,61 @@ describe('durable agent trigger service', () => {
       }),
     );
     await service.stop();
+  });
+
+  it('fences new manual work to activity-capable workers and retries a failed write before chat dispatch', async () => {
+    const methods = deliveryMethods();
+    const event = {
+      ...envelope(),
+      event: {
+        ...envelope().event,
+        type: 'subscription.manual',
+        source: { type: 'subscription', id: 'sub-1' },
+      },
+    };
+    const record = jest.fn(async () => {}).mockRejectedValueOnce(new Error('write failed'));
+    const fetch = jest.fn(
+      async () =>
+        new Response(
+          JSON.stringify({
+            status: 'started',
+            streamId: 'manual-chat',
+            conversationId: 'manual-chat',
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        ),
+    );
+    const service = createAgentTriggerService({
+      methods,
+      recordManualActivity: record,
+      fetch,
+      mintToken: () => 'test',
+    });
+    await service.initialize({ address: { address: '127.0.0.1', family: 'IPv4', port: 3080 } });
+    try {
+      expect(methods.claimNextAgentTriggerDelivery).toHaveBeenCalledWith(
+        expect.objectContaining({
+          workerCapabilities: expect.arrayContaining([
+            AGENT_TRIGGER_WORKER_CAPABILITY_SUBSCRIPTION_MANUAL_V2,
+          ]),
+        }),
+      );
+      const options = {
+        signal: new AbortController().signal,
+        requiredWorkerCapability: AGENT_TRIGGER_WORKER_CAPABILITY_SUBSCRIPTION_MANUAL_V2,
+      };
+      await expect(service.dispatch(event, options)).rejects.toThrow('write failed');
+      expect(fetch).not.toHaveBeenCalled();
+      await expect(service.dispatch(event, options)).resolves.toMatchObject({
+        conversationId: 'manual-chat',
+      });
+      expect(fetch).toHaveBeenCalledTimes(1);
+      expect(record).toHaveBeenCalledTimes(2);
+      await service.dispatch(envelope());
+      expect(record).toHaveBeenCalledTimes(2);
+    } finally {
+      await service.stop();
+    }
   });
 
   it('persists terminal handling serialization only for bound continuations', async () => {

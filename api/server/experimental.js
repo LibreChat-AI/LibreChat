@@ -40,6 +40,7 @@ const {
   loadToolApprovalHooks,
   maybeInjectQueryDevtoolsBootstrap,
   injectConfiguredFooterBootstrap,
+  injectSidebarBootstrap,
   injectColorModeHandoff,
   readBundledThemeBoot,
   createDeploymentThemeShell,
@@ -56,6 +57,7 @@ const {
   configureMessageFilterRegexValidator,
   configureFileConfigRegexEngine,
   configureAgentEventRuntime,
+  rejectClusteredAgentEvents,
   GenerationJobManager,
   createAgentEventTerminalHandler,
   createCompactionRetirement,
@@ -71,6 +73,8 @@ const {
   keyvRedisClient,
   ioredisClient,
   createProductTrackingMiddleware,
+  getAgentCheckpointer,
+  parseTrustedProxyHops,
 } = require('@librechat/api');
 const { connectDb, indexSync } = require('~/db');
 const initializeOAuthReconnectManager = require('./services/initializeOAuthReconnectManager');
@@ -95,6 +99,7 @@ const {
   stopChannelCleanup,
 } = require('./services/Channels');
 const { resumeAgentEventDetachedAction } = require('./services/Agents/detachedActionResume');
+const { promoteInterruptedRunSteers } = require('./controllers/agents/promotion');
 const {
   recordExpiredScheduleApproval,
   initializeScheduleErasureSweep,
@@ -107,8 +112,10 @@ const {
   getRoleByName,
   getPartitionRole,
   updateAccessPermissions,
+  markRoleMigration,
   seedDatabase,
   initializeFavorites,
+  startPlaygroundRecovery,
   closeFavorites,
   recordAuditEntry,
   sweepOrphanedPreviews,
@@ -120,6 +127,7 @@ const createSpaFallback = require('./utils/fallback');
 const { attachAuditPolicy, getAppConfig, loadCustomConfig } = require('./services/Config');
 const staticCache = require('./utils/staticCache');
 const optionalJwtAuth = require('./middleware/optionalJwtAuth');
+const requireJwtAuth = require('./middleware/requireJwtAuth');
 const noIndex = require('./middleware/noIndex');
 const agentEventMethods = require('~/models');
 
@@ -134,7 +142,7 @@ const { PORT, HOST, ALLOW_SOCIAL_LOGIN, DISABLE_COMPRESSION, TRUST_PROXY } = pro
 /** Allow PORT=0 to be used for automatic free port assignment */
 const port = isNaN(Number(PORT)) ? 3080 : Number(PORT);
 const host = HOST || 'localhost';
-const trusted_proxy = Number(TRUST_PROXY) || 1;
+const trustedProxy = parseTrustedProxyHops(TRUST_PROXY);
 
 /** Number of worker processes to spawn (simulating multiple pods) */
 const workers = Number(process.env.CLUSTER_WORKERS) || 4;
@@ -395,6 +403,7 @@ if (cluster.isMaster) {
    * Each worker runs a full Express server instance
    */
   const app = express();
+  app.locals.automationsUnavailable = 'clustered';
   const readiness = createStartupReadiness({
     useRedis: cacheConfig.USE_REDIS,
     ioredis: ioredisClient,
@@ -412,6 +421,7 @@ if (cluster.isMaster) {
       resumeDetachedAction: resumeAgentEventDetachedAction,
     }),
   );
+  GenerationJobManager.setInterruptedGenerationHandler(promoteInterruptedRunSteers);
   GenerationJobManager.initialize();
   // Stop active generations and close their SSE streams while the HTTP server drains.
   registerShutdownTask(
@@ -445,17 +455,6 @@ if (cluster.isMaster) {
   // Tear down stream resources before shared caches and telemetry exporters shut down.
   registerShutdownTask('generation job manager', destroyGenerationJobManager, { priority: 100 });
   const expiredFileSweep = createClusteredFileSweep(cacheConfig.USE_REDIS, startExpiredFileSweep);
-  const SCHEDULE_ENGINE_OPTIONAL_METHODS = new Set(['GET', 'HEAD', 'OPTIONS', 'DELETE']);
-
-  const rejectScheduleWritesUntilReady = (req, res, next) => {
-    if (SCHEDULE_ENGINE_OPTIONAL_METHODS.has(req.method)) {
-      return next();
-    }
-    return res.status(501).json({
-      code: 'SCHEDULES_NOT_SUPPORTED',
-      error: 'Scheduled chats are not available in clustered mode.',
-    });
-  };
 
   /** Handle inter-process messages from master */
   process.on('message', (msg) => {
@@ -497,7 +496,7 @@ if (cluster.isMaster) {
     });
 
     app.disable('x-powered-by');
-    app.set('trust proxy', trusted_proxy);
+    app.set('trust proxy', trustedProxy);
 
     /* Registered ahead of every route so health checks carry the headers too. */
     const securityHeaders = createSecurityHeaders();
@@ -533,6 +532,13 @@ if (cluster.isMaster) {
     await initializeFavorites(await loadCustomConfig(false, { storageSelection: true }));
     registerShutdownTask('favorites persistence', closeFavorites, { priority: -100 });
     const appConfig = await getAppConfig({ baseOnly: true });
+    registerShutdownTask(
+      'playground history recovery',
+      startPlaygroundRecovery(
+        appConfig?.config?.messages?.playgroundRepairBatchSize,
+        appConfig?.interfaceConfig?.playground,
+      ),
+    );
     /** One ceiling for every idle recovery loop below; each keeps its own default while it is unset. */
     const idleCeilingMs = appConfig?.endpoints?.agents?.eventDriven?.idlePolling?.maxIntervalMs;
     startCodeEnvironmentLifecycleReconciler({ mongoose, idleCeilingMs });
@@ -578,6 +584,7 @@ if (cluster.isMaster) {
         appConfig,
         getRoleByName,
         updateAccessPermissions,
+        markRoleMigration,
         recordAuditEntry,
         getPartitionRole,
       });
@@ -611,6 +618,8 @@ if (cluster.isMaster) {
       customFooter: process.env.CUSTOM_FOOTER,
       landingFooter: appConfig?.interfaceConfig?.landingFooter,
     });
+
+    indexHTML = injectSidebarBootstrap(indexHTML, appConfig?.interfaceConfig);
 
     indexHTML = injectColorModeHandoff(indexHTML, appConfig?.interfaceConfig?.colorModeFromUrl);
     const indexShell = createDeploymentThemeShell(
@@ -744,11 +753,12 @@ if (cluster.isMaster) {
     );
     app.use('/api/share', preAuthTenantMiddleware, routes.share);
     app.use('/api/roles', routes.roles);
+    app.use('/api/agents/events', requireJwtAuth, rejectClusteredAgentEvents);
     app.use('/api/agents', routes.agents);
     app.use('/api/channels', routes.channels);
     app.use('/api/banner', routes.banner);
     app.use('/api/memories', routes.memories);
-    app.use('/api/schedules', rejectScheduleWritesUntilReady, routes.schedules);
+    app.use('/api/schedules', routes.schedules);
     app.use('/api/permissions', routes.accessPermissions);
     app.use('/api/tags', routes.tags);
     app.use('/api/mcp', routes.mcp);
@@ -796,6 +806,7 @@ if (cluster.isMaster) {
         initializeBackgroundResponses(server.address());
         await initializeAgentTriggerService({
           address: server.address(),
+          completionSettleMs: appConfig?.endpoints?.agents?.backgroundTasks?.completionSettleMs,
           completionResultBatchSize:
             appConfig?.endpoints?.agents?.backgroundTasks?.completionResultBatchSize,
           completionReceiptBatching:
@@ -803,8 +814,11 @@ if (cluster.isMaster) {
           deadLetterRetentionDays:
             appConfig?.endpoints?.agents?.eventDriven?.deadLetterRetentionDays,
           idlePolling: appConfig?.endpoints?.agents?.eventDriven?.idlePolling,
+          queuedTurnUnconfirmedAfterMinutes:
+            appConfig?.endpoints?.agents?.eventDriven?.queuedTurnUnconfirmedAfterMinutes,
           idleCeilingMs,
         });
+        await getAgentCheckpointer(appConfig?.endpoints?.agents?.checkpointer);
         await initializeChannelFeedback();
         registerShutdownTask('channel feedback export', stopChannelFeedback, { priority: 100 });
         registerShutdownTask('channel authority cleanup', stopChannelCleanup, { priority: 100 });

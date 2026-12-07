@@ -1,5 +1,6 @@
 const {
   createAgentTriggerService,
+  createManualActivity,
   createDeadLetters,
   createCheckpointDeletionReclaimer,
   createAgentContinuationResolver,
@@ -17,8 +18,9 @@ const {
   createWatchContinueResolver,
 } = require('@librechat/api');
 const mongoose = require('mongoose');
-const { createWatches, createSubscriptions } = require('@librechat/data-schemas');
+const { createWatches, createSubscriptions, createEventLogs } = require('@librechat/data-schemas');
 const methods = require('~/models');
+const subscriptions = createSubscriptions(mongoose);
 
 const getGenerationAdmissionEvidence = (userId, clientRequestId, streamId, conversationId) =>
   GenerationJobManager.getGenerationAdmissionEvidence(
@@ -31,12 +33,14 @@ const getGenerationAdmissionEvidence = (userId, clientRequestId, streamId, conve
 const subagentCompletionAdapter = createSubagentCompletionWakeupResolver({
   methods,
   getGenerationJob: (conversationId) => GenerationJobManager.getJob(conversationId),
+  getGenerationEpoch: (conversationId) => GenerationJobManager.getGenerationEpoch(conversationId),
   getScheduleMCPCompletionState: methods.getScheduleMCPCompletionState,
   getWaitMaxIntervalMs: () => service.getCompletionWaitMaxIntervalMs(),
 });
 const backgroundToolCompletionAdapter = createBackgroundToolCompletionWakeupResolver({
   methods,
   getGenerationJob: (conversationId) => GenerationJobManager.getJob(conversationId),
+  getGenerationEpoch: (conversationId) => GenerationJobManager.getGenerationEpoch(conversationId),
   getScheduleMCPCompletionState: methods.getScheduleMCPCompletionState,
   getResultBatchSize: () => service.getBackgroundCompletionResultBatchSize(),
   getGenerationAdmissionEvidence,
@@ -56,10 +60,11 @@ const backgroundToolCompletionAdapter = createBackgroundToolCompletionWakeupReso
     getGenerationAdmissionEvidence,
   ),
   getWaitMaxIntervalMs: () => service.getCompletionWaitMaxIntervalMs(),
+  getSettleMs: () => service.getCompletionSettleMs(),
 });
 const watchContinueAdapter = createWatchContinueResolver({
   watches: createWatches(mongoose),
-  subscriptions: createSubscriptions(mongoose),
+  subscriptions,
   getMessages: methods.getMessages,
   getGenerationJob: (conversationId) => GenerationJobManager.getJob(conversationId),
 });
@@ -82,6 +87,12 @@ const queuedTurnLifecycle = createAgentQueuedTurnLifecycle({
 service = createAgentTriggerService({
   sourceDispatchers: require('../Responses').backgroundResponseSourceDispatchers,
   methods,
+  recordManualActivity: createManualActivity({
+    getSubscription: subscriptions.get,
+    getAppConfig: (...args) => require('~/server/services/Config/app').getAppConfig(...args),
+    record: createEventLogs(mongoose).recordManual,
+  }),
+  skipForBalance: (...args) => require('../Events/subject').skipForBalance(...args),
   reclaimCheckpointDeletions: createCheckpointDeletionReclaimer((userId, tenantId) =>
     GenerationJobManager.getAccountCleanupJobIdsForUser(userId, tenantId),
   ),
@@ -105,6 +116,7 @@ const initializeAgentTriggerService = async (options) => {
   await queuedTurnLifecycle.initialize({
     maxIdleIntervalMs: options?.idlePolling?.queuedTurnMaxIntervalMs,
     idleCeilingMs: options?.idleCeilingMs,
+    admissionUnconfirmedAfterMinutes: options?.queuedTurnUnconfirmedAfterMinutes,
   });
 };
 
@@ -123,6 +135,7 @@ module.exports = {
   stopAgentTriggerService,
   dispatchAgentTrigger: service.dispatch,
   enqueueAgentTrigger: service.enqueue,
+  joinAgentTriggerBatch: service.join,
   getAgentTriggerDelivery: service.getDelivery,
   getAgentTriggerDeliveryStatus: service.getDeliveryStatus,
   getAgentTriggerDeadLetters: service.getDeadLetters,

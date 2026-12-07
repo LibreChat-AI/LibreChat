@@ -126,6 +126,9 @@ export const messageToolCallPart = (params: q.ToolCallPartParams) =>
     params,
   );
 
+export const playground = (conversationId: string) =>
+  `${messagesRoot}/playground/${encodeURIComponent(conversationId)}`;
+
 export const messagesBranch = () => `${messagesRoot}/branch`;
 
 const shareRoot = `${BASE_URL}/api/share`;
@@ -180,6 +183,9 @@ export const conversations = (params: q.ConversationListParams) => {
 };
 
 export const conversationById = (id: string) => `${conversationsRoot}/${id}`;
+
+/** The conversation, answered 204 rather than 404 when there is nothing to show yet. */
+export const conversationIfFound = (id: string) => `${conversationsRoot}/${id}?missing=empty`;
 
 export const parentSubagents = (parentConversationId: string) =>
   `${conversationsRoot}/${encodeURIComponent(parentConversationId)}/subagents`;
@@ -455,6 +461,8 @@ export const agents = ({ path = '', options }: { path?: string; options?: object
   return url;
 };
 
+export const liveCompaction = () => `${BASE_URL}/api/agents/chat/compact`;
+
 export const activeJobs = () => `${BASE_URL}/api/agents/chat/active`;
 
 const agentQueuedTurnsRoot = `${BASE_URL}/api/agents/chat/queued-turns`;
@@ -585,6 +593,9 @@ export const getAllPromptGroups = () => `${prompts()}/all`;
 /* Scheduled chats */
 export const schedules = () => `${BASE_URL}/api/schedules`;
 export const schedule = (id: string) => `${schedules()}/${encodeURIComponent(id)}`;
+/** One page of the caller's runs across their schedules, newest first. */
+export const scheduleRuns = (params: { before?: string; limit?: number } = {}) =>
+  `${schedules()}/runs${buildQuery(params)}`;
 export const scheduleMCPConsent = (id: string) => `${schedule(id)}/mcp-consent`;
 /** What a schedule of an agent could be allowed, asked before the schedule exists. */
 export const scheduleMCPOffer = () => `${schedules()}/mcp-consent/offer`;
@@ -603,6 +614,16 @@ export const agentEventWatches = (conversationId: string) =>
 export const agentEventWatch = (id: string) => `${agentEvents()}/watches/${encodeURIComponent(id)}`;
 export const agentEventSubscriptionRuns = (id: string, limit?: number) =>
   `${agentEventSubscription(id)}/runs${buildQuery({ limit })}`;
+export const agentEventSubscriptionReceipt = (id: string, key: string) =>
+  `${agentEventSubscription(id)}/runs/${encodeURIComponent(key)}`;
+export const agentEventSubscriptionActivity = (id: string, before?: string) =>
+  `${agentEventSubscription(id)}/activity${buildQuery({ before })}`;
+export const agentEventSubscriptionRun = (id: string) => `${agentEventSubscription(id)}/run`;
+export const agentEventSubscriptionTest = (id: string) => `${agentEventSubscription(id)}/test`;
+export const agentEventActivity = (before?: string) =>
+  `${agentEvents()}/activity${buildQuery({ before })}`;
+export const agentEventSetupActivity = (before?: string) =>
+  `${agentEvents()}/setup/activity${buildQuery({ before })}`;
 export const agentEventSetup = () => `${agentEvents()}/setup`;
 export const agentEventSetupAccess = () => `${agentEventSetup()}/access`;
 export const agentEventSetupConnections = () => `${agentEventSetup()}/connections`;
@@ -610,6 +631,14 @@ export const agentEventSetupInstall = () => `${agentEventSetupConnections()}/ins
 export const agentEventSetupConnection = (id: string) =>
   `${agentEventSetupConnections()}/${encodeURIComponent(id)}`;
 export const agentEventSetupUsage = (id: string) => `${agentEventSetupConnection(id)}/usage`;
+export const agentEventSetupSources = () => `${agentEventSetup()}/sources`;
+export const agentEventSetupTokens = () => `${agentEventSetup()}/tokens`;
+export const agentEventSetupToken = (id: string) =>
+  `${agentEventSetupTokens()}/${encodeURIComponent(id)}`;
+export const agentEventSetupSource = (id: string) =>
+  `${agentEventSetupSources()}/${encodeURIComponent(id)}`;
+export const agentEventSetupSourceRotate = (id: string) => `${agentEventSetupSource(id)}/rotate`;
+export const agentEventSetupSourceRetire = (id: string) => `${agentEventSetupSource(id)}/retire`;
 export const agentEventDeadLetters = (params: DeadLetterParams = {}) =>
   `${agentEventSetup()}/dead${buildQuery({ ...params })}`;
 export const agentEventDeadLetter = (id: string) =>
@@ -812,8 +841,11 @@ export const getEffectivePermissions = (resourceType: ResourceType, resourceId: 
 export const getAllEffectivePermissions = (resourceType: ResourceType) =>
   `${BASE_URL}/api/permissions/${resourceType}/effective/all`;
 
-// SharePoint Graph API Token
+// SharePoint picker and file download
 export const graphToken = (scopes: string) =>
   `${BASE_URL}/api/auth/graph-token?scopes=${encodeURIComponent(scopes)}`;
+
+export const sharePointDownload = (driveId: string, itemId: string) =>
+  `${BASE_URL}/api/auth/sharepoint-download?${new URLSearchParams({ driveId, itemId })}`;
 
 export const resetToolApprovalGrants = (): string => `${BASE_URL}/api/agents/tools/approvals/reset`;

@@ -51,17 +51,30 @@ cache: true
 #   ttsMs: 60000         # time for the text-to-speech endpoint to start responding
 #   sharepointMs: 300000 # download of one SharePoint file
 #   cloudfrontMs: 15000  # CloudFront signed-cookie refresh
+#   logoutRetryMs: 3000  # time a sign-in waits for a retried logout to answer
 #   uploadConcurrency: 3 # project files uploaded at once (1 to 10)
 
 # Chat Projects: the ceilings a single project may reach. Every field is optional and
 # defaults to the value shown, which is the behavior when the block is absent.
 projects:
-  # Reference files that may be attached to one project (maximum 500).
+  # Reference files that may be attached to one project (maximum 500). 0 turns project files off.
   maxFiles: 50
   # Characters of project instructions stored and sent as guidance (maximum 200000).
+  # 0 turns project instructions off: none can be saved, and stored ones never reach the model.
   maxInstructionsLength: 16000
   # Characters of the project description shown in the workspace and sidebar (maximum 10000).
+  # 0 turns project descriptions off.
   maxDescriptionLength: 1000
+  # Most projects one user may own (maximum 10000). Unset, there is no cap.
+  # maxProjectsPerUser: 20
+  # Project reference files, on top of fileConfig (which every upload already passes).
+  # files:
+  #   enabled: true            # false (or maxFiles: 0) turns project files off
+  #   fileSizeLimit: 10        # MB per file
+  #   totalSizeLimit: 50       # MB per project
+  #   supportedMimeTypes:      # regex patterns, as in fileConfig
+  #     - "^application/pdf$"
+  #     - "^text/.*$"
 
 # Tool-call previews: a long conversation's tool outputs, arguments and subagent transcripts
 # can run to megabytes, though their cards render collapsed. The web client asks for bounded
@@ -126,6 +139,17 @@ projects:
 # "ephemeral", are not traced and their feedback is not scored unless
 # langfuse.trace.temporaryChats is true.
 #
+# Content privacy controls for exported traces. With `metricsOnly`, message
+# content (user, system, and assistant), tool arguments and outputs, trace
+# metadata, and media are replaced by a redaction marker before trace data
+# leaves the server; trace structure, timing, model, token usage, cost, and
+# error status remain available. The `trace` user and request fields, the
+# userId override, and tenant tags are not exported; the trace keeps the
+# internal user id. The default `full` mode exports content unchanged.
+#
+# Fails closed: if the installed tracing runtime cannot enforce the policy,
+# trace export is disabled for the run instead of sending unmasked content.
+#
 # langfuse:
 #   headers:
 #     CF-Access-Client-Id: "${CF_ACCESS_CLIENT_ID}"
@@ -135,12 +159,17 @@ projects:
 #     userMetadataFields: [email, username, role, provider]
 #     conversationMetadataFields: [conversationId, endpoint, model, modelLabel, spec]
 #     temporaryChats: false
+#   privacy:
+#     mode: metricsOnly
+#     redactionText: "[CONTENT REDACTED]"
 
 # File storage configuration
 # Single strategy for all file types (legacy format, still supported)
 # fileStrategy: "s3"
 # Maximum rows returned when GET /files receives an explicit `limit` query parameter.
 # fileListLimit: 100
+# Maximum query length accepted by GET /files and GET /files/trash `search` parameters.
+# fileSearchMaxLength: 500
 
 # Granular file storage strategies (new format - recommended)
 # Allows different storage strategies for different file types
@@ -204,6 +233,9 @@ projects:
 #     runOnStartup: true
 #     sources:
 #       - id: librechat-skills
+#         # Optional. GitHub API base URL for GitHub Enterprise instances.
+#         # Omit for github.com (default: https://api.github.com).
+#         # apiUrl: 'https://github.your-company.com/api/v3'
 #         owner: your-org
 #         repo: your-skills-repo
 #         ref: main
@@ -225,6 +257,16 @@ projects:
 
 # Custom interface configuration
 interface:
+  # Force desktop sidebar labels (true) or icons only (false) for every user.
+  # The yaml value always wins over a saved browser choice, and the user's switch in
+  # Settings > General > Layout is disabled with a note. Omit it to let users choose.
+  # sidebarLabels: true
+  # Force sections to open as full pages (workspace) or as side panels (panel) for every user.
+  # Same behavior as sidebarLabels. Omit it to let users choose (default: panel).
+  # sidebarPresentation: workspace
+  # Allow conversation owners to insert user or assistant text without sending a model request.
+  # Each conversation opens with playground mode off.
+  # playground: false
   customWelcome: 'Welcome to LibreChat! Enjoy your experience.'
   # What heads the welcome screen when an agent, assistant or model spec is selected (default: entity).
   # 'entity' shows its name and icon; 'greeting' shows the time-of-day greeting (or customWelcome) with
@@ -333,6 +375,13 @@ interface:
     create: true
     share: false
     public: false
+  # Chat Projects for the USER and ADMIN roles (other roles are set in the Admin Panel).
+  # `false` (or `use: false`) hides projects and refuses /api/projects; chats already filed
+  # under a project then run without its instructions and files. `create: false` keeps
+  # existing projects but refuses new ones. Default: use and create on.
+  projects:
+    use: true
+    create: true
   bookmarks: true
   multiConvo: true
   # Allow the artifacts pane to be moved into its own browser window
@@ -476,6 +525,7 @@ interface:
   #   create: false
   #   share: true
   #   public: true # Allows users to toggle "share with everyone" for their links. Whether anonymous access is permitted is controlled by ALLOW_SHARED_LINKS_PUBLIC.
+  #   qrCode: false # Controls QR-code rendering and actions for conversation share links (default: true)
   #   snapshotFiles: true # Snapshot files referenced by a shared chat so viewers can preview/download them via the link. Enabled by default; the SHARED_LINKS_SNAPSHOT_FILES env var overrides this.
   # mcpServers:
   #   # Poll only while MCP controls are visible, in milliseconds (0 disables polling).
@@ -553,11 +603,17 @@ interface:
 #   perUserMax: 20
 
 registration:
+  # Operator-only wait limits for initial administrator provisioning.
+  # bootstrap:
+  #   waitMs: 12000
+  #   indexBuildWaitMs: 8000
   socialLogins: ['github', 'google', 'discord', 'openid', 'facebook', 'apple', 'saml']
   # allowedDomains:
   # - "gmail.com"
   # How long a started social login may take to return from the provider (ms, default 600000)
   # oauthStateTtlMs: 600000
+  # Pending SAML sign-ins per process when Redis is disabled. Captured at startup.
+  # samlPendingRequests: 10000
   # OpenID discovery retries when the provider is unreachable (overrides OPENID_DISCOVERY_RETRY_* env vars)
   # openidDiscovery:
   #   startupAttempts: 1   # attempts before startup continues; 0 = background retries only
@@ -605,6 +661,7 @@ registration:
 #   tts:
 #     cacheMaxEntries: 50 # recordings retained per browser tab; 0 disables retention (32 MiB ceiling)
 #     maxInputChars: 20000 # longest text one request may synthesize (each 1,000 chars is a provider call)
+#     prefetchChunks: 1 # chunk requests kept in flight during chunked read aloud (1 to 32; 1 keeps synthesis serial, raise e.g. to 4 to prefetch ahead)
 #     openai:
 #       url: ''
 #       apiKey: '${TTS_API_KEY}'
@@ -619,6 +676,9 @@ registration:
 #       url: ''
 #       apiKey: '${STT_API_KEY}'
 #       model: ''
+#       language: 'en' # optional ISO-639-1 / locale fallback (e.g. 'pl', 'en-US') when client sends none (OpenAI only)
+#       extraParams: # optional primitive key-value pairs forwarded to OpenAI-compatible STT endpoints (OpenAI only)
+#         vad_filter: true
 #     allowedAddresses:
 #       - 'localhost:8000'
 #       - '127.0.0.1:8000'
@@ -652,7 +712,7 @@ registration:
 #   fileFetchMs: 300000 # reading a stored document, audio or video file to encode it for a provider
 #   toolsMs: 60000 # each call a built-in tool makes to its API (weather, Wolfram, web search)
 #   speechMs: 300000 # each text-to-speech or speech-to-text provider request
-#   imageGenerationMs: 300000 # each Stable Diffusion image generation request
+#   imageGenerationMs: 300000 # each Stable Diffusion, image_gen_oai, or image_edit_oai request
 
 # Newest violations kept per user in the general violation log.
 # violationLog:
@@ -661,6 +721,7 @@ registration:
 # Largest pageSize accepted when reading a conversation's messages.
 # messages:
 #   maxPageSize: 1000 # default: 1000
+#   playgroundRepairBatchSize: 32 # operations per recovery batch (1-1000)
 
 # Upper bounds on independent lookups a request runs at once (1 to 32). Each omitted key keeps the default shown.
 # concurrency:
@@ -709,12 +770,13 @@ registration:
 #     userWindowInMinutes: 2
 
 # Agent Actions domain restrictions (OpenAPI spec validation)
-# SECURITY: If not configured, SSRF targets are blocked (localhost, private IPs, .internal/.local TLDs).
-# Prefer `allowedAddresses` for permitting internal targets — adding a private IP to
-# `allowedDomains` switches the field into strict-whitelist mode and blocks every
-# public destination not also listed.
+# SECURITY: Private destinations are blocked even when a domain rule matches.
+# To permit an internal target, add its exact host:port to allowedAddresses.
+# If allowedDomains is set, the target must also match a domain rule.
 # Supports wildcards: '*.example.com' and protocol/port restrictions: 'https://api.example.com:8443'
 actions:
+  # Decoded response bytes accepted from an Action (defaults to 8 MiB, maximum 64 MiB).
+  # maxResponseBytes: 8388608
   allowedDomains:
     - 'swapi.dev'
     - 'librechat.ai'
@@ -758,10 +820,9 @@ actions:
 #     - '10.0.0.5:8080'
 
 # MCP Server domain restrictions for remote transports (SSE, WebSocket, HTTP)
-# SECURITY: If not configured, SSRF targets are blocked (localhost, private IPs, .internal/.local TLDs).
-# Prefer `allowedAddresses` for permitting internal targets — adding a private host to
-# `allowedDomains` switches the field into strict-whitelist mode and blocks every
-# public destination not also listed.
+# SECURITY: Private destinations are blocked even when a domain rule matches.
+# To permit an internal target, add its exact host:port to allowedAddresses.
+# If allowedDomains is set, the target must also match a domain rule.
 # Supports wildcards: '*.example.com' matches 'api.example.com', 'staging.example.com', etc.
 # Supports protocol/port restrictions: 'https://api.example.com:8443' restricts to specific protocol/port.
 # mcpSettings:
@@ -795,7 +856,7 @@ actions:
 #   maxPersistedAppBytes: 1048576
 #   maxAdmissionRequestsPerMinute: 240
 #   maxActiveViews: 3  # simultaneous interactive App views per browser
-#   maxActionPreviewChars: 16384  # App tool arguments and chat message preview
+#   maxActionPreviewChars: 16384  # Tool arguments and chat previews for MCP Apps and legacy MCP-UI
 
 # Example MCP Servers Object Structure
 # mcpServers:
@@ -804,6 +865,20 @@ actions:
 #     url: http://localhost:3001/sse
 #     # proxy: "${MCP_PROXY_URL}"  # optional outbound proxy (http/https/socks/socks5)
 #     timeout: 60000  # 1 minute timeout for this server, this is the default timeout for MCP servers.
+#     # (optional) Limit which tools this server exposes to the model to save context tokens or security.
+#     # `include` (allowlist) is applied first, then `exclude` removes matches from the result.
+#     # Each entry is an exact tool name or a regex pattern `{ regex: "..." }`. Omit to expose all.
+#     # Regexes use RE2 syntax. Unsupported constructs such as lookaround or backreferences fail closed.
+#     # toolFilter:
+#     #   include:
+#     #     - "search"
+#     #     - { regex: ".*Jira.*" }
+#     #   exclude:
+#     #     - "lookupJiraAccountId"
+#     # (optional) Omit top-level empty-string ("") arguments for optional tool parameters before
+#     # calling the server. Helps when models pad unused optional fields with "" and the server
+#     # rejects empty values. Defaults to false (pass-through).
+#     # omitEmptyOptionalArgs: false
 #   coordinated-oauth:
 #     type: streamable-http
 #     url: https://mcp.example.com/mcp
@@ -871,6 +946,11 @@ actions:
 
 # Definition of custom endpoints
 endpoints:
+  # agents:
+    # Per-run token count reuse. Set either limit to 0 to disable it.
+    # tokenCountCache:
+    #   maxEntries: 512
+    #   maxCodeUnits: 4194304
   # (optional) How long the admin config catalog reuses a scope's model lists while its endpoint
   # config is unchanged, in milliseconds. Defaults to 120000 (two minutes), at most 3600000 (one
   # hour); 0 resolves them on every read (a fetched list may still come from the two-minute
@@ -944,6 +1024,14 @@ endpoints:
   #     create_file: 131072
   #   # (optional) Disable the builder interface for agents
   #   disableBuilder: false
+  #   # (optional) Keep the prompt prefix stable across turns for provider prompt caching:
+  #   # prompt time is anchored to the conversation start, and a later date is announced
+  #   # at the start of the first user message sent on it. Defaults to false.
+  #   promptCache:
+  #     stableContext: false
+  #   # (optional) Prefix each user message sent to the model with the time it was sent
+  #   # (user's timezone, to the second). Defaults to false.
+  #   promptMessageTimestamps: false
   #   # (optional) When conversation titles are generated:
   #   #   immediate (default): generate as soon as the request is made, in parallel
   #   #     with the response, from the user's first message (title appears within ~1-2s).
@@ -1008,6 +1096,24 @@ endpoints:
   #   codeApiUploadConcurrency: 3
   #   # (optional) Maximum total time spent waiting on Code API rate limits. Defaults to 20000 ms.
   #   codeApiMaxRetryWaitMs: 20000
+  #   # (optional) How agent avatars stored on S3 are re-signed when agents are listed. Every key
+  #   # is optional; the values shown are the defaults.
+  #   avatarRefresh:
+  #     # Most avatars one list response signs and saves. Raised when coverageLimit could not
+  #     # remember the rest of the page, so every avatar is still reached. A page never lists
+  #     # more than 1000 agents, so only a lower value changes anything.
+  #     maxAgents: 1000
+  #     # Avatars signed and saved at the same time. The saves share the database connection
+  #     # pool, so lower it if refreshes crowd out the rest of the app (1-1000).
+  #     batchSize: 20
+  #     # Milliseconds an agent counts as refreshed for one user before it is checked again (at
+  #     # most 7 days). A URL that would expire within twice this window is signed again when
+  #     # checked, so keep S3_URL_EXPIRY_SECONDS longer than the window. S3_REFRESH_EXPIRY_MS, if
+  #     # set, decides by URL age instead: keep it plus this window below S3_URL_EXPIRY_SECONDS.
+  #     coverageTtlMs: 1800000
+  #     # Agents whose refresh is remembered per user across pages; the oldest are dropped past
+  #     # it, and a dropped agent is signed again when a later page shows it (1-1000000).
+  #     coverageLimit: 1000
   #   # (optional) Cap the number of active accessible skills shown in the model-visible catalog.
   #   # Useful for large organizations where many department-specific skills may be available.
   #   skills:
@@ -1017,8 +1123,27 @@ endpoints:
   #   # Both require WEB_SEARCH.USE, seeded by interface.webSearch. See UPGRADING.md.
   #   capabilities: ["deferred_tools", "execute_code", "file_search", "web_search", "artifacts", "subagents", "actions", "context", "skills", "memory", "ask_user_question", "tools", "ocr"]
   #   # The following capabilities are opt-in and must be added explicitly:
-  #   # "programmatic_tools", "stateful_code_sessions", "run_in_background", "tool_intents", "subagent_graphs"
+  #   # "programmatic_tools", "stateful_code_sessions", "run_in_background", "tool_intents", "subagent_graphs", "agent_builder"
   #   # "stateful_code_sessions" is highly experimental and may change substantially.
+  #   # (optional) Settings for the Agent Builder tools ("agent_builder" capability).
+  #   builder:
+  #     # Page sizes for list_agents. Both accept 1-100; defaultLimit must not be greater than
+  #     # maxLimit. An omitted defaultLimit is 20, or maxLimit when that is smaller.
+  #     list: { defaultLimit: 20, maxLimit: 50 }
+  #     # Write tools. With no write operation listed, the builder is read-only. An operation
+  #     # that is not listed is not offered, and its tool schema holds only the listed fields.
+  #     # "fields" is required and may name only name, description, instructions, provider,
+  #     # model and tools; create needs provider and model. Writes run as the user, with the
+  #     # same checks as a save in the agent panel; created agents are private to the user.
+  #     # create refuses a provider or model that the agent panel does not offer the user.
+  #     # Each write asks the user for approval, whether the tool came from the agent or a
+  #     # skill. Where no approval card can be shown (scheduled runs, the Agents API) or
+  #     # toolApproval turns approval off, write tools are not offered. To skip the question,
+  #     # name the tool in toolApproval.allow, for example allow: ["create_agent"]. allow also
+  #     # offers the tool in scheduled runs, the Agents API and with approval turned off, so
+  #     # those runs can create agents with no person present. Grant runs stay read-only.
+  #     create:
+  #       fields: ["name", "description", "instructions", "provider", "model", "tools"]
   #   # (optional) Limit the workspace scopes users may select. Omit to allow all three.
   #   statefulCodeSessions:
   #     # Let new chats choose an attached machine from their agent's explicit machine allowlist.
@@ -1069,6 +1194,11 @@ endpoints:
   #         owner: deployment
   #         # Optionally expose only these bounded preferences to environment owners.
   #         configSchema:
+  #           workspaces:
+  #             # Allow explicit secondary workspaces on the same worker in a saved chat.
+  #             # Requires the environment decision protocol and conversation moves above.
+  #             # Update all API replicas before enabling. Omit to keep one root per worker.
+  #             allowAdditionalWorkspaces: true
   #           limits:
   #             # Maximum Bash execution budget the model may request per call.
   #             # Omit to preserve the historical 30-second limit. Hard cap: 300000.
@@ -1150,10 +1280,17 @@ endpoints:
   #   # read from this file only. Setup: see the Event Subscriptions page in the LibreChat documentation.
   #   # Turn it on only once every replica runs a version that knows event subscriptions. Users
   #   # also need the interface.agentEvents permission above.
+  #   # Before relying on the per-user subscription cap, build the partial unique
+  #   # { user: 1, tenantId: 1, slot: 1 } index on agenteventsubscriptions with filter
+  #   # { slot: { $exists: true } }. Drain every pre-#19602 subscription writer, including
+  #   # in-flight creates. Existing slotless rows count and need no backfill, but the index
+  #   # cannot stop older writers from inserting new slotless rows during a rolling upgrade.
   #   events:
   #     enabled: true # default false
   #     # The GitHub App registered for this deployment: one app, one webhook secret, one webhook
-  #     # URL (<DOMAIN_SERVER>/api/agents/events/in/github). Every credential is an environment
+  #     # URL (<DOMAIN_SERVER>/api/agents/events/in/github). Read access to pull requests, issues,
+  #     # checks and metadata receives events; a subscription that replies where the event came
+  #     # from also needs write access to issues and pull requests. Every credential is an environment
   #     # variable reference like ${NAME}, never the value; anything else fails validation.
   #     github:
   #       appId: "${GITHUB_EVENTS_APP_ID}" # the app's ID or its client ID
@@ -1186,6 +1323,9 @@ endpoints:
   #     #   failures: 5      # failed runs in a row before the subscription is turned off; 0 never (0 to 100)
   #     #   staleMinutes: 30 # a run active this long with no live generation ends as interrupted (5 to 1440)
   #     #   listed: 20       # most runs one request for a subscription's history may ask for (1 to 100)
+  #     # Conditions a subscription may set on the events it acts on.
+  #     # conditions:
+  #     #   maxRules: 20 # the most conditions one subscription may hold (1 to 50)
   #     # How agents may follow a pull request from a conversation (the watch and unwatch tools).
   #     # watch:
   #     #   maxPerConversation: 5 # pull requests one conversation may follow at once (1 to 50)
@@ -1353,6 +1493,9 @@ endpoints:
   #     - name: 'gpt-3.5-turbo'
   #       vision: false
   # google:
+  #   # (optional) List the Gemini chat models your server GOOGLE_KEY can access,
+  #   # so new releases appear without a config change. GOOGLE_MODELS still wins.
+  #   fetch: true
   #   # (optional) Override USD rates per million tokens for your billing tier.
   #   # Set all three rates to 0 for the Gemini Developer API free tier.
   #   tokenConfig:
@@ -1519,11 +1662,8 @@ endpoints:
       baseURL: 'https://api.groq.com/openai/v1/'
       models:
         default:
-          - 'llama3-70b-8192'
-          - 'llama3-8b-8192'
-          - 'llama2-70b-4096'
-          - 'mixtral-8x7b-32768'
-          - 'gemma-7b-it'
+          - 'openai/gpt-oss-120b'
+          - 'openai/gpt-oss-20b'
           # (optional) A model entry can declare its own `vision`, which overrides
           # the endpoint's:
           # - name: 'your-vision-model'
@@ -1536,7 +1676,7 @@ endpoints:
       # model's entry, then the endpoint.
       vision: false
       titleConvo: true
-      titleModel: 'mixtral-8x7b-32768'
+      titleModel: 'openai/gpt-oss-20b'
       modelDisplayLabel: 'groq'
 
     # Mistral AI Example
@@ -1572,6 +1712,15 @@ endpoints:
 
       # The label displayed for the AI model in messages.
       modelDisplayLabel: 'Mistral' # Default is "AI" when not set.
+
+      # Display labels for this endpoint's models, keyed by model id. Presentational
+      # only: the id is still what is selected, stored and sent to the provider, and
+      # a model with no entry here renders its id. An entry for a model this endpoint
+      # does not serve is simply never shown, so one map can cover several
+      # deployments that each serve a subset.
+      # modelLabels:
+      #   mistral-tiny: 'Mistral Tiny'
+      #   mistral-small: 'Mistral Small'
 
       # Add additional parameters to the request. Default params will be overwritten.
       # addParams:
@@ -1661,8 +1810,8 @@ endpoints:
 #       #   agent_ids: []
 #
 #     # Example 2: Nested under a custom endpoint (grouped with groq endpoint)
-#     - name: "llama3-70b-8192"
-#       label: "Llama 3 70B"
+#     - name: "gpt-oss-120b"
+#       label: "GPT-OSS 120B"
 #       description: "Fastest inference available - great for quick responses"
 #       group: "groq"  # String value matching your custom endpoint name from endpoints.custom
 #       # Text-only model: the spec's agent gets a short note in place of each image.
@@ -1670,7 +1819,7 @@ endpoints:
 #       vision: false
 #       preset:
 #         endpoint: "groq"
-#         model: "llama3-70b-8192"
+#         model: "openai/gpt-oss-120b"
 #
 #     # Example 3: Custom group with icon (creates a separate collapsible section)
 #     - name: "coding-assistant"
@@ -1701,7 +1850,7 @@ endpoints:
 #       groupIcon: "groq"  # Uses the built-in Groq icon
 #       preset:
 #         endpoint: "groq"
-#         model: "llama3-8b-8192"
+#         model: "openai/gpt-oss-20b"
 #
 #     # Example 5: Standalone (no group - appears at top level)
 #     - name: "general-assistant"
@@ -1712,6 +1861,23 @@ endpoints:
 #       preset:
 #         endpoint: "openAI"
 #         model: "gpt-4o-mini"
+#
+#     # Example 6: Multilingual label and description
+#     # label and description accept either a plain string (as above) or a
+#     # language-keyed object. The UI picks the key matching the user's language
+#     # setting, falling back to 'en', then to the first available value.
+#     - name: "multilingual-assistant"
+#       label:
+#         en: "Smart Assistant"
+#         de: "Intelligenter Assistent"
+#         fr: "Assistant intelligent"
+#       description:
+#         en: "Best for complex reasoning tasks"
+#         de: "Ideal für komplexe Denkaufgaben"
+#         fr: "Idéal pour les tâches complexes"
+#       preset:
+#         endpoint: "openAI"
+#         model: "gpt-4o"
 
 # Automatic conversation summarization (optional)
 # summarization:
@@ -1744,6 +1910,20 @@ endpoints:
 #     # Bound parallel storage deletes after a failed archive import (default: 8).
 #     # Set to 1 for serial cleanup on storage backends that require it.
 #     importCleanupConcurrency: 8
+#   # Operator-only bounds for server-side EMF/WMF-to-SVG conversion in PowerPoint previews.
+#   # Set maxEntries: 0 to disable metafile conversion.
+#   pptxMetafile:
+#     maxEntries: 64
+#     maxEntryBytes: 524288
+#     maxTotalBytes: 8388608
+#     maxRecords: 10000
+#     maxCanvasDimension: 2048
+#     maxSvgBytes: 262144
+#     maxTotalSvgBytes: 393216
+#     maxConvertMs: 1000
+#     maxStartupMs: 10000
+#     maxIdleWorkers: 1
+#     idleWorkerMs: 30000
 #   # Store best-effort text for inferred tool-routed message attachments. On each turn,
 #   # deliver it only if no available tool can read the type. Off by default; also configurable
 #   # under endpoints.default or a provider/custom endpoint name. Explicit destinations stand.
@@ -1800,6 +1980,8 @@ endpoints:
 #   jinaApiUrl: '${JINA_API_URL}'  # Custom Jina API URL (optional, defaults to https://api.jina.ai/v1/rerank)
 #   # Other rerankers
 #   cohereApiKey: '${COHERE_API_KEY}'
+#   # Rerank request timeout in milliseconds, applied per page (default: 10000)
+#   rerankerTimeout: 10000
 #   # Search providers
 #   serperApiKey: '${SERPER_API_KEY}'
 #   searxngInstanceUrl: '${SEARXNG_INSTANCE_URL}'

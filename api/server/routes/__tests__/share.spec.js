@@ -78,6 +78,8 @@ const mockCreateShareContentPreflight = jest.fn((filters, options = {}) => {
 });
 
 jest.mock('@librechat/api', () => ({
+  ...jest.requireActual('../../../../packages/api/src/shared-links/publication'),
+  withConversationHistory: (_db, _user, _conversation, action) => action(async () => {}),
   createSharedFileResolver: jest.requireActual('../../../../packages/api/src/shared-links/files')
     .createSharedFileResolver,
   prepareResultToolCallPreviews: (...args) => mockPrepareResultToolCallPreviews(...args),
@@ -804,6 +806,7 @@ describe('share routes', () => {
       'user-123',
       true,
       new Date('2030-01-01T00:00:00.000Z'),
+      expect.any(Function),
     );
     expect(mockSharedLinksAccess).toHaveBeenCalled();
   });
@@ -1263,7 +1266,7 @@ describe('share routes', () => {
       undefined,
       true,
       undefined,
-      undefined,
+      expect.any(Function),
     );
     expect(mockUpdateSharedLinkPermissionsExpiration).not.toHaveBeenCalled();
   });

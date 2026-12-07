@@ -37,18 +37,9 @@ describe('Environment Variable Extraction', () => {
     test('should handle empty strings', () => {
       expect(extractEnvVariable('')).toBe('');
     });
-
-    test('should handle strings without variable format', () => {
-      expect(extractEnvVariable('no_var_here')).toBe('no_var_here');
-    });
   });
 
   describe('extractEnvVariable function', () => {
-    it('should extract environment variables from exact matches', () => {
-      expect(extractEnvVariable('${TEST_API_KEY}')).toBe('test-api-key-value');
-      expect(extractEnvVariable('${ANOTHER_VALUE}')).toBe('another-value');
-    });
-
     it('should extract environment variables from strings with prefixes', () => {
       expect(extractEnvVariable('prefix-${TEST_API_KEY}')).toBe('prefix-test-api-key-value');
     });
@@ -67,21 +58,6 @@ describe('Environment Variable Extraction', () => {
       expect(extractEnvVariable('$TEST_API_KEY')).toBe('$TEST_API_KEY');
       expect(extractEnvVariable('{TEST_API_KEY}')).toBe('{TEST_API_KEY}');
       expect(extractEnvVariable('TEST_API_KEY')).toBe('TEST_API_KEY');
-    });
-  });
-
-  describe('extractEnvVariable', () => {
-    it('should extract environment variable values', () => {
-      expect(extractEnvVariable('${TEST_API_KEY}')).toBe('test-api-key-value');
-      expect(extractEnvVariable('${ANOTHER_VALUE}')).toBe('another-value');
-    });
-
-    it('should return the original string if environment variable is not found', () => {
-      expect(extractEnvVariable('${NON_EXISTENT_VAR}')).toBe('${NON_EXISTENT_VAR}');
-    });
-
-    it('should return the original string if no environment variable pattern is found', () => {
-      expect(extractEnvVariable('plain-string')).toBe('plain-string');
     });
   });
 

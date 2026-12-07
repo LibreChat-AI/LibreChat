@@ -15,9 +15,9 @@ import type { ReceiveDeps, Received } from './receive';
 import type { PullRequestFetch } from '~/pulls/shared';
 import type { EventSettings } from './settings';
 import { createProviders, describe as described, openProviders, providers } from './providers';
+import { MAX_BODY_BYTES, WATCH_DEFAULTS, WINDOW_DEFAULTS } from './settings';
 import { SUBSCRIPTION_SOURCE } from '~/agents/authority/context';
 import { createIngressHandler, createReceive } from './receive';
-import { MAX_BODY_BYTES, WINDOW_DEFAULTS } from './settings';
 import { reviewSubmitted } from './fixtures.helper';
 
 const rsa = generateKeyPairSync('rsa', { modulusLength: 2048 });
@@ -140,8 +140,14 @@ function settings(
       app: { id: '12345', key: KEY, host: 'github.com', timeoutMs: 10_000 },
       secret: GITHUB_SECRET,
       accessTtlMs: 300_000,
+      host: 'github.com',
+      timeoutMs: 10_000,
+      tokens: false,
+      hookPages: 10,
     },
+    linear: null,
     window: WINDOW_DEFAULTS,
+    watch: WATCH_DEFAULTS,
     hook: SOURCES,
     ...overrides,
   };
@@ -219,9 +225,10 @@ function gitHubReview(secret = GITHUB_SECRET): Inbound {
 }
 
 describe('the provider registry', () => {
-  it('lists GitHub and webhook sources, and nothing that is not a provider', () => {
-    expect(Object.keys(providers)).toEqual(['github', 'webhook']);
+  it('lists GitHub, Linear and webhook sources, and nothing that is not a provider', () => {
+    expect(Object.keys(providers)).toEqual(['github', 'linear', 'webhook']);
     expect(described('github')?.title).toBe('GitHub');
+    expect(described('linear')?.title).toBe('Linear');
     expect(described('webhook')?.title).toBe('Webhook');
     expect(described('hook')).toBeUndefined();
     expect(described('toString')).toBeUndefined();
@@ -249,7 +256,7 @@ describe('the provider registry', () => {
     ]);
   });
 
-  it('opens GitHub alone when nothing else is listed', () => {
+  it('opens only the providers whose settings resolve', () => {
     const registry = createProviders({ fetch });
     expect(registry.describe('hook')).toBeUndefined();
     expect(registry.list(settings()).map(({ provider }) => provider.name)).toEqual(['github']);
@@ -265,10 +272,14 @@ describe('reading what an agent wrote as an item to follow', () => {
     const enterprise = settings();
     const onHost = {
       ...enterprise,
-      github: enterprise.github && {
-        ...enterprise.github,
-        app: { ...enterprise.github.app, host: 'ghe.example.com' },
-      },
+      github:
+        enterprise.github?.app == null
+          ? null
+          : {
+              ...enterprise.github,
+              host: 'ghe.example.com',
+              app: { ...enterprise.github.app, host: 'ghe.example.com' },
+            },
     };
     expect(registry.refer('https://ghe.example.com/a/b/pull/3', onHost)?.reference).toBe('a/b#3');
     expect(registry.refer('https://github.com/a/b/pull/3', onHost)).toBeNull();

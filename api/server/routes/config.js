@@ -28,9 +28,11 @@ const {
   getClientLimits,
   resolvePullRequestCapabilities,
   eventsCapabilities,
+  resolveAutomationsAvailability,
   resolvePreLoginAppConfig,
   withSafePolicyLinks,
   getAgentOfficialStatusStartupConfig,
+  resolveCompactionCapabilities,
 } = require('@librechat/api');
 const {
   DEFAULT_MCP_APP_CSP_LIMITS,
@@ -266,6 +268,8 @@ router.get('/', async function (req, res) {
       return res.status(200).send(payload);
     }
 
+    const automations = resolveAutomationsAvailability(req, res);
+
     const [appConfig, conversationListLimits] = await Promise.all([
       getAppConfig({
         ...getAppConfigOptionsFromUser(req.user),
@@ -348,7 +352,6 @@ router.get('/', async function (req, res) {
       staticBundlerURL: process.env.SANDPACK_STATIC_BUNDLER_URL,
       sharePointFilePickerEnabled,
       sharePointBaseUrl: process.env.SHAREPOINT_BASE_URL,
-      sharePointPickerGraphScope: process.env.SHAREPOINT_PICKER_GRAPH_SCOPE,
       sharePointPickerSharePointScope: process.env.SHAREPOINT_PICKER_SHAREPOINT_SCOPE,
       conversationImportMaxFileSize: process.env.CONVERSATION_IMPORT_MAX_FILE_SIZE_BYTES
         ? parseInt(process.env.CONVERSATION_IMPORT_MAX_FILE_SIZE_BYTES, 10)
@@ -361,7 +364,8 @@ router.get('/', async function (req, res) {
       ...resolvePullRequestCapabilities(appConfig, process.env),
       /** Lets the client skip asking who may set agent events up when they are off. */
       ...eventsCapabilities(appConfig?.endpoints?.[EModelEndpoint.agents]?.events),
-      compactionEnabled: appConfig?.summarization?.enabled !== false,
+      ...automations,
+      ...resolveCompactionCapabilities(appConfig),
       ...(codeEnvironmentDecisionVersion != null ? { codeEnvironmentDecisionVersion } : {}),
       mcpApps: resolveMCPAppsPolicy(
         appConfig?.mcpSettings?.apps,

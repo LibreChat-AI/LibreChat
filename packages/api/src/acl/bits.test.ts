@@ -37,6 +37,10 @@ const FORWARDED: Record<string, Record<string, string>> = {
     'parseInt(requiredPermission, 10)':
       'the same list filter parsed from the query string, falling back to PermissionBits.VIEW',
   },
+  'packages/api/src/agents/access.ts': {
+    'AGENT_ACCESS_BITS[level]':
+      'one single-bit check per requested agent access level; every requested level must pass',
+  },
   'packages/api/src/skills/management.ts': {
     permission: 'the first argument of wrap(...), each checked below to be a single bit',
   },

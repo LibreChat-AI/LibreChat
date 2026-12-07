@@ -14,6 +14,7 @@ import type { DuplicateKeyError } from './triggerRun';
 import { createTriggerRuns, ACTIVE_RUN_STATUSES, DUPLICATE_KEY } from './triggerRun';
 import { tenantSafeBulkWrite } from '~/utils/tenantBulkWrite';
 import { createIndexesWithRetry } from '~/utils/retry';
+import { holdFiles, holdScope } from './fileHolds';
 import { unchangedRunGrant } from './runGrant';
 
 /**
@@ -212,6 +213,10 @@ export type ScheduleMethods = {
     scope: Pick<ScheduledMCPIdentity, 'scheduleId' | 'ownerId' | 'tenantId'>,
     conversationId: string,
   ) => Promise<ScheduleMCPOutcome[]>;
+  getScheduleConversationOrigin: (
+    scope: Pick<ScheduledMCPIdentity, 'scheduleId' | 'ownerId' | 'tenantId'>,
+    conversationId: string,
+  ) => Promise<{ mcp: ScheduleMCPOutcome[]; revision?: number } | null>;
   reserveStartedRun: (data: Partial<IScheduleRun>) => Promise<TriggerRunReservation>;
   getCapacityOccupancy: () => Promise<{ takenSlots: number[]; unslotted: number }>;
   requestRunAbort: (
@@ -265,6 +270,11 @@ export type ScheduleMethods = {
     userId: string | Types.ObjectId,
     statuses?: readonly ScheduleRunStatus[],
   ) => Promise<IScheduleRun[]>;
+  /** One page of an owner's fired schedule runs, newest first, after `before` when given. */
+  listScheduleRunHistory: (
+    userId: string | Types.ObjectId,
+    page: { before?: { firedAt: Date; id: string }; limit: number },
+  ) => Promise<IScheduleRun[]>;
   suspendUserSchedulesForDeletion: (
     userId: string | Types.ObjectId,
     token: string,
@@ -314,14 +324,23 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
    * Explicitly builds the Schedule/ScheduleRun indexes. Required because
    * `MONGO_AUTO_INDEX=false` disables Mongoose's automatic index creation —
    * without this the unique idempotency index and the TTL retention index would
-   * never exist. Called once before the engine starts.
+   * never exist. Called once before the engine starts. It leaves the run indexes earlier
+   * releases declared: a replica still on one reads its overlaps by them, and nothing needs
+   * them gone until an event subscription writes a run (see `createTriggerRuns`).
    */
   async function ensureScheduleIndexes(): Promise<void> {
     await createIndexesWithRetry(Schedule());
     await createIndexesWithRetry(ScheduleRun());
   }
 
+  /** A schedule runs for as long as it lives, so the files it attaches are held as a permanent chat's are. */
+  const hold = async (user: unknown, ids: unknown): Promise<void> => {
+    if (user == null || !Array.isArray(ids)) return;
+    await holdFiles(mongoose, ids as string[], holdScope(String(user)), {});
+  };
+
   async function createSchedule(data: Partial<ISchedule>): Promise<ISchedule> {
+    await hold(data.user, data.file_ids);
     const doc = await Schedule().create(data);
     return doc.toObject();
   }
@@ -338,6 +357,7 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
     maxPerUser: number,
   ): Promise<ISchedule | 'limit'> {
     const userId = data.user;
+    let held = false;
     // Bound the retries by maxPerUser+1: each collision advances to a distinct
     // slot, so a caller can lose at most (slots occupied) races before it either
     // wins a free slot or finds every slot taken.
@@ -360,6 +380,10 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
       }
       if (slot >= maxPerUser) {
         return 'limit';
+      }
+      if (!held) {
+        await hold(userId, data.file_ids);
+        held = true;
       }
       try {
         const doc = await Schedule().create({ ...data, slot, deleting: false });
@@ -418,12 +442,13 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
         Object.keys(unset ?? {}).some((key) => key !== 'disabledReason'))
     )
       throw new Error('Consent continuity is limited to activation state');
+    await hold(userId, update.file_ids);
     const filter = {
       id,
       user: userId,
       deleting: { $ne: true },
       ...(preserveConsent && {
-        'mcpConsent.version': 1,
+        'mcpConsent.version': { $in: [1, 2] },
         'mcpConsent.revision': options!.preserveMCPConsentRevision,
         'mcpConsent.scheduleRevision': options!.expectedConfigRevision,
       }),
@@ -882,6 +907,13 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
     scope: Pick<ScheduledMCPIdentity, 'scheduleId' | 'ownerId' | 'tenantId'>,
     conversationId: string,
   ): Promise<ScheduleMCPOutcome[]> {
+    return (await getScheduleConversationOrigin(scope, conversationId))?.mcp ?? [];
+  }
+
+  async function getScheduleConversationOrigin(
+    scope: Pick<ScheduledMCPIdentity, 'scheduleId' | 'ownerId' | 'tenantId'>,
+    conversationId: string,
+  ): Promise<{ mcp: ScheduleMCPOutcome[]; revision?: number } | null> {
     const run = await runs.byConversation(
       {
         subject: { kind: 'schedule', id: scope.scheduleId },
@@ -889,9 +921,9 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
         tenantId: scope.tenantId,
       },
       conversationId,
-      ['mcp'],
+      ['mcp', 'revision'],
     );
-    return run?.mcp ?? [];
+    return run ? { mcp: run.mcp ?? [], revision: run.revision } : null;
   }
 
   async function persistResolvedProject(
@@ -1657,6 +1689,47 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
    * globally by the capacity slots while `requires_action` rows can accumulate for as
    * long as an approval waits. Schedule rows only: the callers read each row's `scheduleId`.
    */
+  /**
+   * One page of an owner's schedule runs across all their schedules, newest fired first,
+   * after `before` when given. Schedule rows only, and only rows that fired: a reserved
+   * occurrence that never started has nothing to show. The tenant comes from the request's
+   * tenant scope, which the model applies to every read.
+   */
+  async function listScheduleRunHistory(
+    userId: string | Types.ObjectId,
+    page: { before?: { firedAt: Date; id: string }; limit: number },
+  ): Promise<IScheduleRun[]> {
+    const scoped = {
+      user: userId,
+      kind: null,
+      scheduleId: { $exists: true },
+      firedAt: { $ne: null },
+    };
+    const { before } = page;
+    // Joined, never spread together: a tenant scope can add its own `$or`, which the
+    // cursor's `$or` would otherwise replace.
+    const filter =
+      before == null
+        ? scoped
+        : {
+            $and: [
+              scoped,
+              {
+                $or: [
+                  { firedAt: { $lt: before.firedAt } },
+                  { firedAt: before.firedAt, _id: { $lt: new mongoose.Types.ObjectId(before.id) } },
+                ],
+              },
+            ],
+          };
+    return ScheduleRun()
+      .find(filter)
+      .sort({ firedAt: -1, _id: -1 })
+      .limit(page.limit)
+      .select('scheduleId scheduledFor firedAt status conversationId durationMs')
+      .lean<IScheduleRun[]>();
+  }
+
   async function getActiveRunsForUser(
     userId: string | Types.ObjectId,
     statuses: readonly ScheduleRunStatus[] = ACTIVE_RUN_STATUSES,
@@ -2020,6 +2093,7 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
     getScheduleRunProject,
     getScheduleRunMCP,
     getScheduleConversationMCP,
+    getScheduleConversationOrigin,
     getScheduleRunAbortState,
     getScheduleMCPCompletionState,
     recordMCPToolAuthFailure,
@@ -2032,6 +2106,7 @@ export function createScheduleMethods(mongoose: typeof import('mongoose')): Sche
     markScheduleDeleting,
     getActiveRunsForSchedule,
     getActiveRunsForUser,
+    listScheduleRunHistory,
     suspendUserSchedulesForDeletion,
     restoreUserSchedulesFromDeletion,
     getDeletingSchedules,

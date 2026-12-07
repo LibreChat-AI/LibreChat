@@ -1,9 +1,9 @@
-import type { APIRequestContext } from '@playwright/test';
+import type { APIRequestContext, BrowserContext, Browser, Page, Route } from '@playwright/test';
 import type { User } from '../../types';
 import { getSecondaryE2EUser } from '../../setup/users.mock';
+import { closeContext, expect, test } from './fixtures';
 import cleanupUser from '../../setup/cleanupUser';
 import { NEW_CHAT_PATH } from './helpers';
-import { expect, test } from './fixtures';
 
 type AuthRecoveryTestEvent = {
   type: string;
@@ -177,5 +177,151 @@ test.describe('auth session', () => {
     expect(
       events.filter((event) => event.type === 'authRecovery').map((event) => event.detail),
     ).toEqual([{ state: 'started' }, { state: 'finished' }]);
+  });
+});
+
+/** The cookies that would sign the browser back in on reload. */
+const SESSION_COOKIE_NAMES = ['refreshToken', 'session_hint'];
+
+type FailedLogout = {
+  context: BrowserContext;
+  page: Page;
+  /** Paths of the auth requests the page sent after the failed logout. */
+  authPaths: string[];
+  /** Sends the held logout retry to the server and waits for its response. */
+  releaseRetry: () => Promise<void>;
+};
+
+/**
+ * Signs `user` in, makes the first logout fail as a lost connection does, and holds every later
+ * logout until `releaseRetry` is called.
+ */
+async function signOutWithFailedLogout(
+  request: APIRequestContext,
+  browser: Browser,
+  baseURL: string,
+  user: User,
+): Promise<FailedLogout> {
+  const context = await browser.newContext({
+    storageState: await getIsolatedStorageState(request, user),
+    baseURL,
+  });
+  await context.addInitScript(() => {
+    localStorage.setItem('navVisible', 'true');
+  });
+  const page = await context.newPage();
+  const authPaths: string[] = [];
+  let logoutCalls = 0;
+  let release: () => void = () => undefined;
+  const released = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let retried: () => void = () => undefined;
+  const retryDone = new Promise<void>((resolve) => {
+    retried = resolve;
+  });
+
+  await page.route('**/api/auth/logout', async (route: Route) => {
+    logoutCalls += 1;
+    if (logoutCalls === 1) {
+      await route.abort('connectionreset');
+      return;
+    }
+    await released;
+    await route.continue().catch(() => undefined);
+  });
+
+  await page.goto(NEW_CHAT_PATH, { timeout: 10000 });
+  await expect(page).not.toHaveURL(/\/login/);
+  await page.getByTestId('nav-user').click();
+  await page.getByRole('menuitem', { name: 'Log out' }).click();
+  await page.waitForURL(/\/login/, { timeout: 10000 });
+
+  page.on('request', (sent) => {
+    const { pathname } = new URL(sent.url());
+    if (pathname.startsWith('/api/auth/')) {
+      authPaths.push(pathname);
+    }
+  });
+  page.on('response', (response) => {
+    if (new URL(response.url()).pathname === '/api/auth/logout') {
+      retried();
+    }
+  });
+
+  return {
+    context,
+    page,
+    authPaths,
+    releaseRetry: async () => {
+      release();
+      await retryDone;
+    },
+  };
+}
+
+test.describe('auth session after a failed logout', () => {
+  test('stays signed out on reload and the retry clears the session cookies', async ({
+    request,
+    browser,
+    baseURL,
+  }) => {
+    test.setTimeout(90000);
+    if (typeof baseURL !== 'string') {
+      throw new Error('baseURL must be configured for mock auth tests');
+    }
+    const user = getSecondaryE2EUser();
+    const failed = await signOutWithFailedLogout(request, browser, baseURL, user);
+    try {
+      await failed.page.reload({ timeout: 10000 });
+      await expect(failed.page).toHaveURL(/\/login/);
+      await expect(failed.page.getByLabel('Email')).toBeVisible();
+      await expect.poll(() => failed.authPaths).toContain('/api/auth/logout');
+      expect(failed.authPaths).not.toContain('/api/auth/refresh');
+
+      await failed.releaseRetry();
+
+      const names = (await failed.context.cookies()).map((cookie) => cookie.name);
+      expect(names.filter((name) => SESSION_COOKIE_NAMES.includes(name))).toEqual([]);
+      expect(failed.authPaths).not.toContain('/api/auth/refresh');
+    } finally {
+      await closeContext(failed.context).catch(() => undefined);
+      await cleanupUser(user);
+    }
+  });
+
+  test('a sign-in waits for the logout retry and then succeeds', async ({
+    request,
+    browser,
+    baseURL,
+  }) => {
+    test.setTimeout(90000);
+    if (typeof baseURL !== 'string') {
+      throw new Error('baseURL must be configured for mock auth tests');
+    }
+    const user = getSecondaryE2EUser();
+    const failed = await signOutWithFailedLogout(request, browser, baseURL, user);
+    try {
+      await failed.page.reload({ timeout: 10000 });
+      await expect.poll(() => failed.authPaths).toContain('/api/auth/logout');
+
+      await failed.page.locator('#email').fill(user.email);
+      await failed.page.locator('#password').fill(user.password);
+      const submit = failed.page.getByTestId('login-button');
+      await submit.click();
+      await expect(submit).toBeDisabled();
+      expect(failed.authPaths).not.toContain('/api/auth/login');
+
+      await failed.releaseRetry();
+
+      await failed.page.waitForURL((url) => !url.pathname.includes('/login'), { timeout: 10000 });
+      expect(failed.authPaths.filter((path) => path === '/api/auth/login')).toHaveLength(1);
+      const names = (await failed.context.cookies()).map((cookie) => cookie.name);
+      expect(names).toContain('refreshToken');
+      await expect(failed.page.getByTestId('nav-user')).toBeVisible();
+    } finally {
+      await closeContext(failed.context).catch(() => undefined);
+      await cleanupUser(user);
+    }
   });
 });

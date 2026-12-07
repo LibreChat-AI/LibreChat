@@ -6,7 +6,11 @@ import {
   subscriptionCapSchema,
   subscriptionEventsSchema,
   subscriptionWindowSchema,
+  subscriptionCodeWorkspacesSchema,
+  subscriptionGroupSchema,
+  subscriptionAfterSchema,
   subscriptionFiltersSchema,
+  subscriptionWhenSchema,
   subscriptionEnrollmentSchema,
   SUBSCRIPTION_PROMPT_MAX_LENGTH,
 } from 'librechat-data-provider';
@@ -19,8 +23,11 @@ import type {
 import type { Model, Types } from 'mongoose';
 import { applyTenantIsolation } from './plugins/tenantIsolation';
 
+export const SUBSCRIPTION_SLOT_INDEX = 'user_1_tenantId_1_slot_1';
+
 export interface SubscriptionRecord extends Omit<Subscription, 'user' | 'suspended' | 'watch'> {
   user: Types.ObjectId;
+  slot?: number;
   /** Absent on a subscription stored before watching existed. */
   watch?: boolean;
   /** Set by the server when it turns the subscription off; cleared when the owner turns it on. */
@@ -54,6 +61,7 @@ export function createAgentEventSubscriptionModel(
       id: { type: String, required: true },
       user: { type: Schema.Types.ObjectId, required: true },
       tenantId: String,
+      slot: Number,
       connection: { type: String, required: true },
       agentId: { type: String, required: true },
       // An array path is never absent, so the list's own bounds are what require an entry.
@@ -63,7 +71,25 @@ export function createAgentEventSubscriptionModel(
         default: undefined,
         validate: within(subscriptionFiltersSchema),
       },
+      /** Absent on a subscription with no conditions, and on one stored before they existed. */
+      when: {
+        type: Schema.Types.Mixed,
+        default: undefined,
+        validate: within(subscriptionWhenSchema),
+      },
       target: { type: String, enum: subscriptionTargets, required: true },
+      /** Absent on a subscription stored before grouping, which starts one per event. */
+      group: {
+        type: Schema.Types.Mixed,
+        default: undefined,
+        validate: within(subscriptionGroupSchema),
+      },
+      /** Absent on a subscription stored before it, and on one that does nothing after a run. */
+      after: {
+        type: Schema.Types.Mixed,
+        default: undefined,
+        validate: within(subscriptionAfterSchema),
+      },
       prompt: { type: String, required: true, maxlength: SUBSCRIPTION_PROMPT_MAX_LENGTH },
       actors: { type: String, enum: subscriptionActors, required: true },
       bots: { type: Boolean, required: true },
@@ -77,6 +103,12 @@ export function createAgentEventSubscriptionModel(
         default: undefined,
         validate: within(subscriptionWindowSchema),
       },
+      codeWorkspaces: {
+        type: Schema.Types.Mixed,
+        default: undefined,
+        validate: within(subscriptionCodeWorkspacesSchema),
+      },
+      chatProjectId: { type: String, match: /^[a-f0-9]{24}$/ },
       enabled: { type: Boolean, required: true },
       /** Absent on a subscription stored before watching existed, which reads as `false`. */
       watch: Boolean,
@@ -115,6 +147,15 @@ export function createAgentEventSubscriptionModel(
   schema.index({ connection: 1, enabled: 1, events: 1 });
   // An owner's subscriptions, for one agent or for all of them.
   schema.index({ user: 1, agentId: 1 });
+  // Slotless rows count toward admission without participating in the unique fence.
+  schema.index(
+    { user: 1, tenantId: 1, slot: 1 },
+    {
+      name: SUBSCRIPTION_SLOT_INDEX,
+      unique: true,
+      partialFilterExpression: { slot: { $exists: true } },
+    },
+  );
   applyTenantIsolation(schema);
   return mongoose.model<SubscriptionRecord>('AgentEventSubscription', schema);
 }

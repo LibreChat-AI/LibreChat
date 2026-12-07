@@ -123,6 +123,7 @@ router.patch(
   canAccessAgentResource({
     requiredPermission: PermissionBits.EDIT,
     resourceIdParam: 'id',
+    includeVersionCount: true,
   }),
   strictConfigMiddleware,
   v1.updateAgent,

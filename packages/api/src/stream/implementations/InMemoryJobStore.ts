@@ -4,6 +4,7 @@ import type { StandardGraph } from '@librechat/agents';
 import type { Agents } from 'librechat-data-provider';
 import type {
   SerializableJobData,
+  QueuedCompactionAction,
   CreatedJobData,
   ReplacedGeneration,
   SteerArmOutcome,
@@ -424,7 +425,7 @@ export class InMemoryJobStore implements IJobStoreV2 {
       }
       if (
         expectedPredecessorCreatedAt == null ||
-        currentCreatedAt === expectedPredecessorCreatedAt
+        (currentCreatedAt ?? 0) === expectedPredecessorCreatedAt
       ) {
         return;
       }
@@ -718,6 +719,42 @@ export class InMemoryJobStore implements IJobStoreV2 {
     logger.debug(`[InMemoryJobStore] Created job: ${streamId}`);
 
     return createdJob;
+  }
+
+  async updateQueuedCompaction(
+    streamId: string,
+    createdAt: number,
+    action: QueuedCompactionAction,
+    providerExecutionId: string,
+  ): Promise<boolean> {
+    const job = this.jobs.get(streamId);
+    if (job == null || job.createdAt !== createdAt) return false;
+    if (job.status !== 'running' && (action !== 'queue' || job.status !== 'requires_action')) {
+      return false;
+    }
+    if (!providerExecutionId || job.providerExecutionId !== providerExecutionId) return false;
+    const state = job.queuedCompaction;
+    if (action === 'enable') {
+      job.queuedCompactionExecutionId = providerExecutionId;
+      job.queuedCompaction ??= 'open';
+      return true;
+    }
+    if (job.queuedCompactionExecutionId !== providerExecutionId) return false;
+    if (action === 'queue') {
+      if (state === 'open') job.queuedCompaction = 'queued';
+      return state === 'open' || state === 'queued' || state === 'claimed';
+    }
+    if (state === 'queued') {
+      job.queuedCompaction = 'claimed';
+      return true;
+    }
+    if (action === 'close' && state === 'open') job.queuedCompaction = 'closed';
+    if (action === 'claim' && state === 'closed') job.queuedCompaction = 'open';
+    return false;
+  }
+
+  async getGenerationEpoch(streamId: string): Promise<number> {
+    return this.jobs.get(streamId)?.createdAt ?? this.getRetainedGenerationEpoch(streamId) ?? 0;
   }
 
   async getJob(streamId: string): Promise<SerializableJobData | null> {
@@ -2548,6 +2585,11 @@ export class InMemoryJobStore implements IJobStoreV2 {
       payload: normalizedPayload,
       expiresAt: Date.now() + PARKED_STEERS_TTL_MS,
     });
+  }
+
+  async readParkedSteers(streamId: string): Promise<string | undefined> {
+    const parked = this.parkedSteers.get(streamId);
+    return parked != null && parked.expiresAt > Date.now() ? parked.payload : undefined;
   }
 
   async claimParkedSteers(

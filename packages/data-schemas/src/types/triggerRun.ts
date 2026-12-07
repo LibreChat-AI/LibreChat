@@ -29,6 +29,7 @@ export type TriggerRun = {
   tenantId?: string;
   status: ScheduleRunStatus;
   conversationId?: string;
+  manualAdmitted?: boolean;
   /** Absent on a run recorded before the field was; `null` for a run filed under no project. */
   chatProjectId?: string | null;
   mcp?: ScheduleMCPOutcome[];
@@ -42,6 +43,8 @@ export type TriggerRun = {
   abortPersistedAt?: Date;
   /** When the generation job running the run was created, on a subscription's row. */
   jobCreatedAt?: Date;
+  /** How posting the run's answer back went, on a subscription's row that replies. */
+  reply?: { state: 'sending' | 'sent' | 'failed'; code?: string };
 };
 
 /** A ref to a schedule's run, which always names a row: its schedule and the event's time. */

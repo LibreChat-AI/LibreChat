@@ -1,25 +1,34 @@
 import { Label, OGDialog, OGDialogTemplate } from '@librechat/client';
-import type { AdminConnection } from 'librechat-data-provider';
 import type { MutableRefObject } from 'react';
 import { useEventConnectionUsage } from '~/data-provider/Events';
 import { useLocalize } from '~/hooks';
 
-/** Asks before a connection is removed, saying what stops with it. */
+/** Asks before a connection, an install or a source, is removed, saying what stops with it. */
 export default function Remove({
   open,
-  connection,
+  id,
+  name,
+  provider,
   onOpenChange,
   onConfirm,
   triggerRef,
 }: {
   open: boolean;
-  connection: AdminConnection;
+  /** The connection's id. */
+  id: string;
+  /** What the person knows it by: an install's account, or a source's name. */
+  name: string;
+  /**
+   * The provider an install was made at, by name: its app stays installed there. Absent for a
+   * webhook source, which nothing outside this deployment holds.
+   */
+  provider?: string;
   onOpenChange: (open: boolean) => void;
   onConfirm: () => void;
   triggerRef: MutableRefObject<HTMLButtonElement | null>;
 }) {
   const localize = useLocalize();
-  const usage = useEventConnectionUsage(connection.id, open);
+  const usage = useEventConnectionUsage(id, open);
   return (
     <OGDialog open={open} onOpenChange={onOpenChange} triggerRef={triggerRef}>
       <OGDialogTemplate
@@ -29,9 +38,7 @@ export default function Remove({
         main={
           <div className="flex flex-col gap-2 text-start text-sm">
             <Label className="text-sm font-medium">
-              {localize('com_ui_events_connection_remove_confirm', {
-                0: connection.account.name,
-              })}
+              {localize('com_ui_events_connection_remove_confirm', { 0: name })}
             </Label>
             {usage.isLoading && (
               <p role="status" className="text-text-secondary">
@@ -51,9 +58,11 @@ export default function Remove({
                 })}
               </p>
             )}
-            <p className="text-text-secondary text-xs">
-              {localize('com_ui_events_connection_remove_note')}
-            </p>
+            {provider != null && (
+              <p className="text-text-secondary text-xs">
+                {localize('com_ui_events_connection_remove_note', { 0: provider })}
+              </p>
+            )}
           </div>
         }
         selection={{

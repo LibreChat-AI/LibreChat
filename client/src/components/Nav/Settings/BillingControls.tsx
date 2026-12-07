@@ -48,11 +48,7 @@ export function AutoRefill() {
     );
   }
 
-  if (
-    lastRefill === undefined ||
-    refillIntervalUnit === undefined ||
-    refillIntervalValue === undefined
-  ) {
+  if (refillIntervalUnit === undefined || refillIntervalValue === undefined) {
     return (
       <div className="text-text-destructive text-sm">
         {localize('com_nav_balance_auto_refill_error')}

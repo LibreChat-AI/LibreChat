@@ -12,6 +12,9 @@ export * from './schema';
 export * from './utils';
 export * from './roles/changes';
 export { createModels } from './models';
+export { startPlaygroundRepair } from './methods/playgroundRepair';
+export { playgroundHistory, PlaygroundHistoryBusy } from './methods/playgroundHistory';
+export type { PlaygroundHistory } from './methods/playgroundHistory';
 export { createSlackWorkspaceStorage } from './methods/slackWorkspace';
 export { createSlackRouteStorage } from './methods/slackRoute';
 export { createSlackDispatchStorage } from './methods/slackDispatch';
@@ -36,20 +39,29 @@ export {
   createScheduleMCPConsentStorage,
 } from './methods/runGrant';
 export { createTriggerRuns } from './methods/triggerRun';
-export type { TriggerRuns } from './methods/triggerRun';
+export type { TriggerRuns, TriggerRunAnswering, TriggerRunStopping } from './methods/triggerRun';
 export { createConnections } from './methods/connection';
 export type {
   Held,
+  Added,
+  Listed,
   Rotated,
   Retired,
+  Renewed,
+  Lapsing,
   Recorded,
   SourceDraft,
   Connections,
   InstallState,
+  HeldCredentials,
   ConnectionRef,
   ConnectionBound,
   ConnectionBinding,
+  ConnectionView,
+  TokenDraft,
+  HeldToken,
 } from './methods/connection';
+export type { StoredHook } from './models/connection';
 export { createSubscriptions } from './methods/subscription';
 export type {
   Subscriptions,
@@ -58,7 +70,24 @@ export type {
   SubscriptionWrite,
 } from './methods/subscription';
 export { createWatches } from './methods/watch';
-export type { Watches, WatchDraft, WatchAdd, WatchBounds } from './methods/watch';
+export type {
+  WatchClaimDraft,
+  WatchBounds,
+  WatchClaim,
+  WatchDraft,
+  WatchAdd,
+  Watches,
+} from './methods/watch';
+export { createEventLogs } from './methods/eventLog';
+export type {
+  EventLogs,
+  EventLogScope,
+  EventLogCursor,
+  EventLogEntry,
+  EventLogDraft,
+  EventLogDecision,
+  EventLogSettlement,
+} from './methods/eventLog';
 export type {
   ResponseOwner,
   ResponseStorage,
@@ -104,6 +133,7 @@ export {
   premiumTokenValues,
   defaultRate,
   createTxMethods,
+  getEndpointTokenConfigEntry,
   permissionBitSupersets,
   PERM_BITS_WRITE_ATTEMPTS,
   partitionIssues,
@@ -133,6 +163,14 @@ export {
   createMCPAuthorizationFenceRetryStorage,
   MAX_MCP_AUTHORITY_TARGETS,
   InvalidAvailableProjectFilesCursorError,
+  InvalidFileCursorError,
+  encodeFileCursor,
+  decodeFileCursor,
+  buildCursorPredicate,
+  FILE_LIST_SORT_FIELDS,
+  TRASH_SORT_FIELDS,
+  SORT_ORDERS,
+  ChatProjectError,
   parseAvailableProjectFilesCursor,
   MAX_AVAILABLE_PROJECT_FILES_LIMIT,
   DEFAULT_AVAILABLE_PROJECT_FILES_LIMIT,
@@ -171,6 +209,8 @@ export {
   AGENT_TRIGGER_WORKER_CAPABILITY_QUEUED_TURN_V3,
   AGENT_TRIGGER_WORKER_CAPABILITY_RESPONSES_V1,
   AGENT_TRIGGER_WORKER_CAPABILITY_RESPONSES_RESUME_V1,
+  AGENT_TRIGGER_WORKER_CAPABILITY_SUBSCRIPTION_MANUAL_V1,
+  AGENT_TRIGGER_WORKER_CAPABILITY_SUBSCRIPTION_MANUAL_V2,
 } from './types/triggerDelivery';
 export type * from './types';
 export type * from './methods';
@@ -255,3 +295,38 @@ export type {
   ConversationMetadataMethods,
   ConversationMetadataScope,
 } from './methods/conversationMetadata';
+
+export {
+  createRestoreAdmissionStore,
+  isRestoreTarget,
+  physicalLane,
+} from './methods/restoreAdmission';
+export type {
+  AdmissionGrant,
+  AdmissionScope,
+  AdmissionSnapshot,
+  ManagedLane,
+  RestoreAdmissionStore,
+  RestoreIntent,
+  RestoreOutcome,
+  RestoreReceipt,
+} from './methods/restoreAdmission';
+
+export {
+  createRestoreBindingStore,
+  restoreBindingFingerprint,
+  conversationWorkspaceInstanceId,
+} from './methods/restoreBinding';
+export type {
+  RestoreBindingGrant,
+  RestoreBindingRequest,
+  RestoreBindingScope,
+  RestoreBindingStore,
+  RestoreRunAdmission,
+  RestoreRunDrain,
+  RestoreRunGrant,
+  RestoreRunRequest,
+} from './methods/restoreBinding';
+
+export { createEventStops } from './methods/eventStop';
+export type { EventStops } from './methods/eventStop';

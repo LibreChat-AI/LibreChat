@@ -108,6 +108,7 @@ const agentSchema: Schema<IAgent> = new Schema<IAgent>(
       type: String,
     },
     code_workspace_id: { type: String },
+    code_additional_workspace_ids: { type: [String], default: undefined },
     code_environment_ids: { type: [String], default: undefined },
     repositoryInstructions: { type: String, enum: ['prefer', 'defer', 'off'] },
     instructionsPrompt: {

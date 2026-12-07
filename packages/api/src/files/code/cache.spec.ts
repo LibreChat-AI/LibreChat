@@ -116,4 +116,77 @@ describe('prepared code output cache', () => {
     expect(lookup(big, 'a.bin', 'a')).toBeNull();
     expect(lookup(big, 'b.bin', 'b')?.length).toBe(half);
   });
+
+  it('scales the count ceiling with maxCount while keeping the default floor and byte ceiling', () => {
+    const req = {};
+    const limit = CODE_OUTPUT_PREFLIGHT_MAX_COUNT + 2;
+    for (let index = 0; index < limit; index++) {
+      cachePreparedCodeOutputBuffer({
+        req,
+        ...route,
+        id: `f${index}`,
+        name: `f${index}.png`,
+        session_id: 'storage',
+        buffer: Buffer.alloc(1),
+        maxCount: limit + 0.9,
+      });
+    }
+    expect(lookup(req, 'f0.png', 'f0')).not.toBeNull();
+    expect(lookup(req, `f${limit - 1}.png`, `f${limit - 1}`)).not.toBeNull();
+
+    const overflow = {};
+    for (let index = 0; index <= limit; index++) {
+      cachePreparedCodeOutputBuffer({
+        req: overflow,
+        ...route,
+        id: `f${index}`,
+        name: `f${index}.png`,
+        session_id: 'storage',
+        buffer: Buffer.alloc(1),
+        maxCount: limit,
+      });
+    }
+    expect(lookup(overflow, 'f0.png', 'f0')).toBeNull();
+    expect(lookup(overflow, 'f1.png', 'f1')).not.toBeNull();
+
+    for (const invalidLimit of [0, -1, 5, Number.NaN, Number.POSITIVE_INFINITY]) {
+      const fallback = {};
+      for (let index = 0; index <= CODE_OUTPUT_PREFLIGHT_MAX_COUNT; index++) {
+        cachePreparedCodeOutputBuffer({
+          req: fallback,
+          ...route,
+          id: `f${index}`,
+          name: `f${index}.png`,
+          session_id: 'storage',
+          buffer: Buffer.alloc(1),
+          maxCount: invalidLimit,
+        });
+      }
+      expect(lookup(fallback, 'f0.png', 'f0')).toBeNull();
+      expect(lookup(fallback, 'f1.png', 'f1')).not.toBeNull();
+    }
+
+    const byteCapped = {};
+    const half = Math.floor(CODE_OUTPUT_PREFLIGHT_MAX_BYTES / 2) + 1;
+    cachePreparedCodeOutputBuffer({
+      req: byteCapped,
+      ...route,
+      id: 'a',
+      name: 'a.bin',
+      session_id: 'storage',
+      buffer: Buffer.alloc(half),
+      maxCount: 25,
+    });
+    cachePreparedCodeOutputBuffer({
+      req: byteCapped,
+      ...route,
+      id: 'b',
+      name: 'b.bin',
+      session_id: 'storage',
+      buffer: Buffer.alloc(half),
+      maxCount: 25,
+    });
+    expect(lookup(byteCapped, 'a.bin', 'a')).toBeNull();
+    expect(lookup(byteCapped, 'b.bin', 'b')?.length).toBe(half);
+  });
 });

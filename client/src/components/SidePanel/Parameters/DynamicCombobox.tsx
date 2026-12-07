@@ -1,10 +1,9 @@
 import { useMemo, useState, useCallback } from 'react';
-import { Label, HoverCard, HoverCardTrigger, ControlCombobox } from '@librechat/client';
+import { Label, ControlCombobox, useDialogDepth } from '@librechat/client';
 import type { DynamicSettingProps } from 'librechat-data-provider';
 import { TranslationKeys, useLocalize, useParameterEffects } from '~/hooks';
 import { useChatContext } from '~/Providers';
-import OptionHover from './OptionHover';
-import { ESide } from '~/common';
+import ParamInfo from './ParamInfo';
 import { cn } from '~/utils';
 
 function DynamicCombobox({
@@ -29,6 +28,9 @@ function DynamicCombobox({
   searchPlaceholder = '',
 }: DynamicSettingProps & { isCollapsed?: boolean; SelectIcon?: React.ReactNode }) {
   const localize = useLocalize();
+  /** A modal dialog traps focus and pointer events inside itself, so a list portaled
+   *  out of it cannot be opened or picked from; inside one it renders in place. */
+  const inDialog = useDialogDepth() > 0;
   const { preset } = useChatContext();
   const [inputValue, setInputValue] = useState<string | null>(null);
 
@@ -76,56 +78,48 @@ function DynamicCombobox({
         columnSpan != null ? `col-span-${columnSpan}` : 'col-span-full',
       )}
     >
-      <HoverCard openDelay={300}>
-        <HoverCardTrigger asChild>
-          <div className="grid h-full w-full content-between items-center gap-2">
-            {showLabel === true && (
-              <div className="flex w-full justify-between">
-                <Label
-                  htmlFor={`${settingKey}-dynamic-combobox`}
-                  className="text-start text-xs font-medium"
-                >
-                  {labelCode ? (localize(label as TranslationKeys) ?? label) : label || settingKey}
-                  {showDefault && (
-                    <small className="high-contrast:opacity-100 opacity-40">
-                      ({localize('com_endpoint_default')}: {defaultValue})
-                    </small>
-                  )}
-                </Label>
-              </div>
-            )}
-            <ControlCombobox
-              displayValue={selectedValue}
-              selectPlaceholder={
-                selectPlaceholderCode === true
-                  ? localize(selectPlaceholder as TranslationKeys)
-                  : selectPlaceholder
-              }
-              searchPlaceholder={
-                searchPlaceholderCode === true
-                  ? localize(searchPlaceholder as TranslationKeys)
-                  : searchPlaceholder
-              }
-              isCollapsed={isCollapsed}
-              ariaLabel={settingKey}
-              selectedValue={selectedValue ?? ''}
-              setValue={handleChange}
-              items={items}
-              SelectIcon={SelectIcon}
-            />
+      <div className="grid h-full w-full content-between items-center gap-2">
+        {showLabel === true && (
+          <div className="flex w-full justify-between">
+            <span className="flex items-center gap-1">
+              <Label
+                htmlFor={`${settingKey}-dynamic-combobox`}
+                className="text-start text-xs font-medium"
+              >
+                {labelCode ? (localize(label as TranslationKeys) ?? label) : label || settingKey}
+                {showDefault && (
+                  <small className="high-contrast:opacity-100 opacity-40">
+                    ({localize('com_endpoint_default')}: {defaultValue})
+                  </small>
+                )}
+              </Label>
+              <ParamInfo description={description} descriptionCode={descriptionCode} />
+            </span>
           </div>
-        </HoverCardTrigger>
-        {description && (
-          <OptionHover
-            description={
-              descriptionCode
-                ? (localize(description as TranslationKeys) ?? description)
-                : description
-            }
-            side={ESide.Left}
-          />
         )}
-      </HoverCard>
+        <ControlCombobox
+          displayValue={selectedValue}
+          selectPlaceholder={
+            selectPlaceholderCode === true
+              ? localize(selectPlaceholder as TranslationKeys)
+              : selectPlaceholder
+          }
+          searchPlaceholder={
+            searchPlaceholderCode === true
+              ? localize(searchPlaceholder as TranslationKeys)
+              : searchPlaceholder
+          }
+          isCollapsed={isCollapsed}
+          portal={!inDialog}
+          ariaLabel={
+            labelCode ? (localize(label as TranslationKeys) ?? label) : label || settingKey
+          }
+          selectedValue={selectedValue ?? ''}
+          setValue={handleChange}
+          items={items}
+          SelectIcon={SelectIcon}
+        />
+      </div>
     </div>
   );
 }

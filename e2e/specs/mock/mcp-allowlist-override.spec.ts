@@ -74,7 +74,14 @@ test.describe('MCP admin-panel allowlist override', () => {
       // Admin-panel override: allow the fixture's origin for this user.
       const put = await request.put(`/api/admin/config/user/${userId}`, {
         headers,
-        data: { overrides: { mcpSettings: { allowedDomains: [FIXTURE_ORIGIN] } } },
+        data: {
+          overrides: {
+            mcpSettings: {
+              allowedDomains: [FIXTURE_ORIGIN],
+              allowedAddresses: [new URL(FIXTURE_ORIGIN).host],
+            },
+          },
+        },
       });
       expect(put.ok()).toBeTruthy();
       installed = true;

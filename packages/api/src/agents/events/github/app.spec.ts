@@ -833,15 +833,23 @@ describe('createApp owns', () => {
   const page = (url: string) => Number(new URL(url).searchParams.get('page'));
 
   /** An account that can access `ids`, a hundred to a page. */
-  const account = (ids: number[]) => (sent: Sent) =>
-    isToken(sent)
-      ? json({ access_token: USER_TOKEN, token_type: 'bearer' })
-      : json({
-          total_count: ids.length,
-          installations: ids
-            .slice((page(sent.url) - 1) * 100, page(sent.url) * 100)
-            .map((id) => ({ id })),
-        });
+  const account =
+    (ids: number[], role = 'admin', state = 'active') =>
+    (sent: Sent) => {
+      if (isToken(sent)) {
+        return json({ access_token: USER_TOKEN, token_type: 'bearer' });
+      }
+      if (sent.url.endsWith('/user/memberships/orgs/example')) {
+        return json({ state, role, organization: { id: 777 } });
+      }
+      return json({
+        total_count: ids.length,
+        installations: ids.slice((page(sent.url) - 1) * 100, page(sent.url) * 100).map((id) => ({
+          id,
+          account: { id: 777, type: 'Organization', login: 'example' },
+        })),
+      });
+    };
 
   it('redeems the code with the client on the app host and asks as that account', async () => {
     const { app, sent } = owner(account([12, INSTALLATION]));
@@ -849,6 +857,7 @@ describe('createApp owns', () => {
     expect(sent.map((entry) => `${entry.method} ${entry.url}`)).toEqual([
       'POST https://github.com/login/oauth/access_token',
       'GET https://api.github.com/user/installations?per_page=100&page=1',
+      'GET https://api.github.com/user/memberships/orgs/example',
     ]);
     expect(Object.fromEntries(new URLSearchParams(sent[0].body))).toEqual({
       client_id: CLIENT.id,
@@ -858,6 +867,38 @@ describe('createApp owns', () => {
     expect(sent[0].headers.accept).toBe('application/json');
     expect(sent[1].headers.authorization).toBe(`Bearer ${USER_TOKEN}`);
   });
+
+  it.each([
+    ['member', 'active'],
+    ['admin', 'pending'],
+  ])('requires active organization administration (role %s, state %s)', async (role, state) => {
+    const { app } = owner(account([INSTALLATION], role, state));
+    await expect(app.owns('code1f2e', INSTALLATION)).resolves.toEqual({ ok: true, value: false });
+  });
+
+  it.each([
+    [777, true],
+    [778, false],
+  ])('binds a personal installation only to its account', async (id, value) => {
+    const { app } = owner((sent) => {
+      if (isToken(sent)) return json({ access_token: USER_TOKEN });
+      if (sent.url.endsWith('/user')) return json({ id });
+      return json({ installations: [{ id: INSTALLATION, account: { id: 777, type: 'User' } }] });
+    });
+    await expect(app.owns('code1f2e', INSTALLATION)).resolves.toEqual({ ok: true, value });
+  });
+
+  it.each(['{', '{}'])(
+    'reports an unreadable authority response as an outage (%s)',
+    async (body) => {
+      expect.hasAssertions();
+      const answer = account([INSTALLATION]);
+      const { app } = owner((sent) =>
+        sent.url.includes('/user/memberships/orgs/') ? new Response(body) : answer(sent),
+      );
+      await outage(app.owns('code1f2e', INSTALLATION), 'upstream', 200);
+    },
+  );
 
   it('answers no for an installation the account cannot access', async () => {
     const { app } = owner(account([12, 13]));
@@ -872,9 +913,11 @@ describe('createApp owns', () => {
       ok: true,
       value: true,
     });
-    expect(found.sent.filter((entry) => !isToken(entry)).map((entry) => page(entry.url))).toEqual([
-      1, 2,
-    ]);
+    expect(
+      found.sent
+        .filter((entry) => entry.url.includes('/user/installations'))
+        .map((entry) => page(entry.url)),
+    ).toEqual([1, 2]);
     found = owner(account(ids.filter((id) => id !== INSTALLATION)));
     await expect(found.app.owns('code1f2e', INSTALLATION)).resolves.toEqual({
       ok: true,
@@ -896,6 +939,7 @@ describe('createApp owns', () => {
     expect(sent.map((entry) => entry.url)).toEqual([
       'https://git.example.com:8443/login/oauth/access_token',
       'https://git.example.com:8443/api/v3/user/installations?per_page=100&page=1',
+      'https://git.example.com:8443/api/v3/user/memberships/orgs/example',
     ]);
   });
 
@@ -1043,8 +1087,8 @@ describe('createApp webhook deliveries', () => {
       ok: true,
       value: {
         items: [
-          { id: 7001, guid: listed.guid, at, status: 502, again: false },
-          { id: 7002, guid: listed.guid, at, status: 202, again: true },
+          { id: '7001', guid: listed.guid, at, status: 502, again: false },
+          { id: '7002', guid: listed.guid, at, status: 202, again: true },
         ],
         next: null,
       },
@@ -1054,6 +1098,26 @@ describe('createApp webhook deliveries', () => {
     expect(calls[0].method).toBe('GET');
     expect(bearer(calls[0]).split('.')).toHaveLength(3);
     expect(exchanges()).toHaveLength(0);
+  });
+
+  it('keeps an id past 2^53 exactly as GitHub wrote it', async () => {
+    const id = '3857169343074795521';
+    const text = JSON.stringify([listed]).replace('"id":7001', `"id":${id}`);
+    const { app } = harness({
+      permission: () =>
+        new Response(text, { status: 200, headers: { 'content-type': 'application/json' } }),
+    });
+    const reply = await app.deliveries();
+    expect(reply.ok && reply.value.items.map((item) => item.id)).toEqual([id]);
+    expect(String(JSON.parse(text)[0].id)).not.toBe(id);
+  });
+
+  it('asks for an attempt past 2^53 by its exact digits', async () => {
+    const { app, calls } = harness({ permission: () => json({}, 202) });
+    await expect(app.redeliver('3857169343074795521')).resolves.toEqual({ ok: true, value: true });
+    expect(calls[0].url).toBe(
+      'https://api.github.com/app/hook/deliveries/3857169343074795521/attempts',
+    );
   });
 
   it('takes the next cursor from the Link header and sends it back encoded', async () => {
@@ -1112,7 +1176,9 @@ describe('createApp webhook deliveries', () => {
   it.each([
     ['a list that is not one', { deliveries: [listed] }],
     ['an attempt without an id', [{ ...listed, id: undefined }]],
-    ['an id that is not a positive integer', [{ ...listed, id: '7001' }]],
+    ['an id written as text', [{ ...listed, id: '7001' }]],
+    ['an id that is not an integer', [{ ...listed, id: 7001.5 }]],
+    ['an id that is not positive', [{ ...listed, id: -7001 }]],
     ['a guid that is not text', [{ ...listed, guid: 7 }]],
     ['a guid that could not be one', [{ ...listed, guid: `${MARKER}/../x` }]],
     ['a time that does not parse', [{ ...listed, delivered_at: 'yesterday' }]],
@@ -1136,7 +1202,7 @@ describe('createApp webhook deliveries', () => {
 
   it('asks for one attempt again with the app token', async () => {
     const { app, calls, exchanges } = harness({ permission: () => json({}, 202) });
-    await expect(app.redeliver(7001)).resolves.toEqual({ ok: true, value: true });
+    await expect(app.redeliver('7001')).resolves.toEqual({ ok: true, value: true });
     expect(calls).toHaveLength(1);
     expect(calls[0].url).toBe('https://api.github.com/app/hook/deliveries/7001/attempts');
     expect(calls[0].method).toBe('POST');
@@ -1148,13 +1214,13 @@ describe('createApp webhook deliveries', () => {
     'answers no when GitHub will not send that one again (%i)',
     async (status) => {
       const { app } = harness({ permission: () => json({ message: MARKER }, status) });
-      await expect(app.redeliver(7001)).resolves.toEqual({ ok: true, value: false });
+      await expect(app.redeliver('7001')).resolves.toEqual({ ok: true, value: false });
     },
   );
 
   it('answers no, asking nothing, for an id that is not one', async () => {
     const { app, calls } = harness();
-    for (const id of [0, -1, 1.5, Number.NaN]) {
+    for (const id of ['0', '-1', '1.5', '', '07001', '1'.repeat(21), '7001/../x']) {
       await expect(app.redeliver(id)).resolves.toEqual({ ok: true, value: false });
     }
     expect(calls).toHaveLength(0);
@@ -1166,7 +1232,7 @@ describe('createApp webhook deliveries', () => {
   ] as const)('answers GitHub status %i as %s for both', async (status, code) => {
     const { app } = harness({ permission: () => json({ message: MARKER }, status) });
     await expect(app.deliveries()).resolves.toEqual({ ok: false, error: { code } });
-    await expect(app.redeliver(7001)).resolves.toEqual({ ok: false, error: { code } });
+    await expect(app.redeliver('7001')).resolves.toEqual({ ok: false, error: { code } });
   });
 
   it('answers a rate limit as limited with the wait GitHub asked for', async () => {
@@ -1175,20 +1241,20 @@ describe('createApp webhook deliveries', () => {
     });
     const limited = { ok: false, error: { code: 'limited', retryAfterMs: 30_000 } };
     await expect(app.deliveries()).resolves.toEqual(limited);
-    await expect(app.redeliver(7001)).resolves.toEqual(limited);
+    await expect(app.redeliver('7001')).resolves.toEqual(limited);
   });
 
   it('throws an outage for a server error or a request that fails', async () => {
     expect.hasAssertions();
     const down = harness({ permission: () => json({ message: MARKER }, 503) });
     await outage(down.app.deliveries(), 'upstream', 503);
-    await outage(down.app.redeliver(7001), 'upstream', 503);
+    await outage(down.app.redeliver('7001'), 'upstream', 503);
     const cut = harness({
       permission: () => {
         throw new Error(MARKER);
       },
     });
-    const thrown = await outage(cut.app.redeliver(7001), 'network');
+    const thrown = await outage(cut.app.redeliver('7001'), 'network');
     expect(JSON.stringify(thrown)).not.toContain(MARKER);
   });
 
@@ -1205,7 +1271,183 @@ describe('createApp webhook deliveries', () => {
     expect(cursor).toBe('c2');
     await expect(app.deliveries(cursor ?? undefined)).resolves.toMatchObject({
       ok: true,
-      value: { items: [{ id: 7000 }], next: null },
+      value: { items: [{ id: '7000' }], next: null },
     });
+  });
+});
+
+describe('createApp repository', () => {
+  const ID = 700100;
+  /** A repository as GitHub answers `GET /repos/{owner}/{repo}`, to any installation token. */
+  const readable = () =>
+    json({
+      id: ID,
+      full_name: 'Example-Org/Widgets',
+      private: false,
+      html_url: 'https://github.com/Example-Org/Widgets',
+      permissions: { admin: false, maintain: false, push: false, triage: false, pull: false },
+    });
+  /** GitHub's answer to `GET /repos/{owner}/{repo}/installation` naming an installation. */
+  const holder =
+    (id: number, selection: 'all' | 'selected' = 'all') =>
+    () =>
+      json({
+        id,
+        account: { id: 9001, login: 'example-org', type: 'Organization' },
+        repository_selection: selection,
+        suspended_at: null,
+      });
+  const notFound = () =>
+    json({ message: 'Not Found', documentation_url: 'https://docs.github.com/rest' }, 404);
+
+  /** GitHub with `lookup` answering the installation question and the repository readable. */
+  function github(lookup: Handler) {
+    return harness({
+      permission: (call, time) =>
+        call.url.endsWith(`/repos/${REPO}/installation`) ? lookup(call, time) : readable(),
+    });
+  }
+
+  it('answers a repository its installation holds, asking which one as the app', async () => {
+    const { app, questions, exchanges } = github(holder(INSTALLATION));
+    await expect(app.repository(INSTALLATION, REPO)).resolves.toEqual({
+      ok: true,
+      value: { id: ID, name: 'Example-Org/Widgets', url: 'https://github.com/Example-Org/Widgets' },
+    });
+    const [lookup, read] = questions();
+    expect(lookup.url).toBe(`https://api.github.com/repos/${REPO}/installation`);
+    expect(bearer(lookup).split('.')).toHaveLength(3);
+    expect(read.url).toBe(`https://api.github.com/repos/${REPO}`);
+    expect(bearer(read)).toBe('ghs_token1');
+    expect(exchanges().map(installationOf)).toEqual([String(INSTALLATION)]);
+  });
+
+  it.each([
+    // A public repository reads with any installation's token, but sends this app no events.
+    ['a public repository no installation of the app holds', notFound],
+    // GitHub names an installation only for a repository it holds, so one installed on chosen
+    // repositories is not named for the others on its account.
+    ['a repository its installation was not given', notFound],
+    ['a repository another installation of the app holds', holder(5500, 'selected')],
+  ])('answers missing for %s, without reading it as the installation', async (_name, lookup) => {
+    const { app, questions, exchanges } = github(lookup);
+    await expect(app.repository(INSTALLATION, REPO)).resolves.toEqual({
+      ok: false,
+      error: { code: 'missing' },
+    });
+    expect(questions()).toHaveLength(1);
+    expect(exchanges()).toHaveLength(0);
+  });
+
+  it('answers a limited installation question as limited', async () => {
+    const { app } = github(() => json({}, 429, { 'retry-after': '30' }));
+    await expect(app.repository(INSTALLATION, REPO)).resolves.toEqual({
+      ok: false,
+      error: { code: 'limited', retryAfterMs: 30_000 },
+    });
+  });
+
+  it.each([
+    ['an outage', () => json({ message: MARKER }, 502), 'upstream', 502],
+    ['an answer that names no installation', () => json({ message: MARKER }), 'upstream', 200],
+  ] as const)('rejects %s as a GitHubError', async (_name, lookup, code, status) => {
+    const { app } = github(lookup);
+    const error = await outage(app.repository(INSTALLATION, REPO), code, status);
+    expect(JSON.stringify(error)).not.toContain(MARKER);
+  });
+});
+
+describe('createApp comment', () => {
+  /** GitHub answering a comment with `answer`; every request it took, body and all. */
+  function poster(answer: (attempt: number) => Response) {
+    const posts: Array<{ url: string; body: unknown; auth: string }> = [];
+    let issued = 0;
+    const fetch: PullRequestFetch = async (input, init) => {
+      if (init?.method === 'POST' && input.endsWith('/access_tokens')) {
+        issued += 1;
+        return json(
+          { token: `ghs_token${issued}`, expires_at: new Date(START + HOUR).toISOString() },
+          201,
+        );
+      }
+      const auth = new Headers(init?.headers).get('authorization') ?? '';
+      posts.push({ url: input, body: JSON.parse(String(init?.body)), auth });
+      return answer(posts.length);
+    };
+    const app = createApp(
+      { id: 'Iv1.example', key: KEY, host: 'github.com', timeoutMs: 10_000 },
+      { fetch, now: () => START },
+    );
+    return { app, posts };
+  }
+
+  it("posts on the pull request's conversation by the repository's id, as the installation", async () => {
+    const { app, posts } = poster(() => json({ id: 1 }, 201));
+    const posted = await app.comment(INSTALLATION, { repo: 7001, number: 42 }, 'Looks right.');
+    expect(posted).toEqual({ ok: true, value: true });
+    expect(posts).toEqual([
+      {
+        url: 'https://api.github.com/repositories/7001/issues/42/comments',
+        body: { body: 'Looks right.' },
+        auth: 'Bearer ghs_token1',
+      },
+    ]);
+  });
+
+  it("posts under a review comment's thread when the event was one", async () => {
+    const { app, posts } = poster(() => json({ id: 2 }, 201));
+    await app.comment(INSTALLATION, { repo: 7001, number: 42, thread: 3200 }, 'Fixed.');
+    expect(posts[0].url).toBe(
+      'https://api.github.com/repositories/7001/pulls/42/comments/3200/replies',
+    );
+  });
+
+  it('is refused without write access, and finds nothing for an item that is gone', async () => {
+    const forbidden = poster(() => json({ message: MARKER }, 403));
+    expect(await forbidden.app.comment(INSTALLATION, { repo: 7001, number: 42 }, 'x')).toEqual({
+      ok: false,
+      error: { code: 'forbidden' },
+    });
+    const missing = poster(() => json({ message: MARKER }, 404));
+    expect(await missing.app.comment(INSTALLATION, { repo: 7001, number: 42 }, 'x')).toEqual({
+      ok: false,
+      error: { code: 'missing' },
+    });
+  });
+
+  it('exchanges a fresh token once when GitHub no longer takes the held one', async () => {
+    const { app, posts } = poster((attempt) =>
+      attempt === 1 ? json({}, 401) : json({ id: 3 }, 201),
+    );
+    expect(await app.comment(INSTALLATION, { repo: 7001, number: 42 }, 'x')).toEqual({
+      ok: true,
+      value: true,
+    });
+    expect(posts.map(({ auth }) => auth)).toEqual(['Bearer ghs_token1', 'Bearer ghs_token2']);
+  });
+
+  it('pauses the installation when GitHub limits it, and asks nothing until the wait is over', async () => {
+    const { app, posts } = poster(() => json({}, 429, { 'retry-after': '30' }));
+    const posted = await app.comment(INSTALLATION, { repo: 7001, number: 42 }, 'x');
+    expect(posted).toMatchObject({ ok: false, error: { code: 'limited' } });
+    const again = await app.comment(INSTALLATION, { repo: 7001, number: 43 }, 'y');
+    expect(again).toMatchObject({ ok: false, error: { code: 'limited' } });
+    expect(posts).toHaveLength(1);
+  });
+
+  it('asks nothing for a target that does not read as ids', async () => {
+    const { app, posts } = poster(() => json({ id: 4 }, 201));
+    expect(await app.comment(INSTALLATION, { repo: 0, number: 42 }, 'x')).toEqual({
+      ok: false,
+      error: { code: 'missing' },
+    });
+    expect(posts).toEqual([]);
+  });
+
+  it('rejects with the status alone when GitHub answers an error it does not explain', async () => {
+    const { app } = poster(() => json({ message: MARKER }, 500));
+    const error = await app.comment(INSTALLATION, { repo: 7001, number: 42 }, 'x').catch((e) => e);
+    expect(error).toBeInstanceOf(GitHubError);
+    expect(JSON.stringify(error)).not.toContain(MARKER);
   });
 });

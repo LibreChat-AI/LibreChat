@@ -1,19 +1,34 @@
 import { createHash } from 'node:crypto';
+import { DEFAULT_CONNECTION_KINDS } from 'librechat-data-provider';
 import type { EventConfig, Env } from '../provider';
 import type { AppConfig } from './app';
 import { resolvePullRequestHost, resolveTokenReference } from '~/pulls/settings';
 import { DEFAULT_REQUEST_TIMEOUT_MS } from '~/pulls/shared';
+import { DEFAULT_GITHUB_HOST } from '~/pulls/github';
+import { DEFAULT_HOOK_PAGES } from './token';
 
 /** How long an answer about an account's write access is reused when none is set: 5 minutes. */
 export const ACCESS_TTL_MS = 300_000;
 
 /** The GitHub App's resolved credentials. Never log or return `app.key` or `secret`. */
 export interface GitHubSettings {
-  app: AppConfig;
+  /**
+   * The deployment's app. Absent where no app is configured and only token connections are
+   * allowed: deliveries then arrive only at token connections' own addresses.
+   */
+  app?: AppConfig;
   /** The app's webhook secret, which `github.verify` checks deliveries against. */
-  secret: string;
+  secret?: string;
   /** How long an answer about an account's write access is reused; 0 asks every time. */
   accessTtlMs: number;
+  /** The GitHub host the app and every token connection belong to. */
+  host: string;
+  /** Longest one request to GitHub may take. */
+  timeoutMs: number;
+  /** Whether a GitHub token connection may be added: the deployment lists `github_token`. */
+  tokens: boolean;
+  /** Most pages of webhooks a token connection reads from one target. */
+  hookPages: number;
 }
 
 /** A PEM kept on one line in an environment variable writes its line breaks as `\n`. */
@@ -27,8 +42,18 @@ function pem(value: string): string {
  */
 export function resolveGitHub(config: Partial<EventConfig>, env: Env): GitHubSettings | null {
   const github = config.github;
+  const tokens = (config.connections?.kinds ?? DEFAULT_CONNECTION_KINDS).includes('github_token');
+  const hookPages = config.connections?.hookPages ?? DEFAULT_HOOK_PAGES;
   if (github == null) {
-    return null;
+    // Token connections need no app: each signs its own webhooks with a secret of its own. They
+    // keep working when the kind is taken off the list; only new ones are refused (`tokens`).
+    return {
+      accessTtlMs: ACCESS_TTL_MS,
+      host: DEFAULT_GITHUB_HOST,
+      timeoutMs: DEFAULT_REQUEST_TIMEOUT_MS,
+      tokens,
+      hookPages,
+    };
   }
   const id = resolveTokenReference(github.appId, env);
   const key = resolveTokenReference(github.privateKey, env);
@@ -52,6 +77,10 @@ export function resolveGitHub(config: Partial<EventConfig>, env: Env): GitHubSet
     app: { id, key: pem(key), host, timeoutMs, ...(client && { client }) },
     secret,
     accessTtlMs,
+    host,
+    timeoutMs,
+    tokens,
+    hookPages,
   };
 }
 
@@ -64,14 +93,16 @@ export function gitHubKey(settings: GitHubSettings): string {
   return createHash('sha256')
     .update(
       JSON.stringify([
-        app.id,
-        app.host,
-        app.timeoutMs,
-        app.key,
-        app.client?.id ?? null,
-        app.client?.secret ?? null,
-        settings.secret,
+        app?.id ?? null,
+        settings.host,
+        settings.timeoutMs,
+        app?.key ?? null,
+        app?.client?.id ?? null,
+        app?.client?.secret ?? null,
+        settings.secret ?? null,
         settings.accessTtlMs,
+        settings.tokens,
+        settings.hookPages,
       ]),
     )
     .digest('hex');

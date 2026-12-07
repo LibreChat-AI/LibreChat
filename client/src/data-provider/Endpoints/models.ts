@@ -20,7 +20,7 @@ export type ModelCatalogConfig = {
 export type ModelCatalogOptions = {
   /** A panel can bypass idle warmup without starting unrelated endpoint requests. */
   eager?: boolean;
-  endpoints?: string[];
+  endpoints?: readonly string[];
 };
 
 /** Independent endpoint observers share the selected-target query's scoped cache entries. */

@@ -84,6 +84,8 @@ function mockRes(): Response & MockRes {
 /** Handlers wired the way `api/server/routes/admin/roles.js` wires them. */
 function createHandlers(overrides: Partial<AdminRolesDeps> = {}) {
   return createAdminRolesHandlers({
+    getMembershipGrants: async () => [],
+    getHeldCapabilities: async () => new Set(),
     listRoles: methods.listRoles,
     countRoles: methods.countRoles,
     getRoleByName: methods.getPartitionRole,

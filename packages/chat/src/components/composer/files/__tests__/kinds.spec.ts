@@ -7,6 +7,8 @@ describe('getFileType', () => {
     expect(
       getFileType('application/vnd.openxmlformats-officedocument.spreadsheetml.sheet').title,
     ).toBe('Spreadsheet');
+    expect(getFileType('application/vnd.ms-excel.sheet.macroEnabled.12').title).toBe('Spreadsheet');
+    expect(getFileType('application/vnd.ms-excel.sheet.macroenabled.12').title).toBe('Spreadsheet');
     expect(getFileType('audio/mpeg').fillClassName).toBe('fill-file-audio');
   });
 

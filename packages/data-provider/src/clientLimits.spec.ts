@@ -23,6 +23,12 @@ describe('client timeouts', () => {
     expect(getClientLimit('uploadConcurrency')).toBe(5);
   });
 
+  it('waits three seconds for a logout retry unless configured otherwise', () => {
+    expect(getClientLimit('logoutRetryMs')).toBe(3_000);
+    setClientLimits({ logoutRetryMs: 8_000 });
+    expect(getClientLimit('logoutRetryMs')).toBe(8_000);
+  });
+
   it('falls back to defaults for invalid values', () => {
     setClientLimits({ refreshMs: -5 });
     expect(getClientLimit('refreshMs')).toBe(30_000);
@@ -38,5 +44,6 @@ describe('client timeouts', () => {
   it('is accepted by configSchema', () => {
     expect(configSchema.shape.clientLimits.safeParse({ cloudfrontMs: 20_000 }).success).toBe(true);
     expect(configSchema.shape.clientLimits.safeParse({ cloudfrontMs: 0 }).success).toBe(false);
+    expect(configSchema.shape.clientLimits.safeParse({ logoutRetryMs: 5_000 }).success).toBe(true);
   });
 });

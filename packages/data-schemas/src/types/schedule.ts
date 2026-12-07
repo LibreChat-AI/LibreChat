@@ -1,4 +1,5 @@
 import type {
+  CodeWorkspaceSelection,
   ScheduleRunStatus,
   ScheduleDisabledReason,
   TScheduleCadence,
@@ -21,6 +22,7 @@ export interface ISchedule {
   /** Chat project every run's conversation is filed under. Re-validated at each
    *  fire; a pinned operator project (interface.schedules.projectId) overrides it. */
   chatProjectId?: string;
+  codeWorkspaces?: CodeWorkspaceSelection[] | null;
   file_ids?: string[];
   tools?: string[];
   mcpConsent?: ScheduledMCPEnrollment;
@@ -126,6 +128,8 @@ export interface IScheduleRun {
   /** A started row used only to durably settle admission failure bookkeeping. It
    * never dispatched generation work and therefore does not consume capacity. */
   admissionOnly?: boolean;
+  /** False while a manual subscription reservation is awaiting its hourly debit. */
+  manualAdmitted?: boolean;
   /** When an abort was requested; capacity is held until settlement is confirmed. */
   abortRequestedAt?: Date;
   /** Who requested the abort: the interactive Stop route ('stop', which persists a
@@ -143,9 +147,32 @@ export interface IScheduleRun {
   reconciledAt?: Date;
   jobCreatedAt?: Date;
   counted?: boolean;
+  /**
+   * Where an event subscription's run posts its answer back, and how that went. Written with
+   * the run's row when its subscription replies; `state` is set once, by the one writer whose
+   * conditional update claimed it, so a replay or a second replica posts nothing.
+   */
+  reply?: IScheduleRunReply;
+  /** A person asked the item an event subscription's run answers to stop, while it ran. */
+  stopRequested?: boolean;
+  stopRequestedAt?: Date;
   resumeClaimedAt?: Date;
   createdAt?: Date;
   updatedAt?: Date;
+}
+
+/** See `IScheduleRun.reply`. */
+export interface IScheduleRunReply {
+  /** The item the event was about, as its provider's stored key, such as `github:pr:1#2`. */
+  item: string;
+  /** The comment thread a reply goes under, by the provider's id, when there is one. */
+  thread?: string;
+  /** Absent until someone claims the reply; then `sending`, and `sent` or `failed`. */
+  state?: 'sending' | 'sent' | 'failed';
+  /** For `failed`, a stable code: see `SubscriptionRunReply`. */
+  code?: string;
+  /** When the state last moved. */
+  at?: Date;
 }
 
 export interface IScheduleRunDocument extends Omit<IScheduleRun, '_id'>, Document {}

@@ -174,6 +174,7 @@ test.describe('chat-owned queue state', () => {
     await page.goto(NEW_CHAT_PATH);
     const token = await getAccessToken(page);
     const agent = await createAgent(page, token, label);
+    let queuedTurnId: string | undefined;
     try {
       await selectAgent(page, agent.name);
       await establishConversation(page, label);
@@ -187,11 +188,23 @@ test.describe('chat-owned queue state', () => {
         duringRunSendButton(page).click(),
       ]);
       expect(response.status()).toBe(202);
-      expect((await response.json()).receipt.reasoningOverride).toEqual({
-        key: 'effort',
-        value: 'max',
-      });
+      const { receipt } = await response.json();
+      queuedTurnId = receipt.queuedTurnId;
+      expect(receipt.reasoningOverride).toEqual({ key: 'effort', value: 'max' });
     } finally {
+      /**
+       * The turn leaves the queue before its agent does. Delivered to a removed agent it would
+       * fail for good (`agent_not_found`), and that failed delivery outlives this spec as a dead
+       * letter that every later spec of the tenant finds.
+       */
+      if (queuedTurnId != null) {
+        await page.request.delete(
+          `/api/agents/chat/queued-turns/${encodeURIComponent(queuedTurnId)}`,
+          {
+            headers: { Authorization: `Bearer ${token}` },
+          },
+        );
+      }
       await cleanupAgent(page, agent.id);
     }
   });

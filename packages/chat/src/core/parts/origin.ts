@@ -4,16 +4,25 @@ import type { TMessage } from 'librechat-data-provider';
 export type EventOrigin = {
   /** The event's type id, such as `github.pull_request_review.submitted`. */
   type: string;
-  /** `owner/name` of the repository. */
-  repo: string;
-  /** The pull request's number. */
-  number: number;
+  /**
+   * What the event is about, as it is shown: a pull request's or GitHub issue's `owner/name#123`,
+   * or another provider's item as that provider spells it, such as `ENG-123`.
+   */
+  item: string;
+  /** True when the item is a pull request. */
+  pull: boolean;
   /** The account that caused the event. */
   actor: string;
   /** A web address for the review, the comment or the pull request, when there is one. */
   url?: string;
   /** How many events the turn answers, when a window gathered more than this one. */
   count?: number;
+  /** True when the turn covers more than the root event's item. */
+  mixed?: boolean;
+  /** When the event happened, as the provider dated it (ISO 8601). */
+  at: string;
+  /** The subscription the turn ran under. */
+  subscription: string;
 };
 
 /** Only a plain web address is linked: anything else is shown as text. */
@@ -39,15 +48,22 @@ export function parseEventOrigin(
   const trigger = message.trigger;
   const detail = trigger?.detail;
   if (detail == null || trigger?.subject?.kind !== 'subscription') return null;
+  const numbered = detail.repo != null && detail.number != null;
+  const pull = numbered && detail.kind !== 'issue';
+  const item = numbered ? `${detail.repo}#${detail.number}` : detail.item;
+  if (item == null) return null;
   const url = web(detail.url);
-  const more = Array.isArray(detail.more) ? detail.more.length : 0;
+  const more = Array.isArray(detail.more) ? detail.more : [];
   return {
     type: trigger.event.type,
-    repo: detail.repo,
-    number: detail.number,
+    item,
+    pull,
     actor: detail.actor,
+    at: trigger.event.occurredAt,
+    subscription: trigger.subject.id,
     ...(url != null && { url }),
-    ...(more > 0 && { count: more + 1 }),
+    ...(more.length > 0 && { count: more.length + 1 }),
+    ...(more.some((event) => event?.number != null || event?.item != null) && { mixed: true }),
   };
 }
 
@@ -57,6 +73,10 @@ export type PostedOrigin = {
   type: string;
   /** The sender's own name for the event, such as `invoice.paid`, when it gave one. */
   kind?: string;
+  /** When the event arrived (ISO 8601). */
+  at: string;
+  /** The subscription the turn ran under. */
+  subscription: string;
 };
 
 /**
@@ -74,14 +94,23 @@ export function parsePostedOrigin(
     return null;
   }
   const kind = typeof notice.kind === 'string' && notice.kind.length > 0 ? notice.kind : undefined;
-  return { type: trigger.event.type, ...(kind != null && { kind }) };
+  return {
+    type: trigger.event.type,
+    at: trigger.event.occurredAt,
+    subscription: trigger.subject.id,
+    ...(kind != null && { kind }),
+  };
 }
 
 /**
- * Whether a message carries a record of what an event subscription's turn came from, read off
- * the message alone so a row without one mounts nothing for it: an event about a pull request
- * (`detail`) or about no item (`notice`).
+ * Whether a message is the turn an event subscription started, with a record the card can
+ * draw: an event about an item (`detail`) or about none (`notice`). Read off the message alone,
+ * and at once false for a message with no trigger, so an ordinary row pays for nothing. It
+ * agrees with the parsers, so a row that hides its body for the card always has one to draw.
  */
-export function hasEventOrigin(message: Pick<TMessage, 'trigger'>): boolean {
-  return message.trigger?.detail != null || message.trigger?.notice != null;
+export function hasEventOrigin(
+  message: Pick<TMessage, 'isCreatedByUser' | 'isUserSubmitted' | 'trigger'>,
+): boolean {
+  if (message.trigger == null) return false;
+  return parseEventOrigin(message) != null || parsePostedOrigin(message) != null;
 }

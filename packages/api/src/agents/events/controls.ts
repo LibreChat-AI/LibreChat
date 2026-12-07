@@ -24,6 +24,11 @@ export const WATCH_TOOLS: readonly string[] = [WATCH_TOOL, UNWATCH_TOOL];
  * Why the subscription does not let the watch continue its conversation now, or `undefined`
  * when it does: it must be the same one, for the same owner, agent, connection and tenant
  * (`unbound` otherwise), on (`subscription_off`), and still allow watching (`watching_off`).
+ *
+ * A watch the subscription made for the conversation the first event of a group started (one
+ * with an `origin`) is allowed by the subscription's grouping as well: while it still groups
+ * its runs into conversations, whatever it lets the agent follow from a chat. Once it no longer
+ * groups, the watch is an ordinary one, held to the ordinary rule.
  */
 export function pauseOf(
   watch: Watch,
@@ -39,8 +44,18 @@ export function pauseOf(
   )
     return 'unbound';
   if (!subscription.enabled) return 'subscription_off';
+  if (claims(watch, subscription)) return undefined;
   if (!subscription.watch) return 'watching_off';
   return undefined;
+}
+
+/**
+ * True when a watch is its subscription's claim on a group's key: made by the subscription's
+ * first event of the group, while the subscription still groups its runs. Such a watch is
+ * routed as the subscription's own run, and takes only what the subscription listens for.
+ */
+export function claims(watch: Watch, subscription: Subscription | null | undefined): boolean {
+  return watch.origin != null && (subscription?.group?.by ?? 'event') !== 'event';
 }
 
 /**
@@ -52,4 +67,13 @@ export function governs(
   subscription: Subscription | null | undefined,
 ): subscription is Subscription {
   return pauseOf(watch, subscription) === undefined;
+}
+
+/** A pre-upgrade continuation can only be attributed safely to an unedited subscription. */
+export function matchesWatchRevision(payload: unknown, revision: number): boolean {
+  const routed =
+    payload != null && typeof payload === 'object' && 'subscriptionRevision' in payload
+      ? payload.subscriptionRevision
+      : undefined;
+  return routed === undefined ? revision === 0 : routed === revision;
 }

@@ -24,22 +24,44 @@ import type {
   GraphEdge,
 } from 'librechat-data-provider';
 import type { LCTool, LCToolRegistry } from '@librechat/agents';
+import type { McpIdentityAgent } from './mcpIdentity';
 import type { ReachableAgent } from './traversal';
 import {
   buildAttachedWorkspaceBashSchema,
   buildAttachedWorkspaceBashDescription,
 } from '~/code/command';
 import { TOOL_SELECTION_WILDCARD, resolveToolOption } from './selection';
+import { isWorktreeLifecycleTool } from '~/code/worktree-tools';
 import { toolkitExpansion } from '~/tools/toolkits/mapping';
 import { normalizeAgentToolKeys } from '~/mcp/utils';
 import { collectReachableAgents } from './traversal';
+import { buildMcpIdentityMaps } from './mcpIdentity';
 import { isDeferrableToolName } from './deferral';
 
 export const CREATE_FILE_TOOL_NAME = 'create_file';
 export const EDIT_FILE_TOOL_NAME = 'edit_file';
 export const SEARCH_WORKSPACE_TOOL_NAME = 'search_workspace';
 export const LIST_WORKSPACE_FILES_TOOL_NAME = 'list_workspace_files';
+export function workspaceFileOperation(name: string): CodeWorkspaceOperation | undefined {
+  switch (name) {
+    case AgentConstants.READ_FILE:
+      return 'read_file';
+    case CREATE_FILE_TOOL_NAME:
+      return 'write_file';
+    case EDIT_FILE_TOOL_NAME:
+      return 'edit_file';
+    case SEARCH_WORKSPACE_TOOL_NAME:
+      return 'search_text';
+    case LIST_WORKSPACE_FILES_TOOL_NAME:
+      return 'list_files';
+    default:
+      return undefined;
+  }
+}
+
 export const HOST_FILE_AUTHORING_ARTIFACT_KEY = '__librechat_file_authoring';
+/** Marks artifact content meant for the model only, such as an image `read_file` returned. */
+export const MODEL_ONLY_ARTIFACT_KEY = '__librechat_model_only';
 export const FILE_AUTHORING_TOOL_NAMES: ReadonlySet<string> = new Set([
   CREATE_FILE_TOOL_NAME,
   EDIT_FILE_TOOL_NAME,
@@ -76,7 +98,22 @@ export function isCodeSessionToolName(
 
 /** Host-only tool batches do not need live workspace capability discovery. */
 export function requiresCodeWorkspaceCapabilities(toolNames: readonly string[]): boolean {
-  return toolNames.some((name) => isCodeFileToolName(name) || isCodeSessionToolName(name));
+  return toolNames.some(
+    (name) =>
+      isCodeFileToolName(name) || isCodeSessionToolName(name) || isWorktreeLifecycleTool(name),
+  );
+}
+
+/** Standalone execution tools still need role and capability resolution. */
+export function requiresCodeExecutionCapabilities(names: readonly string[]): boolean {
+  return names.some(
+    (name) =>
+      name === AgentConstants.BASH_TOOL ||
+      name === Tools.execute_code ||
+      name === SEARCH_WORKSPACE_TOOL_NAME ||
+      name === LIST_WORKSPACE_FILES_TOOL_NAME ||
+      isWorktreeLifecycleTool(name),
+  );
 }
 
 /** Tools that consume shared code, search, or image resources need current file records. */
@@ -100,6 +137,16 @@ export function isCodeArtifactToolOutput(output: { name: string; artifact?: unkn
       typeof artifact === 'object' &&
       HOST_FILE_AUTHORING_ARTIFACT_KEY in artifact &&
       artifact[HOST_FILE_AUTHORING_ARTIFACT_KEY] === true)
+  );
+}
+
+/** Reading a file gives the model its content; only deliberate outputs become chat attachments. */
+export function isModelOnlyArtifact(artifact: unknown): boolean {
+  return (
+    artifact != null &&
+    typeof artifact === 'object' &&
+    MODEL_ONLY_ARTIFACT_KEY in artifact &&
+    artifact[MODEL_ONLY_ARTIFACT_KEY] === true
   );
 }
 
@@ -294,6 +341,8 @@ export interface RunToolSetConfig extends BuildToolSetConfig, ReachableAgent<Run
   readonly edges?: readonly GraphEdge[];
   readonly accessibleMcpServerNames?: readonly string[];
   readonly historicalMcpServerNames?: readonly string[];
+  readonly toolRegistry?: McpIdentityAgent['toolRegistry'];
+  readonly mcpAvailableTools?: McpIdentityAgent['mcpAvailableTools'];
 }
 
 interface HistoricalToolCallIdentity {
@@ -400,13 +449,19 @@ export function buildRunToolSet(
 
   if (wildcardServerNames.size > 0) {
     /** A wildcard authorizes every callable under one exact normalized server identity.
-     * Resolve the longest known boundary so delimiter-bearing tool names remain valid
-     * while a distinct longer server identity cannot masquerade as a selected suffix. */
+     * Prefer persisted or server-owned MCP metadata, then resolve the longest known
+     * boundary so delimiter-bearing tool names remain valid while a distinct longer
+     * server identity cannot masquerade as a selected suffix. */
+    const { serverByToolName, knownNames } = buildMcpIdentityMaps(agents);
+    for (const name of knownNames) {
+      knownServerNames.add(name);
+    }
     const boundaryNames = [...knownServerNames];
     for (const call of collectHistoricalToolCalls(historicalMessages)) {
       const { name, mcpServerName } = call;
-      if (mcpServerName != null) {
-        if (wildcardServerNames.has(normalizeServerName(mcpServerName))) {
+      const resolvedServerName = mcpServerName ?? serverByToolName.get(name);
+      if (resolvedServerName != null) {
+        if (wildcardServerNames.has(normalizeServerName(resolvedServerName))) {
           toolSet.add(name);
         }
         continue;

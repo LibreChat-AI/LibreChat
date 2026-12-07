@@ -12,6 +12,7 @@ const padding = 'x'.repeat(70 * 1024);
 
 function createFixture(layers: ConfigOverrideLayer[] = []) {
   const cache = standardCache(CacheKeys.APP_CONFIG);
+  const orders = standardCache(CacheKeys.AGENT_AUTHOR_ORDER);
   const base: AppConfig = {
     fileStrategy: FileSources.local,
     imageOutputType: 'png',
@@ -28,12 +29,15 @@ function createFixture(layers: ConfigOverrideLayer[] = []) {
   const loadBaseConfig = jest.fn(async () => structuredClone(base));
   const deps: AppConfigServiceDeps = {
     cacheKeys: CacheKeys,
-    getCache: () => ({
-      get: (key) => cache.get(key),
-      set: (key, value, ttl) => cache.set(key, value, ttl),
-      delete: (key) => cache.delete(key),
-      opts: { store: memoryStore(cache) },
-    }),
+    getCache: (namespace) => {
+      const store = namespace === CacheKeys.APP_CONFIG ? cache : orders;
+      return {
+        get: (key) => store.get(key),
+        set: (key, value, ttl) => store.set(key, value, ttl),
+        delete: (key) => store.delete(key),
+        opts: { store: memoryStore(store) },
+      };
+    },
     loadBaseConfig,
     setCachedTools: async () => undefined,
     getUserPrincipals: async ({ userId, role }) => [
@@ -46,6 +50,7 @@ function createFixture(layers: ConfigOverrideLayer[] = []) {
   return {
     ...createAppConfigService(deps),
     cache,
+    orders,
     deps,
     base,
     getApplicableConfigs,
@@ -85,6 +90,7 @@ function retained(cache: Keyv) {
 describe('configuration cache retention through the production service and serialized Keyv store', () => {
   afterEach(async () => {
     await standardCache(CacheKeys.APP_CONFIG).clear();
+    await standardCache(CacheKeys.AGENT_AUTHOR_ORDER).clear();
     jest.useRealTimers();
   });
 
@@ -183,6 +189,18 @@ describe('configuration cache retention through the production service and seria
     fixture.base.config!.configCache = { maxEntries: 1, maxBytes };
     await fixture.reloadBaseConfig();
     expect(retained(fixture.cache).entries).toBe(1);
+  });
+
+  it('applies a separate author-order budget on publication', async () => {
+    const fixture = createFixture();
+    fixture.base.config!.authorOrderCache = { maxEntries: 1, maxBytes };
+    await fixture.getAppConfig({ userId: 'a' });
+    await fixture.getAppConfig({ userId: 'b' });
+    await fixture.orders.set('a', 'first');
+    await fixture.orders.set('b', 'second');
+    expect(await fixture.orders.get('a')).toBeUndefined();
+    expect(await fixture.orders.get('b')).toBe('second');
+    expect(retained(fixture.cache).entries).toBe(3);
   });
 
   it('preserves tenant/user isolation, warm hits, and independent returned objects', async () => {

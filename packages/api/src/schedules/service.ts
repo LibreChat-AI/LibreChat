@@ -1,4 +1,4 @@
-import { isBalanceRefillDue, Permissions, PermissionTypes } from 'librechat-data-provider';
+import { Permissions, PermissionTypes } from 'librechat-data-provider';
 import { logger, runAsSystem, tenantStorage, isRuntimeDisabled } from '@librechat/data-schemas';
 import {
   DEFAULT_RUN_GRANT_LIFETIME_HOURS,
@@ -9,7 +9,7 @@ import {
   readScheduleMCPReceipts,
   mergeScheduleMCPReceipts,
 } from 'librechat-data-provider';
-import type { ScheduleMethods, AppConfig, IBalance, IChatProject } from '@librechat/data-schemas';
+import type { ScheduleMethods, AppConfig, IChatProject } from '@librechat/data-schemas';
 import type { TCheckpointerConfig } from 'librechat-data-provider';
 import type { ScheduleMCPOutcome } from 'librechat-data-provider';
 import type { Types } from 'mongoose';
@@ -29,10 +29,11 @@ import type {
 import type { SerializableJobData, ScheduleProviderOwner } from '../stream/interfaces/IJobStore';
 import type { AgentCheckpointGeneration } from '../agents/checkpointer';
 import type { RunGrantExecution } from '~/agents/authority/execution';
-import type { BalanceUpdateFields } from '../types/balance';
+import type { RunBalanceStore } from '../middleware/runBalance';
 import type { GetAppConfigOptions } from '../app/service';
 import {
   resolveScheduleProjectId,
+  DEFAULT_RUN_HISTORY_PAGE,
   DEFAULT_SCHEDULE_LIMITS,
   SCHEDULE_FILE_HOLD,
   hasResumeHandoffInFlight,
@@ -49,14 +50,13 @@ import { isShutdownInProgress, getShutdownSignal } from '../app/shutdown';
 import { scheduleMCPFailurePriority } from '~/stream/scheduleFailure';
 import { fireSchedule, BALANCE_SKIP_DISABLE_THRESHOLD } from './fire';
 import { GenerationJobManager } from '../stream/GenerationJobManager';
-import { buildBalanceUpdateFields } from '../middleware/balance';
+import { createRunBalanceCheck } from '../middleware/runBalance';
 import { RunGrantPolicyError } from '~/agents/authority/policy';
 import { getAppConfigOptionsFromUser } from '../app/service';
 import { createTermsBlockCheck } from '../middleware/terms';
 import { OboTokenResolutionError } from '../mcp/oauth/obo';
 import { ScheduledMCPBearerError } from '../mcp/errors';
 import { startScheduleErasureSweep } from './erasure';
-import { getBalanceConfig } from '../app/config';
 import { isTopologySafeToArm } from './topology';
 import { waitUntilDeadline } from '~/mcp/utils';
 import { startScheduleEngine } from './engine';
@@ -122,7 +122,7 @@ export type ScheduleResumeClaimResult =
  * else (job store and tenant context) lives in `@librechat/api` and is imported
  * directly.
  */
-export interface SchedulesServiceDeps {
+export interface SchedulesServiceDeps extends RunBalanceStore {
   preflightMCP: ScheduleMCPPreflight;
   methods: ScheduleMethods & {
     getRoleByName: (
@@ -155,29 +155,6 @@ export interface SchedulesServiceDeps {
     role?: string;
     termsAccepted?: boolean;
   } | null>;
-  /** Reads the balance record together with the credits unexpired in-flight reservations hold. */
-  findBalance: (userId: string, options?: { applyReset?: boolean }) => Promise<IBalance | null>;
-  /**
-   * Upserts a balance record. `setOnInsert` carries fields that must ONLY apply to a
-   * document this call creates — chiefly the starting credit — so a record created by a
-   * concurrent charge is never overwritten with a fresh balance.
-   */
-  upsertBalance: (
-    userId: string,
-    update: { set: Partial<BalanceUpdateFields>; setOnInsert: Partial<BalanceUpdateFields> },
-  ) => Promise<IBalance | null>;
-  /**
-   * Compare-and-set initialization for an EXISTING balance whose `tokenCredits` is still
-   * null. Writes the starting credit (and any refill-config sync) only while
-   * `{ user, tokenCredits: null }` still matches — never an upsert — so a concurrent
-   * initializer/charge that already set credits between the read and this write is not
-   * clobbered. Returns the winning document, or `null` when the CAS did not match (the
-   * caller re-reads the winner rather than restoring credits).
-   */
-  initializeNullBalance: (
-    userId: string,
-    update: { tokenCredits: number; sync: Partial<BalanceUpdateFields> },
-  ) => Promise<IBalance | null>;
   resolveAgentFireAccess: (
     agentId: string,
     user: ScheduleUserContext,
@@ -546,6 +523,9 @@ export function createScheduleLimitsResolver(
       ...(config.mcpConsent && {
         mcpConsent: {
           enabled: config.mcpConsent.enabled === true,
+          ...(config.mcpConsent.resources && {
+            declaredServers: Object.keys(config.mcpConsent.resources),
+          }),
           maxLifetimeHours: config.mcpConsent.maxLifetimeHours ?? DEFAULT_RUN_GRANT_LIFETIME_HOURS,
           ...(config.mcpConsent.requireAfter != null && {
             requireAfterMs: Date.parse(config.mcpConsent.requireAfter),
@@ -565,8 +545,18 @@ export function createScheduleLimitsResolver(
         config.mcpPreflightTimeoutMs ?? DEFAULT_SCHEDULE_LIMITS.mcpPreflightTimeoutMs,
       requireProject: config.requireProject === true || projectId != null,
       ...(projectId != null && { projectId }),
+      history: runHistoryPage(config.history),
     };
   };
+}
+
+/** The history page sizes a deployment set, with the default never above the maximum. */
+export function runHistoryPage(
+  configured: { pageSize?: number; maxPageSize?: number } | undefined,
+): { pageSize: number; maxPageSize: number } {
+  const maxPageSize = configured?.maxPageSize ?? DEFAULT_RUN_HISTORY_PAGE.maxPageSize;
+  const pageSize = Math.min(configured?.pageSize ?? DEFAULT_RUN_HISTORY_PAGE.pageSize, maxPageSize);
+  return { pageSize, maxPageSize };
 }
 
 export function createSchedulesService(
@@ -669,14 +659,6 @@ export function createSchedulesService(
   const STOP_BARRIER_TIMEOUT_MS = timings?.stopBarrierTimeoutMs ?? 5 * 1000;
   const STOP_BARRIER_POLL_MS = timings?.stopBarrierPollMs ?? 100;
 
-  /**
-   * Whether a refill would top up this zero-credit balance record right now,
-   * mirroring the chat balance check's auto-refill eligibility (record-based).
-   */
-  function isRefillEligible(record: IBalance | null | undefined): boolean {
-    return record != null && isBalanceRefillDue(record, new Date());
-  }
-
   const engineDeps: ScheduleEngineDeps = {
     reconcileRetainedJobs,
     eraseSettledSchedule,
@@ -703,91 +685,7 @@ export function createSchedulesService(
       const role = await methods.getRoleByName(user.role);
       return role?.permissions?.[PermissionTypes.SCHEDULES]?.[Permissions.USE] === true;
     },
-    isOutOfBalance: async (user) => {
-      const appConfig = await deps.getAppConfig(getAppConfigOptionsFromUser(user));
-      const balanceConfig = getBalanceConfig(appConfig);
-      if (balanceConfig?.enabled !== true) {
-        return false;
-      }
-      let record = await deps.findBalance(user.id, { applyReset: false });
-      // Credits in-flight requests hold are unavailable to this fire as well: the chat
-      // balance check admits against the unreserved amount. Taken from this read because
-      // the initialization/sync writes below return the record without the total.
-      let reservedCredits = record?.reservedCredits ?? 0;
-      // Initialize/sync the record exactly as the chat's balance middleware would,
-      // so a new user's startBalance is applied before we read it (avoids skipping
-      // a schedule that an interactive chat would have allowed).
-      if (balanceConfig.startBalance != null) {
-        const updateFields = buildBalanceUpdateFields(balanceConfig, record, user.id);
-        if (Object.keys(updateFields).length > 0) {
-          // The read above and every write below are separate statements, and the credit
-          // field is an INITIALIZATION value: a concurrent charge that set-and-spent the
-          // record in between must never be handed back its starting balance. Each case
-          // fences the credit write so it can only create, never restore, credits. The
-          // refill-config fields are a genuine sync and never carry a credit.
-          const {
-            user: initUser,
-            tokenCredits,
-            allotment,
-            allottedAt,
-            lastRefill,
-            ...syncFields
-          } = updateFields;
-          // The grant tuple is written only with the credit, so a racing creator keeps its period.
-          const grant = { allotment, allottedAt, lastRefill };
-          if (record == null) {
-            // ABSENT record: upsert. The credit rides `$setOnInsert` so a document created
-            // by a concurrent charge keeps its charged balance; the refill-config sync is
-            // a legitimate `$set`.
-            record = await deps.upsertBalance(user.id, {
-              set: syncFields,
-              setOnInsert: {
-                ...(initUser != null ? { user: initUser } : {}),
-                ...(tokenCredits != null ? { tokenCredits, ...grant } : {}),
-              },
-            });
-          } else if (tokenCredits != null) {
-            // EXISTING record with a null credit: a blind `$set` would restore credits a
-            // concurrent initializer/charge already set and spent between the read and
-            // here. Initialize under a `{ tokenCredits: null }` CAS; on a miss re-read the
-            // winner's balance instead of overwriting it.
-            // The allotment rides the CAS so it is written only with the credit it describes.
-            const initialized = await deps.initializeNullBalance(user.id, {
-              tokenCredits,
-              sync: { ...syncFields, ...grant },
-            });
-            record =
-              initialized ?? (await deps.findBalance(user.id, { applyReset: false })) ?? record;
-          } else if (Object.keys(syncFields).length > 0) {
-            // EXISTING record with a real credit: only refill-config sync remains, which
-            // never touches `tokenCredits` and is safe to `$set` directly.
-            record = await deps.upsertBalance(user.id, { set: syncFields, setOnInsert: {} });
-          }
-        }
-      }
-      if (
-        balanceConfig.autoRefillEnabled === true &&
-        record?.refillMode === 'reset' &&
-        isBalanceRefillDue(record, new Date())
-      ) {
-        record = await deps.findBalance(user.id, { applyReset: true });
-        reservedCredits = record?.reservedCredits ?? 0;
-      }
-      const credits = (record?.tokenCredits ?? 0) - reservedCredits;
-      if (credits > 0) {
-        return false;
-      }
-      // At/below zero: an auto-refill user is only spared a pre-skip when a refill
-      // would actually fire now (mirrors the chat balance check's eligibility). If
-      // they aren't eligible yet, or the refill settings are incomplete, pre-skip as
-      // a balance skip — otherwise the zero-credit fire reaches the chat, is rejected
-      // there, and records a generic error that walks the schedule toward
-      // too_many_failures instead of skipped_balance/insufficient_balance.
-      if (balanceConfig.autoRefillEnabled === true && isRefillEligible(record)) {
-        return false;
-      }
-      return true;
-    },
+    isOutOfBalance: createRunBalanceCheck(deps),
     // Mirrors the loopback chat route's authorization (role AGENTS:USE + resource
     // VIEW with the manage:agents bypass); shared with the create/update precheck
     // so the two never diverge.
