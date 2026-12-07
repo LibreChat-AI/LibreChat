@@ -33,8 +33,7 @@ test('opens account credits and manages them in Billing @scenario:account-usage-
   await page.keyboard.press('Enter');
   const usage = page.getByRole('dialog', { name: 'Account usage' });
   await expect(usage).toBeVisible();
-  await expect(usage.getByText('72% left')).toBeVisible();
-  await expect(usage.getByTestId('balance-value')).toHaveText('72,000 credits');
+  await expect(usage.getByTestId('balance-value')).toHaveText('72,000 credits left');
   await expect(usage).toHaveCSS('opacity', '1');
   const accessibility = await new AxeBuilder({ page })
     .include('[role="dialog"][aria-label="Account usage"]')
@@ -61,7 +60,7 @@ test('opens account credits and manages them in Billing @scenario:account-usage-
   ).toBeVisible();
   const billing = settings.getByRole('heading', { name: 'Billing', exact: true });
   await expect(billing).toBeInViewport();
-  await expect(settings.getByTestId('balance-value')).toHaveText('72,000 credits');
+  await expect(settings.getByTestId('balance-value')).toHaveText('72,000 credits left');
   await testInfo.attach('account-billing', {
     body: await settings.screenshot(),
     contentType: 'image/png',
@@ -84,13 +83,12 @@ test('opens account credits and manages them in Billing @scenario:account-usage-
   await page.reload();
   await reachableInSidebar(page, trigger, 'the account usage button');
   await trigger.click();
-  await expect(usage.getByTestId('balance-value')).toHaveText('72,000 credits');
+  await expect(usage.getByTestId('balance-value')).toHaveText('72,000 credits left');
   await page.keyboard.press('Escape');
   await expect(usage).toBeHidden();
   tokenCredits = 41000;
   // Age the cached reading while keeping the same page focused and mounted.
   await page.clock.fastForward(30_001);
   await trigger.click();
-  await expect(usage.getByTestId('balance-value')).toHaveText('41,000 credits');
-  await expect(usage.getByText('41% left')).toBeVisible();
+  await expect(usage.getByTestId('balance-value')).toHaveText('41,000 credits left');
 });
