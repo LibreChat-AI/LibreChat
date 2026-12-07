@@ -26,8 +26,6 @@ const WorkspaceChats = lazyWithRecovery(() => import('~/components/Workspace/Cha
 const WorkspaceAgents = lazyWithRecovery(() => import('~/components/Workspace/Agents'));
 const workspaceTitles: Record<string, NavLink['title']> = {
   agents: 'com_ui_agents',
-  conversations: 'com_ui_chats',
-  'mcp-builder': 'com_ui_mcp_servers',
 };
 
 const defaultInterface = getConfigDefaults().interface;
@@ -98,7 +96,7 @@ export default function useUnifiedSidebarLinks() {
 
   const links = useMemo(() => {
     const conversationLink: NavLink = {
-      title: 'com_ui_chat_history',
+      title: 'com_ui_chats',
       label: '',
       icon: MessagesSquare,
       id: 'conversations',

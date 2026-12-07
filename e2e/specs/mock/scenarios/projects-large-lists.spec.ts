@@ -112,7 +112,7 @@ test.describe('projects large lists, error recovery, zoom, and formatting', () =
 
     // Sidebar caps inline project rows to 5 and provides an All projects path.
     await openChatHistory(page);
-    const history = page.getByRole('region', { name: 'Chat History' });
+    const history = page.getByRole('region', { name: 'Chats', exact: true });
     const projectsToggle = history.getByRole('button', { name: 'Projects', exact: true });
     if ((await projectsToggle.getAttribute('aria-expanded')) === 'false') {
       await projectsToggle.click();
@@ -396,7 +396,7 @@ test.describe('projects large lists, error recovery, zoom, and formatting', () =
 
     await page.goto('/c/new', { timeout: 15000 });
     await openChatHistory(page);
-    const history = page.getByRole('region', { name: 'Chat History' });
+    const history = page.getByRole('region', { name: 'Chats', exact: true });
     const projectsToggle = history.getByRole('button', { name: 'Projects', exact: true });
     const sidebarSection = projectsToggle.locator(
       'xpath=ancestor::div[contains(@class,"group/section")]',

@@ -52,7 +52,7 @@ test.describe('Chat Projects permissions in the client', () => {
       const projectRequests = await reloadCounting(page);
       await openSidebar(page);
       await expect(page.getByRole('button', { name: 'All projects' })).toHaveCount(0);
-      const history = page.getByRole('region', { name: 'Chat History' });
+      const history = page.getByRole('region', { name: 'Chats', exact: true });
       await expect(history).toBeVisible();
       await expect(history.getByText('Projects', { exact: true })).toHaveCount(0);
 

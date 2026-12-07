@@ -67,7 +67,7 @@ import ExpandedPanel from '../ExpandedPanel';
 
 const createLinks = (): NavLink[] => [
   {
-    title: 'com_ui_chat_history' as const,
+    title: 'com_ui_chats' as const,
     icon: MessagesSquare,
     id: DEFAULT_PANEL,
   },
@@ -239,7 +239,7 @@ describe('ExpandedPanel', () => {
   describe.each([false, true])('navigation with showLabels=%s', (showLabels) => {
     it('keeps the same accessible actions and panel switching', () => {
       const { onCollapse } = renderPanel({ showLabels });
-      const history = screen.getByRole('button', { name: 'com_ui_chat_history' });
+      const history = screen.getByRole('button', { name: 'com_ui_chats' });
       const prompts = screen.getByRole('button', { name: 'com_ui_prompts' });
       for (const button of [history, prompts, screen.getByTestId('new-chat-button')]) {
         expect(button.querySelector('[data-sidebar-navigation-label]')).toHaveAttribute(
@@ -268,7 +268,7 @@ describe('ExpandedPanel', () => {
   describe('NavIconButton collapse toggle', () => {
     it('collapses sidebar when clicking the active icon while expanded', () => {
       const { onCollapse } = renderPanel({ expanded: true });
-      const activeButton = screen.getByRole('button', { name: 'com_ui_chat_history' });
+      const activeButton = screen.getByRole('button', { name: 'com_ui_chats' });
       fireEvent.click(activeButton);
       expect(onCollapse).toHaveBeenCalledTimes(1);
     });
@@ -283,7 +283,7 @@ describe('ExpandedPanel', () => {
 
     it('expands sidebar when clicking any icon while collapsed', () => {
       const { onExpand } = renderPanel({ expanded: false });
-      const activeButton = screen.getByRole('button', { name: 'com_ui_chat_history' });
+      const activeButton = screen.getByRole('button', { name: 'com_ui_chats' });
       fireEvent.click(activeButton);
       expect(onExpand).toHaveBeenCalledTimes(1);
     });
@@ -318,7 +318,7 @@ describe('ExpandedPanel', () => {
 
     it('marks only the current panel pressed and paints it with the navigation roles', () => {
       renderPanel({ expanded: true });
-      const active = screen.getByRole('button', { name: 'com_ui_chat_history' });
+      const active = screen.getByRole('button', { name: 'com_ui_chats' });
       const idle = screen.getByRole('button', { name: 'com_ui_prompts' });
 
       expect(active).toHaveAttribute('aria-pressed', 'true');
@@ -403,7 +403,7 @@ describe('ExpandedPanel', () => {
 
       const links: NavLink[] = [
         ...createLinks(),
-        { title: 'com_nav_setting_mcp' as const, icon: NotebookPen, id: 'mcp-builder' },
+        { title: 'com_ui_mcp_servers' as const, icon: NotebookPen, id: 'mcp-builder' },
         { title: 'com_insights_navigation' as const, icon: NotebookPen, id: 'insights' },
       ];
 

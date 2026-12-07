@@ -29,7 +29,7 @@ function fixtureRows(history: Locator, chats: SeedConvo[]): Locator {
  */
 async function showHistory(page: Page): Promise<Locator> {
   await openSidebar(page);
-  const history = page.getByRole('region', { name: 'Chat History' });
+  const history = page.getByRole('region', { name: 'Chats', exact: true });
   await expect(history).toBeVisible();
   await expect
     .poll(async () => (await history.boundingBox())?.x ?? Number.NEGATIVE_INFINITY)

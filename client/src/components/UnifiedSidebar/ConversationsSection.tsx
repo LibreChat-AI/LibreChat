@@ -247,7 +247,7 @@ const ConversationsSection = memo(() => {
       <div
         className="flex h-full min-h-0 flex-col overflow-hidden pt-2 pb-3"
         role="region"
-        aria-label={localize('com_ui_chat_history')}
+        aria-label={localize('com_ui_chats')}
       >
         {/* Wait for desktop search availability before mounting the stacked SearchBar and
           scroll pane so enabling search never pushes the list +36px down and disabling
