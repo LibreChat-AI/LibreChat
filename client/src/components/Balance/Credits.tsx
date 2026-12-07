@@ -28,8 +28,6 @@ import { usageFigure } from '~/utils/balance';
 import useLocalize from '~/hooks/useLocalize';
 import cn from '~/utils/cn';
 
-const VALUE_TONE = { ...TONE_TEXT, normal: 'text-text-secondary' };
-
 /** The labeled rail's card: the figure, a thin bar and the reset line, at a glance. */
 function Face({
   state,
@@ -53,7 +51,7 @@ function Face({
         <span className="text-text-primary font-medium">{label}</span>
         {state.status === 'loading' && <Skeleton className="h-3 w-12" />}
         {value != null && state.status === 'success' && (
-          <span className={cn('font-medium tabular-nums', VALUE_TONE[state.summary.tone])}>
+          <span className={cn('font-medium tabular-nums', TONE_TEXT[state.summary.tone])}>
             {value} <span className="text-text-secondary text-xs font-normal">{unit}</span>
           </span>
         )}

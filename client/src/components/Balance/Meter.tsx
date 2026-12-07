@@ -14,8 +14,8 @@ import cn from '~/utils/cn';
 
 export const TONE_TEXT: Record<BalanceTone, string> = {
   normal: 'text-text-primary',
-  warning: 'text-text-warning',
-  danger: 'text-text-destructive',
+  warning: 'text-status-warning',
+  danger: 'text-status-error',
 };
 
 export const TONE_VARIANT = {
@@ -101,10 +101,7 @@ function Reading({ summary, currency }: { summary: BalanceSummary; currency?: Cu
         />
       )}
       <p
-        className={cn(
-          'text-xs',
-          tone === 'danger' ? 'text-text-destructive' : 'text-text-secondary',
-        )}
+        className={cn('text-xs', tone === 'danger' ? 'text-status-error' : 'text-text-secondary')}
         data-testid="balance-refill"
       >
         {tone === 'danger' ? localize('com_ui_balance_empty_refill', { 0: refill }) : refill}
